@@ -1,0 +1,66 @@
+@file:Suppress("PackageDirectoryMismatch")
+
+package dev.voirilyn.voirilean.plugin.koin
+
+import dev.voirilyn.voirilean.dashboard.LeanSourceIndexer
+import dev.voirilyn.voirilean.dashboard.OperationsService
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
+import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.dispatch.TelemetryStore
+import dev.voirilyn.voirilean.dispatch.WorkerRegistry
+import dev.voirilyn.voirilean.jobs.AcceptanceService
+import dev.voirilyn.voirilean.jobs.DiagnosticService
+import dev.voirilyn.voirilean.jobs.SessionLifecycleService
+import dev.voirilyn.voirilean.source.LeanImportsGenerator
+import dev.voirilyn.voirilean.source.MergeEngine
+import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.storage.StorageJanitor
+import dev.voirilyn.voirilean.worker.BlobCache
+import dev.voirilyn.voirilean.worker.BuildSeedCache
+import dev.voirilyn.voirilean.worker.CgroupGuard
+import dev.voirilyn.voirilean.worker.LeanExecutor
+import dev.voirilyn.voirilean.worker.SystemSampler
+import dev.voirilyn.voirilean.worker.WorkerRuntime
+import dev.voirilyn.voirilean.worker.WorkerWsClient
+import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
+import io.ktor.server.application.*
+import org.koin.core.context.startKoin
+import org.koin.dsl.bind
+import org.koin.dsl.module
+import org.koin.ktor.plugin.Koin
+import org.koin.logger.slf4jLogger
+
+fun Application.installCentralKoin() = install(Koin) {
+    slf4jLogger()
+    modules(module {
+        single { this@installCentralKoin } bind Application::class
+        single { SourceStore() }
+        single { WorkspaceManager(get()) }
+        single { MergeEngine() }
+        single { LeanImportsGenerator() }
+        single { WorkerRegistry() }
+        single { TelemetryStore() }
+        single { LeanSourceIndexer() }
+        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get()) }
+        single { OperationsService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get()) }
+        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get()) }
+        single { DiagnosticService(get(), get(), get(), get(), get(), get(), get()) }
+        single { AcceptanceService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { WorkspaceZipBuilder() }
+        single { StorageJanitor(get(), get(), get()) }
+    })
+}
+
+fun startWorkerKoin() = startKoin {
+    modules(module {
+        single { BlobCache() }
+        single { BuildSeedCache() }
+        single { CgroupGuard() }
+        single { SystemSampler() }
+        single { LeanExecutor(get(), get()) }
+        single { WorkerWsClient(get(), get(), get(), get()) }
+        single { WorkerRuntime(get(), get(), get()) }
+    })
+}

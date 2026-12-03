@@ -1,0 +1,75 @@
+package dev.voirilyn.voirilean
+
+import at.favre.lib.crypto.bcrypt.BCrypt
+import com.auth0.jwt.JWT
+import com.auth0.jwt.algorithms.Algorithm
+import dev.voirilyn.voirilean.config.authConfig
+import dev.voirilyn.voirilean.dataClass.AuthUser
+import dev.voirilyn.voirilean.dataClass.UserId
+import dev.voirilyn.voirilean.database.Users
+import dev.voirilyn.voirilean.logger.VoirileanLogger
+import io.ktor.server.application.*
+import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
+import kotlinx.datetime.toJavaInstant
+import kotlinx.datetime.toKotlinInstant
+import org.koin.core.component.KoinComponent
+import org.koin.core.component.inject
+import java.util.Date
+import java.util.UUID
+import kotlin.time.Duration.Companion.days
+
+object JwtAuth : KoinComponent {
+    private val logger = VoirileanLogger.getLogger<JwtAuth>()
+    private val users: Users by inject()
+
+    private lateinit var secretKey: String
+    private lateinit var algorithm: Algorithm
+
+    fun Application.initJwtAuth() {
+        val key = environment.config.propertyOrNull("jwt.secret")?.getString()
+        if (key.isNullOrBlank() || key == "CHANGE_ME_TO_A_LONG_RANDOM_SECRET") {
+            logger.warning("jwt.secret is missing or default, generating ephemeral secret for this run")
+            secretKey = if (key.isNullOrBlank()) UUID.randomUUID().toString() else key
+        } else {
+            secretKey = key
+        }
+        algorithm = Algorithm.HMAC512(secretKey)
+    }
+
+    fun makeToken(userId: UserId): Pair<String, Instant> {
+        val now = Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
+        val expires = now + authConfig.tokenValidityDays.days
+        val token = JWT.create()
+            .withSubject("Authentication")
+            .withClaim("type", "VoirileanUser")
+            .withClaim("id", userId.value)
+            .withClaim("iatMs", now.toEpochMilliseconds())
+            .withIssuer("Voirilean")
+            .withIssuedAt(Date.from(now.toJavaInstant()))
+            .withExpiresAt(Date.from(expires.toJavaInstant()))
+            .sign(algorithm)
+        return token to expires
+    }
+
+    suspend fun verifyToken(token: String): AuthUser? {
+        val verifier = JWT.require(algorithm).withIssuer("Voirilean").build()
+        val decoded = runCatching { verifier.verify(token) }.getOrNull() ?: return null
+        if (decoded.getClaim("type").asString() != "VoirileanUser") return null
+        val userId = decoded.getClaim("id").asInt()?.let(::UserId) ?: return null
+        val user = users.findById(userId) ?: return null
+        if (user.disabled) return null
+        val issuedAtMs = decoded.getClaim("iatMs").asLong() ?: decoded.issuedAt?.time ?: return null
+        if (issuedAtMs < user.lastPasswordChange.toEpochMilliseconds()) return null
+        return user.toAuthUser()
+    }
+
+    private val hasher = BCrypt.with(BCrypt.Version.VERSION_2B)
+    private val verifier = BCrypt.verifyer(BCrypt.Version.VERSION_2B)
+
+    fun encryptPassword(password: String): String =
+        hasher.hashToString(12, password.toCharArray())
+
+    fun verifyPassword(password: String, hash: String): Boolean =
+        verifier.verify(password.toCharArray(), hash).verified
+}
