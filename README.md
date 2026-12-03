@@ -40,11 +40,11 @@ agent 在请求头携带 `X-User-UUID`，用领取任务时取得的会话 ID �
 
 后端使用 JDK 17。在 `backend/` 执行 `./gradlew buildFatJar`，产物位于 `build/libs/voirilean.jar`。前端在 `frontend/` 执行 `bun install --frozen-lockfile` 和 `bun run build`，将生成的 `dist/` 设为中央的 `frontendDir`。
 
-在中央机器和每台执行节点分别指定持久工作目录。下列命令首次运行时，会从包内模板生成工作目录下的 `config.yaml`，在 `configs/` 下写出相应模式的分类文件，然后退出供填写。请按部署位置替换 JAR 和目录。[首启模板](backend/src/main/resources/default_config.yaml)
+在中央机器和每台执行节点分别指定持久工作目录，并**显式指定首位置启动模式 `center` 或 `worker`**（未填写或填写无效模式会打印用法提示并退出 `exit 1`）。下列命令首次运行时，会从包内模板生成工作目录下的 `config.yaml`，在 `configs/` 下写出相应模式的分类文件，然后退出供填写。请按部署位置替换 JAR 和目录。[首启模板](backend/src/main/resources/default_config.yaml)
 
 ```sh
-java -jar voirilean.jar --mode central --work-dir ./central
-java -jar voirilean.jar --mode worker --work-dir ./worker
+java -jar voirilean.jar center --work-dir ./central
+java -jar voirilean.jar worker --work-dir ./worker
 ```
 
 - **中央**的 `config.yaml` 配置 Ktor 监听地址和端口，以及 `database.sql` 下的 `url`、`user`、`password`、`driver`、`lazyInit` 和 `poolSize`。`configs/system.yml` 配置数据目录、静态目录和写入个人 ZIP 的公共 HTTPS 地址。`configs/auth.yml` 配置邀请码、JWT 密钥、工作凭据摘要密钥和 AES-256 密钥组。会话、排队、文件读写限额分别在 `configs/sessions.yml`、`configs/jobs.yml`、`configs/files.yml`。
@@ -54,7 +54,7 @@ java -jar voirilean.jar --mode worker --work-dir ./worker
 填好配置并准备好 PostgreSQL 数据库后，再次运行中央命令。中央会在恢复作业与开放 API 前，通过 Exposed 初始化八张表。若要先单独建表，可在中央命令追加 `--migrate`。首次创建管理员时设置环境变量 `VOIRILEAN_ADMIN_PASSWORD`，在停服窗口运行下列命令。中央服务和这两项维护命令使用同一数据目录的实例锁。节点填好自己的配置后再次运行节点命令即可连接中央。
 
 ```sh
-java -jar voirilean.jar --mode central --work-dir ./central --bootstrap-admin USERNAME
+java -jar voirilean.jar center --work-dir ./central --bootstrap-admin USERNAME
 ```
 
 部署节点时，用 [create-runtime-lock.sh](backend/tools/create-runtime-lock.sh) 将受信工具链、封存依赖、项目配置及审计策略写入清单。中央读 `dataDir/runtime.lock`，节点读 `runtime.yml` 里的 `toolchainFile`，两份文件的字节必须一致。节点物主可在面板调整本节点的槽数，管理员分配诊断或正式验收角色。正式验收只复用与本次完整输入树相符的已验证构建种子，并对本次构建产生的全部项目模块进行独立审计。

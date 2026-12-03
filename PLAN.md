@@ -52,7 +52,7 @@ flowchart LR
         Agent["AI Agent + 个人工作区 ZIP\n(AGENTS.md + voirilean.py + credentials.json)"]
     end
 
-    subgraph Central["中央服务器 (voirilean.jar -mode=central)"]
+    subgraph Central["中央服务器 (voirilean.jar center)"]
         KtorHTTP["Ktor Netty\n/api/** · /work/** · /"]
         KtorWS["Ktor WebSocket Hub\n/ws/worker"]
         SourceStore["SourceStore & Workspaces\n(dataDir/source-store, mainline, workspaces)"]
@@ -61,7 +61,7 @@ flowchart LR
 
     PG[("PostgreSQL\nusers · cards · sessions\ndiagnostics · acceptances\nworker_nodes · revisions · campaigns")]
 
-    subgraph Workers["从属执行节点群 (voirilean.jar -mode=worker)"]
+    subgraph Workers["从属执行节点群 (voirilean.jar worker)"]
         W1["Worker A (诊断节点)\n多槽位 · 暖缓存 · cgroup v2"]
         W2["Worker B (正式验收节点)\nVerified Seed · 全量构建 + 公理审计"]
     end
@@ -132,26 +132,26 @@ frontend/dist/
 
 ### 3.1 命令行参数
 
-单 JAR 支持两种启动模式，同时兼容参考项目的 `-key=value` 与 POSIX 风格 `--key value`：
+单 JAR 支持两种启动模式，必须在首位置参数显式传入 `center` 或 `worker`（未传或传错则打印用法并退出 `exit 1`），其余参数同时兼容 `-key=value`、`-key value` 与 POSIX `--key value`：
 
 ```sh
-# 中央服务器模式（默认）
-java -jar voirilean.jar -mode=central -workDir=./central -dataDir=./central/data -debug=false
+# 中央服务器模式
+java -jar voirilean.jar center -workDir=./central -dataDir=./central/data -debug=false
 
 # 从属服务器模式
-java -jar voirilean.jar -mode=worker -workDir=./worker -dataDir=./worker/data
+java -jar voirilean.jar worker -workDir=./worker -dataDir=./worker/data
 
 # 仅执行建表/迁移检查后退出（中央模式）
-java -jar voirilean.jar -mode=central -workDir=./central -migrate=true
+java -jar voirilean.jar center -workDir=./central -migrate=true
 
 # 首次引导创建管理员账号（密码从环境变量 VOIRILEAN_ADMIN_PASSWORD 读取）
 VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
-  java -jar voirilean.jar -mode=central -workDir=./central -bootstrapAdmin=admin
+  java -jar voirilean.jar center -workDir=./central -bootstrapAdmin=admin
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `-mode` / `--mode` | `central` | 运行模式：`central` 或 `worker` |
+| 位置参数 `<center\|worker>` | **必填** | 运行模式：`center`（中央）或 `worker`（从属）；缺失或非法则报错退出 `exit 1` |
 | `-workDir` / `--work-dir` | `.` | 工作目录，存放 `config.yaml`、`configs/`、`logs/` |
 | `-dataDir` / `--data-dir` | `<workDir>/data` | 数据目录（中央存源码与工作区，从属存 Blob 缓存、暖构建种子与作业目录） |
 | `-config` / `--config` | `<workDir>/config.yaml` | 仅中央模式使用的 Ktor 与 PostgreSQL 主配置文件 |
@@ -438,7 +438,7 @@ backend/
 
 ### 4.2 关键包职责补充说明
 
-- **`dev.voirilyn.voirilean` 根包**：与 `SubQuiz` 同构。`Voirilean.kt` 解析命令行并分流：`-mode=central` 合并 YAML 后启动 Netty `EngineMain` -> `Application.init()`；`-mode=worker` 直接启动 `WorkerRuntime.start()`（不加载 `SqlDatabase`、不监听 HTTP 端口）。
+- **`dev.voirilyn.voirilean` 根包**：与 `SubQuiz` 同构。`Voirilean.kt` 解析命令行并分流：`center` 合并 YAML 后启动 Netty `EngineMain` -> `Application.init()`；`worker` 直接启动 `WorkerRuntime.start()`（不加载 `SqlDatabase`、不监听 HTTP 端口）；未指定模式或参数非法则报错并退出（`exit 1`）。
 - **`config/`**：沿用 `ConfigLoader` 弱/强注册表与 `reload()` 机制，修改 `configs/auth.yml`（例如开关邀请码、更换邀请码）或 `configs/sessions.yml` 可在控制台执行 `config reload` 热生效，无需重启。
 - **`source/` 与 `jobs/`**：通过 `Locks<String>` 细粒度锁隔离并发操作：
   - `sessionLocks`（按 `sessionId`）：串行化同一会话的读写、刷新、诊断提交、验收提交与放弃/超时销毁。
@@ -1365,8 +1365,8 @@ stateDiagram-v2
 
 | Method & Path | 认证 | 说明 | Response `data` 结构 |
 | --- | --- | --- | --- |
-| `GET /api/snapshot?view=overview\|full` | 依 `publicDashboardRead`（支持 `ETag` / `If-None-Match -> 304`） | 面板全量/精简进度快照（路线里程碑、任务依赖图、Lean 模块摘要、活跃与历史会话、当前攻坚 `campaign`） | 兼容原 `Snapshot` 类型（`version`, `fingerprint`, `generatedAt`, `project`, `consistency`, `stats`, `nodes`, `edges`, `modules`, `sessions`, `events`, `warnings`, `campaign`） |
-| `GET /api/task?id={cardId}` | 同上 | 获取单个任务的完整 `ProgressNode`（含完整 `review`） | `{ "revision": "...", "node": ProgressNode }` |
+| `GET /api/snapshot?view=overview\|full` | 依 `publicDashboardRead`（支持 `ETag` / `If-None-Match -> 304`） | 面板全量/精简进度快照（路线里程碑、任务依赖图、`ProgressNode.cardKind` 卡片类型、Lean 模块摘要、活跃与历史会话、当前攻坚 `campaign`） | 兼容原 `Snapshot` 类型（`version`, `fingerprint`, `generatedAt`, `project`, `consistency`, `stats`, `nodes`, `edges`, `modules`, `sessions`, `events`, `warnings`, `campaign`） |
+| `GET /api/task?id={cardId}` | 同上 | 获取单个任务的完整 `ProgressNode`（含 `cardKind` 与完整 `review`） | `{ "revision": "...", "node": ProgressNode }` |
 | `GET /api/module?id={moduleId}` | 同上（支持 `ETag`） | 获取单个 Lean 模块的全部声明签名列表 | `LeanModule` |
 | `GET /api/module-search?q={query}` | 同上 | 在所有主线 Lean 声明名称与签名中搜索 | `{ "revision": "...", "query": "...", "ids": [...] }` |
 | `GET /api/document?path={relPath}&line={n}` | 同上（支持 `ETag`） | 只读阅读主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件 | `{ "path", "kind", "content", "line", "totalLines", "fingerprint" }` |
@@ -1764,7 +1764,7 @@ stateDiagram-v2
 
 ### 8.1 保留与移除清单
 - **直接复用**：`client/DashboardPages.tsx`、`client/dashboard-pages.css`、`client/QueueMetrics.tsx`、`client/PerformanceDetails.tsx`、`client/performance-details.css`、`client/GraphView.tsx`、`client/graph-layout.ts`、`client/graph-layout.worker.ts`、`client/DocumentViewer.tsx`、`client/math.ts`、`client/TaskHolders.tsx`、`client/Leaderboard.tsx`、`client/OperationsPanel.tsx`、`client/scope.ts`、全部 `.css` 样式与 `build.ts` / `index.html`。
-- **移除与接口对齐**：移除原 Bun 服务端 `server/index.ts`、`server/indexer.ts`、`server/lean-index.ts`、`start.ts`；将 `server/schema.ts` 移至 `client/schema.ts`；移除 DQ 专用的阿里云积分校正与隧道流量静态 JSON 请求，将监控、榜单、队列观测与性能分析统一改接 Kotlin 中央 `/api/monitor`、`/api/leaderboard`、`/api/queue-observations`、`/api/queue-performance` 并通过 `apiFetch` 解包 `Response<T>.data`。
+- **移除与接口对齐**：移除原 Bun 服务端 `server/index.ts`、`server/indexer.ts`、`server/lean-index.ts`、`start.ts`；将 `server/schema.ts` 移至 `client/schema.ts` 并补充 `ProgressNode.cardKind`；`client/scope.ts` 的 `deliveryKind()` 优先依据卡片实际 `cardKind`（`PROOF`/`MATH` -> 数学、`DESIGN` -> 设计、`MAINTENANCE` -> 维护）分类，去除硬编码 `DeformationQuantization/` 路径限制；移除 DQ 专用的阿里云积分校正与隧道流量静态 JSON 请求，将监控、榜单、队列观测与性能分析统一改接 Kotlin 中央 `/api/monitor`、`/api/leaderboard`、`/api/queue-observations`、`/api/queue-performance` 并通过 `apiFetch` 解包 `Response<T>.data`。
 - **监控页整合**：原 `monitor/monitor.js` 改接 `GET /api/monitor?range=...` 并解包 `Response<T>.data`，移除阿里云积分手动校正表单。
 
 ### 8.2 新增的最小适配文件（仅 5 个文件）
@@ -1783,7 +1783,7 @@ frontend/client/
 - `App.tsx` 与 `DashboardPages.tsx` 做轻量接线：
   1. 顶栏右侧增加“登录 / 注册”、当前用户名、`下载工作区` 与退出登录按钮；
   2. 保留新版 5 个观测页面入口（无当前攻坚目标时不渲染「攻坚」范围切换按钮），并在侧栏导航按权限增加“计算节点”（登录后可见）与“系统管理”（仅 `ADMIN` 可见）共 7 个视图；
-  3. 品牌文案改为 `Voirilean / 协作观测台`，`OperationsPanel.tsx` 中原 SSH 模式切换提示替换为“管理计算节点与槽位”入口；
+  3. 品牌文案改为 `Voirilean / 协作观测台`，`OperationsPanel.tsx` 中原 SSH 模式切换提示替换为“管理计算节点与槽位”入口；侧栏底部“项目说明”外链至 `https://github.com/CyanTachyon/Voirilean`，并移除遗留的 `docs/TASK_POOL.md`、`docs/PROJECT_PLAN.md`、`docs/ROADMAP.md` 与 `docs/STATUS.md` 硬编码按钮（“攻坚计划”仅在存在 `campaign.document` 时展示）；
   4. `styles.css` 为 `AuthModal`、`WorkspaceModal`、`WorkerManager` 与 `AdminPanel` 提供完整 `.vl-*` 作用域深色主题样式，并将两个弹窗挂载在 `.app` 外层且支持点击遮罩与 `Esc` 关闭，保证在包含 `operations-viewport` 在内的全部 7 个视图中浮层居中和表单交互正常。
 
 ---
@@ -1850,7 +1850,7 @@ Voirilean/test/
 | 用例组 | 覆盖子系统 | 验证点与通过判据 |
 | --- | --- | --- |
 | **UnitChecks** | `SourceChecks`、`MergeEngine`、`FileUtils`、`BlobBinaryCodec` | 通过 `java -cp backend/build/libs/voirilean.jar test/scripts/UnitChecks.java` 验证：嵌套块注释 `/- /- ... -/ -/`、行注释与字符串掩码正确屏蔽伪禁用词并捕获真实 `sorry`/`axiom`、未闭合注释抛出异常、未引用模块报错；`MergeEngine` 独立路径合并成功、同文件不同改法精准报 `Conflict`、同内容不冲突、`scratch/` 被正确忽略；`normalizeRelativePath` 拒绝 `..`、绝对路径、反斜杠、`NUL`；`BlobBinaryCodec` 分片封包往返字节全等。 |
-| **T1** | 双模式配置、数据库迁移与首启 | 非 Java 17 环境启动直接报错并退出（`exit 1`）；首次运行 `-mode=central` 与 `-mode=worker` 均自动生成 `config.yaml` / `configs/*.yml` 后退出；修改配置后执行 `-migrate=true` 验证创建全部 8 张表及 `ux_sessions_active_card` 部分唯一索引；`-bootstrapAdmin=admin` 创建管理员；正式启动中央后 `data/source-store/current.json` 初始化出 `Revision #1` 并包含全部主线文件。 |
+| **T1** | 双模式配置、数据库迁移与首启 | 非 Java 17 环境及缺失/非法位置模式（必须传入 `center` 或 `worker`）启动均直接报错并退出（`exit 1` 且不生成目录/配置）；首次运行 `center` 与 `worker` 均自动生成 `config.yaml` / `configs/*.yml` 后退出；修改配置后执行 `-migrate=true` 验证创建全部 8 张表及 `ux_sessions_active_card` 部分唯一索引；`-bootstrapAdmin=admin` 创建管理员；正式启动中央后 `data/source-store/current.json` 初始化出 `Revision #1` 并包含全部主线文件。 |
 | **T2** | 认证、邀请码、JWT 失效与工作区 ZIP | `GET /api/auth/config` 正确反映开关状态；开启 `inviteCodeEnabled=true` 时错误邀请码返回 `403`（`subStatus=2004`）、正确邀请码注册成功；关闭邀请码并控制台/配置文件重载后免邀请码注册 `bob` 成功；登录返回 JWT；`POST /api/user/password` 改密后旧 JWT 立即返回 `401`；`POST /api/user/uuid/reset` 后旧 `workUuid` 调用 `/work/**` 返回 `401`、新 `workUuid` 正常；`GET /api/user/workspace.zip` 下载后检查压缩包内 `.voirilean/credentials.json` 已精准注入当前用户 `userUuid` 与 `serverUrl`。 |
 | **T3** | 管理员 RBAC、任务卡与管控操作 | 普通用户访问 `/api/admin/**` 全部返回 `403`；管理员创建攻坚 `Campaign`（含 `GET/POST/PUT/DELETE /api/admin/campaigns` 查询、更新与删除验证）与任务卡 `C01`、`C02`（就绪）、`C03`（依赖 `C01` 自动标为 `BLOCKED`）；将 `lean-toolchain` 设为 `ownedPaths` 被拒绝（`400`）；尝试降级/禁用唯一管理员被拒绝（`409`）；验证 `force_close` 与 `jobs/{cat}/{id}/cancel` 能强制清理测试会话及挂起作业。 |
 | **T4** | 零改解压 `vl.sh` CLI 与 13 个 `/work/**` 接口及超时清理 | 将下载的 `workspace.zip` 解压至 `test/downloaded-workspace/`，不改任何文件直接执行 `./scripts/vl.sh cards --ready`、`vl.sh card C01`、`vl.sh start C01`；覆盖全部 13 个 `/work/**` 接口：`ls`、`read`（行切片与 `totalLines`）、`write`（及 `expectedSha256` 乐观锁冲突 `409`）、`replace`（含 `replaceAll`）、`delete`、越权修改 `C02` 路径或 `lean-toolchain` 返回 `403`（`subStatus=2003`）、`..` 路径遍历拦截 `400`、`scratch/notes.md` 允许读写、`heartbeat` 续期与 `status`；验证短超时（配 `inactivityTimeoutSeconds=6`、`sweepIntervalSeconds=5`）自动将不活跃会话置 `TIMED_OUT` 并物理删除 `workspaces/<id>`；验证 `giveup` 立即释放卡片并清理工作区。 |
