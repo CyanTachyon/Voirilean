@@ -1,4 +1,5 @@
 export type NodeStatus = "completed" | "active" | "ready" | "blocked" | "planned" | "partial" | "design" | "error";
+export type CardKind = "PROOF" | "MATH" | "DESIGN" | "MAINTENANCE";
 
 export interface LeanDeclaration {
   name: string;
@@ -27,6 +28,7 @@ export interface ProgressNode {
   id: string;
   title: string;
   kind: "task" | "milestone";
+  cardKind?: CardKind;
   group: string;
   status: NodeStatus;
   dependsOn: string[];

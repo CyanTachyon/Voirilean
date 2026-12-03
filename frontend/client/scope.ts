@@ -8,9 +8,12 @@ export type DeliveryKind = "mathematics" | "design" | "maintenance" | "unclassif
 export const isIntegrated = (task: ProgressNode) => task.evidence.includes("任务登记表已集成");
 
 export function deliveryKind(task: ProgressNode): DeliveryKind {
+  if (task.cardKind === "PROOF" || task.cardKind === "MATH") return "mathematics";
+  if (task.cardKind === "DESIGN") return "design";
+  if (task.cardKind === "MAINTENANCE") return "maintenance";
   if (task.id.startsWith("P00")) return "maintenance";
   if (task.evidence.includes("设计或基础设施交付；不计数学证明")) return "design";
-  if (task.paths.some(path => /^DeformationQuantization\/.*\.lean$/.test(path))) return "mathematics";
+  if (task.paths.some(path => /\.lean$/.test(path))) return "mathematics";
   return "unclassified";
 }
 

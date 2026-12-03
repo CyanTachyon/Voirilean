@@ -104,6 +104,7 @@ class PanelSnapshotService(
                 id = card.id.value,
                 title = card.title,
                 kind = "task",
+                cardKind = card.kind,
                 group = card.groupCode,
                 status = mappedStatus,
                 dependsOn = card.dependsOn,

@@ -48,6 +48,7 @@ data class ProgressNode(
     val id: String,
     val title: String,
     val kind: String,
+    val cardKind: CardKind? = null,
     val group: String,
     val status: String,
     val dependsOn: List<String>,
