@@ -1,0 +1,155 @@
+package dev.voirilyn.voirilean.database
+
+import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.utils.single
+import dev.voirilyn.voirilean.database.utils.singleOrNull
+import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
+import org.jetbrains.exposed.dao.id.IdTable
+import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
+import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+
+class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
+    object SessionTable : IdTable<SessionId>("sessions") {
+        override val id = sessionId("id").entityId()
+        val cardId = cardId("card_id").references(Cards.CardTable.id).index()
+        val userId = userId("user_id").references(Users.UserTable.id).index()
+        val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE).index()
+        val baseRevisionId = revisionId("base_revision_id")
+        val publishedRevisionId = revisionId("published_revision_id").nullable()
+        val workspacePath = varchar("workspace_path", 256).nullable()
+        val lastActivityAt = timestamp("last_activity_at").defaultExpression(CurrentTimestamp)
+        val expiresAt = timestamp("expires_at").index()
+        val failureReason = text("failure_reason").nullable()
+        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
+        val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
+        val finishedAt = timestamp("finished_at").nullable()
+        override val primaryKey = PrimaryKey(id)
+    }
+
+    override fun Transaction.init() {
+        exec(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_sessions_active_card
+            ON sessions (card_id)
+            WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED', 'CONFLICT')
+            """.trimIndent()
+        )
+    }
+
+    private fun deserialize(row: ResultRow) = SessionRecord(
+        id = row[SessionTable.id].value,
+        cardId = row[SessionTable.cardId],
+        userId = row[SessionTable.userId],
+        state = row[SessionTable.state],
+        baseRevisionId = row[SessionTable.baseRevisionId],
+        publishedRevisionId = row[SessionTable.publishedRevisionId],
+        workspacePath = row[SessionTable.workspacePath],
+        lastActivityAt = row[SessionTable.lastActivityAt],
+        expiresAt = row[SessionTable.expiresAt],
+        failureReason = row[SessionTable.failureReason],
+        createdAt = row[SessionTable.createdAt],
+        updatedAt = row[SessionTable.updatedAt],
+        finishedAt = row[SessionTable.finishedAt],
+    )
+
+    private val activeStates = listOf(
+        SessionState.ACTIVE,
+        SessionState.REVIEW,
+        SessionState.VALIDATION_FAILED,
+        SessionState.CONFLICT,
+    )
+
+    suspend fun createSession(
+        id: SessionId,
+        cardId: CardId,
+        userId: UserId,
+        baseRevisionId: RevisionId,
+        workspacePath: String,
+        expiresAt: Instant,
+    ): SessionRecord = query {
+        val now = Clock.System.now()
+        insert {
+            it[table.id] = id
+            it[table.cardId] = cardId
+            it[table.userId] = userId
+            it[table.state] = SessionState.ACTIVE
+            it[table.baseRevisionId] = baseRevisionId
+            it[table.workspacePath] = workspacePath
+            it[table.lastActivityAt] = now
+            it[table.expiresAt] = expiresAt
+            it[table.createdAt] = now
+            it[table.updatedAt] = now
+        }
+        selectAll().where { table.id eq id }.single().let(::deserialize)
+    }
+
+    suspend fun findById(id: SessionId): SessionRecord? = query {
+        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun listActive(): List<SessionRecord> = query {
+        selectAll().where { table.state inList activeStates }.map(::deserialize)
+    }
+
+    suspend fun listAll(limit: Int = 500): List<SessionRecord> = query {
+        selectAll().orderBy(table.createdAt to SortOrder.DESC).limit(limit).map(::deserialize)
+    }
+
+    suspend fun countActiveByUser(userId: UserId): Int = query {
+        selectAll().where { (table.userId eq userId) and (table.state inList activeStates) }.count().toInt()
+    }
+
+    suspend fun countActiveGlobal(): Int = query {
+        selectAll().where { table.state inList activeStates }.count().toInt()
+    }
+
+    suspend fun findActiveByCard(cardId: CardId): SessionRecord? = query {
+        selectAll().where { (table.cardId eq cardId) and (table.state inList activeStates) }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun touchActivity(id: SessionId, expiresAt: Instant): Instant = query {
+        val now = Clock.System.now()
+        update({ table.id eq id }) {
+            it[table.lastActivityAt] = now
+            it[table.expiresAt] = expiresAt
+            it[table.updatedAt] = now
+        }
+        now
+    }
+
+    suspend fun updateState(
+        id: SessionId,
+        state: SessionState,
+        failureReason: String? = null,
+        publishedRevisionId: RevisionId? = null,
+        clearWorkspace: Boolean = false,
+        finished: Boolean = false,
+    ): SessionRecord? = query {
+        val now = Clock.System.now()
+        update({ table.id eq id }) {
+            it[table.state] = state
+            it[table.failureReason] = failureReason
+            if (publishedRevisionId != null) it[table.publishedRevisionId] = publishedRevisionId
+            if (clearWorkspace) it[table.workspacePath] = null
+            if (finished) it[table.finishedAt] = now
+            it[table.updatedAt] = now
+        }
+        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun updateBaseRevision(id: SessionId, newBase: RevisionId): Boolean = query {
+        update({ table.id eq id }) {
+            it[table.baseRevisionId] = newBase
+            it[table.state] = SessionState.ACTIVE
+            it[table.failureReason] = null
+            it[table.updatedAt] = Clock.System.now()
+        } > 0
+    }
+
+    suspend fun findExpiredSessions(now: Instant): List<SessionRecord> = query {
+        val expirableStates = listOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED, SessionState.CONFLICT)
+        selectAll().where { (table.state inList expirableStates) and (table.expiresAt less now) }.map(::deserialize)
+    }
+}

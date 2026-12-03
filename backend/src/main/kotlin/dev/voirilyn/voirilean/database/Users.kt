@@ -1,0 +1,138 @@
+package dev.voirilyn.voirilean.database
+
+import dev.voirilyn.voirilean.JwtAuth
+import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.dataClass.Slice
+import dev.voirilyn.voirilean.database.utils.asSlice
+import dev.voirilyn.voirilean.database.utils.single
+import dev.voirilyn.voirilean.database.utils.singleOrNull
+import kotlinx.datetime.Clock
+import org.jetbrains.exposed.dao.id.IdTable
+import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
+import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import java.util.UUID
+
+class Users : SqlDao<Users.UserTable>(UserTable) {
+    object UserTable : IdTable<UserId>("users") {
+        override val id = userId("id").autoIncrement().entityId()
+        val username = varchar("username", 64).uniqueIndex()
+        val displayName = varchar("display_name", 128)
+        val email = varchar("email", 255).nullable().uniqueIndex()
+        val passwordHash = text("password_hash")
+        val permission = enumerationByName<Permission>("permission", 16).default(Permission.USER)
+        val workUuid = uuid("work_uuid").uniqueIndex()
+        val disabled = bool("disabled").default(false)
+        val lastPasswordChange = timestamp("last_password_change").defaultExpression(CurrentTimestamp)
+        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
+        val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
+        override val primaryKey = PrimaryKey(id)
+    }
+
+    private fun deserialize(row: ResultRow) = UserRecord(
+        id = row[UserTable.id].value,
+        username = row[UserTable.username],
+        displayName = row[UserTable.displayName],
+        email = row[UserTable.email],
+        passwordHash = row[UserTable.passwordHash],
+        permission = row[UserTable.permission],
+        workUuid = row[UserTable.workUuid].toString(),
+        disabled = row[UserTable.disabled],
+        lastPasswordChange = row[UserTable.lastPasswordChange],
+        createdAt = row[UserTable.createdAt],
+        updatedAt = row[UserTable.updatedAt],
+    )
+
+    suspend fun createUser(
+        username: String,
+        displayName: String,
+        email: String?,
+        password: String,
+        permission: Permission = Permission.USER,
+    ): UserRecord = query {
+        val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
+        val uuid = UUID.randomUUID()
+        val newId = insertAndGetId {
+            it[table.username] = username
+            it[table.displayName] = displayName
+            it[table.email] = email
+            it[table.passwordHash] = JwtAuth.encryptPassword(password)
+            it[table.permission] = permission
+            it[table.workUuid] = uuid
+            it[table.disabled] = false
+            it[table.lastPasswordChange] = now
+            it[table.createdAt] = now
+            it[table.updatedAt] = now
+        }.value
+        selectAll().where { table.id eq newId }.single().let(::deserialize)
+    }
+
+    suspend fun findById(id: UserId): UserRecord? = query {
+        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findByIds(ids: Collection<UserId>): Map<UserId, UserRecord> = query {
+        if (ids.isEmpty()) return@query emptyMap()
+        selectAll().where { table.id inList ids.toList() }.associate {
+            val rec = deserialize(it)
+            rec.id to rec
+        }
+    }
+
+    suspend fun findByUsername(username: String): UserRecord? = query {
+        selectAll().where { table.username eq username }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findByEmail(email: String): UserRecord? = query {
+        selectAll().where { table.email eq email }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findByWorkUuid(workUuid: String): UserRecord? = query {
+        val parsed = runCatching { UUID.fromString(workUuid) }.getOrNull() ?: return@query null
+        selectAll().where { table.workUuid eq parsed }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun changePassword(userId: UserId, newPassword: String): Boolean = query {
+        val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
+        update({ table.id eq userId }) {
+            it[table.passwordHash] = JwtAuth.encryptPassword(newPassword)
+            it[table.lastPasswordChange] = now
+            it[table.updatedAt] = now
+        } > 0
+    }
+
+    suspend fun resetWorkUuid(userId: UserId): String = query {
+        val uuid = UUID.randomUUID()
+        val now = Clock.System.now()
+        update({ table.id eq userId }) {
+            it[table.workUuid] = uuid
+            it[table.updatedAt] = now
+        }
+        uuid.toString()
+    }
+
+    suspend fun updatePermission(userId: UserId, permission: Permission): Boolean = query {
+        update({ table.id eq userId }) {
+            it[table.permission] = permission
+            it[table.updatedAt] = Clock.System.now()
+        } > 0
+    }
+
+    suspend fun updateUserAdmin(userId: UserId, permission: Permission?, disabled: Boolean?, displayName: String?): UserRecord? = query {
+        update({ table.id eq userId }) {
+            if (permission != null) it[table.permission] = permission
+            if (disabled != null) it[table.disabled] = disabled
+            if (displayName != null) it[table.displayName] = displayName
+            it[table.updatedAt] = Clock.System.now()
+        }
+        selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun countAdmins(): Long = query {
+        selectAll().where { (table.permission eq Permission.ADMIN) and (table.disabled eq false) }.count()
+    }
+
+    suspend fun listUsers(begin: Long, count: Int): Slice<UserRecord> = query {
+        selectAll().orderBy(table.id to SortOrder.ASC).asSlice(begin, count).map(::deserialize)
+    }
+}
