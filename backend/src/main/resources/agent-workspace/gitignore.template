@@ -1,0 +1,4 @@
+.voirilean/
+*.tmp
+*.log
+__pycache__/
