@@ -1,0 +1,51 @@
+# Voirilean Agent 开发与测试约定
+
+本文件定义在 `/Users/cyan/me/Projects/Voirilean` 仓库中开展任何研发、重构、配置与测试工作时必须遵守的工程协议。
+
+---
+
+## 1. 代码与 `PLAN.md` 强制同步原则
+
+**所有代码实现与 [PLAN.md](./PLAN.md) 设计文档必须严格保持同步与一致，不得出现“代码已改而 PLAN 未更新”或“PLAN 约定与代码实现不一致”的情况。**
+
+以下任意一项发生变更时，必须在同一轮提交/修改中同步更新 `PLAN.md` 对应章节：
+1. **目录与文件结构**：新增、删除、重命名或移动后端 Kotlin 文件、前端文件、工作区模板文件或工具脚本（同步更新 `PLAN.md` §1.3、§4.1、§8.2）。
+2. **配置项与命令行参数**：新增或修改 CLI 参数、`config.yaml` / `configs/*.yml` 的字段名、类型、默认值或路径解析规则（同步更新 `PLAN.md` §3）。
+3. **数据库 Schema 与状态机**：修改 Exposed 表字段、枚举值、索引、约束或状态流转逻辑（同步更新 `PLAN.md` §5）。
+4. **HTTP 与 WebSocket 协议**：修改路由路径、鉴权方式、请求/响应 JSON 字段、错误码或 WS 帧结构（同步更新 `PLAN.md` §6）。
+5. **核心子系统行为**：调整源码存储、三方合并、`LeanImportsGenerator`、`SourceChecks`、调度选点、缓存策略、cgroup 隔离或工作区 ZIP 模板行为（同步更新 `PLAN.md` §7）。
+6. **测试体系与验证矩阵**：新增、修改或废弃 `test/` 下的测试脚本、夹具结构、Docker Compose 服务或测试覆盖项（同步更新 `PLAN.md` §9）。
+
+> 修改 `PLAN.md` 中的约定或接口时，也必须同步审查并修改对应前后端代码，确保编译与测试验证通过。
+
+---
+
+## 2. 测试完全隔离原则（`test/` 目录）
+
+**所有测试资产、依赖运行时、数据库容器数据与临时产物必须严格局限在 `Voirilean/test/` 目录内部，严禁污染宿主机全局环境，且 `test/` 目录不得纳入 Git 版本控制（已写入 `.gitignore`）。**
+
+- **PostgreSQL 隔离**：
+  - 使用 `test/docker-compose.yml` 启动独立 `postgres:16-alpine` 容器；
+  - 数据卷必须使用本地绑定挂载 `./pgdata:/var/lib/postgresql/data`（即落在 `Voirilean/test/pgdata/`），**禁止使用 Docker 全局命名卷**；
+  - 端口绑定仅暴露 `127.0.0.1:15432:5432`，避免与宿主机本机 PostgreSQL 冲突。
+- **Lean 工具链隔离**：
+  - 所有测试所需的 `lean` / `lake` 工具链直接下载并解压至 `Voirilean/test/toolchain/`；
+  - 调用或配置 Worker 执行测试时，必须显式清除/覆盖 `ELAN_HOME` 并使用 `test/toolchain/<release>/bin` 下的绝对路径，**禁止修改或依赖用户全局 `~/.elan`、`~/.lake` 或全局 `PATH` 中的工具链**。
+- **服务与工作区运行态隔离**：
+  - 测试用样本 Lean 工程（`test/sample-lean-project/`）、中央目录（`test/central/`）、各从属节点目录（`test/worker-*`）、下载解压的工作区（`test/downloaded-workspace/`）、测试脚本（`test/scripts/`）及日志/报告（`test/logs/`）全部放在 `test/` 下；
+  - 测试脚本应具备完整的 `teardown` 能力，在测试结束后清理测试启动的中央/从属 JVM 进程与 Docker Compose 容器。
+
+---
+
+## 3. 代码与构建约定
+
+1. **后端（`backend/`）**：
+   - 统一包名为 `dev.voirilyn.voirilean`；**禁止引入 Swagger / OpenAPI 依赖与代码**。
+   - 测试与夹具不放入 `backend/src/test/`（避免将测试产物混入主源码工程），全部收敛至 `Voirilean/test/`。
+   - 构建命令：`cd backend && ./gradlew compileKotlin buildFatJar -x test`，产物为 `backend/build/libs/voirilean.jar`。
+2. **前端（`frontend/`）**：
+   - 使用 Bun 管理与构建：`cd frontend && bun install --frozen-lockfile && bun run typecheck && bun run build`，产物为 `frontend/dist/`。
+3. **形式化证明与验收边界**：
+   - 正式源码及测试模块严禁包含 `sorry`、`admit`、未授权 `axiom`、`native_decide`、`implemented_by`、`unsafe`。
+   - 验收节点必须先通过词法/可达性预检，再执行不带 `--old` 的完整 `lake build` 与显式全项目公理审计（`AxiomAudit.lean`），且声明审计数必须大于 0。
+   - `scratch/` 目录仅用于协作者草稿实验，不参与正式验收差异、三方合并或主线发布。

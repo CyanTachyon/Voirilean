@@ -1,0 +1,6 @@
+# Repository Instructions
+
+请先完整阅读并严格遵守 [AGENT.md](./AGENT.md) 与 [PLAN.md](./PLAN.md)：
+
+1. **代码与 `PLAN.md` 同步**：任何代码、配置、数据库、接口、前端或测试设计改动，都必须同步更新 `PLAN.md`，始终保持两者完全一致。
+2. **测试完全隔离在 `test/`**：所有测试脚本、Docker Compose、PostgreSQL 数据（`./pgdata`）、独立下载的 Lean 工具链（`./toolchain`）、临时工作目录与日志必须全部保存在 `Voirilean/test/` 内（已被 `.gitignore` 忽略），禁止污染宿主机环境（如 `~/.elan`、全局 DB、全局 Docker 卷）。

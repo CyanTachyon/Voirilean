@@ -1,0 +1,11 @@
+test/
+backend/.gradle/
+backend/build/
+frontend/node_modules/
+frontend/dist/
+*.jar
+!backend/gradle/wrapper/gradle-wrapper.jar
+.DS_Store
+.idea/
+*.log
+*.tmp
