@@ -1,0 +1,25 @@
+package dev.voirilyn.voirilean.route
+
+import dev.voirilyn.voirilean.dashboard.OperationsService
+import dev.voirilyn.voirilean.database.WorkerNodes
+import dev.voirilyn.voirilean.dispatch.TelemetryStore
+import dev.voirilyn.voirilean.dispatch.WorkerRegistry
+import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.utils.HttpStatus
+import dev.voirilyn.voirilean.utils.getKoin
+import io.ktor.server.auth.*
+import io.ktor.server.routing.*
+
+fun Route.monitorRoutes() = authenticate("auth-jwt", optional = true) {
+    val telemetryStore = getKoin().get<TelemetryStore>()
+    val workerNodes = getKoin().get<WorkerNodes>()
+    val workerRegistry = getKoin().get<WorkerRegistry>()
+    val operationsService = getKoin().get<OperationsService>()
+
+    get("api/monitor") {
+        val range = call.request.queryParameters["range"] ?: "1h"
+        val ops = operationsService.getOperationsSnapshot()
+        val snap = telemetryStore.buildMonitorSnapshot(range, workerNodes, workerRegistry, ops)
+        finishCall(HttpStatus.OK, snap)
+    }
+}

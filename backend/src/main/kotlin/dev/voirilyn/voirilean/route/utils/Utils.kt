@@ -1,0 +1,39 @@
+@file:Suppress("unused", "NOTHING_TO_INLINE")
+
+package dev.voirilyn.voirilean.route.utils
+
+import dev.voirilyn.voirilean.dataClass.AuthUser
+import dev.voirilyn.voirilean.plugin.authentication.AgentPrincipal
+import dev.voirilyn.voirilean.utils.HttpStatus
+import io.ktor.server.application.*
+import io.ktor.server.auth.*
+import io.ktor.server.plugins.origin
+
+inline fun ApplicationCall.getPage(defaultCount: Int = 20, maxCount: Int = 100): Pair<Long, Int> {
+    val begin = request.queryParameters["begin"]?.toLongOrNull() ?: 0L
+    val count = request.queryParameters["count"]?.toIntOrNull() ?: defaultCount
+    if (begin < 0 || count < 1 || count > maxCount) {
+        finishCall(HttpStatus.BadRequest.subStatus("begin 必须 >= 0 且 count 必须在 1..$maxCount 之间"))
+    }
+    return begin to count
+}
+
+@JvmName("getLoginUserOrNull")
+inline fun ApplicationCall.getLoginUser(): AuthUser? = this.principal<AuthUser>()
+
+val ApplicationCall.loginUser: AuthUser
+    inline get() = getLoginUser() ?: finishCall(HttpStatus.Unauthorized)
+
+val ApplicationCall.agentUser: AuthUser
+    inline get() = this.principal<AgentPrincipal>()?.user ?: finishCall(HttpStatus.InvalidUserUuid)
+
+inline fun ApplicationCall.requireAdmin(): AuthUser {
+    val user = loginUser
+    if (!user.permission.isAdmin()) finishCall(HttpStatus.AdminRequired)
+    return user
+}
+
+inline fun ApplicationCall.getRealIp(): String {
+    val xForwardedFor = request.headers["X-Forwarded-For"]
+    return if (xForwardedFor.isNullOrBlank()) request.origin.remoteHost else xForwardedFor
+}
