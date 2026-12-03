@@ -63,13 +63,22 @@ private data class CliOptions(
     val bootstrapAdmin: String?,
 )
 
+private const val CLI_USAGE =
+    "Usage:\n" +
+        "  java -jar voirilean.jar center [options...]\n" +
+        "  java -jar voirilean.jar worker [options...]"
+
 private fun parseCommandLineArgs(args: Array<String>): CliOptions {
     val argsMap = linkedMapOf<String, String>()
-    val extraArgs = mutableListOf<String>()
+    val positionalArgs = mutableListOf<String>()
     var i = 0
     while (i < args.size) {
         val arg = args[i]
         when {
+            arg == "-h" || arg == "--help" -> {
+                println(CLI_USAGE)
+                exitProcess(0)
+            }
             arg.startsWith("--") -> {
                 val eq = arg.indexOf('=')
                 if (eq != -1) {
@@ -89,17 +98,28 @@ private fun parseCommandLineArgs(args: Array<String>): CliOptions {
                 val eq = arg.indexOf('=')
                 argsMap[arg.take(eq)] = arg.drop(eq + 1)
             }
-            else -> extraArgs.add(arg)
+            arg.startsWith("-") -> {
+                val next = args.getOrNull(i + 1)
+                if (next != null && !next.startsWith("-")) {
+                    argsMap[arg] = next
+                    i++
+                } else {
+                    argsMap[arg] = "true"
+                }
+            }
+            else -> positionalArgs.add(arg)
         }
         i++
     }
 
-    val rawMode = argsMap["-mode"]?.lowercase() ?: "central"
+    val rawMode = positionalArgs.firstOrNull()?.lowercase()
+        ?: throw IllegalArgumentException("Missing server mode ('center' or 'worker').\n$CLI_USAGE")
     mode = when (rawMode) {
-        "central" -> ServerMode.CENTRAL
+        "center" -> ServerMode.CENTRAL
         "worker" -> ServerMode.WORKER
-        else -> error("Unknown mode '$rawMode', expected 'central' or 'worker'")
+        else -> throw IllegalArgumentException("Unknown server mode '$rawMode', expected 'center' or 'worker'.\n$CLI_USAGE")
     }
+    val extraArgs = positionalArgs.drop(1)
 
     val explicitConfig = argsMap["-config"]?.let { File(it) }
     workDir = (argsMap["-workDir"] ?: argsMap["-work-dir"])?.let { File(it) }
@@ -130,8 +150,8 @@ fun main(args: Array<String>) {
     }
 
     val options = runCatching { parseCommandLineArgs(args) }.getOrElse {
-        System.err.println("Argument error: ${it.message}")
-        return
+        System.err.println(it.message)
+        exitProcess(1)
     }
 
     Power.init()
