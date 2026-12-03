@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>服务器监控 · Kontsevich Observatory</title><link rel="stylesheet" href="/monitor/monitor.css"><script src="/monitor/monitor.js" defer></script></head>
+<body>
+<header class="topbar"><a class="brand" href="/"><span class="mark">K</span><span>Kontsevich <small>OBSERVATORY</small></span></a><a href="/" class="back">项目看板 ↗</a><span class="private">● 密码保护</span></header>
+<main>
+<div class="heading"><div><div class="eyebrow">INFRASTRUCTURE / 计算资源</div><h1>服务器监控</h1><p>每台服务器的实时负载与历史趋势，尽在一处。</p></div><div class="update"><span id="live" class="live">正在连接</span><span id="updated">每 15 秒自动更新</span></div></div>
+<section id="operations" class="operations" aria-label="调度模式与任务"></section>
+<div id="notice" role="status" class="notice" hidden></div>
+<div class="fleet-heading"><h2>计算集群 <span id="fleet-count">—</span></h2><span id="fleet-summary">正在读取服务器配置…</span></div>
+<div id="fleet" class="fleet" aria-label="选择服务器"></div>
+<section class="detail">
+<div class="detail-heading"><div><div class="eyebrow">RESOURCE OVERVIEW</div><h2 id="selected-name">资源概览</h2><div id="selected-meta" class="muted"></div></div><div class="toolbar"><div class="ranges" role="group" aria-label="历史时间范围"><button data-range="1h" aria-pressed="true">1 小时</button><button data-range="5h" aria-pressed="false">5 小时</button><button data-range="1d" aria-pressed="false">1 天</button><button data-range="3d" aria-pressed="false">3 天</button></div><button id="refresh" class="refresh" aria-label="立即刷新">↻</button></div></div>
+<div id="metrics" class="metrics"></div>
+<div id="charts" class="charts"></div>
+<section id="node-jobs" class="operations" aria-label="当前服务器关联任务"></section>
+</section>
+<section id="source-tasks" class="operations" aria-label="未分配执行节点的源码任务"></section>
+<footer><span>只读采集（积分可手动校正）· 历史保留 4 天 · 15 秒采样</span><span>CPU / 内存为系统视角 · 磁盘为计算目录所在文件系统</span></footer>
+</main></body></html>

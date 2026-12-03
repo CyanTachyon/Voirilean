@@ -1,0 +1,129 @@
+export type NodeStatus = "completed" | "active" | "ready" | "blocked" | "planned" | "partial" | "design" | "error";
+
+export interface LeanDeclaration {
+  name: string;
+  shortName: string;
+  kind: string;
+  signature: string;
+  line: number;
+  endLine: number;
+  private: boolean;
+  docstring?: string;
+  context?: string[];
+}
+
+export interface LeanModule {
+  id: string;
+  path: string;
+  imports: string[];
+  declarations: LeanDeclaration[];
+  taskIds: string[];
+  sourceFingerprint?: string;
+  declarationCount?: number;
+  declarationIndex?: { name: string; line: number }[];
+}
+
+export interface ProgressNode {
+  id: string;
+  title: string;
+  kind: "task" | "milestone";
+  group: string;
+  status: NodeStatus;
+  dependsOn: string[];
+  paths: string[];
+  card?: string;
+  notes: string[];
+  review?: string;
+  resultPath?: string;
+  validation?: { exitCode: number | null; checkedAt?: string; command: string[] };
+  scope: string;
+  modules: string[];
+  sessionIds: string[];
+  children: string[];
+  evidence: string[];
+  priority?: number;
+  campaign?: string;
+}
+
+export interface SessionSummary {
+  id: string;
+  task: string;
+  title: string;
+  state: string;
+  platform: string;
+  author?: { name: string; email: string };
+  participantId?: string;
+  clientId?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  commit?: string;
+}
+
+export interface ProgressEvent {
+  id: string;
+  task: string;
+  title: string;
+  type: "integrated" | "session";
+  at: string;
+  detail: string;
+  commit?: string;
+}
+
+export interface CampaignSummary {
+  id: string;
+  title: string;
+  goal: string;
+  document: string;
+  taskIds: string[];
+  phaseIds: string[];
+  readyTaskIds: string[];
+  blockedTaskIds: string[];
+  activeTaskIds: string[];
+  pendingTaskIds: string[];
+  gates: { id: string; title: string; task_ids: string[]; description: string; status: "pending" | "design-complete" }[];
+}
+
+export interface Snapshot {
+  version: 1;
+  fingerprint: string;
+  sourceFingerprint?: string;
+  generatedAt: string;
+  project: { name: string; root: string; leanToolchain: string; head: string; scope: string };
+  consistency: { state: "stable" | "publishing" | "degraded"; message: string; lastStableAt?: string };
+  stats: { tasks: number; completed: number; active: number; ready: number; blocked: number; planned: number; design: number; modules: number; declarations: number };
+  nodes: ProgressNode[];
+  edges: { source: string; target: string; kind: "dependency" | "contains" }[];
+  modules: LeanModule[];
+  sessions: SessionSummary[];
+  events: ProgressEvent[];
+  warnings: string[];
+  campaign?: CampaignSummary;
+}
+
+export interface ProjectDocument {
+  path: string;
+  kind: "lean" | "tex" | "markdown" | "json";
+  content: string;
+  line: number;
+  totalLines: number;
+  fingerprint: string;
+}
+
+export interface OperationsSnapshot {
+  revision: string; observed_at: string;
+  policy: { mode: "normal" | "peak"; label: string; agent_wip_limit: number | null; helper_slots: number;
+    central_threads: number; changed_at?: string; changed_by?: { name?: string }; reason?: string };
+  counts: Record<string, number>; finish_queue: number;
+  jobs: { id: string; session: string; task?: string; kind: string; path?: string; state: string;
+    phase?: string; node?: string; slot?: number; attempt?: number; next_action: string;
+    source_key: string; target_sha?: string; exit_code?: number; submitted_at?: string; started_at?: string; dispatch_at?: string;
+    finished_at?: string; worker?: { reason?: string; build_seed?: string; build_cache?: string };
+    requeue_history?: { reason: string; node?: string; at: string }[] }[];
+  sessions: { id: string; task: string; state: string; phase: string; phase_label: string;
+    next_action: string; validation_log?: string; commit?: string;
+    finish_job?: string; finish_state?: string; queue_position?: number; submitted_at?: string;
+    validation_updated_at?: string; validation_bytes?: number; progress_line?: string }[];
+  finish_counts?: { queued: number; running: number; attention: number };
+  nodes: { id: string; active_jobs: string[]; policy_transition: boolean }[];
+  warnings: string[];
+}
