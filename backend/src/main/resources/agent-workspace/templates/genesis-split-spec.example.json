@@ -1,0 +1,25 @@
+{
+  "children": [
+    {
+      "code": "D01",
+      "title": "Formalize core objects in Specs",
+      "kind": "SPEC",
+      "groupCode": "S",
+      "priority": 1500,
+      "scope": "Define core mathematical structures and prove sanity axioms",
+      "description": "Implement the shared definitions in src/Specs/CoreDefs.lean so TERMINAL can cleanly import them.",
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/Specs/CoreDefs.lean"
+      ],
+      "targetCode": "import Specs.CoreDefs\n\ntheorem verify_d01_sanity : Specs.CoreDefs.TargetObject 0 := Specs.CoreDefs.target_zero\n"
+    }
+  ],
+  "rewireParentDependsOn": [
+    "D01"
+  ],
+  "specFiles": {},
+  "stubFiles": {
+    "src/Specs/CoreDefs.lean": "namespace Specs.CoreDefs\n\ndef TargetObject (n : Nat) : Prop := n = 0\ntheorem target_zero : TargetObject 0 := sorry\n\nend Specs.CoreDefs\n"
+  }
+}

@@ -32,6 +32,14 @@ class WorkspaceZipBuilder {
         "scripts/voirilean.py" to "scripts/voirilean.py",
         "scripts/vl.sh" to "scripts/vl.sh",
         "scripts/vl.ps1" to "scripts/vl.ps1",
+        "skills/voirilean-workflow/SKILL.md" to "skills/voirilean-workflow/SKILL.md",
+        "skills/genesis-formalization/SKILL.md" to "skills/genesis-formalization/SKILL.md",
+        "skills/card-splitting-dag/SKILL.md" to "skills/card-splitting-dag/SKILL.md",
+        "skills/lean-proof-and-notes/SKILL.md" to "skills/lean-proof-and-notes/SKILL.md",
+        "templates/submit-terminal.example.json" to "templates/submit-terminal.example.json",
+        "templates/genesis-split-spec.example.json" to "templates/genesis-split-spec.example.json",
+        "templates/split.example.json" to "templates/split.example.json",
+        "templates/create-card.example.json" to "templates/create-card.example.json",
     )
 
     fun buildZip(user: AuthUser): ByteArray {

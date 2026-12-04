@@ -1,0 +1,42 @@
+{
+  "children": [
+    {
+      "code": "L01",
+      "title": "Auxiliary Lemma L01",
+      "kind": "PROOF",
+      "groupCode": "L",
+      "priority": 100,
+      "scope": "Prove the first prerequisite bound cleanly.",
+      "description": "Implement Impl.Algebra.LemmaOne to satisfy Targets.L01.verify_l01.",
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/Impl/Algebra/LemmaOne.lean"
+      ],
+      "targetCode": "import Specs.MainStatement\nimport Impl.Algebra.LemmaOne\n\ntheorem verify_l01 : Impl.Algebra.LemmaOne.Statement :=\n  Impl.Algebra.LemmaOne.lemma_one\n"
+    },
+    {
+      "code": "L02",
+      "title": "Combining Step L02",
+      "kind": "PROOF",
+      "groupCode": "L",
+      "priority": 90,
+      "scope": "Combine LemmaOne into the next step toward parent card.",
+      "description": "Implement Impl.Algebra.StepTwo using LemmaOne.",
+      "dependsOn": [
+        "L01"
+      ],
+      "ownedPaths": [
+        "src/Impl/Algebra/StepTwo.lean"
+      ],
+      "targetCode": "import Targets.L01\nimport Impl.Algebra.StepTwo\n\ntheorem verify_l02 : Impl.Algebra.StepTwo.Goal :=\n  Impl.Algebra.StepTwo.step_two\n"
+    }
+  ],
+  "rewireParentDependsOn": [
+    "L02"
+  ],
+  "specFiles": {},
+  "stubFiles": {
+    "src/Impl/Algebra/LemmaOne.lean": "import Specs.MainStatement\n\nnamespace Impl.Algebra.LemmaOne\ndef Statement : Prop := True\ntheorem lemma_one : Statement := by sorry\nend Impl.Algebra.LemmaOne\n",
+    "src/Impl/Algebra/StepTwo.lean": "import Targets.L01\n\nnamespace Impl.Algebra.StepTwo\ndef Goal : Prop := True\ntheorem step_two : Goal := by sorry\nend Impl.Algebra.StepTwo\n"
+  }
+}

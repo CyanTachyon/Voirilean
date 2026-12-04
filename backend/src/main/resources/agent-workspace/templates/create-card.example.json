@@ -1,0 +1,17 @@
+{
+  "code": "C01",
+  "title": "Standalone Helper Card",
+  "kind": "PROOF",
+  "groupCode": "C",
+  "priority": 50,
+  "scope": "Prove helper theorem in Impl.Helper.",
+  "description": "Create helper proof and write mathematical notes in notes/C01.tex.",
+  "dependsOn": [],
+  "ownedPaths": [
+    "src/Impl/Helper.lean"
+  ],
+  "deliverables": [
+    "src/Impl/Helper.lean"
+  ],
+  "targetCode": "import Specs.Basic\nimport Impl.Helper\n\ntheorem verify_c01 (n : Nat) : n + 0 = n :=\n  Impl.Helper.add_zero_right n\n"
+}

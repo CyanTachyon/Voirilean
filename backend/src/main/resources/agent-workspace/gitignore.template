@@ -1,4 +1,6 @@
 .voirilean/
+downloads/
+.tmp/
 *.tmp
 *.log
 __pycache__/
