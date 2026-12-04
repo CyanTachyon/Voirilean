@@ -201,6 +201,9 @@ sealed interface WorkerFrame {
         val retryable: Boolean,
         val durationMs: Long,
         val reason: String?,
+        val prepareMs: Long? = null,
+        val buildMs: Long? = null,
+        val auditMs: Long? = null,
     ) : WorkerFrame
 
     @Serializable

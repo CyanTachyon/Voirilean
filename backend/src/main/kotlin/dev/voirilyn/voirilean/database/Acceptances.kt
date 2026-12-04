@@ -12,6 +12,7 @@ import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import org.jetbrains.exposed.sql.statements.StatementType
 
 class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
     object AcceptanceTable : IdTable<AcceptanceId>("acceptances") {
@@ -41,6 +42,9 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
         val logPath = varchar("log_path", 512)
         val logExcerpt = text("log_excerpt").default("")
         val durationMs = long("duration_ms").nullable()
+        val prepareMs = long("prepare_ms").nullable()
+        val buildMs = long("build_ms").nullable()
+        val auditMs = long("audit_ms").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val startedAt = timestamp("started_at").nullable()
         val finishedAt = timestamp("finished_at").nullable()
@@ -74,6 +78,9 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
         logPath = row[AcceptanceTable.logPath],
         logExcerpt = row[AcceptanceTable.logExcerpt],
         durationMs = row[AcceptanceTable.durationMs],
+        prepareMs = row[AcceptanceTable.prepareMs],
+        buildMs = row[AcceptanceTable.buildMs],
+        auditMs = row[AcceptanceTable.auditMs],
         createdAt = row[AcceptanceTable.createdAt],
         startedAt = row[AcceptanceTable.startedAt],
         finishedAt = row[AcceptanceTable.finishedAt],
@@ -217,6 +224,9 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
         conflictFiles: List<String> = emptyList(),
         durationMs: Long? = null,
         logExcerpt: String? = null,
+        prepareMs: Long? = null,
+        buildMs: Long? = null,
+        auditMs: Long? = null,
     ): Boolean = query {
         update({ table.id eq id }) {
             it[table.state] = state
@@ -228,8 +238,51 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
             if (publishedRevisionId != null) it[table.publishedRevisionId] = publishedRevisionId
             if (conflictFiles.isNotEmpty()) it[table.conflictFiles] = conflictFiles
             if (durationMs != null) it[table.durationMs] = durationMs
+            if (prepareMs != null) it[table.prepareMs] = prepareMs
+            if (buildMs != null) it[table.buildMs] = buildMs
+            if (auditMs != null) it[table.auditMs] = auditMs
             if (logExcerpt != null) it[table.logExcerpt] = logExcerpt
             it[table.finishedAt] = Clock.System.now()
         } > 0
+    }
+
+    suspend fun queryWindowStats(hours: List<Int>): Map<String, QueueWindowStats> = transactionQuery {
+        val sql = """
+            SELECT
+              COUNT(*)::INT AS total_cnt,
+              COUNT(*) FILTER (WHERE state = 'PASSED')::INT AS success_cnt,
+              COUNT(CASE WHEN started_at IS NOT NULL AND started_at >= created_at THEN 1 END)::INT AS wait_n,
+              AVG(CASE WHEN started_at IS NOT NULL AND started_at >= created_at THEN EXTRACT(EPOCH FROM (started_at - created_at)) ELSE NULL END) AS wait_mean,
+              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY CASE WHEN started_at IS NOT NULL AND started_at >= created_at THEN EXTRACT(EPOCH FROM (started_at - created_at)) ELSE NULL END) AS wait_p90,
+              COUNT(CASE WHEN finished_at IS NOT NULL AND started_at IS NOT NULL AND finished_at >= started_at THEN 1 END)::INT AS run_n,
+              AVG(CASE WHEN finished_at IS NOT NULL AND started_at IS NOT NULL AND finished_at >= started_at THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE NULL END) AS run_mean,
+              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY CASE WHEN finished_at IS NOT NULL AND started_at IS NOT NULL AND finished_at >= started_at THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE NULL END) AS run_p90
+            FROM acceptances
+            WHERE finished_at IS NOT NULL AND finished_at >= NOW() - (? * INTERVAL '1 hour')
+        """.trimIndent()
+
+        hours.associate { h ->
+            val stats = exec(sql, args = listOf(IntegerColumnType() to h), explicitStatementType = StatementType.SELECT) { rs ->
+                if (rs.next()) {
+                    QueueWindowStats(
+                        total = rs.getInt("total_cnt"),
+                        success = rs.getInt("success_cnt"),
+                        wait = QueueMeasure(
+                            n = rs.getInt("wait_n"),
+                            mean = if (rs.getObject("wait_mean") != null) rs.getDouble("wait_mean") else null,
+                            p90 = if (rs.getObject("wait_p90") != null) rs.getDouble("wait_p90") else null,
+                        ),
+                        run = QueueMeasure(
+                            n = rs.getInt("run_n"),
+                            mean = if (rs.getObject("run_mean") != null) rs.getDouble("run_mean") else null,
+                            p90 = if (rs.getObject("run_p90") != null) rs.getDouble("run_p90") else null,
+                        ),
+                    )
+                } else {
+                    QueueWindowStats(0, 0, QueueMeasure(0), QueueMeasure(0))
+                }
+            } ?: QueueWindowStats(0, 0, QueueMeasure(0), QueueMeasure(0))
+            h.toString() to stats
+        }
     }
 }

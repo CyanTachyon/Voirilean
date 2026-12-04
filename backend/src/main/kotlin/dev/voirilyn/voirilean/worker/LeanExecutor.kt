@@ -28,6 +28,9 @@ class LeanExecutor(
         val retryable: Boolean,
         val durationMs: Long,
         val reason: String?,
+        val prepareMs: Long? = null,
+        val buildMs: Long? = null,
+        val auditMs: Long? = null,
     )
 
     suspend fun execute(
@@ -137,12 +140,26 @@ class LeanExecutor(
                 else -> error("Unsupported job kind: ${assign.kind}")
             }
 
+            val commandsStartMs = System.currentTimeMillis()
+            val prepareMs = (commandsStartMs - startMs).coerceAtLeast(0L)
+            var buildAccumMs = 0L
+            var hasBuild = false
+            var auditAccumMs = 0L
+            var hasAudit = false
+
             val fullOutput = StringBuilder()
             var lastExit = 0
             for ((phase, rawCmd) in commands) {
                 if (isCancelled()) {
-                    return ExecutionOutcome("CANCELLED", 143, false, 0, seeded, false, false, System.currentTimeMillis() - startMs, "Cancelled")
+                    return ExecutionOutcome(
+                        "CANCELLED", 143, false, 0, seeded, false, false,
+                        System.currentTimeMillis() - startMs, "Cancelled",
+                        prepareMs = prepareMs,
+                        buildMs = if (hasBuild) buildAccumMs else null,
+                        auditMs = if (hasAudit) auditAccumMs else null,
+                    )
                 }
+                val cmdStartMs = System.currentTimeMillis()
                 onPhaseAndLog(phase, "\n+ ${rawCmd.joinToString(" ")}\n")
                 val (cmd, _) = cgroupGuard.wrapCommand(assign.jobId, budget, rawCmd)
                 val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
@@ -190,15 +207,39 @@ class LeanExecutor(
                     if (isCancelled()) {
                         proc.destroyForcibly()
                         readerJob.cancel()
-                        return ExecutionOutcome("CANCELLED", 143, false, 0, seeded, false, false, System.currentTimeMillis() - startMs, "Cancelled")
+                        return ExecutionOutcome(
+                            "CANCELLED", 143, false, 0, seeded, false, false,
+                            System.currentTimeMillis() - startMs, "Cancelled",
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
                     }
                     if (System.currentTimeMillis() - startMs > budget.maxSeconds * 1000L) {
                         proc.destroyForcibly()
                         readerJob.cancel()
-                        return ExecutionOutcome("RESOURCE_FAILED", 124, false, 0, seeded, false, false, System.currentTimeMillis() - startMs, "Job runtime limit exceeded")
+                        return ExecutionOutcome(
+                            "RESOURCE_FAILED", 124, false, 0, seeded, false, false,
+                            System.currentTimeMillis() - startMs, "Job runtime limit exceeded",
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
                     }
                 }
                 readerJob.join()
+                val cmdElapsed = (System.currentTimeMillis() - cmdStartMs).coerceAtLeast(0L)
+                when (phase) {
+                    JobPhase.FULL_BUILD, JobPhase.COMPILING -> {
+                        hasBuild = true
+                        buildAccumMs += cmdElapsed
+                    }
+                    JobPhase.AXIOM_AUDIT -> {
+                        hasAudit = true
+                        auditAccumMs += cmdElapsed
+                    }
+                    else -> Unit
+                }
                 lastExit = proc.exitValue()
                 if (lastExit != 0) break
             }
@@ -214,6 +255,9 @@ class LeanExecutor(
                     retryable = false,
                     durationMs = System.currentTimeMillis() - startMs,
                     reason = "Lean/Lake exited with code $lastExit",
+                    prepareMs = prepareMs,
+                    buildMs = if (hasBuild) buildAccumMs else null,
+                    auditMs = if (hasAudit) auditAccumMs else null,
                 )
             }
 
@@ -248,6 +292,9 @@ class LeanExecutor(
                 retryable = false,
                 durationMs = System.currentTimeMillis() - startMs,
                 reason = if (finalPassed) null else "Explicit axiom audit failed or returned 0 declarations",
+                prepareMs = prepareMs,
+                buildMs = if (hasBuild) buildAccumMs else null,
+                auditMs = if (hasAudit) auditAccumMs else null,
             )
         } catch (t: Throwable) {
             logger.warning("LeanExecutor error for job ${assign.jobId}", t)

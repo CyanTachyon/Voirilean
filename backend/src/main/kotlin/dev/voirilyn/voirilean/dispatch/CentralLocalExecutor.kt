@@ -317,6 +317,9 @@ class CentralLocalExecutor(
                         retryable = outcome.retryable,
                         durationMs = outcome.durationMs,
                         reason = outcome.reason,
+                        prepareMs = outcome.prepareMs,
+                        buildMs = outcome.buildMs,
+                        auditMs = outcome.auditMs,
                     )
                 )
             } catch (t: Throwable) {

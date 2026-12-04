@@ -216,16 +216,16 @@ class AcceptanceService(
 
         val project = projects.findById(acc.projectId)
         if (project == null) {
-            failAcceptance(acc, result.exitCode, "项目已不存在", excerpt, result.durationMs)
+            failAcceptance(acc, result.exitCode, "项目已不存在", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
             return
         }
 
         if (!node.allowAcceptance) {
-            failAcceptance(acc, null, "节点 ${node.nodeName} 未获得管理员验收授权", excerpt, result.durationMs)
+            failAcceptance(acc, null, "节点 ${node.nodeName} 未获得管理员验收授权", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
             return
         }
         if (result.runtimeLockSha256 != project.runtimeLockSha256) {
-            failAcceptance(acc, result.exitCode, "节点工具链锁与项目 ${project.slug} 不一致", excerpt, result.durationMs)
+            failAcceptance(acc, result.exitCode, "节点工具链锁与项目 ${project.slug} 不一致", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
             return
         }
 
@@ -235,7 +235,11 @@ class AcceptanceService(
             return
         }
         if (stateUpper == "CANCELLED") {
-            acceptances.markFinished(accId, AcceptanceState.CANCELLED, result.exitCode, result.reason, logExcerpt = excerpt, durationMs = result.durationMs)
+            acceptances.markFinished(
+                accId, AcceptanceState.CANCELLED, result.exitCode, result.reason,
+                logExcerpt = excerpt, durationMs = result.durationMs,
+                prepareMs = result.prepareMs, buildMs = result.buildMs, auditMs = result.auditMs,
+            )
             return
         }
         if (stateUpper != "PASSED" || result.exitCode != 0 || !result.auditPassed || result.auditedDeclarations <= 0) {
@@ -244,11 +248,11 @@ class AcceptanceService(
                 result.auditedDeclarations <= 0 -> "公理审计未检测到任何有效项目声明"
                 else -> "正式验收构建失败 (exitCode=${result.exitCode})"
             }
-            failAcceptance(acc, result.exitCode, reason, excerpt, result.durationMs)
+            failAcceptance(acc, result.exitCode, reason, excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
             return
         }
         if (result.sourceTreeHash != acc.candidateTreeHash) {
-            failAcceptance(acc, result.exitCode, "回执源码树哈希与候选树不一致", excerpt, result.durationMs)
+            failAcceptance(acc, result.exitCode, "回执源码树哈希与候选树不一致", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
             return
         }
 
@@ -323,7 +327,7 @@ class AcceptanceService(
             if (!card.targetPath.isNullOrBlank() && card.targetSha256 != null) {
                 val candTarget = candidateManifest.files[card.targetPath]
                 if (candTarget == null || candTarget.sha256 != card.targetSha256) {
-                    failAcceptance(acc, result.exitCode, "候选树缺少或篡改了锁定目标 ${card.targetPath}", excerpt, result.durationMs)
+                    failAcceptance(acc, result.exitCode, "候选树缺少或篡改了锁定目标 ${card.targetPath}", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
                     return@withLock
                 }
             }
@@ -372,6 +376,9 @@ class AcceptanceService(
                 publishedRevisionId = rev.id,
                 durationMs = result.durationMs,
                 logExcerpt = excerpt,
+                prepareMs = result.prepareMs,
+                buildMs = result.buildMs,
+                auditMs = result.auditMs,
             )
             snapshotService.notifyChanged()
             logger.info("Acceptance ${accId.value} passed and published revision=${rev.id} (seq=${rev.seq})")
@@ -384,6 +391,9 @@ class AcceptanceService(
         reason: String,
         excerpt: String,
         durationMs: Long,
+        prepareMs: Long? = null,
+        buildMs: Long? = null,
+        auditMs: Long? = null,
     ) {
         acceptances.markFinished(
             id = acc.id,
@@ -392,6 +402,9 @@ class AcceptanceService(
             failureReason = reason,
             durationMs = durationMs,
             logExcerpt = excerpt,
+            prepareMs = prepareMs,
+            buildMs = buildMs,
+            auditMs = auditMs,
         )
         sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
         snapshotService.notifyChanged()

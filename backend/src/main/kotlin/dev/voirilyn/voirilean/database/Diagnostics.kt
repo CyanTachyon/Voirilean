@@ -8,6 +8,7 @@ import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import org.jetbrains.exposed.sql.statements.StatementType
 
 class Diagnostics : SqlDao<Diagnostics.DiagnosticTable>(DiagnosticTable) {
     object DiagnosticTable : IdTable<DiagnosticId>("diagnostics") {
@@ -180,5 +181,45 @@ class Diagnostics : SqlDao<Diagnostics.DiagnosticTable>(DiagnosticTable) {
             it[table.logExcerpt] = logExcerpt
             it[table.finishedAt] = Clock.System.now()
         } > 0
+    }
+
+    suspend fun queryWindowStats(hours: List<Int>): Map<String, QueueWindowStats> = transactionQuery {
+        val sql = """
+            SELECT
+              COUNT(*)::INT AS total_cnt,
+              COUNT(*) FILTER (WHERE state = 'PASSED')::INT AS success_cnt,
+              COUNT(CASE WHEN attempt <= 1 AND started_at IS NOT NULL AND started_at >= created_at THEN 1 END)::INT AS wait_n,
+              AVG(CASE WHEN attempt <= 1 AND started_at IS NOT NULL AND started_at >= created_at THEN EXTRACT(EPOCH FROM (started_at - created_at)) ELSE NULL END) AS wait_mean,
+              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY CASE WHEN attempt <= 1 AND started_at IS NOT NULL AND started_at >= created_at THEN EXTRACT(EPOCH FROM (started_at - created_at)) ELSE NULL END) AS wait_p90,
+              COUNT(CASE WHEN attempt <= 1 AND finished_at IS NOT NULL AND started_at IS NOT NULL AND finished_at >= started_at THEN 1 END)::INT AS run_n,
+              AVG(CASE WHEN attempt <= 1 AND finished_at IS NOT NULL AND started_at IS NOT NULL AND finished_at >= started_at THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE NULL END) AS run_mean,
+              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY CASE WHEN attempt <= 1 AND finished_at IS NOT NULL AND started_at IS NOT NULL AND finished_at >= started_at THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE NULL END) AS run_p90
+            FROM diagnostics
+            WHERE finished_at IS NOT NULL AND finished_at >= NOW() - (? * INTERVAL '1 hour')
+        """.trimIndent()
+
+        hours.associate { h ->
+            val stats = exec(sql, args = listOf(IntegerColumnType() to h), explicitStatementType = StatementType.SELECT) { rs ->
+                if (rs.next()) {
+                    QueueWindowStats(
+                        total = rs.getInt("total_cnt"),
+                        success = rs.getInt("success_cnt"),
+                        wait = QueueMeasure(
+                            n = rs.getInt("wait_n"),
+                            mean = if (rs.getObject("wait_mean") != null) rs.getDouble("wait_mean") else null,
+                            p90 = if (rs.getObject("wait_p90") != null) rs.getDouble("wait_p90") else null,
+                        ),
+                        run = QueueMeasure(
+                            n = rs.getInt("run_n"),
+                            mean = if (rs.getObject("run_mean") != null) rs.getDouble("run_mean") else null,
+                            p90 = if (rs.getObject("run_p90") != null) rs.getDouble("run_p90") else null,
+                        ),
+                    )
+                } else {
+                    QueueWindowStats(0, 0, QueueMeasure(0), QueueMeasure(0))
+                }
+            } ?: QueueWindowStats(0, 0, QueueMeasure(0), QueueMeasure(0))
+            h.toString() to stats
+        }
     }
 }
