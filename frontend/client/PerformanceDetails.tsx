@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import "./performance-details.css";
 import { apiFetch } from "./api";
+import { VlSelect } from "./FormControls";
 
-type Field = "total" | "wait" | "run" | "prepare" | "build" | "between" | "audit" | "finish";
+type Field = "total" | "wait" | "run" | "prepare" | "build" | "audit" | "finish";
 type Phase = Exclude<Field, "total" | "wait" | "run">;
 type Lane = "formal" | "ordinary";
 type Measure = {n:number; mean:number|null; p90:number|null};
@@ -19,14 +20,14 @@ type Diagnostic = Batch & {nodes:NodeStats[]};
 type Period = {formal:Formal; ordinary:Diagnostic};
 type Report = {version:1; at:number; windows:Record<string,Period>};
 type Format = (n:number|null|undefined)=>string;
-const phases:Phase[]=["prepare","build","between","audit","finish"];
+const phases:Phase[]=["prepare","build","audit","finish"];
 const names:Record<Field,string>={
   total:"端到端",wait:"排队等待",run:"处理总耗时",prepare:"编译前准备",build:"验收节点构建",
-  between:"构建后至审计前",audit:"验收公理审计",finish:"审计后收尾",
+  audit:"验收公理审计",finish:"发布与收尾",
 };
 const spans:Record<Phase,string>={
-  prepare:"开始处理 → 节点启动构建",build:"节点构建开始 → 结束",between:"节点构建结束 → 审计开始",
-  audit:"公理审计开始 → 结束",finish:"公理审计结束 → 中央记录终态",
+  prepare:"工作区物化与种子恢复",build:"Lake 完整编译阶段",
+  audit:"AxiomAudit 显式公理审计",finish:"合并检查与 Revision 发布",
 };
 const extraNames:Record<string,string>={
   candidate:"候选准备",copy:"候选复制",seal:"冻结输入校验",publish:"发布事务",finalHash:"工作区终态校验",
@@ -45,7 +46,7 @@ function usePerformanceReport(){
       if(loading||document.hidden)return;
       loading=true;
       try{
-        const data=await apiFetch<Report>("/api/queue-performance?period="+Math.floor(Date.now()/60000),{
+        const data=await apiFetch<Report>("/api/queue-performance",{
           cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]),
         });
         if(data.version!==1||!data.windows?.["24"]?.formal?.stages||!Number.isFinite(data.at))throw Error();
@@ -63,22 +64,21 @@ function usePerformanceReport(){
 }
 
 function PhaseTable({data,format,choose}:{data:Formal;format:Format;choose:(phase:Phase)=>void}){
-  const total=phases.reduce((n,p)=>n+(data.stages[p].mean??0),0);
-  const afterBuild=(data.stages.between.mean??0)+(data.stages.audit.mean??0)+(data.stages.finish.mean??0);
-  const longest=phases.reduce((a,b)=>(data.stages[b].mean??0)>(data.stages[a].mean??0)?b:a);
+  const total=phases.reduce((n,p)=>n+(data.stages[p]?.mean??0),0);
+  const longest=phases.reduce((a,b)=>(data.stages[b]?.mean??0)>(data.stages[a]?.mean??0)?b:a);
   return <section className="perf-section" aria-label="中央验收阶段">
-    <div className="perf-heading"><h2>中央验收阶段</h2><small>{data.complete} / {data.expected??data.seen} 个结束请求有完整时间线</small></div>
-    {data.complete>0?<><p className="perf-finding"><strong>{names[longest]}</strong>平均 {format(data.stages[longest].mean)}{total>0?"，占处理时间的 "+Math.round(100*(data.stages[longest].mean??0)/total)+"%。":"。"}</p>
-    <p className="perf-note">编译前平均 {format(data.stages.prepare.mean)}，节点构建平均 {format(data.stages.build.mean)}，从构建结束到中央记录终态平均 {format(afterBuild)}。</p>
-    {total>0&&<div className="phase-strip" aria-hidden="true">{phases.map(p=><i key={p} data-phase={p} style={{flexGrow:data.stages[p].mean??0}}/>)}</div>}
+    <div className="perf-heading"><h2>中央验收阶段</h2><small>{data.complete} / {data.expected??data.seen} 个结束请求有真实分阶段计时</small></div>
+    {data.complete>0?<><p className="perf-finding"><strong>{names[longest]}</strong>平均 {format(data.stages[longest]?.mean)}{total>0?"，占处理时间的 "+Math.round(100*(data.stages[longest]?.mean??0)/total)+"%。":"。"}</p>
+    <p className="perf-note">编译前平均 {format(data.stages.prepare?.mean)}，节点构建平均 {format(data.stages.build?.mean)}，公理审计平均 {format(data.stages.audit?.mean)}，发布收尾平均 {format(data.stages.finish?.mean)}。</p>
+    {total>0&&<div className="phase-strip" aria-hidden="true">{phases.map(p=><i key={p} data-phase={p} style={{flexGrow:data.stages[p]?.mean??0}}/>)}</div>}
     <div className="table-scroll"><table className="queue-table phase-table"><thead><tr><th>阶段</th><th>平均</th><th>P90</th>{data.previous&&<th>平均较前一窗口</th>}</tr></thead>
     <tbody>{phases.map(p=>{
-      const m=data.stages[p],old=data.previous?.[p];
+      const m=data.stages[p]||{n:0,mean:null,p90:null},old=data.previous?.[p];
       const delta=old&&old.n>=3&&m.n>=3&&old.mean!=null&&m.mean!=null?m.mean-old.mean:null;
       return <tr key={p}><th><button className="phase-link" onClick={()=>choose(p)} title={"查看按"+names[p]+"排序的慢请求"}><i data-phase={p}/>{names[p]} ↗</button><small>{spans[p]}</small></th>
         <td>{format(m.mean)}</td><td>{format(m.p90)}</td>{data.previous&&<td title={old?"本窗口 "+m.n+" 个，上窗口 "+old.n+" 个完整样本":undefined}>{delta==null?"—":Math.abs(delta)<0.5?"持平":(delta>0?"+":"−")+format(Math.abs(delta))}</td>}</tr>;
-    })}</tbody></table></div></>:<p className="measure-time">本窗口暂无完整的验收节点构建和审计回执。可在慢请求中查看已记录的耗时。</p>}
-    <p className="perf-note">各阶段使用同一批有完整回执的请求，排队时间单独统计。{data.previous&&"环比对照前一个等长窗口，两边各至少需要 3 个完整样本。"}</p>
+    })}</tbody></table></div></>:<p className="measure-time">本窗口暂无带分阶段实测计时的验收回执（早先未采集分阶段的记录不作估算）。可在慢请求中查看总耗时。</p>}
+    <p className="perf-note">仅统计实际落库记录了真实编译/审计阶段耗时的请求，绝不做比例估算。</p>
   </section>;
 }
 
@@ -87,7 +87,7 @@ function JobDetails({job,formal,format}:{job:Job;formal:boolean;format:Format}){
   return <div className="perf-job-detail">
     <p><strong>{job.task||"任务未记录"}</strong> · {job.owner||"持有者未记录"} · {outcomes[job.state]||job.state} · {stamp(job.end)} 结束</p>
     <dl>{fields.map(k=><div key={k}><dt>{names[k]}</dt><dd>{format(job.values[k])}</dd></div>)}</dl>
-    {formal&&job.trace==="complete"&&<p>从构建结束到中央记录终态共 {format((job.values.between??0)+(job.values.audit??0)+(job.values.finish??0))}，包含审计前衔接、公理审计和收尾。</p>}
+    {formal&&job.trace==="complete"&&<p>公理审计 {format(job.values.audit)}，合并校验与发布收尾 {format(job.values.finish)}。</p>}
     {formal&&job.trace!=="complete"&&<p>{missing[job.trace||""]||"阶段数据不完整"}。</p>}
     {job.retried&&<p>诊断发生过重试，仅展示端到端时间。</p>}
     {job.extra&&Object.keys(job.extra).length>0&&<><h4>日志中的单项计时</h4><dl>{Object.entries(extraNames).filter(([k])=>job.extra?.[k]!=null).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{format(job.extra![k])}</dd></div>)}</dl><small>这些计时可能包含或交叠，例如候选准备包含复制。中央调用耗时包括传输、等待和回执。</small></>}
@@ -118,7 +118,17 @@ export function PerformanceDetails({hours,format}:{hours:string;format:Format}){
     <PhaseTable data={period.formal} format={format} choose={choose}/>
     <section className="perf-section" id={rankingAnchor}><div className="perf-heading"><h2>慢请求</h2>
       <div className="perf-controls"><div className="segment" role="group" aria-label="慢请求队列">{(["formal","ordinary"] as const).map(k=><button key={k} aria-pressed={lane===k} onClick={()=>{setLane(k);setField("total");setOpened(null);}}>{k==="formal"?"中央验收":"普通诊断"}</button>)}</div>
-      <label>按 <select value={field} onChange={e=>{setField(e.target.value as Field);setOpened(null);}}>{fields.map(k=><option key={k} value={k}>{names[k]}</option>)}</select> 排序</label></div></div>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+        <span>按</span>
+        <VlSelect
+          size="sm"
+          ariaLabel="选择慢请求排序指标"
+          value={field}
+          options={fields.map(k => ({ value: k, label: names[k] }))}
+          onChange={v => { setField(v as Field); setOpened(null); }}
+        />
+        <span>排序</span>
+      </div></div></div>
       <p className="perf-note">窗口内结束的 {batch.expected??batch.seen} 个请求{incomplete?"，已载入 "+batch.seen+" 个，当前榜单与节点统计覆盖这部分记录":""}。按有效耗时从长到短显示前 12 个。阶段观测于 {stamp(report!.at)}。</p>
       {ranked.length?<div className="table-scroll"><table className="queue-table perf-ranking"><thead><tr><th>任务 / 详情</th><th>{names[field]}</th><th>排队 / 处理</th><th>{lane==="formal"?"结果":"执行节点"}</th><th>结束时间</th></tr></thead>
       <tbody>{ranked.map(job=><RankedJob key={job.id} job={job} field={field} formal={lane==="formal"} format={format} open={opened===job.id} toggle={()=>setOpened(opened===job.id?null:job.id)}/>)}</tbody></table></div>:<p className="measure-time">所选队列和阶段暂无可计时的结束请求。</p>}

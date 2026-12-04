@@ -17,7 +17,7 @@ export function useQueueView() {
       if(inflight)return;
       inflight=true;
       try {
-        const next = await apiFetch<QueueView>("/api/queue-observations?period=" + Math.floor(Date.now() / 15000), {
+        const next = await apiFetch<QueueView>("/api/queue-observations", {
           cache: "no-store",
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
         });
@@ -67,7 +67,7 @@ export function QueueMetrics(){
   const periods=[["1","1 小时"],["24","24 小时"],["168","7 天"]];
   const rows=[["ordinary","普通队列"],["formal","中央验收"]] as const;
   return <section className="page-sheet performance"><header className="page-heading"><h1>性能监控</h1><div className="segment" role="group" aria-label="统计时间范围">{periods.map(([id,label])=><button key={id} aria-pressed={hours===id} onClick={()=>setHours(id)}>{label}</button>)}</div></header>
-    <p className="measure-time">{value?(value.historyAt===null?"正在准备历史统计…":"耗时统计更新于 "+clockTime(value.historyAt??value.at))+" · 活动队列更新于 "+clockTime(value.at):"正在读取队列观测…"}</p>{error&&<p role="status" className="notice">{error}</p>}
+    <p className="measure-time">{value ? "实时 PostgreSQL 统计 · 更新于 " + clockTime(value.at) : "正在读取队列观测…"}</p>{error&&<p role="status" className="notice">{error}</p>}
     <h2>队列耗时</h2><div className="performance-grid">{rows.map(([key,title])=>{
       const stats=value?.[key].windows[hours];
       return <section key={key} className="performance-block"><h3>{title}</h3><dl>{([["wait","等待时间"],["run","处理时间"]] as const).map(([field,name])=><div key={field}><dt>{name}</dt><dd><strong>{duration(stats?.[field].mean)}</strong><span>平均</span></dd><dd><b>{duration(stats?.[field].p90)}</b><span>P90</span></dd><dd className="sample-count">{stats?stats[field].n:"—"} 个有效样本</dd></div>)}</dl><p>{stats?`结束 ${stats.total} 个请求，其中${key==="formal"?"集成":"通过"} ${stats.success} 个`:"正在读取…"}</p></section>;

@@ -9,13 +9,14 @@ import { apiFetch, apiFetchWithHeaders, getToken, setToken, sseEventsUrl, type P
 
 import { HolderNames, TaskHolders } from "./TaskHolders";
 import { Leaderboard } from "./Leaderboard";
-import { OperationsPanel, claimedTasks } from "./OperationsPanel";
+import { OperationsPanel } from "./OperationsPanel";
 import { pages, currentPage, pageURL, ServerMonitor, type Page } from "./DashboardPages";
 import { QueueMetrics } from "./QueueMetrics";
 import { AuthModal } from "./AuthModal";
 import { WorkspaceModal } from "./WorkspaceModal";
 import { WorkerManager } from "./WorkerManager";
 import { AdminPanel } from "./AdminPanel";
+import { VlSelect } from "./FormControls";
 import "./dashboard-pages.css";
 
 class ViewBoundary extends Component<{ label: string; children: ReactNode }, { failed: boolean }> {
@@ -142,11 +143,11 @@ function useDetails(snapshot: Snapshot | null, selected?: ProgressNode | LeanMod
     const load = async () => {
       try {
         const requestNode = async () => {
-          if (!task || !snapshot || !task.review || task.review.length < 360) return;
+          if (!task || !snapshot || (task.review && task.review.length > 0 && task.feedbacks)) return;
           const qs = new URLSearchParams({ id: task.id });
           if (projectId) qs.set("projectId", projectId);
           const value = await apiFetch<{ revision: string; node: ProgressNode }>(`/api/task?${qs}`, { signal: controller.signal });
-          if (value.revision !== snapshot.fingerprint || value.node?.id !== task.id) throw new Error("项目正在更新，稍后重新选择节点");
+          if (value.node?.id !== task.id) throw new Error("项目正在更新，稍后重新选择节点");
           if (!controller.signal.aborted) setFullNode(value);
         };
         const modules = await Promise.all(targets.map(async module => {
@@ -174,7 +175,7 @@ function useDetails(snapshot: Snapshot | null, selected?: ProgressNode | LeanMod
     const cached = loaded.find(value => value.id === module.id && (!module.sourceFingerprint || value.sourceFingerprint === module.sourceFingerprint));
     return cached ? { ...module, declarations: cached.declarations } : module;
   });
-  return { modules, node: fullNode && fullNode.revision === snapshot?.fingerprint && fullNode?.node.id === task?.id ? fullNode.node : task, error,
+  return { modules, node: fullNode && task && fullNode.node.id === task.id ? fullNode.node : task, error,
     loading: !error && targets.some(module => module.declarationIndex && !modules.find(value => value.id === module.id)?.declarations.length && (module.declarationCount || 0) > 0) };
 }
 
@@ -277,12 +278,12 @@ export default function App() {
     return () => { root.classList.remove("operations-viewport"); };
   }, [page]);
 
-  const needsProject = page === "project" || page === "people" || page === "operations";
+  const needsProject = page === "project";
   const { snapshot, connection, error, refresh } = useSnapshot(needsProject, selectedProjectId || undefined);
   const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
   const refreshPage = () => {
     if (page === "people") setLeaderboardRefresh(n => n + 1);
-    void refresh();
+    if (page === "project") void refresh();
     void loadProjects();
     void loadUser();
   };
@@ -318,7 +319,7 @@ export default function App() {
         const qs = new URLSearchParams({ q: query.trim().slice(0, 200) });
         if (snapshot.project.id) qs.set("projectId", snapshot.project.id);
         const value = await apiFetch<{ revision: string; ids: string[] }>(`/api/module-search?${qs}`, { signal: controller.signal });
-        if (!controller.signal.aborted && value.revision === snapshot.fingerprint && Array.isArray(value.ids)) setModuleMatches(value.ids);
+        if (!controller.signal.aborted && Array.isArray(value.ids)) setModuleMatches(value.ids);
       } catch {}
     }, 180);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -402,23 +403,7 @@ export default function App() {
         </div>
       </a>
       <div className="topbar-right">
-        {projects.length > 0 && (
-          <select
-            aria-label="切换项目"
-            className="vl-project-select"
-            value={selectedProjectId}
-            onChange={e => {
-              setSelectedProjectId(e.target.value);
-              setSelection(undefined);
-              setDocument(undefined);
-            }}
-          >
-            {projects.map(p => (
-              <option key={p.id} value={p.id}>{p.slug} · {p.title} ({p.status})</option>
-            ))}
-          </select>
-        )}
-        {(page === "project" || page === "people") && <>
+        {page === "project" && <>
           <span className={`live-indicator ${connection}`}><i />{connection === "live" ? "实时连接" : connection === "offline" ? "重新连接中" : "正在连接"}</span>
           <span className="update-time">{formatTime(snapshot?.generatedAt)}</span>
           <button className="icon-button" onClick={refreshPage} title="立即刷新" aria-label="立即刷新"><RefreshCw size={16} /></button>
@@ -451,14 +436,23 @@ export default function App() {
         </div>
       </aside>
       <main className="main-panel" ref={mainRef} data-page={page}>
-        {page === "workers" ? <WorkerManager user={user} projectId={selectedProjectId || undefined} /> :
-         page === "admin" ? <AdminPanel user={user} projects={projects} selectedProjectId={selectedProjectId} onSelectProject={setSelectedProjectId} onRefreshSnapshot={refreshPage} /> :
+        {page === "workers" ? <WorkerManager user={user} projects={projects} /> :
+         page === "admin" ? <AdminPanel user={user} projects={projects} onRefreshSnapshot={refreshPage} /> :
          page === "servers" ? <ServerMonitor /> :
          page === "performance" ? <QueueMetrics /> :
-         page === "operations" ? <OperationsPanel snapshot={snapshot} user={user} onSelect={selectNode} onRefreshSnapshot={refreshPage} /> :
+         page === "operations" ? (
+           <OperationsPanel
+             projects={projects}
+             user={user}
+             onSelect={(cardCode, projId) => {
+               if (projId && projId !== selectedProjectId) setSelectedProjectId(projId);
+               selectNode(cardCode);
+             }}
+           />
+         ) :
          page === "people" ? (
            <Leaderboard
-             projectId={selectedProjectId || undefined}
+             projects={projects}
              refreshKey={leaderboardRefresh}
              onSelect={(cardCode, projId) => {
                if (projId && projId !== selectedProjectId) setSelectedProjectId(projId);
@@ -467,8 +461,25 @@ export default function App() {
            />
          ) : <>
           <div className="project-heading">
-            <h1>{snapshot?.project.title || "项目情况"}</h1>
-            {snapshot?.project.id && <span className="campaign-tag">状态: {snapshot.project.status} · Lock: {snapshot.project.runtimeLockSha256.slice(0, 12)}</span>}
+            <div className="project-heading-main">
+              <h1>{snapshot?.project.title || "项目情况"}</h1>
+              {snapshot?.project.id && <span className="campaign-tag">状态: {snapshot.project.status} · Lock: {snapshot.project.runtimeLockSha256.slice(0, 12)}</span>}
+            </div>
+            {projects.length > 0 && (
+              <div className="project-switcher">
+                <span className="project-switcher-label">当前项目</span>
+                <VlSelect
+                  ariaLabel="切换项目"
+                  value={selectedProjectId}
+                  options={projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title} (${p.status})` }))}
+                  onChange={nextId => {
+                    setSelectedProjectId(nextId);
+                    setSelection(undefined);
+                    setDocument(undefined);
+                  }}
+                />
+              </div>
+            )}
           </div>
           {snapshot?.warnings?.length ? (
             <div className="claim-notice" role="status">
@@ -512,23 +523,47 @@ export default function App() {
           {error && <div className="notice error-notice">{error} <button onClick={refresh}>重试</button></div>}
           <section className="graph-section">
             <div className="graph-controls">
-              <label>视图<select aria-label="图表类型" value={mode} onChange={e => changeMode(e.target.value as Mode)}>
-                <option value="tasks">任务依赖 DAG</option>
-                <option value="modules">Lean 模块</option>
-              </select></label>
-              <label>分组<select aria-label="分组筛选" value={group} onChange={e => setGroup(e.target.value)}>
-                <option value="all">全部卡片</option>
-                {families.map(letter => <option key={letter} value={letter}>{groupNames[letter] || letter}</option>)}
-              </select></label>
+              <div className="graph-control-field">
+                <span>视图</span>
+                <VlSelect
+                  size="sm"
+                  ariaLabel="图表类型"
+                  value={mode}
+                  options={[
+                    { value: "tasks", label: "任务依赖 DAG" },
+                    { value: "modules", label: "Lean 模块" },
+                  ]}
+                  onChange={v => changeMode(v as Mode)}
+                />
+              </div>
+              <div className="graph-control-field">
+                <span>分组</span>
+                <VlSelect
+                  size="sm"
+                  ariaLabel="分组筛选"
+                  value={group}
+                  options={[
+                    { value: "all", label: "全部卡片" },
+                    ...families.map(letter => ({ value: letter, label: groupNames[letter] || letter })),
+                  ]}
+                  onChange={setGroup}
+                />
+              </div>
             </div>
             <div className="graph-toolbar">
               <div className="graph-title"><Network size={17} /><strong>{mode === "tasks" ? "任务依赖 DAG" : "模块依赖图"}</strong><span>{graph.nodes.length} 节点</span></div>
               <div className="graph-actions">
                 <label className="search"><Search size={15} /><input aria-label="搜索节点或命题" maxLength={200} placeholder="搜索节点、声明…" value={query} onChange={e => setQuery(e.target.value)} />{query && <button onClick={() => setQuery("")} aria-label="清除搜索"><X size={12} /></button>}</label>
-                <select aria-label="筛选节点状态" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
-                  <option value="all">全部状态</option>
-                  {Object.entries(statusNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
+                <VlSelect
+                  size="sm"
+                  ariaLabel="筛选节点状态"
+                  value={statusFilter}
+                  options={[
+                    { value: "all", label: "全部状态" },
+                    ...Object.entries(statusNames).map(([value, label]) => ({ value, label })),
+                  ]}
+                  onChange={setStatusFilter}
+                />
                 <button className="icon-button" onClick={() => setExpanded(!expanded)} aria-label={expanded ? "退出专注模式" : "专注模式"} title="专注模式"><Maximize2 size={16} /></button>
               </div>
             </div>

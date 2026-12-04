@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Cpu, DownloadCloud, RefreshCw, Server, Trash2 } from "lucide-react";
-import { apiFetch, type UserProfile, type WorkerNodeView } from "./api";
+import { apiFetch, type ProjectSummary, type UserProfile, type WorkerNodeView } from "./api";
+import { VlCheckbox, VlSelect } from "./FormControls";
 
 function formatBytes(v?: number | null) {
   if (!v || v <= 0) return "—";
@@ -14,8 +15,9 @@ function formatBytes(v?: number | null) {
   return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 
-export function WorkerManager({ user, projectId }: { user: UserProfile | null; projectId?: string }) {
+export function WorkerManager({ user, projects = [] }: { user: UserProfile | null; projects?: ProjectSummary[] }) {
   const [workers, setWorkers] = useState<WorkerNodeView[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [scopeAll, setScopeAll] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -29,7 +31,7 @@ export function WorkerManager({ user, projectId }: { user: UserProfile | null; p
     try {
       const qs = new URLSearchParams();
       if (scopeAll) qs.set("scope", "all");
-      if (projectId) qs.set("projectId", projectId);
+      if (selectedProjectId) qs.set("projectId", selectedProjectId);
       const data = await apiFetch<WorkerNodeView[]>(`/api/workers?${qs}`);
       setWorkers(data);
     } catch (err) {
@@ -37,7 +39,7 @@ export function WorkerManager({ user, projectId }: { user: UserProfile | null; p
     } finally {
       setLoading(false);
     }
-  }, [user, scopeAll, projectId]);
+  }, [user, scopeAll, selectedProjectId]);
 
   useEffect(() => {
     void load();
@@ -94,7 +96,7 @@ export function WorkerManager({ user, projectId }: { user: UserProfile | null; p
     try {
       await apiFetch(`/api/workers/${encodeURIComponent(worker.id)}/provision`, {
         method: "POST",
-        body: JSON.stringify({ projectId: projectId || null }),
+        body: JSON.stringify({ projectId: selectedProjectId || null }),
       });
       setNotice(`已向节点 ${worker.nodeName} 下发工具链预热指令`);
       await load();
@@ -127,10 +129,19 @@ export function WorkerManager({ user, projectId }: { user: UserProfile | null; p
           <p>支持中央自动按需下发与隔离多版本 Lean 工具链（readyLocks / preparingLocks / failedLocks）。</p>
         </div>
         <div className="vl-panel-actions">
-          <label className="vl-checkbox">
-            <input type="checkbox" checked={scopeAll} onChange={e => setScopeAll(e.target.checked)} />
-            <span>显示全部节点</span>
-          </label>
+          {projects.length > 0 && (
+            <VlSelect
+              size="sm"
+              ariaLabel="选择检查目标项目"
+              value={selectedProjectId}
+              options={[
+                { value: "", label: "全部项目" },
+                ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
+              ]}
+              onChange={setSelectedProjectId}
+            />
+          )}
+          <VlCheckbox checked={scopeAll} onChange={setScopeAll} label="显示全部节点" />
           <button type="button" onClick={() => void load()} disabled={loading}>
             <RefreshCw size={14} /> 刷新
           </button>
@@ -165,7 +176,7 @@ export function WorkerManager({ user, projectId }: { user: UserProfile | null; p
                   </div>
                   <small className="muted">
                     所有者：{w.ownerUsername} · {w.online ? "在线" : "离线"} · {w.enabled ? "已启用" : "已停用"}
-                    {projectId ? (w.runtimeMatched ? " · 当前项目就绪" : " · 缺少当前项目工具链") : ""}
+                    {selectedProjectId ? (w.runtimeMatched ? " · 所选项目就绪" : " · 缺少所选项目工具链") : ""}
                   </small>
                 </div>
                 {!w.online && !w.isBuiltinCentral && w.canEditSlots && (
@@ -221,28 +232,32 @@ export function WorkerManager({ user, projectId }: { user: UserProfile | null; p
                 </label>
 
                 <div className="vl-role-toggles">
-                  <label className="vl-checkbox">
-                    <input type="checkbox" checked={w.allowDiagnostic} disabled={!w.canEditRoles || busyId === w.id} onChange={e => void updateRoles(w, { allowDiagnostic: e.target.checked })} />
-                    <span>负责诊断</span>
-                  </label>
-                  <label className="vl-checkbox">
-                    <input type="checkbox" checked={w.allowAcceptance} disabled={!w.canEditRoles || busyId === w.id} onChange={e => void updateRoles(w, { allowAcceptance: e.target.checked })} />
-                    <span>负责中央验收</span>
-                  </label>
-                  <label className="vl-checkbox">
-                    <input type="checkbox" checked={w.enabled} disabled={!w.canEditRoles || busyId === w.id} onChange={e => void updateRoles(w, { enabled: e.target.checked })} />
-                    <span>启用调度</span>
-                  </label>
+                  <VlCheckbox
+                    checked={w.allowDiagnostic}
+                    disabled={!w.canEditRoles || busyId === w.id}
+                    onChange={v => void updateRoles(w, { allowDiagnostic: v })}
+                    label="负责诊断"
+                  />
+                  <VlCheckbox
+                    checked={w.allowAcceptance}
+                    disabled={!w.canEditRoles || busyId === w.id}
+                    onChange={v => void updateRoles(w, { allowAcceptance: v })}
+                    label="负责中央验收"
+                  />
+                  <VlCheckbox
+                    checked={w.enabled}
+                    disabled={!w.canEditRoles || busyId === w.id}
+                    onChange={v => void updateRoles(w, { enabled: v })}
+                    label="启用调度"
+                  />
                   {w.isBuiltinCentral && (
-                    <label className="vl-checkbox" title="当存在空闲远程诊断节点时优先把普通诊断派给远程节点，保留中央算力用于正式验收或兜底">
-                      <input
-                        type="checkbox"
-                        checked={w.preferRemoteForDiagnostic ?? true}
-                        disabled={!w.canEditRoles || busyId === w.id}
-                        onChange={e => void updateRoles(w, { preferRemoteForDiagnostic: e.target.checked })}
-                      />
-                      <span>普通诊断优先远程</span>
-                    </label>
+                    <VlCheckbox
+                      checked={w.preferRemoteForDiagnostic ?? true}
+                      disabled={!w.canEditRoles || busyId === w.id}
+                      onChange={v => void updateRoles(w, { preferRemoteForDiagnostic: v })}
+                      title="当存在空闲远程诊断节点时优先把普通诊断派给远程节点，保留中央算力用于正式验收或兜底"
+                      label="普通诊断优先远程"
+                    />
                   )}
                 </div>
 

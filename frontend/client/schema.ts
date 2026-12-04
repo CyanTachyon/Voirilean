@@ -84,10 +84,53 @@ export interface SessionSummary {
   platform: string;
   author?: { name: string; email: string };
   participantId?: string;
+  username?: string | null;
+  displayName?: string | null;
+  projectId?: string | null;
   clientId?: string;
   createdAt?: string;
   updatedAt?: string;
+  lastActivityAt?: string | null;
+  expiresAt?: string | null;
   commit?: string;
+}
+
+export interface ActiveClaimRow {
+  sessionId: string;
+  projectId: string;
+  projectTitle: string;
+  cardCode: string;
+  cardTitle: string;
+  cardKind: string;
+  state: string;
+  ownerUsername: string;
+  ownerDisplayName: string;
+  ownerEmail?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface OpsQueueRow {
+  id: string;
+  task: string | null;
+  projectId?: string | null;
+  cardCode?: string | null;
+  session: string;
+  owner: string | null;
+  state: string;
+  phase: string | null;
+  sequence: number | null;
+  enter: number | null;
+  submitted: number | null;
+  start: number | null;
+  end: number | null;
+  node: string | null;
+  slot: number | null;
+  path: string | null;
+  commit: string | null;
+  exit: number | null;
+  source: string | null;
 }
 
 export interface ProgressEvent {
@@ -155,8 +198,9 @@ export interface ProjectDocument {
 export interface OperationsSnapshot {
   revision: string;
   observed_at: string;
+  at?: number;
   policy: {
-    mode: "normal" | "peak";
+    mode: string;
     label: string;
     agent_wip_limit: number | null;
     helper_slots: number;
@@ -209,4 +253,9 @@ export interface OperationsSnapshot {
   finish_counts?: { queued: number; running: number; attention: number };
   nodes: { id: string; active_jobs: string[]; policy_transition: boolean }[];
   warnings: string[];
+  formal_active?: OpsQueueRow[];
+  formal_recent?: OpsQueueRow[];
+  ordinary_active?: OpsQueueRow[];
+  ordinary_recent?: OpsQueueRow[];
+  claims?: ActiveClaimRow[];
 }

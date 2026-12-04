@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { ArrowLeft, CheckCircle2, Copy, ExternalLink, FileCode, FileText, FolderKanban, Layers, Plus, Settings, Shield, Users as UsersIcon, X } from "lucide-react";
+import { ArrowLeft, Copy, ExternalLink, FileCode, FileText, FolderKanban, Layers, Plus, Settings, Shield, Users as UsersIcon, X } from "lucide-react";
 import { apiFetch, type AdminUserView, type ApprovalReviewFile, type CardApprovalContext, type ProjectSummary, type Slice, type UserProfile } from "./api";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
+import { VlCheckbox, VlSelect } from "./FormControls";
 import type { Snapshot } from "./schema";
 
 type AdminSection = "projects" | "users";
@@ -51,14 +52,10 @@ function buildLakefileTemplate(
 export function AdminPanel({
   user,
   projects,
-  selectedProjectId,
-  onSelectProject,
   onRefreshSnapshot,
 }: {
   user: UserProfile | null;
   projects: ProjectSummary[];
-  selectedProjectId: string;
-  onSelectProject: (id: string) => void;
   onRefreshSnapshot: () => void;
 }) {
   const [section, setSection] = useState<AdminSection>("projects");
@@ -230,7 +227,6 @@ export function AdminPanel({
     setJumpFilePath(null);
     setEditingProjectId(p.id);
     setProjectTab("docs");
-    onSelectProject(p.id);
   };
 
   const openProjectFile = (path: string) => {
@@ -281,7 +277,6 @@ export function AdminPanel({
       setCustomLakefile("");
       setCustomManifest("");
       setCreateModalError("");
-      onSelectProject(created.id);
       setEditingProjectId(created.id);
       setProjectTab("docs");
       onRefreshSnapshot();
@@ -497,7 +492,7 @@ export function AdminPanel({
               return (
                 <article
                   key={p.id}
-                  className={`vl-project-card ${selectedProjectId === p.id ? "selected" : ""}`}
+                  className="vl-project-card"
                   onClick={() => openProjectConfig(p)}
                 >
                   <div className="vl-campaign-item-head">
@@ -522,13 +517,6 @@ export function AdminPanel({
                     <button type="button" className="vl-btn primary" onClick={() => openProjectConfig(p)}>
                       <Settings size={13} /> 进入项目配置
                     </button>
-                    {selectedProjectId !== p.id ? (
-                      <button type="button" className="vl-btn" onClick={() => onSelectProject(p.id)}>
-                        设为看板当前项目
-                      </button>
-                    ) : (
-                      <span className="vl-badge"><CheckCircle2 size={12} /> 当前看板项目</span>
-                    )}
                   </div>
                 </article>
               );
@@ -551,11 +539,6 @@ export function AdminPanel({
               </span>
             </div>
             <div className="vl-drive-actions">
-              {selectedProjectId !== activeProject.id && (
-                <button type="button" className="vl-btn" onClick={() => onSelectProject(activeProject.id)}>
-                  设为看板当前项目
-                </button>
-              )}
               <button type="button" className="vl-btn primary" onClick={() => setCreateCardOpen(true)}>
                 <Plus size={14} /> 创建任务卡
               </button>
@@ -834,11 +817,16 @@ export function AdminPanel({
                   <label><span>项目标题</span><input required value={cfgTitle} onChange={e => setCfgTitle(e.target.value)} /></label>
                   <label>
                     <span>项目状态</span>
-                    <select value={cfgStatus} onChange={e => setCfgStatus(e.target.value as typeof cfgStatus)}>
-                      <option value="ACTIVE">ACTIVE</option>
-                      <option value="COMPLETED">COMPLETED</option>
-                      <option value="ARCHIVED">ARCHIVED</option>
-                    </select>
+                    <VlSelect
+                      ariaLabel="项目状态"
+                      value={cfgStatus}
+                      options={[
+                        { value: "ACTIVE", label: "ACTIVE" },
+                        { value: "COMPLETED", label: "COMPLETED" },
+                        { value: "ARCHIVED", label: "ARCHIVED" },
+                      ]}
+                      onChange={v => setCfgStatus(v as typeof cfgStatus)}
+                    />
                   </label>
                   <label><span>Lean 工具链</span><input required value={cfgToolchain} onChange={e => setCfgToolchain(e.target.value)} /></label>
                 </div>
@@ -848,10 +836,10 @@ export function AdminPanel({
                   <label><span>最大拆卡深度</span><input type="number" min={1} max={32} value={cfgMaxDepth} onChange={e => setCfgMaxDepth(Number(e.target.value))} /></label>
                   <label><span>连续命题错误回滚阈值</span><input type="number" min={1} max={20} value={cfgInvalidThreshold} onChange={e => setCfgInvalidThreshold(Number(e.target.value))} /></label>
                 </div>
-                <label className="vl-checkbox"><input type="checkbox" checked={cfgRequireApproval} onChange={e => setCfgRequireApproval(e.target.checked)} /><span>提交 TERMINAL 后需人工审批 (requireTerminalApproval)</span></label>
-                <label className="vl-checkbox"><input type="checkbox" checked={cfgDedupInvalid} onChange={e => setCfgDedupInvalid(e.target.checked)} /><span>INVALID_STATEMENT 按同用户去重 (deduplicateInvalidBySameUser)</span></label>
-                <label className="vl-checkbox"><input type="checkbox" checked={cfgAutoRollbackGenesis} onChange={e => setCfgAutoRollbackGenesis(e.target.checked)} /><span>TERMINAL 连续错误自动退回 GENESIS</span></label>
-                <label className="vl-checkbox"><input type="checkbox" checked={cfgRequireNotes} onChange={e => setCfgRequireNotes(e.target.checked)} /><span>验收强制要求非空 notes/&lt;Code&gt;.tex</span></label>
+                <VlCheckbox checked={cfgRequireApproval} onChange={setCfgRequireApproval} label="提交 TERMINAL 后需人工审批 (requireTerminalApproval)" />
+                <VlCheckbox checked={cfgDedupInvalid} onChange={setCfgDedupInvalid} label="INVALID_STATEMENT 按同用户去重 (deduplicateInvalidBySameUser)" />
+                <VlCheckbox checked={cfgAutoRollbackGenesis} onChange={setCfgAutoRollbackGenesis} label="TERMINAL 连续错误自动退回 GENESIS" />
+                <VlCheckbox checked={cfgRequireNotes} onChange={setCfgRequireNotes} label="验收强制要求非空 notes/<Code>.tex" />
                 <div className="vl-form-actions">
                   <button type="submit" className="primary" disabled={cfgSaving}>{cfgSaving ? "保存中…" : "保存配置"}</button>
                 </div>
@@ -880,9 +868,9 @@ export function AdminPanel({
                     <td>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center" }}>
                         <span className="vl-badge">{u.permission}</span>
-                        <label className="vl-checkbox"><input type="checkbox" checked={u.canCreateCard} onChange={e => void patchUser(u, { canCreateCard: e.target.checked })} /><span>允许建卡 (canCreateCard)</span></label>
-                        <label className="vl-checkbox"><input type="checkbox" checked={u.canSplitCard} onChange={e => void patchUser(u, { canSplitCard: e.target.checked })} /><span>允许拆卡 (canSplitCard)</span></label>
-                        <label className="vl-checkbox"><input type="checkbox" checked={u.canApproveTerminal} onChange={e => void patchUser(u, { canApproveTerminal: e.target.checked })} /><span>允许审批 TERMINAL</span></label>
+                        <VlCheckbox checked={u.canCreateCard} onChange={v => void patchUser(u, { canCreateCard: v })} label="允许建卡 (canCreateCard)" />
+                        <VlCheckbox checked={u.canSplitCard} onChange={v => void patchUser(u, { canSplitCard: v })} label="允许拆卡 (canSplitCard)" />
+                        <VlCheckbox checked={u.canApproveTerminal} onChange={v => void patchUser(u, { canApproveTerminal: v })} label="允许审批 TERMINAL" />
                       </div>
                     </td>
                     <td>
@@ -926,15 +914,12 @@ export function AdminPanel({
                     onClick={() => setShowAdvancedDeps(v => !v)}
                   >{showAdvancedDeps ? "收起高级依赖配置" : "高级依赖配置（自定义 lakefile.toml / lake-manifest.json）"}</button>
                 </div>
-                <label className="vl-checkbox">
-                  <input
-                    type="checkbox"
-                    disabled={!!customLakefile.trim()}
-                    checked={useMathlib}
-                    onChange={e => setUseMathlib(e.target.checked)}
-                  />
-                  <span>启用 Mathlib 依赖{customLakefile.trim() ? "（当前由下方自定义 lakefile.toml 接管）" : ""}</span>
-                </label>
+                <VlCheckbox
+                  disabled={!!customLakefile.trim()}
+                  checked={useMathlib}
+                  onChange={setUseMathlib}
+                  label={`启用 Mathlib 依赖${customLakefile.trim() ? "（当前由下方自定义 lakefile.toml 接管）" : ""}`}
+                />
                 {useMathlib && !customLakefile.trim() && (
                   <div className="vl-dep-sub">
                     <label>
@@ -1027,10 +1012,10 @@ export function AdminPanel({
                 <label><span>报错回退阈值</span><input type="number" min={1} max={20} value={invalidThreshold} onChange={e => setInvalidThreshold(Number(e.target.value))} /></label>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 8 }}>
-                <label className="vl-checkbox"><input type="checkbox" checked={requireApproval} onChange={e => setRequireApproval(e.target.checked)} /><span>TERMINAL 需人工审批</span></label>
-                <label className="vl-checkbox"><input type="checkbox" checked={dedupInvalid} onChange={e => setDedupInvalid(e.target.checked)} /><span>INVALID_STATEMENT 同用户去重</span></label>
-                <label className="vl-checkbox"><input type="checkbox" checked={autoRollbackGenesis} onChange={e => setAutoRollbackGenesis(e.target.checked)} /><span>TERMINAL 错误自动退回 GENESIS</span></label>
-                <label className="vl-checkbox"><input type="checkbox" checked={requireNotes} onChange={e => setRequireNotes(e.target.checked)} /><span>强制填写 notes/&lt;Code&gt;.tex</span></label>
+                <VlCheckbox checked={requireApproval} onChange={setRequireApproval} label="TERMINAL 需人工审批" />
+                <VlCheckbox checked={dedupInvalid} onChange={setDedupInvalid} label="INVALID_STATEMENT 同用户去重" />
+                <VlCheckbox checked={autoRollbackGenesis} onChange={setAutoRollbackGenesis} label="TERMINAL 错误自动退回 GENESIS" />
+                <VlCheckbox checked={requireNotes} onChange={setRequireNotes} label="强制填写 notes/<Code>.tex" />
               </div>
               {createModalError && <p className="vl-error" role="alert">{createModalError}</p>}
               <div className="vl-form-actions">
@@ -1053,15 +1038,27 @@ export function AdminPanel({
               <div className="vl-stat-row">
                 <label><span>卡片代号 Code</span><input required value={cardCode} onChange={e => setCardCode(e.target.value)} placeholder="如 L01" /></label>
                 <label><span>标题</span><input required value={cardTitle} onChange={e => setCardTitle(e.target.value)} /></label>
-                <label><span>类型</span><select value={cardKind} onChange={e => {
-                  const nextKind = e.target.value as typeof cardKind;
-                  setCardKind(nextKind);
-                  if (nextKind === "SPEC" && cardPaths === "src/Impl/CustomLemma.lean") {
-                    setCardPaths("src/Specs/CustomDefs.lean");
-                  } else if (nextKind !== "SPEC" && cardPaths === "src/Specs/CustomDefs.lean") {
-                    setCardPaths("src/Impl/CustomLemma.lean");
-                  }
-                }}><option value="PROOF">PROOF</option><option value="SPEC">SPEC (公共定义)</option><option value="MATH">MATH</option><option value="DESIGN">DESIGN</option><option value="MAINTENANCE">MAINTENANCE</option></select></label>
+                <label><span>类型</span>
+                <VlSelect
+                  ariaLabel="任务卡类型"
+                  value={cardKind}
+                  options={[
+                    { value: "PROOF", label: "PROOF" },
+                    { value: "SPEC", label: "SPEC (公共定义)" },
+                    { value: "MATH", label: "MATH" },
+                    { value: "DESIGN", label: "DESIGN" },
+                    { value: "MAINTENANCE", label: "MAINTENANCE" },
+                  ]}
+                  onChange={v => {
+                    const nextKind = v as typeof cardKind;
+                    setCardKind(nextKind);
+                    if (nextKind === "SPEC" && cardPaths === "src/Impl/CustomLemma.lean") {
+                      setCardPaths("src/Specs/CustomDefs.lean");
+                    } else if (nextKind !== "SPEC" && cardPaths === "src/Specs/CustomDefs.lean") {
+                      setCardPaths("src/Impl/CustomLemma.lean");
+                    }
+                  }}
+                /></label>
               </div>
               <label><span>前置依赖（逗号分隔代号）</span><input value={cardDeps} onChange={e => setCardDeps(e.target.value)} placeholder="如 C01, C02" /></label>
               <label><span>{cardKind === "SPEC" ? "ownedPaths (SPEC 卡须含至少一个 src/Specs/*.lean，可选辅助 src/Impl/)" : "ownedPaths (必须位于 src/Impl/)"}</span><textarea required rows={2} value={cardPaths} onChange={e => setCardPaths(e.target.value)} /></label>
