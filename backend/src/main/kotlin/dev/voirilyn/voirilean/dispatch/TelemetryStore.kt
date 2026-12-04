@@ -101,42 +101,92 @@ class TelemetryStore {
         val fromSec = nowSec - span
 
         val nodesList = mutableListOf<MonitorNode>()
-        val centralPoint = latestCentral[centralId]
-        val centralHistory = (historyByNode[centralId]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+        val allRecs = workerNodes.listAll()
+        val liveMap = registry.listLive().associateBy { it.record.id }
+        val builtinRec = allRecs.firstOrNull { it.isBuiltinCentral }
         val osBean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
         val rt = Runtime.getRuntime()
-        nodesList.add(
-            MonitorNode(
-                id = "central",
-                label = "中央服务器 (Central)",
-                ip = "127.0.0.1",
-                hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull(),
-                online = true,
-                enabled = true,
-                role = "central",
-                sampled_at = centralPoint?.t ?: nowSec,
-                last_seen = centralPoint?.t ?: nowSec,
-                local = true,
-                current = MonitorCurrent(
-                    cpu = centralPoint?.cpu ?: 0.0,
-                    memory = centralPoint?.memory ?: 0.0,
-                    disk = centralPoint?.disk ?: 0.0,
-                    rx = 0.0,
-                    tx = 0.0,
-                ),
-                capacity = MonitorCapacity(
-                    cpus = osBean.availableProcessors,
-                    memory_total = rt.totalMemory(),
-                    memory_available = rt.freeMemory(),
-                    disk_used = 0L,
-                    disk_total = 0L,
-                ),
-                history = centralHistory,
-            )
-        )
 
-        val liveMap = registry.listLive().associateBy { it.record.id }
-        for (rec in workerNodes.listAll()) {
+        if (builtinRec != null) {
+            val live = liveMap[builtinRec.id]
+            val online = live != null
+            val metrics = live?.lastMetrics
+            val hist = (historyByNode[builtinRec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val memTotal = metrics?.memoryTotalBytes ?: builtinRec.memoryTotalBytes ?: rt.totalMemory()
+            val memUsed = metrics?.memoryUsedBytes ?: (rt.totalMemory() - rt.freeMemory())
+            val memPct = if (memTotal > 0) memUsed.toDouble() / memTotal.toDouble() * 100.0 else 0.0
+            val diskTotal = metrics?.diskTotalBytes ?: builtinRec.diskTotalBytes ?: 0L
+            val diskUsed = metrics?.diskUsedBytes ?: 0L
+            val diskPct = if (diskTotal > 0) diskUsed.toDouble() / diskTotal.toDouble() * 100.0 else 0.0
+            nodesList.add(
+                MonitorNode(
+                    id = "central",
+                    label = builtinRec.label,
+                    ip = "127.0.0.1",
+                    hostname = builtinRec.hostname ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull(),
+                    online = online,
+                    enabled = builtinRec.enabled,
+                    role = when {
+                        !builtinRec.enabled -> "central"
+                        builtinRec.allowAcceptance -> "formal_executor"
+                        else -> "central_executor"
+                    },
+                    sampled_at = live?.lastHeartbeatAt?.epochSeconds ?: (builtinRec.lastSeenAt?.epochSeconds ?: nowSec),
+                    last_seen = builtinRec.lastSeenAt?.epochSeconds ?: nowSec,
+                    local = true,
+                    current = MonitorCurrent(
+                        cpu = metrics?.cpuPercent ?: latestCentral[centralId]?.cpu ?: 0.0,
+                        memory = memPct,
+                        disk = diskPct,
+                        rx = metrics?.rxBytesPerSec ?: 0.0,
+                        tx = metrics?.txBytesPerSec ?: 0.0,
+                    ),
+                    capacity = MonitorCapacity(
+                        cpus = builtinRec.cpuCores ?: osBean.availableProcessors,
+                        memory_total = memTotal,
+                        memory_available = (memTotal - memUsed).coerceAtLeast(0L),
+                        disk_used = diskUsed,
+                        disk_total = diskTotal,
+                    ),
+                    history = hist,
+                )
+            )
+        } else {
+            val centralPoint = latestCentral[centralId]
+            val centralHistory = (historyByNode[centralId]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            nodesList.add(
+                MonitorNode(
+                    id = "central",
+                    label = "中央服务器 (Central)",
+                    ip = "127.0.0.1",
+                    hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull(),
+                    online = true,
+                    enabled = true,
+                    role = "central",
+                    sampled_at = centralPoint?.t ?: nowSec,
+                    last_seen = centralPoint?.t ?: nowSec,
+                    local = true,
+                    current = MonitorCurrent(
+                        cpu = centralPoint?.cpu ?: 0.0,
+                        memory = centralPoint?.memory ?: 0.0,
+                        disk = centralPoint?.disk ?: 0.0,
+                        rx = 0.0,
+                        tx = 0.0,
+                    ),
+                    capacity = MonitorCapacity(
+                        cpus = osBean.availableProcessors,
+                        memory_total = rt.totalMemory(),
+                        memory_available = rt.freeMemory(),
+                        disk_used = 0L,
+                        disk_total = 0L,
+                    ),
+                    history = centralHistory,
+                )
+            )
+        }
+
+        for (rec in allRecs) {
+            if (rec.isBuiltinCentral) continue
             val live = liveMap[rec.id]
             val online = live != null && (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
             val metrics = live?.lastMetrics

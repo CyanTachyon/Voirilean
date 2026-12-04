@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.dispatch
 
+import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
@@ -15,13 +16,19 @@ class WorkerRegistry {
 
     data class LiveWorker(
         val record: WorkerNodeRecord,
-        val session: WebSocketSession,
+        val session: WebSocketSession? = null,
+        val localHandler: (suspend (WorkerFrame) -> Unit)? = null,
+        val isBuiltinCentral: Boolean = record.isBuiltinCentral,
         val sendMutex: Mutex = Mutex(),
         @Volatile var configuredSlots: Int,
         @Volatile var enabled: Boolean,
         @Volatile var allowDiagnostic: Boolean,
         @Volatile var allowAcceptance: Boolean,
-        @Volatile var runtimeMatched: Boolean,
+        @Volatile var preferRemoteForDiagnostic: Boolean = record.preferRemoteForDiagnostic,
+        val readyLocks: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        val preparingLocks: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        val failedLocks: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
+        val lockVersions: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
         @Volatile var lastHeartbeatAt: Instant,
         @Volatile var busySlots: Set<Int> = emptySet(),
         @Volatile var runningJobIds: Set<String> = emptySet(),
@@ -31,6 +38,7 @@ class WorkerRegistry {
     ) {
         val occupiedSlotsCount: Int get() = maxOf(busySlots.size, inFlightJobs.size)
         val freeSlotsCount: Int get() = (configuredSlots - occupiedSlotsCount).coerceAtLeast(0)
+        fun hasReadyLock(lockSha: String): Boolean = lockSha in readyLocks
     }
 
     private val byId = ConcurrentHashMap<WorkerNodeId, LiveWorker>()
@@ -38,11 +46,14 @@ class WorkerRegistry {
     suspend fun register(
         record: WorkerNodeRecord,
         session: WebSocketSession,
-        runtimeMatched: Boolean,
+        readyLocks: List<String>,
+        preparingLocks: List<String>,
+        failedLocks: Map<String, String>,
+        lockVersions: Map<String, String>,
         runningJobs: List<WorkerFrame.RunningJobBrief>,
     ): LiveWorker {
         val previous = byId[record.id]
-        if (previous != null && previous.session !== session) {
+        if (previous != null && previous.session != null && previous.session !== session) {
             runCatching {
                 previous.session.close(CloseReason(4001, "Replaced by newer connection"))
             }
@@ -50,23 +61,66 @@ class WorkerRegistry {
         val live = LiveWorker(
             record = record,
             session = session,
+            localHandler = null,
+            isBuiltinCentral = record.isBuiltinCentral,
             configuredSlots = record.configuredSlots,
             enabled = record.enabled,
             allowDiagnostic = record.allowDiagnostic,
             allowAcceptance = record.allowAcceptance,
-            runtimeMatched = runtimeMatched,
+            preferRemoteForDiagnostic = record.preferRemoteForDiagnostic,
             lastHeartbeatAt = Clock.System.now(),
             busySlots = runningJobs.map { it.slotIndex }.toSet(),
             runningJobIds = runningJobs.map { it.jobId }.toSet(),
         )
+        live.readyLocks.addAll(readyLocks)
+        live.preparingLocks.addAll(preparingLocks)
+        live.failedLocks.putAll(failedLocks)
+        live.lockVersions.putAll(lockVersions)
         byId[record.id] = live
-        logger.info("Worker connected: ${record.nodeName} (${record.id}), slots=${record.configuredSlots}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}")
+        logger.info("Worker connected: ${record.nodeName} (${record.id}), slots=${record.configuredSlots}, readyLocks=${readyLocks.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}")
         return live
     }
 
-    fun unregister(nodeId: WorkerNodeId, session: WebSocketSession) {
+    fun registerLocal(
+        record: WorkerNodeRecord,
+        localHandler: suspend (WorkerFrame) -> Unit,
+        readyLocks: List<String>,
+        preparingLocks: List<String>,
+        failedLocks: Map<String, String>,
+        lockVersions: Map<String, String>,
+    ): LiveWorker {
+        val live = LiveWorker(
+            record = record,
+            session = null,
+            localHandler = localHandler,
+            isBuiltinCentral = true,
+            configuredSlots = record.configuredSlots,
+            enabled = record.enabled,
+            allowDiagnostic = record.allowDiagnostic,
+            allowAcceptance = record.allowAcceptance,
+            preferRemoteForDiagnostic = record.preferRemoteForDiagnostic,
+            lastHeartbeatAt = Clock.System.now(),
+        )
+        live.readyLocks.addAll(readyLocks)
+        live.preparingLocks.addAll(preparingLocks)
+        live.failedLocks.putAll(failedLocks)
+        live.lockVersions.putAll(lockVersions)
+        byId[record.id] = live
+        logger.info("Built-in central executor registered: ${record.nodeName} (${record.id}), enabled=${record.enabled}, slots=${record.configuredSlots}, readyLocks=${readyLocks.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}, preferRemote=${record.preferRemoteForDiagnostic}")
+        return live
+    }
+
+    fun unregisterLocal(nodeId: WorkerNodeId) {
         val existing = byId[nodeId]
-        if (existing != null && existing.session === session) {
+        if (existing != null && existing.localHandler != null) {
+            byId.remove(nodeId)
+            logger.info("Built-in central executor unregistered: ${existing.record.nodeName} ($nodeId)")
+        }
+    }
+
+    fun unregister(nodeId: WorkerNodeId, session: WebSocketSession?) {
+        val existing = byId[nodeId]
+        if (existing != null && session != null && existing.session === session) {
             byId.remove(nodeId)
             logger.info("Worker disconnected: ${existing.record.nodeName} ($nodeId)")
         }
@@ -76,12 +130,51 @@ class WorkerRegistry {
 
     fun listLive(): List<LiveWorker> = byId.values.toList()
 
+    fun hasOnlineReadyWorker(runtimeLockSha256: String, requireAcceptance: Boolean): Boolean {
+        val nowSec = Clock.System.now().epochSeconds
+        return byId.values.any { live ->
+            live.enabled &&
+                (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds &&
+                live.hasReadyLock(runtimeLockSha256) &&
+                if (requireAcceptance) live.allowAcceptance else live.allowDiagnostic
+        }
+    }
+
     fun updateHeartbeat(nodeId: WorkerNodeId, hb: WorkerFrame.WorkerHeartbeat) {
         val live = byId[nodeId] ?: return
         live.lastHeartbeatAt = Clock.System.now()
         live.busySlots = hb.busySlots.toSet()
         live.runningJobIds = hb.runningJobIds.toSet()
         live.lastMetrics = hb.metrics
+        live.readyLocks.clear()
+        live.readyLocks.addAll(hb.readyLocks)
+        live.preparingLocks.clear()
+        live.preparingLocks.addAll(hb.preparingLocks)
+        live.failedLocks.clear()
+        live.failedLocks.putAll(hb.failedLocks)
+        live.lockVersions.putAll(hb.lockVersions)
+    }
+
+    fun markRuntimePreparing(nodeId: WorkerNodeId, lockSha: String, leanToolchain: String) {
+        val live = byId[nodeId] ?: return
+        live.preparingLocks.add(lockSha)
+        live.failedLocks.remove(lockSha)
+        if (leanToolchain.isNotBlank()) live.lockVersions[lockSha] = leanToolchain
+    }
+
+    fun markRuntimeReady(nodeId: WorkerNodeId, lockSha: String, leanToolchain: String) {
+        val live = byId[nodeId] ?: return
+        live.preparingLocks.remove(lockSha)
+        live.failedLocks.remove(lockSha)
+        live.readyLocks.add(lockSha)
+        if (leanToolchain.isNotBlank()) live.lockVersions[lockSha] = leanToolchain
+    }
+
+    fun markRuntimeFailed(nodeId: WorkerNodeId, lockSha: String, leanToolchain: String, reason: String) {
+        val live = byId[nodeId] ?: return
+        live.preparingLocks.remove(lockSha)
+        live.failedLocks[lockSha] = reason
+        if (leanToolchain.isNotBlank()) live.lockVersions[lockSha] = leanToolchain
     }
 
     fun markJobDispatched(nodeId: WorkerNodeId, jobId: String) {
@@ -113,6 +206,7 @@ class WorkerRegistry {
         live.enabled = record.enabled
         live.allowDiagnostic = record.allowDiagnostic
         live.allowAcceptance = record.allowAcceptance
+        live.preferRemoteForDiagnostic = record.preferRemoteForDiagnostic
         sendFrame(
             record.id,
             WorkerFrame.CentralConfigUpdate(
@@ -127,10 +221,19 @@ class WorkerRegistry {
 
     suspend fun sendFrame(nodeId: WorkerNodeId, frame: WorkerFrame): Boolean {
         val live = byId[nodeId] ?: return false
+        live.localHandler?.let { handler ->
+            return runCatching {
+                handler(frame)
+                true
+            }.onFailure {
+                logger.warning("Failed dispatching frame to built-in central executor $nodeId: ${it.message}")
+            }.getOrDefault(false)
+        }
+        val sess = live.session ?: return false
         return runCatching {
             val payload = wsJson.encodeToString(WorkerFrame.serializer(), frame)
             live.sendMutex.withLock {
-                live.session.send(Frame.Text(payload))
+                sess.send(Frame.Text(payload))
             }
             true
         }.onFailure {
@@ -140,9 +243,11 @@ class WorkerRegistry {
 
     suspend fun sendBinary(nodeId: WorkerNodeId, bytes: ByteArray): Boolean {
         val live = byId[nodeId] ?: return false
+        if (live.localHandler != null) return true
+        val sess = live.session ?: return false
         return runCatching {
             live.sendMutex.withLock {
-                live.session.send(Frame.Binary(true, bytes))
+                sess.send(Frame.Binary(true, bytes))
             }
             true
         }.onFailure {

@@ -45,9 +45,10 @@ sealed interface WorkerFrame {
         val machineId: String,
         val nodeName: String,
         val hostname: String,
-        val runtimeLockSha256: String?,
-        val leanVersion: String?,
-        val lakeVersion: String?,
+        val readyLocks: List<String> = emptyList(),
+        val preparingLocks: List<String> = emptyList(),
+        val failedLocks: Map<String, String> = emptyMap(),
+        val lockVersions: Map<String, String> = emptyMap(),
         val sandboxed: Boolean,
         val hardware: HardwareProfile,
         val runningJobs: List<RunningJobBrief> = emptyList(),
@@ -58,8 +59,7 @@ sealed interface WorkerFrame {
     data class CentralWelcome(
         override val ts: Instant,
         val nodeId: String,
-        val expectedRuntimeLockSha256: String?,
-        val runtimeMatched: Boolean,
+        val requiredLocks: List<RuntimeSourceSpec> = emptyList(),
         val enabled: Boolean,
         val configuredSlots: Int,
         val allowDiagnostic: Boolean,
@@ -86,6 +86,44 @@ sealed interface WorkerFrame {
         val busySlots: List<Int>,
         val freeSlots: List<Int>,
         val runningJobIds: List<String>,
+        val readyLocks: List<String> = emptyList(),
+        val preparingLocks: List<String> = emptyList(),
+        val failedLocks: Map<String, String> = emptyMap(),
+        val lockVersions: Map<String, String> = emptyMap(),
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("central.prepare_runtime")
+    data class CentralPrepareRuntime(
+        override val ts: Instant,
+        val spec: RuntimeSourceSpec,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("worker.runtime_progress")
+    data class WorkerRuntimeProgress(
+        override val ts: Instant,
+        val runtimeLockSha256: String,
+        val leanToolchain: String,
+        val stage: String,
+        val message: String,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("worker.runtime_ready")
+    data class WorkerRuntimeReady(
+        override val ts: Instant,
+        val runtimeLockSha256: String,
+        val leanToolchain: String,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("worker.runtime_failed")
+    data class WorkerRuntimeFailed(
+        override val ts: Instant,
+        val runtimeLockSha256: String,
+        val leanToolchain: String,
+        val reason: String,
     ) : WorkerFrame
 
     @Serializable
@@ -95,11 +133,13 @@ sealed interface WorkerFrame {
         val jobId: String,
         val category: JobCategory,
         val kind: String,
+        val projectId: ProjectId,
         val targetPath: String? = null,
+        val checkTargetOnly: Boolean = false,
+        val allowSorryPaths: List<String> = emptyList(),
         val sourceTreeHash: String,
-        val runtimeLockSha256: String?,
-        val libraries: List<String>,
-        val axiomAuditModule: String,
+        val runtimeLockSha256: String,
+        val leanToolchain: String,
         val allowedAxioms: List<String>,
         val forbiddenTokens: List<String>,
         val maxSeconds: Long,
@@ -179,6 +219,14 @@ sealed interface WorkerFrame {
         val state: String,
     ) : WorkerFrame
 }
+
+@Serializable
+data class RuntimeSourceSpec(
+    val runtimeLockSha256: String,
+    val leanToolchain: String,
+    val lakefileToml: String,
+    val lakeManifestJson: String? = null,
+)
 
 @Serializable
 enum class JobCategory {

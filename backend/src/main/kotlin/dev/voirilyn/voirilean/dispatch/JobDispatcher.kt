@@ -1,12 +1,10 @@
 package dev.voirilyn.voirilean.dispatch
 
 import dev.voirilyn.voirilean.config.jobConfig
-import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.Acceptances
-import dev.voirilyn.voirilean.database.Diagnostics
-import dev.voirilyn.voirilean.database.WorkerNodes
+import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.jobs.AcceptanceService
+import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.DiagnosticService
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.SourceStore
@@ -17,12 +15,15 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 class JobDispatcher(
+    private val projects: Projects,
     private val diagnostics: Diagnostics,
     private val acceptances: Acceptances,
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
+    private val runtimeProvisionManager: RuntimeProvisionManager,
     private val sourceStore: SourceStore,
     private val diagnosticService: DiagnosticService,
+    private val cardSplitService: CardSplitService,
 ) {
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
     private var acceptanceService: AcceptanceService? = null
@@ -65,13 +66,27 @@ class JobDispatcher(
         val liveWorkers = workerRegistry.listLive()
         if (liveWorkers.isEmpty()) return
 
+        val projectById = projects.listAll().associateBy { it.id }
+
         // 1. Acceptance jobs take priority
         for (acc in acceptances.listQueued()) {
-            val worker = selectWorker(liveWorkers, forAcceptance = true) ?: break
+            val project = projectById[acc.projectId] ?: continue
+            val worker = selectWorker(liveWorkers, project.runtimeLockSha256, forAcceptance = true)
+            if (worker == null) {
+                // Trigger runtime provision if any enabled worker lacks this lock
+                for (candidate in liveWorkers) {
+                    if (candidate.enabled && candidate.allowAcceptance && project.runtimeLockSha256 !in candidate.readyLocks) {
+                        runtimeProvisionManager.provisionMissingForNode(candidate.record.id)
+                    }
+                }
+                continue
+            }
             if (!acceptances.markDispatching(acc.id, worker.record.id)) continue
             val manifest = sourceStore.loadManifest(acc.manifestPath)
+            val card = null // only card targetPath is needed if any; check via acceptance cardId if needed
             pendingByJob[acc.id.value] = PendingManifest(acc.id.value, JobCategory.ACCEPTANCE, worker.record.id, manifest)
             workerRegistry.markJobDispatched(worker.record.id, acc.id.value)
+            val targetPath = manifest.files.keys.firstOrNull { it == "src/Targets/${acc.cardId.cardCode()}.lean" }
             val sent = workerRegistry.sendFrame(
                 worker.record.id,
                 WorkerFrame.CentralJobAssign(
@@ -79,11 +94,13 @@ class JobDispatcher(
                     jobId = acc.id.value,
                     category = JobCategory.ACCEPTANCE,
                     kind = "ACCEPTANCE_FULL",
-                    targetPath = null,
+                    projectId = project.id,
+                    targetPath = targetPath,
+                    checkTargetOnly = false,
+                    allowSorryPaths = project.config.allowSorryPaths,
                     sourceTreeHash = manifest.treeHash,
-                    runtimeLockSha256 = sourceStore.runtimeLockSha256(),
-                    libraries = systemConfig.leanLibraries + systemConfig.testLibraries,
-                    axiomAuditModule = systemConfig.axiomAuditModule,
+                    runtimeLockSha256 = project.runtimeLockSha256,
+                    leanToolchain = project.leanToolchain,
                     allowedAxioms = jobConfig.allowedAxioms,
                     forbiddenTokens = jobConfig.forbiddenTokens,
                     maxSeconds = jobConfig.acceptanceTimeoutSeconds,
@@ -97,13 +114,35 @@ class JobDispatcher(
             }
         }
 
-        // 2. Diagnostic jobs
+        // 2. Diagnostic jobs (LEAN / CHECK / SPLIT_TYPECHECK)
         for (diag in diagnostics.listQueued()) {
-            val worker = selectWorker(liveWorkers, forAcceptance = false) ?: break
+            val project = projectById[diag.projectId] ?: continue
+            val worker = selectWorker(liveWorkers, project.runtimeLockSha256, forAcceptance = false)
+            if (worker == null) {
+                for (candidate in liveWorkers) {
+                    if (candidate.enabled && candidate.allowDiagnostic && project.runtimeLockSha256 !in candidate.readyLocks) {
+                        runtimeProvisionManager.provisionMissingForNode(candidate.record.id)
+                    }
+                }
+                continue
+            }
             if (!diagnostics.markDispatching(diag.id, worker.record.id)) continue
             val manifest = sourceStore.loadManifest(diag.manifestPath)
             pendingByJob[diag.id.value] = PendingManifest(diag.id.value, JobCategory.DIAGNOSTIC, worker.record.id, manifest)
             workerRegistry.markJobDispatched(worker.record.id, diag.id.value)
+            val maxSec = if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
+                jobConfig.splitTypecheckTimeoutSeconds
+            } else {
+                jobConfig.diagnosticTimeoutSeconds
+            }
+            val allowSorry = if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
+                val stubSpecs = diag.splitId?.let { cardSplitService.stubPathsForSplit(diag.projectId, it) }
+                    ?.filter { it.startsWith("src/Specs/") }
+                    .orEmpty()
+                (manifest.files.keys.filter { it.startsWith("src/Impl/") } + stubSpecs).distinct()
+            } else {
+                project.config.allowSorryPaths
+            }
             val sent = workerRegistry.sendFrame(
                 worker.record.id,
                 WorkerFrame.CentralJobAssign(
@@ -111,14 +150,16 @@ class JobDispatcher(
                     jobId = diag.id.value,
                     category = JobCategory.DIAGNOSTIC,
                     kind = diag.kind.name,
+                    projectId = project.id,
                     targetPath = diag.targetPath,
+                    checkTargetOnly = diag.kind == DiagnosticKind.SPLIT_TYPECHECK,
+                    allowSorryPaths = allowSorry,
                     sourceTreeHash = manifest.treeHash,
-                    runtimeLockSha256 = sourceStore.runtimeLockSha256(),
-                    libraries = systemConfig.leanLibraries + systemConfig.testLibraries,
-                    axiomAuditModule = systemConfig.axiomAuditModule,
+                    runtimeLockSha256 = project.runtimeLockSha256,
+                    leanToolchain = project.leanToolchain,
                     allowedAxioms = jobConfig.allowedAxioms,
                     forbiddenTokens = jobConfig.forbiddenTokens,
-                    maxSeconds = jobConfig.diagnosticTimeoutSeconds,
+                    maxSeconds = maxSec,
                     manifest = manifest.files,
                 )
             )
@@ -130,24 +171,35 @@ class JobDispatcher(
         }
     }
 
-    private fun selectWorker(liveWorkers: List<WorkerRegistry.LiveWorker>, forAcceptance: Boolean): WorkerRegistry.LiveWorker? {
-        return liveWorkers
-            .filter {
-                it.enabled &&
-                    it.runtimeMatched &&
-                    it.freeSlotsCount > 0 &&
-                    if (forAcceptance) it.allowAcceptance else it.allowDiagnostic
+    private fun selectWorker(
+        liveWorkers: List<WorkerRegistry.LiveWorker>,
+        runtimeLockSha256: String,
+        forAcceptance: Boolean,
+    ): WorkerRegistry.LiveWorker? {
+        val eligible = liveWorkers.filter {
+            it.enabled &&
+                it.hasReadyLock(runtimeLockSha256) &&
+                it.freeSlotsCount > 0 &&
+                if (forAcceptance) it.allowAcceptance else it.allowDiagnostic
+        }
+        if (eligible.isEmpty()) return null
+        if (!forAcceptance) {
+            val central = eligible.firstOrNull { it.isBuiltinCentral }
+            if (central != null && central.preferRemoteForDiagnostic) {
+                val remoteBest = eligible.filterNot { it.isBuiltinCentral }.maxByOrNull { it.freeSlotsCount }
+                if (remoteBest != null) return remoteBest
             }
-            .maxByOrNull { it.freeSlotsCount }
+        }
+        return eligible.maxByOrNull { it.freeSlotsCount }
     }
 
     private suspend fun checkStaleWorkers() {
         val now = Clock.System.now()
         val timeout = jobConfig.workerHeartbeatTimeoutSeconds.seconds
         for (live in workerRegistry.listLive()) {
+            if (live.isBuiltinCentral) continue
             if (now - live.lastHeartbeatAt > timeout) {
                 logger.warning("Worker ${live.record.nodeName} heartbeat timed out")
-                // Requeue any jobs assigned to this node
                 for (diag in diagnostics.listActiveAndRecent(200)) {
                     if (!diag.state.isTerminal() && diag.workerNodeId == live.record.id) {
                         if (diag.attempt <= jobConfig.maxDiagnosticRetries) {
@@ -179,12 +231,19 @@ class JobDispatcher(
                         }
                     }
                 }
+                workerRegistry.unregister(live.record.id, live.session)
             }
         }
     }
 
     suspend fun onWorkerFrame(node: WorkerNodeRecord, frame: WorkerFrame) {
         when (frame) {
+            is WorkerFrame.WorkerRuntimeProgress,
+            is WorkerFrame.WorkerRuntimeReady,
+            is WorkerFrame.WorkerRuntimeFailed -> {
+                runtimeProvisionManager.handleWorkerRuntimeFrame(node, frame)
+            }
+
             is WorkerFrame.WorkerJobAccepted -> {
                 val pending = pendingByJob.remove(frame.jobId)
                 if (pending == null) {
@@ -196,7 +255,6 @@ class JobDispatcher(
                     JobCategory.DIAGNOSTIC -> diagnostics.markRunning(DiagnosticId(frame.jobId), node.id, frame.slotIndex)
                     JobCategory.ACCEPTANCE -> acceptances.markRunning(AcceptanceId(frame.jobId), node.id, frame.slotIndex)
                 }
-                // Stream missing blobs
                 val chunkSize = jobConfig.blobChunkBytes.coerceIn(4096, 4 * 1024 * 1024)
                 var sentCount = 0
                 for (sha in frame.missingBlobs.distinct()) {

@@ -1,19 +1,19 @@
 package dev.voirilyn.voirilean.worker
 
-import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
-import dev.voirilyn.voirilean.jobs.SourceChecks
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.source.LeanImportsGenerator
+import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
 import java.io.File
-import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 
 class LeanExecutor(
     private val blobCache: BlobCache,
     private val buildSeedCache: BuildSeedCache,
+    private val toolchainManager: ToolchainManager,
 ) {
     private val logger = VoirileanLogger.getLogger<LeanExecutor>()
     private val auditRegex = Regex("""Axiom audit passed:\s*(\d+)\s*declarations""")
@@ -38,7 +38,7 @@ class LeanExecutor(
         isCancelled: () -> Boolean,
     ): ExecutionOutcome {
         val startMs = System.currentTimeMillis()
-        val jobDir = File(dataDir, "jobs/${assign.jobId}").apply { mkdirs() }
+        val jobDir = File(dataDir, "executor-jobs/${assign.jobId}").apply { mkdirs() }
         val workDir = File(jobDir, "work")
         val tmpDir = File(jobDir, "tmp").apply { mkdirs() }
         val logFile = File(jobDir, "output.log")
@@ -53,20 +53,11 @@ class LeanExecutor(
                 dst.writeBytes(blobCache.readBlob(entry.sha256))
             }
 
-            // 2. Link shared read-only .lake/packages if configured
-            val sharedPackages = File(runtimeConfig.packagesDir).let {
-                if (it.isAbsolute) it else File(dev.voirilyn.voirilean.workDir, runtimeConfig.packagesDir)
-            }
-            if (sharedPackages.isDirectory) {
-                val lakeDir = File(workDir, ".lake").apply { mkdirs() }
-                val pkgLink = File(lakeDir, "packages").toPath()
-                if (!Files.exists(pkgLink)) {
-                    runCatching { Files.createSymbolicLink(pkgLink, sharedPackages.toPath().toAbsolutePath()) }
-                }
-            }
+            // 2. Link/copy isolated Lake packages for this project's runtimeLockSha256
+            toolchainManager.linkOrCopyPackages(assign.runtimeLockSha256, workDir)
 
-            // 3. Lexical & reachability source checks
-            onPhaseAndLog(JobPhase.SOURCE_CHECK, "[Voirilean] Running source checks...\n")
+            // 3. Lexical source checks (Targets are never exempt from sorry/axiom checks)
+            onPhaseAndLog(JobPhase.SOURCE_CHECK, "[Voirilean] Running source checks (project=${assign.projectId})...\n")
             val sourceErrors = checkWorkspaceSources(workDir, assign)
             if (sourceErrors.isNotEmpty()) {
                 val msg = sourceErrors.joinToString("\n", postfix = "\n")
@@ -111,20 +102,36 @@ class LeanExecutor(
             )
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seeded\n")
 
-            // 5. Build commands
-            val lakeExe = resolveExecutable(runtimeConfig.lakePath)
-            val leanExe = resolveExecutable(runtimeConfig.leanPath)
+            // 5. Resolve runtime executables from ToolchainManager
+            val execs = toolchainManager.resolveExecutables(assign.runtimeLockSha256, assign.leanToolchain)
+            val lakeExe = execs.lakeExe
+            val leanExe = execs.leanExe
+
             val commands = mutableListOf<Pair<JobPhase, List<String>>>()
             when (assign.kind) {
                 "LEAN" -> {
                     val target = assign.targetPath ?: error("Missing targetPath for LEAN job")
                     commands.add(JobPhase.COMPILING to listOf(lakeExe, "lean", target, "--", "-j${budget.threads}"))
                 }
+                "SPLIT_TYPECHECK" -> {
+                    commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
+                    val targets = assign.targetPath
+                        ?.split(',')
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    for (tp in targets) {
+                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", tp))
+                    }
+                }
                 "CHECK", "ACCEPTANCE_FULL" -> {
-                    val libs = assign.libraries.ifEmpty { listOf("DeformationQuantization") }
-                    commands.add(JobPhase.FULL_BUILD to (listOf(lakeExe, "build") + libs))
-                    if (assign.axiomAuditModule.isNotBlank() && File(workDir, assign.axiomAuditModule).isFile) {
-                        commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", assign.axiomAuditModule))
+                    commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
+                    if (!assign.targetPath.isNullOrBlank() && File(workDir, assign.targetPath).isFile) {
+                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", assign.targetPath))
+                    }
+                    val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
+                    if (File(workDir, auditPath).isFile) {
+                        commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", auditPath))
                     }
                 }
                 else -> error("Unsupported job kind: ${assign.kind}")
@@ -142,7 +149,11 @@ class LeanExecutor(
                 pb.environment()["TMPDIR"] = tmpDir.absolutePath
                 pb.environment()["LEAN_NUM_THREADS"] = budget.threads.toString()
                 pb.environment().remove("ELAN_HOME")
-                val extraBins = listOfNotNull(File(lakeExe).parentFile, File(leanExe).parentFile)
+                val extraBins = buildList {
+                    execs.toolchainDir?.let { add(File(it, "bin")) }
+                    File(lakeExe).parentFile?.let { add(it) }
+                    File(leanExe).parentFile?.let { add(it) }
+                }
                     .filter { it.isDirectory }
                     .map { it.canonicalPath }
                     .distinct()
@@ -206,22 +217,18 @@ class LeanExecutor(
                 )
             }
 
-            // Check axiom audit output for acceptance / full check
-            var auditPassed = assign.kind == "LEAN"
+            var auditPassed = assign.kind == "LEAN" || assign.kind == "SPLIT_TYPECHECK"
             var declCount = 0
-            if (assign.kind != "LEAN") {
+            if (assign.kind != "LEAN" && assign.kind != "SPLIT_TYPECHECK") {
                 val match = auditRegex.find(fullOutput.toString())
                 if (match != null) {
                     declCount = match.groupValues[1].toIntOrNull() ?: 0
                     auditPassed = declCount > 0
-                } else if (assign.axiomAuditModule.isBlank() || !File(workDir, assign.axiomAuditModule).isFile) {
-                    auditPassed = true
-                    declCount = 1
                 }
             }
 
             val finalPassed = lastExit == 0 && (assign.category != JobCategory.ACCEPTANCE || auditPassed)
-            if (finalPassed) {
+            if (finalPassed && assign.kind != "SPLIT_TYPECHECK") {
                 buildSeedCache.saveSeed(
                     workDir = workDir,
                     verified = assign.category == JobCategory.ACCEPTANCE,
@@ -259,33 +266,17 @@ class LeanExecutor(
         }
     }
 
-    private fun resolveExecutable(raw: String): String {
-        if (!raw.contains('/') && !raw.contains('\\')) return raw
-        val f = File(raw)
-        return if (f.isAbsolute) f.absolutePath else File(dev.voirilyn.voirilean.workDir, raw).canonicalPath
-    }
-
     private fun checkWorkspaceSources(workDir: File, assign: WorkerFrame.CentralJobAssign): List<String> {
-        val errors = mutableListOf<String>()
-        val libs = assign.libraries.toSet()
-        val forbidden = if (assign.forbiddenTokens.isEmpty()) null
-        else Regex("""\b(${assign.forbiddenTokens.joinToString("|") { Regex.escape(it) }})\b""")
+        val leanTexts = linkedMapOf<String, String>()
         for ((relPath, _) in assign.manifest) {
             if (!relPath.endsWith(".lean")) continue
-            if (libs.isNotEmpty() && libs.none { relPath == "$it.lean" || relPath.startsWith("$it/") }) continue
+            if (relPath == "test/Test/AxiomAudit.lean") continue
             val file = File(workDir, relPath)
-            if (!file.isFile) continue
-            val code = runCatching { SourceChecks.maskLeanCommentsAndStrings(file.readText()) }.getOrElse {
-                errors.add("$relPath: ${it.message}")
-                continue
-            }
-            if (forbidden != null) {
-                for (m in forbidden.findAll(code)) {
-                    val line = code.substring(0, m.range.first).count { it == '\n' } + 1
-                    errors.add("$relPath:$line: forbidden '${m.value}'")
-                }
+            if (file.isFile) {
+                leanTexts[relPath] = file.readText()
             }
         }
-        return errors
+        val scan = SourceChecks.scanTexts(leanTexts, assign.forbiddenTokens, assign.allowSorryPaths.toSet())
+        return scan.violations.map { v -> "${v.path}:${v.line}: forbidden '${v.token}'" }
     }
 }

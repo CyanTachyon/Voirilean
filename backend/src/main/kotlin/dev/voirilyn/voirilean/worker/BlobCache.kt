@@ -6,7 +6,9 @@ import dev.voirilyn.voirilean.utils.FileUtils
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-class BlobCache {
+class BlobCache(
+    private val fallbackReader: ((String) -> ByteArray?)? = null,
+) {
     val blobsDir: File get() = File(dataDir, "blobs").apply { mkdirs() }
 
     private data class PendingAssembly(
@@ -24,13 +26,13 @@ class BlobCache {
 
     fun hasBlob(sha256: String): Boolean {
         val f = blobFile(sha256)
-        return f.isFile
+        return f.isFile || fallbackReader != null
     }
 
     fun readBlob(sha256: String): ByteArray {
         val f = blobFile(sha256)
-        if (!f.isFile) error("Blob missing: $sha256")
-        return f.readBytes()
+        if (f.isFile) return f.readBytes()
+        return fallbackReader?.invoke(sha256) ?: error("Blob missing: $sha256")
     }
 
     fun putChunk(sha256Bytes: ByteArray, totalSize: Long, offset: Long, payload: ByteArray) {

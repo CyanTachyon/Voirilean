@@ -5,16 +5,15 @@ import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataClass.WorkerNodeRecord
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
+import dev.voirilyn.voirilean.database.WorkerRuntimes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
-import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.getKoin
-import io.ktor.http.*
 import io.ktor.server.plugins.origin
-import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import io.ktor.websocket.*
@@ -26,10 +25,11 @@ fun Route.workerWsRoutes() {
     val logger = VoirileanLogger.getLogger("WorkerWs")
     val users = getKoin().get<Users>()
     val workerNodes = getKoin().get<WorkerNodes>()
+    val workerRuntimes = getKoin().get<WorkerRuntimes>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
+    val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val telemetryStore = getKoin().get<TelemetryStore>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
-    val sourceStore = getKoin().get<SourceStore>()
 
     webSocket("/ws/worker") {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
@@ -59,17 +59,24 @@ fun Route.workerWsRoutes() {
 
         val remoteIp = call.request.headers["X-Forwarded-For"] ?: call.request.origin.remoteHost
         var record: WorkerNodeRecord = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
-        val expectedLock = sourceStore.runtimeLockSha256()
-        val runtimeMatched = expectedLock == null || hello.runtimeLockSha256 == expectedLock
+        workerRuntimes.syncReport(record.id, hello.readyLocks, hello.preparingLocks, hello.failedLocks, hello.lockVersions)
 
-        workerRegistry.register(record, this, runtimeMatched, hello.runningJobs)
+        workerRegistry.register(
+            record = record,
+            session = this,
+            readyLocks = hello.readyLocks,
+            preparingLocks = hello.preparingLocks,
+            failedLocks = hello.failedLocks,
+            lockVersions = hello.lockVersions,
+            runningJobs = hello.runningJobs,
+        )
+        val requiredSpecs = runtimeProvisionManager.collectActiveRuntimeSpecs()
         workerRegistry.sendFrame(
             record.id,
             WorkerFrame.CentralWelcome(
                 ts = Clock.System.now(),
                 nodeId = record.id.value,
-                expectedRuntimeLockSha256 = expectedLock,
-                runtimeMatched = runtimeMatched,
+                requiredLocks = requiredSpecs,
                 enabled = record.enabled,
                 configuredSlots = record.configuredSlots,
                 allowDiagnostic = record.allowDiagnostic,
@@ -78,6 +85,7 @@ fun Route.workerWsRoutes() {
                 blobChunkBytes = jobConfig.blobChunkBytes,
             )
         )
+        runtimeProvisionManager.provisionMissingForNode(record.id)
 
         try {
             for (frame in incoming) {
@@ -89,7 +97,8 @@ fun Route.workerWsRoutes() {
                 }
                 when (msg) {
                     is WorkerFrame.WorkerHeartbeat -> {
-                        workerNodes.touchLastSeen(record.id)
+                        workerNodes.updateRuntimeReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
+                        workerRuntimes.syncReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
                         workerRegistry.updateHeartbeat(record.id, msg)
                         telemetryStore.recordWorkerHeartbeat(record.id, msg.metrics)
                     }

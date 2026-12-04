@@ -1,28 +1,26 @@
 package dev.voirilyn.voirilean.worker
 
-import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.config.workerConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
-import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.createWorkerHttpClient
 import io.ktor.client.plugins.websocket.*
 import io.ktor.client.request.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class WorkerWsClient(
     private val blobCache: BlobCache,
-    private val leanExecutor: LeanExecutor,
+    private val buildSeedCache: BuildSeedCache,
     private val cgroupGuard: CgroupGuard,
     private val systemSampler: SystemSampler,
+    private val leanExecutor: LeanExecutor,
+    private val toolchainManager: ToolchainManager,
 ) {
     private val logger = VoirileanLogger.getLogger<WorkerWsClient>()
     private val client = createWorkerHttpClient()
@@ -49,6 +47,7 @@ class WorkerWsClient(
     private var currentSession: DefaultClientWebSocketSession? = null
 
     suspend fun connectLoop(scope: CoroutineScope) {
+        toolchainManager.scanExistingLocks()
         var backoff = workerConfig.reconnectInitialMs.coerceAtLeast(500)
         while (scope.isActive) {
             try {
@@ -65,7 +64,6 @@ class WorkerWsClient(
     }
 
     private suspend fun runConnection(scope: CoroutineScope) {
-        val scheme = if (workerConfig.useTls) "https" else "http"
         val url = "${if (workerConfig.useTls) "wss" else "ws"}://${workerConfig.centralHost}:${workerConfig.centralPort}${workerConfig.wsPath}"
         logger.info("Connecting worker WebSocket to $url (node=${workerConfig.nodeName})")
 
@@ -79,9 +77,6 @@ class WorkerWsClient(
         ) {
             currentSession = this
             val hw = systemSampler.hardwareInfo()
-            val runtimeLockSha = resolveWorkerPath(runtimeConfig.toolchainFile).takeIf { it.isFile }?.let(FileUtils::sha256File)
-            val leanVer = probeVersion(resolveExecutable(runtimeConfig.leanPath))
-            val lakeVer = probeVersion(resolveExecutable(runtimeConfig.lakePath))
 
             sendControlFrame(
                 WorkerFrame.WorkerHello(
@@ -90,9 +85,10 @@ class WorkerWsClient(
                     machineId = systemSampler.machineId(),
                     nodeName = workerConfig.nodeName,
                     hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost"),
-                    runtimeLockSha256 = runtimeLockSha,
-                    leanVersion = leanVer,
-                    lakeVersion = lakeVer,
+                    readyLocks = toolchainManager.listReadyLocks(),
+                    preparingLocks = toolchainManager.listPreparingLocks(),
+                    failedLocks = toolchainManager.listFailedLocks(),
+                    lockVersions = toolchainManager.lockVersions(),
                     sandboxed = cgroupGuard.isSandboxedAvailable(),
                     hardware = WorkerFrame.HardwareProfile(
                         cpuCores = hw.cpuCores,
@@ -116,6 +112,10 @@ class WorkerWsClient(
                             busySlots = busySlots.toList().sorted(),
                             freeSlots = free,
                             runningJobIds = activeJobs.keys().toList(),
+                            readyLocks = toolchainManager.listReadyLocks(),
+                            preparingLocks = toolchainManager.listPreparingLocks(),
+                            failedLocks = toolchainManager.listFailedLocks(),
+                            lockVersions = toolchainManager.lockVersions(),
                         )
                     )
                 }
@@ -142,6 +142,41 @@ class WorkerWsClient(
         }
     }
 
+    private fun triggerPrepareRuntime(scope: CoroutineScope, spec: RuntimeSourceSpec) {
+        if (toolchainManager.isReady(spec.runtimeLockSha256)) return
+        scope.launch(Dispatchers.IO) {
+            val res = toolchainManager.prepareRuntime(spec) { stage, message ->
+                sendControlFrame(
+                    WorkerFrame.WorkerRuntimeProgress(
+                        ts = Clock.System.now(),
+                        runtimeLockSha256 = spec.runtimeLockSha256,
+                        leanToolchain = spec.leanToolchain,
+                        stage = stage,
+                        message = message,
+                    )
+                )
+            }
+            if (res.isSuccess) {
+                sendControlFrame(
+                    WorkerFrame.WorkerRuntimeReady(
+                        ts = Clock.System.now(),
+                        runtimeLockSha256 = spec.runtimeLockSha256,
+                        leanToolchain = spec.leanToolchain,
+                    )
+                )
+            } else {
+                sendControlFrame(
+                    WorkerFrame.WorkerRuntimeFailed(
+                        ts = Clock.System.now(),
+                        runtimeLockSha256 = spec.runtimeLockSha256,
+                        leanToolchain = spec.leanToolchain,
+                        reason = res.exceptionOrNull()?.message ?: "Provision failed",
+                    )
+                )
+            }
+        }
+    }
+
     private suspend fun handleCentralFrame(scope: CoroutineScope, frame: WorkerFrame) {
         when (frame) {
             is WorkerFrame.CentralWelcome -> {
@@ -149,7 +184,14 @@ class WorkerWsClient(
                 enabled = frame.enabled
                 allowDiagnostic = frame.allowDiagnostic
                 allowAcceptance = frame.allowAcceptance
-                logger.info("Central welcome: nodeId=${frame.nodeId}, slots=$configuredSlots, runtimeMatched=${frame.runtimeMatched}")
+                logger.info("Central welcome: nodeId=${frame.nodeId}, slots=$configuredSlots, requiredLocks=${frame.requiredLocks.size}")
+                for (spec in frame.requiredLocks) {
+                    triggerPrepareRuntime(scope, spec)
+                }
+            }
+            is WorkerFrame.CentralPrepareRuntime -> {
+                logger.info("Received CentralPrepareRuntime for lock=${frame.spec.runtimeLockSha256.take(12)} (${frame.spec.leanToolchain})")
+                triggerPrepareRuntime(scope, frame.spec)
             }
             is WorkerFrame.CentralConfigUpdate -> {
                 configuredSlots = frame.configuredSlots
@@ -184,6 +226,17 @@ class WorkerWsClient(
             sendControlFrame(WorkerFrame.WorkerJobRejected(Clock.System.now(), assign.jobId, true, "Node is disabled"))
             return
         }
+        if (!toolchainManager.isReady(assign.runtimeLockSha256)) {
+            sendControlFrame(
+                WorkerFrame.WorkerJobRejected(
+                    Clock.System.now(),
+                    assign.jobId,
+                    true,
+                    "Runtime lock ${assign.runtimeLockSha256.take(12)} not ready on worker"
+                )
+            )
+            return
+        }
         val slot = (0 until configuredSlots).firstOrNull { busySlots.add(it) }
         if (slot == null) {
             sendControlFrame(WorkerFrame.WorkerJobRejected(Clock.System.now(), assign.jobId, true, "All slots are busy"))
@@ -216,7 +269,6 @@ class WorkerWsClient(
             var logOffset = 0L
             try {
                 blobsDeferred?.await()
-                val runtimeLockSha = resolveWorkerPath(runtimeConfig.toolchainFile).takeIf { it.isFile }?.let(FileUtils::sha256File)
                 val outcome = leanExecutor.execute(
                     assign = assign,
                     budget = budget,
@@ -243,7 +295,7 @@ class WorkerWsClient(
                         state = outcome.state,
                         exitCode = outcome.exitCode,
                         sourceTreeHash = assign.sourceTreeHash,
-                        runtimeLockSha256 = runtimeLockSha,
+                        runtimeLockSha256 = assign.runtimeLockSha256,
                         auditPassed = outcome.auditPassed,
                         auditedDeclarations = outcome.auditedDeclarations,
                         buildSeedUsed = outcome.buildSeedUsed,
@@ -259,6 +311,7 @@ class WorkerWsClient(
                 activeJobs.remove(assign.jobId)
                 busySlots.remove(slot)
                 blobCache.pruneIfNeeded()
+                buildSeedCache.hashCode() // keep injected field used cleanly
             }
         }
         activeJobs[assign.jobId] = job
@@ -273,19 +326,4 @@ class WorkerWsClient(
             }
         }
     }
-
-    private fun resolveWorkerPath(raw: String): File =
-        File(raw).let { if (it.isAbsolute) it else File(dev.voirilyn.voirilean.workDir, raw) }
-
-    private fun resolveExecutable(raw: String): String {
-        if (!raw.contains('/') && !raw.contains('\\')) return raw
-        val f = File(raw)
-        return if (f.isAbsolute) f.absolutePath else File(dev.voirilyn.voirilean.workDir, raw).canonicalPath
-    }
-
-    private fun probeVersion(exe: String): String? = runCatching {
-        val proc = ProcessBuilder(exe, "--version").redirectErrorStream(true).start()
-        val text = proc.inputStream.bufferedReader().readText().trim()
-        if (proc.waitFor() == 0) text.lineSequence().firstOrNull() else null
-    }.getOrNull()
 }
