@@ -12,9 +12,11 @@ import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 class Diagnostics : SqlDao<Diagnostics.DiagnosticTable>(DiagnosticTable) {
     object DiagnosticTable : IdTable<DiagnosticId>("diagnostics") {
         override val id = diagnosticId("id").entityId()
+        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
         val sessionId = sessionId("session_id").references(Sessions.SessionTable.id).index()
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
         val userId = userId("user_id").references(Users.UserTable.id)
+        val splitId = splitId("split_id").nullable()
         val kind = enumerationByName<DiagnosticKind>("kind", 24)
         val targetPath = varchar("target_path", 512).nullable()
         val state = enumerationByName<DiagnosticState>("state", 24).default(DiagnosticState.QUEUED).index()
@@ -38,9 +40,11 @@ class Diagnostics : SqlDao<Diagnostics.DiagnosticTable>(DiagnosticTable) {
 
     private fun deserialize(row: ResultRow) = DiagnosticRecord(
         id = row[DiagnosticTable.id].value,
+        projectId = row[DiagnosticTable.projectId],
         sessionId = row[DiagnosticTable.sessionId],
         cardId = row[DiagnosticTable.cardId],
         userId = row[DiagnosticTable.userId],
+        splitId = row[DiagnosticTable.splitId],
         kind = row[DiagnosticTable.kind],
         targetPath = row[DiagnosticTable.targetPath],
         state = row[DiagnosticTable.state],
@@ -65,9 +69,11 @@ class Diagnostics : SqlDao<Diagnostics.DiagnosticTable>(DiagnosticTable) {
 
     suspend fun create(
         id: DiagnosticId,
+        projectId: ProjectId,
         sessionId: SessionId,
         cardId: CardId,
         userId: UserId,
+        splitId: SplitId? = null,
         kind: DiagnosticKind,
         targetPath: String?,
         sourceTreeHash: String,
@@ -77,9 +83,11 @@ class Diagnostics : SqlDao<Diagnostics.DiagnosticTable>(DiagnosticTable) {
         val now = Clock.System.now()
         insert {
             it[table.id] = id
+            it[table.projectId] = projectId
             it[table.sessionId] = sessionId
             it[table.cardId] = cardId
             it[table.userId] = userId
+            it[table.splitId] = splitId
             it[table.kind] = kind
             it[table.targetPath] = targetPath
             it[table.state] = DiagnosticState.QUEUED

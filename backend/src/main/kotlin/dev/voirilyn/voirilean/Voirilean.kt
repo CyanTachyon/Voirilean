@@ -9,6 +9,7 @@ import dev.voirilyn.voirilean.console.SimpleAnsiColor
 import dev.voirilyn.voirilean.dataClass.Permission
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
+import dev.voirilyn.voirilean.dispatch.CentralLocalExecutor
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.jobs.AcceptanceService
@@ -266,17 +267,20 @@ fun Application.init() {
     val sessionLifecycle by inject<SessionLifecycleService>()
     val acceptanceService by inject<AcceptanceService>()
     val jobDispatcher by inject<JobDispatcher>()
+    val centralLocalExecutor by inject<CentralLocalExecutor>()
     val telemetryStore by inject<TelemetryStore>()
     val storageJanitor by inject<StorageJanitor>()
 
-    runBlocking { sourceStore.ensureInitialized() }
+    sourceStore.ensureBaseDirs()
     jobDispatcher.attachAcceptanceService(acceptanceService)
     sessionLifecycle.start(this)
     jobDispatcher.start(this)
+    runBlocking { centralLocalExecutor.start() }
     telemetryStore.start(this)
     storageJanitor.start(this)
 
     Power.registerShutdownCallback {
+        centralLocalExecutor.stop()
         jobDispatcher.stop()
         sessionLifecycle.stop()
         telemetryStore.stop()

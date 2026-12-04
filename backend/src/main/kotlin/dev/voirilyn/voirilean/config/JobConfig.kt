@@ -7,6 +7,8 @@ import kotlinx.serialization.Serializable
 data class JobConfig(
     @YamlComment("诊断作业最大执行超时（秒）")
     val diagnosticTimeoutSeconds: Long = 3600,
+    @YamlComment("SPLIT_TYPECHECK 预检最大执行超时（秒）")
+    val splitTypecheckTimeoutSeconds: Long = 600,
     @YamlComment("正式验收最大执行超时（秒）")
     val acceptanceTimeoutSeconds: Long = 7200,
     @YamlComment("验收期间因主线前进触发的自动 rebase 最大重试次数")

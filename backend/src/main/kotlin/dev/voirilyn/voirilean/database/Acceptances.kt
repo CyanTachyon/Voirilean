@@ -16,6 +16,7 @@ import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
     object AcceptanceTable : IdTable<AcceptanceId>("acceptances") {
         override val id = acceptanceId("id").entityId()
+        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
         val sessionId = sessionId("session_id").references(Sessions.SessionTable.id).index()
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
         val userId = userId("user_id").references(Users.UserTable.id)
@@ -48,6 +49,7 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
 
     private fun deserialize(row: ResultRow) = AcceptanceRecord(
         id = row[AcceptanceTable.id].value,
+        projectId = row[AcceptanceTable.projectId],
         sessionId = row[AcceptanceTable.sessionId],
         cardId = row[AcceptanceTable.cardId],
         userId = row[AcceptanceTable.userId],
@@ -87,6 +89,7 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
 
     suspend fun create(
         id: AcceptanceId,
+        projectId: ProjectId,
         sessionId: SessionId,
         cardId: CardId,
         userId: UserId,
@@ -102,6 +105,7 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
         val now = Clock.System.now()
         insert {
             it[table.id] = id
+            it[table.projectId] = projectId
             it[table.sessionId] = sessionId
             it[table.cardId] = cardId
             it[table.userId] = userId

@@ -16,6 +16,7 @@ import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
     object RevisionTable : IdTable<RevisionId>("revisions") {
         override val id = revisionId("id").entityId()
+        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
         val seq = long("seq").autoIncrement().uniqueIndex()
         val parentId = revisionId("parent_id").nullable()
         val cardId = cardId("card_id").references(Cards.CardTable.id).nullable()
@@ -32,6 +33,7 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
 
     private fun deserialize(row: ResultRow) = RevisionRecord(
         id = row[RevisionTable.id].value,
+        projectId = row[RevisionTable.projectId],
         seq = row[RevisionTable.seq],
         parentId = row[RevisionTable.parentId],
         cardId = row[RevisionTable.cardId],
@@ -47,6 +49,7 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
 
     suspend fun insertRevision(
         id: RevisionId,
+        projectId: ProjectId,
         parentId: RevisionId?,
         cardId: CardId?,
         sessionId: SessionId?,
@@ -59,6 +62,7 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
     ): RevisionRecord = query {
         insert {
             it[table.id] = id
+            it[table.projectId] = projectId
             it[table.parentId] = parentId
             it[table.cardId] = cardId
             it[table.sessionId] = sessionId
@@ -73,15 +77,22 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         selectAll().where { table.id eq id }.single().let(::deserialize)
     }
 
-    suspend fun findLatest(): RevisionRecord? = query {
-        selectAll().orderBy(table.seq to SortOrder.DESC).limit(1).singleOrNull()?.let(::deserialize)
+    suspend fun findLatest(projectId: ProjectId): RevisionRecord? = query {
+        selectAll().where { table.projectId eq projectId }
+            .orderBy(table.seq to SortOrder.DESC)
+            .limit(1)
+            .singleOrNull()
+            ?.let(::deserialize)
     }
 
     suspend fun findById(id: RevisionId): RevisionRecord? = query {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun listRecent(limit: Int = 50): List<RevisionRecord> = query {
-        selectAll().orderBy(table.seq to SortOrder.DESC).limit(limit).map(::deserialize)
+    suspend fun listRecent(projectId: ProjectId, limit: Int = 50): List<RevisionRecord> = query {
+        selectAll().where { table.projectId eq projectId }
+            .orderBy(table.seq to SortOrder.DESC)
+            .limit(limit)
+            .map(::deserialize)
     }
 }

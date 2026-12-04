@@ -17,6 +17,7 @@ data class TreeManifest(
 
 @Serializable
 data class CurrentRevisionPointer(
+    val projectId: ProjectId,
     val revisionId: RevisionId,
     val seq: Long,
     val treeHash: String,
@@ -24,6 +25,7 @@ data class CurrentRevisionPointer(
 
 data class RevisionRecord(
     val id: RevisionId,
+    val projectId: ProjectId,
     val seq: Long,
     val parentId: RevisionId?,
     val cardId: CardId?,
@@ -35,36 +37,4 @@ data class RevisionRecord(
     val changedPaths: List<String>,
     val summary: String,
     val createdAt: Instant,
-)
-
-@Serializable
-data class CampaignGate(
-    val id: String,
-    val title: String,
-    val taskIds: List<String>,
-    val description: String,
-    val status: String = "pending",
-)
-
-data class CampaignRecord(
-    val id: String,
-    val title: String,
-    val goal: String,
-    val documentPath: String?,
-    val rootCardIds: List<String>,
-    val gates: List<CampaignGate>,
-    val isCurrent: Boolean,
-    val createdAt: Instant,
-    val updatedAt: Instant,
-)
-
-@Serializable
-data class AdminCampaignRequest(
-    val id: String,
-    val title: String,
-    val goal: String,
-    val documentPath: String? = null,
-    val rootCardIds: List<String>,
-    val gates: List<CampaignGate> = emptyList(),
-    val isCurrent: Boolean = false,
 )

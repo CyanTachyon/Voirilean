@@ -5,13 +5,16 @@ package dev.voirilyn.voirilean.plugin.koin
 import dev.voirilyn.voirilean.dashboard.LeanSourceIndexer
 import dev.voirilyn.voirilean.dashboard.OperationsService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
+import dev.voirilyn.voirilean.dispatch.CentralLocalExecutor
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.AcceptanceService
+import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.DiagnosticService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
-import dev.voirilyn.voirilean.source.LeanImportsGenerator
+import dev.voirilyn.voirilean.jobs.SplitRollbackService
 import dev.voirilyn.voirilean.source.MergeEngine
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
@@ -21,6 +24,7 @@ import dev.voirilyn.voirilean.worker.BuildSeedCache
 import dev.voirilyn.voirilean.worker.CgroupGuard
 import dev.voirilyn.voirilean.worker.LeanExecutor
 import dev.voirilyn.voirilean.worker.SystemSampler
+import dev.voirilyn.voirilean.worker.ToolchainManager
 import dev.voirilyn.voirilean.worker.WorkerRuntime
 import dev.voirilyn.voirilean.worker.WorkerWsClient
 import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
@@ -38,16 +42,25 @@ fun Application.installCentralKoin() = install(Koin) {
         single { SourceStore() }
         single { WorkspaceManager(get()) }
         single { MergeEngine() }
-        single { LeanImportsGenerator() }
         single { WorkerRegistry() }
+        single { RuntimeProvisionManager(get(), get(), get(), get(), get()) }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
-        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get()) }
-        single { OperationsService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobDispatcher(get(), get(), get(), get(), get(), get()) }
-        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get()) }
-        single { DiagnosticService(get(), get(), get(), get(), get(), get(), get()) }
-        single { AcceptanceService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { OperationsService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SplitRollbackService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { DiagnosticService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { AcceptanceService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { BlobCache { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() } }
+        single { BuildSeedCache() }
+        single { CgroupGuard() }
+        single { SystemSampler() }
+        single { ToolchainManager() }
+        single { LeanExecutor(get(), get(), get()) }
+        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
         single { StorageJanitor(get(), get(), get()) }
     })
@@ -59,8 +72,9 @@ fun startWorkerKoin() = startKoin {
         single { BuildSeedCache() }
         single { CgroupGuard() }
         single { SystemSampler() }
-        single { LeanExecutor(get(), get()) }
-        single { WorkerWsClient(get(), get(), get(), get()) }
+        single { ToolchainManager() }
+        single { LeanExecutor(get(), get(), get()) }
+        single { WorkerWsClient(get(), get(), get(), get(), get(), get()) }
         single { WorkerRuntime(get(), get(), get()) }
     })
 }

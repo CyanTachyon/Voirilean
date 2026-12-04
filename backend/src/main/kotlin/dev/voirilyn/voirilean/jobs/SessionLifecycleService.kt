@@ -9,6 +9,7 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.Locks
 import kotlinx.coroutines.*
@@ -16,12 +17,16 @@ import kotlinx.datetime.Clock
 import kotlin.time.Duration.Companion.seconds
 
 class SessionLifecycleService(
+    private val projects: Projects,
     private val cards: Cards,
+    private val cardFeedbacks: CardFeedbacks,
+    private val users: Users,
     private val sessions: Sessions,
     private val diagnostics: Diagnostics,
     private val acceptances: Acceptances,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
+    private val splitRollbackService: SplitRollbackService,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<SessionLifecycleService>()
@@ -54,7 +59,9 @@ class SessionLifecycleService(
                 val fresh = sessions.findById(sess.id) ?: return@withLock
                 if (fresh.state !in setOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED, SessionState.CONFLICT)) return@withLock
                 if (fresh.expiresAt >= Clock.System.now()) return@withLock
+                // Exempt sessions with in-flight acceptances OR diagnostics (e.g. queued when 0 workers are online)
                 if (acceptances.listActiveBySession(fresh.id).isNotEmpty()) return@withLock
+                if (diagnostics.listActiveBySession(fresh.id).isNotEmpty()) return@withLock
 
                 logger.info("Session ${fresh.id} (card=${fresh.cardId}) timed out; deleting workspace")
                 cancelInFlightJobs(fresh.id, "Session timed out")
@@ -66,7 +73,7 @@ class SessionLifecycleService(
                     clearWorkspace = true,
                     finished = true,
                 )
-                sourceStore.integrationLock.withLock {
+                sourceStore.integrationLock(fresh.projectId).withLock {
                     val card = cards.findById(fresh.cardId)
                     if (card != null && card.status == CardStatus.ACTIVE) {
                         cards.updateStatus(card.id, CardStatus.READY)
@@ -103,7 +110,7 @@ class SessionLifecycleService(
         return count
     }
 
-    suspend fun createSession(user: AuthUser, cardId: CardId): CreateSessionResponse {
+    suspend fun createSession(user: AuthUser, projectId: ProjectId, cardKey: String): CreateSessionResponse {
         if (sessions.countActiveByUser(user.id) >= sessionConfig.maxActiveSessionsPerUser) {
             finishCall(HttpStatus.SessionLimitReached.subStatus("已达到单用户活跃会话上限 (${sessionConfig.maxActiveSessionsPerUser})"))
         }
@@ -111,39 +118,55 @@ class SessionLifecycleService(
             finishCall(HttpStatus.SessionLimitReached.subStatus("已达到全局活跃会话上限 (${sessionConfig.maxActiveSessionsGlobal})"))
         }
 
-        val created = sourceStore.integrationLock.withLock {
-            val card = cards.findById(cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在: $cardId"))
-            if (card.status.isTerminalComplete() || card.status == CardStatus.ARCHIVED) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("任务已完成或已归档"))
+        val created = sourceStore.integrationLock(projectId).withLock {
+            val project = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: $projectId"))
+            if (project.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止领取任务"))
             }
-            if (sessions.findActiveByCard(cardId) != null || card.status == CardStatus.ACTIVE) {
+            val card = cards.resolveCard(projectId, cardKey.trim())
+                ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在: $cardKey"))
+
+            if (card.status.isTerminalComplete() || card.status.isVoided()) {
+                finishCall(HttpStatus.CardUnavailable.subStatus("任务已完成、已归档或已回退 (${card.status})"))
+            }
+            if (card.status == CardStatus.PENDING_APPROVAL) {
+                finishCall(HttpStatus.CardUnavailable.subStatus("TERMINAL 卡片尚未通过审批 (PENDING_APPROVAL)"))
+            }
+            if (card.status == CardStatus.NEEDS_HUMAN_REVIEW) {
+                finishCall(HttpStatus.CardUnavailable.subStatus("卡片处于人工复核状态 (NEEDS_HUMAN_REVIEW)"))
+            }
+            if (sessions.findActiveByCard(card.id) != null || card.status == CardStatus.ACTIVE) {
                 finishCall(HttpStatus.CardUnavailable.subStatus("任务已被其他会话领取"))
             }
-            val allCards = cards.listAll().associateBy { it.id.value }
-            val unfinishedDeps = card.dependsOn.filter { depId ->
-                val dep = allCards[depId]
-                dep == null || !dep.status.isTerminalComplete()
+            val projectCards = cards.listByProject(projectId).associateBy { it.code }
+            val unfinishedDeps = card.dependsOn.filter { dep ->
+                val code = CardId(dep).cardCode()
+                val dc = projectCards[code]
+                dc == null || !dc.status.isTerminalComplete()
             }
             if (unfinishedDeps.isNotEmpty()) {
                 finishCall(HttpStatus.DependencyOrPathConflict.subStatus("前置依赖尚未完成: ${unfinishedDeps.joinToString(", ")}"))
             }
 
-            val activeSessions = sessions.listActive()
+            val activeSessions = sessions.listActiveByProject(projectId)
+            val cardCodePaths = CardGraphValidator.ownedCodePaths(card.ownedPaths)
             for (other in activeSessions) {
-                val otherCard = allCards[other.cardId.value] ?: continue
-                if (pathsOverlap(card.ownedPaths, otherCard.ownedPaths)) {
-                    finishCall(HttpStatus.DependencyOrPathConflict.subStatus("文件路径与活跃会话 ${other.cardId} 重叠"))
+                val otherCard = cards.findById(other.cardId) ?: continue
+                val otherCode = CardGraphValidator.ownedCodePaths(otherCard.ownedPaths)
+                if (CardGraphValidator.pathsOverlap(cardCodePaths, otherCode)) {
+                    finishCall(HttpStatus.DependencyOrPathConflict.subStatus("文件路径与同项目活跃会话 ${otherCard.code} 重叠"))
                 }
             }
 
-            val ptr = sourceStore.currentPointer()
+            val ptr = sourceStore.currentPointer(projectId)
             val sid = SessionId.random()
-            val wsRel = workspaceManager.createWorkspace(sid, ptr.revisionId)
+            val wsRel = workspaceManager.createWorkspace(projectId, sid, ptr.revisionId, card)
             val expiresAt = Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds
             val sess = try {
                 sessions.createSession(
                     id = sid,
-                    cardId = cardId,
+                    projectId = projectId,
+                    cardId = card.id,
                     userId = user.id,
                     baseRevisionId = ptr.revisionId,
                     workspacePath = wsRel,
@@ -153,27 +176,54 @@ class SessionLifecycleService(
                 workspaceManager.deleteWorkspace(sid)
                 throw e
             }
-            cards.updateStatus(cardId, CardStatus.ACTIVE)
+            cards.updateStatus(card.id, CardStatus.ACTIVE)
             snapshotService.notifyChanged()
-            Triple(sess, card, expiresAt)
+            Triple(project, Triple(sess, card, expiresAt), Unit)
         }
 
-        val (sess, card, expiresAt) = created
+        val project = created.first
+        val (sess, card, expiresAt) = created.second
+        val feedbackViews = loadFeedbackViews(card.id)
         return CreateSessionResponse(
             sessionId = sess.id,
+            projectId = project.id,
             cardId = card.id,
+            cardCode = card.code,
             cardTitle = card.title,
+            cardKind = card.kind,
             userId = user.id,
             username = user.username,
             state = sess.state,
             baseRevisionId = sess.baseRevisionId,
+            runtimeLockSha256 = project.runtimeLockSha256,
+            leanToolchain = project.leanToolchain,
             ownedPaths = card.ownedPaths,
+            targetPath = card.targetPath,
+            targetCode = card.targetCode,
+            notesPaths = card.notesPaths,
             deliverables = card.deliverables,
+            feedbacks = feedbackViews,
             inactivityTimeoutSeconds = sessionConfig.inactivityTimeoutSeconds,
             lastActivityAt = sess.lastActivityAt,
             expiresAt = expiresAt,
             createdAt = sess.createdAt,
         )
+    }
+
+    suspend fun loadFeedbackViews(cardId: CardId): List<CardFeedbackView> {
+        val list = cardFeedbacks.listByCard(cardId)
+        val userMap = users.findByIds(list.mapNotNull { it.byUserId }.distinct())
+        return list.map { fb ->
+            CardFeedbackView(
+                id = fb.id,
+                kind = fb.kind,
+                reason = fb.reason,
+                message = fb.message,
+                byUsername = fb.byUserId?.let { userMap[it]?.username },
+                resolvedByRollback = fb.resolvedByRollback,
+                createdAt = fb.createdAt,
+            )
+        }
     }
 
     suspend fun requireOwnedSession(sessionId: SessionId, user: AuthUser, requireActive: Boolean): SessionRecord {
@@ -211,78 +261,27 @@ class SessionLifecycleService(
     suspend fun giveUp(
         user: AuthUser,
         sessionId: SessionId,
-        reason: String?,
+        req: GiveUpRequest,
         workerRegistry: WorkerRegistry,
     ): GiveUpResponse = sessionLocks.withLock(sessionId) {
         val sess = requireOwnedSession(sessionId, user, requireActive = true)
-        for (d in diagnostics.listActiveBySession(sessionId)) {
-            d.workerNodeId?.let { workerRegistry.sendCancel(it, d.id.value, reason ?: "Session given up") }
-        }
-        for (a in acceptances.listActiveBySession(sessionId)) {
-            a.workerNodeId?.let { workerRegistry.sendCancel(it, a.id.value, reason ?: "Session given up") }
-        }
-        val cancelled = cancelInFlightJobs(sessionId, reason ?: "Session given up")
-        val deleted = workspaceManager.deleteWorkspace(sessionId)
-        val updated = sessions.updateState(
-            id = sessionId,
-            state = SessionState.GIVEN_UP,
-            failureReason = reason ?: "Abandoned by user",
-            clearWorkspace = true,
-            finished = true,
-        )!!
-        sourceStore.integrationLock.withLock {
-            val card = cards.findById(sess.cardId)
-            if (card != null && card.status == CardStatus.ACTIVE) {
-                cards.updateStatus(card.id, CardStatus.READY)
-            }
-        }
-        snapshotService.notifyChanged()
-        GiveUpResponse(
-            sessionId = sess.id,
-            cardId = sess.cardId,
-            state = updated.state,
-            workspaceDeleted = deleted,
-            cancelledJobs = cancelled,
-            finishedAt = updated.finishedAt ?: Clock.System.now(),
-        )
+        splitRollbackService.handleGiveUpAndMaybeRollback(sess, user, req, workerRegistry)
     }
 
     suspend fun forceCloseByAdmin(
+        adminUser: AuthUser,
         sessionId: SessionId,
         reason: String?,
         workerRegistry: WorkerRegistry,
     ): GiveUpResponse = sessionLocks.withLock(sessionId) {
         val sess = sessions.findById(sessionId) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
         if (!sess.state.isActive()) finishCall(HttpStatus.InvalidSessionState.subStatus("会话已处于终态"))
-        for (d in diagnostics.listActiveBySession(sessionId)) {
-            d.workerNodeId?.let { workerRegistry.sendCancel(it, d.id.value, reason ?: "Force closed by admin") }
-        }
-        for (a in acceptances.listActiveBySession(sessionId)) {
-            a.workerNodeId?.let { workerRegistry.sendCancel(it, a.id.value, reason ?: "Force closed by admin") }
-        }
-        val cancelled = cancelInFlightJobs(sessionId, reason ?: "Force closed by admin")
-        val deleted = workspaceManager.deleteWorkspace(sessionId)
-        val updated = sessions.updateState(
-            id = sessionId,
-            state = SessionState.GIVEN_UP,
-            failureReason = reason ?: "Force closed by admin",
-            clearWorkspace = true,
-            finished = true,
-        )!!
-        sourceStore.integrationLock.withLock {
-            val card = cards.findById(sess.cardId)
-            if (card != null && card.status == CardStatus.ACTIVE) {
-                cards.updateStatus(card.id, CardStatus.READY)
-            }
-        }
-        snapshotService.notifyChanged()
-        GiveUpResponse(
-            sessionId = sess.id,
-            cardId = sess.cardId,
-            state = updated.state,
-            workspaceDeleted = deleted,
-            cancelledJobs = cancelled,
-            finishedAt = updated.finishedAt ?: Clock.System.now(),
+        splitRollbackService.handleGiveUpAndMaybeRollback(
+            sess,
+            adminUser,
+            GiveUpRequest(GiveUpReason.OTHER, reason ?: "Force closed by admin"),
+            workerRegistry,
+            bypassEvidenceMinLength = true,
         )
     }
 
@@ -296,9 +295,9 @@ class SessionLifecycleService(
         }
         touchSession(sessionId)
         val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
-        val baseManifest = sourceStore.revisionManifest(sess.baseRevisionId)
-        val ptr = sourceStore.currentPointer()
-        val mainlineManifest = sourceStore.revisionManifest(ptr.revisionId)
+        val baseManifest = sourceStore.revisionManifest(sess.projectId, sess.baseRevisionId)
+        val ptr = sourceStore.currentPointer(sess.projectId)
+        val mainlineManifest = sourceStore.revisionManifest(sess.projectId, ptr.revisionId)
         val wsDir = workspaceManager.workspaceDir(sessionId)
         val currentWs = sourceStore.ingestDirectory(wsDir)
         val changed = (baseManifest.files.keys + currentWs.files.keys)
@@ -319,20 +318,21 @@ class SessionLifecycleService(
         val changedSet = changed.toSet()
 
         for (path in (currentWs.files.keys - mainlineManifest.files.keys)) {
-            if (path !in changedSet && !workspaceManager.ownsPath(card.ownedPaths, path)) {
-                dev.voirilyn.voirilean.utils.FileUtils.resolveSafePath(wsDir, path).delete()
+            if (path !in changedSet && path != card.targetPath && !workspaceManager.ownsPath(card.ownedPaths, path)) {
+                FileUtils.resolveSafePath(wsDir, path).delete()
                 removed.add(path)
             }
         }
         for ((path, entry) in mainlineManifest.files) {
             if (path in changedSet) continue
-            val dst = dev.voirilyn.voirilean.utils.FileUtils.resolveSafePath(wsDir, path)
-            if (!dst.isFile || dev.voirilyn.voirilean.utils.FileUtils.sha256File(dst) != entry.sha256) {
+            val dst = FileUtils.resolveSafePath(wsDir, path)
+            if (!dst.isFile || FileUtils.sha256File(dst) != entry.sha256) {
                 dst.parentFile?.mkdirs()
                 dst.writeBytes(sourceStore.readObjectBytes(entry.sha256))
                 updated.add(path)
             }
         }
+        workspaceManager.materializeCardTargetAndNote(wsDir, card)
         sessions.updateBaseRevision(sessionId, ptr.revisionId)
         RefreshResponse(
             sessionId = sessionId,
@@ -340,18 +340,5 @@ class SessionLifecycleService(
             updatedFiles = updated.sorted(),
             removedFiles = removed.sorted(),
         )
-    }
-
-    fun pathsOverlap(a: List<String>, b: List<String>): Boolean {
-        for (pa in a) {
-            for (pb in b) {
-                val na = pa.trimEnd('/')
-                val nb = pb.trimEnd('/')
-                if (na == nb || pa.endsWith("/") && nb.startsWith(pa) || pb.endsWith("/") && na.startsWith(pb)) {
-                    return true
-                }
-            }
-        }
-        return false
     }
 }

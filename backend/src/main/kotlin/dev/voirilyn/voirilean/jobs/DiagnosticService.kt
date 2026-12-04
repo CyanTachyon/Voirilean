@@ -1,15 +1,15 @@
 package dev.voirilyn.voirilean.jobs
 
+import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
-import dev.voirilyn.voirilean.database.Cards
-import dev.voirilyn.voirilean.database.Diagnostics
-import dev.voirilyn.voirilean.database.Sessions
-import dev.voirilyn.voirilean.database.WorkerNodes
+import dev.voirilyn.voirilean.database.*
+import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
+import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.FileUtils
@@ -18,13 +18,15 @@ import java.io.File
 import java.io.RandomAccessFile
 
 class DiagnosticService(
+    private val projects: Projects,
     private val sessions: Sessions,
     private val cards: Cards,
     private val diagnostics: Diagnostics,
     private val workerNodes: WorkerNodes,
+    private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
-    private val importsGenerator: LeanImportsGenerator,
+    private val cardSplitService: CardSplitService,
 ) {
     private val logger = VoirileanLogger.getLogger<DiagnosticService>()
 
@@ -40,21 +42,28 @@ class DiagnosticService(
             finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有未完成的诊断作业"))
         }
         val kind = req.kind ?: if (req.path != null) DiagnosticKind.LEAN else DiagnosticKind.CHECK
+        if (kind == DiagnosticKind.SPLIT_TYPECHECK) {
+            finishCall(HttpStatus.BadRequest.subStatus("SPLIT_TYPECHECK 只能由 split 或 submit_terminal 接口触发"))
+        }
         val targetPath = req.path?.let { FileUtils.normalizeRelativePath(it) }
-        if (kind == DiagnosticKind.LEAN) {
-            if (targetPath == null || !targetPath.endsWith(".lean")) {
-                finishCall(HttpStatus.BadRequest.subStatus("kind=LEAN 时必须指定 .lean 文件相对路径"))
-            }
+        if (kind == DiagnosticKind.LEAN && (targetPath == null || !targetPath.endsWith(".lean"))) {
+            finishCall(HttpStatus.BadRequest.subStatus("kind=LEAN 时必须指定 .lean 文件相对路径"))
         }
 
+        val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
         val wsDir = workspaceManager.workspaceDir(session.id)
         if (!wsDir.isDirectory) finishCall(HttpStatus.NotFound.subStatus("会话工作区目录不存在"))
 
-        val rawManifest = sourceStore.ingestDirectory(wsDir)
-        if (kind == DiagnosticKind.LEAN && targetPath !in rawManifest.files) {
+        val rawFiles = sourceStore.ingestDirectory(wsDir).files.toMutableMap()
+        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
+            rawFiles[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        }
+        if (kind == DiagnosticKind.LEAN && targetPath !in rawFiles) {
             finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
         }
-        val manifest = importsGenerator.applyToManifest(rawManifest, sourceStore)
+        LeanImportsGenerator.regenerateImports(rawFiles, jobConfig.allowedAxioms, sourceStore)
+        val manifest = sourceStore.buildManifest(rawFiles)
 
         val diagId = DiagnosticId.random()
         val manifestRel = "jobs/diagnostics/${diagId.value}/manifest.json"
@@ -64,9 +73,11 @@ class DiagnosticService(
 
         val rec = diagnostics.create(
             id = diagId,
+            projectId = project.id,
             sessionId = session.id,
             cardId = session.cardId,
             userId = user.id,
+            splitId = null,
             kind = kind,
             targetPath = targetPath,
             sourceTreeHash = manifest.treeHash,
@@ -75,16 +86,25 @@ class DiagnosticService(
         )
 
         if (kind == DiagnosticKind.SOURCE) {
-            val errors = SourceChecks.checkManifest(manifest, sourceStore)
-            val ok = errors.isEmpty()
-            val text = if (ok) "Source checks passed (${manifest.files.size} files).\n"
-            else errors.joinToString("\n", postfix = "\n")
+            val scan = SourceChecks.scanManifest(
+                manifest = manifest,
+                sourceStore = sourceStore,
+                forbiddenTokens = jobConfig.forbiddenTokens,
+                exemptPaths = project.config.allowSorryPaths.toSet(),
+            )
+            val text = if (scan.passed) {
+                "Source checks passed (${scan.checkedFiles} Lean files).\n"
+            } else {
+                scan.violations.joinToString("\n", postfix = "\n") { v ->
+                    "${v.path}:${v.line}: forbidden '${v.token}': ${v.excerpt}"
+                }
+            }
             appendLog(logRel, text)
             diagnostics.markFinished(
                 id = diagId,
-                state = if (ok) DiagnosticState.PASSED else DiagnosticState.FAILED,
-                exitCode = if (ok) 0 else 1,
-                failureReason = if (ok) null else errors.firstOrNull(),
+                state = if (scan.passed) DiagnosticState.PASSED else DiagnosticState.FAILED,
+                exitCode = if (scan.passed) 0 else 1,
+                failureReason = scan.violations.firstOrNull()?.let { "${it.path}:${it.line}: forbidden '${it.token}'" },
                 buildSeedUsed = false,
                 durationMs = 1L,
                 logExcerpt = text.takeLast(4096),
@@ -92,6 +112,7 @@ class DiagnosticService(
             val updated = diagnostics.findById(diagId) ?: rec
             return CheckResponse(
                 diagnosticId = updated.id,
+                projectId = project.id,
                 sessionId = session.id,
                 kind = kind,
                 targetPath = targetPath,
@@ -103,14 +124,20 @@ class DiagnosticService(
         }
 
         val queuePos = diagnostics.listQueued().indexOfFirst { it.id == diagId }.let { if (it < 0) 1 else it + 1 }
+        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeLockSha256, requireAcceptance = false)) {
+            "当前无匹配 runtimeLock (${project.runtimeLockSha256.take(12)}) 的在线 Worker，诊断任务已进入排队等待。"
+        } else null
+
         return CheckResponse(
             diagnosticId = rec.id,
+            projectId = project.id,
             sessionId = session.id,
             kind = kind,
             targetPath = targetPath,
             state = rec.state,
             sourceTreeHash = manifest.treeHash,
             queuePosition = queuePos,
+            warning = warning,
             createdAt = rec.createdAt,
         )
     }
@@ -170,6 +197,8 @@ class DiagnosticService(
         return list.map { d ->
             DiagnosticView(
                 id = d.id,
+                projectId = d.projectId,
+                splitId = d.splitId,
                 kind = d.kind,
                 targetPath = d.targetPath,
                 state = d.state,
@@ -203,19 +232,30 @@ class DiagnosticService(
             "RESOURCE_FAILED" -> DiagnosticState.RESOURCE_FAILED
             else -> DiagnosticState.FAILED
         }
-        if (finalState == DiagnosticState.RESOURCE_FAILED && result.retryable && diag.attempt <= 2) {
+        if (finalState == DiagnosticState.RESOURCE_FAILED && result.retryable && diag.attempt <= jobConfig.maxDiagnosticRetries) {
             diagnostics.requeue(diagId, result.reason)
             return
         }
+        var effectiveState = finalState
+        var effectiveReason = result.reason
+        if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
+            runCatching {
+                cardSplitService.handleSplitTypecheckResult(diag, finalState == DiagnosticState.PASSED, result.reason)
+            }.onFailure { err ->
+                logger.severe("Failed post-processing SPLIT_TYPECHECK ${diag.id}", err)
+                effectiveState = DiagnosticState.FAILED
+                effectiveReason = "SPLIT_TYPECHECK post-processing failed: ${err.message}"
+            }
+        }
         diagnostics.markFinished(
             id = diagId,
-            state = finalState,
+            state = effectiveState,
             exitCode = result.exitCode,
-            failureReason = result.reason,
+            failureReason = effectiveReason,
             buildSeedUsed = result.buildSeedUsed,
             durationMs = result.durationMs,
             logExcerpt = excerpt,
         )
-        logger.info("Diagnostic ${diagId.value} finished: $finalState")
+        logger.info("Diagnostic ${diagId.value} (${diag.kind}) finished: $effectiveState")
     }
 }

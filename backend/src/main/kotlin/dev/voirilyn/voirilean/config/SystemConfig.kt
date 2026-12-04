@@ -5,24 +5,32 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class SystemConfig(
-    @YamlComment("项目名称（用于面板显示与生成快照）")
+    @YamlComment("平台显示名称")
     val projectName: String = "Voirilean",
-    @YamlComment("构建后的前端 dist 目录路径（相对 workDir 或绝对路径）")
+    @YamlComment("前端构建静态资源目录（为空则仅从 classpath 读取）")
     val frontendDir: String = "../frontend/dist",
-    @YamlComment("可选的自定义工作区模板目录（null 表示使用内置资源）")
+    @YamlComment("Agent 工作区模板目录（为空则从 classpath:/agent-workspace 读取）")
     val workspaceTemplateDir: String? = null,
-    @YamlComment("允许的最低 Agent 工作区协议版本")
+    @YamlComment("最低允许的 Agent 协议版本")
     val minAgentProtocol: Int = 1,
-    @YamlComment("公网基准访问地址（写入个人工作区 credentials.json，末尾不要带 /）")
+    @YamlComment("对外公开基础 URL，写入 Agent 工作区配置")
     val publicBaseUrl: String = "http://127.0.0.1:8080",
-    @YamlComment("需要接入并自动生成根 import 的 Lean 库列表")
-    val leanLibraries: List<String> = listOf("DeformationQuantization"),
-    @YamlComment("需要接入并纳入公理审计的测试库列表")
-    val testLibraries: List<String> = listOf("DeformationQuantizationTest"),
-    @YamlComment("显式全项目公理审计入口文件相对路径")
-    val axiomAuditModule: String = "DeformationQuantizationTest/AxiomAudit.lean",
-    @YamlComment("验收时是否自动生成根导入与 AxiomAudit.lean")
+    @YamlComment("新项目默认自动生成 src/Main.lean 与 test/Test.lean")
     val autoGenerateImports: Boolean = true,
+    @YamlComment("新项目默认单次 split 允许的最多子节点数")
+    val defaultMaxChildrenPerSplit: Int = 32,
+    @YamlComment("新项目默认最大拆卡深度")
+    val defaultMaxSplitDepth: Int = 10,
+    @YamlComment("新项目默认触发回退的连续 INVALID_STATEMENT 次数")
+    val defaultInvalidStatementThreshold: Int = 3,
+    @YamlComment("新项目默认是否按同一用户对 INVALID_STATEMENT 去重")
+    val defaultDeduplicateInvalidBySameUser: Boolean = false,
+    @YamlComment("新项目默认提交终极 Card 后是否需要人工审批")
+    val defaultRequireTerminalApproval: Boolean = true,
+    @YamlComment("新项目默认当 TERMINAL 被判定为命题错误时是否自动回退到 GENESIS")
+    val defaultAutoRollbackGenesis: Boolean = false,
+    @YamlComment("新项目默认验收时是否强制要求非空 notes/<CardCode>.tex")
+    val defaultRequireCardNotes: Boolean = true,
 )
 
 val systemConfig: SystemConfig by config(

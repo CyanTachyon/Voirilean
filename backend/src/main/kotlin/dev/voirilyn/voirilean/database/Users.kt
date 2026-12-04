@@ -21,6 +21,9 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         val email = varchar("email", 255).nullable().uniqueIndex()
         val passwordHash = text("password_hash")
         val permission = enumerationByName<Permission>("permission", 16).default(Permission.USER)
+        val canCreateCard = bool("can_create_card").default(false)
+        val canSplitCard = bool("can_split_card").default(false)
+        val canApproveTerminal = bool("can_approve_terminal").default(false)
         val workUuid = uuid("work_uuid").uniqueIndex()
         val disabled = bool("disabled").default(false)
         val lastPasswordChange = timestamp("last_password_change").defaultExpression(CurrentTimestamp)
@@ -36,6 +39,9 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         email = row[UserTable.email],
         passwordHash = row[UserTable.passwordHash],
         permission = row[UserTable.permission],
+        canCreateCard = row[UserTable.canCreateCard],
+        canSplitCard = row[UserTable.canSplitCard],
+        canApproveTerminal = row[UserTable.canApproveTerminal],
         workUuid = row[UserTable.workUuid].toString(),
         disabled = row[UserTable.disabled],
         lastPasswordChange = row[UserTable.lastPasswordChange],
@@ -49,6 +55,9 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         email: String?,
         password: String,
         permission: Permission = Permission.USER,
+        canCreateCard: Boolean = permission == Permission.ADMIN,
+        canSplitCard: Boolean = permission == Permission.ADMIN,
+        canApproveTerminal: Boolean = permission == Permission.ADMIN,
     ): UserRecord = query {
         val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
         val uuid = UUID.randomUUID()
@@ -58,6 +67,9 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
             it[table.email] = email
             it[table.passwordHash] = JwtAuth.encryptPassword(password)
             it[table.permission] = permission
+            it[table.canCreateCard] = canCreateCard
+            it[table.canSplitCard] = canSplitCard
+            it[table.canApproveTerminal] = canApproveTerminal
             it[table.workUuid] = uuid
             it[table.disabled] = false
             it[table.lastPasswordChange] = now
@@ -118,11 +130,22 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         } > 0
     }
 
-    suspend fun updateUserAdmin(userId: UserId, permission: Permission?, disabled: Boolean?, displayName: String?): UserRecord? = query {
+    suspend fun updateUserAdmin(
+        userId: UserId,
+        permission: Permission?,
+        disabled: Boolean?,
+        displayName: String?,
+        canCreateCard: Boolean? = null,
+        canSplitCard: Boolean? = null,
+        canApproveTerminal: Boolean? = null,
+    ): UserRecord? = query {
         update({ table.id eq userId }) {
             if (permission != null) it[table.permission] = permission
             if (disabled != null) it[table.disabled] = disabled
             if (displayName != null) it[table.displayName] = displayName
+            if (canCreateCard != null) it[table.canCreateCard] = canCreateCard
+            if (canSplitCard != null) it[table.canSplitCard] = canSplitCard
+            if (canApproveTerminal != null) it[table.canApproveTerminal] = canApproveTerminal
             it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)

@@ -1,0 +1,193 @@
+package dev.voirilyn.voirilean.source
+
+import dev.voirilyn.voirilean.dataClass.TreeManifest
+import dev.voirilyn.voirilean.utils.FileUtils
+
+data class SourceViolation(
+    val path: String,
+    val line: Int,
+    val token: String,
+    val excerpt: String,
+)
+
+data class SourceCheckResult(
+    val passed: Boolean,
+    val checkedFiles: Int,
+    val violations: List<SourceViolation>,
+)
+
+object SourceChecks {
+
+    fun stripLeanCommentsAndStrings(source: String): String {
+        val out = StringBuilder(source.length)
+        var i = 0
+        var blockDepth = 0
+        var inLineComment = false
+        var inString = false
+        var inChar = false
+
+        while (i < source.length) {
+            val c = source[i]
+            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+
+            when {
+                inLineComment -> {
+                    if (c == '\n') {
+                        inLineComment = false
+                        out.append('\n')
+                    } else {
+                        out.append(' ')
+                    }
+                    i++
+                }
+                blockDepth > 0 -> {
+                    when {
+                        c == '/' && next == '-' -> {
+                            blockDepth++
+                            out.append("  ")
+                            i += 2
+                        }
+                        c == '-' && next == '/' -> {
+                            blockDepth--
+                            out.append("  ")
+                            i += 2
+                        }
+                        c == '\n' -> {
+                            out.append('\n')
+                            i++
+                        }
+                        else -> {
+                            out.append(' ')
+                            i++
+                        }
+                    }
+                }
+                inString -> {
+                    when {
+                        c == '\\' && i + 1 < source.length -> {
+                            out.append("  ")
+                            i += 2
+                        }
+                        c == '"' -> {
+                            inString = false
+                            out.append(' ')
+                            i++
+                        }
+                        c == '\n' -> {
+                            out.append('\n')
+                            i++
+                        }
+                        else -> {
+                            out.append(' ')
+                            i++
+                        }
+                    }
+                }
+                inChar -> {
+                    when {
+                        c == '\\' && i + 1 < source.length -> {
+                            out.append("  ")
+                            i += 2
+                        }
+                        c == '\'' -> {
+                            inChar = false
+                            out.append(' ')
+                            i++
+                        }
+                        else -> {
+                            out.append(' ')
+                            i++
+                        }
+                    }
+                }
+                c == '-' && next == '-' -> {
+                    inLineComment = true
+                    out.append("  ")
+                    i += 2
+                }
+                c == '/' && next == '-' -> {
+                    blockDepth = 1
+                    out.append("  ")
+                    i += 2
+                }
+                c == '"' -> {
+                    inString = true
+                    out.append(' ')
+                    i++
+                }
+                c == '\'' -> {
+                    inChar = true
+                    out.append(' ')
+                    i++
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    fun scanManifest(
+        manifest: TreeManifest,
+        sourceStore: SourceStore,
+        forbiddenTokens: List<String>,
+        exemptPaths: Set<String> = emptySet(),
+    ): SourceCheckResult {
+        val leanTexts = linkedMapOf<String, String>()
+        for ((relPath, entry) in manifest.files) {
+            if (!relPath.endsWith(".lean")) continue
+            if (relPath == "test/Test/AxiomAudit.lean") continue
+            if (relPath.startsWith(".lake/")) continue
+            val text = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+            leanTexts[relPath] = text
+        }
+        return scanTexts(leanTexts, forbiddenTokens, exemptPaths)
+    }
+
+    fun scanTexts(
+        leanTexts: Map<String, String>,
+        forbiddenTokens: List<String>,
+        exemptPaths: Set<String> = emptySet(),
+    ): SourceCheckResult {
+        val violations = mutableListOf<SourceViolation>()
+        val normalizedExempt = exemptPaths.map { FileUtils.normalizeRelativePath(it) }.toSet()
+        val tokenRegexes = forbiddenTokens.map { token ->
+            token to Regex("""\b${Regex.escape(token)}\b""")
+        }
+
+        var checkedFiles = 0
+        for ((relPath, raw) in leanTexts.toSortedMap()) {
+            val norm = FileUtils.normalizeRelativePath(relPath)
+            // Target files are NEVER exempt from sorry/axiom checks
+            val isTarget = norm.startsWith("src/Targets/")
+            if (!isTarget && norm in normalizedExempt) continue
+            checkedFiles++
+
+            val stripped = stripLeanCommentsAndStrings(raw)
+            val rawLines = raw.split('\n')
+            val strippedLines = stripped.split('\n')
+            for (idx in strippedLines.indices) {
+                val cleanLine = strippedLines[idx]
+                for ((token, regex) in tokenRegexes) {
+                    if (regex.containsMatchIn(cleanLine)) {
+                        violations.add(
+                            SourceViolation(
+                                path = norm,
+                                line = idx + 1,
+                                token = token,
+                                excerpt = rawLines.getOrElse(idx) { "" }.trim().take(160),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return SourceCheckResult(
+            passed = violations.isEmpty(),
+            checkedFiles = checkedFiles,
+            violations = violations,
+        )
+    }
+}

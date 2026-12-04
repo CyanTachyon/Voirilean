@@ -6,10 +6,12 @@ import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.database.*
+import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.MergeEngine
+import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.FileUtils
@@ -18,17 +20,30 @@ import java.io.File
 import java.io.RandomAccessFile
 
 class AcceptanceService(
+    private val projects: Projects,
     private val sessions: Sessions,
     private val cards: Cards,
     private val acceptances: Acceptances,
     private val workerNodes: WorkerNodes,
+    private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
     private val mergeEngine: MergeEngine,
-    private val importsGenerator: LeanImportsGenerator,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<AcceptanceService>()
+
+    private fun prepareCandidateManifest(
+        mergedManifest: TreeManifest,
+        card: CardRecord,
+    ): TreeManifest {
+        val mutable = mergedManifest.files.toMutableMap()
+        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
+            mutable[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        }
+        LeanImportsGenerator.regenerateImports(mutable, jobConfig.allowedAxioms, sourceStore)
+        return sourceStore.buildManifest(mutable)
+    }
 
     suspend fun submitAcceptance(
         user: AuthUser,
@@ -46,10 +61,17 @@ class AcceptanceService(
         }
 
         val accId = AcceptanceId.random()
-        val prepared = sourceStore.integrationLock.withLock {
+        val (project, prepared) = sourceStore.integrationLock(session.projectId).withLock {
+            val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-            val allCards = cards.listAll().associateBy { it.id.value }
-            val missingDeps = card.dependsOn.filter { allCards[it]?.status?.isTerminalComplete() != true }
+            if (card.kind == CardKind.GENESIS) {
+                finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
+            }
+            val projectCards = cards.listByProject(project.id).associateBy { it.code }
+            val missingDeps = card.dependsOn.filter { dep ->
+                val code = CardId(dep).cardCode()
+                projectCards[code]?.status?.isTerminalComplete() != true
+            }
             if (missingDeps.isNotEmpty()) {
                 finishCall(HttpStatus.DependencyOrPathConflict.subStatus("依赖任务尚未完成: ${missingDeps.joinToString(", ")}"))
             }
@@ -57,14 +79,24 @@ class AcceptanceService(
             val wsDir = workspaceManager.workspaceDir(session.id)
             if (!wsDir.isDirectory) finishCall(HttpStatus.NotFound.subStatus("会话工作区目录不存在"))
 
-            val baseManifest = sourceStore.revisionManifest(session.baseRevisionId)
+            val baseManifest = sourceStore.revisionManifest(project.id, session.baseRevisionId)
             val wsManifest = sourceStore.ingestDirectory(wsDir)
-            val generated = importsGenerator.generatedPaths()
-            val excludedPrefixes = listOf(fileConfig.scratchPrefix)
+            val excludedPrefixes = listOf(fileConfig.scratchPrefix, "src/Targets/")
+
+            // Verify locked target wasn't corrupted if present in workspace
+            if (!card.targetPath.isNullOrBlank() && card.targetSha256 != null) {
+                val wsTarget = wsManifest.files[card.targetPath]
+                if (wsTarget != null && wsTarget.sha256 != card.targetSha256) {
+                    finishCall(
+                        HttpStatus.PathNotOwned.subStatus("锁定目标文件 ${card.targetPath} 被篡改 (expected=${card.targetSha256}, actual=${wsTarget.sha256})")
+                    )
+                }
+            }
+
             val changed = (baseManifest.files.keys + wsManifest.files.keys)
                 .distinct()
                 .filter {
-                    it !in generated &&
+                    it !in LeanImportsGenerator.GENERATED_PATHS &&
                         excludedPrefixes.none { pref -> it.startsWith(pref) } &&
                         baseManifest.files[it]?.sha256 != wsManifest.files[it]?.sha256
                 }
@@ -86,9 +118,26 @@ class AcceptanceService(
                 }
             }
 
-            val targetPtr = sourceStore.currentPointer()
-            val mainlineManifest = sourceStore.revisionManifest(targetPtr.revisionId)
-            val merged = mergeEngine.threeWayMerge(baseManifest, wsManifest, mainlineManifest, sourceStore, generated, excludedPrefixes)
+            if (project.config.requireCardNotes) {
+                val notePath = "notes/${card.code}.tex"
+                val noteEntry = wsManifest.files[notePath]
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("项目启用了 require_card_notes，缺少数学笔记 $notePath"))
+                val noteText = sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8)
+                if (noteText.isBlank()) {
+                    finishCall(HttpStatus.BadRequest.subStatus("数学笔记 $notePath 不能为空"))
+                }
+            }
+
+            val targetPtr = sourceStore.currentPointer(project.id)
+            val mainlineManifest = sourceStore.revisionManifest(project.id, targetPtr.revisionId)
+            val merged = mergeEngine.threeWayMerge(
+                baseManifest,
+                wsManifest,
+                mainlineManifest,
+                sourceStore,
+                LeanImportsGenerator.GENERATED_PATHS,
+                excludedPrefixes,
+            )
             when (merged) {
                 is MergeEngine.MergeResult.Conflict -> {
                     sessions.updateState(session.id, SessionState.CONFLICT, failureReason = merged.reason)
@@ -98,12 +147,19 @@ class AcceptanceService(
                     )
                 }
                 is MergeEngine.MergeResult.Merged -> {
-                    val candidateManifest = importsGenerator.applyToManifest(merged.manifest, sourceStore)
-                    val sourceErrors = SourceChecks.checkManifest(candidateManifest, sourceStore)
-                    if (sourceErrors.isNotEmpty()) {
+                    val candidateManifest = prepareCandidateManifest(merged.manifest, card)
+                    val scan = SourceChecks.scanManifest(
+                        manifest = candidateManifest,
+                        sourceStore = sourceStore,
+                        forbiddenTokens = jobConfig.forbiddenTokens,
+                        exemptPaths = project.config.allowSorryPaths.toSet(),
+                    )
+                    if (!scan.passed) {
+                        val first = scan.violations.first()
+                        val msg = "${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
                         finishCall(
-                            HttpStatus.BadRequest.subStatus("源码预检未通过: ${sourceErrors.first()}"),
-                            mapOf("errors" to sourceErrors)
+                            HttpStatus.BadRequest.subStatus("源码预检未通过: $msg"),
+                            mapOf("errors" to scan.violations.map { "${it.path}:${it.line}: ${it.token}" })
                         )
                     }
                     val manifestRel = "jobs/acceptances/${accId.value}/manifest.json"
@@ -114,6 +170,7 @@ class AcceptanceService(
                     sessions.updateState(session.id, SessionState.REVIEW, failureReason = null)
                     val rec = acceptances.create(
                         id = accId,
+                        projectId = project.id,
                         sessionId = session.id,
                         cardId = session.cardId,
                         userId = user.id,
@@ -127,14 +184,19 @@ class AcceptanceService(
                         rebaseAttempt = 1,
                     )
                     snapshotService.notifyChanged()
-                    rec
+                    project to rec
                 }
             }
         }
 
         val queuePos = acceptances.listQueued().indexOfFirst { it.id == accId }.let { if (it < 0) 1 else it + 1 }
+        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeLockSha256, requireAcceptance = true)) {
+            "当前无匹配 runtimeLock (${project.runtimeLockSha256.take(12)}) 且授权验收的在线 Worker，验收作业已排队等待。"
+        } else null
+
         return FinishResponse(
             acceptanceId = prepared.id,
+            projectId = project.id,
             sessionId = session.id,
             state = prepared.state,
             baseRevisionId = prepared.baseRevisionId,
@@ -142,6 +204,7 @@ class AcceptanceService(
             candidateTreeHash = prepared.candidateTreeHash,
             changedFiles = prepared.changedFiles,
             queuePosition = queuePos,
+            warning = warning,
             createdAt = prepared.createdAt,
         )
     }
@@ -151,13 +214,18 @@ class AcceptanceService(
         if (acc.state.isTerminal()) return
         val excerpt = readLogTail(acc.logPath)
 
-        val expectedLock = sourceStore.runtimeLockSha256()
+        val project = projects.findById(acc.projectId)
+        if (project == null) {
+            failAcceptance(acc, result.exitCode, "项目已不存在", excerpt, result.durationMs)
+            return
+        }
+
         if (!node.allowAcceptance) {
             failAcceptance(acc, null, "节点 ${node.nodeName} 未获得管理员验收授权", excerpt, result.durationMs)
             return
         }
-        if (expectedLock != null && result.runtimeLockSha256 != expectedLock) {
-            failAcceptance(acc, result.exitCode, "节点工具链锁定文件与中央不一致", excerpt, result.durationMs)
+        if (result.runtimeLockSha256 != project.runtimeLockSha256) {
+            failAcceptance(acc, result.exitCode, "节点工具链锁与项目 ${project.slug} 不一致", excerpt, result.durationMs)
             return
         }
 
@@ -184,14 +252,13 @@ class AcceptanceService(
             return
         }
 
-        // Publish under integrationLock or rebase if mainline moved
-        sourceStore.integrationLock.withLock {
+        sourceStore.integrationLock(acc.projectId).withLock {
             val freshSession = sessions.findById(acc.sessionId)
             if (freshSession == null || !freshSession.state.isActive()) {
                 acceptances.markFinished(accId, AcceptanceState.CANCELLED, result.exitCode, "会话已结束", logExcerpt = excerpt, durationMs = result.durationMs)
                 return@withLock
             }
-            val currentPtr = sourceStore.currentPointer()
+            val currentPtr = sourceStore.currentPointer(acc.projectId)
             if (currentPtr.revisionId != acc.targetMainlineRevisionId) {
                 if (acc.rebaseAttempt >= jobConfig.maxRebaseAttempts) {
                     acceptances.markFinished(
@@ -207,11 +274,18 @@ class AcceptanceService(
                     return@withLock
                 }
                 val wsDir = workspaceManager.workspaceDir(acc.sessionId)
-                val baseManifest = sourceStore.revisionManifest(acc.baseRevisionId)
+                val baseManifest = sourceStore.revisionManifest(acc.projectId, acc.baseRevisionId)
                 val wsManifest = sourceStore.ingestDirectory(wsDir)
-                val mainlineManifest = sourceStore.revisionManifest(currentPtr.revisionId)
-                val generated = importsGenerator.generatedPaths()
-                when (val remerged = mergeEngine.threeWayMerge(baseManifest, wsManifest, mainlineManifest, sourceStore, generated, listOf(fileConfig.scratchPrefix))) {
+                val mainlineManifest = sourceStore.revisionManifest(acc.projectId, currentPtr.revisionId)
+                val card = cards.findById(acc.cardId)!!
+                when (val remerged = mergeEngine.threeWayMerge(
+                    baseManifest,
+                    wsManifest,
+                    mainlineManifest,
+                    sourceStore,
+                    LeanImportsGenerator.GENERATED_PATHS,
+                    listOf(fileConfig.scratchPrefix, "src/Targets/"),
+                )) {
                     is MergeEngine.MergeResult.Conflict -> {
                         acceptances.markFinished(
                             id = accId,
@@ -226,7 +300,7 @@ class AcceptanceService(
                         snapshotService.notifyChanged()
                     }
                     is MergeEngine.MergeResult.Merged -> {
-                        val nextCandidate = importsGenerator.applyToManifest(remerged.manifest, sourceStore)
+                        val nextCandidate = prepareCandidateManifest(remerged.manifest, card)
                         val newManifestRel = "jobs/acceptances/${acc.id.value}/manifest.json"
                         sourceStore.writeJobManifest(newManifestRel, nextCandidate)
                         acceptances.requeueForRebase(
@@ -244,7 +318,18 @@ class AcceptanceService(
 
             val candidateManifest = sourceStore.loadManifest(acc.manifestPath)
             val card = cards.findById(acc.cardId)!!
+
+            // Final Target SHA-256 verification against locked DB contract
+            if (!card.targetPath.isNullOrBlank() && card.targetSha256 != null) {
+                val candTarget = candidateManifest.files[card.targetPath]
+                if (candTarget == null || candTarget.sha256 != card.targetSha256) {
+                    failAcceptance(acc, result.exitCode, "候选树缺少或篡改了锁定目标 ${card.targetPath}", excerpt, result.durationMs)
+                    return@withLock
+                }
+            }
+
             val rev = sourceStore.publishNewRevision(
+                projectId = acc.projectId,
                 expectedParent = acc.targetMainlineRevisionId,
                 newManifest = candidateManifest,
                 cardId = acc.cardId,
@@ -252,7 +337,7 @@ class AcceptanceService(
                 acceptanceId = acc.id,
                 authorUserId = acc.userId,
                 changedPaths = acc.changedFiles,
-                summary = "Integrate ${card.id}: ${card.title}",
+                summary = "Integrate ${card.code}: ${card.title}",
             )
 
             workspaceManager.deleteWorkspace(acc.sessionId)
@@ -270,7 +355,13 @@ class AcceptanceService(
                 reviewSummary = acc.reviewText,
                 resultRevisionId = rev.id,
             )
-            cards.refreshBlockedToReady()
+            cards.refreshBlockedToReady(acc.projectId)
+
+            if (card.kind == CardKind.TERMINAL && nextCardStatus == CardStatus.COMPLETED) {
+                projects.updateProject(acc.projectId, status = ProjectStatus.COMPLETED)
+                logger.info("Project '${acc.projectId}' reached COMPLETED via terminal card '${card.code}'!")
+            }
+
             acceptances.markFinished(
                 id = accId,
                 state = AcceptanceState.PASSED,
@@ -362,6 +453,7 @@ class AcceptanceService(
         return list.map { a ->
             AcceptanceView(
                 id = a.id,
+                projectId = a.projectId,
                 state = a.state,
                 phase = a.phase,
                 workerNodeId = a.workerNodeId,

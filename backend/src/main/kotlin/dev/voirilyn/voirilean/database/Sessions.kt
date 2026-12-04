@@ -13,6 +13,7 @@ import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     object SessionTable : IdTable<SessionId>("sessions") {
         override val id = sessionId("id").entityId()
+        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
         val userId = userId("user_id").references(Users.UserTable.id).index()
         val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE).index()
@@ -22,6 +23,9 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val lastActivityAt = timestamp("last_activity_at").defaultExpression(CurrentTimestamp)
         val expiresAt = timestamp("expires_at").index()
         val failureReason = text("failure_reason").nullable()
+        val giveUpReason = enumerationByName<GiveUpReason>("give_up_reason", 32).nullable()
+        val giveUpDetail = text("give_up_detail").nullable()
+        val giveUpEvidence = text("give_up_evidence").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         val finishedAt = timestamp("finished_at").nullable()
@@ -40,6 +44,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
 
     private fun deserialize(row: ResultRow) = SessionRecord(
         id = row[SessionTable.id].value,
+        projectId = row[SessionTable.projectId],
         cardId = row[SessionTable.cardId],
         userId = row[SessionTable.userId],
         state = row[SessionTable.state],
@@ -49,6 +54,9 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         lastActivityAt = row[SessionTable.lastActivityAt],
         expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
+        giveUpReason = row[SessionTable.giveUpReason],
+        giveUpDetail = row[SessionTable.giveUpDetail],
+        giveUpEvidence = row[SessionTable.giveUpEvidence],
         createdAt = row[SessionTable.createdAt],
         updatedAt = row[SessionTable.updatedAt],
         finishedAt = row[SessionTable.finishedAt],
@@ -63,6 +71,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
 
     suspend fun createSession(
         id: SessionId,
+        projectId: ProjectId,
         cardId: CardId,
         userId: UserId,
         baseRevisionId: RevisionId,
@@ -72,6 +81,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val now = Clock.System.now()
         insert {
             it[table.id] = id
+            it[table.projectId] = projectId
             it[table.cardId] = cardId
             it[table.userId] = userId
             it[table.state] = SessionState.ACTIVE
@@ -93,8 +103,19 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         selectAll().where { table.state inList activeStates }.map(::deserialize)
     }
 
+    suspend fun listActiveByProject(projectId: ProjectId): List<SessionRecord> = query {
+        selectAll().where { (table.projectId eq projectId) and (table.state inList activeStates) }.map(::deserialize)
+    }
+
     suspend fun listAll(limit: Int = 500): List<SessionRecord> = query {
         selectAll().orderBy(table.createdAt to SortOrder.DESC).limit(limit).map(::deserialize)
+    }
+
+    suspend fun listByProject(projectId: ProjectId, limit: Int = 500): List<SessionRecord> = query {
+        selectAll().where { table.projectId eq projectId }
+            .orderBy(table.createdAt to SortOrder.DESC)
+            .limit(limit)
+            .map(::deserialize)
     }
 
     suspend fun countActiveByUser(userId: UserId): Int = query {
@@ -124,6 +145,9 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         state: SessionState,
         failureReason: String? = null,
         publishedRevisionId: RevisionId? = null,
+        giveUpReason: GiveUpReason? = null,
+        giveUpDetail: String? = null,
+        giveUpEvidence: String? = null,
         clearWorkspace: Boolean = false,
         finished: Boolean = false,
     ): SessionRecord? = query {
@@ -132,6 +156,9 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.state] = state
             it[table.failureReason] = failureReason
             if (publishedRevisionId != null) it[table.publishedRevisionId] = publishedRevisionId
+            if (giveUpReason != null) it[table.giveUpReason] = giveUpReason
+            if (giveUpDetail != null) it[table.giveUpDetail] = giveUpDetail
+            if (giveUpEvidence != null) it[table.giveUpEvidence] = giveUpEvidence
             if (clearWorkspace) it[table.workspacePath] = null
             if (finished) it[table.finishedAt] = now
             it[table.updatedAt] = now

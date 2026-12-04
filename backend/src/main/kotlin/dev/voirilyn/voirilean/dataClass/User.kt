@@ -11,6 +11,9 @@ data class UserRecord(
     val email: String?,
     val passwordHash: String,
     val permission: Permission,
+    val canCreateCard: Boolean = false,
+    val canSplitCard: Boolean = false,
+    val canApproveTerminal: Boolean = false,
     val workUuid: String,
     val disabled: Boolean,
     val lastPasswordChange: Instant,
@@ -23,6 +26,9 @@ data class UserRecord(
         displayName = displayName,
         email = email,
         permission = permission,
+        canCreateCard = canCreateCard,
+        canSplitCard = canSplitCard,
+        canApproveTerminal = canApproveTerminal,
         workUuid = workUuid,
         createdAt = createdAt,
     )
@@ -33,6 +39,9 @@ data class UserRecord(
         displayName = displayName,
         email = email,
         permission = permission,
+        canCreateCard = canCreateCard,
+        canSplitCard = canSplitCard,
+        canApproveTerminal = canApproveTerminal,
         workUuid = workUuid,
         createdAt = createdAt,
     )
@@ -45,6 +54,9 @@ data class AuthUser(
     val displayName: String,
     val email: String?,
     val permission: Permission,
+    val canCreateCard: Boolean = false,
+    val canSplitCard: Boolean = false,
+    val canApproveTerminal: Boolean = false,
     val workUuid: String,
     val createdAt: Instant,
 ) : Principal
@@ -56,6 +68,9 @@ data class UserDto(
     val displayName: String,
     val email: String?,
     val permission: Permission,
+    val canCreateCard: Boolean = false,
+    val canSplitCard: Boolean = false,
+    val canApproveTerminal: Boolean = false,
     val workUuid: String,
     val createdAt: Instant,
 )
@@ -67,6 +82,9 @@ data class UserProfile(
     val displayName: String,
     val email: String?,
     val permission: Permission,
+    val canCreateCard: Boolean = false,
+    val canSplitCard: Boolean = false,
+    val canApproveTerminal: Boolean = false,
     val workUuid: String,
     val activeSessionsCount: Int,
     val workerNodesCount: Int,
@@ -80,6 +98,9 @@ data class AdminUserView(
     val displayName: String,
     val email: String?,
     val permission: Permission,
+    val canCreateCard: Boolean = false,
+    val canSplitCard: Boolean = false,
+    val canApproveTerminal: Boolean = false,
     val workUuid: String,
     val disabled: Boolean,
     val createdAt: Instant,
@@ -136,6 +157,31 @@ data class ResetUuidResponse(
 @Serializable
 data class AdminUpdateUserRequest(
     val permission: Permission? = null,
+    val canCreateCard: Boolean? = null,
+    val canSplitCard: Boolean? = null,
+    val canApproveTerminal: Boolean? = null,
     val disabled: Boolean? = null,
     val displayName: String? = null,
+)
+
+@Serializable
+data class AgentActiveSessionBrief(
+    val sessionId: SessionId,
+    val projectId: ProjectId,
+    val cardId: CardId,
+    val cardCode: String,
+    val state: SessionState,
+    val expiresAt: Instant,
+)
+
+@Serializable
+data class AgentWhoAmIResponse(
+    val username: String,
+    val displayName: String,
+    val permission: Permission,
+    val canCreateCard: Boolean,
+    val canSplitCard: Boolean,
+    val canApproveTerminal: Boolean,
+    val activeSessions: List<AgentActiveSessionBrief>,
+    val projects: List<ProjectSummary>,
 )

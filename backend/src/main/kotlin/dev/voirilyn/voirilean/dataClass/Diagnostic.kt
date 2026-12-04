@@ -7,7 +7,8 @@ import kotlinx.serialization.Serializable
 enum class DiagnosticKind {
     LEAN,
     CHECK,
-    SOURCE;
+    SOURCE,
+    SPLIT_TYPECHECK;
 }
 
 @Serializable
@@ -43,9 +44,11 @@ enum class JobPhase {
 
 data class DiagnosticRecord(
     val id: DiagnosticId,
+    val projectId: ProjectId,
     val sessionId: SessionId,
     val cardId: CardId,
     val userId: UserId,
+    val splitId: SplitId?,
     val kind: DiagnosticKind,
     val targetPath: String?,
     val state: DiagnosticState,
@@ -70,23 +73,28 @@ data class DiagnosticRecord(
 data class CheckRequest(
     val kind: DiagnosticKind? = null,
     val path: String? = null,
+    val splitId: SplitId? = null,
 )
 
 @Serializable
 data class CheckResponse(
     val diagnosticId: DiagnosticId,
+    val projectId: ProjectId,
     val sessionId: SessionId,
     val kind: DiagnosticKind,
     val targetPath: String?,
     val state: DiagnosticState,
     val sourceTreeHash: String,
     val queuePosition: Int,
+    val warning: String? = null,
     val createdAt: Instant,
 )
 
 @Serializable
 data class DiagnosticView(
     val id: DiagnosticId,
+    val projectId: ProjectId,
+    val splitId: SplitId? = null,
     val kind: DiagnosticKind,
     val targetPath: String?,
     val state: DiagnosticState,

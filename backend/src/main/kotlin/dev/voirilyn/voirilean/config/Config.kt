@@ -86,7 +86,7 @@ class ConfigLoader<T : Any> private constructor(
         private val configMap: MutableMap<String, ConfigLoader<*>> = ConcurrentHashMap()
 
         fun initCentral() {
-            listOf(loggerConfig, systemConfig, authConfig, sessionConfig, jobConfig, fileConfig)
+            listOf(loggerConfig, systemConfig, runtimeConfig, capacityConfig, localExecutorConfig, authConfig, sessionConfig, jobConfig, fileConfig)
             reloadAll()
         }
 

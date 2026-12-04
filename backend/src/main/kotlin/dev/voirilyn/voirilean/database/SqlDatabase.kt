@@ -27,6 +27,13 @@ abstract class SqlDao<T : Table>(table: T) : KoinComponent {
             table.block()
         }
 
+    protected suspend inline fun <R> transactionQuery(crossinline block: suspend Transaction.() -> R): R {
+        table
+        return newSuspendedTransaction(Dispatchers.IO, database) {
+            block()
+        }
+    }
+
     protected val database: Database by inject()
     open fun Transaction.init() = Unit
 
@@ -46,13 +53,16 @@ object SqlDatabase : KoinComponent {
 
     val databases: List<KClass<out SqlDao<*>>> = listOf(
         Users::class,
+        Projects::class,
         Cards::class,
+        CardSplits::class,
+        CardFeedbacks::class,
         WorkerNodes::class,
+        WorkerRuntimes::class,
         Sessions::class,
         Diagnostics::class,
         Acceptances::class,
         Revisions::class,
-        Campaigns::class,
     )
 
     private fun createHikariDataSource(
@@ -154,8 +164,14 @@ abstract class WrapColumnType<Base : Any, T : Any>(
 class UserIdColumnType : WrapColumnType<Int, UserId>(IntegerColumnType(), ::UserId, UserId::value)
 fun Table.userId(name: String) = registerColumn(name, UserIdColumnType())
 
-class CardIdColumnType : WrapColumnType<String, CardId>(VarCharColumnType(64), ::CardId, CardId::value)
+class ProjectIdColumnType : WrapColumnType<String, ProjectId>(VarCharColumnType(64), ::ProjectId, ProjectId::value)
+fun Table.projectId(name: String) = registerColumn(name, ProjectIdColumnType())
+
+class CardIdColumnType : WrapColumnType<String, CardId>(VarCharColumnType(128), ::CardId, CardId::value)
 fun Table.cardId(name: String) = registerColumn(name, CardIdColumnType())
+
+class SplitIdColumnType : WrapColumnType<UUID, SplitId>(UUIDColumnType(), { SplitId(it.toString()) }, { UUID.fromString(it.value) })
+fun Table.splitId(name: String) = registerColumn(name, SplitIdColumnType())
 
 class SessionIdColumnType : WrapColumnType<UUID, SessionId>(UUIDColumnType(), { SessionId(it.toString()) }, { UUID.fromString(it.value) })
 fun Table.sessionId(name: String) = registerColumn(name, SessionIdColumnType())

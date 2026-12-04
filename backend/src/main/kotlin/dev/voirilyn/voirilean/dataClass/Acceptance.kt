@@ -23,6 +23,7 @@ enum class AcceptanceState {
 
 data class AcceptanceRecord(
     val id: AcceptanceId,
+    val projectId: ProjectId,
     val sessionId: SessionId,
     val cardId: CardId,
     val userId: UserId,
@@ -60,6 +61,7 @@ data class FinishRequest(
 @Serializable
 data class FinishResponse(
     val acceptanceId: AcceptanceId,
+    val projectId: ProjectId,
     val sessionId: SessionId,
     val state: AcceptanceState,
     val baseRevisionId: RevisionId,
@@ -67,6 +69,7 @@ data class FinishResponse(
     val candidateTreeHash: String,
     val changedFiles: List<String>,
     val queuePosition: Int,
+    val warning: String? = null,
     val createdAt: Instant,
 )
 
@@ -78,6 +81,7 @@ data class MergeConflictDetail(
 @Serializable
 data class AcceptanceView(
     val id: AcceptanceId,
+    val projectId: ProjectId,
     val state: AcceptanceState,
     val phase: JobPhase,
     val workerNodeId: WorkerNodeId?,
