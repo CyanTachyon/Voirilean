@@ -30,12 +30,11 @@ export function projectScope(snapshot: Snapshot | null, requested: ViewScope) {
   const tasks = (snapshot?.nodes || []).filter(node => node.kind === "task" && (!focused || campaignTaskIds.has(node.id)));
   const milestones = (snapshot?.nodes || []).filter(node => node.kind === "milestone" && (!focused || campaignPhaseIds.has(node.id)));
   const ownedModules = new Set(tasks.flatMap(task => task.modules));
-  const modules = (snapshot?.modules || []).filter(module => !module.path.startsWith("DeformationQuantizationTest/") &&
+  const modules = (snapshot?.modules || []).filter(module => !module.path.startsWith("test/") &&
     (!focused || module.taskIds.some(id => campaignTaskIds.has(id)) || ownedModules.has(module.id)));
   const integratedIds = new Set((snapshot?.nodes || []).filter(node => node.kind === "task" && isIntegrated(node)).map(node => node.id));
-  // Only registered unfinished cards have these statuses. Unregistered roadmap
-  // and horizon entries remain planned, separately visible below.
-  const pending = tasks.filter(task => !isIntegrated(task) && !task.evidence.includes("deferred_horizon") && ["ready", "blocked", "active", "error"].includes(task.status));
+  // Only non-void unfinished cards remain active in the project scope.
+  const pending = tasks.filter(task => !isIntegrated(task) && !task.evidence.includes("deferred_horizon") && ["ready", "blocked", "active", "error", "pending_approval", "needs_human_review"].includes(task.status));
   const held = pending.filter(task => task.sessionIds.length > 0);
   const campaignOrder = new Map((campaign?.taskIds || []).map((id, index) => [id, index]));
   const ready = pending.filter(task => !task.sessionIds.length && task.status === "ready")
@@ -43,7 +42,7 @@ export function projectScope(snapshot: Snapshot | null, requested: ViewScope) {
       ? (campaignOrder.get(a.id) ?? 0) - (campaignOrder.get(b.id) ?? 0) : 0));
   const dependencyReady = pending.filter(task => task.dependsOn.every(id => integratedIds.has(id)));
   const blocked = pending.filter(task => !task.sessionIds.length && task.status === "blocked");
-  const attention = pending.filter(task => !task.sessionIds.length && task.status === "error");
+  const attention = pending.filter(task => !task.sessionIds.length && ["error", "pending_approval", "needs_human_review"].includes(task.status));
   const integrated = tasks.filter(isIntegrated);
   const integratedMathematics = integrated.filter(task => task.status === "completed" && deliveryKind(task) === "mathematics");
   const integratedDesigns = integrated.filter(task => deliveryKind(task) === "design");

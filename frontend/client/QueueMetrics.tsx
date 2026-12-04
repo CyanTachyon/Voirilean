@@ -1,5 +1,5 @@
 import { PerformanceDetails } from "./PerformanceDetails";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "./api";
 export type QueueRow = {id:string;task:string|null;session:string;owner:string|null;state:string;phase:string|null;sequence:number|null;enter:number|null;submitted:number|null;start:number|null;end:number|null;node:string|null;slot:number|null;path:string|null;commit:string|null;exit:number|null;source:string|null};
 type Measure = {n:number;mean:number|null;p90:number|null};
@@ -8,6 +8,8 @@ type Queue = {active:QueueRow[];recent:QueueRow[];windows:Record<string,WindowSt
 export type QueueView = {at:number;historyAt?:number|null;formal:Queue;ordinary:Queue};
 export function useQueueView() {
   const [value,setValue]=useState<QueueView>(), [error,setError]=useState("");
+  const [reloadTick, setReloadTick] = useState(0);
+  const refresh = useCallback(() => setReloadTick(t => t + 1), []);
   useEffect(()=>{
     let live=true, inflight=false;
     const controller=new AbortController();
@@ -26,8 +28,8 @@ export function useQueueView() {
     }
     void load();const timer=setInterval(load,15000);
     return ()=>{live=false;controller.abort();clearInterval(timer);};
-  },[]);
-  return {value,error};
+  },[reloadTick]);
+  return {value,error,refresh};
 }
 export function duration(seconds:number|null|undefined) {
   if(seconds==null || !Number.isFinite(seconds) || seconds<0)return "—";

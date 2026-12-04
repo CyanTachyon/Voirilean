@@ -65,6 +65,12 @@ data class ProgressNode(
     val evidence: List<String>,
     val priority: Int? = null,
     val campaign: String? = null,
+    val targetPath: String? = null,
+    val targetSha256: String? = null,
+    val splitDepth: Int = 0,
+    val invalidStatementStreak: Int = 0,
+    val feedbackCount: Int = 0,
+    val feedbacks: List<CardFeedbackView> = emptyList(),
 )
 
 @Serializable
@@ -125,9 +131,15 @@ data class CampaignSummary(
 
 @Serializable
 data class SnapshotProject(
+    val id: String,
+    val slug: String,
     val name: String,
+    val title: String,
+    val goal: String,
+    val status: ProjectStatus,
     val root: String,
     val leanToolchain: String,
+    val runtimeLockSha256: String,
     val head: String,
     val scope: String,
 )
@@ -354,32 +366,6 @@ data class MonitorSnapshot(
 )
 
 @Serializable
-data class AdminCampaignSummary(
-    val id: String,
-    val title: String,
-    val isCurrent: Boolean,
-)
-
-@Serializable
-data class AdminCampaignView(
-    val id: String,
-    val title: String,
-    val goal: String,
-    val documentPath: String? = null,
-    val rootCardIds: List<String>,
-    val gates: List<CampaignGate> = emptyList(),
-    val isCurrent: Boolean,
-    val createdAt: Instant,
-    val updatedAt: Instant,
-)
-
-@Serializable
-data class AdminDeleteCampaignView(
-    val id: String,
-    val deleted: Boolean,
-)
-
-@Serializable
 data class AdminCardStateView(
     val id: String,
     val status: String,
@@ -392,28 +378,56 @@ data class AdminCancelJobView(
 )
 
 @Serializable
-data class ContributionAuthor(
-    val name: String,
-    val email: String,
+data class LeaderboardEntry(
+    val rank: Int,
+    val userId: Long,
+    val username: String,
+    val displayName: String,
+    val email: String? = null,
+    val completedCount: Int,
+    val timedCount: Int,
+    val totalDurationMs: Long,
+    val avgDurationMs: Long? = null,
+    val lastCompletedAt: String? = null,
+    val kindCounts: Map<String, Int> = emptyMap(),
 )
 
 @Serializable
-data class ContributionRow(
-    val task: String,
-    val commit: String,
-    val author: ContributionAuthor,
-    val session: String? = null,
-    val createdAt: String? = null,
-    val updatedAt: String? = null,
-)
-
-@Serializable
-data class ContributionReport(
-    val version: Int = 1,
-    val head: String,
+data class LeaderboardResponse(
+    val scope: String,
+    val projectId: String? = null,
+    val projectTitle: String? = null,
     val generatedAt: String,
-    val completed: List<String>,
-    val contributions: List<ContributionRow>,
+    val totalCompleted: Int,
+    val unattributedCount: Int,
+    val entries: List<LeaderboardEntry>,
+)
+
+@Serializable
+data class LeaderboardTaskItem(
+    val projectId: String,
+    val projectTitle: String,
+    val cardCode: String,
+    val title: String,
+    val kind: String,
+    val status: String,
+    val durationMs: Long? = null,
+    val completedAt: String? = null,
+)
+
+@Serializable
+data class LeaderboardUserTasksResponse(
+    val userId: Long,
+    val username: String,
+    val displayName: String,
+    val email: String? = null,
+    val scope: String,
+    val projectId: String? = null,
+    val page: Int,
+    val pageSize: Int,
+    val total: Int,
+    val totalPages: Int,
+    val items: List<LeaderboardTaskItem>,
 )
 
 @Serializable

@@ -1,5 +1,18 @@
-export type NodeStatus = "completed" | "active" | "ready" | "blocked" | "planned" | "partial" | "design" | "error";
-export type CardKind = "PROOF" | "MATH" | "DESIGN" | "MAINTENANCE";
+export type NodeStatus =
+  | "completed"
+  | "active"
+  | "ready"
+  | "blocked"
+  | "planned"
+  | "partial"
+  | "design"
+  | "error"
+  | "pending_approval"
+  | "needs_human_review"
+  | "rolled_back"
+  | "archived";
+
+export type CardKind = "GENESIS" | "TERMINAL" | "SPEC" | "PROOF" | "MATH" | "DESIGN" | "MAINTENANCE";
 
 export interface LeanDeclaration {
   name: string;
@@ -24,6 +37,16 @@ export interface LeanModule {
   declarationIndex?: { name: string; line: number }[];
 }
 
+export interface CardFeedbackView {
+  id: string;
+  kind: "GIVE_UP" | "INVALID_STATEMENT" | "ROLLBACK_NOTICE" | "HUMAN_NOTE";
+  reason?: string | null;
+  message: string;
+  byUsername?: string | null;
+  resolvedByRollback: boolean;
+  createdAt: string;
+}
+
 export interface ProgressNode {
   id: string;
   title: string;
@@ -45,6 +68,12 @@ export interface ProgressNode {
   evidence: string[];
   priority?: number;
   campaign?: string;
+  targetPath?: string | null;
+  targetSha256?: string | null;
+  splitDepth?: number;
+  invalidStatementStreak?: number;
+  feedbackCount?: number;
+  feedbacks?: CardFeedbackView[];
 }
 
 export interface SessionSummary {
@@ -86,11 +115,23 @@ export interface CampaignSummary {
 }
 
 export interface Snapshot {
-  version: 1;
+  version: number;
   fingerprint: string;
   sourceFingerprint?: string;
   generatedAt: string;
-  project: { name: string; root: string; leanToolchain: string; head: string; scope: string };
+  project: {
+    id: string;
+    slug: string;
+    name: string;
+    title: string;
+    goal: string;
+    status: "INITIALIZING" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
+    root: string;
+    leanToolchain: string;
+    runtimeLockSha256: string;
+    head: string;
+    scope: string;
+  };
   consistency: { state: "stable" | "publishing" | "degraded"; message: string; lastStableAt?: string };
   stats: { tasks: number; completed: number; active: number; ready: number; blocked: number; planned: number; design: number; modules: number; declarations: number };
   nodes: ProgressNode[];
@@ -112,19 +153,59 @@ export interface ProjectDocument {
 }
 
 export interface OperationsSnapshot {
-  revision: string; observed_at: string;
-  policy: { mode: "normal" | "peak"; label: string; agent_wip_limit: number | null; helper_slots: number;
-    central_threads: number; changed_at?: string; changed_by?: { name?: string }; reason?: string };
-  counts: Record<string, number>; finish_queue: number;
-  jobs: { id: string; session: string; task?: string; kind: string; path?: string; state: string;
-    phase?: string; node?: string; slot?: number; attempt?: number; next_action: string;
-    source_key: string; target_sha?: string; exit_code?: number; submitted_at?: string; started_at?: string; dispatch_at?: string;
-    finished_at?: string; worker?: { reason?: string; build_seed?: string; build_cache?: string };
-    requeue_history?: { reason: string; node?: string; at: string }[] }[];
-  sessions: { id: string; task: string; state: string; phase: string; phase_label: string;
-    next_action: string; validation_log?: string; commit?: string;
-    finish_job?: string; finish_state?: string; queue_position?: number; submitted_at?: string;
-    validation_updated_at?: string; validation_bytes?: number; progress_line?: string }[];
+  revision: string;
+  observed_at: string;
+  policy: {
+    mode: "normal" | "peak";
+    label: string;
+    agent_wip_limit: number | null;
+    helper_slots: number;
+    central_threads: number;
+    changed_at?: string;
+    changed_by?: { name?: string };
+    reason?: string;
+  };
+  counts: Record<string, number>;
+  finish_queue: number;
+  jobs: {
+    id: string;
+    session: string;
+    task?: string;
+    kind: string;
+    path?: string;
+    state: string;
+    phase?: string;
+    node?: string;
+    slot?: number;
+    attempt?: number;
+    next_action: string;
+    source_key: string;
+    target_sha?: string;
+    exit_code?: number;
+    submitted_at?: string;
+    started_at?: string;
+    dispatch_at?: string;
+    finished_at?: string;
+    worker?: { reason?: string; build_seed?: string; build_cache?: string };
+    requeue_history?: { reason: string; node?: string; at: string }[];
+  }[];
+  sessions: {
+    id: string;
+    task: string;
+    state: string;
+    phase: string;
+    phase_label: string;
+    next_action: string;
+    validation_log?: string;
+    commit?: string;
+    finish_job?: string;
+    finish_state?: string;
+    queue_position?: number;
+    submitted_at?: string;
+    validation_updated_at?: string;
+    validation_bytes?: number;
+    progress_line?: string;
+  }[];
   finish_counts?: { queued: number; running: number; attention: number };
   nodes: { id: string; active_jobs: string[]; policy_transition: boolean }[];
   warnings: string[];

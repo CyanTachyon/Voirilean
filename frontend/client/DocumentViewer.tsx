@@ -17,6 +17,7 @@ interface ProjectDocument {
 }
 
 interface DocumentViewerProps {
+  projectId?: string;
   path: string;
   line?: number;
   onClose: () => void;
@@ -25,7 +26,7 @@ interface DocumentViewerProps {
 }
 
 /** All previews remain local. This component never invokes Lean, TeX, or the shell. */
-export function DocumentViewer({ path, line, onClose, onNavigate, declarationLinks = [] }: DocumentViewerProps) {
+export function DocumentViewer({ projectId, path, line, onClose, onNavigate, declarationLinks = [] }: DocumentViewerProps) {
   const [document, setDocument] = useState<ProjectDocument | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -48,6 +49,7 @@ export function DocumentViewer({ path, line, onClose, onNavigate, declarationLin
       controller = new AbortController();
       try {
         const query = new URLSearchParams({ path });
+        if (projectId) query.set("projectId", projectId);
         if (line && Number.isSafeInteger(line) && line > 0) query.set("line", String(line));
         const next = await apiFetch<ProjectDocument>(`/api/document?${query}`, { cache: "no-store", signal: controller.signal });
         if (typeof next.content !== "string" || typeof next.path !== "string" || !["lean", "tex", "markdown", "json"].includes(next.kind)) {
@@ -71,7 +73,7 @@ export function DocumentViewer({ path, line, onClose, onNavigate, declarationLin
     };
     void read();
     return () => { disposed = true; controller?.abort(); if (timer) clearTimeout(timer); };
-  }, [path, line, refresh]);
+  }, [projectId, path, line, refresh]);
 
   const rendered = useMemo(() => {
     if (!document || !["tex", "markdown"].includes(document.kind)) return null;

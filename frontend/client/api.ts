@@ -18,6 +18,9 @@ export interface UserDto {
   displayName: string;
   email: string | null;
   permission: "USER" | "ADMIN";
+  canCreateCard: boolean;
+  canSplitCard: boolean;
+  canApproveTerminal: boolean;
   workUuid: string;
   createdAt: string;
 }
@@ -25,6 +28,99 @@ export interface UserDto {
 export interface UserProfile extends UserDto {
   activeSessionsCount: number;
   workerNodesCount: number;
+}
+
+export interface ProjectPolicyConfig {
+  maxChildrenPerSplit: number;
+  maxSplitDepth: number;
+  invalidStatementThreshold: number;
+  deduplicateInvalidBySameUser: boolean;
+  requireTerminalApproval: boolean;
+  autoRollbackGenesis: boolean;
+  requireCardNotes: boolean;
+  autoGenerateImports: boolean;
+  allowSorryPaths: string[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  slug: string;
+  title: string;
+  goal: string;
+  overviewPath: string;
+  status: "INITIALIZING" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
+  leanToolchain: string;
+  runtimeLockSha256: string;
+  config: ProjectPolicyConfig;
+  genesisCardId?: string | null;
+  terminalCardId?: string | null;
+  headRevisionSeq: number;
+  completedCards: number;
+  totalCards: number;
+  activeSessions: number;
+  readyWorkers: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectListResponse {
+  projects: ProjectSummary[];
+}
+
+export interface DocsFileEntry {
+  path: string;
+  name: string;
+  type: "FILE" | "DIRECTORY";
+  size: number;
+  owned: boolean;
+}
+
+export interface ApprovalReviewFile {
+  path: string;
+  content: string;
+  sha256: string;
+  size: number;
+}
+
+export interface ApprovalSpecCardBrief {
+  code: string;
+  title: string;
+  status: string;
+  ownedPaths: string[];
+  targetPath?: string | null;
+}
+
+export interface CardFeedbackDetail {
+  id: string;
+  kind: string;
+  reason?: string | null;
+  message: string;
+  byUsername?: string | null;
+  resolvedByRollback: boolean;
+  createdAt: string;
+}
+
+export interface CardApprovalContext {
+  card: {
+    id: string;
+    projectId: string;
+    code: string;
+    title: string;
+    kind: string;
+    status: string;
+    scope: string;
+    description: string;
+    ownedPaths: string[];
+    targetPath?: string | null;
+    targetCode?: string | null;
+    targetSha256?: string | null;
+    feedbacks: CardFeedbackDetail[];
+    reviewSummary?: string | null;
+  };
+  targetFile?: ApprovalReviewFile | null;
+  specFiles: ApprovalReviewFile[];
+  specCards: ApprovalSpecCardBrief[];
+  genesisReview?: string | null;
 }
 
 export interface AuthSiteConfig {
@@ -42,10 +138,11 @@ export interface AuthResponse {
 
 export interface WorkerNodeView {
   id: string;
-  ownerUserId: number;
+  ownerUserId: number | null;
   ownerUsername: string;
   nodeName: string;
   label: string;
+  isBuiltinCentral?: boolean;
   online: boolean;
   enabled: boolean;
   configuredSlots: number;
@@ -53,7 +150,12 @@ export interface WorkerNodeView {
   busySlots: number;
   allowDiagnostic: boolean;
   allowAcceptance: boolean;
+  preferRemoteForDiagnostic?: boolean;
   runtimeMatched: boolean;
+  readyLocks?: string[];
+  preparingLocks?: string[];
+  failedLocks?: Record<string, string>;
+  lockVersions?: Record<string, string>;
   leanVersion?: string | null;
   hostname?: string | null;
   remoteAddress?: string | null;
@@ -72,28 +174,11 @@ export interface AdminUserView {
   displayName: string;
   email: string | null;
   permission: "USER" | "ADMIN";
+  canCreateCard: boolean;
+  canSplitCard: boolean;
+  canApproveTerminal: boolean;
   workUuid: string;
   disabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface CampaignGateDto {
-  id: string;
-  title: string;
-  taskIds: string[];
-  description: string;
-  status: string;
-}
-
-export interface AdminCampaignView {
-  id: string;
-  title: string;
-  goal: string;
-  documentPath?: string | null;
-  rootCardIds: string[];
-  gates: CampaignGateDto[];
-  isCurrent: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -186,6 +271,40 @@ export function sseEventsUrl(path: string): string {
   if (!token) return path;
   const sep = path.includes("?") ? "&" : "?";
   return `${path}${sep}token=${encodeURIComponent(token)}`;
+}
+
+export async function apiUploadMultipart<T>(url: string, formData: FormData): Promise<T> {
+  const token = getToken();
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(url, { method: "POST", body: formData, headers });
+  const text = await response.text();
+  let parsed: ApiResponse<T> | undefined;
+  try {
+    parsed = text ? (JSON.parse(text) as ApiResponse<T>) : undefined;
+  } catch {
+    // ignore non-json
+  }
+  if (!response.ok) {
+    if (response.status === 401) setToken(null);
+    throw new ApiError(parsed?.message || `HTTP ${response.status}`, response.status, parsed?.subStatus || 0, parsed?.data);
+  }
+  if (parsed && typeof parsed === "object" && "data" in parsed && "code" in parsed) {
+    return parsed.data;
+  }
+  return (parsed as unknown) as T;
+}
+
+export async function apiFetchRaw(url: string): Promise<Response> {
+  const token = getToken();
+  const headers = new Headers();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  const response = await fetch(url, { headers });
+  if (!response.ok) {
+    if (response.status === 401) setToken(null);
+    throw new ApiError(`HTTP ${response.status}`, response.status);
+  }
+  return response;
 }
 
 export async function downloadWorkspaceZip(username: string): Promise<void> {

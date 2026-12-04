@@ -7,6 +7,7 @@ import dev.voirilyn.voirilean.source.SourceStore
 import kotlinx.datetime.Clock
 
 class OperationsService(
+    private val projects: Projects,
     private val sessions: Sessions,
     private val diagnostics: Diagnostics,
     private val acceptances: Acceptances,
@@ -31,6 +32,10 @@ class OperationsService(
         val activeAccs = acceptances.listActiveAndRecent(100)
         val allSessions = sessions.listActive()
         val nodes = workerNodes.listAll().associateBy { it.id }
+        fun monitorNodeIdOf(wid: WorkerNodeId?): String? {
+            val rec = wid?.let { nodes[it] } ?: return wid?.value
+            return if (rec.isBuiltinCentral) "central" else rec.id.value
+        }
 
         val jobs = recentDiags.map { d ->
             OperationsJob(
@@ -41,7 +46,7 @@ class OperationsService(
                 path = d.targetPath,
                 state = d.state.name.lowercase(),
                 phase = d.phase.name.lowercase(),
-                node = d.workerNodeId?.value,
+                node = monitorNodeIdOf(d.workerNodeId),
                 slot = d.slotIndex,
                 attempt = d.attempt - 1,
                 next_action = d.failureReason ?: d.phase.name.lowercase(),
@@ -79,13 +84,18 @@ class OperationsService(
         val opNodes = nodes.values.map { n ->
             val live = liveNodes.firstOrNull { it.record.id == n.id }
             OperationsNode(
-                id = n.id.value,
+                id = if (n.isBuiltinCentral) "central" else n.id.value,
                 active_jobs = live?.runningJobIds?.toList() ?: emptyList(),
             )
         }
 
         val queuedCount = activeAccs.count { it.state == AcceptanceState.QUEUED }
         val runningCount = activeAccs.count { it.state == AcceptanceState.RUNNING || it.state == AcceptanceState.DISPATCHING }
+        val warnings = mutableListOf<String>()
+        val diagWorkers = liveNodes.count { it.enabled && it.allowDiagnostic }
+        val accWorkers = liveNodes.count { it.enabled && it.allowAcceptance }
+        if (diagWorkers == 0) warnings.add("当前无在线诊断 Worker (allowDiagnostic=true)")
+        if (accWorkers == 0) warnings.add("当前无在线正式验收 Worker (allowAcceptance=true)")
 
         return OperationsSnapshot(
             revision = now,
@@ -108,43 +118,96 @@ class OperationsService(
             sessions = opSessions,
             finish_counts = FinishCounts(queued = queuedCount, running = runningCount, attention = 0),
             nodes = opNodes,
-            warnings = emptyList(),
+            warnings = warnings,
         )
     }
 
-    suspend fun getLeaderboard(): ContributionReport {
-        val ptr = sourceStore.currentPointer()
-        val allCards = cards.listAll()
-        val completedIds = allCards.filter { it.status.isTerminalComplete() }.map { it.id.value }
-        val recentRevs = revisions.listRecent(500)
-        val allSessions = sessions.listAll(500).associateBy { it.id }
-        val authorIds = (recentRevs.mapNotNull { it.authorUserId } + allSessions.values.map { it.userId }).distinct()
-        val userMap = users.findByIds(authorIds)
+    private suspend fun resolveProjectScope(
+        projectIdParam: String?,
+        scopeParam: String?,
+    ): Pair<Boolean, ProjectRecord?> {
+        val isAll = scopeParam.equals("all", ignoreCase = true) || projectIdParam.isNullOrBlank()
+        if (isAll) return true to null
+        val trimmed = projectIdParam.trim()
+        val project = trimmed.toProjectIdOrNull()?.let { projects.findById(it) }
+            ?: projects.findBySlugOrNull(trimmed)
+        return false to project
+    }
 
-        val contributions = recentRevs.mapNotNull { rev ->
-            val cardId = rev.cardId ?: return@mapNotNull null
-            val sess = rev.sessionId?.let { allSessions[it] }
-            val uid = rev.authorUserId ?: sess?.userId
-            val user = uid?.let { userMap[it] }
-            ContributionRow(
-                task = cardId.value,
-                commit = rev.id.value,
-                author = ContributionAuthor(
-                    name = user?.displayName ?: user?.username ?: "user#${uid?.value ?: 0}",
-                    email = user?.email ?: "${user?.username ?: "unknown"}@voirilean.local",
-                ),
-                session = rev.sessionId?.value,
-                createdAt = (sess?.createdAt ?: rev.createdAt).toString(),
-                updatedAt = (sess?.updatedAt ?: rev.createdAt).toString(),
+    suspend fun getLeaderboard(
+        projectIdParam: String? = null,
+        scopeParam: String? = null,
+    ): LeaderboardResponse {
+        val now = Clock.System.now().toString()
+        val (isAll, project) = resolveProjectScope(projectIdParam, scopeParam)
+        if (!isAll && project == null) {
+            return LeaderboardResponse(
+                scope = "project",
+                projectId = projectIdParam?.trim(),
+                projectTitle = null,
+                generatedAt = now,
+                totalCompleted = 0,
+                unattributedCount = 0,
+                entries = emptyList(),
             )
         }
+        val (entries, unattributed) = cards.queryLeaderboard(if (isAll) null else project?.id)
+        return LeaderboardResponse(
+            scope = if (isAll) "all" else "project",
+            projectId = if (isAll) null else project?.id?.value,
+            projectTitle = if (isAll) null else project?.title,
+            generatedAt = now,
+            totalCompleted = entries.sumOf { it.completedCount } + unattributed,
+            unattributedCount = unattributed,
+            entries = entries,
+        )
+    }
 
-        return ContributionReport(
-            version = 1,
-            head = ptr.revisionId.value,
-            generatedAt = Clock.System.now().toString(),
-            completed = completedIds,
-            contributions = contributions,
+    suspend fun getLeaderboardUserTasks(
+        userId: UserId,
+        projectIdParam: String? = null,
+        scopeParam: String? = null,
+        page: Int = 1,
+        pageSize: Int = 20,
+    ): LeaderboardUserTasksResponse? {
+        val user = users.findById(userId) ?: return null
+        val safePage = page.coerceAtLeast(1)
+        val safePageSize = pageSize.coerceIn(1, 100)
+        val (isAll, project) = resolveProjectScope(projectIdParam, scopeParam)
+        if (!isAll && project == null) {
+            return LeaderboardUserTasksResponse(
+                userId = user.id.value.toLong(),
+                username = user.username,
+                displayName = user.displayName,
+                email = user.email,
+                scope = "project",
+                projectId = projectIdParam?.trim(),
+                page = safePage,
+                pageSize = safePageSize,
+                total = 0,
+                totalPages = 1,
+                items = emptyList(),
+            )
+        }
+        val (total, items) = cards.queryUserCompletedCards(
+            userId = user.id,
+            projectId = if (isAll) null else project?.id,
+            page = safePage,
+            pageSize = safePageSize,
+        )
+        val totalPages = if (total == 0) 1 else (total + safePageSize - 1) / safePageSize
+        return LeaderboardUserTasksResponse(
+            userId = user.id.value.toLong(),
+            username = user.username,
+            displayName = user.displayName,
+            email = user.email,
+            scope = if (isAll) "all" else "project",
+            projectId = if (isAll) null else project?.id?.value,
+            page = safePage,
+            pageSize = safePageSize,
+            total = total,
+            totalPages = totalPages,
+            items = items,
         )
     }
 

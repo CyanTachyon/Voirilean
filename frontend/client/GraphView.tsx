@@ -33,7 +33,11 @@ export type GraphStatus =
   | 'planned'
   | 'partial'
   | 'design'
-  | 'error';
+  | 'error'
+  | 'pending_approval'
+  | 'needs_human_review'
+  | 'rolled_back'
+  | 'archived';
 
 export interface GraphItem {
   id: string;
@@ -86,6 +90,10 @@ const STATUS: Record<GraphStatus, { label: string; color: string }> = {
   partial: { label: '部分完成', color: 'rgba(93, 43, 144, 0.62)' },
   design: { label: '已设计', color: '#63c6c9' },
   error: { label: '需处理', color: '#ee7b87' },
+  pending_approval: { label: '待审批', color: '#f3b758' },
+  needs_human_review: { label: '需人工复核', color: '#ee7b87' },
+  rolled_back: { label: '已回退', color: '#8a6c7a' },
+  archived: { label: '已归档', color: '#566471' },
 };
 
 const FormalizationNode = memo(function FormalizationNode({ data }: NodeProps<DiagramNode>) {
