@@ -26,18 +26,105 @@ class OperationsService(
         return QueueMeasure(sorted.size, mean, sorted[idx])
     }
 
+    private fun mapAccState(s: AcceptanceState): String = when (s) {
+        AcceptanceState.QUEUED -> "queued"
+        AcceptanceState.PREPARING -> "preparing"
+        AcceptanceState.DISPATCHING -> "launching"
+        AcceptanceState.RUNNING -> "running"
+        AcceptanceState.PUBLISHING -> "running"
+        AcceptanceState.PASSED -> "integrated"
+        AcceptanceState.FAILED -> "failed"
+        AcceptanceState.CONFLICT -> "conflict"
+        AcceptanceState.RESOURCE_FAILED -> "resource_failed"
+        AcceptanceState.CANCELLED -> "cancelled"
+        AcceptanceState.STALE -> "stale"
+    }
+
+    private fun mapDiagState(s: DiagnosticState): String = when (s) {
+        DiagnosticState.QUEUED -> "queued"
+        DiagnosticState.DISPATCHING -> "launching"
+        DiagnosticState.RUNNING -> "running"
+        DiagnosticState.PASSED -> "passed"
+        DiagnosticState.FAILED -> "failed"
+        DiagnosticState.RESOURCE_FAILED -> "resource_failed"
+        DiagnosticState.CANCELLED -> "cancelled"
+        DiagnosticState.STALE -> "stale"
+    }
+
+    private fun toAcceptanceQueueRows(
+        recs: List<AcceptanceRecord>,
+        nodes: Map<WorkerNodeId, WorkerNodeRecord>,
+        userMap: Map<UserId, UserRecord>,
+    ): List<QueueRow> = recs.mapIndexed { idx, a ->
+        QueueRow(
+            id = a.id.value,
+            task = a.cardId.value,
+            projectId = a.projectId.value,
+            cardCode = a.cardId.cardCode(),
+            session = a.sessionId.value,
+            owner = userMap[a.userId]?.username,
+            state = mapAccState(a.state),
+            phase = a.phase.name.lowercase(),
+            sequence = idx.toLong(),
+            enter = a.createdAt.epochSeconds,
+            submitted = a.createdAt.epochSeconds,
+            start = a.startedAt?.epochSeconds,
+            end = a.finishedAt?.epochSeconds,
+            node = a.workerNodeId?.let { nodes[it]?.nodeName },
+            slot = a.slotIndex,
+            path = null,
+            commit = a.publishedRevisionId?.value,
+            exit = a.exitCode,
+            source = a.candidateTreeHash.take(12),
+        )
+    }
+
+    private fun toDiagnosticQueueRows(
+        recs: List<DiagnosticRecord>,
+        nodes: Map<WorkerNodeId, WorkerNodeRecord>,
+        userMap: Map<UserId, UserRecord>,
+    ): List<QueueRow> = recs.mapIndexed { idx, d ->
+        QueueRow(
+            id = d.id.value,
+            task = d.cardId.value,
+            projectId = d.projectId.value,
+            cardCode = d.cardId.cardCode(),
+            session = d.sessionId.value,
+            owner = userMap[d.userId]?.username,
+            state = mapDiagState(d.state),
+            phase = d.phase.name.lowercase(),
+            sequence = idx.toLong(),
+            enter = d.createdAt.epochSeconds,
+            submitted = d.createdAt.epochSeconds,
+            start = d.startedAt?.epochSeconds,
+            end = d.finishedAt?.epochSeconds,
+            node = d.workerNodeId?.let { nodes[it]?.nodeName },
+            slot = d.slotIndex,
+            path = d.targetPath,
+            commit = null,
+            exit = d.exitCode,
+            source = d.sourceTreeHash.take(12),
+        )
+    }
+
     suspend fun getOperationsSnapshot(): OperationsSnapshot {
-        val now = Clock.System.now().toString()
-        val recentDiags = diagnostics.listActiveAndRecent(100)
-        val activeAccs = acceptances.listActiveAndRecent(100)
+        val nowInstant = Clock.System.now()
+        val now = nowInstant.toString()
+        val nowSec = nowInstant.epochSeconds
+        val recentDiags = diagnostics.listActiveAndRecent(200)
+        val activeAccs = acceptances.listActiveAndRecent(200)
         val allSessions = sessions.listActive()
+        val activeClaims = sessions.listActiveWithDetails()
         val nodes = workerNodes.listAll().associateBy { it.id }
+        val userIds = (activeAccs.map { it.userId } + recentDiags.map { it.userId } + allSessions.map { it.userId }).distinct()
+        val userMap = users.findByIds(userIds)
+
         fun monitorNodeIdOf(wid: WorkerNodeId?): String? {
             val rec = wid?.let { nodes[it] } ?: return wid?.value
             return if (rec.isBuiltinCentral) "central" else rec.id.value
         }
 
-        val jobs = recentDiags.map { d ->
+        val jobs = recentDiags.take(100).map { d ->
             OperationsJob(
                 id = d.id.value,
                 session = d.sessionId.value,
@@ -89,6 +176,15 @@ class OperationsService(
             )
         }
 
+        val accRows = toAcceptanceQueueRows(activeAccs, nodes, userMap)
+        val diagRows = toDiagnosticQueueRows(recentDiags, nodes, userMap)
+        val formalActiveStates = setOf("queued", "preparing", "launching", "running")
+        val ordActiveStates = setOf("queued", "launching", "running")
+        val formalActive = accRows.filter { it.state in formalActiveStates }
+        val formalRecent = accRows.filter { it.state !in formalActiveStates }.take(50)
+        val ordActive = diagRows.filter { it.state in ordActiveStates }
+        val ordRecent = diagRows.filter { it.state !in ordActiveStates }.take(50)
+
         val queuedCount = activeAccs.count { it.state == AcceptanceState.QUEUED }
         val runningCount = activeAccs.count { it.state == AcceptanceState.RUNNING || it.state == AcceptanceState.DISPATCHING }
         val warnings = mutableListOf<String>()
@@ -100,9 +196,10 @@ class OperationsService(
         return OperationsSnapshot(
             revision = now,
             observed_at = now,
+            at = nowSec,
             policy = OperationsPolicy(
-                mode = "normal",
-                label = "Voirilean 动态集群",
+                mode = "cluster",
+                label = "Voirilean 动态算力集群",
                 agent_wip_limit = null,
                 helper_slots = totalSlots,
                 central_threads = 1,
@@ -114,11 +211,16 @@ class OperationsService(
                 "failed" to recentDiags.count { it.state == DiagnosticState.FAILED },
             ),
             finish_queue = queuedCount + runningCount,
-            jobs = jobs,
+            jobs = jobs.take(100),
             sessions = opSessions,
             finish_counts = FinishCounts(queued = queuedCount, running = runningCount, attention = 0),
             nodes = opNodes,
             warnings = warnings,
+            formal_active = formalActive,
+            formal_recent = formalRecent,
+            ordinary_active = ordActive,
+            ordinary_recent = ordRecent,
+            claims = activeClaims,
         )
     }
 
@@ -219,93 +321,8 @@ class OperationsService(
         val userIds = (recentAccs.map { it.userId } + recentDiags.map { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
 
-        fun mapAccState(s: AcceptanceState): String = when (s) {
-            AcceptanceState.QUEUED -> "queued"
-            AcceptanceState.PREPARING -> "preparing"
-            AcceptanceState.DISPATCHING -> "launching"
-            AcceptanceState.RUNNING -> "running"
-            AcceptanceState.PUBLISHING -> "running"
-            AcceptanceState.PASSED -> "integrated"
-            AcceptanceState.FAILED -> "failed"
-            AcceptanceState.CONFLICT -> "conflict"
-            AcceptanceState.RESOURCE_FAILED -> "resource_failed"
-            AcceptanceState.CANCELLED -> "cancelled"
-            AcceptanceState.STALE -> "stale"
-        }
-
-        fun mapDiagState(s: DiagnosticState): String = when (s) {
-            DiagnosticState.QUEUED -> "queued"
-            DiagnosticState.DISPATCHING -> "launching"
-            DiagnosticState.RUNNING -> "running"
-            DiagnosticState.PASSED -> "passed"
-            DiagnosticState.FAILED -> "failed"
-            DiagnosticState.RESOURCE_FAILED -> "resource_failed"
-            DiagnosticState.CANCELLED -> "cancelled"
-            DiagnosticState.STALE -> "stale"
-        }
-
-        val accRows = recentAccs.mapIndexed { idx, a ->
-            QueueRow(
-                id = a.id.value,
-                task = a.cardId.value,
-                session = a.sessionId.value,
-                owner = userMap[a.userId]?.username,
-                state = mapAccState(a.state),
-                phase = a.phase.name.lowercase(),
-                sequence = idx.toLong(),
-                enter = a.createdAt.epochSeconds,
-                submitted = a.createdAt.epochSeconds,
-                start = a.startedAt?.epochSeconds,
-                end = a.finishedAt?.epochSeconds,
-                node = a.workerNodeId?.let { nodes[it]?.nodeName },
-                slot = a.slotIndex,
-                path = null,
-                commit = a.publishedRevisionId?.value,
-                exit = a.exitCode,
-                source = a.candidateTreeHash.take(12),
-            )
-        }
-
-        val diagRows = recentDiags.mapIndexed { idx, d ->
-            QueueRow(
-                id = d.id.value,
-                task = d.cardId.value,
-                session = d.sessionId.value,
-                owner = userMap[d.userId]?.username,
-                state = mapDiagState(d.state),
-                phase = d.phase.name.lowercase(),
-                sequence = idx.toLong(),
-                enter = d.createdAt.epochSeconds,
-                submitted = d.createdAt.epochSeconds,
-                start = d.startedAt?.epochSeconds,
-                end = d.finishedAt?.epochSeconds,
-                node = d.workerNodeId?.let { nodes[it]?.nodeName },
-                slot = d.slotIndex,
-                path = d.targetPath,
-                commit = null,
-                exit = d.exitCode,
-                source = d.sourceTreeHash.take(12),
-            )
-        }
-
-        fun buildWindows(rows: List<QueueRow>, successState: String): Map<String, QueueWindowStats> {
-            return listOf("1", "24", "168").associateWith { h ->
-                val cutoff = nowSec - h.toLong() * 3600L
-                val finished = rows.filter { it.end != null && it.end >= cutoff }
-                val waits = finished.mapNotNull { r ->
-                    if (r.start != null && r.enter != null && r.start >= r.enter) (r.start - r.enter).toDouble() else null
-                }
-                val runs = finished.mapNotNull { r ->
-                    if (r.end != null && r.start != null && r.end >= r.start) (r.end - r.start).toDouble() else null
-                }
-                QueueWindowStats(
-                    total = finished.size,
-                    success = finished.count { it.state == successState },
-                    wait = calcMeasure(waits),
-                    run = calcMeasure(runs),
-                )
-            }
-        }
+        val accRows = toAcceptanceQueueRows(recentAccs, nodes, userMap)
+        val diagRows = toDiagnosticQueueRows(recentDiags, nodes, userMap)
 
         val formalActiveStates = setOf("queued", "preparing", "launching", "running")
         val formalActive = accRows.filter { it.state in formalActiveStates }
@@ -313,18 +330,21 @@ class OperationsService(
         val ordActive = diagRows.filter { it.state in setOf("queued", "launching", "running") }
         val ordRecent = diagRows.filter { it.state !in setOf("queued", "launching", "running") }.take(50)
 
+        val formalWindows = acceptances.queryWindowStats(listOf(1, 24, 168))
+        val ordWindows = diagnostics.queryWindowStats(listOf(1, 24, 168))
+
         return QueueView(
             at = nowSec,
             historyAt = nowSec,
-            formal = QueueLane(formalActive, formalRecent, buildWindows(accRows, "integrated")),
-            ordinary = QueueLane(ordActive, ordRecent, buildWindows(diagRows, "passed")),
+            formal = QueueLane(formalActive, formalRecent, formalWindows),
+            ordinary = QueueLane(ordActive, ordRecent, ordWindows),
         )
     }
 
     suspend fun getQueuePerformance(): PerformanceReport {
         val nowSec = Clock.System.now().epochSeconds
-        val recentAccs = acceptances.listActiveAndRecent(200).filter { it.finishedAt != null }
-        val recentDiags = diagnostics.listActiveAndRecent(300).filter { it.finishedAt != null }
+        val recentAccs = acceptances.listActiveAndRecent(500).filter { it.finishedAt != null }
+        val recentDiags = diagnostics.listActiveAndRecent(500).filter { it.finishedAt != null }
         val nodes = workerNodes.listAll().associateBy { it.id }
         val userIds = (recentAccs.map { it.userId } + recentDiags.map { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
@@ -332,13 +352,12 @@ class OperationsService(
         val windows = listOf("1", "24", "168").associateWith { h ->
             val cutoff = nowSec - h.toLong() * 3600L
 
-            // Formal batch
+            // Formal batch — real measured phase durations only (no fake percentage split)
             val fList = recentAccs.filter { (it.finishedAt?.epochSeconds ?: 0L) >= cutoff }
             val fJobs = linkedMapOf<String, PerfJob>()
             val stageLists = mapOf(
                 "prepare" to mutableListOf<Double>(),
                 "build" to mutableListOf<Double>(),
-                "between" to mutableListOf<Double>(),
                 "audit" to mutableListOf<Double>(),
                 "finish" to mutableListOf<Double>(),
             )
@@ -353,22 +372,18 @@ class OperationsService(
                 val totalSec = waitSec + runSec
                 val values = linkedMapOf("total" to totalSec, "wait" to waitSec, "run" to runSec)
                 var trace = "partial"
-                if (a.state == AcceptanceState.PASSED || a.startedAt != null) {
-                    val execSec = ((a.durationMs ?: (endMs - startMs)).coerceAtLeast(0L)) / 1000.0
-                    val prep = (execSec * 0.12).coerceAtLeast(0.01)
-                    val build = (execSec * 0.55).coerceAtLeast(0.01)
-                    val between = (execSec * 0.05).coerceAtLeast(0.0)
-                    val audit = (execSec * 0.20).coerceAtLeast(0.01)
-                    val finish = (runSec - prep - build - between - audit).coerceAtLeast(0.0)
+                if (a.prepareMs != null && a.buildMs != null) {
+                    val prep = a.prepareMs.coerceAtLeast(0L) / 1000.0
+                    val build = a.buildMs.coerceAtLeast(0L) / 1000.0
+                    val audit = (a.auditMs ?: 0L).coerceAtLeast(0L) / 1000.0
+                    val finish = (runSec - prep - build - audit).coerceAtLeast(0.0)
                     values["prepare"] = prep
                     values["build"] = build
-                    values["between"] = between
                     values["audit"] = audit
                     values["finish"] = finish
                     stageLists["prepare"]!!.add(prep)
                     stageLists["build"]!!.add(build)
-                    stageLists["between"]!!.add(between)
-                    stageLists["audit"]!!.add(audit)
+                    if (a.auditMs != null) stageLists["audit"]!!.add(audit)
                     stageLists["finish"]!!.add(finish)
                     trace = "complete"
                     fComplete++
@@ -389,7 +404,7 @@ class OperationsService(
                     trace = trace,
                 )
             }
-            val formalFields = listOf("total", "wait", "run", "prepare", "build", "between", "audit", "finish")
+            val formalFields = listOf("total", "wait", "run", "prepare", "build", "audit", "finish")
             val fRank = formalFields.associateWith { field ->
                 fJobs.values
                     .filter { it.values[field] != null }

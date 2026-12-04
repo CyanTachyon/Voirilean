@@ -32,12 +32,14 @@ class PanelSnapshotService(
 
     suspend fun listProjectSummaries(): List<ProjectSummary> {
         val allProjects = projects.listAll()
+        val cardCounts = cards.countSummaryByProject()
+        val activeSessionCounts = sessions.countActiveByProject()
         val liveWorkers = workerRegistry.listLive().filter {
             it.record.enabled && (Clock.System.now().epochSeconds - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
         }
         return allProjects.map { p ->
-            val pCards = cards.listByProject(p.id).filter { !it.status.isVoided() }
-            val pSessions = sessions.listActiveByProject(p.id)
+            val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
+            val activeCnt = activeSessionCounts[p.id] ?: 0
             val revSeq = if (sourceStore.hasProjectMainline(p.id)) sourceStore.currentPointer(p.id).seq else 0L
             val readyCount = liveWorkers.count { p.runtimeLockSha256 in it.readyLocks }
             ProjectSummary(
@@ -53,9 +55,9 @@ class PanelSnapshotService(
                 genesisCardId = p.genesisCardId,
                 terminalCardId = p.terminalCardId,
                 headRevisionSeq = revSeq,
-                completedCards = pCards.count { it.status.isTerminalComplete() },
-                totalCards = pCards.size,
-                activeSessions = pSessions.size,
+                completedCards = completedCnt,
+                totalCards = totalCnt,
+                activeSessions = activeCnt,
                 readyWorkers = readyCount,
                 createdAt = p.createdAt,
                 updatedAt = p.updatedAt,
@@ -76,9 +78,6 @@ class PanelSnapshotService(
         val full = buildSnapshot(projectIdParam)
         if (!overview) return full
         return full.copy(
-            nodes = full.nodes.map { n ->
-                if (n.review != null && n.review.length > 360) n.copy(review = n.review.take(360)) else n
-            },
             modules = full.modules.map { m ->
                 m.copy(
                     declarations = emptyList(),
@@ -87,6 +86,120 @@ class PanelSnapshotService(
                 )
             },
         )
+    }
+
+    private fun toProgressNode(
+        card: CardRecord,
+        projectId: ProjectId,
+        moduleIdByPath: Map<String, String>,
+        cardSessions: List<SessionRecord>,
+        cardFbs: List<CardFeedbackRecord>,
+        fbUsers: Map<UserId, UserRecord>,
+    ): ProgressNode {
+        val mappedStatus = card.status.name.lowercase()
+        val ownedModIds = card.ownedPaths.mapNotNull { moduleIdByPath[it] }
+        val evidence = buildList {
+            if (card.kind == CardKind.GENESIS) add("初始元卡片：可拆出前置 SPEC 定义卡或提交 TERMINAL")
+            if (card.kind == CardKind.SPEC) add("公共定义卡：交付 src/Specs/ 形式化定义与非退化契约")
+            if (card.kind == CardKind.TERMINAL) add("终极目标卡：完成则项目完成")
+        }
+        val fbViews = cardFbs.map { fb ->
+            CardFeedbackView(
+                id = fb.id,
+                kind = fb.kind,
+                reason = fb.reason,
+                message = fb.message,
+                byUsername = fb.byUserId?.let { fbUsers[it]?.username },
+                resolvedByRollback = fb.resolvedByRollback,
+                createdAt = fb.createdAt,
+            )
+        }
+        return ProgressNode(
+            id = card.code,
+            title = card.title,
+            kind = "task",
+            cardKind = card.kind,
+            group = card.groupCode,
+            status = mappedStatus,
+            dependsOn = card.dependsOn.map { CardId(it).cardCode() },
+            paths = card.ownedPaths,
+            card = card.targetPath ?: card.ownedPaths.firstOrNull { it.endsWith(".md") },
+            notes = card.notesPaths,
+            review = card.reviewSummary,
+            validation = if (card.status.isTerminalComplete()) ValidationSummary(0, card.updatedAt.toString()) else null,
+            scope = card.scope,
+            modules = ownedModIds,
+            sessionIds = cardSessions.map { it.id.value },
+            children = emptyList(),
+            evidence = evidence,
+            priority = card.priority,
+            campaign = null,
+            targetPath = card.targetPath,
+            targetSha256 = card.targetSha256,
+            splitDepth = card.splitDepth,
+            invalidStatementStreak = card.invalidStatementStreak,
+            feedbackCount = fbViews.size,
+            feedbacks = fbViews,
+        )
+    }
+
+    suspend fun getTaskDetail(projectIdParam: String?, cardIdOrCode: String): TaskDetailResponse? {
+        val project = resolveProject(projectIdParam) ?: return null
+        if (!sourceStore.hasProjectMainline(project.id)) return null
+        val card = cards.resolveCard(project.id, cardIdOrCode) ?: return null
+        val ptr = sourceStore.currentPointer(project.id)
+        val manifest = sourceStore.revisionManifest(project.id, ptr.revisionId)
+        val cardFbs = cardFeedbacks.listByCard(card.id)
+        val activeSess = sessions.findActiveByCard(card.id)?.let { listOf(it) } ?: emptyList()
+        val fbUsers = users.findByIds(cardFbs.mapNotNull { it.byUserId }.distinct())
+        val modIds = buildMap {
+            for (path in card.ownedPaths) {
+                if (path.endsWith(".lean") && manifest.files.containsKey(path)) {
+                    put(path, path.removeSuffix(".lean").replace('/', '.'))
+                }
+            }
+        }
+        val node = toProgressNode(card, project.id, modIds, activeSess, cardFbs, fbUsers)
+        return TaskDetailResponse(revision = ptr.revisionId.value, node = node)
+    }
+
+    suspend fun getModuleDetail(projectIdParam: String?, moduleId: String): LeanModule? {
+        val project = resolveProject(projectIdParam) ?: return null
+        if (!sourceStore.hasProjectMainline(project.id)) return null
+        val manifest = sourceStore.currentManifest(project.id)
+        val match = manifest.files.entries.firstOrNull { (path, _) ->
+            path.endsWith(".lean") && path.removeSuffix(".lean").replace('/', '.') == moduleId
+        } ?: return null
+        val (path, entry) = match
+        val parsed = indexer.indexLeanCached(path, entry.sha256) {
+            sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+        }
+        val owners = cards.listByProject(project.id).filter { c ->
+            c.ownedPaths.any { it == path || (it.endsWith("/") && path.startsWith(it)) }
+        }.map { it.id.value }
+        return parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256)
+    }
+
+    suspend fun searchModules(projectIdParam: String?, rawQuery: String): ModuleSearchResponse {
+        val q = rawQuery.trim().lowercase()
+        val project = resolveProject(projectIdParam)
+        if (project == null || !sourceStore.hasProjectMainline(project.id)) {
+            return ModuleSearchResponse(revision = "", query = q, ids = emptyList())
+        }
+        val ptr = sourceStore.currentPointer(project.id)
+        if (q.isEmpty()) return ModuleSearchResponse(revision = ptr.revisionId.value, query = q, ids = emptyList())
+        val manifest = sourceStore.revisionManifest(project.id, ptr.revisionId)
+        val ids = manifest.files.entries.mapNotNull { (path, entry) ->
+            if (!path.endsWith(".lean")) return@mapNotNull null
+            val parsed = indexer.indexLeanCached(path, entry.sha256) {
+                sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+            }
+            val matched = parsed.declarations.any { d ->
+                (d.name + " " + d.signature).lowercase().contains(q)
+            }
+            if (matched) parsed.id else null
+        }
+        return ModuleSearchResponse(revision = ptr.revisionId.value, query = q, ids = ids)
     }
 
     private suspend fun buildSnapshot(projectIdParam: String?): Snapshot {
@@ -126,84 +239,33 @@ class PanelSnapshotService(
         val ptr = sourceStore.currentPointer(project.id)
         val manifest = sourceStore.revisionManifest(project.id, ptr.revisionId)
         val allCards = cards.listByProject(project.id)
-        val allSessions = sessions.listByProject(project.id, 500)
+        val activeSessions = sessions.listActiveByProject(project.id)
         val allFeedbacks = cardFeedbacks.listByProject(project.id)
-        val fbUsers = users.findByIds((allSessions.map { it.userId } + allFeedbacks.mapNotNull { it.byUserId }).distinct())
+        val fbUsers = users.findByIds((activeSessions.map { it.userId } + allFeedbacks.mapNotNull { it.byUserId }).distinct())
         val fbByCard = allFeedbacks.groupBy { it.cardId.value }
-        val activeByCard = allSessions.filter { it.state.isActive() }.groupBy { it.cardId.value }
+        val activeByCard = activeSessions.groupBy { it.cardId.value }
 
         val modulesList = mutableListOf<LeanModule>()
         for ((path, entry) in manifest.files) {
             if (!path.endsWith(".lean")) continue
-            val content = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
-            val parsed = indexer.indexLean(path, content)
+            val parsed = indexer.indexLeanCached(path, entry.sha256) {
+                sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+            }
             val owners = allCards.filter { c ->
                 c.ownedPaths.any { it == path || (it.endsWith("/") && path.startsWith(it)) }
             }.map { it.id.value }
             modulesList.add(parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256))
         }
 
-        val moduleByPath = modulesList.associateBy { it.path }
+        val moduleIdByPath = modulesList.associate { it.path to it.id }
         val nodes = allCards.map { card ->
-            val cardSessions = activeByCard[card.id.value].orEmpty()
-            val mappedStatus = when (card.status) {
-                CardStatus.COMPLETED -> "completed"
-                CardStatus.DESIGN -> "design"
-                CardStatus.ACTIVE -> "active"
-                CardStatus.READY -> "ready"
-                CardStatus.BLOCKED -> "blocked"
-                CardStatus.PARTIAL -> "partial"
-                CardStatus.PLANNED -> "planned"
-                CardStatus.ARCHIVED -> "archived"
-                CardStatus.PENDING_APPROVAL -> "pending_approval"
-                CardStatus.NEEDS_HUMAN_REVIEW -> "needs_human_review"
-                CardStatus.ROLLED_BACK -> "rolled_back"
-            }
-            val ownedModIds = card.ownedPaths.mapNotNull { moduleByPath[it]?.id }
-            val evidence = buildList {
-                if (card.status.isTerminalComplete()) add("任务登记表已集成")
-                if (card.kind == CardKind.DESIGN) add("设计或基础设施交付；不计数学证明")
-                if (card.kind == CardKind.GENESIS) add("初始元卡片：可拆出前置 SPEC 定义卡或提交 TERMINAL")
-                if (card.kind == CardKind.SPEC) add("公共定义卡：交付 src/Specs/ 形式化定义与非退化契约")
-                if (card.kind == CardKind.TERMINAL) add("终极目标卡：完成则项目完成")
-            }
-            val cardFbs = fbByCard[card.id.value].orEmpty().map { fb ->
-                CardFeedbackView(
-                    id = fb.id,
-                    kind = fb.kind,
-                    reason = fb.reason,
-                    message = fb.message,
-                    byUsername = fb.byUserId?.let { fbUsers[it]?.username },
-                    resolvedByRollback = fb.resolvedByRollback,
-                    createdAt = fb.createdAt,
-                )
-            }
-            ProgressNode(
-                id = card.code,
-                title = card.title,
-                kind = "task",
-                cardKind = card.kind,
-                group = card.groupCode,
-                status = mappedStatus,
-                dependsOn = card.dependsOn.map { CardId(it).cardCode() },
-                paths = card.ownedPaths,
-                card = card.targetPath ?: card.ownedPaths.firstOrNull { it.endsWith(".md") },
-                notes = card.notesPaths,
-                review = card.reviewSummary,
-                validation = if (card.status.isTerminalComplete()) ValidationSummary(0, card.updatedAt.toString()) else null,
-                scope = card.scope,
-                modules = ownedModIds,
-                sessionIds = cardSessions.map { it.id.value },
-                children = emptyList(),
-                evidence = evidence,
-                priority = card.priority,
-                campaign = project.id.value,
-                targetPath = card.targetPath,
-                targetSha256 = card.targetSha256,
-                splitDepth = card.splitDepth,
-                invalidStatementStreak = card.invalidStatementStreak,
-                feedbackCount = cardFbs.size,
-                feedbacks = cardFbs,
+            toProgressNode(
+                card = card,
+                projectId = project.id,
+                moduleIdByPath = moduleIdByPath,
+                cardSessions = activeByCard[card.id.value].orEmpty(),
+                cardFbs = fbByCard[card.id.value].orEmpty(),
+                fbUsers = fbUsers,
             )
         }
 
@@ -216,28 +278,23 @@ class PanelSnapshotService(
         }
 
         val cardById = allCards.associateBy { it.id }
-        val sessionSummaries = allSessions.map { s ->
+        val sessionSummaries = activeSessions.map { s ->
             val u = fbUsers[s.userId]
             val c = cardById[s.cardId]
-            val mapped = when (s.state) {
-                SessionState.ACTIVE -> "claimed"
-                SessionState.REVIEW -> "review"
-                SessionState.VALIDATION_FAILED -> "validation_failed"
-                SessionState.CONFLICT -> "conflict"
-                SessionState.COMPLETED -> "integrated"
-                SessionState.GIVEN_UP -> "abandoned"
-                SessionState.TIMED_OUT -> "timed_out"
-                SessionState.ROLLED_BACK -> "rolled_back"
-            }
             SessionSummary(
                 id = s.id.value,
                 task = c?.code ?: s.cardId.value,
                 title = c?.title ?: s.cardId.value,
-                state = mapped,
+                state = s.state.name.lowercase(),
                 author = u?.let { SessionAuthor(it.displayName, it.email ?: "") },
                 participantId = s.userId.toString(),
+                username = u?.username,
+                displayName = u?.displayName,
+                projectId = project.id.value,
                 createdAt = s.createdAt.toString(),
                 updatedAt = s.updatedAt.toString(),
+                lastActivityAt = s.lastActivityAt.toString(),
+                expiresAt = s.expiresAt.toString(),
                 commit = s.publishedRevisionId?.value,
             )
         }
@@ -282,7 +339,7 @@ class PanelSnapshotService(
             warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
         }
 
-        val fpInput = "${project.id.value}:${ptr.revisionId.value}:${ptr.treeHash}:${allCards.size}:$completedCount:$activeCount:${warnings.size}:${allSessions.firstOrNull()?.updatedAt}"
+        val fpInput = "${project.id.value}:${ptr.revisionId.value}:${ptr.treeHash}:${allCards.size}:$completedCount:$activeCount:${warnings.size}:${activeSessions.firstOrNull()?.updatedAt}"
         val fingerprint = FileUtils.sha256Hex(fpInput).take(24)
 
         return Snapshot(
@@ -325,19 +382,7 @@ class PanelSnapshotService(
             sessions = sessionSummaries,
             events = events,
             warnings = warnings,
-            campaign = CampaignSummary(
-                id = project.id.value,
-                title = project.title,
-                goal = project.goal,
-                document = project.overviewPath,
-                taskIds = nonVoidCards.map { it.code },
-                phaseIds = emptyList(),
-                readyTaskIds = nonVoidCards.filter { it.status == CardStatus.READY }.map { it.code },
-                blockedTaskIds = nonVoidCards.filter { it.status == CardStatus.BLOCKED }.map { it.code },
-                activeTaskIds = nonVoidCards.filter { it.status == CardStatus.ACTIVE }.map { it.code },
-                pendingTaskIds = nonVoidCards.filter { !it.status.isTerminalComplete() }.map { it.code },
-                gates = emptyList(),
-            ),
+            campaign = null,
         )
     }
 

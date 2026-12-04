@@ -469,4 +469,23 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         }
         total to items
     }
+
+    suspend fun countSummaryByProject(): Map<ProjectId, Pair<Int, Int>> = transactionQuery {
+        val sql = """
+            SELECT
+              project_id,
+              COUNT(*) FILTER (WHERE status NOT IN ('ARCHIVED', 'ROLLED_BACK'))::INT AS total_cnt,
+              COUNT(*) FILTER (WHERE status IN ('COMPLETED', 'DESIGN'))::INT AS completed_cnt
+            FROM cards
+            GROUP BY project_id
+        """.trimIndent()
+        val res = linkedMapOf<ProjectId, Pair<Int, Int>>()
+        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                res[ProjectId(rs.getString("project_id"))] =
+                    rs.getInt("total_cnt") to rs.getInt("completed_cnt")
+            }
+        }
+        res
+    }
 }

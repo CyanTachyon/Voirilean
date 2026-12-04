@@ -88,10 +88,32 @@ data class SessionSummary(
     val platform: String = "voirilean",
     val author: SessionAuthor? = null,
     val participantId: String? = null,
+    val username: String? = null,
+    val displayName: String? = null,
+    val projectId: String? = null,
     val clientId: String? = null,
     val createdAt: String? = null,
     val updatedAt: String? = null,
+    val lastActivityAt: String? = null,
+    val expiresAt: String? = null,
     val commit: String? = null,
+)
+
+@Serializable
+data class ActiveClaimRow(
+    val sessionId: String,
+    val projectId: String,
+    val projectTitle: String,
+    val cardCode: String,
+    val cardTitle: String,
+    val cardKind: String,
+    val state: String,
+    val ownerUsername: String,
+    val ownerDisplayName: String,
+    val ownerEmail: String? = null,
+    val createdAt: String,
+    val updatedAt: String,
+    val expiresAt: String,
 )
 
 @Serializable
@@ -288,6 +310,7 @@ data class FinishCounts(
 data class OperationsSnapshot(
     val revision: String,
     val observed_at: String,
+    val at: Long = 0L,
     val policy: OperationsPolicy,
     val counts: Map<String, Int>,
     val finish_queue: Int,
@@ -296,6 +319,11 @@ data class OperationsSnapshot(
     val finish_counts: FinishCounts,
     val nodes: List<OperationsNode>,
     val warnings: List<String>,
+    val formal_active: List<QueueRow> = emptyList(),
+    val formal_recent: List<QueueRow> = emptyList(),
+    val ordinary_active: List<QueueRow> = emptyList(),
+    val ordinary_recent: List<QueueRow> = emptyList(),
+    val claims: List<ActiveClaimRow> = emptyList(),
 )
 
 @Serializable
@@ -434,6 +462,8 @@ data class LeaderboardUserTasksResponse(
 data class QueueRow(
     val id: String,
     val task: String? = null,
+    val projectId: String? = null,
+    val cardCode: String? = null,
     val session: String,
     val owner: String? = null,
     val state: String,

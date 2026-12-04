@@ -51,28 +51,24 @@ fun Route.panelRoutes() {
             get("/task") {
                 val id = call.request.queryParameters["id"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 id"))
                 val projectId = call.request.queryParameters["projectId"]
-                val snap = snapshotService.getSnapshot(projectId, overview = false)
-                val node = snap.nodes.find { it.id == id } ?: finishCall(HttpStatus.NotFound.subStatus("任务未登记"))
-                finishCall(HttpStatus.OK, TaskDetailResponse(snap.fingerprint, node))
+                val detail = snapshotService.getTaskDetail(projectId, id)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("任务未登记"))
+                finishCall(HttpStatus.OK, detail)
             }
 
             get("/module") {
                 val id = call.request.queryParameters["id"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 id"))
                 val projectId = call.request.queryParameters["projectId"]
-                val snap = snapshotService.getSnapshot(projectId, overview = false)
-                val mod = snap.modules.find { it.id == id } ?: finishCall(HttpStatus.NotFound.subStatus("模块未登记"))
+                val mod = snapshotService.getModuleDetail(projectId, id)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("模块未登记"))
                 finishCall(HttpStatus.OK, mod)
             }
 
             get("/module-search") {
-                val q = (call.request.queryParameters["q"] ?: "").trim().lowercase()
+                val q = (call.request.queryParameters["q"] ?: "").trim()
                 if (q.length > 200) finishCall(HttpStatus.BadRequest.subStatus("搜索词过长"))
                 val projectId = call.request.queryParameters["projectId"]
-                val snap = snapshotService.getSnapshot(projectId, overview = false)
-                val ids = if (q.isEmpty()) emptyList() else snap.modules.filter { mod ->
-                    mod.declarations.any { d -> (d.name + " " + d.signature).lowercase().contains(q) }
-                }.map { it.id }
-                finishCall(HttpStatus.OK, ModuleSearchResponse(snap.fingerprint, q, ids))
+                finishCall(HttpStatus.OK, snapshotService.searchModules(projectId, q))
             }
 
             get("/document") {

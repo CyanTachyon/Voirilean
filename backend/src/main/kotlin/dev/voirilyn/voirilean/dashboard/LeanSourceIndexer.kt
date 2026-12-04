@@ -5,6 +5,26 @@ import dev.voirilyn.voirilean.dataClass.LeanDeclaration
 import dev.voirilyn.voirilean.dataClass.LeanModule
 
 class LeanSourceIndexer {
+    private val cacheLock = Any()
+    private val maxCacheEntries = 512
+    private val cache = object : LinkedHashMap<String, LeanModule>(maxCacheEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LeanModule>?): Boolean =
+            size > maxCacheEntries
+    }
+
+    fun indexLeanCached(path: String, sha256: String, sourceProvider: () -> String): LeanModule {
+        val key = "$path:$sha256"
+        synchronized(cacheLock) {
+            cache[key]?.let { return it }
+        }
+        val parsed = indexLean(path, sourceProvider()).copy(sourceFingerprint = sha256)
+        synchronized(cacheLock) {
+            cache[key]?.let { return it }
+            cache[key] = parsed
+        }
+        return parsed
+    }
+
     fun maskLean(source: String): String {
         val out = source.toCharArray()
         var depth = 0

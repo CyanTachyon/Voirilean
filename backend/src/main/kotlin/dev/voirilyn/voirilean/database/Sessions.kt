@@ -9,6 +9,7 @@ import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import org.jetbrains.exposed.sql.statements.StatementType
 
 class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     object SessionTable : IdTable<SessionId>("sessions") {
@@ -178,5 +179,67 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     suspend fun findExpiredSessions(now: Instant): List<SessionRecord> = query {
         val expirableStates = listOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED, SessionState.CONFLICT)
         selectAll().where { (table.state inList expirableStates) and (table.expiresAt less now) }.map(::deserialize)
+    }
+
+    suspend fun countActiveByProject(): Map<ProjectId, Int> = transactionQuery {
+        val sql = """
+            SELECT project_id, COUNT(*)::INT AS cnt
+            FROM sessions
+            WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED', 'CONFLICT')
+            GROUP BY project_id
+        """.trimIndent()
+        val res = linkedMapOf<ProjectId, Int>()
+        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                res[ProjectId(rs.getString("project_id"))] = rs.getInt("cnt")
+            }
+        }
+        res
+    }
+
+    suspend fun listActiveWithDetails(): List<ActiveClaimRow> = transactionQuery {
+        val sql = """
+            SELECT
+              s.id AS session_id,
+              s.project_id,
+              p.title AS project_title,
+              c.code AS card_code,
+              c.title AS card_title,
+              c.kind AS card_kind,
+              s.state AS session_state,
+              u.username,
+              u.display_name,
+              u.email,
+              s.created_at,
+              s.updated_at,
+              s.expires_at
+            FROM sessions s
+            JOIN cards c ON c.id = s.card_id
+            JOIN projects p ON p.id = s.project_id
+            JOIN users u ON u.id = s.user_id
+            WHERE s.state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED', 'CONFLICT')
+            ORDER BY s.updated_at DESC
+        """.trimIndent()
+        val list = mutableListOf<ActiveClaimRow>()
+        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                list += ActiveClaimRow(
+                    sessionId = rs.getString("session_id"),
+                    projectId = rs.getString("project_id"),
+                    projectTitle = rs.getString("project_title"),
+                    cardCode = rs.getString("card_code"),
+                    cardTitle = rs.getString("card_title"),
+                    cardKind = rs.getString("card_kind"),
+                    state = rs.getString("session_state").lowercase(),
+                    ownerUsername = rs.getString("username"),
+                    ownerDisplayName = rs.getString("display_name"),
+                    ownerEmail = rs.getString("email"),
+                    createdAt = rs.getTimestamp("created_at").toInstant().toString(),
+                    updatedAt = rs.getTimestamp("updated_at").toInstant().toString(),
+                    expiresAt = rs.getTimestamp("expires_at").toInstant().toString(),
+                )
+            }
+        }
+        list
     }
 }
