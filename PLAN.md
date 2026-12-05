@@ -56,8 +56,8 @@ flowchart LR
         KtorHTTP["Ktor Netty\n/api/** · /work/** · /"]
         KtorWS["Ktor WebSocket Hub\n/ws/worker"]
         SourceStore["Content-Addressed SourceStore\n(仅 dataDir/objects/ + DB revisions.manifest_json)"]
-        AutoEngine["Autonomy & Provision\n(JobService · CardSplit · SplitRollback · RuntimeProvisionManager)"]
-        Dispatcher["JobDispatcher & CentralLocalExecutor\n(按 project.runtimeEnvHash 匹配 readyEnvs · 共享 WorkerEngine)"]
+        AutoEngine["Autonomy Engine\n(JobService · CardSplitService [含树形回滚])"]
+        Dispatcher["JobDispatcher & CentralLocalExecutor\n(按 project.runtimeEnvHash 匹配 readyEnvs · 运行环境自动供给 · HTTP Blob 授权 · 共享 WorkerEngine)"]
     end
 
     PG[("PostgreSQL (10 Tables · ACID TX)\nusers · projects · cards · card_splits · card_feedbacks\nsessions · session_files · jobs · revisions · worker_nodes")]
@@ -75,8 +75,8 @@ flowchart LR
     AutoEngine --> Dispatcher
     Dispatcher --> PG
     Dispatcher <--> KtorWS
-    W1 <-->|"WSS / X-User-UUID\nLean-only 清单·prepare_runtime·增量Blob·日志"| KtorWS
-    W2 <-->|"WSS / X-User-UUID\n候选树·全量验收·审计回执"| KtorWS
+    W1 <-->|"WSS 控制帧 + HTTPS 授权 Blob Pull\nLean-only 清单·prepare_runtime·日志"| KtorWS
+    W2 <-->|"WSS 控制帧 + HTTPS 授权 Blob Pull\n候选树·全量验收·审计回执"| KtorWS
 ```
 
 ### 1.3 顶层 Git 仓库结构
@@ -345,10 +345,10 @@ backend/
     │       │   ├── Revision.kt                 # RevisionRecord（含 leanChanged、jobId、files）、FileEntry
     │       │   ├── WorkApi.kt                  # list_files/read_file/write_file/delete_file/replace_file 请求与响应 DTO
     │       │   ├── Panel.kt                    # 统一 camelCase Snapshot、ProjectCardItem、OpsJobRow、OperationsSnapshot、MonitorSnapshot、QueueMetricsResponse、LeaderboardResponse
-    │       │   └── WorkerProtocol.kt           # 中央↔从属 WebSocket sealed interface WorkerFrame（含 attempt/targetPaths/runtimeEnvHash/readyEnvs）
+    │       │   └── WorkerProtocol.kt           # 中央↔从属 WebSocket sealed interface WorkerFrame 与 RuntimeEnvSnapshot（含 attempt/targetPaths/runtimeEnvHash/readyEnvs）
     │       │
     │       ├── database/
-    │       │   ├── SqlDatabase.kt              # SqlDao 基类、HikariCP、SqlDatabase.tx 事务复用、Exposed 10 表建表
+    │       │   ├── SqlDatabase.kt              # SqlDao 基类、HikariCP、SqlDatabase.tx 事务复用、Exposed 10 表与声明式部分索引自动建表
     │       │   ├── Users.kt                    # users 表 DAO
     │       │   ├── Projects.kt                 # projects 表 DAO（含 lockForUpdate、lockGlobalClaim、bumpStateVersion、updateHeadRevision）
     │       │   ├── Cards.kt                    # cards 表 DAO（复合 <slug>:<code> 主键）
@@ -363,8 +363,9 @@ backend/
     │       │       └── Utils.kt                # Query.asSlice、single/singleOrNull、WithQuery
     │       │
     │       ├── source/
+    │       │   ├── ContentAddressedStore.kt    # 共享内容寻址对象存储（<root>/<2hex>/<sha256>），供中央 SourceStore 与从属 BlobCache 复用
     │       │   ├── SourceChecks.kt             # 词法级注释剥离、禁用词扫描、模块可达性及 Target 只读保护校验
-    │       │   ├── SourceStore.kt              # 全局去重 objects/、isLeanBuildPath/filterLeanBuildFiles、PG 事务主线发布（并发文档编辑保序免重验）
+    │       │   ├── SourceStore.kt              # 全局去重 objects/、isLeanBuildPath/filterLeanBuildFiles、TOML 解析与 PG 事务主线发布（并发文档编辑保序免重验）
     │       │   ├── WorkspaceManager.kt         # 纯数据库虚拟叠加工作区（单文件按路径直查 session_files/base manifest，零磁盘副本）
     │       │   ├── ProjectDocsService.kt       # 主线文件浏览、文本/二进制读取（含虚拟 Targets 回退与文档大小/二进制防护）及 docs/ CRUD
     │       │   └── LeanImportsGenerator.kt     # 固定目录扫描生成 src/Main.lean、test/Test.lean 与 test/Test/AxiomAudit.lean
@@ -373,28 +374,26 @@ backend/
     │       │   ├── ProjectService.kt           # 项目原子创建（单事务建项目+Revision#1+GENESIS）、配置与 OVERVIEW 更新、严格项目解析与单项目摘要
     │       │   ├── CardService.kt              # 卡片列表/详情、统一可领取判定（含归档项目拦截）、建卡/改卡全图环检测、重开/归档与 TERMINAL 审批
     │       │   ├── CardGraphValidator.kt       # 单汇点诱导子图 DAG 校验、环检测、并发 Impl/Specs 路径互斥与 Target 词法检验
-    │       │   ├── CardSplitService.kt         # 单汇 DAG split、GENESIS submit_terminal、jobs.payload_json 暂存与 SPLIT/TERMINAL_TYPECHECK 落库
-    │       │   ├── SplitRollbackService.kt     # 连续 INVALID_STATEMENT 树形回滚、保留已完成兄弟卡与 TERMINAL 退回 GENESIS
-    │       │   ├── SessionLifecycleService.kt  # 会话创建/续期/刷新/普通与强制放弃（仅阈值回滚委托 SplitRollbackService）与超时回收
-    │       │   └── JobService.kt               # 统一作业提交、同步进程内 SOURCE 预检、(jobId, attempt) 代际核验、Lean-only 重验与原子发布
+    │       │   ├── CardSplitService.kt         # 单汇 DAG split、GENESIS submit_terminal、jobs.payload_json 暂存、SPLIT/TERMINAL_TYPECHECK 落库与连续 INVALID_STATEMENT 树形回滚
+    │       │   ├── SessionLifecycleService.kt  # 会话创建/续期/状态聚合/刷新/普通与强制放弃（阈值回滚委托 CardSplitService）与超时回收
+    │       │   └── JobService.kt               # 统一作业提交、同步进程内 SOURCE 预检、(jobId, attempt) 代际核验、Lean-only 重验、统一取消与原子发布
     │       │
     │       ├── dispatch/
-    │       │   ├── WorkerRegistry.kt           # 维护在线从属节点 WS 会话与内置中央直连通道、活跃槽位、readyEnvs 与心跳差量检测
+    │       │   ├── WorkerRegistry.kt           # 维护在线从属节点 WS 会话与内置中央直连通道、活跃槽位、readyEnvs、心跳差量检测与可见性判定
     │       │   ├── CentralLocalExecutor.kt     # 中央进程内置 Lean 执行器：通过异步 Channel 队列 WorkerTransport 复用共享 WorkerEngine（无重入）
-    │       │   ├── RuntimeProvisionManager.kt  # 中央协调多版本 Lean/Lake 工具链按需自动下发 central.prepare_runtime
-    │       │   ├── JobDispatcher.kt            # 中央统一调度循环（priority DESC, createdAt ASC）：按 runtimeEnvHash in readyEnvs、角色与 preferRemoteForDiagnostic 派发
+    │       │   ├── JobDispatcher.kt            # 中央统一调度循环（priority DESC, createdAt ASC）、多版本运行环境按需供给（central.prepare_runtime）与在途作业 HTTP Blob 授权白名单
     │       │   └── TelemetryStore.kt           # 环形缓冲存储各节点 3 天内 CPU/内存/磁盘历史曲线（实名 WorkerNodeId，与 Operations 解耦）
     │       │
     │       ├── worker/
-    │       │   ├── WorkerRuntime.kt            # 从属模式主控入口、本地锁与生命周期管理
-    │       │   ├── WorkerEngine.kt             # 中央内置执行器与远程 Worker 共享的传输无关槽位、取消、供给、执行核心引擎
+    │       │   ├── WorkerEngine.kt             # 中央内置执行器与远程 Worker 共享的传输无关槽位、HTTP Blob 拉取、取消、供给、执行核心引擎
+    │       │   ├── ProcessRunner.kt            # 共享子进程流式执行、超时与进程树强杀工具（LeanExecutor/ToolchainManager/CgroupGuard 复用）
     │       │   ├── ToolchainManager.kt         # 隔离多版本 toolchains/ + packages/<runtimeEnvHash>/ 下载/镜像解压/离线绑定
-    │       │   ├── WorkerWsClient.kt           # 轻量化 Ktor Client WebSocket 传输层（委托 WorkerEngine）与断线指数退避重连
-    │       │   ├── BlobCache.kt                # 从属本地内容寻址文件缓存与临时文件分片重组
-    │       │   ├── BuildSeedCache.kt           # 基于 manifest 哈希直算 compatibilityKey 与 activeRestores 引用计数防删除竞态的暖种子缓存
+    │       │   ├── WorkerWsClient.kt           # 轻量化 Ktor Client WebSocket 控制面 + 授权 HTTP Blob 拉取（委托 WorkerEngine）与断线指数退避重连
+    │       │   ├── BlobCache.kt                # 基于 ContentAddressedStore 的从属本地内容寻址缓存与 SHA-256 校验落盘（putVerified）
+    │       │   ├── BuildSeedCache.kt           # 基于 manifest 哈希直算 compatibilityKey 与 SeedPool 引用计数防删除竞态的暖种子缓存
     │       │   ├── LeanExecutor.kt             # 注入选中版本 bin PATH 与只读 packages 软链、执行 Lean/Lake 编译、解析公理审计输出
     │       │   ├── CgroupGuard.kt              # Linux systemd-run --user + cgroup v2 / bubblewrap 隔离与 OOM 检测
-    │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘指标供心跳上报
+    │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘指标供心跳上报与硬件槽位推算
     │       │
     │       ├── workspace/
     │       │   └── WorkspaceZipBuilder.kt      # 打包 agent-workspace 模板并动态替换 .voirilean/credentials.json
@@ -415,11 +414,10 @@ backend/
     │       │   ├── Auth.kt                     # /api/auth/**（配置查询、注册、登录）
     │       │   ├── User.kt                     # /api/user/**（个人资料、改密、重置 UUID、下载 workspace.zip）
     │       │   ├── Work.kt                     # /work/**（薄路由层：委托 Project/ProjectDocs/Card/Session/Job/Workspace 服务）
-    │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/snapshot、task/module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
-    │       │   ├── CardApproval.kt             # /api/cards/{id}/approval-context 与 /api/cards/{id}/approve（委托 CardService）
+    │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/cards/{id}/{approval-context,approve}、/api/snapshot、task/module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
     │       │   ├── Worker.kt                   # /api/workers/**（节点列表、runtimes JSONB 视图、槽位、角色、预热）
-    │       │   ├── WorkerWs.kt                 # /ws/worker（从属服务器 WebSocket 端点，仅在 env 集合变化时落库）
-    │       │   ├── Admin.kt                    # /api/admin/**（薄路由层：委托 Project/ProjectDocs/Card/Session/SplitRollback 服务与事务化用户管理）
+    │       │   ├── WorkerWs.kt                 # /ws/worker（控制面 WebSocket）与 GET /api/worker/jobs/{jobId}/blobs/{sha256}（授权 HTTP Blob Pull）
+    │       │   ├── Admin.kt                    # /api/admin/**（路由级 RequireAdmin 插件 + 薄路由层：委托 Project/ProjectDocs/Card/Session/CardSplit 服务与事务化用户管理）
     │       │   ├── Monitor.kt                  # /api/monitor（节点硬件遥测与单节点作业视图）
     │       │   ├── Static.kt                   # 托管 frontend/dist 静态文件与 SPA index.html 回退
     │       │   └── utils/
@@ -438,7 +436,7 @@ backend/
 
 ### 4.2 关键包职责补充说明
 
-- **`dev.voirilyn.voirilean` 根包**：`Voirilean.kt` 解析命令行并分流：`center` 通过 `ConfigLoader.initCentral` 直接加载单文件 `central.yaml`，以 `embeddedServer(Netty, serverConfig { ... })` 启动 `Application.init()`（无 `application.yaml` 与 `/tmp` 临时配置）；`worker` 通过 `ConfigLoader.initWorker` 加载 `worker.yaml` 直接启动 `WorkerRuntime.run()`（不加载 `SqlDatabase`、不监听 HTTP 端口）。停机与 `-migrate`/`-bootstrapAdmin` 退出时自动调用 `SqlDatabase.close()` 回收 HikariCP 连接池。
+- **`dev.voirilyn.voirilean` 根包**：`Voirilean.kt` 解析命令行并分流：`center` 通过 `ConfigLoader.initCentral` 直接加载单文件 `central.yaml`，以 `embeddedServer(Netty, serverConfig { ... })` 启动 `Application.init()`（无 `application.yaml` 与 `/tmp` 临时配置）；`worker` 通过 `ConfigLoader.initWorker` 加载 `worker.yaml` 直接在 `Voirilean.kt` 内运行从属主循环（启动 `workerKoinModule` 与 `WorkerWsClient.connectLoop`，不加载 `SqlDatabase`、不监听 HTTP 端口）。停机与 `-migrate`/`-bootstrapAdmin` 退出时自动调用 `SqlDatabase.close()` 回收 HikariCP 连接池。
 - **`config/`**：通过 `ConfigLoader` 读写单一 `central.yaml` 或 `worker.yaml`，修改后可在控制台执行 `config reload` 热生效，无需重启。
 - **`source/` 与 `jobs/`（零进程内并发锁，全 PostgreSQL 事务串行化）**：
   - 所有跨表状态转换与主线发布均在 `SqlDatabase.tx { ... }` 内使用 `projects.lockForUpdate(projectId)`（以及创建会话时的 `projects.lockGlobalClaim()` 咨询锁 `pg_advisory_xact_lock`）保证 ACID 串行一致性；耗时的 Lean 编译与公理审计完全在事务外由 `WorkerEngine` 异步执行。
@@ -450,7 +448,7 @@ backend/
 
 ### 5.1 表总览
 
-PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 自动建表）：
+PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0.61 `SchemaUtils.create` 自动建表，全部部分索引与组合索引均直接在各 `Table.init {}` 中以 Exposed DSL `index`/`uniqueIndex` + `filterCondition` 声明，已移除手写 `Transaction.init()` DDL 与 `SqlDao.init()`）：
 
 - **核心业务表**：`users`、`projects`、`cards`、`card_splits`、`card_feedbacks`、`sessions`、`session_files`、`jobs`
 - **运行与版本支撑表**：`worker_nodes`、`revisions`
@@ -625,7 +623,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `duration_ms` / `prepare_ms` / `build_ms` / `audit_ms` | `BIGINT` | `NULL` | 实测总耗时与三阶段耗时（供 `/api/queue-metrics` SQL 聚合） |
 | `created_at` / `started_at` / `finished_at` | `TIMESTAMPTZ` | `created_at NOT NULL` | 入队、开始、结束时间 |
 
-部分热路径索引与轻量投影：`ix_jobs_queued_order ON jobs (priority DESC, created_at ASC) WHERE state = 'QUEUED'`、`ix_jobs_active_session ON jobs (session_id) WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')`；运营/监控/日志/队列接口统一通过轻量 `JobSummary` 投影查询，避免反序列化 `manifest_json`/`payload_json`/`review_text`。
+部分热路径索引（均通过 Exposed 0.61 `JobTable.init {}` `filterCondition` 声明）与轻量投影：`ix_jobs_queued_order ON jobs (priority, created_at) WHERE state = 'QUEUED'`、`ix_jobs_active_session ON jobs (session_id) WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')`；运营/监控/日志/队列接口统一通过轻量 `JobSummary` 投影查询，避免反序列化 `manifest_json`/`payload_json`/`review_text`。
 
 #### 9) `worker_nodes` — 计算节点表（含系统内置中央节点与从属节点）
 
@@ -669,7 +667,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `summary` | `TEXT` | `NOT NULL DEFAULT ''` | 发布摘要 |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 发布时间 |
 
-索引：`ix_revisions_project_seq ON revisions (project_id, seq DESC)`；`Revisions.listAllReferencedBlobs()` 使用原生 PostgreSQL `jsonb_each(manifest_json)` 执行全库 Blob 引用去重扫描，`worker_nodes` 使用 `ux_worker_builtin_central` 部分唯一索引保证唯一内置节点。
+索引：`ix_revisions_project_seq ON revisions (project_id, seq)`（Exposed `RevisionTable.init {}` 声明，PG B-Tree 逆序扫描 $O(\log N)$）；`Revisions.listAllReferencedBlobs()` 使用原生 PostgreSQL `jsonb_each(manifest_json)` 执行全库 Blob 引用去重扫描，`worker_nodes` 通过 `WorkerNodeTable.init {}` 声明 `ux_worker_builtin_central` 部分唯一索引保证唯一内置节点。
 
 ### 5.3 核心状态机
 
@@ -1047,7 +1045,7 @@ stateDiagram-v2
 }
 ```
   - `reasonType`：`TOO_HARD` / `NEED_SPLIT` / `INVALID_STATEMENT` / `OTHER`（默认 `OTHER`）。当为 `INVALID_STATEMENT` 时必须提供 ≥20 字符 `evidence`（否则 `400`）。
-- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = GIVEN_UP`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则递增 `cards.invalid_statement_streak`，一旦达到项目 `invalidStatementThreshold` 即由 `SplitRollbackService` 自动触发树形拆卡回滚（或终极卡转 `NEEDS_HUMAN_REVIEW` / `GENESIS` 重开），并在响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
+- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = GIVEN_UP`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则递增 `cards.invalid_statement_streak`，一旦达到项目 `invalidStatementThreshold` 即由 `CardSplitService` 自动触发树形拆卡回滚（或终极卡转 `NEEDS_HUMAN_REVIEW` / `GENESIS` 重开），并在响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
 
 #### 6a) `POST /work/session/{id}/split` — 单汇点 DAG 自主拆卡（返回 `202`）
 - **认证**：`X-User-UUID`（须为会话持有者且具备 `canSplitCard` 或 `ADMIN`）
@@ -1205,7 +1203,7 @@ stateDiagram-v2
 
 #### 2) `GET /api/workers/{id}/runtimes` 与 `POST /api/workers/{id}/provision` — 工具链供给状态与手动触发
 - `GET /api/workers/{id}/runtimes`：直接从 `worker_nodes` 的 `ready_envs`/`preparing_envs`/`failed_envs`/`env_versions` JSONB 列组装返回指定节点的多环境准备状态视图（无需独立 `worker_runtimes` 表）。
-- `POST /api/workers/{id}/provision`（`ADMIN` 或节点所有者）：指定 `projectId`（或默认全部活跃项目），通过 `RuntimeProvisionManager` 立即向该节点下发 `central.prepare_runtime`（对内置 `central` 节点直接异步调用本地 `ToolchainManager`）。
+- `POST /api/workers/{id}/provision`（`ADMIN` 或节点所有者）：指定 `projectId`（或默认全部活跃项目），通过 `JobDispatcher` 立即向该节点下发 `central.prepare_runtime`（对内置 `central` 节点直接异步调用本地 `ToolchainManager`）。
 
 #### 3) `PATCH /api/workers/{id}/slots` — 修改算力节点槽位数
 - **认证**：JWT Bearer
@@ -1246,13 +1244,13 @@ stateDiagram-v2
 
 | Method & Path | 功能 | Request Body 示例 | Response `data` |
 | --- | --- | --- | --- |
-| `GET /api/admin/projects` / `POST /api/admin/projects` | 查询全部项目 / 初始化并创建新形式化项目（支持 `useMathlib`/`mathlibRev` 一键启用 Mathlib 或自定义 `lakefileToml`（校验含 `Specs`/`Targets`/`Impl`/`Main`/`Test` 五库）与 `lakeManifestJson`（校验合法 JSON），在 PG 写 `Revision #1`（`manifest_json`）并自动创建 `GENESIS` 初始卡） | `{ "slug", "title", "goal", "leanToolchain", "useMathlib", "mathlibRev", "lakefileToml", "lakeManifestJson", "overviewMarkdown", "docs", "seedFiles", "config": {...} }` | `List<ProjectSummary>` / `ProjectSummary` (`201`) |
+| `POST /api/admin/projects` | 初始化并创建新形式化项目（列表查询统一复用 `GET /api/projects`；支持 `useMathlib`/`mathlibRev` 一键启用 Mathlib 或自定义 `lakefileToml`（校验含 `Specs`/`Targets`/`Impl`/`Main`/`Test` 五库）与 `lakeManifestJson`（校验合法 JSON），在 PG 写 `Revision #1`（`manifest_json`）并自动创建 `GENESIS` 初始卡） | `{ "slug", "title", "goal", "leanToolchain", "useMathlib", "mathlibRev", "lakefileToml", "lakeManifestJson", "overviewMarkdown", "docs", "seedFiles", "config": {...} }` | `ProjectSummary` (`201`) |
 | `GET /api/admin/projects/{id}` / `PATCH /api/admin/projects/{id}/config` | 查询项目详情 / 修改项目自治策略（`requireTerminalApproval`、`requireCardNotes`、`invalidStatementThreshold`、`deduplicateInvalidBySameUser`、`autoRollbackGenesis`、`maxSplitDepth`、`maxChildrenPerSplit`） | `{ "requireTerminalApproval": true, ... }` | `ProjectDetail` |
 | `PUT /api/admin/projects/{id}/overview` / `GET /api/admin/projects/{id}/files` / `GET/POST/DELETE /api/admin/projects/{id}/docs` | 更新项目 `OVERVIEW.md`、列出全项目文件树（含 `docs/`、`src/Specs/`、`src/Targets/`、`src/Impl/`、`notes/` 与 DB 虚拟目标，且仅 `docs/` 标记 `owned=true` 可写）、仅限 `docs/` 的上传/文本写入/删除（支持 `?recursive=true`）并推进主线 Revision（纯文档变更标记 `lean_changed = false`，**不推进 `head_lean_revision_seq`，绝不触发在途验收 rebase**） | `{ "content": "..." }` / `{ "path", "content" }` | 全项目或 `docs/` 条目列表或 Revision 信息 |
-| `POST /api/admin/projects/{id}/docs/{batch,upload,rename}` | 批量写入文本（`batch`）、`multipart/form-data` 二进制/拖拽上传（`upload`，支持 `.pdf`/图片等最大 32 MiB）、文件或目录无损重命名移动（`rename`）；均保持 `lean_changed = false` | Multipart / `{ "files": {...} }` / `{ "fromPath", "toPath" }` | 上传结果与 Revision 信息 |
+| `POST /api/admin/projects/{id}/docs/{upload,rename}` | `multipart/form-data` 二进制/拖拽上传（`upload`，支持 `.pdf`/图片等最大 32 MiB）、文件或目录无损重命名移动（`rename`）；均保持 `lean_changed = false` | Multipart / `{ "fromPath", "toPath" }` | 上传结果与 Revision 信息 |
 | `POST /api/admin/cards` / `PUT /api/admin/cards/{id}` | 在指定项目创建/更新任务卡（非 `GENESIS` 卡须绑定 `src/Targets/<Code>.lean` `targetCode`；`SPEC` 卡须声明独占 `src/Specs/*.lean`，普通卡须位于 `src/Impl/`；活跃卡禁改 `ownedPaths`） | `{ "projectId", "code", "title", "kind", "dependsOn", "ownedPaths", "deliverables", "targetCode" }` | `CardDetail` |
-| `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve` | `ADMIN` 或 `canApproveTerminal` 拉取审批上下文（含完整 `src/Targets/<Code>.lean`、全量 `src/Specs/*.lean`、`SPEC` 定义卡列表、`GENESIS` 审查摘要与 `feedbacks`）并审批或驳回 `PENDING_APPROVAL` 终极卡（管理台同调 `/api/admin/cards/{id}/approve`） | `{ "approved": true, "reason": "..." }` | `CardApprovalContextResponse` / `CardDetail` |
-| `POST /api/admin/cards/{id}/rollback` / `POST /api/admin/splits/{splitId}/rollback` | 管理员按目标子卡或拆卡 ID 手动触发树形拆卡回滚（保留已完成兄弟卡，撤回未完成子树并清理其 `Targets/` 契约） | `{ "reason": "..." }` | `SplitRollbackResult` |
+| `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve` | `ADMIN` 或 `canApproveTerminal` 拉取审批上下文（含完整 `src/Targets/<Code>.lean`、全量 `src/Specs/*.lean`、`SPEC` 定义卡列表、`GENESIS` 审查摘要与 `feedbacks`）并审批或驳回 `PENDING_APPROVAL` 终极卡（统一注册于 `Panel.kt`） | `{ "approved": true, "reason": "..." }` | `CardApprovalContextResponse` / `CardDetail` |
+| `POST /api/admin/cards/{id}/rollback` | 管理员按目标子卡手动触发树形拆卡回滚（保留已完成兄弟卡，撤回未完成子树并清理其 `Targets/` 契约） | `{ "reason": "..." }` | `SplitRollbackResult` |
 | `DELETE /api/admin/cards/{id}` | 归档任务卡（置 `status = ARCHIVED`，仅允许无活跃会话且未被未完成任务依赖的卡片） | 无 | `{ "id", "status": "ARCHIVED" }` |
 | `GET /api/admin/users?begin=0&count=20` | 分页查看全部用户（含 `canCreateCard`、`canSplitCard`、`canApproveTerminal`） | Query | `Slice<AdminUserView>` |
 | `PATCH /api/admin/users/{id}` | 修改用户角色、禁用/启用及 Agent 能力开关（禁止取消最后一个 `ADMIN` 的管理员权限） | `{ "permission": "USER", "disabled": false, "canCreateCard": true, "canSplitCard": true, "canApproveTerminal": false }` | `AdminUserView` |
@@ -1282,7 +1280,7 @@ stateDiagram-v2
 上报多环境就绪集合：`readyEnvs: List<String>`、`preparingEnvs: List<String>`、`failedEnvs: Map<String, String>`、`envVersions: Map<String, String>`、`sandboxed`、`hardware`（含 `recommendedSlots`, `hardwareMaxSlots`）与 `runningJobs`。
 
 **`central.welcome`（Central -> Worker）**：
-下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`、`blobChunkBytes`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备，中央同步调 `runtimeProvisionManager.provisionMissingForNode`。
+下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备。
 
 ##### A2. 中央协同工具链自动供给帧
 - **`central.prepare_runtime`（Central -> Worker）**：携带 `RuntimeSourceSpec` 指示 Worker 在隔离目录 `toolchainsDir` + `packagesDir` 中下载/绑定 `leanToolchain` 并准备依赖包。
@@ -1349,24 +1347,11 @@ stateDiagram-v2
   - 节点对比本地 `blobs/` 缓存后，仅在 `missingBlobs` 列出缺失的 SHA-256；若全命中则为空列表并立即开始执行。
   - 若节点因资源不足/槽满/环境不匹配拒单，发送 `worker.job_rejected`（含 `jobId`, `retryable: true`, `reason`），中央立即改派其他节点。
 
-**二进制 Blob 分片帧（Central -> Worker，WebSocket Binary Frame）**：
-为避免 Base64 膨胀 33% 带宽，缺失文件采用紧凑二进制帧传输，帧头固定格式如下：
-```text
-[0..3]    Magic: "VLBL" (4 bytes)
-[4..35]   SHA-256 raw digest (32 bytes)
-[36..43]  Total file size (Int64 big-endian, 8 bytes)
-[44..51]  Chunk byte offset (Int64 big-endian, 8 bytes)
-[52..end] Raw file chunk payload (<= blobChunkBytes)
-```
-全部缺失 Blob 发送完成后，中央发送文本帧 `central.blobs_complete`：
-```json
-{
-  "type": "central.blobs_complete",
-  "ts": "2026-12-03T16:01:01Z",
-  "jobId": "d1000000-0000-4000-8000-000000000001",
-  "sentCount": 1
-}
-```
+**授权 HTTP Blob Pull（Worker -> Central，`GET /api/worker/jobs/{jobId}/blobs/{sha256}`）**：
+替代原 WebSocket 二进制分片帧，所有控制面保持纯 JSON 文本帧，缺失的内容寻址 Blob 由 Worker 直接通过标准 HTTP GET 拉取：
+- **请求头**：携带与 WS 握手一致的 `X-User-UUID` 与 `X-Node-Name`；
+- **服务端校验**：中央校验节点归属与在线态，并通过 `JobDispatcher.isBlobAllowedForWorker(jobId, workerNodeId, sha256)` 严格验证该 `sha256` 属于当前派发给此节点的在途作业 manifest（否则返回 `403`），随后流式返回 `application/octet-stream` 原始字节（无 Base64 膨胀，利用 HTTP/TCP 原生背压）；
+- **从属校验落盘**：`WorkerEngine` 收到字节后经 `BlobCache.putVerified(sha256, bytes)`（底层委托共享 `ContentAddressedStore`）校验 SHA-256 一致性并原子落盘至 `blobs/<2hex>/<sha256>`，随后进入编译执行阶段。内置 `central` 节点直接通过进程内回退读 `SourceStore`，零网络传输。
 
 ##### D. 进度、日志、结果与取消
 
@@ -1423,22 +1408,22 @@ stateDiagram-v2
 
 ### 7.1 分项目内容寻址对象库、PG 虚拟叠加工作区与 Lean-Only 验收发布
 
-1. **项目初始化（`SourceStore.initializeProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`lean-toolchain`、`lakefile.toml`（固定 5 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`）及 `Test`（`srcDir="test"`））、`lake-manifest.json`、`docs/`、`src/Specs/Basic.lean`、`src/Main.lean`、`test/Test.lean`、`test/Test/AxiomAudit.lean`。全部文件内容按单文件 SHA-256 去重写入全局共享 `dataDir/objects/<ab>/<sha256>`，并在 PostgreSQL `revisions.manifest_json` 写入 `Revision #1` 与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
+1. **项目初始化（`ProjectService.createProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`lean-toolchain`、`lakefile.toml`（固定 5 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`）及 `Test`（`srcDir="test"`））、`lake-manifest.json`、`docs/`、`src/Specs/Basic.lean`、`src/Main.lean`、`test/Test.lean`、`test/Test/AxiomAudit.lean`。全部文件内容经共享 `ContentAddressedStore` 按单文件 SHA-256 去重写入全局共享 `dataDir/objects/<ab>/<sha256>`，并在 PostgreSQL `revisions.manifest_json` 写入 `Revision #1` 与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
 2. **虚拟叠加工作区与写入边界（`WorkspaceManager` + `session_files`）**：
    - 创建会话时在 PG 事务（`Projects.selectForUpdate`）内完成唯一认领与路径互斥校验，随后仅在 `session_files` 表写入缺失的 `src/Impl/...`、`src/Specs/...` 与 `notes/<Code>.tex` 占位模板对象指针，**零全量文件拷贝**。
    - 读写/列目录/替换/删除全部基于「`baseRevision` 的 `manifest_json` + `session_files` 叠加层」实时合成；写入内容先落盘全局不可变对象库 `dataDir/objects/<ab>/<sha256>`（原子落盘去重），再 upsert `session_files` 行；`SessionLifecycleService` 在完成/放弃/超时/回滚时只需删除对应 `session_files` 行，彻底消除磁盘空间泄露与符号链接逃逸风险。
    - **工作区写入边界与安全防护**：写/改/删强制校验路径命中 `card.ownedPaths` 或 `scratch/`（`src/Impl/` 与 `src/Specs/` 仅允许 `.lean` 文件），严禁修改 `protectedPaths` 及锁定目录 `src/Targets/`；`src/Specs/` 仅允许 `kind == CardKind.SPEC` 的卡片修改其独占声明的 `src/Specs/*.lean` 文件，其余卡片写入 `src/Specs/` 一律返回 `403`。`SourceChecks` 在屏蔽 Lean 注释与字符串时正确区分标识符素号 `x'` 与单行字符字面量 `'a'`/`'\''`，防止以带撇标识符绕过禁用词扫描；`SourceStore`/`BlobCache` 严格校验 64 位十六进制 SHA-256；`FileUtils.deleteRecursivelySafe` 基于 `NOFOLLOW_LINKS` 安全删除目录与符号链接本身；面板只读/监控/SSE 路由统一执行 `publicDashboardRead` 鉴权，静态文件采用规范路径前缀防护，SVG 预览附带 `X-Content-Type-Options: nosniff` 与沙箱 `Content-Security-Policy`。
-3. **四项自治机制闭环（`CardSplitService` & `SplitRollbackService`）**：
+3. **四项自治机制闭环（`CardSplitService`）**：
    - **目标与实现解耦 + 笔记约束**：每张标准/终极卡绑定主线锁定文件 `src/Targets/<Code>.lean`（因会话写边界彻底禁写 `src/Targets/**`，无需冗余 `card.targetSha256` 校验）；普通卡实现代码统一放在语义化命名 `src/Impl/...` 下，而 `SPEC` 定义卡交付独占 `src/Specs/*.lean`（及可选辅助 `src/Impl/` 良定义性证明），并与个人数学笔记 `notes/<Code>.tex`（`requireCardNotes=true` 时提交验收校验非空）同属卡片所有区。
    - **创世 `GENESIS` → 前置 `SPEC` 定义卡（可选） → 终极卡 `TERMINAL`**：`GENESIS` 会话无目标锁定文件，在阅读 `OVERVIEW.md` / `docs/` 后，既可直接通过 `/submit_terminal` 提交 `src/Targets/TERMINAL.lean` 与 `Specs/`，也可先调用 `/split` 拆出 `kind == SPEC` 的前置定义卡 DAG 分治复杂定义与良定义性证明（`SPEC` 卡全部 `COMPLETED` 后 `GENESIS` 自动恢复 `READY` 再提交 `TERMINAL`）；`TERMINAL_TYPECHECK` 预检通过后创建 `TERMINAL` 卡（`requireTerminalApproval=true` 时初始为 `PENDING_APPROVAL`，需具备 `canApproveTerminal` 或 `ADMIN` 在审阅全量目标与 `Specs/` 代码后批准为 `READY`）并完结 `GENESIS`。当 `TERMINAL` 卡最终通过正式验收时，所属项目自动流转为 `COMPLETED`。
    - **单汇点 DAG 拆卡（`CardGraphValidator`）**：子卡数量受 `maxChildrenPerSplit`（默认 `32`）、深度受 `maxSplitDepth`（默认 `10`）约束；同层并发未完成兄弟卡在 `src/Impl/` 上互斥；诱导子图 `G_split` 保证全图无环、全部新增子卡均存在有向路径抵达被拆父卡且唯一出度为 0 的汇点即父卡；临时 `stubFiles` 随 `SPLIT_TYPECHECK` 丢弃，绝不入主线。
-   - **结构化放弃与连续「命题错误」回滚**：`giveup` 支持 `INVALID_STATEMENT`（强制 ≥20 字符 `evidence`）；默认 `deduplicateInvalidBySameUser=false`（允许同用户不同独立 AI 会话独立累计）；达到 `invalidStatementThreshold`（默认 `3`）时，由 `SplitRollbackService` 在 PG 事务（`Projects.selectForUpdate`）内递归撤回生成该卡的那一次 `split`（将未完成子孙卡与会话置为 `ROLLED_BACK`，清空对应 `session_files`，**保留主线中已 `COMPLETED` 的并发兄弟卡及实现模块**，提交新 Revision 清理被回滚卡对应的 `src/Targets/<Code>.lean` 并重建 `src/Main.lean` 与 `AxiomAudit.lean`，汇总证据写入父卡 `card_feedbacks` 恢复父卡状态）；终极卡触发时按 `autoRollbackGenesis` 转 `NEEDS_HUMAN_REVIEW` 或重开 `GENESIS`。
+   - **结构化放弃与连续「命题错误」回滚**：`giveup` 支持 `INVALID_STATEMENT`（强制 ≥20 字符 `evidence`）；默认 `deduplicateInvalidBySameUser=false`（允许同用户不同独立 AI 会话独立累计）；达到 `invalidStatementThreshold`（默认 `3`）时，由 `CardSplitService` 在 PG 事务（`Projects.selectForUpdate`）内递归撤回生成该卡的那一次 `split`（将未完成子孙卡与会话置为 `ROLLED_BACK`，清空对应 `session_files`，**保留主线中已 `COMPLETED` 的并发兄弟卡及实现模块**，提交新 Revision 清理被回滚卡对应的 `src/Targets/<Code>.lean` 并重建 `src/Main.lean` 与 `AxiomAudit.lean`，汇总证据写入父卡 `card_feedbacks` 恢复父卡状态）；终极卡触发时按 `autoRollbackGenesis` 转 `NEEDS_HUMAN_REVIEW` 或重开 `GENESIS`。
 4. **虚拟候选叠加、Lean-Only 清单裁剪与原子发布（`JobService`）**：
    - `POST /work/session/{id}/finish` 在内存将 `session_files` 叠加至当前最新主线清单（自动忽略 `scratch/` 与自动生成文件，校验无同 ownedPath 冲突），重建 `src/Main.lean`、`test/Test.lean`、`test/Test/AxiomAudit.lean`，再经 `SourceStore.filterLeanBuildFiles` 仅保留 **Lean 编译必需文件**（`lean-toolchain`, `lakefile.toml`, `lake-manifest.json`, `src/**`, `test/**`，剔除 `docs/*.pdf`、`OVERVIEW.md`、`notes/*.tex`）写入 `jobs.manifest_json` 派发至算力节点。
    - 当管理员更新 `OVERVIEW.md` 或 `docs/` 时，发布的 Revision 标记 `lean_changed = false`，**不推进 `projects.head_lean_revision_seq`**；因此仅当主线发生真实 Lean 代码变更（`head_lean_revision_seq` 前进）时，正在验收的作业才在 `onJobFinished` 触发自动 rebase（最多 `maxRebaseAttempts = 3` 次）。
    - 验收节点通过 `lake build Main Test` + `lake build Targets.<Mod>` + `lake env lean test/Test/AxiomAudit.lean`（仅对 `JobPhase.AXIOM_AUDIT` 阶段输出执行公理扫描）后，中央以 `(jobId, attempt)` 围栏校验归属并在单个 PG 事务内执行行锁发布：将完整变更（含 `notes/<Code>.tex`）合入最新主线发布新 Revision、清空 `session_files`、更新卡片 `COMPLETED`（`TERMINAL` 同步标记项目 `COMPLETED`）并广播 `project_changed` + `jobs_changed` SSE 事件。
 
-### 7.2 多版本 Lean 工具链自动供给（`ToolchainManager` & `RuntimeProvisionManager`）、共享 `WorkerEngine` 与资源隔离
+### 7.2 多版本 Lean 工具链自动供给（`ToolchainManager` & `JobDispatcher`）、共享 `WorkerEngine` 与资源隔离
 
 1. **分项目运行环境哈希与自动供给**：
    - 中央根据每个项目主线的 **`lean-toolchain` + `lakefile.toml` 中的 `[[require]]` 外部依赖块 + `lake-manifest.json` 中的 `"packages"` 规范化列表** 计算确定性 `runtimeEnvHash`（自动忽略项目 `name`、`version`、`defaultTargets`、`[[lean_lib]]`、`srcDir` 及 manifest 根项目 `"name"`），使得相同 Lean 版本与相同外部依赖的不同项目直接复用同一环境而不重复下载；`BuildSeedCache` 则直接基于 `manifest["lean-toolchain"]`、`manifest["lakefile.toml"]`、`manifest["lake-manifest.json"]` 与 `runtimeEnvHash` 计算兼容键 `compatibilityKey` 隔离 `.lake/build` 缓存。
@@ -1453,7 +1438,7 @@ stateDiagram-v2
 
 ### 7.3 统一调度器（`JobDispatcher`）、零节点排队告警与超时豁免（`SessionLifecycleService`）
 
-- **统一作业调度与安全围栏**：基于单表 `jobs` 按 `priority DESC, created_at ASC` 调度（`ACCEPTANCE=100 > SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50 > CHECK/LEAN=10`，同级严格 FIFO）；仅向满足 `online && enabled && runtimeEnvHash in live.readyEnvs && freeSlots.isNotEmpty()` 且角色匹配（`allowAcceptance` / `allowDiagnostic`）的节点派单。内置 `central` 执行器通过进程内 `CentralLocalExecutor`（使用异步 `Channel<WorkerFrame>` 队列包装传输无关的 `WorkerEngine`，彻底消除同步重入与 `isLocal`/`yield()` 特判）直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore`、`Monitor` 与 `OperationsQueryService` 全部使用内置 `central` 的真实 `WorkerNodeId` UUID（并带 `isBuiltinCentral=true`），彻底消除虚构节点与监控重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、`(jobId, attempt)` 结果围栏核验、异步 Blob 分片下发（校验 `missingBlobs` 归属当前 manifest）、单分片 256 KiB / 单日志 32 MiB 上限、`JobLogStore` UTF-8 多字节边界对齐分片读与 Worker 断线重连后待回传结果队列。
+- **统一作业调度与安全围栏**：基于单表 `jobs` 按 `priority DESC, created_at ASC` 调度（`ACCEPTANCE=100 > SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50 > CHECK/LEAN=10`，同级严格 FIFO）；仅向满足 `online && enabled && runtimeEnvHash in live.readyEnvs && freeSlots.isNotEmpty()` 且角色匹配（`allowAcceptance` / `allowDiagnostic`）的节点派单。内置 `central` 执行器通过进程内 `CentralLocalExecutor`（使用异步 `Channel<WorkerFrame>` 队列包装传输无关的 `WorkerEngine`，彻底消除同步重入与 `isLocal`/`yield()` 特判）直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore`、`Monitor` 与 `OperationsQueryService` 全部使用内置 `central` 的真实 `WorkerNodeId` UUID（并带 `isBuiltinCentral=true`），彻底消除虚构节点与监控重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、`(jobId, attempt)` 结果围栏核验、在途作业授权 HTTP Blob Pull（`activeJobBlobs` 白名单校验 + `BlobCache.putVerified` SHA-256 校验）、单日志 32 MiB 上限、`JobLogStore` UTF-8 多字节边界对齐分片读与 Worker 断线重连后待回传结果队列。
 - **零在线算力节点安全排队**：当无匹配算力节点在线时，`check`（`LEAN`/`CHECK`）、`finish`、`split`、`submit_terminal` 均安全落库 `jobs`（`QUEUED`）返回 `202` 并在响应中附带 `warning`；`GET /api/operations` 的 `warnings` 实时汇总缺节点/供给中提示；待匹配 Worker 上线或工具链供给就绪并上报 `worker.runtime_ready` 后自动恢复派单。
 - **活跃作业会话超时豁免**：`SessionLifecycleService.sweepExpiredSessions()` 除豁免 `REVIEW` 状态外，同步豁免在统一 `jobs` 表存在任意活跃作业（`QUEUED`/`DISPATCHING`/`RUNNING`，覆盖 `LEAN`/`CHECK`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`/`ACCEPTANCE`）的会话不被不活动超时清理。
 
@@ -1493,26 +1478,26 @@ stateDiagram-v2
 - **模块化基础层与共享 Hooks（`navigation.ts`, `format.ts`, `domain.ts`, `browser.ts`, `api.ts`, `useSseEvents.ts`, `useSnapshot.ts`）**：
   - `navigation.ts` 统一维护页面定义、URL 路径/查询串解析与 `replaceQueryParams`（消除 `DashboardPages` 与 `QueueMetrics` 循环引用）；`format.ts` 集中提供时长/时间/字节数/路径格式化；`domain.ts` 统一声明 `CARD_STATUS_META`、状态中文名、分组与作业/会话阶段映射；`browser.ts` 提供剪贴板回退复制与 Blob 下载；
   - `api.ts` 收敛为单一 `rawRequest` 核心，原生支持 `AbortSignal`、`FormData`、HTTP `204`/`304` 以及登录失效判定（仅 `401 && subStatus !== 1003` 触发全局登出事件）；`schema.ts` 集中定义全部后端 DTO（含 `Leaderboard*` 与 `AdminUserView extends UserDto`）；
-  - `useSseEvents.ts` 统一封装 `/api/events` SSE 订阅、`visibilitychange` 后台节流恢复、防抖合并刷新、`authVersion` 重连与 `AbortController` 防竞态；`useSnapshot.ts` 仅在「项目情况」页挂载并自动清理离页陈旧快照，同时提供按需 `useModuleDetails`。
-- **统一自定义表单控件（`FormControls.tsx`）与去遗留清理（`scope.ts`, `TaskHolders.tsx`, `math.ts`）**：
-  - 全站彻底移除浏览器原生 `<select>` 与原生 Checkbox，统一使用自定义深青色调组件 **`VlSelect`**（支持键盘方向键/回车/Esc 与无溢出遮挡弹出层）与 **`VlCheckbox`**；
+  - `useSseEvents.ts` 统一封装 `/api/events` SSE 订阅、`visibilitychange` 后台节流恢复、防抖合并刷新、`authVersion` 重连、`AbortController` 防竞态及高层资源加载 Hook **`useSseResource<T>`**（供 `OperationsPanel`、`DashboardPages`、`QueueMetrics` 复用）；`useSnapshot.ts` 仅在「项目情况」页挂载并自动清理离页陈旧快照，同时提供按需 `useModuleDetails`。
+- **共享 UI 基元（`FormControls.tsx`, `Modal.tsx`, `CodeViewer.tsx`, `admin/ProjectPolicyFields.tsx`）与去遗留清理（`scope.ts`, `TaskHolders.tsx`, `math.ts`）**：
+  - `FormControls.tsx` 提供统一深青主题样式化的原生语义控件封装 **`VlSelect`** 与 **`VlCheckbox`**（无手写弹出层定位与状态机负担）；`Modal.tsx` 统一模态框外壳与 ESC/遮罩关闭；`CodeViewer.tsx` 抽离可复用的代码查看器、`CopyButton` 与 `FileImportButton`；`admin/ProjectPolicyFields.tsx` 统一新建项目与项目设置的 7 项自治策略表单；
   - 清除 `scope.ts` 中基于中文 `evidence` 魔术字判断、`campaign`/`horizon`/`P00` 遗留逻辑及冗余死字段，直接依据 `CardStatus`/`CardKind` 分类；`TaskHolders.tsx` 直接展示 Voirilean 在线用户、会话状态与到期时间；`math.ts` 使用通用 `VLMATHTOKEN` 占位符并以粘性正则（`BLANK_LINE_RE`/`TEX_COMMAND_RE`）与数组拼接消除 `renderTexFragment` 的 $O(N^2)$ 切片拷贝；
-  - `styles.css` / `graph.css` / `dashboard-pages.css` 补齐 `pending_approval`/`needs_human_review`/`rolled_back`/`archived`/`ready` 全状态节点/图例/徽章样式、浅色纸张风格 `.inspector-approval-card`、独立 `.vl-btn.danger`、规范化 `.project-*`/`.vl-project-*` 命名、清理死样式并修复移动端 7 页签侧栏横向滚动。
+  - `styles.css` / `graph.css` / `dashboard-pages.css` 补齐 `pending_approval`/`needs_human_review`/`rolled_back`/`archived`/`ready` 全状态节点/图例/徽章样式、浅色纸张风格 `.inspector-approval-card`、独立 `.vl-btn.danger`、规范化 `.project-*`/`.vl-project-*` 命名、清理死样式与 `operations-viewport` 滚动陷阱，并修复移动端 7 页签侧栏横向滚动。
 - **薄壳路由（`App.tsx`）与全页代码分割**：
   - `App.tsx` 仅保留全局鉴权/导航/侧栏外壳，全部 7 个页面（`ProjectPage`, `OperationsPanel`, `DashboardPages`, `QueueMetrics`, `Leaderboard`, `WorkerManager`, `AdminPanel`）及 `GraphView` / `DocumentViewer` 均通过 `React.lazy` + `<Suspense>` 按需分块加载（生产构建 `NODE_ENV=production`，零 `development.js` 与 `dist/monitor/`）；
   - 统一提供 SPA `navigate` 回调与浏览器 `popstate` / URL 查询参数同步；退出登录时若停留在 `admin`/`workers` 自动切回 `project`；冷启动等待 `projectsLoaded` 后仅发起单次快照请求。
-- **「项目情况」与独立侧栏检视器（`ProjectPage.tsx`, `InspectorPanel.tsx`, `GraphView.tsx`, `DocumentViewer.tsx`）**：
-  - 项目切换 **`VlSelect`** 仅放在「项目情况」页标题旁，支持 `/?projectId=...&task=...` 与 `/?task=project:card` 深链接；`ProjectPage.tsx` 维护 $O(1)$ `moduleById` 索引并将搜索词 `query` 与 `baseGraph` 解耦；提供 **「全项目计划」** 按钮直连 `GET /api/project/overview` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`；
-  - `GraphView.tsx` 对齐全 `NodeStatus` 与 `CARD_STATUS_META`，缓存 `graphTopology` 避免无拓扑变化时重排布局；`DocumentViewer.tsx` 使用单次 `DOMPurify.sanitize`、支持 `ETag`/`304`，并在同文件行号跳转时复用已加载内容避免闪白；
+- **「项目情况」与独立侧栏检视器（`ProjectPage.tsx`, `InspectorPanel.tsx`, `GraphView.tsx`, `graph-layout.ts`, `DocumentViewer.tsx`）**：
+  - 项目切换 **`VlSelect`** 与视图/搜索/状态筛选本地状态均归属 `ProjectPage.tsx`，支持 `/?projectId=...&task=...` 与 `/?task=project:card` 深链接；维护 $O(1)$ `moduleById` 索引并将搜索词 `query` 与 `baseGraph` 解耦；提供 **「全项目计划」** 按钮直连 `GET /api/project/overview` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`；
+  - `GraphView.tsx` 对齐全 `NodeStatus` 与 `CARD_STATUS_META`，通过轻量同步 Dagre `computeGraphLayout`（`graph-layout.ts`，移除独立 Web Worker 与 LRU 缓存）按拓扑变化重排并复用 React Flow 原生 `<Controls showInteractive={false} />`；`DocumentViewer.tsx` 使用单次 `DOMPurify.sanitize`、支持 `ETag`/`304`，并在同文件行号跳转时复用已加载内容避免闪白；
   - `InspectorPanel.tsx` 内置按 `resetKey` 自动复位的 `ViewBoundary`，展示 `targetPath` 锁定目标、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex`、`createdBySplitId` / `invalidStatementStreak`、历史 `feedbacks` 及浅色风格终极卡行内「审批通过 / 驳回并退回 GENESIS」操作（切卡自动重置表单态）。
 - **算力节点、服务器与统一队列/性能观测（`WorkerManager.tsx`, `OperationsPanel.tsx`, `DashboardPages.tsx`, `QueueMetrics.tsx`, `PerformanceDetails.tsx`）**：
-  - `OperationsPanel.tsx` 通过 `useSseEvents` 订阅 `jobs_changed`/`workers_changed`，单请求直连 `GET /api/operations` 展示告警、按严格 FIFO 排序的排队队列与「领取中的任务」；右上角提供项目筛选 **`VlSelect`**，且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**；
-  - `DashboardPages.tsx`（服务器监控页）使用服务端 `shown.now` 计算过期判定，对齐真实 `WorkerNodeId` UUID（识别 `isBuiltinCentral`）、展示 CPU/内存/磁盘历史曲线与 `DISPATCHING`/`RUNNING` 作业及 `idleClaims`；
+  - `OperationsPanel.tsx` 通过 `useSseResource` 订阅 `jobs_changed`/`workers_changed`，单请求直连 `GET /api/operations` 展示告警、按严格 FIFO 排序的排队队列与「领取中的任务」；右上角提供项目筛选 **`VlSelect`**，且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**；
+  - `DashboardPages.tsx`（服务器监控页）通过 `useSseResource` 刷新并使用服务端 `shown.now` 计算过期判定，对齐真实 `WorkerNodeId` UUID（识别 `isBuiltinCentral`）、展示 CPU/内存/磁盘历史曲线与 `DISPATCHING`/`RUNNING` 作业及 `idleClaims`；
   - `QueueMetrics.tsx` 与 `PerformanceDetails.tsx` 共用单个合并接口 `GET /api/queue-metrics` 展示队列分位、实测 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、慢作业榜与节点吞吐；
   - `WorkerManager.tsx` 将系统内置 **`中央服务器 (central)`** 纳入统一管理（以 `focusedSlotWorkerId` 防止 SSE 刷新覆盖正在输入的槽位数值），提供可选目标项目 **`VlSelect`** 检查 `runtimeMatched`，按 Lean 工具链版本对 `readyEnvs` 聚合去重展示并支持手动 `POST /api/workers/{id}/provision`。
 - **协作者榜单（`Leaderboard.tsx`）**：通过 `useSseEvents` 实时联动并请求 `GET /api/leaderboard` 汇总 `COMPLETED` / `DESIGN` 卡片统计（默认 **`全部项目`**），点击协作者行后通过 `GET /api/leaderboard/{userId}/tasks` 懒加载并分页展示已完成卡片清单（SPA 跳转对应项目任务卡）。
 - **模块化管理员控制台与「项目文件」浏览器（`AdminPanel.tsx`, `admin/*`, `ProjectDocsDrive.tsx`）**：
-  - `AdminPanel.tsx` 拆分为薄壳容器与 8 个独立子组件（`admin/ProjectListView.tsx`, `CreateProjectModal.tsx`, `ProjectSettingsTab.tsx`, `ApprovalReviewPanel.tsx`, `CardsTab.tsx`, `CreateCardModal.tsx`, `OverviewTab.tsx`, `UsersTab.tsx`），新建项目后自动同步设置表单、`UsersTab` 懒加载分页、`ApprovalReviewPanel` 带 `AbortController` 与错误提示；
+  - `AdminPanel.tsx` 拆分为薄壳容器与 9 个独立子组件（`admin/ProjectListView.tsx`, `CreateProjectModal.tsx`, `ProjectSettingsTab.tsx`, `ProjectPolicyFields.tsx`, `ApprovalReviewPanel.tsx`, `CardsTab.tsx`, `CreateCardModal.tsx`, `OverviewTab.tsx`, `UsersTab.tsx`），新建项目后自动同步设置表单、`UsersTab` 懒加载分页、`ApprovalReviewPanel` 带 `AbortController` 与错误提示；
   - 默认展示「项目列表」卡片网格（右上角 **`+ 新建项目`** 弹窗支持勾选 **`启用 Mathlib 依赖`** 与 `rev` Tag，以及折叠区编辑/导入自定义 **`lakefile.toml`** 模板与 **`lake-manifest.json`**）与「用户与权限」顶层 Tab；点击项目进入单项目四页签工作台：
     1. **`项目文件`**（`ProjectDocsDrive.tsx`）：支持 `AbortController` 防切文件竞态、未保存编辑切换确认与准确的 `onDragLeave` 边界判定；严格限定**仅 `docs/` 目录允许上传/拖拽上传、新建文档/文件夹、重命名、文本编辑保存与删除**，`docs/` 之外所有目录与 Lean 源码均保持只读保护；
     2. **`任务卡与审批`**（`CardsTab.tsx`, `ApprovalReviewPanel.tsx`, `CreateCardModal.tsx`）：使用轻量 `GET /api/projects/{id}/cards`；针对 `PENDING_APPROVAL` 与 `NEEDS_HUMAN_REVIEW` 卡片内置 **TCB 代码审阅面板**（拉取 `/api/cards/{id}/approval-context` 查看锁定契约、全部 `src/Specs/*.lean`、前置 `SPEC` 卡、`GENESIS` 审查摘要与 `feedbacks`）并支持 **`+ 创建独立任务卡`**；
@@ -1541,7 +1526,7 @@ Voirilean/test/
 ├── downloaded-workspace/               # 从 /api/user/workspace.zip 解压的开箱即用 Agent 工作区
 ├── scripts/
 │   ├── setup_env.sh                    # 启动 Docker Compose PG、下载 Lean 4 到 test/toolchain/、构建并冒烟测试 sample-lean-project
-│   ├── UnitChecks.java                 # 核心模块单元测试（SourceChecks、FileUtils、BlobBinaryCodec、BlobCache、CardGraphValidator、SourceStore、ConfigLoader、BuildSeedCache、LeanImportsGenerator、ToolchainManager、LeanSourceIndexer、TelemetryStore、JobLogStore、CgroupGuard）
+│   ├── UnitChecks.java                 # 核心模块单元测试（SourceChecks、FileUtils、ContentAddressedStore、BlobCache、CardGraphValidator、SourceStore、ConfigLoader、BuildSeedCache、LeanImportsGenerator、ToolchainManager、LeanSourceIndexer、TelemetryStore、JobLogStore、CgroupGuard）
 │   ├── run_all_tests.py                # 端到端全功能自动化测试主脚本（覆盖 T1~T14，异常即停并自动清理子进程）
 │   └── teardown_env.sh                 # 停止测试 JVM 进程并执行 docker compose down
 └── logs/
@@ -1571,7 +1556,7 @@ Voirilean/test/
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
-| **UnitChecks** | `SourceChecks`、`FileUtils`、`BlobBinaryCodec`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ConfigLoader`、`BuildSeedCache`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`TelemetryStore`、`JobLogStore`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`BlobBinaryCodec` 分片编解码与 `BlobCache` 重复分片组装及越界校验；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`OVERVIEW.md`/`notes/*.tex`；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成与回环加载；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、传统及 Lean 4.16 `.lake/build/lib/lean/` 过期 `.olean` 清理、诊断回退至 `verified` 种子及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`LeanImportsGenerator` Mathlib 模板与 5 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别与 `lake-manifest.json` 兜底复制；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`TelemetryStore.downsampleHistory` 3 指标（CPU/内存/磁盘）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`CgroupGuard.isSandboxedAvailable()` 默认 `SUBPROCESS` 模式返回 `false`。 |
+| **UnitChecks** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ConfigLoader`、`BuildSeedCache`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`TelemetryStore`、`JobLogStore`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`OVERVIEW.md`/`notes/*.tex`；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成与回环加载；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、传统及 Lean 4.16 `.lake/build/lib/lean/` 过期 `.olean` 清理、诊断回退至 `verified` 种子及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`LeanImportsGenerator` Mathlib 模板与 5 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别与 `lake-manifest.json` 兜底复制；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`TelemetryStore.downsampleHistory` 3 指标（CPU/内存/磁盘）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`CgroupGuard.isSandboxedAvailable()` 默认 `SUBPROCESS` 模式返回 `false`。 |
 | **T1** | 双模式启动、单文件配置、10 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`（验证生成单文件 `central.yaml`，不生成旧 `config.yaml`/`configs/`）、`first_run_worker_config_generation`（验证生成单文件 `worker.yaml`）、`migrate_creates_10_tables_and_partial_index`（核对全部 10 张表：`users`, `projects`, `cards`, `card_splits`, `card_feedbacks`, `worker_nodes`, `sessions`, `session_files`, `jobs`, `revisions` 与 `ux_sessions_active_card`，确认不存在旧 `diagnostics`/`acceptances`/`worker_runtimes` 表）、`central_startup_and_empty_projects`。 |
 | **T2** | 用户注册、邀请码、JWT/UUID 失效、能力字段与 ZIP 工作区 | `auth_register_login_and_capabilities`（校验 `canCreateCard`/`canSplitCard`/`canApproveTerminal`、改密 JWT 失效、重置 UUID 拦截）、`workspace_zip_extracted_and_usable`（验证 `workspace.zip` 含 `skills/*/SKILL.md` 与 `templates/*.example.json`，并运行 `vl.sh doctor` 检验 `GET /work/me`）。 |
 | **T3** | 多项目固定布局创建、依赖校验、项目文件与 `docs/` 非 Lean 变更边界、自主建卡 | `multiproject_creation_and_fixed_layout`（创建 `demo`/`proj2` 并自动生成 `GENESIS` 与固定目录；校验非法自定义 `lakefileToml` 缺库或损坏 `lakeManifestJson` 返回 `400`；验证 `GET /api/admin/projects/demo/files` 全目录只读/可写边界仅 `docs/` 标记 `owned=true`、`docs/` multipart 上传 PDF 二进制且不推进 `projects.head_lean_revision_seq`、`GET/DELETE /api/admin/projects/demo/docs`、`docs/rename`、`vl.sh doc` 对二进制返回 `400` 及 `vl.sh download` 字节一致下载）、`agent_create_card_rbac_and_locked_targets`（开关用户权限、`POST /work/cards` 自主建卡、`403`/`400` 边界检查与管理员 `force_close`）。 |
