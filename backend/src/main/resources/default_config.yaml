@@ -13,9 +13,9 @@ serverHost:
   - '127.0.0.1'
   - 'localhost'
 
-# JWT 签名密钥（生产环境请修改为高熵随机字符串）
+# JWT 签名密钥（留空时每次启动自动生成随机密钥；生产环境请修改为高熵随机字符串）
 jwt:
-  secret: 'CHANGE_ME_TO_A_LONG_RANDOM_SECRET'
+  secret: ''
 
 database:
   impl: sql

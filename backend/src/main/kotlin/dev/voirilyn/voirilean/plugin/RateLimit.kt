@@ -35,7 +35,7 @@ sealed interface RateLimit {
             call.respond(HttpStatus.TooManyRequests.copy(message = "注册请求过于频繁，请${duration}后再试"))
         }
         override suspend fun getKey(call: ApplicationCall): Any =
-            call.request.headers["X-Forwarded-For"] ?: call.request.origin.remoteHost
+            call.request.origin.remoteHost
     }
 
     data object AuthLogin : RateLimit {
@@ -46,7 +46,7 @@ sealed interface RateLimit {
             call.respond(HttpStatus.TooManyRequests.copy(message = "登录尝试过于频繁，请${duration}后再试"))
         }
         override suspend fun getKey(call: ApplicationCall): Any =
-            call.request.headers["X-Forwarded-For"] ?: call.request.origin.remoteHost
+            call.request.origin.remoteHost
     }
 
     data object WorkWrite : RateLimit {
@@ -57,7 +57,7 @@ sealed interface RateLimit {
             call.respond(HttpStatus.TooManyRequests.copy(message = "工作区操作过于频繁，请${duration}后再试"))
         }
         override suspend fun getKey(call: ApplicationCall): Any =
-            call.request.headers["X-User-UUID"] ?: call.getLoginUser()?.id ?: UUID.randomUUID()
+            call.request.headers["X-User-UUID"] ?: call.getLoginUser()?.id ?: "anon:${call.request.origin.remoteHost}"
     }
 }
 

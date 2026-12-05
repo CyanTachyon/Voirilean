@@ -20,8 +20,11 @@ class BlobCache(
     private val assembling = ConcurrentHashMap<String, PendingAssembly>()
 
     fun blobFile(sha256: String): File {
-        require(sha256.length == 64) { "Invalid sha256" }
-        return File(File(blobsDir, sha256.substring(0, 2)), sha256)
+        require(sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            "Invalid sha256"
+        }
+        val lower = sha256.lowercase()
+        return File(File(blobsDir, lower.substring(0, 2)), lower)
     }
 
     fun hasBlob(sha256: String): Boolean {

@@ -129,13 +129,31 @@ class LeanExecutor(
                 }
                 "CHECK", "ACCEPTANCE_FULL" -> {
                     commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
-                    if (!assign.targetPath.isNullOrBlank() && File(workDir, assign.targetPath).isFile) {
+                    val targetFiles = assign.manifest.keys
+                        .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") && File(workDir, it).isFile }
+                        .sorted()
+                    val targetMods = targetFiles.map { LeanImportsGenerator.toLeanModuleName("Targets", it, "src/Targets/") }
+                    if (targetMods.isNotEmpty()) {
+                        commands.add(JobPhase.COMPILING to (listOf(lakeExe, "build") + targetMods))
+                    } else if (!assign.targetPath.isNullOrBlank() && File(workDir, assign.targetPath).isFile) {
                         commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", assign.targetPath))
                     }
                     val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
-                    if (File(workDir, auditPath).isFile) {
-                        commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", auditPath))
+                    if (!File(workDir, auditPath).isFile) {
+                        return ExecutionOutcome(
+                            state = "FAILED",
+                            exitCode = 1,
+                            auditPassed = false,
+                            auditedDeclarations = 0,
+                            buildSeedUsed = seeded,
+                            oomKilled = false,
+                            retryable = false,
+                            durationMs = System.currentTimeMillis() - startMs,
+                            reason = "Missing mandatory explicit axiom audit file: $auditPath",
+                            prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                        )
                     }
+                    commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", auditPath))
                 }
                 else -> error("Unsupported job kind: ${assign.kind}")
             }
@@ -147,7 +165,7 @@ class LeanExecutor(
             var auditAccumMs = 0L
             var hasAudit = false
 
-            val fullOutput = StringBuilder()
+            val auditOutput = StringBuilder()
             var lastExit = 0
             for ((phase, rawCmd) in commands) {
                 if (isCancelled()) {
@@ -187,7 +205,9 @@ class LeanExecutor(
                         while (true) {
                             val line = br.readLine() ?: break
                             buf.append(line).append('\n')
-                            fullOutput.append(line).append('\n')
+                            if (phase == JobPhase.AXIOM_AUDIT && auditOutput.length < 1_048_576) {
+                                auditOutput.append(line).append('\n')
+                            }
                             logFile.appendText(line + "\n")
                             val now = System.currentTimeMillis()
                             if (buf.length >= 2048 || now - lastFlush >= 1000) {
@@ -245,16 +265,17 @@ class LeanExecutor(
             }
 
             if (lastExit != 0) {
+                val isOom = lastExit == 137
                 return ExecutionOutcome(
-                    state = "FAILED",
+                    state = if (isOom) "RESOURCE_FAILED" else "FAILED",
                     exitCode = lastExit,
                     auditPassed = false,
                     auditedDeclarations = 0,
                     buildSeedUsed = seeded,
-                    oomKilled = false,
-                    retryable = false,
+                    oomKilled = isOom,
+                    retryable = isOom,
                     durationMs = System.currentTimeMillis() - startMs,
-                    reason = "Lean/Lake exited with code $lastExit",
+                    reason = if (isOom) "Lean/Lake terminated by OOM (exit 137)" else "Lean/Lake exited with code $lastExit",
                     prepareMs = prepareMs,
                     buildMs = if (hasBuild) buildAccumMs else null,
                     auditMs = if (hasAudit) auditAccumMs else null,
@@ -264,7 +285,7 @@ class LeanExecutor(
             var auditPassed = assign.kind == "LEAN" || assign.kind == "SPLIT_TYPECHECK"
             var declCount = 0
             if (assign.kind != "LEAN" && assign.kind != "SPLIT_TYPECHECK") {
-                val match = auditRegex.find(fullOutput.toString())
+                val match = auditRegex.find(auditOutput.toString())
                 if (match != null) {
                     declCount = match.groupValues[1].toIntOrNull() ?: 0
                     auditPassed = declCount > 0

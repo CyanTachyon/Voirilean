@@ -54,6 +54,9 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         if (relPath == "OVERVIEW.md" || relPath.startsWith("docs/")) return false
         if (relPath.startsWith(".")) return false
         if (relPath.startsWith(fileConfig.scratchPrefix)) return true
+        if ((relPath.startsWith("src/Impl/") || relPath.startsWith("src/Specs/")) && !relPath.endsWith(".lean")) {
+            return false
+        }
         return ownsPath(ownedPaths, relPath)
     }
 

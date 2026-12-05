@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.dataClass.UserId
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.utils.FileUtils
 import io.ktor.server.application.*
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
@@ -15,8 +16,8 @@ import kotlinx.datetime.toJavaInstant
 import kotlinx.datetime.toKotlinInstant
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.security.SecureRandom
 import java.util.Date
-import java.util.UUID
 import kotlin.time.Duration.Companion.days
 
 object JwtAuth : KoinComponent {
@@ -30,7 +31,9 @@ object JwtAuth : KoinComponent {
         val key = environment.config.propertyOrNull("jwt.secret")?.getString()
         if (key.isNullOrBlank() || key == "CHANGE_ME_TO_A_LONG_RANDOM_SECRET") {
             logger.warning("jwt.secret is missing or default, generating ephemeral secret for this run")
-            secretKey = if (key.isNullOrBlank()) UUID.randomUUID().toString() else key
+            val bytes = ByteArray(32)
+            SecureRandom().nextBytes(bytes)
+            secretKey = FileUtils.toHex(bytes)
         } else {
             secretKey = key
         }

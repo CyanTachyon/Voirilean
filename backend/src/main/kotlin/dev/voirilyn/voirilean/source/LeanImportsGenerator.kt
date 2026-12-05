@@ -212,14 +212,27 @@ object LeanImportsGenerator {
         }
     }
 
+    private val validLeanIdentSegment = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+
+    fun toLeanModuleName(prefix: String, relPath: String, rootPrefix: String): String {
+        val segments = relPath.removePrefix(rootPrefix).removeSuffix(".lean").split('/')
+        val formatted = segments.joinToString(".") { seg ->
+            if (validLeanIdentSegment.matches(seg)) seg else "«$seg»"
+        }
+        return "$prefix.$formatted"
+    }
+
     fun generateAxiomAuditLean(files: Map<String, FileEntry>, allowedAxioms: List<String>): String {
         val specsMods = files.keys
             .filter { it.startsWith("src/Specs/") && it.endsWith(".lean") }
-            .map { "Specs." + it.removePrefix("src/Specs/").removeSuffix(".lean").replace('/', '.') }
+            .map { toLeanModuleName("Specs", it, "src/Specs/") }
         val implMods = files.keys
             .filter { it.startsWith("src/Impl/") && it.endsWith(".lean") }
-            .map { "Impl." + it.removePrefix("src/Impl/").removeSuffix(".lean").replace('/', '.') }
-        val imports = (listOf("Lean.Elab.Command", "Lean.Util.CollectAxioms", "Main") + specsMods + implMods).distinct()
+            .map { toLeanModuleName("Impl", it, "src/Impl/") }
+        val targetMods = files.keys
+            .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") }
+            .map { toLeanModuleName("Targets", it, "src/Targets/") }
+        val imports = (listOf("Lean.Elab.Command", "Lean.Util.CollectAxioms", "Main") + specsMods + implMods + targetMods).distinct()
         val allowedExpr = if (allowedAxioms.isEmpty()) {
             "false"
         } else {

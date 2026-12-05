@@ -57,7 +57,7 @@ fun Route.workerWsRoutes() {
             return@webSocket
         }
 
-        val remoteIp = call.request.headers["X-Forwarded-For"] ?: call.request.origin.remoteHost
+        val remoteIp = call.request.origin.remoteHost
         var record: WorkerNodeRecord = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
         workerRuntimes.syncReport(record.id, hello.readyLocks, hello.preparingLocks, hello.failedLocks, hello.lockVersions)
 

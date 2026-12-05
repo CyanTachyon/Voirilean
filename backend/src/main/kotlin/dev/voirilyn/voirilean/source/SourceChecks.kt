@@ -24,7 +24,6 @@ object SourceChecks {
         var blockDepth = 0
         var inLineComment = false
         var inString = false
-        var inChar = false
 
         while (i < source.length) {
             val c = source[i]
@@ -83,23 +82,6 @@ object SourceChecks {
                         }
                     }
                 }
-                inChar -> {
-                    when {
-                        c == '\\' && i + 1 < source.length -> {
-                            out.append("  ")
-                            i += 2
-                        }
-                        c == '\'' -> {
-                            inChar = false
-                            out.append(' ')
-                            i++
-                        }
-                        else -> {
-                            out.append(' ')
-                            i++
-                        }
-                    }
-                }
                 c == '-' && next == '-' -> {
                     inLineComment = true
                     out.append("  ")
@@ -116,9 +98,37 @@ object SourceChecks {
                     i++
                 }
                 c == '\'' -> {
-                    inChar = true
-                    out.append(' ')
-                    i++
+                    val prev = if (i > 0) source[i - 1] else ' '
+                    val afterIdent = i > 0 && (prev.isLetterOrDigit() || prev == '_' || prev == '\'' || prev == '»')
+                    var charLitEnd = -1
+                    if (!afterIdent) {
+                        if (i + 2 < source.length &&
+                            source[i + 1] != '\\' &&
+                            source[i + 1] != '\'' &&
+                            source[i + 1] != '\n' &&
+                            source[i + 1] != '\r' &&
+                            source[i + 2] == '\''
+                        ) {
+                            charLitEnd = i + 3
+                        } else if (i + 3 < source.length && source[i + 1] == '\\') {
+                            val maxScan = minOf(source.length, i + 10)
+                            for (j in (i + 3) until maxScan) {
+                                val cj = source[j]
+                                if (cj == '\n' || cj == '\r') break
+                                if (cj == '\'') {
+                                    charLitEnd = j + 1
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    if (charLitEnd > i) {
+                        repeat(charLitEnd - i) { out.append(' ') }
+                        i = charLitEnd
+                    } else {
+                        out.append(c)
+                        i++
+                    }
                 }
                 else -> {
                     out.append(c)

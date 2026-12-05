@@ -33,7 +33,7 @@ fun Route.staticRoutes() {
             cleanRel == "monitor" -> File(root, "monitor/index.html")
             else -> File(root, cleanRel)
         }
-        val target = if (candidate.isFile && candidate.canonicalPath.startsWith(root.canonicalPath)) {
+        val target = if (candidate.isFile && candidate.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())) {
             candidate
         } else if (!cleanRel.contains('.')) {
             File(root, "index.html")

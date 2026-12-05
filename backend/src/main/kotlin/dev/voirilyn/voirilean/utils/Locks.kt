@@ -11,22 +11,26 @@ import kotlin.coroutines.CoroutineContext
 
 class Locks<K> {
     private val data = hashMapOf<K, LockReference<K>>()
-    private val mutex = ReentrantLock()
+    private val mapLock = Any()
 
     companion object {
         private val queue = ReferenceQueue<Lock<*>>()
 
         init {
-            @Suppress("OPT_IN_USAGE")
-            GlobalScope.launch(Dispatchers.Default) {
-                while (isActive) {
+            Thread({
+                while (true) {
                     val ref = runCatching { queue.remove() }.getOrNull() ?: continue
-                    ref as LockReference<*>
-                    ref.locks.mutex.withLock {
-                        ref.locks.data.remove(ref.id)
+                    if (ref !is LockReference<*>) continue
+                    synchronized(ref.locks.mapLock) {
+                        if (ref.locks.data[ref.id] === ref) {
+                            ref.locks.data.remove(ref.id)
+                        }
                         ref.clear()
                     }
                 }
+            }, "voirilean-lock-cleaner").apply {
+                isDaemon = true
+                start()
             }
         }
     }
@@ -37,11 +41,11 @@ class Locks<K> {
         val locks = lock.locks
     }
 
-    suspend fun getLock(key: K): ReentrantLock = mutex.withLock {
-        data[key]?.get()?.let { return@withLock it }
+    fun getLock(key: K): ReentrantLock = synchronized(mapLock) {
+        data[key]?.get()?.let { return it }
         val newLock = Lock(this, key)
         data[key] = LockReference(newLock)
-        return@withLock newLock
+        return newLock
     }
 
     suspend fun <R> withLock(key: K, block: suspend () -> R): R =

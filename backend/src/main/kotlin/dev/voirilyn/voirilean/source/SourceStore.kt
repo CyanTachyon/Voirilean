@@ -303,8 +303,11 @@ class SourceStore : KoinComponent {
     }
 
     fun blobFile(sha256: String): File {
-        require(sha256.length == 64) { "Invalid sha256: $sha256" }
-        return File(File(objectsDir, sha256.substring(0, 2)), sha256)
+        require(sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            "Invalid sha256: $sha256"
+        }
+        val lower = sha256.lowercase()
+        return File(File(objectsDir, lower.substring(0, 2)), lower)
     }
 
     fun putObjectBytes(bytes: ByteArray): FileEntry {

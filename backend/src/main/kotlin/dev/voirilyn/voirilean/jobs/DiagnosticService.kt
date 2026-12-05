@@ -146,7 +146,9 @@ class DiagnosticService(
         if (chunk.isEmpty()) return
         val logFile = FileUtils.resolveSafePath(dataDir, logRelPath)
         logFile.parentFile?.mkdirs()
-        logFile.appendText(chunk, Charsets.UTF_8)
+        if (logFile.isFile && logFile.length() >= 32L * 1024 * 1024) return
+        val capped = if (chunk.length > 262_144) chunk.take(262_144) else chunk
+        logFile.appendText(capped, Charsets.UTF_8)
     }
 
     fun readLogTail(logRelPath: String, maxBytes: Int = 4096): String {
@@ -220,9 +222,13 @@ class DiagnosticService(
         }
     }
 
-    suspend fun handleWorkerResult(diagId: DiagnosticId, result: WorkerFrame.WorkerJobResult) {
+    suspend fun handleWorkerResult(diagId: DiagnosticId, node: WorkerNodeRecord, result: WorkerFrame.WorkerJobResult) {
         val diag = diagnostics.findById(diagId) ?: return
         if (diag.state.isTerminal()) return
+        if (diag.workerNodeId != null && diag.workerNodeId != node.id) {
+            logger.warning("Ignoring diagnostic result for ${diagId.value} from non-owner node ${node.nodeName} (${node.id})")
+            return
+        }
         val excerpt = readLogTail(diag.logPath)
 
         val finalState = when (result.state.uppercase()) {

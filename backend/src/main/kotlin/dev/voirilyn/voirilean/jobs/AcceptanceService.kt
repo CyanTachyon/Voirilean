@@ -212,6 +212,10 @@ class AcceptanceService(
     suspend fun handleWorkerResult(accId: AcceptanceId, node: WorkerNodeRecord, result: WorkerFrame.WorkerJobResult) {
         val acc = acceptances.findById(accId) ?: return
         if (acc.state.isTerminal()) return
+        if (acc.workerNodeId != null && acc.workerNodeId != node.id) {
+            logger.warning("Ignoring acceptance result for ${accId.value} from non-owner node ${node.nodeName} (${node.id})")
+            return
+        }
         val excerpt = readLogTail(acc.logPath)
 
         val project = projects.findById(acc.projectId)
@@ -415,7 +419,9 @@ class AcceptanceService(
         if (chunk.isEmpty()) return
         val logFile = FileUtils.resolveSafePath(dataDir, logRelPath)
         logFile.parentFile?.mkdirs()
-        logFile.appendText(chunk, Charsets.UTF_8)
+        if (logFile.isFile && logFile.length() >= 32L * 1024 * 1024) return
+        val capped = if (chunk.length > 262_144) chunk.take(262_144) else chunk
+        logFile.appendText(capped, Charsets.UTF_8)
     }
 
     fun readLogTail(logRelPath: String, maxBytes: Int = 4096): String {

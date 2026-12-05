@@ -89,8 +89,12 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val existing = selectAll()
             .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) }
             .singleOrNull()
-        val hwMax = hello.hardware.hardwareMaxSlots.coerceAtLeast(1)
+        val hwMax = hello.hardware.hardwareMaxSlots.coerceIn(1, 64)
         val recSlots = hello.hardware.recommendedSlots.coerceIn(1, hwMax)
+        val cappedReady = hello.readyLocks.distinct().take(256)
+        val cappedPrep = hello.preparingLocks.distinct().take(256)
+        val cappedFailed = hello.failedLocks.entries.take(256).associate { it.key to it.value.take(512) }
+        val cappedVersions = hello.lockVersions.entries.take(256).associate { it.key to it.value.take(128) }
         if (existing == null) {
             val newId = WorkerNodeId.random()
             insert {
@@ -103,10 +107,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 it[table.hardwareMaxSlots] = hwMax
                 it[table.allowDiagnostic] = true
                 it[table.allowAcceptance] = false
-                it[table.readyLocks] = hello.readyLocks
-                it[table.preparingLocks] = hello.preparingLocks
-                it[table.failedLocks] = hello.failedLocks
-                it[table.lockVersions] = hello.lockVersions
+                it[table.readyLocks] = cappedReady
+                it[table.preparingLocks] = cappedPrep
+                it[table.failedLocks] = cappedFailed
+                it[table.lockVersions] = cappedVersions
                 it[table.hostname] = hello.hostname.take(128)
                 it[table.remoteAddress] = remoteAddress?.take(64)
                 it[table.cpuCores] = hello.hardware.cpuCores
@@ -124,10 +128,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             update({ table.id eq id }) {
                 it[table.hardwareMaxSlots] = hwMax
                 it[table.configuredSlots] = clampedSlots
-                it[table.readyLocks] = hello.readyLocks
-                it[table.preparingLocks] = hello.preparingLocks
-                it[table.failedLocks] = hello.failedLocks
-                it[table.lockVersions] = hello.lockVersions
+                it[table.readyLocks] = cappedReady
+                it[table.preparingLocks] = cappedPrep
+                it[table.failedLocks] = cappedFailed
+                it[table.lockVersions] = cappedVersions
                 it[table.hostname] = hello.hostname.take(128)
                 it[table.remoteAddress] = remoteAddress?.take(64)
                 it[table.cpuCores] = hello.hardware.cpuCores
@@ -242,10 +246,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     ) = query {
         val now = Clock.System.now()
         update({ table.id eq id }) {
-            it[table.readyLocks] = readyLocks
-            it[table.preparingLocks] = preparingLocks
-            it[table.failedLocks] = failedLocks
-            it[table.lockVersions] = lockVersions
+            it[table.readyLocks] = readyLocks.distinct().take(256)
+            it[table.preparingLocks] = preparingLocks.distinct().take(256)
+            it[table.failedLocks] = failedLocks.entries.take(256).associate { e -> e.key to e.value.take(512) }
+            it[table.lockVersions] = lockVersions.entries.take(256).associate { e -> e.key to e.value.take(128) }
             it[table.lastSeenAt] = now
             it[table.updatedAt] = now
         }

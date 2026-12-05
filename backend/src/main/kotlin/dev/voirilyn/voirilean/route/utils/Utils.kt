@@ -2,6 +2,7 @@
 
 package dev.voirilyn.voirilean.route.utils
 
+import dev.voirilyn.voirilean.config.authConfig
 import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.plugin.authentication.AgentPrincipal
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -27,13 +28,16 @@ val ApplicationCall.loginUser: AuthUser
 val ApplicationCall.agentUser: AuthUser
     inline get() = this.principal<AgentPrincipal>()?.user ?: finishCall(HttpStatus.InvalidUserUuid)
 
+inline fun ApplicationCall.requireDashboardRead() {
+    if (!authConfig.publicDashboardRead && getLoginUser() == null) {
+        finishCall(HttpStatus.Unauthorized.subStatus("未开放匿名查看，请先登录"))
+    }
+}
+
 inline fun ApplicationCall.requireAdmin(): AuthUser {
     val user = loginUser
     if (!user.permission.isAdmin()) finishCall(HttpStatus.AdminRequired)
     return user
 }
 
-inline fun ApplicationCall.getRealIp(): String {
-    val xForwardedFor = request.headers["X-Forwarded-For"]
-    return if (xForwardedFor.isNullOrBlank()) request.origin.remoteHost else xForwardedFor
-}
+inline fun ApplicationCall.getRealIp(): String = request.origin.remoteHost

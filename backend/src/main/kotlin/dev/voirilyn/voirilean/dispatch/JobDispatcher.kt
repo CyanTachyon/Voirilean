@@ -245,21 +245,27 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerJobAccepted -> {
-                val pending = pendingByJob.remove(frame.jobId)
-                if (pending == null) {
-                    logger.warning("Received job_accepted for unknown job ${frame.jobId}")
+                val pending = pendingByJob[frame.jobId]
+                if (pending == null || pending.nodeId != node.id) {
+                    logger.warning("Rejected job_accepted for job ${frame.jobId} from node ${node.nodeName} (${node.id})")
                     return
                 }
+                if (!pendingByJob.remove(frame.jobId, pending)) return
                 workerRegistry.markJobAccepted(node.id, frame.jobId, frame.slotIndex)
                 when (pending.category) {
                     JobCategory.DIAGNOSTIC -> diagnostics.markRunning(DiagnosticId(frame.jobId), node.id, frame.slotIndex)
                     JobCategory.ACCEPTANCE -> acceptances.markRunning(AcceptanceId(frame.jobId), node.id, frame.slotIndex)
                 }
+                val allowedShas = pending.manifest.files.values.map { it.sha256 }.toSet()
                 val chunkSize = jobConfig.blobChunkBytes.coerceIn(4096, 4 * 1024 * 1024)
                 var sentCount = 0
                 for (sha in frame.missingBlobs.distinct()) {
+                    if (sha !in allowedShas) {
+                        logger.warning("Blocked unauthorized blob request $sha for job ${frame.jobId} from ${node.nodeName}")
+                        continue
+                    }
                     val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrNull() ?: continue
-                    val shaBytes = FileUtils.fromHex(sha)
+                    val shaBytes = runCatching { FileUtils.fromHex(sha) }.getOrNull() ?: continue
                     val total = bytes.size.toLong()
                     var offset = 0
                     if (total == 0L) {
@@ -287,8 +293,13 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerJobRejected -> {
+                val pending = pendingByJob[frame.jobId]
+                if (pending == null || pending.nodeId != node.id) {
+                    logger.warning("Rejected job_rejected for job ${frame.jobId} from non-owner ${node.nodeName}")
+                    return
+                }
+                if (!pendingByJob.remove(frame.jobId, pending)) return
                 workerRegistry.markJobFinished(node.id, frame.jobId)
-                val pending = pendingByJob.remove(frame.jobId) ?: return
                 if (pending.category == JobCategory.DIAGNOSTIC) {
                     diagnostics.requeue(DiagnosticId(frame.jobId), frame.reason)
                 } else {
@@ -297,32 +308,54 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerJobProgress -> {
+                val chunk = if (frame.logChunk.length > 262_144) frame.logChunk.take(262_144) else frame.logChunk
                 val diag = diagnostics.findById(DiagnosticId(frame.jobId))
                 if (diag != null) {
-                    diagnosticService.appendLog(diag.logPath, frame.logChunk)
+                    if (diag.state.isTerminal() || diag.workerNodeId != node.id) return
+                    diagnosticService.appendLog(diag.logPath, chunk)
                     val excerpt = diagnosticService.readLogTail(diag.logPath)
                     diagnostics.updateProgress(diag.id, frame.phase, excerpt)
                     return
                 }
                 val acc = acceptances.findById(AcceptanceId(frame.jobId))
                 if (acc != null) {
-                    acceptanceService?.appendLog(acc.logPath, frame.logChunk)
+                    if (acc.state.isTerminal() || acc.workerNodeId != node.id) return
+                    acceptanceService?.appendLog(acc.logPath, chunk)
                     val excerpt = acceptanceService?.readLogTail(acc.logPath) ?: ""
                     acceptances.updateProgress(acc.id, frame.phase, excerpt)
                 }
             }
 
             is WorkerFrame.WorkerJobResult -> {
-                pendingByJob.remove(frame.jobId)
-                workerRegistry.markJobFinished(node.id, frame.jobId)
                 when (frame.category) {
-                    JobCategory.DIAGNOSTIC -> diagnosticService.handleWorkerResult(DiagnosticId(frame.jobId), frame)
-                    JobCategory.ACCEPTANCE -> acceptanceService?.handleWorkerResult(AcceptanceId(frame.jobId), node, frame)
+                    JobCategory.DIAGNOSTIC -> {
+                        val diag = diagnostics.findById(DiagnosticId(frame.jobId))
+                        if (diag == null || diag.state.isTerminal() || diag.workerNodeId != node.id) {
+                            logger.warning("Rejected unauthorized diagnostic result for ${frame.jobId} from ${node.nodeName}")
+                            return
+                        }
+                        pendingByJob.remove(frame.jobId)
+                        workerRegistry.markJobFinished(node.id, frame.jobId)
+                        diagnosticService.handleWorkerResult(diag.id, node, frame)
+                    }
+                    JobCategory.ACCEPTANCE -> {
+                        val acc = acceptances.findById(AcceptanceId(frame.jobId))
+                        if (acc == null || acc.state.isTerminal() || acc.workerNodeId != node.id) {
+                            logger.warning("Rejected unauthorized acceptance result for ${frame.jobId} from ${node.nodeName}")
+                            return
+                        }
+                        pendingByJob.remove(frame.jobId)
+                        workerRegistry.markJobFinished(node.id, frame.jobId)
+                        acceptanceService?.handleWorkerResult(acc.id, node, frame)
+                    }
                 }
             }
 
             is WorkerFrame.WorkerCancelAck -> {
-                pendingByJob.remove(frame.jobId)
+                val ownsPending = pendingByJob[frame.jobId]?.nodeId == node.id
+                val ownsInFlight = workerRegistry.getLive(node.id)?.inFlightJobs?.contains(frame.jobId) == true
+                if (!ownsPending && !ownsInFlight) return
+                if (ownsPending) pendingByJob.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
             }
 
