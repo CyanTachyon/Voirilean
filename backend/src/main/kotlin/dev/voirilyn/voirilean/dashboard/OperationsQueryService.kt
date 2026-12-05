@@ -16,6 +16,7 @@ data class ActiveWorkload(
 )
 
 data class MonitorWorkloadBundle(
+    val nodes: List<WorkerNodeRecord>,
     val activeByNode: Map<String, List<OpsJobRow>>,
     val recentByNode: Map<String, List<OpsJobRow>>,
     val unassignedJobs: List<OpsJobRow>,
@@ -67,7 +68,9 @@ class OperationsQueryService(
         val ordinaryRecent = w.recentJobs.filterNot { it.kind.isFormalAcceptance() }.take(50)
             .map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
 
-        val liveNodes = workerRegistry.listLive().filter { it.enabled }
+        val liveNodes = workerRegistry.listLive().filter {
+            it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec)
+        }
         val totalSlots = liveNodes.sumOf { it.configuredSlots }
         val warnings = mutableListOf<String>()
         if (liveNodes.none { it.allowDiagnostic }) warnings.add("当前无在线诊断 Worker (allowDiagnostic=true)")
@@ -92,18 +95,20 @@ class OperationsQueryService(
         val rawClaims = sessions.listActiveWithDetails()
         val activeClaims = if (includePrivateUserInfo) rawClaims else rawClaims.map { it.copy(ownerEmail = null) }
 
-        val activeRows = w.activeJobs.map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
-        val recentRows = w.recentJobs.map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
+        val activeRows = w.formalActive + w.ordinaryActive
+        val recentByNode = w.recentJobs
+            .filter { it.workerNodeId != null }
+            .groupBy { it.workerNodeId!!.value }
+            .mapValues { (_, list) -> list.take(12).map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) } }
 
         val assignedActive = activeRows.filter { it.workerNodeId != null }
         val unassignedActive = activeRows.filter { it.workerNodeId == null }.sortedBy { it.createdAt }
         val assignedSessionIds = assignedActive.map { it.sessionId }.toSet()
 
         return MonitorWorkloadBundle(
+            nodes = w.nodes.values.toList(),
             activeByNode = assignedActive.groupBy { it.workerNodeId!! },
-            recentByNode = recentRows.filter { it.workerNodeId != null }
-                .groupBy { it.workerNodeId!! }
-                .mapValues { (_, list) -> list.take(12) },
+            recentByNode = recentByNode,
             unassignedJobs = unassignedActive,
             idleClaims = activeClaims.filter { it.sessionId !in assignedSessionIds },
             queuedAcceptanceCount = w.activeJobs.count { it.kind.isFormalAcceptance() && it.state == JobState.QUEUED },

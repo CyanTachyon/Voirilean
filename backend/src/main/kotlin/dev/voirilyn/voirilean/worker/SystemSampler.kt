@@ -78,11 +78,4 @@ class SystemSampler {
         }
         return total / 2
     }
-
-    fun machineId(): String {
-        val f = File("/etc/machine-id")
-        if (f.isFile) return f.readText().trim()
-        val host = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost")
-        return dev.voirilyn.voirilean.utils.FileUtils.sha256Hex("$host:${System.getProperty("user.name")}").take(32)
-    }
 }

@@ -43,6 +43,7 @@ export interface GraphViewProps {
   selectedId?: string;
   onSelect: (id: string) => void;
   query?: string;
+  extraMatchIds?: ReadonlySet<string>;
   statusFilter?: string;
   graphKey?: string;
   loading?: boolean;
@@ -96,7 +97,7 @@ function FitOnTopologyChange({ fitKey, count }: { fitKey: string; count: number 
   return null;
 }
 
-function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query = '', statusFilter = 'all', graphKey = 'default', loading = false }: GraphViewProps) {
+function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query = '', extraMatchIds, statusFilter = 'all', graphKey = 'default', loading = false }: GraphViewProps) {
   const visibleItems = useMemo(
     () => items.filter((item) => !statusFilter || statusFilter === 'all' || item.status === statusFilter),
     [items, statusFilter],
@@ -120,8 +121,15 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
 
   const needle = query.trim().toLocaleLowerCase();
   const matches = useMemo(
-    () => new Set(visibleItems.filter((item) => needle && [item.id, item.title, item.subtitle, item.group, item.searchText].filter(Boolean).join(' ').toLocaleLowerCase().includes(needle)).map((item) => item.id)),
-    [visibleItems, needle],
+    () => new Set(
+      visibleItems
+        .filter((item) => needle && (
+          extraMatchIds?.has(item.id) ||
+          [item.id, item.title, item.subtitle, item.group, item.searchText].filter(Boolean).join(' ').toLocaleLowerCase().includes(needle)
+        ))
+        .map((item) => item.id),
+    ),
+    [visibleItems, needle, extraMatchIds],
   );
   const selectedExists = !!selectedId && ids.has(selectedId);
   const neighbors = useMemo(() => {

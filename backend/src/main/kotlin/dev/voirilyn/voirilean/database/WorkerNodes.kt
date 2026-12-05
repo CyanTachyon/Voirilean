@@ -126,46 +126,42 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             val raced = selectAll()
                 .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) }
                 .single()
-            val id = raced[table.id].value
-            val clampedSlots = raced[table.configuredSlots].coerceIn(1, hwMax)
-            update({ table.id eq id }) {
-                it[table.hardwareMaxSlots] = hwMax
-                it[table.configuredSlots] = clampedSlots
-                it[table.readyEnvs] = cappedReady
-                it[table.preparingEnvs] = cappedPrep
-                it[table.failedEnvs] = cappedFailed
-                it[table.envVersions] = cappedVersions
-                it[table.hostname] = hello.hostname.take(128)
-                it[table.remoteAddress] = remoteAddress?.take(64)
-                it[table.cpuCores] = hello.hardware.cpuCores
-                it[table.memoryTotalBytes] = hello.hardware.memoryTotalBytes
-                it[table.diskTotalBytes] = hello.hardware.diskTotalBytes
-                it[table.sandboxed] = hello.sandboxed
-                it[table.lastSeenAt] = now
-                it[table.updatedAt] = now
-            }
-            selectAll().where { table.id eq id }.single().let(::deserialize)
+            updateExistingOnHello(raced, hwMax, cappedReady, cappedPrep, cappedFailed, cappedVersions, hello, remoteAddress, now)
         } else {
-            val id = existing[table.id].value
-            val clampedSlots = existing[table.configuredSlots].coerceIn(1, hwMax)
-            update({ table.id eq id }) {
-                it[table.hardwareMaxSlots] = hwMax
-                it[table.configuredSlots] = clampedSlots
-                it[table.readyEnvs] = cappedReady
-                it[table.preparingEnvs] = cappedPrep
-                it[table.failedEnvs] = cappedFailed
-                it[table.envVersions] = cappedVersions
-                it[table.hostname] = hello.hostname.take(128)
-                it[table.remoteAddress] = remoteAddress?.take(64)
-                it[table.cpuCores] = hello.hardware.cpuCores
-                it[table.memoryTotalBytes] = hello.hardware.memoryTotalBytes
-                it[table.diskTotalBytes] = hello.hardware.diskTotalBytes
-                it[table.sandboxed] = hello.sandboxed
-                it[table.lastSeenAt] = now
-                it[table.updatedAt] = now
-            }
-            selectAll().where { table.id eq id }.single().let(::deserialize)
+            updateExistingOnHello(existing, hwMax, cappedReady, cappedPrep, cappedFailed, cappedVersions, hello, remoteAddress, now)
         }
+    }
+
+    private fun WorkerNodeTable.updateExistingOnHello(
+        row: ResultRow,
+        hwMax: Int,
+        cappedReady: List<String>,
+        cappedPrep: List<String>,
+        cappedFailed: Map<String, String>,
+        cappedVersions: Map<String, String>,
+        hello: WorkerFrame.WorkerHello,
+        remoteAddress: String?,
+        now: kotlinx.datetime.Instant,
+    ): WorkerNodeRecord {
+        val id = row[this.id].value
+        val clampedSlots = row[this.configuredSlots].coerceIn(1, hwMax)
+        update({ this@updateExistingOnHello.id eq id }) {
+            it[hardwareMaxSlots] = hwMax
+            it[configuredSlots] = clampedSlots
+            it[readyEnvs] = cappedReady
+            it[preparingEnvs] = cappedPrep
+            it[failedEnvs] = cappedFailed
+            it[envVersions] = cappedVersions
+            it[hostname] = hello.hostname.take(128)
+            it[this@updateExistingOnHello.remoteAddress] = remoteAddress?.take(64)
+            it[cpuCores] = hello.hardware.cpuCores
+            it[memoryTotalBytes] = hello.hardware.memoryTotalBytes
+            it[diskTotalBytes] = hello.hardware.diskTotalBytes
+            it[sandboxed] = hello.sandboxed
+            it[lastSeenAt] = now
+            it[updatedAt] = now
+        }
+        return selectAll().where { this@updateExistingOnHello.id eq id }.single().let(::deserialize)
     }
 
     suspend fun upsertBuiltinCentral(
@@ -244,6 +240,20 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
 
     suspend fun findById(id: WorkerNodeId): WorkerNodeRecord? = query {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findByIds(ids: Collection<WorkerNodeId>): Map<WorkerNodeId, WorkerNodeRecord> = query {
+        val uniq = ids.distinct()
+        if (uniq.isEmpty()) return@query emptyMap()
+        selectAll().where { table.id inList uniq }.map(::deserialize).associateBy { it.id }
+    }
+
+    suspend fun markDisconnected(id: WorkerNodeId, seenAt: kotlinx.datetime.Instant = Clock.System.now()) = query {
+        update({ table.id eq id }) {
+            it[table.preparingEnvs] = emptyList()
+            it[table.lastSeenAt] = seenAt
+            it[table.updatedAt] = seenAt
+        }
     }
 
     suspend fun listAll(): List<WorkerNodeRecord> = query {

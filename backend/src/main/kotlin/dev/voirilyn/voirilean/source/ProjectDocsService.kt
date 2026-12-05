@@ -61,8 +61,7 @@ class ProjectDocsService(
         relDir: String = "",
         recursive: Boolean = false,
     ): List<WorkspaceFileEntry> {
-        if (!sourceStore.hasProjectMainline(projectId)) return emptyList()
-        val files = sourceStore.currentManifest(projectId)
+        val files = sourceStore.currentRevisionOrNull(projectId)?.files ?: return emptyList()
         return WorkspaceManager.listFilesFromMap(
             files = files,
             rawDir = relDir,
@@ -73,8 +72,7 @@ class ProjectDocsService(
     }
 
     suspend fun listAllProjectFilesWithTargets(projectId: ProjectId): List<WorkspaceFileEntry> {
-        if (!sourceStore.hasProjectMainline(projectId)) return emptyList()
-        val files = sourceStore.currentManifest(projectId).toMutableMap()
+        val files = sourceStore.currentRevisionOrNull(projectId)?.files?.toMutableMap() ?: return emptyList()
         for (card in cards.listByProject(projectId)) {
             if (card.status.isVoided()) continue
             val tp = card.targetPath?.trim()?.takeIf { it.isNotBlank() } ?: continue
@@ -160,8 +158,15 @@ class ProjectDocsService(
         return resolved.path to resolved.loadBytes()
     }
 
-    suspend fun readDocument(project: ProjectRecord, path: String, line: Int?): ProjectDocument? {
+    suspend fun readDocument(
+        project: ProjectRecord,
+        path: String,
+        line: Int?,
+        ifNoneMatch: String? = null,
+    ): Pair<String, ProjectDocument?>? {
         val resolved = resolveMainlineBlob(project.id, path, includeVirtualTargets = true) ?: return null
+        val etag = "\"${resolved.sha256}\""
+        if (ifNoneMatch == etag) return etag to null
         if (resolved.size > fileConfig.maxReadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超过在线预览限制，请使用下载接口"))
         }
@@ -177,7 +182,7 @@ class ProjectDocsService(
             else -> "markdown"
         }
         val totalLines = content.split('\n').size
-        return ProjectDocument(
+        val doc = ProjectDocument(
             path = resolved.path,
             kind = kind,
             content = content,
@@ -185,6 +190,7 @@ class ProjectDocsService(
             totalLines = totalLines,
             contentHash = resolved.sha256,
         )
+        return etag to doc
     }
 
     suspend fun uploadTextDoc(

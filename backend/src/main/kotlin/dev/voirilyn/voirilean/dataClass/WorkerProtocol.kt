@@ -12,9 +12,6 @@ data class RuntimeEnvSnapshot(
     val envVersions: Map<String, String> = emptyMap(),
 )
 
-fun WorkerNodeRecord.runtimeSnapshot(): RuntimeEnvSnapshot =
-    RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
-
 @Serializable
 sealed interface WorkerFrame {
     val ts: Instant
@@ -157,7 +154,6 @@ sealed interface WorkerFrame {
         override val ts: Instant,
         val jobId: String,
         val slotIndex: Int,
-        val missingBlobs: List<String> = emptyList(),
     ) : WorkerFrame
 
     @Serializable

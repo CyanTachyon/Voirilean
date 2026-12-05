@@ -18,7 +18,7 @@ import org.jetbrains.exposed.sql.statements.StatementType
 class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
     object RevisionTable : IdTable<RevisionId>("revisions") {
         override val id = revisionId("id").entityId()
-        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
+        val projectId = projectId("project_id").references(Projects.ProjectTable.id)
         val seq = long("seq").autoIncrement().uniqueIndex()
         val parentId = revisionId("parent_id").nullable()
         val cardId = cardId("card_id").references(Cards.CardTable.id).nullable()

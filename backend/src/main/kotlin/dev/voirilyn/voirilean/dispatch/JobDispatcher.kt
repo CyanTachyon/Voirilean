@@ -38,6 +38,7 @@ class JobDispatcher(
 
     private val pendingAckByJob = ConcurrentHashMap<String, PendingAck>()
     private val activeJobBlobs = ConcurrentHashMap<String, Pair<WorkerNodeId, Set<String>>>()
+    private val lastProgressFlushByJob = ConcurrentHashMap<String, Pair<JobPhase, Long>>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var loopJob: Job? = null
 
@@ -58,22 +59,38 @@ class JobDispatcher(
             .filter { it.status == ProjectStatus.ACTIVE || it.status == ProjectStatus.INITIALIZING }
             .distinctBy { it.runtimeEnvHash }
             .mapNotNull { p ->
-                if (!sourceStore.hasProjectMainline(p.id)) null
+                if (p.headRevisionId == null) null
                 else runCatching { sourceStore.buildRuntimeSourceSpec(p.id) }.getOrNull()
             }
 
-    suspend fun provisionMissingForNode(nodeId: WorkerNodeId) {
-        if (!runtimeConfig.autoProvision) return
+    /**
+     * Unified runtime provisioning entry point for both automatic scheduling/hello and manual admin triggers.
+     * - [force] = false: respects `runtimeConfig.autoProvision`, `live.enabled`, disk floor, and skips `failedEnvs`.
+     * - [force] = true: retries `failedEnvs` and ignores `autoProvision` (used by `POST /api/workers/{id}/provision`).
+     */
+    suspend fun provisionNode(
+        nodeId: WorkerNodeId,
+        targetProjectId: ProjectId? = null,
+        force: Boolean = false,
+    ) {
+        if (!force && !runtimeConfig.autoProvision) return
         val live = workerRegistry.getLive(nodeId) ?: return
-        if (!live.enabled) return
-        for (spec in collectActiveRuntimeSpecs()) {
-            if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
-            if (live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
+        if (!force && !live.enabled) return
+        if (!force) {
             val diskFree = live.lastMetrics?.diskFreeBytes
             if (diskFree != null && diskFree < runtimeConfig.minFreeDiskBytesForProvision) {
                 logger.warning("Skipping auto-provision on ${live.record.nodeName}: low disk ($diskFree bytes)")
-                continue
+                return
             }
+        }
+        val specs = if (targetProjectId != null) {
+            listOfNotNull(runCatching { sourceStore.buildRuntimeSourceSpec(targetProjectId) }.getOrNull())
+        } else {
+            collectActiveRuntimeSpecs()
+        }
+        for (spec in specs) {
+            if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
+            if (!force && live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
             logger.info("Dispatching CentralPrepareRuntime to ${live.record.nodeName} for env=${spec.runtimeEnvHash.take(12)} (${spec.leanToolchain})")
             workerRegistry.markRuntimePreparing(nodeId, spec.runtimeEnvHash, spec.leanToolchain)
             if (!workerRegistry.sendFrame(nodeId, WorkerFrame.CentralPrepareRuntime(Clock.System.now(), spec))) {
@@ -82,15 +99,15 @@ class JobDispatcher(
         }
     }
 
-    suspend fun broadcastSpec(spec: RuntimeSourceSpec, forceNodeId: WorkerNodeId? = null) {
-        val targets = if (forceNodeId != null) {
-            listOfNotNull(workerRegistry.getLive(forceNodeId))
-        } else {
-            workerRegistry.listLive().filter { it.enabled }
-        }
-        for (live in targets) {
-            if (spec.runtimeEnvHash in live.readyEnvs) continue
-            workerRegistry.sendFrame(live.record.id, WorkerFrame.CentralPrepareRuntime(Clock.System.now(), spec))
+    suspend fun broadcastSpec(spec: RuntimeSourceSpec) {
+        if (!runtimeConfig.autoProvision) return
+        for (live in workerRegistry.listLive()) {
+            if (!live.enabled) continue
+            if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
+            workerRegistry.markRuntimePreparing(live.record.id, spec.runtimeEnvHash, spec.leanToolchain)
+            if (!workerRegistry.sendFrame(live.record.id, WorkerFrame.CentralPrepareRuntime(Clock.System.now(), spec))) {
+                live.preparingEnvs.remove(spec.runtimeEnvHash)
+            }
         }
     }
 
@@ -126,7 +143,7 @@ class JobDispatcher(
 
     suspend fun recoverOrphanedJobsOnStartup() {
         var recovered = 0
-        for (job in jobs.listInFlight()) {
+        for (job in jobs.listInFlightSummaries()) {
             jobs.requeue(job.id, "Central server restarted during execution")
             recovered++
         }
@@ -137,9 +154,14 @@ class JobDispatcher(
 
     suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
         pendingAckByJob.entries.removeIf { (_, p) -> p.nodeId == nodeId }
-        activeJobBlobs.entries.removeIf { (_, v) -> v.first == nodeId }
+        val removedJobs = activeJobBlobs.entries.filter { it.value.first == nodeId }.map { it.key }
+        for (jid in removedJobs) {
+            activeJobBlobs.remove(jid)
+            lastProgressFlushByJob.remove(jid)
+        }
         var changed = false
-        for (job in jobs.listInFlightByWorker(nodeId)) {
+        for (job in jobs.listInFlightSummariesByWorker(nodeId)) {
+            lastProgressFlushByJob.remove(job.id.value)
             changed = true
             if (job.attempt <= jobConfig.maxDiagnosticRetries) {
                 jobs.requeue(job.id, reason)
@@ -163,6 +185,7 @@ class JobDispatcher(
     suspend fun cancelJobDispatch(nodeId: WorkerNodeId, jobId: String, reason: String) {
         pendingAckByJob.remove(jobId)
         activeJobBlobs.remove(jobId)
+        lastProgressFlushByJob.remove(jobId)
         workerRegistry.markJobFinished(nodeId, jobId)
         workerRegistry.sendCancel(nodeId, jobId, reason)
     }
@@ -198,15 +221,19 @@ class JobDispatcher(
             val forAcceptance = job.kind.isFormalAcceptance()
             val worker = selectWorker(liveWorkers, project.runtimeEnvHash, forAcceptance)
             if (worker == null) {
-                for (candidate in liveWorkers) {
-                    val roleOk = if (forAcceptance) candidate.allowAcceptance else candidate.allowDiagnostic
-                    if (
-                        candidate.enabled &&
-                        roleOk &&
-                        project.runtimeEnvHash !in candidate.readyEnvs &&
-                        provisionedNodesThisCycle.add(candidate.record.id)
-                    ) {
-                        provisionMissingForNode(candidate.record.id)
+                if (runtimeConfig.autoProvision) {
+                    for (candidate in liveWorkers) {
+                        val roleOk = if (forAcceptance) candidate.allowAcceptance else candidate.allowDiagnostic
+                        if (
+                            candidate.enabled &&
+                            roleOk &&
+                            project.runtimeEnvHash !in candidate.readyEnvs &&
+                            project.runtimeEnvHash !in candidate.preparingEnvs &&
+                            !candidate.failedEnvs.containsKey(project.runtimeEnvHash) &&
+                            provisionedNodesThisCycle.add(candidate.record.id)
+                        ) {
+                            provisionNode(candidate.record.id, targetProjectId = project.id, force = false)
+                        }
                     }
                 }
                 continue
@@ -348,13 +375,26 @@ class JobDispatcher(
 
             is WorkerFrame.WorkerJobProgress -> {
                 val chunk = if (frame.logChunk.length > 262_144) frame.logChunk.take(262_144) else frame.logChunk
-                val job = jobs.findSummaryById(JobId(frame.jobId)) ?: return
-                if (job.state.isTerminal() || job.workerNodeId != node.id) return
-                jobLogStore.appendLog(job.id, chunk)
-                jobs.updateProgress(job.id, frame.phase, jobLogStore.readLogTail(job.id))
+                val jobId = JobId(frame.jobId)
+                val ownerInMem = workerRegistry.getJobNodeId(frame.jobId)
+                val authorized = if (ownerInMem != null) {
+                    ownerInMem == node.id
+                } else {
+                    val summary = jobs.findSummaryById(jobId)
+                    summary != null && !summary.state.isTerminal() && summary.workerNodeId == node.id
+                }
+                if (!authorized) return
+                jobLogStore.appendLog(jobId, chunk)
+                val nowMs = System.currentTimeMillis()
+                val prev = lastProgressFlushByJob[frame.jobId]
+                if (prev == null || prev.first != frame.phase || (nowMs - prev.second) >= 5_000L) {
+                    lastProgressFlushByJob[frame.jobId] = frame.phase to nowMs
+                    jobs.updateProgress(jobId, frame.phase, jobLogStore.readLogTail(jobId))
+                }
             }
 
             is WorkerFrame.WorkerJobResult -> {
+                lastProgressFlushByJob.remove(frame.jobId)
                 val job = jobs.findSummaryById(JobId(frame.jobId))
                 if (pendingAckByJob[frame.jobId]?.nodeId == node.id) pendingAckByJob.remove(frame.jobId)
                 if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
@@ -374,6 +414,7 @@ class JobDispatcher(
                 if (!ownsPending && !ownsInFlight) return
                 if (ownsPending) pendingAckByJob.remove(frame.jobId)
                 if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
+                lastProgressFlushByJob.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 wake()
             }

@@ -1,11 +1,9 @@
 package dev.voirilyn.voirilean.dashboard
 
-import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.source.SourceStore
-import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -65,33 +63,42 @@ class PanelSnapshotService(
         _revisions.tryEmit(RevisionEvent(projectId = null, revision = rev, eventType = "workers_changed"))
     }
 
-    private fun workerReadinessKey(runtimeEnvHash: String): String {
+    data class SnapshotContext(
+        val project: ProjectRecord?,
+        val workerReadinessKey: String,
+        val readyWorkerCount: Int,
+        val preparingWorkerCount: Int,
+        val etag: String,
+    )
+
+    private fun workerReadiness(runtimeEnvHash: String): Triple<String, Int, Int> {
         val nowSec = Clock.System.now().epochSeconds
         val liveNodes = workerRegistry.listLive().filter {
-            it.enabled && (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
+            it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec)
         }
         val ready = liveNodes.count { runtimeEnvHash in it.readyEnvs }
         val prep = liveNodes.count { runtimeEnvHash in it.preparingEnvs }
-        return if (ready > 0) "r1" else "r0p$prep"
+        val key = if (ready > 0) "r1" else "r0p$prep"
+        return Triple(key, ready, prep)
     }
 
     /**
-     * Computes a cheap ETag directly from `projects.state_version` and live worker readiness
-     * WITHOUT loading cards, revisions, or Lean modules — enabling instant 304 Not Modified!
+     * Resolves the project and live worker readiness ONCE so ETag computation and snapshot building
+     * share a single consistent view (zero duplicate DB queries or ETag/body races).
      */
-    suspend fun computeSnapshotEtag(
+    suspend fun resolveSnapshotContext(
         projectIdParam: String?,
         overview: Boolean,
         includePrivateUserInfo: Boolean = false,
-    ): Pair<ProjectRecord?, String> {
+    ): SnapshotContext {
         val project = resolveProject(projectIdParam)
         val vis = if (includePrivateUserInfo) "auth" else "pub"
-        if (project == null || !sourceStore.hasProjectMainline(project.id)) {
-            return null to "\"${if (overview) "ov-" else ""}$vis-empty\""
+        if (project == null || project.headRevisionId == null) {
+            return SnapshotContext(null, "empty", 0, 0, "\"${if (overview) "ov-" else ""}$vis-empty\"")
         }
-        val wKey = workerReadinessKey(project.runtimeEnvHash)
+        val (wKey, ready, prep) = workerReadiness(project.runtimeEnvHash)
         val tag = "\"${if (overview) "ov-" else ""}$vis-${project.id.value}-v${project.stateVersion}-$wKey\""
-        return project to tag
+        return SnapshotContext(project, wKey, ready, prep, tag)
     }
 
     /** Lightweight card list for AdminPanel (skips Lean module indexing, sessions, and graph layout data). */
@@ -118,13 +125,11 @@ class PanelSnapshotService(
         projects.resolve(requestedProjectId, allowDefaultFallback = true)
 
     suspend fun getSnapshot(
-        projectIdParam: String? = null,
+        ctx: SnapshotContext,
         overview: Boolean = false,
-        preResolved: ProjectRecord? = null,
         includePrivateUserInfo: Boolean = false,
     ): Snapshot {
-        val project = preResolved ?: resolveProject(projectIdParam)
-        val full = buildOrCacheSnapshot(project)
+        val full = buildOrCacheSnapshot(ctx)
         val sanitized = if (includePrivateUserInfo || full.sessions.isEmpty()) {
             full
         } else {
@@ -132,28 +137,24 @@ class PanelSnapshotService(
         }
         if (!overview) return sanitized
         return sanitized.copy(
-            modules = sanitized.modules.map { m ->
-                m.copy(
-                    declarations = emptyList(),
-                    declarationCount = m.declarationCount,
-                    declarationIndex = m.declarationIndex,
-                )
-            },
+            modules = sanitized.modules.map { m -> m.copy(declarations = emptyList()) },
         )
     }
 
-    private suspend fun buildOrCacheSnapshot(project: ProjectRecord?): Snapshot {
-        if (project == null || !sourceStore.hasProjectMainline(project.id)) {
-            return emptySnapshot()
-        }
-        val wKey = workerReadinessKey(project.runtimeEnvHash)
-        val cacheKey = "${project.id.value}:${project.stateVersion}:$wKey"
+    private suspend fun buildOrCacheSnapshot(ctx: SnapshotContext): Snapshot {
+        val project = ctx.project ?: return emptySnapshot()
+        if (project.headRevisionId == null) return emptySnapshot()
+        val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
         snapshotCache[cacheKey]?.let { return it }
         val lock = snapshotFillLocks.computeIfAbsent(project.id) { Mutex() }
         return lock.withLock {
             snapshotCache[cacheKey]?.let { return@withLock it }
-            val built = buildSnapshot(project)
-            snapshotCache[cacheKey] = built
+            val built = buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
+            val prefix = "${project.id.value}:"
+            synchronized(snapshotCache) {
+                snapshotCache.keys.removeIf { it.startsWith(prefix) && it != cacheKey }
+                snapshotCache[cacheKey] = built
+            }
             built
         }
     }
@@ -183,6 +184,7 @@ class PanelSnapshotService(
 
     private fun toProgressNode(
         card: CardRecord,
+        headFiles: Map<String, FileEntry>,
         moduleIdByPath: Map<String, String>,
         cardSessions: List<SessionRecord>,
         cardFbs: List<CardFeedbackRecord>,
@@ -190,6 +192,7 @@ class PanelSnapshotService(
     ): ProgressNode {
         val mappedStatus = card.status.name.lowercase()
         val ownedModIds = card.ownedPaths.mapNotNull { moduleIdByPath[it] }
+        val existingNotes = card.notesPaths.filter { headFiles.containsKey(it) }
         val fbViews = cardFbs.map { fb ->
             CardFeedbackView(
                 id = fb.id,
@@ -209,7 +212,7 @@ class PanelSnapshotService(
             status = mappedStatus,
             dependsOn = card.dependsOn.map { CardId(it).cardCode() },
             paths = card.ownedPaths,
-            notes = card.notesPaths,
+            notes = existingNotes,
             review = card.reviewSummary,
             validation = if (card.status.isTerminalComplete()) ValidationSummary(0, card.updatedAt.toString()) else null,
             scope = card.scope,
@@ -226,9 +229,8 @@ class PanelSnapshotService(
 
     suspend fun getTaskDetail(projectIdParam: String?, cardIdOrCode: String): TaskDetailResponse? {
         val project = resolveProject(projectIdParam) ?: return null
-        if (!sourceStore.hasProjectMainline(project.id)) return null
+        val headRev = sourceStore.currentRevisionOrNull(project.id, project) ?: return null
         val card = cards.resolveCard(project.id, cardIdOrCode) ?: return null
-        val headRev = sourceStore.currentRevision(project.id)
         val cardFbs = cardFeedbacks.listByCard(card.id)
         val activeSess = sessions.findActiveByCard(card.id)?.let { listOf(it) } ?: emptyList()
         val fbUsers = users.findByIds(cardFbs.mapNotNull { it.byUserId }.distinct())
@@ -239,37 +241,27 @@ class PanelSnapshotService(
                 }
             }
         }
-        val node = toProgressNode(card, modIds, activeSess, cardFbs, fbUsers)
+        val node = toProgressNode(card, headRev.files, modIds, activeSess, cardFbs, fbUsers)
         return TaskDetailResponse(revision = headRev.id.value, node = node)
     }
 
     suspend fun getModuleDetail(projectIdParam: String?, moduleId: String): LeanModule? {
         val project = resolveProject(projectIdParam) ?: return null
-        if (!sourceStore.hasProjectMainline(project.id)) return null
-        val files = sourceStore.currentManifest(project.id)
+        val files = sourceStore.currentRevisionOrNull(project.id, project)?.files ?: return null
         val match = files.entries.firstOrNull { (path, _) ->
             path.endsWith(".lean") && path.removeSuffix(".lean").replace('/', '.') == moduleId
         } ?: return null
         val (path, entry) = match
-        val parsed = indexer.indexLeanCached(path, entry.sha256) {
+        return indexer.indexLeanCached(path, entry.sha256) {
             sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
         }
-        val owners = cards.listByProject(project.id).filter { c ->
-            c.ownedPaths.any { o ->
-                val normO = o.trimEnd('/')
-                path == normO || path.startsWith("$normO/")
-            }
-        }.map { it.code }
-        return parsed.copy(taskIds = owners, blobHash = entry.sha256)
     }
 
     suspend fun searchModules(projectIdParam: String?, rawQuery: String): ModuleSearchResponse {
         val q = rawQuery.trim().lowercase()
         val project = resolveProject(projectIdParam)
-        if (project == null || !sourceStore.hasProjectMainline(project.id)) {
-            return ModuleSearchResponse(revision = "", query = q, ids = emptyList())
-        }
-        val headRev = sourceStore.currentRevision(project.id)
+        val headRev = project?.let { sourceStore.currentRevisionOrNull(it.id, it) }
+            ?: return ModuleSearchResponse(revision = "", query = q, ids = emptyList())
         if (q.isEmpty()) return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = emptyList())
         val ids = headRev.files.entries.mapNotNull { (path, entry) ->
             if (!path.endsWith(".lean")) return@mapNotNull null
@@ -284,8 +276,8 @@ class PanelSnapshotService(
         return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = ids)
     }
 
-    private suspend fun buildSnapshot(project: ProjectRecord): Snapshot {
-        val headRev = sourceStore.currentRevision(project.id)
+    private suspend fun buildSnapshot(project: ProjectRecord, readyWorkers: Int, preparingWorkers: Int): Snapshot {
+        val headRev = sourceStore.currentRevision(project.id, project)
         val allCards = cards.listByProject(project.id)
         val activeSessions = sessions.listActiveByProject(project.id)
         val allFeedbacks = cardFeedbacks.listByProject(project.id)
@@ -318,13 +310,14 @@ class PanelSnapshotService(
             for ((prefix, code) in dirPrefixOwners) {
                 if (path.startsWith(prefix)) owners.add(code)
             }
-            modulesList.add(parsed.copy(taskIds = owners.toList(), blobHash = entry.sha256))
+            modulesList.add(parsed.copy(taskIds = owners.toList()))
         }
 
         val moduleIdByPath = modulesList.associate { it.path to it.id }
         val nodes = allCards.map { card ->
             toProgressNode(
                 card = card,
+                headFiles = headRev.files,
                 moduleIdByPath = moduleIdByPath,
                 cardSessions = activeByCard[card.id.value].orEmpty(),
                 cardFbs = fbByCard[card.id.value].orEmpty(),
@@ -362,15 +355,10 @@ class PanelSnapshotService(
         }
 
         val nonVoidCards = allCards.filter { !it.status.isVoided() }
-        val nowSec = Clock.System.now().epochSeconds
-        val liveNodes = workerRegistry.listLive().filter {
-            it.enabled && (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
-        }
         val warnings = mutableListOf<String>()
-        if (liveNodes.none { project.runtimeEnvHash in it.readyEnvs }) {
-            val prepCount = liveNodes.count { project.runtimeEnvHash in it.preparingEnvs }
-            if (prepCount > 0) {
-                warnings.add("有 $prepCount 个 Worker 正在下载/编译项目工具链 (${project.leanToolchain})")
+        if (readyWorkers == 0) {
+            if (preparingWorkers > 0) {
+                warnings.add("有 $preparingWorkers 个 Worker 正在下载/编译项目工具链 (${project.leanToolchain})")
             } else {
                 warnings.add("当前无匹配项目工具链 (${project.leanToolchain}) 的在线 Worker")
             }

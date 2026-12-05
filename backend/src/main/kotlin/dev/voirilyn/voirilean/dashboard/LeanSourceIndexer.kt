@@ -33,6 +33,7 @@ class LeanSourceIndexer {
         RegexOption.MULTILINE
     )
     private val nameRegex = Regex("""^(«[^»]+»|[\p{L}\p{N}_'.]+)""")
+    private val whitespaceRegex = Regex("\\s+")
 
     private fun signatureEnd(masked: String, from: Int): Int {
         var depth = 0
@@ -80,13 +81,13 @@ class LeanSourceIndexer {
             val kind = match.groupValues[2]
             val tail = match.groupValues[3]
             if (kind == "namespace") {
-                val n = tail.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                val n = tail.trim().split(whitespaceRegex).firstOrNull().orEmpty()
                 scopes.addLast(Scope(n, namespace, context.toList()))
                 namespace = if (n.startsWith("_root_.")) n.removePrefix("_root_.") else listOf(namespace, n).filter { it.isNotEmpty() }.joinToString(".")
                 continue
             }
             if (kind == "section") {
-                val n = tail.trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                val n = tail.trim().split(whitespaceRegex).firstOrNull().orEmpty()
                 scopes.addLast(Scope(n, namespace, context.toList()))
                 continue
             }
@@ -113,14 +114,8 @@ class LeanSourceIndexer {
             val end = signatureEnd(masked, from + kindIdx + kind.length)
             var sig = source.substring(from, end).trim()
             if (sig.length > 4000) sig = sig.take(4000) + " …"
-            val prefix = source.substring(maxOf(0, from - 8000), from).trimEnd()
-            val docStart = prefix.lastIndexOf("/--")
-            val docstring = if (docStart >= 0) {
-                Regex("""^/--\s*([\s\S]*?)\s*-/$""").find(prefix.substring(docStart))?.groupValues?.get(1)
-            } else null
             val fullName = if (shortName.startsWith("_root_.")) shortName.removePrefix("_root_.")
             else listOf(namespace, shortName).filter { it.isNotEmpty() }.joinToString(".")
-            val endLine = lineOf(end)
             declarations.add(
                 LeanDeclaration(
                     name = fullName,
@@ -128,9 +123,6 @@ class LeanSourceIndexer {
                     kind = kind,
                     signature = sig,
                     line = lineNum,
-                    endLine = endLine,
-                    `private` = Regex("""(?:^|\s)private\s""").containsMatchIn(match.value),
-                    docstring = docstring,
                     context = context.toList(),
                 )
             )

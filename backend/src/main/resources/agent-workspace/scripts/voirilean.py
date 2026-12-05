@@ -23,7 +23,13 @@ def compact(d):
     return {k: v for k, v in d.items() if v is not None}
 
 
+_CACHED_CREDENTIALS = None
+
+
 def load_credentials():
+    global _CACHED_CREDENTIALS
+    if _CACHED_CREDENTIALS is not None:
+        return _CACHED_CREDENTIALS
     if not CREDENTIALS_FILE.is_file():
         raise RuntimeError(f"Credentials file not found: {CREDENTIALS_FILE}")
     data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
@@ -32,7 +38,8 @@ def load_credentials():
     protocol = int(data.get("protocolVersion", 1))
     if not server_url or not user_uuid:
         raise RuntimeError("Invalid credentials.json: missing serverUrl or userUuid")
-    return server_url, user_uuid, protocol
+    _CACHED_CREDENTIALS = (server_url, user_uuid, protocol)
+    return _CACHED_CREDENTIALS
 
 
 def load_session_data():
@@ -148,9 +155,10 @@ def bounded_timeout(requested, default_val, max_val):
     return t
 
 
-def stream_job_log(sid, job_id, interval, max_timeout):
+def stream_job_log(sid, job_id, interval, max_timeout, *, output_stream=None):
     if interval <= 0:
         raise RuntimeError("--interval must be > 0")
+    out = output_stream or sys.stdout
     log_path = session_path(sid, f"/job/{urllib.parse.quote(str(job_id), safe='')}/log")
     offset, queued_since, warned_queued, net_errors = 0, None, False, 0
     deadline = time.monotonic() + max_timeout
@@ -170,8 +178,8 @@ def stream_job_log(sid, job_id, interval, max_timeout):
         data = resp.get("data") or {}
         content = data.get("content") or ""
         if content:
-            sys.stdout.write(content)
-            sys.stdout.flush()
+            out.write(content)
+            out.flush()
         offset = int(data.get("nextOffset", offset))
         state = str(data.get("state") or "")
 
@@ -207,7 +215,7 @@ def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200
     data = resp.get("data") or {}
     job_id = data.get(job_key)
     if args.wait and job_id:
-        stream_job_log(sid, job_id, args.interval, bounded_timeout(args.timeout, default_timeout, max_timeout))
+        stream_job_log(sid, job_id, args.interval, bounded_timeout(args.timeout, default_timeout, max_timeout), output_stream=sys.stderr)
         if clear_on_pass:
             clear_session_if_matches(sid)
     return resp
@@ -297,8 +305,14 @@ def cmd_create_card(args):
 def cmd_start(args):
     pid = resolve_project_id(args.project, required=True)
     resp = api_request("POST", "/work/session", body={"projectId": pid, "cardId": args.card_id})
-    if isinstance(resp.get("data"), dict) and resp["data"].get("sessionId"):
-        save_session(resp["data"])
+    data = resp.get("data")
+    if isinstance(data, dict) and data.get("sessionId"):
+        save_session(compact({
+            "sessionId": data.get("sessionId"),
+            "projectId": data.get("projectId") or pid,
+            "cardId": data.get("cardId"),
+            "cardCode": data.get("cardCode"),
+        }))
     print_json(resp)
 
 
@@ -390,6 +404,9 @@ def cmd_log(args):
     sid = resolve_session_id(args.session)
     if args.follow:
         stream_job_log(sid, args.job, args.interval, bounded_timeout(args.timeout, 600, 3600))
+        st = api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}
+        if st.get("state") in TERMINAL_SESSION_STATES:
+            clear_session_if_matches(sid)
     else:
         q_job = urllib.parse.quote(str(args.job), safe="")
         print_json(api_request("GET", session_path(sid, f"/job/{q_job}/log"),

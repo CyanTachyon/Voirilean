@@ -33,7 +33,7 @@ export function WorkerManager({
     setError("");
     try {
       const qs = new URLSearchParams();
-      if (scopeAll) qs.set("scope", "all");
+      qs.set("scope", scopeAll ? "all" : "mine");
       if (selectedProjectId) qs.set("projectId", selectedProjectId);
       const data = await apiFetch<WorkerNodeView[]>(`/api/workers?${qs}`, { signal });
       if (signal.aborted) return;
@@ -64,9 +64,14 @@ export function WorkerManager({
     onRefresh: load,
   });
 
+  const filterKey = `${scopeAll}:${selectedProjectId}`;
+  const prevFilterKeyRef = useRef(filterKey);
   useEffect(() => {
-    if (user) void refresh(true);
-  }, [user, scopeAll, selectedProjectId, refresh]);
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      if (user) void refresh(true);
+    }
+  }, [user, filterKey, refresh]);
 
   if (!user) {
     return (

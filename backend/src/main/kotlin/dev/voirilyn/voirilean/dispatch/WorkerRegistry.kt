@@ -40,14 +40,8 @@ class WorkerRegistry {
     )
 
     class LiveWorker(
-        val record: WorkerNodeRecord,
+        @Volatile var record: WorkerNodeRecord,
         val transport: CentralToWorkerTransport,
-        val isBuiltinCentral: Boolean = record.isBuiltinCentral,
-        @Volatile var configuredSlots: Int,
-        @Volatile var enabled: Boolean,
-        @Volatile var allowDiagnostic: Boolean,
-        @Volatile var allowAcceptance: Boolean,
-        @Volatile var preferRemoteForDiagnostic: Boolean = record.preferRemoteForDiagnostic,
         val readyEnvs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         val preparingEnvs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         val failedEnvs: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
@@ -57,6 +51,13 @@ class WorkerRegistry {
         val trackedJobs: ConcurrentHashMap<String, TrackedJob> = ConcurrentHashMap(),
         @Volatile var lastMetrics: WorkerFrame.TelemetryMetrics? = null,
     ) {
+        val isBuiltinCentral: Boolean get() = record.isBuiltinCentral
+        val configuredSlots: Int get() = record.configuredSlots
+        val enabled: Boolean get() = record.enabled
+        val allowDiagnostic: Boolean get() = record.allowDiagnostic
+        val allowAcceptance: Boolean get() = record.allowAcceptance
+        val preferRemoteForDiagnostic: Boolean get() = record.preferRemoteForDiagnostic
+
         val busySlotsCount: Int
             get() = maxOf(reportedBusySlotsCount, trackedJobs.values.count { it.running })
         val occupiedSlotsCount: Int
@@ -127,12 +128,6 @@ class WorkerRegistry {
         val live = LiveWorker(
             record = record,
             transport = wsTransport(session),
-            isBuiltinCentral = record.isBuiltinCentral,
-            configuredSlots = record.configuredSlots,
-            enabled = record.enabled,
-            allowDiagnostic = record.allowDiagnostic,
-            allowAcceptance = record.allowAcceptance,
-            preferRemoteForDiagnostic = record.preferRemoteForDiagnostic,
             lastHeartbeatAt = Clock.System.now(),
             reportedBusySlotsCount = runningJobs.map { it.slotIndex }.toSet().size,
         )
@@ -157,12 +152,6 @@ class WorkerRegistry {
         val live = LiveWorker(
             record = record,
             transport = localTransport(localHandler),
-            isBuiltinCentral = true,
-            configuredSlots = record.configuredSlots,
-            enabled = record.enabled,
-            allowDiagnostic = record.allowDiagnostic,
-            allowAcceptance = record.allowAcceptance,
-            preferRemoteForDiagnostic = record.preferRemoteForDiagnostic,
             lastHeartbeatAt = Clock.System.now(),
         )
         applyRuntimeSnapshot(live, env)
@@ -201,6 +190,9 @@ class WorkerRegistry {
     fun getLive(nodeId: WorkerNodeId): LiveWorker? = byId[nodeId]
 
     fun listLive(): List<LiveWorker> = byId.values.toList()
+
+    fun getJobNodeId(jobId: String): WorkerNodeId? =
+        byId.values.firstOrNull { it.trackedJobs.containsKey(jobId) }?.record?.id
 
     fun findOnlineByOwnerAndName(ownerUserId: UserId, nodeName: String): LiveWorker? {
         val nowSec = Clock.System.now().epochSeconds
@@ -286,11 +278,7 @@ class WorkerRegistry {
 
     suspend fun pushConfigUpdate(record: WorkerNodeRecord) {
         val live = byId[record.id] ?: return
-        live.configuredSlots = record.configuredSlots
-        live.enabled = record.enabled
-        live.allowDiagnostic = record.allowDiagnostic
-        live.allowAcceptance = record.allowAcceptance
-        live.preferRemoteForDiagnostic = record.preferRemoteForDiagnostic
+        live.record = record
         sendFrame(
             record.id,
             WorkerFrame.CentralConfigUpdate(

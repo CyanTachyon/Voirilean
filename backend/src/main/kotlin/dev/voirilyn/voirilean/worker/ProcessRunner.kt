@@ -56,6 +56,7 @@ object ProcessRunner {
         val proc = pb.start()
         var timedOut = false
         var cancelled = false
+        var killed = false
         val tail = StringBuilder()
 
         try {
@@ -77,12 +78,14 @@ object ProcessRunner {
                 while (!proc.waitFor(250, TimeUnit.MILLISECONDS)) {
                     if (isCancelled() || !isActive) {
                         cancelled = true
+                        killed = true
                         killProcessTree(proc, systemdUnit)
                         readerJob.cancel()
                         break
                     }
                     if (System.currentTimeMillis() - startMs > timeoutMs) {
                         timedOut = true
+                        killed = true
                         killProcessTree(proc, systemdUnit)
                         readerJob.cancel()
                         break
@@ -93,7 +96,7 @@ object ProcessRunner {
                 }
             }
         } finally {
-            if (proc.isAlive || (systemdUnit != null && (cancelled || timedOut))) {
+            if (!killed && (proc.isAlive || (systemdUnit != null && (cancelled || timedOut)))) {
                 killProcessTree(proc, systemdUnit)
             }
         }

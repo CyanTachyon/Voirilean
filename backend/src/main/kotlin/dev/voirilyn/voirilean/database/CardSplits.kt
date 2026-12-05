@@ -20,7 +20,7 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         val parentCardId = cardId("parent_card_id").references(Cards.CardTable.id).index()
         val childCardIds = jsonb("child_card_ids", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val parentPrevDependsOn = jsonb("parent_prev_depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val status = enumerationByName<SplitStatus>("status", 24).default(SplitStatus.PENDING_TYPECHECK).index()
+        val status = enumerationByName<SplitStatus>("status", 24).default(SplitStatus.PENDING_TYPECHECK)
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
     }

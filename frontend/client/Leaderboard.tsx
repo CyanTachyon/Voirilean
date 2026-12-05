@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
 import { durationMs, formatDateTime } from "./format";
 import { VlSelect } from "./FormControls";
+import { Modal } from "./Modal";
 import type { LeaderboardEntry, LeaderboardResponse, LeaderboardUserTasksResponse, ProjectSummary } from "./schema";
 import { useSseEvents } from "./useSseEvents";
 
@@ -62,9 +63,14 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     onRefresh: loadLeaderboard,
   });
 
+  const filterKey = `${effectiveScope}:${selectedProject}:${refreshKey}`;
+  const prevFilterKeyRef = useRef(filterKey);
   useEffect(() => {
-    void refresh(true);
-  }, [effectiveScope, selectedProject, refreshKey, refresh]);
+    if (prevFilterKeyRef.current !== filterKey) {
+      prevFilterKeyRef.current = filterKey;
+      void refresh(true);
+    }
+  }, [filterKey, refresh]);
 
   useEffect(() => {
     if (!selectedUser) return;
@@ -96,15 +102,6 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     void loadTasks();
     return () => controller.abort();
   }, [selectedUser, taskPage, effectiveScope, selectedProject, refreshKey, authVersion]);
-
-  useEffect(() => {
-    if (!selectedUser) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelectedUser(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedUser]);
 
   const openUserTasks = (entry: LeaderboardEntry) => {
     setSelectedUser(entry);
@@ -236,22 +233,20 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
         </>
       )}
 
-      {selectedUser && (
-        <div className="vl-modal-backdrop" role="dialog" aria-modal="true" aria-label="协作者完成任务明细" onClick={() => setSelectedUser(null)}>
-          <div className="vl-modal leaderboard-modal" onClick={e => e.stopPropagation()}>
-            <div className="vl-modal-head">
-              <div>
-                <h3>{selectedUser.displayName || selectedUser.username}（@{selectedUser.username}）</h3>
-                <p className="leaderboard-modal-sub">
-                  {effectiveScope === "all" ? "全平台范围" : `项目 ${data?.projectId || selectedProject}`}
-                  {" · "}共 {taskData?.total ?? selectedUser.completedCount} 项已完成卡片
-                </p>
-              </div>
-              <button type="button" className="vl-btn" onClick={() => setSelectedUser(null)}>关闭</button>
-            </div>
-
-            <div className="vl-modal-body">
-              {taskError && <p className="vl-error" role="alert">{taskError}</p>}
+      <Modal
+        open={Boolean(selectedUser)}
+        wide
+        title={selectedUser ? `${selectedUser.displayName || selectedUser.username}（@${selectedUser.username}）` : ""}
+        ariaLabel="协作者完成任务明细"
+        onClose={() => setSelectedUser(null)}
+      >
+        {selectedUser && (
+          <div className="vl-modal-body">
+            <p className="leaderboard-modal-sub">
+              {effectiveScope === "all" ? "全平台范围" : `项目 ${data?.projectId || selectedProject}`}
+              {" · "}共 {taskData?.total ?? selectedUser.completedCount} 项已完成卡片
+            </p>
+            {taskError && <p className="vl-error" role="alert">{taskError}</p>}
               {taskLoading ? (
                 <p className="muted">正在分页加载第 {taskPage} 页任务明细…</p>
               ) : taskData && taskData.items.length > 0 ? (
@@ -318,9 +313,8 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </section>
   );
 }

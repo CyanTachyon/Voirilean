@@ -79,9 +79,7 @@ data class JobSummary(
     val createdAt: Instant,
     val startedAt: Instant?,
     val finishedAt: Instant?,
-) {
-    val logPath: String get() = "jobs/${id.value}.log"
-}
+)
 
 data class JobRecord(
     val id: JobId,
@@ -118,9 +116,7 @@ data class JobRecord(
     val createdAt: Instant,
     val startedAt: Instant?,
     val finishedAt: Instant?,
-) {
-    val logPath: String get() = "jobs/${id.value}.log"
-}
+)
 
 @Serializable
 data class CheckRequest(
@@ -173,7 +169,6 @@ data class JobView(
     val workerNodeId: WorkerNodeId? = null,
     val workerNodeName: String? = null,
     val slotIndex: Int? = null,
-    val baseRevisionId: RevisionId? = null,
     val targetMainlineRevisionId: RevisionId? = null,
     val publishedRevisionId: RevisionId? = null,
     val changedFiles: List<String> = emptyList(),

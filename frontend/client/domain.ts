@@ -33,13 +33,13 @@ export const JOB_STATE_LABELS: Record<string, string> = {
 };
 
 export const JOB_PHASE_PROGRESS: Record<string, [number, string]> = {
-  queued: [25, "排队等待"],
-  syncing: [40, "同步源码"],
-  seeding: [52, "恢复构建种子"],
-  source_check: [60, "源码安全检查"],
-  compiling: [72, "编译检查"],
-  full_build: [80, "完整构建"],
-  axiom_audit: [92, "显式公理审计"],
+  queued: [8, "排队等待"],
+  syncing: [22, "同步源码"],
+  source_check: [38, "源码安全检查"],
+  seeding: [50, "恢复构建种子"],
+  full_build: [68, "完整构建"],
+  compiling: [82, "编译检查"],
+  axiom_audit: [93, "显式公理审计"],
   finished: [100, "已完成"],
 };
 

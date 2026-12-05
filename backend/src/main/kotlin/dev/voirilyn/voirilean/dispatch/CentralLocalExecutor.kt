@@ -46,6 +46,7 @@ class CentralLocalExecutor(
     }
 
     suspend fun start() {
+        engine.cleanupStaleJobDirs()
         toolchainManager.scanExistingEnvs()
         val hw = systemSampler.hardwareInfo(
             reserveMemoryBytes = 2L * 1024 * 1024 * 1024,
@@ -102,7 +103,7 @@ class CentralLocalExecutor(
 
         if (rec.enabled && runtimeConfig.autoProvision) {
             scope.launch {
-                runCatching { jobDispatcher.provisionMissingForNode(rec.id) }
+                runCatching { jobDispatcher.provisionNode(rec.id) }
             }
         }
     }
@@ -128,10 +129,10 @@ class CentralLocalExecutor(
     private suspend fun handleFrame(frame: WorkerFrame) {
         val rec = nodeRecord ?: return
         engine.handleCentralFrame(scope, localTransport, frame) { prevEnabled, cfgFrame ->
-            nodeRecord = workerNodes.findById(rec.id) ?: rec
+            nodeRecord = workerRegistry.getLive(rec.id)?.record ?: rec
             if (!prevEnabled && cfgFrame.enabled && runtimeConfig.autoProvision) {
                 scope.launch {
-                    runCatching { jobDispatcher.provisionMissingForNode(rec.id) }
+                    runCatching { jobDispatcher.provisionNode(rec.id) }
                 }
             }
         }

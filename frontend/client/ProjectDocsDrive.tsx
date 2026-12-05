@@ -70,6 +70,9 @@ export function ProjectDocsDrive({
   const [notice, setNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const blobUrlRef = useRef<string | null>(null);
+  const selectedPathRef = useRef<string | null>(null);
+  selectedPathRef.current = selectedPath;
+  const lastInitialPathRef = useRef<string | null>(null);
 
   const revokeBlob = useCallback(() => {
     if (blobUrlRef.current) {
@@ -175,9 +178,9 @@ export function ProjectDocsDrive({
 
   const confirmDiscardIfDirty = useCallback((nextPath?: string) => {
     if (!dirtyRef.current) return true;
-    if (nextPath && nextPath === selectedPath) return true;
+    if (nextPath && nextPath === selectedPathRef.current) return true;
     return window.confirm("当前文档有未保存的修改，确定放弃修改并继续吗？");
-  }, [selectedPath]);
+  }, []);
 
   const changeDir = useCallback((nextDir: string) => {
     if (nextDir === cwd) return;
@@ -231,7 +234,8 @@ export function ProjectDocsDrive({
   }, [projectId, revokeBlob, confirmDiscardIfDirty]);
 
   useEffect(() => {
-    if (!initialPath) return;
+    if (!initialPath || initialPath === lastInitialPathRef.current) return;
+    lastInitialPathRef.current = initialPath;
     const parent = initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "";
     setCwd(parent);
     const name = initialPath.split("/").pop() || initialPath;

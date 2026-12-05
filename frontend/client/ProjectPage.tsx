@@ -87,7 +87,7 @@ export function ProjectPage({
       }
     }, 180);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [mode, query, snapshot?.stateVersion, snapshot?.project.id]);
+  }, [query, snapshot?.stateVersion, snapshot?.project.id]);
 
   const tasks = scope.tasks;
   const active = scope.held;
@@ -154,21 +154,16 @@ export function ProjectPage({
     return { nodes, edges, taskModuleIds };
   }, [snapshot, mode, group, scope, tasks]);
 
-  // Overlay async server-side declaration matches without recomputing base graph topology/modules on every keystroke.
-  const graph = useMemo(() => {
-    if (!moduleMatches.length || !query.trim()) {
-      return { nodes: baseGraph.nodes, edges: baseGraph.edges };
-    }
+  const extraMatchIds = useMemo(() => {
+    if (!moduleMatches.length || !query.trim()) return undefined;
     const matchSet = new Set(moduleMatches);
-    const suffix = " " + query;
-    const nodes = baseGraph.nodes.map(n => {
-      const matched = mode === "modules"
-        ? matchSet.has(n.id)
-        : (baseGraph.taskModuleIds.get(n.id)?.some(mid => matchSet.has(mid)) ?? false);
-      return matched ? { ...n, searchText: (n.searchText || "") + suffix } : n;
-    });
-    return { nodes, edges: baseGraph.edges };
-  }, [baseGraph, mode, moduleMatches, query]);
+    if (mode === "modules") return matchSet;
+    const matchedTasks = new Set<string>();
+    for (const [taskId, modIds] of baseGraph.taskModuleIds) {
+      if (modIds.some(mid => matchSet.has(mid))) matchedTasks.add(taskId);
+    }
+    return matchedTasks;
+  }, [baseGraph.taskModuleIds, mode, moduleMatches, query]);
 
   return (
     <>
@@ -265,7 +260,7 @@ export function ProjectPage({
           )}
         </div>
         <div className="graph-toolbar">
-          <div className="graph-title"><Network size={17} /><strong>{mode === "tasks" ? "任务依赖 DAG" : "模块依赖图"}</strong><span>{graph.nodes.length} 节点</span></div>
+          <div className="graph-title"><Network size={17} /><strong>{mode === "tasks" ? "任务依赖 DAG" : "模块依赖图"}</strong><span>{baseGraph.nodes.length} 节点</span></div>
           <div className="graph-actions">
             <label className="search">
               <Search size={15} />
@@ -291,11 +286,12 @@ export function ProjectPage({
               <GraphView
                 loading={!snapshot}
                 graphKey={`${selectedProjectId}:${mode}:${group}`}
-                nodes={graph.nodes}
-                edges={graph.edges}
+                nodes={baseGraph.nodes}
+                edges={baseGraph.edges}
                 selectedId={selection}
                 onSelect={onSelectNode}
                 query={query}
+                extraMatchIds={extraMatchIds}
                 statusFilter={statusFilter}
               />
             </Suspense>

@@ -26,8 +26,9 @@ object WorkerCommand : TreeCommand(ListCmd) {
             sender.out("Worker nodes: ${nodes.size}")
             nodes.forEach { n ->
                 val live = registry.getLive(n.id)
+                val online = WorkerRegistry.isOnline(n, live)
                 sender.out(
-                    "- ${n.nodeName} (${n.id}) online=${live != null} enabled=${n.enabled} " +
+                    "- ${n.nodeName} (${n.id}) online=$online enabled=${n.enabled} " +
                         "slots=${live?.busySlotsCount ?: 0}/${n.configuredSlots} " +
                         "diag=${n.allowDiagnostic} accept=${n.allowAcceptance}"
                 )

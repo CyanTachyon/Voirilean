@@ -83,8 +83,6 @@ class JobLogStore(
         )
     }
 
-    fun deleteLog(jobId: JobId): Boolean = logFile(jobId).delete()
-
     fun gcExpiredLogs(activeJobIds: Set<String>, retentionMs: Long = DEFAULT_RETENTION_MS): Int {
         val dir = jobsDir
         if (!dir.isDirectory) return 0

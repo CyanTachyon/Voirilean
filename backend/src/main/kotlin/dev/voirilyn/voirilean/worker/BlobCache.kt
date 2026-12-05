@@ -16,21 +16,25 @@ class BlobCache(
     fun blobFile(sha256: String): File = cas.blobFile(sha256)
 
     fun hasBlob(sha256: String): Boolean {
+        if (fallbackReader != null) return true
         val f = cas.openFileOrNull(sha256)
         if (f != null) {
             runCatching { f.setLastModified(System.currentTimeMillis()) }
             return true
         }
-        return fallbackReader != null
+        return false
     }
 
     fun readBlob(sha256: String): ByteArray {
+        fallbackReader?.let { reader ->
+            return reader(sha256) ?: error("Blob missing: $sha256")
+        }
         val f = cas.openFileOrNull(sha256)
         if (f != null) {
             runCatching { f.setLastModified(System.currentTimeMillis()) }
             return f.readBytes()
         }
-        return fallbackReader?.invoke(sha256) ?: error("Blob missing: $sha256")
+        error("Blob missing: $sha256")
     }
 
     fun putVerified(expectedSha256: String, bytes: ByteArray): File =

@@ -104,7 +104,7 @@ export default function App() {
     if (page === "people") setLeaderboardRefresh(n => n + 1);
     if (page === "project") void refresh(true);
     void loadProjects();
-    void loadUser();
+    if (page !== "admin") void loadUser();
   }, [page, refresh, loadProjects, loadUser]);
 
   const visiblePages = useMemo(() => pages.filter(item => {

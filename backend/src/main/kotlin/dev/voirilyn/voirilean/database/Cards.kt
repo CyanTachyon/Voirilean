@@ -160,12 +160,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             .map(::deserialize)
     }
 
-    suspend fun listAll(): List<CardRecord> = query {
-        selectAll()
-            .orderBy(table.priority to SortOrder.DESC, table.id to SortOrder.ASC)
-            .map(::deserialize)
-    }
-
     suspend fun listCards(
         projectId: ProjectId? = null,
         statuses: Set<CardStatus>? = null,

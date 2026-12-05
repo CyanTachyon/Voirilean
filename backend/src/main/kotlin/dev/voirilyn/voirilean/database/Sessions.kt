@@ -99,17 +99,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             .map(::deserialize)
     }
 
-    suspend fun listAll(limit: Int = 500): List<SessionRecord> = query {
-        selectAll().orderBy(table.createdAt to SortOrder.DESC).limit(limit).map(::deserialize)
-    }
-
-    suspend fun listByProject(projectId: ProjectId, limit: Int = 500): List<SessionRecord> = query {
-        selectAll().where { table.projectId eq projectId }
-            .orderBy(table.createdAt to SortOrder.DESC)
-            .limit(limit)
-            .map(::deserialize)
-    }
-
     suspend fun countActiveByUser(userId: UserId): Int = query {
         selectAll().where { (table.userId eq userId) and (table.state inList activeStates) }.count().toInt()
     }

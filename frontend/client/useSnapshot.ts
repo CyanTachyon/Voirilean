@@ -9,11 +9,9 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
   const etag = useRef<string | undefined>(undefined);
-  const retry = useRef(true);
 
   useEffect(() => {
     etag.current = undefined;
-    retry.current = true;
     if (!enabled) {
       setSnapshot(null);
       setError("");
@@ -31,18 +29,15 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0)
       });
       if (signal.aborted) return;
       if (res.status === 304) {
-        retry.current = false;
         setError("");
         return;
       }
       const data = res.data!;
       etag.current = res.headers.get("ETag") || `"v${data.stateVersion}"`;
-      retry.current = false;
       setSnapshot(data);
       setError("");
     } catch (cause) {
       if (signal.aborted) return;
-      retry.current = true;
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }, [projectId]);
@@ -88,7 +83,7 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: ProgressN
           const cacheKey = `${projectId}:${module.id}:${module.blobHash || snapshot?.stateVersion}`;
           const cached = cache.current.get(cacheKey);
           if (cached) return cached;
-          if (!module.declarationIndex) return module;
+          if (!module.declarationIndex || (module.declarationCount ?? 0) === 0) return module;
           const qs = new URLSearchParams({ id: module.id });
           if (projectId) qs.set("projectId", projectId);
           const value = await apiFetch<LeanModule>(`/api/module?${qs}`, { signal: controller.signal });

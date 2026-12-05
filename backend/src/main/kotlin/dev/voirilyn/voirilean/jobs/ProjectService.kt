@@ -77,7 +77,7 @@ class ProjectService(
     private fun onlineEnabledWorkers(): List<WorkerRegistry.LiveWorker> {
         val nowSec = Clock.System.now().epochSeconds
         return workerRegistry.listLive().filter {
-            it.enabled && (it.isBuiltinCentral || (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds)
+            it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec)
         }
     }
 

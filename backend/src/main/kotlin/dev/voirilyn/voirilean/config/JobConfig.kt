@@ -17,8 +17,6 @@ data class JobConfig(
     val maxDiagnosticRetries: Int = 2,
     @YamlComment("从属节点心跳超时判定（秒）")
     val workerHeartbeatTimeoutSeconds: Long = 45,
-    @YamlComment("WebSocket 传输文件内容寻址 Blob 的分片大小（字节）")
-    val blobChunkBytes: Int = 262144,
     @YamlComment("允许的 Lean 标准公理列表")
     val allowedAxioms: List<String> = listOf("propext", "Classical.choice", "Quot.sound"),
     @YamlComment("源码静态词法检查禁止出现的关键字")

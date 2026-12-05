@@ -32,13 +32,11 @@ class SourceStore(
 
     val storeDir: File get() = File(dataDir, "source-store")
     val objectsDir: File get() = File(storeDir, "objects")
-    val jobsDir: File get() = File(dataDir, "jobs")
     private val cas = ContentAddressedStore { objectsDir }
 
     fun ensureBaseDirs() {
         storeDir.mkdirs()
         cas.ensureDir()
-        jobsDir.mkdirs()
     }
 
     companion object {
@@ -167,19 +165,14 @@ class SourceStore(
         lakeManifestJson: String?,
     ): String = computeRuntimeEnvHashCanonical(leanToolchain, lakefileToml, lakeManifestJson)
 
-    suspend fun hasProjectMainline(projectId: ProjectId): Boolean {
-        val project = projects.findById(projectId)
-        if (project?.headRevisionId != null) return true
-        return revisions.findLatest(projectId) != null
+    suspend fun currentRevisionOrNull(projectId: ProjectId, preloaded: ProjectRecord? = null): RevisionRecord? {
+        val project = preloaded ?: projects.findById(projectId) ?: return null
+        return project.headRevisionId?.let { revisions.findById(it) } ?: revisions.findLatest(projectId)
     }
 
-    suspend fun currentRevision(projectId: ProjectId): RevisionRecord {
-        val project = projects.findById(projectId)
-        val rev = project?.headRevisionId?.let { revisions.findById(it) }
-            ?: revisions.findLatest(projectId)
+    suspend fun currentRevision(projectId: ProjectId, preloaded: ProjectRecord? = null): RevisionRecord =
+        currentRevisionOrNull(projectId, preloaded)
             ?: error("Project '${projectId.value}' is not initialized")
-        return rev
-    }
 
     suspend fun currentManifest(projectId: ProjectId): Map<String, FileEntry> =
         currentRevision(projectId).files

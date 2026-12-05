@@ -9,9 +9,6 @@ data class LeanDeclaration(
     val kind: String,
     val signature: String,
     val line: Int,
-    val endLine: Int,
-    val `private`: Boolean,
-    val docstring: String? = null,
     val context: List<String> = emptyList(),
 )
 

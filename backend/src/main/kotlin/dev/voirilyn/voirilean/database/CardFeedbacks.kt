@@ -16,12 +16,16 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
         val byUserId = userId("by_user_id").references(Users.UserTable.id).nullable()
         val splitId = splitId("split_id").nullable()
-        val kind = enumerationByName<FeedbackKind>("kind", 32).index()
+        val kind = enumerationByName<FeedbackKind>("kind", 32)
         val reason = varchar("reason", 64).nullable()
         val message = text("message")
         val resolvedByRollback = bool("resolved_by_rollback").default(false)
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
+
+        init {
+            index("ix_feedbacks_card_kind_resolved", false, cardId, kind, resolvedByRollback)
+        }
     }
 
     private fun deserialize(row: ResultRow) = CardFeedbackRecord(

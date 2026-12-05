@@ -150,8 +150,4 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
-
-    suspend fun deleteById(id: ProjectId): Boolean = query {
-        deleteWhere { table.id eq id } > 0
-    }
 }

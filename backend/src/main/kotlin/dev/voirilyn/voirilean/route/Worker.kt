@@ -111,11 +111,16 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
     route("api/workers") {
         get {
             val viewer = call.loginUser
-            val scopeAll = call.request.queryParameters["scope"] == "all"
+            val scopeParam = call.request.queryParameters["scope"]
+            val showAll = when {
+                scopeParam == "mine" -> false
+                scopeParam == "all" -> true
+                else -> viewer.permission.isAdmin()
+            }
             val targetProject = projectService.resolveProject(call.request.queryParameters["projectId"])
             val targetEnv = targetProject?.runtimeEnvHash
 
-            val records = if (viewer.permission.isAdmin() || scopeAll) {
+            val records = if (showAll) {
                 workerNodes.listAll()
             } else {
                 workerNodes.listByOwner(viewer.id)
@@ -144,14 +149,11 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             val req = runCatching { call.receive<WorkerProvisionRequest>() }.getOrElse { WorkerProvisionRequest() }
             if (req.projectId != null) {
                 val p = projects.findById(req.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                if (!sourceStore.hasProjectMainline(p.id)) {
+                if (p.headRevisionId == null) {
                     finishCall(HttpStatus.BadRequest.subStatus("项目尚未初始化主线，暂无法预热工具链"))
                 }
-                val spec = sourceStore.buildRuntimeSourceSpec(p.id)
-                jobDispatcher.broadcastSpec(spec, forceNodeId = id)
-            } else {
-                jobDispatcher.provisionMissingForNode(id)
             }
+            jobDispatcher.provisionNode(id, targetProjectId = req.projectId, force = true)
             finishCall(HttpStatus.Accepted, mapOf("status" to "provision_requested"))
         }
 

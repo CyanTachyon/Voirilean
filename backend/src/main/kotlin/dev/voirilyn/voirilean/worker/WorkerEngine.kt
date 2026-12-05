@@ -41,6 +41,10 @@ class WorkerEngine(
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
     private val pendingResults = ConcurrentLinkedQueue<WorkerFrame.WorkerJobResult>()
 
+    fun cleanupStaleJobDirs() {
+        leanExecutor.cleanupStaleJobDirs()
+    }
+
     fun initConfig(slots: Int, enabled: Boolean, allowDiagnostic: Boolean, allowAcceptance: Boolean) {
         this.configuredSlots = slots
         this.enabled = enabled
@@ -86,8 +90,10 @@ class WorkerEngine(
                 initConfig(frame.configuredSlots, frame.enabled, frame.allowDiagnostic, frame.allowAcceptance)
                 onHeartbeatInterval?.invoke(frame.heartbeatIntervalSeconds)
                 logger.info("Central welcome: nodeId=${frame.nodeId}, slots=$configuredSlots, requiredEnvs=${frame.requiredEnvs.size}")
-                for (spec in frame.requiredEnvs) {
-                    triggerPrepareRuntime(scope, transport, spec)
+                if (frame.enabled) {
+                    for (spec in frame.requiredEnvs) {
+                        triggerPrepareRuntime(scope, transport, spec)
+                    }
                 }
             }
             is WorkerFrame.CentralPrepareRuntime -> {
@@ -182,7 +188,6 @@ class WorkerEngine(
             ts = Clock.System.now(),
             jobId = assign.jobId,
             slotIndex = slot,
-            missingBlobs = missing,
         )
 
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {

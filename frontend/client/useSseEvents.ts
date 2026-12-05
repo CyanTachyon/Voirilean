@@ -184,8 +184,12 @@ export function useSseResource<T>({
   }, [url, timeoutMs, errorMessage]);
 
   const sse = useSseEvents({ enabled, events, authVersion, pollMs, onRefresh });
+  const prevUrlRef = useRef(url);
   useEffect(() => {
-    if (enabled) void sse.refresh(true);
+    if (prevUrlRef.current !== url) {
+      prevUrlRef.current = url;
+      if (enabled) void sse.refresh(true);
+    }
   }, [enabled, url, sse.refresh]);
 
   return { data, error, setError, busy, connection: sse.connection, refresh: sse.refresh };

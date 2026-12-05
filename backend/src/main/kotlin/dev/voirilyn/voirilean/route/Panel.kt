@@ -75,15 +75,15 @@ fun Route.panelRoutes() {
                 val includePrivate = call.getLoginUser() != null
                 val overview = call.request.queryParameters["view"] == "overview"
                 val projectId = call.request.queryParameters["projectId"]
-                val (project, etag) = snapshotService.computeSnapshotEtag(projectId, overview, includePrivate)
-                if (call.request.header(HttpHeaders.IfNoneMatch) == etag) {
-                    call.response.header(HttpHeaders.ETag, etag)
+                val ctx = snapshotService.resolveSnapshotContext(projectId, overview, includePrivate)
+                if (call.request.header(HttpHeaders.IfNoneMatch) == ctx.etag) {
+                    call.response.header(HttpHeaders.ETag, ctx.etag)
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respond(HttpStatusCode.NotModified)
                     return@get
                 }
-                val snap = snapshotService.getSnapshot(projectId, overview, preResolved = project, includePrivateUserInfo = includePrivate)
-                call.response.header(HttpHeaders.ETag, etag)
+                val snap = snapshotService.getSnapshot(ctx, overview, includePrivate)
+                call.response.header(HttpHeaders.ETag, ctx.etag)
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 finishCall(HttpStatus.OK, snap)
             }
@@ -120,15 +120,14 @@ fun Route.panelRoutes() {
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
                     ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 val line = call.request.queryParameters["line"]?.toIntOrNull()
-                val doc = projectDocsService.readDocument(project, path, line)
+                val ifNoneMatch = call.request.header(HttpHeaders.IfNoneMatch)
+                val (etag, doc) = projectDocsService.readDocument(project, path, line, ifNoneMatch)
                     ?: finishCall(HttpStatus.NotFound.subStatus("文档不存在"))
-                val etag = "\"${doc.contentHash}\""
-                if (call.request.header(HttpHeaders.IfNoneMatch) == etag) {
-                    call.response.header(HttpHeaders.ETag, etag)
+                call.response.header(HttpHeaders.ETag, etag)
+                if (doc == null) {
                     call.respond(HttpStatusCode.NotModified)
                     return@get
                 }
-                call.response.header(HttpHeaders.ETag, etag)
                 finishCall(HttpStatus.OK, doc)
             }
 

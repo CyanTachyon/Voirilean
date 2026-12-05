@@ -1,9 +1,7 @@
 package dev.voirilyn.voirilean.dispatch
 
-import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dashboard.MonitorWorkloadBundle
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.WorkerNodes
 import kotlinx.datetime.Clock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
@@ -12,13 +10,17 @@ class TelemetryStore {
     companion object {
         @JvmStatic
         fun downsampleHistory(points: List<MonitorPoint>, fromSec: Long, bucketSec: Long): List<MonitorPoint> {
-            val filtered = points.filter { it.t >= fromSec }.sortedBy { it.t }
+            val filtered = points.filter { it.t >= fromSec }
             if (filtered.isEmpty()) return emptyList()
+            val ordered = if (filtered.size > 1 && (1 until filtered.size).any { filtered[it].t < filtered[it - 1].t }) {
+                filtered.sortedBy { it.t }
+            } else {
+                filtered
+            }
             val b = bucketSec.coerceAtLeast(1L)
-            return filtered
+            return ordered
                 .groupBy { ((it.t - fromSec) / b) * b + fromSec }
                 .entries
-                .sortedBy { it.key }
                 .map { (_, pts) ->
                     if (pts.size == 1) pts[0]
                     else MonitorPoint(
@@ -63,9 +65,8 @@ class TelemetryStore {
         }
     }
 
-    suspend fun buildMonitorSnapshot(
+    fun buildMonitorSnapshot(
         range: String,
-        workerNodes: WorkerNodes,
         registry: WorkerRegistry,
         workload: MonitorWorkloadBundle,
         viewer: AuthUser? = null,
@@ -81,16 +82,18 @@ class TelemetryStore {
         val bucket = (span / 120L).coerceAtLeast(15L)
         val fromSec = nowSec - span
 
-        val allRecs = workerNodes.listAll()
+        val allRecs = workload.nodes
         val liveList = registry.listLive()
         val liveMap = liveList.associateBy { it.record.id }
-        val totalSlots = liveList.filter { it.enabled }.sumOf { it.configuredSlots }
+        val totalSlots = liveList
+            .filter { it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec) }
+            .sumOf { it.configuredSlots }
 
         val nodesList = allRecs.map { rec ->
             val live = liveMap[rec.id]
             val online = WorkerRegistry.isOnline(rec, live, nowSec)
             val metrics = live?.lastMetrics
-            val rawHist = (historyByNode[rec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val rawHist = historyByNode[rec.id.value]?.toList() ?: emptyList()
             val hist = downsampleHistory(rawHist, fromSec, bucket)
             val memTotal = metrics?.memoryTotalBytes ?: rec.memoryTotalBytes ?: 0L
             val memUsed = metrics?.memoryUsedBytes ?: 0L
@@ -119,7 +122,7 @@ class TelemetryStore {
                 configuredSlots = rec.configuredSlots,
                 busySlots = live?.busySlotsCount ?: 0,
                 sampledAt = live?.lastHeartbeatAt?.epochSeconds ?: (rec.lastSeenAt?.epochSeconds ?: 0L),
-                lastSeenAt = rec.lastSeenAt?.epochSeconds,
+                lastSeenAt = live?.lastHeartbeatAt?.epochSeconds ?: rec.lastSeenAt?.epochSeconds,
                 current = MonitorCurrent(
                     cpu = metrics?.cpuPercent,
                     memory = memPct,

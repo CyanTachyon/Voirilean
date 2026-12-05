@@ -66,7 +66,7 @@ function RequestRows({
               <div>
                 <p>作业 <code>{row.id}</code> · {row.kind}</p>
                 <p>入队 {clockTime(row.createdAt)} · 开始 {clockTime(row.startedAt)} · 结束 {clockTime(row.finishedAt)}</p>
-                <p>第 {row.attempt} 次尝试{row.rebaseAttempt > 1 ? ` · 自动重验 #${row.rebaseAttempt}` : ""}{row.buildSeedUsed ? " · 命中暖种子" : ""}</p>
+                <p>第 {row.attempt} 次尝试{row.rebaseAttempt > 0 ? ` · 自动重验 #${row.rebaseAttempt}` : ""}{row.buildSeedUsed ? " · 命中暖种子" : ""}</p>
                 {row.publishedRevisionId && <p>集成修订 <code>{row.publishedRevisionId}</code></p>}
                 {row.exitCode != null && <p>退出码 {row.exitCode}</p>}
                 {row.workerNodeName && row.workerNodeId && (

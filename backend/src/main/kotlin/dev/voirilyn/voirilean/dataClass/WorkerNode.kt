@@ -95,6 +95,4 @@ data class WorkerDeleteResponse(
 @Serializable
 data class WorkerProvisionRequest(
     val projectId: ProjectId? = null,
-    val runtimeEnvHash: String? = null,
-    val leanToolchain: String? = null,
 )

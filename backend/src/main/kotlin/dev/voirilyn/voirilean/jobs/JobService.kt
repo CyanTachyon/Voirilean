@@ -135,7 +135,7 @@ class JobService(
         )
         snapshotService.notifyJobsChanged()
 
-        val queuePos = jobs.listQueuedByKindSummaries(acceptanceOnly = false).indexOfFirst { it.id == jobId }.let { if (it < 0) 1 else it + 1 }
+        val queuePos = jobs.listQueuedIdsByKind(acceptanceOnly = false).indexOfFirst { it == jobId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = false)) {
             "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，诊断任务已进入排队等待。"
         } else null
@@ -277,7 +277,7 @@ class JobService(
 
         snapshotService.notifyChanged(project.id)
         snapshotService.notifyJobsChanged()
-        val queuePos = jobs.listQueuedByKindSummaries(acceptanceOnly = true).indexOfFirst { it.id == jobId }.let { if (it < 0) 1 else it + 1 }
+        val queuePos = jobs.listQueuedIdsByKind(acceptanceOnly = true).indexOfFirst { it == jobId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
             "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
         } else null
@@ -405,7 +405,7 @@ class JobService(
                     auditMs = result.auditMs,
                     logExcerpt = excerpt,
                 )
-                revertAcceptanceSessionInTx(job, SessionState.ACTIVE, result.reason, onlyIfReview = true, touchActivity = true)
+                revertAcceptanceSessionInTx(job.sessionId, job.projectId, SessionState.ACTIVE, result.reason, onlyIfReview = true, touchActivity = true)
             }
             snapshotService.notifyChanged(job.projectId)
             snapshotService.notifyJobsChanged()
@@ -523,20 +523,21 @@ class JobService(
      * Returns true iff the session state was updated.
      */
     private suspend fun revertAcceptanceSessionInTx(
-        job: JobRecord,
+        sessionId: SessionId,
+        projectId: ProjectId,
         nextState: SessionState,
         reason: String?,
         onlyIfReview: Boolean,
         touchActivity: Boolean,
     ): Boolean {
-        val sess = sessions.findById(job.sessionId) ?: return false
+        val sess = sessions.findById(sessionId) ?: return false
         val matches = if (onlyIfReview) sess.state == SessionState.REVIEW else sess.state.isActive()
         if (!matches) return false
-        sessions.updateState(job.sessionId, nextState, failureReason = reason)
+        sessions.updateState(sessionId, nextState, failureReason = reason)
         if (touchActivity) {
-            sessions.touchActivity(job.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+            sessions.touchActivity(sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
         }
-        projects.bumpStateVersion(job.projectId)
+        projects.bumpStateVersion(projectId)
         return true
     }
 
@@ -545,7 +546,7 @@ class JobService(
      * pending typecheck split as needed. Used by admin cancel and worker disconnect cleanup.
      */
     suspend fun terminateActiveJobInTx(
-        job: JobRecord,
+        job: JobSummary,
         terminalState: JobState,
         exitCode: Int?,
         reason: String,
@@ -563,16 +564,17 @@ class JobService(
         if (!marked) return false to false
         var projectChanged = false
         if (job.kind == JobKind.ACCEPTANCE) {
-            projectChanged = revertAcceptanceSessionInTx(job, revertSessionState, reason, onlyIfReview = true, touchActivity = touchOnRevert)
+            projectChanged = revertAcceptanceSessionInTx(job.sessionId, job.projectId, revertSessionState, reason, onlyIfReview = true, touchActivity = touchOnRevert)
         } else if (job.kind.isTypecheck()) {
-            runCatching { cardSplitService.applyTypecheckResult(job, false, reason) }
+            val full = jobs.findById(job.id)
+            if (full != null) runCatching { cardSplitService.applyTypecheckResult(full, false, reason) }
             projectChanged = true
         }
         return true to projectChanged
     }
 
-    suspend fun cancelJobByAdmin(id: JobId, reason: String): Pair<JobRecord, Boolean> = SqlDatabase.tx {
-        val job = jobs.findById(id) ?: finishCall(HttpStatus.NotFound)
+    suspend fun cancelJobByAdmin(id: JobId, reason: String): Pair<JobSummary, Boolean> = SqlDatabase.tx {
+        val job = jobs.findSummaryById(id) ?: finishCall(HttpStatus.NotFound)
         if (job.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
         val (marked, notified) = terminateActiveJobInTx(
             job = job,
@@ -608,7 +610,7 @@ class JobService(
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
             )
-            if (!revertAcceptanceSessionInTx(job, SessionState.VALIDATION_FAILED, reason, onlyIfReview = false, touchActivity = true)) {
+            if (!revertAcceptanceSessionInTx(job.sessionId, job.projectId, SessionState.VALIDATION_FAILED, reason, onlyIfReview = false, touchActivity = true)) {
                 projects.bumpStateVersion(job.projectId)
             }
         }
@@ -619,7 +621,7 @@ class JobService(
     suspend fun listViewsForSession(sessionId: SessionId, limit: Int = 30): List<JobView> {
         val list = jobs.listSummariesBySession(sessionId, limit)
         val nodeIds = list.mapNotNull { it.workerNodeId }.distinct()
-        val nodeNames = nodeIds.mapNotNull { workerNodes.findById(it) }.associate { it.id to it.nodeName }
+        val nodeNames = workerNodes.findByIds(nodeIds).mapValues { it.value.nodeName }
         return list.map { j ->
             JobView(
                 id = j.id,

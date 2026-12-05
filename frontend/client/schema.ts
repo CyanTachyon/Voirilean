@@ -72,9 +72,6 @@ export interface LeanDeclaration {
   kind: string;
   signature: string;
   line: number;
-  endLine: number;
-  private: boolean;
-  docstring?: string;
   context?: string[];
 }
 

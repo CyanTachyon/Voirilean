@@ -55,6 +55,7 @@ class WorkerWsClient(
     }
 
     suspend fun connectLoop(scope: CoroutineScope) {
+        engine.cleanupStaleJobDirs()
         toolchainManager.scanExistingEnvs()
         var backoff = workerConfig.reconnectInitialMs.coerceAtLeast(500)
         while (scope.isActive) {

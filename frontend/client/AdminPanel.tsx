@@ -30,6 +30,7 @@ export function AdminPanel({
 
   const [projectCards, setProjectCards] = useState<ProjectCardItem[] | null>(null);
   const [overviewContent, setOverviewContent] = useState("");
+  const [overviewLoadedFor, setOverviewLoadedFor] = useState<string | null>(null);
   const [jumpFilePath, setJumpFilePath] = useState<string | null>(null);
 
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -40,15 +41,23 @@ export function AdminPanel({
 
   const activeProject = editingProjectId ? projects.find(p => p.id === editingProjectId) || null : null;
 
-  const loadProjectDetails = useCallback(async (pid: string, signal?: AbortSignal) => {
+  const loadProjectCards = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
-      const [cardsList, ov] = await Promise.all([
-        apiFetch<ProjectCardItem[]>(`/api/projects/${encodeURIComponent(pid)}/cards`, { signal }),
-        apiFetch<{ content: string }>(`/api/project/overview?projectId=${encodeURIComponent(pid)}`, { signal }).catch(() => ({ content: "" })),
-      ]);
+      const cardsList = await apiFetch<ProjectCardItem[]>(`/api/projects/${encodeURIComponent(pid)}/cards`, { signal });
       if (signal?.aborted) return;
       setProjectCards(cardsList);
+    } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const loadProjectOverview = useCallback(async (pid: string, signal?: AbortSignal) => {
+    try {
+      const ov = await apiFetch<{ content: string }>(`/api/project/overview?projectId=${encodeURIComponent(pid)}`, { signal }).catch(() => ({ content: "" }));
+      if (signal?.aborted) return;
       setOverviewContent(ov.content || "");
+      setOverviewLoadedFor(pid);
     } catch (err) {
       if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : String(err));
@@ -59,12 +68,20 @@ export function AdminPanel({
     if (!editingProjectId) {
       setProjectCards(null);
       setOverviewContent("");
+      setOverviewLoadedFor(null);
       return;
     }
     const ac = new AbortController();
-    void loadProjectDetails(editingProjectId, ac.signal);
+    void loadProjectCards(editingProjectId, ac.signal);
     return () => ac.abort();
-  }, [editingProjectId, loadProjectDetails]);
+  }, [editingProjectId, loadProjectCards]);
+
+  useEffect(() => {
+    if (!editingProjectId || projectTab !== "overview" || overviewLoadedFor === editingProjectId) return;
+    const ac = new AbortController();
+    void loadProjectOverview(editingProjectId, ac.signal);
+    return () => ac.abort();
+  }, [editingProjectId, projectTab, overviewLoadedFor, loadProjectOverview]);
 
   if (!user || user.permission !== "ADMIN") {
     return (
@@ -177,7 +194,7 @@ export function AdminPanel({
               initialPath={jumpFilePath}
               onChanged={() => {
                 onRefreshSnapshot();
-                void loadProjectDetails(activeProject.id);
+                setOverviewLoadedFor(null);
               }}
             />
           )}
@@ -191,7 +208,7 @@ export function AdminPanel({
               onActionDone={async msg => {
                 setMessage(msg);
                 onRefreshSnapshot();
-                await loadProjectDetails(activeProject.id);
+                await loadProjectCards(activeProject.id);
               }}
               onError={setError}
             />
@@ -250,7 +267,7 @@ export function AdminPanel({
           setError("");
           setCreateCardOpen(false);
           onRefreshSnapshot();
-          await loadProjectDetails(activeProject.id);
+          await loadProjectCards(activeProject.id);
         }}
       />
     </section>

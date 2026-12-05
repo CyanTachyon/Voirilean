@@ -71,8 +71,9 @@ class QueueMetricsService(
         val w = operationsQueryService.loadActiveWorkload(includeRecent = false, extraUserIds = extraUserIds)
 
         val windows = windowHours.associate { h ->
-            val fStats = toWindowSummary(jobs.queryWindowMetrics(h, acceptanceOnly = true))
-            val oStats = toWindowSummary(jobs.queryWindowMetrics(h, acceptanceOnly = false))
+            val (fRow, oRow) = jobs.queryWindowMetricsPair(h)
+            val fStats = toWindowSummary(fRow)
+            val oStats = toWindowSummary(oRow)
             val nodeStats = jobs.queryNodeThroughput(h).map { r ->
                 NodeThroughputStats(
                     nodeId = r.workerNodeId?.value,
