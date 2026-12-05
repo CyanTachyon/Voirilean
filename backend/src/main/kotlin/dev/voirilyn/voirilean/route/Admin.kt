@@ -5,8 +5,7 @@ import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.dataClass.AcceptanceId.Companion.toAcceptanceIdOrNull
-import dev.voirilyn.voirilean.dataClass.DiagnosticId.Companion.toDiagnosticIdOrNull
+import dev.voirilyn.voirilean.dataClass.JobId.Companion.toJobIdOrNull
 import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
 import dev.voirilyn.voirilean.dataClass.SplitId.Companion.toSplitIdOrNull
 import dev.voirilyn.voirilean.dataClass.UserId.Companion.toUserIdOrNull
@@ -40,8 +39,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val cardFeedbacks = getKoin().get<CardFeedbacks>()
     val users = getKoin().get<Users>()
     val sessions = getKoin().get<Sessions>()
-    val diagnostics = getKoin().get<Diagnostics>()
-    val acceptances = getKoin().get<Acceptances>()
+    val jobs = getKoin().get<Jobs>()
     val sourceStore = getKoin().get<SourceStore>()
     val workspaceManager = getKoin().get<WorkspaceManager>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
@@ -270,7 +268,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 requireTerminalApproval = systemConfig.defaultRequireTerminalApproval,
                 autoRollbackGenesis = systemConfig.defaultAutoRollbackGenesis,
                 requireCardNotes = systemConfig.defaultRequireCardNotes,
-                autoGenerateImports = true,
             )
 
             val effectiveToolchain = req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
@@ -302,7 +299,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             } else {
                 dev.voirilyn.voirilean.source.LeanImportsGenerator.defaultLakefileToml(pid)
             }
-            val runtimeSha = sourceStore.computeRuntimeLockSha256(effectiveToolchain, effectiveLakefile, trimmedManifest)
+            val runtimeEnvHash = sourceStore.computeRuntimeEnvHash(effectiveToolchain, effectiveLakefile, trimmedManifest)
             val genesisCode = "GENESIS"
             val genesisCardId = CardId.of(pid, genesisCode)
 
@@ -321,7 +318,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 title = req.title.trim(),
                 goal = req.goal.trim(),
                 leanToolchain = effectiveToolchain,
-                runtimeLockSha256 = runtimeSha,
+                runtimeEnvHash = runtimeEnvHash,
                 config = cfg,
                 genesisCardId = genesisCardId,
                 createdByUserId = admin.id,
@@ -382,7 +379,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     overviewPath = createdProject.overviewPath,
                     status = createdProject.status,
                     leanToolchain = createdProject.leanToolchain,
-                    runtimeLockSha256 = createdProject.runtimeLockSha256,
+                    runtimeEnvHash = createdProject.runtimeEnvHash,
                     config = createdProject.config,
                     genesisCardId = createdProject.genesisCardId,
                     terminalCardId = createdProject.terminalCardId,
@@ -419,17 +416,16 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 requireTerminalApproval = req.requireTerminalApproval ?: existing.config.requireTerminalApproval,
                 autoRollbackGenesis = req.autoRollbackGenesis ?: existing.config.autoRollbackGenesis,
                 requireCardNotes = req.requireCardNotes ?: existing.config.requireCardNotes,
-                autoGenerateImports = req.autoGenerateImports ?: existing.config.autoGenerateImports,
                 allowSorryPaths = req.allowSorryPaths ?: existing.config.allowSorryPaths,
             )
 
-            var nextRuntimeSha = existing.runtimeLockSha256
+            var nextRuntimeEnvHash = existing.runtimeEnvHash
             val nextToolchain = req.leanToolchain?.trim()?.takeIf { it.isNotBlank() } ?: existing.leanToolchain
             SqlDatabase.tx {
                 projects.lockForUpdate(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 if (nextToolchain != existing.leanToolchain) {
                     val oldSpec = sourceStore.buildRuntimeSourceSpec(pid)
-                    nextRuntimeSha = sourceStore.computeRuntimeLockSha256(nextToolchain, oldSpec.lakefileToml, oldSpec.lakeManifestJson)
+                    nextRuntimeEnvHash = sourceStore.computeRuntimeEnvHash(nextToolchain, oldSpec.lakefileToml, oldSpec.lakeManifestJson)
                     sourceStore.commitDirectFiles(
                         projectId = pid,
                         updatedTextFiles = mapOf("lean-toolchain" to "$nextToolchain\n"),
@@ -445,7 +441,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     goal = req.goal,
                     status = req.status,
                     leanToolchain = nextToolchain,
-                    runtimeLockSha256 = nextRuntimeSha,
+                    runtimeEnvHash = nextRuntimeEnvHash,
                     config = nextConfig,
                 )
             }
@@ -1020,38 +1016,38 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             finishCall(HttpStatus.OK, sessionLifecycle.forceCloseByAdmin(admin, sid, req?.reason, workerRegistry))
         }
 
-        post("/jobs/{category}/{id}/cancel") {
+        post("/jobs/{id}/cancel") {
             call.requireAdmin()
-            val category = call.parameters["category"]?.lowercase()
-            val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+            val id = call.parameters["id"]?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val reason = runCatching { call.receive<GiveUpRequest>() }.getOrNull()?.reason ?: "Cancelled by admin"
-            when (category) {
-                "diagnostic" -> {
-                    val id = rawId.toDiagnosticIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-                    val diag = diagnostics.findById(id) ?: finishCall(HttpStatus.NotFound)
-                    if (diag.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
-                    diag.workerNodeId?.let { workerRegistry.sendCancel(it, diag.id.value, reason) }
-                    diagnostics.markFinished(id, DiagnosticState.CANCELLED, 143, reason, diag.buildSeedUsed, null, diag.logExcerpt)
-                    if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
-                        runCatching { cardSplitService.handleSplitTypecheckResult(diag, false, reason) }
-                    }
-                    finishCall(HttpStatus.OK, AdminCancelJobView(jobId = id.value, state = "CANCELLED"))
-                }
-                "acceptance" -> {
-                    val id = rawId.toAcceptanceIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-                    val acc = acceptances.findById(id) ?: finishCall(HttpStatus.NotFound)
-                    if (acc.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
-                    acc.workerNodeId?.let { workerRegistry.sendCancel(it, acc.id.value, reason) }
-                    acceptances.markFinished(id, AcceptanceState.CANCELLED, 143, reason)
-                    val sess = sessions.findById(acc.sessionId)
+            val job = jobs.findById(id) ?: finishCall(HttpStatus.NotFound)
+            if (job.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+            job.workerNodeId?.let { workerRegistry.sendCancel(it, job.id.value, reason) }
+            var projectNotified = false
+            SqlDatabase.tx {
+                jobs.markFinished(
+                    id = id,
+                    state = JobState.CANCELLED,
+                    exitCode = 143,
+                    failureReason = reason,
+                    buildSeedUsed = job.buildSeedUsed,
+                    logExcerpt = job.logExcerpt,
+                )
+                if (job.kind == JobKind.ACCEPTANCE) {
+                    val sess = sessions.findById(job.sessionId)
                     if (sess != null && sess.state == SessionState.REVIEW) {
-                        sessions.updateState(acc.sessionId, SessionState.ACTIVE, failureReason = reason)
-                        snapshotService.notifyChanged(acc.projectId)
+                        sessions.updateState(job.sessionId, SessionState.ACTIVE, failureReason = reason)
+                        projects.bumpStateVersion(job.projectId)
+                        projectNotified = true
                     }
-                    finishCall(HttpStatus.OK, AdminCancelJobView(jobId = id.value, state = "CANCELLED"))
                 }
-                else -> finishCall(HttpStatus.BadRequest.subStatus("category 必须是 diagnostic 或 acceptance"))
             }
+            if (job.kind.isTypecheck()) {
+                runCatching { cardSplitService.applyTypecheckResult(job, false, reason) }
+            }
+            if (projectNotified) snapshotService.notifyChanged(job.projectId)
+            snapshotService.notifyJobsChanged()
+            finishCall(HttpStatus.OK, AdminCancelJobView(jobId = id.value, state = "CANCELLED"))
         }
     }
 }

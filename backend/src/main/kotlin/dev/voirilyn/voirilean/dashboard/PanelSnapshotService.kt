@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 data class RevisionEvent(
     val projectId: String?,
     val revision: String,
+    val eventType: String = "project_changed",
 )
 
 class PanelSnapshotService(
@@ -37,7 +38,17 @@ class PanelSnapshotService(
 
     fun notifyChanged(projectId: ProjectId? = null) {
         val rev = revisionSeq.incrementAndGet().toString()
-        _revisions.tryEmit(RevisionEvent(projectId = projectId?.value, revision = rev))
+        _revisions.tryEmit(RevisionEvent(projectId = projectId?.value, revision = rev, eventType = "project_changed"))
+    }
+
+    fun notifyJobsChanged() {
+        val rev = revisionSeq.incrementAndGet().toString()
+        _revisions.tryEmit(RevisionEvent(projectId = null, revision = rev, eventType = "jobs_changed"))
+    }
+
+    fun notifyWorkersChanged() {
+        val rev = revisionSeq.incrementAndGet().toString()
+        _revisions.tryEmit(RevisionEvent(projectId = null, revision = rev, eventType = "workers_changed"))
     }
 
     suspend fun listProjectSummaries(): List<ProjectSummary> {
@@ -51,7 +62,7 @@ class PanelSnapshotService(
             val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
             val activeCnt = activeSessionCounts[p.id] ?: 0
             val revSeq = p.headRevisionSeq
-            val readyCount = liveWorkers.count { p.runtimeLockSha256 in it.readyLocks }
+            val readyCount = liveWorkers.count { p.runtimeEnvHash in it.readyEnvs }
             ProjectSummary(
                 id = p.id,
                 slug = p.slug,
@@ -60,7 +71,7 @@ class PanelSnapshotService(
                 overviewPath = p.overviewPath,
                 status = p.status,
                 leanToolchain = p.leanToolchain,
-                runtimeLockSha256 = p.runtimeLockSha256,
+                runtimeEnvHash = p.runtimeEnvHash,
                 config = p.config,
                 genesisCardId = p.genesisCardId,
                 terminalCardId = p.terminalCardId,
@@ -231,7 +242,7 @@ class PanelSnapshotService(
                     status = ProjectStatus.INITIALIZING,
                     root = "projects",
                     leanToolchain = "lean4",
-                    runtimeLockSha256 = "",
+                    runtimeEnvHash = "",
                     head = "",
                     scope = "empty",
                 ),
@@ -337,8 +348,8 @@ class PanelSnapshotService(
             it.record.enabled && (Clock.System.now().epochSeconds - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
         }
         val warnings = mutableListOf<String>()
-        if (liveNodes.none { project.runtimeLockSha256 in it.readyLocks }) {
-            val prepCount = liveNodes.count { project.runtimeLockSha256 in it.preparingLocks }
+        if (liveNodes.none { project.runtimeEnvHash in it.readyEnvs }) {
+            val prepCount = liveNodes.count { project.runtimeEnvHash in it.preparingEnvs }
             if (prepCount > 0) {
                 warnings.add("有 $prepCount 个 Worker 正在下载/编译项目工具链 (${project.leanToolchain})")
             } else {
@@ -368,7 +379,7 @@ class PanelSnapshotService(
                 status = project.status,
                 root = "projects/${project.slug}",
                 leanToolchain = project.leanToolchain,
-                runtimeLockSha256 = project.runtimeLockSha256,
+                runtimeEnvHash = project.runtimeEnvHash,
                 head = headRev.id.value,
                 scope = project.id.value,
             ),

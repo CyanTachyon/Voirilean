@@ -3,165 +3,116 @@ package dev.voirilyn.voirilean.dashboard
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
-import dev.voirilyn.voirilean.source.SourceStore
 import kotlinx.datetime.Clock
 
 class OperationsService(
     private val projects: Projects,
     private val sessions: Sessions,
-    private val diagnostics: Diagnostics,
-    private val acceptances: Acceptances,
+    private val jobs: Jobs,
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
     private val cards: Cards,
-    private val revisions: Revisions,
     private val users: Users,
-    private val sourceStore: SourceStore,
 ) {
-    private fun calcMeasure(values: List<Double>): QueueMeasure {
-        if (values.isEmpty()) return QueueMeasure(0, null, null)
-        val sorted = values.sorted()
-        val mean = sorted.sum() / sorted.size
-        val idx = ((sorted.size - 1) * 0.90).toInt().coerceIn(0, sorted.lastIndex)
-        return QueueMeasure(sorted.size, mean, sorted[idx])
+    private fun mapJobState(job: JobRecord): String = when (job.state) {
+        JobState.QUEUED -> "queued"
+        JobState.DISPATCHING -> "launching"
+        JobState.RUNNING -> "running"
+        JobState.PASSED -> if (job.kind.isFormalAcceptance()) "integrated" else "passed"
+        JobState.FAILED -> "failed"
+        JobState.RESOURCE_FAILED -> "resource_failed"
+        JobState.CANCELLED -> "cancelled"
     }
 
-    private fun mapAccState(s: AcceptanceState): String = when (s) {
-        AcceptanceState.QUEUED -> "queued"
-        AcceptanceState.PREPARING -> "preparing"
-        AcceptanceState.DISPATCHING -> "launching"
-        AcceptanceState.RUNNING -> "running"
-        AcceptanceState.PUBLISHING -> "running"
-        AcceptanceState.PASSED -> "integrated"
-        AcceptanceState.FAILED -> "failed"
-        AcceptanceState.CONFLICT -> "conflict"
-        AcceptanceState.RESOURCE_FAILED -> "resource_failed"
-        AcceptanceState.CANCELLED -> "cancelled"
-        AcceptanceState.STALE -> "stale"
-    }
-
-    private fun mapDiagState(s: DiagnosticState): String = when (s) {
-        DiagnosticState.QUEUED -> "queued"
-        DiagnosticState.DISPATCHING -> "launching"
-        DiagnosticState.RUNNING -> "running"
-        DiagnosticState.PASSED -> "passed"
-        DiagnosticState.FAILED -> "failed"
-        DiagnosticState.RESOURCE_FAILED -> "resource_failed"
-        DiagnosticState.CANCELLED -> "cancelled"
-        DiagnosticState.STALE -> "stale"
-    }
-
-    private fun toAcceptanceQueueRows(
-        recs: List<AcceptanceRecord>,
+    private fun toQueueRows(
+        recs: List<JobRecord>,
         nodes: Map<WorkerNodeId, WorkerNodeRecord>,
         userMap: Map<UserId, UserRecord>,
-    ): List<QueueRow> = recs.mapIndexed { idx, a ->
+    ): List<QueueRow> = recs.mapIndexed { idx, j ->
         QueueRow(
-            id = a.id.value,
-            task = a.cardId.value,
-            projectId = a.projectId.value,
-            cardCode = a.cardId.cardCode(),
-            session = a.sessionId.value,
-            owner = userMap[a.userId]?.username,
-            state = mapAccState(a.state),
-            phase = a.phase.name.lowercase(),
+            id = j.id.value,
+            task = j.cardId.value,
+            projectId = j.projectId.value,
+            cardCode = j.cardId.cardCode(),
+            session = j.sessionId.value,
+            owner = userMap[j.userId]?.username,
+            state = mapJobState(j),
+            phase = j.phase.name.lowercase(),
             sequence = idx.toLong(),
-            enter = a.createdAt.epochSeconds,
-            submitted = a.createdAt.epochSeconds,
-            start = a.startedAt?.epochSeconds,
-            end = a.finishedAt?.epochSeconds,
-            node = a.workerNodeId?.let { nodes[it]?.nodeName },
-            nodeId = a.workerNodeId?.let { wid ->
-                val rec = nodes[wid]
-                if (rec?.isBuiltinCentral == true) "central" else wid.value
-            },
-            slot = a.slotIndex,
-            path = null,
-            commit = a.publishedRevisionId?.value,
-            exit = a.exitCode,
-            source = a.candidateTreeHash.take(12),
+            enter = j.createdAt.epochSeconds,
+            submitted = j.createdAt.epochSeconds,
+            start = j.startedAt?.epochSeconds,
+            end = j.finishedAt?.epochSeconds,
+            node = j.workerNodeId?.let { nodes[it]?.nodeName },
+            nodeId = j.workerNodeId?.value,
+            slot = j.slotIndex,
+            path = j.targetPaths.firstOrNull(),
+            commit = j.publishedRevisionId?.value,
+            exit = j.exitCode,
+            source = "Attempt #${j.attempt}",
         )
     }
 
-    private fun toDiagnosticQueueRows(
-        recs: List<DiagnosticRecord>,
-        nodes: Map<WorkerNodeId, WorkerNodeRecord>,
-        userMap: Map<UserId, UserRecord>,
-    ): List<QueueRow> = recs.mapIndexed { idx, d ->
-        QueueRow(
-            id = d.id.value,
-            task = d.cardId.value,
-            projectId = d.projectId.value,
-            cardCode = d.cardId.cardCode(),
-            session = d.sessionId.value,
-            owner = userMap[d.userId]?.username,
-            state = mapDiagState(d.state),
-            phase = d.phase.name.lowercase(),
-            sequence = idx.toLong(),
-            enter = d.createdAt.epochSeconds,
-            submitted = d.createdAt.epochSeconds,
-            start = d.startedAt?.epochSeconds,
-            end = d.finishedAt?.epochSeconds,
-            node = d.workerNodeId?.let { nodes[it]?.nodeName },
-            nodeId = d.workerNodeId?.let { wid ->
-                val rec = nodes[wid]
-                if (rec?.isBuiltinCentral == true) "central" else wid.value
-            },
-            slot = d.slotIndex,
-            path = d.targetPath,
-            commit = null,
-            exit = d.exitCode,
-            source = d.sourceTreeHash.take(12),
-        )
-    }
+    private fun toQueueWindowStats(row: JobWindowStatsRow): QueueWindowStats = QueueWindowStats(
+        total = row.total,
+        success = row.passed,
+        wait = QueueMeasure(row.waitCount, row.waitMeanSec, row.waitP90Sec),
+        run = QueueMeasure(row.runCount, row.runMeanSec, row.runP90Sec),
+    )
 
     suspend fun getOperationsSnapshot(): OperationsSnapshot {
         val nowInstant = Clock.System.now()
         val now = nowInstant.toString()
         val nowSec = nowInstant.epochSeconds
-        val recentDiags = diagnostics.listActiveAndRecent(200)
-        val activeAccs = acceptances.listActiveAndRecent(200)
+        val activeJobs = jobs.listActiveJobs()
+        val recentJobs = jobs.listRecentFinished(100)
         val allSessions = sessions.listActive()
         val activeClaims = sessions.listActiveWithDetails()
         val nodes = workerNodes.listAll().associateBy { it.id }
-        val userIds = (activeAccs.map { it.userId } + recentDiags.map { it.userId } + allSessions.map { it.userId }).distinct()
+        val userIds = (activeJobs.map { it.userId } + recentJobs.map { it.userId } + allSessions.map { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
+        val cardMap = cards.listAll().associateBy { it.id }
 
-        fun monitorNodeIdOf(wid: WorkerNodeId?): String? {
-            val rec = wid?.let { nodes[it] } ?: return wid?.value
-            return if (rec.isBuiltinCentral) "central" else rec.id.value
-        }
+        val activeFormal = activeJobs.filter { it.kind.isFormalAcceptance() }
+        val activeOrd = activeJobs.filterNot { it.kind.isFormalAcceptance() }
+        val recentFormal = recentJobs.filter { it.kind.isFormalAcceptance() }.take(50)
+        val recentOrd = recentJobs.filterNot { it.kind.isFormalAcceptance() }.take(50)
 
-        val jobs = recentDiags.take(100).map { d ->
+        val opJobs = (activeJobs + recentJobs).take(100).map { j ->
             OperationsJob(
-                id = d.id.value,
-                session = d.sessionId.value,
-                task = d.cardId.value,
-                kind = d.kind.name.lowercase(),
-                path = d.targetPath,
-                state = d.state.name.lowercase(),
-                phase = d.phase.name.lowercase(),
-                node = monitorNodeIdOf(d.workerNodeId),
-                slot = d.slotIndex,
-                attempt = d.attempt - 1,
-                next_action = d.failureReason ?: d.phase.name.lowercase(),
-                source_key = d.sourceTreeHash.take(12),
-                exit_code = d.exitCode,
-                submitted_at = d.createdAt.toString(),
-                started_at = d.startedAt?.toString(),
-                finished_at = d.finishedAt?.toString(),
+                id = j.id.value,
+                session = j.sessionId.value,
+                task = j.cardId.value,
+                kind = j.kind.name.lowercase(),
+                path = j.targetPaths.firstOrNull(),
+                state = j.state.name.lowercase(),
+                phase = j.phase.name.lowercase(),
+                node = j.workerNodeId?.value,
+                slot = j.slotIndex,
+                attempt = j.attempt,
+                next_action = j.failureReason ?: j.phase.name.lowercase(),
+                source_key = "Attempt #${j.attempt}",
+                exit_code = j.exitCode,
+                submitted_at = j.createdAt.toString(),
+                started_at = j.startedAt?.toString(),
+                finished_at = j.finishedAt?.toString(),
                 worker = OperationsJobWorker(
-                    reason = d.failureReason,
-                    build_seed = if (d.buildSeedUsed) "warm" else null,
+                    reason = j.failureReason,
+                    build_seed = if (j.buildSeedUsed) "warm" else null,
                 ),
             )
         }
 
+        val activeAccBySession = activeFormal.associateBy { it.sessionId }
         val opSessions = allSessions.map { s ->
-            val acc = activeAccs.firstOrNull { it.sessionId == s.id }
+            val acc = activeAccBySession[s.id]
+            val card = cardMap[s.cardId]
+            val owner = userMap[s.userId]
             OperationsSession(
                 id = s.id.value,
                 task = s.cardId.value,
+                title = card?.title,
+                author = owner?.displayName ?: owner?.username,
                 state = s.state.name.lowercase(),
                 phase = acc?.phase?.name?.lowercase() ?: "editing",
                 phase_label = acc?.phase?.name ?: s.state.name,
@@ -179,27 +130,16 @@ class OperationsService(
         val opNodes = nodes.values.map { n ->
             val live = liveNodes.firstOrNull { it.record.id == n.id }
             OperationsNode(
-                id = if (n.isBuiltinCentral) "central" else n.id.value,
+                id = n.id.value,
                 active_jobs = live?.runningJobIds?.toList() ?: emptyList(),
             )
         }
 
-        val accRows = toAcceptanceQueueRows(activeAccs, nodes, userMap)
-        val diagRows = toDiagnosticQueueRows(recentDiags, nodes, userMap)
-        val formalActiveStates = setOf("queued", "preparing", "launching", "running")
-        val ordActiveStates = setOf("queued", "launching", "running")
-        val formalActive = accRows.filter { it.state in formalActiveStates }
-        val formalRecent = accRows.filter { it.state !in formalActiveStates }.take(50)
-        val ordActive = diagRows.filter { it.state in ordActiveStates }
-        val ordRecent = diagRows.filter { it.state !in ordActiveStates }.take(50)
-
-        val queuedCount = activeAccs.count { it.state == AcceptanceState.QUEUED }
-        val runningCount = activeAccs.count { it.state == AcceptanceState.RUNNING || it.state == AcceptanceState.DISPATCHING }
+        val queuedCount = activeFormal.count { it.state == JobState.QUEUED }
+        val runningCount = activeFormal.count { it.state == JobState.RUNNING || it.state == JobState.DISPATCHING }
         val warnings = mutableListOf<String>()
-        val diagWorkers = liveNodes.count { it.enabled && it.allowDiagnostic }
-        val accWorkers = liveNodes.count { it.enabled && it.allowAcceptance }
-        if (diagWorkers == 0) warnings.add("当前无在线诊断 Worker (allowDiagnostic=true)")
-        if (accWorkers == 0) warnings.add("当前无在线正式验收 Worker (allowAcceptance=true)")
+        if (liveNodes.none { it.enabled && it.allowDiagnostic }) warnings.add("当前无在线诊断 Worker (allowDiagnostic=true)")
+        if (liveNodes.none { it.enabled && it.allowAcceptance }) warnings.add("当前无在线正式验收 Worker (allowAcceptance=true)")
 
         return OperationsSnapshot(
             revision = now,
@@ -211,21 +151,21 @@ class OperationsService(
                 helper_slots = totalSlots,
             ),
             counts = mapOf(
-                "queued" to recentDiags.count { it.state == DiagnosticState.QUEUED },
-                "running" to recentDiags.count { it.state == DiagnosticState.RUNNING },
-                "passed" to recentDiags.count { it.state == DiagnosticState.PASSED },
-                "failed" to recentDiags.count { it.state == DiagnosticState.FAILED },
+                "queued" to activeOrd.count { it.state == JobState.QUEUED },
+                "running" to activeOrd.count { it.state == JobState.RUNNING || it.state == JobState.DISPATCHING },
+                "passed" to recentOrd.count { it.state == JobState.PASSED },
+                "failed" to recentOrd.count { it.state == JobState.FAILED },
             ),
             finish_queue = queuedCount + runningCount,
-            jobs = jobs.take(100),
+            jobs = opJobs,
             sessions = opSessions,
             finish_counts = FinishCounts(queued = queuedCount, running = runningCount, attention = 0),
             nodes = opNodes,
             warnings = warnings,
-            formal_active = formalActive,
-            formal_recent = formalRecent,
-            ordinary_active = ordActive,
-            ordinary_recent = ordRecent,
+            formal_active = toQueueRows(activeFormal, nodes, userMap),
+            formal_recent = toQueueRows(recentFormal, nodes, userMap),
+            ordinary_active = toQueueRows(activeOrd, nodes, userMap),
+            ordinary_recent = toQueueRows(recentOrd, nodes, userMap),
             claims = activeClaims,
         )
     }
@@ -321,23 +261,23 @@ class OperationsService(
 
     suspend fun getQueueObservations(): QueueView {
         val nowSec = Clock.System.now().epochSeconds
-        val recentAccs = acceptances.listActiveAndRecent(200)
-        val recentDiags = diagnostics.listActiveAndRecent(300)
+        val activeJobs = jobs.listActiveJobs()
+        val recentJobs = jobs.listRecentFinished(100)
         val nodes = workerNodes.listAll().associateBy { it.id }
-        val userIds = (recentAccs.map { it.userId } + recentDiags.map { it.userId }).distinct()
+        val userIds = (activeJobs.map { it.userId } + recentJobs.map { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
 
-        val accRows = toAcceptanceQueueRows(recentAccs, nodes, userMap)
-        val diagRows = toDiagnosticQueueRows(recentDiags, nodes, userMap)
+        val formalActive = toQueueRows(activeJobs.filter { it.kind.isFormalAcceptance() }, nodes, userMap)
+        val formalRecent = toQueueRows(recentJobs.filter { it.kind.isFormalAcceptance() }.take(50), nodes, userMap)
+        val ordActive = toQueueRows(activeJobs.filterNot { it.kind.isFormalAcceptance() }, nodes, userMap)
+        val ordRecent = toQueueRows(recentJobs.filterNot { it.kind.isFormalAcceptance() }.take(50), nodes, userMap)
 
-        val formalActiveStates = setOf("queued", "preparing", "launching", "running")
-        val formalActive = accRows.filter { it.state in formalActiveStates }
-        val formalRecent = accRows.filter { it.state !in formalActiveStates }.take(50)
-        val ordActive = diagRows.filter { it.state in setOf("queued", "launching", "running") }
-        val ordRecent = diagRows.filter { it.state !in setOf("queued", "launching", "running") }.take(50)
-
-        val formalWindows = acceptances.queryWindowStats(listOf(1, 24, 168))
-        val ordWindows = diagnostics.queryWindowStats(listOf(1, 24, 168))
+        val formalWindows = listOf(1, 24, 168).associate { h ->
+            h.toString() to toQueueWindowStats(jobs.queryWindowMetrics(h, acceptanceOnly = true))
+        }
+        val ordWindows = listOf(1, 24, 168).associate { h ->
+            h.toString() to toQueueWindowStats(jobs.queryWindowMetrics(h, acceptanceOnly = false))
+        }
 
         return QueueView(
             at = nowSec,
@@ -349,138 +289,43 @@ class OperationsService(
 
     suspend fun getQueuePerformance(): PerformanceReport {
         val nowSec = Clock.System.now().epochSeconds
-        val recentAccs = acceptances.listActiveAndRecent(500).filter { it.finishedAt != null }
-        val recentDiags = diagnostics.listActiveAndRecent(500).filter { it.finishedAt != null }
-        val nodes = workerNodes.listAll().associateBy { it.id }
-        val userIds = (recentAccs.map { it.userId } + recentDiags.map { it.userId }).distinct()
-        val userMap = users.findByIds(userIds)
-
         val windows = listOf("1", "24", "168").associateWith { h ->
-            val cutoff = nowSec - h.toLong() * 3600L
-
-            // Formal batch — real measured phase durations only (no fake percentage split)
-            val fList = recentAccs.filter { (it.finishedAt?.epochSeconds ?: 0L) >= cutoff }
-            val fJobs = linkedMapOf<String, PerfJob>()
-            val stageLists = mapOf(
-                "prepare" to mutableListOf<Double>(),
-                "build" to mutableListOf<Double>(),
-                "audit" to mutableListOf<Double>(),
-                "finish" to mutableListOf<Double>(),
+            val hours = h.toInt()
+            val fRow = jobs.queryWindowMetrics(hours, acceptanceOnly = true)
+            val oRow = jobs.queryWindowMetrics(hours, acceptanceOnly = false)
+            val nodeRows = jobs.queryNodeThroughput(hours)
+            val nodes = workerNodes.listAll().associateBy { it.id }
+            PerfPeriod(
+                formal = PerfFormalBatch(
+                    seen = fRow.total,
+                    expected = fRow.total,
+                    complete = fRow.passed,
+                    stages = mapOf(
+                        "prepare" to QueueMeasure(fRow.runCount, fRow.prepareMeanSec, null),
+                        "build" to QueueMeasure(fRow.runCount, fRow.buildMeanSec, null),
+                        "audit" to QueueMeasure(fRow.runCount, fRow.auditMeanSec, null),
+                    ),
+                    rank = emptyMap(),
+                    jobs = emptyMap(),
+                ),
+                ordinary = PerfOrdinaryBatch(
+                    seen = oRow.total,
+                    expected = oRow.total,
+                    rank = emptyMap(),
+                    jobs = emptyMap(),
+                    nodes = nodeRows.filterNot { it.kind.isFormalAcceptance() }.map { nr ->
+                        PerfNodeStats(
+                            name = nr.workerNodeId?.let { nodes[it]?.nodeName } ?: "unassigned",
+                            total = nr.total,
+                            failed = (nr.total - nr.passed).coerceAtLeast(0),
+                            retried = 0,
+                            wait = QueueMeasure(0, null, null),
+                            run = QueueMeasure(nr.total, nr.avgDurationSec, nr.p90DurationSec),
+                        )
+                    },
+                ),
             )
-            var fComplete = 0
-            for (a in fList) {
-                val endSec = a.finishedAt?.epochSeconds ?: continue
-                val enterMs = a.createdAt.toEpochMilliseconds()
-                val startMs = a.startedAt?.toEpochMilliseconds() ?: enterMs
-                val endMs = a.finishedAt.toEpochMilliseconds()
-                val waitSec = ((startMs - enterMs).coerceAtLeast(0L)) / 1000.0
-                val runSec = ((endMs - startMs).coerceAtLeast(0L)) / 1000.0
-                val totalSec = waitSec + runSec
-                val values = linkedMapOf("total" to totalSec, "wait" to waitSec, "run" to runSec)
-                var trace = "partial"
-                if (a.prepareMs != null && a.buildMs != null) {
-                    val prep = a.prepareMs.coerceAtLeast(0L) / 1000.0
-                    val build = a.buildMs.coerceAtLeast(0L) / 1000.0
-                    val audit = (a.auditMs ?: 0L).coerceAtLeast(0L) / 1000.0
-                    val finish = (runSec - prep - build - audit).coerceAtLeast(0.0)
-                    values["prepare"] = prep
-                    values["build"] = build
-                    values["audit"] = audit
-                    values["finish"] = finish
-                    stageLists["prepare"]!!.add(prep)
-                    stageLists["build"]!!.add(build)
-                    if (a.auditMs != null) stageLists["audit"]!!.add(audit)
-                    stageLists["finish"]!!.add(finish)
-                    trace = "complete"
-                    fComplete++
-                }
-                val st = when (a.state) {
-                    AcceptanceState.PASSED -> "integrated"
-                    else -> a.state.name.lowercase()
-                }
-                fJobs[a.id.value] = PerfJob(
-                    id = a.id.value,
-                    task = a.cardId.value,
-                    state = st,
-                    node = a.workerNodeId?.let { nodes[it]?.nodeName },
-                    owner = userMap[a.userId]?.username,
-                    end = endSec,
-                    retried = a.attempt > 1,
-                    values = values,
-                    trace = trace,
-                )
-            }
-            val formalFields = listOf("total", "wait", "run", "prepare", "build", "audit", "finish")
-            val fRank = formalFields.associateWith { field ->
-                fJobs.values
-                    .filter { it.values[field] != null }
-                    .sortedByDescending { it.values[field] ?: 0.0 }
-                    .take(12)
-                    .map { it.id }
-            }
-            val formalBatch = PerfFormalBatch(
-                seen = fList.size,
-                expected = fList.size,
-                complete = fComplete,
-                stages = stageLists.mapValues { calcMeasure(it.value) },
-                rank = fRank,
-                jobs = fJobs,
-            )
-
-            // Ordinary batch
-            val oList = recentDiags.filter { (it.finishedAt?.epochSeconds ?: 0L) >= cutoff }
-            val oJobs = linkedMapOf<String, PerfJob>()
-            for (d in oList) {
-                val endSec = d.finishedAt?.epochSeconds ?: continue
-                val enterMs = d.createdAt.toEpochMilliseconds()
-                val startMs = d.startedAt?.toEpochMilliseconds() ?: enterMs
-                val endMs = d.finishedAt.toEpochMilliseconds()
-                val waitSec = ((startMs - enterMs).coerceAtLeast(0L)) / 1000.0
-                val runSec = ((d.durationMs ?: (endMs - startMs)).coerceAtLeast(0L)) / 1000.0
-                oJobs[d.id.value] = PerfJob(
-                    id = d.id.value,
-                    task = d.cardId.value,
-                    state = d.state.name.lowercase(),
-                    node = d.workerNodeId?.let { nodes[it]?.nodeName },
-                    owner = userMap[d.userId]?.username,
-                    path = d.targetPath,
-                    end = endSec,
-                    retried = d.attempt > 1,
-                    values = mapOf("total" to (waitSec + runSec), "wait" to waitSec, "run" to runSec),
-                )
-            }
-            val oRank = listOf("total", "wait", "run").associateWith { field ->
-                oJobs.values
-                    .filter { it.values[field] != null }
-                    .sortedByDescending { it.values[field] ?: 0.0 }
-                    .take(12)
-                    .map { it.id }
-            }
-            val nodeStats = oJobs.values
-                .groupBy { it.node ?: "central" }
-                .entries
-                .sortedBy { it.key }
-                .map { (name, rows) ->
-                    PerfNodeStats(
-                        name = name,
-                        total = rows.size,
-                        failed = rows.count { it.state == "failed" || it.state == "resource_failed" },
-                        retried = rows.count { it.retried },
-                        wait = calcMeasure(rows.mapNotNull { it.values["wait"] }),
-                        run = calcMeasure(rows.mapNotNull { it.values["run"] }),
-                    )
-                }
-            val ordBatch = PerfOrdinaryBatch(
-                seen = oList.size,
-                expected = oList.size,
-                rank = oRank,
-                jobs = oJobs,
-                nodes = nodeStats,
-            )
-
-            PerfPeriod(formalBatch, ordBatch)
         }
-
         return PerformanceReport(version = 1, at = nowSec, windows = windows)
     }
 }

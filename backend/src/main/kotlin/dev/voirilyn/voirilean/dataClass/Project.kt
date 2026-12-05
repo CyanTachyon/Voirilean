@@ -20,7 +20,6 @@ data class ProjectPolicyConfig(
     val requireTerminalApproval: Boolean = true,
     val autoRollbackGenesis: Boolean = false,
     val requireCardNotes: Boolean = true,
-    val autoGenerateImports: Boolean = true,
     val allowSorryPaths: List<String> = emptyList(),
 )
 
@@ -32,7 +31,7 @@ data class ProjectRecord(
     val overviewPath: String,
     val status: ProjectStatus,
     val leanToolchain: String,
-    val runtimeLockSha256: String,
+    val runtimeEnvHash: String,
     val config: ProjectPolicyConfig,
     val genesisCardId: CardId?,
     val terminalCardId: CardId?,
@@ -54,7 +53,7 @@ data class ProjectSummary(
     val overviewPath: String,
     val status: ProjectStatus,
     val leanToolchain: String,
-    val runtimeLockSha256: String,
+    val runtimeEnvHash: String,
     val config: ProjectPolicyConfig,
     val genesisCardId: CardId? = null,
     val terminalCardId: CardId? = null,
@@ -131,7 +130,6 @@ data class UpdateProjectConfigRequest(
     val requireTerminalApproval: Boolean? = null,
     val autoRollbackGenesis: Boolean? = null,
     val requireCardNotes: Boolean? = null,
-    val autoGenerateImports: Boolean? = null,
     val allowSorryPaths: List<String>? = null,
 )
 

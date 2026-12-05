@@ -21,7 +21,7 @@ data class RevisionRecord(
     val parentId: RevisionId?,
     val cardId: CardId?,
     val sessionId: SessionId?,
-    val acceptanceId: AcceptanceId?,
+    val jobId: JobId?,
     val authorUserId: UserId?,
     val leanChanged: Boolean,
     val files: Map<String, FileEntry>,

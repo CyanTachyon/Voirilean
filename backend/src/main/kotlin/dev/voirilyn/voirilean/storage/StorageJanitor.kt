@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.storage
 
+import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Revisions
 import dev.voirilyn.voirilean.database.SessionFiles
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -15,6 +16,7 @@ import kotlin.time.Duration.Companion.minutes
 class StorageJanitor(
     private val revisions: Revisions,
     private val sessionFiles: SessionFiles,
+    private val jobs: Jobs,
     private val sourceStore: SourceStore,
 ) {
     private val logger = VoirileanLogger.getLogger<StorageJanitor>()
@@ -44,6 +46,7 @@ class StorageJanitor(
         val referenced = hashSetOf<String>()
         referenced.addAll(revisions.listAllReferencedBlobs())
         referenced.addAll(sessionFiles.listAllReferencedBlobs())
+        referenced.addAll(jobs.listReferencedBlobsForActive())
         val cutoffMs = System.currentTimeMillis() - 60 * 60 * 1000L // protect recently written blobs
         var removed = 0
         objectsDir.walkTopDown().filter { it.isFile }.forEach { f ->

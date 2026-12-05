@@ -91,7 +91,7 @@ object CardGraphValidator {
         val project = ProjectRecord(
             id = pid, slug = projectSlug, title = projectSlug, goal = "Goal",
             overviewPath = "OVERVIEW.md", status = ProjectStatus.ACTIVE,
-            leanToolchain = "leanprover/lean4:v4.16.0", runtimeLockSha256 = "0".repeat(64),
+            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
             terminalCardId = CardId.of(pid, parentCode), headRevisionId = null, headRevisionSeq = 1L,
             headLeanRevisionSeq = 1L, stateVersion = 1L, createdByUserId = null,
@@ -126,7 +126,7 @@ object CardGraphValidator {
         val project = ProjectRecord(
             id = pid, slug = projectSlug, title = projectSlug, goal = "Goal",
             overviewPath = "OVERVIEW.md", status = ProjectStatus.ACTIVE,
-            leanToolchain = "leanprover/lean4:v4.16.0", runtimeLockSha256 = "0".repeat(64),
+            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
             terminalCardId = null, headRevisionId = null, headRevisionSeq = 1L,
             headLeanRevisionSeq = 1L, stateVersion = 1L, createdByUserId = null,

@@ -33,8 +33,6 @@ sealed interface WorkerFrame {
         val diskUsedBytes: Long,
         val diskFreeBytes: Long,
         val diskTotalBytes: Long,
-        val rxBytesPerSec: Double,
-        val txBytesPerSec: Double,
     )
 
     @Serializable
@@ -45,10 +43,10 @@ sealed interface WorkerFrame {
         val machineId: String,
         val nodeName: String,
         val hostname: String,
-        val readyLocks: List<String> = emptyList(),
-        val preparingLocks: List<String> = emptyList(),
-        val failedLocks: Map<String, String> = emptyMap(),
-        val lockVersions: Map<String, String> = emptyMap(),
+        val readyEnvs: List<String> = emptyList(),
+        val preparingEnvs: List<String> = emptyList(),
+        val failedEnvs: Map<String, String> = emptyMap(),
+        val envVersions: Map<String, String> = emptyMap(),
         val sandboxed: Boolean,
         val hardware: HardwareProfile,
         val runningJobs: List<RunningJobBrief> = emptyList(),
@@ -59,7 +57,7 @@ sealed interface WorkerFrame {
     data class CentralWelcome(
         override val ts: Instant,
         val nodeId: String,
-        val requiredLocks: List<RuntimeSourceSpec> = emptyList(),
+        val requiredEnvs: List<RuntimeSourceSpec> = emptyList(),
         val enabled: Boolean,
         val configuredSlots: Int,
         val allowDiagnostic: Boolean,
@@ -86,10 +84,10 @@ sealed interface WorkerFrame {
         val busySlots: List<Int>,
         val freeSlots: List<Int>,
         val runningJobIds: List<String>,
-        val readyLocks: List<String> = emptyList(),
-        val preparingLocks: List<String> = emptyList(),
-        val failedLocks: Map<String, String> = emptyMap(),
-        val lockVersions: Map<String, String> = emptyMap(),
+        val readyEnvs: List<String> = emptyList(),
+        val preparingEnvs: List<String> = emptyList(),
+        val failedEnvs: Map<String, String> = emptyMap(),
+        val envVersions: Map<String, String> = emptyMap(),
     ) : WorkerFrame
 
     @Serializable
@@ -103,7 +101,7 @@ sealed interface WorkerFrame {
     @SerialName("worker.runtime_progress")
     data class WorkerRuntimeProgress(
         override val ts: Instant,
-        val runtimeLockSha256: String,
+        val runtimeEnvHash: String,
         val leanToolchain: String,
         val stage: String,
         val message: String,
@@ -113,7 +111,7 @@ sealed interface WorkerFrame {
     @SerialName("worker.runtime_ready")
     data class WorkerRuntimeReady(
         override val ts: Instant,
-        val runtimeLockSha256: String,
+        val runtimeEnvHash: String,
         val leanToolchain: String,
     ) : WorkerFrame
 
@@ -121,7 +119,7 @@ sealed interface WorkerFrame {
     @SerialName("worker.runtime_failed")
     data class WorkerRuntimeFailed(
         override val ts: Instant,
-        val runtimeLockSha256: String,
+        val runtimeEnvHash: String,
         val leanToolchain: String,
         val reason: String,
     ) : WorkerFrame
@@ -131,14 +129,12 @@ sealed interface WorkerFrame {
     data class CentralJobAssign(
         override val ts: Instant,
         val jobId: String,
-        val category: JobCategory,
-        val kind: String,
+        val attempt: Int,
+        val kind: JobKind,
         val projectId: ProjectId,
-        val targetPath: String? = null,
-        val checkTargetOnly: Boolean = false,
+        val targetPaths: List<String> = emptyList(),
         val allowSorryPaths: List<String> = emptyList(),
-        val sourceTreeHash: String,
-        val runtimeLockSha256: String,
+        val runtimeEnvHash: String,
         val leanToolchain: String,
         val allowedAxioms: List<String>,
         val forbiddenTokens: List<String>,
@@ -189,11 +185,11 @@ sealed interface WorkerFrame {
     data class WorkerJobResult(
         override val ts: Instant,
         val jobId: String,
-        val category: JobCategory,
+        val attempt: Int,
+        val kind: JobKind,
         val state: String,
         val exitCode: Int?,
-        val sourceTreeHash: String,
-        val runtimeLockSha256: String?,
+        val runtimeEnvHash: String?,
         val auditPassed: Boolean,
         val auditedDeclarations: Int,
         val buildSeedUsed: Boolean,
@@ -225,17 +221,11 @@ sealed interface WorkerFrame {
 
 @Serializable
 data class RuntimeSourceSpec(
-    val runtimeLockSha256: String,
+    val runtimeEnvHash: String,
     val leanToolchain: String,
     val lakefileToml: String,
     val lakeManifestJson: String? = null,
 )
-
-@Serializable
-enum class JobCategory {
-    DIAGNOSTIC,
-    ACCEPTANCE,
-}
 
 object BlobBinaryCodec {
     private val MAGIC = byteArrayOf('V'.code.toByte(), 'L'.code.toByte(), 'B'.code.toByte(), 'L'.code.toByte())

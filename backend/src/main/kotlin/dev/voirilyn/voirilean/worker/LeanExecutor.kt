@@ -56,8 +56,8 @@ class LeanExecutor(
                 dst.writeBytes(blobCache.readBlob(entry.sha256))
             }
 
-            // 2. Link/copy isolated Lake packages for this project's runtimeLockSha256
-            toolchainManager.linkOrCopyPackages(assign.runtimeLockSha256, workDir)
+            // 2. Link/copy isolated Lake packages for this project's runtimeEnvHash
+            toolchainManager.linkOrCopyPackages(assign.runtimeEnvHash, workDir)
 
             // 3. Lexical source checks (Targets are never exempt from sorry/axiom checks)
             onPhaseAndLog(JobPhase.SOURCE_CHECK, "[Voirilean] Running source checks (project=${assign.projectId})...\n")
@@ -78,56 +78,36 @@ class LeanExecutor(
                 )
             }
 
-            if (assign.kind == "SOURCE") {
-                onPhaseAndLog(JobPhase.FINISHED, "[Voirilean] Source checks passed.\n")
-                return ExecutionOutcome(
-                    state = "PASSED",
-                    exitCode = 0,
-                    auditPassed = true,
-                    auditedDeclarations = 0,
-                    buildSeedUsed = false,
-                    oomKilled = false,
-                    retryable = false,
-                    durationMs = System.currentTimeMillis() - startMs,
-                    reason = null,
-                )
-            }
-
             // 4. Restore warm build seed
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Checking warm build seed...\n")
-            val compatKey = buildSeedCache.compatibilityKey(assign.manifest, assign.runtimeLockSha256)
+            val compatKey = buildSeedCache.compatibilityKey(assign.manifest, assign.runtimeEnvHash)
             val inputs = assign.manifest.mapValues { it.value.sha256 }
             val seeded = buildSeedCache.restoreSeed(
                 workDir = workDir,
-                verifiedOnly = assign.category == JobCategory.ACCEPTANCE,
+                verifiedOnly = assign.kind == JobKind.ACCEPTANCE,
                 compatKey = compatKey,
                 inputs = inputs,
             )
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seeded\n")
 
             // 5. Resolve runtime executables from ToolchainManager
-            val execs = toolchainManager.resolveExecutables(assign.runtimeLockSha256, assign.leanToolchain)
+            val execs = toolchainManager.resolveExecutables(assign.runtimeEnvHash, assign.leanToolchain)
             val lakeExe = execs.lakeExe
             val leanExe = execs.leanExe
 
             val commands = mutableListOf<Pair<JobPhase, List<String>>>()
             when (assign.kind) {
-                "LEAN" -> {
-                    val target = assign.targetPath ?: error("Missing targetPath for LEAN job")
+                JobKind.LEAN -> {
+                    val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
                     commands.add(JobPhase.COMPILING to listOf(lakeExe, "lean", target, "--", "-j${budget.threads}"))
                 }
-                "SPLIT_TYPECHECK" -> {
+                JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK -> {
                     commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
-                    val targets = assign.targetPath
-                        ?.split(',')
-                        ?.map { it.trim() }
-                        ?.filter { it.isNotBlank() }
-                        .orEmpty()
-                    for (tp in targets) {
+                    for (tp in assign.targetPaths) {
                         commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", tp))
                     }
                 }
-                "CHECK", "ACCEPTANCE_FULL" -> {
+                JobKind.CHECK, JobKind.ACCEPTANCE -> {
                     commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
                     val targetFiles = assign.manifest.keys
                         .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") && File(workDir, it).isFile }
@@ -135,8 +115,8 @@ class LeanExecutor(
                     val targetMods = targetFiles.map { LeanImportsGenerator.toLeanModuleName("Targets", it, "src/Targets/") }
                     if (targetMods.isNotEmpty()) {
                         commands.add(JobPhase.COMPILING to (listOf(lakeExe, "build") + targetMods))
-                    } else if (!assign.targetPath.isNullOrBlank() && File(workDir, assign.targetPath).isFile) {
-                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", assign.targetPath))
+                    } else if (assign.targetPaths.isNotEmpty() && File(workDir, assign.targetPaths.first()).isFile) {
+                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", assign.targetPaths.first()))
                     }
                     val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
                     if (!File(workDir, auditPath).isFile) {
@@ -155,7 +135,6 @@ class LeanExecutor(
                     }
                     commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", auditPath))
                 }
-                else -> error("Unsupported job kind: ${assign.kind}")
             }
 
             val commandsStartMs = System.currentTimeMillis()
@@ -318,9 +297,9 @@ class LeanExecutor(
                 )
             }
 
-            var auditPassed = assign.kind == "LEAN" || assign.kind == "SPLIT_TYPECHECK"
+            var auditPassed = assign.kind == JobKind.LEAN || assign.kind.isTypecheck()
             var declCount = 0
-            if (assign.kind != "LEAN" && assign.kind != "SPLIT_TYPECHECK") {
+            if (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) {
                 val match = auditRegex.find(auditOutput.toString())
                 if (match != null) {
                     declCount = match.groupValues[1].toIntOrNull() ?: 0
@@ -328,11 +307,11 @@ class LeanExecutor(
                 }
             }
 
-            val finalPassed = lastExit == 0 && (assign.category != JobCategory.ACCEPTANCE || auditPassed)
-            if (finalPassed && assign.kind != "SPLIT_TYPECHECK") {
+            val finalPassed = lastExit == 0 && (assign.kind != JobKind.ACCEPTANCE || auditPassed)
+            if (finalPassed && !assign.kind.isTypecheck()) {
                 buildSeedCache.saveSeed(
                     workDir = workDir,
-                    verified = assign.category == JobCategory.ACCEPTANCE,
+                    verified = assign.kind == JobKind.ACCEPTANCE,
                     compatKey = compatKey,
                     inputs = inputs,
                 )

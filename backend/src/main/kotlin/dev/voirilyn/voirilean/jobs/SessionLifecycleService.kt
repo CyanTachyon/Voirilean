@@ -20,8 +20,7 @@ class SessionLifecycleService(
     private val cardFeedbacks: CardFeedbacks,
     private val users: Users,
     private val sessions: Sessions,
-    private val diagnostics: Diagnostics,
-    private val acceptances: Acceptances,
+    private val jobs: Jobs,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
     private val splitRollbackService: SplitRollbackService,
@@ -56,8 +55,7 @@ class SessionLifecycleService(
                 val fresh = sessions.findById(sess.id) ?: return@tx null
                 if (fresh.state !in setOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED)) return@tx null
                 if (fresh.expiresAt >= Clock.System.now()) return@tx null
-                if (acceptances.listActiveBySession(fresh.id).isNotEmpty()) return@tx null
-                if (diagnostics.listActiveBySession(fresh.id).isNotEmpty()) return@tx null
+                if (jobs.listActiveBySession(fresh.id).isNotEmpty()) return@tx null
 
                 logger.info("Session ${fresh.id} (card=${fresh.cardId}) timed out; clearing virtual overlay")
                 cancelInFlightJobs(fresh.id, "Session timed out")
@@ -83,24 +81,14 @@ class SessionLifecycleService(
 
     private suspend fun cancelInFlightJobs(sessionId: SessionId, reason: String): Int {
         var count = 0
-        for (diag in diagnostics.listActiveBySession(sessionId)) {
-            diagnostics.markFinished(
-                id = diag.id,
-                state = DiagnosticState.CANCELLED,
+        for (j in jobs.listActiveBySession(sessionId)) {
+            jobs.markFinished(
+                id = j.id,
+                state = JobState.CANCELLED,
                 exitCode = null,
                 failureReason = reason,
-                buildSeedUsed = diag.buildSeedUsed,
-                durationMs = null,
-                logExcerpt = diag.logExcerpt,
-            )
-            count++
-        }
-        for (acc in acceptances.listActiveBySession(sessionId)) {
-            acceptances.markFinished(
-                id = acc.id,
-                state = AcceptanceState.CANCELLED,
-                exitCode = null,
-                failureReason = reason,
+                buildSeedUsed = j.buildSeedUsed,
+                logExcerpt = j.logExcerpt,
             )
             count++
         }
@@ -189,7 +177,7 @@ class SessionLifecycleService(
             username = user.username,
             state = sess.state,
             baseRevisionId = sess.baseRevisionId,
-            runtimeLockSha256 = project.runtimeLockSha256,
+            runtimeEnvHash = project.runtimeEnvHash,
             leanToolchain = project.leanToolchain,
             ownedPaths = card.ownedPaths,
             targetPath = card.targetPath,
@@ -288,7 +276,7 @@ class SessionLifecycleService(
         if (!sess.state.isEditable()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("正在验收中，不能刷新工作区"))
         }
-        if (diagnostics.listActiveBySession(sessionId).isNotEmpty() || acceptances.listActiveBySession(sessionId).isNotEmpty()) {
+        if (jobs.listActiveBySession(sessionId).isNotEmpty()) {
             finishCall(HttpStatus.JobInFlight.subStatus("请等待当前作业完成后再刷新"))
         }
         touchSession(sessionId)

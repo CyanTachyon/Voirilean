@@ -4,9 +4,8 @@ import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
-import dev.voirilyn.voirilean.jobs.AcceptanceService
 import dev.voirilyn.voirilean.jobs.CardSplitService
-import dev.voirilyn.voirilean.jobs.DiagnosticService
+import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
@@ -18,44 +17,32 @@ import kotlin.time.Duration.Companion.seconds
 
 class JobDispatcher(
     private val projects: Projects,
-    private val diagnostics: Diagnostics,
-    private val acceptances: Acceptances,
+    private val jobs: Jobs,
     private val sessions: Sessions,
-    private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
     private val runtimeProvisionManager: RuntimeProvisionManager,
     private val sourceStore: SourceStore,
-    private val diagnosticService: DiagnosticService,
+    private val jobService: JobService,
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
-    private var acceptanceService: AcceptanceService? = null
 
-    private data class PendingManifest(
+    private data class PendingDispatch(
         val jobId: String,
-        val category: JobCategory,
         val nodeId: WorkerNodeId,
-        val manifest: TreeManifest,
+        val manifestFiles: Map<String, FileEntry>,
         val dispatchedAt: Instant = Clock.System.now(),
     )
 
-    private val pendingByJob = ConcurrentHashMap<String, PendingManifest>()
+    private val pendingByJob = ConcurrentHashMap<String, PendingDispatch>()
     private var loopJob: Job? = null
     private var dispatcherScope: CoroutineScope? = null
 
-    fun attachAcceptanceService(service: AcceptanceService) {
-        this.acceptanceService = service
-    }
-
     suspend fun recoverOrphanedJobsOnStartup() {
         var recovered = 0
-        for (diag in diagnostics.listInFlight()) {
-            diagnostics.requeue(diag.id, "Central server restarted during execution")
-            recovered++
-        }
-        for (acc in acceptances.listInFlight()) {
-            acceptances.requeueResourceFailure(acc.id, "Central server restarted during execution")
+        for (job in jobs.listInFlight()) {
+            jobs.requeue(job.id, "Central server restarted during execution")
             recovered++
         }
         if (recovered > 0) {
@@ -65,40 +52,36 @@ class JobDispatcher(
 
     suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
         pendingByJob.entries.removeIf { (_, p) -> p.nodeId == nodeId }
-        for (diag in diagnostics.listInFlightByWorker(nodeId)) {
-            if (diag.attempt <= jobConfig.maxDiagnosticRetries) {
-                diagnostics.requeue(diag.id, reason)
+        var changed = false
+        for (job in jobs.listInFlightByWorker(nodeId)) {
+            changed = true
+            if (job.attempt <= jobConfig.maxDiagnosticRetries) {
+                jobs.requeue(job.id, reason)
             } else {
-                diagnostics.markFinished(
-                    diag.id,
-                    DiagnosticState.RESOURCE_FAILED,
-                    125,
-                    reason,
-                    diag.buildSeedUsed,
-                    null,
-                    diag.logExcerpt,
+                jobs.markFinished(
+                    id = job.id,
+                    state = JobState.RESOURCE_FAILED,
+                    exitCode = 125,
+                    failureReason = reason,
+                    buildSeedUsed = job.buildSeedUsed,
+                    logExcerpt = job.logExcerpt,
                 )
-                if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
-                    runCatching { cardSplitService.handleSplitTypecheckResult(diag, false, reason) }
+                if (job.kind.isTypecheck()) {
+                    runCatching { cardSplitService.applyTypecheckResult(job, false, reason) }
+                } else if (job.kind == JobKind.ACCEPTANCE) {
+                    val sess = sessions.findById(job.sessionId)
+                    if (sess != null && sess.state == SessionState.REVIEW) {
+                        SqlDatabase.tx {
+                            sessions.updateState(job.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
+                            projects.bumpStateVersion(job.projectId)
+                        }
+                        snapshotService.notifyChanged(job.projectId)
+                    }
                 }
             }
         }
-        for (acc in acceptances.listInFlightByWorker(nodeId)) {
-            if (acc.attempt <= jobConfig.maxDiagnosticRetries) {
-                acceptances.requeueResourceFailure(acc.id, reason)
-            } else {
-                acceptances.markFinished(
-                    acc.id,
-                    AcceptanceState.RESOURCE_FAILED,
-                    125,
-                    reason,
-                )
-                val sess = sessions.findById(acc.sessionId)
-                if (sess != null && sess.state == SessionState.REVIEW) {
-                    sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
-                    snapshotService.notifyChanged(acc.projectId)
-                }
-            }
+        if (changed) {
+            snapshotService.notifyJobsChanged()
         }
     }
 
@@ -127,134 +110,77 @@ class JobDispatcher(
         val liveWorkers = workerRegistry.listLive()
         if (liveWorkers.isEmpty()) return
 
+        val queued = jobs.listQueued()
+        if (queued.isEmpty()) return
+
         val projectById = projects.listAll().associateBy { it.id }
 
-        // 1. Acceptance jobs take priority
-        for (acc in acceptances.listQueued()) {
-            val project = projectById[acc.projectId] ?: continue
-            val worker = selectWorker(liveWorkers, project.runtimeLockSha256, forAcceptance = true)
+        for (job in queued) {
+            val project = projectById[job.projectId] ?: continue
+            val forAcceptance = job.kind.isFormalAcceptance()
+            val worker = selectWorker(liveWorkers, project.runtimeEnvHash, forAcceptance)
             if (worker == null) {
-                // Trigger runtime provision if any enabled worker lacks this lock
                 for (candidate in liveWorkers) {
-                    if (candidate.enabled && candidate.allowAcceptance && project.runtimeLockSha256 !in candidate.readyLocks) {
+                    val roleOk = if (forAcceptance) candidate.allowAcceptance else candidate.allowDiagnostic
+                    if (candidate.enabled && roleOk && project.runtimeEnvHash !in candidate.readyEnvs) {
                         runtimeProvisionManager.provisionMissingForNode(candidate.record.id)
                     }
                 }
                 continue
             }
-            val manifest = runCatching { sourceStore.loadManifest(acc.manifestPath) }.getOrElse { err ->
-                logger.warning("Failed loading acceptance manifest ${acc.manifestPath}: ${err.message}")
-                acceptances.markFinished(acc.id, AcceptanceState.FAILED, 1, "Failed loading job manifest: ${err.message}")
-                val sess = sessions.findById(acc.sessionId)
-                if (sess != null && sess.state == SessionState.REVIEW) {
-                    sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = "Failed loading job manifest")
-                    snapshotService.notifyChanged(acc.projectId)
-                }
-                continue
-            }
-            if (!acceptances.markDispatching(acc.id, worker.record.id)) continue
-            pendingByJob[acc.id.value] = PendingManifest(acc.id.value, JobCategory.ACCEPTANCE, worker.record.id, manifest)
-            workerRegistry.markJobDispatched(worker.record.id, acc.id.value)
-            val targetPath = manifest.files.keys.firstOrNull { it == "src/Targets/${acc.cardId.cardCode()}.lean" }
-            val sent = workerRegistry.sendFrame(
-                worker.record.id,
-                WorkerFrame.CentralJobAssign(
-                    ts = Clock.System.now(),
-                    jobId = acc.id.value,
-                    category = JobCategory.ACCEPTANCE,
-                    kind = "ACCEPTANCE_FULL",
-                    projectId = project.id,
-                    targetPath = targetPath,
-                    checkTargetOnly = false,
-                    allowSorryPaths = project.config.allowSorryPaths,
-                    sourceTreeHash = acc.candidateTreeHash,
-                    runtimeLockSha256 = project.runtimeLockSha256,
-                    leanToolchain = project.leanToolchain,
-                    allowedAxioms = jobConfig.allowedAxioms,
-                    forbiddenTokens = jobConfig.forbiddenTokens,
-                    maxSeconds = jobConfig.acceptanceTimeoutSeconds,
-                    manifest = manifest.files,
-                )
-            )
-            if (!sent) {
-                pendingByJob.remove(acc.id.value)
-                workerRegistry.markJobFinished(worker.record.id, acc.id.value)
-                acceptances.requeueResourceFailure(acc.id, "Failed to transmit job assignment over WebSocket")
-            }
-        }
 
-        // 2. Diagnostic jobs (LEAN / CHECK / SPLIT_TYPECHECK)
-        for (diag in diagnostics.listQueued()) {
-            val project = projectById[diag.projectId] ?: continue
-            val worker = selectWorker(liveWorkers, project.runtimeLockSha256, forAcceptance = false)
-            if (worker == null) {
-                for (candidate in liveWorkers) {
-                    if (candidate.enabled && candidate.allowDiagnostic && project.runtimeLockSha256 !in candidate.readyLocks) {
-                        runtimeProvisionManager.provisionMissingForNode(candidate.record.id)
-                    }
-                }
-                continue
+            if (!jobs.markDispatching(job.id, worker.record.id)) continue
+            pendingByJob[job.id.value] = PendingDispatch(job.id.value, worker.record.id, job.manifestFiles)
+            workerRegistry.markJobDispatched(worker.record.id, job.id.value)
+
+            val maxSec = when {
+                job.kind.isFormalAcceptance() -> jobConfig.acceptanceTimeoutSeconds
+                job.kind.isTypecheck() -> jobConfig.splitTypecheckTimeoutSeconds
+                else -> jobConfig.diagnosticTimeoutSeconds
             }
-            val manifest = runCatching { sourceStore.loadManifest(diag.manifestPath) }.getOrElse { err ->
-                logger.warning("Failed loading diagnostic manifest ${diag.manifestPath}: ${err.message}")
-                diagnostics.markFinished(diag.id, DiagnosticState.FAILED, 1, "Failed loading job manifest: ${err.message}", false, null, diag.logExcerpt)
-                if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
-                    runCatching { cardSplitService.handleSplitTypecheckResult(diag, false, "Failed loading job manifest") }
-                }
-                continue
-            }
-            if (!diagnostics.markDispatching(diag.id, worker.record.id)) continue
-            pendingByJob[diag.id.value] = PendingManifest(diag.id.value, JobCategory.DIAGNOSTIC, worker.record.id, manifest)
-            workerRegistry.markJobDispatched(worker.record.id, diag.id.value)
-            val maxSec = if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
-                jobConfig.splitTypecheckTimeoutSeconds
-            } else {
-                jobConfig.diagnosticTimeoutSeconds
-            }
-            val allowSorry = if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
-                val stubSpecs = diag.splitId?.let { cardSplitService.stubPathsForSplit(diag.projectId, it) }
-                    ?.filter { it.startsWith("src/Specs/") }
-                    .orEmpty()
-                (manifest.files.keys.filter { it.startsWith("src/Impl/") } + stubSpecs).distinct()
+            val allowSorry = if (job.kind.isTypecheck()) {
+                val stubSpecs = cardSplitService.stubPathsForJob(job).filter { it.startsWith("src/Specs/") }
+                (job.manifestFiles.keys.filter { it.startsWith("src/Impl/") } + stubSpecs).distinct()
             } else {
                 project.config.allowSorryPaths
             }
+
             val sent = workerRegistry.sendFrame(
                 worker.record.id,
                 WorkerFrame.CentralJobAssign(
                     ts = Clock.System.now(),
-                    jobId = diag.id.value,
-                    category = JobCategory.DIAGNOSTIC,
-                    kind = diag.kind.name,
+                    jobId = job.id.value,
+                    attempt = job.attempt,
+                    kind = job.kind,
                     projectId = project.id,
-                    targetPath = diag.targetPath,
-                    checkTargetOnly = diag.kind == DiagnosticKind.SPLIT_TYPECHECK,
+                    targetPaths = job.targetPaths,
                     allowSorryPaths = allowSorry,
-                    sourceTreeHash = diag.sourceTreeHash,
-                    runtimeLockSha256 = project.runtimeLockSha256,
+                    runtimeEnvHash = project.runtimeEnvHash,
                     leanToolchain = project.leanToolchain,
                     allowedAxioms = jobConfig.allowedAxioms,
                     forbiddenTokens = jobConfig.forbiddenTokens,
                     maxSeconds = maxSec,
-                    manifest = manifest.files,
+                    manifest = job.manifestFiles,
                 )
             )
             if (!sent) {
-                pendingByJob.remove(diag.id.value)
-                workerRegistry.markJobFinished(worker.record.id, diag.id.value)
-                diagnostics.requeue(diag.id, "Failed to transmit job assignment over WebSocket")
+                pendingByJob.remove(job.id.value)
+                workerRegistry.markJobFinished(worker.record.id, job.id.value)
+                jobs.requeue(job.id, "Failed to transmit job assignment over WebSocket")
+            } else {
+                snapshotService.notifyJobsChanged()
             }
         }
     }
 
     private fun selectWorker(
         liveWorkers: List<WorkerRegistry.LiveWorker>,
-        runtimeLockSha256: String,
+        runtimeEnvHash: String,
         forAcceptance: Boolean,
     ): WorkerRegistry.LiveWorker? {
         val eligible = liveWorkers.filter {
             it.enabled &&
-                it.hasReadyLock(runtimeLockSha256) &&
+                it.hasReadyEnv(runtimeEnvHash) &&
                 it.freeSlotsCount > 0 &&
                 if (forAcceptance) it.allowAcceptance else it.allowDiagnostic
         }
@@ -278,6 +204,7 @@ class JobDispatcher(
                 logger.warning("Worker ${live.record.nodeName} heartbeat timed out")
                 workerRegistry.unregister(live.record.id, live.session)
                 handleWorkerDisconnected(live.record.id, "Worker heartbeat timeout")
+                snapshotService.notifyWorkersChanged()
             }
         }
         // Requeue any DISPATCHING job that was never acknowledged within 30s
@@ -285,19 +212,10 @@ class JobDispatcher(
         for ((jid, pending) in pendingByJob.entries.toList()) {
             if (now - pending.dispatchedAt > ackTimeout && pendingByJob.remove(jid, pending)) {
                 workerRegistry.markJobFinished(pending.nodeId, jid)
-                when (pending.category) {
-                    JobCategory.DIAGNOSTIC -> {
-                        val diag = diagnostics.findById(DiagnosticId(jid))
-                        if (diag != null && diag.state == DiagnosticState.DISPATCHING) {
-                            diagnostics.requeue(diag.id, "Dispatch acknowledgment timeout")
-                        }
-                    }
-                    JobCategory.ACCEPTANCE -> {
-                        val acc = acceptances.findById(AcceptanceId(jid))
-                        if (acc != null && acc.state == AcceptanceState.DISPATCHING) {
-                            acceptances.requeueResourceFailure(acc.id, "Dispatch acknowledgment timeout")
-                        }
-                    }
+                val job = jobs.findById(JobId(jid))
+                if (job != null && job.state == JobState.DISPATCHING) {
+                    jobs.requeue(job.id, "Dispatch acknowledgment timeout")
+                    snapshotService.notifyJobsChanged()
                 }
             }
         }
@@ -319,11 +237,10 @@ class JobDispatcher(
                 }
                 if (!pendingByJob.remove(frame.jobId, pending)) return
                 workerRegistry.markJobAccepted(node.id, frame.jobId, frame.slotIndex)
-                when (pending.category) {
-                    JobCategory.DIAGNOSTIC -> diagnostics.markRunning(DiagnosticId(frame.jobId), node.id, frame.slotIndex)
-                    JobCategory.ACCEPTANCE -> acceptances.markRunning(AcceptanceId(frame.jobId), node.id, frame.slotIndex)
-                }
-                val allowedShas = pending.manifest.files.values.map { it.sha256 }.toSet()
+                jobs.markRunning(JobId(frame.jobId), node.id, frame.slotIndex)
+                snapshotService.notifyJobsChanged()
+
+                val allowedShas = pending.manifestFiles.values.map { it.sha256 }.toSet()
                 val requested = frame.missingBlobs.distinct()
                 val sendBlobs: suspend () -> Unit = {
                     val chunkSize = jobConfig.blobChunkBytes.coerceIn(4096, 4 * 1024 * 1024)
@@ -388,55 +305,28 @@ class JobDispatcher(
                 }
                 if (!pendingByJob.remove(frame.jobId, pending)) return
                 workerRegistry.markJobFinished(node.id, frame.jobId)
-                if (pending.category == JobCategory.DIAGNOSTIC) {
-                    diagnostics.requeue(DiagnosticId(frame.jobId), frame.reason)
-                } else {
-                    acceptances.requeueResourceFailure(AcceptanceId(frame.jobId), frame.reason)
-                }
+                jobs.requeue(JobId(frame.jobId), frame.reason)
+                snapshotService.notifyJobsChanged()
             }
 
             is WorkerFrame.WorkerJobProgress -> {
                 val chunk = if (frame.logChunk.length > 262_144) frame.logChunk.take(262_144) else frame.logChunk
-                val diag = diagnostics.findById(DiagnosticId(frame.jobId))
-                if (diag != null) {
-                    if (diag.state.isTerminal() || diag.workerNodeId != node.id) return
-                    diagnosticService.appendLog(diag.logPath, chunk)
-                    val excerpt = diagnosticService.readLogTail(diag.logPath)
-                    diagnostics.updateProgress(diag.id, frame.phase, excerpt)
-                    return
-                }
-                val acc = acceptances.findById(AcceptanceId(frame.jobId))
-                if (acc != null) {
-                    if (acc.state.isTerminal() || acc.workerNodeId != node.id) return
-                    acceptanceService?.appendLog(acc.logPath, chunk)
-                    val excerpt = acceptanceService?.readLogTail(acc.logPath) ?: ""
-                    acceptances.updateProgress(acc.id, frame.phase, excerpt)
-                }
+                val job = jobs.findById(JobId(frame.jobId)) ?: return
+                if (job.state.isTerminal() || job.workerNodeId != node.id) return
+                jobService.appendLog(job.logPath, chunk)
+                val excerpt = jobService.readLogTail(job.logPath)
+                jobs.updateProgress(job.id, frame.phase, excerpt)
             }
 
             is WorkerFrame.WorkerJobResult -> {
-                when (frame.category) {
-                    JobCategory.DIAGNOSTIC -> {
-                        val diag = diagnostics.findById(DiagnosticId(frame.jobId))
-                        if (diag == null || diag.state.isTerminal() || diag.workerNodeId != node.id) {
-                            logger.warning("Rejected unauthorized diagnostic result for ${frame.jobId} from ${node.nodeName}")
-                            return
-                        }
-                        pendingByJob.remove(frame.jobId)
-                        workerRegistry.markJobFinished(node.id, frame.jobId)
-                        diagnosticService.handleWorkerResult(diag.id, node, frame)
-                    }
-                    JobCategory.ACCEPTANCE -> {
-                        val acc = acceptances.findById(AcceptanceId(frame.jobId))
-                        if (acc == null || acc.state.isTerminal() || acc.workerNodeId != node.id) {
-                            logger.warning("Rejected unauthorized acceptance result for ${frame.jobId} from ${node.nodeName}")
-                            return
-                        }
-                        pendingByJob.remove(frame.jobId)
-                        workerRegistry.markJobFinished(node.id, frame.jobId)
-                        acceptanceService?.handleWorkerResult(acc.id, node, frame)
-                    }
+                val job = jobs.findById(JobId(frame.jobId))
+                if (job == null || job.state.isTerminal() || job.workerNodeId != node.id) {
+                    logger.warning("Rejected unauthorized job result for ${frame.jobId} from ${node.nodeName}")
+                    return
                 }
+                pendingByJob.remove(frame.jobId)
+                workerRegistry.markJobFinished(node.id, frame.jobId)
+                jobService.handleWorkerResult(job.id, node, frame)
             }
 
             is WorkerFrame.WorkerCancelAck -> {

@@ -33,7 +33,7 @@ class ToolchainManager {
 
     @Serializable
     data class ReadyMarker(
-        val runtimeLockSha256: String,
+        val runtimeEnvHash: String,
         val leanToolchain: String,
         val preparedAt: String,
     )
@@ -44,12 +44,12 @@ class ToolchainManager {
         val toolchainDir: String? = null,
     )
 
-    private val lockMutexes = ConcurrentHashMap<String, Mutex>()
+    private val envMutexes = ConcurrentHashMap<String, Mutex>()
     private val toolchainMutexes = ConcurrentHashMap<String, Mutex>()
     private val readyMarkers = ConcurrentHashMap<String, ReadyMarker>()
     private val preparing = ConcurrentHashMap.newKeySet<String>()
     private val failedReasons = ConcurrentHashMap<String, String>()
-    private val versionsByLock = ConcurrentHashMap<String, String>()
+    private val versionsByEnv = ConcurrentHashMap<String, String>()
     private val sharedHttpClient: HttpClient by lazy {
         HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.ALWAYS)
@@ -71,7 +71,7 @@ class ToolchainManager {
     private val toolchainsRoot: File get() = resolvePath(runtimeConfig.toolchainsDir).apply { mkdirs() }
     private val packagesRoot: File get() = resolvePath(runtimeConfig.packagesDir).apply { mkdirs() }
 
-    fun scanExistingLocks() {
+    fun scanExistingEnvs() {
         readyMarkers.clear()
         val root = packagesRoot
         if (!root.isDirectory) return
@@ -80,20 +80,20 @@ class ToolchainManager {
             if (markerFile.isFile) {
                 runCatching {
                     val m = dataJson.decodeFromString<ReadyMarker>(markerFile.readText())
-                    readyMarkers[m.runtimeLockSha256] = m
-                    versionsByLock[m.runtimeLockSha256] = m.leanToolchain
+                    readyMarkers[m.runtimeEnvHash] = m
+                    versionsByEnv[m.runtimeEnvHash] = m.leanToolchain
                 }
             }
         }
-        logger.info("Scanned existing runtime locks: ready=${readyMarkers.keys.size}")
+        logger.info("Scanned existing runtime environments: ready=${readyMarkers.keys.size}")
     }
 
-    fun listReadyLocks(): List<String> = readyMarkers.keys.sorted()
-    fun listPreparingLocks(): List<String> = preparing.toList().sorted()
-    fun listFailedLocks(): Map<String, String> = failedReasons.toMap()
-    fun lockVersions(): Map<String, String> = versionsByLock.toMap()
+    fun listReadyEnvs(): List<String> = readyMarkers.keys.sorted()
+    fun listPreparingEnvs(): List<String> = preparing.toList().sorted()
+    fun listFailedEnvs(): Map<String, String> = failedReasons.toMap()
+    fun envVersions(): Map<String, String> = versionsByEnv.toMap()
 
-    fun isReady(lockSha: String): Boolean = readyMarkers.containsKey(lockSha)
+    fun isReady(envHash: String): Boolean = readyMarkers.containsKey(envHash)
 
     private fun sanitizedVersion(leanToolchain: String): String =
         leanToolchain.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -105,7 +105,7 @@ class ToolchainManager {
             ?: runtimeConfig.offlineLocalToolchains["*"]
     }
 
-    fun resolveExecutables(lockSha: String, leanToolchain: String): ResolvedExecutables {
+    fun resolveExecutables(envHash: String, leanToolchain: String): ResolvedExecutables {
         offlineSpecFor(leanToolchain)?.let { spec ->
             val lake = resolveExePath(spec.lakePath)
             val lean = resolveExePath(spec.leanPath)
@@ -119,7 +119,7 @@ class ToolchainManager {
         if (lake.isFile && lean.isFile) {
             return ResolvedExecutables(lake.absolutePath, lean.absolutePath, dir.absolutePath)
         }
-        error("No local or cached toolchain available for '$leanToolchain' (lock=${lockSha.take(12)})")
+        error("No local or cached toolchain available for '$leanToolchain' (env=${envHash.take(12)})")
     }
 
     companion object {
@@ -168,21 +168,21 @@ class ToolchainManager {
         }
     }
 
-    fun linkOrCopyPackages(lockSha: String, targetWorkDir: File) {
-        linkOrCopyPackagesFromRoot(packagesRoot, lockSha, targetWorkDir)
+    fun linkOrCopyPackages(envHash: String, targetWorkDir: File) {
+        linkOrCopyPackagesFromRoot(packagesRoot, envHash, targetWorkDir)
     }
 
     suspend fun prepareRuntime(
         spec: RuntimeSourceSpec,
         onProgress: suspend (stage: String, message: String) -> Unit,
     ): Result<ReadyMarker> {
-        val lockSha = spec.runtimeLockSha256
-        versionsByLock[lockSha] = spec.leanToolchain
-        val mutex = lockMutexes.computeIfAbsent(lockSha) { Mutex() }
+        val envHash = spec.runtimeEnvHash
+        versionsByEnv[envHash] = spec.leanToolchain
+        val mutex = envMutexes.computeIfAbsent(envHash) { Mutex() }
         return mutex.withLock {
-            readyMarkers[lockSha]?.let { return@withLock Result.success(it) }
-            preparing.add(lockSha)
-            failedReasons.remove(lockSha)
+            readyMarkers[envHash]?.let { return@withLock Result.success(it) }
+            preparing.add(envHash)
+            failedReasons.remove(envHash)
             try {
                 // 1. Ensure toolchain binaries exist (offline or auto-download)
                 onProgress("toolchain", "Checking toolchain ${spec.leanToolchain}")
@@ -193,8 +193,8 @@ class ToolchainManager {
                 probeExecutable(execs.leanExe, "--version")
                 probeExecutable(execs.lakeExe, "--version")
 
-                // 3. Prepare per-lock Lake package workspace
-                val pkgWorkDir = File(packagesRoot, lockSha)
+                // 3. Prepare per-env Lake package workspace
+                val pkgWorkDir = File(packagesRoot, envHash)
                 pkgWorkDir.mkdirs()
                 File(pkgWorkDir, "src").mkdirs()
                 File(pkgWorkDir, "test").mkdirs()
@@ -207,7 +207,7 @@ class ToolchainManager {
                 val hasManifestPackages = SourceStore.extractCanonicalManifestPackages(spec.lakeManifestJson).isNotBlank()
                 val hasRequireBlocks = SourceStore.extractCanonicalLakeRequires(spec.lakefileToml).isNotBlank()
                 if (hasManifestPackages) {
-                    onProgress("packages", "Materializing locked Lake packages for lock ${lockSha.take(12)}")
+                    onProgress("packages", "Materializing locked Lake packages for env ${envHash.take(12)}")
                     runCommand(
                         listOf(execs.lakeExe, "env", "true"),
                         pkgWorkDir,
@@ -215,7 +215,7 @@ class ToolchainManager {
                         onOutputLine = { line -> onProgress("packages", line) },
                     )
                 } else if (hasRequireBlocks) {
-                    onProgress("packages", "Fetching Lake packages (lake update --keep-toolchain) for lock ${lockSha.take(12)}")
+                    onProgress("packages", "Fetching Lake packages (lake update --keep-toolchain) for env ${envHash.take(12)}")
                     runCommand(
                         listOf(execs.lakeExe, "update", "--keep-toolchain"),
                         pkgWorkDir,
@@ -227,7 +227,7 @@ class ToolchainManager {
                 if ((hasManifestPackages || hasRequireBlocks) &&
                     requiresMathlibCache(spec.lakefileToml, spec.lakeManifestJson, pkgWorkDir)
                 ) {
-                    onProgress("cache", "Downloading Mathlib precompiled cache (lake exe cache get) for lock ${lockSha.take(12)}")
+                    onProgress("cache", "Downloading Mathlib precompiled cache (lake exe cache get) for env ${envHash.take(12)}")
                     runCommand(
                         listOf(execs.lakeExe, "exe", "cache", "get"),
                         pkgWorkDir,
@@ -237,24 +237,24 @@ class ToolchainManager {
                 }
 
                 val marker = ReadyMarker(
-                    runtimeLockSha256 = lockSha,
+                    runtimeEnvHash = envHash,
                     leanToolchain = spec.leanToolchain,
                     preparedAt = Clock.System.now().toString(),
                 )
                 FileUtils.atomicWriteText(File(pkgWorkDir, ".ready.json"), dataJson.encodeToString(marker))
-                readyMarkers[lockSha] = marker
-                preparing.remove(lockSha)
-                failedReasons.remove(lockSha)
-                onProgress("ready", "Toolchain ${spec.leanToolchain} ready for lock ${lockSha.take(12)}")
+                readyMarkers[envHash] = marker
+                preparing.remove(envHash)
+                failedReasons.remove(envHash)
+                onProgress("ready", "Toolchain ${spec.leanToolchain} ready for env ${envHash.take(12)}")
                 Result.success(marker)
             } catch (e: CancellationException) {
-                preparing.remove(lockSha)
+                preparing.remove(envHash)
                 throw e
             } catch (t: Throwable) {
                 val msg = t.message ?: t.javaClass.simpleName
-                preparing.remove(lockSha)
-                failedReasons[lockSha] = msg
-                logger.warning("Failed preparing runtime $lockSha (${spec.leanToolchain}): $msg", t)
+                preparing.remove(envHash)
+                failedReasons[envHash] = msg
+                logger.warning("Failed preparing runtime $envHash (${spec.leanToolchain}): $msg", t)
                 Result.failure(t)
             }
         }

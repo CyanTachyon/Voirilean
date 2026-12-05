@@ -136,7 +136,7 @@ class SourceStore : KoinComponent {
             }.getOrElse { lakeManifestJson.trim() }
         }
 
-        fun computeRuntimeLockSha256Canonical(
+        fun computeRuntimeEnvHashCanonical(
             leanToolchain: String,
             lakefileToml: String,
             lakeManifestJson: String?,
@@ -159,11 +159,11 @@ class SourceStore : KoinComponent {
         }
     }
 
-    fun computeRuntimeLockSha256(
+    fun computeRuntimeEnvHash(
         leanToolchain: String,
         lakefileToml: String,
         lakeManifestJson: String?,
-    ): String = computeRuntimeLockSha256Canonical(leanToolchain, lakefileToml, lakeManifestJson)
+    ): String = computeRuntimeEnvHashCanonical(leanToolchain, lakefileToml, lakeManifestJson)
 
     suspend fun hasProjectMainline(projectId: ProjectId): Boolean {
         val project = projects.findById(projectId)
@@ -194,19 +194,8 @@ class SourceStore : KoinComponent {
         val lf = files["lakefile.toml"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
             ?: LeanImportsGenerator.defaultLakefileToml(projectId)
         val lm = files["lake-manifest.json"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-        val sha = computeRuntimeLockSha256(tc, lf, lm)
+        val sha = computeRuntimeEnvHash(tc, lf, lm)
         return RuntimeSourceSpec(sha, tc, lf, lm)
-    }
-
-    fun loadManifest(relativeToDataDir: String): TreeManifest {
-        val file = FileUtils.resolveSafePath(dataDir, relativeToDataDir)
-        if (!file.isFile) error("Manifest not found: $relativeToDataDir")
-        return dataJson.decodeFromString(file.readText())
-    }
-
-    fun writeJobManifest(relativeToDataDir: String, manifest: TreeManifest) {
-        val file = FileUtils.resolveSafePath(dataDir, relativeToDataDir)
-        FileUtils.atomicWriteText(file, dataJson.encodeToString(manifest))
     }
 
     fun blobFile(sha256: String): File {
@@ -250,7 +239,7 @@ class SourceStore : KoinComponent {
         ensureBaseDirs()
         val effectiveLakefile = lakefileToml?.takeIf { it.isNotBlank() } ?: LeanImportsGenerator.defaultLakefileToml(projectId)
         val effectiveToolchain = leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
-        val runtimeSha = computeRuntimeLockSha256(effectiveToolchain, effectiveLakefile, lakeManifestJson)
+        val runtimeSha = computeRuntimeEnvHash(effectiveToolchain, effectiveLakefile, lakeManifestJson)
 
         val files = sortedMapOf<String, FileEntry>()
         fun putText(rel: String, text: String) {
@@ -294,7 +283,7 @@ class SourceStore : KoinComponent {
                 parentId = null,
                 cardId = null,
                 sessionId = null,
-                acceptanceId = null,
+                jobId = null,
                 authorUserId = createdByUserId,
                 leanChanged = true,
                 files = files,
@@ -357,7 +346,7 @@ class SourceStore : KoinComponent {
             parentId = headRev.id,
             cardId = cardId,
             sessionId = sessionId,
-            acceptanceId = null,
+            jobId = null,
             authorUserId = authorUserId,
             leanChanged = leanChanged,
             files = merged,
@@ -379,7 +368,7 @@ class SourceStore : KoinComponent {
         overlayChanges: Map<String, FileEntry?>,
         card: CardRecord,
         sessionId: SessionId,
-        acceptanceId: AcceptanceId,
+        jobId: JobId,
         authorUserId: UserId,
         changedPaths: List<String>,
         summary: String,
@@ -405,7 +394,7 @@ class SourceStore : KoinComponent {
             parentId = headRev.id,
             cardId = card.id,
             sessionId = sessionId,
-            acceptanceId = acceptanceId,
+            jobId = jobId,
             authorUserId = authorUserId,
             leanChanged = true,
             files = merged,

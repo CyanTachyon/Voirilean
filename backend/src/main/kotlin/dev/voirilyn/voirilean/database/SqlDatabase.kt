@@ -83,11 +83,9 @@ object SqlDatabase : KoinComponent {
         CardSplits::class,
         CardFeedbacks::class,
         WorkerNodes::class,
-        WorkerRuntimes::class,
         Sessions::class,
         SessionFiles::class,
-        Diagnostics::class,
-        Acceptances::class,
+        Jobs::class,
         Revisions::class,
     )
 
@@ -202,11 +200,8 @@ fun Table.splitId(name: String) = registerColumn(name, SplitIdColumnType())
 class SessionIdColumnType : WrapColumnType<UUID, SessionId>(UUIDColumnType(), { SessionId(it.toString()) }, { UUID.fromString(it.value) })
 fun Table.sessionId(name: String) = registerColumn(name, SessionIdColumnType())
 
-class DiagnosticIdColumnType : WrapColumnType<UUID, DiagnosticId>(UUIDColumnType(), { DiagnosticId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.diagnosticId(name: String) = registerColumn(name, DiagnosticIdColumnType())
-
-class AcceptanceIdColumnType : WrapColumnType<UUID, AcceptanceId>(UUIDColumnType(), { AcceptanceId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.acceptanceId(name: String) = registerColumn(name, AcceptanceIdColumnType())
+class JobIdColumnType : WrapColumnType<UUID, JobId>(UUIDColumnType(), { JobId(it.toString()) }, { UUID.fromString(it.value) })
+fun Table.jobId(name: String) = registerColumn(name, JobIdColumnType())
 
 class WorkerNodeIdColumnType : WrapColumnType<UUID, WorkerNodeId>(UUIDColumnType(), { WorkerNodeId(it.toString()) }, { UUID.fromString(it.value) })
 fun Table.workerNodeId(name: String) = registerColumn(name, WorkerNodeIdColumnType())

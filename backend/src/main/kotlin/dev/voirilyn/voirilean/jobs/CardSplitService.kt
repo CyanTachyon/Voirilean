@@ -31,7 +31,7 @@ data class PendingSplitPayload(
 
 @Serializable
 data class PendingTerminalPayload(
-    val diagId: DiagnosticId,
+    val jobId: JobId,
     val projectId: ProjectId,
     val genesisCardId: CardId,
     val sessionId: SessionId,
@@ -44,27 +44,26 @@ class CardSplitService(
     private val cards: Cards,
     private val cardSplits: CardSplits,
     private val sessions: Sessions,
-    private val diagnostics: Diagnostics,
-    private val acceptances: Acceptances,
+    private val jobs: Jobs,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<CardSplitService>()
 
-    fun pendingSplitFile(projectId: ProjectId, splitId: SplitId): File =
-        File(dataDir, "jobs/pending-splits/${projectId.value}/${splitId.value}.json")
-
-    fun stubPathsForSplit(projectId: ProjectId, splitId: SplitId): List<String> {
-        val file = pendingSplitFile(projectId, splitId)
-        if (!file.isFile) return emptyList()
-        return runCatching {
-            dataJson.decodeFromString<PendingSplitPayload>(file.readText()).req.stubFiles.keys.toList()
-        }.getOrDefault(emptyList())
+    /** Extracts temporary stub paths directly from the DB-stored `jobs.payload_json` (zero disk payload files). */
+    fun stubPathsForJob(job: JobRecord): List<String> {
+        val raw = job.payloadJson ?: return emptyList()
+        return when (job.kind) {
+            JobKind.SPLIT_TYPECHECK -> runCatching {
+                dataJson.decodeFromString<PendingSplitPayload>(raw).req.stubFiles.keys.toList()
+            }.getOrDefault(emptyList())
+            JobKind.TERMINAL_TYPECHECK -> runCatching {
+                dataJson.decodeFromString<PendingTerminalPayload>(raw).req.stubFiles.keys.toList()
+            }.getOrDefault(emptyList())
+            else -> emptyList()
+        }
     }
-
-    fun pendingTerminalFile(projectId: ProjectId, diagId: DiagnosticId): File =
-        File(dataDir, "jobs/pending-splits/${projectId.value}/terminal-${diagId.value}.json")
 
     suspend fun submitSplit(
         user: AuthUser,
@@ -78,8 +77,8 @@ class CardSplitService(
         if (!session.state.isEditable()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许拆卡"))
         }
-        if (diagnostics.listActiveBySession(session.id).isNotEmpty() || acceptances.listActiveBySession(session.id).isNotEmpty()) {
-            finishCall(HttpStatus.JobInFlight.subStatus("请等待当前进行中的诊断或验收完成后再拆卡"))
+        if (jobs.listActiveBySession(session.id).isNotEmpty()) {
+            finishCall(HttpStatus.JobInFlight.subStatus("请等待当前进行中的作业完成后再拆卡"))
         }
 
         val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
@@ -100,7 +99,7 @@ class CardSplitService(
         }
 
         val splitId = SplitId.random()
-        val diagId = DiagnosticId.random()
+        val jobId = JobId.random()
         val childIds = validated.children.map { CardId.of(project.id, it.code).value }
         val normalizedReq = req.copy(
             children = validated.children,
@@ -123,16 +122,11 @@ class CardSplitService(
             targetPaths.add(tp)
         }
         LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
-        val checkManifest = sourceStore.buildManifest(mergedFiles)
 
-        val manifestRel = "jobs/diagnostics/${diagId.value}/manifest.json"
-        val logRel = "jobs/diagnostics/${diagId.value}/output.log"
-        sourceStore.writeJobManifest(manifestRel, checkManifest)
+        val logRel = "jobs/${jobId.value}.log"
         File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
-
-        FileUtils.atomicWriteText(
-            pendingSplitFile(project.id, splitId),
-            dataJson.encodeToString(PendingSplitPayload(splitId, project.id, parentCard.id, session.id, user.id, normalizedReq))
+        val payloadStr = dataJson.encodeToString(
+            PendingSplitPayload(splitId, project.id, parentCard.id, session.id, user.id, normalizedReq)
         )
 
         SqlDatabase.tx {
@@ -146,25 +140,26 @@ class CardSplitService(
                 specPaths = validated.normalizedSpecFiles.keys.toList(),
                 parentPrevDependsOn = parentCard.dependsOn,
                 parentPrevStatus = parentCard.status,
-                splitTypecheckJobId = diagId,
+                splitTypecheckJobId = jobId,
                 status = SplitStatus.PENDING_TYPECHECK,
             )
-            diagnostics.create(
-                id = diagId,
+            jobs.create(
+                id = jobId,
                 projectId = project.id,
                 sessionId = session.id,
                 cardId = parentCard.id,
                 userId = user.id,
                 splitId = splitId,
-                kind = DiagnosticKind.SPLIT_TYPECHECK,
-                targetPath = targetPaths.joinToString(","),
-                sourceTreeHash = diagId.value.replace("-", "").padEnd(64, '0').take(64),
-                manifestPath = manifestRel,
+                kind = JobKind.SPLIT_TYPECHECK,
+                targetPaths = targetPaths,
+                manifestFiles = mergedFiles,
+                payloadJson = payloadStr,
                 logPath = logRel,
             )
         }
+        snapshotService.notifyJobsChanged()
 
-        val warn = if (!hasReadyWorker(project.runtimeLockSha256)) {
+        val warn = if (!hasReadyWorker(project.runtimeEnvHash)) {
             "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，SPLIT_TYPECHECK 已进入等待队列。"
         } else null
 
@@ -172,7 +167,7 @@ class CardSplitService(
             splitId = splitId,
             parentCardId = parentCard.id,
             status = SplitStatus.PENDING_TYPECHECK,
-            typecheckDiagnosticId = diagId,
+            typecheckJobId = jobId,
             childCardCodes = validated.children.map { it.code },
             warning = warn,
             message = "SPLIT_TYPECHECK 已入队，通过后将自动写入 Specs 并生成 ${validated.children.size} 张子卡。",
@@ -188,8 +183,8 @@ class CardSplitService(
         if (!session.state.isEditable()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许提交终极 Card"))
         }
-        if (!sessionConfig.allowConcurrentJobsPerSession && diagnostics.listActiveBySession(session.id).isNotEmpty()) {
-            finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有未完成的诊断/预检作业"))
+        if (!sessionConfig.allowConcurrentJobsPerSession && jobs.listActiveBySession(session.id).isNotEmpty()) {
+            finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有未完成的作业"))
         }
         val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
@@ -239,7 +234,7 @@ class CardSplitService(
             normStubs[norm] = content
         }
 
-        val diagId = DiagnosticId.random()
+        val jobId = JobId.random()
         val mergedFiles = SourceStore.filterLeanBuildFiles(mainline.files).toMutableMap()
         for ((p, c) in normSpecs) {
             mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
@@ -249,34 +244,29 @@ class CardSplitService(
         }
         mergedFiles["src/Targets/TERMINAL.lean"] = sourceStore.putObjectBytes(req.targetCode.toByteArray(Charsets.UTF_8))
         LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
-        val checkManifest = sourceStore.buildManifest(mergedFiles)
 
-        val manifestRel = "jobs/diagnostics/${diagId.value}/manifest.json"
-        val logRel = "jobs/diagnostics/${diagId.value}/output.log"
-        sourceStore.writeJobManifest(manifestRel, checkManifest)
+        val logRel = "jobs/${jobId.value}.log"
         File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
-
         val cleanReq = req.copy(ownedPaths = cleanOwned, specFiles = normSpecs, stubFiles = normStubs)
-        FileUtils.atomicWriteText(
-            pendingTerminalFile(project.id, diagId),
-            dataJson.encodeToString(PendingTerminalPayload(diagId, project.id, card.id, session.id, user.id, cleanReq))
+        val payloadStr = dataJson.encodeToString(
+            PendingTerminalPayload(jobId, project.id, card.id, session.id, user.id, cleanReq)
         )
 
-        diagnostics.create(
-            id = diagId,
+        jobs.create(
+            id = jobId,
             projectId = project.id,
             sessionId = session.id,
             cardId = card.id,
             userId = user.id,
-            splitId = null,
-            kind = DiagnosticKind.SPLIT_TYPECHECK,
-            targetPath = "src/Targets/TERMINAL.lean",
-            sourceTreeHash = diagId.value.replace("-", "").padEnd(64, '0').take(64),
-            manifestPath = manifestRel,
+            kind = JobKind.TERMINAL_TYPECHECK,
+            targetPaths = listOf("src/Targets/TERMINAL.lean"),
+            manifestFiles = mergedFiles,
+            payloadJson = payloadStr,
             logPath = logRel,
         )
+        snapshotService.notifyJobsChanged()
 
-        val warn = if (!hasReadyWorker(project.runtimeLockSha256)) {
+        val warn = if (!hasReadyWorker(project.runtimeEnvHash)) {
             "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，TERMINAL 预检已进入等待队列。"
         } else null
 
@@ -291,30 +281,27 @@ class CardSplitService(
             terminalCardId = termId,
             terminalCardCode = plannedTermCode,
             status = if (project.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY,
-            typecheckDiagnosticId = diagId,
+            typecheckJobId = jobId,
             approvalRequired = project.config.requireTerminalApproval,
             warning = warn,
             message = "TERMINAL 预检已入队，通过后将完成 GENESIS 并创建 TERMINAL 卡。",
         )
     }
 
-    suspend fun handleSplitTypecheckResult(diag: DiagnosticRecord, passed: Boolean, failureReason: String?): Boolean {
-        if (diag.kind != DiagnosticKind.SPLIT_TYPECHECK) return false
+    suspend fun applyTypecheckResult(job: JobRecord, passed: Boolean, failureReason: String?): Boolean {
+        val rawPayload = job.payloadJson ?: return false
 
-        val spId = diag.splitId
-        if (spId != null) {
-            val payloadFile = pendingSplitFile(diag.projectId, spId)
+        if (job.kind == JobKind.SPLIT_TYPECHECK) {
+            val spId = job.splitId ?: return false
             if (!passed) {
                 SqlDatabase.tx {
                     cardSplits.markFailed(spId, failureReason ?: "SPLIT_TYPECHECK failed")
-                    projects.bumpStateVersion(diag.projectId)
+                    projects.bumpStateVersion(job.projectId)
                 }
-                payloadFile.delete()
-                snapshotService.notifyChanged(diag.projectId)
+                snapshotService.notifyChanged(job.projectId)
                 return true
             }
-            if (!payloadFile.isFile) return true
-            val payload = dataJson.decodeFromString<PendingSplitPayload>(payloadFile.readText())
+            val payload = dataJson.decodeFromString<PendingSplitPayload>(rawPayload)
             SqlDatabase.tx {
                 val project = projects.lockForUpdate(payload.projectId) ?: return@tx
                 val liveSession = sessions.findById(payload.sessionId)
@@ -388,105 +375,103 @@ class CardSplitService(
                 projects.bumpStateVersion(project.id)
                 logger.info("Applied split $spId on ${parentCard.code}: ${validated.children.map { it.code }}")
             }
-            payloadFile.delete()
             snapshotService.notifyChanged(payload.projectId)
             return true
         }
 
-        // Case 2: GENESIS submit_terminal
-        val termFile = pendingTerminalFile(diag.projectId, diag.id)
-        if (!termFile.isFile) return true
-        if (!passed) {
-            termFile.delete()
-            snapshotService.notifyChanged(diag.projectId)
+        if (job.kind == JobKind.TERMINAL_TYPECHECK) {
+            if (!passed) {
+                snapshotService.notifyChanged(job.projectId)
+                return true
+            }
+            val payload = dataJson.decodeFromString<PendingTerminalPayload>(rawPayload)
+            SqlDatabase.tx {
+                val project = projects.lockForUpdate(payload.projectId) ?: return@tx
+                val liveSession = sessions.findById(payload.sessionId)
+                if (liveSession == null || !liveSession.state.isActive()) {
+                    throw IllegalStateException("GENESIS session is no longer active")
+                }
+                val genesisCard = cards.findById(payload.genesisCardId) ?: return@tx
+                if (genesisCard.status.isTerminalComplete()) {
+                    throw IllegalStateException("GENESIS card is already completed")
+                }
+                if (project.terminalCardId != null) {
+                    val curTerm = cards.findById(project.terminalCardId)
+                    if (curTerm != null && !curTerm.status.isVoided()) {
+                        throw IllegalStateException("Project already has active TERMINAL card ${curTerm.code}")
+                    }
+                }
+                val req = payload.req
+
+                val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
+                val termCode = if (existingTerm == null) "TERMINAL" else {
+                    var idx = 2
+                    while (cards.findByProjectAndCode(project.id, "TERMINAL-$idx") != null) idx++
+                    "TERMINAL-$idx"
+                }
+                val strippedOwned = req.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
+                val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode)
+
+                var revId = sourceStore.currentRevision(project.id).id
+                if (req.specFiles.isNotEmpty()) {
+                    val rev = sourceStore.commitDirectFiles(
+                        projectId = project.id,
+                        updatedTextFiles = req.specFiles,
+                        cardId = genesisCard.id,
+                        sessionId = payload.sessionId,
+                        authorUserId = payload.userId,
+                        summary = "Publish TERMINAL Specs for project ${project.slug}",
+                    )
+                    revId = rev.id
+                }
+
+                val initialTermStatus = if (project.config.requireTerminalApproval) {
+                    CardStatus.PENDING_APPROVAL
+                } else {
+                    CardStatus.READY
+                }
+                val termCard = cards.insertCard(
+                    projectId = project.id,
+                    code = termCode,
+                    title = req.title,
+                    kind = CardKind.TERMINAL,
+                    groupCode = "ROOT",
+                    status = initialTermStatus,
+                    priority = 1000,
+                    scope = "Project Terminal Formalization Goal",
+                    description = req.description,
+                    dependsOn = listOf(genesisCard.code),
+                    ownedPaths = cleanOwned,
+                    deliverables = cleanOwned.filter { it.startsWith("src/Impl/") },
+                    notesPaths = listOf("notes/$termCode.tex"),
+                    targetPath = "src/Targets/$termCode.lean",
+                    targetCode = req.targetCode,
+                    splitDepth = 0,
+                    createdBySessionId = payload.sessionId,
+                    createdBy = payload.userId,
+                )
+
+                workspaceManager.deleteWorkspace(payload.sessionId)
+                sessions.updateState(
+                    id = payload.sessionId,
+                    state = SessionState.COMPLETED,
+                    publishedRevisionId = revId,
+                    finished = true,
+                )
+                cards.updateStatus(
+                    id = genesisCard.id,
+                    status = CardStatus.COMPLETED,
+                    reviewSummary = req.review,
+                    resultRevisionId = revId,
+                )
+                projects.updateProject(project.id, terminalCardId = termCard.id)
+                cards.refreshBlockedToReady(project.id)
+                logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
+            }
+            snapshotService.notifyChanged(payload.projectId)
             return true
         }
-        val payload = dataJson.decodeFromString<PendingTerminalPayload>(termFile.readText())
-        SqlDatabase.tx {
-            val project = projects.lockForUpdate(payload.projectId) ?: return@tx
-            val liveSession = sessions.findById(payload.sessionId)
-            if (liveSession == null || !liveSession.state.isActive()) {
-                throw IllegalStateException("GENESIS session is no longer active")
-            }
-            val genesisCard = cards.findById(payload.genesisCardId) ?: return@tx
-            if (genesisCard.status.isTerminalComplete()) {
-                throw IllegalStateException("GENESIS card is already completed")
-            }
-            if (project.terminalCardId != null) {
-                val curTerm = cards.findById(project.terminalCardId)
-                if (curTerm != null && !curTerm.status.isVoided()) {
-                    throw IllegalStateException("Project already has active TERMINAL card ${curTerm.code}")
-                }
-            }
-            val req = payload.req
 
-            val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
-            val termCode = if (existingTerm == null) "TERMINAL" else {
-                var idx = 2
-                while (cards.findByProjectAndCode(project.id, "TERMINAL-$idx") != null) idx++
-                "TERMINAL-$idx"
-            }
-            val strippedOwned = req.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
-            val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode)
-
-            var revId = sourceStore.currentRevision(project.id).id
-            if (req.specFiles.isNotEmpty()) {
-                val rev = sourceStore.commitDirectFiles(
-                    projectId = project.id,
-                    updatedTextFiles = req.specFiles,
-                    cardId = genesisCard.id,
-                    sessionId = payload.sessionId,
-                    authorUserId = payload.userId,
-                    summary = "Publish TERMINAL Specs for project ${project.slug}",
-                )
-                revId = rev.id
-            }
-
-            val initialTermStatus = if (project.config.requireTerminalApproval) {
-                CardStatus.PENDING_APPROVAL
-            } else {
-                CardStatus.READY
-            }
-            val termCard = cards.insertCard(
-                projectId = project.id,
-                code = termCode,
-                title = req.title,
-                kind = CardKind.TERMINAL,
-                groupCode = "ROOT",
-                status = initialTermStatus,
-                priority = 1000,
-                scope = "Project Terminal Formalization Goal",
-                description = req.description,
-                dependsOn = listOf(genesisCard.code),
-                ownedPaths = cleanOwned,
-                deliverables = cleanOwned.filter { it.startsWith("src/Impl/") },
-                notesPaths = listOf("notes/$termCode.tex"),
-                targetPath = "src/Targets/$termCode.lean",
-                targetCode = req.targetCode,
-                splitDepth = 0,
-                createdBySessionId = payload.sessionId,
-                createdBy = payload.userId,
-            )
-
-            workspaceManager.deleteWorkspace(payload.sessionId)
-            sessions.updateState(
-                id = payload.sessionId,
-                state = SessionState.COMPLETED,
-                publishedRevisionId = revId,
-                finished = true,
-            )
-            cards.updateStatus(
-                id = genesisCard.id,
-                status = CardStatus.COMPLETED,
-                reviewSummary = req.review,
-                resultRevisionId = revId,
-            )
-            projects.updateProject(project.id, terminalCardId = termCard.id)
-            cards.refreshBlockedToReady(project.id)
-            logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
-        }
-        termFile.delete()
-        snapshotService.notifyChanged(payload.projectId)
-        return true
+        return false
     }
 }

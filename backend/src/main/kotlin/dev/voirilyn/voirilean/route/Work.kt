@@ -4,8 +4,7 @@ import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.dataClass.AcceptanceId.Companion.toAcceptanceIdOrNull
-import dev.voirilyn.voirilean.dataClass.DiagnosticId.Companion.toDiagnosticIdOrNull
+import dev.voirilyn.voirilean.dataClass.JobId.Companion.toJobIdOrNull
 import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
@@ -35,13 +34,11 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val cards = getKoin().get<Cards>()
     val sessions = getKoin().get<Sessions>()
     val users = getKoin().get<Users>()
-    val diagnostics = getKoin().get<Diagnostics>()
-    val acceptances = getKoin().get<Acceptances>()
+    val jobs = getKoin().get<Jobs>()
     val sourceStore = getKoin().get<SourceStore>()
     val workspaceManager = getKoin().get<WorkspaceManager>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
-    val diagnosticService = getKoin().get<DiagnosticService>()
-    val acceptanceService = getKoin().get<AcceptanceService>()
+    val jobService = getKoin().get<JobService>()
     val cardSplitService = getKoin().get<CardSplitService>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
@@ -431,8 +428,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
                 } else emptyList()
                 val remaining = if (sess.state.isActive()) (exp - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
-                val diagViews = diagnosticService.listViewsForSession(sid, limit)
-                val accViews = acceptanceService.listViewsForSession(sid, limit)
+                val jobViews = jobService.listViewsForSession(sid, limit)
                 val feedbacks = if (card != null) sessionLifecycle.loadFeedbackViews(card.id) else emptyList()
 
                 finishCall(
@@ -461,8 +457,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                         failureReason = sess.failureReason,
                         createdAt = sess.createdAt,
                         finishedAt = sess.finishedAt,
-                        diagnostics = diagViews,
-                        acceptances = accViews,
+                        jobs = jobViews,
                     )
                 )
             }
@@ -510,8 +505,9 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val req = runCatching { call.receive<CheckRequest>() }.getOrElse { CheckRequest() }
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
                 sessionLifecycle.touchSession(sid)
-                val res = diagnosticService.submitDiagnostic(user, sess, req)
-                finishCall(HttpStatus.Accepted, res)
+                val res = jobService.submitCheck(user, sess, req)
+                val status = if (res.jobId == null) HttpStatus.OK else HttpStatus.Accepted
+                finishCall(status, res)
             }
 
             post("/finish") {
@@ -520,7 +516,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val req = call.receive<FinishRequest>()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
                 sessionLifecycle.touchSession(sid)
-                val res = acceptanceService.submitAcceptance(user, sess, req)
+                val res = jobService.submitAcceptance(user, sess, req)
                 finishCall(HttpStatus.Accepted, res)
             }
 
@@ -585,31 +581,22 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 }
             }
 
-            get("/diagnostic/{diagId}/log") {
+            suspend fun RoutingContext.serveJobLog(rawJobId: String?) {
                 val user = call.agentUser
                 val sid = sessionIdParam()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
                 if (sess.state.isActive()) sessionLifecycle.touchSession(sid)
-                val diagId = call.parameters["diagId"]?.toDiagnosticIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-                val diag = diagnostics.findById(diagId) ?: finishCall(HttpStatus.NotFound)
-                if (diag.sessionId != sid) finishCall(HttpStatus.NotFound)
+                val jobId = rawJobId?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
+                val job = jobs.findById(jobId) ?: finishCall(HttpStatus.NotFound)
+                if (job.sessionId != sid) finishCall(HttpStatus.NotFound)
                 val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536
-                finishCall(HttpStatus.OK, diagnosticService.readLogSlice(diag, offset, limit))
+                finishCall(HttpStatus.OK, jobService.readLogSlice(job, offset, limit))
             }
 
-            get("/acceptance/{accId}/log") {
-                val user = call.agentUser
-                val sid = sessionIdParam()
-                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
-                if (sess.state.isActive()) sessionLifecycle.touchSession(sid)
-                val accId = call.parameters["accId"]?.toAcceptanceIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-                val acc = acceptances.findById(accId) ?: finishCall(HttpStatus.NotFound)
-                if (acc.sessionId != sid) finishCall(HttpStatus.NotFound)
-                val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L
-                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536
-                finishCall(HttpStatus.OK, acceptanceService.readLogSlice(acc, offset, limit))
-            }
+            get("/job/{jobId}/log") { serveJobLog(call.parameters["jobId"]) }
+            get("/diagnostic/{diagId}/log") { serveJobLog(call.parameters["diagId"]) }
+            get("/acceptance/{accId}/log") { serveJobLog(call.parameters["accId"]) }
         }
     }
 }

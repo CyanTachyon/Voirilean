@@ -26,7 +26,7 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         val specPaths = jsonb("spec_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val parentPrevDependsOn = jsonb("parent_prev_depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val parentPrevStatus = enumerationByName<CardStatus>("parent_prev_status", 24)
-        val splitTypecheckJobId = diagnosticId("split_typecheck_job_id").nullable()
+        val splitTypecheckJobId = jobId("split_typecheck_job_id").nullable()
         val status = enumerationByName<SplitStatus>("status", 24).default(SplitStatus.PENDING_TYPECHECK).index()
         val rollbackReason = text("rollback_reason").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
@@ -63,7 +63,7 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         specPaths: List<String>,
         parentPrevDependsOn: List<String>,
         parentPrevStatus: CardStatus,
-        splitTypecheckJobId: DiagnosticId? = null,
+        splitTypecheckJobId: JobId? = null,
         status: SplitStatus = SplitStatus.PENDING_TYPECHECK,
     ): CardSplitRecord = query {
         val now = Clock.System.now()
@@ -89,7 +89,7 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findByTypecheckJobId(jobId: DiagnosticId): CardSplitRecord? = query {
+    suspend fun findByTypecheckJobId(jobId: JobId): CardSplitRecord? = query {
         selectAll().where { table.splitTypecheckJobId eq jobId }.singleOrNull()?.let(::deserialize)
     }
 
@@ -105,7 +105,7 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         }.orderBy(table.createdAt to SortOrder.DESC).map(::deserialize)
     }
 
-    suspend fun attachTypecheckJob(id: SplitId, jobId: DiagnosticId): Boolean = query {
+    suspend fun attachTypecheckJob(id: SplitId, jobId: JobId): Boolean = query {
         update({ table.id eq id }) {
             it[table.splitTypecheckJobId] = jobId
         } > 0

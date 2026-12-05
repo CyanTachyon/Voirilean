@@ -1,11 +1,11 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.WorkerNodeId.Companion.toWorkerNodeIdOrNull
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
-import dev.voirilyn.voirilean.database.WorkerRuntimes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
@@ -22,19 +22,42 @@ import io.ktor.websocket.close
 
 fun Route.workerRoutes() = authenticate("auth-jwt") {
     val workerNodes = getKoin().get<WorkerNodes>()
-    val workerRuntimes = getKoin().get<WorkerRuntimes>()
     val projects = getKoin().get<Projects>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
     val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val users = getKoin().get<Users>()
     val sourceStore = getKoin().get<SourceStore>()
+    val snapshotService = getKoin().get<PanelSnapshotService>()
+
+    fun buildRuntimeEntries(rec: WorkerNodeRecord, live: WorkerRegistry.LiveWorker?): List<WorkerRuntimeEntryView> {
+        val readySet = live?.readyEnvs?.toSet() ?: rec.readyEnvs.toSet()
+        val prepSet = live?.preparingEnvs?.toSet() ?: rec.preparingEnvs.toSet()
+        val failedMap = live?.failedEnvs?.toMap() ?: rec.failedEnvs
+        val versMap = live?.envVersions?.toMap() ?: rec.envVersions
+        val allKeys = (readySet + prepSet + failedMap.keys).sorted()
+        val ts = live?.lastHeartbeatAt ?: rec.updatedAt
+        return allKeys.map { envHash ->
+            val state = when {
+                envHash in readySet -> "READY"
+                envHash in prepSet -> "PREPARING"
+                else -> "FAILED"
+            }
+            WorkerRuntimeEntryView(
+                runtimeEnvHash = envHash,
+                leanToolchain = versMap[envHash] ?: "unknown",
+                state = state,
+                errorMessage = failedMap[envHash],
+                updatedAt = ts,
+            )
+        }
+    }
 
     suspend fun toView(
         rec: WorkerNodeRecord,
         viewer: AuthUser,
         ownerMap: Map<UserId, UserRecord>,
-        targetLockSha: String?,
+        targetEnvHash: String?,
     ): WorkerNodeView {
         val ownerName = if (rec.isBuiltinCentral) {
             "系统内置 (Central)"
@@ -42,12 +65,12 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             rec.ownerUserId?.let { ownerMap[it]?.username ?: "user#${it.value}" } ?: "系统内置"
         }
         val live = workerRegistry.getLive(rec.id)
-        val readyList = live?.readyLocks?.toList()?.sorted() ?: rec.readyLocks
-        val prepList = live?.preparingLocks?.toList()?.sorted() ?: rec.preparingLocks
-        val failedMap = live?.failedLocks?.toMap() ?: rec.failedLocks
-        val versMap = live?.lockVersions?.toMap() ?: rec.lockVersions
-        val matched = targetLockSha == null || targetLockSha in readyList
-        val primaryVersion = targetLockSha?.let { versMap[it] } ?: versMap.values.firstOrNull()
+        val readyList = live?.readyEnvs?.toList()?.sorted() ?: rec.readyEnvs
+        val prepList = live?.preparingEnvs?.toList()?.sorted() ?: rec.preparingEnvs
+        val failedMap = live?.failedEnvs?.toMap() ?: rec.failedEnvs
+        val versMap = live?.envVersions?.toMap() ?: rec.envVersions
+        val matched = targetEnvHash == null || targetEnvHash in readyList
+        val primaryVersion = targetEnvHash?.let { versMap[it] } ?: versMap.values.firstOrNull()
         val canSeeNetInfo = viewer.permission.isAdmin() || rec.isBuiltinCentral || rec.ownerUserId == viewer.id
         return WorkerNodeView(
             id = rec.id,
@@ -65,10 +88,10 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             allowAcceptance = rec.allowAcceptance,
             preferRemoteForDiagnostic = rec.preferRemoteForDiagnostic,
             runtimeMatched = matched,
-            readyLocks = readyList,
-            preparingLocks = prepList,
-            failedLocks = failedMap,
-            lockVersions = versMap,
+            readyEnvs = readyList,
+            preparingEnvs = prepList,
+            failedEnvs = failedMap,
+            envVersions = versMap,
             leanVersion = primaryVersion,
             hostname = if (canSeeNetInfo) rec.hostname else null,
             remoteAddress = if (canSeeNetInfo) rec.remoteAddress else null,
@@ -88,7 +111,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             val scopeAll = call.request.queryParameters["scope"] == "all"
             val projectId = call.request.queryParameters["projectId"]?.toProjectIdOrNull()
             val targetProject = projectId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull()
-            val targetLock = targetProject?.runtimeLockSha256
+            val targetEnv = targetProject?.runtimeEnvHash
 
             val records = if (viewer.permission.isAdmin() || scopeAll) {
                 workerNodes.listAll()
@@ -97,7 +120,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             }
             val ownerMap = users.findByIds(records.mapNotNull { it.ownerUserId }.distinct())
             val views = records.map { rec ->
-                toView(rec, viewer, ownerMap, targetLock)
+                toView(rec, viewer, ownerMap, targetEnv)
             }
             finishCall(HttpStatus.OK, views)
         }
@@ -105,7 +128,8 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
         get("/{id}/runtimes") {
             call.loginUser
             val id = call.parameters["id"]?.toWorkerNodeIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-            finishCall(HttpStatus.OK, workerRuntimes.listByNode(id))
+            val rec = workerNodes.findById(id) ?: finishCall(HttpStatus.NotFound)
+            finishCall(HttpStatus.OK, buildRuntimeEntries(rec, workerRegistry.getLive(id)))
         }
 
         post("/{id}/provision") {
@@ -142,10 +166,11 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             }
             val updated = workerNodes.updateSlots(id, req.configuredSlots) ?: finishCall(HttpStatus.NotFound)
             workerRegistry.pushConfigUpdate(updated)
+            snapshotService.notifyWorkersChanged()
             val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
             val reqProjId = call.request.queryParameters["projectId"]?.toProjectIdOrNull()
-            val targetLock = (reqProjId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull())?.runtimeLockSha256
-            finishCall(HttpStatus.OK, toView(updated, viewer, ownerMap, targetLock))
+            val targetEnv = (reqProjId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull())?.runtimeEnvHash
+            finishCall(HttpStatus.OK, toView(updated, viewer, ownerMap, targetEnv))
         }
 
         patch("/{id}/roles") {
@@ -154,10 +179,11 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             val req = call.receive<UpdateWorkerRolesRequest>()
             val updated = workerNodes.updateRoles(id, req) ?: finishCall(HttpStatus.NotFound)
             workerRegistry.pushConfigUpdate(updated)
+            snapshotService.notifyWorkersChanged()
             val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
             val reqProjId = call.request.queryParameters["projectId"]?.toProjectIdOrNull()
-            val targetLock = (reqProjId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull())?.runtimeLockSha256
-            finishCall(HttpStatus.OK, toView(updated, admin, ownerMap, targetLock))
+            val targetEnv = (reqProjId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull())?.runtimeEnvHash
+            finishCall(HttpStatus.OK, toView(updated, admin, ownerMap, targetEnv))
         }
 
         delete("/{id}") {
@@ -176,6 +202,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                 runCatching { live.session?.close() }
             }
             val deleted = workerNodes.deleteById(id)
+            snapshotService.notifyWorkersChanged()
             finishCall(HttpStatus.OK, WorkerDeleteResponse(id = id.value, deleted = deleted))
         }
     }

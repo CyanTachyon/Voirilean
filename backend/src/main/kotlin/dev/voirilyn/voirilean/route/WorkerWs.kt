@@ -1,11 +1,11 @@
 package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.config.jobConfig
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataClass.WorkerNodeRecord
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
-import dev.voirilyn.voirilean.database.WorkerRuntimes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
@@ -25,11 +25,11 @@ fun Route.workerWsRoutes() {
     val logger = VoirileanLogger.getLogger("WorkerWs")
     val users = getKoin().get<Users>()
     val workerNodes = getKoin().get<WorkerNodes>()
-    val workerRuntimes = getKoin().get<WorkerRuntimes>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
     val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val telemetryStore = getKoin().get<TelemetryStore>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
+    val snapshotService = getKoin().get<PanelSnapshotService>()
 
     webSocket("/ws/worker") {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
@@ -59,24 +59,25 @@ fun Route.workerWsRoutes() {
 
         val remoteIp = call.request.origin.remoteHost
         var record: WorkerNodeRecord = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
-        workerRuntimes.syncReport(record.id, hello.readyLocks, hello.preparingLocks, hello.failedLocks, hello.lockVersions)
 
         workerRegistry.register(
             record = record,
             session = this,
-            readyLocks = hello.readyLocks,
-            preparingLocks = hello.preparingLocks,
-            failedLocks = hello.failedLocks,
-            lockVersions = hello.lockVersions,
+            readyEnvs = hello.readyEnvs,
+            preparingEnvs = hello.preparingEnvs,
+            failedEnvs = hello.failedEnvs,
+            envVersions = hello.envVersions,
             runningJobs = hello.runningJobs,
         )
+        snapshotService.notifyWorkersChanged()
+
         val requiredSpecs = runtimeProvisionManager.collectActiveRuntimeSpecs()
         workerRegistry.sendFrame(
             record.id,
             WorkerFrame.CentralWelcome(
                 ts = Clock.System.now(),
                 nodeId = record.id.value,
-                requiredLocks = requiredSpecs,
+                requiredEnvs = requiredSpecs,
                 enabled = record.enabled,
                 configuredSlots = record.configuredSlots,
                 allowDiagnostic = record.allowDiagnostic,
@@ -97,10 +98,12 @@ fun Route.workerWsRoutes() {
                 runCatching {
                     when (msg) {
                         is WorkerFrame.WorkerHeartbeat -> {
-                            workerNodes.updateRuntimeReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
-                            workerRuntimes.syncReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
-                            workerRegistry.updateHeartbeat(record.id, msg)
+                            val envsChanged = workerRegistry.updateHeartbeat(record.id, msg)
                             telemetryStore.recordWorkerHeartbeat(record.id, msg.metrics)
+                            if (envsChanged) {
+                                workerNodes.updateRuntimeReport(record.id, msg.readyEnvs, msg.preparingEnvs, msg.failedEnvs, msg.envVersions)
+                                snapshotService.notifyWorkersChanged()
+                            }
                         }
                         is WorkerFrame.WorkerJobResult -> {
                             record = workerNodes.findById(record.id) ?: record
@@ -116,6 +119,7 @@ fun Route.workerWsRoutes() {
             }
         } finally {
             workerRegistry.unregister(record.id, this)
+            snapshotService.notifyWorkersChanged()
             if (workerRegistry.getLive(record.id) == null) {
                 runCatching {
                     jobDispatcher.handleWorkerDisconnected(record.id, "Worker WebSocket disconnected")

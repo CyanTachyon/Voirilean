@@ -2,15 +2,7 @@ package dev.voirilyn.voirilean.dispatch
 
 import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.Acceptances
-import dev.voirilyn.voirilean.database.Diagnostics
 import dev.voirilyn.voirilean.database.WorkerNodes
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
@@ -98,44 +90,7 @@ class TelemetryStore {
         }
     }
 
-    private val centralId = "central"
     private val historyByNode = ConcurrentHashMap<String, ConcurrentLinkedDeque<MonitorPoint>>()
-    private val latestCentral = ConcurrentHashMap<String, MonitorPoint>()
-    private var samplerJob: Job? = null
-
-    fun start(scope: CoroutineScope) {
-        samplerJob?.cancel()
-        samplerJob = scope.launch(Dispatchers.IO) {
-            while (isActive) {
-                runCatching { recordCentralSample() }
-                delay(15_000)
-            }
-        }
-    }
-
-    fun stop() {
-        samplerJob?.cancel()
-        samplerJob = null
-    }
-
-    fun recordCentralSample() {
-        val runtime = Runtime.getRuntime()
-        val totalMem = runtime.totalMemory().coerceAtLeast(1L)
-        val usedMem = (totalMem - runtime.freeMemory()).coerceAtLeast(0L)
-        val memPct = usedMem.toDouble() / totalMem.toDouble() * 100.0
-        val osBean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
-        val load = osBean.systemLoadAverage.let { if (it < 0) 0.0 else (it / osBean.availableProcessors.coerceAtLeast(1)) * 100.0 }
-        val point = MonitorPoint(
-            t = Clock.System.now().epochSeconds,
-            cpu = load.coerceIn(0.0, 100.0),
-            memory = memPct.coerceIn(0.0, 100.0),
-            disk = 0.0,
-            rx = 0.0,
-            tx = 0.0,
-        )
-        latestCentral[centralId] = point
-        appendPoint(centralId, point)
-    }
 
     fun recordWorkerHeartbeat(nodeId: WorkerNodeId, metrics: WorkerFrame.TelemetryMetrics) {
         val memPct = if (metrics.memoryTotalBytes > 0) {
@@ -149,8 +104,6 @@ class TelemetryStore {
             cpu = metrics.cpuPercent,
             memory = memPct,
             disk = diskPct,
-            rx = metrics.rxBytesPerSec,
-            tx = metrics.txBytesPerSec,
         )
         appendPoint(nodeId.value, point)
     }
@@ -218,11 +171,9 @@ class TelemetryStore {
                     last_seen = builtinRec.lastSeenAt?.epochSeconds ?: nowSec,
                     local = true,
                     current = MonitorCurrent(
-                        cpu = metrics?.cpuPercent ?: latestCentral[centralId]?.cpu ?: 0.0,
+                        cpu = metrics?.cpuPercent ?: 0.0,
                         memory = memPct,
                         disk = diskPct,
-                        rx = metrics?.rxBytesPerSec ?: 0.0,
-                        tx = metrics?.txBytesPerSec ?: 0.0,
                     ),
                     capacity = MonitorCapacity(
                         cpus = builtinRec.cpuCores ?: osBean.availableProcessors,
@@ -232,41 +183,7 @@ class TelemetryStore {
                         disk_total = diskTotal,
                     ),
                     history = hist,
-                    network_totals = computeNetworkTotals(rawHist, span),
-                )
-            )
-        } else {
-            val centralPoint = latestCentral[centralId]
-            val rawCentralHist = (historyByNode[centralId]?.toList() ?: emptyList()).filter { it.t >= fromSec }
-            val centralHistory = downsampleHistory(rawCentralHist, fromSec, bucket)
-            nodesList.add(
-                MonitorNode(
-                    id = "central",
-                    label = "中央服务器 (Central)",
-                    ip = "127.0.0.1",
-                    hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull(),
-                    online = true,
-                    enabled = true,
-                    role = "central",
-                    sampled_at = centralPoint?.t ?: nowSec,
-                    last_seen = centralPoint?.t ?: nowSec,
-                    local = true,
-                    current = MonitorCurrent(
-                        cpu = centralPoint?.cpu ?: 0.0,
-                        memory = centralPoint?.memory ?: 0.0,
-                        disk = centralPoint?.disk ?: 0.0,
-                        rx = 0.0,
-                        tx = 0.0,
-                    ),
-                    capacity = MonitorCapacity(
-                        cpus = osBean.availableProcessors,
-                        memory_total = rt.totalMemory(),
-                        memory_available = rt.freeMemory(),
-                        disk_used = 0L,
-                        disk_total = 0L,
-                    ),
-                    history = centralHistory,
-                    network_totals = computeNetworkTotals(rawCentralHist, span),
+                    network_totals = null,
                 )
             )
         }
@@ -300,8 +217,6 @@ class TelemetryStore {
                         cpu = metrics?.cpuPercent,
                         memory = memPct,
                         disk = diskPct,
-                        rx = metrics?.rxBytesPerSec,
-                        tx = metrics?.txBytesPerSec,
                     ),
                     capacity = MonitorCapacity(
                         cpus = rec.cpuCores ?: 0,
@@ -311,7 +226,7 @@ class TelemetryStore {
                         disk_total = rec.diskTotalBytes ?: 0L,
                     ),
                     history = hist,
-                    network_totals = computeNetworkTotals(rawHist, span),
+                    network_totals = null,
                 )
             )
         }

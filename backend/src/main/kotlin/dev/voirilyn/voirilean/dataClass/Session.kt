@@ -64,7 +64,7 @@ data class CreateSessionResponse(
     val username: String,
     val state: SessionState,
     val baseRevisionId: RevisionId,
-    val runtimeLockSha256: String,
+    val runtimeEnvHash: String,
     val leanToolchain: String,
     val ownedPaths: List<String>,
     val targetPath: String? = null,
@@ -144,6 +144,5 @@ data class SessionStatusView(
     val failureReason: String?,
     val createdAt: Instant,
     val finishedAt: Instant?,
-    val diagnostics: List<DiagnosticView>,
-    val acceptances: List<AcceptanceView>,
+    val jobs: List<JobView>,
 )

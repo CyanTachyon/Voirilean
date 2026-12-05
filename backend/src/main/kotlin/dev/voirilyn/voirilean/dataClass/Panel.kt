@@ -135,7 +135,7 @@ data class SnapshotProject(
     val status: ProjectStatus,
     val root: String,
     val leanToolchain: String,
-    val runtimeLockSha256: String,
+    val runtimeEnvHash: String,
     val head: String,
     val scope: String,
 )

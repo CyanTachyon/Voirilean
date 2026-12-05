@@ -56,8 +56,6 @@ class SystemSampler {
             diskUsedBytes = diskUsed,
             diskFreeBytes = diskFree,
             diskTotalBytes = diskTotal,
-            rxBytesPerSec = 0.0,
-            txBytesPerSec = 0.0,
         )
     }
 

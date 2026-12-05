@@ -15,10 +15,10 @@ data class WorkerNodeRecord(
     val allowDiagnostic: Boolean,
     val allowAcceptance: Boolean,
     val preferRemoteForDiagnostic: Boolean = true,
-    val readyLocks: List<String>,
-    val preparingLocks: List<String>,
-    val failedLocks: Map<String, String>,
-    val lockVersions: Map<String, String>,
+    val readyEnvs: List<String>,
+    val preparingEnvs: List<String>,
+    val failedEnvs: Map<String, String>,
+    val envVersions: Map<String, String>,
     val hostname: String?,
     val remoteAddress: String?,
     val cpuCores: Int?,
@@ -32,7 +32,7 @@ data class WorkerNodeRecord(
 
 @Serializable
 data class WorkerRuntimeEntryView(
-    val runtimeLockSha256: String,
+    val runtimeEnvHash: String,
     val leanToolchain: String,
     val state: String,
     val errorMessage: String? = null,
@@ -56,10 +56,10 @@ data class WorkerNodeView(
     val allowAcceptance: Boolean,
     val preferRemoteForDiagnostic: Boolean = true,
     val runtimeMatched: Boolean,
-    val readyLocks: List<String> = emptyList(),
-    val preparingLocks: List<String> = emptyList(),
-    val failedLocks: Map<String, String> = emptyMap(),
-    val lockVersions: Map<String, String> = emptyMap(),
+    val readyEnvs: List<String> = emptyList(),
+    val preparingEnvs: List<String> = emptyList(),
+    val failedEnvs: Map<String, String> = emptyMap(),
+    val envVersions: Map<String, String> = emptyMap(),
     val leanVersion: String?,
     val hostname: String?,
     val remoteAddress: String?,
@@ -95,6 +95,6 @@ data class WorkerDeleteResponse(
 @Serializable
 data class WorkerProvisionRequest(
     val projectId: ProjectId? = null,
-    val runtimeLockSha256: String? = null,
+    val runtimeEnvHash: String? = null,
     val leanToolchain: String? = null,
 )

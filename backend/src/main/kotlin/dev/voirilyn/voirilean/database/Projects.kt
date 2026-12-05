@@ -22,7 +22,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val overviewPath = varchar("overview_path", 256).default("OVERVIEW.md")
         val status = enumerationByName<ProjectStatus>("status", 24).default(ProjectStatus.ACTIVE).index()
         val leanToolchain = varchar("lean_toolchain", 128)
-        val runtimeLockSha256 = char("runtime_lock_sha256", 64)
+        val runtimeEnvHash = char("runtime_env_hash", 64)
         val config = jsonb("config", dataJson, ProjectPolicyConfig.serializer()).default(ProjectPolicyConfig())
         val genesisCardId = cardId("genesis_card_id").nullable()
         val terminalCardId = cardId("terminal_card_id").nullable()
@@ -44,7 +44,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         overviewPath = row[ProjectTable.overviewPath],
         status = row[ProjectTable.status],
         leanToolchain = row[ProjectTable.leanToolchain],
-        runtimeLockSha256 = row[ProjectTable.runtimeLockSha256],
+        runtimeEnvHash = row[ProjectTable.runtimeEnvHash],
         config = row[ProjectTable.config],
         genesisCardId = row[ProjectTable.genesisCardId],
         terminalCardId = row[ProjectTable.terminalCardId],
@@ -70,7 +70,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         title: String,
         goal: String,
         leanToolchain: String,
-        runtimeLockSha256: String,
+        runtimeEnvHash: String,
         config: ProjectPolicyConfig,
         genesisCardId: CardId?,
         createdByUserId: UserId?,
@@ -84,7 +84,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.overviewPath] = "OVERVIEW.md"
             it[table.status] = ProjectStatus.ACTIVE
             it[table.leanToolchain] = leanToolchain
-            it[table.runtimeLockSha256] = runtimeLockSha256
+            it[table.runtimeEnvHash] = runtimeEnvHash
             it[table.config] = config
             it[table.genesisCardId] = genesisCardId
             it[table.stateVersion] = 1L
@@ -107,8 +107,8 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         selectAll().orderBy(table.createdAt to SortOrder.ASC).map(::deserialize)
     }
 
-    suspend fun listByRuntimeLock(lockSha: String): List<ProjectRecord> = query {
-        selectAll().where { table.runtimeLockSha256 eq lockSha }.map(::deserialize)
+    suspend fun listByRuntimeEnv(envHash: String): List<ProjectRecord> = query {
+        selectAll().where { table.runtimeEnvHash eq envHash }.map(::deserialize)
     }
 
     suspend fun bumpStateVersion(id: ProjectId) = query {
@@ -139,7 +139,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         goal: String? = null,
         status: ProjectStatus? = null,
         leanToolchain: String? = null,
-        runtimeLockSha256: String? = null,
+        runtimeEnvHash: String? = null,
         config: ProjectPolicyConfig? = null,
         genesisCardId: CardId? = null,
         terminalCardId: CardId? = null,
@@ -150,7 +150,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             if (goal != null) it[table.goal] = goal
             if (status != null) it[table.status] = status
             if (leanToolchain != null) it[table.leanToolchain] = leanToolchain
-            if (runtimeLockSha256 != null) it[table.runtimeLockSha256] = runtimeLockSha256
+            if (runtimeEnvHash != null) it[table.runtimeEnvHash] = runtimeEnvHash
             if (config != null) it[table.config] = config
             if (genesisCardId != null) it[table.genesisCardId] = genesisCardId
             if (clearTerminalCard) it[table.terminalCardId] = null

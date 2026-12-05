@@ -31,13 +31,13 @@ class BuildSeedCache {
         if (verified) activeVerifiedRestores else activeDiagRestores
 
     /** Computes build-seed compatibility key directly from manifest blob hashes (no redundant disk hashing). */
-    fun compatibilityKey(manifest: Map<String, FileEntry>, runtimeLockSha: String?): String {
+    fun compatibilityKey(manifest: Map<String, FileEntry>, runtimeEnvHash: String?): String {
         val arch = System.getProperty("os.arch") ?: "unknown"
         val osName = System.getProperty("os.name") ?: "unknown"
         val tc = manifest["lean-toolchain"]?.sha256 ?: ""
         val lm = manifest["lake-manifest.json"]?.sha256 ?: ""
         val lf = manifest["lakefile.toml"]?.sha256 ?: manifest["lakefile.lean"]?.sha256 ?: ""
-        return FileUtils.sha256Hex("$osName:$arch:${runtimeLockSha ?: ""}:$tc:$lm:$lf")
+        return FileUtils.sha256Hex("$osName:$arch:${runtimeEnvHash ?: ""}:$tc:$lm:$lf")
     }
 
     private fun pruneStaleBuildArtifacts(buildDir: File, inputs: Map<String, String>) {

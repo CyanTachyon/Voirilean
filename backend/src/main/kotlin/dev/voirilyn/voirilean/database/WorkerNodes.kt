@@ -28,10 +28,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val allowDiagnostic = bool("allow_diagnostic").default(true)
         val allowAcceptance = bool("allow_acceptance").default(false)
         val preferRemoteForDiagnostic = bool("prefer_remote_for_diagnostic").default(true)
-        val readyLocks = jsonb("ready_locks", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val preparingLocks = jsonb("preparing_locks", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val failedLocks = jsonb("failed_locks", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
-        val lockVersions = jsonb("lock_versions", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
+        val readyEnvs = jsonb("ready_envs", dataJson, ListSerializer(String.serializer())).default(emptyList())
+        val preparingEnvs = jsonb("preparing_envs", dataJson, ListSerializer(String.serializer())).default(emptyList())
+        val failedEnvs = jsonb("failed_envs", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
+        val envVersions = jsonb("env_versions", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
         val hostname = varchar("hostname", 128).nullable()
         val remoteAddress = varchar("remote_address", 64).nullable()
         val cpuCores = integer("cpu_cores").nullable()
@@ -64,10 +64,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         allowDiagnostic = row[WorkerNodeTable.allowDiagnostic],
         allowAcceptance = row[WorkerNodeTable.allowAcceptance],
         preferRemoteForDiagnostic = row[WorkerNodeTable.preferRemoteForDiagnostic],
-        readyLocks = row[WorkerNodeTable.readyLocks],
-        preparingLocks = row[WorkerNodeTable.preparingLocks],
-        failedLocks = row[WorkerNodeTable.failedLocks],
-        lockVersions = row[WorkerNodeTable.lockVersions],
+        readyEnvs = row[WorkerNodeTable.readyEnvs],
+        preparingEnvs = row[WorkerNodeTable.preparingEnvs],
+        failedEnvs = row[WorkerNodeTable.failedEnvs],
+        envVersions = row[WorkerNodeTable.envVersions],
         hostname = row[WorkerNodeTable.hostname],
         remoteAddress = row[WorkerNodeTable.remoteAddress],
         cpuCores = row[WorkerNodeTable.cpuCores],
@@ -91,10 +91,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             .singleOrNull()
         val hwMax = hello.hardware.hardwareMaxSlots.coerceIn(1, 64)
         val recSlots = hello.hardware.recommendedSlots.coerceIn(1, hwMax)
-        val cappedReady = hello.readyLocks.distinct().take(256)
-        val cappedPrep = hello.preparingLocks.distinct().take(256)
-        val cappedFailed = hello.failedLocks.entries.take(256).associate { it.key to it.value.take(512) }
-        val cappedVersions = hello.lockVersions.entries.take(256).associate { it.key to it.value.take(128) }
+        val cappedReady = hello.readyEnvs.distinct().take(256)
+        val cappedPrep = hello.preparingEnvs.distinct().take(256)
+        val cappedFailed = hello.failedEnvs.entries.take(256).associate { it.key to it.value.take(512) }
+        val cappedVersions = hello.envVersions.entries.take(256).associate { it.key to it.value.take(128) }
         if (existing == null) {
             val newId = WorkerNodeId.random()
             insert {
@@ -107,10 +107,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 it[table.hardwareMaxSlots] = hwMax
                 it[table.allowDiagnostic] = true
                 it[table.allowAcceptance] = false
-                it[table.readyLocks] = cappedReady
-                it[table.preparingLocks] = cappedPrep
-                it[table.failedLocks] = cappedFailed
-                it[table.lockVersions] = cappedVersions
+                it[table.readyEnvs] = cappedReady
+                it[table.preparingEnvs] = cappedPrep
+                it[table.failedEnvs] = cappedFailed
+                it[table.envVersions] = cappedVersions
                 it[table.hostname] = hello.hostname.take(128)
                 it[table.remoteAddress] = remoteAddress?.take(64)
                 it[table.cpuCores] = hello.hardware.cpuCores
@@ -128,10 +128,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             update({ table.id eq id }) {
                 it[table.hardwareMaxSlots] = hwMax
                 it[table.configuredSlots] = clampedSlots
-                it[table.readyLocks] = cappedReady
-                it[table.preparingLocks] = cappedPrep
-                it[table.failedLocks] = cappedFailed
-                it[table.lockVersions] = cappedVersions
+                it[table.readyEnvs] = cappedReady
+                it[table.preparingEnvs] = cappedPrep
+                it[table.failedEnvs] = cappedFailed
+                it[table.envVersions] = cappedVersions
                 it[table.hostname] = hello.hostname.take(128)
                 it[table.remoteAddress] = remoteAddress?.take(64)
                 it[table.cpuCores] = hello.hardware.cpuCores
@@ -158,10 +158,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         memoryTotalBytes: Long,
         diskTotalBytes: Long,
         sandboxed: Boolean,
-        readyLocks: List<String>,
-        preparingLocks: List<String>,
-        failedLocks: Map<String, String>,
-        lockVersions: Map<String, String>,
+        readyEnvs: List<String>,
+        preparingEnvs: List<String>,
+        failedEnvs: Map<String, String>,
+        envVersions: Map<String, String>,
     ): WorkerNodeRecord = query {
         val now = Clock.System.now()
         val existing = selectAll().where { table.isBuiltinCentral eq true }.singleOrNull()
@@ -181,10 +181,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 it[table.allowDiagnostic] = defaultAllowDiagnostic
                 it[table.allowAcceptance] = defaultAllowAcceptance
                 it[table.preferRemoteForDiagnostic] = defaultPreferRemoteForDiagnostic
-                it[table.readyLocks] = readyLocks
-                it[table.preparingLocks] = preparingLocks
-                it[table.failedLocks] = failedLocks
-                it[table.lockVersions] = lockVersions
+                it[table.readyEnvs] = readyEnvs
+                it[table.preparingEnvs] = preparingEnvs
+                it[table.failedEnvs] = failedEnvs
+                it[table.envVersions] = envVersions
                 it[table.hostname] = hostname.take(128)
                 it[table.remoteAddress] = "127.0.0.1"
                 it[table.cpuCores] = cpuCores
@@ -202,10 +202,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             update({ table.id eq id }) {
                 it[table.hardwareMaxSlots] = hwMax
                 it[table.configuredSlots] = clampedSlots
-                it[table.readyLocks] = readyLocks
-                it[table.preparingLocks] = preparingLocks
-                it[table.failedLocks] = failedLocks
-                it[table.lockVersions] = lockVersions
+                it[table.readyEnvs] = readyEnvs
+                it[table.preparingEnvs] = preparingEnvs
+                it[table.failedEnvs] = failedEnvs
+                it[table.envVersions] = envVersions
                 it[table.hostname] = hostname.take(128)
                 it[table.remoteAddress] = "127.0.0.1"
                 it[table.cpuCores] = cpuCores
@@ -239,26 +239,19 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
 
     suspend fun updateRuntimeReport(
         id: WorkerNodeId,
-        readyLocks: List<String>,
-        preparingLocks: List<String>,
-        failedLocks: Map<String, String>,
-        lockVersions: Map<String, String>,
+        readyEnvs: List<String>,
+        preparingEnvs: List<String>,
+        failedEnvs: Map<String, String>,
+        envVersions: Map<String, String>,
     ) = query {
         val now = Clock.System.now()
         update({ table.id eq id }) {
-            it[table.readyLocks] = readyLocks.distinct().take(256)
-            it[table.preparingLocks] = preparingLocks.distinct().take(256)
-            it[table.failedLocks] = failedLocks.entries.take(256).associate { e -> e.key to e.value.take(512) }
-            it[table.lockVersions] = lockVersions.entries.take(256).associate { e -> e.key to e.value.take(128) }
+            it[table.readyEnvs] = readyEnvs.distinct().take(256)
+            it[table.preparingEnvs] = preparingEnvs.distinct().take(256)
+            it[table.failedEnvs] = failedEnvs.entries.take(256).associate { e -> e.key to e.value.take(512) }
+            it[table.envVersions] = envVersions.entries.take(256).associate { e -> e.key to e.value.take(128) }
             it[table.lastSeenAt] = now
             it[table.updatedAt] = now
-        }
-    }
-
-    suspend fun touchLastSeen(id: WorkerNodeId) = query {
-        val now = Clock.System.now()
-        update({ table.id eq id }) {
-            it[table.lastSeenAt] = now
         }
     }
 
@@ -283,9 +276,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     }
 
     suspend fun deleteById(id: WorkerNodeId): Boolean = query {
-        WorkerRuntimes.WorkerRuntimeTable.deleteWhere { WorkerRuntimes.WorkerRuntimeTable.workerNodeId eq id }
-        Diagnostics.DiagnosticTable.update({ Diagnostics.DiagnosticTable.workerNodeId eq id }) { it[Diagnostics.DiagnosticTable.workerNodeId] = null }
-        Acceptances.AcceptanceTable.update({ Acceptances.AcceptanceTable.workerNodeId eq id }) { it[Acceptances.AcceptanceTable.workerNodeId] = null }
+        Jobs.JobTable.update({ Jobs.JobTable.workerNodeId eq id }) { it[Jobs.JobTable.workerNodeId] = null }
         deleteWhere { table.id eq id } > 0
     }
 }

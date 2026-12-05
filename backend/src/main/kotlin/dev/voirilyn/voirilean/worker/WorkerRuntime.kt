@@ -6,10 +6,10 @@ import kotlinx.coroutines.*
 class WorkerRuntime(
     private val wsClient: WorkerWsClient,
     private val blobCache: BlobCache,
-    private val buildSeedCache: BuildSeedCache,
 ) {
     private val logger = VoirileanLogger.getLogger<WorkerRuntime>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     @Volatile
     private var connectJob: Job? = null
 

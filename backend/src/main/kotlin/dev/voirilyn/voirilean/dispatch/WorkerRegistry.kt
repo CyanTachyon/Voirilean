@@ -25,10 +25,10 @@ class WorkerRegistry {
         @Volatile var allowDiagnostic: Boolean,
         @Volatile var allowAcceptance: Boolean,
         @Volatile var preferRemoteForDiagnostic: Boolean = record.preferRemoteForDiagnostic,
-        val readyLocks: MutableSet<String> = ConcurrentHashMap.newKeySet(),
-        val preparingLocks: MutableSet<String> = ConcurrentHashMap.newKeySet(),
-        val failedLocks: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
-        val lockVersions: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
+        val readyEnvs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        val preparingEnvs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        val failedEnvs: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
+        val envVersions: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
         @Volatile var lastHeartbeatAt: Instant,
         @Volatile var busySlots: Set<Int> = emptySet(),
         @Volatile var runningJobIds: Set<String> = emptySet(),
@@ -39,7 +39,7 @@ class WorkerRegistry {
     ) {
         val occupiedSlotsCount: Int get() = synchronized(stateLock) { maxOf(busySlots.size, inFlightJobs.size) }
         val freeSlotsCount: Int get() = (configuredSlots - occupiedSlotsCount).coerceAtLeast(0)
-        fun hasReadyLock(lockSha: String): Boolean = lockSha in readyLocks
+        fun hasReadyEnv(envHash: String): Boolean = envHash in readyEnvs
     }
 
     private val byId = ConcurrentHashMap<WorkerNodeId, LiveWorker>()
@@ -47,10 +47,10 @@ class WorkerRegistry {
     suspend fun register(
         record: WorkerNodeRecord,
         session: WebSocketSession,
-        readyLocks: List<String>,
-        preparingLocks: List<String>,
-        failedLocks: Map<String, String>,
-        lockVersions: Map<String, String>,
+        readyEnvs: List<String>,
+        preparingEnvs: List<String>,
+        failedEnvs: Map<String, String>,
+        envVersions: Map<String, String>,
         runningJobs: List<WorkerFrame.RunningJobBrief>,
     ): LiveWorker {
         val live = LiveWorker(
@@ -71,27 +71,27 @@ class WorkerRegistry {
             live.inFlightJobs.add(rj.jobId)
             live.jobToSlot[rj.jobId] = rj.slotIndex
         }
-        live.readyLocks.addAll(readyLocks.take(256))
-        live.preparingLocks.addAll(preparingLocks.take(256))
-        live.failedLocks.putAll(failedLocks.entries.take(256).associate { it.key to it.value })
-        live.lockVersions.putAll(lockVersions.entries.take(256).associate { it.key to it.value })
+        live.readyEnvs.addAll(readyEnvs.take(256))
+        live.preparingEnvs.addAll(preparingEnvs.take(256))
+        live.failedEnvs.putAll(failedEnvs.entries.take(256).associate { it.key to it.value })
+        live.envVersions.putAll(envVersions.entries.take(256).associate { it.key to it.value })
         val previous = byId.put(record.id, live)
         if (previous != null && previous.session != null && previous.session !== session) {
             runCatching {
                 previous.session.close(CloseReason(4001, "Replaced by newer connection"))
             }
         }
-        logger.info("Worker connected: ${record.nodeName} (${record.id}), slots=${record.configuredSlots}, readyLocks=${readyLocks.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}")
+        logger.info("Worker connected: ${record.nodeName} (${record.id}), slots=${record.configuredSlots}, readyEnvs=${readyEnvs.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}")
         return live
     }
 
     fun registerLocal(
         record: WorkerNodeRecord,
         localHandler: suspend (WorkerFrame) -> Unit,
-        readyLocks: List<String>,
-        preparingLocks: List<String>,
-        failedLocks: Map<String, String>,
-        lockVersions: Map<String, String>,
+        readyEnvs: List<String>,
+        preparingEnvs: List<String>,
+        failedEnvs: Map<String, String>,
+        envVersions: Map<String, String>,
     ): LiveWorker {
         val live = LiveWorker(
             record = record,
@@ -105,12 +105,12 @@ class WorkerRegistry {
             preferRemoteForDiagnostic = record.preferRemoteForDiagnostic,
             lastHeartbeatAt = Clock.System.now(),
         )
-        live.readyLocks.addAll(readyLocks)
-        live.preparingLocks.addAll(preparingLocks)
-        live.failedLocks.putAll(failedLocks)
-        live.lockVersions.putAll(lockVersions)
+        live.readyEnvs.addAll(readyEnvs)
+        live.preparingEnvs.addAll(preparingEnvs)
+        live.failedEnvs.putAll(failedEnvs)
+        live.envVersions.putAll(envVersions)
         byId[record.id] = live
-        logger.info("Built-in central executor registered: ${record.nodeName} (${record.id}), enabled=${record.enabled}, slots=${record.configuredSlots}, readyLocks=${readyLocks.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}, preferRemote=${record.preferRemoteForDiagnostic}")
+        logger.info("Built-in central executor registered: ${record.nodeName} (${record.id}), enabled=${record.enabled}, slots=${record.configuredSlots}, readyEnvs=${readyEnvs.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}, preferRemote=${record.preferRemoteForDiagnostic}")
         return live
     }
 
@@ -134,56 +134,70 @@ class WorkerRegistry {
 
     fun listLive(): List<LiveWorker> = byId.values.toList()
 
-    fun hasOnlineReadyWorker(runtimeLockSha256: String, requireAcceptance: Boolean): Boolean {
+    fun hasOnlineReadyWorker(runtimeEnvHash: String, requireAcceptance: Boolean): Boolean {
         val nowSec = Clock.System.now().epochSeconds
         return byId.values.any { live ->
             live.enabled &&
                 (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds &&
-                live.hasReadyLock(runtimeLockSha256) &&
+                live.hasReadyEnv(runtimeEnvHash) &&
                 if (requireAcceptance) live.allowAcceptance else live.allowDiagnostic
         }
     }
 
-    fun updateHeartbeat(nodeId: WorkerNodeId, hb: WorkerFrame.WorkerHeartbeat) {
-        val live = byId[nodeId] ?: return
+    /**
+     * Updates in-memory live worker heartbeat state.
+     * Returns `true` iff the reported runtime environment sets actually changed (so callers only persist to DB on diff).
+     */
+    fun updateHeartbeat(nodeId: WorkerNodeId, hb: WorkerFrame.WorkerHeartbeat): Boolean {
+        val live = byId[nodeId] ?: return false
         live.lastHeartbeatAt = Clock.System.now()
         synchronized(live.stateLock) {
             live.busySlots = hb.busySlots.toSet()
             live.runningJobIds = hb.runningJobIds.toSet()
         }
         live.lastMetrics = hb.metrics
-        val nextReady = hb.readyLocks.take(256).toSet()
-        live.readyLocks.addAll(nextReady)
-        live.readyLocks.retainAll(nextReady)
-        val nextPrep = hb.preparingLocks.take(256).toSet()
-        live.preparingLocks.addAll(nextPrep)
-        live.preparingLocks.retainAll(nextPrep)
-        val nextFailed = hb.failedLocks.entries.take(256).associate { it.key to it.value }
-        live.failedLocks.putAll(nextFailed)
-        live.failedLocks.keys.retainAll(nextFailed.keys)
-        live.lockVersions.putAll(hb.lockVersions.entries.take(256).associate { it.key to it.value })
+        val nextReady = hb.readyEnvs.take(256).toSet()
+        val nextPrep = hb.preparingEnvs.take(256).toSet()
+        val nextFailed = hb.failedEnvs.entries.take(256).associate { it.key to it.value }
+        val nextVersions = hb.envVersions.entries.take(256).associate { it.key to it.value }
+
+        val changed = live.readyEnvs != nextReady ||
+            live.preparingEnvs != nextPrep ||
+            live.failedEnvs != nextFailed ||
+            nextVersions.any { (k, v) -> live.envVersions[k] != v }
+
+        if (changed) {
+            live.readyEnvs.addAll(nextReady)
+            live.readyEnvs.retainAll(nextReady)
+            live.preparingEnvs.addAll(nextPrep)
+            live.preparingEnvs.retainAll(nextPrep)
+            live.failedEnvs.putAll(nextFailed)
+            live.failedEnvs.keys.retainAll(nextFailed.keys)
+            live.envVersions.putAll(nextVersions)
+        }
+        return changed
     }
 
-    fun markRuntimePreparing(nodeId: WorkerNodeId, lockSha: String, leanToolchain: String) {
+    fun markRuntimePreparing(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) {
         val live = byId[nodeId] ?: return
-        live.preparingLocks.add(lockSha)
-        live.failedLocks.remove(lockSha)
-        if (leanToolchain.isNotBlank()) live.lockVersions[lockSha] = leanToolchain
+        live.preparingEnvs.add(envHash)
+        live.failedEnvs.remove(envHash)
+        if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
     }
 
-    fun markRuntimeReady(nodeId: WorkerNodeId, lockSha: String, leanToolchain: String) {
+    fun markRuntimeReady(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) {
         val live = byId[nodeId] ?: return
-        live.preparingLocks.remove(lockSha)
-        live.failedLocks.remove(lockSha)
-        live.readyLocks.add(lockSha)
-        if (leanToolchain.isNotBlank()) live.lockVersions[lockSha] = leanToolchain
+        live.preparingEnvs.remove(envHash)
+        live.failedEnvs.remove(envHash)
+        live.readyEnvs.add(envHash)
+        if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
     }
 
-    fun markRuntimeFailed(nodeId: WorkerNodeId, lockSha: String, leanToolchain: String, reason: String) {
+    fun markRuntimeFailed(nodeId: WorkerNodeId, envHash: String, leanToolchain: String, reason: String) {
         val live = byId[nodeId] ?: return
-        live.preparingLocks.remove(lockSha)
-        live.failedLocks[lockSha] = reason
-        if (leanToolchain.isNotBlank()) live.lockVersions[lockSha] = leanToolchain
+        live.preparingEnvs.remove(envHash)
+        live.failedEnvs[envHash] = reason
+        if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
     }
 
     fun markJobDispatched(nodeId: WorkerNodeId, jobId: String) {
