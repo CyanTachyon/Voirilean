@@ -347,7 +347,7 @@ def cmd_split(args):
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
         data = resp.get("data") or {}
-        job_id = data.get("typecheckJobId") or data.get("typecheckDiagnosticId")
+        job_id = data.get("typecheckJobId")
         if job_id:
             stream_job_log(sid, job_id, args.interval, timeout)
             clear_session_if_matches(sid)
@@ -361,7 +361,7 @@ def cmd_submit_terminal(args):
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
         data = resp.get("data") or {}
-        job_id = data.get("typecheckJobId") or data.get("typecheckDiagnosticId")
+        job_id = data.get("typecheckJobId")
         if job_id:
             stream_job_log(sid, job_id, args.interval, timeout)
             clear_session_if_matches(sid)
@@ -387,7 +387,7 @@ def cmd_check(args):
     resp = api_request("POST", f"/work/session/{sid}/check", body=body)
     print_json(resp)
     data = resp.get("data") or {}
-    job_id = data.get("jobId") or data.get("diagnosticId")
+    job_id = data.get("jobId")
     if job_id is None:
         # Synchronous in-process SOURCE check
         if args.wait and data.get("state") != "PASSED":
@@ -411,7 +411,7 @@ def cmd_finish(args):
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
         data = resp.get("data") or {}
-        job_id = data.get("jobId") or data.get("acceptanceId")
+        job_id = data.get("jobId")
         if job_id:
             stream_job_log(sid, job_id, args.interval, timeout)
             clear_session_if_matches(sid)
@@ -479,9 +479,9 @@ def cmd_replace(args):
 
 def cmd_log(args):
     sid = resolve_session_id(args.session)
-    job_id = args.job or args.diagnostic or args.acceptance
+    job_id = args.job
     if not job_id:
-        raise RuntimeError("Provide --job <id> (or alias --diagnostic / --acceptance)")
+        raise RuntimeError("Provide --job <id>")
     if args.follow:
         timeout = bounded_timeout(args.timeout, 600, 3600)
         stream_job_log(sid, job_id, args.interval, timeout)
@@ -640,9 +640,7 @@ def build_parser():
     p_rep.set_defaults(func=cmd_replace)
 
     p_log = sub.add_parser("log", parents=[session_parent], help="Read job log (diagnostic, typecheck, or acceptance)")
-    p_log.add_argument("--job")
-    p_log.add_argument("--diagnostic", help="Alias for --job")
-    p_log.add_argument("--acceptance", help="Alias for --job")
+    p_log.add_argument("--job", required=True)
     p_log.add_argument("--offset", type=int, default=0)
     p_log.add_argument("--limit", type=int, default=65536)
     p_log.add_argument("--follow", action="store_true")

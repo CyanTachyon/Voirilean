@@ -107,10 +107,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         selectAll().orderBy(table.createdAt to SortOrder.ASC).map(::deserialize)
     }
 
-    suspend fun listByRuntimeEnv(envHash: String): List<ProjectRecord> = query {
-        selectAll().where { table.runtimeEnvHash eq envHash }.map(::deserialize)
-    }
-
     suspend fun bumpStateVersion(id: ProjectId) = query {
         update({ table.id eq id }) {
             it[table.stateVersion] = table.stateVersion + 1L

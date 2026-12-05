@@ -21,19 +21,6 @@ object FileUtils {
 
     fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(Charsets.UTF_8))
 
-    fun sha256File(file: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                md.update(buf, 0, n)
-            }
-        }
-        return toHex(md.digest())
-    }
-
     fun toHex(bytes: ByteArray): String {
         val out = CharArray(bytes.size * 2)
         for (i in bytes.indices) {

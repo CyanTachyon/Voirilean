@@ -243,13 +243,12 @@ class PanelSnapshotService(
         if (!sourceStore.hasProjectMainline(project.id)) return null
         val card = cards.resolveCard(project.id, cardIdOrCode) ?: return null
         val headRev = sourceStore.currentRevision(project.id)
-        val manifest = TreeManifest(headRev.files)
         val cardFbs = cardFeedbacks.listByCard(card.id)
         val activeSess = sessions.findActiveByCard(card.id)?.let { listOf(it) } ?: emptyList()
         val fbUsers = users.findByIds(cardFbs.mapNotNull { it.byUserId }.distinct())
         val modIds = buildMap {
             for (path in card.ownedPaths) {
-                if (path.endsWith(".lean") && manifest.files.containsKey(path)) {
+                if (path.endsWith(".lean") && headRev.files.containsKey(path)) {
                     put(path, path.removeSuffix(".lean").replace('/', '.'))
                 }
             }
@@ -261,8 +260,8 @@ class PanelSnapshotService(
     suspend fun getModuleDetail(projectIdParam: String?, moduleId: String): LeanModule? {
         val project = resolveProject(projectIdParam) ?: return null
         if (!sourceStore.hasProjectMainline(project.id)) return null
-        val manifest = sourceStore.currentManifest(project.id)
-        val match = manifest.files.entries.firstOrNull { (path, _) ->
+        val files = sourceStore.currentManifest(project.id)
+        val match = files.entries.firstOrNull { (path, _) ->
             path.endsWith(".lean") && path.removeSuffix(".lean").replace('/', '.') == moduleId
         } ?: return null
         val (path, entry) = match
@@ -286,8 +285,7 @@ class PanelSnapshotService(
         }
         val headRev = sourceStore.currentRevision(project.id)
         if (q.isEmpty()) return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = emptyList())
-        val manifest = TreeManifest(headRev.files)
-        val ids = manifest.files.entries.mapNotNull { (path, entry) ->
+        val ids = headRev.files.entries.mapNotNull { (path, entry) ->
             if (!path.endsWith(".lean")) return@mapNotNull null
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
                 sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
@@ -302,7 +300,6 @@ class PanelSnapshotService(
 
     private suspend fun buildSnapshot(project: ProjectRecord): Snapshot {
         val headRev = sourceStore.currentRevision(project.id)
-        val manifest = TreeManifest(headRev.files)
         val allCards = cards.listByProject(project.id)
         val activeSessions = sessions.listActiveByProject(project.id)
         val allFeedbacks = cardFeedbacks.listByProject(project.id)
@@ -311,7 +308,7 @@ class PanelSnapshotService(
         val activeByCard = activeSessions.groupBy { it.cardId.value }
 
         val modulesList = mutableListOf<LeanModule>()
-        for ((path, entry) in manifest.files) {
+        for ((path, entry) in headRev.files) {
             if (!path.endsWith(".lean")) continue
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
                 sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
@@ -410,8 +407,7 @@ class PanelSnapshotService(
     suspend fun readDocument(projectIdParam: String?, path: String, line: Int?): ProjectDocument? {
         val project = resolveProject(projectIdParam) ?: return null
         val norm = FileUtils.normalizeRelativePath(path)
-        val manifest = sourceStore.currentManifest(project.id)
-        val entry = manifest.files[norm]
+        val entry = sourceStore.currentManifest(project.id)[norm]
         val contentAndHash: Pair<String, String>? = if (entry != null) {
             sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) to entry.sha256
         } else if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {

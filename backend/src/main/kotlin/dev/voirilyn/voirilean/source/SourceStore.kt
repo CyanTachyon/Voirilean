@@ -7,7 +7,6 @@ import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.Revisions
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.logger.VoirileanLogger
-import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -179,13 +178,11 @@ class SourceStore : KoinComponent {
         return rev
     }
 
-    suspend fun currentManifest(projectId: ProjectId): TreeManifest =
-        TreeManifest(files = currentRevision(projectId).files)
+    suspend fun currentManifest(projectId: ProjectId): Map<String, FileEntry> =
+        currentRevision(projectId).files
 
-    suspend fun revisionManifest(revisionId: RevisionId): TreeManifest {
-        val rev = revisions.findById(revisionId) ?: error("Revision not found: ${revisionId.value}")
-        return TreeManifest(files = rev.files)
-    }
+    suspend fun revisionManifest(revisionId: RevisionId): Map<String, FileEntry> =
+        (revisions.findById(revisionId) ?: error("Revision not found: ${revisionId.value}")).files
 
     suspend fun buildRuntimeSourceSpec(projectId: ProjectId): RuntimeSourceSpec {
         val files = currentRevision(projectId).files
@@ -220,9 +217,6 @@ class SourceStore : KoinComponent {
         if (!f.isFile) error("Object blob missing: $sha256")
         return f.readBytes()
     }
-
-    fun buildManifest(files: Map<String, FileEntry>): TreeManifest =
-        TreeManifest(files = files.toSortedMap())
 
     suspend fun initializeProject(
         projectId: ProjectId,

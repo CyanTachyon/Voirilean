@@ -149,29 +149,6 @@ object LeanImportsGenerator {
         |
         """.trimMargin()
 
-    fun defaultCardNoteTex(cardCode: String, cardTitle: String): String =
-        """
-        |% Mathematical notes for card $cardCode
-        |\section*{$cardCode: $cardTitle}
-        |
-        |TODO: Document proof strategy, lemmas, and Lean declaration mapping for $cardCode.
-        |
-        """.trimMargin()
-
-    fun extractModules(files: Map<String, FileEntry>, prefix: String): List<String> =
-        files.keys
-            .filter { it.startsWith(prefix) && it.endsWith(".lean") }
-            .map { rel ->
-                rel.removePrefix(prefix)
-                    .removeSuffix(".lean")
-                    .split('/')
-                    .filter { it.isNotBlank() }
-                    .joinToString(".")
-            }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-
     fun generateMainLean(files: Map<String, FileEntry>): String {
         val specsMods = files.keys
             .filter { it.startsWith("src/Specs/") && it.endsWith(".lean") }

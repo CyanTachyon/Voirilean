@@ -3,15 +3,12 @@ package dev.voirilyn.voirilean.worker
 import dev.voirilyn.voirilean.config.LocalToolchainSpec
 import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dataClass.RuntimeSourceSpec
-import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.workDir
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock

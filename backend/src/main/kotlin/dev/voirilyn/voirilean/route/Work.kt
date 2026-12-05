@@ -16,7 +16,6 @@ import dev.voirilyn.voirilean.route.utils.getPage
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
-import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import dev.voirilyn.voirilean.utils.toEnumOrNull
@@ -595,8 +594,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             }
 
             get("/job/{jobId}/log") { serveJobLog(call.parameters["jobId"]) }
-            get("/diagnostic/{diagId}/log") { serveJobLog(call.parameters["diagId"]) }
-            get("/acceptance/{accId}/log") { serveJobLog(call.parameters["accId"]) }
         }
     }
 }

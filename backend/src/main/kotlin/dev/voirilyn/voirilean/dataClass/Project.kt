@@ -67,14 +67,6 @@ data class ProjectSummary(
 )
 
 @Serializable
-data class ProjectDocEntry(
-    val path: String,
-    val size: Long,
-    val sha256: String,
-    val updatedAt: Instant? = null,
-)
-
-@Serializable
 data class ProjectDocReadResponse(
     val projectId: ProjectId,
     val path: String,

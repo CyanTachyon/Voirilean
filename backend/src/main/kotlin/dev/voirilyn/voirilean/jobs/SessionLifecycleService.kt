@@ -280,7 +280,7 @@ class SessionLifecycleService(
             finishCall(HttpStatus.JobInFlight.subStatus("请等待当前作业完成后再刷新"))
         }
         touchSession(sessionId)
-        val oldBase = sourceStore.revisionManifest(sess.baseRevisionId).files
+        val oldBase = sourceStore.revisionManifest(sess.baseRevisionId)
         val headRev = sourceStore.currentRevision(sess.projectId)
         val newMainline = headRev.files
         val overlayKeys = workspaceManager.sessionOverlayChanges(sess).keys

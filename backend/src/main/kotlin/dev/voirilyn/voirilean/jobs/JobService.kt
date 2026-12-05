@@ -75,7 +75,7 @@ class JobService(
             val leanFiles = SourceStore.filterLeanBuildFiles(fullFiles).toMutableMap()
             LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
             val scan = SourceChecks.scanManifest(
-                manifest = TreeManifest(leanFiles),
+                files = leanFiles,
                 sourceStore = sourceStore,
                 forbiddenTokens = jobConfig.forbiddenTokens,
                 exemptPaths = project.config.allowSorryPaths.toSet(),
@@ -226,7 +226,7 @@ class JobService(
 
             val candidateFiles = buildLeanCandidateFiles(headRev.files, overlay, card)
             val scan = SourceChecks.scanManifest(
-                manifest = TreeManifest(candidateFiles),
+                files = candidateFiles,
                 sourceStore = sourceStore,
                 forbiddenTokens = jobConfig.forbiddenTokens,
                 exemptPaths = project.config.allowSorryPaths.toSet(),

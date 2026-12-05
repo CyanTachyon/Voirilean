@@ -195,7 +195,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 )
             } else null
 
-            val specFiles = manifest.files.entries
+            val specFiles = manifest.entries
                 .filter { (p, _) -> p.startsWith("src/Specs/") && p.endsWith(".lean") }
                 .sortedBy { it.key }
                 .map { (p, entry) ->
@@ -642,7 +642,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             val rev = SqlDatabase.tx {
                 projects.lockForUpdate(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                val files = sourceStore.currentManifest(pid).files
+                val files = sourceStore.currentManifest(pid)
                 val copied = linkedMapOf<String, FileEntry>()
                 val deleted = linkedSetOf<String>()
 
@@ -694,7 +694,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             val (deletedCount, rev) = SqlDatabase.tx {
                 projects.lockForUpdate(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                val files = sourceStore.currentManifest(pid).files
+                val files = sourceStore.currentManifest(pid)
                 val toDelete = linkedSetOf<String>()
                 if (norm in files) {
                     toDelete += norm
@@ -732,7 +732,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             val allCardsList = cards.listByProject(project.id)
             if (req.kind == CardKind.SPEC) {
-                val mainlineFiles = sourceStore.currentManifest(project.id).files.keys
+                val mainlineFiles = sourceStore.currentManifest(project.id).keys
                 val specOwned = cleanOwned.filter { it.startsWith("src/Specs/") }
                 val existingSpecs = allCardsList.filter { !it.status.isVoided() }.flatMap { it.ownedPaths.filter { p -> p.startsWith("src/Specs/") } }
                 for (sp in specOwned) {

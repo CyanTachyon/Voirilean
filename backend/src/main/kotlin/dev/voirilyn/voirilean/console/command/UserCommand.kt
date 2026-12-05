@@ -2,7 +2,6 @@ package dev.voirilyn.voirilean.console.command
 
 import dev.voirilyn.voirilean.ServerMode
 import dev.voirilyn.voirilean.dataClass.Permission
-import dev.voirilyn.voirilean.dataClass.UserId
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.mode
 import dev.voirilyn.voirilean.utils.getKoin

@@ -347,7 +347,7 @@ backend/
     │       │   ├── Session.kt                  # SessionState（已移除 CONFLICT）、GiveUpReason、SessionRecord、SessionStatusView（含统一 jobs）
     │       │   ├── Job.kt                      # 统一 JobKind（LEAN/CHECK/ACCEPTANCE/SPLIT_TYPECHECK/TERMINAL_TYPECHECK）、JobState、JobPhase、JobRecord、CheckRequest/Response、FinishRequest/Response、JobView、JobLogSlice
     │       │   ├── WorkerNode.kt               # WorkerNodeRecord（readyEnvs/preparingEnvs/failedEnvs/envVersions）、WorkerRuntimeEntryView、WorkerNodeView
-    │       │   ├── Revision.kt                 # RevisionRecord（含 leanChanged、jobId、files）、FileEntry、TreeManifest
+    │       │   ├── Revision.kt                 # RevisionRecord（含 leanChanged、jobId、files）、FileEntry
     │       │   ├── WorkApi.kt                  # list_files/read_file/write_file/delete_file/replace_file 请求与响应 DTO
     │       │   ├── Panel.kt                    # 统一 camelCase Snapshot、ProjectCardItem、OpsJobRow、OperationsSnapshot、MonitorSnapshot、QueueMetricsResponse、LeaderboardResponse
     │       │   └── WorkerProtocol.kt           # 中央↔从属 WebSocket sealed interface WorkerFrame（含 attempt/targetPaths/runtimeEnvHash/readyEnvs）
@@ -1182,7 +1182,7 @@ stateDiagram-v2
 | 接口 | 说明 | Request / Query | Response `data` |
 | --- | --- | --- | --- |
 | `POST /work/session/{id}/refresh` | 将会话的 `baseRevisionId` 前移至该项目最新主线版本，自动保留 `session_files` 中的全部作者修改并返回主线新增/修改/删除的非拥有路径列表；若最新主线修改了作者在 `session_files` 中也改动的同路径则返回 `409/3007` | 无 | `{ "sessionId", "baseRevisionId", "updatedFiles": [...], "removedFiles": [...] }` |
-| `GET /work/session/{id}/job/{jobId}/log` | 统一按字节偏移分页读取任意类型作业（`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`）完整日志（保留 `/diagnostic/{diagId}/log` 与 `/acceptance/{accId}/log` 兼容别名） | `?offset=0&limit=65536` | `{ "jobId", "state", "phase", "offset", "nextOffset", "totalBytes", "eof", "content" }` |
+| `GET /work/session/{id}/job/{jobId}/log` | 统一按字节偏移分页读取任意类型作业（`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`）完整日志 | `?offset=0&limit=65536` | `{ "jobId", "state", "phase", "offset", "nextOffset", "totalBytes", "eof", "content" }` |
 
 ---
 
@@ -1494,7 +1494,7 @@ stateDiagram-v2
 | `check [--kind LEAN\|CHECK\|SOURCE] [--path FILE] [--wait] [--timeout S]` | `POST /work/session/{id}/check` —— `SOURCE` 同步返回结果（`200`）；`LEAN`/`CHECK` 异步返回 `jobId`（`202`） |
 | `finish --review-file <path> [--wait] [--timeout S]` | `POST /work/session/{id}/finish` —— 提交正式验收（返回 `jobId`） |
 | `ls` / `read` / `write` / `delete` / `replace` | 虚拟工作区文件操作（修改 `src/Targets/**` 等由服务端返回 `403`） |
-| `log --job <id> [--follow] [--timeout S]` | 统一按字节偏移分页/跟踪任意作业日志（兼容保留 `--diagnostic` 与 `--acceptance` 别名） |
+| `log --job <id> [--follow] [--timeout S]` | 统一按字节偏移分页/跟踪任意作业日志 |
 
 - **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与四大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，避免并发多会话覆盖本地 `.voirilean/session.json`；结束清理仅在匹配当前 `sessionId` 时删除本地状态，并完整拉取终态日志尾部。
 - **限时等待约定**：`check --wait` 默认 `--timeout 600`（硬上限 `1800s`）；`finish --wait`、`split --wait`、`submit-terminal --wait` 与 `log --job --follow` 默认 `--timeout 1200`（硬上限 `3600s`）。超时（`<=0` 报错，超过硬上限自动截断并在 `stderr` 提示）到达时 **不取消服务端后台作业**，打印 `jobId` 与恢复命令并以退出码 **`124`** 退出。

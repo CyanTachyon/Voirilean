@@ -9,11 +9,6 @@ data class FileEntry(
     val size: Long,
 )
 
-@Serializable
-data class TreeManifest(
-    val files: Map<String, FileEntry>,
-)
-
 data class RevisionRecord(
     val id: RevisionId,
     val projectId: ProjectId,

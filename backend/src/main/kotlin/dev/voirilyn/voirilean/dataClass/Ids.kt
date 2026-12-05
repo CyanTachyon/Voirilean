@@ -34,7 +34,6 @@ value class UserId(val value: Int) {
 @JvmInline
 @Serializable
 value class CardId(val value: String) : Comparable<CardId> {
-    fun projectSlugOrNull(): String? = value.substringBefore(':', "").takeIf { it.isNotEmpty() && value.contains(':') }
     fun cardCode(): String = value.substringAfter(':', value)
 
     override fun compareTo(other: CardId): Int = value.compareTo(other.value)

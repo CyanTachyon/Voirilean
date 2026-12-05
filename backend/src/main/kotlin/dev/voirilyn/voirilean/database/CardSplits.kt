@@ -89,26 +89,10 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findByTypecheckJobId(jobId: JobId): CardSplitRecord? = query {
-        selectAll().where { table.splitTypecheckJobId eq jobId }.singleOrNull()?.let(::deserialize)
-    }
-
     suspend fun listByProject(projectId: ProjectId): List<CardSplitRecord> = query {
         selectAll().where { table.projectId eq projectId }
             .orderBy(table.createdAt to SortOrder.DESC)
             .map(::deserialize)
-    }
-
-    suspend fun listAppliedByParent(parentCardId: CardId): List<CardSplitRecord> = query {
-        selectAll().where {
-            (table.parentCardId eq parentCardId) and (table.status eq SplitStatus.APPLIED)
-        }.orderBy(table.createdAt to SortOrder.DESC).map(::deserialize)
-    }
-
-    suspend fun attachTypecheckJob(id: SplitId, jobId: JobId): Boolean = query {
-        update({ table.id eq id }) {
-            it[table.splitTypecheckJobId] = jobId
-        } > 0
     }
 
     suspend fun markApplied(id: SplitId): CardSplitRecord? = query {

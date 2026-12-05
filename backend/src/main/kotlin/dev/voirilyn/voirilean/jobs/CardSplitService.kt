@@ -90,10 +90,10 @@ class CardSplitService(
             }
         }
         val allCards = cards.listByProject(project.id)
-        val mainlineManifest = sourceStore.currentManifest(project.id)
+        val mainlineFiles = sourceStore.currentManifest(project.id)
 
         val validated = runCatching {
-            CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineManifest.files.keys, req)
+            CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, req)
         }.getOrElse { e ->
             finishCall(HttpStatus.BadRequest.subStatus(e.message ?: "拆卡参数或 DAG 校验失败"))
         }
@@ -108,7 +108,7 @@ class CardSplitService(
             stubFiles = validated.normalizedStubFiles,
         )
 
-        val mergedFiles = SourceStore.filterLeanBuildFiles(mainlineManifest.files).toMutableMap()
+        val mergedFiles = SourceStore.filterLeanBuildFiles(mainlineFiles).toMutableMap()
         val targetPaths = mutableListOf<String>()
         for ((p, content) in validated.normalizedSpecFiles) {
             mergedFiles[p] = sourceStore.putObjectBytes(content.toByteArray(Charsets.UTF_8))
@@ -215,7 +215,7 @@ class CardSplitService(
             if (!norm.startsWith("src/Specs/") || !norm.endsWith(".lean")) {
                 finishCall(HttpStatus.BadRequest.subStatus("Spec 文件必须位于 src/Specs/*.lean: $norm"))
             }
-            if (norm in mainline.files) {
+            if (norm in mainline) {
                 finishCall(HttpStatus.BadRequest.subStatus("Spec 文件已存在于主线且不可覆盖: $norm"))
             }
             val scan = SourceChecks.scanTexts(mapOf(norm to content), jobConfig.forbiddenTokens)
@@ -235,7 +235,7 @@ class CardSplitService(
         }
 
         val jobId = JobId.random()
-        val mergedFiles = SourceStore.filterLeanBuildFiles(mainline.files).toMutableMap()
+        val mergedFiles = SourceStore.filterLeanBuildFiles(mainline).toMutableMap()
         for ((p, c) in normSpecs) {
             mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
         }
@@ -311,10 +311,10 @@ class CardSplitService(
                 }
                 val parentCard = cards.findById(payload.parentCardId) ?: return@tx
                 val allCards = cards.listByProject(project.id)
-                val mainlineManifest = sourceStore.currentManifest(project.id)
+                val mainlineFiles = sourceStore.currentManifest(project.id)
 
                 val validated = runCatching {
-                    CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineManifest.files.keys, payload.req)
+                    CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, payload.req)
                 }.getOrElse { e ->
                     cardSplits.markFailed(spId, "Post-typecheck revalidation failed: ${e.message}")
                     throw IllegalStateException("Post-typecheck revalidation failed: ${e.message}", e)

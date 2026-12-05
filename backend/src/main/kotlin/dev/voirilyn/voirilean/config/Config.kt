@@ -6,7 +6,6 @@ import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlComment
 import com.charleskorn.kaml.YamlConfiguration
 import dev.voirilyn.voirilean.ServerMode
-import dev.voirilyn.voirilean.console.ColorDisplayMode
 import dev.voirilyn.voirilean.console.Console
 import dev.voirilyn.voirilean.console.EffectDisplayMode
 import dev.voirilyn.voirilean.logger.ToFileHandler
@@ -201,12 +200,6 @@ object ConfigLoader {
                 database = cfg.database,
             )
         )
-
-    fun sections(): Set<String> = if (activeMode == ServerMode.WORKER) {
-        setOf("worker", "runtime", "capacity", "logger")
-    } else {
-        setOf("ktor", "serverHost", "database", "system", "auth", "sessions", "jobs", "files", "localExecutor", "runtime", "capacity", "logger")
-    }
 
     private fun applyLoggerConfig(new: LoggerConfig) {
         runCatching {

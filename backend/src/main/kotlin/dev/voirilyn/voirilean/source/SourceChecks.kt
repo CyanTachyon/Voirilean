@@ -1,6 +1,6 @@
 package dev.voirilyn.voirilean.source
 
-import dev.voirilyn.voirilean.dataClass.TreeManifest
+import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.utils.FileUtils
 
 data class SourceViolation(
@@ -140,13 +140,13 @@ object SourceChecks {
     }
 
     fun scanManifest(
-        manifest: TreeManifest,
+        files: Map<String, FileEntry>,
         sourceStore: SourceStore,
         forbiddenTokens: List<String>,
         exemptPaths: Set<String> = emptySet(),
     ): SourceCheckResult {
         val leanTexts = linkedMapOf<String, String>()
-        for ((relPath, entry) in manifest.files) {
+        for ((relPath, entry) in files) {
             if (!relPath.endsWith(".lean")) continue
             if (relPath == "test/Test/AxiomAudit.lean") continue
             if (relPath.startsWith(".lake/")) continue

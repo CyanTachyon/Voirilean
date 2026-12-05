@@ -90,13 +90,6 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun listRecent(projectId: ProjectId, limit: Int = 50): List<RevisionRecord> = query {
-        selectAll().where { table.projectId eq projectId }
-            .orderBy(table.seq to SortOrder.DESC)
-            .limit(limit)
-            .map(::deserialize)
-    }
-
     suspend fun listAllReferencedBlobs(): Set<String> = query {
         val out = hashSetOf<String>()
         select(table.manifestJson).forEach { row ->

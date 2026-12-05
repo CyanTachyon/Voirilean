@@ -50,7 +50,7 @@ class WorkspaceManager(
         includeScratch: Boolean = true,
         baseFilesOverride: Map<String, FileEntry>? = null,
     ): MutableMap<String, FileEntry> {
-        val merged = (baseFilesOverride ?: sourceStore.revisionManifest(session.baseRevisionId).files).toMutableMap()
+        val merged = (baseFilesOverride ?: sourceStore.revisionManifest(session.baseRevisionId)).toMutableMap()
         val scratchPrefix = fileConfig.scratchPrefix
         for (row in sessionFiles.listBySession(session.id)) {
             if (!includeScratch && row.path.startsWith(scratchPrefix)) continue
@@ -75,7 +75,7 @@ class WorkspaceManager(
         excludePaths: Set<String> = emptySet(),
     ): Map<String, FileEntry?> {
         val scratchPrefix = fileConfig.scratchPrefix
-        val baseFiles = sourceStore.revisionManifest(session.baseRevisionId).files
+        val baseFiles = sourceStore.revisionManifest(session.baseRevisionId)
         val out = linkedMapOf<String, FileEntry?>()
         for (row in sessionFiles.listBySession(session.id)) {
             if (row.path.startsWith(scratchPrefix) || row.path in excludePaths) continue
@@ -100,7 +100,7 @@ class WorkspaceManager(
         recursive: Boolean = false,
     ): List<WorkspaceFileEntry> {
         if (!sourceStore.hasProjectMainline(projectId)) return emptyList()
-        val files = sourceStore.currentManifest(projectId).files
+        val files = sourceStore.currentManifest(projectId)
         return listFilesFromMap(
             files = files,
             ownedPaths = emptyList(),
@@ -169,7 +169,7 @@ class WorkspaceManager(
         endLine: Int? = null,
     ): ProjectDocReadResponse {
         val norm = FileUtils.normalizeRelativePath(rawPath)
-        val entry = sourceStore.currentManifest(projectId).files[norm]
+        val entry = sourceStore.currentManifest(projectId)[norm]
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
         if (entry.size > fileConfig.maxReadBytes) {
             val dot = norm.lastIndexOf('.')
@@ -211,7 +211,7 @@ class WorkspaceManager(
 
     suspend fun readProjectFileRaw(projectId: ProjectId, rawPath: String): Pair<String, ByteArray> {
         val norm = FileUtils.normalizeRelativePath(rawPath)
-        val entry = sourceStore.currentManifest(projectId).files[norm]
+        val entry = sourceStore.currentManifest(projectId)[norm]
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
         if (entry.size > fileConfig.maxDocUploadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))

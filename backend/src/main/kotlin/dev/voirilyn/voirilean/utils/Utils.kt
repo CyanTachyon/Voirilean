@@ -1,10 +1,7 @@
 package dev.voirilyn.voirilean.utils
 
 import com.charleskorn.kaml.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
-import dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
 import org.koin.mp.KoinPlatformTools
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
@@ -66,23 +63,4 @@ fun YamlNode.toJsonElement(): JsonElement = when (this) {
         JsonPrimitive(this.content)
     }
     is YamlTaggedNode -> this.innerNode.toJsonElement()
-}
-
-fun JsonElement.toYamlNode(): YamlNode =
-    Yaml.default.parseToYamlNode(this.toString())
-
-@Suppress("UNCHECKED_CAST")
-fun <T> suspendLazy(initializer: suspend () -> T): suspend () -> T {
-    val mutex = Mutex()
-    var value: Any? = mutex
-    return suspend {
-        if (value !== mutex) value as T
-        else mutex.withLock {
-            if (value !== mutex) value as T
-            else {
-                value = initializer()
-                value as T
-            }
-        }
-    }
 }
