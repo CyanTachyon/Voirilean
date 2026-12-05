@@ -17,7 +17,7 @@ class LeanSourceIndexer {
         synchronized(cacheLock) {
             cache[key]?.let { return it }
         }
-        val parsed = indexLean(path, sourceProvider()).copy(sourceFingerprint = sha256)
+        val parsed = indexLean(path, sourceProvider()).copy(blobHash = sha256)
         synchronized(cacheLock) {
             cache[key]?.let { return it }
             cache[key] = parsed

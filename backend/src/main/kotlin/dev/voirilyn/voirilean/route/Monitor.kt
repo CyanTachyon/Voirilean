@@ -20,8 +20,8 @@ fun Route.monitorRoutes() = authenticate("auth-jwt", optional = true) {
     get("api/monitor") {
         call.requireDashboardRead()
         val range = call.request.queryParameters["range"] ?: "1h"
-        val ops = operationsService.getOperationsSnapshot()
-        val snap = telemetryStore.buildMonitorSnapshot(range, workerNodes, workerRegistry, ops)
+        val workload = operationsService.getMonitorWorkload()
+        val snap = telemetryStore.buildMonitorSnapshot(range, workerNodes, workerRegistry, workload)
         finishCall(HttpStatus.OK, snap)
     }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Cpu, DownloadCloud, RefreshCw, Server, Trash2 } from "lucide-react";
-import { apiFetch, type ProjectSummary, type UserProfile, type WorkerNodeView } from "./api";
+import { apiFetch, sseEventsUrl, type ProjectSummary, type UserProfile, type WorkerNodeView } from "./api";
 import { VlCheckbox, VlSelect } from "./FormControls";
 
 function formatBytes(v?: number | null) {
@@ -48,7 +48,15 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
-    return () => controller.abort();
+    const es = new EventSource(sseEventsUrl("/api/events"));
+    const onWorkersChanged = () => {
+      if (!document.hidden) void load(controller.signal);
+    };
+    es.addEventListener("workers_changed", onWorkersChanged);
+    return () => {
+      controller.abort();
+      es.close();
+    };
   }, [load]);
 
   if (!user) {
@@ -148,7 +156,7 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
         <div>
           <div className="eyebrow">WORKER FLEET · WEBSOCKET · MULTI-TOOLCHAIN</div>
           <h1>从属计算节点</h1>
-          <p>支持中央自动按需下发与隔离多版本 Lean 工具链（readyLocks / preparingLocks / failedLocks）。</p>
+          <p>支持按项目自动预热与隔离多版本 Lean 工具链及依赖环境。</p>
         </div>
         <div className="vl-panel-actions">
           {projects.length > 0 && (
@@ -179,121 +187,121 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
         <div className="vl-worker-grid">
           {workers.map(w => {
             const groupedMap = new Map<string, string[]>();
-            for (const sha of w.readyLocks || []) {
-              const ver = w.lockVersions?.[sha] || sha.slice(0, 10);
+            for (const envHash of w.readyEnvs || []) {
+              const ver = w.envVersions?.[envHash] || envHash.slice(0, 10);
               const arr = groupedMap.get(ver) || [];
-              arr.push(sha);
+              arr.push(envHash);
               groupedMap.set(ver, arr);
             }
-            const readyToolchains = Array.from(groupedMap.entries()).map(([version, locks]) => ({ version, locks }));
+            const readyToolchains = Array.from(groupedMap.entries()).map(([version, envs]) => ({ version, envs }));
             return (
-            <article className={`vl-worker-card ${w.online ? "online" : "offline"}`} key={w.id}>
-              <div className="vl-worker-top">
-                <div>
-                  <div className="vl-worker-title">
-                    <Server size={16} />
-                    <strong>{w.label}</strong>
-                    <code>{w.nodeName}</code>
-                    {w.isBuiltinCentral && <span className="vl-badge">系统内置</span>}
+              <article className={`vl-worker-card ${w.online ? "online" : "offline"}`} key={w.id}>
+                <div className="vl-worker-top">
+                  <div>
+                    <div className="vl-worker-title">
+                      <Server size={16} />
+                      <strong>{w.label}</strong>
+                      <code>{w.nodeName}</code>
+                      {w.isBuiltinCentral && <span className="vl-badge">系统内置</span>}
+                    </div>
+                    <small className="muted">
+                      所有者：{w.ownerUsername} · {w.online ? "在线" : "离线"} · {w.enabled ? "已启用" : "已停用"}
+                      {selectedProjectId ? (w.runtimeMatched ? " · 所选项目就绪" : " · 缺少所选项目工具链") : ""}
+                    </small>
                   </div>
-                  <small className="muted">
-                    所有者：{w.ownerUsername} · {w.online ? "在线" : "离线"} · {w.enabled ? "已启用" : "已停用"}
-                    {selectedProjectId ? (w.runtimeMatched ? " · 所选项目就绪" : " · 缺少所选项目工具链") : ""}
-                  </small>
-                </div>
-                {!w.online && !w.isBuiltinCentral && w.canEditSlots && (
-                  <button type="button" className="icon-button" title="删除离线节点" disabled={busyId === w.id} onClick={() => void removeWorker(w)}>
-                    <Trash2 size={14} />
-                  </button>
-                )}
-              </div>
-
-              <div className="vl-worker-specs">
-                <span><Cpu size={13} /> {w.cpuCores ?? "—"} 核</span>
-                <span>内存 {formatBytes(w.memoryTotalBytes)}</span>
-                <span>磁盘 {formatBytes(w.diskTotalBytes)}</span>
-                <span>就绪工具链: {readyToolchains.length}</span>
-                {(w.preparingLocks?.length ?? 0) > 0 && <span>预热中: {w.preparingLocks?.length}</span>}
-              </div>
-
-              {(readyToolchains.length || (w.failedLocks && Object.keys(w.failedLocks).length)) ? (
-                <div className="vl-campaign-meta">
-                  {readyToolchains.map(({ version, locks }) => (
-                    <span
-                      className="vl-badge"
-                      key={version}
-                      title={`依赖锁: ${locks.map(s => s.slice(0, 12)).join(", ")}`}
-                    >
-                      ✓ {version}{locks.length > 1 ? ` · ${locks.length} 锁` : ""}
-                    </span>
-                  ))}
-                  {w.failedLocks && Object.entries(w.failedLocks).map(([sha, reason]) => (
-                    <span className="vl-error" key={sha} title={reason}>
-                      ✗ {sha.slice(0, 8)}: {reason.slice(0, 48)}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-
-              <div className="vl-worker-controls">
-                <label className="vl-slot-control">
-                  <span>槽位数（当前占用 {w.busySlots} / 上限 {w.hardwareMaxSlots}）</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={w.hardwareMaxSlots}
-                    value={slotDrafts[w.id] ?? String(w.configuredSlots)}
-                    disabled={!w.canEditSlots || busyId === w.id}
-                    onChange={e => setSlotDrafts(prev => ({ ...prev, [w.id]: e.target.value }))}
-                    onBlur={() => commitSlotDraft(w)}
-                    onKeyDown={e => {
-                      if (e.key === "Enter") {
-                        e.currentTarget.blur();
-                      }
-                    }}
-                  />
-                </label>
-
-                <div className="vl-role-toggles">
-                  <VlCheckbox
-                    checked={w.allowDiagnostic}
-                    disabled={!w.canEditRoles || busyId === w.id}
-                    onChange={v => void updateRoles(w, { allowDiagnostic: v })}
-                    label="负责诊断"
-                  />
-                  <VlCheckbox
-                    checked={w.allowAcceptance}
-                    disabled={!w.canEditRoles || busyId === w.id}
-                    onChange={v => void updateRoles(w, { allowAcceptance: v })}
-                    label="负责中央验收"
-                  />
-                  <VlCheckbox
-                    checked={w.enabled}
-                    disabled={!w.canEditRoles || busyId === w.id}
-                    onChange={v => void updateRoles(w, { enabled: v })}
-                    label="启用调度"
-                  />
-                  {w.isBuiltinCentral && (
-                    <VlCheckbox
-                      checked={w.preferRemoteForDiagnostic ?? true}
-                      disabled={!w.canEditRoles || busyId === w.id}
-                      onChange={v => void updateRoles(w, { preferRemoteForDiagnostic: v })}
-                      title="当存在空闲远程诊断节点时优先把普通诊断派给远程节点，保留中央算力用于正式验收或兜底"
-                      label="普通诊断优先远程"
-                    />
+                  {!w.online && !w.isBuiltinCentral && w.canEditSlots && (
+                    <button type="button" className="icon-button" title="删除离线节点" disabled={busyId === w.id} onClick={() => void removeWorker(w)}>
+                      <Trash2 size={14} />
+                    </button>
                   )}
                 </div>
 
-                {w.online && w.canEditSlots && (
-                  <div className="vl-worker-actions">
-                    <button type="button" className="vl-btn" disabled={busyId === w.id} onClick={() => void provisionWorker(w)}>
-                      <DownloadCloud size={13} />
-                      <span>{busyId === w.id ? "下发中…" : "下发工具链"}</span>
-                    </button>
+                <div className="vl-worker-specs">
+                  <span><Cpu size={13} /> {w.cpuCores ?? "—"} 核</span>
+                  <span>内存 {formatBytes(w.memoryTotalBytes)}</span>
+                  <span>磁盘 {formatBytes(w.diskTotalBytes)}</span>
+                  <span>就绪环境: {readyToolchains.length}</span>
+                  {(w.preparingEnvs?.length ?? 0) > 0 && <span>预热中: {w.preparingEnvs?.length}</span>}
+                </div>
+
+                {(readyToolchains.length || (w.failedEnvs && Object.keys(w.failedEnvs).length)) ? (
+                  <div className="vl-campaign-meta">
+                    {readyToolchains.map(({ version, envs }) => (
+                      <span
+                        className="vl-badge"
+                        key={version}
+                        title={`已就绪环境数: ${envs.length}`}
+                      >
+                        ✓ {version}{envs.length > 1 ? ` · ${envs.length} 套环境` : ""}
+                      </span>
+                    ))}
+                    {w.failedEnvs && Object.entries(w.failedEnvs).map(([envHash, reason]) => (
+                      <span className="vl-error" key={envHash} title={reason}>
+                        ✗ {w.envVersions?.[envHash] || envHash.slice(0, 8)}: {reason.slice(0, 48)}
+                      </span>
+                    ))}
                   </div>
-                )}
-              </div>
-            </article>
+                ) : null}
+
+                <div className="vl-worker-controls">
+                  <label className="vl-slot-control">
+                    <span>槽位数（当前占用 {w.busySlots} / 上限 {w.hardwareMaxSlots}）</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={w.hardwareMaxSlots}
+                      value={slotDrafts[w.id] ?? String(w.configuredSlots)}
+                      disabled={!w.canEditSlots || busyId === w.id}
+                      onChange={e => setSlotDrafts(prev => ({ ...prev, [w.id]: e.target.value }))}
+                      onBlur={() => commitSlotDraft(w)}
+                      onKeyDown={e => {
+                        if (e.key === "Enter") {
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+                  </label>
+
+                  <div className="vl-role-toggles">
+                    <VlCheckbox
+                      checked={w.allowDiagnostic}
+                      disabled={!w.canEditRoles || busyId === w.id}
+                      onChange={v => void updateRoles(w, { allowDiagnostic: v })}
+                      label="负责诊断"
+                    />
+                    <VlCheckbox
+                      checked={w.allowAcceptance}
+                      disabled={!w.canEditRoles || busyId === w.id}
+                      onChange={v => void updateRoles(w, { allowAcceptance: v })}
+                      label="负责正式验收"
+                    />
+                    <VlCheckbox
+                      checked={w.enabled}
+                      disabled={!w.canEditRoles || busyId === w.id}
+                      onChange={v => void updateRoles(w, { enabled: v })}
+                      label="启用调度"
+                    />
+                    {w.isBuiltinCentral && (
+                      <VlCheckbox
+                        checked={w.preferRemoteForDiagnostic ?? true}
+                        disabled={!w.canEditRoles || busyId === w.id}
+                        onChange={v => void updateRoles(w, { preferRemoteForDiagnostic: v })}
+                        title="当存在空闲远程诊断节点时优先把普通诊断派给远程节点，保留中央算力用于正式验收或兜底"
+                        label="普通诊断优先远程"
+                      />
+                    )}
+                  </div>
+
+                  {w.online && w.canEditSlots && (
+                    <div className="vl-worker-actions">
+                      <button type="button" className="vl-btn" disabled={busyId === w.id} onClick={() => void provisionWorker(w)}>
+                        <DownloadCloud size={13} />
+                        <span>{busyId === w.id ? "下发中…" : "下发工具链"}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </article>
             );
           })}
         </div>

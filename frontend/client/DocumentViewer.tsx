@@ -5,16 +5,8 @@ import "katex/dist/katex.min.css";
 import "./reader.css";
 import { linkDeclarationCodes, renderMarkdownMath, renderTex, resolveDocumentLink, safeNavigationUrl, sanitizeReadingHtml } from "./math";
 import type { DeclarationLink } from "./math";
+import type { ProjectDocument } from "./schema";
 import { apiFetch } from "./api";
-
-interface ProjectDocument {
-  path: string;
-  kind: "lean" | "tex" | "markdown" | "json";
-  content: string;
-  line?: number;
-  totalLines: number;
-  fingerprint: string;
-}
 
 interface DocumentViewerProps {
   projectId?: string;
@@ -55,7 +47,7 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
           throw new Error("文档接口返回了无效数据。");
         }
         if (!disposed) {
-          setDocument((current) => current?.fingerprint === next.fingerprint && current.path === next.path ? current : next);
+          setDocument((current) => current?.contentHash === next.contentHash && current.path === next.path ? current : next);
           setError(null);
         }
       } catch (problem) {

@@ -1,39 +1,47 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRight, Clock3, UserRound, XCircle } from "lucide-react";
-import type { OperationsSnapshot, OpsQueueRow } from "./schema";
-import { apiFetch, type ProjectSummary, type UserProfile } from "./api";
+import type { OperationsSnapshot, OpsJobRow } from "./schema";
+import { apiFetch, sseEventsUrl, type ProjectSummary, type UserProfile } from "./api";
 import { clockTime, duration } from "./QueueMetrics";
 import { VlSelect } from "./FormControls";
+import type { Page } from "./DashboardPages";
 
 type Props = {
   projects: ProjectSummary[];
   user?: UserProfile | null;
   onSelect: (cardCode: string, projectId?: string) => void;
+  onNavigate?: (page: Page, params?: Record<string, string>) => void;
 };
 
 const states: Record<string, string> = {
   queued: "排队",
-  preparing: "登记中",
-  launching: "启动中",
+  dispatching: "派发中",
   running: "处理中",
-  attention: "待核对",
   passed: "诊断通过",
   failed: "失败",
   cancelled: "已取消",
   resource_failed: "资源失败",
-  stale: "版本已变",
   integrated: "已集成",
-  conflict: "合并冲突",
+};
+
+const phaseLabels: Record<string, string> = {
+  queued: "排队等待",
+  syncing: "同步源码",
+  seeding: "恢复构建种子",
+  source_check: "源码安全检查",
+  compiling: "编译检查",
+  full_build: "完整构建",
+  axiom_audit: "显式公理审计",
+  finished: "已完成",
 };
 
 const claimStateLabels: Record<string, string> = {
   active: "实现中",
   review: "正式验收中",
   validation_failed: "验收失败待修复",
-  conflict: "合并冲突待处理",
 };
 
-export function OperationsPanel({ projects, user, onSelect }: Props) {
+export function OperationsPanel({ projects, user, onSelect, onNavigate }: Props) {
   const [value, setValue] = useState<OperationsSnapshot>();
   const [claimProject, setClaimProject] = useState<string>("");
   const [error, setError] = useState("");
@@ -44,14 +52,14 @@ export function OperationsPanel({ projects, user, onSelect }: Props) {
     try {
       const next = await apiFetch<OperationsSnapshot>("/api/operations", {
         cache: "no-store",
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
       });
       if (!signal?.aborted) {
         setValue(next);
         setError("");
       }
     } catch {
-      if (!signal?.aborted) setError("调度策略和运行详情暂时无法更新。");
+      if (!signal?.aborted) setError("调度与运行详情暂时无法更新。");
     }
   }, []);
 
@@ -59,7 +67,7 @@ export function OperationsPanel({ projects, user, onSelect }: Props) {
     const controller = new AbortController();
     let pending = false;
     async function load() {
-      if (pending) return;
+      if (pending || document.hidden) return;
       pending = true;
       try {
         await loadOperations(controller.signal);
@@ -68,16 +76,24 @@ export function OperationsPanel({ projects, user, onSelect }: Props) {
       }
     }
     void load();
-    const t = setInterval(load, 15000);
+    const es = new EventSource(sseEventsUrl("/api/events"));
+    const onEvent = () => { void load(); };
+    es.addEventListener("jobs_changed", onEvent);
+    es.addEventListener("project_changed", onEvent);
+    es.addEventListener("workers_changed", onEvent);
+    const t = setInterval(load, 30000);
+    document.addEventListener("visibilitychange", load);
     return () => {
       controller.abort();
+      es.close();
       clearInterval(t);
+      document.removeEventListener("visibilitychange", load);
     };
   }, [loadOperations]);
 
   const forceGiveUpSession = async (sessionId: string, label: string) => {
     const reason = window.prompt(
-      `确定强制 Giveup 会话（${label} / ${sessionId.slice(0, 8)}）吗？\n这将取消该会话的所有在途诊断/验收作业、清理工作区并把卡片退回可领取状态。\n\n请输入释放原因：`,
+      `确定强制 Giveup 会话（${label} / ${sessionId.slice(0, 8)}）吗？\n这将取消该会话的所有在途作业、清理暂存修改并把卡片退回可领取状态。\n\n请输入释放原因：`,
       "管理员在任务与计算页面强制释放",
     );
     if (reason === null) return;
@@ -103,6 +119,7 @@ export function OperationsPanel({ projects, user, onSelect }: Props) {
       projects={projects}
       user={user}
       onSelect={onSelect}
+      onNavigate={onNavigate}
       value={value}
       claimProject={claimProject}
       onChangeClaimProject={setClaimProject}
@@ -114,8 +131,9 @@ export function OperationsPanel({ projects, user, onSelect }: Props) {
   );
 }
 
-function queuedPositions(rows: OpsQueueRow[] = []) {
+function queuedPositions(rows: OpsJobRow[] = []) {
   const positions = new Map<string, number>();
+  // Backend guarantees FIFO (createdAt ASC) ordering
   for (const row of rows) {
     if (row.state === "queued") positions.set(row.id, positions.size + 1);
   }
@@ -123,8 +141,8 @@ function queuedPositions(rows: OpsQueueRow[] = []) {
 }
 
 function ClaimBadge({ kind, state, position }: { kind: "验收" | "诊断"; state: string; position?: number }) {
-  const label = state === "queued" && position ? "排队 " + position : states[state] || state;
-  return <span className="compute-state" data-state={state}>{kind}{label}</span>;
+  const label = state === "queued" && position ? `排队 #${position}` : states[state] || state;
+  return <span className="compute-state" data-state={state}>{kind} · {label}</span>;
 }
 
 function RequestRows({
@@ -132,80 +150,76 @@ function RequestRows({
   formal,
   history = false,
   onSelect,
-  value,
+  onNavigate,
   at,
   positions,
 }: {
   positions?: Map<string, number>;
-  rows: OpsQueueRow[];
+  rows: OpsJobRow[];
   formal: boolean;
   history?: boolean;
   onSelect: Props["onSelect"];
-  value?: OperationsSnapshot;
+  onNavigate?: Props["onNavigate"];
   at: number;
 }) {
   return (
     <div className="request-list">
       {rows.map(row => {
-        const detail = formal ? value?.sessions.find(s => s.finish_job === row.id) : undefined;
-        const diag = formal ? undefined : value?.jobs.find(j => j.id === row.id);
         const position = positions?.get(row.id);
-        const state = position ? "排队 " + position : states[row.state] || row.state;
-        const label = row.state === "running" && detail ? detail.phase_label : state;
-        const elapsed = row.start != null
-          ? duration((row.end ?? at) - row.start)
-          : (row.enter ?? row.submitted) != null
-            ? duration(at - (row.enter ?? row.submitted)!)
-            : "—";
-        const context = row.path || (formal && row.state === "queued" ? "正式验收" : detail?.phase_label) || (formal ? "正式验收" : "普通诊断");
-        const timing = history ? "结束" : row.start != null ? "已处理" : "已等待";
-        const cardLabel = row.projectId && row.cardCode ? `${row.projectId}:${row.cardCode}` : (row.task || "任务未记录");
-        const jumpCode = row.cardCode || row.task || "";
+        const stateLabel = position ? `排队 #${position}` : states[row.state] || row.state;
+        const label = row.state === "running" && row.phase ? (phaseLabels[row.phase] || row.phase) : stateLabel;
+        const elapsed = row.startedAt != null
+          ? duration((row.finishedAt ?? at) - row.startedAt)
+          : duration(at - row.createdAt);
+        const context = row.targetPath || (formal ? `正式验收 · ${row.cardTitle}` : `${row.kind} · ${row.cardTitle}`);
+        const timing = history ? "结束" : row.startedAt != null ? "已处理" : "已等待";
+        const cardLabel = `${row.projectId}:${row.cardCode}`;
+        const owner = row.ownerDisplayName || row.ownerUsername || "未记录";
 
         return (
           <article className="compute-card" key={row.id}>
             <header>
               <button
                 className="task-key"
-                disabled={!jumpCode}
-                onClick={() => jumpCode && onSelect(jumpCode, row.projectId || undefined)}
+                onClick={() => onSelect(row.cardCode, row.projectId)}
               >{cardLabel}</button>
               <span className="compute-state" data-state={row.state}>{label}</span>
             </header>
             <p className="compute-subject" title={context} dir="auto">{context}</p>
             <div className="compute-meta">
-              <span title={"持有者 · " + (row.owner || "未记录")}>
+              <span title={`持有者 · ${owner}`}>
                 <UserRound size={13} aria-hidden="true" />
                 <span className="sr-only">持有者 </span>
-                {row.owner || "未记录"}
+                {owner}
               </span>
               <span title={timing}>
                 <Clock3 size={13} aria-hidden="true" />
-                {timing} {history ? clockTime(row.end) : elapsed}
+                {timing} {history ? clockTime(row.finishedAt) : elapsed}
               </span>
             </div>
             <details className="request-detail">
               <summary>详情</summary>
               <div>
-                <p>请求 <code>{row.id}</code></p>
-                <p>入队 {clockTime(row.enter ?? row.submitted)} · 开始 {clockTime(row.start)} · 结束 {clockTime(row.end)}</p>
-                {row.commit && <p>集成提交 <code>{row.commit}</code></p>}
-                {row.source && <p>冻结源码 <code>{row.source}</code></p>}
-                {row.exit != null && <p>退出码 {row.exit}</p>}
-                {row.node && (
-                  <a href={"/?view=servers&server=" + encodeURIComponent(row.nodeId || row.node) + "&job=" + encodeURIComponent(row.id)}>
-                    {row.node}{row.slot != null ? " · 槽 " + row.slot : ""} ↗
-                  </a>
+                <p>作业 <code>{row.id}</code> · {row.kind}</p>
+                <p>入队 {clockTime(row.createdAt)} · 开始 {clockTime(row.startedAt)} · 结束 {clockTime(row.finishedAt)}</p>
+                <p>
+                  第 {row.attempt} 次尝试
+                  {row.rebaseAttempt > 1 ? ` · 自动重验 #${row.rebaseAttempt}` : ""}
+                  {row.buildSeedUsed ? " · 命中暖种子" : ""}
+                </p>
+                {row.publishedRevisionId && <p>集成修订 <code>{row.publishedRevisionId}</code></p>}
+                {row.exitCode != null && <p>退出码 {row.exitCode}</p>}
+                {row.workerNodeName && row.workerNodeId && (
+                  <button
+                    type="button"
+                    className="vl-link-btn"
+                    onClick={() => onNavigate?.("servers", { server: row.workerNodeId!, job: row.id })}
+                  >
+                    {row.workerNodeName}{row.slotIndex != null ? ` · 槽 ${row.slotIndex}` : ""} ↗
+                  </button>
                 )}
-                {detail?.progress_line && <pre>{detail.progress_line}</pre>}
-                {(diag?.next_action || detail?.next_action) && <p>{diag?.next_action || detail?.next_action}</p>}
-                {detail?.validation_log && (
-                  <p>
-                    验证日志 <code>{detail.validation_log}</code>
-                    {detail.validation_updated_at && " · " + new Date(detail.validation_updated_at).toLocaleTimeString("zh-CN")}
-                  </p>
-                )}
-                {diag && <p>尝试 {(diag.attempt || 0) + 1}{diag.worker?.reason && " · " + diag.worker.reason}</p>}
+                {row.failureReason && <p>{row.failureReason}</p>}
+                {row.logExcerpt && <pre>{row.logExcerpt.slice(-600)}</pre>}
               </div>
             </details>
           </article>
@@ -219,14 +233,16 @@ function History({
   title,
   rows,
   formal,
-  ...props
+  at,
+  onSelect,
+  onNavigate,
 }: {
   title: string;
-  rows?: OpsQueueRow[];
+  rows?: OpsJobRow[];
   formal: boolean;
-  value?: OperationsSnapshot;
   at: number;
   onSelect: Props["onSelect"];
+  onNavigate?: Props["onNavigate"];
 }) {
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState(8);
@@ -241,7 +257,7 @@ function History({
         <div className="operations-history">
           {rows?.length ? (
             <>
-              <RequestRows rows={rows.slice(0, limit)} formal={formal} history {...props} />
+              <RequestRows rows={rows.slice(0, limit)} formal={formal} history at={at} onSelect={onSelect} onNavigate={onNavigate} />
               {rows.length > limit && <button className="more-rows" onClick={() => setLimit(limit + 24)}>显示更多</button>}
             </>
           ) : (
@@ -262,6 +278,7 @@ export function OperationsView({
   notice,
   busySession,
   onSelect,
+  onNavigate,
   onForceGiveUp,
 }: Props & {
   value?: OperationsSnapshot;
@@ -272,13 +289,13 @@ export function OperationsView({
   busySession?: string | null;
   onForceGiveUp?: (sessionId: string, label: string) => Promise<void>;
 }) {
-  const formalActive = value?.formal_active || [];
-  const formalRecent = value?.formal_recent || [];
-  const ordActive = value?.ordinary_active || [];
-  const ordRecent = value?.ordinary_recent || [];
+  const formalActive = value?.formalActive || [];
+  const formalRecent = value?.formalRecent || [];
+  const ordActive = value?.ordinaryActive || [];
+  const ordRecent = value?.ordinaryRecent || [];
   const allClaims = value?.claims || [];
   const claims = claimProject ? allClaims.filter(c => c.projectId === claimProject) : allClaims;
-  const atSec = value?.at || Math.floor(Date.now() / 1000);
+  const atSec = value?.observedAt || Math.floor(Date.now() / 1000);
 
   const positions = {
     formal: queuedPositions(formalActive),
@@ -295,14 +312,18 @@ export function OperationsView({
       {notice && <p role="status" className="vl-success">{notice}</p>}
       {value?.warnings?.length ? <div className="notice" role="status">{value.warnings.join("；")}</div> : null}
       <div className="queue-policy">
-        {value?.policy.label || "读取调度策略…"}
-        {value && <span>总可用槽位 {value.policy.helper_slots}</span>}
-        <a href="/?view=workers">管理计算节点与槽位 ↗</a>
+        <span>Voirilean 动态算力集群</span>
+        {value && <span>在线节点 {value.onlineWorkers} · 总可用槽位 {value.totalSlots}</span>}
+        {onNavigate && (
+          <button type="button" className="vl-link-btn" onClick={() => onNavigate("workers")}>
+            管理计算节点与槽位 ↗
+          </button>
+        )}
       </div>
 
       {([
-        ["formal", "中央验收", formalActive] as const,
-        ["ordinary", "普通队列", ordActive] as const,
+        ["formal", "正式验收队列", formalActive] as const,
+        ["ordinary", "普通诊断与拆卡预检", ordActive] as const,
       ]).map(([key, title, rows]) => (
         <section key={key} className="queue-section">
           <header>
@@ -314,8 +335,8 @@ export function OperationsView({
               rows={rows}
               positions={positions[key]}
               formal={key === "formal"}
-              value={value}
               onSelect={onSelect}
+              onNavigate={onNavigate}
               at={atSec}
             />
           ) : (
@@ -343,11 +364,10 @@ export function OperationsView({
         </header>
         <div className="claim-grid">
           {claims.map(c => {
-            const progress = value?.sessions.find(s => s.id === c.sessionId);
             const finishes = formalActive
-              .filter(r => r.session === c.sessionId)
+              .filter(r => r.sessionId === c.sessionId)
               .map(r => ({ id: r.id, state: r.state, position: positions.formal.get(r.id) }));
-            const diagnostics = ordActive.filter(r => r.session === c.sessionId);
+            const diagnostics = ordActive.filter(r => r.sessionId === c.sessionId);
             const owner = c.ownerDisplayName || c.ownerUsername || "未记录";
             const cardLabel = claimProject ? c.cardCode : `${c.projectId}:${c.cardCode}`;
 
@@ -360,7 +380,7 @@ export function OperationsView({
                     {diagnostics.map(row => <ClaimBadge key={row.id} kind="诊断" state={row.state} />)}
                     {!finishes.length && !diagnostics.length && (
                       <span className="compute-state" data-state="claimed">
-                        {claimStateLabels[c.state] || progress?.phase_label || "实现与证明中"}
+                        {claimStateLabels[c.state] || "实现与证明中"}
                       </span>
                     )}
                   </div>
@@ -392,8 +412,8 @@ export function OperationsView({
         </div>
       </section>
 
-      <History title="最近结束的诊断" rows={value ? ordRecent : undefined} formal={false} value={value} at={atSec} onSelect={onSelect} />
-      <History title="最近结束的中央验收" rows={value ? formalRecent : undefined} formal value={value} at={atSec} onSelect={onSelect} />
+      <History title="最近结束的诊断" rows={value ? ordRecent : undefined} formal={false} at={atSec} onSelect={onSelect} onNavigate={onNavigate} />
+      <History title="最近结束的正式验收" rows={value ? formalRecent : undefined} formal at={atSec} onSelect={onSelect} onNavigate={onNavigate} />
     </section>
   );
 }

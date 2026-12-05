@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.dispatch
 
 import dev.voirilyn.voirilean.config.jobConfig
+import dev.voirilyn.voirilean.dashboard.MonitorWorkloadBundle
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.WorkerNodes
 import kotlinx.datetime.Clock
@@ -25,68 +26,8 @@ class TelemetryStore {
                         cpu = pts.mapNotNull { it.cpu }.takeIf { it.isNotEmpty() }?.average(),
                         memory = pts.mapNotNull { it.memory }.takeIf { it.isNotEmpty() }?.average(),
                         disk = pts.mapNotNull { it.disk }.takeIf { it.isNotEmpty() }?.average(),
-                        rx = pts.mapNotNull { it.rx }.takeIf { it.isNotEmpty() }?.average(),
-                        tx = pts.mapNotNull { it.tx }.takeIf { it.isNotEmpty() }?.average(),
                     )
                 }
-        }
-
-        @JvmStatic
-        fun computeNetworkTotals(
-            points: List<MonitorPoint>,
-            spanSec: Long,
-            defaultStepSec: Long = 15L,
-        ): MonitorNetworkTotals? {
-            val netPts = points.filter { it.rx != null || it.tx != null }.sortedBy { it.t }
-            if (netPts.isEmpty()) return null
-            if (netPts.size == 1) {
-                val p = netPts[0]
-                val step = defaultStepSec.coerceAtLeast(1L).coerceAtMost(spanSec.coerceAtLeast(1L))
-                val rxBytes = ((p.rx ?: 0.0).coerceAtLeast(0.0) * step).toLong()
-                val txBytes = ((p.tx ?: 0.0).coerceAtLeast(0.0) * step).toLong()
-                return MonitorNetworkTotals(
-                    total_bytes = rxBytes + txBytes,
-                    rx_bytes = rxBytes,
-                    tx_bytes = txBytes,
-                    partial = step < (spanSec * 0.8).toLong(),
-                    estimated = true,
-                    period_seconds = spanSec,
-                    covered_seconds = step,
-                )
-            }
-            var rxAcc = 0.0
-            var txAcc = 0.0
-            var covered = 0L
-            var hasGap = false
-            val maxContinuousDt = (defaultStepSec * 8L).coerceAtLeast(120L)
-            for (i in 1 until netPts.size) {
-                val prev = netPts[i - 1]
-                val cur = netPts[i]
-                val rawDt = cur.t - prev.t
-                if (rawDt <= 0L) continue
-                val dt = if (rawDt > maxContinuousDt) {
-                    hasGap = true
-                    defaultStepSec
-                } else {
-                    rawDt
-                }
-                val rxRate = listOfNotNull(prev.rx, cur.rx).takeIf { it.isNotEmpty() }?.average()?.coerceAtLeast(0.0) ?: 0.0
-                val txRate = listOfNotNull(prev.tx, cur.tx).takeIf { it.isNotEmpty() }?.average()?.coerceAtLeast(0.0) ?: 0.0
-                rxAcc += rxRate * dt
-                txAcc += txRate * dt
-                covered += dt
-            }
-            val rxBytes = rxAcc.toLong()
-            val txBytes = txAcc.toLong()
-            return MonitorNetworkTotals(
-                total_bytes = rxBytes + txBytes,
-                rx_bytes = rxBytes,
-                tx_bytes = txBytes,
-                partial = hasGap || covered < (spanSec * 0.8).toLong(),
-                estimated = true,
-                period_seconds = spanSec,
-                covered_seconds = covered,
-            )
         }
     }
 
@@ -122,7 +63,7 @@ class TelemetryStore {
         range: String,
         workerNodes: WorkerNodes,
         registry: WorkerRegistry,
-        operations: OperationsSnapshot,
+        workload: MonitorWorkloadBundle,
     ): MonitorSnapshot {
         val nowSec = Clock.System.now().epochSeconds
         val span = when (range) {
@@ -135,99 +76,58 @@ class TelemetryStore {
         val bucket = (span / 120L).coerceAtLeast(15L)
         val fromSec = nowSec - span
 
-        val nodesList = mutableListOf<MonitorNode>()
         val allRecs = workerNodes.listAll()
-        val liveMap = registry.listLive().associateBy { it.record.id }
-        val builtinRec = allRecs.firstOrNull { it.isBuiltinCentral }
-        val osBean = java.lang.management.ManagementFactory.getOperatingSystemMXBean()
-        val rt = Runtime.getRuntime()
+        val liveList = registry.listLive()
+        val liveMap = liveList.associateBy { it.record.id }
+        val totalSlots = liveList.filter { it.enabled }.sumOf { it.configuredSlots }
 
-        if (builtinRec != null) {
-            val live = liveMap[builtinRec.id]
-            val online = live != null
-            val metrics = live?.lastMetrics
-            val rawHist = (historyByNode[builtinRec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
-            val hist = downsampleHistory(rawHist, fromSec, bucket)
-            val memTotal = metrics?.memoryTotalBytes ?: builtinRec.memoryTotalBytes ?: rt.totalMemory()
-            val memUsed = metrics?.memoryUsedBytes ?: (rt.totalMemory() - rt.freeMemory())
-            val memPct = if (memTotal > 0) memUsed.toDouble() / memTotal.toDouble() * 100.0 else 0.0
-            val diskTotal = metrics?.diskTotalBytes ?: builtinRec.diskTotalBytes ?: 0L
-            val diskUsed = metrics?.diskUsedBytes ?: 0L
-            val diskPct = if (diskTotal > 0) diskUsed.toDouble() / diskTotal.toDouble() * 100.0 else 0.0
-            nodesList.add(
-                MonitorNode(
-                    id = "central",
-                    label = builtinRec.label,
-                    ip = "127.0.0.1",
-                    hostname = builtinRec.hostname ?: runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrNull(),
-                    online = online,
-                    enabled = builtinRec.enabled,
-                    role = when {
-                        !builtinRec.enabled -> "central"
-                        builtinRec.allowAcceptance -> "formal_executor"
-                        else -> "central_executor"
-                    },
-                    sampled_at = live?.lastHeartbeatAt?.epochSeconds ?: (builtinRec.lastSeenAt?.epochSeconds ?: nowSec),
-                    last_seen = builtinRec.lastSeenAt?.epochSeconds ?: nowSec,
-                    local = true,
-                    current = MonitorCurrent(
-                        cpu = metrics?.cpuPercent ?: 0.0,
-                        memory = memPct,
-                        disk = diskPct,
-                    ),
-                    capacity = MonitorCapacity(
-                        cpus = builtinRec.cpuCores ?: osBean.availableProcessors,
-                        memory_total = memTotal,
-                        memory_available = (memTotal - memUsed).coerceAtLeast(0L),
-                        disk_used = diskUsed,
-                        disk_total = diskTotal,
-                    ),
-                    history = hist,
-                    network_totals = null,
-                )
-            )
-        }
-
-        for (rec in allRecs) {
-            if (rec.isBuiltinCentral) continue
+        val nodesList = allRecs.map { rec ->
             val live = liveMap[rec.id]
-            val online = live != null && (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
+            val online = if (rec.isBuiltinCentral) {
+                live != null
+            } else {
+                live != null && (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
+            }
             val metrics = live?.lastMetrics
             val rawHist = (historyByNode[rec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
             val hist = downsampleHistory(rawHist, fromSec, bucket)
-            val memPct = if (metrics != null && metrics.memoryTotalBytes > 0) {
-                metrics.memoryUsedBytes.toDouble() / metrics.memoryTotalBytes.toDouble() * 100.0
-            } else null
-            val diskPct = if (metrics != null && metrics.diskTotalBytes > 0) {
-                metrics.diskUsedBytes.toDouble() / metrics.diskTotalBytes.toDouble() * 100.0
-            } else null
-            nodesList.add(
-                MonitorNode(
-                    id = rec.id.value,
-                    label = rec.label,
-                    ip = rec.remoteAddress ?: "unknown",
-                    hostname = rec.hostname,
-                    online = online,
-                    enabled = rec.enabled,
-                    role = if (rec.allowAcceptance) "formal_executor" else "diagnostic",
-                    sampled_at = live?.lastHeartbeatAt?.epochSeconds ?: (rec.lastSeenAt?.epochSeconds ?: 0L),
-                    last_seen = rec.lastSeenAt?.epochSeconds,
-                    local = false,
-                    current = MonitorCurrent(
-                        cpu = metrics?.cpuPercent,
-                        memory = memPct,
-                        disk = diskPct,
-                    ),
-                    capacity = MonitorCapacity(
-                        cpus = rec.cpuCores ?: 0,
-                        memory_total = rec.memoryTotalBytes ?: 0L,
-                        memory_available = (rec.memoryTotalBytes ?: 0L) - (metrics?.memoryUsedBytes ?: 0L),
-                        disk_used = metrics?.diskUsedBytes ?: 0L,
-                        disk_total = rec.diskTotalBytes ?: 0L,
-                    ),
-                    history = hist,
-                    network_totals = null,
-                )
+            val memTotal = metrics?.memoryTotalBytes ?: rec.memoryTotalBytes ?: 0L
+            val memUsed = metrics?.memoryUsedBytes ?: 0L
+            val memPct = if (metrics != null && memTotal > 0L) memUsed.toDouble() / memTotal.toDouble() * 100.0 else null
+            val diskTotal = metrics?.diskTotalBytes ?: rec.diskTotalBytes ?: 0L
+            val diskUsed = metrics?.diskUsedBytes ?: 0L
+            val diskPct = if (metrics != null && diskTotal > 0L) diskUsed.toDouble() / diskTotal.toDouble() * 100.0 else null
+
+            MonitorNode(
+                id = rec.id.value,
+                nodeName = rec.nodeName,
+                label = rec.label,
+                isBuiltinCentral = rec.isBuiltinCentral,
+                ip = if (rec.isBuiltinCentral) "127.0.0.1" else (rec.remoteAddress ?: "unknown"),
+                hostname = rec.hostname,
+                online = online,
+                enabled = rec.enabled,
+                allowDiagnostic = rec.allowDiagnostic,
+                allowAcceptance = rec.allowAcceptance,
+                configuredSlots = rec.configuredSlots,
+                busySlots = live?.busySlots?.size ?: 0,
+                sampledAt = live?.lastHeartbeatAt?.epochSeconds ?: (rec.lastSeenAt?.epochSeconds ?: 0L),
+                lastSeenAt = rec.lastSeenAt?.epochSeconds,
+                current = MonitorCurrent(
+                    cpu = metrics?.cpuPercent,
+                    memory = memPct,
+                    disk = diskPct,
+                ),
+                capacity = MonitorCapacity(
+                    cpus = rec.cpuCores ?: 0,
+                    memoryTotal = memTotal,
+                    memoryAvailable = (memTotal - memUsed).coerceAtLeast(0L),
+                    diskUsed = diskUsed,
+                    diskTotal = diskTotal,
+                ),
+                history = hist,
+                activeJobs = workload.activeByNode[rec.id.value].orEmpty(),
+                recentJobs = workload.recentByNode[rec.id.value].orEmpty(),
             )
         }
 
@@ -235,8 +135,12 @@ class TelemetryStore {
             now = nowSec,
             range = normalizedRange,
             bucket = bucket,
+            totalSlots = totalSlots,
+            queuedAcceptanceCount = workload.queuedAcceptanceCount,
+            queuedDiagnosticCount = workload.queuedDiagnosticCount,
             nodes = nodesList,
-            operations = operations,
+            unassignedJobs = workload.unassignedJobs,
+            idleClaims = workload.idleClaims,
         )
     }
 }

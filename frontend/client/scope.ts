@@ -16,7 +16,7 @@ export function deliveryKind(task: ProgressNode): DeliveryKind {
 }
 
 export function projectScope(snapshot: Snapshot | null) {
-  const tasks = (snapshot?.nodes || []).filter(node => node.kind === "task" && node.status !== "archived" && node.status !== "rolled_back");
+  const tasks = (snapshot?.nodes || []).filter(node => node.status !== "archived" && node.status !== "rolled_back");
   const modules = (snapshot?.modules || []).filter(module => !module.path.startsWith("test/"));
   const integratedIds = new Set(tasks.filter(isIntegrated).map(node => node.id));
   const pending = tasks.filter(task => !isIntegrated(task) && ["ready", "blocked", "active", "error", "pending_approval", "needs_human_review"].includes(task.status));

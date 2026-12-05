@@ -38,7 +38,6 @@ export interface ProjectPolicyConfig {
   requireTerminalApproval: boolean;
   autoRollbackGenesis: boolean;
   requireCardNotes: boolean;
-  autoGenerateImports: boolean;
   allowSorryPaths: string[];
 }
 
@@ -50,7 +49,7 @@ export interface ProjectSummary {
   overviewPath: string;
   status: "INITIALIZING" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
   leanToolchain: string;
-  runtimeLockSha256: string;
+  runtimeEnvHash: string;
   config: ProjectPolicyConfig;
   genesisCardId?: string | null;
   terminalCardId?: string | null;
@@ -113,7 +112,6 @@ export interface CardApprovalContext {
     ownedPaths: string[];
     targetPath?: string | null;
     targetCode?: string | null;
-    targetSha256?: string | null;
     feedbacks: CardFeedbackDetail[];
     reviewSummary?: string | null;
   };
@@ -152,10 +150,10 @@ export interface WorkerNodeView {
   allowAcceptance: boolean;
   preferRemoteForDiagnostic?: boolean;
   runtimeMatched: boolean;
-  readyLocks?: string[];
-  preparingLocks?: string[];
-  failedLocks?: Record<string, string>;
-  lockVersions?: Record<string, string>;
+  readyEnvs?: string[];
+  preparingEnvs?: string[];
+  failedEnvs?: Record<string, string>;
+  envVersions?: Record<string, string>;
   leanVersion?: string | null;
   hostname?: string | null;
   remoteAddress?: string | null;

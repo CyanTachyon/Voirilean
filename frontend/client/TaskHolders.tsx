@@ -1,11 +1,10 @@
 import type { SessionSummary } from "./schema";
 
-const activeSessionStates = new Set(["active", "review", "validation_failed", "conflict"]);
+const activeSessionStates = new Set(["active", "review", "validation_failed"]);
 const sessionStateLabels: Record<string, string> = {
   active: "实现中",
   review: "正式验收中",
   validation_failed: "验收失败待修复",
-  conflict: "合并冲突待处理",
 };
 
 export function currentHolders(task: string, sessions: SessionSummary[]): SessionSummary[] {
@@ -16,7 +15,6 @@ export function currentHolders(task: string, sessions: SessionSummary[]): Sessio
 
 function holderName(session: SessionSummary): string {
   return session.displayName?.trim()
-    || session.author?.name?.trim()
     || session.username?.trim()
     || "在线协作者";
 }
@@ -24,7 +22,7 @@ function holderName(session: SessionSummary): string {
 function holderSub(session: SessionSummary): string | null {
   const parts: string[] = [];
   if (session.username) parts.push(`@${session.username}`);
-  if (session.author?.email) parts.push(session.author.email);
+  if (session.email) parts.push(session.email);
   return parts.length ? parts.join(" · ") : null;
 }
 

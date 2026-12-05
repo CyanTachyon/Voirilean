@@ -212,6 +212,37 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .map(::deserialize)
     }
 
+    suspend fun listSlowestFinished(windowHours: Int, acceptanceOnly: Boolean, limit: Int = 12): List<JobRecord> = transactionQuery {
+        val kindClause = if (acceptanceOnly) "kind = 'ACCEPTANCE'" else "kind <> 'ACCEPTANCE'"
+        val sql = """
+            SELECT id
+            FROM jobs
+            WHERE $kindClause
+              AND finished_at IS NOT NULL
+              AND finished_at >= NOW() - (? * INTERVAL '1 hour')
+            ORDER BY COALESCE(
+              duration_ms / 1000.0,
+              CASE WHEN started_at IS NOT NULL AND finished_at >= started_at
+                   THEN EXTRACT(EPOCH FROM (finished_at - started_at))
+                   ELSE EXTRACT(EPOCH FROM (finished_at - created_at)) END
+            ) DESC NULLS LAST
+            LIMIT ?
+        """.trimIndent()
+        val ids = mutableListOf<JobId>()
+        exec(
+            sql,
+            args = listOf(IntegerColumnType() to windowHours, IntegerColumnType() to limit),
+            explicitStatementType = StatementType.SELECT,
+        ) { rs ->
+            while (rs.next()) {
+                rs.getString("id")?.let { ids += JobId(it) }
+            }
+        }
+        if (ids.isEmpty()) return@transactionQuery emptyList()
+        val byId = table.selectAll().where { table.id inList ids }.map(::deserialize).associateBy { it.id }
+        ids.mapNotNull { byId[it] }
+    }
+
     suspend fun listActiveBySession(sessionId: SessionId): List<JobRecord> = query {
         selectAll().where { (table.sessionId eq sessionId) and (table.state inList activeStates) }
             .orderBy(table.createdAt to SortOrder.ASC)

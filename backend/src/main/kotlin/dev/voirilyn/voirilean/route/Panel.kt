@@ -36,18 +36,27 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, ProjectListResponse(snapshotService.listProjectSummaries()))
             }
 
+            get("/projects/{id}/cards") {
+                call.requireDashboardRead()
+                val pid = call.parameters["id"]?.toProjectIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId"))
+                val project = snapshotService.resolveProject(pid.value)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+                finishCall(HttpStatus.OK, snapshotService.listProjectCards(project.id))
+            }
+
             get("/snapshot") {
                 call.requireDashboardRead()
                 val overview = call.request.queryParameters["view"] == "overview"
                 val projectId = call.request.queryParameters["projectId"]
-                val snap = snapshotService.getSnapshot(projectId, overview)
-                val etag = "\"${if (overview) "overview-" else ""}${snap.fingerprint}\""
+                val (project, etag) = snapshotService.computeSnapshotEtag(projectId, overview)
                 if (call.request.header(HttpHeaders.IfNoneMatch) == etag) {
                     call.response.header(HttpHeaders.ETag, etag)
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respond(HttpStatusCode.NotModified)
                     return@get
                 }
+                val snap = snapshotService.getSnapshot(projectId, overview, preResolved = project)
                 call.response.header(HttpHeaders.ETag, etag)
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 finishCall(HttpStatus.OK, snap)
@@ -86,7 +95,7 @@ fun Route.panelRoutes() {
                 val line = call.request.queryParameters["line"]?.toIntOrNull()
                 val doc = snapshotService.readDocument(projectId, path, line)
                     ?: finishCall(HttpStatus.NotFound.subStatus("文档不存在"))
-                val etag = "\"${doc.fingerprint}\""
+                val etag = "\"${doc.contentHash}\""
                 if (call.request.header(HttpHeaders.IfNoneMatch) == etag) {
                     call.response.header(HttpHeaders.ETag, etag)
                     call.respond(HttpStatusCode.NotModified)
@@ -184,14 +193,9 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, result)
             }
 
-            get("/queue-observations") {
+            get("/queue-metrics") {
                 call.requireDashboardRead()
-                finishCall(HttpStatus.OK, operationsService.getQueueObservations())
-            }
-
-            get("/queue-performance") {
-                call.requireDashboardRead()
-                finishCall(HttpStatus.OK, operationsService.getQueuePerformance())
+                finishCall(HttpStatus.OK, operationsService.getQueueMetrics())
             }
 
             sse("/events") {
@@ -201,7 +205,7 @@ fun Route.panelRoutes() {
                 }
                 val targetProjectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
                 val initRev = snapshotService.currentRevisionSeq()
-                send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "revision", id = initRev))
+                send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "connected", id = initRev))
 
                 val keepAlive = launch {
                     while (isActive) {
@@ -211,8 +215,19 @@ fun Route.panelRoutes() {
                 }
                 try {
                     snapshotService.revisionUpdates.collect { ev ->
-                        if (targetProjectId == null || ev.projectId == null || ev.projectId == targetProjectId) {
-                            send(ServerSentEvent(data = """{"revision":"${ev.revision}"}""", event = "revision", id = ev.revision))
+                        val matchesProject = ev.eventType != "project_changed" ||
+                            targetProjectId == null ||
+                            ev.projectId == null ||
+                            ev.projectId == targetProjectId
+                        if (matchesProject) {
+                            val pidJson = ev.projectId?.let { ""","projectId":"$it"""" } ?: ""
+                            send(
+                                ServerSentEvent(
+                                    data = """{"revision":"${ev.revision}"$pidJson}""",
+                                    event = ev.eventType,
+                                    id = ev.revision,
+                                )
+                            )
                         }
                     }
                 } finally {

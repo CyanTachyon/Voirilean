@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.datetime.Clock
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
 
 data class RevisionEvent(
@@ -24,8 +25,6 @@ class PanelSnapshotService(
     private val cardFeedbacks: CardFeedbacks,
     private val sessions: Sessions,
     private val users: Users,
-    private val revisions: Revisions,
-    private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val indexer: LeanSourceIndexer,
@@ -33,6 +32,13 @@ class PanelSnapshotService(
     private val revisionSeq = AtomicLong(0)
     private val _revisions = MutableSharedFlow<RevisionEvent>(extraBufferCapacity = 64)
     val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
+
+    // Bounded in-memory LRU cache keyed by (projectId, stateVersion, workerReadinessKey)
+    private val snapshotCache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Snapshot>(24, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean = size > 16
+        }
+    )
 
     fun currentRevisionSeq(): String = revisionSeq.get().toString()
 
@@ -51,17 +57,41 @@ class PanelSnapshotService(
         _revisions.tryEmit(RevisionEvent(projectId = null, revision = rev, eventType = "workers_changed"))
     }
 
+    private fun workerReadinessKey(runtimeEnvHash: String): String {
+        val nowSec = Clock.System.now().epochSeconds
+        val liveNodes = workerRegistry.listLive().filter {
+            it.enabled && (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
+        }
+        val ready = liveNodes.count { runtimeEnvHash in it.readyEnvs }
+        val prep = liveNodes.count { runtimeEnvHash in it.preparingEnvs }
+        return if (ready > 0) "r1" else "r0p$prep"
+    }
+
+    /**
+     * Computes a cheap ETag directly from `projects.state_version` and live worker readiness
+     * WITHOUT loading cards, revisions, or Lean modules — enabling instant 304 Not Modified!
+     */
+    suspend fun computeSnapshotEtag(projectIdParam: String?, overview: Boolean): Pair<ProjectRecord?, String> {
+        val project = resolveProject(projectIdParam)
+        if (project == null || !sourceStore.hasProjectMainline(project.id)) {
+            return null to "\"${if (overview) "ov-" else ""}empty\""
+        }
+        val wKey = workerReadinessKey(project.runtimeEnvHash)
+        val tag = "\"${if (overview) "ov-" else ""}${project.id.value}-v${project.stateVersion}-$wKey\""
+        return project to tag
+    }
+
     suspend fun listProjectSummaries(): List<ProjectSummary> {
         val allProjects = projects.listAll()
         val cardCounts = cards.countSummaryByProject()
         val activeSessionCounts = sessions.countActiveByProject()
+        val nowSec = Clock.System.now().epochSeconds
         val liveWorkers = workerRegistry.listLive().filter {
-            it.record.enabled && (Clock.System.now().epochSeconds - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
+            it.enabled && (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
         }
         return allProjects.map { p ->
             val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
             val activeCnt = activeSessionCounts[p.id] ?: 0
-            val revSeq = p.headRevisionSeq
             val readyCount = liveWorkers.count { p.runtimeEnvHash in it.readyEnvs }
             ProjectSummary(
                 id = p.id,
@@ -75,13 +105,33 @@ class PanelSnapshotService(
                 config = p.config,
                 genesisCardId = p.genesisCardId,
                 terminalCardId = p.terminalCardId,
-                headRevisionSeq = revSeq,
+                headRevisionSeq = p.headRevisionSeq,
                 completedCards = completedCnt,
                 totalCards = totalCnt,
                 activeSessions = activeCnt,
                 readyWorkers = readyCount,
                 createdAt = p.createdAt,
                 updatedAt = p.updatedAt,
+            )
+        }
+    }
+
+    /** Lightweight card list for AdminPanel (skips Lean module indexing, sessions, and graph layout data). */
+    suspend fun listProjectCards(projectId: ProjectId): List<ProjectCardItem> {
+        return cards.listByProject(projectId).map { c ->
+            ProjectCardItem(
+                code = c.code,
+                title = c.title,
+                cardKind = c.kind,
+                group = c.groupCode,
+                status = c.status.name.lowercase(),
+                scope = c.scope,
+                priority = c.priority,
+                dependsOn = c.dependsOn.map { CardId(it).cardCode() },
+                ownedPaths = c.ownedPaths,
+                targetPath = c.targetPath,
+                splitDepth = c.splitDepth,
+                invalidStatementStreak = c.invalidStatementStreak,
             )
         }
     }
@@ -95,8 +145,9 @@ class PanelSnapshotService(
         return projects.listAll().firstOrNull()
     }
 
-    suspend fun getSnapshot(projectIdParam: String? = null, overview: Boolean = false): Snapshot {
-        val full = buildSnapshot(projectIdParam)
+    suspend fun getSnapshot(projectIdParam: String? = null, overview: Boolean = false, preResolved: ProjectRecord? = null): Snapshot {
+        val project = preResolved ?: resolveProject(projectIdParam)
+        val full = buildOrCacheSnapshot(project)
         if (!overview) return full
         return full.copy(
             modules = full.modules.map { m ->
@@ -109,9 +160,43 @@ class PanelSnapshotService(
         )
     }
 
+    private suspend fun buildOrCacheSnapshot(project: ProjectRecord?): Snapshot {
+        if (project == null || !sourceStore.hasProjectMainline(project.id)) {
+            return emptySnapshot()
+        }
+        val wKey = workerReadinessKey(project.runtimeEnvHash)
+        val cacheKey = "${project.id.value}:${project.stateVersion}:$wKey"
+        snapshotCache[cacheKey]?.let { return it }
+        val built = buildSnapshot(project)
+        snapshotCache[cacheKey] = built
+        return built
+    }
+
+    private fun emptySnapshot(): Snapshot {
+        val now = Clock.System.now().toString()
+        return Snapshot(
+            stateVersion = 0L,
+            generatedAt = now,
+            project = SnapshotProject(
+                id = "",
+                slug = "",
+                title = "No Project Created",
+                goal = "管理员或授权用户创建项目后即可开始形式化推进。",
+                status = ProjectStatus.INITIALIZING,
+                leanToolchain = "lean4",
+                runtimeEnvHash = "",
+                headRevisionSeq = 0L,
+            ),
+            nodes = emptyList(),
+            edges = emptyList(),
+            modules = emptyList(),
+            sessions = emptyList(),
+            warnings = listOf("当前平台尚无项目，请先创建项目"),
+        )
+    }
+
     private fun toProgressNode(
         card: CardRecord,
-        projectId: ProjectId,
         moduleIdByPath: Map<String, String>,
         cardSessions: List<SessionRecord>,
         cardFbs: List<CardFeedbackRecord>,
@@ -119,11 +204,6 @@ class PanelSnapshotService(
     ): ProgressNode {
         val mappedStatus = card.status.name.lowercase()
         val ownedModIds = card.ownedPaths.mapNotNull { moduleIdByPath[it] }
-        val evidence = buildList {
-            if (card.kind == CardKind.GENESIS) add("初始元卡片：可拆出前置 SPEC 定义卡或提交 TERMINAL")
-            if (card.kind == CardKind.SPEC) add("公共定义卡：交付 src/Specs/ 形式化定义与非退化契约")
-            if (card.kind == CardKind.TERMINAL) add("终极目标卡：完成则项目完成")
-        }
         val fbViews = cardFbs.map { fb ->
             CardFeedbackView(
                 id = fb.id,
@@ -138,21 +218,17 @@ class PanelSnapshotService(
         return ProgressNode(
             id = card.code,
             title = card.title,
-            kind = "task",
             cardKind = card.kind,
             group = card.groupCode,
             status = mappedStatus,
             dependsOn = card.dependsOn.map { CardId(it).cardCode() },
             paths = card.ownedPaths,
-            card = card.targetPath ?: card.ownedPaths.firstOrNull { it.endsWith(".md") },
             notes = card.notesPaths,
             review = card.reviewSummary,
             validation = if (card.status.isTerminalComplete()) ValidationSummary(0, card.updatedAt.toString()) else null,
             scope = card.scope,
             modules = ownedModIds,
             sessionIds = cardSessions.map { it.id.value },
-            children = emptyList(),
-            evidence = evidence,
             priority = card.priority,
             targetPath = card.targetPath,
             splitDepth = card.splitDepth,
@@ -178,7 +254,7 @@ class PanelSnapshotService(
                 }
             }
         }
-        val node = toProgressNode(card, project.id, modIds, activeSess, cardFbs, fbUsers)
+        val node = toProgressNode(card, modIds, activeSess, cardFbs, fbUsers)
         return TaskDetailResponse(revision = headRev.id.value, node = node)
     }
 
@@ -199,7 +275,7 @@ class PanelSnapshotService(
                 path == normO || path.startsWith("$normO/")
             }
         }.map { it.code }
-        return parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256)
+        return parsed.copy(taskIds = owners, blobHash = entry.sha256)
     }
 
     suspend fun searchModules(projectIdParam: String?, rawQuery: String): ModuleSearchResponse {
@@ -224,39 +300,7 @@ class PanelSnapshotService(
         return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = ids)
     }
 
-    private suspend fun buildSnapshot(projectIdParam: String?): Snapshot {
-        val project = resolveProject(projectIdParam)
-        if (project == null || !sourceStore.hasProjectMainline(project.id)) {
-            val now = Clock.System.now().toString()
-            return Snapshot(
-                version = 2,
-                fingerprint = FileUtils.sha256Hex("empty-$now").take(24),
-                sourceFingerprint = "",
-                generatedAt = now,
-                project = SnapshotProject(
-                    id = "",
-                    slug = "",
-                    name = "Voirilean",
-                    title = "No Project Created",
-                    goal = "管理员或授权用户创建项目后即可开始形式化推进。",
-                    status = ProjectStatus.INITIALIZING,
-                    root = "projects",
-                    leanToolchain = "lean4",
-                    runtimeEnvHash = "",
-                    head = "",
-                    scope = "empty",
-                ),
-                consistency = SnapshotConsistency("stable", "当前尚无已初始化的项目", now),
-                stats = SnapshotStats(0, 0, 0, 0, 0, 0, 0, 0, 0),
-                nodes = emptyList(),
-                edges = emptyList(),
-                modules = emptyList(),
-                sessions = emptyList(),
-                events = emptyList(),
-                warnings = listOf("当前平台尚无项目，请先创建项目"),
-            )
-        }
-
+    private suspend fun buildSnapshot(project: ProjectRecord): Snapshot {
         val headRev = sourceStore.currentRevision(project.id)
         val manifest = TreeManifest(headRev.files)
         val allCards = cards.listByProject(project.id)
@@ -278,14 +322,13 @@ class PanelSnapshotService(
                     path == normO || path.startsWith("$normO/")
                 }
             }.map { it.code }
-            modulesList.add(parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256))
+            modulesList.add(parsed.copy(taskIds = owners, blobHash = entry.sha256))
         }
 
         val moduleIdByPath = modulesList.associate { it.path to it.id }
         val nodes = allCards.map { card ->
             toProgressNode(
                 card = card,
-                projectId = project.id,
                 moduleIdByPath = moduleIdByPath,
                 cardSessions = activeByCard[card.id.value].orEmpty(),
                 cardFbs = fbByCard[card.id.value].orEmpty(),
@@ -310,42 +353,22 @@ class PanelSnapshotService(
                 task = c?.code ?: s.cardId.value,
                 title = c?.title ?: s.cardId.value,
                 state = s.state.name.lowercase(),
-                author = u?.let { SessionAuthor(it.displayName, it.email ?: "") },
                 participantId = s.userId.toString(),
                 username = u?.username,
                 displayName = u?.displayName,
+                email = u?.email,
                 projectId = project.id.value,
                 createdAt = s.createdAt.toString(),
                 updatedAt = s.updatedAt.toString(),
                 lastActivityAt = s.lastActivityAt.toString(),
                 expiresAt = s.expiresAt.toString(),
-                commit = s.publishedRevisionId?.value,
-            )
-        }
-
-        val events = revisions.listRecent(project.id, 30).map { rev ->
-            ProgressEvent(
-                id = rev.id.value,
-                task = rev.cardId?.cardCode() ?: "MAIN",
-                title = rev.summary,
-                type = "integrated",
-                at = rev.createdAt.toString(),
-                detail = rev.summary,
-                commit = rev.id.value,
             )
         }
 
         val nonVoidCards = allCards.filter { !it.status.isVoided() }
-        val completedCount = nonVoidCards.count { it.status == CardStatus.COMPLETED }
-        val activeCount = nonVoidCards.count { it.status == CardStatus.ACTIVE }
-        val readyCount = nonVoidCards.count { it.status == CardStatus.READY }
-        val blockedCount = nonVoidCards.count { it.status == CardStatus.BLOCKED }
-        val plannedCount = nonVoidCards.count { it.status == CardStatus.PLANNED || it.status == CardStatus.PENDING_APPROVAL || it.status == CardStatus.NEEDS_HUMAN_REVIEW }
-        val designCount = nonVoidCards.count { it.status == CardStatus.DESIGN }
-        val totalDecls = modulesList.sumOf { it.declarations.size }
-
+        val nowSec = Clock.System.now().epochSeconds
         val liveNodes = workerRegistry.listLive().filter {
-            it.record.enabled && (Clock.System.now().epochSeconds - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
+            it.enabled && (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
         }
         val warnings = mutableListOf<String>()
         if (liveNodes.none { project.runtimeEnvHash in it.readyEnvs }) {
@@ -363,47 +386,23 @@ class PanelSnapshotService(
             warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
         }
 
-        val fingerprint = "v${project.stateVersion}-${warnings.size}"
-
         return Snapshot(
-            version = 2,
-            fingerprint = fingerprint,
-            sourceFingerprint = headRev.id.value,
+            stateVersion = project.stateVersion,
             generatedAt = Clock.System.now().toString(),
             project = SnapshotProject(
                 id = project.id.value,
                 slug = project.slug,
-                name = project.title,
                 title = project.title,
                 goal = project.goal,
                 status = project.status,
-                root = "projects/${project.slug}",
                 leanToolchain = project.leanToolchain,
                 runtimeEnvHash = project.runtimeEnvHash,
-                head = headRev.id.value,
-                scope = project.id.value,
-            ),
-            consistency = SnapshotConsistency(
-                state = "stable",
-                message = "主线与数据库状态一致",
-                lastStableAt = Clock.System.now().toString(),
-            ),
-            stats = SnapshotStats(
-                tasks = nonVoidCards.size,
-                completed = completedCount,
-                active = activeCount,
-                ready = readyCount,
-                blocked = blockedCount,
-                planned = plannedCount,
-                design = designCount,
-                modules = modulesList.size,
-                declarations = totalDecls,
+                headRevisionSeq = headRev.seq,
             ),
             nodes = nodes,
             edges = edges,
             modules = modulesList,
             sessions = sessionSummaries,
-            events = events,
             warnings = warnings,
         )
     }
@@ -411,10 +410,9 @@ class PanelSnapshotService(
     suspend fun readDocument(projectIdParam: String?, path: String, line: Int?): ProjectDocument? {
         val project = resolveProject(projectIdParam) ?: return null
         val norm = FileUtils.normalizeRelativePath(path)
-        // Check mainline first, then DB card targetCode if under src/Targets/
         val manifest = sourceStore.currentManifest(project.id)
         val entry = manifest.files[norm]
-        val contentAndFp: Pair<String, String>? = if (entry != null) {
+        val contentAndHash: Pair<String, String>? = if (entry != null) {
             sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) to entry.sha256
         } else if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
             val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
@@ -423,7 +421,7 @@ class PanelSnapshotService(
         } else {
             null
         }
-        val (content, fp) = contentAndFp ?: return null
+        val (content, hash) = contentAndHash ?: return null
         val kind = when {
             norm.endsWith(".lean") -> "lean"
             norm.endsWith(".tex") -> "tex"
@@ -437,7 +435,7 @@ class PanelSnapshotService(
             content = content,
             line = (line ?: 1).coerceIn(1, totalLines.coerceAtLeast(1)),
             totalLines = totalLines,
-            fingerprint = fp,
+            contentHash = hash,
         )
     }
 }

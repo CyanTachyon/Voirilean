@@ -3,7 +3,7 @@ import { ArrowLeft, Copy, ExternalLink, FileCode, FileText, FolderKanban, Layers
 import { apiFetch, type AdminUserView, type ApprovalReviewFile, type CardApprovalContext, type ProjectSummary, type Slice, type UserProfile } from "./api";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import { VlCheckbox, VlSelect } from "./FormControls";
-import type { Snapshot } from "./schema";
+import type { ProjectCardItem } from "./schema";
 
 type AdminSection = "projects" | "users";
 type ProjectConfigTab = "docs" | "cards" | "overview" | "settings";
@@ -63,7 +63,7 @@ export function AdminPanel({
   const [projectTab, setProjectTab] = useState<ProjectConfigTab>("docs");
 
   const [usersSlice, setUsersSlice] = useState<Slice<AdminUserView> | null>(null);
-  const [projectSnap, setProjectSnap] = useState<Snapshot | null>(null);
+  const [projectCards, setProjectCards] = useState<ProjectCardItem[] | null>(null);
 
   // Modals
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -163,12 +163,12 @@ export function AdminPanel({
 
   const loadProjectDetails = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
-      const [snap, ov] = await Promise.all([
-        apiFetch<Snapshot>(`/api/snapshot?projectId=${encodeURIComponent(pid)}`, { signal }),
+      const [cardsList, ov] = await Promise.all([
+        apiFetch<ProjectCardItem[]>(`/api/projects/${encodeURIComponent(pid)}/cards`, { signal }),
         apiFetch<{ content: string }>(`/api/project/overview?projectId=${encodeURIComponent(pid)}`, { signal }).catch(() => ({ content: "" })),
       ]);
       if (signal?.aborted) return;
-      setProjectSnap(snap);
+      setProjectCards(cardsList);
       setOverviewContent(ov.content || "");
       setOverviewSaved(ov.content || "");
     } catch {
@@ -182,7 +182,7 @@ export function AdminPanel({
 
   useEffect(() => {
     if (!editingProjectId) {
-      setProjectSnap(null);
+      setProjectCards(null);
       setApprovalContexts({});
       setApprovalLoaded({});
       return;
@@ -211,8 +211,8 @@ export function AdminPanel({
   }, [createProjectOpen, createCardOpen]);
 
   useEffect(() => {
-    if (!editingProjectId || !projectSnap) return;
-    const targets = projectSnap.nodes.filter(
+    if (!editingProjectId || !projectCards) return;
+    const targets = projectCards.filter(
       n => n.status === "pending_approval" || n.status === "needs_human_review"
     );
     if (targets.length === 0) return;
@@ -224,13 +224,13 @@ export function AdminPanel({
         targets.map(async n => {
           try {
             const ctx = await apiFetch<CardApprovalContext>(
-              `/api/cards/${encodeURIComponent(n.id)}/approval-context?projectId=${encodeURIComponent(editingProjectId)}`
+              `/api/cards/${encodeURIComponent(n.code)}/approval-context?projectId=${encodeURIComponent(editingProjectId)}`
             );
-            next[n.id] = ctx;
+            next[n.code] = ctx;
           } catch {
             // ignore partial context failure
           } finally {
-            loadedFlags[n.id] = true;
+            loadedFlags[n.code] = true;
           }
         })
       );
@@ -242,7 +242,7 @@ export function AdminPanel({
     return () => {
       cancelled = true;
     };
-  }, [editingProjectId, projectSnap]);
+  }, [editingProjectId, projectCards]);
 
   if (!user || user.permission !== "ADMIN") {
     return (
@@ -294,7 +294,6 @@ export function AdminPanel({
             requireTerminalApproval: requireApproval,
             autoRollbackGenesis,
             requireCardNotes: requireNotes,
-            autoGenerateImports: true,
             allowSorryPaths: [],
           },
         }),
@@ -488,8 +487,8 @@ export function AdminPanel({
     }
   };
 
-  const pendingApprovals = (projectSnap?.nodes || []).filter(n => n.status === "pending_approval");
-  const humanReviews = (projectSnap?.nodes || []).filter(n => n.status === "needs_human_review");
+  const pendingApprovals = (projectCards || []).filter(n => n.status === "pending_approval");
+  const humanReviews = (projectCards || []).filter(n => n.status === "needs_human_review");
 
   return (
     <section className="vl-panel" aria-label="管理员控制台">
@@ -584,7 +583,7 @@ export function AdminPanel({
               <code>{activeProject.slug}</code>
               <span className="vl-badge">{activeProject.status}</span>
               <span className="muted" style={{ fontSize: 12 }}>
-                {activeProject.leanToolchain} · Lock {activeProject.runtimeLockSha256.slice(0, 12)} · Rev #{activeProject.headRevisionSeq}
+                {activeProject.leanToolchain} · Rev #{activeProject.headRevisionSeq}
               </span>
             </div>
             <div className="vl-drive-actions">
@@ -599,7 +598,7 @@ export function AdminPanel({
               <FileText size={14} /> 项目文件
             </button>
             <button type="button" className={projectTab === "cards" ? "active" : ""} onClick={() => setProjectTab("cards")}>
-              <Layers size={14} /> 任务卡与审批 ({projectSnap?.nodes.length ?? activeProject.totalCards})
+              <Layers size={14} /> 任务卡与审批 ({projectCards?.length ?? activeProject.totalCards})
               {(pendingApprovals.length + humanReviews.length) > 0 && (
                 <span className="vl-pill-alert">{pendingApprovals.length + humanReviews.length}</span>
               )}
@@ -632,7 +631,7 @@ export function AdminPanel({
                   <div className="vl-campaign-list">
                     {[...pendingApprovals, ...humanReviews].map(c => {
                       const isApproval = c.status === "pending_approval";
-                      const ctx = approvalContexts[c.id];
+                      const ctx = approvalContexts[c.code];
                       const reviewFiles: { file: ApprovalReviewFile; role: string }[] = [];
                       if (ctx?.targetFile) reviewFiles.push({ file: ctx.targetFile, role: "锁定目标契约" });
                       if (ctx?.specFiles) {
@@ -640,13 +639,13 @@ export function AdminPanel({
                           reviewFiles.push({ file: sf, role: "TCB 公共定义" });
                         }
                       }
-                      const chosenPath = activeReviewFilePath[c.id];
+                      const chosenPath = activeReviewFilePath[c.code];
                       const activeItem = reviewFiles.find(x => x.file.path === chosenPath) || reviewFiles[0] || null;
                       return (
-                        <article className="vl-review-panel" key={c.id}>
+                        <article className="vl-review-panel" key={c.code}>
                           <div className="vl-campaign-item-head">
                             <div>
-                              <strong>{c.id} · {c.title}</strong>
+                              <strong>{c.code} · {c.title}</strong>
                               {ctx?.card.targetPath && (
                                 <code style={{ marginLeft: 8 }}>{ctx.card.targetPath}</code>
                               )}
@@ -681,7 +680,7 @@ export function AdminPanel({
                                     key={file.path}
                                     type="button"
                                     className={`vl-review-tab ${activeItem?.file.path === file.path ? "active" : ""}`}
-                                    onClick={() => setActiveReviewFilePath(prev => ({ ...prev, [c.id]: file.path }))}
+                                    onClick={() => setActiveReviewFilePath(prev => ({ ...prev, [c.code]: file.path }))}
                                   >
                                     <FileCode size={13} />
                                     <span>{file.path}</span>
@@ -724,7 +723,7 @@ export function AdminPanel({
                             </div>
                           ) : (
                             <p className="muted" style={{ margin: 0 }}>
-                              {approvalLoaded[c.id] ? "暂无可预览的 Target/Specs 代码" : "正在加载待审 Lean 目标与 Specs 代码…"}
+                              {approvalLoaded[c.code] ? "暂无可预览的 Target/Specs 代码" : "正在加载待审 Lean 目标与 Specs 代码…"}
                             </p>
                           )}
 
@@ -744,20 +743,20 @@ export function AdminPanel({
                             <input
                               type="text"
                               placeholder={isApproval ? "填写审批意见 / 拒绝退回原因（可选）" : "填写人工处理备注（可选）"}
-                              value={reviewReasons[c.id] || ""}
-                              onChange={e => setReviewReasons(prev => ({ ...prev, [c.id]: e.target.value }))}
+                              value={reviewReasons[c.code] || ""}
+                              onChange={e => setReviewReasons(prev => ({ ...prev, [c.code]: e.target.value }))}
                             />
                             <div className="vl-campaign-item-actions">
                               {isApproval ? (
                                 <>
-                                  <button type="button" className="primary" disabled={!!actionBusy[c.id]} onClick={() => void approveTerminal(c.id, true)}>审批通过 TERMINAL</button>
-                                  <button type="button" className="danger" disabled={!!actionBusy[c.id]} onClick={() => void approveTerminal(c.id, false)}>拒绝并退回 GENESIS</button>
+                                  <button type="button" className="primary" disabled={!!actionBusy[c.code]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
+                                  <button type="button" className="danger" disabled={!!actionBusy[c.code]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
                                 </>
                               ) : (
                                 <>
-                                  <button type="button" disabled={!!actionBusy[c.id]} onClick={() => void rollbackAction(c.id, "reopen")}>清零计数并重新开放</button>
+                                  <button type="button" disabled={!!actionBusy[c.code]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
                                   {c.cardKind === "TERMINAL" && (
-                                    <button type="button" className="danger" disabled={!!actionBusy[c.id]} onClick={() => void rollbackAction(c.id, "rollback_to_genesis")}>回退到 GENESIS</button>
+                                    <button type="button" className="danger" disabled={!!actionBusy[c.code]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
                                   )}
                                 </>
                               )}
@@ -771,7 +770,7 @@ export function AdminPanel({
               )}
 
               <div className="vl-drive-toolbar">
-                <h3>项目任务卡 ({projectSnap?.nodes.length ?? 0})</h3>
+                <h3>项目任务卡 ({projectCards?.length ?? 0})</h3>
                 <button type="button" className="vl-btn primary" onClick={() => setCreateCardOpen(true)}>
                   <Plus size={14} /> 创建独立卡片
                 </button>
@@ -789,11 +788,11 @@ export function AdminPanel({
                     </tr>
                   </thead>
                   <tbody>
-                    {(projectSnap?.nodes || []).map(n => {
-                      const targetViewPath = n.targetPath || n.paths?.[0];
+                    {(projectCards || []).map(n => {
+                      const targetViewPath = n.targetPath || n.ownedPaths?.[0];
                       return (
-                        <tr key={n.id}>
-                          <td><code>{n.id}</code></td>
+                        <tr key={n.code}>
+                          <td><code>{n.code}</code></td>
                           <td>{n.title}</td>
                           <td><span className="vl-badge">{n.cardKind || "PROOF"}</span></td>
                           <td>{n.status}</td>
@@ -808,7 +807,7 @@ export function AdminPanel({
                         </tr>
                       );
                     })}
-                    {(!projectSnap || projectSnap.nodes.length === 0) && (
+                    {(!projectCards || projectCards.length === 0) && (
                       <tr><td colSpan={6} className="muted">暂无卡片。</td></tr>
                     )}
                   </tbody>

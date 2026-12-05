@@ -44,7 +44,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { RuntimeProvisionManager(get(), get(), get(), get(), get()) }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
-        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get()) }
         single { OperationsService(get(), get(), get(), get(), get(), get(), get()) }
         single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SplitRollbackService(get(), get(), get(), get(), get(), get(), get(), get()) }

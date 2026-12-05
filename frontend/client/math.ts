@@ -374,7 +374,7 @@ const markdown = new Marked({ gfm: true, breaks: false, renderer: {
 
 export function renderMarkdownMath(source: string): RenderedMathDocument {
   const context: RenderContext = { warnings: new Set(), macros: {}, mathCount: 0, theoremNames: {}, title: "", author: "", date: "" };
-  let prefix = "DQMATHTOKEN";
+  let prefix = "VLMATHTOKEN";
   while (source.includes(prefix)) prefix += "Q";
   const pieces: Array<{ key: string; html: string; display: boolean }> = [];
   let protectedSource = "";
