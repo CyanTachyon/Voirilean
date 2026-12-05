@@ -39,7 +39,6 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
   useEffect(() => {
     let disposed = false;
     let controller: AbortController | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     setDocument(null);
     setLoading(true);
     setError(null);
@@ -66,13 +65,11 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
       } finally {
         if (!disposed) {
           setLoading(false);
-          // Serial reads avoid overlapping requests and preserve scroll position.
-          timer = setTimeout(read, 5000);
         }
       }
     };
     void read();
-    return () => { disposed = true; controller?.abort(); if (timer) clearTimeout(timer); };
+    return () => { disposed = true; controller?.abort(); };
   }, [projectId, path, line, refresh]);
 
   const rendered = useMemo(() => {

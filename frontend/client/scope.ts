@@ -1,6 +1,5 @@
 import type { ProgressNode, Snapshot } from "./schema";
 
-export type ViewScope = "campaign" | "all";
 export type DeliveryKind = "mathematics" | "design" | "maintenance" | "unclassified";
 
 export const isIntegrated = (task: ProgressNode) =>
@@ -16,7 +15,7 @@ export function deliveryKind(task: ProgressNode): DeliveryKind {
   return "unclassified";
 }
 
-export function projectScope(snapshot: Snapshot | null, _requested: ViewScope = "all") {
+export function projectScope(snapshot: Snapshot | null) {
   const tasks = (snapshot?.nodes || []).filter(node => node.kind === "task" && node.status !== "archived" && node.status !== "rolled_back");
   const modules = (snapshot?.modules || []).filter(module => !module.path.startsWith("test/"));
   const integratedIds = new Set(tasks.filter(isIntegrated).map(node => node.id));

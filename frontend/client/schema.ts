@@ -67,7 +67,6 @@ export interface ProgressNode {
   children: string[];
   evidence: string[];
   priority?: number;
-  campaign?: string;
   targetPath?: string | null;
   targetSha256?: string | null;
   splitDepth?: number;
@@ -143,20 +142,6 @@ export interface ProgressEvent {
   commit?: string;
 }
 
-export interface CampaignSummary {
-  id: string;
-  title: string;
-  goal: string;
-  document: string;
-  taskIds: string[];
-  phaseIds: string[];
-  readyTaskIds: string[];
-  blockedTaskIds: string[];
-  activeTaskIds: string[];
-  pendingTaskIds: string[];
-  gates: { id: string; title: string; task_ids: string[]; description: string; status: "pending" | "design-complete" }[];
-}
-
 export interface Snapshot {
   version: number;
   fingerprint: string;
@@ -183,7 +168,6 @@ export interface Snapshot {
   sessions: SessionSummary[];
   events: ProgressEvent[];
   warnings: string[];
-  campaign?: CampaignSummary;
 }
 
 export interface ProjectDocument {
@@ -202,9 +186,7 @@ export interface OperationsSnapshot {
   policy: {
     mode: string;
     label: string;
-    agent_wip_limit: number | null;
     helper_slots: number;
-    central_threads: number;
     changed_at?: string;
     changed_by?: { name?: string };
     reason?: string;

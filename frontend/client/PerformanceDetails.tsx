@@ -9,7 +9,7 @@ type Lane = "formal" | "ordinary";
 type Measure = {n:number; mean:number|null; p90:number|null};
 type Job = {
   id:string; task:string|null; state:string; node:string|null; owner:string|null; path:string|null; end:number;
-  retried:boolean; values:Partial<Record<Field,number>>; trace?:string; extra?:Record<string,number>;
+  retried:boolean; values:Partial<Record<Field,number>>; trace?:string;
 };
 type Batch = {
   seen:number; expected:number|null; rank:Partial<Record<Field,string[]>>; jobs:Record<string,Job>;
@@ -28,10 +28,6 @@ const names:Record<Field,string>={
 const spans:Record<Phase,string>={
   prepare:"工作区物化与种子恢复",build:"Lake 完整编译阶段",
   audit:"AxiomAudit 显式公理审计",finish:"合并检查与 Revision 发布",
-};
-const extraNames:Record<string,string>={
-  candidate:"候选准备",copy:"候选复制",seal:"冻结输入校验",publish:"发布事务",finalHash:"工作区终态校验",
-  buildCall:"中央等待构建调用",auditCall:"中央等待审计调用",
 };
 const outcomes:Record<string,string>={integrated:"已集成",passed:"诊断通过",failed:"失败",resource_failed:"资源失败",cancelled:"已取消",stale:"版本已变"};
 const missing:Record<string,string>={unrecorded:"缺少可归属的节点阶段回执",large:"历史日志超出轻量采集上限",multiple:"有多次构建或候选，阶段无法唯一归属",clock:"回执时序与请求边界不符",partial:"回执不完整，仅展示已记录阶段"};
@@ -82,6 +78,11 @@ function PhaseTable({data,format,choose}:{data:Formal;format:Format;choose:(phas
   </section>;
 }
 
+function taskHref(t:string){
+  const idx=t.indexOf(":");
+  if(idx>0)return "/?projectId="+encodeURIComponent(t.slice(0,idx))+"&task="+encodeURIComponent(t.slice(idx+1));
+  return "/?task="+encodeURIComponent(t);
+}
 function JobDetails({job,formal,format}:{job:Job;formal:boolean;format:Format}){
   const fields:Field[]=formal?["total","wait","run",...phases]:["total","wait","run"];
   return <div className="perf-job-detail">
@@ -90,8 +91,7 @@ function JobDetails({job,formal,format}:{job:Job;formal:boolean;format:Format}){
     {formal&&job.trace==="complete"&&<p>公理审计 {format(job.values.audit)}，合并校验与发布收尾 {format(job.values.finish)}。</p>}
     {formal&&job.trace!=="complete"&&<p>{missing[job.trace||""]||"阶段数据不完整"}。</p>}
     {job.retried&&<p>诊断发生过重试，仅展示端到端时间。</p>}
-    {job.extra&&Object.keys(job.extra).length>0&&<><h4>日志中的单项计时</h4><dl>{Object.entries(extraNames).filter(([k])=>job.extra?.[k]!=null).map(([k,label])=><div key={k}><dt>{label}</dt><dd>{format(job.extra![k])}</dd></div>)}</dl><small>这些计时可能包含或交叠，例如候选准备包含复制。中央调用耗时包括传输、等待和回执。</small></>}
-    {job.path&&<p>{job.path}</p>}<p>请求 <code>{job.id}</code>{job.task&&<> · <a href={"/?task="+encodeURIComponent(job.task)}>查看任务 ↗</a></>}</p>
+    {job.path&&<p>{job.path}</p>}<p>请求 <code>{job.id}</code>{job.task&&<> · <a href={taskHref(job.task)}>查看任务 ↗</a></>}</p>
   </div>;
 }
 function NodeTable({nodes,format}:{nodes:NodeStats[];format:Format}){
@@ -135,7 +135,7 @@ export function PerformanceDetails({hours,format}:{hours:string;format:Format}){
     </section>
     <NodeTable nodes={period.ordinary.nodes} format={format}/>
     {period.ordinary.expected!=null&&period.ordinary.seen<period.ordinary.expected&&<p className="perf-note">节点统计当前覆盖 {period.ordinary.seen} / {period.ordinary.expected} 个普通请求。完整历史正在更新。</p>}
-    <details className="method"><summary>阶段计时口径</summary><p>端到端从入队算到终态。处理从开始处理算到终态。Arch 构建与审计取同一候选执行回执的起止时间。编译前准备包括冻结输入核对、准备候选及交付构建；审计后收尾包括回传、核对和发布等环节，详细日志能单独记录其中部分步骤。</p><p>跨主机边界依赖服务器时钟。发现倒序、重复候选或缺少回执时，不拼接完整时间线。历史请求仍可按已知耗时排序。「—」表示缺少有效测量。</p></details>
+    <details className="method"><summary>阶段计时口径</summary><p>端到端从入队算到终态。处理从开始处理算到终态。验收构建与审计取同一候选执行回执的起止时间。编译前准备包括工作区物化与种子恢复；审计后收尾包括合并检查与 Revision 发布等环节，详细日志能单独记录其中部分步骤。</p><p>跨主机边界依赖服务器时钟。发现倒序、重复候选或缺少回执时，不拼接完整时间线。历史请求仍可按已知耗时排序。「—」表示缺少有效测量。</p></details>
   </div>;
 }
 

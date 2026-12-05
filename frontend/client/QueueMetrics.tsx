@@ -42,9 +42,10 @@ export const clockTime=(epoch:number|null|undefined)=>epoch==null?"—":new Date
 
 function LiveQueues({value}:{value?:QueueView}){
   const labels:Record<string,string>={
-    "full-validation":"完整验收", "waiting-canonical":"等待中央准备候选", "waiting-central":"等待验收",
-    "admitting":"准备节点", "transferring":"传输输入", "remote-starting":"启动节点",
-    "remote-executing":"节点执行", "transferred":"输入已传输",
+    queued:"排队等待", syncing:"同步工作区", source_check:"源码安全检查",
+    seeding:"恢复构建种子", compiling:"诊断编译", full_build:"完整构建",
+    axiom_audit:"显式公理审计", publishing:"合并与发布", finished:"已完成",
+    preparing:"准备任务", launching:"启动执行", running:"执行中",
   };
   return <section aria-label="当前积压"><h2>当前积压</h2><div className="perf-live">
     {([["formal","中央验收"],["ordinary","普通诊断"]] as const).map(([key,title])=>{

@@ -4,7 +4,7 @@ import type { Snapshot, ProgressNode, LeanModule, SessionSummary } from "./schem
 import type { GraphItem, GraphLink } from "./GraphView";
 const GraphView = lazy(() => import("./GraphView").then(module => ({ default: module.GraphView })));
 const DocumentViewer = lazy(() => import("./DocumentViewer").then(module => ({ default: module.DocumentViewer })));
-import { projectScope, type ViewScope } from "./scope";
+import { projectScope } from "./scope";
 import { apiFetch, apiFetchWithHeaders, getToken, setToken, sseEventsUrl, type ProjectListResponse, type ProjectSummary, type UserProfile } from "./api";
 
 import { HolderNames, TaskHolders } from "./TaskHolders";
@@ -50,17 +50,20 @@ const statusNames: Record<string, string> = {
 const groupNames: Record<string, string> = {
   ROOT: "元卡片",
   S: "公共规格",
-  G: "一般证明",
-  P: "多项式模型",
-  F: "形式乘积",
-  A: "分次代数",
-  H: "Hochschild",
-  K: "HKR",
-  L: "L∞ 理论",
-  W: "图权重",
-  Q: "局部量子化",
-  C: "配置空间",
+  G: "通用证明",
+  T: "终极目标",
 };
+function parseInitialLocation(): { projectId: string; task?: string } {
+  const qs = new URLSearchParams(location.search);
+  const rawProject = qs.get("projectId")?.trim() || "";
+  const rawTask = qs.get("task")?.trim() || "";
+  if (!rawTask) return { projectId: rawProject };
+  const colon = rawTask.indexOf(":");
+  if (colon > 0) {
+    return { projectId: rawProject || rawTask.slice(0, colon), task: rawTask.slice(colon + 1) };
+  }
+  return { projectId: rawProject, task: rawTask };
+}
 const displayId = (id: string) => id.replace(/^phase:/, "");
 const shortPath = (path: string) => path.split("/").at(-1) || path;
 function formatTime(value?: string) { return value ? new Date(value).toLocaleTimeString("zh-CN", { hour12: false }) : "—"; }
@@ -71,7 +74,7 @@ export function useSnapshot(enabled = true, projectId?: string) {
   const [error, setError] = useState("");
   const etag = useRef<string | undefined>(undefined);
   const currentRevision = useRef<string | undefined>(undefined);
-  const desiredRevision = useRef<string | undefined>(undefined);
+  const lastSseRev = useRef<string | undefined>(undefined);
   const pending = useRef(false);
   const connected = useRef(false);
   const retry = useRef(true);
@@ -79,7 +82,6 @@ export function useSnapshot(enabled = true, projectId?: string) {
   const refresh = useCallback(async (): Promise<void> => {
     if (pending.current) { again.current = true; return; }
     pending.current = true;
-    const desiredAtStart = desiredRevision.current;
     try {
       const qs = new URLSearchParams({ view: "overview" });
       if (projectId) qs.set("projectId", projectId);
@@ -96,7 +98,7 @@ export function useSnapshot(enabled = true, projectId?: string) {
     } catch (cause) { retry.current = true; setError(cause instanceof Error ? cause.message : String(cause)); }
     finally {
       pending.current = false;
-      if (again.current || (!retry.current && desiredRevision.current && desiredRevision.current !== currentRevision.current && desiredRevision.current !== desiredAtStart)) {
+      if (again.current) {
         again.current = false; void refresh();
       }
     }
@@ -105,25 +107,35 @@ export function useSnapshot(enabled = true, projectId?: string) {
   useEffect(() => {
     etag.current = undefined;
     currentRevision.current = undefined;
+    lastSseRev.current = undefined;
   }, [projectId]);
 
   useEffect(() => {
     if (!enabled) return;
     if (!pending.current) void refresh();
-    const source = new EventSource(sseEventsUrl("/api/events?updates=revision"));
+    const ssePath = projectId ? `/api/events?updates=revision&projectId=${encodeURIComponent(projectId)}` : "/api/events?updates=revision";
+    const source = new EventSource(sseEventsUrl(ssePath));
     source.onopen = () => { connected.current = true; setConnection("live"); };
     source.addEventListener("revision", (event) => {
       try {
         const value = JSON.parse((event as MessageEvent).data);
-        desiredRevision.current = value.revision;
-        if (currentRevision.current !== value.revision && !pending.current) void refresh();
-      } catch { refresh(); }
+        const rev = String(value.revision || "");
+        if (!rev) return;
+        if (lastSseRev.current === undefined) {
+          lastSseRev.current = rev;
+          return;
+        }
+        if (lastSseRev.current !== rev) {
+          lastSseRev.current = rev;
+          void refresh();
+        }
+      } catch { void refresh(); }
     });
     source.addEventListener("snapshot", (event) => { try { setSnapshot(JSON.parse((event as MessageEvent).data)); setError(""); setConnection("live"); } catch {} });
     source.onerror = () => { connected.current = false; setConnection("offline"); };
     const timer = setInterval(() => { if (!connected.current || retry.current) refresh(); }, 15000);
     return () => { clearInterval(timer); source.close(); };
-  }, [refresh, enabled]);
+  }, [refresh, enabled, projectId]);
   return { snapshot, connection, error, refresh };
 }
 
@@ -241,8 +253,9 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
 
+  const initialLoc = useMemo(() => parseInitialLocation(), []);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>(() => new URLSearchParams(location.search).get("projectId") || "");
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(initialLoc.projectId);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -295,15 +308,14 @@ export default function App() {
   }), [user]);
 
   const [mode, setMode] = useState<Mode>("tasks");
-  const [viewScope, setViewScope] = useState<ViewScope>("all");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [group, setGroup] = useState("all");
-  const [selection, setSelection] = useState<string>();
+  const [selection, setSelection] = useState<string | undefined>(initialLoc.task);
   const [document, setDocument] = useState<DocumentTarget>();
   const [expanded, setExpanded] = useState(false);
 
-  const scope = useMemo(() => projectScope(snapshot, viewScope), [snapshot, viewScope]);
+  const scope = useMemo(() => projectScope(snapshot), [snapshot]);
   const declarationLinks = useMemo(() => snapshot?.modules.flatMap(module => (module.declarationIndex || module.declarations).map(declaration => ({ name: declaration.name, path: module.path, line: declaration.line }))) || [], [snapshot?.modules]);
   const node = snapshot?.nodes.find(item => item.id === selection);
   const module = snapshot?.modules.find(item => item.id === selection);
@@ -382,13 +394,19 @@ export default function App() {
     window.addEventListener("popstate", back); return () => window.removeEventListener("popstate", back);
   }, [resetPage]);
 
-  const selectNode = useCallback((id: string) => {
+  const selectNode = useCallback((id: string, targetProjectId?: string) => {
+    const nextProjectId = targetProjectId || selectedProjectId;
+    if (targetProjectId && targetProjectId !== selectedProjectId) setSelectedProjectId(targetProjectId);
     if (page !== "project") {
-      history.pushState(null, "", "/?task=" + encodeURIComponent(id)); resetPage("project");
+      const qs = new URLSearchParams();
+      if (nextProjectId) qs.set("projectId", nextProjectId);
+      qs.set("task", id);
+      history.pushState(null, "", `/?${qs.toString()}`);
+      resetPage("project");
     }
     setMode("tasks");
     setGroup("all"); setStatusFilter("all"); setQuery(""); setSelection(id); setDocument(undefined);
-  }, [page, resetPage]);
+  }, [page, resetPage, selectedProjectId]);
 
   const changeMode = (next: Mode) => { setMode(next); setSelection(undefined); setDocument(undefined); setGroup("all"); setStatusFilter("all"); };
   const openDoc = (target: DocumentTarget) => setDocument(target);
@@ -444,20 +462,14 @@ export default function App() {
            <OperationsPanel
              projects={projects}
              user={user}
-             onSelect={(cardCode, projId) => {
-               if (projId && projId !== selectedProjectId) setSelectedProjectId(projId);
-               selectNode(cardCode);
-             }}
+             onSelect={(cardCode, projId) => selectNode(cardCode, projId)}
            />
          ) :
          page === "people" ? (
            <Leaderboard
              projects={projects}
              refreshKey={leaderboardRefresh}
-             onSelect={(cardCode, projId) => {
-               if (projId && projId !== selectedProjectId) setSelectedProjectId(projId);
-               selectNode(cardCode);
-             }}
+             onSelect={(cardCode, projId) => selectNode(cardCode, projId)}
            />
          ) : <>
           <div className="project-heading">
@@ -544,7 +556,7 @@ export default function App() {
                   value={group}
                   options={[
                     { value: "all", label: "全部卡片" },
-                    ...families.map(letter => ({ value: letter, label: groupNames[letter] || letter })),
+                    ...families.map(letter => ({ value: letter, label: groupNames[letter] || `分组 ${letter}` })),
                   ]}
                   onChange={setGroup}
                 />
