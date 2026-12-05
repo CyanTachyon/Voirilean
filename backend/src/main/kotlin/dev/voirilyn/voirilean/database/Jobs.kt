@@ -32,7 +32,6 @@ data class JobWindowStatsRow(
 
 data class NodeJobThroughputRow(
     val workerNodeId: WorkerNodeId?,
-    val kind: JobKind,
     val total: Int,
     val passed: Int,
     val avgDurationSec: Double?,
@@ -54,7 +53,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val workerNodeId = workerNodeId("worker_node_id").references(WorkerNodes.WorkerNodeTable.id).nullable().index()
         val slotIndex = integer("slot_index").nullable()
         val targetPaths = jsonb("target_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val baseRevisionId = revisionId("base_revision_id").nullable()
         val targetMainlineRevisionId = revisionId("target_mainline_revision_id").nullable()
         val publishedRevisionId = revisionId("published_revision_id").nullable()
         val manifestJson = jsonb("manifest_json", dataJson, MapSerializer(String.serializer(), FileEntry.serializer())).default(emptyMap())
@@ -68,7 +66,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val rebaseAttempt = integer("rebase_attempt").default(0)
         val exitCode = integer("exit_code").nullable()
         val failureReason = text("failure_reason").nullable()
-        val logPath = varchar("log_path", 512)
         val logExcerpt = text("log_excerpt").default("")
         val durationMs = long("duration_ms").nullable()
         val prepareMs = long("prepare_ms").nullable()
@@ -80,7 +77,92 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         override val primaryKey = PrimaryKey(id)
     }
 
+    override fun Transaction.init() {
+        exec(
+            """
+            CREATE INDEX IF NOT EXISTS ix_jobs_queued_order
+            ON jobs (priority DESC, created_at ASC)
+            WHERE state = 'QUEUED'
+            """.trimIndent()
+        )
+        exec(
+            """
+            CREATE INDEX IF NOT EXISTS ix_jobs_active_session
+            ON jobs (session_id)
+            WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')
+            """.trimIndent()
+        )
+    }
+
     private val activeStates = listOf(JobState.QUEUED, JobState.DISPATCHING, JobState.RUNNING)
+
+    private val summaryColumns: List<Expression<*>> = listOf(
+        JobTable.id,
+        JobTable.projectId,
+        JobTable.sessionId,
+        JobTable.cardId,
+        JobTable.userId,
+        JobTable.splitId,
+        JobTable.kind,
+        JobTable.priority,
+        JobTable.state,
+        JobTable.phase,
+        JobTable.workerNodeId,
+        JobTable.slotIndex,
+        JobTable.targetPaths,
+        JobTable.targetMainlineRevisionId,
+        JobTable.publishedRevisionId,
+        JobTable.changedFiles,
+        JobTable.auditPassed,
+        JobTable.auditedDeclarations,
+        JobTable.buildSeedUsed,
+        JobTable.attempt,
+        JobTable.rebaseAttempt,
+        JobTable.exitCode,
+        JobTable.failureReason,
+        JobTable.logExcerpt,
+        JobTable.durationMs,
+        JobTable.prepareMs,
+        JobTable.buildMs,
+        JobTable.auditMs,
+        JobTable.createdAt,
+        JobTable.startedAt,
+        JobTable.finishedAt,
+    )
+
+    private fun deserializeSummary(row: ResultRow) = JobSummary(
+        id = row[JobTable.id].value,
+        projectId = row[JobTable.projectId],
+        sessionId = row[JobTable.sessionId],
+        cardId = row[JobTable.cardId],
+        userId = row[JobTable.userId],
+        splitId = row[JobTable.splitId],
+        kind = row[JobTable.kind],
+        priority = row[JobTable.priority],
+        state = row[JobTable.state],
+        phase = row[JobTable.phase],
+        workerNodeId = row[JobTable.workerNodeId],
+        slotIndex = row[JobTable.slotIndex],
+        targetPaths = row[JobTable.targetPaths],
+        targetMainlineRevisionId = row[JobTable.targetMainlineRevisionId],
+        publishedRevisionId = row[JobTable.publishedRevisionId],
+        changedFiles = row[JobTable.changedFiles],
+        auditPassed = row[JobTable.auditPassed],
+        auditedDeclarations = row[JobTable.auditedDeclarations],
+        buildSeedUsed = row[JobTable.buildSeedUsed],
+        attempt = row[JobTable.attempt],
+        rebaseAttempt = row[JobTable.rebaseAttempt],
+        exitCode = row[JobTable.exitCode],
+        failureReason = row[JobTable.failureReason],
+        logExcerpt = row[JobTable.logExcerpt],
+        durationMs = row[JobTable.durationMs],
+        prepareMs = row[JobTable.prepareMs],
+        buildMs = row[JobTable.buildMs],
+        auditMs = row[JobTable.auditMs],
+        createdAt = row[JobTable.createdAt],
+        startedAt = row[JobTable.startedAt],
+        finishedAt = row[JobTable.finishedAt],
+    )
 
     private fun deserialize(row: ResultRow) = JobRecord(
         id = row[JobTable.id].value,
@@ -96,7 +178,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         workerNodeId = row[JobTable.workerNodeId],
         slotIndex = row[JobTable.slotIndex],
         targetPaths = row[JobTable.targetPaths],
-        baseRevisionId = row[JobTable.baseRevisionId],
         targetMainlineRevisionId = row[JobTable.targetMainlineRevisionId],
         publishedRevisionId = row[JobTable.publishedRevisionId],
         manifestFiles = row[JobTable.manifestJson],
@@ -110,7 +191,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         rebaseAttempt = row[JobTable.rebaseAttempt],
         exitCode = row[JobTable.exitCode],
         failureReason = row[JobTable.failureReason],
-        logPath = row[JobTable.logPath],
         logExcerpt = row[JobTable.logExcerpt],
         durationMs = row[JobTable.durationMs],
         prepareMs = row[JobTable.prepareMs],
@@ -130,13 +210,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         splitId: SplitId? = null,
         kind: JobKind,
         targetPaths: List<String> = emptyList(),
-        baseRevisionId: RevisionId? = null,
         targetMainlineRevisionId: RevisionId? = null,
         manifestFiles: Map<String, FileEntry>,
         payloadJson: String? = null,
         changedFiles: List<String> = emptyList(),
         reviewText: String? = null,
-        logPath: String,
         rebaseAttempt: Int = 0,
     ): JobRecord = query {
         val now = Clock.System.now()
@@ -152,13 +230,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
             it[table.targetPaths] = targetPaths
-            it[table.baseRevisionId] = baseRevisionId
             it[table.targetMainlineRevisionId] = targetMainlineRevisionId
             it[table.manifestJson] = manifestFiles.toSortedMap()
             it[table.payloadJson] = payloadJson
             it[table.changedFiles] = changedFiles
             it[table.reviewText] = reviewText
-            it[table.logPath] = logPath
             it[table.attempt] = 1
             it[table.rebaseAttempt] = rebaseAttempt
             it[table.createdAt] = now
@@ -170,14 +246,24 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
+    suspend fun findSummaryById(id: JobId): JobSummary? = query {
+        select(summaryColumns).where { table.id eq id }.singleOrNull()?.let(::deserializeSummary)
+    }
+
     suspend fun listQueued(): List<JobRecord> = query {
         selectAll().where { table.state eq JobState.QUEUED }
             .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
             .map(::deserialize)
     }
 
-    suspend fun listQueuedByKind(acceptanceOnly: Boolean): List<JobRecord> = query {
-        selectAll().where {
+    suspend fun listQueuedSummaries(): List<JobSummary> = query {
+        select(summaryColumns).where { table.state eq JobState.QUEUED }
+            .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
+            .map(::deserializeSummary)
+    }
+
+    suspend fun listQueuedByKindSummaries(acceptanceOnly: Boolean): List<JobSummary> = query {
+        select(summaryColumns).where {
             if (acceptanceOnly) {
                 (table.state eq JobState.QUEUED) and (table.kind eq JobKind.ACCEPTANCE)
             } else {
@@ -185,7 +271,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             }
         }
             .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
-            .map(::deserialize)
+            .map(::deserializeSummary)
     }
 
     suspend fun listInFlight(): List<JobRecord> = query {
@@ -200,20 +286,20 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }.map(::deserialize)
     }
 
-    suspend fun listActiveJobs(): List<JobRecord> = query {
-        selectAll().where { table.state inList activeStates }
+    suspend fun listActiveSummaries(): List<JobSummary> = query {
+        select(summaryColumns).where { table.state inList activeStates }
             .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
-            .map(::deserialize)
+            .map(::deserializeSummary)
     }
 
-    suspend fun listRecentFinished(limit: Int = 80): List<JobRecord> = query {
-        selectAll().where { table.state notInList activeStates }
-            .orderBy(table.finishedAt to SortOrder.DESC, table.createdAt to SortOrder.DESC)
+    suspend fun listRecentFinishedSummaries(limit: Int = 80): List<JobSummary> = query {
+        select(summaryColumns).where { table.state notInList activeStates }
+            .orderBy(table.finishedAt to SortOrder.DESC_NULLS_LAST, table.createdAt to SortOrder.DESC)
             .limit(limit)
-            .map(::deserialize)
+            .map(::deserializeSummary)
     }
 
-    suspend fun listSlowestFinished(windowHours: Int, acceptanceOnly: Boolean, limit: Int = 12): List<JobRecord> = transactionQuery {
+    suspend fun listSlowestFinishedSummaries(windowHours: Int, acceptanceOnly: Boolean, limit: Int = 12): List<JobSummary> = transactionQuery {
         val kindClause = if (acceptanceOnly) "kind = 'ACCEPTANCE'" else "kind <> 'ACCEPTANCE'"
         val sql = """
             SELECT id
@@ -240,21 +326,21 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             }
         }
         if (ids.isEmpty()) return@transactionQuery emptyList()
-        val byId = table.selectAll().where { table.id inList ids }.map(::deserialize).associateBy { it.id }
+        val byId = table.select(summaryColumns).where { table.id inList ids }.map(::deserializeSummary).associateBy { it.id }
         ids.mapNotNull { byId[it] }
     }
 
-    suspend fun listActiveBySession(sessionId: SessionId): List<JobRecord> = query {
-        selectAll().where { (table.sessionId eq sessionId) and (table.state inList activeStates) }
+    suspend fun listActiveBySession(sessionId: SessionId): List<JobSummary> = query {
+        select(summaryColumns).where { (table.sessionId eq sessionId) and (table.state inList activeStates) }
             .orderBy(table.createdAt to SortOrder.ASC)
-            .map(::deserialize)
+            .map(::deserializeSummary)
     }
 
-    suspend fun listBySession(sessionId: SessionId, limit: Int = 30): List<JobRecord> = query {
-        selectAll().where { table.sessionId eq sessionId }
+    suspend fun listSummariesBySession(sessionId: SessionId, limit: Int = 30): List<JobSummary> = query {
+        select(summaryColumns).where { table.sessionId eq sessionId }
             .orderBy(table.createdAt to SortOrder.DESC)
             .limit(limit)
-            .map(::deserialize)
+            .map(::deserializeSummary)
     }
 
     suspend fun markDispatching(id: JobId, workerNodeId: WorkerNodeId): Boolean = query {
@@ -343,6 +429,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             if (buildMs != null) it[table.buildMs] = buildMs
             if (auditMs != null) it[table.auditMs] = auditMs
             if (logExcerpt != null) it[table.logExcerpt] = logExcerpt
+            it[table.manifestJson] = emptyMap()
+            it[table.payloadJson] = null
             it[table.finishedAt] = Clock.System.now()
         } > 0
     }
@@ -418,7 +506,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val sql = """
             SELECT
               worker_node_id,
-              kind,
               COUNT(*)::INT AS total,
               COUNT(*) FILTER (WHERE state = 'PASSED')::INT AS passed,
               AVG(COALESCE(duration_ms / 1000.0,
@@ -432,18 +519,16 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             FROM jobs
             WHERE finished_at IS NOT NULL
               AND finished_at >= NOW() - (? * INTERVAL '1 hour')
-            GROUP BY worker_node_id, kind
+            GROUP BY worker_node_id
             ORDER BY total DESC
         """.trimIndent()
         val list = mutableListOf<NodeJobThroughputRow>()
         exec(sql, args = listOf(IntegerColumnType() to windowHours), explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
                 val wid = rs.getObject("worker_node_id")?.toString()?.let(::WorkerNodeId)
-                val kind = runCatching { JobKind.valueOf(rs.getString("kind")) }.getOrDefault(JobKind.CHECK)
                 fun d(col: String): Double? = rs.getObject(col)?.let { (it as Number).toDouble() }
                 list += NodeJobThroughputRow(
                     workerNodeId = wid,
-                    kind = kind,
                     total = rs.getInt("total"),
                     passed = rs.getInt("passed"),
                     avgDurationSec = d("avg_s"),

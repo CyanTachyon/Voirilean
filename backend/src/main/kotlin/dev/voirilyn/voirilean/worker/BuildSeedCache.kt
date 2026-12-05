@@ -44,18 +44,25 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         val libDir = File(buildDir, "lib")
         if (!libDir.isDirectory) return
         val expectedBases = inputs.keys
-            .filter { (it.startsWith("src/Impl/") || it.startsWith("src/Targets/")) && it.endsWith(".lean") }
+            .filter {
+                (it.startsWith("src/Impl/") || it.startsWith("src/Targets/") || it.startsWith("src/Specs/")) &&
+                    it.endsWith(".lean")
+            }
             .map { it.removePrefix("src/").removeSuffix(".lean") }
             .toSet()
-        for (subName in listOf("Impl", "Targets")) {
-            val subDir = File(libDir, subName)
-            if (!subDir.isDirectory) continue
-            val basePath = libDir.toPath()
-            subDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                val rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
-                val stem = rel.substringBefore('.')
-                if (stem !in expectedBases) {
-                    f.delete()
+        // Support both legacy `.lake/build/lib/{Impl,Targets,Specs}` and Lean 4.16+ `.lake/build/lib/lean/{Impl,Targets,Specs}`.
+        val libRoots = listOf(libDir, File(libDir, "lean")).filter { it.isDirectory }
+        for (root in libRoots) {
+            val basePath = root.toPath()
+            for (subName in listOf("Impl", "Targets", "Specs")) {
+                val subDir = File(root, subName)
+                if (!subDir.isDirectory) continue
+                subDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
+                    val stem = rel.substringBefore('.')
+                    if (stem !in expectedBases) {
+                        f.delete()
+                    }
                 }
             }
         }
@@ -64,9 +71,23 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
     fun restoreSeed(workDir: File, verifiedOnly: Boolean, compatKey: String, inputs: Map<String, String>): Boolean {
         val targetBuild = File(workDir, ".lake/build")
         if (targetBuild.exists()) return false
-        val root = if (verifiedOnly) verifiedDir else diagDir
-        val lock = lockFor(verifiedOnly)
-        val activeMap = activeRestoresFor(verifiedOnly)
+        if (verifiedOnly) {
+            return restoreFromDir(workDir, targetBuild, verified = true, compatKey = compatKey, inputs = inputs)
+        }
+        return restoreFromDir(workDir, targetBuild, verified = false, compatKey = compatKey, inputs = inputs) ||
+            restoreFromDir(workDir, targetBuild, verified = true, compatKey = compatKey, inputs = inputs)
+    }
+
+    private fun restoreFromDir(
+        workDir: File,
+        targetBuild: File,
+        verified: Boolean,
+        compatKey: String,
+        inputs: Map<String, String>,
+    ): Boolean {
+        val root = if (verified) verifiedDir else diagDir
+        val lock = lockFor(verified)
+        val activeMap = activeRestoresFor(verified)
         val chosen: Pair<String, File> = synchronized(lock) {
             val candidates = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
                 .mapNotNull { dir ->
@@ -120,34 +141,58 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
         val staging = File(root, ".staging-${UUID.randomUUID()}")
         val target = File(root, UUID.randomUUID().toString())
+        val toDelete = mutableListOf<File>()
         try {
             FileUtils.copyDirectory(built, File(staging, "build"))
             val meta = SeedMetadata(compatKey, inputs, size)
             FileUtils.atomicWriteText(File(staging, "meta.json"), dataJson.encodeToString(meta))
-            synchronized(lockFor(verified)) {
+            val lock = lockFor(verified)
+            val activeMap = activeRestoresFor(verified)
+            synchronized(lock) {
                 if (staging.renameTo(target)) {
-                    pruneDir(root, maxEntries, maxBytes, activeRestoresFor(verified))
+                    toDelete.addAll(selectPruneCandidatesLocked(root, maxEntries, maxBytes, activeMap))
                 }
             }
         } finally {
             FileUtils.deleteRecursivelySafe(staging)
         }
+        for (evicted in toDelete) {
+            FileUtils.deleteRecursivelySafe(evicted)
+        }
     }
 
-    private fun pruneDir(root: File, maxEntries: Int, maxBytes: Long, activeMap: Map<String, Int>) {
+    /**
+     * Selects expired seed directories and atomically renames them to hidden `.evict-*`
+     * while holding the lock, so the actual recursive disk deletion runs lock-free outside `synchronized`.
+     */
+    private fun selectPruneCandidatesLocked(
+        root: File,
+        maxEntries: Int,
+        maxBytes: Long,
+        activeMap: Map<String, Int>,
+    ): List<File> {
         val dirs = root.listFiles()
             ?.filter { it.isDirectory && !it.name.startsWith(".") }
             ?.sortedByDescending { it.lastModified() }
-            ?: return
+            ?: return emptyList()
         var used = 0L
+        val evicted = mutableListOf<File>()
         dirs.forEachIndexed { idx, dir ->
-            val size = FileUtils.treeBytes(dir)
+            val metaSize = runCatching {
+                val metaFile = File(dir, "meta.json")
+                if (metaFile.isFile) dataJson.decodeFromString<SeedMetadata>(metaFile.readText()).bytes else null
+            }.getOrNull()
+            val size = metaSize ?: 0L
             val inUse = (activeMap[dir.name] ?: 0) > 0
             if (!inUse && (idx >= maxEntries || used + size > maxBytes)) {
-                FileUtils.deleteRecursivelySafe(dir)
+                val tomb = File(root, ".evict-${dir.name}-${UUID.randomUUID().toString().take(8)}")
+                if (dir.renameTo(tomb)) {
+                    evicted.add(tomb)
+                }
             } else {
                 used += size
             }
         }
+        return evicted
     }
 }

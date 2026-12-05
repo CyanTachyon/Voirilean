@@ -7,6 +7,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.JobId.Companion.toJobIdOrNull
 import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
 import dev.voirilyn.voirilean.database.*
+import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.*
 import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
@@ -40,6 +41,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val jobService = getKoin().get<JobService>()
     val cardSplitService = getKoin().get<CardSplitService>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
+    val jobDispatcher = getKoin().get<JobDispatcher>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
 
     install(createRouteScopedPlugin("CheckAgentProtocol") {
@@ -184,7 +186,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     dependsOn = normDeps,
                     ownedPaths = cleanOwned,
                     deliverables = req.deliverables ?: cleanOwned.filter { it.startsWith("src/Impl/") },
-                    notesPaths = if (req.notesPaths.isEmpty()) listOf("notes/${req.code}.tex") else req.notesPaths,
                     targetPath = targetPath,
                     targetCode = req.targetCode,
                     createdBy = user.id,
@@ -483,6 +484,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val res = cardSplitService.submitSplit(user, sess, req) { lock ->
                     workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
                 }
+                jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)
             }
 
@@ -495,6 +497,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val res = cardSplitService.submitTerminal(user, sess, req) { lock ->
                     workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
                 }
+                jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)
             }
 
@@ -511,6 +514,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
                 sessionLifecycle.touchSession(sid)
                 val res = jobService.submitCheck(user, sess, req)
+                if (res.jobId != null) jobDispatcher.wake()
                 val status = if (res.jobId == null) HttpStatus.OK else HttpStatus.Accepted
                 finishCall(status, res)
             }
@@ -522,6 +526,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
                 sessionLifecycle.touchSession(sid)
                 val res = jobService.submitAcceptance(user, sess, req)
+                jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)
             }
 
@@ -592,7 +597,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
                 if (sess.state.isActive()) sessionLifecycle.touchSession(sid)
                 val jobId = rawJobId?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-                val job = jobs.findById(jobId) ?: finishCall(HttpStatus.NotFound)
+                val job = jobs.findSummaryById(jobId) ?: finishCall(HttpStatus.NotFound)
                 if (job.sessionId != sid) finishCall(HttpStatus.NotFound)
                 val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536

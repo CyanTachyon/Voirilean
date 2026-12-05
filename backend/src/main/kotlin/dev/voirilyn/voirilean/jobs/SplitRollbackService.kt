@@ -63,7 +63,7 @@ class SplitRollbackService(
                 j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value, reasonText)) }
                 jobs.markFinished(j.id, JobState.CANCELLED, null, reasonText, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
                 if (j.kind == JobKind.SPLIT_TYPECHECK && j.splitId != null) {
-                    runCatching { cardSplits.markFailed(j.splitId, reasonText) }
+                    runCatching { cardSplits.markFailed(j.splitId) }
                 }
                 cancelledJobs++
             }
@@ -73,9 +73,6 @@ class SplitRollbackService(
                 id = session.id,
                 state = SessionState.GIVEN_UP,
                 failureReason = reasonText,
-                giveUpReason = req.reasonType,
-                giveUpDetail = req.reason,
-                giveUpEvidence = req.evidence,
                 finished = true,
             )!!
 
@@ -99,7 +96,6 @@ class SplitRollbackService(
                 cardFeedbacks.create(
                     projectId = project.id,
                     cardId = card.id,
-                    fromSessionId = session.id,
                     byUserId = user.id,
                     splitId = card.createdBySplitId,
                     kind = fbKind,
@@ -123,7 +119,6 @@ class SplitRollbackService(
                         cardFeedbacks.create(
                             projectId = project.id,
                             cardId = card.id,
-                            fromSessionId = session.id,
                             byUserId = user.id,
                             splitId = null,
                             kind = FeedbackKind.ROLLBACK_NOTICE,
@@ -220,7 +215,6 @@ class SplitRollbackService(
             cardFeedbacks.create(
                 projectId = project.id,
                 cardId = genesisId,
-                fromSessionId = null,
                 byUserId = null,
                 splitId = null,
                 kind = FeedbackKind.ROLLBACK_NOTICE,
@@ -267,7 +261,7 @@ class SplitRollbackService(
             j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value, reason)) }
             jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
             if (j.kind == JobKind.SPLIT_TYPECHECK && j.splitId != null) {
-                runCatching { cardSplits.markFailed(j.splitId, reason) }
+                runCatching { cardSplits.markFailed(j.splitId) }
             }
         }
         workspaceManager.deleteWorkspace(sess.id)
@@ -345,7 +339,7 @@ class SplitRollbackService(
         }
 
         for (sp in splitsToRollback.values) {
-            cardSplits.markRolledBack(sp.id, reason)
+            cardSplits.markRolledBack(sp.id)
         }
 
         val parentCard = cards.findById(rootSplit.parentCardId)
@@ -373,7 +367,6 @@ class SplitRollbackService(
             cardFeedbacks.create(
                 projectId = project.id,
                 cardId = parentCard.id,
-                fromSessionId = null,
                 byUserId = triggerCard?.createdBy,
                 splitId = rootSplit.id,
                 kind = FeedbackKind.ROLLBACK_NOTICE,

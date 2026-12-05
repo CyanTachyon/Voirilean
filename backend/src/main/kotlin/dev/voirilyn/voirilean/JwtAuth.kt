@@ -2,7 +2,9 @@ package dev.voirilyn.voirilean
 
 import at.favre.lib.crypto.bcrypt.BCrypt
 import com.auth0.jwt.JWT
+import com.auth0.jwt.JWTVerifier
 import com.auth0.jwt.algorithms.Algorithm
+import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.config.authConfig
 import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.dataClass.UserId
@@ -25,10 +27,11 @@ object JwtAuth : KoinComponent {
 
     private lateinit var secretKey: String
     private lateinit var algorithm: Algorithm
+    private lateinit var jwtVerifier: JWTVerifier
 
-    fun Application.initJwtAuth() {
-        val key = environment.config.propertyOrNull("jwt.secret")?.getString()
-        if (key.isNullOrBlank() || key == "CHANGE_ME_TO_A_LONG_RANDOM_SECRET") {
+    fun initJwtAuth() {
+        val key = ConfigLoader.central.jwt.secret
+        if (key.isBlank() || key == "CHANGE_ME_TO_A_LONG_RANDOM_SECRET") {
             logger.warning("jwt.secret is missing or default, generating ephemeral secret for this run")
             val bytes = ByteArray(32)
             SecureRandom().nextBytes(bytes)
@@ -37,6 +40,7 @@ object JwtAuth : KoinComponent {
             secretKey = key
         }
         algorithm = Algorithm.HMAC512(secretKey)
+        jwtVerifier = JWT.require(algorithm).withIssuer("Voirilean").build()
     }
 
     fun makeToken(userId: UserId): Pair<String, Instant> {
@@ -55,8 +59,7 @@ object JwtAuth : KoinComponent {
     }
 
     suspend fun verifyToken(token: String): AuthUser? {
-        val verifier = JWT.require(algorithm).withIssuer("Voirilean").build()
-        val decoded = runCatching { verifier.verify(token) }.getOrNull() ?: return null
+        val decoded = runCatching { jwtVerifier.verify(token) }.getOrNull() ?: return null
         if (decoded.getClaim("type").asString() != "VoirileanUser") return null
         val userId = decoded.getClaim("id").asInt()?.let(::UserId) ?: return null
         val user = users.findById(userId) ?: return null

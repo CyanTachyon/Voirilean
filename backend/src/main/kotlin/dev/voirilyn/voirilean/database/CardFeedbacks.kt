@@ -10,11 +10,10 @@ import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 import java.util.UUID
 
 class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable) {
-    object CardFeedbackTable : IdTable<String>("card_feedbacks") {
-        override val id = varchar("id", 64).entityId()
+    object CardFeedbackTable : IdTable<UUID>("card_feedbacks") {
+        override val id = uuid("id").entityId()
         val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
-        val fromSessionId = sessionId("from_session_id").nullable()
         val byUserId = userId("by_user_id").references(Users.UserTable.id).nullable()
         val splitId = splitId("split_id").nullable()
         val kind = enumerationByName<FeedbackKind>("kind", 32).index()
@@ -26,10 +25,9 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     }
 
     private fun deserialize(row: ResultRow) = CardFeedbackRecord(
-        id = row[CardFeedbackTable.id].value,
+        id = row[CardFeedbackTable.id].value.toString(),
         projectId = row[CardFeedbackTable.projectId],
         cardId = row[CardFeedbackTable.cardId],
-        fromSessionId = row[CardFeedbackTable.fromSessionId],
         byUserId = row[CardFeedbackTable.byUserId],
         splitId = row[CardFeedbackTable.splitId],
         kind = row[CardFeedbackTable.kind],
@@ -42,20 +40,18 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     suspend fun create(
         projectId: ProjectId,
         cardId: CardId,
-        fromSessionId: SessionId?,
         byUserId: UserId?,
         splitId: SplitId?,
         kind: FeedbackKind,
         reason: String?,
         message: String,
     ): CardFeedbackRecord = query {
-        val id = UUID.randomUUID().toString()
+        val id = UUID.randomUUID()
         val now = Clock.System.now()
         insert {
             it[table.id] = id
             it[table.projectId] = projectId
             it[table.cardId] = cardId
-            it[table.fromSessionId] = fromSessionId
             it[table.byUserId] = byUserId
             it[table.splitId] = splitId
             it[table.kind] = kind

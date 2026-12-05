@@ -134,13 +134,8 @@ class CardSplitService(
                 id = splitId,
                 projectId = project.id,
                 parentCardId = parentCard.id,
-                bySessionId = session.id,
-                byUserId = user.id,
                 childCardIds = childIds,
-                specPaths = validated.normalizedSpecFiles.keys.toList(),
                 parentPrevDependsOn = parentCard.dependsOn,
-                parentPrevStatus = parentCard.status,
-                splitTypecheckJobId = jobId,
                 status = SplitStatus.PENDING_TYPECHECK,
             )
             jobs.create(
@@ -154,7 +149,6 @@ class CardSplitService(
                 targetPaths = targetPaths,
                 manifestFiles = mergedFiles,
                 payloadJson = payloadStr,
-                logPath = logRel,
             )
         }
         snapshotService.notifyJobsChanged()
@@ -262,7 +256,6 @@ class CardSplitService(
             targetPaths = listOf("src/Targets/TERMINAL.lean"),
             manifestFiles = mergedFiles,
             payloadJson = payloadStr,
-            logPath = logRel,
         )
         snapshotService.notifyJobsChanged()
 
@@ -300,7 +293,7 @@ class CardSplitService(
             val spId = job.splitId ?: return null
             if (!passed) {
                 SqlDatabase.tx {
-                    cardSplits.markFailed(spId, failureReason ?: "SPLIT_TYPECHECK failed")
+                    cardSplits.markFailed(spId)
                     projects.bumpStateVersion(job.projectId)
                 }
                 return null
@@ -311,13 +304,13 @@ class CardSplitService(
                 val liveSession = sessions.findById(payload.sessionId)
                 if (liveSession == null || !liveSession.state.isActive()) {
                     val reason = "Splitting session is no longer active"
-                    cardSplits.markFailed(spId, reason)
+                    cardSplits.markFailed(spId)
                     projects.bumpStateVersion(project.id)
                     return@tx reason
                 }
                 val parentCard = cards.findById(payload.parentCardId) ?: run {
                     val reason = "Parent card no longer exists"
-                    cardSplits.markFailed(spId, reason)
+                    cardSplits.markFailed(spId)
                     projects.bumpStateVersion(project.id)
                     return@tx reason
                 }
@@ -328,7 +321,7 @@ class CardSplitService(
                     CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, payload.req)
                 }.getOrElse { e ->
                     val reason = "Post-typecheck revalidation failed: ${e.message}"
-                    cardSplits.markFailed(spId, reason)
+                    cardSplits.markFailed(spId)
                     projects.bumpStateVersion(project.id)
                     return@tx reason
                 }
@@ -365,12 +358,10 @@ class CardSplitService(
                         deliverables = child.ownedPaths.filter {
                             it.startsWith("src/Impl/") || (child.kind == CardKind.SPEC && it.startsWith("src/Specs/"))
                         },
-                        notesPaths = listOf("notes/${child.code}.tex"),
                         targetPath = "src/Targets/${child.code}.lean",
                         targetCode = child.targetCode,
                         splitDepth = parentCard.splitDepth + 1,
                         createdBySplitId = spId,
-                        createdBySessionId = payload.sessionId,
                         createdBy = payload.userId,
                     )
                 }
@@ -452,11 +443,9 @@ class CardSplitService(
                     dependsOn = listOf(genesisCard.code),
                     ownedPaths = cleanOwned,
                     deliverables = cleanOwned.filter { it.startsWith("src/Impl/") },
-                    notesPaths = listOf("notes/$termCode.tex"),
                     targetPath = "src/Targets/$termCode.lean",
                     targetCode = req.targetCode,
                     splitDepth = 0,
-                    createdBySessionId = payload.sessionId,
                     createdBy = payload.userId,
                 )
 

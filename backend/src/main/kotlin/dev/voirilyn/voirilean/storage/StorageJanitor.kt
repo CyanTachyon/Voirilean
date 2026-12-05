@@ -65,7 +65,7 @@ class StorageJanitor(
     private suspend fun gcExpiredJobLogs() {
         val jobsDir = sourceStore.jobsDir
         if (!jobsDir.isDirectory) return
-        val activeJobIds = jobs.listActiveJobs().mapTo(hashSetOf()) { it.id.value }
+        val activeJobIds = jobs.listActiveSummaries().mapTo(hashSetOf()) { it.id.value }
         val cutoffMs = System.currentTimeMillis() - JOB_LOG_RETENTION_MS
         var removed = 0
         jobsDir.listFiles()?.forEach { f ->

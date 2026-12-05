@@ -23,9 +23,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val lastActivityAt = timestamp("last_activity_at").defaultExpression(CurrentTimestamp)
         val expiresAt = timestamp("expires_at").index()
         val failureReason = text("failure_reason").nullable()
-        val giveUpReason = enumerationByName<GiveUpReason>("give_up_reason", 32).nullable()
-        val giveUpDetail = text("give_up_detail").nullable()
-        val giveUpEvidence = text("give_up_evidence").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         val finishedAt = timestamp("finished_at").nullable()
@@ -38,6 +35,13 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             CREATE UNIQUE INDEX IF NOT EXISTS ux_sessions_active_card
             ON sessions (card_id)
             WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED')
+            """.trimIndent()
+        )
+        exec(
+            """
+            CREATE INDEX IF NOT EXISTS ix_sessions_expiring
+            ON sessions (expires_at)
+            WHERE state IN ('ACTIVE', 'VALIDATION_FAILED')
             """.trimIndent()
         )
     }
@@ -53,9 +57,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         lastActivityAt = row[SessionTable.lastActivityAt],
         expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
-        giveUpReason = row[SessionTable.giveUpReason],
-        giveUpDetail = row[SessionTable.giveUpDetail],
-        giveUpEvidence = row[SessionTable.giveUpEvidence],
         createdAt = row[SessionTable.createdAt],
         updatedAt = row[SessionTable.updatedAt],
         finishedAt = row[SessionTable.finishedAt],
@@ -145,9 +146,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         state: SessionState,
         failureReason: String? = null,
         publishedRevisionId: RevisionId? = null,
-        giveUpReason: GiveUpReason? = null,
-        giveUpDetail: String? = null,
-        giveUpEvidence: String? = null,
         finished: Boolean = false,
     ): SessionRecord? = query {
         val now = Clock.System.now()
@@ -155,9 +153,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.state] = state
             it[table.failureReason] = failureReason
             if (publishedRevisionId != null) it[table.publishedRevisionId] = publishedRevisionId
-            if (giveUpReason != null) it[table.giveUpReason] = giveUpReason
-            if (giveUpDetail != null) it[table.giveUpDetail] = giveUpDetail
-            if (giveUpEvidence != null) it[table.giveUpEvidence] = giveUpEvidence
             if (finished) it[table.finishedAt] = now
             it[table.updatedAt] = now
         }

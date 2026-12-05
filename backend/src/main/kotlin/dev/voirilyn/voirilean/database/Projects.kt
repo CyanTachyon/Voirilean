@@ -16,10 +16,8 @@ import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     object ProjectTable : IdTable<ProjectId>("projects") {
         override val id = projectId("id").entityId()
-        val slug = varchar("slug", 64).uniqueIndex()
         val title = varchar("title", 256)
         val goal = text("goal")
-        val overviewPath = varchar("overview_path", 256).default("OVERVIEW.md")
         val status = enumerationByName<ProjectStatus>("status", 24).default(ProjectStatus.ACTIVE).index()
         val leanToolchain = varchar("lean_toolchain", 128)
         val runtimeEnvHash = char("runtime_env_hash", 64)
@@ -30,7 +28,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val headRevisionSeq = long("head_revision_seq").default(0L)
         val headLeanRevisionSeq = long("head_lean_revision_seq").default(0L)
         val stateVersion = long("state_version").default(1L)
-        val createdByUserId = userId("created_by_user_id").references(Users.UserTable.id).nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
@@ -38,10 +35,8 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
 
     private fun deserialize(row: ResultRow) = ProjectRecord(
         id = row[ProjectTable.id].value,
-        slug = row[ProjectTable.slug],
         title = row[ProjectTable.title],
         goal = row[ProjectTable.goal],
-        overviewPath = row[ProjectTable.overviewPath],
         status = row[ProjectTable.status],
         leanToolchain = row[ProjectTable.leanToolchain],
         runtimeEnvHash = row[ProjectTable.runtimeEnvHash],
@@ -52,7 +47,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         headRevisionSeq = row[ProjectTable.headRevisionSeq],
         headLeanRevisionSeq = row[ProjectTable.headLeanRevisionSeq],
         stateVersion = row[ProjectTable.stateVersion],
-        createdByUserId = row[ProjectTable.createdByUserId],
         createdAt = row[ProjectTable.createdAt],
         updatedAt = row[ProjectTable.updatedAt],
     )
@@ -73,22 +67,18 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         runtimeEnvHash: String,
         config: ProjectPolicyConfig,
         genesisCardId: CardId?,
-        createdByUserId: UserId?,
     ): ProjectRecord = query {
         val now = Clock.System.now()
         insert {
             it[table.id] = id
-            it[table.slug] = id.value
             it[table.title] = title
             it[table.goal] = goal
-            it[table.overviewPath] = "OVERVIEW.md"
             it[table.status] = ProjectStatus.ACTIVE
             it[table.leanToolchain] = leanToolchain
             it[table.runtimeEnvHash] = runtimeEnvHash
             it[table.config] = config
             it[table.genesisCardId] = genesisCardId
             it[table.stateVersion] = 1L
-            it[table.createdByUserId] = createdByUserId
             it[table.createdAt] = now
             it[table.updatedAt] = now
         }
@@ -97,10 +87,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
 
     suspend fun findById(id: ProjectId): ProjectRecord? = query {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
-    }
-
-    suspend fun findBySlugOrNull(slug: String): ProjectRecord? = query {
-        selectAll().where { table.slug eq slug }.singleOrNull()?.let(::deserialize)
     }
 
     suspend fun listAll(): List<ProjectRecord> = query {

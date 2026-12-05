@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
+import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.loginUser
@@ -24,6 +25,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
     val workerNodes = getKoin().get<WorkerNodes>()
     val projects = getKoin().get<Projects>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
+    val telemetryStore = getKoin().get<TelemetryStore>()
     val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val users = getKoin().get<Users>()
@@ -202,6 +204,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             }
             jobDispatcher.handleWorkerDisconnected(id, "Worker deleted")
             val deleted = workerNodes.deleteById(id)
+            telemetryStore.removeNode(id)
             snapshotService.notifyWorkersChanged()
             finishCall(HttpStatus.OK, WorkerDeleteResponse(id = id.value, deleted = deleted))
         }

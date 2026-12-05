@@ -51,14 +51,6 @@ data class DatabaseRootConfig(
 )
 
 @Serializable
-data class KtorSubsetConfig(
-    val ktor: KtorConfig = KtorConfig(),
-    val serverHost: List<String> = listOf("127.0.0.1", "localhost"),
-    val jwt: JwtConfig = JwtConfig(),
-    val database: DatabaseRootConfig = DatabaseRootConfig(),
-)
-
-@Serializable
 data class CentralYamlConfig(
     @YamlComment("HTTP 服务监听配置")
     val ktor: KtorConfig = KtorConfig(),
@@ -190,16 +182,6 @@ object ConfigLoader {
         }
         logger.config("Reloaded config from ${file.absolutePath}")
     }
-
-    fun encodeKtorSubset(cfg: CentralYamlConfig = central): String =
-        configSerializer.encodeToString(
-            KtorSubsetConfig(
-                ktor = cfg.ktor,
-                serverHost = cfg.serverHost,
-                jwt = cfg.jwt,
-                database = cfg.database,
-            )
-        )
 
     private fun applyLoggerConfig(new: LoggerConfig) {
         runCatching {

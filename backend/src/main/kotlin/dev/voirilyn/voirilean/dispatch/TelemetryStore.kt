@@ -33,6 +33,10 @@ class TelemetryStore {
 
     private val historyByNode = ConcurrentHashMap<String, ConcurrentLinkedDeque<MonitorPoint>>()
 
+    fun removeNode(nodeId: WorkerNodeId) {
+        historyByNode.remove(nodeId.value)
+    }
+
     fun recordWorkerHeartbeat(nodeId: WorkerNodeId, metrics: WorkerFrame.TelemetryMetrics) {
         val memPct = if (metrics.memoryTotalBytes > 0) {
             metrics.memoryUsedBytes.toDouble() / metrics.memoryTotalBytes.toDouble() * 100.0
@@ -129,7 +133,7 @@ class TelemetryStore {
                 capacity = MonitorCapacity(
                     cpus = rec.cpuCores ?: 0,
                     memoryTotal = memTotal,
-                    memoryAvailable = (memTotal - memUsed).coerceAtLeast(0L),
+                    memoryAvailable = if (online) (memTotal - memUsed).coerceAtLeast(0L) else 0L,
                     diskUsed = diskUsed,
                     diskTotal = diskTotal,
                 ),

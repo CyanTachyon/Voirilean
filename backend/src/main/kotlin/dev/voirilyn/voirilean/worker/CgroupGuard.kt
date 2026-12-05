@@ -32,8 +32,7 @@ class CgroupGuard {
         )
     }
 
-    private val sandboxAvailable: Boolean by lazy {
-        if (runtimeConfig.isolationMode != IsolationMode.SYSTEMD_CGROUP) return@lazy false
+    private val systemdAvailable: Boolean by lazy {
         val os = System.getProperty("os.name")?.lowercase().orEmpty()
         if (!os.contains("linux")) return@lazy false
         runCatching {
@@ -50,7 +49,11 @@ class CgroupGuard {
         }.getOrDefault(false)
     }
 
-    fun isSandboxedAvailable(): Boolean = sandboxAvailable
+    fun isSandboxedAvailable(): Boolean = when (runtimeConfig.isolationMode) {
+        IsolationMode.SYSTEMD_CGROUP -> systemdAvailable
+        IsolationMode.BUBBLEWRAP -> File(runtimeConfig.bwrapPath).canExecute()
+        IsolationMode.SUBPROCESS -> false
+    }
 
     fun wrapCommand(
         jobId: String,
@@ -78,7 +81,7 @@ class CgroupGuard {
         } else {
             command
         }
-        if (isSandboxedAvailable()) {
+        if (runtimeConfig.isolationMode == IsolationMode.SYSTEMD_CGROUP && systemdAvailable) {
             val unitName = "voirilean-$jobId-${UUID.randomUUID().toString().take(8)}.service"
             val wrapped = mutableListOf(
                 "systemd-run",

@@ -13,6 +13,7 @@ import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import org.jetbrains.exposed.sql.statements.StatementType
 
 class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
     object RevisionTable : IdTable<RevisionId>("revisions") {
@@ -30,6 +31,15 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         val summary = text("summary").default("")
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
+    }
+
+    override fun Transaction.init() {
+        exec(
+            """
+            CREATE INDEX IF NOT EXISTS ix_revisions_project_seq
+            ON revisions (project_id, seq DESC)
+            """.trimIndent()
+        )
     }
 
     private fun deserialize(row: ResultRow) = RevisionRecord(
@@ -90,10 +100,21 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun listAllReferencedBlobs(): Set<String> = query {
+    suspend fun findSeqById(id: RevisionId): Long? = query {
+        select(table.seq).where { table.id eq id }.singleOrNull()?.get(table.seq)
+    }
+
+    suspend fun listAllReferencedBlobs(): Set<String> = transactionQuery {
         val out = hashSetOf<String>()
-        select(table.manifestJson).forEach { row ->
-            row[table.manifestJson].values.forEach { out.add(it.sha256) }
+        val sql = """
+            SELECT DISTINCT e.value->>'sha256' AS sha
+            FROM revisions, jsonb_each(manifest_json) AS e
+            WHERE e.value->>'sha256' IS NOT NULL
+        """.trimIndent()
+        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                rs.getString("sha")?.let { out.add(it) }
+            }
         }
         out
     }

@@ -23,7 +23,7 @@ class OperationsService(
     private val cards: Cards,
     private val users: Users,
 ) {
-    private fun mapJobState(job: JobRecord): String = when (job.state) {
+    private fun mapJobState(job: JobSummary): String = when (job.state) {
         JobState.QUEUED -> "queued"
         JobState.DISPATCHING -> "dispatching"
         JobState.RUNNING -> "running"
@@ -34,10 +34,10 @@ class OperationsService(
     }
 
     private fun toOpsJobRow(
-        j: JobRecord,
+        j: JobSummary,
         nodes: Map<WorkerNodeId, WorkerNodeRecord>,
         userMap: Map<UserId, UserRecord>,
-        cardMap: Map<CardId, CardRecord>,
+        cardMap: Map<CardId, CardBrief>,
     ): OpsJobRow {
         val owner = userMap[j.userId]
         val card = cardMap[j.cardId]
@@ -80,7 +80,7 @@ class OperationsService(
     )
 
     private fun toSlowJobEntry(
-        j: JobRecord,
+        j: JobSummary,
         nodes: Map<WorkerNodeId, WorkerNodeRecord>,
         userMap: Map<UserId, UserRecord>,
     ): SlowJobEntry {
@@ -114,15 +114,17 @@ class OperationsService(
         )
     }
 
-    suspend fun getOperationsSnapshot(): OperationsSnapshot {
+    suspend fun getOperationsSnapshot(includePrivateUserInfo: Boolean = false): OperationsSnapshot {
         val nowSec = Clock.System.now().epochSeconds
-        val activeJobs = jobs.listActiveJobs() // priority DESC, createdAt ASC
-        val recentJobs = jobs.listRecentFinished(100) // finishedAt DESC
-        val activeClaims = sessions.listActiveWithDetails()
+        val activeJobs = jobs.listActiveSummaries() // priority DESC, createdAt ASC
+        val recentJobs = jobs.listRecentFinishedSummaries(100) // finishedAt DESC NULLS LAST
+        val rawClaims = sessions.listActiveWithDetails()
+        val activeClaims = if (includePrivateUserInfo) rawClaims else rawClaims.map { it.copy(ownerEmail = null) }
         val nodes = workerNodes.listAll().associateBy { it.id }
         val userIds = (activeJobs.map { it.userId } + recentJobs.map { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
-        val cardMap = cards.listAll().associateBy { it.id }
+        val cardIds = (activeJobs.map { it.cardId } + recentJobs.map { it.cardId }).distinct()
+        val cardMap = cards.findBriefMapByIds(cardIds)
 
         // Ensure strict FIFO (createdAt ASC) within each lane!
         val formalActive = activeJobs
@@ -162,14 +164,16 @@ class OperationsService(
     }
 
     /** Lightweight per-node workload view for `/api/monitor` without bundling the full `OperationsSnapshot`. */
-    suspend fun getMonitorWorkload(): MonitorWorkloadBundle {
-        val activeJobs = jobs.listActiveJobs()
-        val recentJobs = jobs.listRecentFinished(100)
-        val activeClaims = sessions.listActiveWithDetails()
+    suspend fun getMonitorWorkload(includePrivateUserInfo: Boolean = false): MonitorWorkloadBundle {
+        val activeJobs = jobs.listActiveSummaries()
+        val recentJobs = jobs.listRecentFinishedSummaries(100)
+        val rawClaims = sessions.listActiveWithDetails()
+        val activeClaims = if (includePrivateUserInfo) rawClaims else rawClaims.map { it.copy(ownerEmail = null) }
         val nodes = workerNodes.listAll().associateBy { it.id }
         val userIds = (activeJobs.map { it.userId } + recentJobs.map { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
-        val cardMap = cards.listAll().associateBy { it.id }
+        val cardIds = (activeJobs.map { it.cardId } + recentJobs.map { it.cardId }).distinct()
+        val cardMap = cards.findBriefMapByIds(cardIds)
 
         val activeRows = activeJobs.map { toOpsJobRow(it, nodes, userMap, cardMap) }
         val recentRows = recentJobs.map { toOpsJobRow(it, nodes, userMap, cardMap) }
@@ -201,19 +205,19 @@ class OperationsService(
 
     suspend fun getQueueMetrics(): QueueMetricsResponse {
         val nowSec = Clock.System.now().epochSeconds
-        val activeJobs = jobs.listActiveJobs()
+        val activeJobs = jobs.listActiveSummaries()
         val nodes = workerNodes.listAll().associateBy { it.id }
-        val cardMap = cards.listAll().associateBy { it.id }
+        val cardMap = cards.findBriefMapByIds(activeJobs.map { it.cardId }.distinct())
 
         val windowHours = listOf(1, 24, 168)
-        val slowFormalByH = mutableMapOf<Int, List<JobRecord>>()
-        val slowOrdByH = mutableMapOf<Int, List<JobRecord>>()
+        val slowFormalByH = mutableMapOf<Int, List<JobSummary>>()
+        val slowOrdByH = mutableMapOf<Int, List<JobSummary>>()
         val allSlowUserIds = hashSetOf<UserId>()
         activeJobs.forEach { allSlowUserIds += it.userId }
 
         for (h in windowHours) {
-            val sf = jobs.listSlowestFinished(h, acceptanceOnly = true, limit = 12)
-            val so = jobs.listSlowestFinished(h, acceptanceOnly = false, limit = 12)
+            val sf = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = true, limit = 12)
+            val so = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = false, limit = 12)
             slowFormalByH[h] = sf
             slowOrdByH[h] = so
             sf.forEach { allSlowUserIds += it.userId }
@@ -234,30 +238,24 @@ class OperationsService(
             val fStats = toWindowSummary(jobs.queryWindowMetrics(h, acceptanceOnly = true))
             val oStats = toWindowSummary(jobs.queryWindowMetrics(h, acceptanceOnly = false))
             val nodeRows = jobs.queryNodeThroughput(h)
-            val mergedByNode = nodeRows.groupBy { it.workerNodeId }.entries.map { (wid, list) ->
-                val tot = list.sumOf { it.total }
-                val pas = list.sumOf { it.passed }
-                val weightedAvg = list.mapNotNull { r -> r.avgDurationSec?.let { it * r.total } }
-                    .takeIf { it.isNotEmpty() && tot > 0 }
-                    ?.sum()?.div(tot)
-                val maxP90 = list.mapNotNull { it.p90DurationSec }.maxOrNull()
+            val nodeStats = nodeRows.map { r ->
                 NodeThroughputStats(
-                    nodeId = wid?.value,
-                    nodeName = wid?.let { nodes[it]?.nodeName } ?: "未记录节点",
-                    total = tot,
-                    passed = pas,
-                    failed = (tot - pas).coerceAtLeast(0),
-                    avgDurationSec = weightedAvg,
-                    p90DurationSec = maxP90,
+                    nodeId = r.workerNodeId?.value,
+                    nodeName = r.workerNodeId?.let { nodes[it]?.nodeName } ?: "未记录节点",
+                    total = r.total,
+                    passed = r.passed,
+                    failed = (r.total - r.passed).coerceAtLeast(0),
+                    avgDurationSec = r.avgDurationSec,
+                    p90DurationSec = r.p90DurationSec,
                 )
-            }.sortedByDescending { it.total }
+            }
 
             h.toString() to QueueMetricsWindow(
                 formal = fStats,
                 ordinary = oStats,
                 formalSlowJobs = slowFormalByH[h].orEmpty().map { toSlowJobEntry(it, nodes, userMap) },
                 ordinarySlowJobs = slowOrdByH[h].orEmpty().map { toSlowJobEntry(it, nodes, userMap) },
-                nodeStats = mergedByNode,
+                nodeStats = nodeStats,
             )
         }
 
@@ -277,7 +275,6 @@ class OperationsService(
         if (isAll) return true to null
         val trimmed = projectIdParam.trim()
         val project = trimmed.toProjectIdOrNull()?.let { projects.findById(it) }
-            ?: projects.findBySlugOrNull(trimmed)
         return false to project
     }
 

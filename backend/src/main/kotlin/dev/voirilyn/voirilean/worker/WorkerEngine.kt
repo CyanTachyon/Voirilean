@@ -51,17 +51,15 @@ class WorkerEngine(
 
     fun runningJobBriefs(): List<WorkerFrame.RunningJobBrief> =
         jobSlots.entries.map { (jid, sl) ->
-            WorkerFrame.RunningJobBrief(jobId = jid, slotIndex = sl, phase = JobPhase.COMPILING)
+            WorkerFrame.RunningJobBrief(jobId = jid, slotIndex = sl)
         }
 
     fun buildHeartbeat(metrics: WorkerFrame.TelemetryMetrics = systemSampler.sampleMetrics()): WorkerFrame.WorkerHeartbeat {
         val busy = busySlots.toList().sorted()
-        val free = (0 until configuredSlots).filter { it !in busySlots }
         return WorkerFrame.WorkerHeartbeat(
             ts = Clock.System.now(),
             metrics = metrics,
             busySlots = busy,
-            freeSlots = free,
             runningJobIds = activeJobs.keys.toList(),
             readyEnvs = toolchainManager.listReadyEnvs(),
             preparingEnvs = toolchainManager.listPreparingEnvs(),
@@ -92,11 +90,13 @@ class WorkerEngine(
         scope: CoroutineScope,
         transport: WorkerTransport,
         frame: WorkerFrame,
+        onHeartbeatInterval: ((Long) -> Unit)? = null,
         onConfigUpdated: (suspend (prevEnabled: Boolean, frame: WorkerFrame.CentralConfigUpdate) -> Unit)? = null,
     ) {
         when (frame) {
             is WorkerFrame.CentralWelcome -> {
                 initConfig(frame.configuredSlots, frame.enabled, frame.allowDiagnostic, frame.allowAcceptance)
+                onHeartbeatInterval?.invoke(frame.heartbeatIntervalSeconds)
                 logger.info("Central welcome: nodeId=${frame.nodeId}, slots=$configuredSlots, requiredEnvs=${frame.requiredEnvs.size}")
                 for (spec in frame.requiredEnvs) {
                     triggerPrepareRuntime(scope, transport, spec)
@@ -124,7 +124,7 @@ class WorkerEngine(
                     cancelledJobs.add(frame.jobId)
                     awaitingBlobs.remove(frame.jobId)?.cancel()
                 } else {
-                    val ack = WorkerFrame.WorkerCancelAck(Clock.System.now(), frame.jobId, "CANCELLED")
+                    val ack = WorkerFrame.WorkerCancelAck(Clock.System.now(), frame.jobId)
                     if (transport.isLocal) {
                         scope.launch { transport.send(ack) }
                     } else {
@@ -174,7 +174,7 @@ class WorkerEngine(
     }
 
     private suspend fun sendReject(scope: CoroutineScope, transport: WorkerTransport, jobId: String, reason: String) {
-        val rej = WorkerFrame.WorkerJobRejected(Clock.System.now(), jobId, true, reason)
+        val rej = WorkerFrame.WorkerJobRejected(Clock.System.now(), jobId, reason)
         if (transport.isLocal) {
             scope.launch { transport.send(rej) }
         } else {
@@ -189,6 +189,11 @@ class WorkerEngine(
     ) {
         if (!enabled) {
             sendReject(scope, transport, assign.jobId, "Node is disabled")
+            return
+        }
+        val roleAllowed = if (assign.kind.isFormalAcceptance()) allowAcceptance else allowDiagnostic
+        if (!roleAllowed) {
+            sendReject(scope, transport, assign.jobId, "Node role does not allow ${assign.kind}")
             return
         }
         if (!toolchainManager.isReady(assign.runtimeEnvHash)) {
@@ -223,8 +228,6 @@ class WorkerEngine(
             ts = Clock.System.now(),
             jobId = assign.jobId,
             slotIndex = slot,
-            memoryBudgetBytes = budget.memoryBytes,
-            threads = budget.threads,
             missingBlobs = missing,
         )
 
@@ -237,7 +240,6 @@ class WorkerEngine(
         }
 
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            var logOffset = 0L
             try {
                 if (transport.isLocal) {
                     // Yield so JobDispatcher finishes returning from sendFrame before re-entering onWorkerFrame
@@ -257,11 +259,9 @@ class WorkerEngine(
                                 ts = Clock.System.now(),
                                 jobId = assign.jobId,
                                 phase = phase,
-                                logOffset = logOffset,
                                 logChunk = chunk,
                             )
                         )
-                        logOffset += chunk.toByteArray(Charsets.UTF_8).size
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                 )
@@ -270,14 +270,12 @@ class WorkerEngine(
                         ts = Clock.System.now(),
                         jobId = assign.jobId,
                         attempt = assign.attempt,
-                        kind = assign.kind,
                         state = outcome.state,
                         exitCode = outcome.exitCode,
                         runtimeEnvHash = assign.runtimeEnvHash,
                         auditPassed = outcome.auditPassed,
                         auditedDeclarations = outcome.auditedDeclarations,
                         buildSeedUsed = outcome.buildSeedUsed,
-                        oomKilled = outcome.oomKilled,
                         retryable = outcome.retryable,
                         durationMs = outcome.durationMs,
                         reason = outcome.reason,
@@ -299,14 +297,12 @@ class WorkerEngine(
                     ts = Clock.System.now(),
                     jobId = assign.jobId,
                     attempt = assign.attempt,
-                    kind = assign.kind,
                     state = "RESOURCE_FAILED",
                     exitCode = 125,
                     runtimeEnvHash = assign.runtimeEnvHash,
                     auditPassed = false,
                     auditedDeclarations = 0,
                     buildSeedUsed = false,
-                    oomKilled = false,
                     retryable = true,
                     durationMs = 0L,
                     reason = t.message,
@@ -323,7 +319,7 @@ class WorkerEngine(
                 if (wasCancelled) {
                     runCatching {
                         withContext(NonCancellable) {
-                            transport.send(WorkerFrame.WorkerCancelAck(Clock.System.now(), assign.jobId, "CANCELLED"))
+                            transport.send(WorkerFrame.WorkerCancelAck(Clock.System.now(), assign.jobId))
                         }
                     }
                 }

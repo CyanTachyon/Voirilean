@@ -22,7 +22,6 @@ sealed interface WorkerFrame {
     data class RunningJobBrief(
         val jobId: String,
         val slotIndex: Int,
-        val phase: JobPhase,
     )
 
     @Serializable
@@ -40,7 +39,6 @@ sealed interface WorkerFrame {
     data class WorkerHello(
         override val ts: Instant,
         val protocolVersion: Int,
-        val machineId: String,
         val nodeName: String,
         val hostname: String,
         val readyEnvs: List<String> = emptyList(),
@@ -63,7 +61,6 @@ sealed interface WorkerFrame {
         val allowDiagnostic: Boolean,
         val allowAcceptance: Boolean,
         val heartbeatIntervalSeconds: Long,
-        val blobChunkBytes: Int,
     ) : WorkerFrame
 
     @Serializable
@@ -82,7 +79,6 @@ sealed interface WorkerFrame {
         override val ts: Instant,
         val metrics: TelemetryMetrics,
         val busySlots: List<Int>,
-        val freeSlots: List<Int>,
         val runningJobIds: List<String>,
         val readyEnvs: List<String> = emptyList(),
         val preparingEnvs: List<String> = emptyList(),
@@ -136,7 +132,6 @@ sealed interface WorkerFrame {
         val allowSorryPaths: List<String> = emptyList(),
         val runtimeEnvHash: String,
         val leanToolchain: String,
-        val allowedAxioms: List<String>,
         val forbiddenTokens: List<String>,
         val maxSeconds: Long,
         val manifest: Map<String, FileEntry>,
@@ -148,8 +143,6 @@ sealed interface WorkerFrame {
         override val ts: Instant,
         val jobId: String,
         val slotIndex: Int,
-        val memoryBudgetBytes: Long,
-        val threads: Int,
         val missingBlobs: List<String>,
     ) : WorkerFrame
 
@@ -158,7 +151,6 @@ sealed interface WorkerFrame {
     data class WorkerJobRejected(
         override val ts: Instant,
         val jobId: String,
-        val retryable: Boolean,
         val reason: String,
     ) : WorkerFrame
 
@@ -167,7 +159,6 @@ sealed interface WorkerFrame {
     data class CentralBlobsComplete(
         override val ts: Instant,
         val jobId: String,
-        val sentCount: Int,
     ) : WorkerFrame
 
     @Serializable
@@ -176,7 +167,6 @@ sealed interface WorkerFrame {
         override val ts: Instant,
         val jobId: String,
         val phase: JobPhase,
-        val logOffset: Long,
         val logChunk: String,
     ) : WorkerFrame
 
@@ -186,14 +176,12 @@ sealed interface WorkerFrame {
         override val ts: Instant,
         val jobId: String,
         val attempt: Int,
-        val kind: JobKind,
         val state: String,
         val exitCode: Int?,
         val runtimeEnvHash: String?,
         val auditPassed: Boolean,
         val auditedDeclarations: Int,
         val buildSeedUsed: Boolean,
-        val oomKilled: Boolean,
         val retryable: Boolean,
         val durationMs: Long,
         val reason: String?,
@@ -215,7 +203,6 @@ sealed interface WorkerFrame {
     data class WorkerCancelAck(
         override val ts: Instant,
         val jobId: String,
-        val state: String,
     ) : WorkerFrame
 }
 

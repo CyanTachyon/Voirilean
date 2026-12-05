@@ -14,7 +14,6 @@ data class HttpStatus(val code: HttpStatusCode, val message: String, val subStat
 
         val BadRequest = HttpStatus(HttpStatusCode.BadRequest, "不合法的请求")
         val Unauthorized = HttpStatus(HttpStatusCode.Unauthorized, "未授权")
-        val InvalidToken = HttpStatus(HttpStatusCode.Unauthorized, "Token 无效或已过期", 1001)
         val InvalidUserUuid = HttpStatus(HttpStatusCode.Unauthorized, "X-User-UUID 无效或已禁用", 1002)
         val PasswordError = HttpStatus(HttpStatusCode.Unauthorized, "用户名或密码错误", 1003)
 
@@ -32,7 +31,6 @@ data class HttpStatus(val code: HttpStatusCode, val message: String, val subStat
         val InvalidSessionState = HttpStatus(HttpStatusCode.Conflict, "当前会话状态不允许此操作", 3004)
         val JobInFlight = HttpStatus(HttpStatusCode.Conflict, "当前会话已有未结束的诊断或验收作业", 3005)
         val PreconditionConflict = HttpStatus(HttpStatusCode.Conflict, "文件版本或匹配次数不满足预期", 3006)
-        val MergeConflict = HttpStatus(HttpStatusCode.Conflict, "主线与会话修改存在合并冲突", 3007)
         val SessionLimitReached = HttpStatus(HttpStatusCode.Conflict, "已达到活跃会话并发上限", 3008)
 
         val PayloadTooLarge = HttpStatus(HttpStatusCode.PayloadTooLarge, "请求体或文件过大")
@@ -40,7 +38,6 @@ data class HttpStatus(val code: HttpStatusCode, val message: String, val subStat
         val VersionTooOld = HttpStatus(HttpStatusCode.UpgradeRequired, "工作区协议版本过旧，请重新下载工作区")
         val TooManyRequests = HttpStatus(HttpStatusCode.TooManyRequests, "请求过于频繁")
         val InternalServerError = HttpStatus(HttpStatusCode.InternalServerError, "服务器内部错误")
-        val ServiceUnavailable = HttpStatus(HttpStatusCode.ServiceUnavailable, "暂无可用计算节点或资源不足")
     }
 
     fun subStatus(message: String? = null, code: Int = this.subStatus): HttpStatus =

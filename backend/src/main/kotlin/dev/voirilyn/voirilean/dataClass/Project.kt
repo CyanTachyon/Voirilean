@@ -23,12 +23,12 @@ data class ProjectPolicyConfig(
     val allowSorryPaths: List<String> = emptyList(),
 )
 
+const val OVERVIEW_PATH = "OVERVIEW.md"
+
 data class ProjectRecord(
     val id: ProjectId,
-    val slug: String,
     val title: String,
     val goal: String,
-    val overviewPath: String,
     val status: ProjectStatus,
     val leanToolchain: String,
     val runtimeEnvHash: String,
@@ -39,10 +39,12 @@ data class ProjectRecord(
     val headRevisionSeq: Long,
     val headLeanRevisionSeq: Long,
     val stateVersion: Long,
-    val createdByUserId: UserId?,
     val createdAt: Instant,
     val updatedAt: Instant,
-)
+) {
+    val slug: String get() = id.value
+    val overviewPath: String get() = OVERVIEW_PATH
+}
 
 @Serializable
 data class ProjectSummary(

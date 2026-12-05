@@ -21,7 +21,7 @@ data class SessionFileRecord(
 
 class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
     object SessionFileTable : Table("session_files") {
-        val sessionId = sessionId("session_id").references(Sessions.SessionTable.id, onDelete = ReferenceOption.CASCADE).index()
+        val sessionId = sessionId("session_id").references(Sessions.SessionTable.id, onDelete = ReferenceOption.CASCADE)
         val path = varchar("path", 512)
         val blobSha256 = char("blob_sha256", 64).nullable()
         val size = long("size").default(0L)
@@ -59,21 +59,13 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
         deleted: Boolean,
     ): SessionFileRecord = query {
         val now = Clock.System.now()
-        val updated = update({ (table.sessionId eq sessionId) and (table.path eq path) }) {
+        upsert(table.sessionId, table.path) {
+            it[table.sessionId] = sessionId
+            it[table.path] = path
             it[table.blobSha256] = blobSha256
             it[table.size] = size
             it[table.deleted] = deleted
             it[table.updatedAt] = now
-        }
-        if (updated == 0) {
-            insert {
-                it[table.sessionId] = sessionId
-                it[table.path] = path
-                it[table.blobSha256] = blobSha256
-                it[table.size] = size
-                it[table.deleted] = deleted
-                it[table.updatedAt] = now
-            }
         }
         SessionFileRecord(sessionId, path, blobSha256, size, deleted, now)
     }
@@ -89,6 +81,7 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
 
     suspend fun listAllReferencedBlobs(): Set<String> = query {
         select(table.blobSha256)
+            .withDistinct(true)
             .where { (table.deleted eq false) and table.blobSha256.isNotNull() }
             .mapNotNull { it[table.blobSha256] }
             .toSet()

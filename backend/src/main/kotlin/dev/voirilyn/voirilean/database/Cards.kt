@@ -20,7 +20,7 @@ import org.jetbrains.exposed.sql.statements.StatementType
 class Cards : SqlDao<Cards.CardTable>(CardTable) {
     object CardTable : IdTable<CardId>("cards") {
         override val id = cardId("id").entityId()
-        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
+        val projectId = projectId("project_id").references(Projects.ProjectTable.id)
         val code = varchar("code", 64)
         val title = varchar("title", 256)
         val kind = enumerationByName<CardKind>("kind", 24).default(CardKind.PROOF)
@@ -32,16 +32,11 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val dependsOn = jsonb("depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val ownedPaths = jsonb("owned_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val deliverables = jsonb("deliverables", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val notesPaths = jsonb("notes_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val targetPath = varchar("target_path", 256).nullable()
         val targetCode = text("target_code").nullable()
         val splitDepth = integer("split_depth").default(0)
         val createdBySplitId = splitId("created_by_split_id").nullable()
-        val createdBySessionId = sessionId("created_by_session_id").nullable()
         val invalidStatementStreak = integer("invalid_statement_streak").default(0)
-        val approvedByUserId = userId("approved_by_user_id").references(Users.UserTable.id).nullable()
-        val approvedAt = timestamp("approved_at").nullable()
-        val rolledBackAt = timestamp("rolled_back_at").nullable()
         val reviewSummary = text("review_summary").nullable()
         val resultRevisionId = revisionId("result_revision_id").nullable()
         val createdBy = userId("created_by").references(Users.UserTable.id).nullable()
@@ -68,16 +63,11 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         dependsOn = row[CardTable.dependsOn],
         ownedPaths = row[CardTable.ownedPaths],
         deliverables = row[CardTable.deliverables],
-        notesPaths = row[CardTable.notesPaths],
         targetPath = row[CardTable.targetPath],
         targetCode = row[CardTable.targetCode],
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
-        createdBySessionId = row[CardTable.createdBySessionId],
         invalidStatementStreak = row[CardTable.invalidStatementStreak],
-        approvedByUserId = row[CardTable.approvedByUserId],
-        approvedAt = row[CardTable.approvedAt],
-        rolledBackAt = row[CardTable.rolledBackAt],
         reviewSummary = row[CardTable.reviewSummary],
         resultRevisionId = row[CardTable.resultRevisionId],
         createdBy = row[CardTable.createdBy],
@@ -98,15 +88,11 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         dependsOn: List<String>,
         ownedPaths: List<String>,
         deliverables: List<String>,
-        notesPaths: List<String>,
         targetPath: String?,
         targetCode: String?,
         splitDepth: Int = 0,
         createdBySplitId: SplitId? = null,
-        createdBySessionId: SessionId? = null,
         createdBy: UserId? = null,
-        approvedByUserId: UserId? = null,
-        approvedAt: Instant? = null,
     ): CardRecord = query {
         val now = Clock.System.now()
         val id = CardId.of(projectId, code)
@@ -124,15 +110,11 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             it[table.dependsOn] = dependsOn
             it[table.ownedPaths] = ownedPaths
             it[table.deliverables] = deliverables
-            it[table.notesPaths] = notesPaths
             it[table.targetPath] = targetPath
             it[table.targetCode] = targetCode
             it[table.splitDepth] = splitDepth
             it[table.createdBySplitId] = createdBySplitId
-            it[table.createdBySessionId] = createdBySessionId
             it[table.invalidStatementStreak] = 0
-            it[table.approvedByUserId] = approvedByUserId
-            it[table.approvedAt] = approvedAt
             it[table.createdBy] = createdBy
             it[table.createdAt] = now
             it[table.updatedAt] = now
@@ -142,6 +124,16 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
 
     suspend fun findById(id: CardId): CardRecord? = query {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findBriefMapByIds(ids: Collection<CardId>): Map<CardId, CardBrief> = query {
+        if (ids.isEmpty()) return@query emptyMap()
+        select(table.id, table.code, table.title)
+            .where { table.id inList ids.toList() }
+            .associate { row ->
+                val cid = row[table.id].value
+                cid to CardBrief(id = cid, code = row[table.code], title = row[table.title])
+            }
     }
 
     suspend fun findByProjectAndCode(projectId: ProjectId, code: String): CardRecord? = query {
@@ -219,7 +211,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             if (req.dependsOn != null) it[table.dependsOn] = req.dependsOn
             if (req.ownedPaths != null) it[table.ownedPaths] = req.ownedPaths
             if (req.deliverables != null) it[table.deliverables] = req.deliverables
-            if (req.notesPaths != null) it[table.notesPaths] = req.notesPaths
             if (targetPath != null) it[table.targetPath] = targetPath
             if (req.targetCode != null) {
                 it[table.targetCode] = req.targetCode
@@ -263,12 +254,10 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         } > 0
     }
 
-    suspend fun approveTerminal(id: CardId, approverId: UserId, nextStatus: CardStatus): CardRecord? = query {
+    suspend fun approveTerminal(id: CardId, nextStatus: CardStatus): CardRecord? = query {
         val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.status] = nextStatus
-            it[table.approvedByUserId] = approverId
-            it[table.approvedAt] = now
             it[table.updatedAt] = now
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
@@ -278,7 +267,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.status] = CardStatus.ROLLED_BACK
-            it[table.rolledBackAt] = now
             it[table.updatedAt] = now
         } > 0
     }
@@ -287,17 +275,15 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val all = selectAll().where { table.projectId eq projectId }.map(::deserialize)
         val completedCodes = all.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
         val completedIds = all.filter { it.status.isTerminalComplete() }.map { it.id.value }.toSet()
-        var changed = 0
-        for (card in all) {
-            if (card.status == CardStatus.BLOCKED && card.dependsOn.all { it in completedCodes || it in completedIds }) {
-                update({ table.id eq card.id }) {
-                    it[table.status] = CardStatus.READY
-                    it[table.updatedAt] = Clock.System.now()
-                }
-                changed++
-            }
+        val readyIds = all.filter { card ->
+            card.status == CardStatus.BLOCKED && card.dependsOn.all { it in completedCodes || it in completedIds }
+        }.map { it.id }
+        if (readyIds.isEmpty()) return@query 0
+        val now = Clock.System.now()
+        update({ table.id inList readyIds }) {
+            it[table.status] = CardStatus.READY
+            it[table.updatedAt] = now
         }
-        changed
     }
 
     private fun attributedCompletedCardsCte(projectId: ProjectId?): Pair<String, List<Pair<IColumnType<*>, Any?>>> {

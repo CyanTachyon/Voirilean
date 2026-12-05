@@ -6,11 +6,15 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 data class RevisionEvent(
@@ -30,7 +34,10 @@ class PanelSnapshotService(
     private val indexer: LeanSourceIndexer,
 ) {
     private val revisionSeq = AtomicLong(0)
-    private val _revisions = MutableSharedFlow<RevisionEvent>(extraBufferCapacity = 64)
+    private val _revisions = MutableSharedFlow<RevisionEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
 
     // Bounded in-memory LRU cache keyed by (projectId, stateVersion, workerReadinessKey)
@@ -39,6 +46,7 @@ class PanelSnapshotService(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean = size > 16
         }
     )
+    private val snapshotFillLocks = ConcurrentHashMap<ProjectId, Mutex>()
 
     fun currentRevisionSeq(): String = revisionSeq.get().toString()
 
@@ -168,8 +176,8 @@ class PanelSnapshotService(
             modules = sanitized.modules.map { m ->
                 m.copy(
                     declarations = emptyList(),
-                    declarationCount = m.declarations.size,
-                    declarationIndex = m.declarations.map { DeclarationIndexEntry(it.name, it.line) },
+                    declarationCount = m.declarationCount,
+                    declarationIndex = m.declarationIndex,
                 )
             },
         )
@@ -182,9 +190,13 @@ class PanelSnapshotService(
         val wKey = workerReadinessKey(project.runtimeEnvHash)
         val cacheKey = "${project.id.value}:${project.stateVersion}:$wKey"
         snapshotCache[cacheKey]?.let { return it }
-        val built = buildSnapshot(project)
-        snapshotCache[cacheKey] = built
-        return built
+        val lock = snapshotFillLocks.computeIfAbsent(project.id) { Mutex() }
+        return lock.withLock {
+            snapshotCache[cacheKey]?.let { return@withLock it }
+            val built = buildSnapshot(project)
+            snapshotCache[cacheKey] = built
+            built
+        }
     }
 
     private fun emptySnapshot(): Snapshot {
@@ -322,19 +334,32 @@ class PanelSnapshotService(
         val fbByCard = allFeedbacks.groupBy { it.cardId.value }
         val activeByCard = activeSessions.groupBy { it.cardId.value }
 
+        // Pre-index card ownedPaths into exact-file map and directory-prefix map for O(F + C) module owner lookup
+        val exactOwners = hashMapOf<String, MutableList<String>>()
+        val dirPrefixOwners = mutableListOf<Pair<String, String>>()
+        for (c in allCards) {
+            for (rawOwn in c.ownedPaths) {
+                val normO = rawOwn.trimEnd('/')
+                if (normO.endsWith(".lean")) {
+                    exactOwners.getOrPut(normO) { mutableListOf() }.add(c.code)
+                } else if (normO.isNotEmpty()) {
+                    dirPrefixOwners.add("$normO/" to c.code)
+                }
+            }
+        }
+
         val modulesList = mutableListOf<LeanModule>()
         for ((path, entry) in headRev.files) {
             if (!path.endsWith(".lean")) continue
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
                 sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
             }
-            val owners = allCards.filter { c ->
-                c.ownedPaths.any { o ->
-                    val normO = o.trimEnd('/')
-                    path == normO || path.startsWith("$normO/")
-                }
-            }.map { it.code }
-            modulesList.add(parsed.copy(taskIds = owners, blobHash = entry.sha256))
+            val owners = linkedSetOf<String>()
+            exactOwners[path]?.let { owners.addAll(it) }
+            for ((prefix, code) in dirPrefixOwners) {
+                if (path.startsWith(prefix)) owners.add(code)
+            }
+            modulesList.add(parsed.copy(taskIds = owners.toList(), blobHash = entry.sha256))
         }
 
         val moduleIdByPath = modulesList.associate { it.path to it.id }

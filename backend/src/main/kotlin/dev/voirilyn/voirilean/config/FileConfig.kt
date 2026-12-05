@@ -21,7 +21,6 @@ data class FileConfig(
         "lakefile.toml",
         "lakefile.lean",
         "lake-manifest.json",
-        "project.toml",
         "src/Main.lean",
         "test/Test.lean",
         "test/Test/AxiomAudit.lean",

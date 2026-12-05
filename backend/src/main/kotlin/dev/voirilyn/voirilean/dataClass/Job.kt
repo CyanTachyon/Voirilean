@@ -47,6 +47,42 @@ enum class JobPhase {
     FINISHED;
 }
 
+data class JobSummary(
+    val id: JobId,
+    val projectId: ProjectId,
+    val sessionId: SessionId,
+    val cardId: CardId,
+    val userId: UserId,
+    val splitId: SplitId?,
+    val kind: JobKind,
+    val priority: Int,
+    val state: JobState,
+    val phase: JobPhase,
+    val workerNodeId: WorkerNodeId?,
+    val slotIndex: Int?,
+    val targetPaths: List<String>,
+    val targetMainlineRevisionId: RevisionId?,
+    val publishedRevisionId: RevisionId?,
+    val changedFiles: List<String>,
+    val auditPassed: Boolean,
+    val auditedDeclarations: Int,
+    val buildSeedUsed: Boolean,
+    val attempt: Int,
+    val rebaseAttempt: Int,
+    val exitCode: Int?,
+    val failureReason: String?,
+    val logExcerpt: String,
+    val durationMs: Long?,
+    val prepareMs: Long?,
+    val buildMs: Long?,
+    val auditMs: Long?,
+    val createdAt: Instant,
+    val startedAt: Instant?,
+    val finishedAt: Instant?,
+) {
+    val logPath: String get() = "jobs/${id.value}.log"
+}
+
 data class JobRecord(
     val id: JobId,
     val projectId: ProjectId,
@@ -61,7 +97,6 @@ data class JobRecord(
     val workerNodeId: WorkerNodeId?,
     val slotIndex: Int?,
     val targetPaths: List<String>,
-    val baseRevisionId: RevisionId?,
     val targetMainlineRevisionId: RevisionId?,
     val publishedRevisionId: RevisionId?,
     val manifestFiles: Map<String, FileEntry>,
@@ -75,7 +110,6 @@ data class JobRecord(
     val rebaseAttempt: Int,
     val exitCode: Int?,
     val failureReason: String?,
-    val logPath: String,
     val logExcerpt: String,
     val durationMs: Long?,
     val prepareMs: Long?,
@@ -84,7 +118,9 @@ data class JobRecord(
     val createdAt: Instant,
     val startedAt: Instant?,
     val finishedAt: Instant?,
-)
+) {
+    val logPath: String get() = "jobs/${id.value}.log"
+}
 
 @Serializable
 data class CheckRequest(

@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -36,8 +37,13 @@ class JobDispatcher(
     )
 
     private val pendingByJob = ConcurrentHashMap<String, PendingDispatch>()
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var loopJob: Job? = null
     private var dispatcherScope: CoroutineScope? = null
+
+    fun wake() {
+        wakeSignal.trySend(Unit)
+    }
 
     suspend fun recoverOrphanedJobsOnStartup() {
         var recovered = 0
@@ -103,7 +109,7 @@ class JobDispatcher(
                 runCatching { dispatchCycle() }.onFailure {
                     logger.warning("Dispatch cycle error", it)
                 }
-                delay(1500)
+                withTimeoutOrNull(1500L) { wakeSignal.receive() }
             }
         }
     }
@@ -121,6 +127,7 @@ class JobDispatcher(
         if (queued.isEmpty()) return
 
         val projectById = projects.listAll().associateBy { it.id }
+        val provisionedNodesThisCycle = hashSetOf<WorkerNodeId>()
 
         for (job in queued) {
             val project = projectById[job.projectId] ?: continue
@@ -129,7 +136,12 @@ class JobDispatcher(
             if (worker == null) {
                 for (candidate in liveWorkers) {
                     val roleOk = if (forAcceptance) candidate.allowAcceptance else candidate.allowDiagnostic
-                    if (candidate.enabled && roleOk && project.runtimeEnvHash !in candidate.readyEnvs) {
+                    if (
+                        candidate.enabled &&
+                        roleOk &&
+                        project.runtimeEnvHash !in candidate.readyEnvs &&
+                        provisionedNodesThisCycle.add(candidate.record.id)
+                    ) {
                         runtimeProvisionManager.provisionMissingForNode(candidate.record.id)
                     }
                 }
@@ -164,7 +176,6 @@ class JobDispatcher(
                     allowSorryPaths = allowSorry,
                     runtimeEnvHash = project.runtimeEnvHash,
                     leanToolchain = project.leanToolchain,
-                    allowedAxioms = jobConfig.allowedAxioms,
                     forbiddenTokens = jobConfig.forbiddenTokens,
                     maxSeconds = maxSec,
                     manifest = job.manifestFiles,
@@ -237,6 +248,7 @@ class JobDispatcher(
             is WorkerFrame.WorkerRuntimeReady,
             is WorkerFrame.WorkerRuntimeFailed -> {
                 runtimeProvisionManager.handleWorkerRuntimeFrame(node, frame)
+                if (frame is WorkerFrame.WorkerRuntimeReady) wake()
             }
 
             is WorkerFrame.WorkerJobAccepted -> {
@@ -305,7 +317,6 @@ class JobDispatcher(
                                 WorkerFrame.CentralBlobsComplete(
                                     ts = Clock.System.now(),
                                     jobId = frame.jobId,
-                                    sentCount = sentCount,
                                 )
                             )
                             if (!sentComplete) {
@@ -343,11 +354,12 @@ class JobDispatcher(
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 jobs.requeue(JobId(frame.jobId), frame.reason)
                 snapshotService.notifyJobsChanged()
+                wake()
             }
 
             is WorkerFrame.WorkerJobProgress -> {
                 val chunk = if (frame.logChunk.length > 262_144) frame.logChunk.take(262_144) else frame.logChunk
-                val job = jobs.findById(JobId(frame.jobId)) ?: return
+                val job = jobs.findSummaryById(JobId(frame.jobId)) ?: return
                 if (job.state.isTerminal() || job.workerNodeId != node.id) return
                 jobService.appendLog(job.logPath, chunk)
                 val excerpt = jobService.readLogTail(job.logPath)
@@ -355,16 +367,18 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerJobResult -> {
-                val job = jobs.findById(JobId(frame.jobId))
+                val job = jobs.findSummaryById(JobId(frame.jobId))
                 if (pendingByJob[frame.jobId]?.nodeId == node.id) {
                     pendingByJob.remove(frame.jobId)
                 }
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 if (job == null || job.state.isTerminal() || job.workerNodeId != node.id) {
                     logger.warning("Rejected unauthorized/stale job result for ${frame.jobId} from ${node.nodeName}")
+                    wake()
                     return
                 }
                 jobService.handleWorkerResult(job.id, node, frame)
+                wake()
             }
 
             is WorkerFrame.WorkerCancelAck -> {
@@ -373,6 +387,7 @@ class JobDispatcher(
                 if (!ownsPending && !ownsInFlight) return
                 if (ownsPending) pendingByJob.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
+                wake()
             }
 
             else -> Unit

@@ -89,12 +89,12 @@ object CardGraphValidator {
         val cfg = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth)
         val pid = ProjectId(projectSlug)
         val project = ProjectRecord(
-            id = pid, slug = projectSlug, title = projectSlug, goal = "Goal",
-            overviewPath = "OVERVIEW.md", status = ProjectStatus.ACTIVE,
+            id = pid, title = projectSlug, goal = "Goal",
+            status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
             terminalCardId = CardId.of(pid, parentCode), headRevisionId = null, headRevisionSeq = 1L,
-            headLeanRevisionSeq = 1L, stateVersion = 1L, createdByUserId = null,
+            headLeanRevisionSeq = 1L, stateVersion = 1L,
             createdAt = now, updatedAt = now,
         )
         val parent = CardRecord(
@@ -102,10 +102,10 @@ object CardGraphValidator {
             title = "Parent", kind = CardKind.TERMINAL, groupCode = "ROOT",
             status = CardStatus.READY, priority = 100, scope = "", description = "",
             dependsOn = emptyList(), ownedPaths = listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
-            deliverables = listOf("src/Impl/Main.lean"), notesPaths = listOf("notes/$parentCode.tex"),
+            deliverables = listOf("src/Impl/Main.lean"),
             targetPath = "src/Targets/$parentCode.lean", targetCode = "example : True := trivial",
-            splitDepth = 0, createdBySplitId = null, createdBySessionId = null,
-            invalidStatementStreak = 0, approvedByUserId = null, approvedAt = null, rolledBackAt = null,
+            splitDepth = 0, createdBySplitId = null,
+            invalidStatementStreak = 0,
             reviewSummary = null, resultRevisionId = null, createdBy = null, createdAt = now, updatedAt = now,
         )
         return validateSplit(project, parent, listOf(parent), setOf("OVERVIEW.md"), req)
@@ -124,12 +124,12 @@ object CardGraphValidator {
         val cfg = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth)
         val pid = ProjectId(projectSlug)
         val project = ProjectRecord(
-            id = pid, slug = projectSlug, title = projectSlug, goal = "Goal",
-            overviewPath = "OVERVIEW.md", status = ProjectStatus.ACTIVE,
+            id = pid, title = projectSlug, goal = "Goal",
+            status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
             terminalCardId = null, headRevisionId = null, headRevisionSeq = 1L,
-            headLeanRevisionSeq = 1L, stateVersion = 1L, createdByUserId = null,
+            headLeanRevisionSeq = 1L, stateVersion = 1L,
             createdAt = now, updatedAt = now,
         )
         val parent = CardRecord(
@@ -139,11 +139,10 @@ object CardGraphValidator {
             dependsOn = emptyList(),
             ownedPaths = if (parentKind == CardKind.SPEC) listOf("src/Specs/Parent.lean", "notes/$parentCode.tex") else listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
             deliverables = if (parentKind == CardKind.SPEC) listOf("src/Specs/Parent.lean") else listOf("src/Impl/Main.lean"),
-            notesPaths = listOf("notes/$parentCode.tex"),
             targetPath = if (parentKind == CardKind.GENESIS) null else "src/Targets/$parentCode.lean",
             targetCode = if (parentKind == CardKind.GENESIS) null else "example : True := trivial",
-            splitDepth = 0, createdBySplitId = null, createdBySessionId = null,
-            invalidStatementStreak = 0, approvedByUserId = null, approvedAt = null, rolledBackAt = null,
+            splitDepth = 0, createdBySplitId = null,
+            invalidStatementStreak = 0,
             reviewSummary = null, resultRevisionId = null, createdBy = null, createdAt = now, updatedAt = now,
         )
         return validateSplit(project, parent, listOf(parent), existingMainlinePaths, req)
@@ -266,14 +265,7 @@ object CardGraphValidator {
         for (n in edges.keys) dfsCycle(n)
 
         // Single-sink verification: every new child C must have a directed path within (C -> dependents -> parentCard)
-        val reverseNewGraph = hashMapOf<String, MutableList<String>>()
-        for (child in normalizedChildren) {
-            for (dep in child.dependsOn) {
-                if (dep in newCodeSet) {
-                    reverseNewGraph.getOrPut(dep) { mutableListOf() }.add(child.code)
-                }
-            }
-        }
+        val newByCode = normalizedChildren.associateBy { it.code }
         val canReachParent = hashSetOf<String>()
         val queue = ArrayDeque<String>()
         for (dep in rewireDeps) {
@@ -281,14 +273,9 @@ object CardGraphValidator {
                 queue.addLast(dep)
             }
         }
-        // Wait: dependencies point child -> dep. Reverse edges dep -> dependent!
-        // A child feeds parent directly if child in rewireDeps, OR feeds another child that reaches parent.
-        // Wait: above `reverseNewGraph.getOrPut(dep).add(child.code)` maps dep -> dependent!
-        // So traversing FORWARD from a child following `reverseNewGraph` leads toward dependents (up toward parent)!
-        // Let's invert: start backwards from `rewireDeps ∩ newCodeSet` following `child.dependsOn ∩ newCodeSet`!
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
-            val curSpec = normalizedChildren.first { it.code == cur }
+            val curSpec = newByCode[cur] ?: continue
             for (d in curSpec.dependsOn) {
                 if (d in newCodeSet && canReachParent.add(d)) {
                     queue.addLast(d)

@@ -1,7 +1,0 @@
-ktor:
-  application:
-    modules:
-      - dev.voirilyn.voirilean.VoirileanKt.init
-    id: "Voirilean"
-
-version: ${version}

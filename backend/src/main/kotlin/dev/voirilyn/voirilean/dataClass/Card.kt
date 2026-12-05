@@ -47,6 +47,12 @@ enum class FeedbackKind {
     HUMAN_NOTE;
 }
 
+data class CardBrief(
+    val id: CardId,
+    val code: String,
+    val title: String,
+)
+
 data class CardRecord(
     val id: CardId,
     val projectId: ProjectId,
@@ -61,46 +67,35 @@ data class CardRecord(
     val dependsOn: List<String>,
     val ownedPaths: List<String>,
     val deliverables: List<String>,
-    val notesPaths: List<String>,
     val targetPath: String?,
     val targetCode: String?,
     val splitDepth: Int,
     val createdBySplitId: SplitId?,
-    val createdBySessionId: SessionId?,
     val invalidStatementStreak: Int,
-    val approvedByUserId: UserId?,
-    val approvedAt: Instant?,
-    val rolledBackAt: Instant?,
     val reviewSummary: String?,
     val resultRevisionId: RevisionId?,
     val createdBy: UserId?,
     val createdAt: Instant,
     val updatedAt: Instant,
-)
+) {
+    val notesPaths: List<String>
+        get() = if (kind == CardKind.GENESIS) emptyList() else listOf("notes/$code.tex")
+}
 
 data class CardSplitRecord(
     val id: SplitId,
     val projectId: ProjectId,
     val parentCardId: CardId,
-    val bySessionId: SessionId?,
-    val byUserId: UserId,
     val childCardIds: List<String>,
-    val specPaths: List<String>,
     val parentPrevDependsOn: List<String>,
-    val parentPrevStatus: CardStatus,
-    val splitTypecheckJobId: JobId?,
     val status: SplitStatus,
-    val rollbackReason: String?,
     val createdAt: Instant,
-    val appliedAt: Instant?,
-    val rolledBackAt: Instant?,
 )
 
 data class CardFeedbackRecord(
     val id: String,
     val projectId: ProjectId,
     val cardId: CardId,
-    val fromSessionId: SessionId?,
     val byUserId: UserId?,
     val splitId: SplitId?,
     val kind: FeedbackKind,

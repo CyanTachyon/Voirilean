@@ -5,10 +5,8 @@ import io.ktor.client.*
 import io.ktor.client.engine.cio.*
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.plugins.websocket.*
-import io.ktor.serialization.kotlinx.*
 import io.ktor.serialization.kotlinx.json.*
 import kotlinx.coroutines.Dispatchers
-import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import kotlin.time.Duration.Companion.seconds
 
 fun createWorkerHttpClient(): HttpClient = HttpClient(CIO) {
@@ -21,7 +19,6 @@ fun createWorkerHttpClient(): HttpClient = HttpClient(CIO) {
     }
     install(WebSockets) {
         pingInterval = 15.seconds
-        maxFrameSize = Long.MAX_VALUE
-        contentConverter = KotlinxWebsocketSerializationConverter(wsJson)
+        maxFrameSize = 8L * 1024 * 1024
     }
 }

@@ -28,6 +28,9 @@ class WorkerWsClient(
     @Volatile
     private var currentSession: DefaultClientWebSocketSession? = null
 
+    @Volatile
+    private var heartbeatIntervalSec: Long = workerConfig.heartbeatIntervalSeconds.coerceAtLeast(5)
+
     private val transport = object : WorkerTransport {
         override val isLocal: Boolean = false
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
@@ -73,7 +76,6 @@ class WorkerWsClient(
                 WorkerFrame.WorkerHello(
                     ts = Clock.System.now(),
                     protocolVersion = 1,
-                    machineId = systemSampler.machineId(),
                     nodeName = workerConfig.nodeName,
                     hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost"),
                     readyEnvs = toolchainManager.listReadyEnvs(),
@@ -95,7 +97,7 @@ class WorkerWsClient(
 
             val hbJob = launch {
                 while (isActive) {
-                    delay(workerConfig.heartbeatIntervalSeconds.coerceAtLeast(5) * 1000L)
+                    delay(heartbeatIntervalSec.coerceAtLeast(5) * 1000L)
                     sendControlFrame(engine.buildHeartbeat())
                 }
             }
@@ -104,12 +106,25 @@ class WorkerWsClient(
                 for (frame in incoming) {
                     when (frame) {
                         is Frame.Text -> {
-                            val msg = wsJson.decodeFromString(WorkerFrame.serializer(), frame.readText())
-                            engine.handleCentralFrame(scope, transport, msg)
+                            runCatching {
+                                val msg = wsJson.decodeFromString(WorkerFrame.serializer(), frame.readText())
+                                engine.handleCentralFrame(
+                                    scope = scope,
+                                    transport = transport,
+                                    frame = msg,
+                                    onHeartbeatInterval = { sec -> heartbeatIntervalSec = sec.coerceIn(5L, 300L) },
+                                )
+                            }.onFailure { err ->
+                                logger.warning("Failed decoding/handling control frame from central: ${err.message}")
+                            }
                         }
                         is Frame.Binary -> {
-                            val chunk = BlobBinaryCodec.decode(frame.data)
-                            blobCache.putChunk(chunk.sha256Bytes, chunk.totalSize, chunk.offset, chunk.payload)
+                            runCatching {
+                                val chunk = BlobBinaryCodec.decode(frame.data)
+                                blobCache.putChunk(chunk.sha256Bytes, chunk.totalSize, chunk.offset, chunk.payload)
+                            }.onFailure { err ->
+                                logger.warning("Failed decoding/storing binary blob chunk: ${err.message}")
+                            }
                         }
                         else -> Unit
                     }

@@ -44,7 +44,7 @@ class SourceStore : KoinComponent {
     companion object {
         /**
          * Returns true iff [path] is part of the Lean compilation tree sent to workers.
-         * Reference papers (`docs/`), `OVERVIEW.md`, `notes/`, and `project.toml` are strictly excluded
+         * Reference papers (`docs/`), `OVERVIEW.md`, and `notes/` are strictly excluded
          * so workers never download 32 MiB PDFs and doc edits never trigger Lean acceptance rebases.
          */
         fun isLeanBuildPath(path: String): Boolean =
@@ -58,7 +58,7 @@ class SourceStore : KoinComponent {
         fun filterLeanBuildFiles(files: Map<String, FileEntry>): Map<String, FileEntry> =
             files.filterKeys(::isLeanBuildPath).toSortedMap()
 
-        private fun stripTomlLineComment(line: String): String {
+        fun stripTomlLineComment(line: String): String {
             var inDouble = false
             var inSingle = false
             var escaped = false
@@ -248,7 +248,6 @@ class SourceStore : KoinComponent {
         if (!lakeManifestJson.isNullOrBlank()) {
             putText("lake-manifest.json", lakeManifestJson)
         }
-        putText("project.toml", LeanImportsGenerator.defaultProjectToml(projectId, title, effectiveToolchain))
         putText(
             "OVERVIEW.md",
             overviewMarkdown?.takeIf { it.isNotBlank() } ?: LeanImportsGenerator.defaultOverviewMarkdown(title, goal)
@@ -303,54 +302,60 @@ class SourceStore : KoinComponent {
         sessionId: SessionId? = null,
         authorUserId: UserId? = null,
         summary: String,
-    ): RevisionRecord = SqlDatabase.tx {
-        projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
-        val headRev = currentRevision(projectId)
-        val merged = headRev.files.toMutableMap()
-        val normDeleted = mutableListOf<String>()
-        for (del in deletedPaths) {
-            val norm = FileUtils.normalizeRelativePath(del)
-            if (merged.remove(norm) != null) {
-                normDeleted.add(norm)
-            }
-        }
-        val changed = mutableListOf<String>()
+    ): RevisionRecord {
+        // Persist content-addressed blobs to disk BEFORE acquiring the PostgreSQL project row lock.
+        val normalizedDeleted = deletedPaths.map { FileUtils.normalizeRelativePath(it) }
+        val preWrittenEntries = linkedMapOf<String, FileEntry>()
         for ((rawPath, text) in updatedTextFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            merged[norm] = putObjectBytes(text.toByteArray(Charsets.UTF_8))
-            changed.add(norm)
+            preWrittenEntries[norm] = putObjectBytes(text.toByteArray(Charsets.UTF_8))
         }
         for ((rawPath, bytes) in updatedBinaryFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            merged[norm] = putObjectBytes(bytes)
-            changed.add(norm)
+            preWrittenEntries[norm] = putObjectBytes(bytes)
         }
         for ((rawPath, entry) in copiedEntries) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            merged[norm] = entry
-            changed.add(norm)
+            preWrittenEntries[norm] = entry
         }
-        val allChanged = (changed + normDeleted).distinct().sorted()
-        val leanChanged = allChanged.any(::isLeanBuildPath)
-        if (regenerateImports && leanChanged) {
-            LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
+
+        return SqlDatabase.tx {
+            projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
+            val headRev = currentRevision(projectId)
+            val merged = headRev.files.toMutableMap()
+            val normDeleted = mutableListOf<String>()
+            for (norm in normalizedDeleted) {
+                if (merged.remove(norm) != null) {
+                    normDeleted.add(norm)
+                }
+            }
+            val changed = mutableListOf<String>()
+            for ((norm, entry) in preWrittenEntries) {
+                merged[norm] = entry
+                changed.add(norm)
+            }
+            val allChanged = (changed + normDeleted).distinct().sorted()
+            val leanChanged = allChanged.any(::isLeanBuildPath)
+            if (regenerateImports && leanChanged) {
+                LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
+            }
+            val revId = RevisionId.random()
+            val record = revisions.insertRevision(
+                id = revId,
+                projectId = projectId,
+                parentId = headRev.id,
+                cardId = cardId,
+                sessionId = sessionId,
+                jobId = null,
+                authorUserId = authorUserId,
+                leanChanged = leanChanged,
+                files = merged,
+                changedPaths = allChanged,
+                summary = summary,
+            )
+            projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = leanChanged)
+            record
         }
-        val revId = RevisionId.random()
-        val record = revisions.insertRevision(
-            id = revId,
-            projectId = projectId,
-            parentId = headRev.id,
-            cardId = cardId,
-            sessionId = sessionId,
-            jobId = null,
-            authorUserId = authorUserId,
-            leanChanged = leanChanged,
-            files = merged,
-            changedPaths = allChanged,
-            summary = summary,
-        )
-        projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = leanChanged)
-        record
     }
 
     /**

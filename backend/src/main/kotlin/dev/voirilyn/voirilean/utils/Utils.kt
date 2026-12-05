@@ -1,7 +1,5 @@
 package dev.voirilyn.voirilean.utils
 
-import com.charleskorn.kaml.*
-import kotlinx.serialization.json.*
 import org.koin.mp.KoinPlatformTools
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
@@ -43,24 +41,4 @@ open class LinePrintStream(private val line: (String) -> Unit) : PrintStream(Lin
     override fun println(x: Double) = println(x as Any?)
     override fun println(x: CharArray) = println(x.joinToString("") as Any?)
     override fun println(x: String?) = println(x as Any?)
-}
-
-fun YamlNode.toJsonElement(): JsonElement = when (this) {
-    is YamlMap -> {
-        val map = mutableMapOf<String, JsonElement>()
-        for ((key, value) in this.entries) {
-            val keyStr = key.toJsonElement().jsonPrimitive.content
-            map[keyStr] = value.toJsonElement()
-        }
-        JsonObject(map)
-    }
-    is YamlList -> JsonArray(this.items.map { it.toJsonElement() })
-    is YamlNull -> JsonNull
-    is YamlScalar -> {
-        runCatching { return JsonPrimitive(this.toBoolean()) }
-        runCatching { return JsonPrimitive(this.toLong()) }
-        runCatching { return JsonPrimitive(this.toDouble()) }
-        JsonPrimitive(this.content)
-    }
-    is YamlTaggedNode -> this.innerNode.toJsonElement()
 }

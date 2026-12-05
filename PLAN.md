@@ -120,7 +120,7 @@ frontend/dist/
 | **包名与坐标** | `cn.org.subit` / `moe.tachyon.quiz` | **统一改为 `dev.voirilyn.voirilean`**（企划要求） |
 | **API 文档** | `ktor-swagger-ui` + `schema-kenerator` + `plugin/ApiDocs.kt` | **完全移除 Swagger/OpenAPI 相关依赖、插件、配置与路由 DSL**，使用原生 Ktor `Routing`（企划要求） |
 | **技术栈版本** | Kotlin `2.3.10`、Ktor `3.4.0`、JDK `17`、Exposed `0.61.0`、HikariCP `5.1.0`、PostgreSQL `42.7.8`、Koin `3.5.6`、`kaml 0.80.0`、`bcrypt 0.10.2`、Logback `1.5.13`、JLine `3.30.3`、Jansi `2.4.1`、`BluestarAPI-kotlin 4.3.7` | 完全沿用；移除邮件/腾讯 COS/PDFBox/Selenium/POI/MCP 等无关依赖，新增 `ktor-client-websockets` 与 `ktor-server-compression-jvm` |
-| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件配置收敛**：中央模式仅读写单个 `central.yaml`（由 `ConfigLoader.initCentral` + `encodeKtorSubset()` 提取 Ktor/DB/JWT 子集与 `application.yaml` 合并），从属模式仅读写单个 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载 |
+| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件直读启动**：中央模式直接由 `ConfigLoader.initCentral` 解析 `central.yaml` 并以 Ktor `embeddedServer(Netty, serverConfig { ... })` 启动（彻底移除 `application.yaml`、`EngineMain`、`/tmp/voirilean-resConfig*.yaml` 临时文件与三重 YAML 序列化）；从属模式仅读写 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载 |
 | **数据库访问** | `SqlDao<T : Table>` 基类 + `newSuspendedTransaction(Dispatchers.IO, database)` + `SqlDatabase` 自动 Koin 注册与 `SchemaUtils.createMissingTablesAndColumns` + `WrapColumnType` + `Query.asSlice(begin, count)` | 升级为 `TRANSACTION_READ_COMMITTED` 与可组合多 DAO 事务 `SqlDatabase.tx { ... }`（自动复用活跃 `TransactionManager.currentOrNull()`）；所有主键/外键封装为 `@JvmInline value class`（`UserId`、`CardId`、`SessionId`、`JobId` 等） |
 | **统一响应格式** | `HttpStatus(code, message, subStatus)` + `Response<T>(code, subStatus, message, data)` + `finishCall(...)` 抛 `CallFinish` 由 `StatusPages` 捕获写出 | 所有 JSON HTTP 接口（`/api/**`、`/work/**`）统一使用 `camelCase` 字段与 `Response<T>`；分页接口统一使用 `Slice<T>(totalSize, begin, count, list)` |
 | **认证与密码** | `JwtAuth`（HMAC512 + BCrypt 2B cost=12 + `lastPasswordChange` 失效校验）+ `plugin/Authentication.kt` | 保留 JWT Bearer（面板 `/api/**`），新增 `auth-agent`（`X-User-UUID` 请求头，用于 `/work/**`） |
@@ -167,8 +167,8 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `ktor` / `serverHost` / `jwt` / `database` | `KtorSubsetConfig`（由 `ConfigLoader.encodeKtorSubset()` 注入 Ktor） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警）、`database.sql.{url, user, password, driver, lazyInit, poolSize}` |
-| `system` | `SystemConfig` | `projectName: "Voirilean"`、`frontendDir: "../frontend/dist"`、`workspaceTemplateDir: null`、`minAgentProtocol: 1`、`publicBaseUrl: "http://127.0.0.1:8080"`、`defaultMaxChildrenPerSplit: 32`、`defaultMaxSplitDepth: 10`、`defaultInvalidStatementThreshold: 3`、`defaultDeduplicateInvalidBySameUser: false`、`defaultRequireTerminalApproval: true`、`defaultAutoRollbackGenesis: false`、`defaultRequireCardNotes: true` |
+| `ktor` / `serverHost` / `jwt` / `database` | `CentralYamlConfig`（直接由 `Voirilean.kt`、`CORS.kt`、`JwtAuth.kt`、`SqlDatabase.kt` 读取，无 `/tmp` 临时配置） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警；缓存线程安全 `JWTVerifier`）、`database.sql.{url, user, password, driver, lazyInit, poolSize}` |
+| `system` | `SystemConfig` | `projectName: "Voirilean"`、`frontendDir: "../frontend/dist"`、`workspaceTemplateDir: null`、`minAgentProtocol: 1`、`publicBaseUrl: "http://127.0.0.1:8080"`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
 | `auth` | `AuthConfig` | `inviteCodeEnabled: true`、`inviteCode: "CHANGE_ME_INVITE"`、`inviteCodes: []`、`tokenValidityDays: 30`、`publicDashboardRead: true`、`allowSelfRegister: true` |
 | `sessions` | `SessionConfig` | `inactivityTimeoutSeconds: 7200`、`sweepIntervalSeconds: 30`、`maxActiveSessionsGlobal: 32`、`maxActiveSessionsPerUser: 4`、`allowConcurrentJobsPerSession: false` |
 | `jobs` | `JobConfig` | `diagnosticTimeoutSeconds: 3600`、`splitTypecheckTimeoutSeconds: 600`、`acceptanceTimeoutSeconds: 7200`、`maxRebaseAttempts: 3`、`maxDiagnosticRetries: 2`、`workerHeartbeatTimeoutSeconds: 45`、`blobChunkBytes: 262144`、`allowedAxioms: ["propext", "Classical.choice", "Quot.sound"]`、`forbiddenTokens: ["sorry", "admit", "axiom", "native_decide", "implemented_by", "unsafe"]` |
@@ -203,7 +203,6 @@ central/data/
 
 # 逻辑多项目固定布局（存储于 revisions.manifest_json + objects/，Worker 仅物化 Lean 编译必需子集）
 <virtual-project-tree>/
-├── project.toml                            # [受保护] 项目元数据与策略参数
 ├── OVERVIEW.md                             # [受保护] 项目总纲 Markdown（直连“全项目计划”，修改不触发 Lean 重验）
 ├── docs/                                   # [受保护] 参考 PDF 与辅助文档（绝不随作业下发至 Worker）
 ├── notes/<CardCode>.tex                    # [卡所有区] 每张卡独立 LaTeX 数学笔记
@@ -258,7 +257,6 @@ backend/
 └── src/
     ├── main/
     │   ├── resources/
-    │   │   ├── application.yaml                # Ktor 应用模块与 ${version} 占位
     │   │   ├── logback.xml                     # 将 SLF4J/Logback 桥接到 VoirileanLogger
     │   │   ├── logo/
     │   │   │   └── Voirilean.logo.txt          # 启动 ASCII Banner
@@ -285,12 +283,12 @@ backend/
     │   │           ├── vl.sh                   # Linux / macOS 快捷脚本（0755）
     │   │           └── vl.ps1                  # Windows PowerShell 快捷脚本
     │   └── kotlin/dev/voirilyn/voirilean/
-    │       ├── Voirilean.kt                    # main() 命令行解析、双模式分发、Application.init()
-    │       ├── Loader.kt                       # Jar 资源读取与 YAML 合并工具
-    │       ├── JwtAuth.kt                      # JWT HS512 签发/校验 + BCrypt 2B 密码哈希
+    │       ├── Voirilean.kt                    # main() 命令行解析、双模式分发、embeddedServer(Netty) + Application.init()
+    │       ├── Loader.kt                       # Jar 资源读取工具
+    │       ├── JwtAuth.kt                      # JWT HS512 签发/缓存 JWTVerifier + BCrypt 2B 密码哈希
     │       │
     │       ├── config/
-    │       │   ├── Config.kt                   # CentralYamlConfig / WorkerYamlConfig / KtorSubsetConfig 单文件配置加载与热重载
+    │       │   ├── Config.kt                   # CentralYamlConfig / WorkerYamlConfig 单文件配置加载与热重载
     │       │   ├── LoggerConfig.kt             # logger 节
     │       │   ├── SystemConfig.kt             # system 节（中央）
     │       │   ├── AuthConfig.kt               # auth 节（中央：邀请码、JWT 有效期、公开读开关）
@@ -330,12 +328,11 @@ backend/
     │       │   ├── CORS.kt                     # 跨域配置
     │       │   ├── Compression.kt              # Gzip/Deflate 压缩（加速快照与静态资源）
     │       │   ├── ContentNegotiation.kt       # contentNegotiationJson / dataJson / showJson
-    │       │   ├── DoubleReceive.kt            # 允许多次读取请求体
     │       │   ├── Koin.kt                     # 中央与从属各自对应的 Koin 依赖注入模块
     │       │   ├── RateLimit.kt                # 登录/注册/提交检查/写文件限流规则
     │       │   ├── SSE.kt                      # Server-Sent Events 支持
     │       │   ├── StatusPages.kt              # CallFinish、异常兜底与标准错误状态码映射
-    │       │   └── WebSockets.kt               # Ktor Server WebSockets（心跳、帧上限、JSON 转换器）
+    │       │   └── WebSockets.kt               # Ktor Server WebSockets（心跳、8 MiB 帧上限）
     │       │
     │       ├── dataClass/
     │       │   ├── Ids.kt                      # UserId、ProjectId、CardId、SplitId、SessionId、JobId、WorkerNodeId、RevisionId
@@ -436,7 +433,7 @@ backend/
 
 ### 4.2 关键包职责补充说明
 
-- **`dev.voirilyn.voirilean` 根包**：与 `SubQuiz` 同构。`Voirilean.kt` 解析命令行并分流：`center` 通过 `ConfigLoader.initCentral` 加载单文件 `central.yaml` 并把 `encodeKtorSubset()` 与 `application.yaml` 合并后启动 Netty `EngineMain` -> `Application.init()`；`worker` 通过 `ConfigLoader.initWorker` 加载 `worker.yaml` 直接启动 `WorkerRuntime.run()`（不加载 `SqlDatabase`、不监听 HTTP 端口）。
+- **`dev.voirilyn.voirilean` 根包**：`Voirilean.kt` 解析命令行并分流：`center` 通过 `ConfigLoader.initCentral` 直接加载单文件 `central.yaml`，以 `embeddedServer(Netty, serverConfig { ... })` 启动 `Application.init()`（无 `application.yaml` 与 `/tmp` 临时配置）；`worker` 通过 `ConfigLoader.initWorker` 加载 `worker.yaml` 直接启动 `WorkerRuntime.run()`（不加载 `SqlDatabase`、不监听 HTTP 端口）。停机与 `-migrate`/`-bootstrapAdmin` 退出时自动调用 `SqlDatabase.close()` 回收 HikariCP 连接池。
 - **`config/`**：通过 `ConfigLoader` 读写单一 `central.yaml` 或 `worker.yaml`，修改后可在控制台执行 `config reload` 热生效，无需重启。
 - **`source/` 与 `jobs/`（零进程内并发锁，全 PostgreSQL 事务串行化）**：
   - 所有跨表状态转换与主线发布均在 `SqlDatabase.tx { ... }` 内使用 `projects.lockForUpdate(projectId)`（以及创建会话时的 `projects.lockGlobalClaim()` 咨询锁 `pg_advisory_xact_lock`）保证 ACID 串行一致性；耗时的 Lean 编译与公理审计完全在事务外由 `WorkerEngine` 异步执行。
@@ -480,11 +477,9 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `id` | `VARCHAR(64)` | `PRIMARY KEY` | 项目唯一标识符（同 `slug`，对应 `ProjectId`） |
-| `slug` | `VARCHAR(64)` | `NOT NULL UNIQUE` | 项目路径 slug（正则 `[a-z0-9][a-z0-9_-]{0,62}`） |
+| `id` | `VARCHAR(64)` | `PRIMARY KEY` | 项目唯一标识符（正则 `[a-z0-9][a-z0-9_-]{1,47}`；DTO 中 `slug` 计算等于 `id`，`overviewPath` 固定 `"OVERVIEW.md"`） |
 | `title` | `VARCHAR(256)` | `NOT NULL` | 项目标题 |
 | `goal` | `TEXT` | `NOT NULL` | 项目总目标描述 |
-| `overview_path` | `VARCHAR(256)` | `NOT NULL DEFAULT 'OVERVIEW.md'` | 项目总纲相对路径 |
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'ACTIVE'` | `ACTIVE` / `COMPLETED` / `ARCHIVED` |
 | `lean_toolchain` | `VARCHAR(128)` | `NOT NULL` | 项目固定 `lean-toolchain` 内容（如 `leanprover/lean4:v4.16.0`） |
 | `runtime_env_hash` | `CHAR(64)` | `NOT NULL` | 该项目依赖与工具链环境规范 SHA-256 |
@@ -495,7 +490,6 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `head_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 当前主线修订序号 |
 | `head_lean_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 最近一次修改 Lean 编译集文件的修订序号（文档编辑不递增，避免无谓触发验收重验） |
 | `state_version` | `BIGINT` | `NOT NULL DEFAULT 1` | 项目可见状态单调版本号（供 `/api/snapshot` ETag 前置 304 短路） |
-| `created_by_user_id` | `INTEGER` | `NULL REFERENCES users(id)` | 创建管理员 |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新时间 |
 
@@ -503,8 +497,8 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `id` | `VARCHAR(128)` | `PRIMARY KEY` | 复合主键 `<projectId>:<code >`（对应 `CardId`） |
-| `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
+| `id` | `VARCHAR(128)` | `PRIMARY KEY` | 复合主键 `<projectId>:<code>`（对应 `CardId`） |
+| `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID（由 `ux_cards_project_code` 最左前缀索引覆盖） |
 | `code` | `VARCHAR(64)` | `NOT NULL` | 项目内卡片代号（`GENESIS`、`TERMINAL`、`C01` 等），唯一索引 `(project_id, code)` |
 | `title` | `VARCHAR(256)` | `NOT NULL` | 任务标题 |
 | `kind` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PROOF'` | `GENESIS` / `TERMINAL` / `SPEC` / `PROOF` / `MATH` / `DESIGN` / `MAINTENANCE` |
@@ -516,23 +510,18 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `depends_on` | `JSONB` | `NOT NULL DEFAULT '[]'` | 前置依赖卡片代号列表 `List<String>` |
 | `owned_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 允许修改的源码/笔记相对路径列表（`src/Impl/...`、`notes/<Code>.tex`） |
 | `deliverables` | `JSONB` | `NOT NULL DEFAULT '[]'` | 验收必须存在的实质交付路径列表 `List<String>` |
-| `notes_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 关联 LaTeX 数学笔记路径 `List<String>` |
 | `target_path` | `VARCHAR(256)` | `NULL` | 锁定目标契约文件路径（`src/Targets/<Code>.lean`，`GENESIS` 为 `NULL`） |
-| `target_code` | `TEXT` | `NULL` | 锁定目标 Lean 源码文本（验收与虚拟工作区直接从 DB 权威注入，无需冗余 `target_sha256`） |
+| `target_code` | `TEXT` | `NULL` | 锁定目标 Lean 源码文本（验收与虚拟工作区直接从 DB 权威注入）；DTO `notesPaths` 动态派生自 `kind`/`code` |
 | `split_depth` | `INTEGER` | `NOT NULL DEFAULT 0` | 拆卡层级深度（由 `card.splitDepth <= project.maxSplitDepth` 约束） |
 | `created_by_split_id` | `UUID` | `NULL` | 若由拆卡产生，记录对应的 `card_splits.id` |
-| `created_by_session_id` | `UUID` | `NULL` | 创建该卡的会话 ID |
 | `invalid_statement_streak` | `INTEGER` | `NOT NULL DEFAULT 0` | 连续报告 `INVALID_STATEMENT`（「命题错误」）次数（验收通过或成功 `split` 时清零） |
-| `approved_by_user_id` | `INTEGER` | `NULL REFERENCES users(id)` | 批准 `TERMINAL` 卡的用户 |
-| `approved_at` | `TIMESTAMPTZ` | `NULL` | 审批时间 |
-| `rolled_back_at` | `TIMESTAMPTZ` | `NULL` | 被自动/手动回滚时间 |
 | `review_summary` | `TEXT` | `NULL` | 最近一次通过验收的范围审查摘要 |
 | `result_revision_id` | `UUID` | `NULL` | 集成发布的主线版本 UUID |
 | `created_by` | `INTEGER` | `NULL REFERENCES users(id)` | 创建者 |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新时间 |
 
-索引：`ux_cards_project_code (project_id, code)`、`idx_cards_project (project_id)`、`idx_cards_status (status)`。
+索引：`ux_cards_project_code (project_id, code)`、`idx_cards_status (status)`。
 
 > **状态计算约定**：`GENESIS` 提交 `TERMINAL` 后先进入 `PENDING_APPROVAL`（若 `requireTerminalApproval=true`）；前置依赖有未完成卡时呈现 `BLOCKED`；前置依赖全部完成且无活跃会话占用时为 `READY`；存在活跃会话（`ACTIVE`/`REVIEW`/`VALIDATION_FAILED`）时为 `ACTIVE`；`TERMINAL` 卡片进入 `COMPLETED` 时自动标记所属 `projects.status = COMPLETED`；被回滚的分支卡置为 `ROLLED_BACK`。
 
@@ -543,30 +532,21 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `id` | `UUID` | `PRIMARY KEY` | 拆卡记录 UUID，对应 `SplitId` |
 | `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
 | `parent_card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 被拆分的父卡（也是该次拆卡子图的唯一汇点） |
-| `by_session_id` | `UUID` | `NULL` | 执行本次拆卡的会话 ID |
-| `by_user_id` | `INTEGER` | `NOT NULL REFERENCES users(id)` | 拆卡发起人 |
 | `child_card_ids` | `JSONB` | `NOT NULL DEFAULT '[]'` | 本次生成的新前置子卡 ID 列表 |
-| `spec_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 本次一并发布的 `src/Specs/**` 共享定义文件路径列表 |
 | `parent_prev_depends_on` | `JSONB` | `NOT NULL DEFAULT '[]'` | 拆卡前父卡原有 `depends_on` 快照（供精确回滚） |
-| `parent_prev_status` | `VARCHAR(24)` | `NOT NULL` | 拆卡前父卡状态 |
-| `split_typecheck_job_id` | `UUID` | `NULL` | 关联的 `SPLIT_TYPECHECK` 诊断作业 ID |
-| `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PENDING_TYPECHECK'` | `PENDING_TYPECHECK` / `APPLIED` / `TYPECHECK_FAILED` / `ROLLED_BACK` |
-| `rollback_reason` | `TEXT` | `NULL` | 回滚原因 |
+| `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PENDING_TYPECHECK'` | `PENDING_TYPECHECK` / `APPLIED` / `FAILED` / `ROLLED_BACK` |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
-| `applied_at` | `TIMESTAMPTZ` | `NULL` | 预检通过正式应用时间 |
-| `rolled_back_at` | `TIMESTAMPTZ` | `NULL` | 触发回滚时间 |
 
 #### 5) `card_feedbacks` — 卡片放弃原因、命题错误与回滚历史表
 
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `id` | `VARCHAR(64)` | `PRIMARY KEY` | 反馈记录 ID |
+| `id` | `UUID` | `PRIMARY KEY` | 反馈记录原生 UUID |
 | `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
 | `card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 关联任务卡 |
-| `from_session_id` | `UUID` | `NULL` | 来源会话 ID |
 | `by_user_id` | `INTEGER` | `NULL REFERENCES users(id)` | 提交用户 |
 | `split_id` | `UUID` | `NULL` | 若因某次拆卡回滚产生，关联 `card_splits.id` |
-| `kind` | `VARCHAR(32)` | `NOT NULL` | `GIVEUP` / `INVALID_STATEMENT` / `VALIDATION_FAILED` / `SPLIT_ROLLBACK` / `TERMINAL_REJECTED` |
+| `kind` | `VARCHAR(32)` | `NOT NULL` | `GIVE_UP` / `INVALID_STATEMENT` / `ROLLBACK_NOTICE` / `HUMAN_NOTE` |
 | `reason` | `VARCHAR(64)` | `NULL` | 枚举分类或简短原因（`INVALID_STATEMENT` / `TOO_HARD` / `NEED_SPLIT` 等） |
 | `message` | `TEXT` | `NOT NULL` | 详细说明与强制提交的命题错误证据 |
 | `resolved_by_rollback` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否已被拆卡回滚消化处理 |
@@ -585,17 +565,15 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `published_revision_id` | `UUID` | `NULL` | 正式验收或拆卡/终极提交发布后的版本 UUID |
 | `last_activity_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 最后活动时间（任意 `/work/session/{id}/**` 调用自动刷新） |
 | `expires_at` | `TIMESTAMPTZ` | `NOT NULL` | 超时截止时间（`last_activity_at + inactivityTimeoutSeconds`） |
-| `failure_reason` | `TEXT` | `NULL` | 最近一次失败/超时原因 |
-| `give_up_reason` | `VARCHAR(32)` | `NULL` | 结构化放弃原因：`TOO_HARD` / `NEED_SPLIT` / `INVALID_STATEMENT` / `OTHER` |
-| `give_up_detail` | `TEXT` | `NULL` | 放弃说明文字 |
-| `give_up_evidence` | `TEXT` | `NULL` | `INVALID_STATEMENT` 强制填写的反例或缺失前提证据（≥20 字符） |
+| `failure_reason` | `TEXT` | `NULL` | 最近一次失败/超时/放弃原因（结构化放弃与命题错误证据统一存于 `card_feedbacks`） |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新时间 |
 | `finished_at` | `TIMESTAMPTZ` | `NULL` | 进入终态时间 |
 
 约束与索引：
-- **部分唯一索引**（PostgreSQL `CREATE UNIQUE INDEX`）：`ux_sessions_active_card ON sessions (card_id) WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED')` —— 在数据库层兜底保证同一张任务卡同一时刻最多只有一个活跃会话！
-- `idx_sessions_user_state (user_id, state)`、`idx_sessions_expires (expires_at)`、`idx_sessions_project (project_id)`。
+- **部分唯一索引**：`ux_sessions_active_card ON sessions (card_id) WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED')` —— 数据库层兜底保证同一张任务卡同一时刻最多只有一个活跃会话。
+- **部分过期扫描索引**：`ix_sessions_expiring ON sessions (expires_at) WHERE state IN ('ACTIVE', 'VALIDATION_FAILED')`。
+- 其余常规索引：`project_id`、`card_id`、`user_id`、`state`。
 
 #### 7) `session_files` — 会话虚拟叠加文件表（零磁盘工作区）
 
@@ -625,11 +603,10 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `worker_node_id` | `UUID` | `NULL REFERENCES worker_nodes(id)` | 分配到的执行节点（验收须满足 `allow_acceptance = TRUE`） |
 | `slot_index` | `INTEGER` | `NULL` | 占用的槽位编号（从 0 起） |
 | `target_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 需要编译检查的目标文件路径列表 `List<String>` |
-| `base_revision_id` | `UUID` | `NULL` | 验收时的会话基线版本 |
 | `target_mainline_revision_id` | `UUID` | `NULL` | 验收叠加目标主线版本 |
 | `published_revision_id` | `UUID` | `NULL` | 发布成功后生成的新主线版本 UUID |
-| `manifest_json` | `JSONB` | `NOT NULL DEFAULT '{}'` | 仅含 Lean 编译集的作业清单 `Map<String, FileEntry>`（驻留 DB，零磁盘 manifest） |
-| `payload_json` | `TEXT` | `NULL` | `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` 暂存请求体（零磁盘 payload JSON） |
+| `manifest_json` | `JSONB` | `NOT NULL DEFAULT '{}'` | 仅含 Lean 编译集的作业清单 `Map<String, FileEntry>`（进入终态时在 `markFinished` 自动清空，防止 JSONB 膨胀） |
+| `payload_json` | `TEXT` | `NULL` | `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` 暂存请求体（终态自动清空） |
 | `changed_files` | `JSONB` | `NOT NULL DEFAULT '[]'` | 本次验收变更路径列表 |
 | `review_text` | `TEXT` | `NULL` | 正式验收提交的数学/范围审查文本 |
 | `audit_passed` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 独立公理审计是否通过 |
@@ -639,10 +616,11 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `rebase_attempt` | `INTEGER` | `NOT NULL DEFAULT 0` | 验收期间因主线 Lean 代码推进触发的自动重验次数 |
 | `exit_code` | `INTEGER` | `NULL` | 进程退出码 |
 | `failure_reason` | `TEXT` | `NULL` | 失败或资源错误说明 |
-| `log_path` | `VARCHAR(512)` | `NOT NULL` | 流式日志路径（`jobs/<jobId>.log`） |
-| `log_excerpt` | `TEXT` | `NOT NULL DEFAULT ''` | 最近 4 KiB 日志尾部摘要 |
+| `log_excerpt` | `TEXT` | `NOT NULL DEFAULT ''` | 最近 4 KiB 日志尾部摘要（日志路径固定为 `jobs/<jobId>.log`） |
 | `duration_ms` / `prepare_ms` / `build_ms` / `audit_ms` | `BIGINT` | `NULL` | 实测总耗时与三阶段耗时（供 `/api/queue-metrics` SQL 聚合） |
 | `created_at` / `started_at` / `finished_at` | `TIMESTAMPTZ` | `created_at NOT NULL` | 入队、开始、结束时间 |
+
+部分热路径索引与轻量投影：`ix_jobs_queued_order ON jobs (priority DESC, created_at ASC) WHERE state = 'QUEUED'`、`ix_jobs_active_session ON jobs (session_id) WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')`；运营/监控/日志/队列接口统一通过轻量 `JobSummary` 投影查询，避免反序列化 `manifest_json`/`payload_json`/`review_text`。
 
 #### 9) `worker_nodes` — 计算节点表（含系统内置中央节点与从属节点）
 
@@ -685,6 +663,8 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed �
 | `changed_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 相对父版本的新增/修改/删除路径 |
 | `summary` | `TEXT` | `NOT NULL DEFAULT ''` | 发布摘要 |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 发布时间 |
+
+索引：`ix_revisions_project_seq ON revisions (project_id, seq DESC)`；`Revisions.listAllReferencedBlobs()` 使用原生 PostgreSQL `jsonb_each(manifest_json)` 执行全库 Blob 引用去重扫描，`worker_nodes` 使用 `ux_worker_builtin_central` 部分唯一索引保证唯一内置节点。
 
 ### 5.3 核心状态机
 
@@ -1438,7 +1418,7 @@ stateDiagram-v2
 
 ### 7.1 分项目内容寻址对象库、PG 虚拟叠加工作区与 Lean-Only 验收发布
 
-1. **项目初始化（`SourceStore.initializeProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`project.toml`、`lean-toolchain`、`lakefile.toml`（固定 5 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`）及 `Test`（`srcDir="test"`））、`lake-manifest.json`、`docs/`、`src/Specs/Basic.lean`、`src/Main.lean`、`test/Test.lean`、`test/Test/AxiomAudit.lean`。全部文件内容按单文件 SHA-256 去重写入全局共享 `dataDir/objects/<ab>/<sha256>`，并在 PostgreSQL `revisions.manifest_json` 写入 `Revision #1` 与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
+1. **项目初始化（`SourceStore.initializeProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`lean-toolchain`、`lakefile.toml`（固定 5 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`）及 `Test`（`srcDir="test"`））、`lake-manifest.json`、`docs/`、`src/Specs/Basic.lean`、`src/Main.lean`、`test/Test.lean`、`test/Test/AxiomAudit.lean`。全部文件内容按单文件 SHA-256 去重写入全局共享 `dataDir/objects/<ab>/<sha256>`，并在 PostgreSQL `revisions.manifest_json` 写入 `Revision #1` 与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
 2. **虚拟叠加工作区与写入边界（`WorkspaceManager` + `session_files`）**：
    - 创建会话时在 PG 事务（`Projects.selectForUpdate`）内完成唯一认领与路径互斥校验，随后仅在 `session_files` 表写入缺失的 `src/Impl/...`、`src/Specs/...` 与 `notes/<Code>.tex` 占位模板对象指针，**零全量文件拷贝**。
    - 读写/列目录/替换/删除全部基于「`baseRevision` 的 `manifest_json` + `session_files` 叠加层」实时合成；写入内容先落盘全局不可变对象库 `dataDir/objects/<ab>/<sha256>`（原子落盘去重），再 upsert `session_files` 行；`SessionLifecycleService` 在完成/放弃/超时/回滚时只需删除对应 `session_files` 行，彻底消除磁盘空间泄露与符号链接逃逸风险。

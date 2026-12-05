@@ -22,7 +22,7 @@ fun Route.monitorRoutes() = authenticate("auth-jwt", optional = true) {
         call.requireDashboardRead()
         val viewer = call.getLoginUser()
         val range = call.request.queryParameters["range"] ?: "1h"
-        val workload = operationsService.getMonitorWorkload()
+        val workload = operationsService.getMonitorWorkload(includePrivateUserInfo = viewer != null)
         val snap = telemetryStore.buildMonitorSnapshot(range, workerNodes, workerRegistry, workload, viewer)
         finishCall(HttpStatus.OK, snap)
     }

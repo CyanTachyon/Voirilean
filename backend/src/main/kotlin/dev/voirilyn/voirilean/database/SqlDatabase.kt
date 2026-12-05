@@ -2,11 +2,11 @@ package dev.voirilyn.voirilean.database
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.utils.Power.shutdown
 import io.ktor.server.application.*
-import io.ktor.server.config.*
 import kotlinx.coroutines.Dispatchers
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.transactions.TransactionManager
@@ -61,6 +61,12 @@ object SqlDatabase : KoinComponent {
     private val logger = VoirileanLogger.getLogger()
     private val drivers: List<Driver> = listOf(Driver())
 
+    @Volatile
+    private var dataSource: HikariDataSource? = null
+
+    @Volatile
+    private var cachedDb: Database? = null
+
     /**
      * Runs [block] inside a single PostgreSQL transaction shared across all DAO calls.
      * Reuses an enclosing active transaction if already inside one.
@@ -70,10 +76,16 @@ object SqlDatabase : KoinComponent {
         if (current != null && !current.connection.isClosed) {
             return current.block()
         }
-        val db: Database by inject()
+        val db = cachedDb ?: getKoin().get<Database>().also { cachedDb = it }
         return newSuspendedTransaction(Dispatchers.IO, db) {
             block()
         }
+    }
+
+    fun close() {
+        runCatching { dataSource?.close() }
+        dataSource = null
+        cachedDb = null
     }
 
     val databases: List<KClass<out SqlDao<*>>> = listOf(
@@ -108,37 +120,29 @@ object SqlDatabase : KoinComponent {
     })
 
     fun Application.init() {
-        val cfg = environment.config
-        val url = cfg.propertyOrNull("database.sql.url")?.getString()
-        val driver0 = cfg.propertyOrNull("database.sql.driver")?.getString()
-        val user = cfg.propertyOrNull("database.sql.user")?.getString()
-        val password = cfg.propertyOrNull("database.sql.password")?.getString()
-        val lazyInit = cfg.propertyOrNull("database.sql.lazyInit")?.getString()?.toBoolean() ?: false
-        val poolSize = cfg.propertyOrNull("database.sql.poolSize")?.getString()?.toIntOrNull() ?: 10
-
-        if (url == null) {
-            logger.severe("Database configuration database.sql.url not found.")
-            shutdown(1, "Database configuration not found.")
-        }
-
-        val driver = resolveDriver(url, driver0)
-        initWithParams(url, driver, user, password, poolSize, lazyInit, getKoin())
+        initFromConfig(getKoin())
     }
 
-    fun initStandalone(yamlText: String, koin: Koin) {
-        val node = com.charleskorn.kaml.Yaml.default.parseToYamlNode(yamlText)
-        val sql = (node as? com.charleskorn.kaml.YamlMap)
-            ?.get<com.charleskorn.kaml.YamlMap>("database")
-            ?.get<com.charleskorn.kaml.YamlMap>("sql")
-            ?: error("Missing database.sql in config")
-        fun str(key: String) = (sql.get<com.charleskorn.kaml.YamlNode>(key) as? com.charleskorn.kaml.YamlScalar)?.content
-        val url = str("url") ?: error("Missing database.sql.url")
-        val driver0 = str("driver")?.takeIf { it != "null" }
-        val user = str("user")
-        val password = str("password")
-        val poolSize = str("poolSize")?.toIntOrNull() ?: 10
-        val driver = resolveDriver(url, driver0)
-        initWithParams(url, driver, user, password, poolSize, lazyInit = false, koin = koin)
+    fun initStandalone(koin: Koin) {
+        initFromConfig(koin, forceEager = true)
+    }
+
+    private fun initFromConfig(koin: Koin, forceEager: Boolean = false) {
+        val sqlCfg = ConfigLoader.central.database.sql
+        if (sqlCfg.url.isBlank()) {
+            logger.severe("Database configuration database.sql.url is blank.")
+            shutdown(1, "Database configuration not found.")
+        }
+        val driver = resolveDriver(sqlCfg.url, sqlCfg.driver)
+        initWithParams(
+            url = sqlCfg.url,
+            driver = driver,
+            user = sqlCfg.user,
+            password = sqlCfg.password,
+            poolSize = sqlCfg.poolSize,
+            lazyInit = if (forceEager) false else sqlCfg.lazyInit,
+            koin = koin,
+        )
     }
 
     private fun resolveDriver(url: String, driver0: String?): String {
@@ -158,8 +162,11 @@ object SqlDatabase : KoinComponent {
     ) {
         logger.info("Connecting PostgreSQL: url=$url, poolSize=$poolSize, lazyInit=$lazyInit")
         val ds = createHikariDataSource(url, driver, user, password, poolSize)
+        val db = Database.connect(ds)
+        dataSource = ds
+        cachedDb = db
         val module = module(!lazyInit) {
-            single { Database.connect(ds) }.bind<Database>()
+            single { db }.bind<Database>()
             databases.forEach { dao ->
                 @Suppress("UNCHECKED_CAST")
                 single { dao.primaryConstructor!!.call() }.bind(dao as KClass<SqlDao<*>>)

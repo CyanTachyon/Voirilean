@@ -82,9 +82,9 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 val projectCards = cards.listByProject(project.id).associateBy { it.code }
                 val depsDone = freshCard.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
                 val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
-                cards.approveTerminal(freshCard.id, actor.id, nextStatus)
+                cards.approveTerminal(freshCard.id, nextStatus)
                 if (!req.reason.isNullOrBlank()) {
-                    cardFeedbacks.create(project.id, freshCard.id, null, actor.id, null, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
+                    cardFeedbacks.create(project.id, freshCard.id, actor.id, null, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 }
                 projects.bumpStateVersion(project.id)
                 null
@@ -265,15 +265,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.Conflict.subStatus("项目 '${pid.value}' 已存在"))
             }
 
-            val cfg = req.config ?: ProjectPolicyConfig(
-                maxChildrenPerSplit = systemConfig.defaultMaxChildrenPerSplit,
-                maxSplitDepth = systemConfig.defaultMaxSplitDepth,
-                invalidStatementThreshold = systemConfig.defaultInvalidStatementThreshold,
-                deduplicateInvalidBySameUser = systemConfig.defaultDeduplicateInvalidBySameUser,
-                requireTerminalApproval = systemConfig.defaultRequireTerminalApproval,
-                autoRollbackGenesis = systemConfig.defaultAutoRollbackGenesis,
-                requireCardNotes = systemConfig.defaultRequireCardNotes,
-            )
+            val cfg = req.config ?: systemConfig.defaultProjectPolicy
 
             val effectiveToolchain = req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
             val trimmedManifest = req.lakeManifestJson?.takeIf { it.isNotBlank() }
@@ -326,7 +318,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 runtimeEnvHash = runtimeEnvHash,
                 config = cfg,
                 genesisCardId = genesisCardId,
-                createdByUserId = admin.id,
             )
 
             try {
@@ -364,7 +355,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 dependsOn = emptyList(),
                 ownedPaths = listOf("notes/GENESIS.tex"),
                 deliverables = emptyList(),
-                notesPaths = listOf("notes/GENESIS.tex"),
                 targetPath = null,
                 targetCode = null,
                 splitDepth = 0,
@@ -771,7 +761,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             val deliverables = req.deliverables ?: cleanOwned.filter {
                 it.startsWith("src/Impl/") || (req.kind == CardKind.SPEC && it.startsWith("src/Specs/"))
             }
-            val notesPaths = if (req.notesPaths.isEmpty()) listOf("notes/${req.code}.tex") else req.notesPaths
 
             val created = SqlDatabase.tx {
                 val c = cards.insertCard(
@@ -787,7 +776,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     dependsOn = normalizedDeps,
                     ownedPaths = cleanOwned,
                     deliverables = deliverables,
-                    notesPaths = notesPaths,
                     targetPath = targetPath,
                     targetCode = req.targetCode,
                     createdBy = admin.id,
@@ -915,7 +903,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                         val projectCards = cards.listByProject(project.id).associateBy { it.code }
                         val depsDone = card.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
                         cards.updateStatus(card.id, if (depsDone) CardStatus.READY else CardStatus.BLOCKED)
-                        cardFeedbacks.create(project.id, card.id, null, admin.id, null, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
+                        cardFeedbacks.create(project.id, card.id, admin.id, null, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
                         projects.bumpStateVersion(project.id)
                     }
                 }

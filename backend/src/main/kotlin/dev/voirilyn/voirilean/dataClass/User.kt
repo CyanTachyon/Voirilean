@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.dataClass
 
-import io.ktor.server.auth.*
 import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
 
@@ -33,36 +32,11 @@ data class UserRecord(
         createdAt = createdAt,
     )
 
-    fun toPublicDto() = UserDto(
-        id = id,
-        username = username,
-        displayName = displayName,
-        email = email,
-        permission = permission,
-        canCreateCard = canCreateCard,
-        canSplitCard = canSplitCard,
-        canApproveTerminal = canApproveTerminal,
-        workUuid = workUuid,
-        createdAt = createdAt,
-    )
+    fun toPublicDto(): AuthUser = toAuthUser()
 }
 
 @Serializable
 data class AuthUser(
-    val id: UserId,
-    val username: String,
-    val displayName: String,
-    val email: String?,
-    val permission: Permission,
-    val canCreateCard: Boolean = false,
-    val canSplitCard: Boolean = false,
-    val canApproveTerminal: Boolean = false,
-    val workUuid: String,
-    val createdAt: Instant,
-) : Principal
-
-@Serializable
-data class UserDto(
     val id: UserId,
     val username: String,
     val displayName: String,
@@ -134,7 +108,7 @@ data class LoginRequest(
 data class AuthResponse(
     val token: String,
     val expiresAt: Instant,
-    val user: UserDto,
+    val user: AuthUser,
 )
 
 @Serializable

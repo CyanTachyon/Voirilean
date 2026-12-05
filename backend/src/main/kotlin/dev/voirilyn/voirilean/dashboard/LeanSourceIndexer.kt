@@ -26,40 +26,66 @@ class LeanSourceIndexer {
     }
 
     fun maskLean(source: String): String {
+        val len = source.length
         val out = source.toCharArray()
         var depth = 0
         var inString = false
         var lineComment = false
-        fun blank(i: Int) {
-            if (source[i] != '\n' && source[i] != '\r') out[i] = ' '
+        fun blank(idx: Int) {
+            if (source[idx] != '\n' && source[idx] != '\r') out[idx] = ' '
         }
         var i = 0
-        while (i < source.length) {
-            val pair = if (i + 1 < source.length) source.substring(i, i + 2) else ""
+        while (i < len) {
+            val c = source[i]
+            val next = if (i + 1 < len) source[i + 1] else '\u0000'
             when {
                 lineComment -> {
-                    if (source[i] == '\n') lineComment = false else blank(i)
+                    if (c == '\n') lineComment = false else blank(i)
                 }
                 depth > 0 -> {
-                    if (pair == "/-") {
+                    if (c == '/' && next == '-') {
                         blank(i); blank(++i); depth++
-                    } else if (pair == "-/") {
+                    } else if (c == '-' && next == '/') {
                         blank(i); blank(++i); depth--
                     } else blank(i)
                 }
                 inString -> {
                     blank(i)
-                    if (source[i] == '\\' && i + 1 < source.length) blank(++i)
-                    else if (source[i] == '"') inString = false
+                    if (c == '\\' && i + 1 < len) blank(++i)
+                    else if (c == '"') inString = false
                 }
-                pair == "/-" -> {
+                c == '/' && next == '-' -> {
                     blank(i); blank(++i); depth = 1
                 }
-                pair == "--" -> {
+                c == '-' && next == '-' -> {
                     blank(i); blank(++i); lineComment = true
                 }
-                source[i] == '"' -> {
+                c == '"' -> {
                     inString = true; blank(i)
+                }
+                c == '\'' -> {
+                    val prev = if (i > 0) source[i - 1] else ' '
+                    val afterIdent = i > 0 && (prev.isLetterOrDigit() || prev == '_' || prev == '\'' || prev == '»')
+                    if (!afterIdent) {
+                        var charEnd = -1
+                        if (i + 2 < len && next != '\\' && next != '\'' && next != '\n' && next != '\r' && source[i + 2] == '\'') {
+                            charEnd = i + 3
+                        } else if (i + 3 < len && next == '\\') {
+                            val maxScan = minOf(len, i + 10)
+                            for (j in (i + 3) until maxScan) {
+                                val cj = source[j]
+                                if (cj == '\n' || cj == '\r') break
+                                if (cj == '\'') {
+                                    charEnd = j + 1
+                                    break
+                                }
+                            }
+                        }
+                        if (charEnd > i) {
+                            for (k in i until charEnd) blank(k)
+                            i = charEnd - 1
+                        }
+                    }
                 }
             }
             i++
@@ -67,7 +93,7 @@ class LeanSourceIndexer {
         return String(out)
     }
 
-    private val boundaryRegex = Regex("""^\s*(?:@\[[^\]]*\]\s*)*(?:namespace|end|variable|theorem|lemma|def|abbrev|structure|class|inductive|instance)\b""")
+    private val boundaryRegex = Regex("""[ \t]*(?:@\[[^\]]*\]\s*)*(?:namespace|end|variable|theorem|lemma|def|abbrev|structure|class|inductive|instance)\b""")
     private val importRegex = Regex("""^\s*(?:public\s+)?import\s+([\w.]+)""", RegexOption.MULTILINE)
     private val commandRegex = Regex(
         """^[ \t]*(?:@\[[^\]]*\]\s*)*(?:(private|protected|noncomputable|unsafe|partial)\s+)*(namespace|section|end|variable|universe|theorem|lemma|def|abbrev|structure|class|inductive|instance|opaque|constant)\b[ \t]*([^\n]*)""",
@@ -90,7 +116,7 @@ class LeanSourceIndexer {
                     val after = if (i + 5 < masked.length) masked[i + 5] else ' '
                     if (!after.isLetterOrDigit()) return i
                 }
-                if (i > from && ch == '\n' && boundaryRegex.find(masked.substring(i + 1))?.range?.first == 0) {
+                if (i > from && ch == '\n' && boundaryRegex.matchAt(masked, i + 1) != null) {
                     return i
                 }
             }
@@ -106,6 +132,16 @@ class LeanSourceIndexer {
         val scopes = ArrayDeque<Scope>()
         var namespace = ""
         var context = mutableListOf<String>()
+
+        // Precompute newline offsets once for O(log L) line number lookup instead of O(N) substring count per declaration
+        val lineStarts = mutableListOf(0)
+        for (idx in source.indices) {
+            if (source[idx] == '\n') lineStarts.add(idx + 1)
+        }
+        fun lineOf(offset: Int): Int {
+            val pos = lineStarts.binarySearch(offset)
+            return if (pos >= 0) pos + 1 else (-pos - 1)
+        }
 
         for (match in commandRegex.findAll(masked)) {
             val kind = match.groupValues[2]
@@ -138,7 +174,7 @@ class LeanSourceIndexer {
             }
 
             val from = match.range.first
-            val lineNum = source.substring(0, from).count { it == '\n' } + 1
+            val lineNum = lineOf(from)
             val shortName = nameRegex.find(tail.trim())?.value ?: "$kind@$lineNum"
             val kindIdx = match.value.indexOf(kind)
             val end = signatureEnd(masked, from + kindIdx + kind.length)
@@ -151,7 +187,7 @@ class LeanSourceIndexer {
             } else null
             val fullName = if (shortName.startsWith("_root_.")) shortName.removePrefix("_root_.")
             else listOf(namespace, shortName).filter { it.isNotEmpty() }.joinToString(".")
-            val endLine = source.substring(0, end).count { it == '\n' } + 1
+            val endLine = lineOf(end)
             declarations.add(
                 LeanDeclaration(
                     name = fullName,

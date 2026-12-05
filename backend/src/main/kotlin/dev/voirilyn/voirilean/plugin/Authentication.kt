@@ -49,7 +49,7 @@ class AgentUuidAuthProvider(config: AgentUuidAuthConfig) : AuthenticationProvide
     }
 }
 
-data class AgentPrincipal(val user: AuthUser) : Principal
+data class AgentPrincipal(val user: AuthUser)
 
 fun AuthenticationConfig.agentUuid(name: String, configure: AgentUuidAuthConfig.() -> Unit = {}) {
     register(AgentUuidAuthProvider(AgentUuidAuthConfig(name).apply(configure)))

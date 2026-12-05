@@ -24,6 +24,8 @@ object SourceChecks {
         var blockDepth = 0
         var inLineComment = false
         var inString = false
+        var inInterpolatedString = false
+        val interpBraceStack = ArrayDeque<Int>()
 
         while (i < source.length) {
             val c = source[i]
@@ -67,8 +69,16 @@ object SourceChecks {
                             out.append("  ")
                             i += 2
                         }
+                        inInterpolatedString && c == '{' -> {
+                            interpBraceStack.addLast(0)
+                            inString = false
+                            inInterpolatedString = false
+                            out.append('{')
+                            i++
+                        }
                         c == '"' -> {
                             inString = false
+                            inInterpolatedString = false
                             out.append(' ')
                             i++
                         }
@@ -92,9 +102,34 @@ object SourceChecks {
                     out.append("  ")
                     i += 2
                 }
+                (c == 's' || c == 'm') && next == '!' && i + 2 < source.length && source[i + 2] == '"' &&
+                    (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'')) -> {
+                    inString = true
+                    inInterpolatedString = true
+                    out.append("   ")
+                    i += 3
+                }
                 c == '"' -> {
                     inString = true
+                    inInterpolatedString = false
                     out.append(' ')
+                    i++
+                }
+                c == '{' && interpBraceStack.isNotEmpty() -> {
+                    interpBraceStack[interpBraceStack.lastIndex] = interpBraceStack.last() + 1
+                    out.append('{')
+                    i++
+                }
+                c == '}' && interpBraceStack.isNotEmpty() -> {
+                    val depth = interpBraceStack.last()
+                    if (depth > 0) {
+                        interpBraceStack[interpBraceStack.lastIndex] = depth - 1
+                    } else {
+                        interpBraceStack.removeLast()
+                        inString = true
+                        inInterpolatedString = true
+                    }
+                    out.append('}')
                     i++
                 }
                 c == '\'' -> {
@@ -164,7 +199,7 @@ object SourceChecks {
         val violations = mutableListOf<SourceViolation>()
         val normalizedExempt = exemptPaths.map { FileUtils.normalizeRelativePath(it) }.toSet()
         val tokenRegexes = forbiddenTokens.map { token ->
-            token to Regex("""\b${Regex.escape(token)}\b""")
+            token to Regex("""(?<![\p{L}\p{N}_'])${Regex.escape(token)}(?![\p{L}\p{N}_'])""")
         }
 
         var checkedFiles = 0

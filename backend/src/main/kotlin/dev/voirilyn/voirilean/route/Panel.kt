@@ -23,6 +23,8 @@ import io.ktor.sse.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 fun Route.panelRoutes() {
     val snapshotService = getKoin().get<PanelSnapshotService>()
@@ -172,7 +174,8 @@ fun Route.panelRoutes() {
 
             get("/operations") {
                 call.requireDashboardRead()
-                finishCall(HttpStatus.OK, operationsService.getOperationsSnapshot())
+                val includePrivate = call.getLoginUser() != null
+                finishCall(HttpStatus.OK, operationsService.getOperationsSnapshot(includePrivate))
             }
 
             get("/leaderboard") {
@@ -215,14 +218,19 @@ fun Route.panelRoutes() {
                     }
                 })
                 sse {
+                    val sendMutex = Mutex()
                     val targetProjectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
                     val initRev = snapshotService.currentRevisionSeq()
-                    send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "connected", id = initRev))
+                    sendMutex.withLock {
+                        send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "connected", id = initRev))
+                    }
 
                     val keepAlive = launch {
                         while (isActive) {
                             delay(25_000)
-                            send(ServerSentEvent(comments = "keepalive"))
+                            sendMutex.withLock {
+                                send(ServerSentEvent(comments = "keepalive"))
+                            }
                         }
                     }
                     try {
@@ -233,13 +241,15 @@ fun Route.panelRoutes() {
                                 ev.projectId == targetProjectId
                             if (matchesProject) {
                                 val pidJson = ev.projectId?.let { ""","projectId":"$it"""" } ?: ""
-                                send(
-                                    ServerSentEvent(
-                                        data = """{"revision":"${ev.revision}"$pidJson}""",
-                                        event = ev.eventType,
-                                        id = ev.revision,
+                                sendMutex.withLock {
+                                    send(
+                                        ServerSentEvent(
+                                            data = """{"revision":"${ev.revision}"$pidJson}""",
+                                            event = ev.eventType,
+                                            id = ev.revision,
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     } finally {

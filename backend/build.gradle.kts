@@ -41,11 +41,9 @@ dependencies {
     implementation("io.ktor:ktor-server-rate-limit-jvm")
     implementation("io.ktor:ktor-server-websockets")
     implementation("io.ktor:ktor-server-auto-head-response-jvm")
-    implementation("io.ktor:ktor-server-double-receive-jvm")
     implementation("io.ktor:ktor-server-call-logging-jvm")
     implementation("io.ktor:ktor-server-sse")
     implementation("io.ktor:ktor-server-compression-jvm")
-    implementation("io.ktor:ktor-server-config-yaml-jvm")
 
     // ktor client
     implementation("io.ktor:ktor-client-core-jvm")
@@ -85,14 +83,6 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation("io.ktor:ktor-server-test-host")
-}
-
-tasks.withType<ProcessResources> {
-    filesMatching("**/application.yaml") {
-        expand(mapOf("version" to version)) {
-            escapeBackslash = true
-        }
-    }
 }
 
 kotlin {

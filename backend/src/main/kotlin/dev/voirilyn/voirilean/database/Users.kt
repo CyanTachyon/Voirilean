@@ -6,6 +6,8 @@ import dev.voirilyn.voirilean.dataClass.Slice
 import dev.voirilyn.voirilean.database.utils.asSlice
 import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
@@ -58,25 +60,28 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         canCreateCard: Boolean = permission == Permission.ADMIN,
         canSplitCard: Boolean = permission == Permission.ADMIN,
         canApproveTerminal: Boolean = permission == Permission.ADMIN,
-    ): UserRecord = query {
-        val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
-        val uuid = UUID.randomUUID()
-        val newId = insertAndGetId {
-            it[table.username] = username
-            it[table.displayName] = displayName
-            it[table.email] = email
-            it[table.passwordHash] = JwtAuth.encryptPassword(password)
-            it[table.permission] = permission
-            it[table.canCreateCard] = canCreateCard
-            it[table.canSplitCard] = canSplitCard
-            it[table.canApproveTerminal] = canApproveTerminal
-            it[table.workUuid] = uuid
-            it[table.disabled] = false
-            it[table.lastPasswordChange] = now
-            it[table.createdAt] = now
-            it[table.updatedAt] = now
-        }.value
-        selectAll().where { table.id eq newId }.single().let(::deserialize)
+    ): UserRecord {
+        val hashed = withContext(Dispatchers.Default) { JwtAuth.encryptPassword(password) }
+        return query {
+            val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
+            val uuid = UUID.randomUUID()
+            val newId = insertAndGetId {
+                it[table.username] = username
+                it[table.displayName] = displayName
+                it[table.email] = email
+                it[table.passwordHash] = hashed
+                it[table.permission] = permission
+                it[table.canCreateCard] = canCreateCard
+                it[table.canSplitCard] = canSplitCard
+                it[table.canApproveTerminal] = canApproveTerminal
+                it[table.workUuid] = uuid
+                it[table.disabled] = false
+                it[table.lastPasswordChange] = now
+                it[table.createdAt] = now
+                it[table.updatedAt] = now
+            }.value
+            selectAll().where { table.id eq newId }.single().let(::deserialize)
+        }
     }
 
     suspend fun findById(id: UserId): UserRecord? = query {
@@ -104,13 +109,16 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         selectAll().where { table.workUuid eq parsed }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun changePassword(userId: UserId, newPassword: String): Boolean = query {
-        val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
-        update({ table.id eq userId }) {
-            it[table.passwordHash] = JwtAuth.encryptPassword(newPassword)
-            it[table.lastPasswordChange] = now
-            it[table.updatedAt] = now
-        } > 0
+    suspend fun changePassword(userId: UserId, newPassword: String): Boolean {
+        val hashed = withContext(Dispatchers.Default) { JwtAuth.encryptPassword(newPassword) }
+        return query {
+            val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
+            update({ table.id eq userId }) {
+                it[table.passwordHash] = hashed
+                it[table.lastPasswordChange] = now
+                it[table.updatedAt] = now
+            } > 0
+        }
     }
 
     suspend fun resetWorkUuid(userId: UserId): String = query {

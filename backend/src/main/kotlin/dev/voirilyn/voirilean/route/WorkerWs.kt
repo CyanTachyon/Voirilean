@@ -52,8 +52,8 @@ fun Route.workerWsRoutes() {
         val hello = runCatching {
             wsJson.decodeFromString(WorkerFrame.serializer(), firstFrame.readText()) as? WorkerFrame.WorkerHello
         }.getOrNull()
-        if (hello == null || hello.nodeName != nodeNameHeader) {
-            close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "Invalid worker.hello frame"))
+        if (hello == null || hello.nodeName != nodeNameHeader || hello.protocolVersion < 1) {
+            close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "Invalid worker.hello frame or unsupported protocolVersion"))
             return@webSocket
         }
 
@@ -70,6 +70,7 @@ fun Route.workerWsRoutes() {
             runningJobs = hello.runningJobs,
         )
         snapshotService.notifyWorkersChanged()
+        jobDispatcher.wake()
 
         val requiredSpecs = runtimeProvisionManager.collectActiveRuntimeSpecs()
         workerRegistry.sendFrame(
@@ -83,7 +84,6 @@ fun Route.workerWsRoutes() {
                 allowDiagnostic = record.allowDiagnostic,
                 allowAcceptance = record.allowAcceptance,
                 heartbeatIntervalSeconds = 15L,
-                blobChunkBytes = jobConfig.blobChunkBytes,
             )
         )
 
@@ -103,6 +103,7 @@ fun Route.workerWsRoutes() {
                             if (envsChanged) {
                                 workerNodes.updateRuntimeReport(record.id, msg.readyEnvs, msg.preparingEnvs, msg.failedEnvs, msg.envVersions)
                                 snapshotService.notifyWorkersChanged()
+                                jobDispatcher.wake()
                             }
                         }
                         is WorkerFrame.WorkerJobResult -> {

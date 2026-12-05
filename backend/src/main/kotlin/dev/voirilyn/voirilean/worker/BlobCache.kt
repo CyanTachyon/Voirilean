@@ -4,6 +4,12 @@ import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.utils.FileUtils
 import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 class BlobCache(
@@ -11,10 +17,12 @@ class BlobCache(
     private val fallbackReader: ((String) -> ByteArray?)? = null,
 ) {
     val blobsDir: File get() = (customBlobsDir ?: File(dataDir, "blobs")).apply { mkdirs() }
+    private val tmpDir: File get() = File(blobsDir, ".tmp").apply { mkdirs() }
+    private val pruneLock = Any()
 
     private data class PendingAssembly(
         val totalSize: Long,
-        val bytes: ByteArray,
+        val tempFile: File,
         val receivedOffsets: MutableMap<Long, Int> = hashMapOf(),
         var received: Long = 0L,
         @Volatile var lastUpdatedMs: Long = System.currentTimeMillis(),
@@ -32,33 +40,58 @@ class BlobCache(
 
     fun hasBlob(sha256: String): Boolean {
         val f = blobFile(sha256)
-        return f.isFile || fallbackReader != null
+        if (f.isFile) {
+            runCatching { f.setLastModified(System.currentTimeMillis()) }
+            return true
+        }
+        return fallbackReader != null
     }
 
     fun readBlob(sha256: String): ByteArray {
         val f = blobFile(sha256)
-        if (f.isFile) return f.readBytes()
+        if (f.isFile) {
+            runCatching { f.setLastModified(System.currentTimeMillis()) }
+            return f.readBytes()
+        }
         return fallbackReader?.invoke(sha256) ?: error("Blob missing: $sha256")
     }
 
     fun putChunk(sha256Bytes: ByteArray, totalSize: Long, offset: Long, payload: ByteArray) {
         val shaHex = FileUtils.toHex(sha256Bytes)
         require(totalSize >= 0L && totalSize <= 128L * 1024 * 1024) { "Invalid blob totalSize: $totalSize" }
-        require(offset >= 0L && offset + payload.size <= totalSize) { "Invalid blob chunk bounds: offset=$offset len=${payload.size} total=$totalSize" }
+        require(offset >= 0L && offset + payload.size <= totalSize) {
+            "Invalid blob chunk bounds: offset=$offset len=${payload.size} total=$totalSize"
+        }
+        val dst = blobFile(shaHex)
         if (totalSize == 0L) {
-            FileUtils.atomicWriteBytes(blobFile(shaHex), ByteArray(0))
+            if (!dst.isFile) FileUtils.atomicWriteBytes(dst, ByteArray(0))
             return
         }
-        if (blobFile(shaHex).isFile) return
+        if (dst.isFile) {
+            runCatching { dst.setLastModified(System.currentTimeMillis()) }
+            return
+        }
         val assembly = assembling.computeIfAbsent(shaHex) {
-            PendingAssembly(totalSize, ByteArray(totalSize.toInt()))
+            val tf = File(tmpDir, "$shaHex-${UUID.randomUUID()}.part")
+            PendingAssembly(totalSize, tf)
         }
         synchronized(assembly) {
             if (assembly.totalSize != totalSize) {
                 error("Mismatched totalSize for $shaHex: expected=${assembly.totalSize} actual=$totalSize")
             }
-            val off = offset.toInt()
-            System.arraycopy(payload, 0, assembly.bytes, off, payload.size)
+            if (dst.isFile) {
+                assembling.remove(shaHex, assembly)
+                runCatching { assembly.tempFile.delete() }
+                return
+            }
+            assembly.tempFile.parentFile?.mkdirs()
+            RandomAccessFile(assembly.tempFile, "rw").use { raf ->
+                if (raf.length() != totalSize) {
+                    raf.setLength(totalSize)
+                }
+                raf.seek(offset)
+                raf.write(payload)
+            }
             val prevLen = assembly.receivedOffsets[offset]
             if (prevLen == null) {
                 assembly.receivedOffsets[offset] = payload.size
@@ -70,22 +103,58 @@ class BlobCache(
             assembly.lastUpdatedMs = System.currentTimeMillis()
             if (assembly.received >= assembly.totalSize) {
                 assembling.remove(shaHex, assembly)
-                val actual = FileUtils.sha256Hex(assembly.bytes)
+                val actual = sha256File(assembly.tempFile)
                 if (actual != shaHex) {
+                    runCatching { assembly.tempFile.delete() }
                     error("Corrupted blob received: expected=$shaHex actual=$actual")
                 }
-                FileUtils.atomicWriteBytes(blobFile(shaHex), assembly.bytes)
+                dst.parentFile?.mkdirs()
+                try {
+                    Files.move(
+                        assembly.tempFile.toPath(),
+                        dst.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } catch (_: Exception) {
+                    Files.move(
+                        assembly.tempFile.toPath(),
+                        dst.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
             }
         }
     }
 
-    fun pruneIfNeeded() {
+    private fun sha256File(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65536)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return FileUtils.toHex(md.digest())
+    }
+
+    fun pruneIfNeeded() = synchronized(pruneLock) {
         val now = System.currentTimeMillis()
-        assembling.entries.removeIf { (_, v) -> now - v.lastUpdatedMs > 5 * 60 * 1000L }
+        val stale = assembling.entries.filter { (_, v) -> now - v.lastUpdatedMs > 5 * 60 * 1000L }
+        for ((key, v) in stale) {
+            if (assembling.remove(key, v)) {
+                runCatching { v.tempFile.delete() }
+            }
+        }
         val maxBytes = capacityConfig.blobCacheMaxBytes
-        val all = blobsDir.walkTopDown().filter { it.isFile }.toList()
+        val all = blobsDir.walkTopDown()
+            .onEnter { it.name != ".tmp" }
+            .filter { it.isFile }
+            .toList()
         var total = all.sumOf { it.length() }
-        if (total <= maxBytes) return
+        if (total <= maxBytes) return@synchronized
         for (f in all.sortedBy { it.lastModified() }) {
             if (now - f.lastModified() < 60_000L) continue
             val len = f.length()

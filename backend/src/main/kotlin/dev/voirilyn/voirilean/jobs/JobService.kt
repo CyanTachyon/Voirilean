@@ -134,11 +134,10 @@ class JobService(
             kind = kind,
             targetPaths = targetPath?.let(::listOf) ?: emptyList(),
             manifestFiles = leanFiles,
-            logPath = logRel,
         )
         snapshotService.notifyJobsChanged()
 
-        val queuePos = jobs.listQueuedByKind(acceptanceOnly = false).indexOfFirst { it.id == jobId }.let { if (it < 0) 1 else it + 1 }
+        val queuePos = jobs.listQueuedByKindSummaries(acceptanceOnly = false).indexOfFirst { it.id == jobId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = false)) {
             "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，诊断任务已进入排队等待。"
         } else null
@@ -165,7 +164,64 @@ class JobService(
             finishCall(HttpStatus.BadRequest.subStatus("正式验收必须提供非空的数学与范围审查说明 review"))
         }
 
+        // Run disk-heavy overlay, notes check, and lexical source scan BEFORE acquiring the DB project row lock.
+        val preProject = projects.findById(session.projectId)
+            ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val preCard = cards.findById(session.cardId)
+            ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+        if (preCard.kind == CardKind.GENESIS) {
+            finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
+        }
+        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS)
+        val preChanged = preOverlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
+        if (preChanged.isEmpty()) {
+            finishCall(HttpStatus.BadRequest.subStatus("当前会话没有任何源码或文档变更"))
+        }
+        val preOutside = preChanged.filterNot { workspaceManager.ownsPath(preCard.ownedPaths, it) }
+        if (preOutside.isNotEmpty()) {
+            finishCall(HttpStatus.PathNotOwned.subStatus("存在越权修改的文件: ${preOutside.joinToString(", ")}"))
+        }
+        val preHeadRev = sourceStore.currentRevision(preProject.id)
+        val preEffectiveFull = preHeadRev.files.toMutableMap()
+        for ((path, entry) in preOverlay) {
+            if (entry == null) preEffectiveFull.remove(path) else preEffectiveFull[path] = entry
+        }
+        for (deliv in preCard.deliverables) {
+            val p = deliv.trimEnd('/')
+            val exists = preEffectiveFull.keys.any { it == p || it.startsWith("$p/") }
+            if (!exists) {
+                finishCall(HttpStatus.BadRequest.subStatus("缺少必需交付物: $deliv"))
+            }
+        }
+        if (preProject.config.requireCardNotes) {
+            val notePath = "notes/${preCard.code}.tex"
+            val noteEntry = preEffectiveFull[notePath]
+                ?: finishCall(HttpStatus.BadRequest.subStatus("项目启用了 require_card_notes，缺少数学笔记 $notePath"))
+            val noteText = sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8)
+            if (noteText.isBlank()) {
+                finishCall(HttpStatus.BadRequest.subStatus("数学笔记 $notePath 不能为空"))
+            }
+        }
+        val preCandidateFiles = buildLeanCandidateFiles(preHeadRev.files, preOverlay, preCard)
+        val preScan = SourceChecks.scanManifest(
+            files = preCandidateFiles,
+            sourceStore = sourceStore,
+            forbiddenTokens = jobConfig.forbiddenTokens,
+            exemptPaths = preProject.config.allowSorryPaths.toSet(),
+        )
+        if (!preScan.passed) {
+            val first = preScan.violations.first()
+            val msg = "${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
+            finishCall(
+                HttpStatus.BadRequest.subStatus("源码预检未通过: $msg"),
+                mapOf("errors" to preScan.violations.map { "${it.path}:${it.line}: ${it.token}" })
+            )
+        }
+
         val jobId = JobId.random()
+        val logRel = "jobs/${jobId.value}.log"
+        File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
+
         val (project, prepared) = SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
@@ -178,9 +234,6 @@ class JobService(
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
             val card = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-            if (card.kind == CardKind.GENESIS) {
-                finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
-            }
             val projectCards = cards.listByProject(project.id).associateBy { it.code }
             val missingDeps = card.dependsOn.filter { dep ->
                 val code = CardId(dep).cardCode()
@@ -190,6 +243,7 @@ class JobService(
                 finishCall(HttpStatus.DependencyOrPathConflict.subStatus("依赖任务尚未完成: ${missingDeps.joinToString(", ")}"))
             }
 
+            val headRev = sourceStore.currentRevision(project.id)
             val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS)
             val changed = overlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
             if (changed.isEmpty()) {
@@ -199,49 +253,11 @@ class JobService(
             if (outside.isNotEmpty()) {
                 finishCall(HttpStatus.PathNotOwned.subStatus("存在越权修改的文件: ${outside.joinToString(", ")}"))
             }
-
-            val headRev = sourceStore.currentRevision(project.id)
-            val effectiveFull = headRev.files.toMutableMap()
-            for ((path, entry) in overlay) {
-                if (entry == null) effectiveFull.remove(path) else effectiveFull[path] = entry
+            val candidateFiles = if (headRev.id == preHeadRev.id && overlay == preOverlay) {
+                preCandidateFiles
+            } else {
+                buildLeanCandidateFiles(headRev.files, overlay, card)
             }
-
-            for (deliv in card.deliverables) {
-                val p = deliv.trimEnd('/')
-                val exists = effectiveFull.keys.any { it == p || it.startsWith("$p/") }
-                if (!exists) {
-                    finishCall(HttpStatus.BadRequest.subStatus("缺少必需交付物: $deliv"))
-                }
-            }
-
-            if (project.config.requireCardNotes) {
-                val notePath = "notes/${card.code}.tex"
-                val noteEntry = effectiveFull[notePath]
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("项目启用了 require_card_notes，缺少数学笔记 $notePath"))
-                val noteText = sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8)
-                if (noteText.isBlank()) {
-                    finishCall(HttpStatus.BadRequest.subStatus("数学笔记 $notePath 不能为空"))
-                }
-            }
-
-            val candidateFiles = buildLeanCandidateFiles(headRev.files, overlay, card)
-            val scan = SourceChecks.scanManifest(
-                files = candidateFiles,
-                sourceStore = sourceStore,
-                forbiddenTokens = jobConfig.forbiddenTokens,
-                exemptPaths = project.config.allowSorryPaths.toSet(),
-            )
-            if (!scan.passed) {
-                val first = scan.violations.first()
-                val msg = "${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
-                finishCall(
-                    HttpStatus.BadRequest.subStatus("源码预检未通过: $msg"),
-                    mapOf("errors" to scan.violations.map { "${it.path}:${it.line}: ${it.token}" })
-                )
-            }
-
-            val logRel = "jobs/${jobId.value}.log"
-            File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
 
             sessions.updateState(freshSess.id, SessionState.REVIEW, failureReason = null)
             val rec = jobs.create(
@@ -252,12 +268,10 @@ class JobService(
                 userId = user.id,
                 kind = JobKind.ACCEPTANCE,
                 targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
-                baseRevisionId = freshSess.baseRevisionId,
                 targetMainlineRevisionId = headRev.id,
                 manifestFiles = candidateFiles,
                 changedFiles = changed,
                 reviewText = req.review,
-                logPath = logRel,
                 rebaseAttempt = 0,
             )
             projects.bumpStateVersion(project.id)
@@ -266,7 +280,7 @@ class JobService(
 
         snapshotService.notifyChanged(project.id)
         snapshotService.notifyJobsChanged()
-        val queuePos = jobs.listQueuedByKind(acceptanceOnly = true).indexOfFirst { it.id == jobId }.let { if (it < 0) 1 else it + 1 }
+        val queuePos = jobs.listQueuedByKindSummaries(acceptanceOnly = true).indexOfFirst { it.id == jobId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
             "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
         } else null
@@ -276,7 +290,7 @@ class JobService(
             projectId = project.id,
             sessionId = session.id,
             state = prepared.state,
-            baseRevisionId = prepared.baseRevisionId ?: session.baseRevisionId,
+            baseRevisionId = session.baseRevisionId,
             targetMainlineRevisionId = prepared.targetMainlineRevisionId ?: session.baseRevisionId,
             changedFiles = prepared.changedFiles,
             queuePosition = queuePos,
@@ -423,7 +437,7 @@ class JobService(
                 return@tx job.projectId
             }
 
-            val targetRevSeq = job.targetMainlineRevisionId?.let { revisions.findById(it)?.seq } ?: 0L
+            val targetRevSeq = job.targetMainlineRevisionId?.let { revisions.findSeqById(it) } ?: 0L
             val headRev = sourceStore.currentRevision(job.projectId)
 
             // Only rebase if Lean files changed on mainline; concurrent docs/OVERVIEW edits are preserved without rebase!
@@ -567,7 +581,7 @@ class JobService(
         }
     }
 
-    fun readLogSlice(job: JobRecord, offset: Long, limit: Int): JobLogSlice {
+    fun readLogSlice(job: JobSummary, offset: Long, limit: Int): JobLogSlice {
         val file = File(dataDir, job.logPath)
         val total = if (file.isFile) file.length() else 0L
         val safeOff = offset.coerceIn(0L, total)
@@ -596,7 +610,7 @@ class JobService(
     }
 
     suspend fun listViewsForSession(sessionId: SessionId, limit: Int = 30): List<JobView> {
-        val list = jobs.listBySession(sessionId, limit)
+        val list = jobs.listSummariesBySession(sessionId, limit)
         val nodeIds = list.mapNotNull { it.workerNodeId }.distinct()
         val nodeNames = nodeIds.mapNotNull { workerNodes.findById(it) }.associate { it.id to it.nodeName }
         return list.map { j ->
@@ -611,7 +625,6 @@ class JobService(
                 workerNodeId = j.workerNodeId,
                 workerNodeName = j.workerNodeId?.let { nodeNames[it] },
                 slotIndex = j.slotIndex,
-                baseRevisionId = j.baseRevisionId,
                 targetMainlineRevisionId = j.targetMainlineRevisionId,
                 publishedRevisionId = j.publishedRevisionId,
                 changedFiles = j.changedFiles,

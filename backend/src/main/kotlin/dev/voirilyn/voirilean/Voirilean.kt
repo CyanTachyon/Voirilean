@@ -1,7 +1,5 @@
 package dev.voirilyn.voirilean
 
-import com.charleskorn.kaml.Yaml
-import dev.voirilyn.voirilean.JwtAuth.initJwtAuth
 import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.console.AnsiEffect
 import dev.voirilyn.voirilean.console.Console
@@ -18,7 +16,6 @@ import dev.voirilyn.voirilean.plugin.autoHead.installAutoHead
 import dev.voirilyn.voirilean.plugin.compression.installCompression
 import dev.voirilyn.voirilean.plugin.contentNegotiation.installContentNegotiation
 import dev.voirilyn.voirilean.plugin.cors.installCORS
-import dev.voirilyn.voirilean.plugin.doubleReceive.installDoubleReceive
 import dev.voirilyn.voirilean.plugin.koin.installCentralKoin
 import dev.voirilyn.voirilean.plugin.koin.startWorkerKoin
 import dev.voirilyn.voirilean.plugin.rateLimit.installRateLimit
@@ -31,9 +28,9 @@ import dev.voirilyn.voirilean.storage.StorageJanitor
 import dev.voirilyn.voirilean.utils.Power
 import dev.voirilyn.voirilean.worker.WorkerRuntime
 import io.ktor.server.application.*
+import io.ktor.server.engine.*
 import io.ktor.server.netty.*
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.encodeToString
 import org.koin.ktor.ext.inject
 import java.io.File
 import kotlin.system.exitProcess
@@ -55,7 +52,6 @@ var mode: ServerMode = ServerMode.CENTRAL
     private set
 
 private data class CliOptions(
-    val ktorArgs: Array<String>,
     val configFile: File,
     val migrateOnly: Boolean,
     val bootstrapAdmin: String?,
@@ -131,14 +127,12 @@ private fun parseCommandLineArgs(args: Array<String>): CliOptions {
     debug = argsMap["-debug"].toBoolean()
     System.setProperty("io.ktor.development", "$debug")
 
-    val ignoredKeys = setOf("-config", "-workDir", "-work-dir", "-dataDir", "-data-dir", "-debug", "-mode", "-migrate", "-bootstrapAdmin", "-bootstrap-admin")
-    val resArgs = (argsMap.entries.filterNot { it.key in ignoredKeys }.map { (k, v) -> "$k=$v" } + extraArgs).toTypedArray()
     val defaultName = if (mode == ServerMode.WORKER) "worker.yaml" else "central.yaml"
     val configFile = explicitConfig ?: File(workDir, defaultName)
     val migrateOnly = argsMap["-migrate"].toBoolean()
     val bootstrapAdmin = argsMap["-bootstrapAdmin"] ?: argsMap["-bootstrap-admin"]
 
-    return CliOptions(resArgs, configFile, migrateOnly, bootstrapAdmin)
+    return CliOptions(configFile, migrateOnly, bootstrapAdmin)
 }
 
 fun main(args: Array<String>) {
@@ -188,65 +182,71 @@ fun main(args: Array<String>) {
         return
     }
 
-    val defaultConfig = Loader.getResource("application.yaml") ?: error("application.yaml not found")
-    val ktorSubsetStream = ConfigLoader.encodeKtorSubset().byteInputStream()
-    val resConfig = Loader.mergeConfigs(defaultConfig, ktorSubsetStream)
-
     if (options.migrateOnly || options.bootstrapAdmin != null) {
-        val yamlText = Yaml.default.encodeToString(resConfig)
         val koinApp = org.koin.core.context.startKoin { }
-        SqlDatabase.initStandalone(yamlText, koinApp.koin)
-        if (options.bootstrapAdmin != null) {
-            val password = System.getenv("VOIRILEAN_ADMIN_PASSWORD")
-                ?.takeIf { it.isNotBlank() }
-                ?: error("VOIRILEAN_ADMIN_PASSWORD env var is required for -bootstrapAdmin")
-            val users = koinApp.koin.get<Users>()
-            runBlocking {
-                val existing = users.findByUsername(options.bootstrapAdmin)
-                if (existing == null) {
-                    val created = users.createUser(
-                        username = options.bootstrapAdmin,
-                        displayName = options.bootstrapAdmin,
-                        email = null,
-                        password = password,
-                        permission = Permission.ADMIN,
-                    )
-                    VoirileanLogger.getLogger().info("Bootstrapped ADMIN user '${created.username}' (id=${created.id}, workUuid=${created.workUuid})")
-                } else {
-                    users.updatePermission(existing.id, Permission.ADMIN)
-                    users.changePassword(existing.id, password)
-                    VoirileanLogger.getLogger().info("Updated existing user '${existing.username}' to ADMIN")
+        try {
+            SqlDatabase.initStandalone(koinApp.koin)
+            if (options.bootstrapAdmin != null) {
+                val password = System.getenv("VOIRILEAN_ADMIN_PASSWORD")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: error("VOIRILEAN_ADMIN_PASSWORD env var is required for -bootstrapAdmin")
+                val users = koinApp.koin.get<Users>()
+                runBlocking {
+                    val existing = users.findByUsername(options.bootstrapAdmin)
+                    if (existing == null) {
+                        val created = users.createUser(
+                            username = options.bootstrapAdmin,
+                            displayName = options.bootstrapAdmin,
+                            email = null,
+                            password = password,
+                            permission = Permission.ADMIN,
+                        )
+                        VoirileanLogger.getLogger().info("Bootstrapped ADMIN user '${created.username}' (id=${created.id}, workUuid=${created.workUuid})")
+                    } else {
+                        users.updatePermission(existing.id, Permission.ADMIN)
+                        users.changePassword(existing.id, password)
+                        VoirileanLogger.getLogger().info("Updated existing user '${existing.username}' to ADMIN")
+                    }
                 }
             }
+            VoirileanLogger.getLogger().info("Database migration complete.")
+        } finally {
+            SqlDatabase.close()
+            org.koin.core.context.stopKoin()
+            Power.releaseInstanceLock()
         }
-        VoirileanLogger.getLogger().info("Database migration complete.")
-        Power.releaseInstanceLock()
         return
     }
 
-    val tempFile = File.createTempFile("voirilean-resConfig", ".yaml").apply { deleteOnExit() }
-    tempFile.writeText(Yaml.default.encodeToString(resConfig))
-    val resArgs = options.ktorArgs + "-config=${tempFile.absolutePath}"
-    EngineMain.main(resArgs)
+    val dep = ConfigLoader.central.ktor.deployment
+    embeddedServer(
+        Netty,
+        serverConfig {
+            rootPath = dep.rootPath
+            module(Application::init)
+        },
+    ) {
+        connector {
+            host = dep.host
+            port = dep.port
+        }
+    }.start(wait = true)
     Power.shutdown(0, "Central server stopped")
 }
 
-@Suppress("unused")
 fun Application.init() {
-    version = environment.config.propertyOrNull("version")?.getString() ?: "0.1.0"
     if (debug) VoirileanLogger.globalLogger.warning("Debug mode is enabled")
 
     installCentralKoin()
     Console.startConsoleCommandHandler()
 
-    with(JwtAuth) { initJwtAuth() }
+    JwtAuth.initJwtAuth()
 
     installAuthentication()
     installAutoHead()
     installCompression()
     installContentNegotiation()
     installCORS()
-    installDoubleReceive()
     installRateLimit()
     installSSE()
     installStatusPages()
@@ -272,6 +272,7 @@ fun Application.init() {
         jobDispatcher.stop()
         sessionLifecycle.stop()
         storageJanitor.stop()
+        SqlDatabase.close()
     }
 
     router()

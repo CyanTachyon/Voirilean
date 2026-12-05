@@ -49,7 +49,13 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     }
 
     override fun Transaction.init() {
-        exec("ALTER TABLE worker_nodes ALTER COLUMN owner_user_id DROP NOT NULL;")
+        exec(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_worker_builtin_central
+            ON worker_nodes (is_builtin_central)
+            WHERE is_builtin_central = true
+            """.trimIndent()
+        )
     }
 
     private fun deserialize(row: ResultRow) = WorkerNodeRecord(
@@ -97,7 +103,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val cappedVersions = hello.envVersions.entries.take(256).associate { it.key to it.value.take(128) }
         if (existing == null) {
             val newId = WorkerNodeId.random()
-            insert {
+            val inserted = insertIgnore {
                 it[table.id] = newId
                 it[table.ownerUserId] = ownerUserId
                 it[table.nodeName] = nodeName
@@ -120,8 +126,32 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 it[table.lastSeenAt] = now
                 it[table.createdAt] = now
                 it[table.updatedAt] = now
+            }.insertedCount > 0
+            if (inserted) {
+                return@query selectAll().where { table.id eq newId }.single().let(::deserialize)
             }
-            selectAll().where { table.id eq newId }.single().let(::deserialize)
+            val raced = selectAll()
+                .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) }
+                .single()
+            val id = raced[table.id].value
+            val clampedSlots = raced[table.configuredSlots].coerceIn(1, hwMax)
+            update({ table.id eq id }) {
+                it[table.hardwareMaxSlots] = hwMax
+                it[table.configuredSlots] = clampedSlots
+                it[table.readyEnvs] = cappedReady
+                it[table.preparingEnvs] = cappedPrep
+                it[table.failedEnvs] = cappedFailed
+                it[table.envVersions] = cappedVersions
+                it[table.hostname] = hello.hostname.take(128)
+                it[table.remoteAddress] = remoteAddress?.take(64)
+                it[table.cpuCores] = hello.hardware.cpuCores
+                it[table.memoryTotalBytes] = hello.hardware.memoryTotalBytes
+                it[table.diskTotalBytes] = hello.hardware.diskTotalBytes
+                it[table.sandboxed] = hello.sandboxed
+                it[table.lastSeenAt] = now
+                it[table.updatedAt] = now
+            }
+            selectAll().where { table.id eq id }.single().let(::deserialize)
         } else {
             val id = existing[table.id].value
             val clampedSlots = existing[table.configuredSlots].coerceIn(1, hwMax)
