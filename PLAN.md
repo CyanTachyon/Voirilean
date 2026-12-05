@@ -1490,34 +1490,37 @@ stateDiagram-v2
 
 ## 8. 面板前端复用与适配方案（`frontend/`）
 
-以 React + TypeScript 面板（5 大观测视图 + 节点管理 + 系统管理）承载多项目自主形式化全链路可视化，全面采用 `camelCase` API、SPA 无刷新路由与类型化 SSE 实时驱动：
+以 React + TypeScript 面板（5 大观测视图 + 节点管理 + 系统管理）承载多项目自主形式化全链路可视化，全面采用 `camelCase` API、SPA 无刷新路由、`React.lazy` + `<Suspense>` 全页按需拆包与类型化 SSE 实时驱动：
 
+- **模块化基础层与共享 Hooks（`navigation.ts`, `format.ts`, `domain.ts`, `browser.ts`, `api.ts`, `useSseEvents.ts`, `useSnapshot.ts`）**：
+  - `navigation.ts` 统一维护页面定义、URL 路径/查询串解析与 `replaceQueryParams`（消除 `DashboardPages` 与 `QueueMetrics` 循环引用）；`format.ts` 集中提供时长/时间/字节数/路径格式化；`domain.ts` 统一声明 `CARD_STATUS_META`、状态中文名、分组与作业/会话阶段映射；`browser.ts` 提供剪贴板回退复制与 Blob 下载；
+  - `api.ts` 收敛为单一 `rawRequest` 核心，原生支持 `AbortSignal`、`FormData`、HTTP `204`/`304` 以及登录失效判定（仅 `401 && subStatus !== 1003` 触发全局登出事件）；`schema.ts` 集中定义全部后端 DTO（含 `Leaderboard*` 与 `AdminUserView extends UserDto`）；
+  - `useSseEvents.ts` 统一封装 `/api/events` SSE 订阅、`visibilitychange` 后台节流恢复、防抖合并刷新、`authVersion` 重连与 `AbortController` 防竞态；`useSnapshot.ts` 仅在「项目情况」页挂载并自动清理离页陈旧快照，同时提供按需 `useModuleDetails`。
 - **统一自定义表单控件（`FormControls.tsx`）与去遗留清理（`scope.ts`, `TaskHolders.tsx`, `math.ts`）**：
   - 全站彻底移除浏览器原生 `<select>` 与原生 Checkbox，统一使用自定义深青色调组件 **`VlSelect`**（支持键盘方向键/回车/Esc 与无溢出遮挡弹出层）与 **`VlCheckbox`**；
-  - 清除 `scope.ts` 中基于中文 `evidence` 魔术字判断、`campaign`/`horizon`/`P00` 遗留逻辑，直接依据 `CardStatus`/`CardKind` 分类；重写 `TaskHolders.tsx` 直接展示 Voirilean 在线用户、会话状态与到期时间；`math.ts` 使用通用 `VLMATHTOKEN` 占位符；`styles.css` / `dashboard-pages.css` 移除旧 DQ 死样式。
-- **纯 SPA 路由与类型化 SSE 事件驱动**：
-  - `App.tsx` 统一提供 SPA `navigate` 回调下传至 `OperationsPanel`、`DashboardPages`、`QueueMetrics`、`PerformanceDetails`，点击任意任务/节点链接均无整页刷新；
-  - `/api/events` 推送 `project_changed` / `jobs_changed` / `workers_changed` 三类细粒度事件，各页面仅订阅对应事件精准刷新（彻底移除粗粒度全局刷新与盲轮询）；
-  - 移除前端遗留 `roadmap`/`partial`/`displayId`、冗余 `/api/task` 二次请求以及界面中所有无意义的 `Lock:` / `SHA256:` / `Fingerprint` 哈希噪音展示；`declarationLinks` 按需惰性构建。
-- **多项目上下文与「项目情况」局部项目切换**：移除顶栏全局项目选择器，将项目切换 **`VlSelect`** 仅放在「项目情况」页标题旁（仅「项目情况」挂载 `useSnapshot` 与带 `?projectId=` 的 SSE）；支持 `/?projectId=...&task=...` 与 `/?task=project:card` URL 深链接直达指定项目与卡片；「项目情况」页提供 **「全项目计划」** 按钮直连 `GET /api/project/overview` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`。
-- **DAG 视图、锁定目标与反馈/回滚展示（`App.tsx`, `GraphView.tsx`, `DocumentViewer.tsx`, `scope.ts`）**：
-  - 节点清晰展示 `GENESIS`、`TERMINAL`、`PENDING_APPROVAL`、`NEEDS_HUMAN_REVIEW` 与 `ROLLED_BACK`，通用分组标签（`ROOT`/`S`/`G`/`T`/`分组 X`）；模块视图按规范导入名匹配模块间 `imports` 依赖边与 `src/test` 声明链接；支持浏览器前进/后退 `popstate` 同步、登录态失效（`401` 排除密码错 `1003`）事件驱动 SSE 重连与 `AbortController` 防竞态；
-  - `DocumentViewer.tsx` 在切换文件/手动刷新时按需读取主线源码或文档；
-  - 任务详情侧栏展示 `targetPath` 锁定目标签名预览、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex` 笔记、`createdBySplitId` / `invalidStatementStreak`、历史 `feedbacks` 记录以及具备权限用户的终极卡行内「审批通过 / 拒绝并退回 GENESIS」操作与管理员手动回滚触发。
+  - 清除 `scope.ts` 中基于中文 `evidence` 魔术字判断、`campaign`/`horizon`/`P00` 遗留逻辑及冗余死字段，直接依据 `CardStatus`/`CardKind` 分类；`TaskHolders.tsx` 直接展示 Voirilean 在线用户、会话状态与到期时间；`math.ts` 使用通用 `VLMATHTOKEN` 占位符并以粘性正则（`BLANK_LINE_RE`/`TEX_COMMAND_RE`）与数组拼接消除 `renderTexFragment` 的 $O(N^2)$ 切片拷贝；
+  - `styles.css` / `graph.css` / `dashboard-pages.css` 补齐 `pending_approval`/`needs_human_review`/`rolled_back`/`archived`/`ready` 全状态节点/图例/徽章样式、浅色纸张风格 `.inspector-approval-card`、独立 `.vl-btn.danger`、规范化 `.project-*`/`.vl-project-*` 命名、清理死样式并修复移动端 7 页签侧栏横向滚动。
+- **薄壳路由（`App.tsx`）与全页代码分割**：
+  - `App.tsx` 仅保留全局鉴权/导航/侧栏外壳，全部 7 个页面（`ProjectPage`, `OperationsPanel`, `DashboardPages`, `QueueMetrics`, `Leaderboard`, `WorkerManager`, `AdminPanel`）及 `GraphView` / `DocumentViewer` 均通过 `React.lazy` + `<Suspense>` 按需分块加载（生产构建 `NODE_ENV=production`，零 `development.js` 与 `dist/monitor/`）；
+  - 统一提供 SPA `navigate` 回调与浏览器 `popstate` / URL 查询参数同步；退出登录时若停留在 `admin`/`workers` 自动切回 `project`；冷启动等待 `projectsLoaded` 后仅发起单次快照请求。
+- **「项目情况」与独立侧栏检视器（`ProjectPage.tsx`, `InspectorPanel.tsx`, `GraphView.tsx`, `DocumentViewer.tsx`）**：
+  - 项目切换 **`VlSelect`** 仅放在「项目情况」页标题旁，支持 `/?projectId=...&task=...` 与 `/?task=project:card` 深链接；`ProjectPage.tsx` 维护 $O(1)$ `moduleById` 索引并将搜索词 `query` 与 `baseGraph` 解耦；提供 **「全项目计划」** 按钮直连 `GET /api/project/overview` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`；
+  - `GraphView.tsx` 对齐全 `NodeStatus` 与 `CARD_STATUS_META`，缓存 `graphTopology` 避免无拓扑变化时重排布局；`DocumentViewer.tsx` 使用单次 `DOMPurify.sanitize`、支持 `ETag`/`304`，并在同文件行号跳转时复用已加载内容避免闪白；
+  - `InspectorPanel.tsx` 内置按 `resetKey` 自动复位的 `ViewBoundary`，展示 `targetPath` 锁定目标、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex`、`createdBySplitId` / `invalidStatementStreak`、历史 `feedbacks` 及浅色风格终极卡行内「审批通过 / 驳回并退回 GENESIS」操作（切卡自动重置表单态）。
 - **算力节点、服务器与统一队列/性能观测（`WorkerManager.tsx`, `OperationsPanel.tsx`, `DashboardPages.tsx`, `QueueMetrics.tsx`, `PerformanceDetails.tsx`）**：
-  - `OperationsPanel.tsx` 与「项目情况」完全解耦，单请求直连 `GET /api/operations`（订阅 `jobs_changed`/`workers_changed` SSE）展示告警、按严格 FIFO 排序的排队队列（`OpsJobRow.nodeId` 精准 SPA 跳转服务器详情）与「领取中的任务」；「领取中的任务」右上角提供项目筛选 **`VlSelect`**（默认「全部项目」，全项目模式按 `project:card` 显示、单项目按 `card` 显示），且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**（队列不再显示）；
-  - `DashboardPages.tsx`（服务器监控页）全面对齐真实 `WorkerNodeId` UUID（识别 `isBuiltinCentral`）、展示每个节点的 CPU/内存/磁盘历史曲线（彻底删除恒零网络流量图）、按节点归属准确展示所有 `DISPATCHING`/`RUNNING` 作业（含 `ACCEPTANCE`）与未绑定作业的活跃领取 `idleClaims`（含 `REVIEW`）；
-  - `QueueMetrics.tsx` 与 `PerformanceDetails.tsx` 共用单个合并接口 `GET /api/queue-metrics`（取代原两次请求），基于 PostgreSQL 实时统计与实测落库的 `prepareMs`/`buildMs`/`auditMs` 分阶段真实耗时展示队列分位、慢作业榜与节点吞吐；
-  - `WorkerManager.tsx` 将系统内置 **`中央服务器 (central)`** 纳入统一管理（标记「系统内置」、不可删除，仅 `ADMIN` 可修改槽位数与 4 项策略开关：`负责诊断`、`负责中央验收`、`启用调度`、`普通诊断优先远程`），右上角提供可选目标项目 **`VlSelect`** 检查 `runtimeMatched`，按 Lean 工具链版本对 `readyEnvs` 聚合去重展示就绪徽章，支持手动下发 `POST /api/workers/{id}/provision` 并实时响应 `workers_changed` SSE。
-- **协作者榜单（`Leaderboard.tsx`）**：实时请求 `GET /api/leaderboard` 查询 PostgreSQL 中处于 `COMPLETED` / `DESIGN` 状态的卡片归属与类型/历时统计，右上角提供项目 **`VlSelect`** 下拉筛选（默认 **`全部项目`**）；点击协作者行后通过 `GET /api/leaderboard/{userId}/tasks` 懒加载并分页展示其已完成卡片清单（SPA 跳转对应项目任务卡）。
-- **管理员控制台与「项目文件」浏览器（`AdminPanel.tsx`, `ProjectDocsDrive.tsx`）**：
-  - 使用轻量 `GET /api/projects/{id}/cards` 加载任务卡列表（不再为看卡片列表触发整库 Lean AST 解析）；移除 `autoGenerateImports` 死配置与界面 `Lock:` 哈希显示；
-  - 采用两级清晰导航：默认展示「项目列表」卡片网格（右上角 **`+ 新建项目`** 弹窗支持勾选 **`启用 Mathlib 依赖`** 与 `rev` Tag，以及折叠区编辑/导入自定义 **`lakefile.toml`** 模板与 **`lake-manifest.json`**）与「用户与权限」顶层 Tab；点击任意项目进入单项目配置工作台，内设四个子页签：
-    1. **`项目文件`**（`ProjectDocsDrive.tsx`）：支持浏览完整项目目录树（含 `docs/`、`src/Specs/`、`src/Targets/`、`src/Impl/`、`notes/` 与 `OVERVIEW.md`），严格限定**仅 `docs/` 目录允许上传/拖拽上传、新建文档/文件夹、重命名、文本编辑保存与删除**，`docs/` 之外所有目录与 Lean 源码均保持只读保护；
-    2. **`任务卡与审批`**：针对 `PENDING_APPROVAL`（如 `TERMINAL`）与 `NEEDS_HUMAN_REVIEW` 卡片内置 **TCB 代码审阅面板**（自动拉取 `/api/cards/{id}/approval-context`，按标签页切换查看 `src/Targets/<Code>.lean` 锁定契约与全部 `src/Specs/*.lean` 公共定义、展示前置 `SPEC` 定义卡、`GENESIS` 审查摘要、`feedbacks` 报错依据与审批操作），同时支持 **`+ 创建独立任务卡`** 弹窗与项目卡片总览表；
-    3. **`总纲 (OVERVIEW.md)`**：支持在线编辑与从本地导入 `.md` 保存；
-    4. **`基本信息与自治策略`**：完整回显并编辑项目标题、状态、Toolchain 与 7 项自治参数。
-  - 用户管理表支持在线切换每用户的 `canCreateCard`、`canSplitCard`、`canApproveTerminal` 能力开关与管理员角色。
+  - `OperationsPanel.tsx` 通过 `useSseEvents` 订阅 `jobs_changed`/`workers_changed`，单请求直连 `GET /api/operations` 展示告警、按严格 FIFO 排序的排队队列与「领取中的任务」；右上角提供项目筛选 **`VlSelect`**，且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**；
+  - `DashboardPages.tsx`（服务器监控页）使用服务端 `shown.now` 计算过期判定，对齐真实 `WorkerNodeId` UUID（识别 `isBuiltinCentral`）、展示 CPU/内存/磁盘历史曲线与 `DISPATCHING`/`RUNNING` 作业及 `idleClaims`；
+  - `QueueMetrics.tsx` 与 `PerformanceDetails.tsx` 共用单个合并接口 `GET /api/queue-metrics` 展示队列分位、实测 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、慢作业榜与节点吞吐；
+  - `WorkerManager.tsx` 将系统内置 **`中央服务器 (central)`** 纳入统一管理（以 `focusedSlotWorkerId` 防止 SSE 刷新覆盖正在输入的槽位数值），提供可选目标项目 **`VlSelect`** 检查 `runtimeMatched`，按 Lean 工具链版本对 `readyEnvs` 聚合去重展示并支持手动 `POST /api/workers/{id}/provision`。
+- **协作者榜单（`Leaderboard.tsx`）**：通过 `useSseEvents` 实时联动并请求 `GET /api/leaderboard` 汇总 `COMPLETED` / `DESIGN` 卡片统计（默认 **`全部项目`**），点击协作者行后通过 `GET /api/leaderboard/{userId}/tasks` 懒加载并分页展示已完成卡片清单（SPA 跳转对应项目任务卡）。
+- **模块化管理员控制台与「项目文件」浏览器（`AdminPanel.tsx`, `admin/*`, `ProjectDocsDrive.tsx`）**：
+  - `AdminPanel.tsx` 拆分为薄壳容器与 8 个独立子组件（`admin/ProjectListView.tsx`, `CreateProjectModal.tsx`, `ProjectSettingsTab.tsx`, `ApprovalReviewPanel.tsx`, `CardsTab.tsx`, `CreateCardModal.tsx`, `OverviewTab.tsx`, `UsersTab.tsx`），新建项目后自动同步设置表单、`UsersTab` 懒加载分页、`ApprovalReviewPanel` 带 `AbortController` 与错误提示；
+  - 默认展示「项目列表」卡片网格（右上角 **`+ 新建项目`** 弹窗支持勾选 **`启用 Mathlib 依赖`** 与 `rev` Tag，以及折叠区编辑/导入自定义 **`lakefile.toml`** 模板与 **`lake-manifest.json`**）与「用户与权限」顶层 Tab；点击项目进入单项目四页签工作台：
+    1. **`项目文件`**（`ProjectDocsDrive.tsx`）：支持 `AbortController` 防切文件竞态、未保存编辑切换确认与准确的 `onDragLeave` 边界判定；严格限定**仅 `docs/` 目录允许上传/拖拽上传、新建文档/文件夹、重命名、文本编辑保存与删除**，`docs/` 之外所有目录与 Lean 源码均保持只读保护；
+    2. **`任务卡与审批`**（`CardsTab.tsx`, `ApprovalReviewPanel.tsx`, `CreateCardModal.tsx`）：使用轻量 `GET /api/projects/{id}/cards`；针对 `PENDING_APPROVAL` 与 `NEEDS_HUMAN_REVIEW` 卡片内置 **TCB 代码审阅面板**（拉取 `/api/cards/{id}/approval-context` 查看锁定契约、全部 `src/Specs/*.lean`、前置 `SPEC` 卡、`GENESIS` 审查摘要与 `feedbacks`）并支持 **`+ 创建独立任务卡`**；
+    3. **`总纲 (OVERVIEW.md)`**（`OverviewTab.tsx`）：在线编辑与从本地导入 `.md` 保存；
+    4. **`基本信息与自治策略`**（`ProjectSettingsTab.tsx`）：完整回显并编辑项目标题、状态、Toolchain 与 7 项自治参数。
+  - 用户管理表（`UsersTab.tsx`）支持分页查看与在线切换每用户的 `canCreateCard`、`canSplitCard`、`canApproveTerminal` 能力开关与管理员角色。
 
 ---
 

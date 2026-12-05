@@ -1,82 +1,43 @@
+import { useCallback, useState } from "react";
 import { PerformanceDetails } from "./PerformanceDetails";
-import { useEffect, useState } from "react";
-import { apiFetch, sseEventsUrl } from "./api";
+import { apiFetch } from "./api";
+import { JOB_PHASE_LABELS } from "./domain";
+import { clockTime, duration } from "./format";
+import type { Page } from "./navigation";
 import type { OpsJobRow, QueueMetricsResponse } from "./schema";
-import type { Page } from "./DashboardPages";
+import { useSseEvents } from "./useSseEvents";
 
-export function useQueueMetrics() {
+const QUEUE_EVENTS = ["jobs_changed"] as const;
+
+export function useQueueMetrics(authVersion = 0) {
   const [value, setValue] = useState<QueueMetricsResponse>();
   const [error, setError] = useState("");
-  useEffect(() => {
-    let live = true;
-    let inflight = false;
-    const controller = new AbortController();
-    async function load() {
-      if (inflight || document.hidden) return;
-      inflight = true;
-      try {
-        const next = await apiFetch<QueueMetricsResponse>("/api/queue-metrics", {
-          cache: "no-store",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
-        });
-        if (!next.windows || !Number.isFinite(next.at)) throw Error();
-        if (live) {
-          setValue(next);
-          setError("");
-        }
-      } catch {
-        if (live) setError("暂时无法更新队列观测，正在重试。");
-      } finally {
-        inflight = false;
+
+  const onRefresh = useCallback(async (signal: AbortSignal) => {
+    try {
+      const next = await apiFetch<QueueMetricsResponse>("/api/queue-metrics", {
+        cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      });
+      if (!next.windows || !Number.isFinite(next.at)) throw Error();
+      if (!signal.aborted) {
+        setValue(next);
+        setError("");
       }
+    } catch {
+      if (!signal.aborted) setError("暂时无法更新队列观测，正在重试。");
     }
-    void load();
-    const es = new EventSource(sseEventsUrl("/api/events"));
-    const onEvt = () => { void load(); };
-    es.addEventListener("jobs_changed", onEvt);
-    const timer = setInterval(load, 30000);
-    document.addEventListener("visibilitychange", load);
-    return () => {
-      live = false;
-      controller.abort();
-      es.close();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", load);
-    };
   }, []);
+
+  useSseEvents({
+    events: QUEUE_EVENTS,
+    authVersion,
+    pollMs: 30_000,
+    onRefresh,
+  });
+
   return { value, error };
 }
-
-export function duration(seconds: number | null | undefined) {
-  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
-  const n = Math.round(seconds);
-  if (n < 60) return n + " 秒";
-  if (n < 3600) return Math.floor(n / 60) + " 分 " + (n % 60) + " 秒";
-  return Math.floor(n / 3600) + " 小时 " + Math.floor((n % 3600) / 60) + " 分";
-}
-
-export const clockTime = (epoch: number | null | undefined) =>
-  epoch == null
-    ? "—"
-    : new Date(epoch * 1000).toLocaleString("zh-CN", {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      });
-
-const phaseLabels: Record<string, string> = {
-  queued: "排队等待",
-  syncing: "同步源码",
-  source_check: "源码安全检查",
-  seeding: "恢复构建种子",
-  compiling: "编译检查",
-  full_build: "完整构建",
-  axiom_audit: "显式公理审计",
-  finished: "已完成",
-};
 
 function LiveQueues({
   value,
@@ -111,7 +72,7 @@ function LiveQueues({
               {longest && (
                 <small>
                   处理最久 · {longest.projectId}:{longest.cardCode} · {duration(value.at - longest.startedAt!)}
-                  {longest.phase ? ` · ${phaseLabels[longest.phase] || longest.phase}` : ""}
+                  {longest.phase ? ` · ${JOB_PHASE_LABELS[longest.phase] || longest.phase}` : ""}
                 </small>
               )}
               {rows.length > 0 && onNavigate && (
@@ -130,13 +91,15 @@ function LiveQueues({
 }
 
 export function QueueMetrics({
+  authVersion = 0,
   onSelect,
   onNavigate,
 }: {
+  authVersion?: number;
   onSelect?: (cardCode: string, projectId?: string) => void;
   onNavigate?: (page: Page) => void;
 }) {
-  const { value, error } = useQueueMetrics();
+  const { value, error } = useQueueMetrics(authVersion);
   const [hours, setHours] = useState("24");
   const periods = [["1", "1 小时"], ["24", "24 小时"], ["168", "7 天"]] as const;
   const win = value?.windows[hours];

@@ -1,3 +1,112 @@
+export interface ApiResponse<T> {
+  code: number;
+  subStatus: number;
+  message: string;
+  data: T;
+}
+
+export interface Slice<T> {
+  totalSize: number;
+  begin: number;
+  count: number;
+  list: T[];
+}
+
+export interface UserDto {
+  id: number;
+  username: string;
+  displayName: string;
+  email: string | null;
+  permission: "USER" | "ADMIN";
+  canCreateCard: boolean;
+  canSplitCard: boolean;
+  canApproveTerminal: boolean;
+  workUuid: string;
+  createdAt: string;
+}
+
+export interface UserProfile extends UserDto {
+  activeSessionsCount: number;
+  workerNodesCount: number;
+}
+
+export interface AdminUserView extends UserDto {
+  disabled: boolean;
+  updatedAt: string;
+}
+
+export interface AuthSiteConfig {
+  projectName: string;
+  allowSelfRegister: boolean;
+  inviteCodeRequired: boolean;
+  publicDashboardRead: boolean;
+}
+
+export interface AuthResponse {
+  token: string;
+  expiresAt: string;
+  user: UserDto;
+}
+
+export interface ProjectPolicyConfig {
+  maxChildrenPerSplit: number;
+  maxSplitDepth: number;
+  invalidStatementThreshold: number;
+  deduplicateInvalidBySameUser: boolean;
+  requireTerminalApproval: boolean;
+  autoRollbackGenesis: boolean;
+  requireCardNotes: boolean;
+  allowSorryPaths: string[];
+}
+
+export interface ProjectSummary {
+  id: string;
+  slug: string;
+  title: string;
+  goal: string;
+  overviewPath: string;
+  status: "INITIALIZING" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
+  leanToolchain: string;
+  runtimeEnvHash: string;
+  config: ProjectPolicyConfig;
+  genesisCardId?: string | null;
+  terminalCardId?: string | null;
+  headRevisionSeq: number;
+  completedCards: number;
+  totalCards: number;
+  activeSessions: number;
+  readyWorkers: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectListResponse {
+  projects: ProjectSummary[];
+}
+
+export interface DocsFileEntry {
+  path: string;
+  name: string;
+  type: "FILE" | "DIRECTORY";
+  size: number;
+  owned: boolean;
+}
+
+export interface ApprovalReviewFile {
+  path: string;
+  content: string;
+  sha256: string;
+  size: number;
+}
+
+export interface ApprovalSpecCardBrief {
+  code: string;
+  title: string;
+  status: string;
+  ownedPaths: string[];
+  targetPath?: string | null;
+}
+
 export type NodeStatus =
   | "completed"
   | "active"
@@ -40,12 +149,66 @@ export interface LeanModule {
 
 export interface CardFeedbackView {
   id: string;
-  kind: "GIVE_UP" | "INVALID_STATEMENT" | "ROLLBACK_NOTICE" | "HUMAN_NOTE";
+  kind: "GIVE_UP" | "INVALID_STATEMENT" | "ROLLBACK_NOTICE" | "HUMAN_NOTE" | string;
   reason?: string | null;
   message: string;
   byUsername?: string | null;
   resolvedByRollback: boolean;
   createdAt: string;
+}
+
+export interface CardApprovalContext {
+  card: {
+    id: string;
+    projectId: string;
+    code: string;
+    title: string;
+    kind: string;
+    status: string;
+    scope: string;
+    description: string;
+    ownedPaths: string[];
+    targetPath?: string | null;
+    targetCode?: string | null;
+    feedbacks: CardFeedbackView[];
+    reviewSummary?: string | null;
+  };
+  targetFile?: ApprovalReviewFile | null;
+  specFiles: ApprovalReviewFile[];
+  specCards: ApprovalSpecCardBrief[];
+  genesisReview?: string | null;
+}
+
+export interface WorkerNodeView {
+  id: string;
+  ownerUserId: number | null;
+  ownerUsername: string;
+  nodeName: string;
+  label: string;
+  isBuiltinCentral?: boolean;
+  online: boolean;
+  enabled: boolean;
+  configuredSlots: number;
+  hardwareMaxSlots: number;
+  busySlots: number;
+  allowDiagnostic: boolean;
+  allowAcceptance: boolean;
+  preferRemoteForDiagnostic?: boolean;
+  runtimeMatched: boolean;
+  readyEnvs?: string[];
+  preparingEnvs?: string[];
+  failedEnvs?: Record<string, string>;
+  envVersions?: Record<string, string>;
+  leanVersion?: string | null;
+  hostname?: string | null;
+  remoteAddress?: string | null;
+  sandboxed: boolean;
+  cpuCores?: number | null;
+  memoryTotalBytes?: number | null;
+  diskTotalBytes?: number | null;
+  canEditSlots: boolean;
+  canEditRoles: boolean;
+  lastSeenAt?: string | null;
 }
 
 export interface ProgressNode {
@@ -300,4 +463,53 @@ export interface QueueMetricsResponse {
   formalActive: OpsJobRow[];
   ordinaryActive: OpsJobRow[];
   windows: Record<string, QueueMetricsWindow>;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: number;
+  username: string;
+  displayName: string;
+  email?: string | null;
+  completedCount: number;
+  timedCount: number;
+  totalDurationMs: number;
+  avgDurationMs?: number | null;
+  lastCompletedAt?: string | null;
+  kindCounts: Record<string, number>;
+}
+
+export interface LeaderboardResponse {
+  scope: "project" | "all" | string;
+  projectId?: string | null;
+  projectTitle?: string | null;
+  generatedAt: string;
+  totalCompleted: number;
+  unattributedCount: number;
+  entries: LeaderboardEntry[];
+}
+
+export interface LeaderboardTaskItem {
+  projectId: string;
+  projectTitle: string;
+  cardCode: string;
+  title: string;
+  kind: string;
+  status: string;
+  durationMs?: number | null;
+  completedAt?: string | null;
+}
+
+export interface LeaderboardUserTasksResponse {
+  userId: number;
+  username: string;
+  displayName: string;
+  email?: string | null;
+  scope: string;
+  projectId?: string | null;
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  items: LeaderboardTaskItem[];
 }

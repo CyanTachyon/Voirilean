@@ -45,6 +45,10 @@
 .formalization-node.status-active { --node-accent: #efbd63; border-color: #937846; background: linear-gradient(140deg, #393125, #282a2a); }
 .formalization-node.status-ready { --node-accent: #8cabdf; }
 .formalization-node.status-design { --node-accent: #63c6c9; border-color: #3b7579; background: linear-gradient(140deg, #1b363c, #172b35); }
+.formalization-node.status-pending_approval { --node-accent: #f3b758; border-color: #9b773c; background: linear-gradient(140deg, #3b3020, #292727); }
+.formalization-node.status-needs_human_review { --node-accent: #ee7b87; border-color: #92515c; background: linear-gradient(140deg, #3a2733, #292731); }
+.formalization-node.status-rolled_back { --node-accent: #8a6c7a; border-color: #5b4855; background: linear-gradient(140deg, #27222b, #1d222b); }
+.formalization-node.status-archived { --node-accent: #566471; border-color: #394652; background: linear-gradient(140deg, #19222b, #141c24); opacity: 0.78; }
 .formalization-node.status-error { --node-accent: #ee7b87; border-color: #92515c; background: linear-gradient(140deg, #3a2733, #292731); }
 .formalization-node.status-blocked { --node-accent: #728395; }
 
@@ -59,7 +63,7 @@
 .formalization-node-status { flex: 0 0 auto; margin-left: auto; color: var(--node-accent); font-size: 9px; line-height: 15px; }
 .formalization-node-led { flex: 0 0 auto; height: 6px; width: 6px; border-radius: 50%; background: var(--node-accent); }
 .status-completed .formalization-node-led, .status-design .formalization-node-led { box-shadow: 0 0 8px var(--node-accent); }
-.status-active .formalization-node-led { animation: graph-node-pulse 2.3s ease-out infinite; }
+.status-active .formalization-node-led, .status-pending_approval .formalization-node-led { animation: graph-node-pulse 2.3s ease-out infinite; }
 .formalization-node-title { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin-top: 5px; height: 32px; font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0.005em; overflow-wrap: anywhere; }
 .formalization-node-subtitle { height: 12px; margin-top: 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #8fa7ba; font-size: 9px; line-height: 12px; }
 .formalization-graph .formalization-node .react-flow__handle { height: 5px; width: 5px; min-height: 5px; min-width: 5px; background: var(--node-accent); border: 1px solid #15232f; }
@@ -84,7 +88,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .formalization-node, .formalization-graph .react-flow__edge-path { transition: none; }
-  .status-active .formalization-node-led, .graph-loading-indicator { animation: none; }
+  .status-active .formalization-node-led, .status-pending_approval .formalization-node-led, .graph-loading-indicator { animation: none; }
 }
 @media (max-width: 700px) {
   .formalization-graph .react-flow__minimap { width: 115px; height: 76px; }

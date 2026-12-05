@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Cpu, DownloadCloud, RefreshCw, Server, Trash2 } from "lucide-react";
-import { apiFetch, sseEventsUrl, type ProjectSummary, type UserProfile, type WorkerNodeView } from "./api";
+import { apiFetch } from "./api";
+import { formatBytes } from "./format";
 import { VlCheckbox, VlSelect } from "./FormControls";
+import type { ProjectSummary, UserProfile, WorkerNodeView } from "./schema";
+import { useSseEvents } from "./useSseEvents";
 
-function formatBytes(v?: number | null) {
-  if (!v || v <= 0) return "—";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let n = v;
-  let i = 0;
-  while (n >= 1024 && i < units.length - 1) {
-    n /= 1024;
-    i++;
-  }
-  return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
-}
+const WORKER_EVENTS = ["workers_changed"] as const;
 
-export function WorkerManager({ user, projects = [] }: { user: UserProfile | null; projects?: ProjectSummary[] }) {
+export function WorkerManager({
+  user,
+  projects = [],
+  authVersion = 0,
+}: {
+  user: UserProfile | null;
+  projects?: ProjectSummary[];
+  authVersion?: number;
+}) {
   const [workers, setWorkers] = useState<WorkerNodeView[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [scopeAll, setScopeAll] = useState(true);
@@ -24,8 +25,9 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [slotDrafts, setSlotDrafts] = useState<Record<string, string>>({});
+  const focusedSlotWorkerId = useRef<string | null>(null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal: AbortSignal) => {
     if (!user) return;
     setLoading(true);
     setError("");
@@ -34,30 +36,37 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
       if (scopeAll) qs.set("scope", "all");
       if (selectedProjectId) qs.set("projectId", selectedProjectId);
       const data = await apiFetch<WorkerNodeView[]>(`/api/workers?${qs}`, { signal });
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       setWorkers(data);
-      setSlotDrafts(Object.fromEntries(data.map(w => [w.id, String(w.configuredSlots)])));
+      // Preserve in-progress user draft for whichever slot input is currently focused.
+      setSlotDrafts(prev => {
+        const next: Record<string, string> = {};
+        for (const w of data) {
+          next[w.id] = focusedSlotWorkerId.current === w.id && prev[w.id] !== undefined
+            ? prev[w.id]
+            : String(w.configuredSlots);
+        }
+        return next;
+      });
     } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [user, scopeAll, selectedProjectId]);
 
+  const { refresh } = useSseEvents({
+    enabled: !!user,
+    events: WORKER_EVENTS,
+    authVersion,
+    pollMs: 0,
+    onRefresh: load,
+  });
+
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    const es = new EventSource(sseEventsUrl("/api/events"));
-    const onWorkersChanged = () => {
-      if (!document.hidden) void load(controller.signal);
-    };
-    es.addEventListener("workers_changed", onWorkersChanged);
-    return () => {
-      controller.abort();
-      es.close();
-    };
-  }, [load]);
+    if (user) void refresh(true);
+  }, [user, scopeAll, selectedProjectId, refresh]);
 
   if (!user) {
     return (
@@ -88,6 +97,7 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
   };
 
   const commitSlotDraft = (worker: WorkerNodeView) => {
+    focusedSlotWorkerId.current = null;
     const raw = (slotDrafts[worker.id] ?? String(worker.configuredSlots)).trim();
     const val = Number(raw);
     if (!raw || !Number.isInteger(val) || val < 1 || val > worker.hardwareMaxSlots) {
@@ -129,7 +139,7 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
         body: JSON.stringify({ projectId: selectedProjectId || null }),
       });
       setNotice(`已向节点 ${worker.nodeName} 下发工具链预热指令`);
-      await load();
+      await refresh(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -172,7 +182,7 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
             />
           )}
           <VlCheckbox checked={scopeAll} onChange={setScopeAll} label="显示全部节点" />
-          <button type="button" onClick={() => void load()} disabled={loading}>
+          <button type="button" onClick={() => void refresh(true)} disabled={loading}>
             <RefreshCw size={14} /> 刷新
           </button>
         </div>
@@ -225,7 +235,7 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
                 </div>
 
                 {(readyToolchains.length || (w.failedEnvs && Object.keys(w.failedEnvs).length)) ? (
-                  <div className="vl-campaign-meta">
+                  <div className="vl-project-meta">
                     {readyToolchains.map(({ version, envs }) => (
                       <span
                         className="vl-badge"
@@ -252,6 +262,7 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
                       max={w.hardwareMaxSlots}
                       value={slotDrafts[w.id] ?? String(w.configuredSlots)}
                       disabled={!w.canEditSlots || busyId === w.id}
+                      onFocus={() => { focusedSlotWorkerId.current = w.id; }}
                       onChange={e => setSlotDrafts(prev => ({ ...prev, [w.id]: e.target.value }))}
                       onBlur={() => commitSlotDraft(w)}
                       onKeyDown={e => {

@@ -1,95 +1,21 @@
-import { useEffect, useState } from "react";
-import { apiFetch, type ProjectSummary } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { apiFetch } from "./api";
+import { CARD_KIND_LABELS } from "./domain";
+import { durationMs, formatDateTime } from "./format";
 import { VlSelect } from "./FormControls";
-
-export type LeaderboardEntry = {
-  rank: number;
-  userId: number;
-  username: string;
-  displayName: string;
-  email?: string | null;
-  completedCount: number;
-  timedCount: number;
-  totalDurationMs: number;
-  avgDurationMs?: number | null;
-  lastCompletedAt?: string | null;
-  kindCounts: Record<string, number>;
-};
-
-export type LeaderboardResponse = {
-  scope: "project" | "all" | string;
-  projectId?: string | null;
-  projectTitle?: string | null;
-  generatedAt: string;
-  totalCompleted: number;
-  unattributedCount: number;
-  entries: LeaderboardEntry[];
-};
-
-export type LeaderboardTaskItem = {
-  projectId: string;
-  projectTitle: string;
-  cardCode: string;
-  title: string;
-  kind: string;
-  status: string;
-  durationMs?: number | null;
-  completedAt?: string | null;
-};
-
-export type LeaderboardUserTasksResponse = {
-  userId: number;
-  username: string;
-  displayName: string;
-  email?: string | null;
-  scope: string;
-  projectId?: string | null;
-  page: number;
-  pageSize: number;
-  total: number;
-  totalPages: number;
-  items: LeaderboardTaskItem[];
-};
-
-const KIND_LABELS: Record<string, string> = {
-  PROOF: "证明",
-  SPEC: "规格",
-  TERMINAL: "终极",
-  GENESIS: "创始",
-  MATH: "数学",
-  DESIGN: "设计",
-  MAINTENANCE: "维护",
-};
+import type { LeaderboardEntry, LeaderboardResponse, LeaderboardUserTasksResponse, ProjectSummary } from "./schema";
+import { useSseEvents } from "./useSseEvents";
 
 const PAGE_SIZE = 20;
+const LEADERBOARD_EVENTS = ["project_changed"] as const;
 
-export function formatDuration(ms: number): string {
-  if (ms < 60000) {
-    const secs = Math.max(1, Math.round(ms / 1000));
-    return `${secs} 秒`;
-  }
-  const minutes = Math.round(ms / 60000);
-  if (minutes < 60) return `${minutes} 分钟`;
-  const hours = Math.floor(minutes / 60);
-  const rest = minutes % 60;
-  if (hours < 24) return `${hours} 小时 ${rest} 分钟`;
-  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
-}
-
-function formatDateTime(value?: string | null): string {
-  if (!value) return "—";
-  const ts = Date.parse(value);
-  if (!Number.isFinite(ts)) return "—";
-  return new Date(ts).toLocaleString("zh-CN", { hour12: false });
-}
-
-export function Leaderboard({ projects, refreshKey, onSelect }: {
+export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }: {
   projects: ProjectSummary[];
   refreshKey: number;
+  authVersion?: number;
   onSelect: (cardCode: string, projectId?: string) => void;
 }) {
   const [selectedProject, setSelectedProject] = useState<string>("");
-  const [manualReload, setManualReload] = useState(0);
   const [data, setData] = useState<LeaderboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -109,30 +35,36 @@ export function Leaderboard({ projects, refreshKey, onSelect }: {
     setTaskError("");
   }, [selectedProject]);
 
-  useEffect(() => {
-    const controller = new AbortController();
+  const loadLeaderboard = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
-    async function load() {
-      try {
-        const qs = new URLSearchParams({ scope: effectiveScope });
-        if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
-        const resp = await apiFetch<LeaderboardResponse>(`/api/leaderboard?${qs}`, {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        setData(resp);
-        setError("");
-      } catch (cause) {
-        if (controller.signal.aborted) return;
-        setError(cause instanceof Error ? cause.message : "查询协作者排行榜失败");
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
+    try {
+      const qs = new URLSearchParams({ scope: effectiveScope });
+      if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
+      const resp = await apiFetch<LeaderboardResponse>(`/api/leaderboard?${qs}`, {
+        cache: "no-store",
+        signal,
+      });
+      if (signal.aborted) return;
+      setData(resp);
+      setError("");
+    } catch (cause) {
+      if (signal.aborted) return;
+      setError(cause instanceof Error ? cause.message : "查询协作者排行榜失败");
+    } finally {
+      if (!signal.aborted) setLoading(false);
     }
-    void load();
-    return () => controller.abort();
-  }, [effectiveScope, selectedProject, refreshKey, manualReload]);
+  }, [effectiveScope, selectedProject]);
+
+  const { refresh } = useSseEvents({
+    events: LEADERBOARD_EVENTS,
+    authVersion,
+    pollMs: 0,
+    onRefresh: loadLeaderboard,
+  });
+
+  useEffect(() => {
+    void refresh(true);
+  }, [effectiveScope, selectedProject, refreshKey, refresh]);
 
   useEffect(() => {
     if (!selectedUser) return;
@@ -163,7 +95,7 @@ export function Leaderboard({ projects, refreshKey, onSelect }: {
     }
     void loadTasks();
     return () => controller.abort();
-  }, [selectedUser, taskPage, effectiveScope, selectedProject, refreshKey]);
+  }, [selectedUser, taskPage, effectiveScope, selectedProject, refreshKey, authVersion]);
 
   useEffect(() => {
     if (!selectedUser) return;
@@ -207,7 +139,7 @@ export function Leaderboard({ projects, refreshKey, onSelect }: {
           <button
             type="button"
             className="leaderboard-refresh-btn"
-            onClick={() => setManualReload(n => n + 1)}
+            onClick={() => void refresh(true)}
             disabled={loading}
           >{loading ? "查询中…" : "刷新榜单"}</button>
         </div>
@@ -220,7 +152,7 @@ export function Leaderboard({ projects, refreshKey, onSelect }: {
       {error && (
         <p className="notice error-notice" role="alert">
           {error}。{data ? "当前保留上次查询结果。" : "榜单暂不可用。"}
-          <button type="button" onClick={() => setManualReload(n => n + 1)}>重试</button>
+          <button type="button" onClick={() => void refresh(true)}>重试</button>
         </p>
       )}
 
@@ -273,15 +205,15 @@ export function Leaderboard({ projects, refreshKey, onSelect }: {
                             <div className="leaderboard-kind-badges">
                               {kinds.map(([kind, count]) => (
                                 <span key={kind} className="leaderboard-kind-tag">
-                                  {KIND_LABELS[kind] || kind} {count}
+                                  {CARD_KIND_LABELS[kind] || kind} {count}
                                 </span>
                               ))}
                             </div>
                           )}
                         </td>
-                        <td>{row.avgDurationMs != null ? formatDuration(row.avgDurationMs) : "—"}</td>
+                        <td>{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</td>
                         <td>
-                          <div>{row.timedCount > 0 ? formatDuration(row.totalDurationMs) : "—"}</div>
+                          <div>{row.timedCount > 0 ? durationMs(row.totalDurationMs) : "—"}</div>
                           <small>{row.timedCount} / {row.completedCount} 项计时</small>
                         </td>
                         <td><small className="leaderboard-time">{formatDateTime(row.lastCompletedAt)}</small></td>
@@ -354,8 +286,8 @@ export function Leaderboard({ projects, refreshKey, onSelect }: {
                             ><code>{item.cardCode}</code></button>
                           </td>
                           <td>{item.title}</td>
-                          <td><span className="leaderboard-kind-tag">{KIND_LABELS[item.kind] || item.kind}</span></td>
-                          <td>{item.durationMs != null ? formatDuration(item.durationMs) : "—"}</td>
+                          <td><span className="leaderboard-kind-tag">{CARD_KIND_LABELS[item.kind] || item.kind}</span></td>
+                          <td>{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
                           <td><small className="leaderboard-time">{formatDateTime(item.completedAt)}</small></td>
                         </tr>
                       ))}

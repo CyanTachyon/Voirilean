@@ -1,95 +1,51 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ChevronRight, Clock3, UserRound, XCircle } from "lucide-react";
-import type { OperationsSnapshot, OpsJobRow } from "./schema";
-import { apiFetch, sseEventsUrl, type ProjectSummary, type UserProfile } from "./api";
-import { clockTime, duration } from "./QueueMetrics";
+import { apiFetch } from "./api";
+import { JOB_PHASE_LABELS, JOB_STATE_LABELS, SESSION_STATE_LABELS } from "./domain";
+import { clockTime, duration } from "./format";
 import { VlSelect } from "./FormControls";
-import type { Page } from "./DashboardPages";
+import type { Page } from "./navigation";
+import type { OperationsSnapshot, OpsJobRow, ProjectSummary, UserProfile } from "./schema";
+import { useSseEvents } from "./useSseEvents";
+
+const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed"] as const;
 
 type Props = {
   projects: ProjectSummary[];
   user?: UserProfile | null;
+  authVersion?: number;
   onSelect: (cardCode: string, projectId?: string) => void;
   onNavigate?: (page: Page, params?: Record<string, string>) => void;
 };
 
-const states: Record<string, string> = {
-  queued: "排队",
-  dispatching: "派发中",
-  running: "处理中",
-  passed: "诊断通过",
-  failed: "失败",
-  cancelled: "已取消",
-  resource_failed: "资源失败",
-  integrated: "已集成",
-};
-
-const phaseLabels: Record<string, string> = {
-  queued: "排队等待",
-  syncing: "同步源码",
-  seeding: "恢复构建种子",
-  source_check: "源码安全检查",
-  compiling: "编译检查",
-  full_build: "完整构建",
-  axiom_audit: "显式公理审计",
-  finished: "已完成",
-};
-
-const claimStateLabels: Record<string, string> = {
-  active: "实现中",
-  review: "正式验收中",
-  validation_failed: "验收失败待修复",
-};
-
-export function OperationsPanel({ projects, user, onSelect, onNavigate }: Props) {
+export function OperationsPanel({ projects, user, authVersion = 0, onSelect, onNavigate }: Props) {
   const [value, setValue] = useState<OperationsSnapshot>();
   const [claimProject, setClaimProject] = useState<string>("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busySession, setBusySession] = useState<string | null>(null);
 
-  const loadOperations = useCallback(async (signal?: AbortSignal) => {
+  const loadOperations = useCallback(async (signal: AbortSignal) => {
     try {
       const next = await apiFetch<OperationsSnapshot>("/api/operations", {
         cache: "no-store",
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       });
-      if (!signal?.aborted) {
+      if (!signal.aborted) {
         setValue(next);
         setError("");
       }
     } catch {
-      if (!signal?.aborted) setError("调度与运行详情暂时无法更新。");
+      if (!signal.aborted) setError("调度与运行详情暂时无法更新。");
     }
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let pending = false;
-    async function load() {
-      if (pending || document.hidden) return;
-      pending = true;
-      try {
-        await loadOperations(controller.signal);
-      } finally {
-        pending = false;
-      }
-    }
-    void load();
-    const es = new EventSource(sseEventsUrl("/api/events"));
-    const onEvent = () => { void load(); };
-    es.addEventListener("jobs_changed", onEvent);
-    es.addEventListener("project_changed", onEvent);
-    es.addEventListener("workers_changed", onEvent);
-    const t = setInterval(load, 30000);
-    document.addEventListener("visibilitychange", load);
-    return () => {
-      controller.abort();
-      es.close();
-      clearInterval(t);
-      document.removeEventListener("visibilitychange", load);
-    };
-  }, [loadOperations]);
+  const { refresh } = useSseEvents({
+    events: OPS_EVENTS,
+    authVersion,
+    pollMs: 30_000,
+    onRefresh: loadOperations,
+  });
 
   const forceGiveUpSession = async (sessionId: string, label: string) => {
     const reason = window.prompt(
@@ -106,7 +62,7 @@ export function OperationsPanel({ projects, user, onSelect, onNavigate }: Props)
         body: JSON.stringify({ reason: reason.trim() || "管理员强制 Giveup" }),
       });
       setNotice(`已强制 Giveup 会话 ${sessionId.slice(0, 8)}（${label}）并释放卡片。`);
-      await loadOperations();
+      await refresh(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -133,7 +89,6 @@ export function OperationsPanel({ projects, user, onSelect, onNavigate }: Props)
 
 function queuedPositions(rows: OpsJobRow[] = []) {
   const positions = new Map<string, number>();
-  // Backend guarantees FIFO (createdAt ASC) ordering
   for (const row of rows) {
     if (row.state === "queued") positions.set(row.id, positions.size + 1);
   }
@@ -141,7 +96,7 @@ function queuedPositions(rows: OpsJobRow[] = []) {
 }
 
 function ClaimBadge({ kind, state, position }: { kind: "验收" | "诊断"; state: string; position?: number }) {
-  const label = state === "queued" && position ? `排队 #${position}` : states[state] || state;
+  const label = state === "queued" && position ? `排队 #${position}` : JOB_STATE_LABELS[state] || state;
   return <span className="compute-state" data-state={state}>{kind} · {label}</span>;
 }
 
@@ -166,8 +121,8 @@ function RequestRows({
     <div className="request-list">
       {rows.map(row => {
         const position = positions?.get(row.id);
-        const stateLabel = position ? `排队 #${position}` : states[row.state] || row.state;
-        const label = row.state === "running" && row.phase ? (phaseLabels[row.phase] || row.phase) : stateLabel;
+        const stateLabel = position ? `排队 #${position}` : JOB_STATE_LABELS[row.state] || row.state;
+        const label = row.state === "running" && row.phase ? (JOB_PHASE_LABELS[row.phase] || row.phase) : stateLabel;
         const elapsed = row.startedAt != null
           ? duration((row.finishedAt ?? at) - row.startedAt)
           : duration(at - row.createdAt);
@@ -380,7 +335,7 @@ export function OperationsView({
                     {diagnostics.map(row => <ClaimBadge key={row.id} kind="诊断" state={row.state} />)}
                     {!finishes.length && !diagnostics.length && (
                       <span className="compute-state" data-state="claimed">
-                        {claimStateLabels[c.state] || "实现与证明中"}
+                        {SESSION_STATE_LABELS[c.state] || "实现与证明中"}
                       </span>
                     )}
                   </div>

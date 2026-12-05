@@ -6,7 +6,8 @@ import "./reader.css";
 import { linkDeclarationCodes, renderMarkdownMath, renderTex, resolveDocumentLink, safeNavigationUrl, sanitizeReadingHtml } from "./math";
 import type { DeclarationLink } from "./math";
 import type { ProjectDocument } from "./schema";
-import { apiFetch } from "./api";
+import { apiFetchWithHeaders } from "./api";
+import { copyTextToClipboard } from "./browser";
 
 interface DocumentViewerProps {
   projectId?: string;
@@ -27,29 +28,43 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
   const [copyError, setCopyError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const contentRef = useRef<HTMLDivElement>(null);
+  const etagRef = useRef<string | undefined>(undefined);
+  const loadedKeyRef = useRef<string>("");
 
   useEffect(() => {
     let disposed = false;
-    let controller: AbortController | undefined;
-    setDocument(null);
-    setLoading(true);
+    const controller = new AbortController();
+    const docKey = `${projectId || ""}:${path}`;
+    if (loadedKeyRef.current !== docKey) {
+      loadedKeyRef.current = docKey;
+      etagRef.current = undefined;
+      setDocument(null);
+      setLoading(true);
+    }
     setError(null);
     setCopied(false);
     setCopyError(null);
     const read = async () => {
-      controller = new AbortController();
       try {
         const query = new URLSearchParams({ path });
         if (projectId) query.set("projectId", projectId);
-        if (line && Number.isSafeInteger(line) && line > 0) query.set("line", String(line));
-        const next = await apiFetch<ProjectDocument>(`/api/document?${query}`, { cache: "no-store", signal: controller.signal });
-        if (typeof next.content !== "string" || typeof next.path !== "string" || !["lean", "tex", "markdown", "json"].includes(next.kind)) {
+        const res = await apiFetchWithHeaders<ProjectDocument>(`/api/document?${query}`, {
+          cache: "no-store",
+          signal: controller.signal,
+          headers: etagRef.current ? { "If-None-Match": etagRef.current } : {},
+        });
+        if (disposed) return;
+        if (res.status === 304) {
+          setError(null);
+          return;
+        }
+        const next = res.data;
+        if (!next || typeof next.content !== "string" || typeof next.path !== "string" || !["lean", "tex", "markdown", "json"].includes(next.kind)) {
           throw new Error("文档接口返回了无效数据。");
         }
-        if (!disposed) {
-          setDocument((current) => current?.contentHash === next.contentHash && current.path === next.path ? current : next);
-          setError(null);
-        }
+        etagRef.current = res.headers.get("ETag") || `"${next.contentHash}"`;
+        setDocument((current) => current?.contentHash === next.contentHash && current.path === next.path ? current : next);
+        setError(null);
       } catch (problem) {
         if (!disposed && !(problem instanceof DOMException && problem.name === "AbortError")) {
           setError(problem instanceof Error ? problem.message : "文档读取失败。");
@@ -61,19 +76,18 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
       }
     };
     void read();
-    return () => { disposed = true; controller?.abort(); };
-  }, [projectId, path, line, refresh]);
+    return () => { disposed = true; controller.abort(); };
+  }, [projectId, path, refresh]);
 
   const rendered = useMemo(() => {
     if (!document || !["tex", "markdown"].includes(document.kind)) return null;
     try {
       const converted = document.kind === "tex" ? renderTex(document.content) : renderMarkdownMath(document.content);
+      // Single DOMPurify pass; linkDeclarationCodes uses safe DOM APIs with validated href regexes.
       const clean = sanitizeReadingHtml(converted.html, DOMPurify);
-      const linked = linkDeclarationCodes(clean, declarationLinks, globalThis.document);
       return {
         ...converted,
-        // KaTeX HTML/MathML/SVG is retained; active and remote-loading elements are removed.
-        html: sanitizeReadingHtml(linked, DOMPurify),
+        html: linkDeclarationCodes(clean, declarationLinks, globalThis.document),
       };
     } catch {
       return { html: "", warnings: ["预览转换失败，可切换到原文继续阅读。"], mathCount: 0 };
@@ -103,8 +117,13 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
 
   const copy = async () => {
     if (!document) return;
-    try { await navigator.clipboard.writeText(document.content); setCopied(true); setCopyError(null); }
-    catch { setCopyError("浏览器未允许复制，请使用原文下载。"); }
+    const ok = await copyTextToClipboard(document.content);
+    if (ok) {
+      setCopied(true);
+      setCopyError(null);
+    } else {
+      setCopyError("浏览器未允许复制，请使用原文下载。");
+    }
   };
 
   const followLink = (event: MouseEvent<HTMLDivElement>) => {

@@ -227,30 +227,44 @@ const defaultTheorems: Record<string, string> = {
   definition: "Definition", remark: "Remark", example: "Example", claim: "Claim",
 };
 
+const BLANK_LINE_RE = /\n\s*\n/y;
+const TEX_COMMAND_RE = /\\([a-zA-Z]+\*?|[^a-zA-Z])/y;
+
 function renderTexFragment(source: string, context: RenderContext, inlineOnly = false): string {
-  let output = "", text = "";
+  const outputParts: string[] = [];
+  const textParts: string[] = [];
   const flush = () => {
-    if (text.trim()) output += inlineOnly ? text : `<p>${text.trim()}</p>`;
-    text = "";
+    if (textParts.length === 0) return;
+    const joined = textParts.join("");
+    textParts.length = 0;
+    if (joined.trim()) outputParts.push(inlineOnly ? joined : `<p>${joined.trim()}</p>`);
   };
   for (let index = 0; index < source.length;) {
     const math = mathAt(source, index);
     if (math) {
       const rendered = mathHtml(math.content, math.display, context);
-      if (math.display && !inlineOnly) { flush(); output += rendered; }
-      else text += rendered;
+      if (math.display && !inlineOnly) { flush(); outputParts.push(rendered); }
+      else textParts.push(rendered);
       index = math.end; continue;
     }
-    if (source[index] !== "\\") {
-      if (!inlineOnly && /^\n\s*\n/.test(source.slice(index))) {
-        flush(); const blank = /^\n\s*\n/.exec(source.slice(index))!; index += blank[0].length; continue;
+    const ch = source[index]!;
+    if (ch !== "\\") {
+      if (!inlineOnly && ch === "\n") {
+        BLANK_LINE_RE.lastIndex = index;
+        const blank = BLANK_LINE_RE.exec(source);
+        if (blank) {
+          flush();
+          index = BLANK_LINE_RE.lastIndex;
+          continue;
+        }
       }
-      if (source[index] === "~") text += "&nbsp;";
-      else text += escapeHtml(source[index]!);
+      if (ch === "~") textParts.push("&nbsp;");
+      else textParts.push(escapeHtml(ch));
       index++; continue;
     }
-    const command = /^\\([a-zA-Z]+\*?|[^a-zA-Z])/.exec(source.slice(index));
-    if (!command) { text += "\\"; index++; continue; }
+    TEX_COMMAND_RE.lastIndex = index;
+    const command = TEX_COMMAND_RE.exec(source);
+    if (!command) { textParts.push("\\"); index++; continue; }
     const name = command[1]!;
     const end = index + command[0].length;
     const argument = group(source, end);
@@ -259,15 +273,15 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
       flush();
       const level: Record<string, number> = { section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5 };
       const headingLevel = level[name.replace(/\*$/, "")]!;
-      output += `<h${headingLevel} class="tex-heading">${renderTexFragment(argument.text, context, true)}</h${headingLevel}>`;
+      outputParts.push(`<h${headingLevel} class="tex-heading">${renderTexFragment(argument.text, context, true)}</h${headingLevel}>`);
       index = argument.end; continue;
     }
     if (name === "maketitle") {
       flush();
-      output += `<header class="tex-title"><h1>${renderTexFragment(context.title || "数学笔记", context, true)}</h1>`;
-      if (context.author) output += `<p>${renderTexFragment(context.author, context, true)}</p>`;
-      if (context.date) output += `<p>${renderTexFragment(context.date, context, true)}</p>`;
-      output += "</header>";
+      outputParts.push(`<header class="tex-title"><h1>${renderTexFragment(context.title || "数学笔记", context, true)}</h1>`);
+      if (context.author) outputParts.push(`<p>${renderTexFragment(context.author, context, true)}</p>`);
+      if (context.date) outputParts.push(`<p>${renderTexFragment(context.date, context, true)}</p>`);
+      outputParts.push("</header>");
       index = end; continue;
     }
     if (name === "begin" && argument) {
@@ -279,66 +293,66 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
           const normalized = environment.replace(/\*$/, "");
           const equation = normalized === "align" ? `\\begin{aligned}${content.text}\\end{aligned}`
             : normalized === "gather" || normalized === "multline" ? `\\begin{gathered}${content.text}\\end{gathered}` : content.text;
-          output += mathHtml(equation, true, context);
+          outputParts.push(mathHtml(equation, true, context));
         } else if (["itemize", "enumerate", "description"].includes(environment)) {
           const tag = environment === "enumerate" ? "ol" : "ul";
-          output += `<${tag}>${splitItems(content.text).map((item) => `<li>${item.label ? `<strong>${renderTexFragment(item.label, context, true)}</strong> ` : ""}${renderTexFragment(item.text, context)}</li>`).join("")}</${tag}>`;
+          outputParts.push(`<${tag}>${splitItems(content.text).map((item) => `<li>${item.label ? `<strong>${renderTexFragment(item.label, context, true)}</strong> ` : ""}${renderTexFragment(item.text, context)}</li>`).join("")}</${tag}>`);
         } else if (environment === "proof" || context.theoremNames[environment]) {
           const subtitle = group(content.text, 0, "[", "]");
           const title = environment === "proof" ? "Proof" : context.theoremNames[environment]!;
-          output += `<section class="${environment === "proof" ? "tex-proof" : "tex-theorem"}"><h4>${escapeHtml(title)}${subtitle ? ` · ${renderTexFragment(subtitle.text, context, true)}` : ""}</h4>${renderTexFragment(subtitle ? content.text.slice(subtitle.end) : content.text, context)}${environment === "proof" ? '<span class="tex-qed" aria-label="end of proof">□</span>' : ""}</section>`;
+          outputParts.push(`<section class="${environment === "proof" ? "tex-proof" : "tex-theorem"}"><h4>${escapeHtml(title)}${subtitle ? ` · ${renderTexFragment(subtitle.text, context, true)}` : ""}</h4>${renderTexFragment(subtitle ? content.text.slice(subtitle.end) : content.text, context)}${environment === "proof" ? '<span class="tex-qed" aria-label="end of proof">□</span>' : ""}</section>`);
         } else if (["abstract", "quote", "quotation", "center"].includes(environment)) {
-          output += `<section class="tex-${escapeHtml(environment)}">${environment === "abstract" ? "<h2>Abstract</h2>" : ""}${renderTexFragment(content.text, context)}</section>`;
+          outputParts.push(`<section class="tex-${escapeHtml(environment)}">${environment === "abstract" ? "<h2>Abstract</h2>" : ""}${renderTexFragment(content.text, context)}</section>`);
         } else if (["verbatim", "lstlisting", "minted"].includes(environment)) {
-          output += `<pre><code>${escapeHtml(content.text)}</code></pre>`;
+          outputParts.push(`<pre><code>${escapeHtml(content.text)}</code></pre>`);
         } else {
           context.warnings.add(`环境 ${environment} 使用原文展示。`);
-          output += `<details class="tex-fallback"><summary>未支持的 TeX 环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`;
+          outputParts.push(`<details class="tex-fallback"><summary>未支持的 TeX 环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
         }
         index = content.end; continue;
       }
     }
     const formats: Record<string, string> = { texttt: "code", emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", underline: "u" };
     if (formats[name] && argument) {
-      text += `<${formats[name]}>${name === "texttt" ? escapeHtml(argument.text.replace(/\\([_{}%&#$])/g, "$1")) : renderTexFragment(argument.text, context, true)}</${formats[name]}>`;
+      textParts.push(`<${formats[name]}>${name === "texttt" ? escapeHtml(argument.text.replace(/\\([_{}%&#$])/g, "$1")) : renderTexFragment(argument.text, context, true)}</${formats[name]}>`);
       index = argument.end; continue;
     }
-    if (name === "label" && argument) { text += `<span id="${escapeHtml(labelId(argument.text))}"></span>`; index = argument.end; continue; }
+    if (name === "label" && argument) { textParts.push(`<span id="${escapeHtml(labelId(argument.text))}"></span>`); index = argument.end; continue; }
     if (["ref", "eqref", "autoref"].includes(name) && argument) {
-      text += `<a href="#${escapeHtml(labelId(argument.text))}">${name === "eqref" ? "(" : ""}${escapeHtml(argument.text)}${name === "eqref" ? ")" : ""}</a>`;
+      textParts.push(`<a href="#${escapeHtml(labelId(argument.text))}">${name === "eqref" ? "(" : ""}${escapeHtml(argument.text)}${name === "eqref" ? ")" : ""}</a>`);
       index = argument.end; continue;
     }
     if (["cite", "citep", "citet"].includes(name) && (argument || optional)) {
       const target = argument ?? group(source, optional!.end);
-      if (target) { text += `<span class="tex-citation">[${escapeHtml(target.text)}]</span>`; index = target.end; continue; }
+      if (target) { textParts.push(`<span class="tex-citation">[${escapeHtml(target.text)}]</span>`); index = target.end; continue; }
     }
     if (name === "href" && argument) {
       const caption = group(source, argument.end);
       if (caption) {
         const url = safeNavigationUrl(argument.text);
         const captionHtml = renderTexFragment(caption.text, context, true);
-        text += url ? `<a href="${escapeHtml(url)}" rel="noreferrer noopener">${captionHtml}</a>` : captionHtml;
+        textParts.push(url ? `<a href="${escapeHtml(url)}" rel="noreferrer noopener">${captionHtml}</a>` : captionHtml);
         index = caption.end; continue;
       }
     }
     if (name === "url" && argument) {
       const url = safeNavigationUrl(argument.text);
-      text += url ? `<a href="${escapeHtml(url)}" rel="noreferrer noopener">${escapeHtml(argument.text)}</a>` : escapeHtml(argument.text);
+      textParts.push(url ? `<a href="${escapeHtml(url)}" rel="noreferrer noopener">${escapeHtml(argument.text)}</a>` : escapeHtml(argument.text));
       index = argument.end; continue;
     }
-    if (name === "footnote" && argument) { text += `<small class="tex-footnote"> (${renderTexFragment(argument.text, context, true)})</small>`; index = argument.end; continue; }
+    if (name === "footnote" && argument) { textParts.push(`<small class="tex-footnote"> (${renderTexFragment(argument.text, context, true)})</small>`); index = argument.end; continue; }
     if (["noindent", "centering", "small", "footnotesize", "normalfont", "qedhere"].includes(name)) { index = end; continue; }
     if (["par", "medskip", "bigskip", "smallskip"].includes(name)) { flush(); index = end; continue; }
-    if (name === "\\" || name === "newline") { text += "<br>"; index = end; continue; }
-    if (/^[_{}%&#$]$/.test(name)) { text += escapeHtml(name); index = end; continue; }
-    if ([",", ";", ":", " ", "!"].includes(name)) { text += name === "!" ? "" : " "; index = end; continue; }
+    if (name === "\\" || name === "newline") { textParts.push("<br>"); index = end; continue; }
+    if (/^[_{}%&#$]$/.test(name)) { textParts.push(escapeHtml(name)); index = end; continue; }
+    if ([",", ";", ":", " ", "!"].includes(name)) { textParts.push(name === "!" ? "" : " "); index = end; continue; }
     // Filesystem, package, and shell commands are always literal text.
     context.warnings.add("部分 TeX 命令以原文保留；本视图不进行完整 TeX 排版。");
-    text += `<code class="tex-unsupported">${escapeHtml(command[0] + (argument ? `{${argument.text}}` : ""))}</code>`;
+    textParts.push(`<code class="tex-unsupported">${escapeHtml(command[0] + (argument ? `{${argument.text}}` : ""))}</code>`);
     index = argument?.end ?? end;
   }
   flush();
-  return output;
+  return outputParts.join("");
 }
 
 export function renderTex(source: string): RenderedMathDocument {
@@ -377,7 +391,7 @@ export function renderMarkdownMath(source: string): RenderedMathDocument {
   let prefix = "VLMATHTOKEN";
   while (source.includes(prefix)) prefix += "Q";
   const pieces: Array<{ key: string; html: string; display: boolean }> = [];
-  let protectedSource = "";
+  const protectedParts: string[] = [];
   for (let index = 0; index < source.length;) {
     // Code fences and inline code retain their dollar signs as source.
     if (source[index] === "`" || (source[index] === "~" && source.startsWith("~~~", index))) {
@@ -386,17 +400,17 @@ export function renderMarkdownMath(source: string): RenderedMathDocument {
       while (source[index + size] === character) size++;
       const delimiter = character.repeat(size);
       const end = source.indexOf(delimiter, index + size);
-      if (end >= 0) { protectedSource += source.slice(index, end + size); index = end + size; continue; }
+      if (end >= 0) { protectedParts.push(source.slice(index, end + size)); index = end + size; continue; }
     }
     const math = mathAt(source, index);
     if (math) {
       const key = `${prefix}${pieces.length}END`;
       pieces.push({ key, html: mathHtml(math.content, math.display, context), display: math.display });
-      protectedSource += math.display ? `\n\n${key}\n\n` : key;
+      protectedParts.push(math.display ? `\n\n${key}\n\n` : key);
       index = math.end;
-    } else { protectedSource += source[index]; index++; }
+    } else { protectedParts.push(source[index]!); index++; }
   }
-  let html = markdown.parse(protectedSource, { async: false }) as string;
+  let html = markdown.parse(protectedParts.join(""), { async: false }) as string;
   for (const piece of pieces) {
     if (piece.display) html = html.replace(`<p>${piece.key}</p>`, piece.html);
     html = html.replaceAll(piece.key, piece.html);

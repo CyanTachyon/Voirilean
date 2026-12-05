@@ -22,26 +22,15 @@ import {
   type NodeProps,
 } from '@xyflow/react';
 import { computeLayout, fallbackCoordinates, GEOMETRY, layoutCache, topology as graphTopology } from './graph-layout';
+import { CARD_STATUS_META } from './domain';
+import type { NodeStatus } from './schema';
 import '@xyflow/react/dist/style.css';
 import './graph.css';
-
-export type GraphStatus =
-  | 'completed'
-  | 'active'
-  | 'ready'
-  | 'blocked'
-  | 'planned'
-  | 'design'
-  | 'error'
-  | 'pending_approval'
-  | 'needs_human_review'
-  | 'rolled_back'
-  | 'archived';
 
 export interface GraphItem {
   id: string;
   title: string;
-  status: GraphStatus;
+  status: NodeStatus;
   kind?: string;
   group?: string;
   subtitle?: string;
@@ -77,22 +66,9 @@ type DiagramNode = Node<DiagramData, 'formalization'>;
 const WIDTH = GEOMETRY.width;
 const HEIGHT = GEOMETRY.height;
 const FIT_OPTIONS = { padding: 0.14, minZoom: 0.04, maxZoom: 1.1 };
-const STATUS: Record<GraphStatus, { label: string; color: string }> = {
-  completed: { label: '已完成', color: '#62dca1' },
-  active: { label: '已领取', color: '#efbd63' },
-  ready: { label: '依赖就绪', color: '#8cabdf' },
-  blocked: { label: '待依赖', color: '#728395' },
-  planned: { label: '规划中', color: '#637789' },
-  design: { label: '已设计', color: '#63c6c9' },
-  error: { label: '需处理', color: '#ee7b87' },
-  pending_approval: { label: '待审批', color: '#f3b758' },
-  needs_human_review: { label: '需人工复核', color: '#ee7b87' },
-  rolled_back: { label: '已回退', color: '#8a6c7a' },
-  archived: { label: '已归档', color: '#566471' },
-};
 
 const FormalizationNode = memo(function FormalizationNode({ data }: NodeProps<DiagramNode>) {
-  const statusLabel = STATUS[data.status]?.label || data.status;
+  const statusLabel = CARD_STATUS_META[data.status]?.graphLabel || data.status;
   const classes = [
     'formalization-node',
     `status-${data.status}`,
@@ -142,7 +118,7 @@ function ViewportTools({ containerRef, mode, count }: { containerRef: RefObject<
   // Child layout effects can run before the parent's canvas ref is attached.
   // Sync opportunistically on each commit; attach the observer in the passive
   // effect, after all DOM refs exist, rather than permanently skipping startup.
-  useLayoutEffect(() => { syncSize(); });
+  useLayoutEffect(() => { syncSize(); }, [syncSize, mode, count]);
   useEffect(() => {
     let cancelled = false;
     let frame = 0;
@@ -235,7 +211,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
   }, [links, ids]);
 
   // Layout depends on topology, not progress. A status-only update leaves nodes in place.
-  const shape = graphTopology(ids, visibleLinks);
+  const shape = useMemo(() => graphTopology(ids, visibleLinks), [ids, visibleLinks]);
   const initial = useMemo(() => ({ key: shape.key, cached: layoutCache().get(shape), fallback: fallbackCoordinates(shape) }), [shape.key]);
   const [laidOut, setLaidOut] = useState<{ key: string; coordinates: ReturnType<typeof fallbackCoordinates>; failed?: boolean }>();
   const settled = laidOut?.key === shape.key;
@@ -278,7 +254,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
       selected: focused,
       draggable: false,
       connectable: false,
-      ariaLabel: `${item.id}，${item.title}，${STATUS[item.status]?.label || item.status}`,
+      ariaLabel: `${item.id}，${item.title}，${CARD_STATUS_META[item.status]?.graphLabel || item.status}`,
       data: {
         ...item,
         focused,
@@ -344,7 +320,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         <ViewportTools containerRef={containerRef} mode={`${graphKey}:${statusFilter}:${shape.key}:${arranging ? 'arranging' : 'settled'}`} count={visibleItems.length} />
         <MiniMap
           position="bottom-right"
-          nodeColor={(node) => STATUS[(node.data as DiagramData).status]?.color || '#637789'}
+          nodeColor={(node) => CARD_STATUS_META[(node.data as DiagramData).status]?.color || '#637789'}
           nodeStrokeColor="#0f1a25"
           nodeStrokeWidth={2}
           nodeBorderRadius={4}

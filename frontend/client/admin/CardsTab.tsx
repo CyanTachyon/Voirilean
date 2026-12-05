@@ -1,0 +1,80 @@
+import { Plus } from "lucide-react";
+import type { ProjectCardItem } from "../schema";
+import { ApprovalReviewPanel } from "./ApprovalReviewPanel";
+
+export function CardsTab({
+  projectId,
+  cards,
+  onOpenCreateCard,
+  onOpenProjectFile,
+  onActionDone,
+  onError,
+}: {
+  projectId: string;
+  cards: ProjectCardItem[] | null;
+  onOpenCreateCard: () => void;
+  onOpenProjectFile: (path: string) => void;
+  onActionDone: (message: string) => Promise<void>;
+  onError: (error: string) => void;
+}) {
+  const reviewTargets = (cards || []).filter(
+    n => n.status === "pending_approval" || n.status === "needs_human_review",
+  );
+
+  return (
+    <div className="vl-card-box">
+      <ApprovalReviewPanel
+        projectId={projectId}
+        targets={reviewTargets}
+        onOpenProjectFile={onOpenProjectFile}
+        onActionDone={onActionDone}
+        onError={onError}
+      />
+
+      <div className="vl-drive-toolbar">
+        <h3>项目任务卡 ({cards?.length ?? 0})</h3>
+        <button type="button" className="vl-btn primary" onClick={onOpenCreateCard}>
+          <Plus size={14} /> 创建独立卡片
+        </button>
+      </div>
+      <div className="vl-user-table-wrap">
+        <table className="vl-user-table">
+          <thead>
+            <tr>
+              <th>代号</th>
+              <th>标题</th>
+              <th>类型</th>
+              <th>状态</th>
+              <th>前置依赖</th>
+              <th>目标契约</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(cards || []).map(n => {
+              const targetViewPath = n.targetPath || n.ownedPaths?.[0];
+              return (
+                <tr key={n.code}>
+                  <td><code>{n.code}</code></td>
+                  <td>{n.title}</td>
+                  <td><span className="vl-badge">{n.cardKind || "PROOF"}</span></td>
+                  <td>{n.status}</td>
+                  <td>{n.dependsOn.length ? n.dependsOn.join(", ") : "—"}</td>
+                  <td>
+                    {targetViewPath ? (
+                      <button type="button" className="vl-link-btn" onClick={() => onOpenProjectFile(targetViewPath)}>
+                        <code>{targetViewPath}</code>
+                      </button>
+                    ) : "—"}
+                  </td>
+                </tr>
+              );
+            })}
+            {(!cards || cards.length === 0) && (
+              <tr><td colSpan={6} className="muted">暂无卡片。</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

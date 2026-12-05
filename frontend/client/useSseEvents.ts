@@ -1,0 +1,140 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { sseEventsUrl } from "./api";
+
+export type SseConnectionState = "connecting" | "live" | "offline";
+
+export interface UseSseEventsOptions {
+  enabled?: boolean;
+  path?: string;
+  events: readonly string[];
+  authVersion?: number;
+  pollMs?: number;
+  pollOnlyWhenOffline?: boolean;
+  onRefresh: (signal: AbortSignal, force: boolean) => Promise<void>;
+}
+
+/**
+ * Shared SSE + visibilitychange + coalesced-refresh hook.
+ * Guarantees at most one in-flight request at a time, queues one trailing refresh if an
+ * SSE event arrives while busy, reconnects when authVersion changes, and aborts on unmount.
+ */
+export function useSseEvents({
+  enabled = true,
+  path = "/api/events",
+  events,
+  authVersion = 0,
+  pollMs = 30_000,
+  pollOnlyWhenOffline = false,
+  onRefresh,
+}: UseSseEventsOptions) {
+  const [connection, setConnection] = useState<SseConnectionState>("connecting");
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
+  const eventsKey = events.join(",");
+  const activeAbort = useRef<AbortController | null>(null);
+  const inflight = useRef(false);
+  const again = useRef(false);
+  const connected = useRef(false);
+  const lastSseRev = useRef<string | undefined>(undefined);
+  const reqSeq = useRef(0);
+
+  const triggerRefresh = useCallback(async (force = false): Promise<void> => {
+    if (inflight.current && !force) {
+      again.current = true;
+      return;
+    }
+    if (force) activeAbort.current?.abort();
+    const controller = new AbortController();
+    activeAbort.current = controller;
+    const seq = ++reqSeq.current;
+    inflight.current = true;
+    try {
+      await onRefreshRef.current(controller.signal, force);
+    } finally {
+      if (seq === reqSeq.current) {
+        inflight.current = false;
+        if (again.current) {
+          again.current = false;
+          void triggerRefresh(false);
+        }
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) {
+      activeAbort.current?.abort();
+      inflight.current = false;
+      again.current = false;
+      connected.current = false;
+      return;
+    }
+
+    lastSseRev.current = undefined;
+    setConnection("connecting");
+    void triggerRefresh(true);
+
+    const source = new EventSource(sseEventsUrl(path));
+    source.onopen = () => {
+      connected.current = true;
+      setConnection("live");
+    };
+    source.onerror = () => {
+      connected.current = false;
+      setConnection("offline");
+    };
+    source.addEventListener("connected", (event) => {
+      try {
+        const value = JSON.parse((event as MessageEvent).data);
+        if (value?.revision) lastSseRev.current = String(value.revision);
+      } catch {
+        // ignore
+      }
+    });
+
+    const handleEvent = (event: Event) => {
+      if (document.hidden) return;
+      try {
+        const value = JSON.parse((event as MessageEvent).data);
+        const rev = String(value?.revision || "");
+        if (rev && lastSseRev.current === rev) return;
+        if (rev) lastSseRev.current = rev;
+      } catch {
+        // fallback to refresh
+      }
+      void triggerRefresh(false);
+    };
+
+    const eventNames = eventsKey ? eventsKey.split(",") : [];
+    for (const name of eventNames) {
+      source.addEventListener(name, handleEvent);
+    }
+
+    const onVisibility = () => {
+      if (!document.hidden) void triggerRefresh(false);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    const timer = pollMs > 0
+      ? window.setInterval(() => {
+          if (document.hidden) return;
+          if (!pollOnlyWhenOffline || !connected.current) {
+            void triggerRefresh(false);
+          }
+        }, pollMs)
+      : 0;
+
+    return () => {
+      if (timer) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      source.close();
+      connected.current = false;
+      activeAbort.current?.abort();
+      inflight.current = false;
+      again.current = false;
+    };
+  }, [enabled, path, eventsKey, authVersion, pollMs, pollOnlyWhenOffline, triggerRefresh]);
+
+  return { connection, refresh: triggerRefresh };
+}

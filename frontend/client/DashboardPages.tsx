@@ -1,34 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type { ActiveClaimRow, MonitorNode, MonitorPoint, MonitorSnapshot, OpsJobRow } from "./schema";
-import { apiFetch, sseEventsUrl } from "./api";
-import { clockTime } from "./QueueMetrics";
-import { Activity, BarChart3, Cpu, Layers3, Server, Shield, Users } from "lucide-react";
+import { apiFetch } from "./api";
+import { JOB_PHASE_PROGRESS, JOB_STATE_LABELS } from "./domain";
+import { clockTime, formatBytes } from "./format";
+import { replaceQueryParams, type Page } from "./navigation";
+import { useSseEvents } from "./useSseEvents";
 
-export const pages = [
-  { id: "project", title: "项目情况", icon: Layers3 },
-  { id: "operations", title: "任务与计算", icon: Activity },
-  { id: "people", title: "协作者榜单", icon: Users },
-  { id: "servers", title: "服务器监控", icon: Server },
-  { id: "performance", title: "性能监控", icon: BarChart3 },
-  { id: "workers", title: "计算节点", icon: Cpu },
-  { id: "admin", title: "系统管理", icon: Shield },
-] as const;
-export type Page = typeof pages[number]["id"];
-export function currentPage(): Page {
-  const id = new URLSearchParams(location.search).get("view");
-  return pages.find(page => page.id === id)?.id || "project";
-}
-export function pageURL(page: Page, params?: Record<string, string>) {
-  const qs = new URLSearchParams();
-  if (page !== "project") qs.set("view", page);
-  if (params) {
-    for (const [k, v] of Object.entries(params)) {
-      if (v) qs.set(k, v);
-    }
-  }
-  const s = qs.toString();
-  return s ? `/?${s}` : "/";
-}
+const MONITOR_EVENTS = ["jobs_changed", "workers_changed"] as const;
 
 const ranges = {
   "1h": ["1 小时", 3600],
@@ -45,17 +23,6 @@ const fields: readonly (readonly [Field, string])[] = [
 ];
 const valid = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const fmtNum = (v: unknown, digits = 1) => valid(v) ? v.toLocaleString("zh-CN", { maximumFractionDigits: digits }) : "—";
-function bytes(v: unknown) {
-  if (!valid(v)) return "—";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let val = v;
-  let index = 0;
-  while (val >= 1024 && index < units.length - 1) {
-    val /= 1024;
-    index++;
-  }
-  return fmtNum(val, index ? 1 : 0) + " " + units[index];
-}
 const fmtPct = (v: unknown) => !valid(v) ? "—" : fmtNum(v, 2) + "%";
 const fieldColor: Record<Field, string> = { cpu: "#82d3b2", memory: "#88b9ef", disk: "#ffc478" };
 const seriesNames: Record<Field, string> = { cpu: "CPU", memory: "内存", disk: "磁盘" };
@@ -154,28 +121,6 @@ function Trend({ points, field, view, mini = false }: { points: MonitorPoint[]; 
   );
 }
 
-const jobNames: Record<string, string> = {
-  queued: "排队",
-  dispatching: "派发中",
-  running: "处理中",
-  passed: "诊断通过",
-  integrated: "已集成",
-  failed: "需修正",
-  resource_failed: "资源失败",
-  cancelled: "已取消",
-};
-
-const phaseProgress: Record<string, [number, string]> = {
-  queued: [25, "排队等待"],
-  syncing: [40, "同步源码"],
-  seeding: [52, "恢复暖种子"],
-  source_check: [60, "源码检查"],
-  compiling: [72, "Lean 编译"],
-  full_build: [80, "完整构建"],
-  axiom_audit: [92, "公理审计"],
-  finished: [100, "已完成"],
-};
-
 function JobCard({
   job,
   history = false,
@@ -188,11 +133,11 @@ function JobCard({
   onSelect?: (cardCode: string, projectId?: string) => void;
 }) {
   const chosen = !!selected && job.id === selected;
-  const [pct, phaseLabel] = phaseProgress[job.phase] || [50, jobNames[job.state] || job.state];
+  const [pct, phaseLabel] = JOB_PHASE_PROGRESS[job.phase] || [50, JOB_STATE_LABELS[job.state] || job.state];
   const owner = job.ownerDisplayName || job.ownerUsername || "未记录";
   const label = job.kind === "ACCEPTANCE"
-    ? (job.state === "running" ? phaseLabel : `验收 · ${jobNames[job.state] || job.state}`)
-    : `${job.kind} · ${jobNames[job.state] || job.state}`;
+    ? (job.state === "running" ? phaseLabel : `验收 · ${JOB_STATE_LABELS[job.state] || job.state}`)
+    : `${job.kind} · ${JOB_STATE_LABELS[job.state] || job.state}`;
 
   return (
     <article className={"compute-card monitor-job" + (chosen ? " chosen" : "")}>
@@ -256,25 +201,20 @@ function chooseRange(): Range {
   return r && Object.hasOwn(ranges, r) ? (r as Range) : "1h";
 }
 
-function saveSelection(key: string, value: string) {
-  const url = new URL(location.href);
-  url.searchParams.set("view", "servers");
-  url.searchParams.set(key, value);
-  history.replaceState(history.state, "", url.pathname + url.search + url.hash);
-}
-
 function metricFoot(key: Field, n: MonitorNode, stale: boolean) {
   if (stale) return "最后在线 " + clockTime(n.lastSeenAt);
   const c = n.capacity;
   if (key === "cpu") return `${fmtNum(c.cpus, 0)} 个逻辑核心 · ${n.busySlots}/${n.configuredSlots} 槽位`;
-  if (key === "memory") return bytes(c.memoryTotal - c.memoryAvailable) + " / " + bytes(c.memoryTotal);
-  return bytes(c.diskUsed) + " / " + bytes(c.diskTotal);
+  if (key === "memory") return `${formatBytes(c.memoryTotal - c.memoryAvailable, true)} / ${formatBytes(c.memoryTotal, true)}`;
+  return `${formatBytes(c.diskUsed, true)} / ${formatBytes(c.diskTotal, true)}`;
 }
 
 export function ServerMonitor({
+  authVersion = 0,
   onSelect,
   onNavigate,
 }: {
+  authVersion?: number;
   onSelect?: (cardCode: string, projectId?: string) => void;
   onNavigate?: (page: Page, params?: Record<string, string>) => void;
 }) {
@@ -283,51 +223,36 @@ export function ServerMonitor({
   const [view, setView] = useState<MonitorSnapshot | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const refresh = useRef<() => void>(() => {});
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let inflight = false;
-    async function load() {
-      if (inflight || document.hidden) return;
-      inflight = true;
-      setBusy(true);
-      try {
-        const next = await apiFetch<MonitorSnapshot>("/api/monitor?range=" + range, {
-          cache: "no-store",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(25000)]),
-        });
-        if (next.range !== range || !Array.isArray(next.nodes)) throw Error("监控记录不完整");
-        if (!controller.signal.aborted) {
-          setView(next);
-          setFailed(false);
-        }
-      } catch {
-        if (!controller.signal.aborted) setFailed(true);
-      } finally {
-        inflight = false;
-        if (!controller.signal.aborted) setBusy(false);
+  const onRefresh = useCallback(async (signal: AbortSignal) => {
+    setBusy(true);
+    try {
+      const next = await apiFetch<MonitorSnapshot>("/api/monitor?range=" + range, {
+        cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+      });
+      if (next.range !== range || !Array.isArray(next.nodes)) throw Error("监控记录不完整");
+      if (!signal.aborted) {
+        setView(next);
+        setFailed(false);
       }
+    } catch {
+      if (!signal.aborted) setFailed(true);
+    } finally {
+      if (!signal.aborted) setBusy(false);
     }
-    refresh.current = load;
-    void load();
-    const es = new EventSource(sseEventsUrl("/api/events"));
-    const onEvt = () => { void load(); };
-    es.addEventListener("jobs_changed", onEvt);
-    es.addEventListener("workers_changed", onEvt);
-    const timer = setInterval(load, 15000);
-    document.addEventListener("visibilitychange", load);
-    return () => {
-      controller.abort();
-      es.close();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", load);
-    };
   }, [range]);
 
-  const now = Date.now() / 1000;
-  const stale = (n: MonitorNode) => failed || !n.online || !valid(n.sampledAt) || now - n.sampledAt > 45;
+  const { refresh } = useSseEvents({
+    events: MONITOR_EVENTS,
+    authVersion,
+    pollMs: 15_000,
+    onRefresh,
+  });
+
   const shown = view?.range === range ? view : null;
+  const serverNow = shown?.now ?? Math.floor(Date.now() / 1000);
+  const stale = (n: MonitorNode) => failed || !n.online || !valid(n.sampledAt) || serverNow - n.sampledAt > 45;
   const node = shown?.nodes.find(n => n.id === selected)
     || shown?.nodes.find(n => n.isBuiltinCentral)
     || shown?.nodes[0];
@@ -343,12 +268,12 @@ export function ServerMonitor({
         <div className="server-controls">
           <div className="segment" role="group" aria-label="历史时间范围">
             {(Object.keys(ranges) as Range[]).map(key => (
-              <button key={key} aria-pressed={key === range} onClick={() => { saveSelection("range", key); setRange(key); }}>
+              <button key={key} aria-pressed={key === range} onClick={() => { replaceQueryParams({ view: "servers", range: key }); setRange(key); }}>
                 {ranges[key][0]}
               </button>
             ))}
           </div>
-          <button className="monitor-action" disabled={busy} onClick={() => refresh.current()}>{busy ? "刷新中" : "刷新"}</button>
+          <button className="monitor-action" disabled={busy} onClick={() => void refresh(true)}>{busy ? "刷新中" : "刷新"}</button>
         </div>
       </header>
       {failed && <p className="notice" role="status">监控数据暂时无法更新，15 秒后重试。上次取得的历史曲线仍可查看。</p>}
@@ -365,7 +290,7 @@ export function ServerMonitor({
                   key={n.id}
                   aria-pressed={n.id === node?.id}
                   className="host-choice"
-                  onClick={() => { setSelected(n.id); saveSelection("server", n.id); }}
+                  onClick={() => { setSelected(n.id); replaceQueryParams({ view: "servers", server: n.id }); }}
                 >
                   <span className="host-title">
                     <strong>{n.label}</strong>

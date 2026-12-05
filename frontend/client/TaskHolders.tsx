@@ -1,15 +1,10 @@
+import { ACTIVE_SESSION_STATES, SESSION_STATE_LABELS } from "./domain";
+import { formatDateTime } from "./format";
 import type { SessionSummary } from "./schema";
-
-const activeSessionStates = new Set(["active", "review", "validation_failed"]);
-const sessionStateLabels: Record<string, string> = {
-  active: "实现中",
-  review: "正式验收中",
-  validation_failed: "验收失败待修复",
-};
 
 export function currentHolders(task: string, sessions: SessionSummary[]): SessionSummary[] {
   return sessions
-    .filter(session => session.task === task && activeSessionStates.has(session.state.toLowerCase()))
+    .filter(session => session.task === task && ACTIVE_SESSION_STATES.has(session.state.toLowerCase()))
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -54,13 +49,13 @@ export function TaskHolders({ task, sessions }: { task: string; sessions: Sessio
               <strong>{holderName(session)}</strong>
               {sub && <code className="holder-email">{sub}</code>}
               <div className="holder-meta">
-                <span>{sessionStateLabels[stateKey] || session.state}</span>
+                <span>{SESSION_STATE_LABELS[stateKey] || session.state}</span>
                 <code title={session.id}>会话 {session.id.slice(0, 12)}</code>
               </div>
               {session.expiresAt && (
                 <div className="holder-meta">
                   <span>到期时间</span>
-                  <span>{new Date(session.expiresAt).toLocaleString("zh-CN", { hour12: false })}</span>
+                  <span>{formatDateTime(session.expiresAt)}</span>
                 </div>
               )}
             </div>

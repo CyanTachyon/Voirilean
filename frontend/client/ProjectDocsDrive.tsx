@@ -18,7 +18,10 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
-import { apiFetch, apiFetchRaw, apiUploadMultipart, type DocsFileEntry } from "./api";
+import { apiFetch, apiFetchRaw, apiUploadMultipart } from "./api";
+import { copyTextToClipboard, triggerBlobDownload } from "./browser";
+import { formatBytes } from "./format";
+import type { DocsFileEntry } from "./schema";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
 const CODE_EXTS = new Set(["lean", "json", "toml", "yaml", "yml", "py", "sh"]);
@@ -30,12 +33,6 @@ const BINARY_EXTS = new Set([
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
 function renderEntryIcon(entry: { type: "FILE" | "DIRECTORY"; name: string }) {
@@ -162,6 +159,15 @@ export function ProjectDocsDrive({
 
   const openReqRef = useRef(0);
   const openAbortRef = useRef<AbortController | null>(null);
+  const dirtyRef = useRef(false);
+
+  const selectedExt = selectedPath ? extOf(selectedPath) : "";
+  const isSelectedPdf = selectedExt === "pdf";
+  const isSelectedImage = IMAGE_EXTS.has(selectedExt);
+  const isSelectedText = Boolean(selectedPath) && !BINARY_EXTS.has(selectedExt);
+  const isSelectedEditable = Boolean(selectedPath && selectedPath.startsWith("docs/"));
+  const isDirty = isSelectedText && isSelectedEditable && textContent !== savedContent;
+  dirtyRef.current = isDirty;
 
   useEffect(() => {
     return () => {
@@ -169,7 +175,20 @@ export function ProjectDocsDrive({
     };
   }, []);
 
-  const openFile = useCallback(async (entry: DocsFileEntry) => {
+  const confirmDiscardIfDirty = useCallback((nextPath?: string) => {
+    if (!dirtyRef.current) return true;
+    if (nextPath && nextPath === selectedPath) return true;
+    return window.confirm("当前文档有未保存的修改，确定放弃修改并继续吗？");
+  }, [selectedPath]);
+
+  const changeDir = useCallback((nextDir: string) => {
+    if (nextDir === cwd) return;
+    if (!confirmDiscardIfDirty()) return;
+    setCwd(nextDir);
+  }, [cwd, confirmDiscardIfDirty]);
+
+  const openFile = useCallback(async (entry: DocsFileEntry, skipDirtyCheck = false) => {
+    if (!skipDirtyCheck && !confirmDiscardIfDirty(entry.path)) return;
     const reqId = ++openReqRef.current;
     openAbortRef.current?.abort();
     const controller = new AbortController();
@@ -184,7 +203,10 @@ export function ProjectDocsDrive({
     const isBin = BINARY_EXTS.has(ext);
     try {
       if (ext === "pdf" || IMAGE_EXTS.has(ext)) {
-        const res = await apiFetchRaw(`/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(entry.path)}`);
+        const res = await apiFetchRaw(
+          `/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(entry.path)}`,
+          { signal: controller.signal }
+        );
         const blob = await res.blob();
         if (controller.signal.aborted || reqId !== openReqRef.current) return;
         const url = URL.createObjectURL(blob);
@@ -209,14 +231,14 @@ export function ProjectDocsDrive({
         setLoadingFile(false);
       }
     }
-  }, [projectId, revokeBlob]);
+  }, [projectId, revokeBlob, confirmDiscardIfDirty]);
 
   useEffect(() => {
     if (!initialPath) return;
     const parent = initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "";
     setCwd(parent);
     const name = initialPath.split("/").pop() || initialPath;
-    void openFile({ path: initialPath, name, type: "FILE", size: 0, owned: initialPath.startsWith("docs/") });
+    void openFile({ path: initialPath, name, type: "FILE", size: 0, owned: initialPath.startsWith("docs/") }, true);
   }, [initialPath, openFile]);
 
   const uploadFileList = async (fileList: FileList | File[]) => {
@@ -369,14 +391,7 @@ export function ProjectDocsDrive({
     try {
       const res = await apiFetchRaw(`/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}&download=true`);
       const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = path.split("/").pop() || "download";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      triggerBlobDownload(blob, path.split("/").pop() || "download");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -404,27 +419,20 @@ export function ProjectDocsDrive({
   };
 
   const copySelectedText = async () => {
-    try {
-      await navigator.clipboard.writeText(textContent);
+    const ok = await copyTextToClipboard(textContent);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       setError("浏览器未允许剪贴板复制，请点击下载。");
     }
   };
-
-  const selectedExt = selectedPath ? extOf(selectedPath) : "";
-  const isSelectedPdf = selectedExt === "pdf";
-  const isSelectedImage = IMAGE_EXTS.has(selectedExt);
-  const isSelectedText = Boolean(selectedPath) && !BINARY_EXTS.has(selectedExt);
-  const isSelectedEditable = Boolean(selectedPath && selectedPath.startsWith("docs/"));
-  const isDirty = isSelectedText && isSelectedEditable && textContent !== savedContent;
 
   return (
     <div className="vl-drive">
       <div className="vl-drive-toolbar">
         <div className="vl-drive-breadcrumbs" aria-label="项目目录导航">
-          <button type="button" className="vl-crumb" onClick={() => setCwd("")}>
+          <button type="button" className="vl-crumb" onClick={() => changeDir("")}>
             {projectSlug}
           </button>
           {breadcrumbs.map((seg, idx) => {
@@ -432,7 +440,7 @@ export function ProjectDocsDrive({
             return (
               <span className="vl-crumb-seg" key={target}>
                 <ChevronRight size={13} />
-                <button type="button" className="vl-crumb" onClick={() => setCwd(target)}>
+                <button type="button" className="vl-crumb" onClick={() => changeDir(target)}>
                   {seg}
                 </button>
               </span>
@@ -473,7 +481,7 @@ export function ProjectDocsDrive({
               <span className="vl-readonly-badge">
                 <Lock size={12} /> 只读目录（仅 docs/ 可编辑）
               </span>
-              <button type="button" className="vl-btn" onClick={() => setCwd("docs")}>
+              <button type="button" className="vl-btn" onClick={() => changeDir("docs")}>
                 前往 docs/ 上传
               </button>
             </>
@@ -490,7 +498,7 @@ export function ProjectDocsDrive({
             key={q.path || "__root__"}
             type="button"
             className={`vl-quick-path ${cwd === q.path ? "active" : ""}`}
-            onClick={() => setCwd(q.path)}
+            onClick={() => changeDir(q.path)}
           >
             {q.label}
           </button>
@@ -508,7 +516,10 @@ export function ProjectDocsDrive({
             e.preventDefault();
             setDragging(true);
           }}
-          onDragLeave={() => setDragging(false)}
+          onDragLeave={e => {
+            if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+            setDragging(false);
+          }}
           onDrop={handleDrop}
         >
           <div className="vl-drive-drop-hint">
@@ -529,7 +540,7 @@ export function ProjectDocsDrive({
             {cwd && (
               <div
                 className="vl-drive-row dir"
-                onClick={() => setCwd(breadcrumbs.slice(0, -1).join("/"))}
+                onClick={() => changeDir(breadcrumbs.slice(0, -1).join("/"))}
               >
                 <Folder size={16} className="vl-drive-icon-dir" />
                 <span className="vl-drive-name">.. （返回上级目录）</span>
@@ -542,7 +553,7 @@ export function ProjectDocsDrive({
                 <div
                   key={dir.path}
                   className="vl-drive-row dir"
-                  onClick={() => setCwd(dir.path)}
+                  onClick={() => changeDir(dir.path)}
                 >
                   {renderEntryIcon(dir)}
                   <span className="vl-drive-name">{dir.name}/</span>
@@ -573,7 +584,7 @@ export function ProjectDocsDrive({
                 >
                   {renderEntryIcon(file)}
                   <span className="vl-drive-name">{file.name}</span>
-                  <span className="vl-drive-size">{formatSize(file.size)}</span>
+                  <span className="vl-drive-size">{formatBytes(file.size, true)}</span>
                   <span className="vl-drive-row-btns" onClick={e => e.stopPropagation()}>
                     <button type="button" className="icon-button" title="下载到本地" onClick={() => void downloadFile(file.path)}>
                       <Download size={13} />

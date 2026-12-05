@@ -1,26 +1,11 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import "./performance-details.css";
+import { JOB_STATE_LABELS } from "./domain";
+import { shortClockTime } from "./format";
 import type { NodeThroughputStats, QueueMetricsWindow, QueueWindowSummary, SlowJobEntry } from "./schema";
 
 type Lane = "formal" | "ordinary";
 type Format = (n: number | null | undefined) => string;
-
-const outcomes: Record<string, string> = {
-  integrated: "已集成",
-  passed: "诊断通过",
-  failed: "失败",
-  resource_failed: "资源失败",
-  cancelled: "已取消",
-};
-
-const stamp = (v: number) =>
-  new Date(v * 1000).toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
 
 function PhaseSummary({ data, format }: { data: QueueWindowSummary; format: Format }) {
   const prep = data.prepareMean ?? null;
@@ -82,7 +67,7 @@ function JobDetails({
   return (
     <div className="perf-job-detail">
       <p>
-        <strong>{job.projectId}:{job.cardCode}</strong> · {job.ownerUsername || "持有者未记录"} · {outcomes[job.state] || job.state} · {stamp(job.finishedAt)} 结束
+        <strong>{job.projectId}:{job.cardCode}</strong> · {job.ownerUsername || "持有者未记录"} · {JOB_STATE_LABELS[job.state] || job.state} · {shortClockTime(job.finishedAt)} 结束
       </p>
       <dl>
         <div><dt>端到端</dt><dd>{format(job.totalSec)}</dd></div>
@@ -187,7 +172,7 @@ export function PerformanceDetails({
             </div>
           </div>
         </div>
-        <p className="perf-note">按执行时长降序展示窗口内最慢的 12 条已完成作业{at ? ` · 更新于 ${stamp(at)}` : ""}。</p>
+        <p className="perf-note">按执行时长降序展示窗口内最慢的 12 条已完成作业{at ? ` · 更新于 ${shortClockTime(at)}` : ""}。</p>
         {jobs.length ? (
           <div className="table-scroll">
             <table className="queue-table perf-ranking">
@@ -204,8 +189,8 @@ export function PerformanceDetails({
                 {jobs.map(job => {
                   const open = opened === job.id;
                   return (
-                    <>
-                      <tr key={job.id}>
+                    <Fragment key={job.id}>
+                      <tr>
                         <th>
                           <button
                             className="perf-task"
@@ -217,15 +202,15 @@ export function PerformanceDetails({
                         </th>
                         <td className="rank-time">{format(job.runSec)}</td>
                         <td>{format(job.waitSec)} / {format(job.totalSec)}</td>
-                        <td>{lane === "formal" ? (outcomes[job.state] || job.state) : (job.workerNodeName || "未记录")}</td>
-                        <td>{stamp(job.finishedAt)}</td>
+                        <td>{lane === "formal" ? (JOB_STATE_LABELS[job.state] || job.state) : (job.workerNodeName || "未记录")}</td>
+                        <td>{shortClockTime(job.finishedAt)}</td>
                       </tr>
                       {open && (
-                        <tr key={`${job.id}-detail`}>
+                        <tr>
                           <td colSpan={5}><JobDetails job={job} formal={lane === "formal"} format={format} onSelect={onSelect} /></td>
                         </tr>
                       )}
-                    </>
+                    </Fragment>
                   );
                 })}
               </tbody>

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { X } from "lucide-react";
-import { apiFetch, setToken, type AuthResponse, type AuthSiteConfig, type UserProfile } from "./api";
+import { apiFetch, setToken } from "./api";
+import type { AuthResponse, AuthSiteConfig, UserProfile } from "./schema";
 
 interface AuthModalProps {
   open: boolean;
@@ -34,14 +35,12 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
     }
     setError("");
     setNotice("");
-    if (user) {
-      setTab("password");
-    } else {
-      setTab("login");
-    }
-    void apiFetch<AuthSiteConfig>("/api/auth/config")
-      .then(setSiteConfig)
-      .catch(() => setSiteConfig(null));
+    setTab(user ? "password" : "login");
+    const controller = new AbortController();
+    void apiFetch<AuthSiteConfig>("/api/auth/config", { signal: controller.signal })
+      .then(cfg => { if (!controller.signal.aborted) setSiteConfig(cfg); })
+      .catch(() => { if (!controller.signal.aborted) setSiteConfig(null); });
+    return () => controller.abort();
   }, [open, user]);
 
   useEffect(() => {
@@ -95,6 +94,7 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
         setOldPassword("");
         setNewPassword("");
         setNotice("密码已更新，并已签发新令牌。");
+        onSuccess();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
