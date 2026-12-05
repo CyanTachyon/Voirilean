@@ -65,9 +65,11 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
         deleteWhere { table.sessionId eq sessionId }
     }
 
-    suspend fun deletePaths(sessionId: SessionId, paths: Collection<String>): Int = query {
-        if (paths.isEmpty()) return@query 0
-        deleteWhere { (table.sessionId eq sessionId) and (table.path inList paths) }
+    suspend fun deletePaths(sessionId: SessionId, paths: Collection<String>): Int {
+        if (paths.isEmpty()) return 0
+        return query {
+            deleteWhere { (table.sessionId eq sessionId) and (table.path inList paths) }
+        }
     }
 
     suspend fun listAllReferencedBlobs(): Set<String> = query {

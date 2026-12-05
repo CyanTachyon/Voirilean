@@ -176,22 +176,21 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
                 val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 20).coerceIn(1, 100)
-                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
+                val initialSess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
+                if (initialSess.state.isActive()) {
+                    sessionLifecycle.touchSession(sid)
+                }
+                // Fetch jobs before re-reading session so any terminal job transition committed atomically
+                // with a session state update (e.g. REVIEW -> VALIDATION_FAILED/COMPLETED) is reflected in sess.
+                val jobViews = jobService.listViewsForSession(sid, limit)
+                val sess = sessions.findById(sid) ?: initialSess
                 val card = cards.findById(sess.cardId)
                 val owner = users.findById(sess.userId)
-                var lastAct = sess.lastActivityAt
-                var exp = sess.expiresAt
-                if (sess.state.isActive()) {
-                    val touched = sessionLifecycle.touchSession(sid)
-                    lastAct = touched.first
-                    exp = touched.second
-                }
                 val latestMainline = sourceStore.currentRevision(sess.projectId).id
                 val changed = if (sess.state.isActive()) {
                     workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
                 } else emptyList()
-                val remaining = if (sess.state.isActive()) (exp - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
-                val jobViews = jobService.listViewsForSession(sid, limit)
+                val remaining = if (sess.state.isActive()) (sess.expiresAt - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
                 val feedbacks = if (card != null) sessionLifecycle.loadFeedbackViews(card.id) else emptyList()
 
                 finishCall(
@@ -214,8 +213,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                         notesPaths = card?.notesPaths ?: emptyList(),
                         changedFiles = changed,
                         feedbacks = feedbacks,
-                        lastActivityAt = lastAct,
-                        expiresAt = exp,
+                        lastActivityAt = sess.lastActivityAt,
+                        expiresAt = sess.expiresAt,
                         remainingSeconds = remaining,
                         failureReason = sess.failureReason,
                         createdAt = sess.createdAt,

@@ -8,8 +8,8 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.utils.Power.shutdown
 import io.ktor.server.application.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.jetbrains.exposed.sql.*
-import org.jetbrains.exposed.sql.transactions.TransactionManager
 import org.jetbrains.exposed.sql.transactions.experimental.newSuspendedTransaction
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.koin.core.Koin
@@ -19,13 +19,19 @@ import org.koin.dsl.bind
 import org.koin.dsl.module
 import org.postgresql.Driver
 import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 import kotlin.reflect.KClass
 import kotlin.reflect.full.primaryConstructor
 
+private class ActiveTxElement(val transaction: Transaction) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<ActiveTxElement>
+}
+
 abstract class SqlDao<T : Table>(table: T) : KoinComponent {
     protected suspend inline fun <R> query(crossinline block: suspend T.() -> R): R {
-        val current = TransactionManager.currentOrNull()
-        if (current != null && !current.connection.isClosed) {
+        if (SqlDatabase.currentActiveTx() != null) {
             return table.block()
         }
         return newSuspendedTransaction(Dispatchers.IO, database) {
@@ -35,9 +41,9 @@ abstract class SqlDao<T : Table>(table: T) : KoinComponent {
 
     protected suspend inline fun <R> transactionQuery(crossinline block: suspend Transaction.() -> R): R {
         table
-        val current = TransactionManager.currentOrNull()
-        if (current != null && !current.connection.isClosed) {
-            return current.block()
+        val active = SqlDatabase.currentActiveTx()
+        if (active != null) {
+            return active.block()
         }
         return newSuspendedTransaction(Dispatchers.IO, database) {
             block()
@@ -67,18 +73,24 @@ object SqlDatabase : KoinComponent {
     @Volatile
     private var cachedDb: Database? = null
 
+    @PublishedApi
+    internal suspend fun currentActiveTx(): Transaction? =
+        coroutineContext[ActiveTxElement]?.transaction
+
     /**
      * Runs [block] inside a single PostgreSQL transaction shared across all DAO calls.
-     * Reuses an enclosing active transaction if already inside one.
+     * Reuses an enclosing active transaction scoped in the current [CoroutineContext].
      */
     suspend fun <R> tx(block: suspend Transaction.() -> R): R {
-        val current = TransactionManager.currentOrNull()
-        if (current != null && !current.connection.isClosed) {
-            return current.block()
+        val active = currentActiveTx()
+        if (active != null) {
+            return active.block()
         }
         val db = cachedDb ?: getKoin().get<Database>().also { cachedDb = it }
         return newSuspendedTransaction(Dispatchers.IO, db) {
-            block()
+            withContext(ActiveTxElement(this)) {
+                block()
+            }
         }
     }
 

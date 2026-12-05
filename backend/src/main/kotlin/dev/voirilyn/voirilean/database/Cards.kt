@@ -126,14 +126,16 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findBriefMapByIds(ids: Collection<CardId>): Map<CardId, CardBrief> = query {
-        if (ids.isEmpty()) return@query emptyMap()
-        select(table.id, table.code, table.title)
-            .where { table.id inList ids.toList() }
-            .associate { row ->
-                val cid = row[table.id].value
-                cid to CardBrief(id = cid, code = row[table.code], title = row[table.title])
-            }
+    suspend fun findBriefMapByIds(ids: Collection<CardId>): Map<CardId, CardBrief> {
+        if (ids.isEmpty()) return emptyMap()
+        return query {
+            select(table.id, table.code, table.title)
+                .where { table.id inList ids.toList() }
+                .associate { row ->
+                    val cid = row[table.id].value
+                    cid to CardBrief(id = cid, code = row[table.code], title = row[table.title])
+                }
+        }
     }
 
     suspend fun findByProjectAndCode(projectId: ProjectId, code: String): CardRecord? = query {

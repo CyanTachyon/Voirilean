@@ -88,11 +88,13 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findByIds(ids: Collection<UserId>): Map<UserId, UserRecord> = query {
-        if (ids.isEmpty()) return@query emptyMap()
-        selectAll().where { table.id inList ids.toList() }.associate {
-            val rec = deserialize(it)
-            rec.id to rec
+    suspend fun findByIds(ids: Collection<UserId>): Map<UserId, UserRecord> {
+        if (ids.isEmpty()) return emptyMap()
+        return query {
+            selectAll().where { table.id inList ids.toList() }.associate {
+                val rec = deserialize(it)
+                rec.id to rec
+            }
         }
     }
 
@@ -104,9 +106,11 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         selectAll().where { table.email eq email }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findByWorkUuid(workUuid: String): UserRecord? = query {
-        val parsed = runCatching { UUID.fromString(workUuid) }.getOrNull() ?: return@query null
-        selectAll().where { table.workUuid eq parsed }.singleOrNull()?.let(::deserialize)
+    suspend fun findByWorkUuid(workUuid: String): UserRecord? {
+        val parsed = runCatching { UUID.fromString(workUuid) }.getOrNull() ?: return null
+        return query {
+            selectAll().where { table.workUuid eq parsed }.singleOrNull()?.let(::deserialize)
+        }
     }
 
     suspend fun changePassword(userId: UserId, newPassword: String): Boolean {
