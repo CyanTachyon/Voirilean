@@ -17,9 +17,7 @@ class LeaderboardService(
     ): Pair<Boolean, ProjectRecord?> {
         val isAll = scopeParam.equals("all", ignoreCase = true) || projectIdParam.isNullOrBlank()
         if (isAll) return true to null
-        val trimmed = projectIdParam.trim()
-        val project = trimmed.toProjectIdOrNull()?.let { projects.findById(it) }
-        return false to project
+        return false to projects.resolve(projectIdParam, allowDefaultFallback = false)
     }
 
     suspend fun getLeaderboard(

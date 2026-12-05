@@ -153,6 +153,56 @@ class JobService(
         )
     }
 
+    private fun validateAndBuildAcceptanceCandidate(
+        project: ProjectRecord,
+        card: CardRecord,
+        headRev: RevisionRecord,
+        overlay: Map<String, FileEntry?>,
+    ): Pair<List<String>, Map<String, FileEntry>> {
+        val changed = overlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
+        if (changed.isEmpty()) {
+            finishCall(HttpStatus.BadRequest.subStatus("当前会话没有任何源码或文档变更"))
+        }
+        val outside = changed.filterNot { workspaceManager.ownsPath(card.ownedPaths, it) }
+        if (outside.isNotEmpty()) {
+            finishCall(HttpStatus.PathNotOwned.subStatus("存在越权修改的文件: ${outside.joinToString(", ")}"))
+        }
+        val effectiveFull = headRev.files.toMutableMap()
+        for ((path, entry) in overlay) {
+            if (entry == null) effectiveFull.remove(path) else effectiveFull[path] = entry
+        }
+        for (deliv in card.deliverables) {
+            val p = deliv.trimEnd('/')
+            if (effectiveFull.keys.none { it == p || it.startsWith("$p/") }) {
+                finishCall(HttpStatus.BadRequest.subStatus("缺少必需交付物: $deliv"))
+            }
+        }
+        if (project.config.requireCardNotes) {
+            val notePath = "notes/${card.code}.tex"
+            val noteEntry = effectiveFull[notePath]
+                ?: finishCall(HttpStatus.BadRequest.subStatus("项目启用了 require_card_notes，缺少数学笔记 $notePath"))
+            if (sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8).isBlank()) {
+                finishCall(HttpStatus.BadRequest.subStatus("数学笔记 $notePath 不能为空"))
+            }
+        }
+        val candidateFiles = buildLeanCandidateFiles(headRev.files, overlay, card)
+        val scan = SourceChecks.scanManifest(
+            files = candidateFiles,
+            sourceStore = sourceStore,
+            forbiddenTokens = jobConfig.forbiddenTokens,
+            exemptPaths = project.config.allowSorryPaths.toSet(),
+        )
+        if (!scan.passed) {
+            val first = scan.violations.first()
+            val msg = "${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
+            finishCall(
+                HttpStatus.BadRequest.subStatus("源码预检未通过: $msg"),
+                mapOf("errors" to scan.violations.map { "${it.path}:${it.line}: ${it.token}" })
+            )
+        }
+        return changed to candidateFiles
+    }
+
     suspend fun submitAcceptance(
         user: AuthUser,
         session: SessionRecord,
@@ -162,7 +212,7 @@ class JobService(
             finishCall(HttpStatus.BadRequest.subStatus("正式验收必须提供非空的数学与范围审查说明 review"))
         }
 
-        // Run disk-heavy overlay, notes check, and lexical source scan BEFORE acquiring the DB project row lock.
+        // Optimistically run overlay, deliverables, notes, and lexical source scan BEFORE locking the project row.
         val preProject = projects.findById(session.projectId)
             ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val preCard = cards.findById(session.cardId)
@@ -170,51 +220,9 @@ class JobService(
         if (preCard.kind == CardKind.GENESIS) {
             finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
         }
-        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS)
-        val preChanged = preOverlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
-        if (preChanged.isEmpty()) {
-            finishCall(HttpStatus.BadRequest.subStatus("当前会话没有任何源码或文档变更"))
-        }
-        val preOutside = preChanged.filterNot { workspaceManager.ownsPath(preCard.ownedPaths, it) }
-        if (preOutside.isNotEmpty()) {
-            finishCall(HttpStatus.PathNotOwned.subStatus("存在越权修改的文件: ${preOutside.joinToString(", ")}"))
-        }
         val preHeadRev = sourceStore.currentRevision(preProject.id)
-        val preEffectiveFull = preHeadRev.files.toMutableMap()
-        for ((path, entry) in preOverlay) {
-            if (entry == null) preEffectiveFull.remove(path) else preEffectiveFull[path] = entry
-        }
-        for (deliv in preCard.deliverables) {
-            val p = deliv.trimEnd('/')
-            val exists = preEffectiveFull.keys.any { it == p || it.startsWith("$p/") }
-            if (!exists) {
-                finishCall(HttpStatus.BadRequest.subStatus("缺少必需交付物: $deliv"))
-            }
-        }
-        if (preProject.config.requireCardNotes) {
-            val notePath = "notes/${preCard.code}.tex"
-            val noteEntry = preEffectiveFull[notePath]
-                ?: finishCall(HttpStatus.BadRequest.subStatus("项目启用了 require_card_notes，缺少数学笔记 $notePath"))
-            val noteText = sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8)
-            if (noteText.isBlank()) {
-                finishCall(HttpStatus.BadRequest.subStatus("数学笔记 $notePath 不能为空"))
-            }
-        }
-        val preCandidateFiles = buildLeanCandidateFiles(preHeadRev.files, preOverlay, preCard)
-        val preScan = SourceChecks.scanManifest(
-            files = preCandidateFiles,
-            sourceStore = sourceStore,
-            forbiddenTokens = jobConfig.forbiddenTokens,
-            exemptPaths = preProject.config.allowSorryPaths.toSet(),
-        )
-        if (!preScan.passed) {
-            val first = preScan.violations.first()
-            val msg = "${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
-            finishCall(
-                HttpStatus.BadRequest.subStatus("源码预检未通过: $msg"),
-                mapOf("errors" to preScan.violations.map { "${it.path}:${it.line}: ${it.token}" })
-            )
-        }
+        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS)
+        val (preChanged, preCandidateFiles) = validateAndBuildAcceptanceCandidate(preProject, preCard, preHeadRev, preOverlay)
 
         val jobId = JobId.random()
         jobLogStore.ensureLogFile(jobId)
@@ -233,8 +241,7 @@ class JobService(
             val card = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             val projectCards = cards.listByProject(project.id).associateBy { it.code }
             val missingDeps = card.dependsOn.filter { dep ->
-                val code = CardId(dep).cardCode()
-                projectCards[code]?.status?.isTerminalComplete() != true
+                projectCards[CardId(dep).cardCode()]?.status?.isTerminalComplete() != true
             }
             if (missingDeps.isNotEmpty()) {
                 finishCall(HttpStatus.DependencyOrPathConflict.subStatus("依赖任务尚未完成: ${missingDeps.joinToString(", ")}"))
@@ -242,18 +249,11 @@ class JobService(
 
             val headRev = sourceStore.currentRevision(project.id)
             val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS)
-            val changed = overlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
-            if (changed.isEmpty()) {
-                finishCall(HttpStatus.BadRequest.subStatus("当前会话没有任何源码或文档变更"))
-            }
-            val outside = changed.filterNot { workspaceManager.ownsPath(card.ownedPaths, it) }
-            if (outside.isNotEmpty()) {
-                finishCall(HttpStatus.PathNotOwned.subStatus("存在越权修改的文件: ${outside.joinToString(", ")}"))
-            }
-            val candidateFiles = if (headRev.id == preHeadRev.id && overlay == preOverlay) {
-                preCandidateFiles
+            val (changed, candidateFiles) = if (headRev.id == preHeadRev.id && overlay == preOverlay) {
+                preChanged to preCandidateFiles
             } else {
-                buildLeanCandidateFiles(headRev.files, overlay, card)
+                // Re-run full validation against the actually committed snapshot to close any TOCTOU window.
+                validateAndBuildAcceptanceCandidate(project, card, headRev, overlay)
             }
 
             sessions.updateState(freshSess.id, SessionState.REVIEW, failureReason = null)
@@ -405,12 +405,7 @@ class JobService(
                     auditMs = result.auditMs,
                     logExcerpt = excerpt,
                 )
-                val sess = sessions.findById(job.sessionId)
-                if (sess != null && sess.state == SessionState.REVIEW) {
-                    sessions.updateState(job.sessionId, SessionState.ACTIVE, failureReason = result.reason)
-                    sessions.touchActivity(job.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
-                    projects.bumpStateVersion(job.projectId)
-                }
+                revertAcceptanceSessionInTx(job, SessionState.ACTIVE, result.reason, onlyIfReview = true, touchActivity = true)
             }
             snapshotService.notifyChanged(job.projectId)
             snapshotService.notifyJobsChanged()
@@ -523,6 +518,74 @@ class JobService(
         snapshotService.notifyJobsChanged()
     }
 
+    /**
+     * Reverts an acceptance job's session out of `REVIEW` (or active state) and bumps project stateVersion.
+     * Returns true iff the session state was updated.
+     */
+    private suspend fun revertAcceptanceSessionInTx(
+        job: JobRecord,
+        nextState: SessionState,
+        reason: String?,
+        onlyIfReview: Boolean,
+        touchActivity: Boolean,
+    ): Boolean {
+        val sess = sessions.findById(job.sessionId) ?: return false
+        val matches = if (onlyIfReview) sess.state == SessionState.REVIEW else sess.state.isActive()
+        if (!matches) return false
+        sessions.updateState(job.sessionId, nextState, failureReason = reason)
+        if (touchActivity) {
+            sessions.touchActivity(job.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+        }
+        projects.bumpStateVersion(job.projectId)
+        return true
+    }
+
+    /**
+     * Marks a single job cancelled/failed inside a transaction, reverting REVIEW session or failing
+     * pending typecheck split as needed. Used by admin cancel and worker disconnect cleanup.
+     */
+    suspend fun terminateActiveJobInTx(
+        job: JobRecord,
+        terminalState: JobState,
+        exitCode: Int?,
+        reason: String,
+        revertSessionState: SessionState,
+        touchOnRevert: Boolean,
+    ): Pair<Boolean, Boolean> {
+        val marked = jobs.markFinished(
+            id = job.id,
+            state = terminalState,
+            exitCode = exitCode,
+            failureReason = reason,
+            buildSeedUsed = job.buildSeedUsed,
+            logExcerpt = job.logExcerpt,
+        )
+        if (!marked) return false to false
+        var projectChanged = false
+        if (job.kind == JobKind.ACCEPTANCE) {
+            projectChanged = revertAcceptanceSessionInTx(job, revertSessionState, reason, onlyIfReview = true, touchActivity = touchOnRevert)
+        } else if (job.kind.isTypecheck()) {
+            runCatching { cardSplitService.applyTypecheckResult(job, false, reason) }
+            projectChanged = true
+        }
+        return true to projectChanged
+    }
+
+    suspend fun cancelJobByAdmin(id: JobId, reason: String): Pair<JobRecord, Boolean> = SqlDatabase.tx {
+        val job = jobs.findById(id) ?: finishCall(HttpStatus.NotFound)
+        if (job.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+        val (marked, notified) = terminateActiveJobInTx(
+            job = job,
+            terminalState = JobState.CANCELLED,
+            exitCode = 143,
+            reason = reason,
+            revertSessionState = SessionState.ACTIVE,
+            touchOnRevert = true,
+        )
+        if (!marked) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+        job to notified
+    }
+
     private suspend fun failAcceptance(
         job: JobRecord,
         exitCode: Int?,
@@ -545,12 +608,9 @@ class JobService(
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
             )
-            val sess = sessions.findById(job.sessionId)
-            if (sess != null && sess.state.isActive()) {
-                sessions.updateState(job.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
-                sessions.touchActivity(job.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+            if (!revertAcceptanceSessionInTx(job, SessionState.VALIDATION_FAILED, reason, onlyIfReview = false, touchActivity = true)) {
+                projects.bumpStateVersion(job.projectId)
             }
-            projects.bumpStateVersion(job.projectId)
         }
         snapshotService.notifyChanged(job.projectId)
         snapshotService.notifyJobsChanged()

@@ -33,6 +33,21 @@ data class UserRecord(
     )
 
     fun toPublicDto(): AuthUser = toAuthUser()
+
+    fun toAdminView() = AdminUserView(
+        id = id,
+        username = username,
+        displayName = displayName,
+        email = email,
+        permission = permission,
+        canCreateCard = canCreateCard,
+        canSplitCard = canSplitCard,
+        canApproveTerminal = canApproveTerminal,
+        workUuid = workUuid,
+        disabled = disabled,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
 }
 
 @Serializable

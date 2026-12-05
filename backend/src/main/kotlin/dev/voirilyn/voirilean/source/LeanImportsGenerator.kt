@@ -73,25 +73,15 @@ object LeanImportsGenerator {
 
     fun validateCustomLakefileToml(lakefileToml: String): List<String> {
         val requiredLibs = MAINLINE_LIBRARIES + TEST_LIBRARIES
-        val foundLibs = mutableSetOf<String>()
-        var inLeanLib = false
-        val headerRegex = Regex("""^\[{1,2}.*]{1,2}$""")
         val nameRegex = Regex("""^name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-
-        for (rawLine in lakefileToml.lineSequence()) {
-            val line = SourceStore.stripTomlLineComment(rawLine).trim()
-            if (line.isEmpty()) continue
-            if (headerRegex.matches(line)) {
-                val normHeader = line.replace(Regex("""\s+"""), "")
-                inLeanLib = (normHeader == "[[lean_lib]]" || normHeader == "[lean_lib]")
-            } else if (inLeanLib) {
-                val m = nameRegex.matchEntire(line)
-                if (m != null) {
-                    val libName = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
-                    if (libName.isNotEmpty()) foundLibs.add(libName)
-                }
+        val foundLibs = SourceStore.parseTomlTables(lakefileToml)
+            .filter { (header, _) -> header == "[[lean_lib]]" || header == "[lean_lib]" }
+            .flatMap { (_, lines) -> lines }
+            .mapNotNull { line ->
+                nameRegex.matchEntire(line)?.let { m -> (m.groupValues[1].ifBlank { m.groupValues[2] }).trim() }
             }
-        }
+            .filter { it.isNotEmpty() }
+            .toSet()
         return requiredLibs.filter { it !in foundLibs }
     }
 

@@ -33,13 +33,8 @@ class ProjectService(
      * If an explicit non-blank ID is given and invalid/unknown, returns `null` rather than silently
      * falling back to another project.
      */
-    suspend fun resolveProject(requestedProjectId: String?, allowDefaultFallback: Boolean = true): ProjectRecord? {
-        if (!requestedProjectId.isNullOrBlank()) {
-            val pid = requestedProjectId.trim().toProjectIdOrNull() ?: return null
-            return projects.findById(pid)
-        }
-        return if (allowDefaultFallback) projects.listAll().firstOrNull() else null
-    }
+    suspend fun resolveProject(requestedProjectId: String?, allowDefaultFallback: Boolean = true): ProjectRecord? =
+        projects.resolve(requestedProjectId, allowDefaultFallback)
 
     suspend fun resolveProjectOrFail(requestedProjectId: String?): ProjectRecord {
         if (!requestedProjectId.isNullOrBlank()) {
@@ -52,41 +47,59 @@ class ProjectService(
             ?: finishCall(HttpStatus.NotFound.subStatus("平台中尚无项目，请先由管理员创建项目"))
     }
 
+    private fun buildProjectSummary(
+        p: ProjectRecord,
+        totalCards: Int,
+        completedCards: Int,
+        activeSessions: Int,
+        onlineLiveWorkers: List<WorkerRegistry.LiveWorker>,
+    ): ProjectSummary = ProjectSummary(
+        id = p.id,
+        slug = p.slug,
+        title = p.title,
+        goal = p.goal,
+        overviewPath = p.overviewPath,
+        status = p.status,
+        leanToolchain = p.leanToolchain,
+        runtimeEnvHash = p.runtimeEnvHash,
+        config = p.config,
+        genesisCardId = p.genesisCardId,
+        terminalCardId = p.terminalCardId,
+        headRevisionSeq = p.headRevisionSeq,
+        completedCards = completedCards,
+        totalCards = totalCards,
+        activeSessions = activeSessions,
+        readyWorkers = onlineLiveWorkers.count { p.runtimeEnvHash in it.readyEnvs },
+        createdAt = p.createdAt,
+        updatedAt = p.updatedAt,
+    )
+
+    private fun onlineEnabledWorkers(): List<WorkerRegistry.LiveWorker> {
+        val nowSec = Clock.System.now().epochSeconds
+        return workerRegistry.listLive().filter {
+            it.enabled && (it.isBuiltinCentral || (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds)
+        }
+    }
+
     suspend fun getProjectSummary(projectId: ProjectId): ProjectSummary? {
         val p = projects.findById(projectId) ?: return null
         val projectCards = cards.listByProject(projectId)
         val totalCnt = projectCards.count { !it.status.isVoided() }
         val completedCnt = projectCards.count { it.status.isTerminalComplete() }
         val activeCnt = sessions.listActiveByProject(projectId).size
-        val nowSec = Clock.System.now().epochSeconds
-        val readyCount = workerRegistry.listLive().count {
-            it.enabled &&
-                (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds &&
-                p.runtimeEnvHash in it.readyEnvs
-        }
-        return ProjectSummary(
-            id = p.id,
-            slug = p.slug,
-            title = p.title,
-            goal = p.goal,
-            overviewPath = p.overviewPath,
-            status = p.status,
-            leanToolchain = p.leanToolchain,
-            runtimeEnvHash = p.runtimeEnvHash,
-            config = p.config,
-            genesisCardId = p.genesisCardId,
-            terminalCardId = p.terminalCardId,
-            headRevisionSeq = p.headRevisionSeq,
-            completedCards = completedCnt,
-            totalCards = totalCnt,
-            activeSessions = activeCnt,
-            readyWorkers = readyCount,
-            createdAt = p.createdAt,
-            updatedAt = p.updatedAt,
-        )
+        return buildProjectSummary(p, totalCnt, completedCnt, activeCnt, onlineEnabledWorkers())
     }
 
-    suspend fun listProjectSummaries(): List<ProjectSummary> = snapshotService.listProjectSummaries()
+    suspend fun listProjectSummaries(): List<ProjectSummary> {
+        val allProjects = projects.listAll()
+        val cardCounts = cards.countSummaryByProject()
+        val activeSessionCounts = sessions.countActiveByProject()
+        val liveWorkers = onlineEnabledWorkers()
+        return allProjects.map { p ->
+            val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
+            buildProjectSummary(p, totalCnt, completedCnt, activeSessionCounts[p.id] ?: 0, liveWorkers)
+        }
+    }
 
     suspend fun createProject(admin: AuthUser, req: CreateProjectRequest): ProjectSummary {
         val pid = req.slug.trim().toProjectIdOrNull()

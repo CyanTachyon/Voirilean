@@ -94,41 +94,6 @@ class PanelSnapshotService(
         return project to tag
     }
 
-    suspend fun listProjectSummaries(): List<ProjectSummary> {
-        val allProjects = projects.listAll()
-        val cardCounts = cards.countSummaryByProject()
-        val activeSessionCounts = sessions.countActiveByProject()
-        val nowSec = Clock.System.now().epochSeconds
-        val liveWorkers = workerRegistry.listLive().filter {
-            it.enabled && (nowSec - it.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
-        }
-        return allProjects.map { p ->
-            val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
-            val activeCnt = activeSessionCounts[p.id] ?: 0
-            val readyCount = liveWorkers.count { p.runtimeEnvHash in it.readyEnvs }
-            ProjectSummary(
-                id = p.id,
-                slug = p.slug,
-                title = p.title,
-                goal = p.goal,
-                overviewPath = p.overviewPath,
-                status = p.status,
-                leanToolchain = p.leanToolchain,
-                runtimeEnvHash = p.runtimeEnvHash,
-                config = p.config,
-                genesisCardId = p.genesisCardId,
-                terminalCardId = p.terminalCardId,
-                headRevisionSeq = p.headRevisionSeq,
-                completedCards = completedCnt,
-                totalCards = totalCnt,
-                activeSessions = activeCnt,
-                readyWorkers = readyCount,
-                createdAt = p.createdAt,
-                updatedAt = p.updatedAt,
-            )
-        }
-    }
-
     /** Lightweight card list for AdminPanel (skips Lean module indexing, sessions, and graph layout data). */
     suspend fun listProjectCards(projectId: ProjectId): List<ProjectCardItem> {
         return cards.listByProject(projectId).map { c ->
@@ -149,13 +114,8 @@ class PanelSnapshotService(
         }
     }
 
-    suspend fun resolveProject(requestedProjectId: String?): ProjectRecord? {
-        if (!requestedProjectId.isNullOrBlank()) {
-            val pid = requestedProjectId.trim().toProjectIdOrNull() ?: return null
-            return projects.findById(pid)
-        }
-        return projects.listAll().firstOrNull()
-    }
+    suspend fun resolveProject(requestedProjectId: String?): ProjectRecord? =
+        projects.resolve(requestedProjectId, allowDefaultFallback = true)
 
     suspend fun getSnapshot(
         projectIdParam: String? = null,

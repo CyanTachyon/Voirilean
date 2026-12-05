@@ -88,11 +88,7 @@ class TelemetryStore {
 
         val nodesList = allRecs.map { rec ->
             val live = liveMap[rec.id]
-            val online = if (rec.isBuiltinCentral) {
-                live != null
-            } else {
-                live != null && (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
-            }
+            val online = WorkerRegistry.isOnline(rec, live, nowSec)
             val metrics = live?.lastMetrics
             val rawHist = (historyByNode[rec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
             val hist = downsampleHistory(rawHist, fromSec, bucket)
@@ -103,8 +99,7 @@ class TelemetryStore {
             val diskUsed = metrics?.diskUsedBytes ?: 0L
             val diskPct = if (metrics != null && diskTotal > 0L) diskUsed.toDouble() / diskTotal.toDouble() * 100.0 else null
 
-            val canSeeNetInfo = viewer != null &&
-                (viewer.permission.isAdmin() || rec.ownerUserId == viewer.id)
+            val canSeeNetInfo = WorkerRegistry.canSeeNetInfo(rec, viewer)
             val resolvedIp = if (canSeeNetInfo) {
                 if (rec.isBuiltinCentral) "127.0.0.1" else (rec.remoteAddress ?: "unknown")
             } else {

@@ -12,6 +12,19 @@ import kotlinx.datetime.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 class WorkerRegistry {
+    companion object {
+        fun isOnline(
+            rec: WorkerNodeRecord,
+            live: LiveWorker?,
+            nowSec: Long = Clock.System.now().epochSeconds,
+        ): Boolean = live != null && (
+            rec.isBuiltinCentral || (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
+        )
+
+        fun canSeeNetInfo(rec: WorkerNodeRecord, viewer: AuthUser?): Boolean =
+            viewer != null && (viewer.permission.isAdmin() || rec.ownerUserId == viewer.id)
+    }
+
     private val logger = VoirileanLogger.getLogger<WorkerRegistry>()
 
     data class LiveWorker(

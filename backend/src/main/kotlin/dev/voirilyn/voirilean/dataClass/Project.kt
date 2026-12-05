@@ -84,11 +84,6 @@ data class ProjectDocUploadRequest(
 )
 
 @Serializable
-data class ProjectDocBatchUploadRequest(
-    val files: Map<String, String>,
-)
-
-@Serializable
 data class ProjectDocRenameRequest(
     val fromPath: String,
     val toPath: String,

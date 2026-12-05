@@ -69,13 +69,14 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             rec.ownerUserId?.let { ownerMap[it]?.username ?: "user#${it.value}" } ?: "系统内置"
         }
         val live = workerRegistry.getLive(rec.id)
+        val online = WorkerRegistry.isOnline(rec, live)
         val readyList = live?.readyEnvs?.toList()?.sorted() ?: rec.readyEnvs
         val prepList = live?.preparingEnvs?.toList()?.sorted() ?: rec.preparingEnvs
         val failedMap = live?.failedEnvs?.toMap() ?: rec.failedEnvs
         val versMap = live?.envVersions?.toMap() ?: rec.envVersions
         val matched = targetEnvHash == null || targetEnvHash in readyList
         val primaryVersion = targetEnvHash?.let { versMap[it] } ?: versMap.values.firstOrNull()
-        val canSeeNetInfo = viewer.permission.isAdmin() || rec.isBuiltinCentral || rec.ownerUserId == viewer.id
+        val canSeeNetInfo = WorkerRegistry.canSeeNetInfo(rec, viewer)
         return WorkerNodeView(
             id = rec.id,
             ownerUserId = rec.ownerUserId,
@@ -83,7 +84,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             nodeName = rec.nodeName,
             label = rec.label,
             isBuiltinCentral = rec.isBuiltinCentral,
-            online = live != null,
+            online = online,
             enabled = rec.enabled,
             configuredSlots = rec.configuredSlots,
             hardwareMaxSlots = rec.hardwareMaxSlots,

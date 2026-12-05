@@ -14,8 +14,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import org.koin.core.component.KoinComponent
-import org.koin.core.component.inject
 import java.io.File
 
 /**
@@ -26,18 +24,20 @@ import java.io.File
  * All project mainline updates are serialized via PostgreSQL row locks (`SELECT ... FOR UPDATE`)
  * inside `SqlDatabase.tx { ... }`.
  */
-class SourceStore : KoinComponent {
+class SourceStore(
+    private val projects: Projects,
+    private val revisions: Revisions,
+) {
     private val logger = VoirileanLogger.getLogger<SourceStore>()
-    private val projects: Projects by inject()
-    private val revisions: Revisions by inject()
 
     val storeDir: File get() = File(dataDir, "source-store")
     val objectsDir: File get() = File(storeDir, "objects")
     val jobsDir: File get() = File(dataDir, "jobs")
+    private val cas = ContentAddressedStore { objectsDir }
 
     fun ensureBaseDirs() {
         storeDir.mkdirs()
-        objectsDir.mkdirs()
+        cas.ensureDir()
         jobsDir.mkdirs()
     }
 
@@ -84,33 +84,36 @@ class SourceStore : KoinComponent {
             return line
         }
 
-        fun extractCanonicalLakeRequires(lakefileToml: String): String {
-            val blocks = mutableListOf<String>()
-            val current = mutableListOf<String>()
-            var inRequire = false
-            val headerRegex = Regex("""^\[{1,2}.*]{1,2}$""")
+        private val tomlHeaderRegex = Regex("""^\[{1,2}.*]{1,2}$""")
 
+        fun parseTomlTables(toml: String): List<Pair<String, List<String>>> {
+            val sections = mutableListOf<Pair<String, MutableList<String>>>()
+            var currentHeader: String? = null
+            var currentLines = mutableListOf<String>()
             fun flush() {
-                if (current.isNotEmpty()) {
-                    blocks.add(current.joinToString("\n"))
-                    current.clear()
-                }
+                currentHeader?.let { sections.add(it to currentLines) }
+                currentLines = mutableListOf()
             }
-
-            for (rawLine in lakefileToml.lineSequence()) {
+            for (rawLine in toml.lineSequence()) {
                 val line = stripTomlLineComment(rawLine).trim()
                 if (line.isEmpty()) continue
-                if (headerRegex.matches(line)) {
+                if (tomlHeaderRegex.matches(line)) {
                     flush()
-                    val normHeader = line.replace(Regex("""\s+"""), "")
-                    inRequire = (normHeader == "[[require]]" || normHeader == "[require]")
-                } else if (inRequire) {
-                    current.add(line)
+                    currentHeader = line.replace(Regex("""\s+"""), "")
+                } else if (currentHeader != null) {
+                    currentLines.add(line)
                 }
             }
             flush()
-            return blocks.sorted().joinToString("\n---\n")
+            return sections
         }
+
+        fun extractCanonicalLakeRequires(lakefileToml: String): String =
+            parseTomlTables(lakefileToml)
+                .filter { (header, lines) -> (header == "[[require]]" || header == "[require]") && lines.isNotEmpty() }
+                .map { (_, lines) -> lines.joinToString("\n") }
+                .sorted()
+                .joinToString("\n---\n")
 
         private fun canonicalizeJson(el: JsonElement): String = when (el) {
             is JsonObject -> el.entries
@@ -195,30 +198,11 @@ class SourceStore : KoinComponent {
         return RuntimeSourceSpec(sha, tc, lf, lm)
     }
 
-    fun blobFile(sha256: String): File {
-        require(sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-            "Invalid sha256: $sha256"
-        }
-        val lower = sha256.lowercase()
-        return File(File(objectsDir, lower.substring(0, 2)), lower)
-    }
+    fun blobFile(sha256: String): File = cas.blobFile(sha256)
 
-    fun putObjectBytes(bytes: ByteArray): FileEntry {
-        val sha = FileUtils.sha256Hex(bytes)
-        val dst = blobFile(sha)
-        if (!dst.exists()) {
-            FileUtils.atomicWriteBytes(dst, bytes)
-        } else {
-            runCatching { dst.setLastModified(System.currentTimeMillis()) }
-        }
-        return FileEntry(sha256 = sha, size = bytes.size.toLong())
-    }
+    fun putObjectBytes(bytes: ByteArray): FileEntry = cas.put(bytes)
 
-    fun readObjectBytes(sha256: String): ByteArray {
-        val f = blobFile(sha256)
-        if (!f.isFile) error("Object blob missing: $sha256")
-        return f.readBytes()
-    }
+    fun readObjectBytes(sha256: String): ByteArray = cas.readBytes(sha256)
 
     fun prepareInitialProjectFiles(
         projectId: ProjectId,
@@ -294,33 +278,6 @@ class SourceStore : KoinComponent {
         projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = true)
         logger.info("Initialized project '${projectId.value}' at revision=$revId (${files.size} files, envHash=${runtimeSha.take(12)})")
         record
-    }
-
-    suspend fun initializeProject(
-        projectId: ProjectId,
-        title: String,
-        goal: String,
-        leanToolchain: String,
-        overviewMarkdown: String? = null,
-        lakefileToml: String? = null,
-        lakeManifestJson: String? = null,
-        seedFiles: Map<String, String> = emptyMap(),
-        docs: Map<String, String> = emptyMap(),
-        createdByUserId: UserId? = null,
-    ): Pair<RevisionRecord, String> {
-        val (files, runtimeSha) = prepareInitialProjectFiles(
-            projectId = projectId,
-            title = title,
-            goal = goal,
-            leanToolchain = leanToolchain,
-            overviewMarkdown = overviewMarkdown,
-            lakefileToml = lakefileToml,
-            lakeManifestJson = lakeManifestJson,
-            seedFiles = seedFiles,
-            docs = docs,
-        )
-        val record = insertInitialRevision(projectId, files, runtimeSha, createdByUserId)
-        return record to runtimeSha
     }
 
     suspend fun commitDirectFiles(

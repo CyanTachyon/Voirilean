@@ -3,6 +3,7 @@ package dev.voirilyn.voirilean.dashboard
 import dev.voirilyn.voirilean.dataClass.DeclarationIndexEntry
 import dev.voirilyn.voirilean.dataClass.LeanDeclaration
 import dev.voirilyn.voirilean.dataClass.LeanModule
+import dev.voirilyn.voirilean.source.SourceChecks
 
 class LeanSourceIndexer {
     private val cacheLock = Any()
@@ -23,74 +24,6 @@ class LeanSourceIndexer {
             cache[key] = parsed
         }
         return parsed
-    }
-
-    fun maskLean(source: String): String {
-        val len = source.length
-        val out = source.toCharArray()
-        var depth = 0
-        var inString = false
-        var lineComment = false
-        fun blank(idx: Int) {
-            if (source[idx] != '\n' && source[idx] != '\r') out[idx] = ' '
-        }
-        var i = 0
-        while (i < len) {
-            val c = source[i]
-            val next = if (i + 1 < len) source[i + 1] else '\u0000'
-            when {
-                lineComment -> {
-                    if (c == '\n') lineComment = false else blank(i)
-                }
-                depth > 0 -> {
-                    if (c == '/' && next == '-') {
-                        blank(i); blank(++i); depth++
-                    } else if (c == '-' && next == '/') {
-                        blank(i); blank(++i); depth--
-                    } else blank(i)
-                }
-                inString -> {
-                    blank(i)
-                    if (c == '\\' && i + 1 < len) blank(++i)
-                    else if (c == '"') inString = false
-                }
-                c == '/' && next == '-' -> {
-                    blank(i); blank(++i); depth = 1
-                }
-                c == '-' && next == '-' -> {
-                    blank(i); blank(++i); lineComment = true
-                }
-                c == '"' -> {
-                    inString = true; blank(i)
-                }
-                c == '\'' -> {
-                    val prev = if (i > 0) source[i - 1] else ' '
-                    val afterIdent = i > 0 && (prev.isLetterOrDigit() || prev == '_' || prev == '\'' || prev == '»')
-                    if (!afterIdent) {
-                        var charEnd = -1
-                        if (i + 2 < len && next != '\\' && next != '\'' && next != '\n' && next != '\r' && source[i + 2] == '\'') {
-                            charEnd = i + 3
-                        } else if (i + 3 < len && next == '\\') {
-                            val maxScan = minOf(len, i + 10)
-                            for (j in (i + 3) until maxScan) {
-                                val cj = source[j]
-                                if (cj == '\n' || cj == '\r') break
-                                if (cj == '\'') {
-                                    charEnd = j + 1
-                                    break
-                                }
-                            }
-                        }
-                        if (charEnd > i) {
-                            for (k in i until charEnd) blank(k)
-                            i = charEnd - 1
-                        }
-                    }
-                }
-            }
-            i++
-        }
-        return String(out)
     }
 
     private val boundaryRegex = Regex("""[ \t]*(?:@\[[^\]]*\]\s*)*(?:namespace|end|variable|theorem|lemma|def|abbrev|structure|class|inductive|instance)\b""")
@@ -125,7 +58,7 @@ class LeanSourceIndexer {
     }
 
     fun indexLean(path: String, source: String): LeanModule {
-        val masked = maskLean(source)
+        val masked = SourceChecks.stripLeanCommentsAndStrings(source)
         val imports = importRegex.findAll(masked).map { it.groupValues[1] }.toList()
         val declarations = mutableListOf<LeanDeclaration>()
         data class Scope(val name: String, val before: String, val context: List<String>)

@@ -23,7 +23,7 @@ class CardService(
     private val sourceStore: SourceStore,
     private val projectService: ProjectService,
     private val sessionLifecycle: SessionLifecycleService,
-    private val splitRollbackService: SplitRollbackService,
+    private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
 ) {
     fun validateTargetCode(code: String, targetCode: String) {
@@ -53,38 +53,8 @@ class CardService(
         activeSessions: List<SessionRecord>,
         activeUsers: Map<UserId, UserRecord>,
     ): Pair<Boolean, String?> {
-        if (project.status == ProjectStatus.ARCHIVED) {
-            return false to "项目已归档，禁止领取任务"
-        }
-        if (card.status.isTerminalComplete()) return false to "任务已完成"
-        if (card.status.isVoided()) return false to "任务已作废 (${card.status})"
-        if (card.status == CardStatus.PENDING_APPROVAL) return false to "TERMINAL 卡片等待审批 (PENDING_APPROVAL)"
-        if (card.status == CardStatus.NEEDS_HUMAN_REVIEW) return false to "卡片等待人工介入 (NEEDS_HUMAN_REVIEW)"
-
-        val act = activeSessions.firstOrNull { it.cardId == card.id }
-        if (act != null) {
-            val uname = activeUsers[act.userId]?.username ?: act.userId.toString()
-            return false to "已被用户 $uname 领取"
-        }
-        val missingDeps = card.dependsOn.map { CardId(it).cardCode() }.filter { code ->
-            allByCode[code]?.status?.isTerminalComplete() != true
-        }
-        if (missingDeps.isNotEmpty()) {
-            return false to "前置依赖未完成: ${missingDeps.joinToString(", ")}"
-        }
-        val myCodePaths = CardGraphValidator.ownedCodePaths(card.ownedPaths)
-        val pathConflict = activeSessions.firstOrNull { s ->
-            s.cardId != card.id && allById[s.cardId]?.let { other ->
-                CardGraphValidator.pathsOverlap(myCodePaths, CardGraphValidator.ownedCodePaths(other.ownedPaths))
-            } == true
-        }
-        if (pathConflict != null) {
-            return false to "路径与活跃任务 ${pathConflict.cardId.cardCode()} 重叠"
-        }
-        if (card.status != CardStatus.READY) {
-            return false to "任务状态为 ${card.status}"
-        }
-        return true to null
+        val res = CardGraphValidator.checkClaimable(project, card, allByCode, allById, activeSessions, activeUsers, requireReadyStatus = true)
+        return res.claimable to res.reason
     }
 
     suspend fun buildCardDetail(
@@ -258,13 +228,8 @@ class CardService(
                 val mainlineFiles = sourceStore.currentManifest(project.id).keys
                 val specOwned = cleanOwned.filter { it.startsWith("src/Specs/") }
                 val existingSpecs = allCardsList.filter { !it.status.isVoided() }.flatMap { it.ownedPaths.filter { p -> p.startsWith("src/Specs/") } }
-                for (sp in specOwned) {
-                    if (sp in mainlineFiles) {
-                        finishCall(HttpStatus.Conflict.subStatus("Spec 文件 '$sp' 已存在于主线"))
-                    }
-                    if (CardGraphValidator.pathsOverlap(listOf(sp), existingSpecs)) {
-                        finishCall(HttpStatus.Conflict.subStatus("Spec 路径 '$sp' 与已有卡片冲突"))
-                    }
+                CardGraphValidator.findSpecPathConflict(specOwned, mainlineFiles, existingSpecs)?.let { err ->
+                    finishCall(HttpStatus.Conflict.subStatus(err))
                 }
             }
 
@@ -375,20 +340,9 @@ class CardService(
                 val edges = allActive.mapValues { (code, c) ->
                     if (code == fresh.code) norm.toSet() else c.dependsOn.map { CardId(it).cardCode() }.toSet()
                 }
-                val visiting = hashSetOf<String>()
-                val visited = hashSetOf<String>()
-                fun dfs(node: String) {
-                    if (node in visited) return
-                    if (!visiting.add(node)) {
-                        finishCall(HttpStatus.BadRequest.subStatus("依赖图存在循环依赖 (涉及卡片 '$node')"))
-                    }
-                    for (dep in edges[node].orEmpty()) {
-                        if (dep in edges) dfs(dep)
-                    }
-                    visiting.remove(node)
-                    visited.add(node)
+                CardGraphValidator.findCycleNode(edges)?.let { node ->
+                    finishCall(HttpStatus.BadRequest.subStatus("依赖图存在循环依赖 (涉及卡片 '$node')"))
                 }
-                for (n in edges.keys) dfs(n)
                 norm
             }
 
@@ -433,11 +387,11 @@ class CardService(
                 if (card.kind != CardKind.TERMINAL) {
                     finishCall(HttpStatus.BadRequest.subStatus("仅 TERMINAL 卡片支持 rollback_to_genesis"))
                 }
-                splitRollbackService.rollbackTerminalToGenesis(project, card, req.reason ?: "Admin rolled back to GENESIS")
+                cardSplitService.rollbackTerminalToGenesis(project, card, req.reason ?: "Admin rolled back to GENESIS")
             }
             "rollback_split" -> {
                 val sid = card.createdBySplitId ?: finishCall(HttpStatus.BadRequest.subStatus("该卡片没有关联的父拆卡记录"))
-                splitRollbackService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split")
+                cardSplitService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split")
             }
             "reopen" -> {
                 req.targetCode?.let { validateTargetCode(card.code, it) }
@@ -575,7 +529,7 @@ class CardService(
             }
         }
         if (rejected != null) {
-            splitRollbackService.rollbackTerminalToGenesis(
+            cardSplitService.rollbackTerminalToGenesis(
                 project,
                 rejected,
                 req.reason ?: "Rejected by ${actor.username}",

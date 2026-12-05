@@ -5,8 +5,11 @@ import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.jobs.CardService
+import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getLoginUser
+import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.route.utils.requireDashboardRead
 import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -27,16 +30,35 @@ import kotlinx.coroutines.sync.withLock
 
 fun Route.panelRoutes() {
     val snapshotService = getKoin().get<PanelSnapshotService>()
+    val projectService = getKoin().get<ProjectService>()
+    val cardService = getKoin().get<CardService>()
     val operationsQueryService = getKoin().get<OperationsQueryService>()
     val queueMetricsService = getKoin().get<QueueMetricsService>()
     val leaderboardService = getKoin().get<LeaderboardService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
 
+    authenticate("auth-jwt") {
+        route("api/cards") {
+            get("/{id}/approval-context") {
+                val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+                val projectId = call.request.queryParameters["projectId"]
+                finishCall(HttpStatus.OK, cardService.getApprovalContext(call.loginUser, rawId, projectId))
+            }
+
+            post("/{id}/approve") {
+                val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+                val projectId = call.request.queryParameters["projectId"]
+                val req = runCatching { call.receive<AdminApproveTerminalRequest>() }.getOrElse { AdminApproveTerminalRequest() }
+                finishCall(HttpStatus.OK, cardService.approveTerminal(call.loginUser, rawId, projectId, req))
+            }
+        }
+    }
+
     authenticate("auth-jwt", optional = true) {
         route("api") {
             get("/projects") {
                 call.requireDashboardRead()
-                finishCall(HttpStatus.OK, ProjectListResponse(snapshotService.listProjectSummaries()))
+                finishCall(HttpStatus.OK, ProjectListResponse(projectService.listProjectSummaries()))
             }
 
             get("/projects/{id}/cards") {
@@ -115,13 +137,6 @@ fun Route.panelRoutes() {
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
                     ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
                 finishCall(HttpStatus.OK, projectDocsService.readProjectFile(project.id, project.overviewPath))
-            }
-
-            get("/project/files") {
-                call.requireDashboardRead()
-                val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
-                    ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
-                finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(project.id))
             }
 
             get("/project/docs") {

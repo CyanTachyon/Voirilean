@@ -66,27 +66,17 @@ class JobDispatcher(
             if (job.attempt <= jobConfig.maxDiagnosticRetries) {
                 jobs.requeue(job.id, reason)
             } else {
-                jobs.markFinished(
-                    id = job.id,
-                    state = JobState.RESOURCE_FAILED,
-                    exitCode = 125,
-                    failureReason = reason,
-                    buildSeedUsed = job.buildSeedUsed,
-                    logExcerpt = job.logExcerpt,
-                )
-                if (job.kind.isTypecheck()) {
-                    runCatching { cardSplitService.applyTypecheckResult(job, false, reason) }
-                    snapshotService.notifyChanged(job.projectId)
-                } else if (job.kind == JobKind.ACCEPTANCE) {
-                    val sess = sessions.findById(job.sessionId)
-                    if (sess != null && sess.state == SessionState.REVIEW) {
-                        SqlDatabase.tx {
-                            sessions.updateState(job.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
-                            projects.bumpStateVersion(job.projectId)
-                        }
-                        snapshotService.notifyChanged(job.projectId)
-                    }
+                val (_, projectChanged) = SqlDatabase.tx {
+                    jobService.terminateActiveJobInTx(
+                        job = job,
+                        terminalState = JobState.RESOURCE_FAILED,
+                        exitCode = 125,
+                        reason = reason,
+                        revertSessionState = SessionState.VALIDATION_FAILED,
+                        touchOnRevert = false,
+                    )
                 }
+                if (projectChanged) snapshotService.notifyChanged(job.projectId)
             }
         }
         if (changed) {

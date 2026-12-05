@@ -14,8 +14,105 @@ object CardGraphValidator {
         val normalizedStubFiles: Map<String, String>,
     )
 
+    enum class ClaimBlockKind { UNAVAILABLE, CONFLICT }
+
+    data class ClaimCheckResult(
+        val claimable: Boolean,
+        val reason: String? = null,
+        val blockKind: ClaimBlockKind? = null,
+    )
+
     fun ownedCodePaths(ownedPaths: List<String>): List<String> =
         ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") }
+
+    fun findCycleNode(edges: Map<String, Set<String>>): String? {
+        val visiting = hashSetOf<String>()
+        val visited = hashSetOf<String>()
+        fun dfs(node: String): String? {
+            if (node in visited) return null
+            if (!visiting.add(node)) return node
+            for (dep in edges[node].orEmpty()) {
+                if (dep in edges) {
+                    dfs(dep)?.let { return it }
+                }
+            }
+            visiting.remove(node)
+            visited.add(node)
+            return null
+        }
+        for (n in edges.keys) {
+            dfs(n)?.let { return it }
+        }
+        return null
+    }
+
+    fun findSpecPathConflict(
+        specPaths: List<String>,
+        existingMainlinePaths: Set<String>,
+        existingSpecOwnedPaths: List<String>,
+    ): String? {
+        for (p in specPaths) {
+            if (p in existingMainlinePaths) {
+                return "Spec 文件 '$p' 已存在于主线，不能重复声明或覆盖"
+            }
+            if (pathsOverlap(listOf(p), existingSpecOwnedPaths)) {
+                return "Spec 路径 '$p' 与已有卡片的 spec ownedPaths 重叠"
+            }
+        }
+        return null
+    }
+
+    fun checkClaimable(
+        project: ProjectRecord,
+        card: CardRecord,
+        allByCode: Map<String, CardRecord>,
+        allById: Map<CardId, CardRecord>,
+        activeSessions: List<SessionRecord>,
+        activeUsers: Map<UserId, UserRecord> = emptyMap(),
+        requireReadyStatus: Boolean = true,
+    ): ClaimCheckResult {
+        if (project.status == ProjectStatus.ARCHIVED) {
+            return ClaimCheckResult(false, "项目已归档，禁止领取任务", ClaimBlockKind.UNAVAILABLE)
+        }
+        if (card.status.isTerminalComplete()) {
+            return ClaimCheckResult(false, "任务已完成 (${card.status})", ClaimBlockKind.UNAVAILABLE)
+        }
+        if (card.status.isVoided()) {
+            return ClaimCheckResult(false, "任务已作废 (${card.status})", ClaimBlockKind.UNAVAILABLE)
+        }
+        if (card.status == CardStatus.PENDING_APPROVAL) {
+            return ClaimCheckResult(false, "TERMINAL 卡片等待审批 (PENDING_APPROVAL)", ClaimBlockKind.UNAVAILABLE)
+        }
+        if (card.status == CardStatus.NEEDS_HUMAN_REVIEW) {
+            return ClaimCheckResult(false, "卡片等待人工介入 (NEEDS_HUMAN_REVIEW)", ClaimBlockKind.UNAVAILABLE)
+        }
+        val act = activeSessions.firstOrNull { it.cardId == card.id }
+        if (act != null || card.status == CardStatus.ACTIVE) {
+            val ownerDesc = act?.let { activeUsers[it.userId]?.username ?: it.userId.toString() }
+            val msg = if (ownerDesc != null) "已被用户 $ownerDesc 领取" else "任务已被其他会话领取"
+            return ClaimCheckResult(false, msg, ClaimBlockKind.UNAVAILABLE)
+        }
+        val missingDeps = card.dependsOn.map { CardId(it).cardCode() }.filter { code ->
+            allByCode[code]?.status?.isTerminalComplete() != true
+        }
+        if (missingDeps.isNotEmpty()) {
+            return ClaimCheckResult(false, "前置依赖未完成: ${missingDeps.joinToString(", ")}", ClaimBlockKind.CONFLICT)
+        }
+        val myCodePaths = ownedCodePaths(card.ownedPaths)
+        val pathConflict = activeSessions.firstOrNull { s ->
+            s.cardId != card.id && allById[s.cardId]?.let { other ->
+                pathsOverlap(myCodePaths, ownedCodePaths(other.ownedPaths))
+            } == true
+        }
+        if (pathConflict != null) {
+            val otherCode = allById[pathConflict.cardId]?.code ?: pathConflict.cardId.cardCode()
+            return ClaimCheckResult(false, "路径与活跃任务 $otherCode 重叠", ClaimBlockKind.CONFLICT)
+        }
+        if (requireReadyStatus && card.status != CardStatus.READY) {
+            return ClaimCheckResult(false, "任务状态为 ${card.status}", ClaimBlockKind.UNAVAILABLE)
+        }
+        return ClaimCheckResult(true)
+    }
 
     fun validateOwnedPaths(paths: List<String>, cardCode: String, kind: CardKind): List<String> {
         if (kind == CardKind.SPEC) {
@@ -84,32 +181,15 @@ object CardGraphValidator {
         maxChildren: Int,
         maxDepth: Int,
         req: SplitCardRequest,
-    ): ValidatedSplit {
-        val now = kotlinx.datetime.Clock.System.now()
-        val cfg = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth)
-        val pid = ProjectId(projectSlug)
-        val project = ProjectRecord(
-            id = pid, title = projectSlug, goal = "Goal",
-            status = ProjectStatus.ACTIVE,
-            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
-            config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
-            terminalCardId = CardId.of(pid, parentCode), headRevisionId = null, headRevisionSeq = 1L,
-            headLeanRevisionSeq = 1L, stateVersion = 1L,
-            createdAt = now, updatedAt = now,
-        )
-        val parent = CardRecord(
-            id = CardId.of(pid, parentCode), projectId = pid, code = parentCode,
-            title = "Parent", kind = CardKind.TERMINAL, groupCode = "ROOT",
-            status = CardStatus.READY, priority = 100, scope = "", description = "",
-            dependsOn = emptyList(), ownedPaths = listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
-            deliverables = listOf("src/Impl/Main.lean"),
-            targetPath = "src/Targets/$parentCode.lean", targetCode = "example : True := trivial",
-            splitDepth = 0, createdBySplitId = null,
-            invalidStatementStreak = 0,
-            reviewSummary = null, resultRevisionId = null, createdBy = null, createdAt = now, updatedAt = now,
-        )
-        return validateSplit(project, parent, listOf(parent), setOf("OVERVIEW.md"), req)
-    }
+    ): ValidatedSplit = validateSplitForTestWithKind(
+        projectSlug = projectSlug,
+        parentCode = parentCode,
+        parentKind = CardKind.TERMINAL,
+        maxChildren = maxChildren,
+        maxDepth = maxDepth,
+        existingMainlinePaths = setOf("OVERVIEW.md"),
+        req = req,
+    )
 
     fun validateSplitForTestWithKind(
         projectSlug: String,
@@ -251,18 +331,9 @@ object CardGraphValidator {
             edges[child.code] = child.dependsOn.toSet()
         }
 
-        val visiting = hashSetOf<String>()
-        val visited = hashSetOf<String>()
-        fun dfsCycle(node: String) {
-            if (node in visited) return
-            require(visiting.add(node)) { "Cycle detected in dependency graph involving card '$node'" }
-            for (dep in edges[node].orEmpty()) {
-                if (dep in edges) dfsCycle(dep)
-            }
-            visiting.remove(node)
-            visited.add(node)
+        findCycleNode(edges)?.let { cycleNode ->
+            throw IllegalArgumentException("Cycle detected in dependency graph involving card '$cycleNode'")
         }
-        for (n in edges.keys) dfsCycle(n)
 
         // Single-sink verification: every new child C must have a directed path within (C -> dependents -> parentCard)
         val newByCode = normalizedChildren.associateBy { it.code }
@@ -316,13 +387,10 @@ object CardGraphValidator {
         for (i in normalizedChildren.indices) {
             val a = normalizedChildren[i]
             val aSpec = a.ownedPaths.filter { it.startsWith("src/Specs/") }
+            findSpecPathConflict(aSpec, existingMainlinePaths, allExistingSpecOwnedPaths)?.let { err ->
+                throw IllegalArgumentException("SPEC child '${a.code}': $err")
+            }
             for (p in aSpec) {
-                require(p !in existingMainlinePaths) {
-                    "SPEC child '${a.code}' cannot claim existing mainline spec file '$p'"
-                }
-                require(!pathsOverlap(listOf(p), allExistingSpecOwnedPaths)) {
-                    "SPEC child '${a.code}' spec path '$p' overlaps existing card spec ownedPaths"
-                }
                 require(allNewSpecOwnedPaths.add(p)) {
                     "SPEC child '${a.code}' spec path '$p' duplicates another child's spec path"
                 }

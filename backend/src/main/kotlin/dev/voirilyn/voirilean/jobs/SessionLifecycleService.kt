@@ -17,7 +17,6 @@ import kotlin.time.Duration.Companion.seconds
 class SessionLifecycleService(
     private val projects: Projects,
     private val cards: Cards,
-    private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
     private val users: Users,
     private val sessions: Sessions,
@@ -25,7 +24,8 @@ class SessionLifecycleService(
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
     private val workerRegistry: WorkerRegistry,
-    private val splitRollbackService: SplitRollbackService,
+    private val cardSplitService: CardSplitService,
+    private val jobService: JobService,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<SessionLifecycleService>()
@@ -92,44 +92,26 @@ class SessionLifecycleService(
 
             val project = projects.lockForUpdate(projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: $projectId"))
-            if (project.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止领取任务"))
-            }
             val card = cards.resolveCard(projectId, cardKey.trim())
                 ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在: $cardKey"))
 
-            if (card.status.isTerminalComplete() || card.status.isVoided()) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("任务已完成、已归档或已回退 (${card.status})"))
-            }
-            if (card.status == CardStatus.PENDING_APPROVAL) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("TERMINAL 卡片尚未通过审批 (PENDING_APPROVAL)"))
-            }
-            if (card.status == CardStatus.NEEDS_HUMAN_REVIEW) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("卡片处于人工复核状态 (NEEDS_HUMAN_REVIEW)"))
-            }
-            if (sessions.findActiveByCard(card.id) != null || card.status == CardStatus.ACTIVE) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("任务已被其他会话领取"))
-            }
             val projectCardsList = cards.listByProject(projectId)
-            val projectCards = projectCardsList.associateBy { it.code }
-            val projectCardsById = projectCardsList.associateBy { it.id }
-            val unfinishedDeps = card.dependsOn.filter { dep ->
-                val code = CardId(dep).cardCode()
-                val dc = projectCards[code]
-                dc == null || !dc.status.isTerminalComplete()
-            }
-            if (unfinishedDeps.isNotEmpty()) {
-                finishCall(HttpStatus.DependencyOrPathConflict.subStatus("前置依赖尚未完成: ${unfinishedDeps.joinToString(", ")}"))
-            }
-
             val activeSessions = sessions.listActiveByProject(projectId)
-            val cardCodePaths = CardGraphValidator.ownedCodePaths(card.ownedPaths)
-            for (other in activeSessions) {
-                val otherCard = projectCardsById[other.cardId] ?: continue
-                val otherCode = CardGraphValidator.ownedCodePaths(otherCard.ownedPaths)
-                if (CardGraphValidator.pathsOverlap(cardCodePaths, otherCode)) {
-                    finishCall(HttpStatus.DependencyOrPathConflict.subStatus("文件路径与同项目活跃会话 ${otherCard.code} 重叠"))
+            val check = CardGraphValidator.checkClaimable(
+                project = project,
+                card = card,
+                allByCode = projectCardsList.associateBy { it.code },
+                allById = projectCardsList.associateBy { it.id },
+                activeSessions = activeSessions,
+                requireReadyStatus = false,
+            )
+            if (!check.claimable) {
+                val status = if (check.blockKind == CardGraphValidator.ClaimBlockKind.CONFLICT) {
+                    HttpStatus.DependencyOrPathConflict
+                } else {
+                    HttpStatus.CardUnavailable
                 }
+                finishCall(status.subStatus(check.reason ?: "任务不可领取"))
             }
 
             val headRev = sourceStore.currentRevision(projectId)
@@ -211,6 +193,52 @@ class SessionLifecycleService(
         return touched to expires
     }
 
+    suspend fun getSessionStatus(user: AuthUser, sessionId: SessionId, limit: Int): SessionStatusView {
+        val initialSess = requireOwnedSession(sessionId, user, requireActive = false)
+        if (initialSess.state.isActive()) {
+            touchSession(sessionId)
+        }
+        // Fetch jobs BEFORE re-reading session so any terminal job transition committed atomically
+        // with a session state update (e.g. REVIEW -> VALIDATION_FAILED/COMPLETED) is reflected in sess.
+        val jobViews = jobService.listViewsForSession(sessionId, limit)
+        val sess = sessions.findById(sessionId) ?: initialSess
+        val card = cards.findById(sess.cardId)
+        val owner = users.findById(sess.userId)
+        val latestMainline = sourceStore.currentRevision(sess.projectId).id
+        val changed = if (sess.state.isActive()) {
+            workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
+        } else emptyList()
+        val remaining = if (sess.state.isActive()) (sess.expiresAt - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
+        val feedbacks = if (card != null) loadFeedbackViews(card.id) else emptyList()
+
+        return SessionStatusView(
+            sessionId = sess.id,
+            projectId = sess.projectId,
+            cardId = sess.cardId,
+            cardCode = card?.code ?: sess.cardId.cardCode(),
+            cardTitle = card?.title ?: sess.cardId.value,
+            cardKind = card?.kind ?: CardKind.PROOF,
+            userId = sess.userId,
+            username = owner?.username ?: "user#${sess.userId}",
+            state = sess.state,
+            baseRevisionId = sess.baseRevisionId,
+            latestMainlineRevisionId = latestMainline,
+            publishedRevisionId = sess.publishedRevisionId,
+            ownedPaths = card?.ownedPaths ?: emptyList(),
+            targetPath = card?.targetPath,
+            notesPaths = card?.notesPaths ?: emptyList(),
+            changedFiles = changed,
+            feedbacks = feedbacks,
+            lastActivityAt = sess.lastActivityAt,
+            expiresAt = sess.expiresAt,
+            remainingSeconds = remaining,
+            failureReason = sess.failureReason,
+            createdAt = sess.createdAt,
+            finishedAt = sess.finishedAt,
+            jobs = jobViews,
+        )
+    }
+
     suspend fun heartbeat(user: AuthUser, sessionId: SessionId): HeartbeatResponse {
         val sess = requireOwnedSession(sessionId, user, requireActive = true)
         val (last, exp) = touchSession(sessionId)
@@ -280,14 +308,7 @@ class SessionLifecycleService(
                 finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
             }
 
-            for (j in jobs.listActiveBySession(session.id)) {
-                j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value, reasonText)) }
-                jobs.markFinished(j.id, JobState.CANCELLED, null, reasonText, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
-                if (j.kind == JobKind.SPLIT_TYPECHECK && j.splitId != null) {
-                    runCatching { cardSplits.markFailed(j.splitId) }
-                }
-                cancelledJobs++
-            }
+            cancelledJobs = cardSplitService.cancelSessionJobsInTx(session.id, reasonText, cancelEffects)
             workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
 
             updatedSession = sessions.updateState(
@@ -335,7 +356,7 @@ class SessionLifecycleService(
                 cards.updateInvalidStreak(card.id, streak)
 
                 if (streak >= project.config.invalidStatementThreshold) {
-                    rollbackOutcome = splitRollbackService.handleInvalidThresholdInTx(
+                    rollbackOutcome = cardSplitService.handleInvalidThresholdInTx(
                         project = project,
                         card = card,
                         actor = actor,

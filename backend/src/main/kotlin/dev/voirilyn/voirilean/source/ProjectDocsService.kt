@@ -73,41 +73,47 @@ class ProjectDocsService(
     }
 
     suspend fun listAllProjectFilesWithTargets(projectId: ProjectId): List<WorkspaceFileEntry> {
-        val projectCards = cards.listByProject(projectId)
-        val map = linkedMapOf<String, WorkspaceFileEntry>()
-        for (entry in listFilesInProject(projectId, "", recursive = true)) {
-            map[entry.path] = entry
-        }
-        for (card in projectCards) {
+        if (!sourceStore.hasProjectMainline(projectId)) return emptyList()
+        val files = sourceStore.currentManifest(projectId).toMutableMap()
+        for (card in cards.listByProject(projectId)) {
             if (card.status.isVoided()) continue
             val tp = card.targetPath?.trim()?.takeIf { it.isNotBlank() } ?: continue
             val code = card.targetCode ?: continue
-            if (tp !in map) {
-                val parts = tp.split('/')
-                for (i in 1 until parts.size) {
-                    val dirPath = parts.subList(0, i).joinToString("/")
-                    if (dirPath !in map) {
-                        map[dirPath] = WorkspaceFileEntry(
-                            path = dirPath,
-                            name = parts[i - 1],
-                            type = WorkspaceEntryType.DIRECTORY,
-                            size = 0L,
-                            owned = false,
-                        )
-                    }
-                }
-                map[tp] = WorkspaceFileEntry(
-                    path = tp,
-                    name = parts.last(),
-                    type = WorkspaceEntryType.FILE,
-                    size = code.toByteArray(Charsets.UTF_8).size.toLong(),
-                    owned = false,
-                )
+            if (tp !in files) {
+                files[tp] = FileEntry(sha256 = "", size = code.toByteArray(Charsets.UTF_8).size.toLong())
             }
         }
-        return map.values
-            .map { e -> e.copy(owned = e.path == "docs" || e.path.startsWith("docs/")) }
-            .sortedWith(compareBy({ it.type != WorkspaceEntryType.DIRECTORY }, { it.path }))
+        return WorkspaceManager.listFilesFromMap(
+            files = files,
+            rawDir = "",
+            recursive = true,
+            maxDepth = 6,
+            isOwned = { path -> path == "docs" || path.startsWith("docs/") },
+            maxEntries = Int.MAX_VALUE,
+        ).entries
+    }
+
+    private data class ResolvedBlob(val path: String, val sha256: String, val size: Long, val loadBytes: () -> ByteArray)
+
+    private suspend fun resolveMainlineBlob(
+        projectId: ProjectId,
+        rawPath: String,
+        includeVirtualTargets: Boolean,
+    ): ResolvedBlob? {
+        val norm = FileUtils.normalizeRelativePath(rawPath)
+        val entry = sourceStore.currentManifest(projectId)[norm]
+        if (entry != null) {
+            return ResolvedBlob(norm, entry.sha256, entry.size) { sourceStore.readObjectBytes(entry.sha256) }
+        }
+        if (includeVirtualTargets && norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
+            val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
+            val targetCode = cards.findByProjectAndCode(projectId, code)?.targetCode
+            if (targetCode != null) {
+                val bytes = targetCode.toByteArray(Charsets.UTF_8)
+                return ResolvedBlob(norm, FileUtils.sha256Hex(bytes), bytes.size.toLong()) { bytes }
+            }
+        }
+        return null
     }
 
     suspend fun readProjectFile(
@@ -116,44 +122,28 @@ class ProjectDocsService(
         startLine: Int? = null,
         endLine: Int? = null,
     ): ProjectDocReadResponse {
-        val norm = FileUtils.normalizeRelativePath(rawPath)
-        val entry = sourceStore.currentManifest(projectId)[norm]
-            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        if (entry.size > fileConfig.maxReadBytes) {
-            val dot = norm.lastIndexOf('.')
-            val ext = if (dot >= 0) norm.substring(dot).lowercase() else ""
-            if (ext in BINARY_EXTENSIONS) {
-                finishCall(
-                    HttpStatus.BadRequest.subStatus(
-                        "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
-                    )
-                )
-            }
+        val resolved = resolveMainlineBlob(projectId, rawPath, includeVirtualTargets = false)
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
+        val norm = resolved.path
+        val binaryHint = "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
+        if (resolved.size > fileConfig.maxReadBytes) {
+            val ext = norm.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }.lowercase()
+            if (ext in BINARY_EXTENSIONS) finishCall(HttpStatus.BadRequest.subStatus(binaryHint))
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过文本读取限制，请使用下载接口"))
         }
-        val bytes = sourceStore.readObjectBytes(entry.sha256)
-        if (isLikelyBinary(norm, bytes)) {
-            finishCall(
-                HttpStatus.BadRequest.subStatus(
-                    "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
-                )
-            )
-        }
+        val bytes = resolved.loadBytes()
+        if (isLikelyBinary(norm, bytes)) finishCall(HttpStatus.BadRequest.subStatus(binaryHint))
         val text = bytes.toString(Charsets.UTF_8)
         val content = if (startLine != null || endLine != null) {
-            val lines = text.split('\n')
-            val s = (startLine ?: 1).coerceIn(1, lines.size.coerceAtLeast(1))
-            val e = (endLine ?: lines.size).coerceIn(s, lines.size.coerceAtLeast(1))
-            lines.subList(s - 1, e).joinToString("\n")
-        } else {
-            text
-        }
+            runCatching { FileUtils.sliceTextLines(text, startLine, endLine).content }
+                .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
+        } else text
         return ProjectDocReadResponse(
             projectId = projectId,
             path = norm,
             content = content,
-            sha256 = entry.sha256,
-            size = entry.size,
+            sha256 = resolved.sha256,
+            size = resolved.size,
         )
     }
 
@@ -162,58 +152,38 @@ class ProjectDocsService(
         rawPath: String,
         includeVirtualTargets: Boolean = true,
     ): Pair<String, ByteArray> {
-        val norm = FileUtils.normalizeRelativePath(rawPath)
-        val entry = sourceStore.currentManifest(projectId)[norm]
-        if (entry != null) {
-            if (entry.size > fileConfig.maxDocUploadBytes) {
-                finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))
-            }
-            return norm to sourceStore.readObjectBytes(entry.sha256)
+        val resolved = resolveMainlineBlob(projectId, rawPath, includeVirtualTargets)
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
+        if (resolved.size > fileConfig.maxDocUploadBytes) {
+            finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))
         }
-        if (includeVirtualTargets && norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
-            val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
-            val targetCode = cards.findByProjectAndCode(projectId, code)?.targetCode
-            if (targetCode != null) {
-                return norm to targetCode.toByteArray(Charsets.UTF_8)
-            }
-        }
-        finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+        return resolved.path to resolved.loadBytes()
     }
 
     suspend fun readDocument(project: ProjectRecord, path: String, line: Int?): ProjectDocument? {
-        val norm = FileUtils.normalizeRelativePath(path)
-        val entry = sourceStore.currentManifest(project.id)[norm]
-        val contentAndHash: Pair<String, String>? = if (entry != null) {
-            if (entry.size > fileConfig.maxReadBytes) {
-                finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超过在线预览限制，请使用下载接口"))
-            }
-            val bytes = sourceStore.readObjectBytes(entry.sha256)
-            if (isLikelyBinary(norm, bytes)) {
-                finishCall(HttpStatus.BadRequest.subStatus("二进制文件不支持文本预览，请使用下载或原始预览接口"))
-            }
-            bytes.toString(Charsets.UTF_8) to entry.sha256
-        } else if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
-            val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
-            val card = cards.findByProjectAndCode(project.id, code)
-            card?.targetCode?.let { it to FileUtils.sha256Hex(it) }
-        } else {
-            null
+        val resolved = resolveMainlineBlob(project.id, path, includeVirtualTargets = true) ?: return null
+        if (resolved.size > fileConfig.maxReadBytes) {
+            finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超过在线预览限制，请使用下载接口"))
         }
-        val (content, hash) = contentAndHash ?: return null
+        val bytes = resolved.loadBytes()
+        if (isLikelyBinary(resolved.path, bytes)) {
+            finishCall(HttpStatus.BadRequest.subStatus("二进制文件不支持文本预览，请使用下载或原始预览接口"))
+        }
+        val content = bytes.toString(Charsets.UTF_8)
         val kind = when {
-            norm.endsWith(".lean") -> "lean"
-            norm.endsWith(".tex") -> "tex"
-            norm.endsWith(".json") -> "json"
+            resolved.path.endsWith(".lean") -> "lean"
+            resolved.path.endsWith(".tex") -> "tex"
+            resolved.path.endsWith(".json") -> "json"
             else -> "markdown"
         }
         val totalLines = content.split('\n').size
         return ProjectDocument(
-            path = norm,
+            path = resolved.path,
             kind = kind,
             content = content,
             line = (line ?: 1).coerceIn(1, totalLines.coerceAtLeast(1)),
             totalLines = totalLines,
-            contentHash = hash,
+            contentHash = resolved.sha256,
         )
     }
 
@@ -237,31 +207,6 @@ class ProjectDocsService(
         )
         snapshotService.notifyChanged(projectId)
         return docPath to rev
-    }
-
-    suspend fun uploadBatchTextDocs(
-        projectId: ProjectId,
-        files: Map<String, String>,
-        actorId: UserId,
-    ): Pair<List<String>, RevisionRecord> {
-        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-        if (files.isEmpty()) finishCall(HttpStatus.BadRequest.subStatus("files 不能为空"))
-        val textMap = linkedMapOf<String, String>()
-        for ((rawPath, text) in files) {
-            if (text.toByteArray(Charsets.UTF_8).size.toLong() > fileConfig.maxDocUploadBytes) {
-                finishCall(HttpStatus.PayloadTooLarge.subStatus("文件 $rawPath 超出上传大小上限"))
-            }
-            textMap[normalizeDocsPath(rawPath)] = text
-        }
-        val rev = sourceStore.commitDirectFiles(
-            projectId = projectId,
-            updatedTextFiles = textMap,
-            regenerateImports = false,
-            authorUserId = actorId,
-            summary = "Batch upload ${textMap.size} docs files",
-        )
-        snapshotService.notifyChanged(projectId)
-        return textMap.keys.toList() to rev
     }
 
     private data class PendingUploadFile(

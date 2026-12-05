@@ -12,6 +12,38 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
 object FileUtils {
+    data class TextLineSlice(
+        val content: String,
+        val startLine: Int,
+        val endLine: Int,
+        val totalLines: Int,
+        val truncated: Boolean,
+    )
+
+    fun sliceTextLines(
+        text: String,
+        startLine: Int? = null,
+        endLine: Int? = null,
+        maxLines: Int? = null,
+    ): TextLineSlice {
+        val lines = text.split('\n')
+        val totalLines = lines.size
+        val start = (startLine ?: 1).coerceIn(1, totalLines.coerceAtLeast(1))
+        val cap = maxLines?.coerceAtLeast(1)
+        val requestedEnd = endLine ?: if (cap != null) (start + cap - 1) else totalLines
+        require(requestedEnd >= start) { "endLine 不能小于 startLine" }
+        var end = requestedEnd.coerceAtMost(totalLines)
+        if (cap != null) end = end.coerceAtMost(start + cap - 1)
+        val content = if (totalLines == 0) "" else lines.subList(start - 1, end).joinToString("\n")
+        return TextLineSlice(
+            content = content,
+            startLine = start,
+            endLine = end,
+            totalLines = totalLines,
+            truncated = end < totalLines,
+        )
+    }
+
     private val HEX = "0123456789abcdef".toCharArray()
 
     fun sha256Bytes(bytes: ByteArray): ByteArray =

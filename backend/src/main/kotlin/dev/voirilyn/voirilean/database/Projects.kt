@@ -93,6 +93,14 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         selectAll().orderBy(table.createdAt to SortOrder.ASC).map(::deserialize)
     }
 
+    suspend fun resolve(requestedProjectId: String?, allowDefaultFallback: Boolean = true): ProjectRecord? {
+        if (!requestedProjectId.isNullOrBlank()) {
+            val pid = requestedProjectId.trim().toProjectIdOrNull() ?: return null
+            return findById(pid)
+        }
+        return if (allowDefaultFallback) listAll().firstOrNull() else null
+    }
+
     suspend fun bumpStateVersion(id: ProjectId) = query {
         update({ table.id eq id }) {
             it[table.stateVersion] = table.stateVersion + 1L

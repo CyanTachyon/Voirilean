@@ -177,22 +177,16 @@ class WorkspaceManager(
             }
             sourceStore.readObjectBytes(resolved.sha256).toString(Charsets.UTF_8) to resolved
         }
-        val lines = text.split('\n')
-        val totalLines = lines.size
-        val start = (req.startLine ?: 1).coerceIn(1, totalLines.coerceAtLeast(1))
-        val maxLines = fileConfig.maxReadLines.coerceAtLeast(1)
-        val requestedEnd = req.endLine ?: (start + maxLines - 1)
-        if (requestedEnd < start) finishCall(HttpStatus.BadRequest.subStatus("endLine 不能小于 startLine"))
-        val end = requestedEnd.coerceAtMost(totalLines).coerceAtMost(start + maxLines - 1)
-        val sliceContent = if (totalLines == 0) "" else lines.subList(start - 1, end).joinToString("\n")
-        val truncated = end < totalLines
+        val slice = runCatching {
+            FileUtils.sliceTextLines(text, req.startLine, req.endLine, maxLines = fileConfig.maxReadLines)
+        }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
         return ReadFileResponse(
             path = norm,
-            content = sliceContent,
-            startLine = start,
-            endLine = end,
-            totalLines = totalLines,
-            truncated = truncated,
+            content = slice.content,
+            startLine = slice.startLine,
+            endLine = slice.endLine,
+            totalLines = slice.totalLines,
+            truncated = slice.truncated,
             size = entry.size,
             sha256 = entry.sha256,
             owned = isWritablePath(card.ownedPaths, norm, card.kind),
@@ -311,6 +305,7 @@ class WorkspaceManager(
             recursive: Boolean,
             maxDepth: Int,
             isOwned: (String) -> Boolean,
+            maxEntries: Int = fileConfig.maxListEntries,
         ): ListFilesResponse {
             val normDir = FileUtils.normalizeRelativePath(rawDir, allowEmpty = true)
             val prefix = if (normDir.isEmpty()) "" else "$normDir/"
@@ -363,7 +358,6 @@ class WorkspaceManager(
             }
             allEntries.sortWith(compareBy({ it.type != WorkspaceEntryType.DIRECTORY }, { it.path }))
 
-            val maxEntries = fileConfig.maxListEntries
             val truncated = allEntries.size > maxEntries
             val limited = if (truncated) allEntries.take(maxEntries) else allEntries
             return ListFilesResponse(path = normDir, truncated = truncated, entries = limited)

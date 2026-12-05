@@ -1,17 +1,12 @@
 package dev.voirilyn.voirilean.dashboard
 
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.Cards
 import dev.voirilyn.voirilean.database.Jobs
-import dev.voirilyn.voirilean.database.Users
-import dev.voirilyn.voirilean.database.WorkerNodes
 import kotlinx.datetime.Clock
 
 class QueueMetricsService(
     private val jobs: Jobs,
-    private val workerNodes: WorkerNodes,
-    private val cards: Cards,
-    private val users: Users,
+    private val operationsQueryService: OperationsQueryService,
 ) {
     private fun toWindowSummary(row: JobWindowStatsRow): QueueWindowSummary = QueueWindowSummary(
         total = row.total,
@@ -60,43 +55,28 @@ class QueueMetricsService(
 
     suspend fun getQueueMetrics(): QueueMetricsResponse {
         val nowSec = Clock.System.now().epochSeconds
-        val activeJobs = jobs.listActiveSummaries()
-        val nodes = workerNodes.listAll().associateBy { it.id }
-        val cardMap = cards.findBriefMapByIds(activeJobs.map { it.cardId }.distinct())
-
         val windowHours = listOf(1, 24, 168)
         val slowFormalByH = mutableMapOf<Int, List<JobSummary>>()
         val slowOrdByH = mutableMapOf<Int, List<JobSummary>>()
-        val allSlowUserIds = hashSetOf<UserId>()
-        activeJobs.forEach { allSlowUserIds += it.userId }
+        val extraUserIds = hashSetOf<UserId>()
 
         for (h in windowHours) {
             val sf = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = true, limit = 12)
             val so = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = false, limit = 12)
             slowFormalByH[h] = sf
             slowOrdByH[h] = so
-            sf.forEach { allSlowUserIds += it.userId }
-            so.forEach { allSlowUserIds += it.userId }
+            sf.forEach { extraUserIds += it.userId }
+            so.forEach { extraUserIds += it.userId }
         }
-        val userMap = users.findByIds(allSlowUserIds.toList())
-
-        val formalActive = activeJobs
-            .filter { it.kind.isFormalAcceptance() }
-            .sortedBy { it.createdAt }
-            .map { OperationsQueryService.toOpsJobRow(it, nodes, userMap, cardMap) }
-        val ordinaryActive = activeJobs
-            .filterNot { it.kind.isFormalAcceptance() }
-            .sortedBy { it.createdAt }
-            .map { OperationsQueryService.toOpsJobRow(it, nodes, userMap, cardMap) }
+        val w = operationsQueryService.loadActiveWorkload(includeRecent = false, extraUserIds = extraUserIds)
 
         val windows = windowHours.associate { h ->
             val fStats = toWindowSummary(jobs.queryWindowMetrics(h, acceptanceOnly = true))
             val oStats = toWindowSummary(jobs.queryWindowMetrics(h, acceptanceOnly = false))
-            val nodeRows = jobs.queryNodeThroughput(h)
-            val nodeStats = nodeRows.map { r ->
+            val nodeStats = jobs.queryNodeThroughput(h).map { r ->
                 NodeThroughputStats(
                     nodeId = r.workerNodeId?.value,
-                    nodeName = r.workerNodeId?.let { nodes[it]?.nodeName } ?: "未记录节点",
+                    nodeName = r.workerNodeId?.let { w.nodes[it]?.nodeName } ?: "未记录节点",
                     total = r.total,
                     passed = r.passed,
                     failed = (r.total - r.passed).coerceAtLeast(0),
@@ -104,20 +84,19 @@ class QueueMetricsService(
                     p90DurationSec = r.p90DurationSec,
                 )
             }
-
             h.toString() to QueueMetricsWindow(
                 formal = fStats,
                 ordinary = oStats,
-                formalSlowJobs = slowFormalByH[h].orEmpty().map { toSlowJobEntry(it, nodes, userMap) },
-                ordinarySlowJobs = slowOrdByH[h].orEmpty().map { toSlowJobEntry(it, nodes, userMap) },
+                formalSlowJobs = slowFormalByH[h].orEmpty().map { toSlowJobEntry(it, w.nodes, w.userMap) },
+                ordinarySlowJobs = slowOrdByH[h].orEmpty().map { toSlowJobEntry(it, w.nodes, w.userMap) },
                 nodeStats = nodeStats,
             )
         }
 
         return QueueMetricsResponse(
             at = nowSec,
-            formalActive = formalActive,
-            ordinaryActive = ordinaryActive,
+            formalActive = w.formalActive,
+            ordinaryActive = w.ordinaryActive,
             windows = windows,
         )
     }

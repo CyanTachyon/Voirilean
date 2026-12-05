@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
+import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -17,15 +18,30 @@ import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.serialization.encodeToString
 
+data class CancelJobEffect(val workerId: WorkerNodeId, val jobId: String, val reason: String)
+
+data class ThresholdRollbackOutcome(
+    val rollbackTriggered: Boolean = false,
+    val rolledBackSplitId: SplitId? = null,
+    val revertedCardIds: List<String> = emptyList(),
+    val needsHumanReview: Boolean = false,
+)
+
+/**
+ * Unified service for DAG card splitting, GENESIS -> TERMINAL submission, async typecheck
+ * application, and cascading split / TERMINAL -> GENESIS rollbacks.
+ */
 class CardSplitService(
     private val projects: Projects,
     private val cards: Cards,
     private val cardSplits: CardSplits,
+    private val cardFeedbacks: CardFeedbacks,
     private val sessions: Sessions,
     private val jobs: Jobs,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
     private val jobLogStore: JobLogStore,
+    private val workerRegistry: WorkerRegistry,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<CardSplitService>()
@@ -42,6 +58,58 @@ class CardSplitService(
             }.getOrDefault(emptyList())
             else -> emptyList()
         }
+    }
+
+    private suspend fun allocateTerminalCode(projectId: ProjectId): String {
+        if (cards.findByProjectAndCode(projectId, "TERMINAL") == null) return "TERMINAL"
+        var idx = 2
+        while (cards.findByProjectAndCode(projectId, "TERMINAL-$idx") != null) idx++
+        return "TERMINAL-$idx"
+    }
+
+    private suspend fun enqueueTypecheckJob(
+        project: ProjectRecord,
+        session: SessionRecord,
+        card: CardRecord,
+        user: AuthUser,
+        jobId: JobId,
+        kind: JobKind,
+        splitId: SplitId?,
+        mainlineFiles: Map<String, FileEntry>,
+        specFiles: Map<String, String>,
+        stubFiles: Map<String, String>,
+        targetFiles: Map<String, String>,
+        payloadStr: String,
+        hasReadyWorker: (String) -> Boolean,
+        beforeJobCreate: (suspend () -> Unit)? = null,
+    ): String? {
+        val mergedFiles = SourceStore.filterLeanBuildFiles(mainlineFiles).toMutableMap()
+        for ((p, c) in specFiles) mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
+        for ((p, c) in stubFiles) mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
+        for ((p, c) in targetFiles) mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
+        LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
+
+        jobLogStore.ensureLogFile(jobId)
+        SqlDatabase.tx {
+            beforeJobCreate?.invoke()
+            jobs.create(
+                id = jobId,
+                projectId = project.id,
+                sessionId = session.id,
+                cardId = card.id,
+                userId = user.id,
+                splitId = splitId,
+                kind = kind,
+                targetPaths = targetFiles.keys.toList(),
+                manifestFiles = mergedFiles,
+                payloadJson = payloadStr,
+            )
+        }
+        snapshotService.notifyJobsChanged()
+        return if (!hasReadyWorker(project.runtimeEnvHash)) {
+            val label = if (kind == JobKind.SPLIT_TYPECHECK) "SPLIT_TYPECHECK" else "TERMINAL 预检"
+            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，$label 已进入等待队列。"
+        } else null
     }
 
     suspend fun submitSplit(
@@ -86,28 +154,25 @@ class CardSplitService(
             specFiles = validated.normalizedSpecFiles,
             stubFiles = validated.normalizedStubFiles,
         )
-
-        val mergedFiles = SourceStore.filterLeanBuildFiles(mainlineFiles).toMutableMap()
-        val targetPaths = mutableListOf<String>()
-        for ((p, content) in validated.normalizedSpecFiles) {
-            mergedFiles[p] = sourceStore.putObjectBytes(content.toByteArray(Charsets.UTF_8))
-        }
-        for ((p, content) in validated.normalizedStubFiles) {
-            mergedFiles[p] = sourceStore.putObjectBytes(content.toByteArray(Charsets.UTF_8))
-        }
-        for (c in validated.children) {
-            val tp = "src/Targets/${c.code}.lean"
-            mergedFiles[tp] = sourceStore.putObjectBytes(c.targetCode.toByteArray(Charsets.UTF_8))
-            targetPaths.add(tp)
-        }
-        LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
-
-        jobLogStore.ensureLogFile(jobId)
+        val targetFiles = validated.children.associate { "src/Targets/${it.code}.lean" to it.targetCode }
         val payloadStr = dataJson.encodeToString(
             PendingSplitPayload(splitId, project.id, parentCard.id, session.id, user.id, normalizedReq)
         )
-
-        SqlDatabase.tx {
+        val warn = enqueueTypecheckJob(
+            project = project,
+            session = session,
+            card = parentCard,
+            user = user,
+            jobId = jobId,
+            kind = JobKind.SPLIT_TYPECHECK,
+            splitId = splitId,
+            mainlineFiles = mainlineFiles,
+            specFiles = validated.normalizedSpecFiles,
+            stubFiles = validated.normalizedStubFiles,
+            targetFiles = targetFiles,
+            payloadStr = payloadStr,
+            hasReadyWorker = hasReadyWorker,
+        ) {
             cardSplits.create(
                 id = splitId,
                 projectId = project.id,
@@ -116,24 +181,7 @@ class CardSplitService(
                 parentPrevDependsOn = parentCard.dependsOn,
                 status = SplitStatus.PENDING_TYPECHECK,
             )
-            jobs.create(
-                id = jobId,
-                projectId = project.id,
-                sessionId = session.id,
-                cardId = parentCard.id,
-                userId = user.id,
-                splitId = splitId,
-                kind = JobKind.SPLIT_TYPECHECK,
-                targetPaths = targetPaths,
-                manifestFiles = mergedFiles,
-                payloadJson = payloadStr,
-            )
         }
-        snapshotService.notifyJobsChanged()
-
-        val warn = if (!hasReadyWorker(project.runtimeEnvHash)) {
-            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，SPLIT_TYPECHECK 已进入等待队列。"
-        } else null
 
         return SplitCardResponse(
             splitId = splitId,
@@ -207,48 +255,29 @@ class CardSplitService(
         }
 
         val jobId = JobId.random()
-        val mergedFiles = SourceStore.filterLeanBuildFiles(mainline).toMutableMap()
-        for ((p, c) in normSpecs) {
-            mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
-        }
-        for ((p, c) in normStubs) {
-            mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
-        }
-        mergedFiles["src/Targets/TERMINAL.lean"] = sourceStore.putObjectBytes(req.targetCode.toByteArray(Charsets.UTF_8))
-        LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
-
-        jobLogStore.ensureLogFile(jobId)
         val cleanReq = req.copy(ownedPaths = cleanOwned, specFiles = normSpecs, stubFiles = normStubs)
         val payloadStr = dataJson.encodeToString(
             PendingTerminalPayload(jobId, project.id, card.id, session.id, user.id, cleanReq)
         )
-
-        jobs.create(
-            id = jobId,
-            projectId = project.id,
-            sessionId = session.id,
-            cardId = card.id,
-            userId = user.id,
+        val warn = enqueueTypecheckJob(
+            project = project,
+            session = session,
+            card = card,
+            user = user,
+            jobId = jobId,
             kind = JobKind.TERMINAL_TYPECHECK,
-            targetPaths = listOf("src/Targets/TERMINAL.lean"),
-            manifestFiles = mergedFiles,
-            payloadJson = payloadStr,
+            splitId = null,
+            mainlineFiles = mainline,
+            specFiles = normSpecs,
+            stubFiles = normStubs,
+            targetFiles = mapOf("src/Targets/TERMINAL.lean" to req.targetCode),
+            payloadStr = payloadStr,
+            hasReadyWorker = hasReadyWorker,
         )
-        snapshotService.notifyJobsChanged()
 
-        val warn = if (!hasReadyWorker(project.runtimeEnvHash)) {
-            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，TERMINAL 预检已进入等待队列。"
-        } else null
-
-        val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
-        val plannedTermCode = if (existingTerm == null) "TERMINAL" else {
-            var idx = 2
-            while (cards.findByProjectAndCode(project.id, "TERMINAL-$idx") != null) idx++
-            "TERMINAL-$idx"
-        }
-        val termId = CardId.of(project.id, plannedTermCode)
+        val plannedTermCode = allocateTerminalCode(project.id)
         return SubmitTerminalResponse(
-            terminalCardId = termId,
+            terminalCardId = CardId.of(project.id, plannedTermCode),
             terminalCardCode = plannedTermCode,
             status = if (project.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY,
             typecheckJobId = jobId,
@@ -277,49 +306,39 @@ class CardSplitService(
             }
             val payload = dataJson.decodeFromString<PendingSplitPayload>(rawPayload)
             return SqlDatabase.tx {
+                suspend fun failSplit(reason: String): String {
+                    cardSplits.markFailed(spId)
+                    projects.bumpStateVersion(payload.projectId)
+                    return reason
+                }
                 val project = projects.lockForUpdate(payload.projectId) ?: return@tx "Project no longer exists"
                 val liveSession = sessions.findById(payload.sessionId)
                 if (liveSession == null || !liveSession.state.isActive()) {
-                    val reason = "Splitting session is no longer active"
-                    cardSplits.markFailed(spId)
-                    projects.bumpStateVersion(project.id)
-                    return@tx reason
+                    return@tx failSplit("Splitting session is no longer active")
                 }
-                val parentCard = cards.findById(payload.parentCardId) ?: run {
-                    val reason = "Parent card no longer exists"
-                    cardSplits.markFailed(spId)
-                    projects.bumpStateVersion(project.id)
-                    return@tx reason
-                }
+                val parentCard = cards.findById(payload.parentCardId) ?: return@tx failSplit("Parent card no longer exists")
                 val allCards = cards.listByProject(project.id)
                 val mainlineFiles = sourceStore.currentManifest(project.id)
-
                 val validated = runCatching {
                     CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, payload.req)
                 }.getOrElse { e ->
-                    val reason = "Post-typecheck revalidation failed: ${e.message}"
-                    cardSplits.markFailed(spId)
-                    projects.bumpStateVersion(project.id)
-                    return@tx reason
+                    return@tx failSplit("Post-typecheck revalidation failed: ${e.message}")
                 }
 
-                var revId: RevisionId? = null
-                if (validated.normalizedSpecFiles.isNotEmpty()) {
-                    val rev = sourceStore.commitDirectFiles(
+                val revId = if (validated.normalizedSpecFiles.isNotEmpty()) {
+                    sourceStore.commitDirectFiles(
                         projectId = project.id,
                         updatedTextFiles = validated.normalizedSpecFiles,
                         cardId = parentCard.id,
                         sessionId = payload.sessionId,
                         authorUserId = payload.userId,
                         summary = "Publish Specs for split of ${parentCard.code} (${validated.normalizedSpecFiles.size} files)",
-                    )
-                    revId = rev.id
-                }
+                    ).id
+                } else null
 
                 val existingCompletedCodes = allCards.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
                 for (child in validated.children) {
-                    val depsReady = child.dependsOn.all { it in existingCompletedCodes }
-                    val childStatus = if (depsReady) CardStatus.READY else CardStatus.BLOCKED
+                    val childStatus = if (child.dependsOn.all { it in existingCompletedCodes }) CardStatus.READY else CardStatus.BLOCKED
                     cards.insertCard(
                         projectId = project.id,
                         code = child.code,
@@ -344,12 +363,7 @@ class CardSplitService(
                 }
 
                 workspaceManager.deleteWorkspace(payload.sessionId)
-                sessions.updateState(
-                    id = payload.sessionId,
-                    state = SessionState.COMPLETED,
-                    publishedRevisionId = revId,
-                    finished = true,
-                )
+                sessions.updateState(payload.sessionId, SessionState.COMPLETED, publishedRevisionId = revId, finished = true)
                 cards.updateAfterSplit(parentCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
                 cards.refreshBlockedToReady(project.id)
                 cardSplits.markApplied(spId)
@@ -365,13 +379,9 @@ class CardSplitService(
             return SqlDatabase.tx {
                 val project = projects.lockForUpdate(payload.projectId) ?: return@tx "Project no longer exists"
                 val liveSession = sessions.findById(payload.sessionId)
-                if (liveSession == null || !liveSession.state.isActive()) {
-                    return@tx "GENESIS session is no longer active"
-                }
+                if (liveSession == null || !liveSession.state.isActive()) return@tx "GENESIS session is no longer active"
                 val genesisCard = cards.findById(payload.genesisCardId) ?: return@tx "GENESIS card no longer exists"
-                if (genesisCard.status.isTerminalComplete()) {
-                    return@tx "GENESIS card is already completed"
-                }
+                if (genesisCard.status.isTerminalComplete()) return@tx "GENESIS card is already completed"
                 if (project.terminalCardId != null) {
                     val curTerm = cards.findById(project.terminalCardId)
                     if (curTerm != null && !curTerm.status.isVoided()) {
@@ -379,34 +389,24 @@ class CardSplitService(
                     }
                 }
                 val req = payload.req
-
-                val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
-                val termCode = if (existingTerm == null) "TERMINAL" else {
-                    var idx = 2
-                    while (cards.findByProjectAndCode(project.id, "TERMINAL-$idx") != null) idx++
-                    "TERMINAL-$idx"
-                }
+                val termCode = allocateTerminalCode(project.id)
                 val strippedOwned = req.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
                 val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode)
 
-                var revId = sourceStore.currentRevision(project.id).id
-                if (req.specFiles.isNotEmpty()) {
-                    val rev = sourceStore.commitDirectFiles(
+                val revId = if (req.specFiles.isNotEmpty()) {
+                    sourceStore.commitDirectFiles(
                         projectId = project.id,
                         updatedTextFiles = req.specFiles,
                         cardId = genesisCard.id,
                         sessionId = payload.sessionId,
                         authorUserId = payload.userId,
                         summary = "Publish TERMINAL Specs for project ${project.slug}",
-                    )
-                    revId = rev.id
+                    ).id
+                } else {
+                    sourceStore.currentRevision(project.id).id
                 }
 
-                val initialTermStatus = if (project.config.requireTerminalApproval) {
-                    CardStatus.PENDING_APPROVAL
-                } else {
-                    CardStatus.READY
-                }
+                val initialTermStatus = if (project.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY
                 val termCard = cards.insertCard(
                     projectId = project.id,
                     code = termCode,
@@ -427,18 +427,8 @@ class CardSplitService(
                 )
 
                 workspaceManager.deleteWorkspace(payload.sessionId)
-                sessions.updateState(
-                    id = payload.sessionId,
-                    state = SessionState.COMPLETED,
-                    publishedRevisionId = revId,
-                    finished = true,
-                )
-                cards.updateStatus(
-                    id = genesisCard.id,
-                    status = CardStatus.COMPLETED,
-                    reviewSummary = req.review,
-                    resultRevisionId = revId,
-                )
+                sessions.updateState(payload.sessionId, SessionState.COMPLETED, publishedRevisionId = revId, finished = true)
+                cards.updateStatus(genesisCard.id, CardStatus.COMPLETED, reviewSummary = req.review, resultRevisionId = revId)
                 projects.updateProject(project.id, terminalCardId = termCard.id)
                 cards.refreshBlockedToReady(project.id)
                 logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
@@ -447,5 +437,258 @@ class CardSplitService(
         }
 
         return null
+    }
+
+    /**
+     * Cancels every active job belonging to [sessionId] inside an open transaction, marks pending
+     * `SPLIT_TYPECHECK` records failed, and collects out-of-band worker cancel frames into [cancelEffects].
+     */
+    suspend fun cancelSessionJobsInTx(
+        sessionId: SessionId,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ): Int {
+        var count = 0
+        for (j in jobs.listActiveBySession(sessionId)) {
+            j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value, reason)) }
+            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
+            if (j.kind == JobKind.SPLIT_TYPECHECK && j.splitId != null) {
+                runCatching { cardSplits.markFailed(j.splitId) }
+            }
+            count++
+        }
+        return count
+    }
+
+    /**
+     * Called inside an active [SqlDatabase.tx] holding `projects.lockForUpdate(project.id)`
+     * when a card's `INVALID_STATEMENT` streak reaches `project.config.invalidStatementThreshold`.
+     */
+    suspend fun handleInvalidThresholdInTx(
+        project: ProjectRecord,
+        card: CardRecord,
+        actor: AuthUser,
+        streak: Int,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ): ThresholdRollbackOutcome {
+        if (card.kind == CardKind.TERMINAL && !project.config.autoRollbackGenesis) {
+            cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
+            cardFeedbacks.create(
+                projectId = project.id,
+                cardId = card.id,
+                byUserId = actor.id,
+                splitId = null,
+                kind = FeedbackKind.ROLLBACK_NOTICE,
+                reason = "TERMINAL_INVALID_THRESHOLD",
+                message = "TERMINAL 卡片累计 $streak 次 INVALID_STATEMENT 报告，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
+            )
+            return ThresholdRollbackOutcome(needsHumanReview = true)
+        }
+        if (card.kind == CardKind.TERMINAL && project.config.autoRollbackGenesis) {
+            rollbackTerminalInTx(project, card, "Auto rollback from TERMINAL invalidation ($streak reports)", cancelEffects)
+            return ThresholdRollbackOutcome(rollbackTriggered = true, revertedCardIds = listOf(card.code))
+        }
+        if (card.createdBySplitId != null) {
+            val split = cardSplits.findById(card.createdBySplitId)
+            if (split != null && split.status == SplitStatus.APPLIED) {
+                val reverted = executeRollbackInTx(
+                    project = project,
+                    rootSplit = split,
+                    triggerCard = card,
+                    reason = "Child ${card.code} reached $streak INVALID_STATEMENT reports",
+                    cancelEffects = cancelEffects,
+                )
+                return ThresholdRollbackOutcome(
+                    rollbackTriggered = true,
+                    rolledBackSplitId = split.id,
+                    revertedCardIds = reverted,
+                )
+            }
+        }
+        cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
+        return ThresholdRollbackOutcome(needsHumanReview = true)
+    }
+
+    suspend fun rollbackTerminalToGenesis(
+        project: ProjectRecord,
+        terminalCard: CardRecord,
+        reason: String,
+    ) {
+        val cancelEffects = mutableListOf<CancelJobEffect>()
+        SqlDatabase.tx {
+            val locked = projects.lockForUpdate(project.id) ?: return@tx
+            rollbackTerminalInTx(locked, terminalCard, reason, cancelEffects)
+        }
+        for (eff in cancelEffects) {
+            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
+        }
+        snapshotService.notifyJobsChanged()
+    }
+
+    suspend fun adminRollbackSplit(
+        projectId: ProjectId,
+        splitId: SplitId,
+        reason: String,
+    ): List<String> {
+        val cancelEffects = mutableListOf<CancelJobEffect>()
+        val res = SqlDatabase.tx {
+            val project = projects.lockForUpdate(projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val split = cardSplits.findById(splitId) ?: finishCall(HttpStatus.NotFound.subStatus("Split 记录不存在"))
+            if (split.projectId != projectId) finishCall(HttpStatus.BadRequest)
+            if (split.status != SplitStatus.APPLIED) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("Split 状态为 ${split.status}，无法回退"))
+            }
+            val reverted = executeRollbackInTx(project, split, null, reason, cancelEffects)
+            projects.bumpStateVersion(projectId)
+            reverted
+        }
+        for (eff in cancelEffects) {
+            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
+        }
+        snapshotService.notifyChanged(projectId)
+        snapshotService.notifyJobsChanged()
+        return res
+    }
+
+    private suspend fun rollbackTerminalInTx(
+        project: ProjectRecord,
+        terminalCard: CardRecord,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ) {
+        val childSplits = cardSplits.listByProject(project.id)
+            .filter { it.status == SplitStatus.APPLIED && it.parentCardId == terminalCard.id }
+        for (sp in childSplits) {
+            executeRollbackInTx(project, sp, null, "TERMINAL rolled back: $reason", cancelEffects, allowActiveParent = true)
+        }
+        sessions.findActiveByCard(terminalCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
+        cards.markRolledBack(terminalCard.id)
+        cardFeedbacks.markResolvedForCard(terminalCard.id)
+        projects.updateProject(project.id, status = ProjectStatus.ACTIVE, clearTerminalCard = true)
+        project.genesisCardId?.let { genesisId ->
+            cards.updateStatus(genesisId, CardStatus.READY)
+            cardFeedbacks.create(
+                projectId = project.id,
+                cardId = genesisId,
+                byUserId = null,
+                splitId = null,
+                kind = FeedbackKind.ROLLBACK_NOTICE,
+                reason = "TERMINAL_ROLLED_BACK",
+                message = "终极卡 ${terminalCard.code} 已被撤销并退回 GENESIS: $reason",
+            )
+        }
+        logger.info("Rolled back TERMINAL card ${terminalCard.code} in project ${project.id} to GENESIS")
+    }
+
+    private suspend fun cancelAndCloseSessionInTx(
+        sess: SessionRecord,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ) {
+        cancelSessionJobsInTx(sess.id, reason, cancelEffects)
+        workspaceManager.deleteWorkspace(sess.id)
+        sessions.updateState(sess.id, SessionState.ROLLED_BACK, failureReason = reason, finished = true)
+    }
+
+    private suspend fun executeRollbackInTx(
+        project: ProjectRecord,
+        rootSplit: CardSplitRecord,
+        triggerCard: CardRecord?,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+        allowActiveParent: Boolean = false,
+    ): List<String> {
+        val parentBefore = cards.findById(rootSplit.parentCardId)
+        if (parentBefore != null && !allowActiveParent) {
+            if (parentBefore.status.isTerminalComplete()) {
+                finishCall(HttpStatus.Conflict.subStatus("父卡 ${parentBefore.code} 已完成集成，无法回退该拆卡"))
+            }
+            if (sessions.findActiveByCard(parentBefore.id) != null) {
+                finishCall(HttpStatus.Conflict.subStatus("父卡 ${parentBefore.code} 当前存在活跃会话，请先关闭后再回退"))
+            }
+        }
+        val allProjectSplits = cardSplits.listByProject(project.id).filter { it.status == SplitStatus.APPLIED }
+        val allProjectCards = cards.listByProject(project.id).associateBy { it.id.value }
+
+        val splitsToRollback = linkedMapOf<SplitId, CardSplitRecord>()
+        val queue = ArrayDeque<CardSplitRecord>()
+        queue.addLast(rootSplit)
+        splitsToRollback[rootSplit.id] = rootSplit
+
+        val allAffectedCardIds = linkedSetOf<String>()
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for (cid in cur.childCardIds) {
+                allAffectedCardIds.add(cid)
+                for (sub in allProjectSplits) {
+                    if (sub.parentCardId.value == cid && sub.id !in splitsToRollback) {
+                        splitsToRollback[sub.id] = sub
+                        queue.addLast(sub)
+                    }
+                }
+            }
+        }
+
+        val preservedCompleted = mutableListOf<String>()
+        val revertedCodes = mutableListOf<String>()
+        val evidenceSummary = StringBuilder()
+
+        for (cid in allAffectedCardIds) {
+            val c = allProjectCards[cid] ?: continue
+            if (c.status.isTerminalComplete()) {
+                preservedCompleted.add(c.code)
+                continue
+            }
+            if (!c.status.isVoided()) {
+                sessions.findActiveByCard(c.id)?.let {
+                    cancelAndCloseSessionInTx(it, "Split rolled back: $reason", cancelEffects)
+                }
+                cards.markRolledBack(c.id)
+                revertedCodes.add(c.code)
+                for (fb in cardFeedbacks.listUnresolvedInvalidForCard(c.id)) {
+                    evidenceSummary.append("- [${c.code}] ${fb.message.take(240)}\n")
+                }
+                cardFeedbacks.markResolvedForCard(c.id)
+            }
+        }
+
+        for (sp in splitsToRollback.values) cardSplits.markRolledBack(sp.id)
+
+        val parentCard = cards.findById(rootSplit.parentCardId)
+        if (parentCard != null) {
+            val activeCardsNow = cards.listByProject(project.id).filter { !it.status.isVoided() }.associateBy { it.code }
+            val restoredDeps = rootSplit.parentPrevDependsOn
+                .map { CardId(it).cardCode() }
+                .filter { it in activeCardsNow }
+            val depsDone = restoredDeps.all { activeCardsNow[it]?.status?.isTerminalComplete() == true }
+            cards.updateAfterSplit(parentCard.id, restoredDeps, if (depsDone) CardStatus.READY else CardStatus.BLOCKED)
+
+            val notice = buildString {
+                appendLine("拆卡 ${rootSplit.id} 已自动回退: $reason")
+                if (triggerCard != null) appendLine("触发子卡: ${triggerCard.code}")
+                if (revertedCodes.isNotEmpty()) appendLine("已作废未完成子卡: ${revertedCodes.joinToString(", ")}")
+                if (preservedCompleted.isNotEmpty()) {
+                    appendLine("已保留已完成并集成的兄弟子卡: ${preservedCompleted.joinToString(", ")} (主线代码仍可正常引用)")
+                }
+                if (evidenceSummary.isNotEmpty()) {
+                    appendLine("汇总的无效声明/反馈依据:")
+                    append(evidenceSummary.toString())
+                }
+            }
+            cardFeedbacks.create(
+                projectId = project.id,
+                cardId = parentCard.id,
+                byUserId = triggerCard?.createdBy,
+                splitId = rootSplit.id,
+                kind = FeedbackKind.ROLLBACK_NOTICE,
+                reason = "SPLIT_ROLLED_BACK",
+                message = notice.trim(),
+            )
+        }
+
+        cards.refreshBlockedToReady(project.id)
+        logger.info("Rolled back split ${rootSplit.id} on ${rootSplit.parentCardId}: reverted=$revertedCodes preserved=$preservedCompleted")
+        return revertedCodes
     }
 }
