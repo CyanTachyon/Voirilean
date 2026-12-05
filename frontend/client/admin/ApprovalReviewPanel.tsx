@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { Copy, ExternalLink, FileCode } from "lucide-react";
+import { ExternalLink, FileCode } from "lucide-react";
 import { apiFetch } from "../api";
-import { copyTextToClipboard } from "../browser";
+import { CodeViewer, CopyButton } from "../CodeViewer";
 import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from "../schema";
 
 export function ApprovalReviewPanel({
@@ -23,7 +23,6 @@ export function ApprovalReviewPanel({
   const [activeFileByCard, setActiveFileByCard] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [actionBusy, setActionBusy] = useState<Record<string, boolean>>({});
-  const [copiedPath, setCopiedPath] = useState<string | null>(null);
 
   const targetCodesKey = targets.map(t => `${t.code}:${t.status}`).join(",");
 
@@ -96,16 +95,6 @@ export function ApprovalReviewPanel({
       onError(err instanceof Error ? err.message : String(err));
     } finally {
       setActionBusy(prev => ({ ...prev, [cardCode]: false }));
-    }
-  };
-
-  const copyReviewCode = async (path: string, content: string) => {
-    const ok = await copyTextToClipboard(content);
-    if (ok) {
-      setCopiedPath(path);
-      setTimeout(() => setCopiedPath(null), 1800);
-    } else {
-      onError("剪贴板复制失败，请在「项目文件」中查看或下载。");
     }
   };
 
@@ -185,30 +174,13 @@ export function ApprovalReviewPanel({
                       <div className="vl-drive-preview-head" style={{ padding: "8px 12px" }}>
                         <code>{activeItem.file.path}</code>
                         <div className="vl-drive-actions">
-                          <button
-                            type="button"
-                            className="vl-btn"
-                            onClick={() => void copyReviewCode(activeItem.file.path, activeItem.file.content)}
-                          >
-                            <Copy size={12} /> {copiedPath === activeItem.file.path ? "已复制" : "复制代码"}
-                          </button>
-                          <button
-                            type="button"
-                            className="vl-btn"
-                            onClick={() => onOpenProjectFile(activeItem.file.path)}
-                          >
+                          <CopyButton text={activeItem.file.content} label="复制代码" iconSize={12} onError={onError} />
+                          <button type="button" className="vl-btn" onClick={() => onOpenProjectFile(activeItem.file.path)}>
                             <ExternalLink size={12} /> 在项目文件中查看
                           </button>
                         </div>
                       </div>
-                      <div className="vl-code-viewer vl-review-viewer">
-                        {activeItem.file.content.split("\n").map((lineText, idx) => (
-                          <div className="vl-code-line" key={idx}>
-                            <span className="vl-code-ln">{idx + 1}</span>
-                            <span className="vl-code-text">{lineText || " "}</span>
-                          </div>
-                        ))}
-                      </div>
+                      <CodeViewer content={activeItem.file.content} className="vl-review-viewer" />
                     </>
                   )}
                 </div>

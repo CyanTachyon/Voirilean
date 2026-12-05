@@ -1,11 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Download, LogIn, LogOut, Network, RefreshCw, ShieldCheck, User as UserIcon } from "lucide-react";
 import { apiFetch, getToken, setToken } from "./api";
 import { AuthModal } from "./AuthModal";
 import { formatTime } from "./format";
 import { InspectorPanel, ViewBoundary, type DocumentTarget } from "./InspectorPanel";
 import { currentPage, pages, pageURL, parseInitialLocation, replaceQueryParams, type Page } from "./navigation";
-import type { GraphMode } from "./ProjectPage";
 import type { ProjectListResponse, ProjectSummary, UserProfile } from "./schema";
 import { useModuleDetails, useSnapshot } from "./useSnapshot";
 import { WorkspaceModal } from "./WorkspaceModal";
@@ -62,10 +61,7 @@ export default function App() {
   }, [loadUser, loadProjects]);
 
   const mainRef = useRef<HTMLElement>(null);
-  const [mode, setMode] = useState<GraphMode>("tasks");
-  const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [group, setGroup] = useState("all");
+  const [filterResetKey, setFilterResetKey] = useState(0);
   const [selection, setSelection] = useState<string | undefined>(initialLoc.task);
   const [document, setDocument] = useState<DocumentTarget>();
   const [expanded, setExpanded] = useState(false);
@@ -98,13 +94,6 @@ export default function App() {
     window.addEventListener("voirilean:auth-expired", onAuthExpired);
     return () => window.removeEventListener("voirilean:auth-expired", onAuthExpired);
   }, []);
-
-  useLayoutEffect(() => {
-    if (page !== "operations") return;
-    const root = window.document.documentElement;
-    root.classList.add("operations-viewport");
-    return () => { root.classList.remove("operations-viewport"); };
-  }, [page]);
 
   // Wait for projectsLoaded on cold start when no ?projectId= is in URL to avoid double snapshot fetch.
   const needsProject = page === "project" && (projectsLoaded || Boolean(selectedProjectId));
@@ -166,21 +155,10 @@ export default function App() {
       history.pushState(null, "", pageURL("project", { projectId: nextProjectId || undefined, task: id }));
       resetPage("project");
     }
-    setMode("tasks");
-    setGroup("all");
-    setStatusFilter("all");
-    setQuery("");
+    setFilterResetKey(k => k + 1);
     setSelection(id);
     setDocument(undefined);
   }, [page, resetPage, selectedProjectId]);
-
-  const changeMode = (next: GraphMode) => {
-    setMode(next);
-    setSelection(undefined);
-    setDocument(undefined);
-    setGroup("all");
-    setStatusFilter("all");
-  };
 
   const handleLogout = () => {
     setToken(null);
@@ -306,23 +284,14 @@ export default function App() {
                     snapshot={snapshot}
                     error={error}
                     selection={selection}
-                    mode={mode}
-                    group={group}
-                    statusFilter={statusFilter}
-                    query={query}
+                    filterResetKey={filterResetKey}
                     expanded={expanded}
                     onSelectProject={nextId => {
                       setSelectedProjectId(nextId);
                       setSelection(undefined);
                       setDocument(undefined);
-                      setGroup("all");
-                      setStatusFilter("all");
-                      setQuery("");
                     }}
-                    onChangeMode={changeMode}
-                    onChangeGroup={setGroup}
-                    onChangeStatusFilter={setStatusFilter}
-                    onChangeQuery={setQuery}
+                    onClearSelection={() => { setSelection(undefined); setDocument(undefined); }}
                     onToggleExpanded={() => setExpanded(v => !v)}
                     onSelectNode={id => { setSelection(id); setDocument(undefined); }}
                     onOpenDoc={setDocument}

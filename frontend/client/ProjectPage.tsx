@@ -20,16 +20,10 @@ export function ProjectPage({
   snapshot,
   error,
   selection,
-  mode,
-  group,
-  statusFilter,
-  query,
+  filterResetKey,
   expanded,
   onSelectProject,
-  onChangeMode,
-  onChangeGroup,
-  onChangeStatusFilter,
-  onChangeQuery,
+  onClearSelection,
   onToggleExpanded,
   onSelectNode,
   onOpenDoc,
@@ -40,21 +34,41 @@ export function ProjectPage({
   snapshot: Snapshot | null;
   error: string;
   selection?: string;
-  mode: GraphMode;
-  group: string;
-  statusFilter: string;
-  query: string;
+  filterResetKey: number;
   expanded: boolean;
   onSelectProject: (nextId: string) => void;
-  onChangeMode: (next: GraphMode) => void;
-  onChangeGroup: (next: string) => void;
-  onChangeStatusFilter: (next: string) => void;
-  onChangeQuery: (next: string) => void;
+  onClearSelection: () => void;
   onToggleExpanded: () => void;
   onSelectNode: (id: string) => void;
   onOpenDoc: (target: DocumentTarget) => void;
   onRetry: () => void;
 }) {
+  const [mode, setMode] = useState<GraphMode>("tasks");
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [group, setGroup] = useState("all");
+
+  useEffect(() => {
+    setGroup("all");
+    setStatusFilter("all");
+    setQuery("");
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (!filterResetKey) return;
+    setMode("tasks");
+    setGroup("all");
+    setStatusFilter("all");
+    setQuery("");
+  }, [filterResetKey]);
+
+  const changeMode = (next: GraphMode) => {
+    setMode(next);
+    setGroup("all");
+    setStatusFilter("all");
+    onClearSelection();
+  };
+
   const scope = useMemo(() => projectScope(snapshot), [snapshot]);
   const [moduleMatches, setModuleMatches] = useState<string[]>([]);
 
@@ -231,7 +245,7 @@ export function ProjectPage({
                 { value: "tasks", label: "任务依赖 DAG" },
                 { value: "modules", label: "Lean 模块" },
               ]}
-              onChange={v => onChangeMode(v as GraphMode)}
+              onChange={v => changeMode(v as GraphMode)}
             />
           </div>
           {mode === "tasks" && (
@@ -245,7 +259,7 @@ export function ProjectPage({
                   { value: "all", label: "全部卡片" },
                   ...families.map(letter => ({ value: letter, label: GROUP_NAMES[letter] || `分组 ${letter}` })),
                 ]}
-                onChange={onChangeGroup}
+                onChange={setGroup}
               />
             </div>
           )}
@@ -255,8 +269,8 @@ export function ProjectPage({
           <div className="graph-actions">
             <label className="search">
               <Search size={15} />
-              <input aria-label="搜索节点或命题" maxLength={200} placeholder="搜索节点、声明…" value={query} onChange={e => onChangeQuery(e.target.value)} />
-              {query && <button onClick={() => onChangeQuery("")} aria-label="清除搜索"><X size={12} /></button>}
+              <input aria-label="搜索节点或命题" maxLength={200} placeholder="搜索节点、声明…" value={query} onChange={e => setQuery(e.target.value)} />
+              {query && <button onClick={() => setQuery("")} aria-label="清除搜索"><X size={12} /></button>}
             </label>
             <VlSelect
               size="sm"
@@ -266,7 +280,7 @@ export function ProjectPage({
                 { value: "all", label: "全部状态" },
                 ...Object.entries(CARD_STATUS_NAMES).map(([value, label]) => ({ value, label })),
               ]}
-              onChange={onChangeStatusFilter}
+              onChange={setStatusFilter}
             />
             <button className="icon-button" onClick={onToggleExpanded} aria-label={expanded ? "退出专注模式" : "专注模式"} title="专注模式"><Maximize2 size={16} /></button>
           </div>

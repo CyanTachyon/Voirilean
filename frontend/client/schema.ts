@@ -1,16 +1,5 @@
-export interface ApiResponse<T> {
-  code: number;
-  subStatus: number;
-  message: string;
-  data: T;
-}
-
-export interface Slice<T> {
-  totalSize: number;
-  begin: number;
-  count: number;
-  list: T[];
-}
+export interface ApiResponse<T> { code: number; subStatus: number; message: string; data: T; }
+export interface Slice<T> { totalSize: number; begin: number; count: number; list: T[]; }
 
 export interface UserDto {
   id: number;
@@ -25,28 +14,10 @@ export interface UserDto {
   createdAt: string;
 }
 
-export interface UserProfile extends UserDto {
-  activeSessionsCount: number;
-  workerNodesCount: number;
-}
-
-export interface AdminUserView extends UserDto {
-  disabled: boolean;
-  updatedAt: string;
-}
-
-export interface AuthSiteConfig {
-  projectName: string;
-  allowSelfRegister: boolean;
-  inviteCodeRequired: boolean;
-  publicDashboardRead: boolean;
-}
-
-export interface AuthResponse {
-  token: string;
-  expiresAt: string;
-  user: UserDto;
-}
+export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
+export interface AdminUserView extends UserDto { disabled: boolean; updatedAt: string; }
+export interface AuthSiteConfig { projectName: string; allowSelfRegister: boolean; inviteCodeRequired: boolean; publicDashboardRead: boolean; }
+export interface AuthResponse { token: string; expiresAt: string; user: UserDto; }
 
 export interface ProjectPolicyConfig {
   maxChildrenPerSplit: number;
@@ -59,19 +30,22 @@ export interface ProjectPolicyConfig {
   allowSorryPaths: string[];
 }
 
-export interface ProjectSummary {
+export interface SnapshotProject {
   id: string;
   slug: string;
   title: string;
   goal: string;
-  overviewPath: string;
   status: "INITIALIZING" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
   leanToolchain: string;
   runtimeEnvHash: string;
+  headRevisionSeq: number;
+}
+
+export interface ProjectSummary extends SnapshotProject {
+  overviewPath: string;
   config: ProjectPolicyConfig;
   genesisCardId?: string | null;
   terminalCardId?: string | null;
-  headRevisionSeq: number;
   completedCards: number;
   totalCards: number;
   activeSessions: number;
@@ -80,48 +54,16 @@ export interface ProjectSummary {
   updatedAt: string;
 }
 
-export interface ProjectListResponse {
-  projects: ProjectSummary[];
-}
-
-export interface DocsFileEntry {
-  path: string;
-  name: string;
-  type: "FILE" | "DIRECTORY";
-  size: number;
-  owned: boolean;
-}
-
-export interface ApprovalReviewFile {
-  path: string;
-  content: string;
-  sha256: string;
-  size: number;
-}
-
-export interface ApprovalSpecCardBrief {
-  code: string;
-  title: string;
-  status: string;
-  ownedPaths: string[];
-  targetPath?: string | null;
-}
+export interface ProjectListResponse { projects: ProjectSummary[]; }
+export interface DocsFileEntry { path: string; name: string; type: "FILE" | "DIRECTORY"; size: number; owned: boolean; }
+export interface ApprovalReviewFile { path: string; content: string; sha256: string; size: number; }
+export interface ApprovalSpecCardBrief { code: string; title: string; status: string; ownedPaths: string[]; targetPath?: string | null; }
 
 export type NodeStatus =
-  | "completed"
-  | "active"
-  | "ready"
-  | "blocked"
-  | "planned"
-  | "design"
-  | "error"
-  | "pending_approval"
-  | "needs_human_review"
-  | "rolled_back"
-  | "archived";
+  | "completed" | "active" | "ready" | "blocked" | "planned" | "design"
+  | "error" | "pending_approval" | "needs_human_review" | "rolled_back" | "archived";
 
 export type CardKind = "GENESIS" | "TERMINAL" | "SPEC" | "PROOF" | "MATH" | "DESIGN" | "MAINTENANCE";
-
 export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK";
 
 export interface LeanDeclaration {
@@ -280,17 +222,6 @@ export interface ActiveClaimRow {
   expiresAt: string;
 }
 
-export interface SnapshotProject {
-  id: string;
-  slug: string;
-  title: string;
-  goal: string;
-  status: "INITIALIZING" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
-  leanToolchain: string;
-  runtimeEnvHash: string;
-  headRevisionSeq: number;
-}
-
 export interface Snapshot {
   stateVersion: number;
   generatedAt: string;
@@ -350,26 +281,9 @@ export interface OperationsSnapshot {
   claims: ActiveClaimRow[];
 }
 
-export interface MonitorPoint {
-  t: number;
-  cpu?: number | null;
-  memory?: number | null;
-  disk?: number | null;
-}
-
-export interface MonitorCurrent {
-  cpu?: number | null;
-  memory?: number | null;
-  disk?: number | null;
-}
-
-export interface MonitorCapacity {
-  cpus: number;
-  memoryTotal: number;
-  memoryAvailable: number;
-  diskUsed: number;
-  diskTotal: number;
-}
+export interface MonitorCurrent { cpu?: number | null; memory?: number | null; disk?: number | null; }
+export interface MonitorPoint extends MonitorCurrent { t: number; }
+export interface MonitorCapacity { cpus: number; memoryTotal: number; memoryAvailable: number; diskUsed: number; diskTotal: number; }
 
 export interface MonitorNode {
   id: string;
@@ -405,12 +319,7 @@ export interface MonitorSnapshot {
   idleClaims: ActiveClaimRow[];
 }
 
-export interface QueueMeasure {
-  n: number;
-  mean?: number | null;
-  p90?: number | null;
-}
-
+export interface QueueMeasure { n: number; mean?: number | null; p90?: number | null; }
 export interface QueueWindowSummary {
   total: number;
   success: number;
@@ -420,7 +329,6 @@ export interface QueueWindowSummary {
   buildMean?: number | null;
   auditMean?: number | null;
 }
-
 export interface NodeThroughputStats {
   nodeId?: string | null;
   nodeName: string;
@@ -430,7 +338,6 @@ export interface NodeThroughputStats {
   avgDurationSec?: number | null;
   p90DurationSec?: number | null;
 }
-
 export interface SlowJobEntry {
   id: string;
   projectId: string;
@@ -449,7 +356,6 @@ export interface SlowJobEntry {
   buildSec?: number | null;
   auditSec?: number | null;
 }
-
 export interface QueueMetricsWindow {
   formal: QueueWindowSummary;
   ordinary: QueueWindowSummary;
@@ -457,7 +363,6 @@ export interface QueueMetricsWindow {
   ordinarySlowJobs: SlowJobEntry[];
   nodeStats: NodeThroughputStats[];
 }
-
 export interface QueueMetricsResponse {
   at: number;
   formalActive: OpsJobRow[];
@@ -478,7 +383,6 @@ export interface LeaderboardEntry {
   lastCompletedAt?: string | null;
   kindCounts: Record<string, number>;
 }
-
 export interface LeaderboardResponse {
   scope: "project" | "all" | string;
   projectId?: string | null;
@@ -488,7 +392,6 @@ export interface LeaderboardResponse {
   unattributedCount: number;
   entries: LeaderboardEntry[];
 }
-
 export interface LeaderboardTaskItem {
   projectId: string;
   projectTitle: string;
@@ -499,7 +402,6 @@ export interface LeaderboardTaskItem {
   durationMs?: number | null;
   completedAt?: string | null;
 }
-
 export interface LeaderboardUserTasksResponse {
   userId: number;
   username: string;

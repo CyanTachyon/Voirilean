@@ -1,10 +1,9 @@
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { ActiveClaimRow, MonitorNode, MonitorPoint, MonitorSnapshot, OpsJobRow } from "./schema";
-import { apiFetch } from "./api";
 import { JOB_PHASE_PROGRESS, JOB_STATE_LABELS } from "./domain";
 import { clockTime, formatBytes } from "./format";
 import { replaceQueryParams, type Page } from "./navigation";
-import { useSseEvents } from "./useSseEvents";
+import { useSseResource } from "./useSseEvents";
 
 const MONITOR_EVENTS = ["jobs_changed", "workers_changed"] as const;
 
@@ -220,35 +219,15 @@ export function ServerMonitor({
 }) {
   const [range, setRange] = useState<Range>(chooseRange);
   const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get("server") || "");
-  const [view, setView] = useState<MonitorSnapshot | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  const onRefresh = useCallback(async (signal: AbortSignal) => {
-    setBusy(true);
-    try {
-      const next = await apiFetch<MonitorSnapshot>("/api/monitor?range=" + range, {
-        cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
-      });
-      if (next.range !== range || !Array.isArray(next.nodes)) throw Error("监控记录不完整");
-      if (!signal.aborted) {
-        setView(next);
-        setFailed(false);
-      }
-    } catch {
-      if (!signal.aborted) setFailed(true);
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
-  }, [range]);
-
-  const { refresh } = useSseEvents({
+  const { data: view, error, busy, refresh } = useSseResource<MonitorSnapshot>({
+    url: "/api/monitor?range=" + range,
     events: MONITOR_EVENTS,
     authVersion,
     pollMs: 15_000,
-    onRefresh,
+    errorMessage: "监控数据暂时无法更新，15 秒后重试。上次取得的历史曲线仍可查看。",
+    validate: next => next.range === range && Array.isArray(next.nodes),
   });
+  const failed = Boolean(error);
 
   const shown = view?.range === range ? view : null;
   const serverNow = shown?.now ?? Math.floor(Date.now() / 1000);

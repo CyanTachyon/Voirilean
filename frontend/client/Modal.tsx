@@ -1,0 +1,47 @@
+import { useEffect, type ReactNode } from "react";
+import { X } from "lucide-react";
+
+export function Modal({
+  open,
+  title,
+  ariaLabel,
+  wide = false,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  ariaLabel?: string;
+  wide?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="vl-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={ariaLabel || title}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className={`vl-modal${wide ? " vl-modal-wide" : ""}`}>
+        <div className="vl-modal-head">
+          <h3>{title}</h3>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭"><X size={16} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}

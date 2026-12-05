@@ -1,14 +1,9 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-// D3 registers transition/interrupt on selection.prototype. Keep this explicit
-// side-effect import so Bun preserves the methods used by ReactFlow's viewport.
+import { memo, useEffect, useMemo } from 'react';
 import 'd3-transition';
 import {
   Background,
   BackgroundVariant,
-  ControlButton,
   Controls,
-  getNodesBounds,
-  getViewportForBounds,
   Handle,
   MarkerType,
   MiniMap,
@@ -16,12 +11,11 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
-  useStoreApi,
   type Edge,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { computeLayout, fallbackCoordinates, GEOMETRY, layoutCache, topology as graphTopology } from './graph-layout';
+import { computeGraphLayout, GEOMETRY } from './graph-layout';
 import { CARD_STATUS_META } from './domain';
 import type { NodeStatus } from './schema';
 import '@xyflow/react/dist/style.css';
@@ -50,7 +44,6 @@ export interface GraphViewProps {
   onSelect: (id: string) => void;
   query?: string;
   statusFilter?: string;
-  /** Changes only when switching graph modes, never for a live status update. */
   graphKey?: string;
   loading?: boolean;
 }
@@ -63,8 +56,6 @@ type DiagramData = GraphItem & Record<string, unknown> & {
 };
 type DiagramNode = Node<DiagramData, 'formalization'>;
 
-const WIDTH = GEOMETRY.width;
-const HEIGHT = GEOMETRY.height;
 const FIT_OPTIONS = { padding: 0.14, minZoom: 0.04, maxZoom: 1.1 };
 
 const FormalizationNode = memo(function FormalizationNode({ data }: NodeProps<DiagramNode>) {
@@ -95,106 +86,17 @@ const FormalizationNode = memo(function FormalizationNode({ data }: NodeProps<Di
 
 const nodeTypes = { formalization: FormalizationNode };
 
-function ViewportTools({ containerRef, mode, count }: { containerRef: RefObject<HTMLDivElement | null>; mode: string; count: number }) {
-  const { getNodes, setViewport, zoomIn, zoomOut, viewportInitialized } = useReactFlow<DiagramNode>();
-  const store = useStoreApi<DiagramNode>();
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  const fittedKey = useRef<string | null>(null);
-
-  // Panel changes resize the real canvas without always updating ReactFlow's
-  // cached dimensions. Measure the element used for rendering, then keep the
-  // store in sync so minimap and zoom controls use the same center as fitting.
-  const syncSize = useCallback(() => {
-    const element = containerRef.current;
-    const next = { width: element?.clientWidth || 0, height: element?.clientHeight || 0 };
-    if (next.width > 0 && next.height > 0) {
-      const state = store.getState();
-      if (state.width !== next.width || state.height !== next.height) store.setState(next);
-      setSize((previous) => previous.width === next.width && previous.height === next.height ? previous : next);
-    }
-    return next;
-  }, [containerRef, store]);
-
-  // Child layout effects can run before the parent's canvas ref is attached.
-  // Sync opportunistically on each commit; attach the observer in the passive
-  // effect, after all DOM refs exist, rather than permanently skipping startup.
-  useLayoutEffect(() => { syncSize(); }, [syncSize, mode, count]);
+function FitOnTopologyChange({ fitKey, count }: { fitKey: string; count: number }) {
+  const { fitView } = useReactFlow<DiagramNode>();
   useEffect(() => {
-    let cancelled = false;
-    let frame = 0;
-    let observer: ResizeObserver | null = null;
-    const attach = () => {
-      if (cancelled) return;
-      const element = containerRef.current;
-      if (!element) {
-        frame = window.requestAnimationFrame(attach);
-        return;
-      }
-      syncSize();
-      observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => syncSize());
-      observer?.observe(element);
-      frame = window.requestAnimationFrame(() => syncSize());
-    };
-    attach();
-    window.addEventListener('resize', syncSize);
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      window.cancelAnimationFrame(frame);
-      window.removeEventListener('resize', syncSize);
-    };
-  }, [containerRef, syncSize]);
-
-  const fitCanvas = useCallback(async (duration = 220) => {
-    const measured = syncSize();
-    const nodes = getNodes().filter((node) => !node.hidden);
-    if (!measured.width || !measured.height || !nodes.length) return false;
-    const bounds = getNodesBounds(nodes);
-    const viewport = getViewportForBounds(bounds, measured.width, measured.height, FIT_OPTIONS.minZoom, FIT_OPTIONS.maxZoom, FIT_OPTIONS.padding);
-    // Set the computed viewport directly; this avoids a queued fit being
-    // calculated later against dimensions from before the reading panel opened.
-    return setViewport(viewport, { duration });
-  }, [syncSize, getNodes, setViewport]);
-
-  const fitKey = `${mode}:${size.width}x${size.height}`;
-  useEffect(() => {
-    if (!viewportInitialized || !size.width || !size.height || !count || fittedKey.current === fitKey) return;
-    let cancelled = false;
-    let timer = 0;
-    let attempts = 0;
-    const fitWhenReady = async () => {
-      if (cancelled) return;
-      attempts += 1;
-      const fitted = await fitCanvas(fittedKey.current === null ? 0 : 180);
-      if (cancelled) return;
-      if (fitted) fittedKey.current = fitKey;
-      else if (attempts < 8) timer = window.setTimeout(() => void fitWhenReady(), 100);
-    };
-    const frame = window.requestAnimationFrame(() => void fitWhenReady());
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-    };
-  }, [viewportInitialized, size.width, size.height, count, fitKey, fitCanvas]);
-
-  return (
-    <Controls position="bottom-left" showZoom={false} showFitView={false} showInteractive={false}>
-      <ControlButton title="放大" aria-label="放大依赖图" onClick={() => { syncSize(); void zoomIn({ duration: 180 }); }}>
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>
-      </ControlButton>
-      <ControlButton title="缩小" aria-label="缩小依赖图" onClick={() => { syncSize(); void zoomOut({ duration: 180 }); }}>
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
-      </ControlButton>
-      <ControlButton title="适应全部节点" aria-label="适应全部节点" onClick={() => void fitCanvas(220)}>
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4" /></svg>
-      </ControlButton>
-    </Controls>
-  );
+    if (!count) return;
+    const frame = window.requestAnimationFrame(() => void fitView({ ...FIT_OPTIONS, duration: 180 }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [fitKey, count, fitView]);
+  return null;
 }
 
 function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query = '', statusFilter = 'all', graphKey = 'default', loading = false }: GraphViewProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
   const visibleItems = useMemo(
     () => items.filter((item) => !statusFilter || statusFilter === 'all' || item.status === statusFilter),
     [items, statusFilter],
@@ -203,33 +105,24 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
   const visibleLinks = useMemo(() => {
     const seen = new Set<string>();
     return links.filter((link) => {
-      const key = JSON.stringify([link.source, link.target, link.kind || '']);
+      const key = `${link.source}\0${link.target}\0${link.kind || ''}`;
       if (!ids.has(link.source) || !ids.has(link.target) || seen.has(key)) return false;
       seen.add(key);
       return true;
     });
   }, [links, ids]);
 
-  // Layout depends on topology, not progress. A status-only update leaves nodes in place.
-  const shape = useMemo(() => graphTopology(ids, visibleLinks), [ids, visibleLinks]);
-  const initial = useMemo(() => ({ key: shape.key, cached: layoutCache().get(shape), fallback: fallbackCoordinates(shape) }), [shape.key]);
-  const [laidOut, setLaidOut] = useState<{ key: string; coordinates: ReturnType<typeof fallbackCoordinates>; failed?: boolean }>();
-  const settled = laidOut?.key === shape.key;
-  const coordinates = settled ? laidOut.coordinates : initial.cached || initial.fallback;
-  const arranging = !initial.cached && !settled && visibleItems.length > 0;
-  const positions = useMemo(() => new Map(coordinates.map(([id, x, y]) => [id, { x, y }])), [coordinates]);
-  useEffect(() => {
-    if (initial.cached || !shape.ids.length) return;
-    const controller = new AbortController();
-    void computeLayout(shape, controller.signal).then(result => {
-      if (!controller.signal.aborted) setLaidOut({ key: shape.key, coordinates: result });
-    }).catch(() => {
-      if (!controller.signal.aborted) setLaidOut({ key: shape.key, coordinates: initial.fallback, failed: true });
-    });
-    return () => controller.abort();
-  }, [shape.key, initial]);
+  const topologyKey = useMemo(
+    () => `${graphKey}:${statusFilter}:${[...ids].sort().join(',')}|${visibleLinks.map((l) => `${l.source}->${l.target}`).sort().join(',')}`,
+    [graphKey, statusFilter, ids, visibleLinks],
+  );
+  const positions = useMemo(() => computeGraphLayout(ids, visibleLinks), [topologyKey]);
+
   const needle = query.trim().toLocaleLowerCase();
-  const matches = useMemo(() => new Set(visibleItems.filter((item) => needle && [item.id, item.title, item.subtitle, item.group, item.searchText].filter(Boolean).join(' ').toLocaleLowerCase().includes(needle)).map((item) => item.id)), [visibleItems, needle]);
+  const matches = useMemo(
+    () => new Set(visibleItems.filter((item) => needle && [item.id, item.title, item.subtitle, item.group, item.searchText].filter(Boolean).join(' ').toLocaleLowerCase().includes(needle)).map((item) => item.id)),
+    [visibleItems, needle],
+  );
   const selectedExists = !!selectedId && ids.has(selectedId);
   const neighbors = useMemo(() => {
     const result = new Set<string>();
@@ -248,9 +141,9 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
       id: item.id,
       type: 'formalization',
       position: positions.get(item.id) || { x: 0, y: 0 },
-      width: WIDTH,
-      height: HEIGHT,
-      style: { width: WIDTH, height: HEIGHT },
+      width: GEOMETRY.width,
+      height: GEOMETRY.height,
+      style: { width: GEOMETRY.width, height: GEOMETRY.height },
       selected: focused,
       draggable: false,
       connectable: false,
@@ -290,7 +183,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
 
   if (!visibleItems.length) {
     return (
-      <div ref={containerRef} className="formalization-graph graph-empty" aria-busy={loading} role="status">
+      <div className="formalization-graph graph-empty" aria-busy={loading} role="status">
         {loading ? <span className="graph-loading-indicator" aria-hidden="true" /> : <span className="graph-empty-symbol" aria-hidden="true">◇</span>}
         <strong>{loading ? '正在读取形式化进度' : '暂无可显示节点'}</strong>
         <span>{loading ? '依赖图将在数据就绪后自动点亮。' : statusFilter !== 'all' ? '此状态下暂无节点，可切换筛选查看完整框架。' : '任务与模块登记后将在这里显示。'}</span>
@@ -299,7 +192,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
   }
 
   return (
-    <div ref={containerRef} className="formalization-graph" aria-label="形式化依赖图" aria-busy={loading}>
+    <div className="formalization-graph" aria-label="形式化依赖图" aria-busy={loading}>
       <ReactFlow<DiagramNode>
         nodes={diagramNodes}
         edges={diagramEdges}
@@ -311,13 +204,16 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         edgesFocusable={false}
         selectionOnDrag={false}
         zoomOnDoubleClick={false}
+        fitView
+        fitViewOptions={FIT_OPTIONS}
         minZoom={FIT_OPTIONS.minZoom}
         maxZoom={2.2}
         colorMode="dark"
         onlyRenderVisibleElements
       >
         <Background variant={BackgroundVariant.Dots} color="#2b4153" gap={20} size={1} />
-        <ViewportTools containerRef={containerRef} mode={`${graphKey}:${statusFilter}:${shape.key}:${arranging ? 'arranging' : 'settled'}`} count={visibleItems.length} />
+        <Controls position="bottom-left" showInteractive={false} fitViewOptions={FIT_OPTIONS} />
+        <FitOnTopologyChange fitKey={topologyKey} count={visibleItems.length} />
         <MiniMap
           position="bottom-right"
           nodeColor={(node) => CARD_STATUS_META[(node.data as DiagramData).status]?.color || '#637789'}
@@ -332,7 +228,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         />
       </ReactFlow>
       {needle && <div className="graph-search-summary" role="status">匹配 {matches.size} 个节点 · 保留完整依赖位置</div>}
-      <div className="graph-interaction-hint" role="status">{arranging ? '正在后台整理依赖位置 · 可继续操作' : settled && laidOut.failed ? '已使用简洁依赖布局 · 拖动平移 · 滚轮缩放' : '拖动平移 · 滚轮缩放 · 点击节点查看证明'}</div>
+      <div className="graph-interaction-hint" role="status">拖动平移 · 滚轮缩放 · 点击节点查看证明</div>
     </div>
   );
 }

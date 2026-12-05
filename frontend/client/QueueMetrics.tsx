@@ -1,41 +1,23 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { PerformanceDetails } from "./PerformanceDetails";
-import { apiFetch } from "./api";
 import { JOB_PHASE_LABELS } from "./domain";
 import { clockTime, duration } from "./format";
 import type { Page } from "./navigation";
 import type { OpsJobRow, QueueMetricsResponse } from "./schema";
-import { useSseEvents } from "./useSseEvents";
+import { useSseResource } from "./useSseEvents";
 
 const QUEUE_EVENTS = ["jobs_changed"] as const;
 
 export function useQueueMetrics(authVersion = 0) {
-  const [value, setValue] = useState<QueueMetricsResponse>();
-  const [error, setError] = useState("");
-
-  const onRefresh = useCallback(async (signal: AbortSignal) => {
-    try {
-      const next = await apiFetch<QueueMetricsResponse>("/api/queue-metrics", {
-        cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-      });
-      if (!next.windows || !Number.isFinite(next.at)) throw Error();
-      if (!signal.aborted) {
-        setValue(next);
-        setError("");
-      }
-    } catch {
-      if (!signal.aborted) setError("暂时无法更新队列观测，正在重试。");
-    }
-  }, []);
-
-  useSseEvents({
+  const { data: value, error } = useSseResource<QueueMetricsResponse>({
+    url: "/api/queue-metrics",
     events: QUEUE_EVENTS,
     authVersion,
     pollMs: 30_000,
-    onRefresh,
+    timeoutMs: 20_000,
+    errorMessage: "暂时无法更新队列观测，正在重试。",
+    validate: next => Boolean(next.windows && Number.isFinite(next.at)),
   });
-
   return { value, error };
 }
 

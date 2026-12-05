@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { X } from "lucide-react";
 import { apiFetch, setToken } from "./api";
+import { Modal } from "./Modal";
 import type { AuthResponse, AuthSiteConfig, UserProfile } from "./schema";
 
 interface AuthModalProps {
@@ -42,17 +42,6 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
       .catch(() => { if (!controller.signal.aborted) setSiteConfig(null); });
     return () => controller.abort();
   }, [open, user]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
-  if (!open) return null;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -104,21 +93,7 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
   };
 
   return (
-    <div
-      className="vl-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="账号认证"
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="vl-modal">
-        <div className="vl-modal-head">
-          <h3>{user ? `账号设置 · ${user.username}` : tab === "login" ? "登录 Voirilean" : "注册新账号"}</h3>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭"><X size={16} /></button>
-        </div>
-
+    <Modal open={open} title={user ? `账号设置 · ${user.username}` : tab === "login" ? "登录 Voirilean" : "注册新账号"} ariaLabel="账号认证" onClose={onClose}>
         {!user && (
           <div className="vl-modal-tabs">
             <button type="button" className={tab === "login" ? "active" : ""} onClick={() => { setTab("login"); setError(""); }}>登录</button>
@@ -195,7 +170,6 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </Modal>
   );
 }

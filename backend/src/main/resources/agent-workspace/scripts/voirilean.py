@@ -15,13 +15,12 @@ from pathlib import Path
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 CREDENTIALS_FILE = WORKSPACE_ROOT / ".voirilean" / "credentials.json"
 SESSION_FILE = WORKSPACE_ROOT / ".voirilean" / "session.json"
-TERMINAL_JOB_STATES = {
-    "PASSED",
-    "FAILED",
-    "RESOURCE_FAILED",
-    "CANCELLED",
-}
+TERMINAL_JOB_STATES = {"PASSED", "FAILED", "RESOURCE_FAILED", "CANCELLED"}
 TERMINAL_SESSION_STATES = {"COMPLETED", "GIVEN_UP", "TIMED_OUT", "ROLLED_BACK"}
+
+
+def compact(d):
+    return {k: v for k, v in d.items() if v is not None}
 
 
 def load_credentials():
@@ -37,47 +36,39 @@ def load_credentials():
 
 
 def load_session_data():
-    if SESSION_FILE.is_file():
-        return json.loads(SESSION_FILE.read_text(encoding="utf-8"))
-    return {}
+    return json.loads(SESSION_FILE.read_text(encoding="utf-8")) if SESSION_FILE.is_file() else {}
 
 
 def resolve_session_id(explicit_id):
-    if explicit_id:
-        return explicit_id
-    env_sid = os.environ.get("VOIRILEAN_SESSION", "").strip()
-    if env_sid:
-        return env_sid
-    sid = load_session_data().get("sessionId")
-    if sid:
-        return sid
-    raise RuntimeError("No active sessionId found; pass --session or run `start --project <slug> <cardCode>` first.")
+    sid = explicit_id or os.environ.get("VOIRILEAN_SESSION", "").strip() or load_session_data().get("sessionId")
+    if not sid:
+        raise RuntimeError("No active sessionId found; pass --session or run `start --project <slug> <cardCode>` first.")
+    return sid
 
 
-def resolve_project_id(explicit_project):
-    if explicit_project:
-        return explicit_project
-    pid = load_session_data().get("projectId")
-    if pid:
-        return pid
-    return None
+def resolve_project_id(explicit_project, required=False):
+    pid = explicit_project or load_session_data().get("projectId")
+    if required and not pid:
+        raise RuntimeError("Specify --project <slug>")
+    return pid
 
 
 def session_path(sid, suffix):
-    q_sid = urllib.parse.quote(str(sid), safe="")
-    return f"/work/session/{q_sid}{suffix}"
+    return f"/work/session/{urllib.parse.quote(str(sid), safe='')}{suffix}"
 
 
-def save_session(payload):
-    SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".session.", suffix=".tmp", dir=str(SESSION_FILE.parent))
+def atomic_write(target: Path, writer, *, mode="w", prefix=".tmp."):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(target.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        kwargs = {"encoding": "utf-8"} if "b" not in mode else {}
+        with os.fdopen(fd, mode, **kwargs) as fh:
+            result = writer(fh)
             fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, SESSION_FILE)
+            if "b" not in mode:
+                os.fsync(fh.fileno())
+        os.replace(tmp_name, target)
+        return result
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -86,58 +77,65 @@ def save_session(payload):
         raise
 
 
-def clear_session():
-    if SESSION_FILE.exists():
-        SESSION_FILE.unlink()
+def save_session(payload):
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    atomic_write(SESSION_FILE, lambda fh: fh.write(text), prefix=".session.")
 
 
 def clear_session_if_matches(sid):
-    cur = load_session_data().get("sessionId")
-    if cur and cur == sid:
-        clear_session()
+    if load_session_data().get("sessionId") == sid and SESSION_FILE.exists():
+        SESSION_FILE.unlink()
+
+
+def read_text_arg(file_path=None, text=None, *, use_stdin=False, err_msg="Missing text argument"):
+    if file_path:
+        return Path(file_path).read_text(encoding="utf-8")
+    if use_stdin:
+        return sys.stdin.read()
+    if text is not None:
+        return text
+    raise RuntimeError(err_msg)
 
 
 def print_http_error(exc):
     err_body = exc.read().decode("utf-8", errors="replace")
     try:
-        parsed = json.loads(err_body)
-        print(json.dumps(parsed, ensure_ascii=False, indent=2), file=sys.stderr)
+        print(json.dumps(json.loads(err_body), ensure_ascii=False, indent=2), file=sys.stderr)
     except Exception:
         print(f"HTTP {exc.code}: {err_body}", file=sys.stderr)
 
 
-def api_request(method, path, *, query=None, body=None, timeout=60):
+def open_request(method, path, *, query=None, body=None, accept="application/json", timeout=60):
     server_url, user_uuid, protocol = load_credentials()
     url = server_url + path
     if query:
-        filtered = {k: v for k, v in query.items() if v is not None}
+        filtered = compact(query)
         if filtered:
             url += "?" + urllib.parse.urlencode(filtered)
-    headers = {
-        "X-User-UUID": user_uuid,
-        "X-Voirilean-Protocol": str(protocol),
-        "Accept": "application/json",
-    }
+    headers = {"X-User-UUID": user_uuid, "X-Voirilean-Protocol": str(protocol)}
+    if accept:
+        headers["Accept"] = accept
     raw = None
     if body is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=raw, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            text = resp.read().decode("utf-8")
-            return json.loads(text)
+        return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as exc:
         print_http_error(exc)
         raise SystemExit(1)
 
 
+def api_request(method, path, *, query=None, body=None, timeout=60):
+    with open_request(method, path, query=query, body=body, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 def print_json(data):
     print(json.dumps(data, ensure_ascii=False, indent=2))
-    if isinstance(data, dict):
-        d = data.get("data")
-        if isinstance(d, dict) and d.get("warning"):
-            print(f"[WARNING] {d['warning']}", file=sys.stderr)
+    if isinstance(data, dict) and isinstance(data.get("data"), dict) and data["data"].get("warning"):
+        print(f"[WARNING] {data['data']['warning']}", file=sys.stderr)
 
 
 def bounded_timeout(requested, default_val, max_val):
@@ -153,32 +151,20 @@ def bounded_timeout(requested, default_val, max_val):
 def stream_job_log(sid, job_id, interval, max_timeout):
     if interval <= 0:
         raise RuntimeError("--interval must be > 0")
-    q_job = urllib.parse.quote(str(job_id), safe="")
-    log_path = session_path(sid, f"/job/{q_job}/log")
-    offset = 0
-    queued_since = None
-    warned_queued = False
-    consecutive_net_errors = 0
+    log_path = session_path(sid, f"/job/{urllib.parse.quote(str(job_id), safe='')}/log")
+    offset, queued_since, warned_queued, net_errors = 0, None, False, 0
     deadline = time.monotonic() + max_timeout
     while True:
         try:
-            resp = api_request(
-                "GET",
-                log_path,
-                query={"offset": offset, "limit": 65536},
-            )
-            consecutive_net_errors = 0
+            resp = api_request("GET", log_path, query={"offset": offset, "limit": 65536})
+            net_errors = 0
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            consecutive_net_errors += 1
-            if consecutive_net_errors > 5 or time.monotonic() >= deadline:
+            net_errors += 1
+            if net_errors > 5 or time.monotonic() >= deadline:
                 raise RuntimeError(f"Network error polling job {job_id}: {exc}") from exc
-            backoff = min(float(2 ** (consecutive_net_errors - 1)), 10.0)
-            remaining = max(0.2, deadline - time.monotonic())
-            print(
-                f"[WARNING] transient network error polling job {job_id} ({exc}); retrying in {min(backoff, remaining):.1f}s",
-                file=sys.stderr,
-            )
-            time.sleep(min(backoff, remaining))
+            wait = min(float(2 ** (net_errors - 1)), 10.0, max(0.2, deadline - time.monotonic()))
+            print(f"[WARNING] transient network error polling job {job_id} ({exc}); retrying in {wait:.1f}s", file=sys.stderr)
+            time.sleep(wait)
             continue
 
         data = resp.get("data") or {}
@@ -188,22 +174,16 @@ def stream_job_log(sid, job_id, interval, max_timeout):
             sys.stdout.flush()
         offset = int(data.get("nextOffset", offset))
         state = str(data.get("state") or "")
-        eof = bool(data.get("eof"))
 
         if state == "QUEUED":
-            if queued_since is None:
-                queued_since = time.monotonic()
-            elif not warned_queued and time.monotonic() - queued_since > 30:
-                print(
-                    f"[WARNING] job {job_id} has been QUEUED for >30s "
-                    "(check online workers / runtime provisioning).",
-                    file=sys.stderr,
-                )
+            queued_since = queued_since or time.monotonic()
+            if not warned_queued and time.monotonic() - queued_since > 30:
+                print(f"[WARNING] job {job_id} has been QUEUED for >30s (check online workers / runtime provisioning).", file=sys.stderr)
                 warned_queued = True
         else:
             queued_since = None
 
-        if eof or (state in TERMINAL_JOB_STATES and not content):
+        if bool(data.get("eof")) or (state in TERMINAL_JOB_STATES and not content):
             print(f"\n[job {job_id}] finished with state={state}", file=sys.stderr)
             if state != "PASSED":
                 raise SystemExit(1)
@@ -217,16 +197,27 @@ def stream_job_log(sid, job_id, interval, max_timeout):
             )
             raise SystemExit(124)
 
-        sleep_for = 0.2 if content else interval
-        time.sleep(min(sleep_for, max(0.2, deadline - time.monotonic())))
+        time.sleep(min(0.2 if content else interval, max(0.2, deadline - time.monotonic())))
+
+
+def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200, max_timeout=3600, clear_on_pass=True):
+    sid = resolve_session_id(args.session)
+    resp = api_request("POST", session_path(sid, suffix), body=body)
+    print_json(resp)
+    data = resp.get("data") or {}
+    job_id = data.get(job_key)
+    if args.wait and job_id:
+        stream_job_log(sid, job_id, args.interval, bounded_timeout(args.timeout, default_timeout, max_timeout))
+        if clear_on_pass:
+            clear_session_if_matches(sid)
+    return resp
 
 
 def cmd_doctor(_args):
     server_url, user_uuid, protocol = load_credentials()
     me = api_request("GET", "/work/me")
-    data = me.get("data") if isinstance(me, dict) else {}
     local_sess = load_session_data()
-    out = {
+    print(json.dumps({
         "ok": True,
         "workspaceRoot": str(WORKSPACE_ROOT),
         "serverUrl": server_url,
@@ -237,9 +228,8 @@ def cmd_doctor(_args):
             "projectId": local_sess.get("projectId"),
             "cardCode": local_sess.get("cardCode") or local_sess.get("cardId"),
         } if local_sess else None,
-        "account": data,
-    }
-    print(json.dumps(out, ensure_ascii=False, indent=2))
+        "account": me.get("data") if isinstance(me, dict) else {},
+    }, ensure_ascii=False, indent=2))
 
 
 def cmd_projects(_args):
@@ -247,108 +237,52 @@ def cmd_projects(_args):
 
 
 def cmd_docs(args):
-    pid = resolve_project_id(args.project)
-    if not pid:
-        raise RuntimeError("Specify --project <slug>")
+    pid = resolve_project_id(args.project, required=True)
     req_dir = "" if args.dir in (".", "/", None) else args.dir
-    print_json(
-        api_request(
-            "GET",
-            f"/work/project/{urllib.parse.quote(pid, safe='')}/docs",
-            query={"dir": req_dir, "recursive": "true" if args.recursive else "false"},
-        )
-    )
+    print_json(api_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/docs",
+                           query={"dir": req_dir, "recursive": "true" if args.recursive else "false"}))
 
 
 def cmd_doc(args):
-    pid = resolve_project_id(args.project)
-    if not pid:
-        raise RuntimeError("Specify --project <slug>")
-    print_json(
-        api_request(
-            "GET",
-            f"/work/project/{urllib.parse.quote(pid, safe='')}/doc",
-            query={"path": args.path, "startLine": args.start, "endLine": args.end},
-        )
-    )
+    pid = resolve_project_id(args.project, required=True)
+    print_json(api_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/doc",
+                           query={"path": args.path, "startLine": args.start, "endLine": args.end}))
 
 
 def cmd_download(args):
-    pid = resolve_project_id(args.project)
-    if not pid:
-        raise RuntimeError("Specify --project <slug>")
-    server_url, user_uuid, protocol = load_credentials()
+    pid = resolve_project_id(args.project, required=True)
     remote_path = str(args.path).lstrip("/")
-    url = f"{server_url}/work/project/{urllib.parse.quote(pid, safe='')}/doc/download?" + urllib.parse.urlencode({"path": remote_path})
-    headers = {
-        "X-User-UUID": user_uuid,
-        "X-Voirilean-Protocol": str(protocol),
-    }
     if args.out:
         out_path = Path(args.out).resolve()
     else:
-        rel_safe = Path(*[part for part in Path(remote_path).parts if part not in ("", ".", "..")])
+        rel_safe = Path(*[p for p in Path(remote_path).parts if p not in ("", ".", "..")])
         out_path = (WORKSPACE_ROOT / "downloads" / pid / rel_safe).resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    total_bytes = 0
-    fd, tmp_name = tempfile.mkstemp(prefix=".dl.", suffix=".part", dir=str(out_path.parent))
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                while True:
-                    chunk = resp.read(65536)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    total_bytes += len(chunk)
-        os.replace(tmp_name, out_path)
-    except urllib.error.HTTPError as exc:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        print_http_error(exc)
-        raise SystemExit(1)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    print(
-        json.dumps(
-            {
-                "ok": True,
-                "projectId": pid,
-                "remotePath": remote_path,
-                "localPath": str(out_path),
-                "bytes": total_bytes,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-    )
+
+    def write_stream(fh):
+        total = 0
+        with open_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/doc/download",
+                          query={"path": remote_path}, accept=None, timeout=120) as resp:
+            while chunk := resp.read(65536):
+                fh.write(chunk)
+                total += len(chunk)
+        return total
+
+    total_bytes = atomic_write(out_path, write_stream, mode="wb", prefix=".dl.")
+    print(json.dumps({"ok": True, "projectId": pid, "remotePath": remote_path,
+                      "localPath": str(out_path), "bytes": total_bytes}, ensure_ascii=False, indent=2))
 
 
 def cmd_cards(args):
-    query = {
-        "projectId": resolve_project_id(args.project),
-        "status": args.status,
-        "kind": args.kind,
-        "group": args.group,
-        "readyOnly": "true" if args.ready else None,
-        "q": args.q,
-        "begin": args.begin,
-        "count": args.count,
-    }
-    print_json(api_request("GET", "/work/card/list", query=query))
+    print_json(api_request("GET", "/work/card/list", query={
+        "projectId": resolve_project_id(args.project), "status": args.status, "kind": args.kind,
+        "group": args.group, "readyOnly": "true" if args.ready else None,
+        "q": args.q, "begin": args.begin, "count": args.count,
+    }))
 
 
 def cmd_card(args):
-    card_id = urllib.parse.quote(args.card_id, safe="")
-    query = {"projectId": resolve_project_id(args.project)}
-    print_json(api_request("GET", f"/work/card/{card_id}", query=query))
+    print_json(api_request("GET", f"/work/card/{urllib.parse.quote(args.card_id, safe='')}",
+                           query={"projectId": resolve_project_id(args.project)}))
 
 
 def cmd_create_card(args):
@@ -361,68 +295,39 @@ def cmd_create_card(args):
 
 
 def cmd_start(args):
-    pid = resolve_project_id(args.project)
-    if not pid:
-        raise RuntimeError("Specify --project <slug> when starting a session")
+    pid = resolve_project_id(args.project, required=True)
     resp = api_request("POST", "/work/session", body={"projectId": pid, "cardId": args.card_id})
-    data = resp.get("data")
-    if isinstance(data, dict) and data.get("sessionId"):
-        save_session(data)
+    if isinstance(resp.get("data"), dict) and resp["data"].get("sessionId"):
+        save_session(resp["data"])
     print_json(resp)
 
 
 def cmd_heartbeat(args):
-    sid = resolve_session_id(args.session)
-    print_json(api_request("POST", session_path(sid, "/heartbeat")))
+    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/heartbeat")))
 
 
 def cmd_status(args):
     sid = resolve_session_id(args.session)
     resp = api_request("GET", session_path(sid, "/status"), query={"limit": args.limit})
-    data = resp.get("data")
-    if isinstance(data, dict) and data.get("state") in TERMINAL_SESSION_STATES:
+    if isinstance(resp.get("data"), dict) and resp["data"].get("state") in TERMINAL_SESSION_STATES:
         clear_session_if_matches(sid)
     print_json(resp)
 
 
 def cmd_giveup(args):
     sid = resolve_session_id(args.session)
-    body = {"reasonType": args.reason_type}
-    if args.reason is not None:
-        body["reason"] = args.reason
-    if args.evidence is not None:
-        body["evidence"] = args.evidence
-    resp = api_request("POST", session_path(sid, "/giveup"), body=body)
+    resp = api_request("POST", session_path(sid, "/giveup"),
+                       body=compact({"reasonType": args.reason_type, "reason": args.reason, "evidence": args.evidence}))
     clear_session_if_matches(sid)
     print_json(resp)
 
 
 def cmd_split(args):
-    sid = resolve_session_id(args.session)
-    payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
-    resp = api_request("POST", session_path(sid, "/split"), body=payload)
-    print_json(resp)
-    if args.wait:
-        timeout = bounded_timeout(args.timeout, 1200, 3600)
-        data = resp.get("data") or {}
-        job_id = data.get("typecheckJobId")
-        if job_id:
-            stream_job_log(sid, job_id, args.interval, timeout)
-            clear_session_if_matches(sid)
+    submit_and_wait(args, "/split", json.loads(Path(args.file).read_text(encoding="utf-8")), job_key="typecheckJobId")
 
 
 def cmd_submit_terminal(args):
-    sid = resolve_session_id(args.session)
-    payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
-    resp = api_request("POST", session_path(sid, "/submit_terminal"), body=payload)
-    print_json(resp)
-    if args.wait:
-        timeout = bounded_timeout(args.timeout, 1200, 3600)
-        data = resp.get("data") or {}
-        job_id = data.get("typecheckJobId")
-        if job_id:
-            stream_job_log(sid, job_id, args.interval, timeout)
-            clear_session_if_matches(sid)
+    submit_and_wait(args, "/submit_terminal", json.loads(Path(args.file).read_text(encoding="utf-8")), job_key="typecheckJobId")
 
 
 def cmd_refresh(args):
@@ -436,284 +341,197 @@ def cmd_refresh(args):
 
 
 def cmd_check(args):
-    sid = resolve_session_id(args.session)
-    body = {}
-    if args.kind:
-        body["kind"] = args.kind
-    if args.path:
-        body["path"] = args.path
-    resp = api_request("POST", session_path(sid, "/check"), body=body)
-    print_json(resp)
+    resp = submit_and_wait(args, "/check", compact({"kind": args.kind, "path": args.path}),
+                           default_timeout=600, max_timeout=1800, clear_on_pass=False)
     data = resp.get("data") or {}
-    job_id = data.get("jobId")
-    if job_id is None:
-        # Synchronous in-process SOURCE check always exits non-zero on failure
-        if data.get("state") != "PASSED":
-            raise SystemExit(1)
-        return
-    if args.wait:
-        timeout = bounded_timeout(args.timeout, 600, 1800)
-        stream_job_log(sid, job_id, args.interval, timeout)
+    if data.get("jobId") is None and data.get("state") != "PASSED":
+        raise SystemExit(1)
 
 
 def cmd_finish(args):
-    sid = resolve_session_id(args.session)
-    if args.review_file:
-        review = Path(args.review_file).read_text(encoding="utf-8")
-    elif args.review:
-        review = args.review
-    else:
-        raise RuntimeError("Provide --review-file <path> or --review <text>")
-    resp = api_request("POST", session_path(sid, "/finish"), body={"review": review})
-    print_json(resp)
-    if args.wait:
-        timeout = bounded_timeout(args.timeout, 1200, 3600)
-        data = resp.get("data") or {}
-        job_id = data.get("jobId")
-        if job_id:
-            stream_job_log(sid, job_id, args.interval, timeout)
-            clear_session_if_matches(sid)
+    review = read_text_arg(args.review_file, args.review, err_msg="Provide --review-file <path> or --review <text>")
+    submit_and_wait(args, "/finish", {"review": review})
 
 
 def cmd_ls(args):
-    sid = resolve_session_id(args.session)
-    body = {"path": args.path or "", "recursive": bool(args.recursive)}
-    if args.max_depth is not None:
-        body["maxDepth"] = args.max_depth
-    print_json(api_request("POST", session_path(sid, "/list_files"), body=body))
+    body = compact({"path": args.path or "", "recursive": bool(args.recursive), "maxDepth": args.max_depth})
+    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/list_files"), body=body))
 
 
 def cmd_read(args):
-    sid = resolve_session_id(args.session)
-    body = {"path": args.path}
-    if args.start is not None:
-        body["startLine"] = args.start
-    if args.end is not None:
-        body["endLine"] = args.end
-    print_json(api_request("POST", session_path(sid, "/read_file"), body=body))
+    body = compact({"path": args.path, "startLine": args.start, "endLine": args.end})
+    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/read_file"), body=body))
 
 
 def cmd_write(args):
-    sid = resolve_session_id(args.session)
-    if args.from_file:
-        content = Path(args.from_file).read_text(encoding="utf-8")
-    elif args.stdin:
-        content = sys.stdin.read()
-    elif args.content is not None:
-        content = args.content
-    else:
-        raise RuntimeError("Provide --from <file>, --stdin, or --content <text>")
-    body = {"path": args.path, "content": content}
-    if args.expected_sha256:
-        body["expectedSha256"] = args.expected_sha256
-    print_json(api_request("POST", session_path(sid, "/write_file"), body=body))
+    content = read_text_arg(args.from_file, args.content, use_stdin=args.stdin,
+                            err_msg="Provide --from <file>, --stdin, or --content <text>")
+    body = compact({"path": args.path, "content": content, "expectedSha256": args.expected_sha256})
+    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/write_file"), body=body))
 
 
 def cmd_delete(args):
-    sid = resolve_session_id(args.session)
-    body = {"path": args.path}
-    if args.expected_sha256:
-        body["expectedSha256"] = args.expected_sha256
-    print_json(api_request("POST", session_path(sid, "/delete_file"), body=body))
+    body = compact({"path": args.path, "expectedSha256": args.expected_sha256})
+    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/delete_file"), body=body))
 
 
 def cmd_replace(args):
-    sid = resolve_session_id(args.session)
-    old_text = Path(args.old_file).read_text(encoding="utf-8") if args.old_file else args.old
-    new_text = Path(args.new_file).read_text(encoding="utf-8") if args.new_file else args.new
-    if old_text is None or new_text is None:
-        raise RuntimeError("Provide --old/--old-file and --new/--new-file")
-    body = {
-        "path": args.path,
-        "oldText": old_text,
-        "newText": new_text,
-        "replaceAll": args.all,
-        "expectedOccurrences": args.expected_occurrences,
-    }
-    if args.expected_sha256:
-        body["expectedSha256"] = args.expected_sha256
-    print_json(api_request("POST", session_path(sid, "/replace_file"), body=body))
+    old_text = read_text_arg(args.old_file, args.old, err_msg="Provide --old/--old-file and --new/--new-file")
+    new_text = read_text_arg(args.new_file, args.new, err_msg="Provide --old/--old-file and --new/--new-file")
+    body = compact({
+        "path": args.path, "oldText": old_text, "newText": new_text,
+        "replaceAll": args.all, "expectedOccurrences": args.expected_occurrences,
+        "expectedSha256": args.expected_sha256,
+    })
+    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/replace_file"), body=body))
 
 
 def cmd_log(args):
     sid = resolve_session_id(args.session)
-    job_id = args.job
-    if not job_id:
-        raise RuntimeError("Provide --job <id>")
     if args.follow:
-        timeout = bounded_timeout(args.timeout, 600, 3600)
-        stream_job_log(sid, job_id, args.interval, timeout)
+        stream_job_log(sid, args.job, args.interval, bounded_timeout(args.timeout, 600, 3600))
     else:
-        q_job = urllib.parse.quote(str(job_id), safe="")
-        print_json(
-            api_request(
-                "GET",
-                session_path(sid, f"/job/{q_job}/log"),
-                query={"offset": args.offset, "limit": args.limit},
-            )
-        )
+        q_job = urllib.parse.quote(str(args.job), safe="")
+        print_json(api_request("GET", session_path(sid, f"/job/{q_job}/log"),
+                               query={"offset": args.offset, "limit": args.limit}))
 
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Voirilean workspace CLI")
     parser.add_argument("--session", help="Override active session UUID")
-    session_parent = argparse.ArgumentParser(add_help=False)
-    session_parent.add_argument("--session", default=argparse.SUPPRESS, help="Override active session UUID")
+    session_p = argparse.ArgumentParser(add_help=False)
+    session_p.add_argument("--session", default=argparse.SUPPRESS, help="Override active session UUID")
+    project_p = argparse.ArgumentParser(add_help=False)
+    project_p.add_argument("--project", required=False)
+    wait_p = argparse.ArgumentParser(add_help=False)
+    wait_p.add_argument("--wait", action="store_true")
+    wait_p.add_argument("--timeout", type=int)
+    wait_p.add_argument("--interval", type=float, default=2.0)
+
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("doctor", aliases=["whoami"], help="Check connectivity, permissions, sessions, and projects").set_defaults(func=cmd_doctor)
+    sub.add_parser("projects", help="List available formalization projects").set_defaults(func=cmd_projects)
 
-    p_doc_check = sub.add_parser("doctor", aliases=["whoami"], help="Check central connectivity, capabilities, active sessions, and projects")
-    p_doc_check.set_defaults(func=cmd_doctor)
+    p = sub.add_parser("docs", parents=[project_p], help="List project mainline files/docs")
+    p.add_argument("dir", nargs="?", default="docs")
+    p.add_argument("--recursive", dest="recursive", action="store_true", default=True)
+    p.add_argument("--non-recursive", "--no-recursive", dest="recursive", action="store_false")
+    p.set_defaults(func=cmd_docs)
 
-    p_projects = sub.add_parser("projects", help="List available formalization projects")
-    p_projects.set_defaults(func=cmd_projects)
+    p = sub.add_parser("doc", parents=[project_p], help="Read UTF-8 text file on project mainline")
+    p.add_argument("path")
+    p.add_argument("--start", type=int)
+    p.add_argument("--end", type=int)
+    p.set_defaults(func=cmd_doc)
 
-    p_docs = sub.add_parser("docs", help="List project mainline files/docs")
-    p_docs.add_argument("--project", required=False)
-    p_docs.add_argument("dir", nargs="?", default="docs")
-    p_docs.add_argument("--recursive", dest="recursive", action="store_true", default=True)
-    p_docs.add_argument("--non-recursive", "--no-recursive", dest="recursive", action="store_false")
-    p_docs.set_defaults(func=cmd_docs)
+    p = sub.add_parser("download", parents=[project_p], help="Download binary/large file from project mainline")
+    p.add_argument("path")
+    p.add_argument("--out", required=False)
+    p.set_defaults(func=cmd_download)
 
-    p_doc = sub.add_parser("doc", help="Read UTF-8 text file on project mainline (OVERVIEW.md, docs/*.md, etc.)")
-    p_doc.add_argument("--project", required=False)
-    p_doc.add_argument("path")
-    p_doc.add_argument("--start", type=int)
-    p_doc.add_argument("--end", type=int)
-    p_doc.set_defaults(func=cmd_doc)
+    p = sub.add_parser("cards", parents=[project_p], help="List cards in a project")
+    p.add_argument("--status")
+    p.add_argument("--kind")
+    p.add_argument("--group")
+    p.add_argument("--ready", action="store_true")
+    p.add_argument("--q")
+    p.add_argument("--begin", type=int, default=0)
+    p.add_argument("--count", type=int, default=20)
+    p.set_defaults(func=cmd_cards)
 
-    p_dl = sub.add_parser("download", help="Download binary/large file (PDF, image, paper) from project mainline to local downloads/")
-    p_dl.add_argument("--project", required=False)
-    p_dl.add_argument("path")
-    p_dl.add_argument("--out", required=False, help="Optional destination path on local machine")
-    p_dl.set_defaults(func=cmd_download)
+    p = sub.add_parser("card", parents=[project_p], help="Get card details")
+    p.add_argument("card_id")
+    p.set_defaults(func=cmd_card)
 
-    p_cards = sub.add_parser("cards", help="List cards in a project")
-    p_cards.add_argument("--project")
-    p_cards.add_argument("--status")
-    p_cards.add_argument("--kind")
-    p_cards.add_argument("--group")
-    p_cards.add_argument("--ready", action="store_true")
-    p_cards.add_argument("--q")
-    p_cards.add_argument("--begin", type=int, default=0)
-    p_cards.add_argument("--count", type=int, default=20)
-    p_cards.set_defaults(func=cmd_cards)
+    p = sub.add_parser("create-card", parents=[project_p], help="Create a standalone card (requires canCreateCard)")
+    p.add_argument("--file", required=True)
+    p.set_defaults(func=cmd_create_card)
 
-    p_card = sub.add_parser("card", help="Get card details")
-    p_card.add_argument("--project")
-    p_card.add_argument("card_id")
-    p_card.set_defaults(func=cmd_card)
+    p = sub.add_parser("start", parents=[project_p], help="Claim card and create session")
+    p.add_argument("card_id")
+    p.set_defaults(func=cmd_start)
 
-    p_cc = sub.add_parser("create-card", help="Create a standalone card (requires canCreateCard)")
-    p_cc.add_argument("--project")
-    p_cc.add_argument("--file", required=True)
-    p_cc.set_defaults(func=cmd_create_card)
+    sub.add_parser("heartbeat", parents=[session_p], help="Refresh session heartbeat").set_defaults(func=cmd_heartbeat)
 
-    p_start = sub.add_parser("start", help="Claim card and create session")
-    p_start.add_argument("--project")
-    p_start.add_argument("card_id")
-    p_start.set_defaults(func=cmd_start)
+    p = sub.add_parser("status", parents=[session_p], help="Get session status")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(func=cmd_status)
 
-    p_hb = sub.add_parser("heartbeat", parents=[session_parent], help="Refresh session heartbeat")
-    p_hb.set_defaults(func=cmd_heartbeat)
+    p = sub.add_parser("giveup", parents=[session_p], help="Give up current session with structured reason")
+    p.add_argument("--reason-type", choices=["TOO_HARD", "NEED_SPLIT", "INVALID_STATEMENT", "OTHER"], default="OTHER")
+    p.add_argument("--reason")
+    p.add_argument("--evidence")
+    p.set_defaults(func=cmd_giveup)
 
-    p_st = sub.add_parser("status", parents=[session_parent], help="Get session status")
-    p_st.add_argument("--limit", type=int, default=20)
-    p_st.set_defaults(func=cmd_status)
+    p = sub.add_parser("split", parents=[session_p, wait_p], help="Split current card into a single-sink child DAG")
+    p.add_argument("--file", required=True)
+    p.set_defaults(func=cmd_split)
 
-    p_gu = sub.add_parser("giveup", parents=[session_parent], help="Give up current session with structured reason")
-    p_gu.add_argument(
-        "--reason-type",
-        choices=["TOO_HARD", "NEED_SPLIT", "INVALID_STATEMENT", "OTHER"],
-        default="OTHER",
-    )
-    p_gu.add_argument("--reason")
-    p_gu.add_argument("--evidence")
-    p_gu.set_defaults(func=cmd_giveup)
+    p = sub.add_parser("submit-terminal", parents=[session_p, wait_p], help="Complete GENESIS by submitting TERMINAL target")
+    p.add_argument("--file", required=True)
+    p.set_defaults(func=cmd_submit_terminal)
 
-    p_split = sub.add_parser("split", parents=[session_parent], help="Split current card into a single-sink child DAG")
-    p_split.add_argument("--file", required=True)
-    p_split.add_argument("--wait", action="store_true")
-    p_split.add_argument("--timeout", type=int)
-    p_split.add_argument("--interval", type=float, default=2.0)
-    p_split.set_defaults(func=cmd_split)
+    sub.add_parser("refresh", parents=[session_p], help="Refresh unowned files from mainline").set_defaults(func=cmd_refresh)
 
-    p_term = sub.add_parser("submit-terminal", parents=[session_parent], help="Complete GENESIS by submitting TERMINAL target")
-    p_term.add_argument("--file", required=True)
-    p_term.add_argument("--wait", action="store_true")
-    p_term.add_argument("--timeout", type=int)
-    p_term.add_argument("--interval", type=float, default=2.0)
-    p_term.set_defaults(func=cmd_submit_terminal)
+    p = sub.add_parser("check", parents=[session_p, wait_p], help="Run diagnostic check")
+    p.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
+    p.add_argument("--path")
+    p.set_defaults(func=cmd_check)
 
-    p_rf = sub.add_parser("refresh", parents=[session_parent], help="Refresh unowned files from mainline")
-    p_rf.set_defaults(func=cmd_refresh)
+    p = sub.add_parser("finish", parents=[session_p, wait_p], help="Submit central acceptance")
+    p.add_argument("--review-file")
+    p.add_argument("--review")
+    p.set_defaults(func=cmd_finish)
 
-    p_chk = sub.add_parser("check", parents=[session_parent], help="Run diagnostic check")
-    p_chk.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
-    p_chk.add_argument("--path")
-    p_chk.add_argument("--wait", action="store_true")
-    p_chk.add_argument("--timeout", type=int)
-    p_chk.add_argument("--interval", type=float, default=2.0)
-    p_chk.set_defaults(func=cmd_check)
+    p = sub.add_parser("ls", parents=[session_p], help="List workspace files")
+    p.add_argument("path", nargs="?", default="")
+    p.add_argument("--recursive", action="store_true")
+    p.add_argument("--max-depth", type=int, default=None)
+    p.set_defaults(func=cmd_ls)
 
-    p_fin = sub.add_parser("finish", parents=[session_parent], help="Submit central acceptance")
-    p_fin.add_argument("--review-file")
-    p_fin.add_argument("--review")
-    p_fin.add_argument("--wait", action="store_true")
-    p_fin.add_argument("--timeout", type=int)
-    p_fin.add_argument("--interval", type=float, default=2.0)
-    p_fin.set_defaults(func=cmd_finish)
+    p = sub.add_parser("read", parents=[session_p], help="Read workspace file")
+    p.add_argument("path")
+    p.add_argument("--start", type=int)
+    p.add_argument("--end", type=int)
+    p.set_defaults(func=cmd_read)
 
-    p_ls = sub.add_parser("ls", parents=[session_parent], help="List workspace files")
-    p_ls.add_argument("path", nargs="?", default="")
-    p_ls.add_argument("--recursive", action="store_true")
-    p_ls.add_argument("--max-depth", type=int, default=None)
-    p_ls.set_defaults(func=cmd_ls)
+    p = sub.add_parser("write", parents=[session_p], help="Write workspace file")
+    p.add_argument("path")
+    p.add_argument("--from", dest="from_file")
+    p.add_argument("--stdin", action="store_true")
+    p.add_argument("--content")
+    p.add_argument("--expected-sha256")
+    p.set_defaults(func=cmd_write)
 
-    p_rd = sub.add_parser("read", parents=[session_parent], help="Read workspace file")
-    p_rd.add_argument("path")
-    p_rd.add_argument("--start", type=int)
-    p_rd.add_argument("--end", type=int)
-    p_rd.set_defaults(func=cmd_read)
+    p = sub.add_parser("delete", parents=[session_p], help="Delete workspace file")
+    p.add_argument("path")
+    p.add_argument("--expected-sha256")
+    p.set_defaults(func=cmd_delete)
 
-    p_wr = sub.add_parser("write", parents=[session_parent], help="Write workspace file")
-    p_wr.add_argument("path")
-    p_wr.add_argument("--from", dest="from_file")
-    p_wr.add_argument("--stdin", action="store_true")
-    p_wr.add_argument("--content")
-    p_wr.add_argument("--expected-sha256")
-    p_wr.set_defaults(func=cmd_write)
+    p = sub.add_parser("replace", parents=[session_p], help="Replace text in workspace file")
+    p.add_argument("path")
+    p.add_argument("--old")
+    p.add_argument("--old-file")
+    p.add_argument("--new")
+    p.add_argument("--new-file")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--expected-occurrences", type=int, default=1)
+    p.add_argument("--expected-sha256")
+    p.set_defaults(func=cmd_replace)
 
-    p_del = sub.add_parser("delete", parents=[session_parent], help="Delete workspace file")
-    p_del.add_argument("path")
-    p_del.add_argument("--expected-sha256")
-    p_del.set_defaults(func=cmd_delete)
-
-    p_rep = sub.add_parser("replace", parents=[session_parent], help="Replace text in workspace file")
-    p_rep.add_argument("path")
-    p_rep.add_argument("--old")
-    p_rep.add_argument("--old-file")
-    p_rep.add_argument("--new")
-    p_rep.add_argument("--new-file")
-    p_rep.add_argument("--all", action="store_true")
-    p_rep.add_argument("--expected-occurrences", type=int, default=1)
-    p_rep.add_argument("--expected-sha256")
-    p_rep.set_defaults(func=cmd_replace)
-
-    p_log = sub.add_parser("log", parents=[session_parent], help="Read job log (diagnostic, typecheck, or acceptance)")
-    p_log.add_argument("--job", required=True)
-    p_log.add_argument("--offset", type=int, default=0)
-    p_log.add_argument("--limit", type=int, default=65536)
-    p_log.add_argument("--follow", action="store_true")
-    p_log.add_argument("--timeout", type=int)
-    p_log.add_argument("--interval", type=float, default=2.0)
-    p_log.set_defaults(func=cmd_log)
-
+    p = sub.add_parser("log", parents=[session_p], help="Read job log (diagnostic, typecheck, or acceptance)")
+    p.add_argument("--job", required=True)
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--limit", type=int, default=65536)
+    p.add_argument("--follow", action="store_true")
+    p.add_argument("--timeout", type=int)
+    p.add_argument("--interval", type=float, default=2.0)
+    p.set_defaults(func=cmd_log)
     return parser
 
 
 def main():
-    parser = build_parser()
-    args = parser.parse_args()
+    args = build_parser().parse_args()
     try:
         args.func(args)
     except RuntimeError as exc:

@@ -1,24 +1,6 @@
 import { triggerBlobDownload } from "./browser";
 import type { ApiResponse } from "./schema";
 
-export type {
-  AdminUserView,
-  ApiResponse,
-  ApprovalReviewFile,
-  ApprovalSpecCardBrief,
-  AuthResponse,
-  AuthSiteConfig,
-  CardApprovalContext,
-  DocsFileEntry,
-  ProjectListResponse,
-  ProjectPolicyConfig,
-  ProjectSummary,
-  Slice,
-  UserDto,
-  UserProfile,
-  WorkerNodeView,
-} from "./schema";
-
 const TOKEN_KEY = "voirilean_jwt";
 
 export function getToken(): string | null {
@@ -50,7 +32,7 @@ export class ApiError extends Error {
     message: string,
     public status: number,
     public subStatus = 0,
-    public payload?: unknown
+    public payload?: unknown,
   ) {
     super(message);
   }
@@ -90,45 +72,26 @@ function handleErrorResponse<T>(response: Response, parsed?: ApiResponse<T>): ne
   );
 }
 
-export async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
-  const response = await rawRequest(url, init);
-  if (response.status === 304) {
-    throw new ApiError("Not Modified", 304);
-  }
-  if (response.status === 204) {
-    return undefined as T;
-  }
-  const text = await response.text();
-  const parsed = parseEnvelope<T>(text);
-  if (!response.ok) {
-    handleErrorResponse(response, parsed);
-  }
-  if (parsed && typeof parsed === "object" && "data" in parsed && "code" in parsed) {
-    return parsed.data;
-  }
-  return (text ? JSON.parse(text) : undefined) as T;
-}
-
 export async function apiFetchWithHeaders<T>(
   url: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
 ): Promise<{ status: number; headers: Headers; data?: T }> {
   const response = await rawRequest(url, init);
-  if (response.status === 304) {
-    return { status: 304, headers: response.headers };
-  }
-  if (response.status === 204) {
-    return { status: 204, headers: response.headers, data: undefined };
-  }
+  if (response.status === 304) return { status: 304, headers: response.headers };
+  if (response.status === 204) return { status: 204, headers: response.headers, data: undefined };
   const text = await response.text();
   const parsed = parseEnvelope<T>(text);
-  if (!response.ok) {
-    handleErrorResponse(response, parsed);
+  if (!response.ok) handleErrorResponse(response, parsed);
+  if (parsed && typeof parsed === "object" && "data" in parsed && "code" in parsed) {
+    return { status: response.status, headers: response.headers, data: parsed.data };
   }
-  if (!parsed) {
-    throw new ApiError("服务器返回了无效响应", response.status);
-  }
-  return { status: response.status, headers: response.headers, data: parsed.data };
+  return { status: response.status, headers: response.headers, data: (text ? JSON.parse(text) : undefined) as T };
+}
+
+export async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const res = await apiFetchWithHeaders<T>(url, init);
+  if (res.status === 304) throw new ApiError("Not Modified", 304);
+  return res.data as T;
 }
 
 export function sseEventsUrl(path: string): string {
@@ -138,21 +101,12 @@ export function sseEventsUrl(path: string): string {
   return `${path}${sep}token=${encodeURIComponent(token)}`;
 }
 
-export async function apiUploadMultipart<T>(
-  url: string,
-  formData: FormData,
-  init: RequestInit = {}
-): Promise<T> {
-  return apiFetch<T>(url, { ...init, method: init.method ?? "POST", body: formData });
-}
-
 export async function apiFetchRaw(url: string, init: RequestInit = {}): Promise<Response> {
   const response = await rawRequest(url, init);
   if (!response.ok) {
     let parsed: ApiResponse<unknown> | undefined;
     try {
-      const text = await response.text();
-      parsed = parseEnvelope<unknown>(text);
+      parsed = parseEnvelope<unknown>(await response.text());
     } catch {
       // ignore body read error
     }
@@ -164,6 +118,5 @@ export async function apiFetchRaw(url: string, init: RequestInit = {}): Promise<
 export async function downloadWorkspaceZip(username: string): Promise<void> {
   if (!getToken()) throw new Error("请先登录");
   const response = await apiFetchRaw("/api/user/workspace.zip");
-  const blob = await response.blob();
-  triggerBlobDownload(blob, `voirilean-workspace-${username}.zip`);
+  triggerBlobDownload(await response.blob(), `voirilean-workspace-${username}.zip`);
 }

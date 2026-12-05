@@ -234,38 +234,20 @@
 .vl-dep-advanced{display:flex;flex-direction:column;gap:12px;padding-top:8px;border-top:1px solid #1e313d}
 .vl-code-textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace!important;font-size:12px!important;line-height:1.5!important;margin-top:6px}
 
-/* Unified custom dropdown (VlSelect) & checkbox (VlCheckbox) */
-.vl-select{position:relative;display:inline-flex;min-width:140px;max-width:100%}
-.vl-select-sm{min-width:124px}
-.vl-select-trigger{width:100%;display:inline-flex;align-items:center;justify-content:space-between;gap:8px;background:#0f1d28;border:1px solid #2b4454;border-radius:7px;padding:7px 10px;color:#dbe9ef;font-size:13px;line-height:1.35;cursor:pointer;text-align:left;transition:border-color .15s,background-color .15s,box-shadow .15s}
-.vl-select-sm .vl-select-trigger{padding:5px 9px;font-size:12px;border-radius:6px}
-.vl-select-trigger:hover:not(:disabled){border-color:#447082;background:#132533}
-.vl-select.open .vl-select-trigger,.vl-select-trigger:focus-visible{border-color:#6dc4a1;box-shadow:0 0 0 2px rgba(109,196,161,.18);outline:none}
-.vl-select-trigger:disabled{opacity:.5;cursor:not-allowed}
-.vl-select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vl-select-caret{flex-shrink:0;color:#82a1b0;transition:transform .16s}
-.vl-select.open .vl-select-caret{transform:rotate(180deg);color:#a7dfc5}
-.vl-select-menu{position:absolute;top:calc(100% + 5px);left:0;min-width:100%;width:max-content;max-width:min(360px,82vw);max-height:260px;overflow-y:auto;z-index:350;background:#101f2b;border:1px solid #355466;border-radius:9px;padding:4px;box-shadow:0 16px 38px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:2px}
-.vl-select-option{width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:6px;background:transparent;color:#c7dae3;font-size:12.5px;text-align:left;cursor:pointer;white-space:nowrap}
-.vl-select-option:hover:not(:disabled),.vl-select-option.active:not(:disabled){background:#1a3140;color:#eff8fb}
-.vl-select-option.selected{background:#1c3b34;color:#ccf3df;font-weight:500}
-.vl-select-option:disabled{opacity:.45;cursor:not-allowed}
-.vl-select-option-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.vl-select-check{flex-shrink:0;color:#6dc4a1}
-.vl-select-empty{padding:8px 10px;font-size:12px;color:#7f96a3}
+/* Unified native select (VlSelect) & checkbox (VlCheckbox) */
+.vl-select{min-width:140px;max-width:100%;background:#0f1d28;border:1px solid #2b4454;border-radius:7px;padding:7px 26px 7px 10px;color:#dbe9ef;font-size:13px;line-height:1.35;cursor:pointer;transition:border-color .15s,background-color .15s,box-shadow .15s;color-scheme:dark}
+.vl-select-sm{min-width:124px;padding:5px 24px 5px 9px;font-size:12px;border-radius:6px}
+.vl-select:hover:not(:disabled){border-color:#447082;background:#132533}
+.vl-select:focus-visible{border-color:#6dc4a1;box-shadow:0 0 0 2px rgba(109,196,161,.18);outline:none}
+.vl-select:disabled{opacity:.5;cursor:not-allowed}
 
-.vl-chk{position:relative;display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12.5px;color:#c8dae3;line-height:1.4}
+.vl-chk{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12.5px;color:#c8dae3;line-height:1.4}
 .vl-chk.disabled{opacity:.52;cursor:not-allowed}
-.vl-chk-input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
-.vl-chk-box{width:16px;height:16px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;background:#0d1822;border:1px solid #365263;color:#0b1a16;transition:background-color .14s,border-color .14s,box-shadow .14s}
-.vl-chk:hover:not(.disabled) .vl-chk-box{border-color:#578594}
-.vl-chk.checked .vl-chk-box{background:#6dc4a1;border-color:#6dc4a1;color:#082019}
-.vl-chk-input:focus-visible + .vl-chk-box{box-shadow:0 0 0 3px rgba(109,196,161,.22)}
+.vl-chk-input{width:15px;height:15px;margin:0;accent-color:var(--green,#6dc4a1);cursor:inherit;flex-shrink:0}
 .vl-chk-label{color:inherit}
 
 .project-heading-main{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .project-switcher{display:inline-flex;align-items:center;gap:10px;margin-left:auto}
-.project-switcher .vl-select-menu,.claim-section-header .vl-select-menu,.leaderboard-controls .vl-select-menu,.graph-actions .vl-select-menu{left:auto;right:0}
 .project-switcher-label{font-size:12px;color:#8ea4b0;white-space:nowrap}
 .graph-control-field{display:inline-flex;align-items:center;gap:8px}
 .claim-section-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}

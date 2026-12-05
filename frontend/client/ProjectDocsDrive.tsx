@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
-  Check,
   ChevronRight,
-  Copy,
   Download,
   Edit3,
   File as FileIcon,
@@ -18,8 +16,9 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
-import { apiFetch, apiFetchRaw, apiUploadMultipart } from "./api";
-import { copyTextToClipboard, triggerBlobDownload } from "./browser";
+import { apiFetch, apiFetchRaw } from "./api";
+import { triggerBlobDownload } from "./browser";
+import { CodeViewer, CopyButton } from "./CodeViewer";
 import { formatBytes } from "./format";
 import type { DocsFileEntry } from "./schema";
 
@@ -67,7 +66,6 @@ export function ProjectDocsDrive({
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
   const [savingFile, setSavingFile] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -194,7 +192,6 @@ export function ProjectDocsDrive({
     const controller = new AbortController();
     openAbortRef.current = controller;
     setSelectedPath(entry.path);
-    setCopied(false);
     setError("");
     setNotice("");
     setLoadingFile(true);
@@ -241,47 +238,41 @@ export function ProjectDocsDrive({
     void openFile({ path: initialPath, name, type: "FILE", size: 0, owned: initialPath.startsWith("docs/") }, true);
   }, [initialPath, openFile]);
 
-  const uploadFileList = async (fileList: FileList | File[]) => {
-    if (!inDocs) {
-      setError("仅允许上传文件到 docs/ 目录");
-      return;
-    }
-    const arr = Array.from(fileList);
-    if (arr.length === 0) return;
-    setUploading(true);
+  const runAction = async (fn: () => Promise<string | void>, setBusy?: (v: boolean) => void) => {
+    setBusy?.(true);
     setError("");
     setNotice("");
     try {
-      const fd = new FormData();
-      fd.append("dir", cwd);
-      for (const f of arr) {
-        fd.append("file", f, f.name);
-      }
-      const res = await apiUploadMultipart<{ count: string; paths: string }>(
-        `/api/admin/projects/${encodeURIComponent(projectId)}/docs/upload`,
-        fd
-      );
-      setNotice(`已上传 ${res.count || arr.length} 个文件到 ${cwd}/`);
+      const msg = await fn();
+      if (msg) setNotice(msg);
       await loadEntries();
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setUploading(false);
+      setBusy?.(false);
     }
+  };
+
+  const uploadFileList = async (fileList: FileList | File[]) => {
+    if (!inDocs) { setError("仅允许上传文件到 docs/ 目录"); return; }
+    const arr = Array.from(fileList);
+    if (arr.length === 0) return;
+    await runAction(async () => {
+      const fd = new FormData();
+      fd.append("dir", cwd);
+      for (const f of arr) fd.append("file", f, f.name);
+      const res = await apiFetch<{ count: string; paths: string }>(`/api/admin/projects/${encodeURIComponent(projectId)}/docs/upload`, { method: "POST", body: fd });
+      return `已上传 ${res.count || arr.length} 个文件到 ${cwd}/`;
+    }, setUploading);
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setDragging(false);
-    if (!inDocs) {
-      setError("当前位于只读目录，仅允许上传文件到 docs/ 下");
-      return;
-    }
-    if (e.dataTransfer?.files?.length) {
-      void uploadFileList(e.dataTransfer.files);
-    }
+    if (!inDocs) { setError("当前位于只读目录，仅允许上传文件到 docs/ 下"); return; }
+    if (e.dataTransfer?.files?.length) void uploadFileList(e.dataTransfer.files);
   };
 
   const createFolder = async () => {
@@ -292,20 +283,11 @@ export function ProjectDocsDrive({
       if (raw !== null && raw.trim()) setError("文件夹名称不能包含斜杠或 ..");
       return;
     }
-    setError("");
-    setNotice("");
-    try {
-      const keepPath = `${dirPrefix}${name}/.keep`;
-      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, {
-        method: "POST",
-        body: JSON.stringify({ path: keepPath, content: "" }),
-      });
-      setNotice(`已创建文件夹 ${keepPath.replace(/\/\.keep$/, "")}`);
-      await loadEntries();
-      onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    const keepPath = `${dirPrefix}${name}/.keep`;
+    await runAction(async () => {
+      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: keepPath, content: "" }) });
+      return `已创建文件夹 ${keepPath.replace(/\/\.keep$/, "")}`;
+    });
   };
 
   const createEmptyFile = async () => {
@@ -316,82 +298,47 @@ export function ProjectDocsDrive({
       if (raw !== null && raw.trim()) setError("文件名不合法");
       return;
     }
-    setError("");
-    setNotice("");
-    try {
-      const targetPath = `${dirPrefix}${name}`;
-      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, {
-        method: "POST",
-        body: JSON.stringify({ path: targetPath, content: `# ${name}\n\n` }),
-      });
-      setNotice(`已创建文件 ${targetPath}`);
-      await loadEntries();
-      onChanged();
+    const targetPath = `${dirPrefix}${name}`;
+    await runAction(async () => {
+      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: targetPath, content: `# ${name}\n\n` }) });
       void openFile({ path: targetPath, name: name.split("/").pop() || name, type: "FILE", size: 0, owned: true });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+      return `已创建文件 ${targetPath}`;
+    });
   };
 
   const renameEntry = async (entry: DocsFileEntry) => {
     if (!entry.path.startsWith("docs/")) return;
     const rel = entry.path.slice("docs/".length);
-    const nextRelRaw = window.prompt(`重命名/移动 (${entry.path})，请输入 docs/ 下的新相对路径:`, rel);
-    const nextRel = nextRelRaw?.trim().replace(/^\/+/, "");
+    const nextRel = window.prompt(`重命名/移动 (${entry.path})，请输入 docs/ 下的新相对路径:`, rel)?.trim().replace(/^\/+/, "");
     if (!nextRel || nextRel === rel) return;
-    setError("");
-    setNotice("");
-    try {
-      const toPath = nextRel.startsWith("docs/") ? nextRel : `docs/${nextRel}`;
-      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs/rename`, {
-        method: "POST",
-        body: JSON.stringify({ fromPath: entry.path, toPath }),
-      });
-      setNotice(`已重命名为 ${toPath}`);
-      if (selectedPath === entry.path) {
-        setSelectedPath(toPath);
-      } else if (selectedPath && selectedPath.startsWith(`${entry.path}/`)) {
-        setSelectedPath(`${toPath}${selectedPath.slice(entry.path.length)}`);
-      }
-      await loadEntries();
-      onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+    const toPath = nextRel.startsWith("docs/") ? nextRel : `docs/${nextRel}`;
+    await runAction(async () => {
+      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs/rename`, { method: "POST", body: JSON.stringify({ fromPath: entry.path, toPath }) });
+      if (selectedPath === entry.path) setSelectedPath(toPath);
+      else if (selectedPath?.startsWith(`${entry.path}/`)) setSelectedPath(`${toPath}${selectedPath.slice(entry.path.length)}`);
+      return `已重命名为 ${toPath}`;
+    });
   };
 
   const deleteEntry = async (entry: DocsFileEntry) => {
     if (!entry.path.startsWith("docs/")) return;
     const isDir = entry.type === "DIRECTORY";
-    const ok = window.confirm(
-      isDir ? `确定删除文件夹 "${entry.path}" 及其内部所有文档吗？此操作将写入主线新版本。` : `确定删除文件 "${entry.path}" 吗？`
-    );
-    if (!ok) return;
-    setError("");
-    setNotice("");
-    try {
-      await apiFetch(
-        `/api/admin/projects/${encodeURIComponent(projectId)}/docs?path=${encodeURIComponent(entry.path)}&recursive=${isDir ? "true" : "false"}`,
-        { method: "DELETE" }
-      );
-      setNotice(`已删除 ${entry.path}`);
+    if (!window.confirm(isDir ? `确定删除文件夹 "${entry.path}" 及其内部所有文档吗？此操作将写入主线新版本。` : `确定删除文件 "${entry.path}" 吗？`)) return;
+    await runAction(async () => {
+      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs?path=${encodeURIComponent(entry.path)}&recursive=${isDir ? "true" : "false"}`, { method: "DELETE" });
       if (selectedPath === entry.path || (isDir && selectedPath?.startsWith(`${entry.path}/`))) {
         setSelectedPath(null);
         revokeBlob();
       }
-      await loadEntries();
-      onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
+      return `已删除 ${entry.path}`;
+    });
   };
 
   const downloadFile = async (path: string) => {
     setError("");
     try {
       const res = await apiFetchRaw(`/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}&download=true`);
-      const blob = await res.blob();
-      triggerBlobDownload(blob, path.split("/").pop() || "download");
+      triggerBlobDownload(await res.blob(), path.split("/").pop() || "download");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -399,33 +346,11 @@ export function ProjectDocsDrive({
 
   const saveTextFile = async () => {
     if (!selectedPath || !selectedPath.startsWith("docs/")) return;
-    setSavingFile(true);
-    setError("");
-    setNotice("");
-    try {
-      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, {
-        method: "POST",
-        body: JSON.stringify({ path: selectedPath, content: textContent }),
-      });
+    await runAction(async () => {
+      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: selectedPath, content: textContent }) });
       setSavedContent(textContent);
-      setNotice(`已保存 ${selectedPath} 到主线新版本`);
-      await loadEntries();
-      onChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingFile(false);
-    }
-  };
-
-  const copySelectedText = async () => {
-    const ok = await copyTextToClipboard(textContent);
-    if (ok) {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } else {
-      setError("浏览器未允许剪贴板复制，请点击下载。");
-    }
+      return `已保存 ${selectedPath} 到主线新版本`;
+    }, setSavingFile);
   };
 
   return (
@@ -640,9 +565,7 @@ export function ProjectDocsDrive({
                 </div>
                 <div className="vl-drive-actions">
                   {isSelectedText && !isSelectedEditable && (
-                    <button type="button" className="vl-btn" onClick={() => void copySelectedText()}>
-                      {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? "已复制" : "复制"}
-                    </button>
+                    <CopyButton text={textContent} onError={setError} />
                   )}
                   <button type="button" className="vl-btn" onClick={() => void downloadFile(selectedPath)}>
                     <Download size={13} /> 下载
@@ -682,14 +605,7 @@ export function ProjectDocsDrive({
                   spellCheck={false}
                 />
               ) : isSelectedText ? (
-                <div className="vl-code-viewer" role="region" aria-label={`只读文件 ${selectedPath}`}>
-                  {textContent.split("\n").map((lineText, idx) => (
-                    <div className="vl-code-line" key={idx}>
-                      <span className="vl-code-ln">{idx + 1}</span>
-                      <span className="vl-code-text">{lineText || " "}</span>
-                    </div>
-                  ))}
-                </div>
+                <CodeViewer content={textContent} ariaLabel={`只读文件 ${selectedPath}`} />
               ) : (
                 <div className="vl-drive-empty">
                   <FileIcon size={24} />

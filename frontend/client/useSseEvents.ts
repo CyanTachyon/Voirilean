@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { sseEventsUrl } from "./api";
+import { apiFetch, sseEventsUrl } from "./api";
 
 export type SseConnectionState = "connecting" | "live" | "offline";
 
@@ -137,4 +137,56 @@ export function useSseEvents({
   }, [enabled, path, eventsKey, authVersion, pollMs, pollOnlyWhenOffline, triggerRefresh]);
 
   return { connection, refresh: triggerRefresh };
+}
+
+export function useSseResource<T>({
+  url,
+  events,
+  enabled = true,
+  authVersion = 0,
+  pollMs = 30_000,
+  timeoutMs = 25_000,
+  errorMessage = "数据暂时无法更新。",
+  validate,
+}: {
+  url: string;
+  events: readonly string[];
+  enabled?: boolean;
+  authVersion?: number;
+  pollMs?: number;
+  timeoutMs?: number;
+  errorMessage?: string;
+  validate?: (value: T) => boolean;
+}) {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const validateRef = useRef(validate);
+  validateRef.current = validate;
+
+  const onRefresh = useCallback(async (signal: AbortSignal) => {
+    setBusy(true);
+    try {
+      const next = await apiFetch<T>(url, {
+        cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      });
+      if (validateRef.current && !validateRef.current(next)) throw new Error(errorMessage);
+      if (!signal.aborted) {
+        setData(next);
+        setError("");
+      }
+    } catch {
+      if (!signal.aborted) setError(errorMessage);
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }, [url, timeoutMs, errorMessage]);
+
+  const sse = useSseEvents({ enabled, events, authVersion, pollMs, onRefresh });
+  useEffect(() => {
+    if (enabled) void sse.refresh(true);
+  }, [enabled, url, sse.refresh]);
+
+  return { data, error, setError, busy, connection: sse.connection, refresh: sse.refresh };
 }
