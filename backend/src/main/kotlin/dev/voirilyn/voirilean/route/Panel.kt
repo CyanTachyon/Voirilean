@@ -173,8 +173,9 @@ fun Route.panelRoutes() {
             }
 
             sse("/events") {
-                val initial = snapshotService.getSnapshot(overview = true)
-                send(ServerSentEvent(data = """{"revision":"${initial.fingerprint}"}""", event = "revision", id = initial.fingerprint))
+                val targetProjectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
+                val initRev = snapshotService.currentRevisionSeq()
+                send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "revision", id = initRev))
 
                 val keepAlive = launch {
                     while (isActive) {
@@ -183,9 +184,10 @@ fun Route.panelRoutes() {
                     }
                 }
                 try {
-                    snapshotService.revisionUpdates.collect {
-                        val snap = snapshotService.getSnapshot(overview = true)
-                        send(ServerSentEvent(data = """{"revision":"${snap.fingerprint}"}""", event = "revision", id = snap.fingerprint))
+                    snapshotService.revisionUpdates.collect { ev ->
+                        if (targetProjectId == null || ev.projectId == null || ev.projectId == targetProjectId) {
+                            send(ServerSentEvent(data = """{"revision":"${ev.revision}"}""", event = "revision", id = ev.revision))
+                        }
                     }
                 } finally {
                     keepAlive.cancel()

@@ -183,7 +183,7 @@ class AcceptanceService(
                         logPath = logRel,
                         rebaseAttempt = 1,
                     )
-                    snapshotService.notifyChanged()
+                    snapshotService.notifyChanged(project.id)
                     project to rec
                 }
             }
@@ -274,7 +274,7 @@ class AcceptanceService(
                         logExcerpt = excerpt,
                     )
                     sessions.updateState(acc.sessionId, SessionState.CONFLICT, failureReason = "主线已更新，请执行 refresh 后重试")
-                    snapshotService.notifyChanged()
+                    snapshotService.notifyChanged(acc.projectId)
                     return@withLock
                 }
                 val wsDir = workspaceManager.workspaceDir(acc.sessionId)
@@ -301,7 +301,7 @@ class AcceptanceService(
                             logExcerpt = excerpt,
                         )
                         sessions.updateState(acc.sessionId, SessionState.CONFLICT, failureReason = remerged.reason)
-                        snapshotService.notifyChanged()
+                        snapshotService.notifyChanged(acc.projectId)
                     }
                     is MergeEngine.MergeResult.Merged -> {
                         val nextCandidate = prepareCandidateManifest(remerged.manifest, card)
@@ -380,7 +380,7 @@ class AcceptanceService(
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(acc.projectId)
             logger.info("Acceptance ${accId.value} passed and published revision=${rev.id} (seq=${rev.seq})")
         }
     }
@@ -407,7 +407,7 @@ class AcceptanceService(
             auditMs = auditMs,
         )
         sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
-        snapshotService.notifyChanged()
+        snapshotService.notifyChanged(acc.projectId)
         logger.info("Acceptance ${acc.id.value} failed: $reason")
     }
 

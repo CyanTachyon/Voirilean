@@ -64,7 +64,6 @@ data class ProgressNode(
     val children: List<String>,
     val evidence: List<String>,
     val priority: Int? = null,
-    val campaign: String? = null,
     val targetPath: String? = null,
     val targetSha256: String? = null,
     val splitDepth: Int = 0,
@@ -128,30 +127,6 @@ data class ProgressEvent(
 )
 
 @Serializable
-data class CampaignSummaryGate(
-    val id: String,
-    val title: String,
-    val task_ids: List<String>,
-    val description: String,
-    val status: String,
-)
-
-@Serializable
-data class CampaignSummary(
-    val id: String,
-    val title: String,
-    val goal: String,
-    val document: String,
-    val taskIds: List<String>,
-    val phaseIds: List<String>,
-    val readyTaskIds: List<String>,
-    val blockedTaskIds: List<String>,
-    val activeTaskIds: List<String>,
-    val pendingTaskIds: List<String>,
-    val gates: List<CampaignSummaryGate>,
-)
-
-@Serializable
 data class SnapshotProject(
     val id: String,
     val slug: String,
@@ -208,7 +183,6 @@ data class Snapshot(
     val sessions: List<SessionSummary>,
     val events: List<ProgressEvent>,
     val warnings: List<String>,
-    val campaign: CampaignSummary? = null,
 )
 
 @Serializable
@@ -238,9 +212,7 @@ data class ModuleSearchResponse(
 data class OperationsPolicy(
     val mode: String,
     val label: String,
-    val agent_wip_limit: Int? = null,
     val helper_slots: Int = 0,
-    val central_threads: Int = 1,
 )
 
 @Serializable

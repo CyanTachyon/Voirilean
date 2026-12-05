@@ -188,7 +188,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 targetSha256 = targetSha,
                 createdBy = user.id,
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(created.projectId)
             finishCall(
                 HttpStatus.Created,
                 CardSummary(

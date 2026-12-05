@@ -200,9 +200,7 @@ class OperationsService(
             policy = OperationsPolicy(
                 mode = "cluster",
                 label = "Voirilean 动态算力集群",
-                agent_wip_limit = null,
                 helper_slots = totalSlots,
-                central_threads = 1,
             ),
             counts = mapOf(
                 "queued" to recentDiags.count { it.state == DiagnosticState.QUEUED },

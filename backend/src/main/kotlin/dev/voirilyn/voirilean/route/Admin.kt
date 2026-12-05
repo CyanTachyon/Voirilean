@@ -88,7 +88,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 )
             }
         }
-        snapshotService.notifyChanged()
+        snapshotService.notifyChanged(project.id)
         val updated = cards.findById(card.id)!!
         return CardDetail(
             id = updated.id,
@@ -350,7 +350,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             val spec = sourceStore.buildRuntimeSourceSpec(pid)
             runtimeProvisionManager.broadcastSpec(spec)
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
 
             val summary = snapshotService.listProjectSummaries().firstOrNull { it.id == pid }
                 ?: ProjectSummary(
@@ -435,7 +435,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             if (nextToolchain != existing.leanToolchain) {
                 runtimeProvisionManager.broadcastSpec(sourceStore.buildRuntimeSourceSpec(pid))
             }
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
             finishCall(HttpStatus.OK, snapshotService.listProjectSummaries().first { it.id == pid })
         }
 
@@ -451,7 +451,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 authorUserId = admin.id,
                 summary = "Update OVERVIEW.md",
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
             finishCall(HttpStatus.OK, mapOf("revisionId" to rev.id.value, "seq" to rev.seq.toString()))
         }
 
@@ -509,7 +509,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 authorUserId = admin.id,
                 summary = "Upload reference doc $docPath",
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
             finishCall(HttpStatus.Created, mapOf("path" to docPath, "revisionId" to rev.id.value))
         }
 
@@ -533,7 +533,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 authorUserId = admin.id,
                 summary = "Batch upload ${textMap.size} docs files",
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
             finishCall(
                 HttpStatus.Created,
                 mapOf(
@@ -599,7 +599,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 authorUserId = admin.id,
                 summary = "Upload ${uploaded.size} docs file(s)",
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
             finishCall(
                 HttpStatus.Created,
                 mapOf(
@@ -656,7 +656,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 authorUserId = admin.id,
                 summary = "Rename/move $fromNorm -> $toNorm",
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
             finishCall(HttpStatus.OK, mapOf("fromPath" to fromNorm, "toPath" to toNorm, "revisionId" to rev.id.value))
         }
 
@@ -688,7 +688,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 authorUserId = admin.id,
                 summary = "Delete docs (${toDelete.size} file(s)) under $norm",
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(pid)
             finishCall(HttpStatus.OK, mapOf("deletedCount" to toDelete.size.toString(), "revisionId" to rev.id.value))
         }
 
@@ -762,7 +762,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 targetSha256 = targetSha,
                 createdBy = admin.id,
             )
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(project.id)
             finishCall(
                 HttpStatus.Created,
                 CardDetail(
@@ -821,7 +821,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             }
             val updated = cards.updateCard(id, req, newTargetSha) ?: finishCall(HttpStatus.NotFound)
             cards.refreshBlockedToReady(updated.projectId)
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(updated.projectId)
             finishCall(HttpStatus.OK, AdminCardStateView(id = updated.id.value, status = updated.status.name))
         }
 
@@ -869,7 +869,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 }
                 else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
             }
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(project.id)
             finishCall(HttpStatus.OK, AdminCardStateView(id = card.id.value, status = (cards.findById(card.id)?.status ?: card.status).name))
         }
 
@@ -889,8 +889,9 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             if (sessions.findActiveByCard(id) != null) {
                 finishCall(HttpStatus.Conflict.subStatus("无法归档正在进行的任务卡"))
             }
+            val archCard = cards.findById(id)
             cards.updateStatus(id, CardStatus.ARCHIVED)
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(archCard?.projectId)
             finishCall(HttpStatus.OK, AdminCardStateView(id = id.value, status = CardStatus.ARCHIVED.name))
         }
 

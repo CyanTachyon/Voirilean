@@ -79,7 +79,7 @@ class SessionLifecycleService(
                         cards.updateStatus(card.id, CardStatus.READY)
                     }
                 }
-                snapshotService.notifyChanged()
+                snapshotService.notifyChanged(fresh.projectId)
             }
         }
     }
@@ -177,7 +177,7 @@ class SessionLifecycleService(
                 throw e
             }
             cards.updateStatus(card.id, CardStatus.ACTIVE)
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(projectId)
             Triple(project, Triple(sess, card, expiresAt), Unit)
         }
 

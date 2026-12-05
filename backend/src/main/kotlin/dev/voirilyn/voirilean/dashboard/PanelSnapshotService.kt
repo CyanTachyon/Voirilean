@@ -10,6 +10,12 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.datetime.Clock
+import java.util.concurrent.atomic.AtomicLong
+
+data class RevisionEvent(
+    val projectId: String?,
+    val revision: String,
+)
 
 class PanelSnapshotService(
     private val projects: Projects,
@@ -23,11 +29,15 @@ class PanelSnapshotService(
     private val sourceStore: SourceStore,
     private val indexer: LeanSourceIndexer,
 ) {
-    private val _revisions = MutableSharedFlow<String>(extraBufferCapacity = 32)
-    val revisionUpdates: SharedFlow<String> = _revisions.asSharedFlow()
+    private val revisionSeq = AtomicLong(0)
+    private val _revisions = MutableSharedFlow<RevisionEvent>(extraBufferCapacity = 64)
+    val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
 
-    fun notifyChanged() {
-        _revisions.tryEmit(Clock.System.now().toEpochMilliseconds().toString())
+    fun currentRevisionSeq(): String = revisionSeq.get().toString()
+
+    fun notifyChanged(projectId: ProjectId? = null) {
+        val rev = revisionSeq.incrementAndGet().toString()
+        _revisions.tryEmit(RevisionEvent(projectId = projectId?.value, revision = rev))
     }
 
     suspend fun listProjectSummaries(): List<ProjectSummary> {
@@ -133,7 +143,6 @@ class PanelSnapshotService(
             children = emptyList(),
             evidence = evidence,
             priority = card.priority,
-            campaign = null,
             targetPath = card.targetPath,
             targetSha256 = card.targetSha256,
             splitDepth = card.splitDepth,
@@ -232,7 +241,6 @@ class PanelSnapshotService(
                 sessions = emptyList(),
                 events = emptyList(),
                 warnings = listOf("当前平台尚无项目，请先创建项目"),
-                campaign = null,
             )
         }
 
@@ -382,7 +390,6 @@ class PanelSnapshotService(
             sessions = sessionSummaries,
             events = events,
             warnings = warnings,
-            campaign = null,
         )
     }
 

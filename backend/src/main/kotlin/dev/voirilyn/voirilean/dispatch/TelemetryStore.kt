@@ -16,6 +16,88 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 
 class TelemetryStore {
+    companion object {
+        @JvmStatic
+        fun downsampleHistory(points: List<MonitorPoint>, fromSec: Long, bucketSec: Long): List<MonitorPoint> {
+            val filtered = points.filter { it.t >= fromSec }.sortedBy { it.t }
+            if (filtered.isEmpty()) return emptyList()
+            val b = bucketSec.coerceAtLeast(1L)
+            return filtered
+                .groupBy { ((it.t - fromSec) / b) * b + fromSec }
+                .entries
+                .sortedBy { it.key }
+                .map { (_, pts) ->
+                    if (pts.size == 1) pts[0]
+                    else MonitorPoint(
+                        t = pts.sumOf { it.t } / pts.size,
+                        cpu = pts.mapNotNull { it.cpu }.takeIf { it.isNotEmpty() }?.average(),
+                        memory = pts.mapNotNull { it.memory }.takeIf { it.isNotEmpty() }?.average(),
+                        disk = pts.mapNotNull { it.disk }.takeIf { it.isNotEmpty() }?.average(),
+                        rx = pts.mapNotNull { it.rx }.takeIf { it.isNotEmpty() }?.average(),
+                        tx = pts.mapNotNull { it.tx }.takeIf { it.isNotEmpty() }?.average(),
+                    )
+                }
+        }
+
+        @JvmStatic
+        fun computeNetworkTotals(
+            points: List<MonitorPoint>,
+            spanSec: Long,
+            defaultStepSec: Long = 15L,
+        ): MonitorNetworkTotals? {
+            val netPts = points.filter { it.rx != null || it.tx != null }.sortedBy { it.t }
+            if (netPts.isEmpty()) return null
+            if (netPts.size == 1) {
+                val p = netPts[0]
+                val step = defaultStepSec.coerceAtLeast(1L).coerceAtMost(spanSec.coerceAtLeast(1L))
+                val rxBytes = ((p.rx ?: 0.0).coerceAtLeast(0.0) * step).toLong()
+                val txBytes = ((p.tx ?: 0.0).coerceAtLeast(0.0) * step).toLong()
+                return MonitorNetworkTotals(
+                    total_bytes = rxBytes + txBytes,
+                    rx_bytes = rxBytes,
+                    tx_bytes = txBytes,
+                    partial = step < (spanSec * 0.8).toLong(),
+                    estimated = true,
+                    period_seconds = spanSec,
+                    covered_seconds = step,
+                )
+            }
+            var rxAcc = 0.0
+            var txAcc = 0.0
+            var covered = 0L
+            var hasGap = false
+            val maxContinuousDt = (defaultStepSec * 8L).coerceAtLeast(120L)
+            for (i in 1 until netPts.size) {
+                val prev = netPts[i - 1]
+                val cur = netPts[i]
+                val rawDt = cur.t - prev.t
+                if (rawDt <= 0L) continue
+                val dt = if (rawDt > maxContinuousDt) {
+                    hasGap = true
+                    defaultStepSec
+                } else {
+                    rawDt
+                }
+                val rxRate = listOfNotNull(prev.rx, cur.rx).takeIf { it.isNotEmpty() }?.average()?.coerceAtLeast(0.0) ?: 0.0
+                val txRate = listOfNotNull(prev.tx, cur.tx).takeIf { it.isNotEmpty() }?.average()?.coerceAtLeast(0.0) ?: 0.0
+                rxAcc += rxRate * dt
+                txAcc += txRate * dt
+                covered += dt
+            }
+            val rxBytes = rxAcc.toLong()
+            val txBytes = txAcc.toLong()
+            return MonitorNetworkTotals(
+                total_bytes = rxBytes + txBytes,
+                rx_bytes = rxBytes,
+                tx_bytes = txBytes,
+                partial = hasGap || covered < (spanSec * 0.8).toLong(),
+                estimated = true,
+                period_seconds = spanSec,
+                covered_seconds = covered,
+            )
+        }
+    }
+
     private val centralId = "central"
     private val historyByNode = ConcurrentHashMap<String, ConcurrentLinkedDeque<MonitorPoint>>()
     private val latestCentral = ConcurrentHashMap<String, MonitorPoint>()
@@ -111,7 +193,8 @@ class TelemetryStore {
             val live = liveMap[builtinRec.id]
             val online = live != null
             val metrics = live?.lastMetrics
-            val hist = (historyByNode[builtinRec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val rawHist = (historyByNode[builtinRec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val hist = downsampleHistory(rawHist, fromSec, bucket)
             val memTotal = metrics?.memoryTotalBytes ?: builtinRec.memoryTotalBytes ?: rt.totalMemory()
             val memUsed = metrics?.memoryUsedBytes ?: (rt.totalMemory() - rt.freeMemory())
             val memPct = if (memTotal > 0) memUsed.toDouble() / memTotal.toDouble() * 100.0 else 0.0
@@ -149,11 +232,13 @@ class TelemetryStore {
                         disk_total = diskTotal,
                     ),
                     history = hist,
+                    network_totals = computeNetworkTotals(rawHist, span),
                 )
             )
         } else {
             val centralPoint = latestCentral[centralId]
-            val centralHistory = (historyByNode[centralId]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val rawCentralHist = (historyByNode[centralId]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val centralHistory = downsampleHistory(rawCentralHist, fromSec, bucket)
             nodesList.add(
                 MonitorNode(
                     id = "central",
@@ -181,6 +266,7 @@ class TelemetryStore {
                         disk_total = 0L,
                     ),
                     history = centralHistory,
+                    network_totals = computeNetworkTotals(rawCentralHist, span),
                 )
             )
         }
@@ -190,7 +276,8 @@ class TelemetryStore {
             val live = liveMap[rec.id]
             val online = live != null && (nowSec - live.lastHeartbeatAt.epochSeconds) <= jobConfig.workerHeartbeatTimeoutSeconds
             val metrics = live?.lastMetrics
-            val hist = (historyByNode[rec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val rawHist = (historyByNode[rec.id.value]?.toList() ?: emptyList()).filter { it.t >= fromSec }
+            val hist = downsampleHistory(rawHist, fromSec, bucket)
             val memPct = if (metrics != null && metrics.memoryTotalBytes > 0) {
                 metrics.memoryUsedBytes.toDouble() / metrics.memoryTotalBytes.toDouble() * 100.0
             } else null
@@ -224,6 +311,7 @@ class TelemetryStore {
                         disk_total = rec.diskTotalBytes ?: 0L,
                     ),
                     history = hist,
+                    network_totals = computeNetworkTotals(rawHist, span),
                 )
             )
         }

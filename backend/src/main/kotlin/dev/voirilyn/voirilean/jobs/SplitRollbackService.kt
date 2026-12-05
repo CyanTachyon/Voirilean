@@ -158,7 +158,7 @@ class SplitRollbackService(
             }
         }
 
-        snapshotService.notifyChanged()
+        snapshotService.notifyChanged(session.projectId)
         return GiveUpResponse(
             sessionId = session.id,
             projectId = session.projectId,
@@ -217,7 +217,7 @@ class SplitRollbackService(
             finishCall(HttpStatus.InvalidSessionState.subStatus("Split 状态为 ${split.status}，无法回退"))
         }
         val res = executeRollbackUnderLock(project, split, null, reason, workerRegistry)
-        snapshotService.notifyChanged()
+        snapshotService.notifyChanged(projectId)
         res
     }
 

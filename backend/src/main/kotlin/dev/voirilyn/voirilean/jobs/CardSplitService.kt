@@ -299,7 +299,7 @@ class CardSplitService(
             if (!passed) {
                 cardSplits.markFailed(spId, failureReason ?: "SPLIT_TYPECHECK failed")
                 payloadFile.delete()
-                snapshotService.notifyChanged()
+                snapshotService.notifyChanged(diag.projectId)
                 return true
             }
             if (!payloadFile.isFile) return true
@@ -375,7 +375,7 @@ class CardSplitService(
                 cards.updateAfterSplit(parentCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
                 cards.refreshBlockedToReady(project.id)
                 cardSplits.markApplied(spId)
-                snapshotService.notifyChanged()
+                snapshotService.notifyChanged(project.id)
                 logger.info("Applied split $spId on ${parentCard.code}: ${validated.children.map { it.code }}")
             }
             payloadFile.delete()
@@ -387,7 +387,7 @@ class CardSplitService(
         if (!termFile.isFile) return true
         if (!passed) {
             termFile.delete()
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(diag.projectId)
             return true
         }
         val payload = dataJson.decodeFromString<PendingTerminalPayload>(termFile.readText())
@@ -461,7 +461,7 @@ class CardSplitService(
             )
             projects.updateProject(project.id, terminalCardId = termCard.id)
             cards.refreshBlockedToReady(project.id)
-            snapshotService.notifyChanged()
+            snapshotService.notifyChanged(project.id)
             logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
         }
         termFile.delete()
