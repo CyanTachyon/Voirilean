@@ -71,6 +71,10 @@ class OperationsService(
             start = a.startedAt?.epochSeconds,
             end = a.finishedAt?.epochSeconds,
             node = a.workerNodeId?.let { nodes[it]?.nodeName },
+            nodeId = a.workerNodeId?.let { wid ->
+                val rec = nodes[wid]
+                if (rec?.isBuiltinCentral == true) "central" else wid.value
+            },
             slot = a.slotIndex,
             path = null,
             commit = a.publishedRevisionId?.value,
@@ -99,6 +103,10 @@ class OperationsService(
             start = d.startedAt?.epochSeconds,
             end = d.finishedAt?.epochSeconds,
             node = d.workerNodeId?.let { nodes[it]?.nodeName },
+            nodeId = d.workerNodeId?.let { wid ->
+                val rec = nodes[wid]
+                if (rec?.isBuiltinCentral == true) "central" else wid.value
+            },
             slot = d.slotIndex,
             path = d.targetPath,
             commit = null,

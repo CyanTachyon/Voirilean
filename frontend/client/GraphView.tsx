@@ -47,9 +47,6 @@ export interface GraphItem {
   group?: string;
   subtitle?: string;
   searchText?: string;
-  /** Membership in the current proof campaign, independent of task status. */
-  campaign?: boolean;
-  campaignLabel?: string;
 }
 
 export interface GraphLink {
@@ -97,6 +94,7 @@ const STATUS: Record<GraphStatus, { label: string; color: string }> = {
 };
 
 const FormalizationNode = memo(function FormalizationNode({ data }: NodeProps<DiagramNode>) {
+  const statusLabel = STATUS[data.status]?.label || data.status;
   const classes = [
     'formalization-node',
     `status-${data.status}`,
@@ -104,19 +102,18 @@ const FormalizationNode = memo(function FormalizationNode({ data }: NodeProps<Di
     data.match && 'is-match',
     data.focused && 'is-focused',
     data.related && 'is-related',
-    data.campaign && 'is-campaign',
   ].filter(Boolean).join(' ');
 
   return (
-    <div className={classes} title={`${data.id} · ${data.title}\n${STATUS[data.status].label}${data.subtitle ? ` · ${data.subtitle}` : ''}`}>
+    <div className={classes} title={`${data.id} · ${data.title}\n${statusLabel}${data.subtitle ? ` · ${data.subtitle}` : ''}`}>
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <div className="formalization-node-heading">
         <span className="formalization-node-led" aria-hidden="true" />
-        <span className="formalization-node-id">{data.id.replace(/^phase:/, '')}</span>
-        <span className="formalization-node-status">{STATUS[data.status].label}</span>
+        <span className="formalization-node-id">{data.id}</span>
+        <span className="formalization-node-status">{statusLabel}</span>
       </div>
       <div className="formalization-node-title">{data.title}</div>
-      <div className="formalization-node-subtitle">{data.campaign && <span className="formalization-campaign-badge">{data.campaignLabel || '攻坚'}</span>}<span>{data.subtitle || data.group || data.kind || '\u00a0'}</span></div>
+      <div className="formalization-node-subtitle"><span>{data.subtitle || data.group || data.kind || '\u00a0'}</span></div>
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
   );
@@ -283,7 +280,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
       selected: focused,
       draggable: false,
       connectable: false,
-      ariaLabel: `${item.id}，${item.title}，${STATUS[item.status].label}`,
+      ariaLabel: `${item.id}，${item.title}，${STATUS[item.status]?.label || item.status}`,
       data: {
         ...item,
         focused,
@@ -301,8 +298,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
       const target = byId.get(link.target)!;
       const highlighted = selectedExists && (link.source === selectedId || link.target === selectedId);
       const completed = source.data.status === 'completed' && target.data.status === 'completed';
-      const campaign = source.data.campaign && target.data.campaign;
-      const color = highlighted ? '#9cddd2' : campaign ? '#c9a966' : completed ? '#4ca980' : '#526b80';
+      const color = highlighted ? '#9cddd2' : completed ? '#4ca980' : '#526b80';
       const dimmed = source.data.dimmed || target.data.dimmed;
       return {
         id: `dependency:${link.source}:${link.target}:${index}`,
@@ -312,7 +308,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         selectable: false,
         animated: highlighted && (source.data.status === 'active' || target.data.status === 'active'),
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 15, height: 15 },
-        style: { stroke: color, strokeWidth: highlighted ? 2 : campaign ? 1.65 : 1.35, opacity: dimmed ? 0.13 : highlighted ? 0.95 : campaign ? 0.78 : 0.62 },
+        style: { stroke: color, strokeWidth: highlighted ? 2 : 1.35, opacity: dimmed ? 0.13 : highlighted ? 0.95 : 0.62 },
         data: { kind: link.kind },
       };
     });

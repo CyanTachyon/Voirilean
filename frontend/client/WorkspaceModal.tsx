@@ -46,6 +46,7 @@ export function WorkspaceModal({ open, user, onClose, onUserUpdated }: Workspace
 
   useEffect(() => {
     if (!open || !user) return;
+    setError("");
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
@@ -67,6 +68,9 @@ export function WorkspaceModal({ open, user, onClose, onUserUpdated }: Workspace
   };
 
   const resetUuid = async () => {
+    if (!window.confirm("确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与 Worker 节点都需要更换新 UUID。")) {
+      return;
+    }
     setBusy(true);
     setError("");
     try {

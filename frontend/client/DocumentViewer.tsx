@@ -123,7 +123,9 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
     event.preventDefault();
     if (href.startsWith("#")) {
       const id = href.slice(1);
-      contentRef.current?.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      if (id.length > 0) {
+        contentRef.current?.querySelector(`#${CSS.escape(id)}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
       return;
     }
     const local = resolveDocumentLink(href, document?.path ?? path);
@@ -138,8 +140,10 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
       <button type="button" className="icon-button" onClick={onClose} aria-label="关闭文档">×</button>
     </header>
     <div className="doc-tabs" role="tablist" aria-label="阅读模式">
-      <button type="button" role="tab" aria-selected={mode === "preview"} onClick={() => setMode("preview")}>{document?.kind === "lean" ? "Lean 声明" : "阅读预览"}</button>
-      <button type="button" role="tab" aria-selected={mode === "source"} onClick={() => setMode("source")}>原文</button>
+      {rendered != null && (
+        <button type="button" role="tab" aria-selected={mode === "preview"} onClick={() => setMode("preview")}>阅读预览</button>
+      )}
+      <button type="button" role="tab" aria-selected={rendered == null || mode === "source"} onClick={() => setMode("source")}>原文</button>
       <div className="doc-actions">
         <button type="button" onClick={() => setRefresh((value) => value + 1)} aria-label="重新读取文档">刷新</button>
         <button type="button" onClick={() => void copy()} disabled={!document}>{copied ? "已复制" : "复制"}</button>
@@ -154,6 +158,6 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
     <div className={`doc-content${sourceVisible ? " doc-source-content" : ""}`} ref={contentRef} onClick={followLink}>
       {document && (sourceVisible ? <pre className="lean-source" aria-label={`${document.kind} 原文`}><code>{document.content.split("\n").map((text, index) => <span key={index} data-source-line={index + 1} className={`source-line${index + 1 === targetLine ? " source-highlight" : ""}`}><span className="line-number" aria-hidden="true">{index + 1}</span><span className="line-text">{text || " "}</span>{"\n"}</span>)}</code></pre> : <div className="rendered-document" dangerouslySetInnerHTML={{ __html: rendered!.html }} />)}
     </div>
-    {document && <footer className="doc-footer"><span>{document.totalLines} 行{rendered && !sourceVisible ? ` · ${rendered.mathCount} 个公式` : ""}</span><span>每 5 秒同步已集成原文</span></footer>}
+    {document && <footer className="doc-footer"><span>{document.totalLines} 行{rendered && !sourceVisible ? ` · ${rendered.mathCount} 个公式` : ""}</span><span>只读主线原文</span></footer>}
   </section>;
 }

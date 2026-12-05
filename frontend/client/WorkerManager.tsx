@@ -23,8 +23,9 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [slotDrafts, setSlotDrafts] = useState<Record<string, string>>({});
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     if (!user) return;
     setLoading(true);
     setError("");
@@ -32,17 +33,22 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
       const qs = new URLSearchParams();
       if (scopeAll) qs.set("scope", "all");
       if (selectedProjectId) qs.set("projectId", selectedProjectId);
-      const data = await apiFetch<WorkerNodeView[]>(`/api/workers?${qs}`);
+      const data = await apiFetch<WorkerNodeView[]>(`/api/workers?${qs}`, { signal });
+      if (signal?.aborted) return;
       setWorkers(data);
+      setSlotDrafts(Object.fromEntries(data.map(w => [w.id, String(w.configuredSlots)])));
     } catch (err) {
+      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [user, scopeAll, selectedProjectId]);
 
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   if (!user) {
@@ -58,15 +64,30 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
     setBusyId(worker.id);
     setError("");
     try {
-      const updated = await apiFetch<WorkerNodeView>(`/api/workers/${encodeURIComponent(worker.id)}/slots`, {
+      const qs = selectedProjectId ? `?projectId=${encodeURIComponent(selectedProjectId)}` : "";
+      const updated = await apiFetch<WorkerNodeView>(`/api/workers/${encodeURIComponent(worker.id)}/slots${qs}`, {
         method: "PATCH",
         body: JSON.stringify({ configuredSlots: nextSlots }),
       });
       setWorkers(prev => prev.map(w => (w.id === updated.id ? updated : w)));
+      setSlotDrafts(prev => ({ ...prev, [updated.id]: String(updated.configuredSlots) }));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      setSlotDrafts(prev => ({ ...prev, [worker.id]: String(worker.configuredSlots) }));
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const commitSlotDraft = (worker: WorkerNodeView) => {
+    const raw = (slotDrafts[worker.id] ?? String(worker.configuredSlots)).trim();
+    const val = Number(raw);
+    if (!raw || !Number.isInteger(val) || val < 1 || val > worker.hardwareMaxSlots) {
+      setSlotDrafts(prev => ({ ...prev, [worker.id]: String(worker.configuredSlots) }));
+      return;
+    }
+    if (val !== worker.configuredSlots) {
+      void updateSlots(worker, val);
     }
   };
 
@@ -77,7 +98,8 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
     setBusyId(worker.id);
     setError("");
     try {
-      const updated = await apiFetch<WorkerNodeView>(`/api/workers/${encodeURIComponent(worker.id)}/roles`, {
+      const qs = selectedProjectId ? `?projectId=${encodeURIComponent(selectedProjectId)}` : "";
+      const updated = await apiFetch<WorkerNodeView>(`/api/workers/${encodeURIComponent(worker.id)}/roles${qs}`, {
         method: "PATCH",
         body: JSON.stringify(patch),
       });
@@ -220,12 +242,13 @@ export function WorkerManager({ user, projects = [] }: { user: UserProfile | nul
                     type="number"
                     min={1}
                     max={w.hardwareMaxSlots}
-                    value={w.configuredSlots}
+                    value={slotDrafts[w.id] ?? String(w.configuredSlots)}
                     disabled={!w.canEditSlots || busyId === w.id}
-                    onChange={e => {
-                      const val = Number(e.target.value);
-                      if (Number.isInteger(val) && val >= 1 && val <= w.hardwareMaxSlots) {
-                        void updateSlots(w, val);
+                    onChange={e => setSlotDrafts(prev => ({ ...prev, [w.id]: e.target.value }))}
+                    onBlur={() => commitSlotDraft(w)}
+                    onKeyDown={e => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
                       }
                     }}
                   />

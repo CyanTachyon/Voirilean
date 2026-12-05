@@ -147,8 +147,8 @@ function RequestRows({
   return (
     <div className="request-list">
       {rows.map(row => {
-        const detail = formal ? value?.sessions.find(s => s.finish_job === row.id && s.finish_state === row.state) : undefined;
-        const diag = formal ? undefined : value?.jobs.find(j => j.id === row.id && j.state === row.state);
+        const detail = formal ? value?.sessions.find(s => s.finish_job === row.id) : undefined;
+        const diag = formal ? undefined : value?.jobs.find(j => j.id === row.id);
         const position = positions?.get(row.id);
         const state = position ? "排队 " + position : states[row.state] || row.state;
         const label = row.state === "running" && detail ? detail.phase_label : state;
@@ -193,7 +193,7 @@ function RequestRows({
                 {row.source && <p>冻结源码 <code>{row.source}</code></p>}
                 {row.exit != null && <p>退出码 {row.exit}</p>}
                 {row.node && (
-                  <a href={"/?view=servers&server=" + encodeURIComponent(row.node) + "&job=" + row.id}>
+                  <a href={"/?view=servers&server=" + encodeURIComponent(row.nodeId || row.node) + "&job=" + encodeURIComponent(row.id)}>
                     {row.node}{row.slot != null ? " · 槽 " + row.slot : ""} ↗
                   </a>
                 )}

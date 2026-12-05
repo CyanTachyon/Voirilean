@@ -32,7 +32,7 @@ export interface DeclarationLink {
 
 function validDeclarationTarget(link: DeclarationLink): boolean {
   return typeof link.name === "string" && Boolean(link.name) && !/\s/.test(link.name)
-    && typeof link.path === "string" && /^(DeformationQuantization(?:Test)?\/|DeformationQuantization(?:Test)?\.lean$)/.test(link.path)
+    && typeof link.path === "string" && /^(?:src|test)\/.*\.lean$/.test(link.path)
     && link.path.endsWith(".lean") && !/[\\:#?\u0000-\u0020\u007f]/.test(link.path)
     && link.path.split("/").every((segment) => /^[\p{L}\p{N}_.-]+$/u.test(segment) && segment !== "." && segment !== "..")
     && Number.isSafeInteger(link.line) && link.line > 0;

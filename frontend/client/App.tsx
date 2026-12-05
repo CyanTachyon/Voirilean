@@ -68,38 +68,49 @@ const displayId = (id: string) => id.replace(/^phase:/, "");
 const shortPath = (path: string) => path.split("/").at(-1) || path;
 function formatTime(value?: string) { return value ? new Date(value).toLocaleTimeString("zh-CN", { hour12: false }) : "—"; }
 
-export function useSnapshot(enabled = true, projectId?: string) {
+export function useSnapshot(enabled = true, projectId?: string, authVersion = 0) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [connection, setConnection] = useState<"connecting" | "live" | "offline">("connecting");
   const [error, setError] = useState("");
   const etag = useRef<string | undefined>(undefined);
   const currentRevision = useRef<string | undefined>(undefined);
   const lastSseRev = useRef<string | undefined>(undefined);
-  const pending = useRef(false);
+  const activeAbort = useRef<AbortController | null>(null);
+  const reqSeq = useRef(0);
   const connected = useRef(false);
   const retry = useRef(true);
   const again = useRef(false);
-  const refresh = useCallback(async (): Promise<void> => {
-    if (pending.current) { again.current = true; return; }
+  const pending = useRef(false);
+  const refresh = useCallback(async (force = false): Promise<void> => {
+    if (pending.current && !force) { again.current = true; return; }
+    if (force) activeAbort.current?.abort();
+    const controller = new AbortController();
+    activeAbort.current = controller;
+    const seq = ++reqSeq.current;
     pending.current = true;
     try {
       const qs = new URLSearchParams({ view: "overview" });
       if (projectId) qs.set("projectId", projectId);
       const res = await apiFetchWithHeaders<Snapshot>(`/api/snapshot?${qs}`, {
         cache: "no-store",
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
         headers: etag.current ? { "If-None-Match": etag.current } : {},
       });
+      if (controller.signal.aborted || seq !== reqSeq.current) return;
       if (res.status === 304) { retry.current = false; setError(""); return; }
       const data = res.data!;
       etag.current = res.headers.get("ETag") || '"' + data.fingerprint + '"';
       currentRevision.current = data.fingerprint;
       retry.current = false; setSnapshot(data); setError("");
-    } catch (cause) { retry.current = true; setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally {
-      pending.current = false;
-      if (again.current) {
-        again.current = false; void refresh();
+    } catch (cause) {
+      if (controller.signal.aborted || seq !== reqSeq.current) return;
+      retry.current = true; setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (seq === reqSeq.current) {
+        pending.current = false;
+        if (again.current) {
+          again.current = false; void refresh();
+        }
       }
     }
   }, [projectId]);
@@ -108,11 +119,14 @@ export function useSnapshot(enabled = true, projectId?: string) {
     etag.current = undefined;
     currentRevision.current = undefined;
     lastSseRev.current = undefined;
-  }, [projectId]);
+    activeAbort.current?.abort();
+    pending.current = false;
+    again.current = false;
+  }, [projectId, authVersion]);
 
   useEffect(() => {
     if (!enabled) return;
-    if (!pending.current) void refresh();
+    void refresh(true);
     const ssePath = projectId ? `/api/events?updates=revision&projectId=${encodeURIComponent(projectId)}` : "/api/events?updates=revision";
     const source = new EventSource(sseEventsUrl(ssePath));
     source.onopen = () => { connected.current = true; setConnection("live"); };
@@ -133,16 +147,21 @@ export function useSnapshot(enabled = true, projectId?: string) {
     });
     source.addEventListener("snapshot", (event) => { try { setSnapshot(JSON.parse((event as MessageEvent).data)); setError(""); setConnection("live"); } catch {} });
     source.onerror = () => { connected.current = false; setConnection("offline"); };
-    const timer = setInterval(() => { if (!connected.current || retry.current) refresh(); }, 15000);
-    return () => { clearInterval(timer); source.close(); };
-  }, [refresh, enabled, projectId]);
+    const timer = setInterval(() => { if (!connected.current || retry.current) void refresh(); }, 15000);
+    return () => {
+      clearInterval(timer);
+      source.close();
+      connected.current = false;
+      activeAbort.current?.abort();
+    };
+  }, [refresh, enabled, projectId, authVersion]);
   return { snapshot, connection, error, refresh };
 }
 
 function useDetails(snapshot: Snapshot | null, selected?: ProgressNode | LeanModule) {
   const cache = useRef(new Map<string, LeanModule>());
   const [loaded, setLoaded] = useState<LeanModule[]>([]);
-  const [fullNode, setFullNode] = useState<{ revision: string; node: ProgressNode }>();
+  const [fullNode, setFullNode] = useState<{ projectId: string; revision: string; node: ProgressNode }>();
   const [error, setError] = useState("");
   const projectId = snapshot?.project.id || "";
   const task = selected && !("declarations" in selected) ? selected : undefined;
@@ -160,10 +179,10 @@ function useDetails(snapshot: Snapshot | null, selected?: ProgressNode | LeanMod
           if (projectId) qs.set("projectId", projectId);
           const value = await apiFetch<{ revision: string; node: ProgressNode }>(`/api/task?${qs}`, { signal: controller.signal });
           if (value.node?.id !== task.id) throw new Error("项目正在更新，稍后重新选择节点");
-          if (!controller.signal.aborted) setFullNode(value);
+          if (!controller.signal.aborted) setFullNode({ projectId, revision: snapshot.fingerprint, node: value.node });
         };
         const modules = await Promise.all(targets.map(async module => {
-          const cacheKey = module.id + ":" + (module.sourceFingerprint || snapshot?.fingerprint);
+          const cacheKey = projectId + ":" + module.id + ":" + (module.sourceFingerprint || snapshot?.fingerprint);
           const cached = cache.current.get(cacheKey);
           if (cached) return cached;
           if (!module.declarationIndex) return module;
@@ -187,7 +206,10 @@ function useDetails(snapshot: Snapshot | null, selected?: ProgressNode | LeanMod
     const cached = loaded.find(value => value.id === module.id && (!module.sourceFingerprint || value.sourceFingerprint === module.sourceFingerprint));
     return cached ? { ...module, declarations: cached.declarations } : module;
   });
-  return { modules, node: fullNode && task && fullNode.node.id === task.id ? fullNode.node : task, error,
+  const matchedFullNode = fullNode && task && fullNode.projectId === projectId && fullNode.revision === snapshot?.fingerprint && fullNode.node.id === task.id
+    ? fullNode.node
+    : task;
+  return { modules, node: matchedFullNode, error,
     loading: !error && targets.some(module => module.declarationIndex && !modules.find(value => value.id === module.id)?.declarations.length && (module.declarationCount || 0) > 0) };
 }
 
@@ -196,7 +218,47 @@ function FileLink({ path, label, onOpen, line }: { path: string; label?: string;
   return <button className="file-link" onClick={() => onOpen({ path, line })}><FileText size={15} /><span>{label || shortPath(path)}</span><ArrowUpRight size={14} /></button>;
 }
 
-function NodeDetails({ node, modules, sessions, onOpen, onSelect }: { node: ProgressNode; modules: LeanModule[]; sessions: SessionSummary[]; onOpen: (doc: DocumentTarget) => void; onSelect: (id: string) => void }) {
+function NodeDetails({
+  node,
+  modules,
+  sessions,
+  projectId,
+  user,
+  onOpen,
+  onSelect,
+  onApproved,
+}: {
+  node: ProgressNode;
+  modules: LeanModule[];
+  sessions: SessionSummary[];
+  projectId?: string;
+  user: UserProfile | null;
+  onOpen: (doc: DocumentTarget) => void;
+  onSelect: (id: string) => void;
+  onApproved?: () => void;
+}) {
+  const [approving, setApproving] = useState(false);
+  const [approveReason, setApproveReason] = useState("");
+  const [approveMsg, setApproveMsg] = useState("");
+  const canApprove = node.status === "pending_approval" && !!projectId && (user?.permission === "ADMIN" || user?.canApproveTerminal);
+  const submitApproval = async (approved: boolean) => {
+    if (!projectId) return;
+    setApproving(true);
+    setApproveMsg("");
+    try {
+      await apiFetch(`/api/cards/${encodeURIComponent(node.id)}/approve?projectId=${encodeURIComponent(projectId)}`, {
+        method: "POST",
+        body: JSON.stringify({ approved, reason: approveReason.trim() || undefined }),
+      });
+      setApproveReason("");
+      setApproveMsg(approved ? "已批准锁定 TERMINAL 卡片。" : "已驳回并退回 GENESIS。");
+      onApproved?.();
+    } catch (err) {
+      setApproveMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setApproving(false);
+    }
+  };
   const nodeModules = modules.filter(module => node.modules.includes(module.id) || module.taskIds.includes(node.id));
   const declarations = nodeModules.flatMap(module => module.declarations.map(declaration => ({ ...declaration, path: module.path })));
   return <div className="detail-body">
@@ -210,6 +272,23 @@ function NodeDetails({ node, modules, sessions, onOpen, onSelect }: { node: Prog
       {node.cardKind && <span className="campaign-tag">{node.cardKind} · depth {node.splitDepth ?? 0}</span>}
       {(node.invalidStatementStreak ?? 0) > 0 && <span className="campaign-tag">INVALID 计数 {node.invalidStatementStreak}</span>}
     </div>
+    {canApprove && (
+      <section className="vl-card-box" style={{ margin: "8px 0", padding: "10px 12px" }}>
+        <h3 style={{ marginTop: 0 }}>TERMINAL 人工审批</h3>
+        <input
+          type="text"
+          value={approveReason}
+          onChange={e => setApproveReason(e.target.value)}
+          placeholder="审批意见或退回原因（可选）"
+          style={{ width: "100%", marginBottom: 8 }}
+        />
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" className="vl-btn primary" disabled={approving} onClick={() => void submitApproval(true)}>批准并锁定目标</button>
+          <button type="button" className="vl-btn danger" disabled={approving} onClick={() => void submitApproval(false)}>驳回并退回 GENESIS</button>
+        </div>
+        {approveMsg && <p className="muted small" style={{ marginTop: 6 }}>{approveMsg}</p>}
+      </section>
+    )}
     <div className="detail-scope"><ShieldCheck size={17} /><div className="detail-scope-content"><p>{node.scope ? node.scope.slice(0, 420) + (node.scope.length > 420 ? "…" : "") : "具体数学目标与假设以锁定 Targets 与 Lean 声明为准。"}</p>{node.scope.length > 420 && <details><summary>展开完整目标与假设</summary><p>{node.scope}</p></details>}</div></div>
     {node.kind === "task" && <TaskHolders task={node.id} sessions={sessions} />}
     {node.dependsOn.length > 0 && <section><h3>前置依赖 <span>{node.dependsOn.length}</span></h3><div className="dependency-chips">{node.dependsOn.map(id => <button key={id} onClick={() => onSelect(id)}>{displayId(id)}<ChevronRight size={12} /></button>)}</div></section>}
@@ -250,6 +329,7 @@ function ModuleDetails({ module, onOpen, onSelect }: { module: LeanModule; onOpe
 export default function App() {
   const [page, setPage] = useState<Page>(currentPage);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authVersion, setAuthVersion] = useState(0);
   const [authOpen, setAuthOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
 
@@ -284,6 +364,15 @@ export default function App() {
     void loadProjects();
   }, [loadUser, loadProjects]);
 
+  useEffect(() => {
+    const onAuthExpired = () => {
+      setUser(null);
+      setAuthVersion(v => v + 1);
+    };
+    window.addEventListener("voirilean:auth-expired", onAuthExpired);
+    return () => window.removeEventListener("voirilean:auth-expired", onAuthExpired);
+  }, []);
+
   useLayoutEffect(() => {
     if (page !== "operations") return;
     const root = window.document.documentElement;
@@ -292,7 +381,7 @@ export default function App() {
   }, [page]);
 
   const needsProject = page === "project";
-  const { snapshot, connection, error, refresh } = useSnapshot(needsProject, selectedProjectId || undefined);
+  const { snapshot, connection, error, refresh } = useSnapshot(needsProject, selectedProjectId || undefined, authVersion);
   const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
   const refreshPage = () => {
     if (page === "people") setLeaderboardRefresh(n => n + 1);
@@ -339,7 +428,7 @@ export default function App() {
 
   const tasks = scope.tasks;
   const active = scope.held;
-  const families = Array.from(new Set(tasks.map(item => displayId(item.id)[0]))).sort();
+  const families = Array.from(new Set(tasks.map(item => item.group || "G"))).sort();
 
   const graph = useMemo(() => {
     if (!snapshot || page !== "project") return { nodes: [] as GraphItem[], edges: [] as GraphLink[] };
@@ -348,21 +437,31 @@ export default function App() {
       const nodes = scope.modules.map(item => {
         const owners = item.taskIds.map(id => byTask.get(id)).filter((owner): owner is ProgressNode => !!owner);
         const status = owners.some(owner => owner.status === "partial") ? "partial" : owners.some(owner => owner.status === "completed") ? "completed" : owners.find(owner => ["error", "active", "design", "ready"].includes(owner.status))?.status || "planned";
+        const leanName = item.id.replace(/^(?:src|test)\./, "");
         return {
           id: item.id,
-          title: item.id,
+          title: leanName,
           status: status as GraphItem["status"],
           searchText: (item.declarationIndex || item.declarations).map(d => d.name + ("signature" in d ? " " + d.signature : "")).join(" ") + (moduleMatches.includes(item.id) ? " " + query : ""),
           kind: "module",
-          group: item.id.split(".")[0],
+          group: leanName.split(".")[0],
           subtitle: `${item.declarationCount ?? item.declarations.length} 个声明`,
         };
       });
-      const ids = new Set(nodes.map(item => item.id));
-      const edges = snapshot.modules.flatMap(item => item.imports.map(dep => ({ source: dep, target: item.id, kind: "dependency" }))).filter(edge => ids.has(edge.source) && ids.has(edge.target));
+      const byImportName = new Map<string, string>();
+      for (const n of nodes) {
+        byImportName.set(n.id, n.id);
+        byImportName.set(n.id.replace(/^(?:src|test)\./, ""), n.id);
+      }
+      const edges = scope.modules.flatMap(item =>
+        item.imports
+          .map(dep => byImportName.get(dep))
+          .filter((srcId): srcId is string => !!srcId && srcId !== item.id)
+          .map(srcId => ({ source: srcId, target: item.id, kind: "dependency" }))
+      );
       return { nodes, edges };
     }
-    const items = tasks.filter(item => group === "all" || displayId(item.id).startsWith(group));
+    const items = tasks.filter(item => group === "all" || (item.group || "G") === group);
     const ids = new Set(items.map(item => item.id));
     return {
       nodes: items.map(item => ({
@@ -390,7 +489,15 @@ export default function App() {
     history.pushState(null, "", pageURL(next)); resetPage(next);
   }, [resetPage]);
   useEffect(() => {
-    const back = () => resetPage(currentPage());
+    const back = () => {
+      const nextPage = currentPage();
+      resetPage(nextPage);
+      if (nextPage === "project") {
+        const parsed = parseInitialLocation();
+        if (parsed.projectId) setSelectedProjectId(parsed.projectId);
+        if (parsed.task) setSelection(parsed.task);
+      }
+    };
     window.addEventListener("popstate", back); return () => window.removeEventListener("popstate", back);
   }, [resetPage]);
 
@@ -429,7 +536,7 @@ export default function App() {
         {user ? (<>
           <button type="button" className="topbar-btn" onClick={() => setWorkspaceOpen(true)}><Download size={14} /><span>工作区</span></button>
           <button type="button" className="topbar-btn" onClick={() => setAuthOpen(true)}><UserIcon size={14} /><span>{user.username} ({user.permission})</span></button>
-          <button type="button" className="icon-button" title="退出登录" aria-label="退出登录" onClick={() => { setToken(null); setUser(null); }}><LogOut size={15} /></button>
+          <button type="button" className="icon-button" title="退出登录" aria-label="退出登录" onClick={() => { setToken(null); setUser(null); setAuthVersion(v => v + 1); }}><LogOut size={15} /></button>
         </>) : (<button type="button" className="topbar-btn primary" onClick={() => setAuthOpen(true)}><LogIn size={14} /><span>登录 / 注册</span></button>)}
       </div>
     </header>
@@ -488,6 +595,9 @@ export default function App() {
                     setSelectedProjectId(nextId);
                     setSelection(undefined);
                     setDocument(undefined);
+                    setGroup("all");
+                    setStatusFilter("all");
+                    setQuery("");
                   }}
                 />
               </div>
@@ -532,7 +642,7 @@ export default function App() {
             <div><span className="metric-icon declarations"><Code2 size={17} /></span><strong>{snapshot ? scope.declarations : "—"}</strong><span>源码声明</span></div>
             <div><span className="metric-icon modules"><GitBranch size={17} /></span><strong>{snapshot ? scope.modules.length : "—"}</strong><span>Lean 模块</span></div>
           </div>
-          {error && <div className="notice error-notice">{error} <button onClick={refresh}>重试</button></div>}
+          {error && <div className="notice error-notice">{error} <button type="button" onClick={() => void refresh(true)}>重试</button></div>}
           <section className="graph-section">
             <div className="graph-controls">
               <div className="graph-control-field">
@@ -548,19 +658,21 @@ export default function App() {
                   onChange={v => changeMode(v as Mode)}
                 />
               </div>
-              <div className="graph-control-field">
-                <span>分组</span>
-                <VlSelect
-                  size="sm"
-                  ariaLabel="分组筛选"
-                  value={group}
-                  options={[
-                    { value: "all", label: "全部卡片" },
-                    ...families.map(letter => ({ value: letter, label: groupNames[letter] || `分组 ${letter}` })),
-                  ]}
-                  onChange={setGroup}
-                />
-              </div>
+              {mode === "tasks" && (
+                <div className="graph-control-field">
+                  <span>分组</span>
+                  <VlSelect
+                    size="sm"
+                    ariaLabel="分组筛选"
+                    value={group}
+                    options={[
+                      { value: "all", label: "全部卡片" },
+                      ...families.map(letter => ({ value: letter, label: groupNames[letter] || `分组 ${letter}` })),
+                    ]}
+                    onChange={setGroup}
+                  />
+                </div>
+              )}
             </div>
             <div className="graph-toolbar">
               <div className="graph-title"><Network size={17} /><strong>{mode === "tasks" ? "任务依赖 DAG" : "模块依赖图"}</strong><span>{graph.nodes.length} 节点</span></div>
@@ -609,7 +721,7 @@ export default function App() {
               </Suspense>
             </ViewBoundary>
           ) : node ? (
-            <NodeDetails node={details.node || node} modules={details.modules} sessions={snapshot?.sessions || []} onOpen={openDoc} onSelect={selectNode} />
+            <NodeDetails node={details.node || node} modules={details.modules} sessions={snapshot?.sessions || []} projectId={snapshot?.project.id || selectedProjectId || undefined} user={user} onOpen={openDoc} onSelect={selectNode} onApproved={() => void refresh(true)} />
           ) : module ? (
             <ModuleDetails module={details.modules.find(item => item.id === module.id) || module} onOpen={openDoc} onSelect={selectNode} />
           ) : null}
@@ -617,7 +729,7 @@ export default function App() {
       )}
     </div>
   </div>
-  <AuthModal open={authOpen} user={user} onClose={() => setAuthOpen(false)} onSuccess={() => { void loadUser(); void refresh(); }} />
+  <AuthModal open={authOpen} user={user} onClose={() => setAuthOpen(false)} onSuccess={() => { setAuthVersion(v => v + 1); void loadUser(); void refresh(true); }} />
   <WorkspaceModal open={workspaceOpen} user={user} onClose={() => setWorkspaceOpen(false)} onUserUpdated={() => void loadUser()} />
   </>;
 }

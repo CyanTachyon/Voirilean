@@ -1,7 +1,7 @@
 /** Coordinates are derived presentation data; progress and task authority stay in the snapshot. */
 export const GEOMETRY = { width: 202, height: 88, rankdir: 'LR', ranksep: 76, nodesep: 26, marginx: 24, marginy: 24 } as const;
 export const LAYOUT_VERSION = 'dagre-3.1.1-worker-1';
-const STORAGE_KEY = 'dq.graph-layout.v1';
+const STORAGE_KEY = 'voirilean.graph-layout.v1';
 const MAX_ENTRIES = 6;
 const MAX_CHARACTERS = 1_000_000;
 export type Point = { x: number; y: number };

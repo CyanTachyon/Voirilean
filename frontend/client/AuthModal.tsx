@@ -24,7 +24,14 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPassword("");
+      setOldPassword("");
+      setNewPassword("");
+      setInviteCode("");
+      if (!user) setUsername("");
+      return;
+    }
     setError("");
     setNotice("");
     if (user) {
@@ -60,6 +67,7 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
           body: JSON.stringify({ username, password }),
         });
         setToken(res.token);
+        setPassword("");
         onSuccess();
         onClose();
       } else if (tab === "register") {
@@ -74,6 +82,8 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
           }),
         });
         setToken(res.token);
+        setPassword("");
+        setInviteCode("");
         onSuccess();
         onClose();
       } else {

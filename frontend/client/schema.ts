@@ -125,6 +125,7 @@ export interface OpsQueueRow {
   start: number | null;
   end: number | null;
   node: string | null;
+  nodeId?: string | null;
   slot: number | null;
   path: string | null;
   commit: string | null;

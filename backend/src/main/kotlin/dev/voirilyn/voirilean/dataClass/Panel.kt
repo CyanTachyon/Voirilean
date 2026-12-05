@@ -446,6 +446,7 @@ data class QueueRow(
     val start: Long? = null,
     val end: Long? = null,
     val node: String? = null,
+    val nodeId: String? = null,
     val slot: Int? = null,
     val path: String? = null,
     val commit: String? = null,

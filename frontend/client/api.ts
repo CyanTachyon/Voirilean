@@ -234,8 +234,11 @@ export async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<
     // plain text fallback
   }
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 && parsed?.subStatus !== 1003) {
       setToken(null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
+      }
     }
     throw new ApiError(parsed?.message || `HTTP ${response.status}`, response.status, parsed?.subStatus || 0, parsed?.data);
   }
@@ -258,10 +261,24 @@ export async function apiFetchWithHeaders<T>(
   if (response.status === 304) {
     return { status: 304, headers: response.headers };
   }
-  const parsed = (await response.json()) as ApiResponse<T>;
+  const text = await response.text();
+  let parsed: ApiResponse<T> | undefined;
+  try {
+    parsed = text ? (JSON.parse(text) as ApiResponse<T>) : undefined;
+  } catch {
+    // plain text / HTML proxy fallback
+  }
   if (!response.ok) {
-    if (response.status === 401) setToken(null);
+    if (response.status === 401 && parsed?.subStatus !== 1003) {
+      setToken(null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
+      }
+    }
     throw new ApiError(parsed?.message || `HTTP ${response.status}`, response.status, parsed?.subStatus || 0);
+  }
+  if (!parsed) {
+    throw new ApiError("服务器返回了无效响应", response.status);
   }
   return { status: response.status, headers: response.headers, data: parsed.data };
 }
@@ -286,7 +303,12 @@ export async function apiUploadMultipart<T>(url: string, formData: FormData): Pr
     // ignore non-json
   }
   if (!response.ok) {
-    if (response.status === 401) setToken(null);
+    if (response.status === 401 && parsed?.subStatus !== 1003) {
+      setToken(null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
+      }
+    }
     throw new ApiError(parsed?.message || `HTTP ${response.status}`, response.status, parsed?.subStatus || 0, parsed?.data);
   }
   if (parsed && typeof parsed === "object" && "data" in parsed && "code" in parsed) {
@@ -301,7 +323,12 @@ export async function apiFetchRaw(url: string): Promise<Response> {
   if (token) headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(url, { headers });
   if (!response.ok) {
-    if (response.status === 401) setToken(null);
+    if (response.status === 401) {
+      setToken(null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
+      }
+    }
     throw new ApiError(`HTTP ${response.status}`, response.status);
   }
   return response;
@@ -314,7 +341,25 @@ export async function downloadWorkspaceZip(username: string): Promise<void> {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!response.ok) {
-    throw new Error(`下载失败 (HTTP ${response.status})`);
+    let msg = `下载失败 (HTTP ${response.status})`;
+    try {
+      const parsed = (await response.json()) as ApiResponse<unknown>;
+      if (parsed?.message) msg = parsed.message;
+      if (response.status === 401 && parsed?.subStatus !== 1003) {
+        setToken(null);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
+        }
+      }
+    } catch {
+      if (response.status === 401) {
+        setToken(null);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
+        }
+      }
+    }
+    throw new Error(msg);
   }
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
@@ -324,5 +369,5 @@ export async function downloadWorkspaceZip(username: string): Promise<void> {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

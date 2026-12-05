@@ -188,7 +188,7 @@ class PanelSnapshotService(
                 val normO = o.trimEnd('/')
                 path == normO || path.startsWith("$normO/")
             }
-        }.map { it.id.value }
+        }.map { it.code }
         return parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256)
     }
 
@@ -267,7 +267,7 @@ class PanelSnapshotService(
                     val normO = o.trimEnd('/')
                     path == normO || path.startsWith("$normO/")
                 }
-            }.map { it.id.value }
+            }.map { it.code }
             modulesList.add(parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256))
         }
 

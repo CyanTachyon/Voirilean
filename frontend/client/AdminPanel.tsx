@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, Copy, ExternalLink, FileCode, FileText, FolderKanban, Layers, Plus, Settings, Shield, Users as UsersIcon, X } from "lucide-react";
 import { apiFetch, type AdminUserView, type ApprovalReviewFile, type CardApprovalContext, type ProjectSummary, type Slice, type UserProfile } from "./api";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
@@ -98,10 +98,15 @@ export function AdminPanel({
   const [cardTargetCode, setCardTargetCode] = useState("");
   const [cardScope, setCardScope] = useState("");
   const [cardDesc, setCardDesc] = useState("");
+  const [createCardError, setCreateCardError] = useState("");
+  const [creatingProject, setCreatingProject] = useState(false);
+  const [creatingCard, setCreatingCard] = useState(false);
+  const [actionBusy, setActionBusy] = useState<Record<string, boolean>>({});
 
   // Approval & File navigation state
   const [jumpFilePath, setJumpFilePath] = useState<string | null>(null);
   const [approvalContexts, setApprovalContexts] = useState<Record<string, CardApprovalContext>>({});
+  const [approvalLoaded, setApprovalLoaded] = useState<Record<string, boolean>>({});
   const [activeReviewFilePath, setActiveReviewFilePath] = useState<Record<string, string>>({});
   const [reviewReasons, setReviewReasons] = useState<Record<string, string>>({});
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -129,6 +134,8 @@ export function AdminPanel({
   const [error, setError] = useState("");
 
   const activeProject = editingProjectId ? projects.find(p => p.id === editingProjectId) || null : null;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
 
   const syncSettingsForm = useCallback((p: ProjectSummary) => {
     setCfgTitle(p.title);
@@ -154,17 +161,18 @@ export function AdminPanel({
     }
   }, [user]);
 
-  const loadProjectDetails = useCallback(async (pid: string) => {
+  const loadProjectDetails = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
       const [snap, ov] = await Promise.all([
-        apiFetch<Snapshot>(`/api/snapshot?projectId=${encodeURIComponent(pid)}`),
-        apiFetch<{ content: string }>(`/api/project/overview?projectId=${encodeURIComponent(pid)}`).catch(() => ({ content: "" })),
+        apiFetch<Snapshot>(`/api/snapshot?projectId=${encodeURIComponent(pid)}`, { signal }),
+        apiFetch<{ content: string }>(`/api/project/overview?projectId=${encodeURIComponent(pid)}`, { signal }).catch(() => ({ content: "" })),
       ]);
+      if (signal?.aborted) return;
       setProjectSnap(snap);
       setOverviewContent(ov.content || "");
       setOverviewSaved(ov.content || "");
     } catch {
-      // ignore
+      // ignore abort/fetch error
     }
   }, []);
 
@@ -173,17 +181,37 @@ export function AdminPanel({
   }, [loadUsers]);
 
   useEffect(() => {
-    if (activeProject) {
-      syncSettingsForm(activeProject);
-      void loadProjectDetails(activeProject.id);
-    } else {
+    if (!editingProjectId) {
       setProjectSnap(null);
       setApprovalContexts({});
+      setApprovalLoaded({});
+      return;
     }
-  }, [activeProject, loadProjectDetails, syncSettingsForm]);
+    const found = projectsRef.current.find(p => p.id === editingProjectId);
+    if (found) {
+      syncSettingsForm(found);
+    }
+    const ac = new AbortController();
+    setApprovalContexts({});
+    setApprovalLoaded({});
+    void loadProjectDetails(editingProjectId, ac.signal);
+    return () => ac.abort();
+  }, [editingProjectId, loadProjectDetails, syncSettingsForm]);
 
   useEffect(() => {
-    if (!activeProject || !projectSnap) return;
+    if (!createProjectOpen && !createCardOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setCreateProjectOpen(false);
+        setCreateCardOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [createProjectOpen, createCardOpen]);
+
+  useEffect(() => {
+    if (!editingProjectId || !projectSnap) return;
     const targets = projectSnap.nodes.filter(
       n => n.status === "pending_approval" || n.status === "needs_human_review"
     );
@@ -191,26 +219,30 @@ export function AdminPanel({
     let cancelled = false;
     void (async () => {
       const next: Record<string, CardApprovalContext> = {};
+      const loadedFlags: Record<string, boolean> = {};
       await Promise.all(
         targets.map(async n => {
           try {
             const ctx = await apiFetch<CardApprovalContext>(
-              `/api/cards/${encodeURIComponent(n.id)}/approval-context?projectId=${encodeURIComponent(activeProject.id)}`
+              `/api/cards/${encodeURIComponent(n.id)}/approval-context?projectId=${encodeURIComponent(editingProjectId)}`
             );
             next[n.id] = ctx;
           } catch {
             // ignore partial context failure
+          } finally {
+            loadedFlags[n.id] = true;
           }
         })
       );
       if (!cancelled) {
         setApprovalContexts(prev => ({ ...prev, ...next }));
+        setApprovalLoaded(prev => ({ ...prev, ...loadedFlags }));
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [activeProject, projectSnap]);
+  }, [editingProjectId, projectSnap]);
 
   if (!user || user.permission !== "ADMIN") {
     return (
@@ -236,6 +268,8 @@ export function AdminPanel({
 
   const createProject = async (e: FormEvent) => {
     e.preventDefault();
+    if (creatingProject) return;
+    setCreatingProject(true);
     setError("");
     setMessage("");
     setCreateModalError("");
@@ -284,14 +318,18 @@ export function AdminPanel({
       const msg = err instanceof Error ? err.message : String(err);
       setCreateModalError(msg);
       setError(msg);
+    } finally {
+      setCreatingProject(false);
     }
   };
 
   const createCard = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeProject) return;
+    if (!activeProject || creatingCard) return;
+    setCreatingCard(true);
     setError("");
     setMessage("");
+    setCreateCardError("");
     try {
       const dependsOn = cardDeps.split(",").map(s => s.trim()).filter(Boolean);
       const ownedPaths = cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
@@ -318,10 +356,15 @@ export function AdminPanel({
       setCardTargetCode("");
       setCardScope("");
       setCardDesc("");
+      setCreateCardError("");
       onRefreshSnapshot();
       await loadProjectDetails(activeProject.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setCreateCardError(msg);
+      setError(msg);
+    } finally {
+      setCreatingCard(false);
     }
   };
 
@@ -378,7 +421,8 @@ export function AdminPanel({
   };
 
   const approveTerminal = async (cardCode: string, approved: boolean) => {
-    if (!activeProject) return;
+    if (!activeProject || actionBusy[cardCode]) return;
+    setActionBusy(prev => ({ ...prev, [cardCode]: true }));
     setError("");
     setMessage("");
     const customReason = (reviewReasons[cardCode] || "").trim();
@@ -395,11 +439,14 @@ export function AdminPanel({
       await loadProjectDetails(activeProject.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(prev => ({ ...prev, [cardCode]: false }));
     }
   };
 
   const rollbackAction = async (cardCode: string, action: string) => {
-    if (!activeProject) return;
+    if (!activeProject || actionBusy[cardCode]) return;
+    setActionBusy(prev => ({ ...prev, [cardCode]: true }));
     setError("");
     setMessage("");
     const customReason = (reviewReasons[cardCode] || "").trim();
@@ -413,6 +460,8 @@ export function AdminPanel({
       await loadProjectDetails(activeProject.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(prev => ({ ...prev, [cardCode]: false }));
     }
   };
 
@@ -539,14 +588,14 @@ export function AdminPanel({
               </span>
             </div>
             <div className="vl-drive-actions">
-              <button type="button" className="vl-btn primary" onClick={() => setCreateCardOpen(true)}>
+              <button type="button" className="vl-btn primary" onClick={() => { setCreateCardError(""); setCreateCardOpen(true); }}>
                 <Plus size={14} /> 创建任务卡
               </button>
             </div>
           </div>
 
           <div className="vl-subtabs">
-            <button type="button" className={projectTab === "docs" ? "active" : ""} onClick={() => setProjectTab("docs")}>
+            <button type="button" className={projectTab === "docs" ? "active" : ""} onClick={() => { setJumpFilePath(null); setProjectTab("docs"); }}>
               <FileText size={14} /> 项目文件
             </button>
             <button type="button" className={projectTab === "cards" ? "active" : ""} onClick={() => setProjectTab("cards")}>
@@ -674,7 +723,9 @@ export function AdminPanel({
                               )}
                             </div>
                           ) : (
-                            <p className="muted" style={{ margin: 0 }}>正在加载待审 Lean 目标与 Specs 代码…</p>
+                            <p className="muted" style={{ margin: 0 }}>
+                              {approvalLoaded[c.id] ? "暂无可预览的 Target/Specs 代码" : "正在加载待审 Lean 目标与 Specs 代码…"}
+                            </p>
                           )}
 
                           {ctx && ctx.card.feedbacks.length > 0 && (
@@ -699,14 +750,14 @@ export function AdminPanel({
                             <div className="vl-campaign-item-actions">
                               {isApproval ? (
                                 <>
-                                  <button type="button" className="primary" onClick={() => void approveTerminal(c.id, true)}>审批通过 TERMINAL</button>
-                                  <button type="button" className="danger" onClick={() => void approveTerminal(c.id, false)}>拒绝并退回 GENESIS</button>
+                                  <button type="button" className="primary" disabled={!!actionBusy[c.id]} onClick={() => void approveTerminal(c.id, true)}>审批通过 TERMINAL</button>
+                                  <button type="button" className="danger" disabled={!!actionBusy[c.id]} onClick={() => void approveTerminal(c.id, false)}>拒绝并退回 GENESIS</button>
                                 </>
                               ) : (
                                 <>
-                                  <button type="button" onClick={() => void rollbackAction(c.id, "reopen")}>清零计数并重新开放</button>
+                                  <button type="button" disabled={!!actionBusy[c.id]} onClick={() => void rollbackAction(c.id, "reopen")}>清零计数并重新开放</button>
                                   {c.cardKind === "TERMINAL" && (
-                                    <button type="button" className="danger" onClick={() => void rollbackAction(c.id, "rollback_to_genesis")}>回退到 GENESIS</button>
+                                    <button type="button" className="danger" disabled={!!actionBusy[c.id]} onClick={() => void rollbackAction(c.id, "rollback_to_genesis")}>回退到 GENESIS</button>
                                   )}
                                 </>
                               )}
@@ -821,6 +872,7 @@ export function AdminPanel({
                       ariaLabel="项目状态"
                       value={cfgStatus}
                       options={[
+                        { value: "INITIALIZING", label: "INITIALIZING" },
                         { value: "ACTIVE", label: "ACTIVE" },
                         { value: "COMPLETED", label: "COMPLETED" },
                         { value: "ARCHIVED", label: "ARCHIVED" },
@@ -1019,8 +1071,8 @@ export function AdminPanel({
               </div>
               {createModalError && <p className="vl-error" role="alert">{createModalError}</p>}
               <div className="vl-form-actions">
-                <button type="button" onClick={() => setCreateProjectOpen(false)}>取消</button>
-                <button type="submit" className="primary">创建项目</button>
+                <button type="button" onClick={() => setCreateProjectOpen(false)} disabled={creatingProject}>取消</button>
+                <button type="submit" className="primary" disabled={creatingProject}>{creatingProject ? "创建中…" : "创建项目"}</button>
               </div>
             </form>
           </div>
@@ -1065,9 +1117,10 @@ export function AdminPanel({
               <label><span>锁定目标 Lean 代码 (src/Targets/&lt;Code&gt;.lean)</span><textarea required rows={4} value={cardTargetCode} onChange={e => setCardTargetCode(e.target.value)} placeholder="import Impl.CustomLemma&#10;&#10;theorem verify_l01 : ..." /></label>
               <label><span>范围摘要</span><input value={cardScope} onChange={e => setCardScope(e.target.value)} /></label>
               <label><span>详细描述</span><textarea rows={2} value={cardDesc} onChange={e => setCardDesc(e.target.value)} /></label>
+              {createCardError && <p className="vl-error" role="alert">{createCardError}</p>}
               <div className="vl-form-actions">
-                <button type="button" onClick={() => setCreateCardOpen(false)}>取消</button>
-                <button type="submit" className="primary">创建任务卡</button>
+                <button type="button" onClick={() => setCreateCardOpen(false)} disabled={creatingCard}>取消</button>
+                <button type="submit" className="primary" disabled={creatingCard}>{creatingCard ? "创建中…" : "创建任务卡"}</button>
               </div>
             </form>
           </div>

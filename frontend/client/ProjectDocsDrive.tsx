@@ -160,7 +160,20 @@ export function ProjectDocsDrive({
     );
   }, [entries]);
 
+  const openReqRef = useRef(0);
+  const openAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      openAbortRef.current?.abort();
+    };
+  }, []);
+
   const openFile = useCallback(async (entry: DocsFileEntry) => {
+    const reqId = ++openReqRef.current;
+    openAbortRef.current?.abort();
+    const controller = new AbortController();
+    openAbortRef.current = controller;
     setSelectedPath(entry.path);
     setCopied(false);
     setError("");
@@ -173,13 +186,15 @@ export function ProjectDocsDrive({
       if (ext === "pdf" || IMAGE_EXTS.has(ext)) {
         const res = await apiFetchRaw(`/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(entry.path)}`);
         const blob = await res.blob();
+        if (controller.signal.aborted || reqId !== openReqRef.current) return;
         const url = URL.createObjectURL(blob);
         blobUrlRef.current = url;
         setPreviewBlobUrl(url);
         setTextContent("");
         setSavedContent("");
       } else if (!isBin) {
-        const doc = await apiFetch<{ content: string }>(`/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(entry.path)}`);
+        const doc = await apiFetch<{ content: string }>(`/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(entry.path)}`, { signal: controller.signal });
+        if (controller.signal.aborted || reqId !== openReqRef.current) return;
         setTextContent(doc.content);
         setSavedContent(doc.content);
       } else {
@@ -187,9 +202,12 @@ export function ProjectDocsDrive({
         setSavedContent("");
       }
     } catch (err) {
+      if (controller.signal.aborted || reqId !== openReqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingFile(false);
+      if (reqId === openReqRef.current) {
+        setLoadingFile(false);
+      }
     }
   }, [projectId, revokeBlob]);
 
@@ -308,7 +326,11 @@ export function ProjectDocsDrive({
         body: JSON.stringify({ fromPath: entry.path, toPath }),
       });
       setNotice(`已重命名为 ${toPath}`);
-      if (selectedPath === entry.path) setSelectedPath(toPath);
+      if (selectedPath === entry.path) {
+        setSelectedPath(toPath);
+      } else if (selectedPath && selectedPath.startsWith(`${entry.path}/`)) {
+        setSelectedPath(`${toPath}${selectedPath.slice(entry.path.length)}`);
+      }
       await loadEntries();
       onChanged();
     } catch (err) {
@@ -354,7 +376,7 @@ export function ProjectDocsDrive({
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
