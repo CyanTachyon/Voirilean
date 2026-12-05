@@ -87,13 +87,13 @@ bash scripts/vl.sh write --session <SID> src/Impl/MyProof.lean --from /tmp/MyPro
 bash scripts/vl.sh replace --session <SID> src/Impl/MyProof.lean --old "old" --new "new"
 bash scripts/vl.sh refresh --session <SID>   # 同步主线他人已集成文件
 
-# 5. 远程编译诊断与正式验收（超时返回 124 时作业仍在后台运行，用 status / log --follow 查看）
+# 5. 远程编译诊断与正式验收（SOURCE 同步即时返回；超时返回 124 时作业仍在后台运行，用 status / log --follow 查看）
 bash scripts/vl.sh check --session <SID> --kind SOURCE
 bash scripts/vl.sh check --session <SID> --kind LEAN --path src/Impl/MyProof.lean --wait
 bash scripts/vl.sh check --session <SID> --kind CHECK --wait
 bash scripts/vl.sh finish --session <SID> --review-file /tmp/review.md --wait   # PASSED 即结束并停止！
 bash scripts/vl.sh status --session <SID>
-bash scripts/vl.sh log --diagnostic <JOB_ID> --follow
+bash scripts/vl.sh log --session <SID> --job <JOB_ID> --follow
 
 # 6. 放弃任务（完成后即结束并停止！）
 bash scripts/vl.sh giveup --session <SID> --reason-type TOO_HARD --reason "..."

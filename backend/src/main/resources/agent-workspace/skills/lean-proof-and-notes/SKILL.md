@@ -38,7 +38,7 @@ bash scripts/vl.sh ls --session <SID> src --recursive
      ```sh
      bash scripts/vl.sh check --session <SID> --kind CHECK --wait
      ```
-   - 遇到超时返回退出码 `124` 时，用 `bash scripts/vl.sh log --diagnostic <diagId> --follow` 跟完日志，不要盲目重复提交同一源码。
+   - 遇到超时返回退出码 `124` 时，用 `bash scripts/vl.sh log --session <SID> --job <jobId> --follow` 跟完日志，不要盲目重复提交同一源码。
 
 ## 3. 撰写数学笔记 `notes/<CODE>.tex`
 项目默认开启 `requireCardNotes = true`（`finish` 验收会检查非空 `notes/<CODE>.tex`）。笔记应简洁清晰（面板详情支持 KaTeX 渲染），建议包含：
@@ -58,8 +58,7 @@ bash scripts/vl.sh write --session <SID> notes/<CODE>.tex --from /tmp/note.tex
    ```
 3. **常见返回情形**：
    - `PASSED`：中央已原子发布新主线并清除会话，若当前是 `TERMINAL` 卡则项目自动标记 `COMPLETED`。**【硬停止规则】本卡已正式集成，本次任务至此圆满结束！请立刻向用户汇报结果并停止，严禁自行再去领取下一张卡！**
-   - `VALIDATION_FAILED`：用 `vl.sh log --acceptance <accId>` 查看失败（如公理审计失败、目标文件编译器报错），修复后再 `finish`。
-   - `CONFLICT`（或其他人在你提交前更新了主线兼容依赖）：运行 `bash scripts/vl.sh refresh --session <SID>` 拉取主线更新，解决冲突或补充适配后再次 `check` 与 `finish`。
+   - `VALIDATION_FAILED`：用 `vl.sh log --session <SID> --job <jobId>` 查看失败（如公理审计失败、目标文件编译器报错），修复后再 `finish`；若主线在此期间更新了公共依赖，可先运行 `bash scripts/vl.sh refresh --session <SID>` 拉取最新主线再重验。
 
 ## 5. 当确认目标命题本身无法证明时（`INVALID_STATEMENT`）
 - **严禁**通过删除/修改 `Targets/`、在 `Impl/` 中定义虚假命题、或引入自定义 `axiom` 来绕过验收！

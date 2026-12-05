@@ -45,6 +45,6 @@ description: 持有标准卡、GENESIS 卡或 TERMINAL 卡且具备 canSplitCard
 ```sh
 bash scripts/vl.sh split --session <SID> --file /tmp/split.json --wait
 ```
-- **预检失败（类型错误 / 循环依赖 / 路径重叠）**：原卡和原会话均保持完好，根据服务端错误提示或 `vl.sh log --diagnostic <id>` 中的 Lean 报错修改 `/tmp/split.json` 后重试。
+- **预检失败（类型错误 / 循环依赖 / 路径重叠）**：原卡和原会话均保持完好，根据服务端错误提示或 `vl.sh log --session <SID> --job <jobId>` 中的 Lean 报错修改 `/tmp/split.json` 后重试。
 - **预检通过（`PASSED`）**：中央原子创建全部子卡、`Specs/` 写入主线、父卡更新为 `BLOCKED`、当前会话完结，各无阻塞子卡立即投入公共任务池（`READY`）等待其他协作者或新会话认领。
   - **【硬停止规则】你的本次任务至此已圆满完成！请立刻向用户汇报拆出的子卡 DAG 结构与目标摘要并停止，严禁自己再去领取刚拆出的任何子卡，也严禁再领其他卡片！**

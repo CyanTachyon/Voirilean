@@ -17,10 +17,8 @@ SESSION_FILE = WORKSPACE_ROOT / ".voirilean" / "session.json"
 TERMINAL_JOB_STATES = {
     "PASSED",
     "FAILED",
-    "CONFLICT",
     "RESOURCE_FAILED",
     "CANCELLED",
-    "STALE",
 }
 TERMINAL_SESSION_STATES = {"COMPLETED", "GIVEN_UP", "TIMED_OUT", "ROLLED_BACK"}
 
@@ -129,7 +127,7 @@ def bounded_timeout(requested, default_val, max_val):
     return t
 
 
-def stream_job_log(sid, category, job_id, interval, max_timeout):
+def stream_job_log(sid, job_id, interval, max_timeout):
     offset = 0
     queued_since = None
     warned_queued = False
@@ -137,7 +135,7 @@ def stream_job_log(sid, category, job_id, interval, max_timeout):
     while True:
         resp = api_request(
             "GET",
-            f"/work/session/{sid}/{category}/{job_id}/log",
+            f"/work/session/{sid}/job/{job_id}/log",
             query={"offset": offset, "limit": 65536},
         )
         data = resp.get("data") or {}
@@ -154,7 +152,7 @@ def stream_job_log(sid, category, job_id, interval, max_timeout):
                 queued_since = time.monotonic()
             elif not warned_queued and time.monotonic() - queued_since > 30:
                 print(
-                    f"[WARNING] {category} job {job_id} has been QUEUED for >30s "
+                    f"[WARNING] job {job_id} has been QUEUED for >30s "
                     "(check online workers / runtime provisioning).",
                     file=sys.stderr,
                 )
@@ -163,15 +161,15 @@ def stream_job_log(sid, category, job_id, interval, max_timeout):
             queued_since = None
 
         if eof or (state in TERMINAL_JOB_STATES and not content):
-            print(f"\n[{category} {job_id}] finished with state={state}", file=sys.stderr)
+            print(f"\n[job {job_id}] finished with state={state}", file=sys.stderr)
             if state != "PASSED":
                 raise SystemExit(1)
             return
 
         if time.monotonic() >= deadline:
             print(
-                f"\n[TIMEOUT] Timed out after {max_timeout}s waiting for {category} job {job_id} (last state={state}). "
-                f"Backend job remains queued/running; resume with: vl.sh log --{category} {job_id} --follow",
+                f"\n[TIMEOUT] Timed out after {max_timeout}s waiting for job {job_id} (last state={state}). "
+                f"Backend job remains queued/running; resume with: vl.sh log --job {job_id} --follow",
                 file=sys.stderr,
             )
             raise SystemExit(124)
@@ -348,9 +346,10 @@ def cmd_split(args):
     print_json(resp)
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
-        diag_id = (resp.get("data") or {}).get("typecheckDiagnosticId")
-        if diag_id:
-            stream_job_log(sid, "diagnostic", diag_id, args.interval, timeout)
+        data = resp.get("data") or {}
+        job_id = data.get("typecheckJobId") or data.get("typecheckDiagnosticId")
+        if job_id:
+            stream_job_log(sid, job_id, args.interval, timeout)
             clear_session_if_matches(sid)
 
 
@@ -361,9 +360,10 @@ def cmd_submit_terminal(args):
     print_json(resp)
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
-        diag_id = (resp.get("data") or {}).get("typecheckDiagnosticId")
-        if diag_id:
-            stream_job_log(sid, "diagnostic", diag_id, args.interval, timeout)
+        data = resp.get("data") or {}
+        job_id = data.get("typecheckJobId") or data.get("typecheckDiagnosticId")
+        if job_id:
+            stream_job_log(sid, job_id, args.interval, timeout)
             clear_session_if_matches(sid)
 
 
@@ -386,11 +386,16 @@ def cmd_check(args):
         body["path"] = args.path
     resp = api_request("POST", f"/work/session/{sid}/check", body=body)
     print_json(resp)
+    data = resp.get("data") or {}
+    job_id = data.get("jobId") or data.get("diagnosticId")
+    if job_id is None:
+        # Synchronous in-process SOURCE check
+        if args.wait and data.get("state") != "PASSED":
+            raise SystemExit(1)
+        return
     if args.wait:
         timeout = bounded_timeout(args.timeout, 600, 1800)
-        diag_id = (resp.get("data") or {}).get("diagnosticId")
-        if diag_id:
-            stream_job_log(sid, "diagnostic", diag_id, args.interval, timeout)
+        stream_job_log(sid, job_id, args.interval, timeout)
 
 
 def cmd_finish(args):
@@ -405,9 +410,10 @@ def cmd_finish(args):
     print_json(resp)
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
-        acc_id = (resp.get("data") or {}).get("acceptanceId")
-        if acc_id:
-            stream_job_log(sid, "acceptance", acc_id, args.interval, timeout)
+        data = resp.get("data") or {}
+        job_id = data.get("jobId") or data.get("acceptanceId")
+        if job_id:
+            stream_job_log(sid, job_id, args.interval, timeout)
             clear_session_if_matches(sid)
 
 
@@ -473,20 +479,17 @@ def cmd_replace(args):
 
 def cmd_log(args):
     sid = resolve_session_id(args.session)
-    if args.diagnostic:
-        category, job_id = "diagnostic", args.diagnostic
-    elif args.acceptance:
-        category, job_id = "acceptance", args.acceptance
-    else:
-        raise RuntimeError("Provide --diagnostic <id> or --acceptance <id>")
+    job_id = args.job or args.diagnostic or args.acceptance
+    if not job_id:
+        raise RuntimeError("Provide --job <id> (or alias --diagnostic / --acceptance)")
     if args.follow:
         timeout = bounded_timeout(args.timeout, 600, 3600)
-        stream_job_log(sid, category, job_id, args.interval, timeout)
+        stream_job_log(sid, job_id, args.interval, timeout)
     else:
         print_json(
             api_request(
                 "GET",
-                f"/work/session/{sid}/{category}/{job_id}/log",
+                f"/work/session/{sid}/job/{job_id}/log",
                 query={"offset": args.offset, "limit": args.limit},
             )
         )
@@ -636,9 +639,10 @@ def build_parser():
     p_rep.add_argument("--expected-sha256")
     p_rep.set_defaults(func=cmd_replace)
 
-    p_log = sub.add_parser("log", parents=[session_parent], help="Read diagnostic or acceptance log")
-    p_log.add_argument("--diagnostic")
-    p_log.add_argument("--acceptance")
+    p_log = sub.add_parser("log", parents=[session_parent], help="Read job log (diagnostic, typecheck, or acceptance)")
+    p_log.add_argument("--job")
+    p_log.add_argument("--diagnostic", help="Alias for --job")
+    p_log.add_argument("--acceptance", help="Alias for --job")
     p_log.add_argument("--offset", type=int, default=0)
     p_log.add_argument("--limit", type=int, default=65536)
     p_log.add_argument("--follow", action="store_true")

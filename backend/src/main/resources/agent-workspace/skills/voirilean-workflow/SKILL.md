@@ -65,17 +65,18 @@ bash scripts/vl.sh doctor
    - 默认保存到 `./downloads/<slug>/docs/paper.pdf`（已写入 `.gitignore`），随后可直接用本地工具阅读论文内容、记公式与核对假设。
 
 ## 5. 会话等待、无算力告警与超时退出码 `124`
-- 所有 `--wait` 与 `--follow` 命令均受有界 `--timeout` 保护：
-  - `check --wait` / `log --diagnostic ... --follow`：默认 `600s`（硬上限 `1800s`）。
-  - `finish --wait` / `split --wait` / `submit-terminal --wait` / `log --acceptance ... --follow`：默认 `1200s`（硬上限 `3600s`）。
+- `check --kind SOURCE` 在中央进程内同步执行并即时返回结果（无需排队）。
+- 所有异步 `--wait` 与 `--follow` 命令均受有界 `--timeout` 保护：
+  - `check --wait` / `log --job ... --follow`：默认 `600s`（硬上限 `1800s`）。
+  - `finish --wait` / `split --wait` / `submit-terminal --wait`：默认 `1200s`（硬上限 `3600s`）。
 - 若输出出现 `[WARNING]` 提示当前无匹配算力节点在线，或作业仍处于 `QUEUED`（例如算力节点正在自动下载/预热 Lean 工具链），**不要放弃会话**；作业已安全入队，活跃诊断/验收会话享有不活动超时豁免。
 - 当到达 `--timeout` 仍未完成时，CLI 会以 **退出码 `124`** 退出并打印 `jobId`，**不会取消服务端后台作业**：
   ```sh
   bash scripts/vl.sh status --session <SID>
-  bash scripts/vl.sh log --diagnostic <diagId> --follow --timeout 600
+  bash scripts/vl.sh log --session <SID> --job <jobId> --follow --timeout 600
   ```
-- 若发现并发推进冲突（`CONFLICT`），执行：
+- 若其他协作者在此期间推进了主线依赖，可执行：
   ```sh
   bash scripts/vl.sh refresh --session <SID>
   ```
-  自动把其他协作者已集成的文件同步进当前工作区，再重新诊断与提交。
+  自动把其他协作者已集成的非本卡拥有文件同步至当前会话视图，再重新诊断与提交。
