@@ -181,9 +181,9 @@ serverHost:
   - 'voirilean.example.com'
   - 'localhost:4173'
 
-# JWT 签名密钥（留空或首次未改时警告；生产环境务必设置为高熵随机串）
+# JWT 签名密钥（留空时进程启动自动生成 32 字节高熵临时密钥并告警；生产环境务必设置为持久化高熵随机串）
 jwt:
-  secret: 'CHANGE_ME_TO_A_LONG_RANDOM_SECRET'
+  secret: ''
 
 database:
   sql:
@@ -1567,7 +1567,7 @@ stateDiagram-v2
 2. **工作区检出、锁定契约保护与写入边界**：
    - 创建会话时从该项目最新主线检出到 `dataDir/projects/<slug>/workspaces/<sessionId>/`（普通文件拷贝；`src/Targets/*.lean` 与 `src/Specs/**` 物化后置只读权限；按需为该卡生成缺失的 `src/Impl/...` 与 `notes/<Code>.tex` 占位模板）。
    - `WorkspaceManager.resolveSafePath()` 拒绝绝对路径、`..`、反斜杠、`NUL`、符号链接逃逸与 `.lake`/`.git` 等内部目录。
-   - **工作区写入边界**：写/改/删强制校验路径命中 `card.ownedPaths` 或 `scratch/`，严禁修改 `protectedPaths` 及锁定目录 `src/Targets/`；`src/Specs/` 仅允许 `kind == CardKind.SPEC` 的卡片修改其独占声明的 `src/Specs/*.lean` 文件，其余卡片写入 `src/Specs/` 一律返回 `403`。
+   - **工作区写入边界与安全防护**：写/改/删强制校验路径命中 `card.ownedPaths` 或 `scratch/`（`src/Impl/` 与 `src/Specs/` 仅允许 `.lean` 文件），严禁修改 `protectedPaths` 及锁定目录 `src/Targets/`；`src/Specs/` 仅允许 `kind == CardKind.SPEC` 的卡片修改其独占声明的 `src/Specs/*.lean` 文件，其余卡片写入 `src/Specs/` 一律返回 `403`。`SourceChecks` 在屏蔽 Lean 注释与字符串时正确区分标识符素号 `x'` 与单行字符字面量 `'a'`/`'\''`，防止以带撇标识符绕过禁用词扫描；`SourceStore`/`BlobCache` 严格校验 64 位十六进制 SHA-256；`FileUtils.deleteRecursivelySafe` 基于 `NOFOLLOW_LINKS` 安全删除目录与符号链接本身，绝不穿透删除共享缓存目标；面板只读/监控/SSE 路由统一执行 `publicDashboardRead` 鉴权，静态文件采用规范路径前缀防护，SVG 预览附带 `X-Content-Type-Options: nosniff` 与沙箱 `Content-Security-Policy`；`Locks<K>` 采用守护清理线程与引用恒等比对避免 GC 竞态。
 3. **四项自治机制闭环（`CardSplitService` & `SplitRollbackService`）**：
    - **目标与实现解耦 + 笔记约束**：每张标准/终极卡绑定锁定文件 `src/Targets/<Code>.lean` 与数据库 SHA-256 指纹 `card.targetSha256`；普通卡实现代码统一放在语义化命名 `src/Impl/...` 下，而 `SPEC` 定义卡交付独占 `src/Specs/*.lean`（及可选辅助 `src/Impl/` 良定义性证明），并与个人数学笔记 `notes/<Code>.tex`（`requireCardNotes=true` 时提交验收校验非空）同属卡片所有区。
    - **创世 `GENESIS` → 前置 `SPEC` 定义卡（可选） → 终极卡 `TERMINAL`**：`GENESIS` 会话无目标锁定文件，在阅读 `OVERVIEW.md` / `docs/` 后，既可直接通过 `/submit_terminal` 提交 `src/Targets/TERMINAL.lean` 与 `Specs/`，也可先调用 `/split` 拆出 `kind == SPEC` 的前置定义卡 DAG 分治复杂定义与良定义性证明（`SPEC` 卡全部 `COMPLETED` 后 `GENESIS` 自动恢复 `READY` 再提交 `TERMINAL`）；`SPLIT_TYPECHECK` 预检通过后创建 `TERMINAL` 卡（`requireTerminalApproval=true` 时初始为 `PENDING_APPROVAL`，需具备 `canApproveTerminal` 或 `ADMIN` 在审阅全量目标与 `Specs/` 代码后批准为 `READY`）并完结 `GENESIS`。当 `TERMINAL` 卡最终通过正式验收时，所属项目自动流转为 `COMPLETED`。
@@ -1575,7 +1575,7 @@ stateDiagram-v2
    - **结构化放弃与连续「命题错误」回滚**：`giveup` 支持 `INVALID_STATEMENT`（强制 ≥20 字符 `evidence`）；默认 `deduplicateInvalidBySameUser=false`（允许同用户不同独立 AI 会话独立累计）；达到 `invalidStatementThreshold`（默认 `3`）时，由 `SplitRollbackService` 在 `integrationLock(projectId)` 内递归撤回生成该卡的那一次 `split`（将未完成子孙卡与会话置为 `ROLLED_BACK`，**保留主线中已 `COMPLETED` 的并发兄弟卡及实现模块**，提交新 Revision 清理被回滚卡对应的 `src/Targets/<Code>.lean` 并重建 `src/Main.lean` 与 `AxiomAudit.lean`，汇总证据写入父卡 `card_feedbacks` 恢复父卡状态）；终极卡触发时按 `autoRollbackGenesis` 转 `NEEDS_HUMAN_REVIEW` 或重开 `GENESIS`。
 4. **三方合并与验收发布（`AcceptanceService`）**：
    - `MergeEngine.threeWayMerge` 在最新主线上叠加变更（忽略 `scratch/`、`LeanImportsGenerator.GENERATED_PATHS` 与锁定 `src/Targets/`）；合并后重建 `src/Main.lean`、`test/Test.lean`、`test/Test/AxiomAudit.lean`，并对工作区/候选树执行目标 SHA-256 防篡改校验、`SourceChecks` 词法校验与 `requireCardNotes` 检验。
-   - 从属验收节点通过 `lake build Main Test` + `lake env lean test/Test/AxiomAudit.lean` 后，中央在 `integrationLock(projectId)` 内复核候选树哈希与目标契约 SHA-256，发布新 Revision、删除工作区并广播 SSE（主线并发推进时最多自动 `maxRebaseAttempts = 3` 次）。
+   - 从属验收节点通过 `lake build Main Test` + `lake build Targets.<Mod>` + `lake env lean test/Test/AxiomAudit.lean`（`AxiomAudit.lean` 同时导入 `Targets.*` 并仅对 `JobPhase.AXIOM_AUDIT` 阶段输出执行公理扫描，缺失 `AxiomAudit.lean` 即判失败）后，中央在 `integrationLock(projectId)` 内复核候选树哈希与目标契约 SHA-256，发布新 Revision、删除工作区并广播 SSE（主线并发推进时最多自动 `maxRebaseAttempts = 3` 次）。
 
 ### 7.2 多版本 Lean 工具链自动供给（`ToolchainManager` & `RuntimeProvisionManager`）与资源隔离
 
@@ -1584,14 +1584,14 @@ stateDiagram-v2
    - 从属节点（含内置 `central`）启动时扫描本地 `toolchainsDir` 与 `packagesDir`，上报 `readyLocks`、`preparingLocks`、`failedLocks`、`lockVersions`。当收到 `central.welcome.requiredLocks` 或 `central.prepare_runtime`（且 `autoProvision=true`）时，优先匹配 `offlineLocalToolchains`（按精准字符串、去掉前缀或通配 `*`）或在完全隔离的 `toolchains/<sanitized>/` 目录从镜像下载解压 Lean Release 并准备 `packages/<lockSha>/` 依赖（含 `lake-manifest.json` 外部包时执行 `lake env true` 物化锁定包，否则含 `[[require]]` 时执行 `lake update --keep-toolchain` 解析依赖；检测到 `mathlib` 依赖或 `.lake/packages/mathlib` 时自动执行 `lake exe cache get` 拉取预编译 `.olean` 缓存），命令均隔离置空 `ELAN_HOME` 并重定向 `XDG_CACHE_HOME` 至 `packagesRoot/.cache`，默认 `packageDownloadTimeoutSeconds = 1800`，**严禁污染宿主机 `~/.elan` / `~/.lake` / `~/.cache`**。
    - **工作区依赖注入（`ToolchainManager.linkOrCopyPackagesFromRoot`）**：在作业工作区链接 `.lake/packages/*` 的同时，若工作区缺少 `lake-manifest.json` 而 `packages/<lockSha>/lake-manifest.json` 存在，则补充拷贝该 manifest（不覆盖已有 manifest），保证离线复用 `.olean` 缓存而不触发重解析。
 2. **锁感知的执行隔离与暖缓存**：
-   - `LeanExecutor` 根据 `assign.runtimeLockSha256` 与 `assign.leanToolchain` 精选对应版本的 `lean`/`lake` 二进制注入子进程 `PATH` 最前，并按 `runtimeLockSha256` 隔离 `BuildSeedCache` 诊断暖缓存与验收 Verified Seed（独立拷贝 `.lake/build`，绝不硬链接，且每次仍执行内容 trace 的 `lake build` 与 `AxiomAudit.lean`）。
+   - `LeanExecutor` 根据 `assign.runtimeLockSha256` 与 `assign.leanToolchain` 精选对应版本的 `lean`/`lake` 二进制注入子进程 `PATH` 最前，并按 `runtimeLockSha256` 与诊断/验收用途隔离 `BuildSeedCache` 诊断暖缓存与验收 Verified Seed（独立拷贝 `.lake/build` 并在复用前清理已删 `Impl`/`Targets` 模块残留 `.olean`，绝不硬链接，且每次仍执行内容 trace 的 `lake build` 与 `AxiomAudit.lean`；进程取消时终止子进程树与 systemd unit 并确保清理作业临时目录）。
    - 支持 `allowSorryPaths` 在 `SPLIT_TYPECHECK` 时仅对临时 `stubFiles` 豁免 `sorry` 词法检测，而对其 `src/Targets/*.lean` 与 `src/Specs/**` 严格禁含禁用词。
 3. **Linux cgroup v2 与防 OOM（`CgroupGuard`）**：
-   - 生产环境使用 `systemd-run --user`（限制 `MemoryMax`、`MemorySwapMax=0`、`TasksMax=4096`、`RuntimeMaxSec`）并可选结合 `bwrap --unshare-net`；若检测到 `oom_kill`，回传 `RESOURCE_FAILED` (`retryable=true`) 触发自动重排。
+   - 生产环境使用缓存探测后的 `systemd-run --user`（传递 `--working-directory` 与 `--setenv`，限制 `MemoryMax`、`MemorySwapMax=0`、`TasksMax=4096`、`RuntimeMaxSec`）并可选结合 `bwrap --unshare-net` 绑定作业目录、工具链与依赖只读挂载；若检测到 `oom_kill` 或退出码 `137`，回传 `RESOURCE_FAILED` (`retryable=true`) 触发自动重排。
 
 ### 7.3 调度器（`JobDispatcher`）、零节点排队告警与超时豁免（`SessionLifecycleService`）
 
-- **调度条件与优先级**：验收队列优先于诊断队列，队内 FIFO；仅向满足 `online && enabled && runtimeLockSha256 in live.readyLocks && freeSlots.isNotEmpty()` 且角色匹配（`allowAcceptance` / `allowDiagnostic`）的节点派单。内置 `central` 执行器通过进程内 `CentralLocalExecutor` 直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore` 与 `OperationsService` 将内置 `central` 与中央监控/性能看板合二为一，避免重影。
+- **调度条件、故障恢复与安全校验**：验收队列优先于诊断队列，队内 FIFO；仅向满足 `online && enabled && runtimeLockSha256 in live.readyLocks && freeSlots.isNotEmpty()` 且角色匹配（`allowAcceptance` / `allowDiagnostic`）的节点派单。内置 `central` 执行器通过进程内 `CentralLocalExecutor` 直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore` 与 `OperationsService` 将内置 `central` 与中央监控/性能看板合二为一，避免重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、`workerNodeId` 归属核验、异步 Blob 分片下发（校验 `missingBlobs` 归属当前 manifest）、单分片 256 KiB / 单日志 32 MiB 上限与 Worker 断线重连后待回传结果队列。
 - **零在线算力节点安全排队**：当无匹配算力节点在线时，`check`（非 `SOURCE`）、`finish`、`split`、`submit_terminal` 均安全落库 `QUEUED` 返回 `202` 并在响应中附带 `warning`；`GET /api/operations` 的 `warnings` 实时汇总缺节点/供给中提示；待匹配 Worker 上线或工具链供给就绪并上报 `worker.runtime_ready` 后自动恢复派单。
 - **活跃诊断与验收会话超时豁免**：`SessionLifecycleService.sweepExpiredSessions()` 除豁免 `REVIEW` 及存在未结束 `acceptances` 的会话外，同步豁免存在未结束 `diagnostics`（含 `SPLIT_TYPECHECK` 处于 `QUEUED`/`DISPATCHING`/`RUNNING`）的会话不被不活动超时误删工作区。
 
@@ -1619,6 +1619,7 @@ stateDiagram-v2
 | `ls` / `read` / `write` / `delete` / `replace` | 工作区文件操作（修改 `src/Targets/**` 等由服务端返回 `403`） |
 | `log --diagnostic <id> \| --acceptance <id> [--follow] [--timeout S]` | 分页/跟踪完整作业日志 |
 
+- **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与四大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，避免并发多会话覆盖本地 `.voirilean/session.json`；结束清理仅在匹配当前 `sessionId` 时删除本地状态，并完整拉取终态日志尾部。
 - **限时等待约定**：`check --wait` 与 `log --diagnostic --follow` 默认 `--timeout 600`（硬上限 `1800s`）；`finish --wait`、`split --wait`、`submit-terminal --wait` 与 `log --acceptance --follow` 默认 `--timeout 1200`（硬上限 `3600s`）。超时（`<=0` 报错，超过硬上限自动截断并在 `stderr` 提示）到达时 **不取消服务端后台作业**，打印 `jobId` 与恢复命令并以退出码 **`124`** 退出。
 
 ---
@@ -1632,11 +1633,11 @@ stateDiagram-v2
   - 清除 `scope.ts` 中基于中文 `evidence` 魔术字判断、`campaign`/`horizon`/`P00` 遗留逻辑，直接依据 `CardStatus`/`CardKind` 分类；重写 `TaskHolders.tsx` 去除 Git Author/Committer 残留文案，直接展示 Voirilean 在线用户、会话状态与到期时间。
 - **多项目上下文与「项目情况」局部项目切换**：移除顶栏全局项目选择器与遗留 `ViewScope`/`CampaignSummary`，将项目切换 **`VlSelect`** 仅放在「项目情况」页标题旁（仅「项目情况」挂载 `useSnapshot` 与带 `?projectId=` 的 SSE `/api/events`）；支持 `/?projectId=...&task=...` 与 `/?task=project:card` URL 深链接直达指定项目与卡片；「项目情况」页提供 **「全项目计划」** 按钮直连 `GET /api/project/overview` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`。
 - **DAG 视图、锁定目标与反馈/回滚展示（`App.tsx`, `GraphView.tsx`, `DocumentViewer.tsx`, `scope.ts`）**：
-  - 节点清晰展示 `GENESIS`、`TERMINAL`、`PENDING_APPROVAL`、`NEEDS_HUMAN_REVIEW` 与 `ROLLED_BACK`，通用分组标签（`ROOT`/`S`/`G`/`T`/`分组 X`）；点击卡片或模块直接调用按需 `/api/task` 与 `/api/module`；
+  - 节点清晰展示 `GENESIS`、`TERMINAL`、`PENDING_APPROVAL`、`NEEDS_HUMAN_REVIEW` 与 `ROLLED_BACK`，通用分组标签（`ROOT`/`S`/`G`/`T`/`分组 X`）；模块视图按规范导入名匹配模块间 `imports` 依赖边与 `src/test` 声明链接，点击卡片或模块直接调用按需 `/api/task` 与 `/api/module`；支持浏览器前进/后退 `popstate` 同步、登录态失效（`401` 排除密码错 `1003`）事件驱动 SSE 重连与 `AbortController` 防竞态；
   - `DocumentViewer.tsx` 在切换文件/手动刷新时按需读取主线源码或文档，移除无条件 5 秒轮询；
-  - 任务详情侧栏展示 `targetPath` 锁定目标签名预览、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex` 笔记、`createdBySplitId` / `invalidStatementStreak`、历史 `feedbacks` 记录以及具备权限用户的终极卡「批准 / 驳回」按钮与管理员手动回滚触发。
+  - 任务详情侧栏展示 `targetPath` 锁定目标签名预览、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex` 笔记、`createdBySplitId` / `invalidStatementStreak`、历史 `feedbacks` 记录以及具备权限用户的终极卡行内「审批通过 / 拒绝并退回 GENESIS」操作与管理员手动回滚触发。
 - **算力节点、服务器与队列/性能观测（`WorkerManager.tsx`, `OperationsPanel.tsx`, `DashboardPages.tsx`, `QueueMetrics.tsx`, `PerformanceDetails.tsx`）**：
-  - `OperationsPanel.tsx` 与「项目情况」完全解耦，单请求直连 `GET /api/operations` 展示告警、排队队列与「领取中的任务」；「领取中的任务」右上角提供项目筛选 **`VlSelect`**（默认「全部项目」，全项目模式按 `project:card` 显示、单项目按 `card` 显示），且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**（队列不再显示）；
+  - `OperationsPanel.tsx` 与「项目情况」完全解耦，单请求直连 `GET /api/operations` 展示告警、排队队列（`QueueRow.nodeId` 精准跳转服务器详情）与「领取中的任务」；「领取中的任务」右上角提供项目筛选 **`VlSelect`**（默认「全部项目」，全项目模式按 `project:card` 显示、单项目按 `card` 显示），且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**（队列不再显示）；
   - `DashboardPages.tsx` 与 `QueueMetrics.tsx` 全面对齐真实会话状态（`active`/`validation_failed`/`conflict`）与 `JobPhase` 阶段（`queued`/`syncing`/`source_check`/`seeding`/`compiling`/`full_build`/`axiom_audit`/`publishing`），双角色节点卡片同时显示诊断运行数与正式验收队列数，移除遗留 `ProjectTraffic`/`Credit` 死代码并修正多项目任务深链接；
   - `PerformanceDetails.tsx` 仅展示真实落库测量的 `prepare` / `build` / `audit` / `finish` 四阶段耗时，彻底删除虚假百分比、`between` 与旧 `extra` 阶段字段；
   - `WorkerManager.tsx` 将系统内置 **`中央服务器 (central)`** 纳入统一管理（标记「系统内置」、不可删除，仅 `ADMIN` 可修改槽位数与 4 项策略开关：`负责诊断`、`负责中央验收`、`启用调度`、`普通诊断优先远程`），右上角提供可选目标项目 **`VlSelect`** 检查 `runtimeMatched`，按 Lean 工具链版本对 `readyLocks` 聚合去重展示就绪徽章，支持手动下发 `POST /api/workers/{id}/provision`。
@@ -1644,9 +1645,9 @@ stateDiagram-v2
 - **管理员控制台与「项目文件」浏览器（`AdminPanel.tsx`, `ProjectDocsDrive.tsx`）**：
   - 采用两级清晰导航：默认展示「项目列表」卡片网格（右上角 **`+ 新建项目`** 弹窗支持勾选 **`启用 Mathlib 依赖`** 与 `rev` Tag，以及折叠区编辑/导入自定义 **`lakefile.toml`** 模板与 **`lake-manifest.json`**；移除冗余的「设为看板当前项目」按钮）与「用户与权限」顶层 Tab；点击任意项目进入单项目配置工作台，内设四个子页签：
     1. **`项目文件`**（`ProjectDocsDrive.tsx`）：支持浏览完整项目目录树（含 `docs/`、`src/Specs/`、`src/Targets/`、`src/Impl/`、`notes/` 与 `OVERVIEW.md`，带快捷目录胶囊、面包屑与行号只读代码查看器/下载），并严格限定**仅 `docs/` 目录允许上传/拖拽上传、新建文档/文件夹、重命名、文本编辑保存与删除**，`docs/` 之外所有目录与 Lean 源码均保持只读保护；
-    2. **`任务卡与审批`**：针对 `PENDING_APPROVAL`（如 `TERMINAL`）与 `NEEDS_HUMAN_REVIEW` 卡片内置 **TCB 代码审阅面板**（自动拉取 `/api/cards/{id}/approval-context`，按标签页切换查看 `src/Targets/<Code>.lean` 锁定契约与全部 `src/Specs/*.lean` 公共定义、展示前置 `SPEC` 定义卡、`GENESIS` 审查摘要、`feedbacks` 报错依据、审批备注输入以及「在项目文件中查看」直达跳转），同时支持 **`+ 创建独立任务卡`** 弹窗（含 `SPEC` 类型）与项目卡片总览表；
-    3. **`总纲 (OVERVIEW.md)`**：支持在线编辑与从本地导入 `.md` 保存；
-    4. **`基本信息与自治策略`**：完整回显并编辑项目标题、状态、Toolchain 与 7 项自治参数。
+    2. **`任务卡与审批`**：针对 `PENDING_APPROVAL`（如 `TERMINAL`）与 `NEEDS_HUMAN_REVIEW` 卡片内置 **TCB 代码审阅面板**（自动拉取 `/api/cards/{id}/approval-context`，按标签页切换查看 `src/Targets/<Code>.lean` 锁定契约与全部 `src/Specs/*.lean` 公共定义、区分加载中与空上下文状态、展示前置 `SPEC` 定义卡、`GENESIS` 审查摘要、`feedbacks` 报错依据、审批备注输入以及「在项目文件中查看」直达跳转），同时支持 **`+ 创建独立任务卡`** 弹窗（含 `SPEC` 类型、内联错误提示、提交防重与 Esc 关闭）与项目卡片总览表；
+    3. **`总纲 (OVERVIEW.md)`**：支持在线编辑与从本地导入 `.md` 保存（仅在切换项目 ID 时重载，避免后台刷新覆盖未保存编辑）；
+    4. **`基本信息与自治策略`**：完整回显并编辑项目标题、状态（含 `INITIALIZING`/`ACTIVE`/`COMPLETED`/`ARCHIVED`）、Toolchain 与 7 项自治参数。
   - 用户管理表支持在线切换每用户的 `canCreateCard`、`canSplitCard`、`canApproveTerminal` 能力开关与管理员角色。
 
 ---
@@ -1700,7 +1701,7 @@ Voirilean/test/
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
-| **UnitChecks** | `SourceChecks`、`MergeEngine`、`FileUtils`、`BlobBinaryCodec`、`CardGraphValidator`、`SourceStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`TelemetryStore` | 验证注释/字符串掩码屏蔽伪禁用词并捕获真实 `sorry`/`axiom`；`normalizeRelativePath` 路径遍历拦截；`BlobBinaryCodec` 分片编解码；`MergeEngine` 三方合并与 `scratch/` 忽略；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、路径互斥与目标禁用词检验；`SourceStore.computeRuntimeLockSha256Canonical` 忽略项目名/`[[lean_lib]]` 并按 Lean 版本与外部依赖计算锁哈希；`LeanImportsGenerator` Mathlib 模板与 5 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别与 `lake-manifest.json` 兜底复制（不覆盖已有文件）；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中不重复解析源码；`TelemetryStore.downsampleHistory` 与 `computeNetworkTotals` 分桶均值降采样与周期累计流量积分。 |
+| **UnitChecks** | `SourceChecks`、`MergeEngine`、`FileUtils`、`BlobBinaryCodec`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`TelemetryStore`、`Locks` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'` 不绕过 `sorry` 扫描并捕获真实 `sorry`/`axiom`；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 符号链接不穿透删除外部文件；`BlobBinaryCodec` 分片编解码与 `BlobCache` 重复分片组装及越界校验；`MergeEngine` 三方合并与 `scratch/` 忽略；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeLockSha256Canonical` 忽略项目名/`[[lean_lib]]` 并按 Lean 版本与外部依赖计算锁哈希；`LeanImportsGenerator` Mathlib 模板与 5 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别与 `lake-manifest.json` 兜底复制（不覆盖已有文件）；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中不重复解析源码；`TelemetryStore.downsampleHistory` 与 `computeNetworkTotals` 分桶均值降采样与周期累计流量积分；`Locks<K>` 同键复用与异键隔离。 |
 | **T1** | 双模式启动、11 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`、`first_run_worker_config_generation`、`migrate_creates_11_tables_and_partial_index`（核对全部 11 张表与 `ux_sessions_active_card`）、`central_startup_and_empty_projects`。 |
 | **T2** | 用户注册、邀请码、JWT/UUID 失效、能力字段与 ZIP 工作区 | `auth_register_login_and_capabilities`（校验 `canCreateCard`/`canSplitCard`/`canApproveTerminal`、改密 JWT 失效、重置 UUID 拦截）、`workspace_zip_extracted_and_usable`（验证 `workspace.zip` 含 `skills/*/SKILL.md` 与 `templates/*.example.json`，并运行 `vl.sh doctor` 检验 `GET /work/me`）。 |
 | **T3** | 多项目固定布局创建、依赖校验、项目文件与 docs/ 写边界、自主建卡 | `multiproject_creation_and_fixed_layout`（创建 `demo`/`proj2` 并自动生成 `GENESIS` 与固定目录；校验非法自定义 `lakefileToml` 缺库或损坏 `lakeManifestJson` 返回 `400`；验证 `GET /api/admin/projects/demo/files` 全目录只读/可写边界仅 `docs/` 标记 `owned=true`、`docs/` multipart 上传 PDF 二进制、`GET/DELETE /api/admin/projects/demo/docs`、`docs/rename`、`vl.sh doc` 对二进制返回 `400` 及 `vl.sh download` 字节一致下载）、`agent_create_card_rbac_and_locked_targets`（开关用户权限、`POST /work/cards` 自主建卡、`403`/`400` 边界检查与管理员 `force_close`）。 |
@@ -1725,7 +1726,7 @@ bash test/scripts/setup_env.sh
 # 2. 运行核心模块单元测试（直接基于 voirilean.jar 运行，不污染主工程）
 java -cp backend/build/libs/voirilean.jar test/scripts/UnitChecks.java
 
-# 3. 运行 T1~T12 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
+# 3. 运行 T1~T14 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
 python3 test/scripts/run_all_tests.py
 
 # 4. 清理测试容器与残留进程（追加 --purge-runtime 可清除 pgdata 与临时 workDir，保留 toolchain 缓存）

@@ -7,9 +7,10 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class BlobCache(
+    private val customBlobsDir: File? = null,
     private val fallbackReader: ((String) -> ByteArray?)? = null,
 ) {
-    val blobsDir: File get() = File(dataDir, "blobs").apply { mkdirs() }
+    val blobsDir: File get() = (customBlobsDir ?: File(dataDir, "blobs")).apply { mkdirs() }
 
     private data class PendingAssembly(
         val totalSize: Long,

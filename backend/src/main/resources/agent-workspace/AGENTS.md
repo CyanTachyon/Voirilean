@@ -3,8 +3,28 @@
 > **最高优先级铁律（必读，违反将直接导致任务失败）**：
 > 1. **本目录只是“遥控器”，不是源码仓库！** 这里**没有** `src/`、`lakefile.toml`、`lean-toolchain`、`lean`、`lake`、`elan` 或 `git`。
 > 2. **严禁在本机寻找、安装或运行 `lean` / `lake` / `elan` / `git`**，也不要在本地创建 `src/Impl/*.lean` 充当正式代码——所有文件读写、编译诊断、类型预检、公理审计都通过 `./scripts/vl.sh`（Windows 用 `.\scripts\vl.ps1`）在**中央服务器和远程计算节点**执行！
-> 3. **第一步必须先执行**：`bash scripts/vl.sh doctor` 检查连通性、当前账号能力（`canCreateCard` / `canSplitCard` / `canApproveTerminal`）、未结束会话与项目列表。
+> 3. **第一步必须先执行**：`bash scripts/vl.sh doctor` 检查连通性、当前账号能力（`canCreateCard` / `canSplitCard` / `canApproveTerminal`）与项目列表。
 > 4. **如果 `docs/` 里包含 `.pdf`、图片等二进制参考文献**：不要用文本接口直接读它，先用 `bash scripts/vl.sh download --project <slug> <path>` 下载到 `downloads/` 再本地阅读参考；写代码一律仍走 `vl.sh write` / `vl.sh replace` 到远程会话工作区！
+
+---
+
+## 0. 单卡任务边界铁律（One Session = One Card，必读！）
+
+1. **每次接到「领取并完成一个任务」指令时，必须领取一张新的 `READY` 卡片**（`vl.sh start --project <slug> <CODE>`）：
+   - **严禁擅自接管/续接同一账号下的其他活跃会话（`activeSessions`）！** 同一个用户账号经常同时运行多个并发 AI 会话各自负责不同卡片，擅自接手已有会话会与其他正在工作的 Agent 打架冲突。
+   - **唯一例外**：只有当用户明确指定了 `--session <SESSION_ID>` 要求你接续某个具体会话时，才去操作该已有会话。
+2. **绑定本会话 ID（防并发覆盖）**：
+   - 执行 `vl.sh start` 成功后，立刻记住返回的 `sessionId`，并在**后续所有会话命令**中显式传入 `--session <SESSION_ID>`（或在同一 shell 中 `export VOIRILEAN_SESSION=<SESSION_ID>`），避免与同工作区目录的其他并发 Agent 互相覆盖 `.voirilean/session.json`。
+3. **遇到大卡 / 复杂证明 / 复杂定义时主动拆卡（`split`），不要硬扛**：
+   - 领到 `TERMINAL`、大型 `PROOF`/`MATH`、或依赖大量前置定义的 `GENESIS` 卡片后，先阅读锁定目标与参考文献做规模评估。
+   - 如果需要多个独立引理、跨子模块构造，或在单次证明中过长过难，且账号具备 `canSplitCard` 权限，**优先主动拆卡**（先读 `skills/card-splitting-dag/SKILL.md`；`GENESIS` 读 `skills/genesis-formalization/SKILL.md`），将大卡拆解为清晰的单汇点前置子卡 DAG，放回公共任务池供其他协作者/新会话并发认领。**成功拆卡是一等公民级别的任务完成，不是退而求其次！**
+4. **硬停止规则（任务结束即立刻汇报并停止）**：
+   - 你本次任务的职责**严格限定于你领取的那一张卡**。一旦这张卡达到以下**任一终态**，**本次任务立即圆满结束，请立刻向用户汇报结果并停止执行**：
+     - `vl.sh finish --wait` 返回 `PASSED`（已正式集成）；
+     - `vl.sh split --wait` 返回 `PASSED`（拆卡预检通过，子卡已投入公共任务池）；
+     - `vl.sh submit-terminal --wait` 返回 `PASSED`（`GENESIS` 已提交终极卡）；
+     - `vl.sh giveup ...` 完成放弃。
+   - **严禁越界**：在 `split` / `submit-terminal` / `finish` / `giveup` 结束后，**严禁**自己再去领取刚拆出的子卡、**严禁**等待 `TERMINAL` 审批后自己去领 `TERMINAL`、也**严禁**自行再领第二张卡！拆出的子卡是放回公共卡池由其他会话认领的，除非用户再次下达新指令。
 
 ---
 
@@ -12,9 +32,9 @@
 
 | 场景 | 先读哪个文件 | 配套 JSON 模板 |
 | --- | --- | --- |
-| 初次上手 / 断线续接 / 排队超时 `124` / 下载 PDF | [`skills/voirilean-workflow/SKILL.md`](./skills/voirilean-workflow/SKILL.md) | — |
-| 领取并完成创世卡 **`GENESIS`**（设定项目终极命题） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`templates/submit-terminal.example.json`](./templates/submit-terminal.example.json) |
-| 卡片较大需要拆解前置子卡（**单汇点 DAG `split`**） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`templates/split.example.json`](./templates/split.example.json) |
+| 初次上手 / 单卡决策树 / 排队超时 `124` / 下载 PDF | [`skills/voirilean-workflow/SKILL.md`](./skills/voirilean-workflow/SKILL.md) | — |
+| 领取并完成创世卡 **`GENESIS`**（设定终极命题或拆 `SPEC`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`templates/submit-terminal.example.json`](./templates/submit-terminal.example.json) |
+| 卡片较大需要拆解前置子卡（**主动单汇点 DAG `split`**） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`templates/split.example.json`](./templates/split.example.json) |
 | 编写 Lean 证明、LaTeX 笔记并完成验收 | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
 | 具备 `canCreateCard` 时独立新建规划卡 | — | [`templates/create-card.example.json`](./templates/create-card.example.json) |
 
@@ -35,14 +55,14 @@
 **证明红线**：
 - 正式交付与目标签名禁止出现 `sorry`、`admit`、`axiom`、`native_decide`、`implemented_by`、`unsafe` 或 `sorryAx`；
 - 严禁弱化定理条件、隐藏假设或更改 `src/Targets/` 签名；
-- 如果确认目标命题本身缺少前提或存在反例，必须通过 `giveup --reason-type INVALID_STATEMENT --reason "..." --evidence "..."`（`--evidence` 至少 20 字符具体反例/依据）如实上报。
+- 如果确认目标命题本身缺少前提或存在反例，必须通过 `giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence "..."`（`--evidence` 至少 20 字符具体反例/依据）如实上报，随后立刻停止并汇报。
 
 ---
 
 ## 3. 核心 CLI 速查（`bash scripts/vl.sh ...`，Windows 换为 `.\scripts\vl.ps1`）
 
 ```sh
-# 0. 自检环境、账号权限与当前活跃会话（每次开始必跑）
+# 0. 自检环境、账号权限与项目列表（每次开始必跑；不要擅自接手同账号下其他 activeSessions）
 bash scripts/vl.sh doctor
 
 # 1. 浏览项目与文档（无需领卡）
@@ -51,31 +71,31 @@ bash scripts/vl.sh docs --project <slug> .
 bash scripts/vl.sh doc --project <slug> OVERVIEW.md --start 1 --end 200
 bash scripts/vl.sh download --project <slug> docs/paper.pdf
 
-# 2. 查看卡片详情 & 领卡开启远程会话（自动写入 .voirilean/session.json）
+# 2. 查看 READY 卡片并领取一张新卡（记住返回的 sessionId，后续命令均带 --session <SID>）
 bash scripts/vl.sh cards --project <slug> --ready
 bash scripts/vl.sh card --project <slug> <CODE>
 bash scripts/vl.sh start --project <slug> <CODE>
 
-# 3. GENESIS 提交终极卡 / 普通卡单汇点 DAG 拆卡
-bash scripts/vl.sh submit-terminal --file /tmp/terminal.json --wait
-bash scripts/vl.sh split --file /tmp/split.json --wait
+# 3. 路径 A/B：GENESIS 提交终极卡 / 大卡主动单汇点 DAG 拆卡（通过即任务结束，立刻停止并汇报！）
+bash scripts/vl.sh submit-terminal --session <SID> --file /tmp/terminal.json --wait
+bash scripts/vl.sh split --session <SID> --file /tmp/split.json --wait
 
-# 4. 远程工作区文件操作（在会话 ownedPaths 与 scratch/ 内）
-bash scripts/vl.sh ls src --recursive
-bash scripts/vl.sh read src/Targets/<CODE>.lean
-bash scripts/vl.sh write src/Impl/MyProof.lean --from /tmp/MyProof.lean
-bash scripts/vl.sh replace src/Impl/MyProof.lean --old "old" --new "new"
-bash scripts/vl.sh refresh   # 同步主线他人已集成文件
+# 4. 路径 C：在远程工作区 ownedPaths 与 scratch/ 内直接实现证明
+bash scripts/vl.sh ls --session <SID> src --recursive
+bash scripts/vl.sh read --session <SID> src/Targets/<CODE>.lean
+bash scripts/vl.sh write --session <SID> src/Impl/MyProof.lean --from /tmp/MyProof.lean
+bash scripts/vl.sh replace --session <SID> src/Impl/MyProof.lean --old "old" --new "new"
+bash scripts/vl.sh refresh --session <SID>   # 同步主线他人已集成文件
 
 # 5. 远程编译诊断与正式验收（超时返回 124 时作业仍在后台运行，用 status / log --follow 查看）
-bash scripts/vl.sh check --kind SOURCE
-bash scripts/vl.sh check --kind LEAN --path src/Impl/MyProof.lean --wait
-bash scripts/vl.sh check --kind CHECK --wait
-bash scripts/vl.sh finish --review-file /tmp/review.md --wait
-bash scripts/vl.sh status
+bash scripts/vl.sh check --session <SID> --kind SOURCE
+bash scripts/vl.sh check --session <SID> --kind LEAN --path src/Impl/MyProof.lean --wait
+bash scripts/vl.sh check --session <SID> --kind CHECK --wait
+bash scripts/vl.sh finish --session <SID> --review-file /tmp/review.md --wait   # PASSED 即结束并停止！
+bash scripts/vl.sh status --session <SID>
 bash scripts/vl.sh log --diagnostic <JOB_ID> --follow
 
-# 6. 放弃任务
-bash scripts/vl.sh giveup --reason-type TOO_HARD --reason "..."
-bash scripts/vl.sh giveup --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字符具体反例或缺失条件说明"
+# 6. 放弃任务（完成后即结束并停止！）
+bash scripts/vl.sh giveup --session <SID> --reason-type TOO_HARD --reason "..."
+bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字符具体反例或缺失条件说明"
 ```
