@@ -293,13 +293,20 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun updateRoles(id: WorkerNodeId, req: UpdateWorkerRolesRequest): WorkerNodeRecord? = query {
+    suspend fun updateRoles(
+        id: WorkerNodeId,
+        allowDiagnostic: Boolean? = null,
+        allowAcceptance: Boolean? = null,
+        preferRemoteForDiagnostic: Boolean? = null,
+        enabled: Boolean? = null,
+        label: String? = null,
+    ): WorkerNodeRecord? = query {
         update({ table.id eq id }) {
-            if (req.allowDiagnostic != null) it[table.allowDiagnostic] = req.allowDiagnostic
-            if (req.allowAcceptance != null) it[table.allowAcceptance] = req.allowAcceptance
-            if (req.preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = req.preferRemoteForDiagnostic
-            if (req.enabled != null) it[table.enabled] = req.enabled
-            if (req.label != null) it[table.label] = req.label.take(128)
+            if (allowDiagnostic != null) it[table.allowDiagnostic] = allowDiagnostic
+            if (allowAcceptance != null) it[table.allowAcceptance] = allowAcceptance
+            if (preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
+            if (enabled != null) it[table.enabled] = enabled
+            if (label != null) it[table.label] = label.take(128)
             it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)

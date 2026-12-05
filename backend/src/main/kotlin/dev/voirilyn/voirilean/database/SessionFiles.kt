@@ -1,23 +1,14 @@
 package dev.voirilyn.voirilean.database
 
+import dev.voirilyn.voirilean.dataClass.SessionFileRecord
 import dev.voirilyn.voirilean.dataClass.SessionId
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import kotlinx.datetime.Clock
-import kotlinx.datetime.Instant
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
-
-data class SessionFileRecord(
-    val sessionId: SessionId,
-    val path: String,
-    val blobSha256: String?,
-    val size: Long,
-    val deleted: Boolean,
-    val updatedAt: Instant,
-)
 
 class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
     object SessionFileTable : Table("session_files") {

@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -23,6 +24,7 @@ class JobDispatcher(
     private val workerRegistry: WorkerRegistry,
     private val runtimeProvisionManager: RuntimeProvisionManager,
     private val sourceStore: SourceStore,
+    private val jobLogStore: JobLogStore,
     private val jobService: JobService,
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
@@ -361,8 +363,8 @@ class JobDispatcher(
                 val chunk = if (frame.logChunk.length > 262_144) frame.logChunk.take(262_144) else frame.logChunk
                 val job = jobs.findSummaryById(JobId(frame.jobId)) ?: return
                 if (job.state.isTerminal() || job.workerNodeId != node.id) return
-                jobService.appendLog(job.logPath, chunk)
-                val excerpt = jobService.readLogTail(job.logPath)
+                jobLogStore.appendLog(job.id, chunk)
+                val excerpt = jobLogStore.readLogTail(job.id)
                 jobs.updateProgress(job.id, frame.phase, excerpt)
             }
 

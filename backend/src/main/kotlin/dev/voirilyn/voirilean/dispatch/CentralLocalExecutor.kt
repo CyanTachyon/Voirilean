@@ -9,11 +9,13 @@ import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.worker.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlin.time.Duration.Companion.seconds
 
 /**
  * Built-in local executor hosted inside Central. Delegates all slot/job/runtime
- * execution logic to the shared [WorkerEngine] over an in-process [WorkerTransport].
+ * execution logic to the shared [WorkerEngine] over an asynchronous in-process
+ * [Channel]-backed [WorkerTransport] so outbound frames never re-enter [JobDispatcher] synchronously.
  */
 class CentralLocalExecutor(
     private val workerNodes: WorkerNodes,
@@ -32,14 +34,16 @@ class CentralLocalExecutor(
     @Volatile
     private var nodeRecord: WorkerNodeRecord? = null
 
+    @Volatile
+    private var outboundFrames: Channel<WorkerFrame>? = null
+
+    private var outboundPumpJob: Job? = null
     private var heartbeatJob: Job? = null
 
     private val localTransport = object : WorkerTransport {
-        override val isLocal: Boolean = true
         override suspend fun send(frame: WorkerFrame): Boolean {
-            val rec = nodeRecord ?: return false
-            jobDispatcher.onWorkerFrame(rec, frame)
-            return true
+            if (nodeRecord == null) return false
+            return outboundFrames?.trySend(frame)?.isSuccess == true
         }
     }
 
@@ -75,6 +79,19 @@ class CentralLocalExecutor(
         nodeRecord = rec
         engine.initConfig(rec.configuredSlots, rec.enabled, rec.allowDiagnostic, rec.allowAcceptance)
 
+        outboundPumpJob?.cancel()
+        outboundFrames?.close()
+        val channel = Channel<WorkerFrame>(Channel.UNLIMITED)
+        outboundFrames = channel
+        outboundPumpJob = scope.launch {
+            for (frame in channel) {
+                val currentRec = nodeRecord ?: continue
+                runCatching { jobDispatcher.onWorkerFrame(currentRec, frame) }.onFailure {
+                    logger.warning("Local executor outbound frame handling failed: ${it.message}", it)
+                }
+            }
+        }
+
         workerRegistry.registerLocal(
             record = rec,
             localHandler = ::handleFrame,
@@ -106,6 +123,10 @@ class CentralLocalExecutor(
     fun stop() {
         heartbeatJob?.cancel()
         heartbeatJob = null
+        outboundPumpJob?.cancel()
+        outboundPumpJob = null
+        outboundFrames?.close()
+        outboundFrames = null
         nodeRecord?.let { workerRegistry.unregisterLocal(it.id) }
         scope.cancel()
     }

@@ -12,7 +12,6 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * in [WorkerWsClient] or in-process dispatch in `CentralLocalExecutor`).
  */
 interface WorkerTransport {
-    val isLocal: Boolean
     suspend fun send(frame: WorkerFrame): Boolean
 }
 
@@ -124,12 +123,7 @@ class WorkerEngine(
                     cancelledJobs.add(frame.jobId)
                     awaitingBlobs.remove(frame.jobId)?.cancel()
                 } else {
-                    val ack = WorkerFrame.WorkerCancelAck(Clock.System.now(), frame.jobId)
-                    if (transport.isLocal) {
-                        scope.launch { transport.send(ack) }
-                    } else {
-                        transport.send(ack)
-                    }
+                    transport.send(WorkerFrame.WorkerCancelAck(Clock.System.now(), frame.jobId))
                 }
             }
             else -> Unit
@@ -173,13 +167,8 @@ class WorkerEngine(
         }
     }
 
-    private suspend fun sendReject(scope: CoroutineScope, transport: WorkerTransport, jobId: String, reason: String) {
-        val rej = WorkerFrame.WorkerJobRejected(Clock.System.now(), jobId, reason)
-        if (transport.isLocal) {
-            scope.launch { transport.send(rej) }
-        } else {
-            transport.send(rej)
-        }
+    private suspend fun sendReject(transport: WorkerTransport, jobId: String, reason: String) {
+        transport.send(WorkerFrame.WorkerJobRejected(Clock.System.now(), jobId, reason))
     }
 
     private suspend fun handleJobAssign(
@@ -188,16 +177,16 @@ class WorkerEngine(
         assign: WorkerFrame.CentralJobAssign,
     ) {
         if (!enabled) {
-            sendReject(scope, transport, assign.jobId, "Node is disabled")
+            sendReject(transport, assign.jobId, "Node is disabled")
             return
         }
         val roleAllowed = if (assign.kind.isFormalAcceptance()) allowAcceptance else allowDiagnostic
         if (!roleAllowed) {
-            sendReject(scope, transport, assign.jobId, "Node role does not allow ${assign.kind}")
+            sendReject(transport, assign.jobId, "Node role does not allow ${assign.kind}")
             return
         }
         if (!toolchainManager.isReady(assign.runtimeEnvHash)) {
-            sendReject(scope, transport, assign.jobId, "Runtime env ${assign.runtimeEnvHash.take(12)} not ready on worker")
+            sendReject(transport, assign.jobId, "Runtime env ${assign.runtimeEnvHash.take(12)} not ready on worker")
             return
         }
         val slot = synchronized(slotLock) {
@@ -208,18 +197,14 @@ class WorkerEngine(
             }
         }
         if (slot == null) {
-            sendReject(scope, transport, assign.jobId, "All slots are busy")
+            sendReject(transport, assign.jobId, "All slots are busy")
             return
         }
 
         val hw = systemSampler.hardwareInfo()
         val budget = cgroupGuard.computeBudget(slot, configuredSlots, hw.memoryTotalBytes, hw.cpuCores, assign.maxSeconds)
 
-        val missing = if (transport.isLocal) {
-            emptyList()
-        } else {
-            assign.manifest.values.map { it.sha256 }.distinct().filterNot { blobCache.hasBlob(it) }
-        }
+        val missing = assign.manifest.values.map { it.sha256 }.distinct().filterNot { blobCache.hasBlob(it) }
         val blobsDeferred = if (missing.isEmpty()) null else CompletableDeferred<Unit>().also {
             awaitingBlobs[assign.jobId] = it
         }
@@ -231,21 +216,8 @@ class WorkerEngine(
             missingBlobs = missing,
         )
 
-        if (!transport.isLocal) {
-            if (!transport.send(acceptedFrame)) {
-                awaitingBlobs.remove(assign.jobId)
-                synchronized(slotLock) { busySlots.remove(slot) }
-                return
-            }
-        }
-
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
-                if (transport.isLocal) {
-                    // Yield so JobDispatcher finishes returning from sendFrame before re-entering onWorkerFrame
-                    yield()
-                    if (!transport.send(acceptedFrame)) return@launch
-                }
                 if (blobsDeferred != null) {
                     withTimeout(120_000L) { blobsDeferred.await() }
                 }
@@ -283,7 +255,7 @@ class WorkerEngine(
                         buildMs = outcome.buildMs,
                         auditMs = outcome.auditMs,
                     )
-                    if (!transport.send(resultFrame) && !transport.isLocal) {
+                    if (!transport.send(resultFrame)) {
                         pendingResults.offer(resultFrame)
                     }
                 }
@@ -307,7 +279,7 @@ class WorkerEngine(
                     durationMs = 0L,
                     reason = t.message,
                 )
-                if (!transport.send(errFrame) && !transport.isLocal) {
+                if (!transport.send(errFrame)) {
                     pendingResults.offer(errFrame)
                 }
             } finally {
@@ -323,13 +295,20 @@ class WorkerEngine(
                         }
                     }
                 }
-                if (!transport.isLocal) {
-                    blobCache.pruneIfNeeded()
-                }
+                blobCache.pruneIfNeeded()
             }
         }
         jobSlots[assign.jobId] = slot
         activeJobs[assign.jobId] = job
+        if (!transport.send(acceptedFrame)) {
+            job.cancel()
+            activeJobs.remove(assign.jobId, job)
+            jobSlots.remove(assign.jobId)
+            awaitingBlobs.remove(assign.jobId)
+            cancelledJobs.remove(assign.jobId)
+            synchronized(slotLock) { busySlots.remove(slot) }
+            return
+        }
         job.start()
     }
 }

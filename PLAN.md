@@ -367,32 +367,35 @@ backend/
     │       ├── source/
     │       │   ├── SourceChecks.kt             # 词法级注释剥离、禁用词扫描、模块可达性及 Target 只读保护校验
     │       │   ├── SourceStore.kt              # 全局去重 objects/、isLeanBuildPath/filterLeanBuildFiles、PG 事务主线发布（并发文档编辑保序免重验）
-    │       │   ├── WorkspaceManager.kt         # 纯数据库虚拟叠加工作区（revisions.manifest_json + session_files + DB cards.target_code，零磁盘副本）
+    │       │   ├── WorkspaceManager.kt         # 纯数据库虚拟叠加工作区（单文件按路径直查 session_files/base manifest，零磁盘副本）
+    │       │   ├── ProjectDocsService.kt       # 主线文件浏览、文本/二进制读取（含虚拟 Targets 回退与文档大小/二进制防护）及 docs/ CRUD
     │       │   └── LeanImportsGenerator.kt     # 固定目录扫描生成 src/Main.lean、test/Test.lean 与 test/Test/AxiomAudit.lean
     │       │
     │       ├── jobs/
+    │       │   ├── ProjectService.kt           # 项目原子创建（单事务建项目+Revision#1+GENESIS）、配置与 OVERVIEW 更新、严格项目解析与单项目摘要
+    │       │   ├── CardService.kt              # 卡片列表/详情、统一可领取判定（含归档项目拦截）、建卡/改卡全图环检测、重开/归档与 TERMINAL 审批
     │       │   ├── CardGraphValidator.kt       # 单汇点诱导子图 DAG 校验、环检测、并发 Impl/Specs 路径互斥与 Target 词法检验
     │       │   ├── CardSplitService.kt         # 单汇 DAG split、GENESIS submit_terminal、jobs.payload_json 暂存与 SPLIT/TERMINAL_TYPECHECK 落库
-    │       │   ├── SplitRollbackService.kt     # 连续 INVALID_STATEMENT 树形回滚、保留已完成兄弟卡与撤回清理
-    │       │   ├── SessionLifecycleService.kt  # 会话创建/续期/刷新/结构化放弃与超时回收（PG 事务 + 活跃作业豁免）
-    │       │   └── JobService.kt               # 统一作业提交、同步进程内 SOURCE 预检、日志切片、(jobId, attempt) 代际核验、Lean-only 重验与原子发布
+    │       │   ├── SplitRollbackService.kt     # 连续 INVALID_STATEMENT 树形回滚、保留已完成兄弟卡与 TERMINAL 退回 GENESIS
+    │       │   ├── SessionLifecycleService.kt  # 会话创建/续期/刷新/普通与强制放弃（仅阈值回滚委托 SplitRollbackService）与超时回收
+    │       │   └── JobService.kt               # 统一作业提交、同步进程内 SOURCE 预检、(jobId, attempt) 代际核验、Lean-only 重验与原子发布
     │       │
     │       ├── dispatch/
     │       │   ├── WorkerRegistry.kt           # 维护在线从属节点 WS 会话与内置中央直连通道、活跃槽位、readyEnvs 与心跳差量检测
-    │       │   ├── CentralLocalExecutor.kt     # 中央进程内置 Lean 执行器：通过本地 WorkerTransport 复用共享 WorkerEngine
+    │       │   ├── CentralLocalExecutor.kt     # 中央进程内置 Lean 执行器：通过异步 Channel 队列 WorkerTransport 复用共享 WorkerEngine（无重入）
     │       │   ├── RuntimeProvisionManager.kt  # 中央协调多版本 Lean/Lake 工具链按需自动下发 central.prepare_runtime
     │       │   ├── JobDispatcher.kt            # 中央统一调度循环（priority DESC, createdAt ASC）：按 runtimeEnvHash in readyEnvs、角色与 preferRemoteForDiagnostic 派发
     │       │   └── TelemetryStore.kt           # 环形缓冲存储各节点 3 天内 CPU/内存/磁盘历史曲线（实名 WorkerNodeId，与 Operations 解耦）
     │       │
     │       ├── worker/
     │       │   ├── WorkerRuntime.kt            # 从属模式主控入口、本地锁与生命周期管理
-    │       │   ├── WorkerEngine.kt             # 中央内置执行器与远程 Worker 共享的槽位、取消、供给、执行核心引擎
+    │       │   ├── WorkerEngine.kt             # 中央内置执行器与远程 Worker 共享的传输无关槽位、取消、供给、执行核心引擎
     │       │   ├── ToolchainManager.kt         # 隔离多版本 toolchains/ + packages/<runtimeEnvHash>/ 下载/镜像解压/离线绑定
     │       │   ├── WorkerWsClient.kt           # 轻量化 Ktor Client WebSocket 传输层（委托 WorkerEngine）与断线指数退避重连
-    │       │   ├── BlobCache.kt                # 从属本地内容寻址文件缓存与分片重组
+    │       │   ├── BlobCache.kt                # 从属本地内容寻址文件缓存与临时文件分片重组
     │       │   ├── BuildSeedCache.kt           # 基于 manifest 哈希直算 compatibilityKey 与 activeRestores 引用计数防删除竞态的暖种子缓存
     │       │   ├── LeanExecutor.kt             # 注入选中版本 bin PATH 与只读 packages 软链、执行 Lean/Lake 编译、解析公理审计输出
-    │       │   ├── CgroupGuard.kt              # Linux systemd-run --user + cgroup v2 隔离与 OOM 检测
+    │       │   ├── CgroupGuard.kt              # Linux systemd-run --user + cgroup v2 / bubblewrap 隔离与 OOM 检测
     │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘指标供心跳上报
     │       │
     │       ├── workspace/
@@ -400,21 +403,25 @@ backend/
     │       │
     │       ├── dashboard/
     │       │   ├── LeanSourceIndexer.kt        # 索引主线 .lean 模块与声明签名（按 path:sha256 LRU 缓存）
-    │       │   ├── PanelSnapshotService.kt     # stateVersion ETag 前置短路、LRU 快照缓存、轻量项目卡片接口与类型化 SSE 广播
-    │       │   └── OperationsService.kt        # 组装统一 camelCase OperationsSnapshot、MonitorWorkloadBundle、QueueMetricsResponse 与实时 SQL 榜单
+    │       │   ├── PanelSnapshotService.kt     # stateVersion ETag 前置短路、单飞 LRU 快照缓存、轻量项目卡片接口与类型化 SSE 广播
+    │       │   ├── OperationsQueryService.kt   # 组装 OperationsSnapshot 与 MonitorWorkloadBundle
+    │       │   ├── QueueMetricsService.kt      # 组装窗口排队/耗时分位数、最慢作业与节点吞吐量统计
+    │       │   └── LeaderboardService.kt       # 实时 SQL 贡献者排行榜与个人已完成任务分页查询
     │       │
     │       ├── storage/
-    │       │   └── StorageJanitor.kt           # 定期清理未被引用的 objects/ Blob（受 revisions + session_files + active jobs 保护）与过期作业日志
+    │       │   ├── JobLogStore.kt              # 作业日志落盘、UTF-8 多字节边界对齐尾读/分片读取与 7 天过期日志回收
+    │       │   └── StorageJanitor.kt           # 定期清理未被引用的 objects/ Blob（受 revisions + session_files + active jobs 保护）与调用 JobLogStore 回收日志
     │       │
     │       ├── route/
     │       │   ├── Router.kt                   # 总路由装配（/work、/ws/worker、/api、/ 静态前端）
     │       │   ├── Auth.kt                     # /api/auth/**（配置查询、注册、登录）
     │       │   ├── User.kt                     # /api/user/**（个人资料、改密、重置 UUID、下载 workspace.zip）
-    │       │   ├── Work.kt                     # /work/**（Agent 探索/会话/虚拟文件/同步 SOURCE/作业与日志接口）
+    │       │   ├── Work.kt                     # /work/**（薄路由层：委托 Project/ProjectDocs/Card/Session/Job/Workspace 服务）
     │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/snapshot、task/module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
+    │       │   ├── CardApproval.kt             # /api/cards/{id}/approval-context 与 /api/cards/{id}/approve（委托 CardService）
     │       │   ├── Worker.kt                   # /api/workers/**（节点列表、runtimes JSONB 视图、槽位、角色、预热）
     │       │   ├── WorkerWs.kt                 # /ws/worker（从属服务器 WebSocket 端点，仅在 env 集合变化时落库）
-    │       │   ├── Admin.kt                    # /api/admin/**（项目/文档/卡片/用户/会话/统一作业取消）
+    │       │   ├── Admin.kt                    # /api/admin/**（薄路由层：委托 Project/ProjectDocs/Card/Session/SplitRollback 服务与事务化用户管理）
     │       │   ├── Monitor.kt                  # /api/monitor（节点硬件遥测与单节点作业视图）
     │       │   ├── Static.kt                   # 托管 frontend/dist 静态文件与 SPA index.html 回退
     │       │   └── utils/
@@ -1448,7 +1455,7 @@ stateDiagram-v2
 
 ### 7.3 统一调度器（`JobDispatcher`）、零节点排队告警与超时豁免（`SessionLifecycleService`）
 
-- **统一作业调度与安全围栏**：基于单表 `jobs` 按 `priority DESC, created_at ASC` 调度（`ACCEPTANCE=100 > SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50 > CHECK/LEAN=10`，同级严格 FIFO）；仅向满足 `online && enabled && runtimeEnvHash in live.readyEnvs && freeSlots.isNotEmpty()` 且角色匹配（`allowAcceptance` / `allowDiagnostic`）的节点派单。内置 `central` 执行器通过进程内 `CentralLocalExecutor`（包装 `WorkerEngine`）直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore`、`Monitor` 与 `OperationsService` 全部使用内置 `central` 的真实 `WorkerNodeId` UUID（并带 `isBuiltinCentral=true`），彻底消除虚构节点与监控重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、`(jobId, attempt)` 结果围栏核验、异步 Blob 分片下发（校验 `missingBlobs` 归属当前 manifest）、单分片 256 KiB / 单日志 32 MiB 上限与 Worker 断线重连后待回传结果队列。
+- **统一作业调度与安全围栏**：基于单表 `jobs` 按 `priority DESC, created_at ASC` 调度（`ACCEPTANCE=100 > SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50 > CHECK/LEAN=10`，同级严格 FIFO）；仅向满足 `online && enabled && runtimeEnvHash in live.readyEnvs && freeSlots.isNotEmpty()` 且角色匹配（`allowAcceptance` / `allowDiagnostic`）的节点派单。内置 `central` 执行器通过进程内 `CentralLocalExecutor`（使用异步 `Channel<WorkerFrame>` 队列包装传输无关的 `WorkerEngine`，彻底消除同步重入与 `isLocal`/`yield()` 特判）直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore`、`Monitor` 与 `OperationsQueryService` 全部使用内置 `central` 的真实 `WorkerNodeId` UUID（并带 `isBuiltinCentral=true`），彻底消除虚构节点与监控重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、`(jobId, attempt)` 结果围栏核验、异步 Blob 分片下发（校验 `missingBlobs` 归属当前 manifest）、单分片 256 KiB / 单日志 32 MiB 上限、`JobLogStore` UTF-8 多字节边界对齐分片读与 Worker 断线重连后待回传结果队列。
 - **零在线算力节点安全排队**：当无匹配算力节点在线时，`check`（`LEAN`/`CHECK`）、`finish`、`split`、`submit_terminal` 均安全落库 `jobs`（`QUEUED`）返回 `202` 并在响应中附带 `warning`；`GET /api/operations` 的 `warnings` 实时汇总缺节点/供给中提示；待匹配 Worker 上线或工具链供给就绪并上报 `worker.runtime_ready` 后自动恢复派单。
 - **活跃作业会话超时豁免**：`SessionLifecycleService.sweepExpiredSessions()` 除豁免 `REVIEW` 状态外，同步豁免在统一 `jobs` 表存在任意活跃作业（`QUEUED`/`DISPATCHING`/`RUNNING`，覆盖 `LEAN`/`CHECK`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`/`ACCEPTANCE`）的会话不被不活动超时清理。
 
@@ -1476,7 +1483,7 @@ stateDiagram-v2
 | `ls` / `read` / `write` / `delete` / `replace` | 虚拟工作区文件操作（修改 `src/Targets/**` 等由服务端返回 `403`） |
 | `log --job <id> [--follow] [--timeout S]` | 统一按字节偏移分页/跟踪任意作业日志 |
 
-- **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与四大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，避免并发多会话覆盖本地 `.voirilean/session.json`；结束清理仅在匹配当前 `sessionId` 时删除本地状态，并完整拉取终态日志尾部。
+- **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与四大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，路径中的 `sessionId`/`jobId` 统一 URL 编码，`session.json` 写入与 `download` 64 KiB 分块下载均采用临时文件 + `os.replace` 原子落盘；`docs --non-recursive`、`create-card` 读取 JSON 内 `projectId`、同步 `check --kind SOURCE` 失败非零退出，以及 `stream_job_log` 瞬断退避重试与自适应轮询间隔均已内置。
 - **限时等待约定**：`check --wait` 默认 `--timeout 600`（硬上限 `1800s`）；`finish --wait`、`split --wait`、`submit-terminal --wait` 与 `log --job --follow` 默认 `--timeout 1200`（硬上限 `3600s`）。超时（`<=0` 报错，超过硬上限自动截断并在 `stderr` 提示）到达时 **不取消服务端后台作业**，打印 `jobId` 与恢复命令并以退出码 **`124`** 退出。
 
 ---

@@ -43,6 +43,15 @@ data class SessionRecord(
     val finishedAt: Instant?,
 )
 
+data class SessionFileRecord(
+    val sessionId: SessionId,
+    val path: String,
+    val blobSha256: String?,
+    val size: Long,
+    val deleted: Boolean,
+    val updatedAt: Instant,
+)
+
 @Serializable
 data class CreateSessionRequest(
     val projectId: ProjectId,

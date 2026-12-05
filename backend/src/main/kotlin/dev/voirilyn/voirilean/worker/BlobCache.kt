@@ -140,27 +140,30 @@ class BlobCache(
         return FileUtils.toHex(md.digest())
     }
 
-    fun pruneIfNeeded() = synchronized(pruneLock) {
-        val now = System.currentTimeMillis()
-        val stale = assembling.entries.filter { (_, v) -> now - v.lastUpdatedMs > 5 * 60 * 1000L }
-        for ((key, v) in stale) {
-            if (assembling.remove(key, v)) {
-                runCatching { v.tempFile.delete() }
+    fun pruneIfNeeded() {
+        if (fallbackReader != null) return
+        synchronized(pruneLock) {
+            val now = System.currentTimeMillis()
+            val stale = assembling.entries.filter { (_, v) -> now - v.lastUpdatedMs > 5 * 60 * 1000L }
+            for ((key, v) in stale) {
+                if (assembling.remove(key, v)) {
+                    runCatching { v.tempFile.delete() }
+                }
             }
-        }
-        val maxBytes = capacityConfig.blobCacheMaxBytes
-        val all = blobsDir.walkTopDown()
-            .onEnter { it.name != ".tmp" }
-            .filter { it.isFile }
-            .toList()
-        var total = all.sumOf { it.length() }
-        if (total <= maxBytes) return@synchronized
-        for (f in all.sortedBy { it.lastModified() }) {
-            if (now - f.lastModified() < 60_000L) continue
-            val len = f.length()
-            if (f.delete()) {
-                total -= len
-                if (total <= maxBytes) break
+            val maxBytes = capacityConfig.blobCacheMaxBytes
+            val all = blobsDir.walkTopDown()
+                .onEnter { it.name != ".tmp" }
+                .filter { it.isFile }
+                .toList()
+            var total = all.sumOf { it.length() }
+            if (total <= maxBytes) return
+            for (f in all.sortedBy { it.lastModified() }) {
+                if (now - f.lastModified() < 60_000L) continue
+                val len = f.length()
+                if (f.delete()) {
+                    total -= len
+                    if (total <= maxBytes) break
+                }
             }
         }
     }

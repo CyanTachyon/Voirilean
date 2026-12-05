@@ -4,7 +4,6 @@ import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
@@ -13,31 +12,10 @@ import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import java.io.File
-
-@Serializable
-data class PendingSplitPayload(
-    val splitId: SplitId,
-    val projectId: ProjectId,
-    val parentCardId: CardId,
-    val sessionId: SessionId,
-    val userId: UserId,
-    val req: SplitCardRequest,
-)
-
-@Serializable
-data class PendingTerminalPayload(
-    val jobId: JobId,
-    val projectId: ProjectId,
-    val genesisCardId: CardId,
-    val sessionId: SessionId,
-    val userId: UserId,
-    val req: SubmitTerminalRequest,
-)
 
 class CardSplitService(
     private val projects: Projects,
@@ -47,6 +25,7 @@ class CardSplitService(
     private val jobs: Jobs,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
+    private val jobLogStore: JobLogStore,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<CardSplitService>()
@@ -123,8 +102,7 @@ class CardSplitService(
         }
         LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
 
-        val logRel = "jobs/${jobId.value}.log"
-        File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
+        jobLogStore.ensureLogFile(jobId)
         val payloadStr = dataJson.encodeToString(
             PendingSplitPayload(splitId, project.id, parentCard.id, session.id, user.id, normalizedReq)
         )
@@ -239,8 +217,7 @@ class CardSplitService(
         mergedFiles["src/Targets/TERMINAL.lean"] = sourceStore.putObjectBytes(req.targetCode.toByteArray(Charsets.UTF_8))
         LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
 
-        val logRel = "jobs/${jobId.value}.log"
-        File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
+        jobLogStore.ensureLogFile(jobId)
         val cleanReq = req.copy(ownedPaths = cleanOwned, specFiles = normSpecs, stubFiles = normStubs)
         val payloadStr = dataJson.encodeToString(
             PendingTerminalPayload(jobId, project.id, card.id, session.id, user.id, cleanReq)

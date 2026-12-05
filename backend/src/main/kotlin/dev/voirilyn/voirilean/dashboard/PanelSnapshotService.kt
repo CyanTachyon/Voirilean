@@ -151,9 +151,8 @@ class PanelSnapshotService(
 
     suspend fun resolveProject(requestedProjectId: String?): ProjectRecord? {
         if (!requestedProjectId.isNullOrBlank()) {
-            requestedProjectId.trim().toProjectIdOrNull()?.let { pid ->
-                return projects.findById(pid)
-            }
+            val pid = requestedProjectId.trim().toProjectIdOrNull() ?: return null
+            return projects.findById(pid)
         }
         return projects.listAll().firstOrNull()
     }
@@ -441,37 +440,6 @@ class PanelSnapshotService(
             modules = modulesList,
             sessions = sessionSummaries,
             warnings = warnings,
-        )
-    }
-
-    suspend fun readDocument(projectIdParam: String?, path: String, line: Int?): ProjectDocument? {
-        val project = resolveProject(projectIdParam) ?: return null
-        val norm = FileUtils.normalizeRelativePath(path)
-        val entry = sourceStore.currentManifest(project.id)[norm]
-        val contentAndHash: Pair<String, String>? = if (entry != null) {
-            sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) to entry.sha256
-        } else if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
-            val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
-            val card = cards.findByProjectAndCode(project.id, code)
-            card?.targetCode?.let { it to FileUtils.sha256Hex(it) }
-        } else {
-            null
-        }
-        val (content, hash) = contentAndHash ?: return null
-        val kind = when {
-            norm.endsWith(".lean") -> "lean"
-            norm.endsWith(".tex") -> "tex"
-            norm.endsWith(".json") -> "json"
-            else -> "markdown"
-        }
-        val totalLines = content.split('\n').size
-        return ProjectDocument(
-            path = norm,
-            kind = kind,
-            content = content,
-            line = (line ?: 1).coerceIn(1, totalLines.coerceAtLeast(1)),
-            totalLines = totalLines,
-            contentHash = hash,
         )
     }
 }

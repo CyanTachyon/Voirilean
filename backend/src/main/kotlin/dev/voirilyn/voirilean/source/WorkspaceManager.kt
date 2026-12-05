@@ -67,6 +67,30 @@ class WorkspaceManager(
     }
 
     /**
+     * Fast single-path lookup inside a session's virtual overlay without loading all overlay rows
+     * or hashing `card.targetCode` on unrelated files.
+     */
+    private suspend fun resolveSessionFileEntry(
+        session: SessionRecord,
+        card: CardRecord,
+        normPath: String,
+    ): FileEntry? {
+        if (normPath == card.targetPath && card.targetCode != null) {
+            val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
+            return FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
+        }
+        val overlayRow = sessionFiles.find(session.id, normPath)
+        if (overlayRow != null) {
+            return if (overlayRow.deleted || overlayRow.blobSha256 == null) {
+                null
+            } else {
+                FileEntry(sha256 = overlayRow.blobSha256, size = overlayRow.size)
+            }
+        }
+        return sourceStore.revisionManifest(session.baseRevisionId)[normPath]
+    }
+
+    /**
      * Returns overlay changes (excluding `scratch/` and [excludePaths]) directly from `session_files`
      * in O(overlay size) with zero filesystem scanning or SHA-256 rehashing.
      */
@@ -121,139 +145,6 @@ class WorkspaceManager(
     suspend fun listChangedFiles(session: SessionRecord, excludePaths: Set<String> = emptySet()): List<String> =
         sessionOverlayChanges(session, excludePaths).keys.sorted()
 
-    suspend fun listFilesInProject(
-        projectId: ProjectId,
-        relDir: String = "",
-        recursive: Boolean = false,
-    ): List<WorkspaceFileEntry> {
-        if (!sourceStore.hasProjectMainline(projectId)) return emptyList()
-        val files = sourceStore.currentManifest(projectId)
-        return listFilesFromMap(
-            files = files,
-            ownedPaths = emptyList(),
-            rawDir = relDir,
-            recursive = recursive,
-            maxDepth = if (recursive) 6 else 1,
-            cardKind = CardKind.PROOF,
-        ).entries
-    }
-
-    suspend fun listAllProjectFilesWithTargets(
-        projectId: ProjectId,
-        projectCards: List<CardRecord>,
-    ): List<WorkspaceFileEntry> {
-        val map = linkedMapOf<String, WorkspaceFileEntry>()
-        for (entry in listFilesInProject(projectId, "", recursive = true)) {
-            map[entry.path] = entry
-        }
-        for (card in projectCards) {
-            if (card.status.isVoided()) continue
-            val tp = card.targetPath?.trim()?.takeIf { it.isNotBlank() } ?: continue
-            val code = card.targetCode ?: continue
-            if (tp !in map) {
-                val parts = tp.split('/')
-                for (i in 1 until parts.size) {
-                    val dirPath = parts.subList(0, i).joinToString("/")
-                    if (dirPath !in map) {
-                        map[dirPath] = WorkspaceFileEntry(
-                            path = dirPath,
-                            name = parts[i - 1],
-                            type = WorkspaceEntryType.DIRECTORY,
-                            size = 0L,
-                            owned = false,
-                        )
-                    }
-                }
-                map[tp] = WorkspaceFileEntry(
-                    path = tp,
-                    name = parts.last(),
-                    type = WorkspaceEntryType.FILE,
-                    size = code.toByteArray(Charsets.UTF_8).size.toLong(),
-                    owned = false,
-                )
-            }
-        }
-        return map.values
-            .map { e -> e.copy(owned = e.path == "docs" || e.path.startsWith("docs/")) }
-            .sortedWith(compareBy({ it.type != WorkspaceEntryType.DIRECTORY }, { it.path }))
-    }
-
-    fun isLikelyBinary(path: String, bytes: ByteArray): Boolean {
-        val dot = path.lastIndexOf('.')
-        val ext = if (dot >= 0) path.substring(dot).lowercase() else ""
-        if (ext in BINARY_EXTENSIONS) return true
-        val sampleLen = minOf(bytes.size, 4096)
-        for (i in 0 until sampleLen) {
-            if (bytes[i].toInt() == 0) return true
-        }
-        return false
-    }
-
-    suspend fun readProjectFile(
-        projectId: ProjectId,
-        rawPath: String,
-        startLine: Int? = null,
-        endLine: Int? = null,
-    ): ProjectDocReadResponse {
-        val norm = FileUtils.normalizeRelativePath(rawPath)
-        val entry = sourceStore.currentManifest(projectId)[norm]
-            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        if (entry.size > fileConfig.maxReadBytes) {
-            val dot = norm.lastIndexOf('.')
-            val ext = if (dot >= 0) norm.substring(dot).lowercase() else ""
-            if (ext in BINARY_EXTENSIONS) {
-                finishCall(
-                    HttpStatus.BadRequest.subStatus(
-                        "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
-                    )
-                )
-            }
-            finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过文本读取限制，请使用下载接口"))
-        }
-        val bytes = sourceStore.readObjectBytes(entry.sha256)
-        if (isLikelyBinary(norm, bytes)) {
-            finishCall(
-                HttpStatus.BadRequest.subStatus(
-                    "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
-                )
-            )
-        }
-        val text = bytes.toString(Charsets.UTF_8)
-        val content = if (startLine != null || endLine != null) {
-            val lines = text.split('\n')
-            val s = (startLine ?: 1).coerceIn(1, lines.size.coerceAtLeast(1))
-            val e = (endLine ?: lines.size).coerceIn(s, lines.size.coerceAtLeast(1))
-            lines.subList(s - 1, e).joinToString("\n")
-        } else {
-            text
-        }
-        return ProjectDocReadResponse(
-            projectId = projectId,
-            path = norm,
-            content = content,
-            sha256 = entry.sha256,
-            size = entry.size,
-        )
-    }
-
-    suspend fun readProjectFileRaw(projectId: ProjectId, rawPath: String): Pair<String, ByteArray> {
-        val norm = FileUtils.normalizeRelativePath(rawPath)
-        val entry = sourceStore.currentManifest(projectId)[norm]
-            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        if (entry.size > fileConfig.maxDocUploadBytes) {
-            finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))
-        }
-        return norm to sourceStore.readObjectBytes(entry.sha256)
-    }
-
-    companion object {
-        private val BINARY_EXTENSIONS = setOf(
-            ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
-            ".zip", ".tar", ".gz", ".zst", ".7z", ".xz", ".bin", ".exe", ".so",
-            ".dylib", ".olean", ".docx", ".pptx", ".xlsx",
-        )
-    }
-
     suspend fun listFiles(
         session: SessionRecord,
         card: CardRecord,
@@ -262,78 +153,11 @@ class WorkspaceManager(
         val files = effectiveSessionFiles(session, card)
         return listFilesFromMap(
             files = files,
-            ownedPaths = card.ownedPaths,
             rawDir = req.path,
             recursive = req.recursive,
             maxDepth = (req.maxDepth ?: if (req.recursive) 8 else 1).coerceIn(1, 8),
-            cardKind = card.kind,
+            isOwned = { path -> isWritablePath(card.ownedPaths, path, card.kind) },
         )
-    }
-
-    private fun listFilesFromMap(
-        files: Map<String, FileEntry>,
-        ownedPaths: List<String>,
-        rawDir: String,
-        recursive: Boolean,
-        maxDepth: Int,
-        cardKind: CardKind,
-    ): ListFilesResponse {
-        val normDir = FileUtils.normalizeRelativePath(rawDir, allowEmpty = true)
-        val prefix = if (normDir.isEmpty()) "" else "$normDir/"
-        val matched = files.entries.filter { (path, _) ->
-            (prefix.isEmpty() || path.startsWith(prefix)) &&
-                !path.startsWith(".git/") && !path.startsWith(".lake/")
-        }
-        if (normDir.isNotEmpty() && matched.isEmpty()) {
-            finishCall(HttpStatus.NotFound.subStatus("目录不存在: $normDir"))
-        }
-
-        val dirs = linkedSetOf<String>()
-        val fileEntries = linkedMapOf<String, FileEntry>()
-        for ((path, entry) in matched) {
-            val rel = if (prefix.isEmpty()) path else path.removePrefix(prefix)
-            val parts = rel.split('/')
-            val effectiveMax = if (recursive) maxDepth else 1
-            for (d in 1 until minOf(parts.size, effectiveMax + 1)) {
-                val dirRel = parts.subList(0, d).joinToString("/")
-                val fullDir = if (prefix.isEmpty()) dirRel else "$prefix$dirRel"
-                dirs.add(fullDir)
-            }
-            if (parts.size <= effectiveMax) {
-                fileEntries[path] = entry
-            }
-        }
-
-        val allEntries = mutableListOf<WorkspaceFileEntry>()
-        for (d in dirs) {
-            val name = d.substringAfterLast('/')
-            allEntries.add(
-                WorkspaceFileEntry(
-                    path = d,
-                    name = name,
-                    type = WorkspaceEntryType.DIRECTORY,
-                    size = 0L,
-                    owned = isWritablePath(ownedPaths, d, cardKind),
-                )
-            )
-        }
-        for ((p, entry) in fileEntries) {
-            allEntries.add(
-                WorkspaceFileEntry(
-                    path = p,
-                    name = p.substringAfterLast('/'),
-                    type = WorkspaceEntryType.FILE,
-                    size = entry.size,
-                    owned = isWritablePath(ownedPaths, p, cardKind),
-                )
-            )
-        }
-        allEntries.sortWith(compareBy({ it.type != WorkspaceEntryType.DIRECTORY }, { it.path }))
-
-        val maxEntries = fileConfig.maxListEntries
-        val truncated = allEntries.size > maxEntries
-        val limited = if (truncated) allEntries.take(maxEntries) else allEntries
-        return ListFilesResponse(path = normDir, truncated = truncated, entries = limited)
     }
 
     suspend fun readFile(
@@ -342,13 +166,17 @@ class WorkspaceManager(
         req: ReadFileRequest,
     ): ReadFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        val entry = effectiveSessionFiles(session, card)[norm]
-            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        if (entry.size > fileConfig.maxReadBytes) {
-            finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
+        val (text, entry) = if (norm == card.targetPath && card.targetCode != null) {
+            val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
+            card.targetCode to FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
+        } else {
+            val resolved = resolveSessionFileEntry(session, card, norm)
+                ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+            if (resolved.size > fileConfig.maxReadBytes) {
+                finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
+            }
+            sourceStore.readObjectBytes(resolved.sha256).toString(Charsets.UTF_8) to resolved
         }
-        val bytes = sourceStore.readObjectBytes(entry.sha256)
-        val text = bytes.toString(Charsets.UTF_8)
         val lines = text.split('\n')
         val totalLines = lines.size
         val start = (req.startLine ?: 1).coerceIn(1, totalLines.coerceAtLeast(1))
@@ -384,8 +212,7 @@ class WorkspaceManager(
         if (bytes.size.toLong() > fileConfig.maxWriteBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("写入内容超过限制 (${fileConfig.maxWriteBytes} bytes)"))
         }
-        val currentMap = effectiveSessionFiles(session, card)
-        val existing = currentMap[norm]
+        val existing = resolveSessionFileEntry(session, card, norm)
         if (req.expectedSha256 != null) {
             if (existing == null) {
                 finishCall(HttpStatus.PreconditionConflict.subStatus("文件不存在，与 expectedSha256 不匹配"))
@@ -414,7 +241,7 @@ class WorkspaceManager(
         if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许删除范围内"))
         }
-        val existing = effectiveSessionFiles(session, card)[norm]
+        val existing = resolveSessionFileEntry(session, card, norm)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
         if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
             finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
@@ -435,7 +262,7 @@ class WorkspaceManager(
         if (req.oldText.isEmpty()) {
             finishCall(HttpStatus.BadRequest.subStatus("oldText 不能为空"))
         }
-        val existing = effectiveSessionFiles(session, card)[norm]
+        val existing = resolveSessionFileEntry(session, card, norm)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
         if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
             finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
@@ -475,5 +302,71 @@ class WorkspaceManager(
             totalLines = updated.split('\n').size,
             sha256 = blob.sha256,
         )
+    }
+
+    companion object {
+        fun listFilesFromMap(
+            files: Map<String, FileEntry>,
+            rawDir: String,
+            recursive: Boolean,
+            maxDepth: Int,
+            isOwned: (String) -> Boolean,
+        ): ListFilesResponse {
+            val normDir = FileUtils.normalizeRelativePath(rawDir, allowEmpty = true)
+            val prefix = if (normDir.isEmpty()) "" else "$normDir/"
+            val matched = files.entries.filter { (path, _) ->
+                (prefix.isEmpty() || path.startsWith(prefix)) &&
+                    !path.startsWith(".git/") && !path.startsWith(".lake/")
+            }
+            if (normDir.isNotEmpty() && matched.isEmpty()) {
+                finishCall(HttpStatus.NotFound.subStatus("目录不存在: $normDir"))
+            }
+
+            val dirs = linkedSetOf<String>()
+            val fileEntries = linkedMapOf<String, FileEntry>()
+            for ((path, entry) in matched) {
+                val rel = if (prefix.isEmpty()) path else path.removePrefix(prefix)
+                val parts = rel.split('/')
+                val effectiveMax = if (recursive) maxDepth else 1
+                for (d in 1 until minOf(parts.size, effectiveMax + 1)) {
+                    val dirRel = parts.subList(0, d).joinToString("/")
+                    val fullDir = if (prefix.isEmpty()) dirRel else "$prefix$dirRel"
+                    dirs.add(fullDir)
+                }
+                if (parts.size <= effectiveMax) {
+                    fileEntries[path] = entry
+                }
+            }
+
+            val allEntries = mutableListOf<WorkspaceFileEntry>()
+            for (d in dirs) {
+                allEntries.add(
+                    WorkspaceFileEntry(
+                        path = d,
+                        name = d.substringAfterLast('/'),
+                        type = WorkspaceEntryType.DIRECTORY,
+                        size = 0L,
+                        owned = isOwned(d),
+                    )
+                )
+            }
+            for ((p, entry) in fileEntries) {
+                allEntries.add(
+                    WorkspaceFileEntry(
+                        path = p,
+                        name = p.substringAfterLast('/'),
+                        type = WorkspaceEntryType.FILE,
+                        size = entry.size,
+                        owned = isOwned(p),
+                    )
+                )
+            }
+            allEntries.sortWith(compareBy({ it.type != WorkspaceEntryType.DIRECTORY }, { it.path }))
+
+            val maxEntries = fileConfig.maxListEntries
+            val truncated = allEntries.size > maxEntries
+            val limited = if (truncated) allEntries.take(maxEntries) else allEntries
+            return ListFilesResponse(path = normDir, truncated = truncated, entries = limited)
+        }
     }
 }

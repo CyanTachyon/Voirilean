@@ -8,8 +8,21 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.HttpStatus
-import kotlinx.datetime.Clock
 
+data class CancelJobEffect(val workerId: WorkerNodeId, val jobId: String, val reason: String)
+
+data class ThresholdRollbackOutcome(
+    val rollbackTriggered: Boolean = false,
+    val rolledBackSplitId: SplitId? = null,
+    val revertedCardIds: List<String> = emptyList(),
+    val needsHumanReview: Boolean = false,
+)
+
+/**
+ * Handles cascading rollback of splits and `TERMINAL -> GENESIS` reversion.
+ * Normal session abandonment (`giveUp` / `forceCloseByAdmin`) is owned by [SessionLifecycleService],
+ * which delegates here only when an `INVALID_STATEMENT` streak crosses the project threshold.
+ */
 class SplitRollbackService(
     private val projects: Projects,
     private val cards: Cards,
@@ -18,168 +31,67 @@ class SplitRollbackService(
     private val sessions: Sessions,
     private val jobs: Jobs,
     private val workspaceManager: WorkspaceManager,
+    private val workerRegistry: WorkerRegistry,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<SplitRollbackService>()
 
-    private data class CancelJobEffect(val workerId: WorkerNodeId, val jobId: String, val reason: String)
-
-    suspend fun handleGiveUpAndMaybeRollback(
-        session: SessionRecord,
-        user: AuthUser,
-        req: GiveUpRequest,
-        workerRegistry: WorkerRegistry,
-        bypassEvidenceMinLength: Boolean = false,
-    ): GiveUpResponse {
-        val reasonText = (req.reason ?: "").trim().ifBlank { "Abandoned by user" }
-        val evidenceText = (req.evidence ?: req.reason ?: "").trim()
-
-        if (req.reasonType == GiveUpReason.INVALID_STATEMENT && !bypassEvidenceMinLength) {
-            if (evidenceText.length < 20) {
-                finishCall(
-                    HttpStatus.BadRequest.subStatus("INVALID_STATEMENT 放弃必须提供至少 20 个字符的反例、类型矛盾或不可证依据 (evidence)")
+    /**
+     * Called inside an active [SqlDatabase.tx] holding `projects.lockForUpdate(project.id)`
+     * when a card's `INVALID_STATEMENT` streak reaches `project.config.invalidStatementThreshold`.
+     */
+    suspend fun handleInvalidThresholdInTx(
+        project: ProjectRecord,
+        card: CardRecord,
+        actor: AuthUser,
+        streak: Int,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ): ThresholdRollbackOutcome {
+        if (card.kind == CardKind.TERMINAL && !project.config.autoRollbackGenesis) {
+            cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
+            cardFeedbacks.create(
+                projectId = project.id,
+                cardId = card.id,
+                byUserId = actor.id,
+                splitId = null,
+                kind = FeedbackKind.ROLLBACK_NOTICE,
+                reason = "TERMINAL_INVALID_THRESHOLD",
+                message = "TERMINAL 卡片累计 $streak 次 INVALID_STATEMENT 报告，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
+            )
+            return ThresholdRollbackOutcome(needsHumanReview = true)
+        }
+        if (card.kind == CardKind.TERMINAL && project.config.autoRollbackGenesis) {
+            rollbackTerminalInTx(project, card, "Auto rollback from TERMINAL invalidation ($streak reports)", cancelEffects)
+            return ThresholdRollbackOutcome(
+                rollbackTriggered = true,
+                revertedCardIds = listOf(card.code),
+            )
+        }
+        if (card.createdBySplitId != null) {
+            val split = cardSplits.findById(card.createdBySplitId)
+            if (split != null && split.status == SplitStatus.APPLIED) {
+                val reverted = executeRollbackInTx(
+                    project = project,
+                    rootSplit = split,
+                    triggerCard = card,
+                    reason = "Child ${card.code} reached $streak INVALID_STATEMENT reports",
+                    cancelEffects = cancelEffects,
+                )
+                return ThresholdRollbackOutcome(
+                    rollbackTriggered = true,
+                    rolledBackSplitId = split.id,
+                    revertedCardIds = reverted,
                 )
             }
         }
-
-        val cancelEffects = mutableListOf<CancelJobEffect>()
-        var cancelledJobs = 0
-        var workspaceDeleted = false
-        var rollbackTriggered = false
-        var rolledBackSplitId: SplitId? = null
-        var revertedCardIds = emptyList<String>()
-        var needsHumanReview = false
-        lateinit var updatedSession: SessionRecord
-
-        SqlDatabase.tx {
-            val project = projects.lockForUpdate(session.projectId)
-                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val freshSession = sessions.findById(session.id)
-            if (freshSession == null || !freshSession.state.isActive()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
-            }
-
-            for (j in jobs.listActiveBySession(session.id)) {
-                j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value, reasonText)) }
-                jobs.markFinished(j.id, JobState.CANCELLED, null, reasonText, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
-                if (j.kind == JobKind.SPLIT_TYPECHECK && j.splitId != null) {
-                    runCatching { cardSplits.markFailed(j.splitId) }
-                }
-                cancelledJobs++
-            }
-            workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
-
-            updatedSession = sessions.updateState(
-                id = session.id,
-                state = SessionState.GIVEN_UP,
-                failureReason = reasonText,
-                finished = true,
-            )!!
-
-            val card = cards.findById(session.cardId)!!
-            if (card.status == CardStatus.ACTIVE) {
-                cards.updateStatus(card.id, CardStatus.READY)
-            }
-
-            if (req.reasonType != GiveUpReason.OTHER || !req.reason.isNullOrBlank()) {
-                val fbKind = if (req.reasonType == GiveUpReason.INVALID_STATEMENT) {
-                    FeedbackKind.INVALID_STATEMENT
-                } else {
-                    FeedbackKind.GIVE_UP
-                }
-                val msg = buildString {
-                    append(reasonText)
-                    if (evidenceText.isNotBlank() && evidenceText != reasonText) {
-                        append("\nEvidence: ").append(evidenceText)
-                    }
-                }
-                cardFeedbacks.create(
-                    projectId = project.id,
-                    cardId = card.id,
-                    byUserId = user.id,
-                    splitId = card.createdBySplitId,
-                    kind = fbKind,
-                    reason = req.reasonType.name,
-                    message = msg,
-                )
-            }
-
-            if (req.reasonType == GiveUpReason.INVALID_STATEMENT) {
-                val unresolved = cardFeedbacks.listUnresolvedInvalidForCard(card.id)
-                val streak = if (project.config.deduplicateInvalidBySameUser) {
-                    unresolved.mapNotNull { it.byUserId }.distinct().size
-                } else {
-                    unresolved.size
-                }
-                cards.updateInvalidStreak(card.id, streak)
-
-                if (streak >= project.config.invalidStatementThreshold) {
-                    if (card.kind == CardKind.TERMINAL && !project.config.autoRollbackGenesis) {
-                        cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
-                        cardFeedbacks.create(
-                            projectId = project.id,
-                            cardId = card.id,
-                            byUserId = user.id,
-                            splitId = null,
-                            kind = FeedbackKind.ROLLBACK_NOTICE,
-                            reason = "TERMINAL_INVALID_THRESHOLD",
-                            message = "TERMINAL 卡片累计 $streak 次 INVALID_STATEMENT 报告，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
-                        )
-                        needsHumanReview = true
-                    } else if (card.kind == CardKind.TERMINAL && project.config.autoRollbackGenesis) {
-                        rollbackTerminalInTx(project, card, "Auto rollback from TERMINAL invalidation ($streak reports)", cancelEffects)
-                        rollbackTriggered = true
-                        revertedCardIds = listOf(card.code)
-                    } else if (card.createdBySplitId != null) {
-                        val split = cardSplits.findById(card.createdBySplitId)
-                        if (split != null && split.status == SplitStatus.APPLIED) {
-                            val res = executeRollbackInTx(
-                                project = project,
-                                rootSplit = split,
-                                triggerCard = card,
-                                reason = "Child ${card.code} reached $streak INVALID_STATEMENT reports",
-                                cancelEffects = cancelEffects,
-                            )
-                            rollbackTriggered = true
-                            rolledBackSplitId = split.id
-                            revertedCardIds = res
-                        }
-                    } else {
-                        cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
-                        needsHumanReview = true
-                    }
-                }
-            }
-            projects.bumpStateVersion(project.id)
-        }
-
-        for (eff in cancelEffects) {
-            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
-        }
-        snapshotService.notifyChanged(session.projectId)
-        snapshotService.notifyJobsChanged()
-
-        return GiveUpResponse(
-            sessionId = session.id,
-            projectId = session.projectId,
-            cardId = session.cardId,
-            state = updatedSession.state,
-            reasonType = req.reasonType,
-            workspaceDeleted = workspaceDeleted,
-            cancelledJobs = cancelledJobs,
-            rollbackTriggered = rollbackTriggered,
-            rolledBackSplitId = rolledBackSplitId,
-            revertedCardIds = revertedCardIds,
-            needsHumanReview = needsHumanReview,
-            finishedAt = updatedSession.finishedAt ?: Clock.System.now(),
-        )
+        cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
+        return ThresholdRollbackOutcome(needsHumanReview = true)
     }
 
     suspend fun rollbackTerminalToGenesis(
         project: ProjectRecord,
         terminalCard: CardRecord,
         reason: String,
-        workerRegistry: WorkerRegistry,
     ) {
         val cancelEffects = mutableListOf<CancelJobEffect>()
         SqlDatabase.tx {
@@ -229,7 +141,6 @@ class SplitRollbackService(
         projectId: ProjectId,
         splitId: SplitId,
         reason: String,
-        workerRegistry: WorkerRegistry,
     ): List<String> {
         val cancelEffects = mutableListOf<CancelJobEffect>()
         val res = SqlDatabase.tx {

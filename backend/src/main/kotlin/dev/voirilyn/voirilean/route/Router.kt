@@ -10,6 +10,7 @@ fun Application.router() {
         workRoutes()
         workerRoutes()
         workerWsRoutes()
+        cardApprovalRoutes()
         adminRoutes()
         panelRoutes()
         monitorRoutes()

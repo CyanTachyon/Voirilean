@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
+import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.route.utils.requireAdmin
@@ -30,6 +31,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val users = getKoin().get<Users>()
     val sourceStore = getKoin().get<SourceStore>()
+    val projectService = getKoin().get<ProjectService>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
 
     fun buildRuntimeEntries(rec: WorkerNodeRecord, live: WorkerRegistry.LiveWorker?): List<WorkerRuntimeEntryView> {
@@ -111,8 +113,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
         get {
             val viewer = call.loginUser
             val scopeAll = call.request.queryParameters["scope"] == "all"
-            val projectId = call.request.queryParameters["projectId"]?.toProjectIdOrNull()
-            val targetProject = projectId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull()
+            val targetProject = projectService.resolveProject(call.request.queryParameters["projectId"])
             val targetEnv = targetProject?.runtimeEnvHash
 
             val records = if (viewer.permission.isAdmin() || scopeAll) {
@@ -170,8 +171,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             workerRegistry.pushConfigUpdate(updated)
             snapshotService.notifyWorkersChanged()
             val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
-            val reqProjId = call.request.queryParameters["projectId"]?.toProjectIdOrNull()
-            val targetEnv = (reqProjId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull())?.runtimeEnvHash
+            val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"])?.runtimeEnvHash
             finishCall(HttpStatus.OK, toView(updated, viewer, ownerMap, targetEnv))
         }
 
@@ -179,12 +179,18 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             val admin = call.requireAdmin()
             val id = call.parameters["id"]?.toWorkerNodeIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val req = call.receive<UpdateWorkerRolesRequest>()
-            val updated = workerNodes.updateRoles(id, req) ?: finishCall(HttpStatus.NotFound)
+            val updated = workerNodes.updateRoles(
+                id = id,
+                allowDiagnostic = req.allowDiagnostic,
+                allowAcceptance = req.allowAcceptance,
+                preferRemoteForDiagnostic = req.preferRemoteForDiagnostic,
+                enabled = req.enabled,
+                label = req.label,
+            ) ?: finishCall(HttpStatus.NotFound)
             workerRegistry.pushConfigUpdate(updated)
             snapshotService.notifyWorkersChanged()
             val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
-            val reqProjId = call.request.queryParameters["projectId"]?.toProjectIdOrNull()
-            val targetEnv = (reqProjId?.let { projects.findById(it) } ?: projects.listAll().firstOrNull())?.runtimeEnvHash
+            val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"])?.runtimeEnvHash
             finishCall(HttpStatus.OK, toView(updated, admin, ownerMap, targetEnv))
         }
 

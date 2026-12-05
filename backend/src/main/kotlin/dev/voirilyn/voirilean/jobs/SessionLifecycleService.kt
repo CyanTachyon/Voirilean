@@ -17,12 +17,14 @@ import kotlin.time.Duration.Companion.seconds
 class SessionLifecycleService(
     private val projects: Projects,
     private val cards: Cards,
+    private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
     private val users: Users,
     private val sessions: Sessions,
     private val jobs: Jobs,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
+    private val workerRegistry: WorkerRegistry,
     private val splitRollbackService: SplitRollbackService,
     private val snapshotService: PanelSnapshotService,
 ) {
@@ -227,26 +229,143 @@ class SessionLifecycleService(
         user: AuthUser,
         sessionId: SessionId,
         req: GiveUpRequest,
-        workerRegistry: WorkerRegistry,
     ): GiveUpResponse {
         val sess = requireOwnedSession(sessionId, user, requireActive = true)
-        return splitRollbackService.handleGiveUpAndMaybeRollback(sess, user, req, workerRegistry)
+        return abandonSession(sess, user, req, bypassEvidenceMinLength = false)
     }
 
     suspend fun forceCloseByAdmin(
         adminUser: AuthUser,
         sessionId: SessionId,
         reason: String?,
-        workerRegistry: WorkerRegistry,
     ): GiveUpResponse {
         val sess = sessions.findById(sessionId) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
         if (!sess.state.isActive()) finishCall(HttpStatus.InvalidSessionState.subStatus("会话已处于终态"))
-        return splitRollbackService.handleGiveUpAndMaybeRollback(
-            sess,
-            adminUser,
-            GiveUpRequest(GiveUpReason.OTHER, reason ?: "Force closed by admin"),
-            workerRegistry,
+        return abandonSession(
+            session = sess,
+            actor = adminUser,
+            req = GiveUpRequest(GiveUpReason.OTHER, reason ?: "Force closed by admin"),
             bypassEvidenceMinLength = true,
+        )
+    }
+
+    private suspend fun abandonSession(
+        session: SessionRecord,
+        actor: AuthUser,
+        req: GiveUpRequest,
+        bypassEvidenceMinLength: Boolean,
+    ): GiveUpResponse {
+        val reasonText = (req.reason ?: "").trim().ifBlank { "Abandoned by user" }
+        val evidenceText = (req.evidence ?: req.reason ?: "").trim()
+
+        if (req.reasonType == GiveUpReason.INVALID_STATEMENT && !bypassEvidenceMinLength) {
+            if (evidenceText.length < 20) {
+                finishCall(
+                    HttpStatus.BadRequest.subStatus("INVALID_STATEMENT 放弃必须提供至少 20 个字符的反例、类型矛盾或不可证依据 (evidence)")
+                )
+            }
+        }
+
+        val cancelEffects = mutableListOf<CancelJobEffect>()
+        var cancelledJobs = 0
+        var workspaceDeleted = false
+        var rollbackOutcome = ThresholdRollbackOutcome()
+        lateinit var updatedSession: SessionRecord
+
+        SqlDatabase.tx {
+            val project = projects.lockForUpdate(session.projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val freshSession = sessions.findById(session.id)
+            if (freshSession == null || !freshSession.state.isActive()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
+            }
+
+            for (j in jobs.listActiveBySession(session.id)) {
+                j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value, reasonText)) }
+                jobs.markFinished(j.id, JobState.CANCELLED, null, reasonText, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
+                if (j.kind == JobKind.SPLIT_TYPECHECK && j.splitId != null) {
+                    runCatching { cardSplits.markFailed(j.splitId) }
+                }
+                cancelledJobs++
+            }
+            workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
+
+            updatedSession = sessions.updateState(
+                id = session.id,
+                state = SessionState.GIVEN_UP,
+                failureReason = reasonText,
+                finished = true,
+            )!!
+
+            val card = cards.findById(session.cardId)!!
+            if (card.status == CardStatus.ACTIVE) {
+                cards.updateStatus(card.id, CardStatus.READY)
+            }
+
+            if (req.reasonType != GiveUpReason.OTHER || !req.reason.isNullOrBlank()) {
+                val fbKind = if (req.reasonType == GiveUpReason.INVALID_STATEMENT) {
+                    FeedbackKind.INVALID_STATEMENT
+                } else {
+                    FeedbackKind.GIVE_UP
+                }
+                val msg = buildString {
+                    append(reasonText)
+                    if (evidenceText.isNotBlank() && evidenceText != reasonText) {
+                        append("\nEvidence: ").append(evidenceText)
+                    }
+                }
+                cardFeedbacks.create(
+                    projectId = project.id,
+                    cardId = card.id,
+                    byUserId = actor.id,
+                    splitId = card.createdBySplitId,
+                    kind = fbKind,
+                    reason = req.reasonType.name,
+                    message = msg,
+                )
+            }
+
+            if (req.reasonType == GiveUpReason.INVALID_STATEMENT) {
+                val unresolved = cardFeedbacks.listUnresolvedInvalidForCard(card.id)
+                val streak = if (project.config.deduplicateInvalidBySameUser) {
+                    unresolved.mapNotNull { it.byUserId }.distinct().size
+                } else {
+                    unresolved.size
+                }
+                cards.updateInvalidStreak(card.id, streak)
+
+                if (streak >= project.config.invalidStatementThreshold) {
+                    rollbackOutcome = splitRollbackService.handleInvalidThresholdInTx(
+                        project = project,
+                        card = card,
+                        actor = actor,
+                        streak = streak,
+                        cancelEffects = cancelEffects,
+                    )
+                }
+            }
+            projects.bumpStateVersion(project.id)
+        }
+
+        for (eff in cancelEffects) {
+            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
+        }
+        snapshotService.notifyChanged(session.projectId)
+        snapshotService.notifyJobsChanged()
+
+        return GiveUpResponse(
+            sessionId = session.id,
+            projectId = session.projectId,
+            cardId = session.cardId,
+            state = updatedSession.state,
+            reasonType = req.reasonType,
+            workspaceDeleted = workspaceDeleted,
+            cancelledJobs = cancelledJobs,
+            rollbackTriggered = rollbackOutcome.rollbackTriggered,
+            rolledBackSplitId = rollbackOutcome.rolledBackSplitId,
+            revertedCardIds = rollbackOutcome.revertedCardIds,
+            needsHumanReview = rollbackOutcome.needsHumanReview,
+            finishedAt = updatedSession.finishedAt ?: Clock.System.now(),
         )
     }
 

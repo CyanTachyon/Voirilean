@@ -1,15 +1,14 @@
 package dev.voirilyn.voirilean.route
 
-import dev.voirilyn.voirilean.config.authConfig
-import dev.voirilyn.voirilean.dashboard.OperationsService
+import dev.voirilyn.voirilean.dashboard.LeaderboardService
+import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
+import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.Cards
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getLoginUser
 import dev.voirilyn.voirilean.route.utils.requireDashboardRead
-import dev.voirilyn.voirilean.source.WorkspaceManager
-import dev.voirilyn.voirilean.utils.FileUtils
+import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.http.*
@@ -28,9 +27,10 @@ import kotlinx.coroutines.sync.withLock
 
 fun Route.panelRoutes() {
     val snapshotService = getKoin().get<PanelSnapshotService>()
-    val operationsService = getKoin().get<OperationsService>()
-    val workspaceManager = getKoin().get<WorkspaceManager>()
-    val cards = getKoin().get<Cards>()
+    val operationsQueryService = getKoin().get<OperationsQueryService>()
+    val queueMetricsService = getKoin().get<QueueMetricsService>()
+    val leaderboardService = getKoin().get<LeaderboardService>()
+    val projectDocsService = getKoin().get<ProjectDocsService>()
 
     authenticate("auth-jwt", optional = true) {
         route("api") {
@@ -95,9 +95,10 @@ fun Route.panelRoutes() {
             get("/document") {
                 call.requireDashboardRead()
                 val path = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path"))
-                val projectId = call.request.queryParameters["projectId"]
+                val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
+                    ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 val line = call.request.queryParameters["line"]?.toIntOrNull()
-                val doc = snapshotService.readDocument(projectId, path, line)
+                val doc = projectDocsService.readDocument(project, path, line)
                     ?: finishCall(HttpStatus.NotFound.subStatus("文档不存在"))
                 val etag = "\"${doc.contentHash}\""
                 if (call.request.header(HttpHeaders.IfNoneMatch) == etag) {
@@ -113,23 +114,21 @@ fun Route.panelRoutes() {
                 call.requireDashboardRead()
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
                     ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
-                val doc = workspaceManager.readProjectFile(project.id, project.overviewPath)
-                finishCall(HttpStatus.OK, doc)
+                finishCall(HttpStatus.OK, projectDocsService.readProjectFile(project.id, project.overviewPath))
             }
 
             get("/project/files") {
                 call.requireDashboardRead()
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
                     ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
-                val entries = workspaceManager.listAllProjectFilesWithTargets(project.id, cards.listByProject(project.id))
-                finishCall(HttpStatus.OK, entries)
+                finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(project.id))
             }
 
             get("/project/docs") {
                 call.requireDashboardRead()
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
                     ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
-                val docs = workspaceManager.listFilesInProject(project.id, "docs", recursive = true)
+                val docs = projectDocsService.listFilesInProject(project.id, "docs", recursive = true)
                     .filter { it.type == WorkspaceEntryType.FILE && it.name != ".keep" }
                 finishCall(HttpStatus.OK, docs)
             }
@@ -140,16 +139,7 @@ fun Route.panelRoutes() {
                     ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
                 val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
                 val asAttachment = call.request.queryParameters["download"]?.toBooleanStrictOrNull() ?: false
-                val normReq = FileUtils.normalizeRelativePath(rawPath)
-                val (norm, bytes) = runCatching { workspaceManager.readProjectFileRaw(project.id, normReq) }.getOrElse { err ->
-                    if (normReq.startsWith("src/Targets/") && normReq.endsWith(".lean")) {
-                        val code = normReq.removePrefix("src/Targets/").removeSuffix(".lean")
-                        val targetCode = cards.findByProjectAndCode(project.id, code)?.targetCode
-                        if (targetCode != null) {
-                            normReq to targetCode.toByteArray(Charsets.UTF_8)
-                        } else throw err
-                    } else throw err
-                }
+                val (norm, bytes) = projectDocsService.readProjectFileRaw(project.id, rawPath, includeVirtualTargets = true)
                 val fileName = norm.substringAfterLast('/')
                 val ext = fileName.substringAfterLast('.', "").lowercase()
                 val contentType = when (ext) {
@@ -175,7 +165,7 @@ fun Route.panelRoutes() {
             get("/operations") {
                 call.requireDashboardRead()
                 val includePrivate = call.getLoginUser() != null
-                finishCall(HttpStatus.OK, operationsService.getOperationsSnapshot(includePrivate))
+                finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot(includePrivate))
             }
 
             get("/leaderboard") {
@@ -183,7 +173,7 @@ fun Route.panelRoutes() {
                 val includePrivate = call.getLoginUser() != null
                 val projectId = call.request.queryParameters["projectId"]
                 val scope = call.request.queryParameters["scope"]
-                finishCall(HttpStatus.OK, operationsService.getLeaderboard(projectId, scope, includePrivate))
+                finishCall(HttpStatus.OK, leaderboardService.getLeaderboard(projectId, scope, includePrivate))
             }
 
             get("/leaderboard/{userId}/tasks") {
@@ -195,7 +185,7 @@ fun Route.panelRoutes() {
                 val scope = call.request.queryParameters["scope"]
                 val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
                 val pageSize = call.request.queryParameters["pageSize"]?.toIntOrNull() ?: 20
-                val result = operationsService.getLeaderboardUserTasks(
+                val result = leaderboardService.getLeaderboardUserTasks(
                     UserId(rawUid),
                     projectId,
                     scope,
@@ -208,7 +198,7 @@ fun Route.panelRoutes() {
 
             get("/queue-metrics") {
                 call.requireDashboardRead()
-                finishCall(HttpStatus.OK, operationsService.getQueueMetrics())
+                finishCall(HttpStatus.OK, queueMetricsService.getQueueMetrics())
             }
 
             route("/events") {

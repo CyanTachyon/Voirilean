@@ -2,20 +2,26 @@
 
 package dev.voirilyn.voirilean.plugin.koin
 
+import dev.voirilyn.voirilean.dashboard.LeaderboardService
 import dev.voirilyn.voirilean.dashboard.LeanSourceIndexer
-import dev.voirilyn.voirilean.dashboard.OperationsService
+import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
+import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dispatch.CentralLocalExecutor
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
+import dev.voirilyn.voirilean.jobs.CardService
 import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.JobService
+import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.jobs.SplitRollbackService
+import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.storage.StorageJanitor
 import dev.voirilyn.voirilean.worker.BlobCache
 import dev.voirilyn.voirilean.worker.BuildSeedCache
@@ -39,18 +45,24 @@ fun Application.installCentralKoin() = install(Koin) {
     modules(module {
         single { this@installCentralKoin } bind Application::class
         single { SourceStore() }
+        single { JobLogStore() }
         single { WorkspaceManager(get(), get()) }
         single { WorkerRegistry() }
         single { RuntimeProvisionManager(get(), get(), get(), get(), get()) }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
         single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { OperationsService(get(), get(), get(), get(), get(), get(), get()) }
-        single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { SplitRollbackService(get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { ProjectDocsService(get(), get(), get(), get()) }
+        single { OperationsQueryService(get(), get(), get(), get(), get(), get()) }
+        single { QueueMetricsService(get(), get(), get(), get()) }
+        single { LeaderboardService(get(), get(), get()) }
+        single { ProjectService(get(), get(), get(), get(), get(), get(), get()) }
+        single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SplitRollbackService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }
         single { CgroupGuard() }
@@ -60,7 +72,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { WorkerEngine(get(), get(), get(), get(), get()) }
         single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
-        single { StorageJanitor(get(), get(), get(), get()) }
+        single { StorageJanitor(get(), get(), get(), get(), get()) }
     })
 }
 

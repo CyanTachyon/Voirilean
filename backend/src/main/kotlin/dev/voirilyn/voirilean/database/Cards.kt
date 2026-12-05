@@ -197,24 +197,21 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
 
     suspend fun updateCard(
         id: CardId,
-        req: AdminUpdateCardRequest,
-        targetPath: String? = null,
+        patch: CardPatch,
     ): CardRecord? = query {
         update({ table.id eq id }) {
-            if (req.title != null) it[table.title] = req.title
-            if (req.kind != null) it[table.kind] = req.kind
-            if (req.groupCode != null) it[table.groupCode] = req.groupCode
-            if (req.status != null) it[table.status] = req.status
-            if (req.priority != null) it[table.priority] = req.priority
-            if (req.scope != null) it[table.scope] = req.scope
-            if (req.description != null) it[table.description] = req.description
-            if (req.dependsOn != null) it[table.dependsOn] = req.dependsOn
-            if (req.ownedPaths != null) it[table.ownedPaths] = req.ownedPaths
-            if (req.deliverables != null) it[table.deliverables] = req.deliverables
-            if (targetPath != null) it[table.targetPath] = targetPath
-            if (req.targetCode != null) {
-                it[table.targetCode] = req.targetCode
-            }
+            if (patch.title != null) it[table.title] = patch.title
+            if (patch.kind != null) it[table.kind] = patch.kind
+            if (patch.groupCode != null) it[table.groupCode] = patch.groupCode
+            if (patch.status != null) it[table.status] = patch.status
+            if (patch.priority != null) it[table.priority] = patch.priority
+            if (patch.scope != null) it[table.scope] = patch.scope
+            if (patch.description != null) it[table.description] = patch.description
+            if (patch.dependsOn != null) it[table.dependsOn] = patch.dependsOn
+            if (patch.ownedPaths != null) it[table.ownedPaths] = patch.ownedPaths
+            if (patch.deliverables != null) it[table.deliverables] = patch.deliverables
+            if (patch.targetPath != null) it[table.targetPath] = patch.targetPath
+            if (patch.targetCode != null) it[table.targetCode] = patch.targetCode
             it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)

@@ -220,7 +220,7 @@ class SourceStore : KoinComponent {
         return f.readBytes()
     }
 
-    suspend fun initializeProject(
+    fun prepareInitialProjectFiles(
         projectId: ProjectId,
         title: String,
         goal: String,
@@ -230,8 +230,7 @@ class SourceStore : KoinComponent {
         lakeManifestJson: String? = null,
         seedFiles: Map<String, String> = emptyMap(),
         docs: Map<String, String> = emptyMap(),
-        createdByUserId: UserId? = null,
-    ): Pair<RevisionRecord, String> {
+    ): Pair<Map<String, FileEntry>, String> {
         ensureBaseDirs()
         val effectiveLakefile = lakefileToml?.takeIf { it.isNotBlank() } ?: LeanImportsGenerator.defaultLakefileToml(projectId)
         val effectiveToolchain = leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
@@ -269,26 +268,59 @@ class SourceStore : KoinComponent {
         }
 
         LeanImportsGenerator.regenerateImports(files, jobConfig.allowedAxioms, this)
+        return files to runtimeSha
+    }
 
-        return SqlDatabase.tx {
-            val revId = RevisionId.random()
-            val record = revisions.insertRevision(
-                id = revId,
-                projectId = projectId,
-                parentId = null,
-                cardId = null,
-                sessionId = null,
-                jobId = null,
-                authorUserId = createdByUserId,
-                leanChanged = true,
-                files = files,
-                changedPaths = files.keys.sorted(),
-                summary = "Initialize project ${projectId.value}",
-            )
-            projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = true)
-            logger.info("Initialized project '${projectId.value}' at revision=$revId (${files.size} files, envHash=${runtimeSha.take(12)})")
-            record to runtimeSha
-        }
+    suspend fun insertInitialRevision(
+        projectId: ProjectId,
+        files: Map<String, FileEntry>,
+        runtimeSha: String,
+        createdByUserId: UserId? = null,
+    ): RevisionRecord = SqlDatabase.tx {
+        val revId = RevisionId.random()
+        val record = revisions.insertRevision(
+            id = revId,
+            projectId = projectId,
+            parentId = null,
+            cardId = null,
+            sessionId = null,
+            jobId = null,
+            authorUserId = createdByUserId,
+            leanChanged = true,
+            files = files,
+            changedPaths = files.keys.sorted(),
+            summary = "Initialize project ${projectId.value}",
+        )
+        projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = true)
+        logger.info("Initialized project '${projectId.value}' at revision=$revId (${files.size} files, envHash=${runtimeSha.take(12)})")
+        record
+    }
+
+    suspend fun initializeProject(
+        projectId: ProjectId,
+        title: String,
+        goal: String,
+        leanToolchain: String,
+        overviewMarkdown: String? = null,
+        lakefileToml: String? = null,
+        lakeManifestJson: String? = null,
+        seedFiles: Map<String, String> = emptyMap(),
+        docs: Map<String, String> = emptyMap(),
+        createdByUserId: UserId? = null,
+    ): Pair<RevisionRecord, String> {
+        val (files, runtimeSha) = prepareInitialProjectFiles(
+            projectId = projectId,
+            title = title,
+            goal = goal,
+            leanToolchain = leanToolchain,
+            overviewMarkdown = overviewMarkdown,
+            lakefileToml = lakefileToml,
+            lakeManifestJson = lakeManifestJson,
+            seedFiles = seedFiles,
+            docs = docs,
+        )
+        val record = insertInitialRevision(projectId, files, runtimeSha, createdByUserId)
+        return record to runtimeSha
     }
 
     suspend fun commitDirectFiles(

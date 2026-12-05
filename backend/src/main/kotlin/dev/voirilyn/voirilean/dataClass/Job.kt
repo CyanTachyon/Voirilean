@@ -205,3 +205,25 @@ data class JobLogSlice(
     val eof: Boolean,
     val content: String,
 )
+
+data class JobWindowStatsRow(
+    val total: Int,
+    val passed: Int,
+    val waitCount: Int,
+    val waitMeanSec: Double?,
+    val waitP90Sec: Double?,
+    val runCount: Int,
+    val runMeanSec: Double?,
+    val runP90Sec: Double?,
+    val prepareMeanSec: Double?,
+    val buildMeanSec: Double?,
+    val auditMeanSec: Double?,
+)
+
+data class NodeJobThroughputRow(
+    val workerNodeId: WorkerNodeId?,
+    val total: Int,
+    val passed: Int,
+    val avgDurationSec: Double?,
+    val p90DurationSec: Double?,
+)

@@ -311,3 +311,38 @@ data class CardApprovalContextResponse(
     val specCards: List<ApprovalSpecCardBrief> = emptyList(),
     val genesisReview: String? = null,
 )
+
+data class CardPatch(
+    val title: String? = null,
+    val kind: CardKind? = null,
+    val groupCode: String? = null,
+    val status: CardStatus? = null,
+    val priority: Int? = null,
+    val scope: String? = null,
+    val description: String? = null,
+    val dependsOn: List<String>? = null,
+    val ownedPaths: List<String>? = null,
+    val deliverables: List<String>? = null,
+    val targetPath: String? = null,
+    val targetCode: String? = null,
+)
+
+@Serializable
+data class PendingSplitPayload(
+    val splitId: SplitId,
+    val projectId: ProjectId,
+    val parentCardId: CardId,
+    val sessionId: SessionId,
+    val userId: UserId,
+    val req: SplitCardRequest,
+)
+
+@Serializable
+data class PendingTerminalPayload(
+    val jobId: JobId,
+    val projectId: ProjectId,
+    val genesisCardId: CardId,
+    val sessionId: SessionId,
+    val userId: UserId,
+    val req: SubmitTerminalRequest,
+)

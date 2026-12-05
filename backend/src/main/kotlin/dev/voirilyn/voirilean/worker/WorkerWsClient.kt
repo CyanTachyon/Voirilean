@@ -32,7 +32,6 @@ class WorkerWsClient(
     private var heartbeatIntervalSec: Long = workerConfig.heartbeatIntervalSeconds.coerceAtLeast(5)
 
     private val transport = object : WorkerTransport {
-        override val isLocal: Boolean = false
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
     }
 

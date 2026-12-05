@@ -16,28 +16,6 @@ import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 import org.jetbrains.exposed.sql.statements.StatementType
 
-data class JobWindowStatsRow(
-    val total: Int,
-    val passed: Int,
-    val waitCount: Int,
-    val waitMeanSec: Double?,
-    val waitP90Sec: Double?,
-    val runCount: Int,
-    val runMeanSec: Double?,
-    val runP90Sec: Double?,
-    val prepareMeanSec: Double?,
-    val buildMeanSec: Double?,
-    val auditMeanSec: Double?,
-)
-
-data class NodeJobThroughputRow(
-    val workerNodeId: WorkerNodeId?,
-    val total: Int,
-    val passed: Int,
-    val avgDurationSec: Double?,
-    val p90DurationSec: Double?,
-)
-
 class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     object JobTable : IdTable<JobId>("jobs") {
         override val id = jobId("id").entityId()

@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -62,9 +63,27 @@ def resolve_project_id(explicit_project):
     return None
 
 
+def session_path(sid, suffix):
+    q_sid = urllib.parse.quote(str(sid), safe="")
+    return f"/work/session/{q_sid}{suffix}"
+
+
 def save_session(payload):
     SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SESSION_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".session.", suffix=".tmp", dir=str(SESSION_FILE.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, SESSION_FILE)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def clear_session():
@@ -76,6 +95,15 @@ def clear_session_if_matches(sid):
     cur = load_session_data().get("sessionId")
     if cur and cur == sid:
         clear_session()
+
+
+def print_http_error(exc):
+    err_body = exc.read().decode("utf-8", errors="replace")
+    try:
+        parsed = json.loads(err_body)
+        print(json.dumps(parsed, ensure_ascii=False, indent=2), file=sys.stderr)
+    except Exception:
+        print(f"HTTP {exc.code}: {err_body}", file=sys.stderr)
 
 
 def api_request(method, path, *, query=None, body=None, timeout=60):
@@ -100,12 +128,7 @@ def api_request(method, path, *, query=None, body=None, timeout=60):
             text = resp.read().decode("utf-8")
             return json.loads(text)
     except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        try:
-            parsed = json.loads(err_body)
-            print(json.dumps(parsed, ensure_ascii=False, indent=2), file=sys.stderr)
-        except Exception:
-            print(f"HTTP {exc.code}: {err_body}", file=sys.stderr)
+        print_http_error(exc)
         raise SystemExit(1)
 
 
@@ -128,16 +151,36 @@ def bounded_timeout(requested, default_val, max_val):
 
 
 def stream_job_log(sid, job_id, interval, max_timeout):
+    if interval <= 0:
+        raise RuntimeError("--interval must be > 0")
+    q_job = urllib.parse.quote(str(job_id), safe="")
+    log_path = session_path(sid, f"/job/{q_job}/log")
     offset = 0
     queued_since = None
     warned_queued = False
+    consecutive_net_errors = 0
     deadline = time.monotonic() + max_timeout
     while True:
-        resp = api_request(
-            "GET",
-            f"/work/session/{sid}/job/{job_id}/log",
-            query={"offset": offset, "limit": 65536},
-        )
+        try:
+            resp = api_request(
+                "GET",
+                log_path,
+                query={"offset": offset, "limit": 65536},
+            )
+            consecutive_net_errors = 0
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            consecutive_net_errors += 1
+            if consecutive_net_errors > 5 or time.monotonic() >= deadline:
+                raise RuntimeError(f"Network error polling job {job_id}: {exc}") from exc
+            backoff = min(float(2 ** (consecutive_net_errors - 1)), 10.0)
+            remaining = max(0.2, deadline - time.monotonic())
+            print(
+                f"[WARNING] transient network error polling job {job_id} ({exc}); retrying in {min(backoff, remaining):.1f}s",
+                file=sys.stderr,
+            )
+            time.sleep(min(backoff, remaining))
+            continue
+
         data = resp.get("data") or {}
         content = data.get("content") or ""
         if content:
@@ -174,7 +217,8 @@ def stream_job_log(sid, job_id, interval, max_timeout):
             )
             raise SystemExit(124)
 
-        time.sleep(min(interval, max(0.2, deadline - time.monotonic())))
+        sleep_for = 0.2 if content else interval
+        time.sleep(min(sleep_for, max(0.2, deadline - time.monotonic())))
 
 
 def cmd_doctor(_args):
@@ -245,19 +289,33 @@ def cmd_download(args):
     else:
         rel_safe = Path(*[part for part in Path(remote_path).parts if part not in ("", ".", "..")])
         out_path = (WORKSPACE_ROOT / "downloads" / pid / rel_safe).resolve()
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        try:
-            print(json.dumps(json.loads(err_body), ensure_ascii=False, indent=2), file=sys.stderr)
-        except Exception:
-            print(f"HTTP {exc.code}: {err_body}", file=sys.stderr)
-        raise SystemExit(1)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(raw)
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    total_bytes = 0
+    fd, tmp_name = tempfile.mkstemp(prefix=".dl.", suffix=".part", dir=str(out_path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    total_bytes += len(chunk)
+        os.replace(tmp_name, out_path)
+    except urllib.error.HTTPError as exc:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        print_http_error(exc)
+        raise SystemExit(1)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     print(
         json.dumps(
             {
@@ -265,7 +323,7 @@ def cmd_download(args):
                 "projectId": pid,
                 "remotePath": remote_path,
                 "localPath": str(out_path),
-                "bytes": len(raw),
+                "bytes": total_bytes,
             },
             ensure_ascii=False,
             indent=2,
@@ -294,10 +352,10 @@ def cmd_card(args):
 
 
 def cmd_create_card(args):
-    pid = resolve_project_id(args.project)
-    if not pid:
-        raise RuntimeError("Specify --project <slug>")
     payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    pid = resolve_project_id(args.project) or payload.get("projectId")
+    if not pid:
+        raise RuntimeError("Specify --project <slug> or include projectId in the JSON file")
     payload["projectId"] = pid
     print_json(api_request("POST", "/work/cards", body=payload))
 
@@ -315,12 +373,12 @@ def cmd_start(args):
 
 def cmd_heartbeat(args):
     sid = resolve_session_id(args.session)
-    print_json(api_request("POST", f"/work/session/{sid}/heartbeat"))
+    print_json(api_request("POST", session_path(sid, "/heartbeat")))
 
 
 def cmd_status(args):
     sid = resolve_session_id(args.session)
-    resp = api_request("GET", f"/work/session/{sid}/status", query={"limit": args.limit})
+    resp = api_request("GET", session_path(sid, "/status"), query={"limit": args.limit})
     data = resp.get("data")
     if isinstance(data, dict) and data.get("state") in TERMINAL_SESSION_STATES:
         clear_session_if_matches(sid)
@@ -334,7 +392,7 @@ def cmd_giveup(args):
         body["reason"] = args.reason
     if args.evidence is not None:
         body["evidence"] = args.evidence
-    resp = api_request("POST", f"/work/session/{sid}/giveup", body=body)
+    resp = api_request("POST", session_path(sid, "/giveup"), body=body)
     clear_session_if_matches(sid)
     print_json(resp)
 
@@ -342,7 +400,7 @@ def cmd_giveup(args):
 def cmd_split(args):
     sid = resolve_session_id(args.session)
     payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
-    resp = api_request("POST", f"/work/session/{sid}/split", body=payload)
+    resp = api_request("POST", session_path(sid, "/split"), body=payload)
     print_json(resp)
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
@@ -356,7 +414,7 @@ def cmd_split(args):
 def cmd_submit_terminal(args):
     sid = resolve_session_id(args.session)
     payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
-    resp = api_request("POST", f"/work/session/{sid}/submit_terminal", body=payload)
+    resp = api_request("POST", session_path(sid, "/submit_terminal"), body=payload)
     print_json(resp)
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
@@ -369,7 +427,7 @@ def cmd_submit_terminal(args):
 
 def cmd_refresh(args):
     sid = resolve_session_id(args.session)
-    resp = api_request("POST", f"/work/session/{sid}/refresh")
+    resp = api_request("POST", session_path(sid, "/refresh"))
     cur = load_session_data()
     if cur.get("sessionId") == sid and isinstance(resp.get("data"), dict):
         cur["baseRevisionId"] = resp["data"].get("baseRevisionId")
@@ -384,13 +442,13 @@ def cmd_check(args):
         body["kind"] = args.kind
     if args.path:
         body["path"] = args.path
-    resp = api_request("POST", f"/work/session/{sid}/check", body=body)
+    resp = api_request("POST", session_path(sid, "/check"), body=body)
     print_json(resp)
     data = resp.get("data") or {}
     job_id = data.get("jobId")
     if job_id is None:
-        # Synchronous in-process SOURCE check
-        if args.wait and data.get("state") != "PASSED":
+        # Synchronous in-process SOURCE check always exits non-zero on failure
+        if data.get("state") != "PASSED":
             raise SystemExit(1)
         return
     if args.wait:
@@ -406,7 +464,7 @@ def cmd_finish(args):
         review = args.review
     else:
         raise RuntimeError("Provide --review-file <path> or --review <text>")
-    resp = api_request("POST", f"/work/session/{sid}/finish", body={"review": review})
+    resp = api_request("POST", session_path(sid, "/finish"), body={"review": review})
     print_json(resp)
     if args.wait:
         timeout = bounded_timeout(args.timeout, 1200, 3600)
@@ -422,7 +480,7 @@ def cmd_ls(args):
     body = {"path": args.path or "", "recursive": bool(args.recursive)}
     if args.max_depth is not None:
         body["maxDepth"] = args.max_depth
-    print_json(api_request("POST", f"/work/session/{sid}/list_files", body=body))
+    print_json(api_request("POST", session_path(sid, "/list_files"), body=body))
 
 
 def cmd_read(args):
@@ -432,7 +490,7 @@ def cmd_read(args):
         body["startLine"] = args.start
     if args.end is not None:
         body["endLine"] = args.end
-    print_json(api_request("POST", f"/work/session/{sid}/read_file", body=body))
+    print_json(api_request("POST", session_path(sid, "/read_file"), body=body))
 
 
 def cmd_write(args):
@@ -448,7 +506,7 @@ def cmd_write(args):
     body = {"path": args.path, "content": content}
     if args.expected_sha256:
         body["expectedSha256"] = args.expected_sha256
-    print_json(api_request("POST", f"/work/session/{sid}/write_file", body=body))
+    print_json(api_request("POST", session_path(sid, "/write_file"), body=body))
 
 
 def cmd_delete(args):
@@ -456,7 +514,7 @@ def cmd_delete(args):
     body = {"path": args.path}
     if args.expected_sha256:
         body["expectedSha256"] = args.expected_sha256
-    print_json(api_request("POST", f"/work/session/{sid}/delete_file", body=body))
+    print_json(api_request("POST", session_path(sid, "/delete_file"), body=body))
 
 
 def cmd_replace(args):
@@ -474,7 +532,7 @@ def cmd_replace(args):
     }
     if args.expected_sha256:
         body["expectedSha256"] = args.expected_sha256
-    print_json(api_request("POST", f"/work/session/{sid}/replace_file", body=body))
+    print_json(api_request("POST", session_path(sid, "/replace_file"), body=body))
 
 
 def cmd_log(args):
@@ -486,10 +544,11 @@ def cmd_log(args):
         timeout = bounded_timeout(args.timeout, 600, 3600)
         stream_job_log(sid, job_id, args.interval, timeout)
     else:
+        q_job = urllib.parse.quote(str(job_id), safe="")
         print_json(
             api_request(
                 "GET",
-                f"/work/session/{sid}/job/{job_id}/log",
+                session_path(sid, f"/job/{q_job}/log"),
                 query={"offset": args.offset, "limit": args.limit},
             )
         )
@@ -511,7 +570,8 @@ def build_parser():
     p_docs = sub.add_parser("docs", help="List project mainline files/docs")
     p_docs.add_argument("--project", required=False)
     p_docs.add_argument("dir", nargs="?", default="docs")
-    p_docs.add_argument("--recursive", action="store_true", default=True)
+    p_docs.add_argument("--recursive", dest="recursive", action="store_true", default=True)
+    p_docs.add_argument("--non-recursive", "--no-recursive", dest="recursive", action="store_false")
     p_docs.set_defaults(func=cmd_docs)
 
     p_doc = sub.add_parser("doc", help="Read UTF-8 text file on project mainline (OVERVIEW.md, docs/*.md, etc.)")

@@ -4,7 +4,6 @@ import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -13,15 +12,14 @@ import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
-import java.io.File
-import java.io.RandomAccessFile
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Unified job submission, log management, and worker completion service for
+ * Unified job submission and worker completion service for
  * LEAN, CHECK, ACCEPTANCE, SPLIT_TYPECHECK, and TERMINAL_TYPECHECK jobs.
  * Synchronous `SOURCE` checks run in-process without persisting a job row or log file.
  */
@@ -35,6 +33,7 @@ class JobService(
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
+    private val jobLogStore: JobLogStore,
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
 ) {
@@ -122,8 +121,7 @@ class JobService(
         LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
 
         val jobId = JobId.random()
-        val logRel = "jobs/${jobId.value}.log"
-        File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
+        jobLogStore.ensureLogFile(jobId)
 
         val rec = jobs.create(
             id = jobId,
@@ -219,8 +217,7 @@ class JobService(
         }
 
         val jobId = JobId.random()
-        val logRel = "jobs/${jobId.value}.log"
-        File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
+        jobLogStore.ensureLogFile(jobId)
 
         val (project, prepared) = SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
@@ -310,7 +307,7 @@ class JobService(
             logger.warning("Ignoring stale job result for ${jobId.value}: expected attempt=${job.attempt}, got=${result.attempt}")
             return
         }
-        val excerpt = readLogTail(job.logPath)
+        val excerpt = jobLogStore.readLogTail(job.id)
         val stateUpper = result.state.uppercase()
 
         if (stateUpper == "RESOURCE_FAILED" && result.retryable && job.attempt <= jobConfig.maxDiagnosticRetries) {
@@ -559,56 +556,6 @@ class JobService(
         snapshotService.notifyJobsChanged()
     }
 
-    fun appendLog(logRelPath: String, chunk: String) {
-        if (chunk.isEmpty()) return
-        val file = File(dataDir, logRelPath)
-        if (file.exists() && file.length() >= MAX_LOG_FILE_BYTES) return
-        file.parentFile?.mkdirs()
-        file.appendText(chunk)
-    }
-
-    fun readLogTail(logRelPath: String, maxChars: Int = 4096): String {
-        val file = File(dataDir, logRelPath)
-        if (!file.isFile) return ""
-        val len = file.length()
-        val toRead = minOf(len, maxChars.toLong()).toInt()
-        if (toRead <= 0) return ""
-        RandomAccessFile(file, "r").use { raf ->
-            raf.seek(len - toRead)
-            val buf = ByteArray(toRead)
-            raf.readFully(buf)
-            return buf.toString(Charsets.UTF_8)
-        }
-    }
-
-    fun readLogSlice(job: JobSummary, offset: Long, limit: Int): JobLogSlice {
-        val file = File(dataDir, job.logPath)
-        val total = if (file.isFile) file.length() else 0L
-        val safeOff = offset.coerceIn(0L, total)
-        val safeLim = limit.coerceIn(1, 262144)
-        val toRead = minOf(safeLim.toLong(), total - safeOff).toInt()
-        val content = if (toRead > 0 && file.isFile) {
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(safeOff)
-                val buf = ByteArray(toRead)
-                raf.readFully(buf)
-                buf.toString(Charsets.UTF_8)
-            }
-        } else ""
-        val nextOffset = safeOff + toRead
-        val eof = job.state.isTerminal() && nextOffset >= total
-        return JobLogSlice(
-            jobId = job.id.value,
-            state = job.state.name,
-            phase = job.phase,
-            offset = safeOff,
-            nextOffset = nextOffset,
-            totalBytes = total,
-            eof = eof,
-            content = content,
-        )
-    }
-
     suspend fun listViewsForSession(sessionId: SessionId, limit: Int = 30): List<JobView> {
         val list = jobs.listSummariesBySession(sessionId, limit)
         val nodeIds = list.mapNotNull { it.workerNodeId }.distinct()
@@ -645,9 +592,5 @@ class JobService(
                 finishedAt = j.finishedAt,
             )
         }
-    }
-
-    companion object {
-        private const val MAX_LOG_FILE_BYTES = 32L * 1024 * 1024
     }
 }
