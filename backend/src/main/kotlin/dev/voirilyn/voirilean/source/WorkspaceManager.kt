@@ -64,7 +64,7 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         val dir = workspaceDir(session.id)
         if (!dir.isDirectory) return emptyList()
         val base = sourceStore.revisionManifest(session.projectId, session.baseRevisionId).files
-        val current = sourceStore.ingestDirectory(dir).files
+        val current = sourceStore.scanDirectoryHashes(dir)
         return (base.keys + current.keys)
             .distinct()
             .filter { it !in excludePaths && base[it]?.sha256 != current[it]?.sha256 }
@@ -130,17 +130,20 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         val norm = FileUtils.normalizeRelativePath(rawPath)
         val file = FileUtils.resolveSafePath(root, norm)
         if (!file.isFile) finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        val bytes = file.readBytes()
-        if (isLikelyBinary(norm, bytes)) {
+        val headSample = ByteArray(minOf(file.length(), 4096L).toInt()).also { buf ->
+            if (buf.isNotEmpty()) file.inputStream().use { it.read(buf) }
+        }
+        if (isLikelyBinary(norm, headSample)) {
             finishCall(
                 HttpStatus.BadRequest.subStatus(
                     "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
                 )
             )
         }
-        if (bytes.size.toLong() > fileConfig.maxReadBytes) {
+        if (file.length() > fileConfig.maxReadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过文本读取限制，请使用下载接口"))
         }
+        val bytes = file.readBytes()
         val text = bytes.toString(Charsets.UTF_8)
         val content = if (startLine != null || endLine != null) {
             val lines = text.split('\n')
@@ -266,7 +269,7 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         if (requestedEnd < start) finishCall(HttpStatus.BadRequest.subStatus("endLine 不能小于 startLine"))
         val end = requestedEnd.coerceAtMost(totalLines).coerceAtMost(start + maxLines - 1)
         val sliceContent = if (totalLines == 0) "" else lines.subList(start - 1, end).joinToString("\n")
-        val truncated = end < totalLines && req.endLine == null
+        val truncated = end < totalLines
         return ReadFileResponse(
             path = norm,
             content = sliceContent,

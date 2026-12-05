@@ -45,6 +45,9 @@ def load_session_data():
 def resolve_session_id(explicit_id):
     if explicit_id:
         return explicit_id
+    env_sid = os.environ.get("VOIRILEAN_SESSION", "").strip()
+    if env_sid:
+        return env_sid
     sid = load_session_data().get("sessionId")
     if sid:
         return sid
@@ -68,6 +71,12 @@ def save_session(payload):
 def clear_session():
     if SESSION_FILE.exists():
         SESSION_FILE.unlink()
+
+
+def clear_session_if_matches(sid):
+    cur = load_session_data().get("sessionId")
+    if cur and cur == sid:
+        clear_session()
 
 
 def api_request(method, path, *, query=None, body=None, timeout=60):
@@ -152,7 +161,7 @@ def stream_job_log(sid, category, job_id, interval, max_timeout):
         else:
             queued_since = None
 
-        if eof or state in TERMINAL_JOB_STATES:
+        if eof or (state in TERMINAL_JOB_STATES and not content):
             print(f"\n[{category} {job_id}] finished with state={state}", file=sys.stderr)
             if state != "PASSED":
                 raise SystemExit(1)
@@ -315,7 +324,7 @@ def cmd_status(args):
     resp = api_request("GET", f"/work/session/{sid}/status", query={"limit": args.limit})
     data = resp.get("data")
     if isinstance(data, dict) and data.get("state") in TERMINAL_SESSION_STATES:
-        clear_session()
+        clear_session_if_matches(sid)
     print_json(resp)
 
 
@@ -327,7 +336,7 @@ def cmd_giveup(args):
     if args.evidence is not None:
         body["evidence"] = args.evidence
     resp = api_request("POST", f"/work/session/{sid}/giveup", body=body)
-    clear_session()
+    clear_session_if_matches(sid)
     print_json(resp)
 
 
@@ -341,7 +350,7 @@ def cmd_split(args):
         diag_id = (resp.get("data") or {}).get("typecheckDiagnosticId")
         if diag_id:
             stream_job_log(sid, "diagnostic", diag_id, args.interval, timeout)
-            clear_session()
+            clear_session_if_matches(sid)
 
 
 def cmd_submit_terminal(args):
@@ -354,7 +363,7 @@ def cmd_submit_terminal(args):
         diag_id = (resp.get("data") or {}).get("typecheckDiagnosticId")
         if diag_id:
             stream_job_log(sid, "diagnostic", diag_id, args.interval, timeout)
-            clear_session()
+            clear_session_if_matches(sid)
 
 
 def cmd_refresh(args):
@@ -398,7 +407,7 @@ def cmd_finish(args):
         acc_id = (resp.get("data") or {}).get("acceptanceId")
         if acc_id:
             stream_job_log(sid, "acceptance", acc_id, args.interval, timeout)
-            clear_session()
+            clear_session_if_matches(sid)
 
 
 def cmd_ls(args):
@@ -485,6 +494,8 @@ def cmd_log(args):
 def build_parser():
     parser = argparse.ArgumentParser(description="Voirilean workspace CLI")
     parser.add_argument("--session", help="Override active session UUID")
+    session_parent = argparse.ArgumentParser(add_help=False)
+    session_parent.add_argument("--session", default=argparse.SUPPRESS, help="Override active session UUID")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_doc_check = sub.add_parser("doctor", aliases=["whoami"], help="Check central connectivity, capabilities, active sessions, and projects")
@@ -538,14 +549,14 @@ def build_parser():
     p_start.add_argument("card_id")
     p_start.set_defaults(func=cmd_start)
 
-    p_hb = sub.add_parser("heartbeat", help="Refresh session heartbeat")
+    p_hb = sub.add_parser("heartbeat", parents=[session_parent], help="Refresh session heartbeat")
     p_hb.set_defaults(func=cmd_heartbeat)
 
-    p_st = sub.add_parser("status", help="Get session status")
+    p_st = sub.add_parser("status", parents=[session_parent], help="Get session status")
     p_st.add_argument("--limit", type=int, default=20)
     p_st.set_defaults(func=cmd_status)
 
-    p_gu = sub.add_parser("giveup", help="Give up current session with structured reason")
+    p_gu = sub.add_parser("giveup", parents=[session_parent], help="Give up current session with structured reason")
     p_gu.add_argument(
         "--reason-type",
         choices=["TOO_HARD", "NEED_SPLIT", "INVALID_STATEMENT", "OTHER"],
@@ -555,24 +566,24 @@ def build_parser():
     p_gu.add_argument("--evidence")
     p_gu.set_defaults(func=cmd_giveup)
 
-    p_split = sub.add_parser("split", help="Split current card into a single-sink child DAG")
+    p_split = sub.add_parser("split", parents=[session_parent], help="Split current card into a single-sink child DAG")
     p_split.add_argument("--file", required=True)
     p_split.add_argument("--wait", action="store_true")
     p_split.add_argument("--timeout", type=int)
     p_split.add_argument("--interval", type=float, default=2.0)
     p_split.set_defaults(func=cmd_split)
 
-    p_term = sub.add_parser("submit-terminal", help="Complete GENESIS by submitting TERMINAL target")
+    p_term = sub.add_parser("submit-terminal", parents=[session_parent], help="Complete GENESIS by submitting TERMINAL target")
     p_term.add_argument("--file", required=True)
     p_term.add_argument("--wait", action="store_true")
     p_term.add_argument("--timeout", type=int)
     p_term.add_argument("--interval", type=float, default=2.0)
     p_term.set_defaults(func=cmd_submit_terminal)
 
-    p_rf = sub.add_parser("refresh", help="Refresh unowned files from mainline")
+    p_rf = sub.add_parser("refresh", parents=[session_parent], help="Refresh unowned files from mainline")
     p_rf.set_defaults(func=cmd_refresh)
 
-    p_chk = sub.add_parser("check", help="Run diagnostic check")
+    p_chk = sub.add_parser("check", parents=[session_parent], help="Run diagnostic check")
     p_chk.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
     p_chk.add_argument("--path")
     p_chk.add_argument("--wait", action="store_true")
@@ -580,7 +591,7 @@ def build_parser():
     p_chk.add_argument("--interval", type=float, default=2.0)
     p_chk.set_defaults(func=cmd_check)
 
-    p_fin = sub.add_parser("finish", help="Submit central acceptance")
+    p_fin = sub.add_parser("finish", parents=[session_parent], help="Submit central acceptance")
     p_fin.add_argument("--review-file")
     p_fin.add_argument("--review")
     p_fin.add_argument("--wait", action="store_true")
@@ -588,19 +599,19 @@ def build_parser():
     p_fin.add_argument("--interval", type=float, default=2.0)
     p_fin.set_defaults(func=cmd_finish)
 
-    p_ls = sub.add_parser("ls", help="List workspace files")
+    p_ls = sub.add_parser("ls", parents=[session_parent], help="List workspace files")
     p_ls.add_argument("path", nargs="?", default="")
     p_ls.add_argument("--recursive", action="store_true")
     p_ls.add_argument("--max-depth", type=int, default=None)
     p_ls.set_defaults(func=cmd_ls)
 
-    p_rd = sub.add_parser("read", help="Read workspace file")
+    p_rd = sub.add_parser("read", parents=[session_parent], help="Read workspace file")
     p_rd.add_argument("path")
     p_rd.add_argument("--start", type=int)
     p_rd.add_argument("--end", type=int)
     p_rd.set_defaults(func=cmd_read)
 
-    p_wr = sub.add_parser("write", help="Write workspace file")
+    p_wr = sub.add_parser("write", parents=[session_parent], help="Write workspace file")
     p_wr.add_argument("path")
     p_wr.add_argument("--from", dest="from_file")
     p_wr.add_argument("--stdin", action="store_true")
@@ -608,12 +619,12 @@ def build_parser():
     p_wr.add_argument("--expected-sha256")
     p_wr.set_defaults(func=cmd_write)
 
-    p_del = sub.add_parser("delete", help="Delete workspace file")
+    p_del = sub.add_parser("delete", parents=[session_parent], help="Delete workspace file")
     p_del.add_argument("path")
     p_del.add_argument("--expected-sha256")
     p_del.set_defaults(func=cmd_delete)
 
-    p_rep = sub.add_parser("replace", help="Replace text in workspace file")
+    p_rep = sub.add_parser("replace", parents=[session_parent], help="Replace text in workspace file")
     p_rep.add_argument("path")
     p_rep.add_argument("--old")
     p_rep.add_argument("--old-file")
@@ -624,7 +635,7 @@ def build_parser():
     p_rep.add_argument("--expected-sha256")
     p_rep.set_defaults(func=cmd_replace)
 
-    p_log = sub.add_parser("log", help="Read diagnostic or acceptance log")
+    p_log = sub.add_parser("log", parents=[session_parent], help="Read diagnostic or acceptance log")
     p_log.add_argument("--diagnostic")
     p_log.add_argument("--acceptance")
     p_log.add_argument("--offset", type=int, default=0)

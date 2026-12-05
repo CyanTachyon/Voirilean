@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.jobs
 
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -10,6 +11,7 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
+import java.io.File
 
 class SplitRollbackService(
     private val projects: Projects,
@@ -43,41 +45,45 @@ class SplitRollbackService(
             }
         }
 
-        // Cancel in-flight jobs & delete workspace
-        for (d in diagnostics.listActiveBySession(session.id)) {
-            d.workerNodeId?.let { workerRegistry.sendCancel(it, d.id.value, reasonText) }
-        }
-        for (a in acceptances.listActiveBySession(session.id)) {
-            a.workerNodeId?.let { workerRegistry.sendCancel(it, a.id.value, reasonText) }
-        }
         var cancelledJobs = 0
-        for (d in diagnostics.listActiveBySession(session.id)) {
-            diagnostics.markFinished(d.id, DiagnosticState.CANCELLED, null, reasonText, d.buildSeedUsed, null, d.logExcerpt)
-            cancelledJobs++
-        }
-        for (a in acceptances.listActiveBySession(session.id)) {
-            acceptances.markFinished(a.id, AcceptanceState.CANCELLED, null, reasonText)
-            cancelledJobs++
-        }
-        val workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
-
-        val updatedSession = sessions.updateState(
-            id = session.id,
-            state = SessionState.GIVEN_UP,
-            failureReason = reasonText,
-            giveUpReason = req.reasonType,
-            giveUpDetail = req.reason,
-            giveUpEvidence = req.evidence,
-            clearWorkspace = true,
-            finished = true,
-        )!!
-
+        var workspaceDeleted = false
         var rollbackTriggered = false
         var rolledBackSplitId: SplitId? = null
         var revertedCardIds = emptyList<String>()
         var needsHumanReview = false
+        lateinit var updatedSession: SessionRecord
 
         sourceStore.integrationLock(session.projectId).withLock {
+            val freshSession = sessions.findById(session.id)
+            if (freshSession == null || !freshSession.state.isActive()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
+            }
+
+            // Cancel in-flight jobs & delete workspace under integrationLock so worker callbacks cannot race
+            for (d in diagnostics.listActiveBySession(session.id)) {
+                d.workerNodeId?.let { workerRegistry.sendCancel(it, d.id.value, reasonText) }
+                diagnostics.markFinished(d.id, DiagnosticState.CANCELLED, null, reasonText, d.buildSeedUsed, null, d.logExcerpt)
+                cleanupPendingSplitForDiagnostic(d, reasonText)
+                cancelledJobs++
+            }
+            for (a in acceptances.listActiveBySession(session.id)) {
+                a.workerNodeId?.let { workerRegistry.sendCancel(it, a.id.value, reasonText) }
+                acceptances.markFinished(a.id, AcceptanceState.CANCELLED, null, reasonText)
+                cancelledJobs++
+            }
+            workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
+
+            updatedSession = sessions.updateState(
+                id = session.id,
+                state = SessionState.GIVEN_UP,
+                failureReason = reasonText,
+                giveUpReason = req.reasonType,
+                giveUpDetail = req.reason,
+                giveUpEvidence = req.evidence,
+                clearWorkspace = true,
+                finished = true,
+            )!!
+
             val project = projects.findById(session.projectId)!!
             val card = cards.findById(session.cardId)!!
             if (card.status == CardStatus.ACTIVE) {
@@ -181,6 +187,11 @@ class SplitRollbackService(
         reason: String,
         workerRegistry: WorkerRegistry,
     ) {
+        val childSplits = cardSplits.listByProject(project.id)
+            .filter { it.status == SplitStatus.APPLIED && it.parentCardId == terminalCard.id }
+        for (sp in childSplits) {
+            executeRollbackUnderLock(project, sp, null, "TERMINAL rolled back: $reason", workerRegistry, allowActiveParent = true)
+        }
         val activeSess = sessions.findActiveByCard(terminalCard.id)
         if (activeSess != null) {
             cancelAndCloseSession(activeSess, reason, workerRegistry)
@@ -221,10 +232,22 @@ class SplitRollbackService(
         res
     }
 
+    private suspend fun cleanupPendingSplitForDiagnostic(d: DiagnosticRecord, reason: String) {
+        if (d.kind != DiagnosticKind.SPLIT_TYPECHECK) return
+        val spId = d.splitId
+        if (spId != null) {
+            runCatching { cardSplits.markFailed(spId, reason) }
+            File(dataDir, "projects/${d.projectId.value}/pending-splits/${spId.value}.json").delete()
+        } else {
+            File(dataDir, "projects/${d.projectId.value}/pending-splits/terminal-${d.id.value}.json").delete()
+        }
+    }
+
     private suspend fun cancelAndCloseSession(sess: SessionRecord, reason: String, workerRegistry: WorkerRegistry) {
         for (d in diagnostics.listActiveBySession(sess.id)) {
             d.workerNodeId?.let { workerRegistry.sendCancel(it, d.id.value, reason) }
             diagnostics.markFinished(d.id, DiagnosticState.CANCELLED, null, reason, d.buildSeedUsed, null, d.logExcerpt)
+            cleanupPendingSplitForDiagnostic(d, reason)
         }
         for (a in acceptances.listActiveBySession(sess.id)) {
             a.workerNodeId?.let { workerRegistry.sendCancel(it, a.id.value, reason) }
@@ -246,7 +269,17 @@ class SplitRollbackService(
         triggerCard: CardRecord?,
         reason: String,
         workerRegistry: WorkerRegistry,
+        allowActiveParent: Boolean = false,
     ): List<String> {
+        val parentBefore = cards.findById(rootSplit.parentCardId)
+        if (parentBefore != null && !allowActiveParent) {
+            if (parentBefore.status.isTerminalComplete()) {
+                finishCall(HttpStatus.Conflict.subStatus("父卡 ${parentBefore.code} 已完成集成，无法回退该拆卡"))
+            }
+            if (sessions.findActiveByCard(parentBefore.id) != null) {
+                finishCall(HttpStatus.Conflict.subStatus("父卡 ${parentBefore.code} 当前存在活跃会话，请先关闭后再回退"))
+            }
+        }
         val allProjectSplits = cardSplits.listByProject(project.id)
             .filter { it.status == SplitStatus.APPLIED }
         val allProjectCards = cards.listByProject(project.id).associateBy { it.id.value }

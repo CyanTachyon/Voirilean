@@ -339,8 +339,9 @@ class SourceStore : KoinComponent {
         return TreeManifest(treeHash = computeTreeHash(sorted), files = sorted)
     }
 
-    fun ingestDirectory(dir: File): TreeManifest {
+    fun scanDirectoryHashes(dir: File): Map<String, FileEntry> {
         val map = sortedMapOf<String, FileEntry>()
+        val scratchPrefix = dev.voirilyn.voirilean.config.fileConfig.scratchPrefix
         if (dir.exists()) {
             val base = dir.toPath()
             dir.walkTopDown()
@@ -350,7 +351,28 @@ class SourceStore : KoinComponent {
                 .forEach { file ->
                     if (file.isFile && !Files.isSymbolicLink(file.toPath())) {
                         val rel = base.relativize(file.toPath()).toString().replace('\\', '/')
-                        if (!rel.startsWith("scratch/")) {
+                        if (!rel.startsWith(scratchPrefix)) {
+                            map[rel] = FileEntry(sha256 = FileUtils.sha256File(file), size = file.length())
+                        }
+                    }
+                }
+        }
+        return map
+    }
+
+    fun ingestDirectory(dir: File): TreeManifest {
+        val map = sortedMapOf<String, FileEntry>()
+        val scratchPrefix = dev.voirilyn.voirilean.config.fileConfig.scratchPrefix
+        if (dir.exists()) {
+            val base = dir.toPath()
+            dir.walkTopDown()
+                .onEnter { sub ->
+                    !Files.isSymbolicLink(sub.toPath()) && sub.name !in ignoredDirs
+                }
+                .forEach { file ->
+                    if (file.isFile && !Files.isSymbolicLink(file.toPath())) {
+                        val rel = base.relativize(file.toPath()).toString().replace('\\', '/')
+                        if (!rel.startsWith(scratchPrefix)) {
                             map[rel] = putObjectFile(file)
                         }
                     }

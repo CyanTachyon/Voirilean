@@ -14,8 +14,10 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
+import kotlinx.datetime.Clock
 import java.io.File
 import java.io.RandomAccessFile
+import kotlin.time.Duration.Companion.seconds
 
 class DiagnosticService(
     private val projects: Projects,
@@ -262,6 +264,10 @@ class DiagnosticService(
             durationMs = result.durationMs,
             logExcerpt = excerpt,
         )
+        val sess = sessions.findById(diag.sessionId)
+        if (sess != null && sess.state.isActive()) {
+            sessions.touchActivity(diag.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+        }
         logger.info("Diagnostic ${diagId.value} (${diag.kind}) finished: $effectiveState")
     }
 }

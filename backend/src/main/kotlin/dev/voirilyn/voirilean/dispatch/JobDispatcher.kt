@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.dispatch
 
 import dev.voirilyn.voirilean.config.jobConfig
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.jobs.AcceptanceService
@@ -11,6 +12,7 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
 import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
@@ -18,12 +20,14 @@ class JobDispatcher(
     private val projects: Projects,
     private val diagnostics: Diagnostics,
     private val acceptances: Acceptances,
+    private val sessions: Sessions,
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
     private val runtimeProvisionManager: RuntimeProvisionManager,
     private val sourceStore: SourceStore,
     private val diagnosticService: DiagnosticService,
     private val cardSplitService: CardSplitService,
+    private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
     private var acceptanceService: AcceptanceService? = null
@@ -33,16 +37,73 @@ class JobDispatcher(
         val category: JobCategory,
         val nodeId: WorkerNodeId,
         val manifest: TreeManifest,
+        val dispatchedAt: Instant = Clock.System.now(),
     )
 
     private val pendingByJob = ConcurrentHashMap<String, PendingManifest>()
     private var loopJob: Job? = null
+    private var dispatcherScope: CoroutineScope? = null
 
     fun attachAcceptanceService(service: AcceptanceService) {
         this.acceptanceService = service
     }
 
+    suspend fun recoverOrphanedJobsOnStartup() {
+        var recovered = 0
+        for (diag in diagnostics.listInFlight()) {
+            diagnostics.requeue(diag.id, "Central server restarted during execution")
+            recovered++
+        }
+        for (acc in acceptances.listInFlight()) {
+            acceptances.requeueResourceFailure(acc.id, "Central server restarted during execution")
+            recovered++
+        }
+        if (recovered > 0) {
+            logger.info("Recovered $recovered orphaned in-flight jobs back to QUEUED on startup")
+        }
+    }
+
+    suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
+        pendingByJob.entries.removeIf { (_, p) -> p.nodeId == nodeId }
+        for (diag in diagnostics.listInFlightByWorker(nodeId)) {
+            if (diag.attempt <= jobConfig.maxDiagnosticRetries) {
+                diagnostics.requeue(diag.id, reason)
+            } else {
+                diagnostics.markFinished(
+                    diag.id,
+                    DiagnosticState.RESOURCE_FAILED,
+                    125,
+                    reason,
+                    diag.buildSeedUsed,
+                    null,
+                    diag.logExcerpt,
+                )
+                if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
+                    runCatching { cardSplitService.handleSplitTypecheckResult(diag, false, reason) }
+                }
+            }
+        }
+        for (acc in acceptances.listInFlightByWorker(nodeId)) {
+            if (acc.attempt <= jobConfig.maxDiagnosticRetries) {
+                acceptances.requeueResourceFailure(acc.id, reason)
+            } else {
+                acceptances.markFinished(
+                    acc.id,
+                    AcceptanceState.RESOURCE_FAILED,
+                    125,
+                    reason,
+                )
+                val sess = sessions.findById(acc.sessionId)
+                if (sess != null && sess.state == SessionState.REVIEW) {
+                    sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
+                    snapshotService.notifyChanged(acc.projectId)
+                }
+            }
+        }
+    }
+
     fun start(scope: CoroutineScope) {
+        dispatcherScope = scope
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
@@ -81,9 +142,17 @@ class JobDispatcher(
                 }
                 continue
             }
+            val manifest = runCatching { sourceStore.loadManifest(acc.manifestPath) }.getOrElse { err ->
+                logger.warning("Failed loading acceptance manifest ${acc.manifestPath}: ${err.message}")
+                acceptances.markFinished(acc.id, AcceptanceState.FAILED, 1, "Failed loading job manifest: ${err.message}")
+                val sess = sessions.findById(acc.sessionId)
+                if (sess != null && sess.state == SessionState.REVIEW) {
+                    sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = "Failed loading job manifest")
+                    snapshotService.notifyChanged(acc.projectId)
+                }
+                continue
+            }
             if (!acceptances.markDispatching(acc.id, worker.record.id)) continue
-            val manifest = sourceStore.loadManifest(acc.manifestPath)
-            val card = null // only card targetPath is needed if any; check via acceptance cardId if needed
             pendingByJob[acc.id.value] = PendingManifest(acc.id.value, JobCategory.ACCEPTANCE, worker.record.id, manifest)
             workerRegistry.markJobDispatched(worker.record.id, acc.id.value)
             val targetPath = manifest.files.keys.firstOrNull { it == "src/Targets/${acc.cardId.cardCode()}.lean" }
@@ -126,8 +195,15 @@ class JobDispatcher(
                 }
                 continue
             }
+            val manifest = runCatching { sourceStore.loadManifest(diag.manifestPath) }.getOrElse { err ->
+                logger.warning("Failed loading diagnostic manifest ${diag.manifestPath}: ${err.message}")
+                diagnostics.markFinished(diag.id, DiagnosticState.FAILED, 1, "Failed loading job manifest: ${err.message}", false, null, diag.logExcerpt)
+                if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
+                    runCatching { cardSplitService.handleSplitTypecheckResult(diag, false, "Failed loading job manifest") }
+                }
+                continue
+            }
             if (!diagnostics.markDispatching(diag.id, worker.record.id)) continue
-            val manifest = sourceStore.loadManifest(diag.manifestPath)
             pendingByJob[diag.id.value] = PendingManifest(diag.id.value, JobCategory.DIAGNOSTIC, worker.record.id, manifest)
             workerRegistry.markJobDispatched(worker.record.id, diag.id.value)
             val maxSec = if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
@@ -200,38 +276,29 @@ class JobDispatcher(
             if (live.isBuiltinCentral) continue
             if (now - live.lastHeartbeatAt > timeout) {
                 logger.warning("Worker ${live.record.nodeName} heartbeat timed out")
-                for (diag in diagnostics.listActiveAndRecent(200)) {
-                    if (!diag.state.isTerminal() && diag.workerNodeId == live.record.id) {
-                        if (diag.attempt <= jobConfig.maxDiagnosticRetries) {
-                            diagnostics.requeue(diag.id, "Worker heartbeat timeout")
-                        } else {
-                            diagnostics.markFinished(
-                                diag.id,
-                                DiagnosticState.RESOURCE_FAILED,
-                                125,
-                                "Worker lost during execution",
-                                diag.buildSeedUsed,
-                                null,
-                                diag.logExcerpt,
-                            )
-                        }
-                    }
-                }
-                for (acc in acceptances.listActiveAndRecent(200)) {
-                    if (!acc.state.isTerminal() && acc.workerNodeId == live.record.id) {
-                        if (acc.attempt <= jobConfig.maxDiagnosticRetries) {
-                            acceptances.requeueResourceFailure(acc.id, "Worker heartbeat timeout")
-                        } else {
-                            acceptances.markFinished(
-                                acc.id,
-                                AcceptanceState.RESOURCE_FAILED,
-                                125,
-                                "Worker lost during execution",
-                            )
-                        }
-                    }
-                }
                 workerRegistry.unregister(live.record.id, live.session)
+                handleWorkerDisconnected(live.record.id, "Worker heartbeat timeout")
+            }
+        }
+        // Requeue any DISPATCHING job that was never acknowledged within 30s
+        val ackTimeout = 30.seconds
+        for ((jid, pending) in pendingByJob.entries.toList()) {
+            if (now - pending.dispatchedAt > ackTimeout && pendingByJob.remove(jid, pending)) {
+                workerRegistry.markJobFinished(pending.nodeId, jid)
+                when (pending.category) {
+                    JobCategory.DIAGNOSTIC -> {
+                        val diag = diagnostics.findById(DiagnosticId(jid))
+                        if (diag != null && diag.state == DiagnosticState.DISPATCHING) {
+                            diagnostics.requeue(diag.id, "Dispatch acknowledgment timeout")
+                        }
+                    }
+                    JobCategory.ACCEPTANCE -> {
+                        val acc = acceptances.findById(AcceptanceId(jid))
+                        if (acc != null && acc.state == AcceptanceState.DISPATCHING) {
+                            acceptances.requeueResourceFailure(acc.id, "Dispatch acknowledgment timeout")
+                        }
+                    }
+                }
             }
         }
     }
@@ -257,39 +324,60 @@ class JobDispatcher(
                     JobCategory.ACCEPTANCE -> acceptances.markRunning(AcceptanceId(frame.jobId), node.id, frame.slotIndex)
                 }
                 val allowedShas = pending.manifest.files.values.map { it.sha256 }.toSet()
-                val chunkSize = jobConfig.blobChunkBytes.coerceIn(4096, 4 * 1024 * 1024)
-                var sentCount = 0
-                for (sha in frame.missingBlobs.distinct()) {
-                    if (sha !in allowedShas) {
-                        logger.warning("Blocked unauthorized blob request $sha for job ${frame.jobId} from ${node.nodeName}")
-                        continue
-                    }
-                    val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrNull() ?: continue
-                    val shaBytes = runCatching { FileUtils.fromHex(sha) }.getOrNull() ?: continue
-                    val total = bytes.size.toLong()
-                    var offset = 0
-                    if (total == 0L) {
-                        val bin = BlobBinaryCodec.encode(shaBytes, 0L, 0L, ByteArray(0), 0)
-                        workerRegistry.sendBinary(node.id, bin)
-                    } else {
-                        while (offset < bytes.size) {
-                            val len = minOf(chunkSize, bytes.size - offset)
-                            val slice = bytes.copyOfRange(offset, offset + len)
-                            val bin = BlobBinaryCodec.encode(shaBytes, total, offset.toLong(), slice, len)
-                            workerRegistry.sendBinary(node.id, bin)
-                            offset += len
+                val requested = frame.missingBlobs.distinct()
+                val sendBlobs: suspend () -> Unit = {
+                    val chunkSize = jobConfig.blobChunkBytes.coerceIn(4096, 4 * 1024 * 1024)
+                    var sentCount = 0
+                    var transferOk = true
+                    for (sha in requested) {
+                        if (sha !in allowedShas) {
+                            logger.warning("Blocked unauthorized blob request $sha for job ${frame.jobId} from ${node.nodeName}")
+                            continue
                         }
+                        val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrNull() ?: continue
+                        val shaBytes = runCatching { FileUtils.fromHex(sha) }.getOrNull() ?: continue
+                        val total = bytes.size.toLong()
+                        var offset = 0
+                        if (total == 0L) {
+                            val bin = BlobBinaryCodec.encode(shaBytes, 0L, 0L, ByteArray(0), 0)
+                            if (!workerRegistry.sendBinary(node.id, bin)) {
+                                transferOk = false
+                                break
+                            }
+                        } else {
+                            while (offset < bytes.size) {
+                                val len = minOf(chunkSize, bytes.size - offset)
+                                val slice = bytes.copyOfRange(offset, offset + len)
+                                val bin = BlobBinaryCodec.encode(shaBytes, total, offset.toLong(), slice, len)
+                                if (!workerRegistry.sendBinary(node.id, bin)) {
+                                    transferOk = false
+                                    break
+                                }
+                                offset += len
+                            }
+                            if (!transferOk) break
+                        }
+                        sentCount++
                     }
-                    sentCount++
+                    if (transferOk) {
+                        workerRegistry.sendFrame(
+                            node.id,
+                            WorkerFrame.CentralBlobsComplete(
+                                ts = Clock.System.now(),
+                                jobId = frame.jobId,
+                                sentCount = sentCount,
+                            )
+                        )
+                    } else {
+                        logger.warning("Blob transfer failed for job ${frame.jobId} to ${node.nodeName}")
+                    }
                 }
-                workerRegistry.sendFrame(
-                    node.id,
-                    WorkerFrame.CentralBlobsComplete(
-                        ts = Clock.System.now(),
-                        jobId = frame.jobId,
-                        sentCount = sentCount,
-                    )
-                )
+                val bgScope = dispatcherScope
+                if (requested.isNotEmpty() && bgScope != null) {
+                    bgScope.launch(Dispatchers.IO) { runCatching { sendBlobs() } }
+                } else {
+                    sendBlobs()
+                }
             }
 
             is WorkerFrame.WorkerJobRejected -> {

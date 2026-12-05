@@ -14,6 +14,7 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.CardGraphValidator
+import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.jobs.SplitRollbackService
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -45,6 +46,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val workspaceManager = getKoin().get<WorkspaceManager>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val splitRollbackService = getKoin().get<SplitRollbackService>()
+    val cardSplitService = getKoin().get<CardSplitService>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
     val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
@@ -65,24 +67,25 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
         if (card.kind != CardKind.TERMINAL) {
             finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
         }
-        if (card.status != CardStatus.PENDING_APPROVAL) {
-            finishCall(HttpStatus.InvalidSessionState.subStatus("TERMINAL 卡片当前状态为 ${card.status}，无法审批"))
-        }
         val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound)
 
-        if (req.approved) {
-            val projectCards = cards.listByProject(project.id).associateBy { it.code }
-            val depsDone = card.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
-            val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
-            cards.approveTerminal(card.id, actor.id, nextStatus)
-            if (!req.reason.isNullOrBlank()) {
-                cardFeedbacks.create(project.id, card.id, null, actor.id, null, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
+        sourceStore.integrationLock(project.id).withLock {
+            val freshCard = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            if (freshCard.status != CardStatus.PENDING_APPROVAL) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("TERMINAL 卡片当前状态为 ${freshCard.status}，无法审批"))
             }
-        } else {
-            sourceStore.integrationLock(project.id).withLock {
+            if (req.approved) {
+                val projectCards = cards.listByProject(project.id).associateBy { it.code }
+                val depsDone = freshCard.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
+                val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
+                cards.approveTerminal(freshCard.id, actor.id, nextStatus)
+                if (!req.reason.isNullOrBlank()) {
+                    cardFeedbacks.create(project.id, freshCard.id, null, actor.id, null, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
+                }
+            } else {
                 splitRollbackService.rollbackTerminalToGenesis(
                     project,
-                    card,
+                    freshCard,
                     req.reason ?: "Rejected by ${actor.username}",
                     workerRegistry,
                 )
@@ -299,6 +302,16 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             val genesisCode = "GENESIS"
             val genesisCardId = CardId.of(pid, genesisCode)
 
+            // Pre-validate seedFiles and docs paths before committing project row to DB
+            for (rawPath in req.seedFiles.keys) {
+                runCatching { FileUtils.normalizeRelativePath(rawPath) }
+                    .getOrElse { finishCall(HttpStatus.BadRequest.subStatus("无效 seedFiles 路径: $rawPath")) }
+            }
+            for (rawPath in req.docs.keys) {
+                runCatching { FileUtils.normalizeRelativePath(rawPath) }
+                    .getOrElse { finishCall(HttpStatus.BadRequest.subStatus("无效 docs 路径: $rawPath")) }
+            }
+
             val createdProject = projects.create(
                 id = pid,
                 title = req.title.trim(),
@@ -310,18 +323,23 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 createdByUserId = admin.id,
             )
 
-            sourceStore.initializeProject(
-                projectId = pid,
-                title = req.title.trim(),
-                goal = req.goal.trim(),
-                leanToolchain = effectiveToolchain,
-                overviewMarkdown = req.overviewMarkdown,
-                lakefileToml = effectiveLakefile,
-                lakeManifestJson = req.lakeManifestJson,
-                seedFiles = req.seedFiles,
-                docs = req.docs,
-                createdByUserId = admin.id,
-            )
+            try {
+                sourceStore.initializeProject(
+                    projectId = pid,
+                    title = req.title.trim(),
+                    goal = req.goal.trim(),
+                    leanToolchain = effectiveToolchain,
+                    overviewMarkdown = req.overviewMarkdown,
+                    lakefileToml = effectiveLakefile,
+                    lakeManifestJson = req.lakeManifestJson,
+                    seedFiles = req.seedFiles,
+                    docs = req.docs,
+                    createdByUserId = admin.id,
+                )
+            } catch (t: Throwable) {
+                runCatching { projects.deleteById(pid) }
+                throw t
+            }
             val genesisDesc = req.genesisDescription?.takeIf { it.isNotBlank() } ?: buildString {
                 appendLine("项目 ${req.title} 的初始元卡片 (GENESIS)。")
                 appendLine("请阅读 OVERVIEW.md 与 docs/ 下的参考文档，将项目总目标形式化，并通过 submit_terminal 提交 TERMINAL 卡片及公共 Specs/。")
@@ -554,6 +572,9 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             var explicitPath: String? = null
             val uploaded = linkedMapOf<String, ByteArray>()
 
+            var totalUploadedBytes = 0L
+            val maxBatchBytes = fileConfig.maxDocUploadBytes * 2L
+
             multipart.forEachPart { part ->
                 try {
                     when (part) {
@@ -574,9 +595,13 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                             } else {
                                 normalizeDocsPath("$normDir/$relName")
                             }
-                            val bytes = part.provider().readRemaining().readByteArray()
+                            val bytes = part.provider().readRemaining(fileConfig.maxDocUploadBytes + 1L).readByteArray()
                             if (bytes.size.toLong() > fileConfig.maxDocUploadBytes) {
                                 finishCall(HttpStatus.PayloadTooLarge.subStatus("文件 $destPath 超出最大上传限制 (${fileConfig.maxDocUploadBytes} bytes)"))
+                            }
+                            totalUploadedBytes += bytes.size.toLong()
+                            if (totalUploadedBytes > maxBatchBytes) {
+                                finishCall(HttpStatus.PayloadTooLarge.subStatus("单次批量上传总大小超出限制 (${maxBatchBytes} bytes)"))
                             }
                             uploaded[destPath] = bytes
                             explicitPath = null
@@ -620,42 +645,44 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             if (fromNorm == toNorm) finishCall(HttpStatus.BadRequest.subStatus("源路径与目标路径相同"))
             if (toNorm.startsWith("$fromNorm/")) finishCall(HttpStatus.BadRequest.subStatus("不能移动到自身子目录"))
 
-            val files = sourceStore.currentManifest(pid).files
-            val copied = linkedMapOf<String, FileEntry>()
-            val deleted = linkedSetOf<String>()
+            val rev = sourceStore.integrationLock(pid).withLock {
+                val files = sourceStore.currentManifest(pid).files
+                val copied = linkedMapOf<String, FileEntry>()
+                val deleted = linkedSetOf<String>()
 
-            val directEntry = files[fromNorm]
-            if (directEntry != null) {
-                if (toNorm in files || files.keys.any { it.startsWith("$toNorm/") }) {
-                    finishCall(HttpStatus.Conflict.subStatus("目标路径已存在: $toNorm"))
-                }
-                copied[toNorm] = directEntry
-                deleted += fromNorm
-            } else {
-                val prefix = "$fromNorm/"
-                val matched = files.filterKeys { it.startsWith(prefix) }
-                if (matched.isEmpty()) {
-                    finishCall(HttpStatus.NotFound.subStatus("源文档或目录不存在: $fromNorm"))
-                }
-                for ((oldKey, entry) in matched) {
-                    val newKey = toNorm + "/" + oldKey.removePrefix(prefix)
-                    if (newKey in files && !newKey.startsWith(prefix)) {
-                        finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $newKey"))
+                val directEntry = files[fromNorm]
+                if (directEntry != null) {
+                    if (toNorm in files || files.keys.any { it.startsWith("$toNorm/") }) {
+                        finishCall(HttpStatus.Conflict.subStatus("目标路径已存在: $toNorm"))
                     }
-                    copied[newKey] = entry
-                    deleted += oldKey
+                    copied[toNorm] = directEntry
+                    deleted += fromNorm
+                } else {
+                    val prefix = "$fromNorm/"
+                    val matched = files.filterKeys { it.startsWith(prefix) }
+                    if (matched.isEmpty()) {
+                        finishCall(HttpStatus.NotFound.subStatus("源文档或目录不存在: $fromNorm"))
+                    }
+                    for ((oldKey, entry) in matched) {
+                        val newKey = toNorm + "/" + oldKey.removePrefix(prefix)
+                        if (newKey in files && !newKey.startsWith(prefix)) {
+                            finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $newKey"))
+                        }
+                        copied[newKey] = entry
+                        deleted += oldKey
+                    }
                 }
-            }
 
-            val rev = sourceStore.commitDirectFiles(
-                projectId = pid,
-                updatedTextFiles = emptyMap(),
-                copiedEntries = copied,
-                deletedPaths = deleted,
-                regenerateImports = false,
-                authorUserId = admin.id,
-                summary = "Rename/move $fromNorm -> $toNorm",
-            )
+                sourceStore.commitDirectFiles(
+                    projectId = pid,
+                    updatedTextFiles = emptyMap(),
+                    copiedEntries = copied,
+                    deletedPaths = deleted,
+                    regenerateImports = false,
+                    authorUserId = admin.id,
+                    summary = "Rename/move $fromNorm -> $toNorm",
+                )
+            }
             snapshotService.notifyChanged(pid)
             finishCall(HttpStatus.OK, mapOf("fromPath" to fromNorm, "toPath" to toNorm, "revisionId" to rev.id.value))
         }
@@ -669,27 +696,30 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             val norm = normalizeDocsPath(rawPath).trimEnd('/')
             if (norm == "docs/.keep") finishCall(HttpStatus.BadRequest.subStatus("不能删除 docs/.keep 根占位文件"))
 
-            val files = sourceStore.currentManifest(pid).files
-            val toDelete = linkedSetOf<String>()
-            if (norm in files) {
-                toDelete += norm
-            } else if (recursive) {
-                val prefix = "$norm/"
-                files.keys.filter { it.startsWith(prefix) }.forEach { toDelete += it }
+            val (deletedCount, rev) = sourceStore.integrationLock(pid).withLock {
+                val files = sourceStore.currentManifest(pid).files
+                val toDelete = linkedSetOf<String>()
+                if (norm in files) {
+                    toDelete += norm
+                } else if (recursive) {
+                    val prefix = "$norm/"
+                    files.keys.filter { it.startsWith(prefix) }.forEach { toDelete += it }
+                }
+                if (toDelete.isEmpty()) {
+                    finishCall(HttpStatus.NotFound.subStatus("文档或目录不存在: $norm"))
+                }
+                val r = sourceStore.commitDirectFiles(
+                    projectId = pid,
+                    updatedTextFiles = emptyMap(),
+                    deletedPaths = toDelete,
+                    regenerateImports = false,
+                    authorUserId = admin.id,
+                    summary = "Delete docs (${toDelete.size} file(s)) under $norm",
+                )
+                toDelete.size to r
             }
-            if (toDelete.isEmpty()) {
-                finishCall(HttpStatus.NotFound.subStatus("文档或目录不存在: $norm"))
-            }
-            val rev = sourceStore.commitDirectFiles(
-                projectId = pid,
-                updatedTextFiles = emptyMap(),
-                deletedPaths = toDelete,
-                regenerateImports = false,
-                authorUserId = admin.id,
-                summary = "Delete docs (${toDelete.size} file(s)) under $norm",
-            )
             snapshotService.notifyChanged(pid)
-            finishCall(HttpStatus.OK, mapOf("deletedCount" to toDelete.size.toString(), "revisionId" to rev.id.value))
+            finishCall(HttpStatus.OK, mapOf("deletedCount" to deletedCount.toString(), "revisionId" to rev.id.value))
         }
 
         post("/cards") {
@@ -806,20 +836,25 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             val id = call.parameters["id"]?.let(::CardId) ?: finishCall(HttpStatus.BadRequest)
             val existing = cards.findById(id) ?: finishCall(HttpStatus.NotFound)
             val req = call.receive<AdminUpdateCardRequest>()
-            if (req.ownedPaths != null) {
-                runCatching { CardGraphValidator.validateOwnedPaths(req.ownedPaths, existing.code, req.kind ?: existing.kind) }
+            val cleanOwned = if (req.ownedPaths != null) {
+                val validated = runCatching { CardGraphValidator.validateOwnedPaths(req.ownedPaths, existing.code, req.kind ?: existing.kind) }
                     .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
-                if (sessions.findActiveByCard(id) != null && req.ownedPaths != existing.ownedPaths) {
+                if (sessions.findActiveByCard(id) != null && validated != existing.ownedPaths) {
                     finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，不能修改 ownedPaths"))
                 }
-            }
+                validated
+            } else null
             val newTargetSha = req.targetCode?.let {
                 val tp = existing.targetPath ?: "src/Targets/${existing.code}.lean"
                 val scan = SourceChecks.scanTexts(mapOf(tp to it), jobConfig.forbiddenTokens)
                 if (!scan.passed) finishCall(HttpStatus.BadRequest.subStatus("targetCode 包含禁用符号 '${scan.violations.first().token}'"))
                 FileUtils.sha256Hex(it)
             }
-            val updated = cards.updateCard(id, req, newTargetSha) ?: finishCall(HttpStatus.NotFound)
+            val newTargetPath = if (existing.targetPath.isNullOrBlank() && req.targetCode != null) {
+                "src/Targets/${existing.code}.lean"
+            } else null
+            val normalizedReq = if (cleanOwned != null) req.copy(ownedPaths = cleanOwned) else req
+            val updated = cards.updateCard(id, normalizedReq, newTargetSha, newTargetPath) ?: finishCall(HttpStatus.NotFound)
             cards.refreshBlockedToReady(updated.projectId)
             snapshotService.notifyChanged(updated.projectId)
             finishCall(HttpStatus.OK, AdminCardStateView(id = updated.id.value, status = updated.status.name))
@@ -858,14 +893,27 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     splitRollbackService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split", workerRegistry)
                 }
                 "reopen" -> {
-                    cards.updateInvalidStreak(card.id, 0)
-                    cardFeedbacks.markResolvedForCard(card.id)
-                    if (req.targetCode != null) {
-                        val sha = FileUtils.sha256Hex(req.targetCode)
-                        cards.updateCard(card.id, AdminUpdateCardRequest(targetCode = req.targetCode), sha)
+                    sourceStore.integrationLock(project.id).withLock {
+                        if (sessions.findActiveByCard(card.id) != null) {
+                            finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
+                        }
+                        if (req.targetCode != null) {
+                            val tp = card.targetPath ?: "src/Targets/${card.code}.lean"
+                            val scan = SourceChecks.scanTexts(mapOf(tp to req.targetCode), jobConfig.forbiddenTokens)
+                            if (!scan.passed) {
+                                finishCall(HttpStatus.BadRequest.subStatus("targetCode 包含禁用符号 '${scan.violations.first().token}'"))
+                            }
+                            val sha = FileUtils.sha256Hex(req.targetCode)
+                            val newTp = if (card.targetPath.isNullOrBlank()) tp else null
+                            cards.updateCard(card.id, AdminUpdateCardRequest(targetCode = req.targetCode), sha, newTp)
+                        }
+                        cards.updateInvalidStreak(card.id, 0)
+                        cardFeedbacks.markResolvedForCard(card.id)
+                        val projectCards = cards.listByProject(project.id).associateBy { it.code }
+                        val depsDone = card.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
+                        cards.updateStatus(card.id, if (depsDone) CardStatus.READY else CardStatus.BLOCKED)
+                        cardFeedbacks.create(project.id, card.id, null, admin.id, null, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
                     }
-                    cards.updateStatus(card.id, CardStatus.READY)
-                    cardFeedbacks.create(project.id, card.id, null, admin.id, null, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
                 }
                 else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
             }
@@ -886,12 +934,14 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
         delete("/cards/{id}") {
             call.requireAdmin()
             val id = call.parameters["id"]?.let(::CardId) ?: finishCall(HttpStatus.BadRequest)
-            if (sessions.findActiveByCard(id) != null) {
-                finishCall(HttpStatus.Conflict.subStatus("无法归档正在进行的任务卡"))
+            val archCard = cards.findById(id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            sourceStore.integrationLock(archCard.projectId).withLock {
+                if (sessions.findActiveByCard(id) != null) {
+                    finishCall(HttpStatus.Conflict.subStatus("无法归档正在进行的任务卡"))
+                }
+                cards.updateStatus(id, CardStatus.ARCHIVED)
             }
-            val archCard = cards.findById(id)
-            cards.updateStatus(id, CardStatus.ARCHIVED)
-            snapshotService.notifyChanged(archCard?.projectId)
+            snapshotService.notifyChanged(archCard.projectId)
             finishCall(HttpStatus.OK, AdminCardStateView(id = id.value, status = CardStatus.ARCHIVED.name))
         }
 
@@ -977,6 +1027,9 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     if (diag.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
                     diag.workerNodeId?.let { workerRegistry.sendCancel(it, diag.id.value, reason) }
                     diagnostics.markFinished(id, DiagnosticState.CANCELLED, 143, reason, diag.buildSeedUsed, null, diag.logExcerpt)
+                    if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
+                        runCatching { cardSplitService.handleSplitTypecheckResult(diag, false, reason) }
+                    }
                     finishCall(HttpStatus.OK, AdminCancelJobView(jobId = id.value, state = "CANCELLED"))
                 }
                 "acceptance" -> {
@@ -985,6 +1038,11 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     if (acc.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
                     acc.workerNodeId?.let { workerRegistry.sendCancel(it, acc.id.value, reason) }
                     acceptances.markFinished(id, AcceptanceState.CANCELLED, 143, reason)
+                    val sess = sessions.findById(acc.sessionId)
+                    if (sess != null && sess.state == SessionState.REVIEW) {
+                        sessions.updateState(acc.sessionId, SessionState.ACTIVE, failureReason = reason)
+                        snapshotService.notifyChanged(acc.projectId)
+                    }
                     finishCall(HttpStatus.OK, AdminCancelJobView(jobId = id.value, state = "CANCELLED"))
                 }
                 else -> finishCall(HttpStatus.BadRequest.subStatus("category 必须是 diagnostic 或 acceptance"))

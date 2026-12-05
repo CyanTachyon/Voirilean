@@ -211,6 +211,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         id: CardId,
         req: AdminUpdateCardRequest,
         targetCodeSha256: String? = null,
+        targetPath: String? = null,
     ): CardRecord? = query {
         update({ table.id eq id }) {
             if (req.title != null) it[table.title] = req.title
@@ -224,6 +225,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             if (req.ownedPaths != null) it[table.ownedPaths] = req.ownedPaths
             if (req.deliverables != null) it[table.deliverables] = req.deliverables
             if (req.notesPaths != null) it[table.notesPaths] = req.notesPaths
+            if (targetPath != null) it[table.targetPath] = targetPath
             if (req.targetCode != null) {
                 it[table.targetCode] = req.targetCode
                 if (targetCodeSha256 != null) it[table.targetSha256] = targetCodeSha256

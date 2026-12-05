@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.jobs
 
 import dev.voirilyn.voirilean.config.jobConfig
+import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
@@ -188,6 +189,9 @@ class CardSplitService(
         if (!session.state.isEditable()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许提交终极 Card"))
         }
+        if (!sessionConfig.allowConcurrentJobsPerSession && diagnostics.listActiveBySession(session.id).isNotEmpty()) {
+            finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有未完成的诊断/预检作业"))
+        }
         val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
         if (card.kind != CardKind.GENESIS) {
@@ -277,10 +281,16 @@ class CardSplitService(
             "当前无匹配 runtimeLock (${project.runtimeLockSha256.take(12)}) 的在线 Worker，TERMINAL 预检已进入等待队列。"
         } else null
 
-        val termId = CardId.of(project.id, "TERMINAL")
+        val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
+        val plannedTermCode = if (existingTerm == null) "TERMINAL" else {
+            var idx = 2
+            while (cards.findByProjectAndCode(project.id, "TERMINAL-$idx") != null) idx++
+            "TERMINAL-$idx"
+        }
+        val termId = CardId.of(project.id, plannedTermCode)
         return SubmitTerminalResponse(
             terminalCardId = termId,
-            terminalCardCode = "TERMINAL",
+            terminalCardCode = plannedTermCode,
             status = if (project.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY,
             typecheckDiagnosticId = diagId,
             approvalRequired = project.config.requireTerminalApproval,
@@ -305,6 +315,11 @@ class CardSplitService(
             if (!payloadFile.isFile) return true
             val payload = dataJson.decodeFromString<PendingSplitPayload>(payloadFile.readText())
             sourceStore.integrationLock(payload.projectId).withLock {
+                val liveSession = sessions.findById(payload.sessionId)
+                if (liveSession == null || !liveSession.state.isActive()) {
+                    cardSplits.markFailed(spId, "Splitting session is no longer active")
+                    throw IllegalStateException("Splitting session is no longer active")
+                }
                 val project = projects.findById(payload.projectId) ?: return@withLock
                 val parentCard = cards.findById(payload.parentCardId) ?: return@withLock
                 val allCards = cards.listByProject(project.id)
@@ -314,7 +329,7 @@ class CardSplitService(
                     CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineManifest.files.keys, payload.req)
                 }.getOrElse { e ->
                     cardSplits.markFailed(spId, "Post-typecheck revalidation failed: ${e.message}")
-                    return@withLock
+                    throw IllegalStateException("Post-typecheck revalidation failed: ${e.message}", e)
                 }
 
                 // 1. Commit Specs to mainline (stubFiles are NEVER committed)
@@ -392,9 +407,32 @@ class CardSplitService(
         }
         val payload = dataJson.decodeFromString<PendingTerminalPayload>(termFile.readText())
         sourceStore.integrationLock(payload.projectId).withLock {
+            val liveSession = sessions.findById(payload.sessionId)
+            if (liveSession == null || !liveSession.state.isActive()) {
+                throw IllegalStateException("GENESIS session is no longer active")
+            }
             val project = projects.findById(payload.projectId) ?: return@withLock
             val genesisCard = cards.findById(payload.genesisCardId) ?: return@withLock
+            if (genesisCard.status.isTerminalComplete()) {
+                throw IllegalStateException("GENESIS card is already completed")
+            }
+            if (project.terminalCardId != null) {
+                val curTerm = cards.findById(project.terminalCardId)
+                if (curTerm != null && !curTerm.status.isVoided()) {
+                    throw IllegalStateException("Project already has active TERMINAL card ${curTerm.code}")
+                }
+            }
             val req = payload.req
+
+            // Determine terminal card code and validate ownedPaths BEFORE mutating mainline
+            val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
+            val termCode = if (existingTerm == null) "TERMINAL" else {
+                var idx = 2
+                while (cards.findByProjectAndCode(project.id, "TERMINAL-$idx") != null) idx++
+                "TERMINAL-$idx"
+            }
+            val strippedOwned = req.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
+            val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode)
 
             var revId = sourceStore.currentPointer(project.id).revisionId
             if (req.specFiles.isNotEmpty()) {
@@ -409,20 +447,11 @@ class CardSplitService(
                 revId = rev.id
             }
 
-            // Re-handle old rolled-back TERMINAL code if resubmitted? If TERMINAL row exists in ROLLED_BACK, use TERMINAL-2 etc. or pick unique code!
-            val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
-            val termCode = if (existingTerm == null) "TERMINAL" else {
-                var idx = 2
-                while (cards.findByProjectAndCode(project.id, "TERMINAL-$idx") != null) idx++
-                "TERMINAL-$idx"
-            }
-
             val initialTermStatus = if (project.config.requireTerminalApproval) {
                 CardStatus.PENDING_APPROVAL
             } else {
                 CardStatus.READY
             }
-            val cleanOwned = CardGraphValidator.validateOwnedImplPaths(req.ownedPaths, termCode)
             val termCard = cards.insertCard(
                 projectId = project.id,
                 code = termCode,

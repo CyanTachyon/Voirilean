@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.jobs
 
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.jobConfig
+import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
@@ -16,8 +17,10 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
+import kotlinx.datetime.Clock
 import java.io.File
 import java.io.RandomAccessFile
+import kotlin.time.Duration.Companion.seconds
 
 class AcceptanceService(
     private val projects: Projects,
@@ -111,8 +114,7 @@ class AcceptanceService(
             }
             for (deliv in card.deliverables) {
                 val p = deliv.trimEnd('/')
-                val exists = if (deliv.endsWith("/")) wsManifest.files.keys.any { it.startsWith(deliv) }
-                else p in wsManifest.files
+                val exists = wsManifest.files.keys.any { it == p || it.startsWith("$p/") }
                 if (!exists) {
                     finishCall(HttpStatus.BadRequest.subStatus("缺少必需交付物: $deliv"))
                 }
@@ -244,6 +246,12 @@ class AcceptanceService(
                 logExcerpt = excerpt, durationMs = result.durationMs,
                 prepareMs = result.prepareMs, buildMs = result.buildMs, auditMs = result.auditMs,
             )
+            val sess = sessions.findById(acc.sessionId)
+            if (sess != null && sess.state == SessionState.REVIEW) {
+                sessions.updateState(acc.sessionId, SessionState.ACTIVE, failureReason = result.reason)
+                sessions.touchActivity(acc.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+                snapshotService.notifyChanged(acc.projectId)
+            }
             return
         }
         if (stateUpper != "PASSED" || result.exitCode != 0 || !result.auditPassed || result.auditedDeclarations <= 0) {
@@ -411,6 +419,7 @@ class AcceptanceService(
             auditMs = auditMs,
         )
         sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
+        sessions.touchActivity(acc.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
         snapshotService.notifyChanged(acc.projectId)
         logger.info("Acceptance ${acc.id.value} failed: $reason")
     }

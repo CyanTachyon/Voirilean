@@ -43,10 +43,14 @@ class RuntimeProvisionManager(
                 continue
             }
             logger.info("Dispatching CentralPrepareRuntime to ${live.record.nodeName} for lock=${spec.runtimeLockSha256.take(12)} (${spec.leanToolchain})")
-            workerRegistry.sendFrame(
+            workerRegistry.markRuntimePreparing(nodeId, spec.runtimeLockSha256, spec.leanToolchain)
+            val sent = workerRegistry.sendFrame(
                 nodeId,
                 WorkerFrame.CentralPrepareRuntime(ts = Clock.System.now(), spec = spec)
             )
+            if (!sent) {
+                live.preparingLocks.remove(spec.runtimeLockSha256)
+            }
         }
     }
 
@@ -68,8 +72,12 @@ class RuntimeProvisionManager(
     suspend fun handleWorkerRuntimeFrame(node: WorkerNodeRecord, frame: WorkerFrame) {
         when (frame) {
             is WorkerFrame.WorkerRuntimeProgress -> {
-                workerRuntimes.upsertState(node.id, frame.runtimeLockSha256, frame.leanToolchain, "PREPARING")
+                val live = workerRegistry.getLive(node.id)
+                val alreadyPreparing = live?.preparingLocks?.contains(frame.runtimeLockSha256) == true
                 workerRegistry.markRuntimePreparing(node.id, frame.runtimeLockSha256, frame.leanToolchain)
+                if (!alreadyPreparing) {
+                    workerRuntimes.upsertState(node.id, frame.runtimeLockSha256, frame.leanToolchain, "PREPARING")
+                }
                 logger.info("[${node.nodeName}] runtime ${frame.runtimeLockSha256.take(12)} (${frame.stage}): ${frame.message}")
             }
             is WorkerFrame.WorkerRuntimeReady -> {

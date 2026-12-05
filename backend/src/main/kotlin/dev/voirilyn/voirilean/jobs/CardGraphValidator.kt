@@ -70,7 +70,7 @@ object CardGraphValidator {
             for (pb in b) {
                 val na = pa.trimEnd('/')
                 val nb = pb.trimEnd('/')
-                if (na == nb || (pa.endsWith("/") && nb.startsWith(pa)) || (pb.endsWith("/") && na.startsWith(pb))) {
+                if (na == nb || nb.startsWith("$na/") || na.startsWith("$nb/")) {
                     return true
                 }
             }

@@ -14,7 +14,9 @@ class BlobCache(
     private data class PendingAssembly(
         val totalSize: Long,
         val bytes: ByteArray,
+        val receivedOffsets: MutableMap<Long, Int> = hashMapOf(),
         var received: Long = 0L,
+        @Volatile var lastUpdatedMs: Long = System.currentTimeMillis(),
     )
 
     private val assembling = ConcurrentHashMap<String, PendingAssembly>()
@@ -40,20 +42,33 @@ class BlobCache(
 
     fun putChunk(sha256Bytes: ByteArray, totalSize: Long, offset: Long, payload: ByteArray) {
         val shaHex = FileUtils.toHex(sha256Bytes)
+        require(totalSize >= 0L && totalSize <= 128L * 1024 * 1024) { "Invalid blob totalSize: $totalSize" }
+        require(offset >= 0L && offset + payload.size <= totalSize) { "Invalid blob chunk bounds: offset=$offset len=${payload.size} total=$totalSize" }
         if (totalSize == 0L) {
             FileUtils.atomicWriteBytes(blobFile(shaHex), ByteArray(0))
             return
         }
-        require(totalSize <= 128L * 1024 * 1024) { "Blob too large: $totalSize" }
+        if (blobFile(shaHex).isFile) return
         val assembly = assembling.computeIfAbsent(shaHex) {
             PendingAssembly(totalSize, ByteArray(totalSize.toInt()))
         }
         synchronized(assembly) {
+            if (assembly.totalSize != totalSize) {
+                error("Mismatched totalSize for $shaHex: expected=${assembly.totalSize} actual=$totalSize")
+            }
             val off = offset.toInt()
             System.arraycopy(payload, 0, assembly.bytes, off, payload.size)
-            assembly.received += payload.size
+            val prevLen = assembly.receivedOffsets[offset]
+            if (prevLen == null) {
+                assembly.receivedOffsets[offset] = payload.size
+                assembly.received += payload.size
+            } else if (payload.size > prevLen) {
+                assembly.receivedOffsets[offset] = payload.size
+                assembly.received += (payload.size - prevLen)
+            }
+            assembly.lastUpdatedMs = System.currentTimeMillis()
             if (assembly.received >= assembly.totalSize) {
-                assembling.remove(shaHex)
+                assembling.remove(shaHex, assembly)
                 val actual = FileUtils.sha256Hex(assembly.bytes)
                 if (actual != shaHex) {
                     error("Corrupted blob received: expected=$shaHex actual=$actual")
@@ -64,11 +79,14 @@ class BlobCache(
     }
 
     fun pruneIfNeeded() {
+        val now = System.currentTimeMillis()
+        assembling.entries.removeIf { (_, v) -> now - v.lastUpdatedMs > 5 * 60 * 1000L }
         val maxBytes = capacityConfig.blobCacheMaxBytes
         val all = blobsDir.walkTopDown().filter { it.isFile }.toList()
         var total = all.sumOf { it.length() }
         if (total <= maxBytes) return
         for (f in all.sortedBy { it.lastModified() }) {
+            if (now - f.lastModified() < 60_000L) continue
             val len = f.length()
             if (f.delete()) {
                 total -= len

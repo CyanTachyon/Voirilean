@@ -174,16 +174,19 @@ class CentralLocalExecutor(
             }
             is WorkerFrame.CentralJobAssign -> handleJobAssign(rec, frame)
             is WorkerFrame.CentralJobCancel -> {
-                cancelledJobs.add(frame.jobId)
-                scope.launch {
-                    jobDispatcher.onWorkerFrame(
-                        nodeRecord ?: rec,
-                        WorkerFrame.WorkerCancelAck(
-                            ts = Clock.System.now(),
-                            jobId = frame.jobId,
-                            state = "CANCELLED",
+                if (runningJobs.containsKey(frame.jobId)) {
+                    cancelledJobs.add(frame.jobId)
+                } else {
+                    scope.launch {
+                        jobDispatcher.onWorkerFrame(
+                            nodeRecord ?: rec,
+                            WorkerFrame.WorkerCancelAck(
+                                ts = Clock.System.now(),
+                                jobId = frame.jobId,
+                                state = "CANCELLED",
+                            )
                         )
-                    )
+                    }
                 }
             }
             else -> Unit
@@ -191,6 +194,9 @@ class CentralLocalExecutor(
     }
 
     private fun triggerPrepareRuntime(rec: WorkerNodeRecord, spec: RuntimeSourceSpec) {
+        if (toolchainManager.isReady(spec.runtimeLockSha256) || spec.runtimeLockSha256 in toolchainManager.listPreparingLocks()) {
+            return
+        }
         scope.launch {
             val res = toolchainManager.prepareRuntime(spec) { stage, msg ->
                 jobDispatcher.onWorkerFrame(
@@ -265,7 +271,7 @@ class CentralLocalExecutor(
         val hw = systemSampler.hardwareInfo()
         val budget = cgroupGuard.computeBudget(slot, configuredSlots, hw.memoryTotalBytes, hw.cpuCores, assign.maxSeconds)
 
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             var logOffset = 0L
             try {
                 // Accept asynchronously after JobDispatcher finishes registering pendingByJob
@@ -322,6 +328,8 @@ class CentralLocalExecutor(
                         auditMs = outcome.auditMs,
                     )
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 logger.warning("Built-in central job ${assign.jobId} execution failed: ${t.message}", t)
                 jobDispatcher.onWorkerFrame(
@@ -344,11 +352,26 @@ class CentralLocalExecutor(
                     )
                 )
             } finally {
+                val wasCancelled = cancelledJobs.remove(assign.jobId)
                 runningJobs.remove(assign.jobId)
-                cancelledJobs.remove(assign.jobId)
                 busySlots.remove(slot)
+                if (wasCancelled) {
+                    runCatching {
+                        withContext(NonCancellable) {
+                            jobDispatcher.onWorkerFrame(
+                                nodeRecord ?: rec,
+                                WorkerFrame.WorkerCancelAck(
+                                    ts = Clock.System.now(),
+                                    jobId = assign.jobId,
+                                    state = "CANCELLED",
+                                )
+                            )
+                        }
+                    }
+                }
             }
         }
         runningJobs[assign.jobId] = job
+        job.start()
     }
 }

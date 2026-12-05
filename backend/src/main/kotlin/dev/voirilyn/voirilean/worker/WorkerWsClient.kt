@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 
 class WorkerWsClient(
     private val blobCache: BlobCache,
@@ -39,12 +40,18 @@ class WorkerWsClient(
 
     private val busySlots = ConcurrentHashMap.newKeySet<Int>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val jobSlots = ConcurrentHashMap<String, Int>()
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
     private val awaitingBlobs = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val pendingResults = ConcurrentLinkedQueue<WorkerFrame.WorkerJobResult>()
     private val sendMutex = Mutex()
 
     @Volatile
     private var currentSession: DefaultClientWebSocketSession? = null
+
+    fun close() {
+        runCatching { client.close() }
+    }
 
     suspend fun connectLoop(scope: CoroutineScope) {
         toolchainManager.scanExistingLocks()
@@ -97,9 +104,20 @@ class WorkerWsClient(
                         recommendedSlots = hw.recommendedSlots,
                         hardwareMaxSlots = hw.hardwareMaxSlots,
                     ),
-                    runningJobs = emptyList(),
+                    runningJobs = jobSlots.entries.map { (jid, sl) ->
+                        WorkerFrame.RunningJobBrief(jobId = jid, slotIndex = sl, phase = JobPhase.COMPILING)
+                    },
                 )
             )
+            // Flush any terminal results produced while reconnecting
+            while (true) {
+                val queuedRes = pendingResults.peek() ?: break
+                if (sendControlFrame(queuedRes)) {
+                    pendingResults.poll()
+                } else {
+                    break
+                }
+            }
 
             val hbJob = launch {
                 while (isActive) {
@@ -138,6 +156,10 @@ class WorkerWsClient(
             } finally {
                 hbJob.cancel()
                 if (currentSession === this) currentSession = null
+                for ((jid, def) in awaitingBlobs.entries.toList()) {
+                    awaitingBlobs.remove(jid, def)
+                    def.cancel(CancellationException("WebSocket disconnected while awaiting blobs"))
+                }
             }
         }
     }
@@ -207,15 +229,19 @@ class WorkerWsClient(
                 awaitingBlobs.remove(frame.jobId)?.complete(Unit)
             }
             is WorkerFrame.CentralJobCancel -> {
-                cancelledJobs.add(frame.jobId)
-                awaitingBlobs.remove(frame.jobId)?.cancel()
-                sendControlFrame(
-                    WorkerFrame.WorkerCancelAck(
-                        ts = Clock.System.now(),
-                        jobId = frame.jobId,
-                        state = "CANCELLED",
+                val hadJob = activeJobs.containsKey(frame.jobId) || awaitingBlobs.containsKey(frame.jobId)
+                if (hadJob) {
+                    cancelledJobs.add(frame.jobId)
+                    awaitingBlobs.remove(frame.jobId)?.cancel()
+                } else {
+                    sendControlFrame(
+                        WorkerFrame.WorkerCancelAck(
+                            ts = Clock.System.now(),
+                            jobId = frame.jobId,
+                            state = "CANCELLED",
+                        )
                     )
-                )
+                }
             }
             else -> Unit
         }
@@ -254,7 +280,7 @@ class WorkerWsClient(
             awaitingBlobs[assign.jobId] = it
         }
 
-        sendControlFrame(
+        val acceptedSent = sendControlFrame(
             WorkerFrame.WorkerJobAccepted(
                 ts = Clock.System.now(),
                 jobId = assign.jobId,
@@ -264,8 +290,13 @@ class WorkerWsClient(
                 missingBlobs = missing,
             )
         )
+        if (!acceptedSent) {
+            awaitingBlobs.remove(assign.jobId)
+            busySlots.remove(slot)
+            return
+        }
 
-        val job = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             var logOffset = 0L
             try {
                 blobsDeferred?.await()
@@ -287,46 +318,81 @@ class WorkerWsClient(
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                 )
-                sendControlFrame(
-                    WorkerFrame.WorkerJobResult(
-                        ts = Clock.System.now(),
-                        jobId = assign.jobId,
-                        category = assign.category,
-                        state = outcome.state,
-                        exitCode = outcome.exitCode,
-                        sourceTreeHash = assign.sourceTreeHash,
-                        runtimeLockSha256 = assign.runtimeLockSha256,
-                        auditPassed = outcome.auditPassed,
-                        auditedDeclarations = outcome.auditedDeclarations,
-                        buildSeedUsed = outcome.buildSeedUsed,
-                        oomKilled = outcome.oomKilled,
-                        retryable = outcome.retryable,
-                        durationMs = outcome.durationMs,
-                        reason = outcome.reason,
-                        prepareMs = outcome.prepareMs,
-                        buildMs = outcome.buildMs,
-                        auditMs = outcome.auditMs,
-                    )
+                val resultFrame = WorkerFrame.WorkerJobResult(
+                    ts = Clock.System.now(),
+                    jobId = assign.jobId,
+                    category = assign.category,
+                    state = outcome.state,
+                    exitCode = outcome.exitCode,
+                    sourceTreeHash = assign.sourceTreeHash,
+                    runtimeLockSha256 = assign.runtimeLockSha256,
+                    auditPassed = outcome.auditPassed,
+                    auditedDeclarations = outcome.auditedDeclarations,
+                    buildSeedUsed = outcome.buildSeedUsed,
+                    oomKilled = outcome.oomKilled,
+                    retryable = outcome.retryable,
+                    durationMs = outcome.durationMs,
+                    reason = outcome.reason,
+                    prepareMs = outcome.prepareMs,
+                    buildMs = outcome.buildMs,
+                    auditMs = outcome.auditMs,
                 )
+                if (!sendControlFrame(resultFrame)) {
+                    pendingResults.offer(resultFrame)
+                }
+            } catch (e: CancellationException) {
+                if (cancelledJobs.contains(assign.jobId)) {
+                    sendControlFrame(WorkerFrame.WorkerCancelAck(Clock.System.now(), assign.jobId, "CANCELLED"))
+                } else {
+                    throw e
+                }
+            } catch (t: Throwable) {
+                logger.warning("Worker job ${assign.jobId} execution error: ${t.message}", t)
+                val errFrame = WorkerFrame.WorkerJobResult(
+                    ts = Clock.System.now(),
+                    jobId = assign.jobId,
+                    category = assign.category,
+                    state = "RESOURCE_FAILED",
+                    exitCode = 125,
+                    sourceTreeHash = assign.sourceTreeHash,
+                    runtimeLockSha256 = assign.runtimeLockSha256,
+                    auditPassed = false,
+                    auditedDeclarations = 0,
+                    buildSeedUsed = false,
+                    oomKilled = false,
+                    retryable = true,
+                    durationMs = 0L,
+                    reason = t.message,
+                )
+                if (!sendControlFrame(errFrame)) {
+                    pendingResults.offer(errFrame)
+                }
             } finally {
-                cancelledJobs.remove(assign.jobId)
+                val wasCancelled = cancelledJobs.remove(assign.jobId)
                 awaitingBlobs.remove(assign.jobId)
                 activeJobs.remove(assign.jobId)
+                jobSlots.remove(assign.jobId)
                 busySlots.remove(slot)
+                if (wasCancelled) {
+                    sendControlFrame(WorkerFrame.WorkerCancelAck(Clock.System.now(), assign.jobId, "CANCELLED"))
+                }
                 blobCache.pruneIfNeeded()
                 buildSeedCache.hashCode() // keep injected field used cleanly
             }
         }
+        jobSlots[assign.jobId] = slot
         activeJobs[assign.jobId] = job
+        job.start()
     }
 
-    private suspend fun sendControlFrame(frame: WorkerFrame) {
-        val sess = currentSession ?: return
+    private suspend fun sendControlFrame(frame: WorkerFrame): Boolean {
+        val sess = currentSession ?: return false
         val json = wsJson.encodeToString(WorkerFrame.serializer(), frame)
-        runCatching {
+        return runCatching {
             sendMutex.withLock {
                 sess.send(Frame.Text(json))
             }
-        }
+            true
+        }.getOrDefault(false)
     }
 }

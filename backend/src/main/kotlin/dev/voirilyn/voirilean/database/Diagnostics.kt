@@ -122,6 +122,18 @@ class Diagnostics : SqlDao<Diagnostics.DiagnosticTable>(DiagnosticTable) {
             .map(::deserialize)
     }
 
+    suspend fun listInFlight(): List<DiagnosticRecord> = query {
+        selectAll().where { table.state inList listOf(DiagnosticState.DISPATCHING, DiagnosticState.RUNNING) }
+            .map(::deserialize)
+    }
+
+    suspend fun listInFlightByWorker(workerNodeId: WorkerNodeId): List<DiagnosticRecord> = query {
+        selectAll().where {
+            (table.workerNodeId eq workerNodeId) and
+                (table.state inList listOf(DiagnosticState.DISPATCHING, DiagnosticState.RUNNING))
+        }.map(::deserialize)
+    }
+
     suspend fun listActiveAndRecent(limit: Int = 100): List<DiagnosticRecord> = query {
         selectAll().orderBy(table.createdAt to SortOrder.DESC).limit(limit).map(::deserialize)
     }

@@ -85,7 +85,6 @@ fun Route.workerWsRoutes() {
                 blobChunkBytes = jobConfig.blobChunkBytes,
             )
         )
-        runtimeProvisionManager.provisionMissingForNode(record.id)
 
         try {
             for (frame in incoming) {
@@ -95,21 +94,35 @@ fun Route.workerWsRoutes() {
                     logger.warning("Failed decoding frame from ${record.nodeName}")
                     continue
                 }
-                when (msg) {
-                    is WorkerFrame.WorkerHeartbeat -> {
-                        workerNodes.updateRuntimeReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
-                        workerRuntimes.syncReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
-                        workerRegistry.updateHeartbeat(record.id, msg)
-                        telemetryStore.recordWorkerHeartbeat(record.id, msg.metrics)
+                runCatching {
+                    when (msg) {
+                        is WorkerFrame.WorkerHeartbeat -> {
+                            workerNodes.updateRuntimeReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
+                            workerRuntimes.syncReport(record.id, msg.readyLocks, msg.preparingLocks, msg.failedLocks, msg.lockVersions)
+                            workerRegistry.updateHeartbeat(record.id, msg)
+                            telemetryStore.recordWorkerHeartbeat(record.id, msg.metrics)
+                        }
+                        is WorkerFrame.WorkerJobResult -> {
+                            record = workerNodes.findById(record.id) ?: record
+                            jobDispatcher.onWorkerFrame(record, msg)
+                        }
+                        else -> {
+                            jobDispatcher.onWorkerFrame(record, msg)
+                        }
                     }
-                    else -> {
-                        record = workerNodes.findById(record.id) ?: record
-                        jobDispatcher.onWorkerFrame(record, msg)
-                    }
+                }.onFailure { err ->
+                    logger.warning("Error handling frame ${msg.javaClass.simpleName} from ${record.nodeName}: ${err.message}", err)
                 }
             }
         } finally {
             workerRegistry.unregister(record.id, this)
+            if (workerRegistry.getLive(record.id) == null) {
+                runCatching {
+                    jobDispatcher.handleWorkerDisconnected(record.id, "Worker WebSocket disconnected")
+                }.onFailure { err ->
+                    logger.warning("Failed recovering jobs after disconnect of ${record.nodeName}: ${err.message}", err)
+                }
+            }
         }
     }
 }

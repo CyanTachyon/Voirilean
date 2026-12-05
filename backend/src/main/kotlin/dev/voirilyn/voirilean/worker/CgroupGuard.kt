@@ -32,19 +32,49 @@ class CgroupGuard {
         )
     }
 
-    fun isSandboxedAvailable(): Boolean {
-        if (runtimeConfig.isolationMode != IsolationMode.SYSTEMD_CGROUP) return false
+    private val sandboxAvailable: Boolean by lazy {
+        if (runtimeConfig.isolationMode != IsolationMode.SYSTEMD_CGROUP) return@lazy false
         val os = System.getProperty("os.name")?.lowercase().orEmpty()
-        if (!os.contains("linux")) return false
-        return runCatching {
-            val proc = ProcessBuilder("systemd-run", "--user", "--version").start()
-            proc.waitFor() == 0
+        if (!os.contains("linux")) return@lazy false
+        runCatching {
+            val proc = ProcessBuilder("systemd-run", "--user", "--wait", "--quiet", "true")
+                .redirectErrorStream(true)
+                .start()
+            val finished = proc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                false
+            } else {
+                proc.exitValue() == 0
+            }
         }.getOrDefault(false)
     }
 
-    fun wrapCommand(jobId: String, budget: SlotBudget, command: List<String>): Pair<List<String>, String?> {
-        val inner = if (runtimeConfig.useBubblewrap && File(runtimeConfig.bwrapPath).canExecute()) {
-            listOf(runtimeConfig.bwrapPath, "--unshare-net", "--die-with-parent", "--") + command
+    fun isSandboxedAvailable(): Boolean = sandboxAvailable
+
+    fun wrapCommand(
+        jobId: String,
+        budget: SlotBudget,
+        workDir: File,
+        tmpDir: File,
+        env: Map<String, String>,
+        command: List<String>,
+    ): Pair<List<String>, String?> {
+        val useBwrap = (runtimeConfig.isolationMode == IsolationMode.BUBBLEWRAP || runtimeConfig.useBubblewrap) &&
+            File(runtimeConfig.bwrapPath).canExecute()
+        val inner = if (useBwrap) {
+            listOf(
+                runtimeConfig.bwrapPath,
+                "--ro-bind", "/", "/",
+                "--dev", "/dev",
+                "--proc", "/proc",
+                "--bind", workDir.canonicalPath, workDir.canonicalPath,
+                "--bind", tmpDir.canonicalPath, tmpDir.canonicalPath,
+                "--chdir", workDir.canonicalPath,
+                "--unshare-net",
+                "--die-with-parent",
+                "--",
+            ) + command
         } else {
             command
         }
@@ -57,6 +87,7 @@ class CgroupGuard {
                 "--pipe",
                 "--collect",
                 "--unit=$unitName",
+                "--working-directory=${workDir.canonicalPath}",
                 "--property=KillMode=control-group",
                 "--property=MemoryMax=${budget.memoryBytes}",
                 "--property=MemorySwapMax=0",
@@ -65,6 +96,9 @@ class CgroupGuard {
             )
             if (capacityConfig.maxCpuCores > 0) {
                 wrapped.add("--property=CPUQuota=${capacityConfig.maxCpuCores * 100}%")
+            }
+            for ((k, v) in env) {
+                wrapped.add("--setenv=$k=$v")
             }
             wrapped.add("--")
             wrapped.addAll(inner)

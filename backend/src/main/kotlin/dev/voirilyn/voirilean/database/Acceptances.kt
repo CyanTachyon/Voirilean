@@ -152,6 +152,29 @@ class Acceptances : SqlDao<Acceptances.AcceptanceTable>(AcceptanceTable) {
             .map(::deserialize)
     }
 
+    suspend fun listInFlight(): List<AcceptanceRecord> = query {
+        selectAll().where {
+            table.state inList listOf(
+                AcceptanceState.PREPARING,
+                AcceptanceState.DISPATCHING,
+                AcceptanceState.RUNNING,
+                AcceptanceState.PUBLISHING,
+            )
+        }.map(::deserialize)
+    }
+
+    suspend fun listInFlightByWorker(workerNodeId: WorkerNodeId): List<AcceptanceRecord> = query {
+        selectAll().where {
+            (table.workerNodeId eq workerNodeId) and
+                (table.state inList listOf(
+                    AcceptanceState.PREPARING,
+                    AcceptanceState.DISPATCHING,
+                    AcceptanceState.RUNNING,
+                    AcceptanceState.PUBLISHING,
+                ))
+        }.map(::deserialize)
+    }
+
     suspend fun listActiveAndRecent(limit: Int = 100): List<AcceptanceRecord> = query {
         selectAll().orderBy(table.createdAt to SortOrder.DESC).limit(limit).map(::deserialize)
     }

@@ -9,6 +9,7 @@ import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.workDir
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -44,10 +45,17 @@ class ToolchainManager {
     )
 
     private val lockMutexes = ConcurrentHashMap<String, Mutex>()
+    private val toolchainMutexes = ConcurrentHashMap<String, Mutex>()
     private val readyMarkers = ConcurrentHashMap<String, ReadyMarker>()
     private val preparing = ConcurrentHashMap.newKeySet<String>()
     private val failedReasons = ConcurrentHashMap<String, String>()
     private val versionsByLock = ConcurrentHashMap<String, String>()
+    private val sharedHttpClient: HttpClient by lazy {
+        HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.ALWAYS)
+            .connectTimeout(Duration.ofSeconds(30))
+            .build()
+    }
 
     private fun resolvePath(raw: String): File {
         val f = File(raw)
@@ -178,7 +186,8 @@ class ToolchainManager {
             try {
                 // 1. Ensure toolchain binaries exist (offline or auto-download)
                 onProgress("toolchain", "Checking toolchain ${spec.leanToolchain}")
-                val execs = ensureToolchainBinaries(spec, onProgress)
+                val tcMutex = toolchainMutexes.computeIfAbsent(sanitizedVersion(spec.leanToolchain)) { Mutex() }
+                val execs = tcMutex.withLock { ensureToolchainBinaries(spec, onProgress) }
 
                 // 2. Verify executable versions
                 probeExecutable(execs.leanExe, "--version")
@@ -238,6 +247,9 @@ class ToolchainManager {
                 failedReasons.remove(lockSha)
                 onProgress("ready", "Toolchain ${spec.leanToolchain} ready for lock ${lockSha.take(12)}")
                 Result.success(marker)
+            } catch (e: CancellationException) {
+                preparing.remove(lockSha)
+                throw e
             } catch (t: Throwable) {
                 val msg = t.message ?: t.javaClass.simpleName
                 preparing.remove(lockSha)
@@ -298,10 +310,7 @@ class ToolchainManager {
             error("Insufficient disk space for toolchain download (free=$freeDisk bytes)")
         }
 
-        val client = HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.ALWAYS)
-            .connectTimeout(Duration.ofSeconds(30))
-            .build()
+        val client = sharedHttpClient
 
         var downloadedFile: File? = null
         var lastError: String? = null
@@ -383,9 +392,27 @@ class ToolchainManager {
 
     private fun probeExecutable(exe: String, arg: String) {
         val proc = ProcessBuilder(exe, arg).redirectErrorStream(true).start()
-        val output = proc.inputStream.bufferedReader().readText()
-        if (!proc.waitFor(30, TimeUnit.SECONDS) || proc.exitValue() != 0) {
-            error("Executable probe failed for $exe $arg: $output")
+        val outBuf = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                proc.inputStream.bufferedReader().use { br ->
+                    while (true) {
+                        val line = br.readLine() ?: break
+                        if (outBuf.length < 4096) outBuf.append(line).append('\n')
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val finished = proc.waitFor(30, TimeUnit.SECONDS)
+        if (!finished) {
+            runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
+            runCatching { proc.destroyForcibly() }
+            reader.join(1000)
+            error("Executable probe timed out after 30s for $exe $arg")
+        }
+        reader.join(2000)
+        if (proc.exitValue() != 0) {
+            error("Executable probe failed for $exe $arg: $outBuf")
         }
     }
 
@@ -432,16 +459,24 @@ class ToolchainManager {
         }
 
         val timeoutSec = runtimeConfig.packageDownloadTimeoutSeconds.coerceAtLeast(60)
-        val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
-        if (!finished) {
-            proc.destroyForcibly()
-            readerThread.join(2000)
-            error("Command timed out after ${timeoutSec}s: ${cmd.joinToString(" ")}")
-        }
-        readerThread.join(5000)
-        if (proc.exitValue() != 0) {
-            val out = synchronized(tailLock) { tail.toString() }
-            error("Command exited ${proc.exitValue()}: ${cmd.joinToString(" ")}\n${out.takeLast(1500)}")
+        try {
+            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+            if (!finished) {
+                runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
+                runCatching { proc.destroyForcibly() }
+                readerThread.join(2000)
+                error("Command timed out after ${timeoutSec}s: ${cmd.joinToString(" ")}")
+            }
+            readerThread.join(5000)
+            if (proc.exitValue() != 0) {
+                val out = synchronized(tailLock) { tail.toString() }
+                error("Command exited ${proc.exitValue()}: ${cmd.joinToString(" ")}\n${out.takeLast(1500)}")
+            }
+        } finally {
+            if (proc.isAlive) {
+                runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
+                runCatching { proc.destroyForcibly() }
+            }
         }
     }
 }

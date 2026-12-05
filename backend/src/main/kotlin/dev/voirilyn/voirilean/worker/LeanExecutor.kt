@@ -167,66 +167,9 @@ class LeanExecutor(
 
             val auditOutput = StringBuilder()
             var lastExit = 0
-            for ((phase, rawCmd) in commands) {
-                if (isCancelled()) {
-                    return ExecutionOutcome(
-                        "CANCELLED", 143, false, 0, seeded, false, false,
-                        System.currentTimeMillis() - startMs, "Cancelled",
-                        prepareMs = prepareMs,
-                        buildMs = if (hasBuild) buildAccumMs else null,
-                        auditMs = if (hasAudit) auditAccumMs else null,
-                    )
-                }
-                val cmdStartMs = System.currentTimeMillis()
-                onPhaseAndLog(phase, "\n+ ${rawCmd.joinToString(" ")}\n")
-                val (cmd, _) = cgroupGuard.wrapCommand(assign.jobId, budget, rawCmd)
-                val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
-                pb.environment()["TMPDIR"] = tmpDir.absolutePath
-                pb.environment()["LEAN_NUM_THREADS"] = budget.threads.toString()
-                pb.environment().remove("ELAN_HOME")
-                val extraBins = buildList {
-                    execs.toolchainDir?.let { add(File(it, "bin")) }
-                    File(lakeExe).parentFile?.let { add(it) }
-                    File(leanExe).parentFile?.let { add(it) }
-                }
-                    .filter { it.isDirectory }
-                    .map { it.canonicalPath }
-                    .distinct()
-                if (extraBins.isNotEmpty()) {
-                    val existingPath = pb.environment()["PATH"] ?: System.getenv("PATH").orEmpty()
-                    pb.environment()["PATH"] = (extraBins + listOf(existingPath).filter { it.isNotBlank() }).joinToString(File.pathSeparator)
-                }
-
-                val proc = pb.start()
-                val readerJob = CoroutineScope(Dispatchers.IO).launch {
-                    proc.inputStream.bufferedReader().use { br ->
-                        val buf = StringBuilder()
-                        var lastFlush = System.currentTimeMillis()
-                        while (true) {
-                            val line = br.readLine() ?: break
-                            buf.append(line).append('\n')
-                            if (phase == JobPhase.AXIOM_AUDIT && auditOutput.length < 1_048_576) {
-                                auditOutput.append(line).append('\n')
-                            }
-                            logFile.appendText(line + "\n")
-                            val now = System.currentTimeMillis()
-                            if (buf.length >= 2048 || now - lastFlush >= 1000) {
-                                val chunk = buf.toString()
-                                buf.clear()
-                                lastFlush = now
-                                onPhaseAndLog(phase, chunk)
-                            }
-                        }
-                        if (buf.isNotEmpty()) {
-                            onPhaseAndLog(phase, buf.toString())
-                        }
-                    }
-                }
-
-                while (!proc.waitFor(500, TimeUnit.MILLISECONDS)) {
+            logFile.bufferedWriter(Charsets.UTF_8).use { logWriter ->
+                for ((phase, rawCmd) in commands) {
                     if (isCancelled()) {
-                        proc.destroyForcibly()
-                        readerJob.cancel()
                         return ExecutionOutcome(
                             "CANCELLED", 143, false, 0, seeded, false, false,
                             System.currentTimeMillis() - startMs, "Cancelled",
@@ -235,9 +178,103 @@ class LeanExecutor(
                             auditMs = if (hasAudit) auditAccumMs else null,
                         )
                     }
-                    if (System.currentTimeMillis() - startMs > budget.maxSeconds * 1000L) {
-                        proc.destroyForcibly()
-                        readerJob.cancel()
+                    val cmdStartMs = System.currentTimeMillis()
+                    onPhaseAndLog(phase, "\n+ ${rawCmd.joinToString(" ")}\n")
+                    val extraBins = buildList {
+                        execs.toolchainDir?.let { add(File(it, "bin")) }
+                        File(lakeExe).parentFile?.let { add(it) }
+                        File(leanExe).parentFile?.let { add(it) }
+                    }
+                        .filter { it.isDirectory }
+                        .map { it.canonicalPath }
+                        .distinct()
+                    val existingPath = System.getenv("PATH").orEmpty()
+                    val effectivePath = if (extraBins.isNotEmpty()) {
+                        (extraBins + listOf(existingPath).filter { it.isNotBlank() }).joinToString(File.pathSeparator)
+                    } else existingPath
+                    val cmdEnv = linkedMapOf(
+                        "TMPDIR" to tmpDir.absolutePath,
+                        "LEAN_NUM_THREADS" to budget.threads.toString(),
+                        "PATH" to effectivePath,
+                    )
+                    val (cmd, unitName) = cgroupGuard.wrapCommand(assign.jobId, budget, workDir, tmpDir, cmdEnv, rawCmd)
+                    val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
+                    pb.environment().putAll(cmdEnv)
+                    pb.environment().remove("ELAN_HOME")
+
+                    val proc = pb.start()
+                    var timedOut = false
+                    var cancelled = false
+                    try {
+                        coroutineScope {
+                            val readerJob = launch(Dispatchers.IO) {
+                                proc.inputStream.bufferedReader().use { br ->
+                                    val buf = StringBuilder()
+                                    var lastFlush = System.currentTimeMillis()
+                                    while (true) {
+                                        val line = br.readLine() ?: break
+                                        buf.append(line).append('\n')
+                                        if (phase == JobPhase.AXIOM_AUDIT && auditOutput.length < 1_048_576) {
+                                            auditOutput.append(line).append('\n')
+                                        }
+                                        logWriter.write(line)
+                                        logWriter.newLine()
+                                        val now = System.currentTimeMillis()
+                                        if (buf.length >= 2048 || now - lastFlush >= 1000) {
+                                            logWriter.flush()
+                                            val chunk = buf.toString()
+                                            buf.clear()
+                                            lastFlush = now
+                                            onPhaseAndLog(phase, chunk)
+                                        }
+                                    }
+                                    logWriter.flush()
+                                    if (buf.isNotEmpty()) {
+                                        onPhaseAndLog(phase, buf.toString())
+                                    }
+                                }
+                            }
+
+                            while (!proc.waitFor(500, TimeUnit.MILLISECONDS)) {
+                                if (isCancelled()) {
+                                    cancelled = true
+                                    readerJob.cancel()
+                                    break
+                                }
+                                if (System.currentTimeMillis() - startMs > budget.maxSeconds * 1000L) {
+                                    timedOut = true
+                                    readerJob.cancel()
+                                    break
+                                }
+                            }
+                            if (!cancelled && !timedOut) {
+                                readerJob.join()
+                            }
+                        }
+                    } finally {
+                        if (proc.isAlive) {
+                            runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
+                            runCatching { proc.destroyForcibly() }
+                        }
+                        if (unitName != null && (cancelled || timedOut || proc.isAlive)) {
+                            runCatching {
+                                ProcessBuilder("systemctl", "--user", "stop", unitName)
+                                    .redirectErrorStream(true)
+                                    .start()
+                                    .waitFor(5, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                    if (cancelled) {
+                        return ExecutionOutcome(
+                            "CANCELLED", 143, false, 0, seeded, false, false,
+                            System.currentTimeMillis() - startMs, "Cancelled",
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
+                    }
+                    if (timedOut) {
                         return ExecutionOutcome(
                             "RESOURCE_FAILED", 124, false, 0, seeded, false, false,
                             System.currentTimeMillis() - startMs, "Job runtime limit exceeded",
@@ -246,22 +283,21 @@ class LeanExecutor(
                             auditMs = if (hasAudit) auditAccumMs else null,
                         )
                     }
-                }
-                readerJob.join()
-                val cmdElapsed = (System.currentTimeMillis() - cmdStartMs).coerceAtLeast(0L)
-                when (phase) {
-                    JobPhase.FULL_BUILD, JobPhase.COMPILING -> {
-                        hasBuild = true
-                        buildAccumMs += cmdElapsed
+                    val cmdElapsed = (System.currentTimeMillis() - cmdStartMs).coerceAtLeast(0L)
+                    when (phase) {
+                        JobPhase.FULL_BUILD, JobPhase.COMPILING -> {
+                            hasBuild = true
+                            buildAccumMs += cmdElapsed
+                        }
+                        JobPhase.AXIOM_AUDIT -> {
+                            hasAudit = true
+                            auditAccumMs += cmdElapsed
+                        }
+                        else -> Unit
                     }
-                    JobPhase.AXIOM_AUDIT -> {
-                        hasAudit = true
-                        auditAccumMs += cmdElapsed
-                    }
-                    else -> Unit
+                    lastExit = proc.exitValue()
+                    if (lastExit != 0) break
                 }
-                lastExit = proc.exitValue()
-                if (lastExit != 0) break
             }
 
             if (lastExit != 0) {
@@ -317,9 +353,11 @@ class LeanExecutor(
                 buildMs = if (hasBuild) buildAccumMs else null,
                 auditMs = if (hasAudit) auditAccumMs else null,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             logger.warning("LeanExecutor error for job ${assign.jobId}", t)
-            onPhaseAndLog(JobPhase.FINISHED, "\n[Worker Error] ${t.message}\n")
+            runCatching { onPhaseAndLog(JobPhase.FINISHED, "\n[Worker Error] ${t.message}\n") }
             return ExecutionOutcome(
                 state = "RESOURCE_FAILED",
                 exitCode = 125,
@@ -331,6 +369,8 @@ class LeanExecutor(
                 durationMs = System.currentTimeMillis() - startMs,
                 reason = t.message,
             )
+        } finally {
+            runCatching { FileUtils.deleteRecursivelySafe(jobDir) }
         }
     }
 

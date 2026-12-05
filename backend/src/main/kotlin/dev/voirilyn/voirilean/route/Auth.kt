@@ -53,13 +53,20 @@ fun Route.authRoutes() = route("api/auth") {
             if (email != null && users.findByEmail(email) != null) {
                 finishCall(HttpStatus.DuplicateAccount.subStatus("邮箱已被注册"))
             }
-            val created = users.createUser(
-                username = username,
-                displayName = req.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: username,
-                email = email,
-                password = req.password,
-                permission = Permission.USER,
-            )
+            val created = try {
+                users.createUser(
+                    username = username,
+                    displayName = req.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: username,
+                    email = email,
+                    password = req.password,
+                    permission = Permission.USER,
+                )
+            } catch (e: org.jetbrains.exposed.exceptions.ExposedSQLException) {
+                if (e.sqlState == "23505") {
+                    finishCall(HttpStatus.DuplicateAccount.subStatus("用户名或邮箱已被注册"))
+                }
+                throw e
+            }
             val (token, expiresAt) = JwtAuth.makeToken(created.id)
             finishCall(HttpStatus.Created, AuthResponse(token, expiresAt, created.toPublicDto()))
         }

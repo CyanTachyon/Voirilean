@@ -7,6 +7,7 @@ import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import kotlinx.datetime.Clock
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
@@ -117,5 +118,9 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun deleteById(id: ProjectId): Boolean = query {
+        deleteWhere { table.id eq id } > 0
     }
 }

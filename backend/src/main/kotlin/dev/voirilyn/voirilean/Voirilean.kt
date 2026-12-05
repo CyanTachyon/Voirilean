@@ -273,6 +273,7 @@ fun Application.init() {
 
     sourceStore.ensureBaseDirs()
     jobDispatcher.attachAcceptanceService(acceptanceService)
+    runBlocking { jobDispatcher.recoverOrphanedJobsOnStartup() }
     sessionLifecycle.start(this)
     jobDispatcher.start(this)
     runBlocking { centralLocalExecutor.start() }

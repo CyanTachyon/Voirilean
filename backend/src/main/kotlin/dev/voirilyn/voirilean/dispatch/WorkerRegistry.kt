@@ -34,9 +34,10 @@ class WorkerRegistry {
         @Volatile var runningJobIds: Set<String> = emptySet(),
         val inFlightJobs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         val jobToSlot: MutableMap<String, Int> = ConcurrentHashMap(),
+        val stateLock: Any = Any(),
         @Volatile var lastMetrics: WorkerFrame.TelemetryMetrics? = null,
     ) {
-        val occupiedSlotsCount: Int get() = maxOf(busySlots.size, inFlightJobs.size)
+        val occupiedSlotsCount: Int get() = synchronized(stateLock) { maxOf(busySlots.size, inFlightJobs.size) }
         val freeSlotsCount: Int get() = (configuredSlots - occupiedSlotsCount).coerceAtLeast(0)
         fun hasReadyLock(lockSha: String): Boolean = lockSha in readyLocks
     }
@@ -52,12 +53,6 @@ class WorkerRegistry {
         lockVersions: Map<String, String>,
         runningJobs: List<WorkerFrame.RunningJobBrief>,
     ): LiveWorker {
-        val previous = byId[record.id]
-        if (previous != null && previous.session != null && previous.session !== session) {
-            runCatching {
-                previous.session.close(CloseReason(4001, "Replaced by newer connection"))
-            }
-        }
         val live = LiveWorker(
             record = record,
             session = session,
@@ -72,11 +67,20 @@ class WorkerRegistry {
             busySlots = runningJobs.map { it.slotIndex }.toSet(),
             runningJobIds = runningJobs.map { it.jobId }.toSet(),
         )
-        live.readyLocks.addAll(readyLocks)
-        live.preparingLocks.addAll(preparingLocks)
-        live.failedLocks.putAll(failedLocks)
-        live.lockVersions.putAll(lockVersions)
-        byId[record.id] = live
+        for (rj in runningJobs) {
+            live.inFlightJobs.add(rj.jobId)
+            live.jobToSlot[rj.jobId] = rj.slotIndex
+        }
+        live.readyLocks.addAll(readyLocks.take(256))
+        live.preparingLocks.addAll(preparingLocks.take(256))
+        live.failedLocks.putAll(failedLocks.entries.take(256).associate { it.key to it.value })
+        live.lockVersions.putAll(lockVersions.entries.take(256).associate { it.key to it.value })
+        val previous = byId.put(record.id, live)
+        if (previous != null && previous.session != null && previous.session !== session) {
+            runCatching {
+                previous.session.close(CloseReason(4001, "Replaced by newer connection"))
+            }
+        }
         logger.info("Worker connected: ${record.nodeName} (${record.id}), slots=${record.configuredSlots}, readyLocks=${readyLocks.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}")
         return live
     }
@@ -143,16 +147,21 @@ class WorkerRegistry {
     fun updateHeartbeat(nodeId: WorkerNodeId, hb: WorkerFrame.WorkerHeartbeat) {
         val live = byId[nodeId] ?: return
         live.lastHeartbeatAt = Clock.System.now()
-        live.busySlots = hb.busySlots.toSet()
-        live.runningJobIds = hb.runningJobIds.toSet()
+        synchronized(live.stateLock) {
+            live.busySlots = hb.busySlots.toSet()
+            live.runningJobIds = hb.runningJobIds.toSet()
+        }
         live.lastMetrics = hb.metrics
-        live.readyLocks.clear()
-        live.readyLocks.addAll(hb.readyLocks)
-        live.preparingLocks.clear()
-        live.preparingLocks.addAll(hb.preparingLocks)
-        live.failedLocks.clear()
-        live.failedLocks.putAll(hb.failedLocks)
-        live.lockVersions.putAll(hb.lockVersions)
+        val nextReady = hb.readyLocks.take(256).toSet()
+        live.readyLocks.addAll(nextReady)
+        live.readyLocks.retainAll(nextReady)
+        val nextPrep = hb.preparingLocks.take(256).toSet()
+        live.preparingLocks.addAll(nextPrep)
+        live.preparingLocks.retainAll(nextPrep)
+        val nextFailed = hb.failedLocks.entries.take(256).associate { it.key to it.value }
+        live.failedLocks.putAll(nextFailed)
+        live.failedLocks.keys.retainAll(nextFailed.keys)
+        live.lockVersions.putAll(hb.lockVersions.entries.take(256).associate { it.key to it.value })
     }
 
     fun markRuntimePreparing(nodeId: WorkerNodeId, lockSha: String, leanToolchain: String) {
@@ -179,25 +188,31 @@ class WorkerRegistry {
 
     fun markJobDispatched(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId] ?: return
-        live.inFlightJobs.add(jobId)
+        synchronized(live.stateLock) {
+            live.inFlightJobs.add(jobId)
+        }
     }
 
     fun markJobAccepted(nodeId: WorkerNodeId, jobId: String, slotIndex: Int) {
         val live = byId[nodeId] ?: return
-        live.inFlightJobs.add(jobId)
-        live.jobToSlot[jobId] = slotIndex
-        live.busySlots = live.busySlots + slotIndex
-        live.runningJobIds = live.runningJobIds + jobId
+        synchronized(live.stateLock) {
+            live.inFlightJobs.add(jobId)
+            live.jobToSlot[jobId] = slotIndex
+            live.busySlots = live.busySlots + slotIndex
+            live.runningJobIds = live.runningJobIds + jobId
+        }
     }
 
     fun markJobFinished(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId] ?: return
-        live.inFlightJobs.remove(jobId)
-        val slot = live.jobToSlot.remove(jobId)
-        if (slot != null) {
-            live.busySlots = live.busySlots - slot
+        synchronized(live.stateLock) {
+            live.inFlightJobs.remove(jobId)
+            val slot = live.jobToSlot.remove(jobId)
+            if (slot != null) {
+                live.busySlots = live.busySlots - slot
+            }
+            live.runningJobIds = live.runningJobIds - jobId
         }
-        live.runningJobIds = live.runningJobIds - jobId
     }
 
     suspend fun pushConfigUpdate(record: WorkerNodeRecord) {

@@ -53,7 +53,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { DiagnosticService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { AcceptanceService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() } }
         single { BuildSeedCache() }
         single { CgroupGuard() }

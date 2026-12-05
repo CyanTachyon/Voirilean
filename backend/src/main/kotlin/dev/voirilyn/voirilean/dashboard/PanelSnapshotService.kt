@@ -184,7 +184,10 @@ class PanelSnapshotService(
             sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
         }
         val owners = cards.listByProject(project.id).filter { c ->
-            c.ownedPaths.any { it == path || (it.endsWith("/") && path.startsWith(it)) }
+            c.ownedPaths.any { o ->
+                val normO = o.trimEnd('/')
+                path == normO || path.startsWith("$normO/")
+            }
         }.map { it.id.value }
         return parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256)
     }
@@ -260,7 +263,10 @@ class PanelSnapshotService(
                 sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
             }
             val owners = allCards.filter { c ->
-                c.ownedPaths.any { it == path || (it.endsWith("/") && path.startsWith(it)) }
+                c.ownedPaths.any { o ->
+                    val normO = o.trimEnd('/')
+                    path == normO || path.startsWith("$normO/")
+                }
             }.map { it.id.value }
             modulesList.add(parsed.copy(taskIds = owners, sourceFingerprint = entry.sha256))
         }

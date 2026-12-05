@@ -69,13 +69,13 @@ fun Route.workRoutes() = authenticate("auth-agent") {
         get("/me") {
             val user = call.agentUser
             val projectList = snapshotService.listProjectSummaries()
-            val myActive = sessions.listActive().filter { it.userId == user.id }.map { s ->
-                val c = cards.findById(s.cardId)
+            val activeForUser = sessions.listActive().filter { it.userId == user.id }
+            val myActive = activeForUser.map { s ->
                 AgentActiveSessionBrief(
                     sessionId = s.id,
                     projectId = s.projectId,
                     cardId = s.cardId,
-                    cardCode = c?.code ?: s.cardId.cardCode(),
+                    cardCode = s.cardId.cardCode(),
                     state = s.state,
                     expiresAt = s.expiresAt,
                 )
@@ -342,9 +342,10 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             }
             val missingDeps = depsView.filter { !it.status.isTerminalComplete() }.map { it.code }
             val myImpl = CardGraphValidator.ownedCodePaths(card.ownedPaths)
+            val allCardsById = allCards.values.associateBy { it.id }
             val pathConflict = activeSessions.firstOrNull { s ->
                 s.cardId != card.id &&
-                    cards.findById(s.cardId)?.let { other ->
+                    allCardsById[s.cardId]?.let { other ->
                         CardGraphValidator.pathsOverlap(myImpl, CardGraphValidator.ownedCodePaths(other.ownedPaths))
                     } == true
             }
@@ -429,7 +430,9 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 }
                 val latestMainline = sourceStore.currentPointer(sess.projectId).revisionId
                 val changed = if (sess.state.isActive()) {
-                    workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
+                    sessionLifecycle.sessionLocks.withLock(sid) {
+                        workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
+                    }
                 } else emptyList()
                 val remaining = if (sess.state.isActive()) (exp - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
                 val diagViews = diagnosticService.listViewsForSession(sid, limit)
@@ -612,7 +615,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             get("/diagnostic/{diagId}/log") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
-                sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
+                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
+                if (sess.state.isActive()) sessionLifecycle.touchSession(sid)
                 val diagId = call.parameters["diagId"]?.toDiagnosticIdOrNull() ?: finishCall(HttpStatus.BadRequest)
                 val diag = diagnostics.findById(diagId) ?: finishCall(HttpStatus.NotFound)
                 if (diag.sessionId != sid) finishCall(HttpStatus.NotFound)
@@ -624,7 +628,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             get("/acceptance/{accId}/log") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
-                sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
+                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
+                if (sess.state.isActive()) sessionLifecycle.touchSession(sid)
                 val accId = call.parameters["accId"]?.toAcceptanceIdOrNull() ?: finishCall(HttpStatus.BadRequest)
                 val acc = acceptances.findById(accId) ?: finishCall(HttpStatus.NotFound)
                 if (acc.sessionId != sid) finishCall(HttpStatus.NotFound)

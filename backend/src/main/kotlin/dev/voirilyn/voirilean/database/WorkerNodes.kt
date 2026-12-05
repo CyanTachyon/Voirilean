@@ -283,6 +283,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     }
 
     suspend fun deleteById(id: WorkerNodeId): Boolean = query {
+        WorkerRuntimes.WorkerRuntimeTable.deleteWhere { WorkerRuntimes.WorkerRuntimeTable.workerNodeId eq id }
+        Diagnostics.DiagnosticTable.update({ Diagnostics.DiagnosticTable.workerNodeId eq id }) { it[Diagnostics.DiagnosticTable.workerNodeId] = null }
+        Acceptances.AcceptanceTable.update({ Acceptances.AcceptanceTable.workerNodeId eq id }) { it[Acceptances.AcceptanceTable.workerNodeId] = null }
         deleteWhere { table.id eq id } > 0
     }
 }

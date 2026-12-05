@@ -21,7 +21,10 @@ class BuildSeedCache {
     private val cacheRoot get() = File(dataDir, "cache")
     private val diagDir get() = File(cacheRoot, "diagnostic").apply { mkdirs() }
     private val verifiedDir get() = File(cacheRoot, "verified").apply { mkdirs() }
-    private val lockObj = Any()
+    private val diagLock = Any()
+    private val verifiedLock = Any()
+
+    private fun lockFor(verified: Boolean): Any = if (verified) verifiedLock else diagLock
 
     fun compatibilityKey(workDir: File, runtimeLockSha: String?): String {
         val arch = System.getProperty("os.arch") ?: "unknown"
@@ -33,11 +36,32 @@ class BuildSeedCache {
         return FileUtils.sha256Hex("$osName:$arch:${runtimeLockSha ?: ""}:$tc:$lm:$lf")
     }
 
+    private fun pruneStaleBuildArtifacts(buildDir: File, inputs: Map<String, String>) {
+        val libDir = File(buildDir, "lib")
+        if (!libDir.isDirectory) return
+        val expectedBases = inputs.keys
+            .filter { (it.startsWith("src/Impl/") || it.startsWith("src/Targets/")) && it.endsWith(".lean") }
+            .map { it.removePrefix("src/").removeSuffix(".lean") }
+            .toSet()
+        for (subName in listOf("Impl", "Targets")) {
+            val subDir = File(libDir, subName)
+            if (!subDir.isDirectory) continue
+            val basePath = libDir.toPath()
+            subDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
+                val stem = rel.substringBefore('.')
+                if (stem !in expectedBases) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
     fun restoreSeed(workDir: File, verifiedOnly: Boolean, compatKey: String, inputs: Map<String, String>): Boolean {
         val targetBuild = File(workDir, ".lake/build")
         if (targetBuild.exists()) return false
         val root = if (verifiedOnly) verifiedDir else diagDir
-        synchronized(lockObj) {
+        val best = synchronized(lockFor(verifiedOnly)) {
             val candidates = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
                 .mapNotNull { dir ->
                     val metaFile = File(dir, "meta.json")
@@ -50,17 +74,19 @@ class BuildSeedCache {
                     Triple(score, dir.lastModified(), buildDir)
                 }
                 .sortedWith(compareByDescending<Triple<Int, Long, File>> { it.first }.thenByDescending { it.second })
-
-            val best = candidates.firstOrNull()?.third ?: return false
-            val staged = File(workDir, ".lake/build.seed-${UUID.randomUUID()}")
-            return try {
-                FileUtils.copyDirectory(best, staged)
-                targetBuild.parentFile?.mkdirs()
-                staged.renameTo(targetBuild)
-            } catch (_: Throwable) {
-                FileUtils.deleteRecursivelySafe(staged)
-                false
-            }
+            candidates.firstOrNull()?.third
+        } ?: return false
+        val staged = File(workDir, ".lake/build.seed-${UUID.randomUUID()}")
+        return try {
+            FileUtils.copyDirectory(best, staged)
+            pruneStaleBuildArtifacts(staged, inputs)
+            targetBuild.parentFile?.mkdirs()
+            val ok = staged.renameTo(targetBuild)
+            if (!ok) FileUtils.deleteRecursivelySafe(staged)
+            ok
+        } catch (_: Throwable) {
+            FileUtils.deleteRecursivelySafe(staged)
+            false
         }
     }
 
@@ -79,18 +105,19 @@ class BuildSeedCache {
         val size = FileUtils.treeBytes(built)
         if (size > maxBytes) return
 
-        synchronized(lockObj) {
-            val staging = File(root, ".staging-${UUID.randomUUID()}")
-            val target = File(root, UUID.randomUUID().toString())
-            try {
-                FileUtils.copyDirectory(built, File(staging, "build"))
-                val meta = SeedMetadata(compatKey, treeHash, inputs, size)
-                FileUtils.atomicWriteText(File(staging, "meta.json"), dataJson.encodeToString(meta))
-                staging.renameTo(target)
-                pruneDir(root, maxEntries, maxBytes)
-            } finally {
-                FileUtils.deleteRecursivelySafe(staging)
+        val staging = File(root, ".staging-${UUID.randomUUID()}")
+        val target = File(root, UUID.randomUUID().toString())
+        try {
+            FileUtils.copyDirectory(built, File(staging, "build"))
+            val meta = SeedMetadata(compatKey, treeHash, inputs, size)
+            FileUtils.atomicWriteText(File(staging, "meta.json"), dataJson.encodeToString(meta))
+            synchronized(lockFor(verified)) {
+                if (staging.renameTo(target)) {
+                    pruneDir(root, maxEntries, maxBytes)
+                }
             }
+        } finally {
+            FileUtils.deleteRecursivelySafe(staging)
         }
     }
 
