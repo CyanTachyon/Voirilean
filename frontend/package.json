@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun run build.ts",
-    "typecheck": "tsc --noEmit"
+    "build": "NODE_ENV=production bun run build.ts",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.build.json --noEmit"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.1",
@@ -20,12 +20,9 @@
   },
   "devDependencies": {
     "@types/bun": "^1.4.2",
-    "@types/dagre": "^0.7.54",
-    "@types/jsdom": "^30.0.0",
     "@types/katex": "^0.16.8",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "jsdom": "^30.1.1",
     "typescript": "^7.0.2"
   }
 }

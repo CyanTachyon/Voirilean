@@ -213,7 +213,7 @@ export interface MonitorNode {
   nodeName: string;
   label: string;
   isBuiltinCentral: boolean;
-  ip: string;
+  ip?: string | null;
   hostname?: string | null;
   online: boolean;
   enabled: boolean;

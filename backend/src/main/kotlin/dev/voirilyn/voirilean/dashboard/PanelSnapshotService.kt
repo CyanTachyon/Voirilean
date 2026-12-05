@@ -71,13 +71,18 @@ class PanelSnapshotService(
      * Computes a cheap ETag directly from `projects.state_version` and live worker readiness
      * WITHOUT loading cards, revisions, or Lean modules — enabling instant 304 Not Modified!
      */
-    suspend fun computeSnapshotEtag(projectIdParam: String?, overview: Boolean): Pair<ProjectRecord?, String> {
+    suspend fun computeSnapshotEtag(
+        projectIdParam: String?,
+        overview: Boolean,
+        includePrivateUserInfo: Boolean = false,
+    ): Pair<ProjectRecord?, String> {
         val project = resolveProject(projectIdParam)
+        val vis = if (includePrivateUserInfo) "auth" else "pub"
         if (project == null || !sourceStore.hasProjectMainline(project.id)) {
-            return null to "\"${if (overview) "ov-" else ""}empty\""
+            return null to "\"${if (overview) "ov-" else ""}$vis-empty\""
         }
         val wKey = workerReadinessKey(project.runtimeEnvHash)
-        val tag = "\"${if (overview) "ov-" else ""}${project.id.value}-v${project.stateVersion}-$wKey\""
+        val tag = "\"${if (overview) "ov-" else ""}$vis-${project.id.value}-v${project.stateVersion}-$wKey\""
         return project to tag
     }
 
@@ -145,12 +150,22 @@ class PanelSnapshotService(
         return projects.listAll().firstOrNull()
     }
 
-    suspend fun getSnapshot(projectIdParam: String? = null, overview: Boolean = false, preResolved: ProjectRecord? = null): Snapshot {
+    suspend fun getSnapshot(
+        projectIdParam: String? = null,
+        overview: Boolean = false,
+        preResolved: ProjectRecord? = null,
+        includePrivateUserInfo: Boolean = false,
+    ): Snapshot {
         val project = preResolved ?: resolveProject(projectIdParam)
         val full = buildOrCacheSnapshot(project)
-        if (!overview) return full
-        return full.copy(
-            modules = full.modules.map { m ->
+        val sanitized = if (includePrivateUserInfo || full.sessions.isEmpty()) {
+            full
+        } else {
+            full.copy(sessions = full.sessions.map { it.copy(email = null) })
+        }
+        if (!overview) return sanitized
+        return sanitized.copy(
+            modules = sanitized.modules.map { m ->
                 m.copy(
                     declarations = emptyList(),
                     declarationCount = m.declarations.size,

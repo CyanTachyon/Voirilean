@@ -96,7 +96,7 @@ object FileUtils {
         if (norm.isNotEmpty()) {
             for (part in norm.split('/')) {
                 cursor = cursor.resolve(part)
-                if (Files.exists(cursor) && Files.isSymbolicLink(cursor)) {
+                if (Files.isSymbolicLink(cursor)) {
                     throw SecurityException("禁止访问符号链接: $relative")
                 }
             }

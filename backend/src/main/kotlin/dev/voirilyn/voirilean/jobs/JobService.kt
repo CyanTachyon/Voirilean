@@ -258,7 +258,7 @@ class JobService(
                 changedFiles = changed,
                 reviewText = req.review,
                 logPath = logRel,
-                rebaseAttempt = 1,
+                rebaseAttempt = 0,
             )
             projects.bumpStateVersion(project.id)
             project to rec
@@ -312,37 +312,52 @@ class JobService(
 
         // Non-acceptance jobs: LEAN / CHECK / SPLIT_TYPECHECK / TERMINAL_TYPECHECK
         val finalState = when (stateUpper) {
-            "PASSED" -> if (result.exitCode == 0) JobState.PASSED else JobState.FAILED
+            "PASSED" -> if (result.exitCode == 0 && (job.kind != JobKind.CHECK || (result.auditPassed && result.auditedDeclarations > 0))) {
+                JobState.PASSED
+            } else {
+                JobState.FAILED
+            }
             "CANCELLED" -> JobState.CANCELLED
             "RESOURCE_FAILED" -> JobState.RESOURCE_FAILED
             else -> JobState.FAILED
         }
-        var appliedState = finalState
-        var appliedReason = result.reason
-        if (job.kind.isTypecheck()) {
-            runCatching {
-                cardSplitService.applyTypecheckResult(
+        val notifyProject = SqlDatabase.tx {
+            var appliedState = finalState
+            var appliedReason = result.reason ?: if (finalState == JobState.FAILED && job.kind == JobKind.CHECK && !result.auditPassed) {
+                "显式公理审计未通过"
+            } else null
+            var changedProject: ProjectId? = null
+            if (job.kind.isTypecheck()) {
+                val applyErr = cardSplitService.applyTypecheckResult(
                     job = job,
                     passed = finalState == JobState.PASSED,
-                    failureReason = result.reason ?: excerpt.takeLast(500),
+                    failureReason = appliedReason ?: excerpt.takeLast(500),
                 )
-            }.onFailure { err ->
-                appliedState = JobState.FAILED
-                appliedReason = err.message ?: "Post-typecheck split/terminal apply failed"
+                if (applyErr != null) {
+                    appliedState = JobState.FAILED
+                    appliedReason = applyErr
+                }
+                changedProject = job.projectId
             }
+            jobs.markFinished(
+                id = jobId,
+                state = appliedState,
+                exitCode = result.exitCode,
+                failureReason = appliedReason,
+                auditPassed = result.auditPassed,
+                auditedDeclarations = result.auditedDeclarations,
+                buildSeedUsed = result.buildSeedUsed,
+                durationMs = result.durationMs,
+                prepareMs = result.prepareMs,
+                buildMs = result.buildMs,
+                auditMs = result.auditMs,
+                logExcerpt = excerpt,
+            )
+            changedProject
         }
-        jobs.markFinished(
-            id = jobId,
-            state = appliedState,
-            exitCode = result.exitCode,
-            failureReason = appliedReason,
-            buildSeedUsed = result.buildSeedUsed,
-            durationMs = result.durationMs,
-            prepareMs = result.prepareMs,
-            buildMs = result.buildMs,
-            auditMs = result.auditMs,
-            logExcerpt = excerpt,
-        )
+        if (notifyProject != null) {
+            snapshotService.notifyChanged(notifyProject)
+        }
         snapshotService.notifyJobsChanged()
     }
 
@@ -433,7 +448,6 @@ class JobService(
                     id = job.id,
                     newTargetMainline = headRev.id,
                     newManifestFiles = nextCandidate,
-                    newRebaseAttempt = job.rebaseAttempt + 1,
                 )
                 logger.info("Acceptance job ${job.id.value} rebased onto Lean mainline #${headRev.seq} (attempt ${job.rebaseAttempt + 1})")
                 return@tx null

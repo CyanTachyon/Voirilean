@@ -15,7 +15,8 @@ import io.ktor.server.request.*
 import kotlin.time.Duration.Companion.seconds
 
 private fun ApplicationCall.hasResponseBody() =
-    (this.response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > 0
+    this.response.headers[HttpHeaders.ContentType] != null ||
+        (this.response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L) > 0L
 
 fun Application.installStatusPages() = install(StatusPages) {
     val logger = VoirileanLogger.getLogger()

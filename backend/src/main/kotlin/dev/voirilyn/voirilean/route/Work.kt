@@ -44,8 +44,14 @@ fun Route.workRoutes() = authenticate("auth-agent") {
 
     install(createRouteScopedPlugin("CheckAgentProtocol") {
         onCall { call ->
-            val proto = call.request.header("X-Voirilean-Protocol")?.toIntOrNull()
-            if (proto != null && proto < systemConfig.minAgentProtocol) {
+            val rawHeader = call.request.header("X-Voirilean-Protocol")?.trim()
+            val proto = if (rawHeader.isNullOrEmpty()) {
+                1
+            } else {
+                rawHeader.toIntOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Protocol 请求头"))
+            }
+            if (proto < systemConfig.minAgentProtocol) {
                 finishCall(HttpStatus.VersionTooOld)
             }
         }

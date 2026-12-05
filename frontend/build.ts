@@ -1,10 +1,12 @@
 import { basename, dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { browserBuildOptions, externalizeFonts } from "./build-options";
 
 const root = import.meta.dir;
 const distDir = resolve(root, "dist");
+
+rmSync(distDir, { recursive: true, force: true });
 
 const result = await Bun.build({
   entrypoints: [resolve(root, "index.html")],
@@ -22,28 +24,39 @@ if (!result.success) {
 
 const styles = new Map<string, string>();
 let fontCount = 0;
+const htmlOutputs = result.outputs.filter((o) => o.path.endsWith(".html"));
+const htmlTexts = new Map<string, string>();
+for (const h of htmlOutputs) {
+  htmlTexts.set(h.path, await h.text());
+}
+
 for (const output of result.outputs) {
   if (!output.path.endsWith(".css")) continue;
+  const origBase = basename(output.path);
   const extracted = externalizeFonts(await output.text());
   for (const [name, bytes] of extracted.fonts) await Bun.write(resolve(distDir, "assets", name), bytes);
   fontCount += extracted.fonts.size;
-  const name = "style-" + createHash("sha256").update(extracted.css).digest("hex").slice(0, 20) + ".css";
-  await Bun.write(resolve(dirname(output.path), name), extracted.css);
-  styles.set(basename(output.path), name);
+
+  // Rewrite HTML-referenced entry CSS to hashed style-<hash>.css and remove raw file;
+  // for any chunk CSS not referenced in HTML, rewrite in-place so dynamic chunk loader paths stay valid.
+  const referencedInHtml = [...htmlTexts.values()].some((t) => t.includes(origBase));
+  if (referencedInHtml) {
+    const name = "style-" + createHash("sha256").update(extracted.css).digest("hex").slice(0, 20) + ".css";
+    await Bun.write(resolve(dirname(output.path), name), extracted.css);
+    styles.set(origBase, name);
+    if (name !== origBase) {
+      rmSync(output.path, { force: true });
+      rmSync(output.path + ".map", { force: true });
+    }
+  } else {
+    await Bun.write(output.path, extracted.css);
+  }
 }
 
-for (const output of result.outputs) {
-  if (!output.path.endsWith(".html")) continue;
-  let html = await output.text();
+for (const [path, rawHtml] of htmlTexts) {
+  let html = rawHtml;
   for (const [before, after] of styles) html = html.replaceAll(before, after);
-  await Bun.write(output.path, html);
-}
-
-const monitorSrc = resolve(root, "monitor");
-if (existsSync(monitorSrc)) {
-  const monitorDist = resolve(distDir, "monitor");
-  mkdirSync(monitorDist, { recursive: true });
-  cpSync(monitorSrc, monitorDist, { recursive: true });
+  await Bun.write(path, html);
 }
 
 console.log(`Built ${result.outputs.length + fontCount} local assets -> dist/`);

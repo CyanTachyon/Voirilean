@@ -58,7 +58,6 @@ class SessionLifecycleService(
                 if (jobs.listActiveBySession(fresh.id).isNotEmpty()) return@tx null
 
                 logger.info("Session ${fresh.id} (card=${fresh.cardId}) timed out; clearing virtual overlay")
-                cancelInFlightJobs(fresh.id, "Session timed out")
                 workspaceManager.deleteWorkspace(fresh.id)
                 sessions.updateState(
                     id = fresh.id,
@@ -77,22 +76,6 @@ class SessionLifecycleService(
                 snapshotService.notifyChanged(changedProject)
             }
         }
-    }
-
-    private suspend fun cancelInFlightJobs(sessionId: SessionId, reason: String): Int {
-        var count = 0
-        for (j in jobs.listActiveBySession(sessionId)) {
-            jobs.markFinished(
-                id = j.id,
-                state = JobState.CANCELLED,
-                exitCode = null,
-                failureReason = reason,
-                buildSeedUsed = j.buildSeedUsed,
-                logExcerpt = j.logExcerpt,
-            )
-            count++
-        }
-        return count
     }
 
     suspend fun createSession(user: AuthUser, projectId: ProjectId, cardKey: String): CreateSessionResponse {
@@ -273,32 +256,38 @@ class SessionLifecycleService(
      */
     suspend fun refresh(user: AuthUser, sessionId: SessionId): RefreshResponse {
         val sess = requireOwnedSession(sessionId, user, requireActive = true)
-        if (!sess.state.isEditable()) {
-            finishCall(HttpStatus.InvalidSessionState.subStatus("正在验收中，不能刷新工作区"))
-        }
-        if (jobs.listActiveBySession(sessionId).isNotEmpty()) {
-            finishCall(HttpStatus.JobInFlight.subStatus("请等待当前作业完成后再刷新"))
-        }
-        touchSession(sessionId)
-        val oldBase = sourceStore.revisionManifest(sess.baseRevisionId)
-        val headRev = sourceStore.currentRevision(sess.projectId)
-        val newMainline = headRev.files
-        val overlayKeys = workspaceManager.sessionOverlayChanges(sess).keys
+        return SqlDatabase.tx {
+            projects.lockForUpdate(sess.projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val fresh = sessions.findById(sessionId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+            if (!fresh.state.isEditable()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("正在验收中，不能刷新工作区"))
+            }
+            if (jobs.listActiveBySession(sessionId).isNotEmpty()) {
+                finishCall(HttpStatus.JobInFlight.subStatus("请等待当前作业完成后再刷新"))
+            }
+            touchSession(sessionId)
+            val oldBase = sourceStore.revisionManifest(fresh.baseRevisionId)
+            val headRev = sourceStore.currentRevision(fresh.projectId)
+            val newMainline = headRev.files
+            val overlayKeys = workspaceManager.pruneUnchangedOverlay(fresh, oldBase)
 
-        val updated = newMainline.entries
-            .filter { (path, entry) -> path !in overlayKeys && oldBase[path]?.sha256 != entry.sha256 }
-            .map { it.key }
-            .sorted()
-        val removed = (oldBase.keys - newMainline.keys)
-            .filter { it !in overlayKeys }
-            .sorted()
+            val updated = newMainline.entries
+                .filter { (path, entry) -> path !in overlayKeys && oldBase[path]?.sha256 != entry.sha256 }
+                .map { it.key }
+                .sorted()
+            val removed = (oldBase.keys - newMainline.keys)
+                .filter { it !in overlayKeys }
+                .sorted()
 
-        sessions.updateBaseRevision(sessionId, headRev.id)
-        return RefreshResponse(
-            sessionId = sessionId,
-            baseRevisionId = headRev.id,
-            updatedFiles = updated,
-            removedFiles = removed,
-        )
+            sessions.updateBaseRevision(sessionId, headRev.id)
+            RefreshResponse(
+                sessionId = sessionId,
+                baseRevisionId = headRev.id,
+                updatedFiles = updated,
+                removedFiles = removed,
+            )
+        }
     }
 }

@@ -68,6 +68,7 @@ class JobDispatcher(
                 )
                 if (job.kind.isTypecheck()) {
                     runCatching { cardSplitService.applyTypecheckResult(job, false, reason) }
+                    snapshotService.notifyChanged(job.projectId)
                 } else if (job.kind == JobKind.ACCEPTANCE) {
                     val sess = sessions.findById(job.sessionId)
                     if (sess != null && sess.state == SessionState.REVIEW) {
@@ -85,16 +86,22 @@ class JobDispatcher(
         }
     }
 
+    suspend fun cancelJobDispatch(nodeId: WorkerNodeId, jobId: String, reason: String) {
+        pendingByJob.remove(jobId)
+        workerRegistry.markJobFinished(nodeId, jobId)
+        workerRegistry.sendCancel(nodeId, jobId, reason)
+    }
+
     fun start(scope: CoroutineScope) {
         dispatcherScope = scope
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                runCatching { dispatchCycle() }.onFailure {
-                    logger.warning("Dispatch cycle error", it)
-                }
                 runCatching { checkStaleWorkers() }.onFailure {
                     logger.warning("Worker heartbeat check error", it)
+                }
+                runCatching { dispatchCycle() }.onFailure {
+                    logger.warning("Dispatch cycle error", it)
                 }
                 delay(1500)
             }
@@ -178,8 +185,11 @@ class JobDispatcher(
         runtimeEnvHash: String,
         forAcceptance: Boolean,
     ): WorkerRegistry.LiveWorker? {
+        val now = Clock.System.now()
+        val timeout = jobConfig.workerHeartbeatTimeoutSeconds.seconds
         val eligible = liveWorkers.filter {
             it.enabled &&
+                (it.isBuiltinCentral || (now - it.lastHeartbeatAt <= timeout)) &&
                 it.hasReadyEnv(runtimeEnvHash) &&
                 it.freeSlotsCount > 0 &&
                 if (forAcceptance) it.allowAcceptance else it.allowDiagnostic
@@ -236,8 +246,14 @@ class JobDispatcher(
                     return
                 }
                 if (!pendingByJob.remove(frame.jobId, pending)) return
+                val marked = jobs.markRunning(JobId(frame.jobId), node.id, frame.slotIndex)
+                if (!marked) {
+                    logger.warning("Job ${frame.jobId} is no longer dispatching on accept from ${node.nodeName}; cancelling")
+                    workerRegistry.markJobFinished(node.id, frame.jobId)
+                    workerRegistry.sendCancel(node.id, frame.jobId, "Job no longer dispatching")
+                    return
+                }
                 workerRegistry.markJobAccepted(node.id, frame.jobId, frame.slotIndex)
-                jobs.markRunning(JobId(frame.jobId), node.id, frame.slotIndex)
                 snapshotService.notifyJobsChanged()
 
                 val allowedShas = pending.manifestFiles.values.map { it.sha256 }.toSet()
@@ -245,53 +261,73 @@ class JobDispatcher(
                 val sendBlobs: suspend () -> Unit = {
                     val chunkSize = jobConfig.blobChunkBytes.coerceIn(4096, 4 * 1024 * 1024)
                     var sentCount = 0
-                    var transferOk = true
-                    for (sha in requested) {
-                        if (sha !in allowedShas) {
-                            logger.warning("Blocked unauthorized blob request $sha for job ${frame.jobId} from ${node.nodeName}")
-                            continue
-                        }
-                        val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrNull() ?: continue
-                        val shaBytes = runCatching { FileUtils.fromHex(sha) }.getOrNull() ?: continue
-                        val total = bytes.size.toLong()
-                        var offset = 0
-                        if (total == 0L) {
-                            val bin = BlobBinaryCodec.encode(shaBytes, 0L, 0L, ByteArray(0), 0)
-                            if (!workerRegistry.sendBinary(node.id, bin)) {
-                                transferOk = false
+                    var failReason: String? = null
+                    try {
+                        for (sha in requested) {
+                            if (sha !in allowedShas) {
+                                logger.warning("Blocked unauthorized blob request $sha for job ${frame.jobId} from ${node.nodeName}")
+                                continue
+                            }
+                            val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrElse { err ->
+                                failReason = "Missing blob $sha on central store: ${err.message}"
                                 break
                             }
-                        } else {
-                            while (offset < bytes.size) {
-                                val len = minOf(chunkSize, bytes.size - offset)
-                                val slice = bytes.copyOfRange(offset, offset + len)
-                                val bin = BlobBinaryCodec.encode(shaBytes, total, offset.toLong(), slice, len)
+                            val shaBytes = runCatching { FileUtils.fromHex(sha) }.getOrElse { err ->
+                                failReason = "Invalid blob sha256 $sha: ${err.message}"
+                                break
+                            }
+                            val total = bytes.size.toLong()
+                            var offset = 0
+                            if (total == 0L) {
+                                val bin = BlobBinaryCodec.encode(shaBytes, 0L, 0L, ByteArray(0), 0)
                                 if (!workerRegistry.sendBinary(node.id, bin)) {
-                                    transferOk = false
+                                    failReason = "WebSocket binary send failed for blob $sha"
                                     break
                                 }
-                                offset += len
+                            } else {
+                                while (offset < bytes.size) {
+                                    val len = minOf(chunkSize, bytes.size - offset)
+                                    val slice = bytes.copyOfRange(offset, offset + len)
+                                    val bin = BlobBinaryCodec.encode(shaBytes, total, offset.toLong(), slice, len)
+                                    if (!workerRegistry.sendBinary(node.id, bin)) {
+                                        failReason = "WebSocket binary send failed for blob $sha"
+                                        break
+                                    }
+                                    offset += len
+                                }
+                                if (failReason != null) break
                             }
-                            if (!transferOk) break
+                            sentCount++
                         }
-                        sentCount++
-                    }
-                    if (transferOk) {
-                        workerRegistry.sendFrame(
-                            node.id,
-                            WorkerFrame.CentralBlobsComplete(
-                                ts = Clock.System.now(),
-                                jobId = frame.jobId,
-                                sentCount = sentCount,
+                        if (failReason == null) {
+                            val sentComplete = workerRegistry.sendFrame(
+                                node.id,
+                                WorkerFrame.CentralBlobsComplete(
+                                    ts = Clock.System.now(),
+                                    jobId = frame.jobId,
+                                    sentCount = sentCount,
+                                )
                             )
-                        )
-                    } else {
-                        logger.warning("Blob transfer failed for job ${frame.jobId} to ${node.nodeName}")
+                            if (!sentComplete) {
+                                failReason = "Failed to send CentralBlobsComplete"
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        failReason = "Blob transfer exception: ${t.message}"
+                    }
+                    val err = failReason
+                    if (err != null) {
+                        logger.warning("Blob transfer failed for job ${frame.jobId} to ${node.nodeName}: $err")
+                        workerRegistry.sendCancel(node.id, frame.jobId, err)
+                        workerRegistry.markJobFinished(node.id, frame.jobId)
+                        pendingByJob.remove(frame.jobId)
+                        jobs.requeue(JobId(frame.jobId), "Blob transfer failed: $err")
+                        snapshotService.notifyJobsChanged()
                     }
                 }
                 val bgScope = dispatcherScope
                 if (requested.isNotEmpty() && bgScope != null) {
-                    bgScope.launch(Dispatchers.IO) { runCatching { sendBlobs() } }
+                    bgScope.launch(Dispatchers.IO) { sendBlobs() }
                 } else {
                     sendBlobs()
                 }
@@ -320,12 +356,14 @@ class JobDispatcher(
 
             is WorkerFrame.WorkerJobResult -> {
                 val job = jobs.findById(JobId(frame.jobId))
+                if (pendingByJob[frame.jobId]?.nodeId == node.id) {
+                    pendingByJob.remove(frame.jobId)
+                }
+                workerRegistry.markJobFinished(node.id, frame.jobId)
                 if (job == null || job.state.isTerminal() || job.workerNodeId != node.id) {
-                    logger.warning("Rejected unauthorized job result for ${frame.jobId} from ${node.nodeName}")
+                    logger.warning("Rejected unauthorized/stale job result for ${frame.jobId} from ${node.nodeName}")
                     return
                 }
-                pendingByJob.remove(frame.jobId)
-                workerRegistry.markJobFinished(node.id, frame.jobId)
                 jobService.handleWorkerResult(job.id, node, frame)
             }
 

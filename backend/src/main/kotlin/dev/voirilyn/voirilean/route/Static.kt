@@ -18,7 +18,12 @@ fun Route.staticRoutes() {
 
     get("{...}") {
         val path = call.request.local.uri.substringBefore('?')
-        if (path.startsWith("/api/") || path.startsWith("/work/") || path == "/ws/worker") {
+        val cleanRel = path.trimStart('/')
+        if (
+            cleanRel == "api" || cleanRel.startsWith("api/") ||
+            cleanRel == "work" || cleanRel.startsWith("work/") ||
+            cleanRel == "ws/worker" || cleanRel.startsWith("ws/worker/")
+        ) {
             call.respond(HttpStatus.NotFound)
             return@get
         }
@@ -27,15 +32,13 @@ fun Route.staticRoutes() {
             call.respond(HttpStatus.OK, mapOf("message" to "Voirilean 中央服务器已启动（未配置前端 dist 目录）"))
             return@get
         }
-        val cleanRel = path.trimStart('/')
-        val candidate = when {
-            cleanRel.isEmpty() -> File(root, "index.html")
-            cleanRel == "monitor" -> File(root, "monitor/index.html")
-            else -> File(root, cleanRel)
-        }
+        val candidate = if (cleanRel.isEmpty()) File(root, "index.html") else File(root, cleanRel)
+        val isSpaFallback: Boolean
         val target = if (candidate.isFile && candidate.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())) {
+            isSpaFallback = cleanRel.isEmpty() || cleanRel == "index.html"
             candidate
         } else if (!cleanRel.contains('.')) {
+            isSpaFallback = true
             File(root, "index.html")
         } else {
             call.respond(HttpStatus.NotFound)
@@ -45,7 +48,16 @@ fun Route.staticRoutes() {
             call.respond(HttpStatus.NotFound)
             return@get
         }
-        val contentType = ContentType.defaultForFile(target)
-        call.respondBytes(target.readBytes(), contentType, HttpStatusCode.OK)
+        val isImmutableHashed = !isSpaFallback && (
+            cleanRel.startsWith("chunks/") ||
+                cleanRel.startsWith("assets/") ||
+                cleanRel.startsWith("fonts/") ||
+                (cleanRel.startsWith("style-") && cleanRel.endsWith(".css"))
+            )
+        call.response.header(
+            HttpHeaders.CacheControl,
+            if (isImmutableHashed) "public, max-age=31536000, immutable" else "no-cache"
+        )
+        call.respondFile(target)
     }
 }

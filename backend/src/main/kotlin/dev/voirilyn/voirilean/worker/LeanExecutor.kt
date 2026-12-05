@@ -215,13 +215,15 @@ class LeanExecutor(
                             }
 
                             while (!proc.waitFor(500, TimeUnit.MILLISECONDS)) {
-                                if (isCancelled()) {
+                                if (isCancelled() || !isActive) {
                                     cancelled = true
+                                    killProcessTree(proc, unitName)
                                     readerJob.cancel()
                                     break
                                 }
                                 if (System.currentTimeMillis() - startMs > budget.maxSeconds * 1000L) {
                                     timedOut = true
+                                    killProcessTree(proc, unitName)
                                     readerJob.cancel()
                                     break
                                 }
@@ -231,17 +233,8 @@ class LeanExecutor(
                             }
                         }
                     } finally {
-                        if (proc.isAlive) {
-                            runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
-                            runCatching { proc.destroyForcibly() }
-                        }
-                        if (unitName != null && (cancelled || timedOut || proc.isAlive)) {
-                            runCatching {
-                                ProcessBuilder("systemctl", "--user", "stop", unitName)
-                                    .redirectErrorStream(true)
-                                    .start()
-                                    .waitFor(5, TimeUnit.SECONDS)
-                            }
+                        if (proc.isAlive || (unitName != null && (cancelled || timedOut))) {
+                            killProcessTree(proc, unitName)
                         }
                     }
                     if (cancelled) {
@@ -307,7 +300,7 @@ class LeanExecutor(
                 }
             }
 
-            val finalPassed = lastExit == 0 && (assign.kind != JobKind.ACCEPTANCE || auditPassed)
+            val finalPassed = lastExit == 0 && auditPassed
             if (finalPassed && !assign.kind.isTypecheck()) {
                 buildSeedCache.saveSeed(
                     workDir = workDir,
@@ -349,6 +342,27 @@ class LeanExecutor(
             )
         } finally {
             runCatching { FileUtils.deleteRecursivelySafe(jobDir) }
+        }
+    }
+
+    private fun killProcessTree(proc: Process, unitName: String?) {
+        if (proc.isAlive) {
+            runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
+            runCatching { proc.destroyForcibly() }
+        }
+        if (unitName != null) {
+            runCatching {
+                ProcessBuilder("systemctl", "--user", "kill", "--signal=SIGKILL", unitName)
+                    .redirectErrorStream(true)
+                    .start()
+                    .waitFor(3, TimeUnit.SECONDS)
+            }
+            runCatching {
+                ProcessBuilder("systemctl", "--user", "stop", unitName)
+                    .redirectErrorStream(true)
+                    .start()
+                    .waitFor(5, TimeUnit.SECONDS)
+            }
         }
     }
 

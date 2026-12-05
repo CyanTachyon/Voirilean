@@ -12,8 +12,11 @@ import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.server.plugins.ratelimit.*
 import io.ktor.server.request.*
 import io.ktor.server.routing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val usernameRegex = Regex("^[A-Za-z0-9_.-]{3,64}$")
+private val DUMMY_BCRYPT_HASH: String by lazy { JwtAuth.encryptPassword("voirilean-dummy-timing-guard") }
 
 fun Route.authRoutes() = route("api/auth") {
     val users = getKoin().get<Users>()
@@ -75,8 +78,12 @@ fun Route.authRoutes() = route("api/auth") {
     rateLimit(RateLimit.AuthLogin.rateLimitName) {
         post("/login") {
             val req = call.receive<LoginRequest>()
-            val user = users.findByUsername(req.username.trim()) ?: finishCall(HttpStatus.PasswordError)
-            if (user.disabled || !JwtAuth.verifyPassword(req.password, user.passwordHash)) {
+            val user = users.findByUsername(req.username.trim())
+            val hashToCheck = user?.passwordHash ?: DUMMY_BCRYPT_HASH
+            val verified = withContext(Dispatchers.Default) {
+                JwtAuth.verifyPassword(req.password, hashToCheck)
+            }
+            if (user == null || user.disabled || !verified) {
                 finishCall(HttpStatus.PasswordError)
             }
             val (token, expiresAt) = JwtAuth.makeToken(user.id)

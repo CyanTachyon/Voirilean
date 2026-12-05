@@ -13,6 +13,7 @@ import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.http.*
+import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
@@ -47,16 +48,17 @@ fun Route.panelRoutes() {
 
             get("/snapshot") {
                 call.requireDashboardRead()
+                val includePrivate = call.getLoginUser() != null
                 val overview = call.request.queryParameters["view"] == "overview"
                 val projectId = call.request.queryParameters["projectId"]
-                val (project, etag) = snapshotService.computeSnapshotEtag(projectId, overview)
+                val (project, etag) = snapshotService.computeSnapshotEtag(projectId, overview, includePrivate)
                 if (call.request.header(HttpHeaders.IfNoneMatch) == etag) {
                     call.response.header(HttpHeaders.ETag, etag)
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respond(HttpStatusCode.NotModified)
                     return@get
                 }
-                val snap = snapshotService.getSnapshot(projectId, overview, preResolved = project)
+                val snap = snapshotService.getSnapshot(projectId, overview, preResolved = project, includePrivateUserInfo = includePrivate)
                 call.response.header(HttpHeaders.ETag, etag)
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 finishCall(HttpStatus.OK, snap)
@@ -175,21 +177,29 @@ fun Route.panelRoutes() {
 
             get("/leaderboard") {
                 call.requireDashboardRead()
+                val includePrivate = call.getLoginUser() != null
                 val projectId = call.request.queryParameters["projectId"]
                 val scope = call.request.queryParameters["scope"]
-                finishCall(HttpStatus.OK, operationsService.getLeaderboard(projectId, scope))
+                finishCall(HttpStatus.OK, operationsService.getLeaderboard(projectId, scope, includePrivate))
             }
 
             get("/leaderboard/{userId}/tasks") {
                 call.requireDashboardRead()
+                val includePrivate = call.getLoginUser() != null
                 val rawUid = call.parameters["userId"]?.toIntOrNull()
                     ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 userId"))
                 val projectId = call.request.queryParameters["projectId"]
                 val scope = call.request.queryParameters["scope"]
                 val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
                 val pageSize = call.request.queryParameters["pageSize"]?.toIntOrNull() ?: 20
-                val result = operationsService.getLeaderboardUserTasks(UserId(rawUid), projectId, scope, page, pageSize)
-                    ?: finishCall(HttpStatus.NotFound.subStatus("未找到该用户"))
+                val result = operationsService.getLeaderboardUserTasks(
+                    UserId(rawUid),
+                    projectId,
+                    scope,
+                    page,
+                    pageSize,
+                    includePrivateUserInfo = includePrivate,
+                ) ?: finishCall(HttpStatus.NotFound.subStatus("未找到该用户"))
                 finishCall(HttpStatus.OK, result)
             }
 
@@ -198,40 +208,43 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, operationsService.getQueueMetrics())
             }
 
-            sse("/events") {
-                if (!authConfig.publicDashboardRead && call.getLoginUser() == null) {
-                    call.respond(HttpStatusCode.Unauthorized)
-                    return@sse
-                }
-                val targetProjectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
-                val initRev = snapshotService.currentRevisionSeq()
-                send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "connected", id = initRev))
-
-                val keepAlive = launch {
-                    while (isActive) {
-                        delay(25_000)
-                        send(ServerSentEvent(comments = "keepalive"))
+            route("/events") {
+                install(createRouteScopedPlugin("RequireSseDashboardRead") {
+                    onCall { call ->
+                        call.requireDashboardRead()
                     }
-                }
-                try {
-                    snapshotService.revisionUpdates.collect { ev ->
-                        val matchesProject = ev.eventType != "project_changed" ||
-                            targetProjectId == null ||
-                            ev.projectId == null ||
-                            ev.projectId == targetProjectId
-                        if (matchesProject) {
-                            val pidJson = ev.projectId?.let { ""","projectId":"$it"""" } ?: ""
-                            send(
-                                ServerSentEvent(
-                                    data = """{"revision":"${ev.revision}"$pidJson}""",
-                                    event = ev.eventType,
-                                    id = ev.revision,
-                                )
-                            )
+                })
+                sse {
+                    val targetProjectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
+                    val initRev = snapshotService.currentRevisionSeq()
+                    send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "connected", id = initRev))
+
+                    val keepAlive = launch {
+                        while (isActive) {
+                            delay(25_000)
+                            send(ServerSentEvent(comments = "keepalive"))
                         }
                     }
-                } finally {
-                    keepAlive.cancel()
+                    try {
+                        snapshotService.revisionUpdates.collect { ev ->
+                            val matchesProject = ev.eventType != "project_changed" ||
+                                targetProjectId == null ||
+                                ev.projectId == null ||
+                                ev.projectId == targetProjectId
+                            if (matchesProject) {
+                                val pidJson = ev.projectId?.let { ""","projectId":"$it"""" } ?: ""
+                                send(
+                                    ServerSentEvent(
+                                        data = """{"revision":"${ev.revision}"$pidJson}""",
+                                        event = ev.eventType,
+                                        id = ev.revision,
+                                    )
+                                )
+                            }
+                        }
+                    } finally {
+                        keepAlive.cancel()
+                    }
                 }
             }
         }

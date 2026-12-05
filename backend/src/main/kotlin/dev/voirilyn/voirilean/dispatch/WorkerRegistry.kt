@@ -33,6 +33,7 @@ class WorkerRegistry {
         @Volatile var busySlots: Set<Int> = emptySet(),
         @Volatile var runningJobIds: Set<String> = emptySet(),
         val inFlightJobs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        val inFlightSince: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
         val jobToSlot: MutableMap<String, Int> = ConcurrentHashMap(),
         val stateLock: Any = Any(),
         @Volatile var lastMetrics: WorkerFrame.TelemetryMetrics? = null,
@@ -67,8 +68,10 @@ class WorkerRegistry {
             busySlots = runningJobs.map { it.slotIndex }.toSet(),
             runningJobIds = runningJobs.map { it.jobId }.toSet(),
         )
+        val nowMs = System.currentTimeMillis()
         for (rj in runningJobs) {
             live.inFlightJobs.add(rj.jobId)
+            live.inFlightSince[rj.jobId] = nowMs
             live.jobToSlot[rj.jobId] = rj.slotIndex
         }
         live.readyEnvs.addAll(readyEnvs.take(256))
@@ -130,6 +133,21 @@ class WorkerRegistry {
         }
     }
 
+    suspend fun disconnectByOwner(ownerUserId: UserId, reason: String): List<WorkerNodeId> {
+        val targets = byId.values.filter { !it.isBuiltinCentral && it.record.ownerUserId == ownerUserId }
+        val disconnected = mutableListOf<WorkerNodeId>()
+        for (live in targets) {
+            if (byId.remove(live.record.id, live)) {
+                disconnected.add(live.record.id)
+                logger.info("Disconnecting worker ${live.record.nodeName} (${live.record.id}) for owner ${ownerUserId.value}: $reason")
+                runCatching {
+                    live.session?.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reason))
+                }
+            }
+        }
+        return disconnected
+    }
+
     fun getLive(nodeId: WorkerNodeId): LiveWorker? = byId[nodeId]
 
     fun listLive(): List<LiveWorker> = byId.values.toList()
@@ -150,10 +168,19 @@ class WorkerRegistry {
      */
     fun updateHeartbeat(nodeId: WorkerNodeId, hb: WorkerFrame.WorkerHeartbeat): Boolean {
         val live = byId[nodeId] ?: return false
+        val nowMs = System.currentTimeMillis()
         live.lastHeartbeatAt = Clock.System.now()
         synchronized(live.stateLock) {
             live.busySlots = hb.busySlots.toSet()
             live.runningJobIds = hb.runningJobIds.toSet()
+            val staleInFlight = live.inFlightJobs.filter { jid ->
+                jid !in live.runningJobIds && (nowMs - (live.inFlightSince[jid] ?: 0L)) > 30_000L
+            }
+            for (jid in staleInFlight) {
+                live.inFlightJobs.remove(jid)
+                live.inFlightSince.remove(jid)
+                live.jobToSlot.remove(jid)
+            }
         }
         live.lastMetrics = hb.metrics
         val nextReady = hb.readyEnvs.take(256).toSet()
@@ -204,6 +231,7 @@ class WorkerRegistry {
         val live = byId[nodeId] ?: return
         synchronized(live.stateLock) {
             live.inFlightJobs.add(jobId)
+            live.inFlightSince.putIfAbsent(jobId, System.currentTimeMillis())
         }
     }
 
@@ -211,6 +239,7 @@ class WorkerRegistry {
         val live = byId[nodeId] ?: return
         synchronized(live.stateLock) {
             live.inFlightJobs.add(jobId)
+            live.inFlightSince.putIfAbsent(jobId, System.currentTimeMillis())
             live.jobToSlot[jobId] = slotIndex
             live.busySlots = live.busySlots + slotIndex
             live.runningJobIds = live.runningJobIds + jobId
@@ -221,6 +250,7 @@ class WorkerRegistry {
         val live = byId[nodeId] ?: return
         synchronized(live.stateLock) {
             live.inFlightJobs.remove(jobId)
+            live.inFlightSince.remove(jobId)
             val slot = live.jobToSlot.remove(jobId)
             if (slot != null) {
                 live.busySlots = live.busySlots - slot

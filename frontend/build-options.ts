@@ -1,12 +1,15 @@
 import type { BuildConfig } from "bun";
 import { createHash } from "node:crypto";
 
+const isProd = process.env.NODE_ENV !== "development";
+
 export const browserBuildOptions = {
   target: "browser",
   // Bun 1.4 omits D3's prototype registration when interpreting its
   // sideEffects filename list. The bundled-runtime test guards this option.
   ignoreDCEAnnotations: true,
   minify: true,
+  ...(isProd ? { define: { "process.env.NODE_ENV": '"production"' } } : {}),
 } satisfies Partial<BuildConfig>;
 
 /** Bun 1.4 embeds font URLs in CSS; emit those bytes as local demand-loaded files. */

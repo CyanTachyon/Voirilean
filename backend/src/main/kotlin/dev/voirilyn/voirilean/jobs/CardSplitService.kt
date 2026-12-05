@@ -288,36 +288,49 @@ class CardSplitService(
         )
     }
 
-    suspend fun applyTypecheckResult(job: JobRecord, passed: Boolean, failureReason: String?): Boolean {
-        val rawPayload = job.payloadJson ?: return false
+    /**
+     * Applies SPLIT_TYPECHECK / TERMINAL_TYPECHECK outcome inside the caller's (or a new) DB transaction.
+     * Never throws after marking split failed, so `cardSplits.markFailed` always commits cleanly.
+     * Returns `null` when handled cleanly, or an error message if post-typecheck validation failed.
+     */
+    suspend fun applyTypecheckResult(job: JobRecord, passed: Boolean, failureReason: String?): String? {
+        val rawPayload = job.payloadJson ?: return null
 
         if (job.kind == JobKind.SPLIT_TYPECHECK) {
-            val spId = job.splitId ?: return false
+            val spId = job.splitId ?: return null
             if (!passed) {
                 SqlDatabase.tx {
                     cardSplits.markFailed(spId, failureReason ?: "SPLIT_TYPECHECK failed")
                     projects.bumpStateVersion(job.projectId)
                 }
-                snapshotService.notifyChanged(job.projectId)
-                return true
+                return null
             }
             val payload = dataJson.decodeFromString<PendingSplitPayload>(rawPayload)
-            SqlDatabase.tx {
-                val project = projects.lockForUpdate(payload.projectId) ?: return@tx
+            return SqlDatabase.tx {
+                val project = projects.lockForUpdate(payload.projectId) ?: return@tx "Project no longer exists"
                 val liveSession = sessions.findById(payload.sessionId)
                 if (liveSession == null || !liveSession.state.isActive()) {
-                    cardSplits.markFailed(spId, "Splitting session is no longer active")
-                    throw IllegalStateException("Splitting session is no longer active")
+                    val reason = "Splitting session is no longer active"
+                    cardSplits.markFailed(spId, reason)
+                    projects.bumpStateVersion(project.id)
+                    return@tx reason
                 }
-                val parentCard = cards.findById(payload.parentCardId) ?: return@tx
+                val parentCard = cards.findById(payload.parentCardId) ?: run {
+                    val reason = "Parent card no longer exists"
+                    cardSplits.markFailed(spId, reason)
+                    projects.bumpStateVersion(project.id)
+                    return@tx reason
+                }
                 val allCards = cards.listByProject(project.id)
                 val mainlineFiles = sourceStore.currentManifest(project.id)
 
                 val validated = runCatching {
                     CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, payload.req)
                 }.getOrElse { e ->
-                    cardSplits.markFailed(spId, "Post-typecheck revalidation failed: ${e.message}")
-                    throw IllegalStateException("Post-typecheck revalidation failed: ${e.message}", e)
+                    val reason = "Post-typecheck revalidation failed: ${e.message}"
+                    cardSplits.markFailed(spId, reason)
+                    projects.bumpStateVersion(project.id)
+                    return@tx reason
                 }
 
                 var revId: RevisionId? = null
@@ -374,31 +387,27 @@ class CardSplitService(
                 cardSplits.markApplied(spId)
                 projects.bumpStateVersion(project.id)
                 logger.info("Applied split $spId on ${parentCard.code}: ${validated.children.map { it.code }}")
+                null
             }
-            snapshotService.notifyChanged(payload.projectId)
-            return true
         }
 
         if (job.kind == JobKind.TERMINAL_TYPECHECK) {
-            if (!passed) {
-                snapshotService.notifyChanged(job.projectId)
-                return true
-            }
+            if (!passed) return null
             val payload = dataJson.decodeFromString<PendingTerminalPayload>(rawPayload)
-            SqlDatabase.tx {
-                val project = projects.lockForUpdate(payload.projectId) ?: return@tx
+            return SqlDatabase.tx {
+                val project = projects.lockForUpdate(payload.projectId) ?: return@tx "Project no longer exists"
                 val liveSession = sessions.findById(payload.sessionId)
                 if (liveSession == null || !liveSession.state.isActive()) {
-                    throw IllegalStateException("GENESIS session is no longer active")
+                    return@tx "GENESIS session is no longer active"
                 }
-                val genesisCard = cards.findById(payload.genesisCardId) ?: return@tx
+                val genesisCard = cards.findById(payload.genesisCardId) ?: return@tx "GENESIS card no longer exists"
                 if (genesisCard.status.isTerminalComplete()) {
-                    throw IllegalStateException("GENESIS card is already completed")
+                    return@tx "GENESIS card is already completed"
                 }
                 if (project.terminalCardId != null) {
                     val curTerm = cards.findById(project.terminalCardId)
                     if (curTerm != null && !curTerm.status.isVoided()) {
-                        throw IllegalStateException("Project already has active TERMINAL card ${curTerm.code}")
+                        return@tx "Project already has active TERMINAL card ${curTerm.code}"
                     }
                 }
                 val req = payload.req
@@ -467,11 +476,10 @@ class CardSplitService(
                 projects.updateProject(project.id, terminalCardId = termCard.id)
                 cards.refreshBlockedToReady(project.id)
                 logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
+                null
             }
-            snapshotService.notifyChanged(payload.projectId)
-            return true
         }
 
-        return false
+        return null
     }
 }

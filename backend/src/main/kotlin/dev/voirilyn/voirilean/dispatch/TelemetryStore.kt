@@ -64,6 +64,7 @@ class TelemetryStore {
         workerNodes: WorkerNodes,
         registry: WorkerRegistry,
         workload: MonitorWorkloadBundle,
+        viewer: AuthUser? = null,
     ): MonitorSnapshot {
         val nowSec = Clock.System.now().epochSeconds
         val span = when (range) {
@@ -98,13 +99,20 @@ class TelemetryStore {
             val diskUsed = metrics?.diskUsedBytes ?: 0L
             val diskPct = if (metrics != null && diskTotal > 0L) diskUsed.toDouble() / diskTotal.toDouble() * 100.0 else null
 
+            val canSeeNetInfo = viewer != null &&
+                (viewer.permission.isAdmin() || rec.ownerUserId == viewer.id)
+            val resolvedIp = if (canSeeNetInfo) {
+                if (rec.isBuiltinCentral) "127.0.0.1" else (rec.remoteAddress ?: "unknown")
+            } else {
+                null
+            }
             MonitorNode(
                 id = rec.id.value,
                 nodeName = rec.nodeName,
                 label = rec.label,
                 isBuiltinCentral = rec.isBuiltinCentral,
-                ip = if (rec.isBuiltinCentral) "127.0.0.1" else (rec.remoteAddress ?: "unknown"),
-                hostname = rec.hostname,
+                ip = resolvedIp,
+                hostname = if (canSeeNetInfo) rec.hostname else null,
                 online = online,
                 enabled = rec.enabled,
                 allowDiagnostic = rec.allowDiagnostic,

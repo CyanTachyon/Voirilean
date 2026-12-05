@@ -284,6 +284,7 @@ class OperationsService(
     suspend fun getLeaderboard(
         projectIdParam: String? = null,
         scopeParam: String? = null,
+        includePrivateUserInfo: Boolean = false,
     ): LeaderboardResponse {
         val now = Clock.System.now().toString()
         val (isAll, project) = resolveProjectScope(projectIdParam, scopeParam)
@@ -298,7 +299,8 @@ class OperationsService(
                 entries = emptyList(),
             )
         }
-        val (entries, unattributed) = cards.queryLeaderboard(if (isAll) null else project?.id)
+        val (rawEntries, unattributed) = cards.queryLeaderboard(if (isAll) null else project?.id)
+        val entries = if (includePrivateUserInfo) rawEntries else rawEntries.map { it.copy(email = null) }
         return LeaderboardResponse(
             scope = if (isAll) "all" else "project",
             projectId = if (isAll) null else project?.id?.value,
@@ -316,8 +318,10 @@ class OperationsService(
         scopeParam: String? = null,
         page: Int = 1,
         pageSize: Int = 20,
+        includePrivateUserInfo: Boolean = false,
     ): LeaderboardUserTasksResponse? {
         val user = users.findById(userId) ?: return null
+        val visibleEmail = if (includePrivateUserInfo) user.email else null
         val safePage = page.coerceAtLeast(1)
         val safePageSize = pageSize.coerceIn(1, 100)
         val (isAll, project) = resolveProjectScope(projectIdParam, scopeParam)
@@ -326,7 +330,7 @@ class OperationsService(
                 userId = user.id.value.toLong(),
                 username = user.username,
                 displayName = user.displayName,
-                email = user.email,
+                email = visibleEmail,
                 scope = "project",
                 projectId = projectIdParam?.trim(),
                 page = safePage,
@@ -347,7 +351,7 @@ class OperationsService(
             userId = user.id.value.toLong(),
             username = user.username,
             displayName = user.displayName,
-            email = user.email,
+            email = visibleEmail,
             scope = if (isAll) "all" else "project",
             projectId = if (isAll) null else project?.id?.value,
             page = safePage,

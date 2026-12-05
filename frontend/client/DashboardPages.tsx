@@ -371,7 +371,7 @@ export function ServerMonitor({
                     <strong>{n.label}</strong>
                     <span className="compute-state" data-state={!n.enabled ? "disabled" : aged ? "offline" : "online"}>{roleLabel}</span>
                   </span>
-                  <small>{n.ip}{n.isBuiltinCentral ? " · 内置中央" : ""}</small>
+                  <small>{n.ip || (n.isBuiltinCentral ? "内置中央" : "远程节点")}{n.ip && n.isBuiltinCentral ? " · 内置中央" : ""}</small>
                   <span className="host-mini">
                     {fields.map(([k, title]) => (
                       <span key={k}>

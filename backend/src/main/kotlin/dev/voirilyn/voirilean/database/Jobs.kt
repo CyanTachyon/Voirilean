@@ -10,6 +10,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
@@ -282,16 +283,15 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     }
 
     suspend fun requeue(id: JobId, reason: String? = null): Boolean = query {
-        val current = selectAll().where { table.id eq id }.singleOrNull() ?: return@query false
-        val nextAttempt = current[table.attempt] + 1
-        update({ table.id eq id }) {
+        update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
             it[table.workerNodeId] = null
             it[table.slotIndex] = null
-            it[table.attempt] = nextAttempt
+            it[table.attempt] = table.attempt + 1
             it[table.failureReason] = reason
             it[table.startedAt] = null
+            it[table.finishedAt] = null
         } > 0
     }
 
@@ -299,19 +299,16 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         id: JobId,
         newTargetMainline: RevisionId,
         newManifestFiles: Map<String, FileEntry>,
-        newRebaseAttempt: Int,
     ): Boolean = query {
-        val current = selectAll().where { table.id eq id }.singleOrNull() ?: return@query false
-        val nextAttempt = current[table.attempt] + 1
-        update({ table.id eq id }) {
+        update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
             it[table.workerNodeId] = null
             it[table.slotIndex] = null
             it[table.targetMainlineRevisionId] = newTargetMainline
             it[table.manifestJson] = newManifestFiles.toSortedMap()
-            it[table.attempt] = nextAttempt
-            it[table.rebaseAttempt] = newRebaseAttempt
+            it[table.attempt] = table.attempt + 1
+            it[table.rebaseAttempt] = table.rebaseAttempt + 1
             it[table.startedAt] = null
             it[table.finishedAt] = null
         } > 0
@@ -332,7 +329,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         auditMs: Long? = null,
         logExcerpt: String? = null,
     ): Boolean = query {
-        update({ table.id eq id }) {
+        update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = state
             it[table.phase] = JobPhase.FINISHED
             it[table.exitCode] = exitCode

@@ -5,6 +5,9 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
+import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.dispatch.WorkerRegistry
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -15,11 +18,16 @@ import io.ktor.server.auth.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 fun Route.userRoutes() = authenticate("auth-jwt") {
     val users = getKoin().get<Users>()
     val sessions = getKoin().get<Sessions>()
     val workerNodes = getKoin().get<WorkerNodes>()
+    val workerRegistry = getKoin().get<WorkerRegistry>()
+    val jobDispatcher = getKoin().get<JobDispatcher>()
+    val snapshotService = getKoin().get<PanelSnapshotService>()
     val zipBuilder = getKoin().get<WorkspaceZipBuilder>()
 
     route("api/user") {
@@ -54,7 +62,10 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.BadRequest.subStatus("新密码长度至少 6 位"))
             }
             val rec = users.findById(u.id) ?: finishCall(HttpStatus.NotFound)
-            if (!JwtAuth.verifyPassword(req.oldPassword, rec.passwordHash)) {
+            val passwordOk = withContext(Dispatchers.Default) {
+                JwtAuth.verifyPassword(req.oldPassword, rec.passwordHash)
+            }
+            if (!passwordOk) {
                 finishCall(HttpStatus.PasswordError.subStatus("原密码不正确"))
             }
             users.changePassword(u.id, req.newPassword)
@@ -65,6 +76,13 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
         post("/uuid/reset") {
             val u = call.loginUser
             val newUuid = users.resetWorkUuid(u.id)
+            val disconnected = workerRegistry.disconnectByOwner(u.id, "Work UUID rotated")
+            for (wid in disconnected) {
+                jobDispatcher.handleWorkerDisconnected(wid, "Work UUID rotated")
+            }
+            if (disconnected.isNotEmpty()) {
+                snapshotService.notifyWorkersChanged()
+            }
             finishCall(HttpStatus.OK, ResetUuidResponse(newUuid))
         }
 

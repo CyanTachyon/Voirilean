@@ -6,6 +6,7 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
@@ -79,6 +80,11 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
 
     suspend fun deleteBySession(sessionId: SessionId): Int = query {
         deleteWhere { table.sessionId eq sessionId }
+    }
+
+    suspend fun deletePaths(sessionId: SessionId, paths: Collection<String>): Int = query {
+        if (paths.isEmpty()) return@query 0
+        deleteWhere { (table.sessionId eq sessionId) and (table.path inList paths) }
     }
 
     suspend fun listAllReferencedBlobs(): Set<String> = query {

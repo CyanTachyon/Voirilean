@@ -59,7 +59,11 @@ fun Application.installAuthentication() = install(Authentication) {
     bearer("auth-jwt") {
         authHeader { call ->
             val raw = call.request.header(HttpHeaders.Authorization)
-                ?: call.request.queryParameters["token"]?.let { "Bearer $it" }
+                ?: if (call.request.path() == "/api/events") {
+                    call.request.queryParameters["token"]?.let { "Bearer $it" }
+                } else {
+                    null
+                }
             runCatching { raw?.let(::parseAuthorizationHeader) }.getOrNull()
         }
         authenticate { credential ->

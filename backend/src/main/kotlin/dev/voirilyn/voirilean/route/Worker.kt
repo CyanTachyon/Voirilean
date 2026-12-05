@@ -196,11 +196,11 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             if (!viewer.permission.isAdmin() && rec.ownerUserId != viewer.id) {
                 finishCall(HttpStatus.NotOwner)
             }
-            jobDispatcher.handleWorkerDisconnected(id, "Worker deleted")
             workerRegistry.getLive(id)?.let { live ->
                 workerRegistry.unregister(id, live.session)
                 runCatching { live.session?.close() }
             }
+            jobDispatcher.handleWorkerDisconnected(id, "Worker deleted")
             val deleted = workerNodes.deleteById(id)
             snapshotService.notifyWorkersChanged()
             finishCall(HttpStatus.OK, WorkerDeleteResponse(id = id.value, deleted = deleted))

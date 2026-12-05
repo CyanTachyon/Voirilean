@@ -237,7 +237,7 @@ data class MonitorNode(
     val nodeName: String,
     val label: String,
     val isBuiltinCentral: Boolean,
-    val ip: String,
+    val ip: String? = null,
     val hostname: String? = null,
     val online: Boolean,
     val enabled: Boolean,

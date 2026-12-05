@@ -34,6 +34,7 @@ class WorkerEngine(
     @Volatile var allowDiagnostic: Boolean = true
     @Volatile var allowAcceptance: Boolean = false
 
+    private val slotLock = Any()
     private val busySlots = ConcurrentHashMap.newKeySet<Int>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val jobSlots = ConcurrentHashMap<String, Int>()
@@ -194,7 +195,13 @@ class WorkerEngine(
             sendReject(scope, transport, assign.jobId, "Runtime env ${assign.runtimeEnvHash.take(12)} not ready on worker")
             return
         }
-        val slot = (0 until configuredSlots).firstOrNull { busySlots.add(it) }
+        val slot = synchronized(slotLock) {
+            if (busySlots.size >= configuredSlots) {
+                null
+            } else {
+                (0 until configuredSlots).firstOrNull { busySlots.add(it) }
+            }
+        }
         if (slot == null) {
             sendReject(scope, transport, assign.jobId, "All slots are busy")
             return
@@ -224,7 +231,7 @@ class WorkerEngine(
         if (!transport.isLocal) {
             if (!transport.send(acceptedFrame)) {
                 awaitingBlobs.remove(assign.jobId)
-                busySlots.remove(slot)
+                synchronized(slotLock) { busySlots.remove(slot) }
                 return
             }
         }
@@ -237,7 +244,9 @@ class WorkerEngine(
                     yield()
                     if (!transport.send(acceptedFrame)) return@launch
                 }
-                blobsDeferred?.await()
+                if (blobsDeferred != null) {
+                    withTimeout(120_000L) { blobsDeferred.await() }
+                }
                 val outcome = leanExecutor.execute(
                     assign = assign,
                     budget = budget,
@@ -256,27 +265,29 @@ class WorkerEngine(
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                 )
-                val resultFrame = WorkerFrame.WorkerJobResult(
-                    ts = Clock.System.now(),
-                    jobId = assign.jobId,
-                    attempt = assign.attempt,
-                    kind = assign.kind,
-                    state = outcome.state,
-                    exitCode = outcome.exitCode,
-                    runtimeEnvHash = assign.runtimeEnvHash,
-                    auditPassed = outcome.auditPassed,
-                    auditedDeclarations = outcome.auditedDeclarations,
-                    buildSeedUsed = outcome.buildSeedUsed,
-                    oomKilled = outcome.oomKilled,
-                    retryable = outcome.retryable,
-                    durationMs = outcome.durationMs,
-                    reason = outcome.reason,
-                    prepareMs = outcome.prepareMs,
-                    buildMs = outcome.buildMs,
-                    auditMs = outcome.auditMs,
-                )
-                if (!transport.send(resultFrame) && !transport.isLocal) {
-                    pendingResults.offer(resultFrame)
+                if (outcome.state != "CANCELLED") {
+                    val resultFrame = WorkerFrame.WorkerJobResult(
+                        ts = Clock.System.now(),
+                        jobId = assign.jobId,
+                        attempt = assign.attempt,
+                        kind = assign.kind,
+                        state = outcome.state,
+                        exitCode = outcome.exitCode,
+                        runtimeEnvHash = assign.runtimeEnvHash,
+                        auditPassed = outcome.auditPassed,
+                        auditedDeclarations = outcome.auditedDeclarations,
+                        buildSeedUsed = outcome.buildSeedUsed,
+                        oomKilled = outcome.oomKilled,
+                        retryable = outcome.retryable,
+                        durationMs = outcome.durationMs,
+                        reason = outcome.reason,
+                        prepareMs = outcome.prepareMs,
+                        buildMs = outcome.buildMs,
+                        auditMs = outcome.auditMs,
+                    )
+                    if (!transport.send(resultFrame) && !transport.isLocal) {
+                        pendingResults.offer(resultFrame)
+                    }
                 }
             } catch (e: CancellationException) {
                 if (!cancelledJobs.contains(assign.jobId)) {
@@ -308,7 +319,7 @@ class WorkerEngine(
                 awaitingBlobs.remove(assign.jobId)
                 activeJobs.remove(assign.jobId)
                 jobSlots.remove(assign.jobId)
-                busySlots.remove(slot)
+                synchronized(slotLock) { busySlots.remove(slot) }
                 if (wasCancelled) {
                     runCatching {
                         withContext(NonCancellable) {

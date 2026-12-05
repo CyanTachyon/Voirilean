@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.route.utils.getLoginUser
 import dev.voirilyn.voirilean.route.utils.requireDashboardRead
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
@@ -19,9 +20,10 @@ fun Route.monitorRoutes() = authenticate("auth-jwt", optional = true) {
 
     get("api/monitor") {
         call.requireDashboardRead()
+        val viewer = call.getLoginUser()
         val range = call.request.queryParameters["range"] ?: "1h"
         val workload = operationsService.getMonitorWorkload()
-        val snap = telemetryStore.buildMonitorSnapshot(range, workerNodes, workerRegistry, workload)
+        val snap = telemetryStore.buildMonitorSnapshot(range, workerNodes, workerRegistry, workload, viewer)
         finishCall(HttpStatus.OK, snap)
     }
 }

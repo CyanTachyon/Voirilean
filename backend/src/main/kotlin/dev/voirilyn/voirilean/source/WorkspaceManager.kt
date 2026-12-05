@@ -91,6 +91,33 @@ class WorkspaceManager(
         return out
     }
 
+    suspend fun pruneUnchangedOverlay(
+        session: SessionRecord,
+        oldBase: Map<String, FileEntry>,
+    ): Set<String> {
+        val scratchPrefix = fileConfig.scratchPrefix
+        val rows = sessionFiles.listBySession(session.id)
+        val stalePaths = mutableListOf<String>()
+        val remainingChangedKeys = linkedSetOf<String>()
+        for (row in rows) {
+            if (row.path.startsWith(scratchPrefix)) continue
+            val matchesOldBase = if (row.deleted || row.blobSha256 == null) {
+                row.path !in oldBase
+            } else {
+                oldBase[row.path]?.sha256 == row.blobSha256
+            }
+            if (matchesOldBase) {
+                stalePaths.add(row.path)
+            } else {
+                remainingChangedKeys.add(row.path)
+            }
+        }
+        if (stalePaths.isNotEmpty()) {
+            sessionFiles.deletePaths(session.id, stalePaths)
+        }
+        return remainingChangedKeys
+    }
+
     suspend fun listChangedFiles(session: SessionRecord, excludePaths: Set<String> = emptySet()): List<String> =
         sessionOverlayChanges(session, excludePaths).keys.sorted()
 

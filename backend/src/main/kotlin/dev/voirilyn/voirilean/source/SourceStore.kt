@@ -208,6 +208,8 @@ class SourceStore : KoinComponent {
         val dst = blobFile(sha)
         if (!dst.exists()) {
             FileUtils.atomicWriteBytes(dst, bytes)
+        } else {
+            runCatching { dst.setLastModified(System.currentTimeMillis()) }
         }
         return FileEntry(sha256 = sha, size = bytes.size.toLong())
     }

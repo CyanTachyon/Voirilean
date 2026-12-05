@@ -30,6 +30,9 @@ class StorageJanitor(
                 runCatching { gcUnreferencedBlobs() }.onFailure {
                     logger.warning("Storage janitor blob GC failed", it)
                 }
+                runCatching { gcExpiredJobLogs() }.onFailure {
+                    logger.warning("Storage janitor job log GC failed", it)
+                }
                 delay(1.hours)
             }
         }
@@ -57,5 +60,28 @@ class StorageJanitor(
         if (removed > 0) {
             logger.info("Storage janitor removed $removed unreferenced object blobs")
         }
+    }
+
+    private suspend fun gcExpiredJobLogs() {
+        val jobsDir = sourceStore.jobsDir
+        if (!jobsDir.isDirectory) return
+        val activeJobIds = jobs.listActiveJobs().mapTo(hashSetOf()) { it.id.value }
+        val cutoffMs = System.currentTimeMillis() - JOB_LOG_RETENTION_MS
+        var removed = 0
+        jobsDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.endsWith(".log")) {
+                val jobId = f.name.removeSuffix(".log")
+                if (f.lastModified() < cutoffMs && jobId !in activeJobIds) {
+                    if (f.delete()) removed++
+                }
+            }
+        }
+        if (removed > 0) {
+            logger.info("Storage janitor removed $removed expired job log files")
+        }
+    }
+
+    companion object {
+        private const val JOB_LOG_RETENTION_MS = 7L * 24 * 60 * 60 * 1000L
     }
 }

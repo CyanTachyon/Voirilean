@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.jobConfig
+import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
@@ -10,8 +11,11 @@ import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
 import dev.voirilyn.voirilean.dataClass.SplitId.Companion.toSplitIdOrNull
 import dev.voirilyn.voirilean.dataClass.UserId.Companion.toUserIdOrNull
 import dev.voirilyn.voirilean.database.*
+import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
+import kotlinx.datetime.Clock
+import kotlin.time.Duration.Companion.seconds
 import dev.voirilyn.voirilean.jobs.CardGraphValidator
 import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
@@ -46,6 +50,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val splitRollbackService = getKoin().get<SplitRollbackService>()
     val cardSplitService = getKoin().get<CardSplitService>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
+    val jobDispatcher = getKoin().get<JobDispatcher>()
     val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
 
@@ -1020,12 +1025,10 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             call.requireAdmin()
             val id = call.parameters["id"]?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val reason = runCatching { call.receive<GiveUpRequest>() }.getOrNull()?.reason ?: "Cancelled by admin"
-            val job = jobs.findById(id) ?: finishCall(HttpStatus.NotFound)
-            if (job.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
-            job.workerNodeId?.let { workerRegistry.sendCancel(it, job.id.value, reason) }
-            var projectNotified = false
-            SqlDatabase.tx {
-                jobs.markFinished(
+            val (cancelledJob, projectNotified) = SqlDatabase.tx {
+                val job = jobs.findById(id) ?: finishCall(HttpStatus.NotFound)
+                if (job.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+                val marked = jobs.markFinished(
                     id = id,
                     state = JobState.CANCELLED,
                     exitCode = 143,
@@ -1033,19 +1036,25 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     buildSeedUsed = job.buildSeedUsed,
                     logExcerpt = job.logExcerpt,
                 )
+                if (!marked) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+                var notified = false
                 if (job.kind == JobKind.ACCEPTANCE) {
                     val sess = sessions.findById(job.sessionId)
                     if (sess != null && sess.state == SessionState.REVIEW) {
                         sessions.updateState(job.sessionId, SessionState.ACTIVE, failureReason = reason)
+                        sessions.touchActivity(job.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
                         projects.bumpStateVersion(job.projectId)
-                        projectNotified = true
+                        notified = true
                     }
                 }
+                if (job.kind.isTypecheck()) {
+                    cardSplitService.applyTypecheckResult(job, false, reason)
+                    notified = true
+                }
+                job to notified
             }
-            if (job.kind.isTypecheck()) {
-                runCatching { cardSplitService.applyTypecheckResult(job, false, reason) }
-            }
-            if (projectNotified) snapshotService.notifyChanged(job.projectId)
+            cancelledJob.workerNodeId?.let { jobDispatcher.cancelJobDispatch(it, cancelledJob.id.value, reason) }
+            if (projectNotified) snapshotService.notifyChanged(cancelledJob.projectId)
             snapshotService.notifyJobsChanged()
             finishCall(HttpStatus.OK, AdminCancelJobView(jobId = id.value, state = "CANCELLED"))
         }
