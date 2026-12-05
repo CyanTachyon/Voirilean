@@ -1332,9 +1332,9 @@ stateDiagram-v2
 | `GET /api/project/overview?projectId=...` | 同上 | 直接读取当前项目总纲 `OVERVIEW.md` 供前端「全项目计划」展示 | `{ "path", "kind", "content", ... }` |
 | `GET /api/project/docs?projectId=...` | 同上 | 列出项目 `docs/`、`OVERVIEW.md` 与 `notes/` 文件列表 | `List<WorkspaceFileEntry>` |
 | `GET /api/project/doc/raw?projectId=...&path=...&download=false` | 同上 | 按原始字节流读取或下载 `docs/` 内任意文件（支持前端 `<iframe>` 内联预览 PDF、图片与下载） | Binary / Text Stream |
-| `GET /api/operations` | 同上 | 实时诊断/验收排队与最近记录（`formal_active`/`ordinary_active`/`formal_recent`/`ordinary_recent` 均含 `projectId`/`cardCode`）、全局活跃领取任务 `claims`（`ActiveClaimRow`）、节点负载及零算力告警 `warnings` | `OperationsSnapshot` |
-| `GET /api/events?projectId=...&updates=revision` | 同上（支持 `?token=<jwt>`） | SSE 事件流，推送 `event: revision` 与 30s keepalive | `text/event-stream` |
-| `GET /api/monitor?range=1h\|5h\|1d\|3d` | 同上 | 全局集群 CPU/内存/磁盘/网络监控历史曲线、节点角色与多锁状态 | `MonitorSnapshot` |
+| `GET /api/operations` | 同上 | 实时诊断/验收排队与最近记录（`formal_active`/`ordinary_active`/`formal_recent`/`ordinary_recent` 均含 `projectId`/`cardCode`）、全局活跃领取任务 `claims`（`ActiveClaimRow`）、节点负载及零算力告警 `warnings`（移除遗留 `agent_wip_limit`/`central_threads`） | `OperationsSnapshot` |
+| `GET /api/events?projectId=...&updates=revision` | 同上（支持 `?token=<jwt>`） | SSE 事件流，基于轻量 `AtomicLong` 自增序列推送按 `projectId` 过滤的 `RevisionEvent` 与 25s keepalive（零全量快照重算） | `text/event-stream` |
+| `GET /api/monitor?range=1h\|5h\|1d\|3d` | 同上 | 全局集群 CPU/内存/磁盘/网络监控历史曲线（`TelemetryStore.downsampleHistory` 按 `bucket` 分桶均值降采样、`computeNetworkTotals` 估算周期累计流量）、节点角色与多锁状态 | `MonitorSnapshot` |
 | `GET /api/leaderboard?scope=project\|all&projectId=...` | 同上 | 实时向 PostgreSQL 汇总处于 `COMPLETED` / `DESIGN` 状态的卡片及完成者统计排名（支持按单项目或全平台聚合，移除旧 `head` 版本校验，不一次性下发任务明细） | `LeaderboardResponse` |
 | `GET /api/leaderboard/{userId}/tasks?scope=...&projectId=...&page=1&pageSize=20` | 同上 | 懒加载分页查询指定协作者在当前项目或全平台下已完成的卡片清单与耗时明细 | `LeaderboardUserTasksResponse` |
 | `GET /api/queue-observations` | 同上 | 使用 PostgreSQL `AVG` / `PERCENTILE_CONT(0.9)` 实时汇总 `acceptances` 与 `diagnostics` 排队及执行窗口统计 | `QueueView` |
@@ -1630,13 +1630,15 @@ stateDiagram-v2
 - **统一自定义表单控件（`FormControls.tsx`）与去遗留清理（`scope.ts`, `TaskHolders.tsx`）**：
   - 全站彻底移除浏览器原生 `<select>` 与原生 Checkbox，统一使用自定义深青色调组件 **`VlSelect`**（支持键盘方向键/回车/Esc 与无溢出遮挡弹出层）与 **`VlCheckbox`**；
   - 清除 `scope.ts` 中基于中文 `evidence` 魔术字判断、`campaign`/`horizon`/`P00` 遗留逻辑，直接依据 `CardStatus`/`CardKind` 分类；重写 `TaskHolders.tsx` 去除 Git Author/Committer 残留文案，直接展示 Voirilean 在线用户、会话状态与到期时间。
-- **多项目上下文与「项目情况」局部项目切换**：移除顶栏全局项目选择器，将项目切换 **`VlSelect`** 仅放在「项目情况」页标题旁（仅「项目情况」挂载 `useSnapshot` 与 SSE `/api/events`）；「项目情况」页提供 **「全项目计划」** 按钮直连 `GET /api/project/overview` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`。
+- **多项目上下文与「项目情况」局部项目切换**：移除顶栏全局项目选择器与遗留 `ViewScope`/`CampaignSummary`，将项目切换 **`VlSelect`** 仅放在「项目情况」页标题旁（仅「项目情况」挂载 `useSnapshot` 与带 `?projectId=` 的 SSE `/api/events`）；支持 `/?projectId=...&task=...` 与 `/?task=project:card` URL 深链接直达指定项目与卡片；「项目情况」页提供 **「全项目计划」** 按钮直连 `GET /api/project/overview` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`。
 - **DAG 视图、锁定目标与反馈/回滚展示（`App.tsx`, `GraphView.tsx`, `DocumentViewer.tsx`, `scope.ts`）**：
-  - 节点清晰展示 `GENESIS`、`TERMINAL`、`PENDING_APPROVAL`、`NEEDS_HUMAN_REVIEW` 与 `ROLLED_BACK`；点击卡片或模块直接调用按需 `/api/task` 与 `/api/module`；
+  - 节点清晰展示 `GENESIS`、`TERMINAL`、`PENDING_APPROVAL`、`NEEDS_HUMAN_REVIEW` 与 `ROLLED_BACK`，通用分组标签（`ROOT`/`S`/`G`/`T`/`分组 X`）；点击卡片或模块直接调用按需 `/api/task` 与 `/api/module`；
+  - `DocumentViewer.tsx` 在切换文件/手动刷新时按需读取主线源码或文档，移除无条件 5 秒轮询；
   - 任务详情侧栏展示 `targetPath` 锁定目标签名预览、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex` 笔记、`createdBySplitId` / `invalidStatementStreak`、历史 `feedbacks` 记录以及具备权限用户的终极卡「批准 / 驳回」按钮与管理员手动回滚触发。
-- **算力节点与「任务与计算」视图（`WorkerManager.tsx`, `OperationsPanel.tsx`, `PerformanceDetails.tsx`）**：
+- **算力节点、服务器与队列/性能观测（`WorkerManager.tsx`, `OperationsPanel.tsx`, `DashboardPages.tsx`, `QueueMetrics.tsx`, `PerformanceDetails.tsx`）**：
   - `OperationsPanel.tsx` 与「项目情况」完全解耦，单请求直连 `GET /api/operations` 展示告警、排队队列与「领取中的任务」；「领取中的任务」右上角提供项目筛选 **`VlSelect`**（默认「全部项目」，全项目模式按 `project:card` 显示、单项目按 `card` 显示），且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**（队列不再显示）；
-  - `PerformanceDetails.tsx` 仅展示真实落库测量的 `prepare` / `build` / `audit` / `finish` 四阶段耗时，彻底删除虚假百分比与 `between` 阶段；
+  - `DashboardPages.tsx` 与 `QueueMetrics.tsx` 全面对齐真实会话状态（`active`/`validation_failed`/`conflict`）与 `JobPhase` 阶段（`queued`/`syncing`/`source_check`/`seeding`/`compiling`/`full_build`/`axiom_audit`/`publishing`），双角色节点卡片同时显示诊断运行数与正式验收队列数，移除遗留 `ProjectTraffic`/`Credit` 死代码并修正多项目任务深链接；
+  - `PerformanceDetails.tsx` 仅展示真实落库测量的 `prepare` / `build` / `audit` / `finish` 四阶段耗时，彻底删除虚假百分比、`between` 与旧 `extra` 阶段字段；
   - `WorkerManager.tsx` 将系统内置 **`中央服务器 (central)`** 纳入统一管理（标记「系统内置」、不可删除，仅 `ADMIN` 可修改槽位数与 4 项策略开关：`负责诊断`、`负责中央验收`、`启用调度`、`普通诊断优先远程`），右上角提供可选目标项目 **`VlSelect`** 检查 `runtimeMatched`，按 Lean 工具链版本对 `readyLocks` 聚合去重展示就绪徽章，支持手动下发 `POST /api/workers/{id}/provision`。
 - **协作者榜单（`Leaderboard.tsx`）**：实时请求 `GET /api/leaderboard` 查询 PostgreSQL 中处于 `COMPLETED` / `DESIGN` 状态的卡片归属与类型/历时统计，右上角提供项目 **`VlSelect`** 下拉筛选（默认 **`全部项目`**）；默认仅展示统计排行与数量徽章，点击某位协作者行后再打开详情弹窗，通过 `GET /api/leaderboard/{userId}/tasks` 懒加载并分页展示其已完成卡片清单（支持直接跳转对应项目任务卡）。
 - **管理员控制台与「项目文件」浏览器（`AdminPanel.tsx`, `ProjectDocsDrive.tsx`）**：
@@ -1698,7 +1700,7 @@ Voirilean/test/
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
-| **UnitChecks** | `SourceChecks`、`MergeEngine`、`FileUtils`、`BlobBinaryCodec`、`CardGraphValidator`、`SourceStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer` | 验证注释/字符串掩码屏蔽伪禁用词并捕获真实 `sorry`/`axiom`；`normalizeRelativePath` 路径遍历拦截；`BlobBinaryCodec` 分片编解码；`MergeEngine` 三方合并与 `scratch/` 忽略；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、路径互斥与目标禁用词检验；`SourceStore.computeRuntimeLockSha256Canonical` 忽略项目名/`[[lean_lib]]` 并按 Lean 版本与外部依赖计算锁哈希；`LeanImportsGenerator` Mathlib 模板与 5 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别与 `lake-manifest.json` 兜底复制（不覆盖已有文件）；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中不重复解析源码。 |
+| **UnitChecks** | `SourceChecks`、`MergeEngine`、`FileUtils`、`BlobBinaryCodec`、`CardGraphValidator`、`SourceStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`TelemetryStore` | 验证注释/字符串掩码屏蔽伪禁用词并捕获真实 `sorry`/`axiom`；`normalizeRelativePath` 路径遍历拦截；`BlobBinaryCodec` 分片编解码；`MergeEngine` 三方合并与 `scratch/` 忽略；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、路径互斥与目标禁用词检验；`SourceStore.computeRuntimeLockSha256Canonical` 忽略项目名/`[[lean_lib]]` 并按 Lean 版本与外部依赖计算锁哈希；`LeanImportsGenerator` Mathlib 模板与 5 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别与 `lake-manifest.json` 兜底复制（不覆盖已有文件）；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中不重复解析源码；`TelemetryStore.downsampleHistory` 与 `computeNetworkTotals` 分桶均值降采样与周期累计流量积分。 |
 | **T1** | 双模式启动、11 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`、`first_run_worker_config_generation`、`migrate_creates_11_tables_and_partial_index`（核对全部 11 张表与 `ux_sessions_active_card`）、`central_startup_and_empty_projects`。 |
 | **T2** | 用户注册、邀请码、JWT/UUID 失效、能力字段与 ZIP 工作区 | `auth_register_login_and_capabilities`（校验 `canCreateCard`/`canSplitCard`/`canApproveTerminal`、改密 JWT 失效、重置 UUID 拦截）、`workspace_zip_extracted_and_usable`（验证 `workspace.zip` 含 `skills/*/SKILL.md` 与 `templates/*.example.json`，并运行 `vl.sh doctor` 检验 `GET /work/me`）。 |
 | **T3** | 多项目固定布局创建、依赖校验、项目文件与 docs/ 写边界、自主建卡 | `multiproject_creation_and_fixed_layout`（创建 `demo`/`proj2` 并自动生成 `GENESIS` 与固定目录；校验非法自定义 `lakefileToml` 缺库或损坏 `lakeManifestJson` 返回 `400`；验证 `GET /api/admin/projects/demo/files` 全目录只读/可写边界仅 `docs/` 标记 `owned=true`、`docs/` multipart 上传 PDF 二进制、`GET/DELETE /api/admin/projects/demo/docs`、`docs/rename`、`vl.sh doc` 对二进制返回 `400` 及 `vl.sh download` 字节一致下载）、`agent_create_card_rbac_and_locked_targets`（开关用户权限、`POST /work/cards` 自主建卡、`403`/`400` 边界检查与管理员 `force_close`）。 |
