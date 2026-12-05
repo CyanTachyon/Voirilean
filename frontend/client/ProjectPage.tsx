@@ -105,7 +105,7 @@ export function ProjectPage({
         const owners = item.taskIds.map(id => byTask.get(id)).filter((owner): owner is ProgressNode => !!owner);
         const status = owners.some(owner => owner.status === "completed")
           ? "completed"
-          : owners.find(owner => ["error", "active", "design", "ready"].includes(owner.status))?.status || "planned";
+          : owners.find(owner => ["active", "ready"].includes(owner.status))?.status || "blocked";
         const leanName = item.id.replace(/^(?:src|test)\./, "");
         return {
           id: item.id,

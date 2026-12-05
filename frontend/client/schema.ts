@@ -27,7 +27,6 @@ export interface ProjectPolicyConfig {
   requireTerminalApproval: boolean;
   autoRollbackGenesis: boolean;
   requireCardNotes: boolean;
-  allowSorryPaths: string[];
 }
 
 export interface SnapshotProject {
@@ -35,7 +34,7 @@ export interface SnapshotProject {
   slug: string;
   title: string;
   goal: string;
-  status: "INITIALIZING" | "ACTIVE" | "COMPLETED" | "ARCHIVED";
+  status: "ACTIVE" | "COMPLETED" | "ARCHIVED";
   leanToolchain: string;
   runtimeEnvHash: string;
   headRevisionSeq: number;
@@ -60,10 +59,10 @@ export interface ApprovalReviewFile { path: string; content: string; sha256: str
 export interface ApprovalSpecCardBrief { code: string; title: string; status: string; ownedPaths: string[]; targetPath?: string | null; }
 
 export type NodeStatus =
-  | "completed" | "active" | "ready" | "blocked" | "planned" | "design"
-  | "error" | "pending_approval" | "needs_human_review" | "rolled_back" | "archived";
+  | "completed" | "active" | "ready" | "blocked"
+  | "pending_approval" | "needs_human_review" | "rolled_back" | "archived";
 
-export type CardKind = "GENESIS" | "TERMINAL" | "SPEC" | "PROOF" | "MATH" | "DESIGN" | "MAINTENANCE";
+export type CardKind = "GENESIS" | "TERMINAL" | "SPEC" | "PROOF";
 export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK";
 
 export interface LeanDeclaration {

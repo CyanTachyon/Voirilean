@@ -167,7 +167,7 @@ function NodeDetails({
           <div className="declarations">
             {node.feedbacks.map(fb => (
               <div className="declaration" key={fb.id}>
-                <span className="decl-kind">{fb.kind}</span>
+                <span className="decl-kind">{fb.kind}{fb.reason ? ` · ${fb.reason}` : ""}</span>
                 <strong>{fb.byUsername || "system"} {fb.resolvedByRollback ? "(已回退处理)" : ""}</strong>
                 <code>{fb.message}</code>
                 <span className="decl-location">{formatTime(fb.createdAt)}</span>

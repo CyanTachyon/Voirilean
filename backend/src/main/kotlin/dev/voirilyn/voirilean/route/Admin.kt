@@ -114,9 +114,10 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
         }
 
         put("/cards/{id}") {
-            val id = call.parameters["id"]?.let(::CardId) ?: finishCall(HttpStatus.BadRequest)
+            val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+            val card = cardService.resolveCardByIdOrCode(rawId, call.request.queryParameters["projectId"])
             val req = call.receive<AdminUpdateCardRequest>()
-            val updated = cardService.updateCard(id, req)
+            val updated = cardService.updateCard(card.id, req)
             finishCall(HttpStatus.OK, AdminCardStateView(id = updated.id.value, status = updated.status.name))
         }
 
@@ -129,8 +130,9 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
         }
 
         delete("/cards/{id}") {
-            val id = call.parameters["id"]?.let(::CardId) ?: finishCall(HttpStatus.BadRequest)
-            finishCall(HttpStatus.OK, cardService.archiveCard(id))
+            val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+            val card = cardService.resolveCardByIdOrCode(rawId, call.request.queryParameters["projectId"])
+            finishCall(HttpStatus.OK, cardService.archiveCard(card.id))
         }
 
         get("/users") {
@@ -167,13 +169,13 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
         post("/sessions/{id}/force_close") {
             val sid = call.parameters["id"]?.toSessionIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-            val req = runCatching { call.receive<GiveUpRequest>() }.getOrNull()
+            val req = runCatching { call.receive<ReasonRequest>() }.getOrNull()
             finishCall(HttpStatus.OK, sessionLifecycle.forceCloseByAdmin(call.loginUser, sid, req?.reason))
         }
 
         post("/jobs/{id}/cancel") {
             val id = call.parameters["id"]?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-            val reason = runCatching { call.receive<GiveUpRequest>() }.getOrNull()?.reason ?: "Cancelled by admin"
+            val reason = runCatching { call.receive<ReasonRequest>() }.getOrNull()?.reason ?: "Cancelled by admin"
             finishCall(HttpStatus.OK, jobService.cancelJobByAdmin(id, reason, jobDispatcher::cancelJobDispatch))
         }
     }

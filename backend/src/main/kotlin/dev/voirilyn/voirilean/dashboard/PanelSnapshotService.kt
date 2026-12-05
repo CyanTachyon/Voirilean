@@ -165,7 +165,7 @@ class PanelSnapshotService(
                 slug = "",
                 title = "No Project Created",
                 goal = "管理员或授权用户创建项目后即可开始形式化推进。",
-                status = ProjectStatus.INITIALIZING,
+                status = ProjectStatus.ACTIVE,
                 leanToolchain = "lean4",
                 runtimeEnvHash = "",
                 headRevisionSeq = 0L,

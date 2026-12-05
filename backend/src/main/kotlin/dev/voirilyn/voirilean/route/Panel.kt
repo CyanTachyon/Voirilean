@@ -128,7 +128,7 @@ fun Route.panelRoutes() {
                     ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
                 val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
                 val asAttachment = call.request.queryParameters["download"]?.toBooleanStrictOrNull() ?: false
-                val (norm, bytes) = projectDocsService.readProjectFileRaw(project.id, rawPath, includeVirtualTargets = true)
+                val (norm, bytes) = projectDocsService.readProjectFileRaw(project.id, rawPath)
                 val fileName = norm.substringAfterLast('/')
                 val ext = fileName.substringAfterLast('.', "").lowercase()
                 val contentType = when (ext) {

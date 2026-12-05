@@ -69,10 +69,12 @@ object CardGraphValidator {
         allById: Map<CardId, CardRecord>,
         activeSessions: List<SessionRecord>,
         activeUsers: Map<UserId, UserRecord> = emptyMap(),
-        requireReadyStatus: Boolean = true,
     ): ClaimCheckResult {
         if (project.status == ProjectStatus.ARCHIVED) {
             return ClaimCheckResult(false, "项目已归档，禁止领取任务", ClaimBlockKind.UNAVAILABLE)
+        }
+        if (project.status == ProjectStatus.COMPLETED) {
+            return ClaimCheckResult(false, "项目已完成，禁止领取任务", ClaimBlockKind.UNAVAILABLE)
         }
         if (card.status.isTerminalComplete()) {
             return ClaimCheckResult(false, "任务已完成 (${card.status})", ClaimBlockKind.UNAVAILABLE)
@@ -108,7 +110,7 @@ object CardGraphValidator {
             val otherCode = allById[pathConflict.cardId]?.code ?: pathConflict.cardId.cardCode()
             return ClaimCheckResult(false, "路径与活跃任务 $otherCode 重叠", ClaimBlockKind.CONFLICT)
         }
-        if (requireReadyStatus && card.status != CardStatus.READY) {
+        if (card.status != CardStatus.READY) {
             return ClaimCheckResult(false, "任务状态为 ${card.status}", ClaimBlockKind.UNAVAILABLE)
         }
         return ClaimCheckResult(true)
@@ -142,7 +144,7 @@ object CardGraphValidator {
         return validateOwnedImplPaths(paths, cardCode)
     }
 
-    fun validateOwnedImplPaths(paths: List<String>, cardCode: String, existingOwnedNotice: String = ""): List<String> {
+    fun validateOwnedImplPaths(paths: List<String>, cardCode: String): List<String> {
         require(paths.isNotEmpty()) { "$cardCode must declare at least one owned path under src/Impl/" }
         val normalized = mutableListOf<String>()
         for (raw in paths) {

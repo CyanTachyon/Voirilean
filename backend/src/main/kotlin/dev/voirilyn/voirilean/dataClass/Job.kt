@@ -53,7 +53,6 @@ data class JobSummary(
     val sessionId: SessionId,
     val cardId: CardId,
     val userId: UserId,
-    val splitId: SplitId?,
     val kind: JobKind,
     val priority: Int,
     val state: JobState,
@@ -84,7 +83,6 @@ data class JobRecord(
     val sessionId: SessionId,
     val cardId: CardId,
     val userId: UserId,
-    val splitId: SplitId?,
     val kind: JobKind,
     val priority: Int,
     val state: JobState,
@@ -154,7 +152,6 @@ data class FinishResponse(
 data class JobView(
     val id: JobId,
     val projectId: ProjectId,
-    val splitId: SplitId? = null,
     val kind: JobKind,
     val targetPaths: List<String> = emptyList(),
     val state: JobState,

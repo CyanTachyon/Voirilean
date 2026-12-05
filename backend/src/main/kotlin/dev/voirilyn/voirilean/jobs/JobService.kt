@@ -68,16 +68,15 @@ class JobService(
         val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
 
-        // Synchronous in-process SOURCE lint (zero DB row, zero manifest/log file!)
+        // Synchronous in-process SOURCE lint (zero DB row, zero manifest/log file, zero disk writes!)
         if (rawKind == "SOURCE") {
-            val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false)
-            val leanFiles = SourceStore.filterLeanBuildFiles(fullFiles).toMutableMap()
-            LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+            val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false, persistTargetBlob = false)
+            val leanFiles = SourceStore.filterLeanBuildFiles(fullFiles)
             val scan = SourceChecks.scanManifest(
                 files = leanFiles,
                 sourceStore = sourceStore,
                 forbiddenTokens = jobConfig.forbiddenTokens,
-                exemptPaths = project.config.allowSorryPaths.toSet(),
+                exemptPaths = emptySet(),
             )
             val text = if (scan.passed) {
                 "Source checks passed (${scan.checkedFiles} Lean files).\n"
@@ -99,10 +98,6 @@ class JobService(
             )
         }
 
-        if (!sessionConfig.allowConcurrentJobsPerSession && jobs.listActiveBySession(session.id).isNotEmpty()) {
-            finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
-        }
-
         val kind = when (rawKind) {
             "LEAN" -> JobKind.LEAN
             "CHECK" -> JobKind.CHECK
@@ -113,26 +108,39 @@ class JobService(
             finishCall(HttpStatus.BadRequest.subStatus("kind=LEAN 时必须指定 .lean 文件相对路径"))
         }
 
-        val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false)
+        val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false, persistTargetBlob = true)
         val leanFiles = SourceStore.filterLeanBuildFiles(fullFiles).toMutableMap()
         if (kind == JobKind.LEAN && targetPath !in leanFiles) {
             finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
         }
-        LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+        if (kind == JobKind.CHECK) {
+            LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+        }
 
         val jobId = JobId.random()
+        val rec = SqlDatabase.tx {
+            projects.lockForUpdate(project.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val freshSess = sessions.findById(session.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+            if (!freshSess.state.isEditable()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起诊断"))
+            }
+            if (!sessionConfig.allowConcurrentJobsPerSession && jobs.listActiveBySession(freshSess.id).isNotEmpty()) {
+                finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
+            }
+            jobs.create(
+                id = jobId,
+                projectId = project.id,
+                sessionId = freshSess.id,
+                cardId = freshSess.cardId,
+                userId = user.id,
+                kind = kind,
+                targetPaths = targetPath?.let(::listOf) ?: emptyList(),
+                manifestFiles = leanFiles,
+            )
+        }
         jobLogStore.ensureLogFile(jobId)
-
-        val rec = jobs.create(
-            id = jobId,
-            projectId = project.id,
-            sessionId = session.id,
-            cardId = session.cardId,
-            userId = user.id,
-            kind = kind,
-            targetPaths = targetPath?.let(::listOf) ?: emptyList(),
-            manifestFiles = leanFiles,
-        )
         snapshotService.notifyJobsChanged()
 
         val queuePos = jobs.listQueuedIdsByKind(acceptanceOnly = false).indexOfFirst { it == jobId }.let { if (it < 0) 1 else it + 1 }
@@ -190,7 +198,7 @@ class JobService(
             files = candidateFiles,
             sourceStore = sourceStore,
             forbiddenTokens = jobConfig.forbiddenTokens,
-            exemptPaths = project.config.allowSorryPaths.toSet(),
+            exemptPaths = emptySet(),
         )
         if (!scan.passed) {
             val first = scan.violations.first()
@@ -221,11 +229,10 @@ class JobService(
             finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
         }
         val preHeadRev = sourceStore.currentRevision(preProject.id)
-        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS)
+        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, preHeadRev.files)
         val (preChanged, preCandidateFiles) = validateAndBuildAcceptanceCandidate(preProject, preCard, preHeadRev, preOverlay)
 
         val jobId = JobId.random()
-        jobLogStore.ensureLogFile(jobId)
 
         val (project, prepared, changedFiles) = SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
@@ -248,7 +255,7 @@ class JobService(
             }
 
             val headRev = sourceStore.currentRevision(project.id)
-            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS)
+            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS, headRev.files)
             val (changed, candidateFiles) = if (headRev.id == preHeadRev.id && overlay == preOverlay) {
                 preChanged to preCandidateFiles
             } else {
@@ -274,6 +281,7 @@ class JobService(
             Triple(project, rec, changed)
         }
 
+        jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyChanged(project.id)
         snapshotService.notifyJobsChanged()
         val queuePos = jobs.listQueuedIdsByKind(acceptanceOnly = true).indexOfFirst { it == jobId }.let { if (it < 0) 1 else it + 1 }
@@ -340,13 +348,14 @@ class JobService(
                 val applyErr = cardSplitService.applyTypecheckResult(
                     job = job,
                     passed = finalState == JobState.PASSED,
-                    failureReason = appliedReason ?: excerpt.takeLast(500),
                 )
                 if (applyErr != null) {
                     appliedState = JobState.FAILED
                     appliedReason = applyErr
                 }
-                changedProject = job.projectId
+                if (appliedState == JobState.PASSED) {
+                    changedProject = job.projectId
+                }
             }
             jobs.markFinished(
                 id = jobId,
@@ -360,6 +369,10 @@ class JobService(
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
             )
+            val liveSess = sessions.findById(job.sessionId)
+            if (liveSess != null && liveSess.state.isActive()) {
+                sessions.touchActivity(liveSess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+            }
             changedProject
         }
         if (notifyProject != null) {
@@ -427,36 +440,46 @@ class JobService(
 
             val targetRevSeq = job.targetMainlineRevisionSeq ?: 0L
             val headRev = sourceStore.currentRevision(job.projectId)
+            val card = cards.findById(job.cardId)!!
+            val currentTargetPath = card.targetPath
+            val targetCodeChanged = if (!currentTargetPath.isNullOrBlank() && card.targetCode != null) {
+                val currentSha = FileUtils.sha256Hex(card.targetCode.toByteArray(Charsets.UTF_8))
+                job.manifestFiles[currentTargetPath]?.sha256 != currentSha
+            } else false
 
-            // Only rebase if Lean files changed on mainline; concurrent docs/OVERVIEW edits are preserved without rebase!
-            if (lockedProject.headLeanRevisionSeq > targetRevSeq) {
+            // Rebase if Lean mainline advanced OR if admin edited this card's targetCode while acceptance was running.
+            if (lockedProject.headLeanRevisionSeq > targetRevSeq || targetCodeChanged) {
                 if (job.rebaseAttempt >= jobConfig.maxRebaseAttempts) {
+                    val rebaseReason = if (targetCodeChanged) {
+                        "验收期间卡片 targetCode 发生变更且超过最大自动重验次数，请重新提交 finish"
+                    } else {
+                        "验收期间主线 Lean 代码多次推进，超过最大自动重验次数，请重新提交 finish"
+                    }
                     jobs.markFinished(
                         id = job.id,
                         state = JobState.FAILED,
                         exitCode = result.exitCode,
-                        failureReason = "验收期间主线 Lean 代码多次推进，超过最大自动重验次数，请重新提交 finish",
+                        failureReason = rebaseReason,
                         durationMs = result.durationMs,
                         logExcerpt = excerpt,
                     )
-                    sessions.updateState(job.sessionId, SessionState.VALIDATION_FAILED, failureReason = "主线已更新，请重新 check/finish")
+                    sessions.updateState(job.sessionId, SessionState.ACTIVE, failureReason = rebaseReason)
+                    sessions.touchActivity(job.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
                     projects.bumpStateVersion(job.projectId)
                     return@tx job.projectId
                 }
-                val card = cards.findById(job.cardId)!!
-                val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS)
+                val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headRev.files)
                 val nextCandidate = buildLeanCandidateFiles(headRev.files, overlay, card)
                 jobs.requeueForRebase(
                     id = job.id,
                     newTargetMainlineSeq = headRev.seq,
                     newManifestFiles = nextCandidate,
                 )
-                logger.info("Acceptance job ${job.id.value} rebased onto Lean mainline #${headRev.seq} (attempt ${job.rebaseAttempt + 1})")
+                logger.info("Acceptance job ${job.id.value} rebased onto Lean mainline #${headRev.seq} (targetChanged=$targetCodeChanged, attempt ${job.rebaseAttempt + 1})")
                 return@tx null
             }
 
-            val card = cards.findById(job.cardId)!!
-            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS)
+            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headRev.files)
             val rev = sourceStore.publishNewRevision(
                 projectId = job.projectId,
                 expectedLeanRevisionSeq = lockedProject.headLeanRevisionSeq,
@@ -472,10 +495,9 @@ class JobService(
                 state = SessionState.COMPLETED,
                 finished = true,
             )
-            val nextCardStatus = if (card.kind == CardKind.DESIGN) CardStatus.DESIGN else CardStatus.COMPLETED
             cards.updateStatus(
                 id = card.id,
-                status = nextCardStatus,
+                status = CardStatus.COMPLETED,
                 reviewSummary = job.reviewText,
                 completedByUserId = job.userId,
                 completedAt = now,
@@ -557,10 +579,11 @@ class JobService(
         var projectChanged = false
         if (job.kind == JobKind.ACCEPTANCE) {
             projectChanged = revertAcceptanceSessionInTx(job.sessionId, job.projectId, revertSessionState, reason, onlyIfReview = true, touchActivity = touchOnRevert)
-        } else if (job.kind.isTypecheck()) {
-            val full = jobs.findById(job.id)
-            if (full != null) runCatching { cardSplitService.applyTypecheckResult(full, false, reason) }
-            projectChanged = true
+        } else if (touchOnRevert) {
+            val liveSess = sessions.findById(job.sessionId)
+            if (liveSess != null && liveSess.state.isActive()) {
+                sessions.touchActivity(liveSess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+            }
         }
         return true to projectChanged
     }
@@ -613,7 +636,7 @@ class JobService(
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
             )
-            if (!revertAcceptanceSessionInTx(job.sessionId, job.projectId, SessionState.VALIDATION_FAILED, reason, onlyIfReview = false, touchActivity = true)) {
+            if (!revertAcceptanceSessionInTx(job.sessionId, job.projectId, SessionState.ACTIVE, reason, onlyIfReview = false, touchActivity = true)) {
                 projects.bumpStateVersion(job.projectId)
             }
         }
@@ -629,7 +652,6 @@ class JobService(
             JobView(
                 id = j.id,
                 projectId = j.projectId,
-                splitId = j.splitId,
                 kind = j.kind,
                 targetPaths = j.targetPaths,
                 state = j.state,

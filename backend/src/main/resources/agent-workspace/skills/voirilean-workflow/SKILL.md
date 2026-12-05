@@ -32,4 +32,4 @@ bash scripts/vl.sh download --project <slug> docs/paper.pdf
   bash scripts/vl.sh status --session <SID>
   bash scripts/vl.sh log --session <SID> --job <jobId> --follow --timeout 600
   ```
-- 若他人推进了主线依赖，运行 `bash scripts/vl.sh refresh --session <SID>` 同步未拥有文件后重验。
+- 虚拟工作区直接实时叠加在最新主线之上，无需手动刷新即可自动看见他人已集成的主线文件。

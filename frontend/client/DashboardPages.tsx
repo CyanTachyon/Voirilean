@@ -180,7 +180,7 @@ function ClaimOnlyCard({
   claim: ActiveClaimRow;
   onSelect?: (cardCode: string, projectId?: string) => void;
 }) {
-  const stateLabel = claim.state === "review" ? "正式验收排队中" : claim.state === "validation_failed" ? "验收失败待修复" : "实现与证明中";
+  const stateLabel = claim.state === "review" ? "正式验收排队中" : "实现与证明中";
   return (
     <article className="compute-card monitor-job">
       <header>

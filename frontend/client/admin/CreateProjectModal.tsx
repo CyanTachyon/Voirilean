@@ -24,7 +24,7 @@ function buildLakefileTemplate(slugVal: string, toolchainVal: string, withMathli
     ? `\n[leanOptions]\npp.unicode.fun = true\nrelaxedAutoImplicit = false\n\n[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4.git"\nrev = "${rev}"`
     : "";
   const libs = ["Specs", "Targets", "Impl", "Main"].map(n => `[[lean_lib]]\nname = "${n}"\nsrcDir = "src"`).join("\n\n");
-  return `name = "${pkgName}"\nversion = "0.1.0"\ndefaultTargets = ["Main"]${mathlibBlock}\n\n${libs}\n\n[[lean_lib]]\nname = "Test"\nsrcDir = "test"\n`;
+  return `name = "${pkgName}"\nversion = "0.1.0"\ndefaultTargets = ["Main"]${mathlibBlock}\n\n${libs}\n`;
 }
 
 export function CreateProjectModal({
@@ -70,7 +70,7 @@ export function CreateProjectModal({
           mathlibRev: mathlibRev.trim() || null,
           lakefileToml: customLakefile.trim() || null,
           lakeManifestJson: customManifest.trim() || null,
-          config: { ...policy, allowSorryPaths: [] },
+          config: { ...policy },
         }),
       });
       setSlug(""); setProjTitle(""); setProjGoal(""); setProjOverview("");

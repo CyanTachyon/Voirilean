@@ -6,7 +6,6 @@ import dev.voirilyn.voirilean.dataClass.JobId.Companion.toJobIdOrNull
 import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.*
 import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
 import dev.voirilyn.voirilean.route.utils.agentUser
@@ -39,7 +38,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val jobService = getKoin().get<JobService>()
     val jobLogStore = getKoin().get<JobLogStore>()
     val cardSplitService = getKoin().get<CardSplitService>()
-    val workerRegistry = getKoin().get<WorkerRegistry>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
 
     install(createRouteScopedPlugin("CheckAgentProtocol") {
@@ -164,11 +162,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             fun RoutingContext.sessionIdParam(): SessionId =
                 call.parameters["id"]?.toSessionIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效会话 UUID"))
 
-            post("/heartbeat") {
-                val user = call.agentUser
-                finishCall(HttpStatus.OK, sessionLifecycle.heartbeat(user, sessionIdParam()))
-            }
-
             get("/status") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
@@ -188,10 +181,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = call.receive<SplitCardRequest>()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                val res = cardSplitService.submitSplit(user, sess, req)
                 sessionLifecycle.touchSession(sid)
-                val res = cardSplitService.submitSplit(user, sess, req) { lock ->
-                    workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
-                }
                 jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)
             }
@@ -201,17 +192,10 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = call.receive<SubmitTerminalRequest>()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                val res = cardSplitService.submitTerminal(user, sess, req)
                 sessionLifecycle.touchSession(sid)
-                val res = cardSplitService.submitTerminal(user, sess, req) { lock ->
-                    workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
-                }
                 jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)
-            }
-
-            post("/refresh") {
-                val user = call.agentUser
-                finishCall(HttpStatus.OK, sessionLifecycle.refresh(user, sessionIdParam()))
             }
 
             post("/check") {
@@ -219,8 +203,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = runCatching { call.receive<CheckRequest>() }.getOrElse { CheckRequest() }
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                sessionLifecycle.touchSession(sid)
                 val res = jobService.submitCheck(user, sess, req)
+                sessionLifecycle.touchSession(sid)
                 if (res.jobId != null) jobDispatcher.wake()
                 val status = if (res.jobId == null) HttpStatus.OK else HttpStatus.Accepted
                 finishCall(status, res)
@@ -231,8 +215,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = call.receive<FinishRequest>()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                sessionLifecycle.touchSession(sid)
                 val res = jobService.submitAcceptance(user, sess, req)
+                sessionLifecycle.touchSession(sid)
                 jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)
             }
@@ -289,8 +273,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             get("/job/{jobId}/log") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
-                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
-                if (sess.state.isActive()) sessionLifecycle.touchSession(sid)
+                sessionLifecycle.requireOwnedSession(sid, user, requireActive = false)
                 val jobId = call.parameters["jobId"]?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
                 val job = jobs.findSummaryById(jobId) ?: finishCall(HttpStatus.NotFound)
                 if (job.sessionId != sid) finishCall(HttpStatus.NotFound)

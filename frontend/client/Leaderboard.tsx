@@ -120,7 +120,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
         <div>
           <div className="eyebrow">CONTRIBUTORS · {scopeLabel}</div>
           <h1>协作者榜单</h1>
-          <p>实时查询数据库已完成卡片（COMPLETED / DESIGN）统计排名，点击任意行查看分页任务明细。</p>
+          <p>实时查询数据库已完成卡片（COMPLETED）统计排名，点击任意行查看分页任务明细。</p>
         </div>
         <div className="leaderboard-controls">
           <VlSelect
@@ -143,7 +143,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
       </div>
 
       <div className="leaderboard-note">
-        统计口径：每次访问实时向 PostgreSQL 汇总处于已完成状态（COMPLETED / DESIGN）的卡片，优先归属于完成会话的用户，并参考结果版本作者；历时自领取会话创建起算至会话完成时间。仅在点击具体协作者后才分页加载对应任务清单。
+        统计口径：每次访问实时向 PostgreSQL 汇总处于已完成状态（COMPLETED）的卡片，归属于验收完成会话的用户；历时自领取会话创建起算至卡片完成时间。仅在点击具体协作者后才分页加载对应任务清单。
       </div>
 
       {error && (

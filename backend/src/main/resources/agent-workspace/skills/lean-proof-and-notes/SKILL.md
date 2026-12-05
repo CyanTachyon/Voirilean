@@ -28,7 +28,7 @@ bash scripts/vl.sh check --session <SID> --kind CHECK --wait
    bash scripts/vl.sh finish --session <SID> --review-file /tmp/review.md --wait
    ```
    - `PASSED`：中央原子集成并清除会话。**立刻汇报结果并停止，严禁再领下一张卡！**
-   - `VALIDATION_FAILED`：看日志修复；若主线更新依赖先跑 `vl.sh refresh --session <SID>` 再重验。
+   - 验收失败：会话自动退回 `ACTIVE` 并记录 `failureReason`，看日志修复后即可直接重验（未拥有文件已实时跟随最新主线）。
 
 ## 4. 命题有误时如实上报 (`INVALID_STATEMENT`)
 严禁篡改目标或引入自定义公理绕过验收。确认缺少前提或存在反例时：

@@ -5,18 +5,16 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class CardStatus {
-    PLANNED,
     READY,
     BLOCKED,
     ACTIVE,
     COMPLETED,
-    DESIGN,
     ARCHIVED,
     PENDING_APPROVAL,
     NEEDS_HUMAN_REVIEW,
     ROLLED_BACK;
 
-    fun isTerminalComplete(): Boolean = this == COMPLETED || this == DESIGN
+    fun isTerminalComplete(): Boolean = this == COMPLETED
     fun isVoided(): Boolean = this == ARCHIVED || this == ROLLED_BACK
 }
 
@@ -25,17 +23,12 @@ enum class CardKind {
     GENESIS,
     TERMINAL,
     SPEC,
-    PROOF,
-    MATH,
-    DESIGN,
-    MAINTENANCE;
+    PROOF;
 }
 
 @Serializable
 enum class SplitStatus {
-    PENDING_TYPECHECK,
     APPLIED,
-    FAILED,
     ROLLED_BACK;
 }
 
@@ -239,9 +232,9 @@ data class SplitCardRequest(
 
 @Serializable
 data class SplitCardResponse(
-    val splitId: SplitId,
+    val splitId: SplitId? = null,
     val parentCardId: CardId,
-    val status: SplitStatus,
+    val status: String = "PENDING_TYPECHECK",
     val typecheckJobId: JobId? = null,
     val childCardCodes: List<String>,
     val warning: String? = null,
@@ -325,20 +318,19 @@ data class CardPatch(
 
 @Serializable
 data class PendingSplitPayload(
-    val splitId: SplitId,
-    val projectId: ProjectId,
-    val parentCardId: CardId,
-    val sessionId: SessionId,
-    val userId: UserId,
-    val req: SplitCardRequest,
+    val children: List<SplitChildSpec>,
+    val rewireParentDependsOn: List<String>,
+    val specPaths: List<String> = emptyList(),
+    val stubPaths: List<String> = emptyList(),
 )
 
 @Serializable
 data class PendingTerminalPayload(
-    val jobId: JobId,
-    val projectId: ProjectId,
-    val genesisCardId: CardId,
-    val sessionId: SessionId,
-    val userId: UserId,
-    val req: SubmitTerminalRequest,
+    val title: String,
+    val description: String,
+    val targetCode: String,
+    val ownedPaths: List<String>,
+    val specPaths: List<String> = emptyList(),
+    val stubPaths: List<String> = emptyList(),
+    val review: String,
 )

@@ -5,9 +5,6 @@ export const CARD_STATUS_META: Record<NodeStatus, { label: string; graphLabel: s
   active: { label: "已领取", graphLabel: "已领取", color: "#efbd63" },
   ready: { label: "依赖就绪", graphLabel: "依赖就绪", color: "#8cabdf" },
   blocked: { label: "等待依赖", graphLabel: "待依赖", color: "#728395" },
-  planned: { label: "规划中", graphLabel: "规划中", color: "#637789" },
-  design: { label: "设计完成", graphLabel: "已设计", color: "#63c6c9" },
-  error: { label: "需处理", graphLabel: "需处理", color: "#ee7b87" },
   pending_approval: { label: "待审批", graphLabel: "待审批", color: "#f3b758" },
   needs_human_review: { label: "需人工复核", graphLabel: "需人工复核", color: "#ee7b87" },
   rolled_back: { label: "已回退", graphLabel: "已回退", color: "#8a6c7a" },
@@ -20,7 +17,6 @@ export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(
 
 export const CARD_KIND_LABELS: Record<string, string> = {
   PROOF: "证明", SPEC: "规格", TERMINAL: "终极", GENESIS: "创始",
-  MATH: "数学", DESIGN: "设计", MAINTENANCE: "维护",
 };
 
 export const GROUP_NAMES: Record<string, string> = {
@@ -47,8 +43,8 @@ export const JOB_PHASE_LABELS: Record<string, string> = Object.fromEntries(
   Object.entries(JOB_PHASE_PROGRESS).map(([k, [, label]]) => [k, label]),
 );
 
-export const ACTIVE_SESSION_STATES = new Set(["active", "review", "validation_failed"]);
+export const ACTIVE_SESSION_STATES = new Set(["active", "review"]);
 
 export const SESSION_STATE_LABELS: Record<string, string> = {
-  active: "实现中", review: "正式验收中", validation_failed: "验收失败待修复",
+  active: "实现中", review: "正式验收中",
 };

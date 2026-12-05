@@ -5,7 +5,6 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class ProjectStatus {
-    INITIALIZING,
     ACTIVE,
     COMPLETED,
     ARCHIVED,
@@ -20,7 +19,6 @@ data class ProjectPolicyConfig(
     val requireTerminalApproval: Boolean = true,
     val autoRollbackGenesis: Boolean = false,
     val requireCardNotes: Boolean = true,
-    val allowSorryPaths: List<String> = emptyList(),
 )
 
 const val OVERVIEW_PATH = "OVERVIEW.md"
@@ -119,7 +117,6 @@ data class UpdateProjectConfigRequest(
     val requireTerminalApproval: Boolean? = null,
     val autoRollbackGenesis: Boolean? = null,
     val requireCardNotes: Boolean? = null,
-    val allowSorryPaths: List<String>? = null,
 )
 
 @Serializable

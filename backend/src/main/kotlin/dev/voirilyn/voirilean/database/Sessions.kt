@@ -17,7 +17,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
         val userId = userId("user_id").references(Users.UserTable.id).index()
         val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE).index()
-        val baseRevisionId = revisionId("base_revision_id")
         val expiresAt = timestamp("expires_at")
         val failureReason = text("failure_reason").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
@@ -27,10 +26,10 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
 
         init {
             uniqueIndex("ux_sessions_active_card", cardId) {
-                state inList listOf(SessionState.ACTIVE, SessionState.REVIEW, SessionState.VALIDATION_FAILED)
+                state inList listOf(SessionState.ACTIVE, SessionState.REVIEW)
             }
             index("ix_sessions_expiring", false, expiresAt) {
-                state inList listOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED)
+                state eq SessionState.ACTIVE
             }
         }
     }
@@ -41,7 +40,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         cardId = row[SessionTable.cardId],
         userId = row[SessionTable.userId],
         state = row[SessionTable.state],
-        baseRevisionId = row[SessionTable.baseRevisionId],
         expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
         createdAt = row[SessionTable.createdAt],
@@ -52,7 +50,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     private val activeStates = listOf(
         SessionState.ACTIVE,
         SessionState.REVIEW,
-        SessionState.VALIDATION_FAILED,
     )
 
     suspend fun createSession(
@@ -60,7 +57,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         projectId: ProjectId,
         cardId: CardId,
         userId: UserId,
-        baseRevisionId: RevisionId,
         expiresAt: Instant,
     ): SessionRecord = query {
         val now = Clock.System.now()
@@ -70,7 +66,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.cardId] = cardId
             it[table.userId] = userId
             it[table.state] = SessionState.ACTIVE
-            it[table.baseRevisionId] = baseRevisionId
             it[table.expiresAt] = expiresAt
             it[table.createdAt] = now
             it[table.updatedAt] = now
@@ -131,18 +126,8 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun updateBaseRevision(id: SessionId, newBase: RevisionId): Boolean = query {
-        update({ table.id eq id }) {
-            it[table.baseRevisionId] = newBase
-            it[table.state] = SessionState.ACTIVE
-            it[table.failureReason] = null
-            it[table.updatedAt] = Clock.System.now()
-        } > 0
-    }
-
     suspend fun findExpiredSessions(now: Instant): List<SessionRecord> = query {
-        val expirableStates = listOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED)
-        selectAll().where { (table.state inList expirableStates) and (table.expiresAt less now) }.map(::deserialize)
+        selectAll().where { (table.state eq SessionState.ACTIVE) and (table.expiresAt less now) }.map(::deserialize)
     }
 
     suspend fun countActiveByProject(): Map<ProjectId, Int> = query {

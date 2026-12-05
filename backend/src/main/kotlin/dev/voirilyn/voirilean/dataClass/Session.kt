@@ -7,14 +7,13 @@ import kotlinx.serialization.Serializable
 enum class SessionState {
     ACTIVE,
     REVIEW,
-    VALIDATION_FAILED,
     COMPLETED,
     GIVEN_UP,
     TIMED_OUT,
     ROLLED_BACK;
 
-    fun isActive(): Boolean = this == ACTIVE || this == REVIEW || this == VALIDATION_FAILED
-    fun isEditable(): Boolean = this == ACTIVE || this == VALIDATION_FAILED
+    fun isActive(): Boolean = this == ACTIVE || this == REVIEW
+    fun isEditable(): Boolean = this == ACTIVE
     fun isTerminal(): Boolean =
         this == COMPLETED || this == GIVEN_UP || this == TIMED_OUT || this == ROLLED_BACK
 }
@@ -22,10 +21,14 @@ enum class SessionState {
 @Serializable
 enum class GiveUpReason {
     TOO_HARD,
-    NEED_SPLIT,
     INVALID_STATEMENT,
     OTHER;
 }
+
+@Serializable
+data class ReasonRequest(
+    val reason: String? = null,
+)
 
 data class SessionRecord(
     val id: SessionId,
@@ -33,7 +36,6 @@ data class SessionRecord(
     val cardId: CardId,
     val userId: UserId,
     val state: SessionState,
-    val baseRevisionId: RevisionId,
     val expiresAt: Instant,
     val failureReason: String?,
     val createdAt: Instant,
@@ -67,7 +69,6 @@ data class CreateSessionResponse(
     val userId: UserId,
     val username: String,
     val state: SessionState,
-    val baseRevisionId: RevisionId,
     val runtimeEnvHash: String,
     val leanToolchain: String,
     val ownedPaths: List<String>,
@@ -79,15 +80,6 @@ data class CreateSessionResponse(
     val inactivityTimeoutSeconds: Long,
     val expiresAt: Instant,
     val createdAt: Instant,
-)
-
-@Serializable
-data class HeartbeatResponse(
-    val sessionId: SessionId,
-    val state: SessionState,
-    val serverTime: Instant,
-    val expiresAt: Instant,
-    val remainingSeconds: Long,
 )
 
 @Serializable
@@ -114,14 +106,6 @@ data class GiveUpResponse(
 )
 
 @Serializable
-data class RefreshResponse(
-    val sessionId: SessionId,
-    val baseRevisionId: RevisionId,
-    val updatedFiles: List<String>,
-    val removedFiles: List<String>,
-)
-
-@Serializable
 data class SessionStatusView(
     val sessionId: SessionId,
     val projectId: ProjectId,
@@ -132,8 +116,6 @@ data class SessionStatusView(
     val userId: UserId,
     val username: String,
     val state: SessionState,
-    val baseRevisionId: RevisionId,
-    val latestMainlineRevisionId: RevisionId,
     val ownedPaths: List<String>,
     val targetPath: String? = null,
     val notesPaths: List<String> = emptyList(),

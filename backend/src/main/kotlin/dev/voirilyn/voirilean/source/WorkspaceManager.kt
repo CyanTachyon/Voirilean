@@ -41,16 +41,16 @@ class WorkspaceManager(
     }
 
     /**
-     * Computes the session's virtual file tree:
-     * base revision manifest + `session_files` overlay + authoritative `card.targetCode` from DB.
+     * Computes the session's live virtual file tree:
+     * current mainline revision manifest + `session_files` overlay + authoritative `card.targetCode` from DB.
      */
     suspend fun effectiveSessionFiles(
         session: SessionRecord,
         card: CardRecord,
         includeScratch: Boolean = true,
-        baseFilesOverride: Map<String, FileEntry>? = null,
+        persistTargetBlob: Boolean = false,
     ): MutableMap<String, FileEntry> {
-        val merged = (baseFilesOverride ?: sourceStore.revisionManifest(session.baseRevisionId)).toMutableMap()
+        val merged = sourceStore.currentManifest(session.projectId).toMutableMap()
         val scratchPrefix = fileConfig.scratchPrefix
         for (row in sessionFiles.listBySession(session.id)) {
             if (!includeScratch && row.path.startsWith(scratchPrefix)) continue
@@ -62,24 +62,24 @@ class WorkspaceManager(
         }
         val targetPath = card.targetPath
         if (!targetPath.isNullOrBlank() && card.targetCode != null) {
-            merged[targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+            val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
+            merged[targetPath] = if (persistTargetBlob) {
+                sourceStore.putObjectBytes(bytes)
+            } else {
+                FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
+            }
         }
         return merged
     }
 
     /**
-     * Fast single-path lookup inside a session's virtual overlay without loading all overlay rows
-     * or hashing `card.targetCode` on unrelated files.
+     * Fast single-path lookup inside a session's live virtual overlay without loading all overlay rows.
      */
     private suspend fun resolveSessionFileEntry(
         session: SessionRecord,
-        card: CardRecord,
         normPath: String,
+        mainlineFiles: Map<String, FileEntry>? = null,
     ): FileEntry? {
-        if (normPath == card.targetPath && card.targetCode != null) {
-            val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
-            return FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
-        }
         val overlayRow = sessionFiles.find(session.id, normPath)
         if (overlayRow != null) {
             return if (overlayRow.deleted || overlayRow.blobSha256 == null) {
@@ -88,59 +88,33 @@ class WorkspaceManager(
                 FileEntry(sha256 = overlayRow.blobSha256, size = overlayRow.size)
             }
         }
-        return sourceStore.revisionManifest(session.baseRevisionId)[normPath]
+        return (mainlineFiles ?: sourceStore.currentManifest(session.projectId))[normPath]
     }
 
     /**
-     * Returns overlay changes (excluding `scratch/` and [excludePaths]) directly from `session_files`
-     * in O(overlay size) with zero filesystem scanning or SHA-256 rehashing.
+     * Returns overlay changes relative to live mainline (excluding `scratch/` and [excludePaths])
+     * directly from `session_files` in O(overlay size) with zero filesystem scanning or SHA-256 rehashing.
      */
     suspend fun sessionOverlayChanges(
         session: SessionRecord,
         excludePaths: Set<String> = emptySet(),
+        baseFiles: Map<String, FileEntry>? = null,
     ): Map<String, FileEntry?> {
         val scratchPrefix = fileConfig.scratchPrefix
-        val baseFiles = sourceStore.revisionManifest(session.baseRevisionId)
+        val mainline = baseFiles ?: sourceStore.currentManifest(session.projectId)
         val out = linkedMapOf<String, FileEntry?>()
         for (row in sessionFiles.listBySession(session.id)) {
             if (row.path.startsWith(scratchPrefix) || row.path in excludePaths) continue
             if (row.deleted || row.blobSha256 == null) {
-                if (row.path in baseFiles) out[row.path] = null
+                if (row.path in mainline) out[row.path] = null
             } else {
-                val baseEntry = baseFiles[row.path]
+                val baseEntry = mainline[row.path]
                 if (baseEntry?.sha256 != row.blobSha256) {
                     out[row.path] = FileEntry(row.blobSha256, row.size)
                 }
             }
         }
         return out
-    }
-
-    suspend fun pruneUnchangedOverlay(
-        session: SessionRecord,
-        oldBase: Map<String, FileEntry>,
-    ): Set<String> {
-        val scratchPrefix = fileConfig.scratchPrefix
-        val rows = sessionFiles.listBySession(session.id)
-        val stalePaths = mutableListOf<String>()
-        val remainingChangedKeys = linkedSetOf<String>()
-        for (row in rows) {
-            if (row.path.startsWith(scratchPrefix)) continue
-            val matchesOldBase = if (row.deleted || row.blobSha256 == null) {
-                row.path !in oldBase
-            } else {
-                oldBase[row.path]?.sha256 == row.blobSha256
-            }
-            if (matchesOldBase) {
-                stalePaths.add(row.path)
-            } else {
-                remainingChangedKeys.add(row.path)
-            }
-        }
-        if (stalePaths.isNotEmpty()) {
-            sessionFiles.deletePaths(session.id, stalePaths)
-        }
-        return remainingChangedKeys
     }
 
     suspend fun listChangedFiles(session: SessionRecord, excludePaths: Set<String> = emptySet()): List<String> =
@@ -171,7 +145,7 @@ class WorkspaceManager(
             val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
             card.targetCode to FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
         } else {
-            val resolved = resolveSessionFileEntry(session, card, norm)
+            val resolved = resolveSessionFileEntry(session, norm)
                 ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
             if (resolved.size > fileConfig.maxReadBytes) {
                 finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
@@ -207,7 +181,8 @@ class WorkspaceManager(
         if (bytes.size.toLong() > fileConfig.maxWriteBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("写入内容超过限制 (${fileConfig.maxWriteBytes} bytes)"))
         }
-        val existing = resolveSessionFileEntry(session, card, norm)
+        val mainline = sourceStore.currentManifest(session.projectId)
+        val existing = resolveSessionFileEntry(session, norm, mainline)
         if (req.expectedSha256 != null) {
             if (existing == null) {
                 finishCall(HttpStatus.PreconditionConflict.subStatus("文件不存在，与 expectedSha256 不匹配"))
@@ -216,14 +191,22 @@ class WorkspaceManager(
                 finishCall(HttpStatus.PreconditionConflict.subStatus("文件已被修改 (current=${existing.sha256})"))
             }
         }
-        val blob = sourceStore.putObjectBytes(bytes)
-        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
+        val sha = FileUtils.sha256Hex(bytes)
+        val mainEntry = mainline[norm]
+        val finalEntry = if (mainEntry != null && mainEntry.sha256 == sha) {
+            sessionFiles.delete(session.id, norm)
+            mainEntry
+        } else {
+            val blob = sourceStore.putObjectBytes(bytes)
+            sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
+            blob
+        }
         return WriteFileResponse(
             path = norm,
             created = existing == null,
-            size = blob.size,
+            size = finalEntry.size,
             totalLines = req.content.split('\n').size,
-            sha256 = blob.sha256,
+            sha256 = finalEntry.sha256,
         )
     }
 
@@ -236,12 +219,17 @@ class WorkspaceManager(
         if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许删除范围内"))
         }
-        val existing = resolveSessionFileEntry(session, card, norm)
+        val mainline = sourceStore.currentManifest(session.projectId)
+        val existing = resolveSessionFileEntry(session, norm, mainline)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
         if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
             finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
         }
-        sessionFiles.upsert(session.id, norm, blobSha256 = null, size = 0L)
+        if (norm in mainline) {
+            sessionFiles.upsert(session.id, norm, blobSha256 = null, size = 0L)
+        } else {
+            sessionFiles.delete(session.id, norm)
+        }
         return DeleteFileResponse(path = norm, deleted = true)
     }
 
@@ -257,7 +245,8 @@ class WorkspaceManager(
         if (req.oldText.isEmpty()) {
             finishCall(HttpStatus.BadRequest.subStatus("oldText 不能为空"))
         }
-        val existing = resolveSessionFileEntry(session, card, norm)
+        val mainline = sourceStore.currentManifest(session.projectId)
+        val existing = resolveSessionFileEntry(session, norm, mainline)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
         if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
             finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
@@ -288,14 +277,22 @@ class WorkspaceManager(
         if (newBytes.size.toLong() > fileConfig.maxWriteBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("替换后文件超过写入大小限制"))
         }
-        val blob = sourceStore.putObjectBytes(newBytes)
-        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
+        val sha = FileUtils.sha256Hex(newBytes)
+        val mainEntry = mainline[norm]
+        val finalEntry = if (mainEntry != null && mainEntry.sha256 == sha) {
+            sessionFiles.delete(session.id, norm)
+            mainEntry
+        } else {
+            val blob = sourceStore.putObjectBytes(newBytes)
+            sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
+            blob
+        }
         return ReplaceFileResponse(
             path = norm,
             replacements = count,
-            size = blob.size,
+            size = finalEntry.size,
             totalLines = updated.split('\n').size,
-            sha256 = blob.sha256,
+            sha256 = finalEntry.sha256,
         )
     }
 
@@ -319,15 +316,18 @@ class WorkspaceManager(
             }
 
             val dirs = linkedSetOf<String>()
+            val ownedDirs = hashSetOf<String>()
             val fileEntries = linkedMapOf<String, FileEntry>()
             for ((path, entry) in matched) {
                 val rel = if (prefix.isEmpty()) path else path.removePrefix(prefix)
                 val parts = rel.split('/')
                 val effectiveMax = if (recursive) maxDepth else 1
+                val fileOwned = isOwned(path)
                 for (d in 1 until minOf(parts.size, effectiveMax + 1)) {
                     val dirRel = parts.subList(0, d).joinToString("/")
                     val fullDir = if (prefix.isEmpty()) dirRel else "$prefix$dirRel"
                     dirs.add(fullDir)
+                    if (fileOwned) ownedDirs.add(fullDir)
                 }
                 if (parts.size <= effectiveMax) {
                     fileEntries[path] = entry
@@ -342,7 +342,7 @@ class WorkspaceManager(
                         name = d.substringAfterLast('/'),
                         type = WorkspaceEntryType.DIRECTORY,
                         size = 0L,
-                        owned = isOwned(d),
+                        owned = isOwned(d) || d in ownedDirs,
                     )
                 )
             }

@@ -286,18 +286,30 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val all = selectAll().where { table.projectId eq projectId }.map(::deserialize)
         val completedCodes = all.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
         val completedIds = all.filter { it.status.isTerminalComplete() }.map { it.id.value }.toSet()
-        val readyIds = all.filter { card ->
+        val toReady = all.filter { card ->
             card.status == CardStatus.BLOCKED && card.dependsOn.all { it in completedCodes || it in completedIds }
         }.map { it.id }
-        if (readyIds.isEmpty()) return@query 0
+        val toBlocked = all.filter { card ->
+            card.status == CardStatus.READY && card.dependsOn.any { it !in completedCodes && it !in completedIds }
+        }.map { it.id }
         val now = Clock.System.now()
-        update({ table.id inList readyIds }) {
-            it[table.status] = CardStatus.READY
-            it[table.updatedAt] = now
+        var updated = 0
+        if (toReady.isNotEmpty()) {
+            updated += update({ table.id inList toReady }) {
+                it[table.status] = CardStatus.READY
+                it[table.updatedAt] = now
+            }
         }
+        if (toBlocked.isNotEmpty()) {
+            updated += update({ table.id inList toBlocked }) {
+                it[table.status] = CardStatus.BLOCKED
+                it[table.updatedAt] = now
+            }
+        }
+        updated
     }
 
-    private val completedStatuses = listOf(CardStatus.COMPLETED, CardStatus.DESIGN)
+    private val completedStatuses = listOf(CardStatus.COMPLETED)
 
     /** Pure Exposed DSL single-table aggregation for contributor leaderboard (no LATERAL/revision join). */
     suspend fun queryLeaderboardStats(projectId: ProjectId?): Pair<List<UserLeaderboardAggregate>, Int> = query {

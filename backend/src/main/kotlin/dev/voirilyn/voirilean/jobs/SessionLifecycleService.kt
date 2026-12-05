@@ -7,7 +7,6 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
-import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.coroutines.*
@@ -21,7 +20,6 @@ class SessionLifecycleService(
     private val users: Users,
     private val sessions: Sessions,
     private val jobs: Jobs,
-    private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
     private val workerRegistry: WorkerRegistry,
     private val cardSplitService: CardSplitService,
@@ -55,7 +53,7 @@ class SessionLifecycleService(
             val changedProject = SqlDatabase.tx {
                 projects.lockForUpdate(sess.projectId) ?: return@tx null
                 val fresh = sessions.findById(sess.id) ?: return@tx null
-                if (fresh.state !in setOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED)) return@tx null
+                if (fresh.state != SessionState.ACTIVE) return@tx null
                 if (fresh.expiresAt >= Clock.System.now()) return@tx null
                 if (jobs.listActiveBySession(fresh.id).isNotEmpty()) return@tx null
 
@@ -103,7 +101,6 @@ class SessionLifecycleService(
                 allByCode = projectCardsList.associateBy { it.code },
                 allById = projectCardsList.associateBy { it.id },
                 activeSessions = activeSessions,
-                requireReadyStatus = false,
             )
             if (!check.claimable) {
                 val status = if (check.blockKind == CardGraphValidator.ClaimBlockKind.CONFLICT) {
@@ -114,7 +111,6 @@ class SessionLifecycleService(
                 finishCall(status.subStatus(check.reason ?: "任务不可领取"))
             }
 
-            val headRev = sourceStore.currentRevision(projectId)
             val sid = SessionId.random()
             val expiresAt = Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds
             val sess = sessions.createSession(
@@ -122,7 +118,6 @@ class SessionLifecycleService(
                 projectId = projectId,
                 cardId = card.id,
                 userId = user.id,
-                baseRevisionId = headRev.id,
                 expiresAt = expiresAt,
             )
             cards.updateStatus(card.id, CardStatus.ACTIVE)
@@ -143,7 +138,6 @@ class SessionLifecycleService(
             userId = user.id,
             username = user.username,
             state = sess.state,
-            baseRevisionId = sess.baseRevisionId,
             runtimeEnvHash = project.runtimeEnvHash,
             leanToolchain = project.leanToolchain,
             ownedPaths = card.ownedPaths,
@@ -193,21 +187,19 @@ class SessionLifecycleService(
     }
 
     suspend fun getSessionStatus(user: AuthUser, sessionId: SessionId, limit: Int): SessionStatusView {
-        val initialSess = requireOwnedSession(sessionId, user, requireActive = false)
-        if (initialSess.state.isActive()) {
-            touchSession(sessionId)
-        }
-        // Fetch jobs BEFORE re-reading session so any terminal job transition committed atomically
-        // with a session state update (e.g. REVIEW -> VALIDATION_FAILED/COMPLETED) is reflected in sess.
+        // Fetch jobs BEFORE reading session so any terminal job transition committed atomically
+        // with a session state update (e.g. REVIEW -> ACTIVE/COMPLETED) is reflected in sess.
         val jobViews = jobService.listViewsForSession(sessionId, limit)
-        val sess = sessions.findById(sessionId) ?: initialSess
+        val sess = requireOwnedSession(sessionId, user, requireActive = false)
+        val effectiveExpiresAt = if (sess.state.isActive()) {
+            touchSession(sessionId).second
+        } else sess.expiresAt
         val card = cards.findById(sess.cardId)
         val owner = users.findById(sess.userId)
-        val latestMainline = sourceStore.currentRevision(sess.projectId).id
         val changed = if (sess.state.isActive()) {
             workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
         } else emptyList()
-        val remaining = if (sess.state.isActive()) (sess.expiresAt - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
+        val remaining = if (sess.state.isActive()) (effectiveExpiresAt - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
         val feedbacks = if (card != null) loadFeedbackViews(card.id) else emptyList()
 
         return SessionStatusView(
@@ -220,32 +212,17 @@ class SessionLifecycleService(
             userId = sess.userId,
             username = owner?.username ?: "user#${sess.userId}",
             state = sess.state,
-            baseRevisionId = sess.baseRevisionId,
-            latestMainlineRevisionId = latestMainline,
             ownedPaths = card?.ownedPaths ?: emptyList(),
             targetPath = card?.targetPath,
             notesPaths = card?.notesPaths ?: emptyList(),
             changedFiles = changed,
             feedbacks = feedbacks,
-            expiresAt = sess.expiresAt,
+            expiresAt = effectiveExpiresAt,
             remainingSeconds = remaining,
             failureReason = sess.failureReason,
             createdAt = sess.createdAt,
             finishedAt = sess.finishedAt,
             jobs = jobViews,
-        )
-    }
-
-    suspend fun heartbeat(user: AuthUser, sessionId: SessionId): HeartbeatResponse {
-        val sess = requireOwnedSession(sessionId, user, requireActive = true)
-        val (last, exp) = touchSession(sessionId)
-        val remaining = (exp - last).inWholeSeconds.coerceAtLeast(0)
-        return HeartbeatResponse(
-            sessionId = sess.id,
-            state = sess.state,
-            serverTime = last,
-            expiresAt = exp,
-            remainingSeconds = remaining,
         )
     }
 
@@ -383,46 +360,5 @@ class SessionLifecycleService(
             needsHumanReview = rollbackOutcome.needsHumanReview,
             finishedAt = updatedSession.finishedAt ?: Clock.System.now(),
         )
-    }
-
-    /**
-     * Lightweight virtual workspace refresh: updates `sessions.base_revision_id` to the latest mainline revision
-     * with zero disk copying and returns which mainline files changed outside this session's overlay.
-     */
-    suspend fun refresh(user: AuthUser, sessionId: SessionId): RefreshResponse {
-        val sess = requireOwnedSession(sessionId, user, requireActive = true)
-        return SqlDatabase.tx {
-            projects.lockForUpdate(sess.projectId)
-                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val fresh = sessions.findById(sessionId)
-                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!fresh.state.isEditable()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("正在验收中，不能刷新工作区"))
-            }
-            if (jobs.listActiveBySession(sessionId).isNotEmpty()) {
-                finishCall(HttpStatus.JobInFlight.subStatus("请等待当前作业完成后再刷新"))
-            }
-            touchSession(sessionId)
-            val oldBase = sourceStore.revisionManifest(fresh.baseRevisionId)
-            val headRev = sourceStore.currentRevision(fresh.projectId)
-            val newMainline = headRev.files
-            val overlayKeys = workspaceManager.pruneUnchangedOverlay(fresh, oldBase)
-
-            val updated = newMainline.entries
-                .filter { (path, entry) -> path !in overlayKeys && oldBase[path]?.sha256 != entry.sha256 }
-                .map { it.key }
-                .sorted()
-            val removed = (oldBase.keys - newMainline.keys)
-                .filter { it !in overlayKeys }
-                .sorted()
-
-            sessions.updateBaseRevision(sessionId, headRev.id)
-            RefreshResponse(
-                sessionId = sessionId,
-                baseRevisionId = headRev.id,
-                updatedFiles = updated,
-                removedFiles = removed,
-            )
-        }
     }
 }

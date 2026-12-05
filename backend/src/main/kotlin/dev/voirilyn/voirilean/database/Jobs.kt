@@ -24,7 +24,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val sessionId = sessionId("session_id").references(Sessions.SessionTable.id)
         val cardId = cardId("card_id").references(Cards.CardTable.id)
         val userId = userId("user_id").references(Users.UserTable.id)
-        val splitId = splitId("split_id").nullable()
         val kind = enumerationByName<JobKind>("kind", 24).index()
         val priority = integer("priority").default(10)
         val state = enumerationByName<JobState>("state", 24).default(JobState.QUEUED).index()
@@ -71,7 +70,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.sessionId,
         JobTable.cardId,
         JobTable.userId,
-        JobTable.splitId,
         JobTable.kind,
         JobTable.priority,
         JobTable.state,
@@ -102,7 +100,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         sessionId = row[JobTable.sessionId],
         cardId = row[JobTable.cardId],
         userId = row[JobTable.userId],
-        splitId = row[JobTable.splitId],
         kind = row[JobTable.kind],
         priority = row[JobTable.priority],
         state = row[JobTable.state],
@@ -133,7 +130,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         sessionId = row[JobTable.sessionId],
         cardId = row[JobTable.cardId],
         userId = row[JobTable.userId],
-        splitId = row[JobTable.splitId],
         kind = row[JobTable.kind],
         priority = row[JobTable.priority],
         state = row[JobTable.state],
@@ -167,7 +163,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         sessionId: SessionId,
         cardId: CardId,
         userId: UserId,
-        splitId: SplitId? = null,
         kind: JobKind,
         targetPaths: List<String> = emptyList(),
         targetMainlineRevisionSeq: Long? = null,
@@ -183,7 +178,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.sessionId] = sessionId
             it[table.cardId] = cardId
             it[table.userId] = userId
-            it[table.splitId] = splitId
             it[table.kind] = kind
             it[table.priority] = kind.defaultPriority()
             it[table.state] = JobState.QUEUED

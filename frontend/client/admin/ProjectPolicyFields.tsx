@@ -1,7 +1,7 @@
 import { VlCheckbox } from "../FormControls";
 import type { ProjectPolicyConfig } from "../schema";
 
-export type EditableProjectPolicy = Omit<ProjectPolicyConfig, "allowSorryPaths">;
+export type EditableProjectPolicy = ProjectPolicyConfig;
 
 export function ProjectPolicyFields({
   policy,

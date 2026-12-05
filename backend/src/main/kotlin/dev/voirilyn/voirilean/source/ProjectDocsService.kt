@@ -96,20 +96,19 @@ class ProjectDocsService(
     private suspend fun resolveMainlineBlob(
         projectId: ProjectId,
         rawPath: String,
-        includeVirtualTargets: Boolean,
     ): ResolvedBlob? {
         val norm = FileUtils.normalizeRelativePath(rawPath)
+        if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
+            val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
+            val card = cards.findByProjectAndCode(projectId, code)
+            if (card != null && !card.status.isVoided() && card.targetCode != null) {
+                val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
+                return ResolvedBlob(norm, FileUtils.sha256Hex(bytes), bytes.size.toLong()) { bytes }
+            }
+        }
         val entry = sourceStore.currentManifest(projectId)[norm]
         if (entry != null) {
             return ResolvedBlob(norm, entry.sha256, entry.size) { sourceStore.readObjectBytes(entry.sha256) }
-        }
-        if (includeVirtualTargets && norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
-            val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
-            val targetCode = cards.findByProjectAndCode(projectId, code)?.targetCode
-            if (targetCode != null) {
-                val bytes = targetCode.toByteArray(Charsets.UTF_8)
-                return ResolvedBlob(norm, FileUtils.sha256Hex(bytes), bytes.size.toLong()) { bytes }
-            }
         }
         return null
     }
@@ -120,7 +119,7 @@ class ProjectDocsService(
         startLine: Int? = null,
         endLine: Int? = null,
     ): ProjectDocReadResponse {
-        val resolved = resolveMainlineBlob(projectId, rawPath, includeVirtualTargets = false)
+        val resolved = resolveMainlineBlob(projectId, rawPath)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
         val norm = resolved.path
         val binaryHint = "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
@@ -148,9 +147,8 @@ class ProjectDocsService(
     suspend fun readProjectFileRaw(
         projectId: ProjectId,
         rawPath: String,
-        includeVirtualTargets: Boolean = true,
     ): Pair<String, ByteArray> {
-        val resolved = resolveMainlineBlob(projectId, rawPath, includeVirtualTargets)
+        val resolved = resolveMainlineBlob(projectId, rawPath)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
         if (resolved.size > fileConfig.maxDocUploadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))
@@ -164,7 +162,7 @@ class ProjectDocsService(
         line: Int?,
         ifNoneMatch: String? = null,
     ): Pair<String, ProjectDocument?>? {
-        val resolved = resolveMainlineBlob(project.id, path, includeVirtualTargets = true) ?: return null
+        val resolved = resolveMainlineBlob(project.id, path) ?: return null
         val etag = "\"${resolved.sha256}\""
         if (ifNoneMatch == etag) return etag to null
         if (resolved.size > fileConfig.maxReadBytes) {

@@ -4,7 +4,7 @@ import { VlSelect } from "../FormControls";
 import { Modal } from "../Modal";
 import type { ProjectSummary } from "../schema";
 
-type CreateCardKind = "SPEC" | "PROOF" | "MATH" | "DESIGN" | "MAINTENANCE";
+type CreateCardKind = "SPEC" | "PROOF";
 
 export function CreateCardModal({
   open,
@@ -78,9 +78,6 @@ export function CreateCardModal({
               options={[
                 { value: "PROOF", label: "PROOF" },
                 { value: "SPEC", label: "SPEC (公共定义)" },
-                { value: "MATH", label: "MATH" },
-                { value: "DESIGN", label: "DESIGN" },
-                { value: "MAINTENANCE", label: "MAINTENANCE" },
               ]}
               onChange={v => {
                 const nextKind = v as CreateCardKind;

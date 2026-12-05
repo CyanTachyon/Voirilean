@@ -8,7 +8,7 @@ description: 持有标准卡、GENESIS 或 TERMINAL 且具备 canSplitCard 时�
 **主动把复杂大卡拆为 2–8 张清晰可并发的小引理卡并通过 `SPLIT_TYPECHECK`，本身就是高质量任务完成！** 遇到 `TERMINAL`、多引理或跨子模块证明时优先拆卡，不要硬扛巨型单文件。
 
 ## 1. 拆卡前检查
-1. `vl.sh doctor` 确认 `canSplitCard: true`（`GENESIS` 只能拆 `SPEC`；`SPEC` 可拆 `SPEC`/`PROOF`/`MATH`；普通卡只能拆非 `SPEC`）。
+1. `vl.sh doctor` 确认 `canSplitCard: true`（`GENESIS` 只能拆 `SPEC`；`SPEC` 可拆 `SPEC`/`PROOF`；普通卡只能拆 `PROOF`）。
 2. 查看 `vl.sh card` / `vl.sh status` 的 `feedbacks`，避开历史回滚或无效命题踩过的坑。
 3. 用 `vl.sh ls --session <SID> src --recursive` 复用主线已有 `Specs/` 与已完成兄弟卡的 `Impl/` 模块。
 

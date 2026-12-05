@@ -20,7 +20,7 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         val parentCardId = cardId("parent_card_id").references(Cards.CardTable.id).index()
         val childCardIds = jsonb("child_card_ids", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val parentPrevDependsOn = jsonb("parent_prev_depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val status = enumerationByName<SplitStatus>("status", 24).default(SplitStatus.PENDING_TYPECHECK)
+        val status = enumerationByName<SplitStatus>("status", 24).default(SplitStatus.APPLIED)
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
     }
@@ -41,7 +41,7 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         parentCardId: CardId,
         childCardIds: List<String>,
         parentPrevDependsOn: List<String>,
-        status: SplitStatus = SplitStatus.PENDING_TYPECHECK,
+        status: SplitStatus = SplitStatus.APPLIED,
     ): CardSplitRecord = query {
         val now = Clock.System.now()
         insert {
@@ -64,19 +64,6 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         selectAll().where { table.projectId eq projectId }
             .orderBy(table.createdAt to SortOrder.DESC)
             .map(::deserialize)
-    }
-
-    suspend fun markApplied(id: SplitId): CardSplitRecord? = query {
-        update({ table.id eq id }) {
-            it[table.status] = SplitStatus.APPLIED
-        }
-        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
-    }
-
-    suspend fun markFailed(id: SplitId): Boolean = query {
-        update({ table.id eq id }) {
-            it[table.status] = SplitStatus.FAILED
-        } > 0
     }
 
     suspend fun markRolledBack(id: SplitId): Boolean = query {

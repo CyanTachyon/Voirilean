@@ -74,7 +74,7 @@ export function ProjectSettingsTab({
             <VlSelect
               ariaLabel="项目状态"
               value={status}
-              options={["INITIALIZING", "ACTIVE", "COMPLETED", "ARCHIVED"].map(v => ({ value: v, label: v }))}
+              options={["ACTIVE", "COMPLETED", "ARCHIVED"].map(v => ({ value: v, label: v }))}
               onChange={v => setStatus(v as ProjectSummary["status"])}
             />
           </label>

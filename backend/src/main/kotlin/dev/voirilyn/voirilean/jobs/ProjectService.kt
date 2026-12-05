@@ -213,23 +213,21 @@ class ProjectService(
         projectId: ProjectId,
         req: UpdateProjectConfigRequest,
     ): ProjectSummary {
-        val existing = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-        val nextConfig = existing.config.copy(
-            maxChildrenPerSplit = req.maxChildrenPerSplit ?: existing.config.maxChildrenPerSplit,
-            maxSplitDepth = req.maxSplitDepth ?: existing.config.maxSplitDepth,
-            invalidStatementThreshold = req.invalidStatementThreshold ?: existing.config.invalidStatementThreshold,
-            deduplicateInvalidBySameUser = req.deduplicateInvalidBySameUser ?: existing.config.deduplicateInvalidBySameUser,
-            requireTerminalApproval = req.requireTerminalApproval ?: existing.config.requireTerminalApproval,
-            autoRollbackGenesis = req.autoRollbackGenesis ?: existing.config.autoRollbackGenesis,
-            requireCardNotes = req.requireCardNotes ?: existing.config.requireCardNotes,
-            allowSorryPaths = req.allowSorryPaths ?: existing.config.allowSorryPaths,
-        )
-        var nextRuntimeEnvHash = existing.runtimeEnvHash
-        val nextToolchain = req.leanToolchain?.trim()?.takeIf { it.isNotBlank() } ?: existing.leanToolchain
-
-        SqlDatabase.tx {
-            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (nextToolchain != existing.leanToolchain) {
+        val toolchainChanged = SqlDatabase.tx {
+            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val nextConfig = locked.config.copy(
+                maxChildrenPerSplit = req.maxChildrenPerSplit ?: locked.config.maxChildrenPerSplit,
+                maxSplitDepth = req.maxSplitDepth ?: locked.config.maxSplitDepth,
+                invalidStatementThreshold = req.invalidStatementThreshold ?: locked.config.invalidStatementThreshold,
+                deduplicateInvalidBySameUser = req.deduplicateInvalidBySameUser ?: locked.config.deduplicateInvalidBySameUser,
+                requireTerminalApproval = req.requireTerminalApproval ?: locked.config.requireTerminalApproval,
+                autoRollbackGenesis = req.autoRollbackGenesis ?: locked.config.autoRollbackGenesis,
+                requireCardNotes = req.requireCardNotes ?: locked.config.requireCardNotes,
+            )
+            var nextRuntimeEnvHash = locked.runtimeEnvHash
+            val nextToolchain = req.leanToolchain?.trim()?.takeIf { it.isNotBlank() } ?: locked.leanToolchain
+            val changed = nextToolchain != locked.leanToolchain
+            if (changed) {
                 val oldSpec = sourceStore.buildRuntimeSourceSpec(projectId)
                 nextRuntimeEnvHash = sourceStore.computeRuntimeEnvHash(nextToolchain, oldSpec.lakefileToml, oldSpec.lakeManifestJson)
                 sourceStore.commitDirectFiles(
@@ -247,9 +245,10 @@ class ProjectService(
                 runtimeEnvHash = nextRuntimeEnvHash,
                 config = nextConfig,
             )
+            changed
         }
 
-        if (nextToolchain != existing.leanToolchain) {
+        if (toolchainChanged) {
             jobDispatcher.broadcastSpec(sourceStore.buildRuntimeSourceSpec(projectId))
         }
         snapshotService.notifyChanged(projectId)

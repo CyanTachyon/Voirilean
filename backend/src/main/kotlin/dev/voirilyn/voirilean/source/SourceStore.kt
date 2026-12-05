@@ -177,9 +177,6 @@ class SourceStore(
     suspend fun currentManifest(projectId: ProjectId): Map<String, FileEntry> =
         currentRevision(projectId).files
 
-    suspend fun revisionManifest(revisionId: RevisionId): Map<String, FileEntry> =
-        (revisions.findById(revisionId) ?: error("Revision not found: ${revisionId.value}")).files
-
     suspend fun buildRuntimeSourceSpec(projectId: ProjectId): RuntimeSourceSpec {
         val files = currentRevision(projectId).files
         val tc = files["lean-toolchain"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8).trim() }

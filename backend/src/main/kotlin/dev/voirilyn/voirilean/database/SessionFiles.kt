@@ -50,15 +50,12 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
         SessionFileRecord(sessionId, path, blobSha256, size)
     }
 
-    suspend fun deleteBySession(sessionId: SessionId): Int = query {
-        deleteWhere { table.sessionId eq sessionId }
+    suspend fun delete(sessionId: SessionId, path: String): Int = query {
+        deleteWhere { (table.sessionId eq sessionId) and (table.path eq path) }
     }
 
-    suspend fun deletePaths(sessionId: SessionId, paths: Collection<String>): Int {
-        if (paths.isEmpty()) return 0
-        return query {
-            deleteWhere { (table.sessionId eq sessionId) and (table.path inList paths) }
-        }
+    suspend fun deleteBySession(sessionId: SessionId): Int = query {
+        deleteWhere { table.sessionId eq sessionId }
     }
 
     suspend fun listAllReferencedBlobs(): Set<String> = query {

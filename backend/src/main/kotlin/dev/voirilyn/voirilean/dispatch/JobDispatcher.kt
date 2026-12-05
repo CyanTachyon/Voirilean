@@ -56,7 +56,7 @@ class JobDispatcher(
 
     suspend fun collectActiveRuntimeSpecs(): List<RuntimeSourceSpec> =
         projects.listAll()
-            .filter { it.status == ProjectStatus.ACTIVE || it.status == ProjectStatus.INITIALIZING }
+            .filter { it.status == ProjectStatus.ACTIVE }
             .distinctBy { it.runtimeEnvHash }
             .mapNotNull { p ->
                 if (p.headRevisionId == null) null
@@ -172,8 +172,8 @@ class JobDispatcher(
                         terminalState = JobState.RESOURCE_FAILED,
                         exitCode = 125,
                         reason = reason,
-                        revertSessionState = SessionState.VALIDATION_FAILED,
-                        touchOnRevert = false,
+                        revertSessionState = SessionState.ACTIVE,
+                        touchOnRevert = true,
                     )
                 }
                 if (projectChanged) snapshotService.notifyChanged(job.projectId)
@@ -254,7 +254,7 @@ class JobDispatcher(
                 val stubSpecs = cardSplitService.stubPathsForJob(job).filter { it.startsWith("src/Specs/") }
                 (job.manifestFiles.keys.filter { it.startsWith("src/Impl/") } + stubSpecs).distinct()
             } else {
-                project.config.allowSorryPaths
+                emptyList()
             }
 
             val sent = workerRegistry.sendFrame(

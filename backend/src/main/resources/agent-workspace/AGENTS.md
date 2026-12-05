@@ -16,7 +16,7 @@
 2. **绑定本会话 ID（防并发覆盖）**：
    - 执行 `vl.sh start` 成功后，立刻记住返回的 `sessionId`，并在**后续所有会话命令**中显式传入 `--session <SESSION_ID>`（或在同一 shell 中 `export VOIRILEAN_SESSION=<SESSION_ID>`），避免与同工作区目录的其他并发 Agent 互相覆盖 `.voirilean/session.json`。
 3. **遇到大卡 / 复杂证明 / 复杂定义时主动拆卡（`split`），不要硬扛**：
-   - 领到 `TERMINAL`、大型 `PROOF`/`MATH`、或依赖大量前置定义的 `GENESIS` 卡片后，先阅读锁定目标与参考文献做规模评估。
+   - 领到 `TERMINAL`、大型 `PROOF`、或依赖大量前置定义的 `GENESIS` 卡片后，先阅读锁定目标与参考文献做规模评估。
    - 如果需要多个独立引理、跨子模块构造，或在单次证明中过长过难，且账号具备 `canSplitCard` 权限，**优先主动拆卡**（先读 `skills/card-splitting-dag/SKILL.md`；`GENESIS` 读 `skills/genesis-formalization/SKILL.md`），将大卡拆解为清晰的单汇点前置子卡 DAG，放回公共任务池供其他协作者/新会话并发认领。**成功拆卡是一等公民级别的任务完成，不是退而求其次！**
 4. **硬停止规则（任务结束即立刻汇报并停止）**：
    - 你本次任务的职责**严格限定于你领取的那一张卡**。一旦这张卡达到以下**任一终态**，**本次任务立即圆满结束，请立刻向用户汇报结果并停止执行**：
@@ -50,7 +50,7 @@
 - `src/Impl/<语义化路径>.lean`（可写所有区）：人类可读的数学实现模块；
 - `notes/<Code>.tex`（可写所有区）：每张卡的独立 LaTeX 数学笔记（`requireCardNotes=true` 时提交验收要求非空）；
 - `scratch/`（仅会话内草稿）：可自由读写实验，**绝不进入主线**；
-- `test/Test.lean` & `test/Test/AxiomAudit.lean`：中央自动生成并运行全项目公理审计。
+- `test/Test/AxiomAudit.lean`：中央自动生成并运行全项目公理审计。
 
 **证明红线**：
 - 正式交付与目标签名禁止出现 `sorry`、`admit`、`axiom`、`native_decide`、`implemented_by`、`unsafe` 或 `sorryAx`；
@@ -85,7 +85,6 @@ bash scripts/vl.sh ls --session <SID> src --recursive
 bash scripts/vl.sh read --session <SID> src/Targets/<CODE>.lean
 bash scripts/vl.sh write --session <SID> src/Impl/MyProof.lean --from /tmp/MyProof.lean
 bash scripts/vl.sh replace --session <SID> src/Impl/MyProof.lean --old "old" --new "new"
-bash scripts/vl.sh refresh --session <SID>   # 同步主线他人已集成文件
 
 # 5. 远程编译诊断与正式验收（SOURCE 同步即时返回；超时返回 124 时作业仍在后台运行，用 status / log --follow 查看）
 bash scripts/vl.sh check --session <SID> --kind SOURCE

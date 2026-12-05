@@ -316,10 +316,6 @@ def cmd_start(args):
     print_json(resp)
 
 
-def cmd_heartbeat(args):
-    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/heartbeat")))
-
-
 def cmd_status(args):
     sid = resolve_session_id(args.session)
     resp = api_request("GET", session_path(sid, "/status"), query={"limit": args.limit})
@@ -342,16 +338,6 @@ def cmd_split(args):
 
 def cmd_submit_terminal(args):
     submit_and_wait(args, "/submit_terminal", json.loads(Path(args.file).read_text(encoding="utf-8")), job_key="typecheckJobId")
-
-
-def cmd_refresh(args):
-    sid = resolve_session_id(args.session)
-    resp = api_request("POST", session_path(sid, "/refresh"))
-    cur = load_session_data()
-    if cur.get("sessionId") == sid and isinstance(resp.get("data"), dict):
-        cur["baseRevisionId"] = resp["data"].get("baseRevisionId")
-        save_session(cur)
-    print_json(resp)
 
 
 def cmd_check(args):
@@ -468,14 +454,12 @@ def build_parser():
     p.add_argument("card_id")
     p.set_defaults(func=cmd_start)
 
-    sub.add_parser("heartbeat", parents=[session_p], help="Refresh session heartbeat").set_defaults(func=cmd_heartbeat)
-
     p = sub.add_parser("status", parents=[session_p], help="Get session status")
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("giveup", parents=[session_p], help="Give up current session with structured reason")
-    p.add_argument("--reason-type", choices=["TOO_HARD", "NEED_SPLIT", "INVALID_STATEMENT", "OTHER"], default="OTHER")
+    p.add_argument("--reason-type", choices=["TOO_HARD", "INVALID_STATEMENT", "OTHER"], default="OTHER")
     p.add_argument("--reason")
     p.add_argument("--evidence")
     p.set_defaults(func=cmd_giveup)
@@ -487,8 +471,6 @@ def build_parser():
     p = sub.add_parser("submit-terminal", parents=[session_p, wait_p], help="Complete GENESIS by submitting TERMINAL target")
     p.add_argument("--file", required=True)
     p.set_defaults(func=cmd_submit_terminal)
-
-    sub.add_parser("refresh", parents=[session_p], help="Refresh unowned files from mainline").set_defaults(func=cmd_refresh)
 
     p = sub.add_parser("check", parents=[session_p, wait_p], help="Run diagnostic check")
     p.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
