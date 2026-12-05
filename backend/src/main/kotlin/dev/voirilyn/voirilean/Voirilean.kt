@@ -26,10 +26,16 @@ import dev.voirilyn.voirilean.route.router
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.storage.StorageJanitor
 import dev.voirilyn.voirilean.utils.Power
-import dev.voirilyn.voirilean.worker.WorkerRuntime
+import dev.voirilyn.voirilean.worker.BlobCache
+import dev.voirilyn.voirilean.worker.WorkerWsClient
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.netty.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.koin.ktor.ext.inject
 import java.io.File
@@ -165,10 +171,16 @@ fun main(args: Array<String>) {
             return
         }
         val koinApp = startWorkerKoin()
-        val runtime = koinApp.koin.get<WorkerRuntime>()
-        Power.registerShutdownCallback { runtime.stop() }
+        val wsClient = koinApp.koin.get<WorkerWsClient>()
+        val blobCache = koinApp.koin.get<BlobCache>()
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        Power.registerShutdownCallback {
+            workerScope.cancel()
+            wsClient.close()
+        }
         Console.startConsoleCommandHandler()
-        runBlocking { runtime.run() }
+        blobCache.pruneIfNeeded()
+        runBlocking { workerScope.launch { wsClient.connectLoop(workerScope) }.join() }
         Power.shutdown(0, "Worker exited")
     }
 

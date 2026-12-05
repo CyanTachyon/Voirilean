@@ -7,7 +7,6 @@ import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.ProjectService
@@ -20,14 +19,13 @@ import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.server.auth.*
 import io.ktor.server.request.*
 import io.ktor.server.routing.*
-import io.ktor.websocket.close
+import io.ktor.websocket.CloseReason
 
 fun Route.workerRoutes() = authenticate("auth-jwt") {
     val workerNodes = getKoin().get<WorkerNodes>()
     val projects = getKoin().get<Projects>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
     val telemetryStore = getKoin().get<TelemetryStore>()
-    val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val users = getKoin().get<Users>()
     val sourceStore = getKoin().get<SourceStore>()
@@ -88,7 +86,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             enabled = rec.enabled,
             configuredSlots = rec.configuredSlots,
             hardwareMaxSlots = rec.hardwareMaxSlots,
-            busySlots = live?.busySlots?.size ?: 0,
+            busySlots = live?.busySlotsCount ?: 0,
             allowDiagnostic = rec.allowDiagnostic,
             allowAcceptance = rec.allowAcceptance,
             preferRemoteForDiagnostic = rec.preferRemoteForDiagnostic,
@@ -150,9 +148,9 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                     finishCall(HttpStatus.BadRequest.subStatus("项目尚未初始化主线，暂无法预热工具链"))
                 }
                 val spec = sourceStore.buildRuntimeSourceSpec(p.id)
-                runtimeProvisionManager.broadcastSpec(spec, forceNodeId = id)
+                jobDispatcher.broadcastSpec(spec, forceNodeId = id)
             } else {
-                runtimeProvisionManager.provisionMissingForNode(id)
+                jobDispatcher.provisionMissingForNode(id)
             }
             finishCall(HttpStatus.Accepted, mapOf("status" to "provision_requested"))
         }
@@ -206,8 +204,8 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.NotOwner)
             }
             workerRegistry.getLive(id)?.let { live ->
-                workerRegistry.unregister(id, live.session)
-                runCatching { live.session?.close() }
+                workerRegistry.unregister(id, live)
+                live.transport.close(CloseReason(CloseReason.Codes.NORMAL, "Worker deleted"))
             }
             jobDispatcher.handleWorkerDisconnected(id, "Worker deleted")
             val deleted = workerNodes.deleteById(id)

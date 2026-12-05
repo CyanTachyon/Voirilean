@@ -1,19 +1,20 @@
 package dev.voirilyn.voirilean.route
 
-import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataClass.WorkerNodeRecord
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
+import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.getKoin
+import io.ktor.http.*
 import io.ktor.server.plugins.origin
+import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import io.ktor.websocket.*
@@ -26,10 +27,38 @@ fun Route.workerWsRoutes() {
     val users = getKoin().get<Users>()
     val workerNodes = getKoin().get<WorkerNodes>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
-    val runtimeProvisionManager = getKoin().get<RuntimeProvisionManager>()
     val telemetryStore = getKoin().get<TelemetryStore>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
+    val sourceStore = getKoin().get<SourceStore>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
+
+    /** Authorized HTTP Blob Pull for remote workers (replaces WS binary chunk streaming). */
+    get("/api/worker/jobs/{jobId}/blobs/{sha256}") {
+        val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
+        val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
+        val jobId = call.parameters["jobId"]?.trim()
+        val sha = call.parameters["sha256"]?.trim()?.lowercase()
+        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || jobId.isNullOrBlank() || sha.isNullOrBlank()) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@get
+        }
+        val owner = users.findByWorkUuid(uuidHeader)
+        if (owner == null || owner.disabled) {
+            call.respond(HttpStatusCode.Unauthorized)
+            return@get
+        }
+        val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeNameHeader)
+        if (live == null || !jobDispatcher.isBlobAllowedForWorker(jobId, live.record.id, sha)) {
+            call.respond(HttpStatusCode.Forbidden)
+            return@get
+        }
+        val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrNull()
+        if (bytes == null) {
+            call.respond(HttpStatusCode.NotFound)
+            return@get
+        }
+        call.respondBytes(bytes, ContentType.Application.OctetStream)
+    }
 
     webSocket("/ws/worker") {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
@@ -59,20 +88,11 @@ fun Route.workerWsRoutes() {
 
         val remoteIp = call.request.origin.remoteHost
         var record: WorkerNodeRecord = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
-
-        workerRegistry.register(
-            record = record,
-            session = this,
-            readyEnvs = hello.readyEnvs,
-            preparingEnvs = hello.preparingEnvs,
-            failedEnvs = hello.failedEnvs,
-            envVersions = hello.envVersions,
-            runningJobs = hello.runningJobs,
-        )
+        val live = workerRegistry.register(record, this, hello.runtimeSnapshot(), hello.runningJobs)
         snapshotService.notifyWorkersChanged()
         jobDispatcher.wake()
 
-        val requiredSpecs = runtimeProvisionManager.collectActiveRuntimeSpecs()
+        val requiredSpecs = jobDispatcher.collectActiveRuntimeSpecs()
         workerRegistry.sendFrame(
             record.id,
             WorkerFrame.CentralWelcome(
@@ -110,16 +130,14 @@ fun Route.workerWsRoutes() {
                             record = workerNodes.findById(record.id) ?: record
                             jobDispatcher.onWorkerFrame(record, msg)
                         }
-                        else -> {
-                            jobDispatcher.onWorkerFrame(record, msg)
-                        }
+                        else -> jobDispatcher.onWorkerFrame(record, msg)
                     }
                 }.onFailure { err ->
                     logger.warning("Error handling frame ${msg.javaClass.simpleName} from ${record.nodeName}: ${err.message}", err)
                 }
             }
         } finally {
-            workerRegistry.unregister(record.id, this)
+            workerRegistry.unregister(record.id, live)
             snapshotService.notifyWorkersChanged()
             if (workerRegistry.getLive(record.id) == null) {
                 runCatching {

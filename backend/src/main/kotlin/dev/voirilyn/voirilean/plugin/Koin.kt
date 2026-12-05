@@ -9,7 +9,6 @@ import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dispatch.CentralLocalExecutor
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.CardService
@@ -29,7 +28,6 @@ import dev.voirilyn.voirilean.worker.LeanExecutor
 import dev.voirilyn.voirilean.worker.SystemSampler
 import dev.voirilyn.voirilean.worker.ToolchainManager
 import dev.voirilyn.voirilean.worker.WorkerEngine
-import dev.voirilyn.voirilean.worker.WorkerRuntime
 import dev.voirilyn.voirilean.worker.WorkerWsClient
 import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
 import io.ktor.server.application.*
@@ -47,7 +45,6 @@ fun Application.installCentralKoin() = install(Koin) {
         single { JobLogStore() }
         single { WorkspaceManager(get(), get()) }
         single { WorkerRegistry() }
-        single { RuntimeProvisionManager(get(), get(), get(), get(), get()) }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
         single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get()) }
@@ -60,7 +57,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }
         single { CgroupGuard() }
@@ -68,7 +65,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { ToolchainManager() }
         single { LeanExecutor(get(), get(), get()) }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
-        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
         single { StorageJanitor(get(), get(), get(), get(), get()) }
     })
@@ -83,7 +80,6 @@ fun startWorkerKoin() = startKoin {
         single { ToolchainManager() }
         single { LeanExecutor(get(), get(), get()) }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
-        single { WorkerWsClient(get(), get(), get(), get(), get()) }
-        single { WorkerRuntime(get(), get()) }
+        single { WorkerWsClient(get(), get(), get(), get()) }
     })
 }

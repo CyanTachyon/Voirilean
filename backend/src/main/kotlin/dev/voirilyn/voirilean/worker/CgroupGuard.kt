@@ -36,16 +36,8 @@ class CgroupGuard {
         val os = System.getProperty("os.name")?.lowercase().orEmpty()
         if (!os.contains("linux")) return@lazy false
         runCatching {
-            val proc = ProcessBuilder("systemd-run", "--user", "--wait", "--quiet", "true")
-                .redirectErrorStream(true)
-                .start()
-            val finished = proc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                false
-            } else {
-                proc.exitValue() == 0
-            }
+            val res = ProcessRunner.runQuick(listOf("systemd-run", "--user", "--wait", "--quiet", "true"), timeoutSeconds = 3)
+            !res.timedOut && res.exitCode == 0
         }.getOrDefault(false)
     }
 

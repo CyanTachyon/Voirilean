@@ -8,16 +8,17 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
- * Transport abstraction between [WorkerEngine] and Central (either remote WebSocket
+ * Transport abstraction between [WorkerEngine] and Central (either remote WebSocket + HTTP blob pull
  * in [WorkerWsClient] or in-process dispatch in `CentralLocalExecutor`).
  */
 interface WorkerTransport {
     suspend fun send(frame: WorkerFrame): Boolean
+    suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? = null
 }
 
 /**
- * Shared slot management, runtime preparation, job cancellation, and Lean execution engine
- * used by both standalone Worker nodes and the built-in Central executor.
+ * Shared slot management, runtime preparation, job cancellation, HTTP blob sync, and Lean execution
+ * engine used by both standalone Worker nodes and the built-in Central executor.
  */
 class WorkerEngine(
     private val blobCache: BlobCache,
@@ -38,7 +39,6 @@ class WorkerEngine(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val jobSlots = ConcurrentHashMap<String, Int>()
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
-    private val awaitingBlobs = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val pendingResults = ConcurrentLinkedQueue<WorkerFrame.WorkerJobResult>()
 
     fun initConfig(slots: Int, enabled: Boolean, allowDiagnostic: Boolean, allowAcceptance: Boolean) {
@@ -54,34 +54,23 @@ class WorkerEngine(
         }
 
     fun buildHeartbeat(metrics: WorkerFrame.TelemetryMetrics = systemSampler.sampleMetrics()): WorkerFrame.WorkerHeartbeat {
-        val busy = busySlots.toList().sorted()
+        val env = toolchainManager.runtimeSnapshot()
         return WorkerFrame.WorkerHeartbeat(
             ts = Clock.System.now(),
             metrics = metrics,
-            busySlots = busy,
+            busySlots = busySlots.toList().sorted(),
             runningJobIds = activeJobs.keys.toList(),
-            readyEnvs = toolchainManager.listReadyEnvs(),
-            preparingEnvs = toolchainManager.listPreparingEnvs(),
-            failedEnvs = toolchainManager.listFailedEnvs(),
-            envVersions = toolchainManager.envVersions(),
+            readyEnvs = env.readyEnvs,
+            preparingEnvs = env.preparingEnvs,
+            failedEnvs = env.failedEnvs,
+            envVersions = env.envVersions,
         )
     }
 
     suspend fun flushPendingResults(transport: WorkerTransport) {
         while (true) {
             val queued = pendingResults.peek() ?: break
-            if (transport.send(queued)) {
-                pendingResults.poll()
-            } else {
-                break
-            }
-        }
-    }
-
-    fun onTransportDisconnected() {
-        for ((jid, def) in awaitingBlobs.entries.toList()) {
-            awaitingBlobs.remove(jid, def)
-            def.cancel(CancellationException("Worker transport disconnected while awaiting blobs"))
+            if (transport.send(queued)) pendingResults.poll() else break
         }
     }
 
@@ -111,17 +100,10 @@ class WorkerEngine(
                 logger.info("Updated worker config from central: slots=$configuredSlots, enabled=$enabled, diag=$allowDiagnostic, accept=$allowAcceptance")
                 onConfigUpdated?.invoke(prevEnabled, frame)
             }
-            is WorkerFrame.CentralJobAssign -> {
-                handleJobAssign(scope, transport, frame)
-            }
-            is WorkerFrame.CentralBlobsComplete -> {
-                awaitingBlobs.remove(frame.jobId)?.complete(Unit)
-            }
+            is WorkerFrame.CentralJobAssign -> handleJobAssign(scope, transport, frame)
             is WorkerFrame.CentralJobCancel -> {
-                val hadJob = activeJobs.containsKey(frame.jobId) || awaitingBlobs.containsKey(frame.jobId)
-                if (hadJob) {
+                if (activeJobs.containsKey(frame.jobId)) {
                     cancelledJobs.add(frame.jobId)
-                    awaitingBlobs.remove(frame.jobId)?.cancel()
                 } else {
                     transport.send(WorkerFrame.WorkerCancelAck(Clock.System.now(), frame.jobId))
                 }
@@ -147,13 +129,7 @@ class WorkerEngine(
                 )
             }
             if (res.isSuccess) {
-                transport.send(
-                    WorkerFrame.WorkerRuntimeReady(
-                        ts = Clock.System.now(),
-                        runtimeEnvHash = spec.runtimeEnvHash,
-                        leanToolchain = spec.leanToolchain,
-                    )
-                )
+                transport.send(WorkerFrame.WorkerRuntimeReady(Clock.System.now(), spec.runtimeEnvHash, spec.leanToolchain))
             } else {
                 transport.send(
                     WorkerFrame.WorkerRuntimeFailed(
@@ -190,11 +166,8 @@ class WorkerEngine(
             return
         }
         val slot = synchronized(slotLock) {
-            if (busySlots.size >= configuredSlots) {
-                null
-            } else {
-                (0 until configuredSlots).firstOrNull { busySlots.add(it) }
-            }
+            if (busySlots.size >= configuredSlots) null
+            else (0 until configuredSlots).firstOrNull { busySlots.add(it) }
         }
         if (slot == null) {
             sendReject(transport, assign.jobId, "All slots are busy")
@@ -203,11 +176,7 @@ class WorkerEngine(
 
         val hw = systemSampler.hardwareInfo()
         val budget = cgroupGuard.computeBudget(slot, configuredSlots, hw.memoryTotalBytes, hw.cpuCores, assign.maxSeconds)
-
         val missing = assign.manifest.values.map { it.sha256 }.distinct().filterNot { blobCache.hasBlob(it) }
-        val blobsDeferred = if (missing.isEmpty()) null else CompletableDeferred<Unit>().also {
-            awaitingBlobs[assign.jobId] = it
-        }
 
         val acceptedFrame = WorkerFrame.WorkerJobAccepted(
             ts = Clock.System.now(),
@@ -218,22 +187,29 @@ class WorkerEngine(
 
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
-                if (blobsDeferred != null) {
-                    withTimeout(120_000L) { blobsDeferred.await() }
+                if (missing.isNotEmpty()) {
+                    transport.send(
+                        WorkerFrame.WorkerJobProgress(
+                            ts = Clock.System.now(),
+                            jobId = assign.jobId,
+                            phase = JobPhase.SYNCING,
+                            logChunk = "[Voirilean] Fetching ${missing.size} missing blob(s) over HTTP...\n",
+                        )
+                    )
+                    for (sha in missing) {
+                        if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
+                        if (blobCache.hasBlob(sha)) continue
+                        val bytes = transport.fetchBlob(assign.jobId, sha)
+                            ?: error("Failed to fetch blob $sha for job ${assign.jobId}")
+                        blobCache.putVerified(sha, bytes)
+                    }
                 }
                 val outcome = leanExecutor.execute(
                     assign = assign,
                     budget = budget,
                     cgroupGuard = cgroupGuard,
                     onPhaseAndLog = { phase, chunk ->
-                        transport.send(
-                            WorkerFrame.WorkerJobProgress(
-                                ts = Clock.System.now(),
-                                jobId = assign.jobId,
-                                phase = phase,
-                                logChunk = chunk,
-                            )
-                        )
+                        transport.send(WorkerFrame.WorkerJobProgress(Clock.System.now(), assign.jobId, phase, chunk))
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                 )
@@ -255,14 +231,10 @@ class WorkerEngine(
                         buildMs = outcome.buildMs,
                         auditMs = outcome.auditMs,
                     )
-                    if (!transport.send(resultFrame)) {
-                        pendingResults.offer(resultFrame)
-                    }
+                    if (!transport.send(resultFrame)) pendingResults.offer(resultFrame)
                 }
             } catch (e: CancellationException) {
-                if (!cancelledJobs.contains(assign.jobId)) {
-                    throw e
-                }
+                if (!cancelledJobs.contains(assign.jobId)) throw e
             } catch (t: Throwable) {
                 logger.warning("Worker job ${assign.jobId} execution error: ${t.message}", t)
                 val errFrame = WorkerFrame.WorkerJobResult(
@@ -279,12 +251,9 @@ class WorkerEngine(
                     durationMs = 0L,
                     reason = t.message,
                 )
-                if (!transport.send(errFrame)) {
-                    pendingResults.offer(errFrame)
-                }
+                if (!transport.send(errFrame)) pendingResults.offer(errFrame)
             } finally {
                 val wasCancelled = cancelledJobs.remove(assign.jobId)
-                awaitingBlobs.remove(assign.jobId)
                 activeJobs.remove(assign.jobId)
                 jobSlots.remove(assign.jobId)
                 synchronized(slotLock) { busySlots.remove(slot) }
@@ -304,7 +273,6 @@ class WorkerEngine(
             job.cancel()
             activeJobs.remove(assign.jobId, job)
             jobSlots.remove(assign.jobId)
-            awaitingBlobs.remove(assign.jobId)
             cancelledJobs.remove(assign.jobId)
             synchronized(slotLock) { busySlots.remove(slot) }
             return

@@ -5,7 +5,7 @@ import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
-import dev.voirilyn.voirilean.dispatch.RuntimeProvisionManager
+import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
@@ -25,7 +25,7 @@ class ProjectService(
     private val sessions: Sessions,
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
-    private val runtimeProvisionManager: RuntimeProvisionManager,
+    private val jobDispatcher: JobDispatcher,
     private val snapshotService: PanelSnapshotService,
 ) {
     /**
@@ -208,7 +208,7 @@ class ProjectService(
         }
 
         val spec = sourceStore.buildRuntimeSourceSpec(pid)
-        runtimeProvisionManager.broadcastSpec(spec)
+        jobDispatcher.broadcastSpec(spec)
         snapshotService.notifyChanged(pid)
         return getProjectSummary(pid)
             ?: finishCall(HttpStatus.InternalServerError.subStatus("项目创建后读取摘要失败"))
@@ -258,7 +258,7 @@ class ProjectService(
         }
 
         if (nextToolchain != existing.leanToolchain) {
-            runtimeProvisionManager.broadcastSpec(sourceStore.buildRuntimeSourceSpec(projectId))
+            jobDispatcher.broadcastSpec(sourceStore.buildRuntimeSourceSpec(projectId))
         }
         snapshotService.notifyChanged(projectId)
         return getProjectSummary(projectId)

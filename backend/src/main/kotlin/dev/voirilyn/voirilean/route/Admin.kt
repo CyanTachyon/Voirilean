@@ -39,7 +39,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
     route("api/admin") {
         install(createRouteScopedPlugin("RequireAdmin") {
-            onCall { call ->
+            on(AuthenticationChecked) { call ->
                 call.requireAdmin()
             }
         })

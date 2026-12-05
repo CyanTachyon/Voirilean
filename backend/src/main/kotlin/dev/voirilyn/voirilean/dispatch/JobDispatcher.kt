@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.dispatch
 
 import dev.voirilyn.voirilean.config.jobConfig
+import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
@@ -9,7 +10,6 @@ import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.storage.JobLogStore
-import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.datetime.Clock
@@ -20,9 +20,8 @@ import kotlin.time.Duration.Companion.seconds
 class JobDispatcher(
     private val projects: Projects,
     private val jobs: Jobs,
-    private val sessions: Sessions,
+    private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
-    private val runtimeProvisionManager: RuntimeProvisionManager,
     private val sourceStore: SourceStore,
     private val jobLogStore: JobLogStore,
     private val jobService: JobService,
@@ -31,21 +30,99 @@ class JobDispatcher(
 ) {
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
 
-    private data class PendingDispatch(
+    private data class PendingAck(
         val jobId: String,
         val nodeId: WorkerNodeId,
-        val manifestFiles: Map<String, FileEntry>,
         val dispatchedAt: Instant = Clock.System.now(),
     )
 
-    private val pendingByJob = ConcurrentHashMap<String, PendingDispatch>()
+    private val pendingAckByJob = ConcurrentHashMap<String, PendingAck>()
+    private val activeJobBlobs = ConcurrentHashMap<String, Pair<WorkerNodeId, Set<String>>>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var loopJob: Job? = null
-    private var dispatcherScope: CoroutineScope? = null
 
     fun wake() {
         wakeSignal.trySend(Unit)
     }
+
+    /** Authorizes HTTP Blob Pull (`GET /api/worker/jobs/{jobId}/blobs/{sha256}`) strictly to the assigned worker and manifest hashes. */
+    fun isBlobAllowedForWorker(jobId: String, nodeId: WorkerNodeId, sha256: String): Boolean {
+        val (owner, shas) = activeJobBlobs[jobId] ?: return false
+        return owner == nodeId && sha256.lowercase() in shas
+    }
+
+    // --- Runtime provisioning (formerly RuntimeProvisionManager) ---
+
+    suspend fun collectActiveRuntimeSpecs(): List<RuntimeSourceSpec> =
+        projects.listAll()
+            .filter { it.status == ProjectStatus.ACTIVE || it.status == ProjectStatus.INITIALIZING }
+            .distinctBy { it.runtimeEnvHash }
+            .mapNotNull { p ->
+                if (!sourceStore.hasProjectMainline(p.id)) null
+                else runCatching { sourceStore.buildRuntimeSourceSpec(p.id) }.getOrNull()
+            }
+
+    suspend fun provisionMissingForNode(nodeId: WorkerNodeId) {
+        if (!runtimeConfig.autoProvision) return
+        val live = workerRegistry.getLive(nodeId) ?: return
+        if (!live.enabled) return
+        for (spec in collectActiveRuntimeSpecs()) {
+            if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
+            if (live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
+            val diskFree = live.lastMetrics?.diskFreeBytes
+            if (diskFree != null && diskFree < runtimeConfig.minFreeDiskBytesForProvision) {
+                logger.warning("Skipping auto-provision on ${live.record.nodeName}: low disk ($diskFree bytes)")
+                continue
+            }
+            logger.info("Dispatching CentralPrepareRuntime to ${live.record.nodeName} for env=${spec.runtimeEnvHash.take(12)} (${spec.leanToolchain})")
+            workerRegistry.markRuntimePreparing(nodeId, spec.runtimeEnvHash, spec.leanToolchain)
+            if (!workerRegistry.sendFrame(nodeId, WorkerFrame.CentralPrepareRuntime(Clock.System.now(), spec))) {
+                live.preparingEnvs.remove(spec.runtimeEnvHash)
+            }
+        }
+    }
+
+    suspend fun broadcastSpec(spec: RuntimeSourceSpec, forceNodeId: WorkerNodeId? = null) {
+        val targets = if (forceNodeId != null) {
+            listOfNotNull(workerRegistry.getLive(forceNodeId))
+        } else {
+            workerRegistry.listLive().filter { it.enabled }
+        }
+        for (live in targets) {
+            if (spec.runtimeEnvHash in live.readyEnvs) continue
+            workerRegistry.sendFrame(live.record.id, WorkerFrame.CentralPrepareRuntime(Clock.System.now(), spec))
+        }
+    }
+
+    private suspend fun handleWorkerRuntimeFrame(node: WorkerNodeRecord, frame: WorkerFrame) {
+        when (frame) {
+            is WorkerFrame.WorkerRuntimeProgress -> {
+                workerRegistry.markRuntimePreparing(node.id, frame.runtimeEnvHash, frame.leanToolchain)
+                logger.info("[${node.nodeName}] runtime ${frame.runtimeEnvHash.take(12)} (${frame.stage}): ${frame.message}")
+            }
+            is WorkerFrame.WorkerRuntimeReady -> {
+                workerRegistry.markRuntimeReady(node.id, frame.runtimeEnvHash, frame.leanToolchain)
+                persistLiveRuntime(node.id)
+                snapshotService.notifyWorkersChanged()
+                logger.info("[${node.nodeName}] runtime READY: ${frame.runtimeEnvHash.take(12)} (${frame.leanToolchain})")
+                wake()
+            }
+            is WorkerFrame.WorkerRuntimeFailed -> {
+                workerRegistry.markRuntimeFailed(node.id, frame.runtimeEnvHash, frame.leanToolchain, frame.reason)
+                persistLiveRuntime(node.id)
+                snapshotService.notifyWorkersChanged()
+                logger.warning("[${node.nodeName}] runtime FAILED (${frame.runtimeEnvHash.take(12)}): ${frame.reason}")
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun persistLiveRuntime(nodeId: WorkerNodeId) {
+        val snap = workerRegistry.getLive(nodeId)?.runtimeSnapshot() ?: return
+        workerNodes.updateRuntimeReport(nodeId, snap.readyEnvs, snap.preparingEnvs, snap.failedEnvs, snap.envVersions)
+    }
+
+    // --- Job lifecycle & scheduling ---
 
     suspend fun recoverOrphanedJobsOnStartup() {
         var recovered = 0
@@ -59,7 +136,8 @@ class JobDispatcher(
     }
 
     suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
-        pendingByJob.entries.removeIf { (_, p) -> p.nodeId == nodeId }
+        pendingAckByJob.entries.removeIf { (_, p) -> p.nodeId == nodeId }
+        activeJobBlobs.entries.removeIf { (_, v) -> v.first == nodeId }
         var changed = false
         for (job in jobs.listInFlightByWorker(nodeId)) {
             changed = true
@@ -79,28 +157,22 @@ class JobDispatcher(
                 if (projectChanged) snapshotService.notifyChanged(job.projectId)
             }
         }
-        if (changed) {
-            snapshotService.notifyJobsChanged()
-        }
+        if (changed) snapshotService.notifyJobsChanged()
     }
 
     suspend fun cancelJobDispatch(nodeId: WorkerNodeId, jobId: String, reason: String) {
-        pendingByJob.remove(jobId)
+        pendingAckByJob.remove(jobId)
+        activeJobBlobs.remove(jobId)
         workerRegistry.markJobFinished(nodeId, jobId)
         workerRegistry.sendCancel(nodeId, jobId, reason)
     }
 
     fun start(scope: CoroutineScope) {
-        dispatcherScope = scope
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                runCatching { checkStaleWorkers() }.onFailure {
-                    logger.warning("Worker heartbeat check error", it)
-                }
-                runCatching { dispatchCycle() }.onFailure {
-                    logger.warning("Dispatch cycle error", it)
-                }
+                runCatching { checkStaleWorkers() }.onFailure { logger.warning("Worker heartbeat check error", it) }
+                runCatching { dispatchCycle() }.onFailure { logger.warning("Dispatch cycle error", it) }
                 withTimeoutOrNull(1500L) { wakeSignal.receive() }
             }
         }
@@ -134,14 +206,16 @@ class JobDispatcher(
                         project.runtimeEnvHash !in candidate.readyEnvs &&
                         provisionedNodesThisCycle.add(candidate.record.id)
                     ) {
-                        runtimeProvisionManager.provisionMissingForNode(candidate.record.id)
+                        provisionMissingForNode(candidate.record.id)
                     }
                 }
                 continue
             }
 
             if (!jobs.markDispatching(job.id, worker.record.id)) continue
-            pendingByJob[job.id.value] = PendingDispatch(job.id.value, worker.record.id, job.manifestFiles)
+            val allowedShas = job.manifestFiles.values.mapTo(hashSetOf()) { it.sha256.lowercase() }
+            activeJobBlobs[job.id.value] = worker.record.id to allowedShas
+            pendingAckByJob[job.id.value] = PendingAck(job.id.value, worker.record.id)
             workerRegistry.markJobDispatched(worker.record.id, job.id.value)
 
             val maxSec = when {
@@ -174,7 +248,8 @@ class JobDispatcher(
                 )
             )
             if (!sent) {
-                pendingByJob.remove(job.id.value)
+                pendingAckByJob.remove(job.id.value)
+                activeJobBlobs.remove(job.id.value)
                 workerRegistry.markJobFinished(worker.record.id, job.id.value)
                 jobs.requeue(job.id, "Failed to transmit job assignment over WebSocket")
             } else {
@@ -188,11 +263,10 @@ class JobDispatcher(
         runtimeEnvHash: String,
         forAcceptance: Boolean,
     ): WorkerRegistry.LiveWorker? {
-        val now = Clock.System.now()
-        val timeout = jobConfig.workerHeartbeatTimeoutSeconds.seconds
+        val nowSec = Clock.System.now().epochSeconds
         val eligible = liveWorkers.filter {
             it.enabled &&
-                (it.isBuiltinCentral || (now - it.lastHeartbeatAt <= timeout)) &&
+                WorkerRegistry.isOnline(it.record, it, nowSec) &&
                 it.hasReadyEnv(runtimeEnvHash) &&
                 it.freeSlotsCount > 0 &&
                 if (forAcceptance) it.allowAcceptance else it.allowDiagnostic
@@ -201,8 +275,7 @@ class JobDispatcher(
         if (!forAcceptance) {
             val central = eligible.firstOrNull { it.isBuiltinCentral }
             if (central != null && central.preferRemoteForDiagnostic) {
-                val remoteBest = eligible.filterNot { it.isBuiltinCentral }.maxByOrNull { it.freeSlotsCount }
-                if (remoteBest != null) return remoteBest
+                eligible.filterNot { it.isBuiltinCentral }.maxByOrNull { it.freeSlotsCount }?.let { return it }
             }
         }
         return eligible.maxByOrNull { it.freeSlotsCount }
@@ -210,20 +283,20 @@ class JobDispatcher(
 
     private suspend fun checkStaleWorkers() {
         val now = Clock.System.now()
-        val timeout = jobConfig.workerHeartbeatTimeoutSeconds.seconds
+        val nowSec = now.epochSeconds
         for (live in workerRegistry.listLive()) {
             if (live.isBuiltinCentral) continue
-            if (now - live.lastHeartbeatAt > timeout) {
+            if (!WorkerRegistry.isOnline(live.record, live, nowSec)) {
                 logger.warning("Worker ${live.record.nodeName} heartbeat timed out")
-                workerRegistry.unregister(live.record.id, live.session)
+                workerRegistry.unregister(live.record.id, live)
                 handleWorkerDisconnected(live.record.id, "Worker heartbeat timeout")
                 snapshotService.notifyWorkersChanged()
             }
         }
-        // Requeue any DISPATCHING job that was never acknowledged within 30s
         val ackTimeout = 30.seconds
-        for ((jid, pending) in pendingByJob.entries.toList()) {
-            if (now - pending.dispatchedAt > ackTimeout && pendingByJob.remove(jid, pending)) {
+        for ((jid, pending) in pendingAckByJob.entries.toList()) {
+            if (now - pending.dispatchedAt > ackTimeout && pendingAckByJob.remove(jid, pending)) {
+                activeJobBlobs.remove(jid)
                 workerRegistry.markJobFinished(pending.nodeId, jid)
                 val job = jobs.findById(JobId(jid))
                 if (job != null && job.state == JobState.DISPATCHING) {
@@ -238,111 +311,35 @@ class JobDispatcher(
         when (frame) {
             is WorkerFrame.WorkerRuntimeProgress,
             is WorkerFrame.WorkerRuntimeReady,
-            is WorkerFrame.WorkerRuntimeFailed -> {
-                runtimeProvisionManager.handleWorkerRuntimeFrame(node, frame)
-                if (frame is WorkerFrame.WorkerRuntimeReady) wake()
-            }
+            is WorkerFrame.WorkerRuntimeFailed -> handleWorkerRuntimeFrame(node, frame)
 
             is WorkerFrame.WorkerJobAccepted -> {
-                val pending = pendingByJob[frame.jobId]
+                val pending = pendingAckByJob[frame.jobId]
                 if (pending == null || pending.nodeId != node.id) {
                     logger.warning("Rejected job_accepted for job ${frame.jobId} from node ${node.nodeName} (${node.id})")
                     return
                 }
-                if (!pendingByJob.remove(frame.jobId, pending)) return
+                if (!pendingAckByJob.remove(frame.jobId, pending)) return
                 val marked = jobs.markRunning(JobId(frame.jobId), node.id, frame.slotIndex)
                 if (!marked) {
                     logger.warning("Job ${frame.jobId} is no longer dispatching on accept from ${node.nodeName}; cancelling")
+                    activeJobBlobs.remove(frame.jobId)
                     workerRegistry.markJobFinished(node.id, frame.jobId)
                     workerRegistry.sendCancel(node.id, frame.jobId, "Job no longer dispatching")
                     return
                 }
                 workerRegistry.markJobAccepted(node.id, frame.jobId, frame.slotIndex)
                 snapshotService.notifyJobsChanged()
-
-                val allowedShas = pending.manifestFiles.values.map { it.sha256 }.toSet()
-                val requested = frame.missingBlobs.distinct()
-                val sendBlobs: suspend () -> Unit = {
-                    val chunkSize = jobConfig.blobChunkBytes.coerceIn(4096, 4 * 1024 * 1024)
-                    var sentCount = 0
-                    var failReason: String? = null
-                    try {
-                        for (sha in requested) {
-                            if (sha !in allowedShas) {
-                                logger.warning("Blocked unauthorized blob request $sha for job ${frame.jobId} from ${node.nodeName}")
-                                continue
-                            }
-                            val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrElse { err ->
-                                failReason = "Missing blob $sha on central store: ${err.message}"
-                                break
-                            }
-                            val shaBytes = runCatching { FileUtils.fromHex(sha) }.getOrElse { err ->
-                                failReason = "Invalid blob sha256 $sha: ${err.message}"
-                                break
-                            }
-                            val total = bytes.size.toLong()
-                            var offset = 0
-                            if (total == 0L) {
-                                val bin = BlobBinaryCodec.encode(shaBytes, 0L, 0L, ByteArray(0), 0)
-                                if (!workerRegistry.sendBinary(node.id, bin)) {
-                                    failReason = "WebSocket binary send failed for blob $sha"
-                                    break
-                                }
-                            } else {
-                                while (offset < bytes.size) {
-                                    val len = minOf(chunkSize, bytes.size - offset)
-                                    val slice = bytes.copyOfRange(offset, offset + len)
-                                    val bin = BlobBinaryCodec.encode(shaBytes, total, offset.toLong(), slice, len)
-                                    if (!workerRegistry.sendBinary(node.id, bin)) {
-                                        failReason = "WebSocket binary send failed for blob $sha"
-                                        break
-                                    }
-                                    offset += len
-                                }
-                                if (failReason != null) break
-                            }
-                            sentCount++
-                        }
-                        if (failReason == null) {
-                            val sentComplete = workerRegistry.sendFrame(
-                                node.id,
-                                WorkerFrame.CentralBlobsComplete(
-                                    ts = Clock.System.now(),
-                                    jobId = frame.jobId,
-                                )
-                            )
-                            if (!sentComplete) {
-                                failReason = "Failed to send CentralBlobsComplete"
-                            }
-                        }
-                    } catch (t: Throwable) {
-                        failReason = "Blob transfer exception: ${t.message}"
-                    }
-                    val err = failReason
-                    if (err != null) {
-                        logger.warning("Blob transfer failed for job ${frame.jobId} to ${node.nodeName}: $err")
-                        workerRegistry.sendCancel(node.id, frame.jobId, err)
-                        workerRegistry.markJobFinished(node.id, frame.jobId)
-                        pendingByJob.remove(frame.jobId)
-                        jobs.requeue(JobId(frame.jobId), "Blob transfer failed: $err")
-                        snapshotService.notifyJobsChanged()
-                    }
-                }
-                val bgScope = dispatcherScope
-                if (requested.isNotEmpty() && bgScope != null) {
-                    bgScope.launch(Dispatchers.IO) { sendBlobs() }
-                } else {
-                    sendBlobs()
-                }
             }
 
             is WorkerFrame.WorkerJobRejected -> {
-                val pending = pendingByJob[frame.jobId]
+                val pending = pendingAckByJob[frame.jobId]
                 if (pending == null || pending.nodeId != node.id) {
                     logger.warning("Rejected job_rejected for job ${frame.jobId} from non-owner ${node.nodeName}")
                     return
                 }
-                if (!pendingByJob.remove(frame.jobId, pending)) return
+                if (!pendingAckByJob.remove(frame.jobId, pending)) return
+                activeJobBlobs.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 jobs.requeue(JobId(frame.jobId), frame.reason)
                 snapshotService.notifyJobsChanged()
@@ -354,15 +351,13 @@ class JobDispatcher(
                 val job = jobs.findSummaryById(JobId(frame.jobId)) ?: return
                 if (job.state.isTerminal() || job.workerNodeId != node.id) return
                 jobLogStore.appendLog(job.id, chunk)
-                val excerpt = jobLogStore.readLogTail(job.id)
-                jobs.updateProgress(job.id, frame.phase, excerpt)
+                jobs.updateProgress(job.id, frame.phase, jobLogStore.readLogTail(job.id))
             }
 
             is WorkerFrame.WorkerJobResult -> {
                 val job = jobs.findSummaryById(JobId(frame.jobId))
-                if (pendingByJob[frame.jobId]?.nodeId == node.id) {
-                    pendingByJob.remove(frame.jobId)
-                }
+                if (pendingAckByJob[frame.jobId]?.nodeId == node.id) pendingAckByJob.remove(frame.jobId)
+                if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 if (job == null || job.state.isTerminal() || job.workerNodeId != node.id) {
                     logger.warning("Rejected unauthorized/stale job result for ${frame.jobId} from ${node.nodeName}")
@@ -374,10 +369,11 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerCancelAck -> {
-                val ownsPending = pendingByJob[frame.jobId]?.nodeId == node.id
-                val ownsInFlight = workerRegistry.getLive(node.id)?.inFlightJobs?.contains(frame.jobId) == true
+                val ownsPending = pendingAckByJob[frame.jobId]?.nodeId == node.id
+                val ownsInFlight = workerRegistry.getLive(node.id)?.trackedJobs?.containsKey(frame.jobId) == true
                 if (!ownsPending && !ownsInFlight) return
-                if (ownsPending) pendingByJob.remove(frame.jobId)
+                if (ownsPending) pendingAckByJob.remove(frame.jobId)
+                if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 wake()
             }

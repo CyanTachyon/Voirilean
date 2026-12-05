@@ -8,7 +8,6 @@ import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 class LeanExecutor(
     private val blobCache: BlobCache,
@@ -177,67 +176,39 @@ class LeanExecutor(
                         "PATH" to effectivePath,
                     )
                     val (cmd, unitName) = cgroupGuard.wrapCommand(assign.jobId, budget, workDir, tmpDir, cmdEnv, rawCmd)
-                    val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
-                    pb.environment().putAll(cmdEnv)
-                    pb.environment().remove("ELAN_HOME")
-
-                    val proc = pb.start()
-                    var timedOut = false
-                    var cancelled = false
-                    try {
-                        coroutineScope {
-                            val readerJob = launch(Dispatchers.IO) {
-                                proc.inputStream.bufferedReader().use { br ->
-                                    val buf = StringBuilder()
-                                    var lastFlush = System.currentTimeMillis()
-                                    while (true) {
-                                        val line = br.readLine() ?: break
-                                        buf.append(line).append('\n')
-                                        if (phase == JobPhase.AXIOM_AUDIT && auditOutput.length < 1_048_576) {
-                                            auditOutput.append(line).append('\n')
-                                        }
-                                        logWriter.write(line)
-                                        logWriter.newLine()
-                                        val now = System.currentTimeMillis()
-                                        if (buf.length >= 2048 || now - lastFlush >= 1000) {
-                                            logWriter.flush()
-                                            val chunk = buf.toString()
-                                            buf.clear()
-                                            lastFlush = now
-                                            onPhaseAndLog(phase, chunk)
-                                        }
-                                    }
-                                    logWriter.flush()
-                                    if (buf.isNotEmpty()) {
-                                        onPhaseAndLog(phase, buf.toString())
-                                    }
-                                }
-                            }
-
-                            while (!proc.waitFor(500, TimeUnit.MILLISECONDS)) {
-                                if (isCancelled() || !isActive) {
-                                    cancelled = true
-                                    killProcessTree(proc, unitName)
-                                    readerJob.cancel()
-                                    break
-                                }
-                                if (System.currentTimeMillis() - startMs > budget.maxSeconds * 1000L) {
-                                    timedOut = true
-                                    killProcessTree(proc, unitName)
-                                    readerJob.cancel()
-                                    break
-                                }
-                            }
-                            if (!cancelled && !timedOut) {
-                                readerJob.join()
-                            }
+                    val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
+                    val buf = StringBuilder()
+                    var lastFlush = System.currentTimeMillis()
+                    val procResult = ProcessRunner.runStreaming(
+                        command = cmd,
+                        workDir = workDir,
+                        env = cmdEnv,
+                        removeEnv = listOf("ELAN_HOME"),
+                        timeoutMs = remainingMs,
+                        isCancelled = isCancelled,
+                        systemdUnit = unitName,
+                        tailLimitChars = 0,
+                    ) { line ->
+                        buf.append(line).append('\n')
+                        if (phase == JobPhase.AXIOM_AUDIT && auditOutput.length < 1_048_576) {
+                            auditOutput.append(line).append('\n')
                         }
-                    } finally {
-                        if (proc.isAlive || (unitName != null && (cancelled || timedOut))) {
-                            killProcessTree(proc, unitName)
+                        logWriter.write(line)
+                        logWriter.newLine()
+                        val now = System.currentTimeMillis()
+                        if (buf.length >= 2048 || now - lastFlush >= 1000) {
+                            logWriter.flush()
+                            val chunk = buf.toString()
+                            buf.clear()
+                            lastFlush = now
+                            onPhaseAndLog(phase, chunk)
                         }
                     }
-                    if (cancelled) {
+                    logWriter.flush()
+                    if (buf.isNotEmpty()) {
+                        onPhaseAndLog(phase, buf.toString())
+                    }
+                    if (procResult.cancelled) {
                         return ExecutionOutcome(
                             "CANCELLED", 143, false, 0, seeded, false, false,
                             System.currentTimeMillis() - startMs, "Cancelled",
@@ -246,7 +217,7 @@ class LeanExecutor(
                             auditMs = if (hasAudit) auditAccumMs else null,
                         )
                     }
-                    if (timedOut) {
+                    if (procResult.timedOut) {
                         return ExecutionOutcome(
                             "RESOURCE_FAILED", 124, false, 0, seeded, false, false,
                             System.currentTimeMillis() - startMs, "Job runtime limit exceeded",
@@ -267,7 +238,7 @@ class LeanExecutor(
                         }
                         else -> Unit
                     }
-                    lastExit = proc.exitValue()
+                    lastExit = procResult.exitCode
                     if (lastExit != 0) break
                 }
             }
@@ -342,27 +313,6 @@ class LeanExecutor(
             )
         } finally {
             runCatching { FileUtils.deleteRecursivelySafe(jobDir) }
-        }
-    }
-
-    private fun killProcessTree(proc: Process, unitName: String?) {
-        if (proc.isAlive) {
-            runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
-            runCatching { proc.destroyForcibly() }
-        }
-        if (unitName != null) {
-            runCatching {
-                ProcessBuilder("systemctl", "--user", "kill", "--signal=SIGKILL", unitName)
-                    .redirectErrorStream(true)
-                    .start()
-                    .waitFor(3, TimeUnit.SECONDS)
-            }
-            runCatching {
-                ProcessBuilder("systemctl", "--user", "stop", unitName)
-                    .redirectErrorStream(true)
-                    .start()
-                    .waitFor(5, TimeUnit.SECONDS)
-            }
         }
     }
 

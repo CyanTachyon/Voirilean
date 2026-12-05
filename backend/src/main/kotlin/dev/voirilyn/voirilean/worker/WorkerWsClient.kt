@@ -1,13 +1,14 @@
 package dev.voirilyn.voirilean.worker
 
 import dev.voirilyn.voirilean.config.workerConfig
-import dev.voirilyn.voirilean.dataClass.BlobBinaryCodec
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import dev.voirilyn.voirilean.utils.createWorkerHttpClient
 import io.ktor.client.plugins.websocket.*
 import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -15,7 +16,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 
 class WorkerWsClient(
-    private val blobCache: BlobCache,
     private val cgroupGuard: CgroupGuard,
     private val systemSampler: SystemSampler,
     private val toolchainManager: ToolchainManager,
@@ -31,8 +31,23 @@ class WorkerWsClient(
     @Volatile
     private var heartbeatIntervalSec: Long = workerConfig.heartbeatIntervalSeconds.coerceAtLeast(5)
 
+    private val httpBaseUrl: String
+        get() = "${if (workerConfig.useTls) "https" else "http"}://${workerConfig.centralHost}:${workerConfig.centralPort}"
+
     private val transport = object : WorkerTransport {
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
+
+        override suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? {
+            val url = "$httpBaseUrl/api/worker/jobs/$jobId/blobs/$sha256"
+            val resp = client.get(url) {
+                header("X-User-UUID", workerConfig.userUuid)
+                header("X-Node-Name", workerConfig.nodeName)
+            }
+            if (!resp.status.isSuccess()) {
+                error("HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
+            }
+            return resp.readRawBytes()
+        }
     }
 
     fun close() {
@@ -70,6 +85,7 @@ class WorkerWsClient(
         ) {
             currentSession = this
             val hw = systemSampler.hardwareInfo()
+            val env = toolchainManager.runtimeSnapshot()
 
             sendControlFrame(
                 WorkerFrame.WorkerHello(
@@ -77,10 +93,10 @@ class WorkerWsClient(
                     protocolVersion = 1,
                     nodeName = workerConfig.nodeName,
                     hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost"),
-                    readyEnvs = toolchainManager.listReadyEnvs(),
-                    preparingEnvs = toolchainManager.listPreparingEnvs(),
-                    failedEnvs = toolchainManager.listFailedEnvs(),
-                    envVersions = toolchainManager.envVersions(),
+                    readyEnvs = env.readyEnvs,
+                    preparingEnvs = env.preparingEnvs,
+                    failedEnvs = env.failedEnvs,
+                    envVersions = env.envVersions,
                     sandboxed = cgroupGuard.isSandboxedAvailable(),
                     hardware = WorkerFrame.HardwareProfile(
                         cpuCores = hw.cpuCores,
@@ -103,35 +119,22 @@ class WorkerWsClient(
 
             try {
                 for (frame in incoming) {
-                    when (frame) {
-                        is Frame.Text -> {
-                            runCatching {
-                                val msg = wsJson.decodeFromString(WorkerFrame.serializer(), frame.readText())
-                                engine.handleCentralFrame(
-                                    scope = scope,
-                                    transport = transport,
-                                    frame = msg,
-                                    onHeartbeatInterval = { sec -> heartbeatIntervalSec = sec.coerceIn(5L, 300L) },
-                                )
-                            }.onFailure { err ->
-                                logger.warning("Failed decoding/handling control frame from central: ${err.message}")
-                            }
-                        }
-                        is Frame.Binary -> {
-                            runCatching {
-                                val chunk = BlobBinaryCodec.decode(frame.data)
-                                blobCache.putChunk(chunk.sha256Bytes, chunk.totalSize, chunk.offset, chunk.payload)
-                            }.onFailure { err ->
-                                logger.warning("Failed decoding/storing binary blob chunk: ${err.message}")
-                            }
-                        }
-                        else -> Unit
+                    if (frame !is Frame.Text) continue
+                    runCatching {
+                        val msg = wsJson.decodeFromString(WorkerFrame.serializer(), frame.readText())
+                        engine.handleCentralFrame(
+                            scope = scope,
+                            transport = transport,
+                            frame = msg,
+                            onHeartbeatInterval = { sec -> heartbeatIntervalSec = sec.coerceIn(5L, 300L) },
+                        )
+                    }.onFailure { err ->
+                        logger.warning("Failed decoding/handling control frame from central: ${err.message}")
                     }
                 }
             } finally {
                 hbJob.cancel()
                 if (currentSession === this) currentSession = null
-                engine.onTransportDisconnected()
             }
         }
     }

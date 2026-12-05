@@ -58,7 +58,6 @@ val wsJson = Json {
             subclass(WorkerFrame.CentralJobAssign::class)
             subclass(WorkerFrame.WorkerJobAccepted::class)
             subclass(WorkerFrame.WorkerJobRejected::class)
-            subclass(WorkerFrame.CentralBlobsComplete::class)
             subclass(WorkerFrame.WorkerJobProgress::class)
             subclass(WorkerFrame.WorkerJobResult::class)
             subclass(WorkerFrame.CentralJobCancel::class)

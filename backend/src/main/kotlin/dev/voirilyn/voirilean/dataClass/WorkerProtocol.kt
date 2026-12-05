@@ -3,7 +3,17 @@ package dev.voirilyn.voirilean.dataClass
 import kotlinx.datetime.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import java.nio.ByteBuffer
+
+/** Internal value object grouping a worker's runtime environment status maps (JSON wire format stays flat). */
+data class RuntimeEnvSnapshot(
+    val readyEnvs: List<String> = emptyList(),
+    val preparingEnvs: List<String> = emptyList(),
+    val failedEnvs: Map<String, String> = emptyMap(),
+    val envVersions: Map<String, String> = emptyMap(),
+)
+
+fun WorkerNodeRecord.runtimeSnapshot(): RuntimeEnvSnapshot =
+    RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
 
 @Serializable
 sealed interface WorkerFrame {
@@ -48,7 +58,9 @@ sealed interface WorkerFrame {
         val sandboxed: Boolean,
         val hardware: HardwareProfile,
         val runningJobs: List<RunningJobBrief> = emptyList(),
-    ) : WorkerFrame
+    ) : WorkerFrame {
+        fun runtimeSnapshot() = RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
+    }
 
     @Serializable
     @SerialName("central.welcome")
@@ -84,7 +96,9 @@ sealed interface WorkerFrame {
         val preparingEnvs: List<String> = emptyList(),
         val failedEnvs: Map<String, String> = emptyMap(),
         val envVersions: Map<String, String> = emptyMap(),
-    ) : WorkerFrame
+    ) : WorkerFrame {
+        fun runtimeSnapshot() = RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
+    }
 
     @Serializable
     @SerialName("central.prepare_runtime")
@@ -143,7 +157,7 @@ sealed interface WorkerFrame {
         override val ts: Instant,
         val jobId: String,
         val slotIndex: Int,
-        val missingBlobs: List<String>,
+        val missingBlobs: List<String> = emptyList(),
     ) : WorkerFrame
 
     @Serializable
@@ -152,13 +166,6 @@ sealed interface WorkerFrame {
         override val ts: Instant,
         val jobId: String,
         val reason: String,
-    ) : WorkerFrame
-
-    @Serializable
-    @SerialName("central.blobs_complete")
-    data class CentralBlobsComplete(
-        override val ts: Instant,
-        val jobId: String,
     ) : WorkerFrame
 
     @Serializable
@@ -213,42 +220,3 @@ data class RuntimeSourceSpec(
     val lakefileToml: String,
     val lakeManifestJson: String? = null,
 )
-
-object BlobBinaryCodec {
-    private val MAGIC = byteArrayOf('V'.code.toByte(), 'L'.code.toByte(), 'B'.code.toByte(), 'L'.code.toByte())
-    const val HEADER_BYTES = 52
-
-    data class DecodedChunk(
-        val sha256Bytes: ByteArray,
-        val totalSize: Long,
-        val offset: Long,
-        val payload: ByteArray,
-    )
-
-    fun encode(sha256Bytes: ByteArray, totalSize: Long, offset: Long, payload: ByteArray, length: Int = payload.size): ByteArray {
-        require(sha256Bytes.size == 32) { "SHA-256 digest must be 32 bytes" }
-        val buf = ByteBuffer.allocate(HEADER_BYTES + length)
-        buf.put(MAGIC)
-        buf.put(sha256Bytes)
-        buf.putLong(totalSize)
-        buf.putLong(offset)
-        buf.put(payload, 0, length)
-        return buf.array()
-    }
-
-    fun decode(bytes: ByteArray): DecodedChunk {
-        require(bytes.size >= HEADER_BYTES) { "Blob frame too small" }
-        for (i in 0..3) {
-            require(bytes[i] == MAGIC[i]) { "Invalid blob frame magic" }
-        }
-        val buf = ByteBuffer.wrap(bytes)
-        buf.position(4)
-        val digest = ByteArray(32)
-        buf.get(digest)
-        val totalSize = buf.getLong()
-        val offset = buf.getLong()
-        val payload = ByteArray(bytes.size - HEADER_BYTES)
-        buf.get(payload)
-        return DecodedChunk(digest, totalSize, offset, payload)
-    }
-}

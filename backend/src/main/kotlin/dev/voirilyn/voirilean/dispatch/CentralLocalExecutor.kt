@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.dispatch
 
-import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.config.localExecutorConfig
 import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
@@ -20,7 +19,6 @@ import kotlin.time.Duration.Companion.seconds
 class CentralLocalExecutor(
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
-    private val runtimeProvisionManager: RuntimeProvisionManager,
     private val jobDispatcher: JobDispatcher,
     private val telemetryStore: TelemetryStore,
     private val toolchainManager: ToolchainManager,
@@ -49,14 +47,11 @@ class CentralLocalExecutor(
 
     suspend fun start() {
         toolchainManager.scanExistingEnvs()
-        val hw = systemSampler.hardwareInfo()
-        val conservativeDefault = if (capacityConfig.defaultSlots > 0) {
-            capacityConfig.defaultSlots.coerceIn(1, hw.hardwareMaxSlots)
-        } else {
-            val memSlots = ((hw.memoryTotalBytes - 2L * 1024 * 1024 * 1024).coerceAtLeast(3L * 1024 * 1024 * 1024) / (3L * 1024 * 1024 * 1024)).toInt()
-            val cpuSlots = ((hw.cpuCores - 1).coerceAtLeast(1) / 2).coerceAtLeast(1)
-            minOf(memSlots, cpuSlots, hw.hardwareMaxSlots).coerceAtLeast(1)
-        }
+        val hw = systemSampler.hardwareInfo(
+            reserveMemoryBytes = 2L * 1024 * 1024 * 1024,
+            reserveCpuCores = 1,
+        )
+        val env = toolchainManager.runtimeSnapshot()
         val hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost")
         val rec = workerNodes.upsertBuiltinCentral(
             label = localExecutorConfig.label,
@@ -64,17 +59,17 @@ class CentralLocalExecutor(
             defaultAllowDiagnostic = localExecutorConfig.allowDiagnostic,
             defaultAllowAcceptance = localExecutorConfig.allowAcceptance,
             defaultPreferRemoteForDiagnostic = localExecutorConfig.preferRemoteForDiagnostic,
-            configuredDefaultSlots = conservativeDefault,
+            configuredDefaultSlots = hw.recommendedSlots,
             hardwareMaxSlots = hw.hardwareMaxSlots,
             hostname = hostname,
             cpuCores = hw.cpuCores,
             memoryTotalBytes = hw.memoryTotalBytes,
             diskTotalBytes = hw.diskTotalBytes,
             sandboxed = cgroupGuard.isSandboxedAvailable(),
-            readyEnvs = toolchainManager.listReadyEnvs(),
-            preparingEnvs = toolchainManager.listPreparingEnvs(),
-            failedEnvs = toolchainManager.listFailedEnvs(),
-            envVersions = toolchainManager.envVersions(),
+            readyEnvs = env.readyEnvs,
+            preparingEnvs = env.preparingEnvs,
+            failedEnvs = env.failedEnvs,
+            envVersions = env.envVersions,
         )
         nodeRecord = rec
         engine.initConfig(rec.configuredSlots, rec.enabled, rec.allowDiagnostic, rec.allowAcceptance)
@@ -92,15 +87,7 @@ class CentralLocalExecutor(
             }
         }
 
-        workerRegistry.registerLocal(
-            record = rec,
-            localHandler = ::handleFrame,
-            readyEnvs = toolchainManager.listReadyEnvs(),
-            preparingEnvs = toolchainManager.listPreparingEnvs(),
-            failedEnvs = toolchainManager.listFailedEnvs(),
-            envVersions = toolchainManager.envVersions(),
-        )
-
+        workerRegistry.registerLocal(rec, ::handleFrame, env)
         emitHeartbeat()
 
         heartbeatJob?.cancel()
@@ -115,7 +102,7 @@ class CentralLocalExecutor(
 
         if (rec.enabled && runtimeConfig.autoProvision) {
             scope.launch {
-                runCatching { runtimeProvisionManager.provisionMissingForNode(rec.id) }
+                runCatching { jobDispatcher.provisionMissingForNode(rec.id) }
             }
         }
     }
@@ -144,7 +131,7 @@ class CentralLocalExecutor(
             nodeRecord = workerNodes.findById(rec.id) ?: rec
             if (!prevEnabled && cfgFrame.enabled && runtimeConfig.autoProvision) {
                 scope.launch {
-                    runCatching { runtimeProvisionManager.provisionMissingForNode(rec.id) }
+                    runCatching { jobDispatcher.provisionMissingForNode(rec.id) }
                 }
             }
         }

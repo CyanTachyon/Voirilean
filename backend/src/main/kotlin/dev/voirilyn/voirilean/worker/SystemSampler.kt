@@ -15,12 +15,14 @@ class SystemSampler {
         val hardwareMaxSlots: Int,
     )
 
-    fun hardwareInfo(): HardwareInfo {
+    fun hardwareInfo(reserveMemoryBytes: Long = 0L, reserveCpuCores: Int = 0): HardwareInfo {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val memTotal = readTotalPhysicalMemory()
         val diskTotal = dataDir.totalSpace.coerceAtLeast(1L)
-        val memSlots = (memTotal / (3L * 1024 * 1024 * 1024)).toInt().coerceAtLeast(1)
-        val cpuSlots = (cores / 2).coerceAtLeast(1)
+        val usableMem = (memTotal - reserveMemoryBytes).coerceAtLeast(3L * 1024 * 1024 * 1024)
+        val usableCores = (cores - reserveCpuCores).coerceAtLeast(1)
+        val memSlots = (usableMem / (3L * 1024 * 1024 * 1024)).toInt().coerceAtLeast(1)
+        val cpuSlots = (usableCores / 2).coerceAtLeast(1)
         val hwMax = capacityConfig.hardwareMaxSlots.coerceAtLeast(1)
         val recommended = if (capacityConfig.defaultSlots > 0) {
             capacityConfig.defaultSlots.coerceIn(1, hwMax)

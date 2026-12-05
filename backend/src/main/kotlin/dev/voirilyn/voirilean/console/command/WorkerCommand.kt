@@ -28,7 +28,7 @@ object WorkerCommand : TreeCommand(ListCmd) {
                 val live = registry.getLive(n.id)
                 sender.out(
                     "- ${n.nodeName} (${n.id}) online=${live != null} enabled=${n.enabled} " +
-                        "slots=${live?.busySlots?.size ?: 0}/${n.configuredSlots} " +
+                        "slots=${live?.busySlotsCount ?: 0}/${n.configuredSlots} " +
                         "diag=${n.allowDiagnostic} accept=${n.allowAcceptance}"
                 )
             }

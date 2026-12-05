@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.worker
 
 import dev.voirilyn.voirilean.config.LocalToolchainSpec
 import dev.voirilyn.voirilean.config.runtimeConfig
+import dev.voirilyn.voirilean.dataClass.RuntimeEnvSnapshot
 import dev.voirilyn.voirilean.dataClass.RuntimeSourceSpec
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
@@ -9,7 +10,6 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.workDir
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
@@ -23,7 +23,6 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 class ToolchainManager {
     private val logger = VoirileanLogger.getLogger<ToolchainManager>()
@@ -89,6 +88,8 @@ class ToolchainManager {
     fun listPreparingEnvs(): List<String> = preparing.toList().sorted()
     fun listFailedEnvs(): Map<String, String> = failedReasons.toMap()
     fun envVersions(): Map<String, String> = versionsByEnv.toMap()
+    fun runtimeSnapshot(): RuntimeEnvSnapshot =
+        RuntimeEnvSnapshot(listReadyEnvs(), listPreparingEnvs(), listFailedEnvs(), envVersions())
 
     fun isReady(envHash: String): Boolean = readyMarkers.containsKey(envHash)
 
@@ -388,29 +389,9 @@ class ToolchainManager {
     }
 
     private fun probeExecutable(exe: String, arg: String) {
-        val proc = ProcessBuilder(exe, arg).redirectErrorStream(true).start()
-        val outBuf = StringBuilder()
-        val reader = Thread {
-            runCatching {
-                proc.inputStream.bufferedReader().use { br ->
-                    while (true) {
-                        val line = br.readLine() ?: break
-                        if (outBuf.length < 4096) outBuf.append(line).append('\n')
-                    }
-                }
-            }
-        }.apply { isDaemon = true; start() }
-        val finished = proc.waitFor(30, TimeUnit.SECONDS)
-        if (!finished) {
-            runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
-            runCatching { proc.destroyForcibly() }
-            reader.join(1000)
-            error("Executable probe timed out after 30s for $exe $arg")
-        }
-        reader.join(2000)
-        if (proc.exitValue() != 0) {
-            error("Executable probe failed for $exe $arg: $outBuf")
-        }
+        val res = ProcessRunner.runQuick(listOf(exe, arg), timeoutSeconds = 30)
+        if (res.timedOut) error("Executable probe timed out after 30s for $exe $arg")
+        if (res.exitCode != 0) error("Executable probe failed for $exe $arg: ${res.outputTail}")
     }
 
     private suspend fun runCommand(
@@ -419,61 +400,31 @@ class ToolchainManager {
         toolchainDir: String?,
         onOutputLine: (suspend (String) -> Unit)? = null,
     ) {
-        val pb = ProcessBuilder(cmd).directory(dir).redirectErrorStream(true)
-        pb.environment().remove("ELAN_HOME")
-        pb.environment()["XDG_CACHE_HOME"] = File(packagesRoot, ".cache").apply { mkdirs() }.absolutePath
+        val env = linkedMapOf("XDG_CACHE_HOME" to File(packagesRoot, ".cache").apply { mkdirs() }.absolutePath)
         if (!toolchainDir.isNullOrBlank()) {
-            val oldPath = pb.environment()["PATH"] ?: System.getenv("PATH") ?: ""
-            pb.environment()["PATH"] = "$toolchainDir/bin${File.pathSeparator}$oldPath"
+            val oldPath = System.getenv("PATH") ?: ""
+            env["PATH"] = "$toolchainDir/bin${File.pathSeparator}$oldPath"
         }
-        val proc = pb.start()
-        val tailLock = Any()
-        val tail = StringBuilder()
-        val readerThread = Thread {
-            var lastEmitMs = 0L
-            proc.inputStream.bufferedReader().use { br ->
-                while (true) {
-                    val line = br.readLine() ?: break
-                    synchronized(tailLock) {
-                        tail.append(line).append('\n')
-                        if (tail.length > 4000) {
-                            tail.delete(0, tail.length - 3000)
-                        }
-                    }
-                    val trimmed = line.trim()
-                    if (onOutputLine != null && trimmed.isNotEmpty()) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmitMs >= 3000L) {
-                            lastEmitMs = now
-                            runCatching { runBlocking { onOutputLine(trimmed.take(240)) } }
-                        }
-                    }
+        val timeoutSec = runtimeConfig.packageDownloadTimeoutSeconds.coerceAtLeast(60)
+        var lastEmitMs = 0L
+        val res = ProcessRunner.runStreaming(
+            command = cmd,
+            workDir = dir,
+            env = env,
+            removeEnv = listOf("ELAN_HOME"),
+            timeoutMs = timeoutSec * 1000L,
+            tailLimitChars = 3000,
+        ) { line ->
+            val trimmed = line.trim()
+            if (onOutputLine != null && trimmed.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                if (now - lastEmitMs >= 3000L) {
+                    lastEmitMs = now
+                    runCatching { onOutputLine(trimmed.take(240)) }
                 }
             }
-        }.apply {
-            isDaemon = true
-            start()
         }
-
-        val timeoutSec = runtimeConfig.packageDownloadTimeoutSeconds.coerceAtLeast(60)
-        try {
-            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
-            if (!finished) {
-                runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
-                runCatching { proc.destroyForcibly() }
-                readerThread.join(2000)
-                error("Command timed out after ${timeoutSec}s: ${cmd.joinToString(" ")}")
-            }
-            readerThread.join(5000)
-            if (proc.exitValue() != 0) {
-                val out = synchronized(tailLock) { tail.toString() }
-                error("Command exited ${proc.exitValue()}: ${cmd.joinToString(" ")}\n${out.takeLast(1500)}")
-            }
-        } finally {
-            if (proc.isAlive) {
-                runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
-                runCatching { proc.destroyForcibly() }
-            }
-        }
+        if (res.timedOut) error("Command timed out after ${timeoutSec}s: ${cmd.joinToString(" ")}")
+        if (res.exitCode != 0) error("Command exited ${res.exitCode}: ${cmd.joinToString(" ")}\n${res.outputTail.takeLast(1500)}")
     }
 }
