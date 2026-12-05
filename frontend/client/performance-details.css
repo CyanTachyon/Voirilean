@@ -1,10 +1,10 @@
 .performance .perf-section{margin-top:24px}
 .performance .perf-heading,.perf-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px}
 .performance .perf-heading h2{margin:0}.perf-heading small,.perf-controls label,.perf-note,.perf-job-detail small{font-size:12px;color:#a9bdc5}
-.perf-note{margin:8px 0;line-height:1.65}.perf-finding{margin:8px 0 10px;font-size:14px;color:#cbdadf}.perf-finding strong{color:#c5e9d6;margin-right:5px}
+.perf-note{margin:8px 0;line-height:1.65}
 .phase-strip{display:flex;height:12px;background:var(--panel);border-radius:4px;overflow:hidden;margin:12px 0 6px}.phase-strip i{flex-basis:0}
-.performance [data-phase=prepare]{background:#adbfda}.performance [data-phase=build]{background:#70c6a1}.performance [data-phase=between]{background:#cfb273}.performance [data-phase=audit]{background:#79afd2}.performance [data-phase=finish]{background:#ac9bc4}
-.phase-table th>small{display:block;color:#9aafb8;font-size:11px;font-weight:400;margin-top:3px}.phase-link,.perf-task{background:transparent;color:#c0dfd5;text-align:left;padding:3px 0;font-weight:550}.phase-link i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:7px}
+.performance [data-phase=prepare]{background:#adbfda}.performance [data-phase=build]{background:#70c6a1}.performance [data-phase=audit]{background:#79afd2}.performance [data-phase=finish]{background:#ac9bc4}
+.phase-table th>small{display:block;color:#9aafb8;font-size:11px;font-weight:400;margin-top:3px}.perf-task{background:transparent;color:#c0dfd5;text-align:left;padding:3px 0;font-weight:550}
 .perf-controls{justify-content:flex-start}.perf-controls select{background:var(--panel);color:var(--text);border:1px solid var(--line);padding:6px 8px;border-radius:6px}.perf-ranking th,.perf-ranking td,.phase-table td{white-space:nowrap}.perf-ranking .rank-time{color:#a7dfc2;font-weight:550}
 .perf-ranking .perf-job-detail{white-space:normal;border-left:2px solid var(--green);background:var(--panel);padding:10px 14px;max-width:min(840px,80vw);line-height:1.6;overflow-wrap:anywhere}
 .perf-job-detail h4,.perf-job-detail p{margin:4px 0 6px}.perf-job-detail a,.perf-live a{color:#a6dfc8}.perf-job-detail dl{display:grid;gap:8px 12px;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));padding:8px 0;margin:0 0 5px}.perf-job-detail dt,.perf-live small{font-size:11px;color:var(--muted)}.perf-job-detail dd{font-size:13px;color:var(--text);margin:0}

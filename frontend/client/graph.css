@@ -44,7 +44,6 @@
 .formalization-node.status-completed { --node-accent: #62dca1; border-color: #3e715b; background: linear-gradient(140deg, #193930, #172c2b); }
 .formalization-node.status-active { --node-accent: #efbd63; border-color: #937846; background: linear-gradient(140deg, #393125, #282a2a); }
 .formalization-node.status-ready { --node-accent: #8cabdf; }
-.formalization-node.status-partial { --node-accent: #c893ff; border-color: #b779ff; background: linear-gradient(140deg, rgba(93,43,144,.62), rgba(43,25,73,.72)); color: #f3eaff; box-shadow: inset 0 1px 0 #f1ddff1a, 0 0 15px #9f5dea12, 0 3px 12px #060d1533; }
 .formalization-node.status-design { --node-accent: #63c6c9; border-color: #3b7579; background: linear-gradient(140deg, #1b363c, #172b35); }
 .formalization-node.status-error { --node-accent: #ee7b87; border-color: #92515c; background: linear-gradient(140deg, #3a2733, #292731); }
 .formalization-node.status-blocked { --node-accent: #728395; }
@@ -92,15 +91,5 @@
   .graph-interaction-hint { display: none; }
 }
 
-/* Partial completion is visible through selection, search and campaign focus. */
-.formalization-node.status-partial .formalization-node-id{color:#e2c9ff}
-.formalization-node.status-partial .formalization-node-title{color:#f3eaff}
-.formalization-node.status-partial .formalization-node-subtitle{color:#cfb8ed}
-.formalization-node.status-partial .formalization-node-status{color:#dec2ff;font-weight:600}
-.formalization-node.status-partial.is-related{border-color:#cd9bff}
-.formalization-node.status-partial.is-match{border-color:#d1a6ff;box-shadow:inset 0 1px 0 #f1ddff1a,0 0 0 1px #bc85ff66,0 0 16px #9f5dea26}
-.formalization-node.status-partial.is-focused,.formalization-node.status-partial:hover{border-color:#e1bfff;box-shadow:inset 0 1px 0 #f1ddff26,0 0 0 2px #bc85ff55,0 0 22px #9f5dea33,0 5px 24px #080f1855}
 .formalization-node-subtitle{display:flex;align-items:center;gap:5px}
 .formalization-node-subtitle>span:last-child{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.formalization-campaign-badge{flex-shrink:0;height:12px;line-height:11px;padding:0 3px;font-size:7px;border-radius:2px;border:1px solid #a18a4d;background:#4a4128;color:#eed29a;font-weight:600}
-.formalization-node.is-campaign:not(.status-partial):not(.is-focused):not(.is-related):not(.is-match){box-shadow:0 0 0 1px #c5a86033,0 3px 12px #060d1533}

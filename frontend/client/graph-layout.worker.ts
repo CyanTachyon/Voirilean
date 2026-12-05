@@ -4,7 +4,6 @@ import type { Coordinates, LayoutReply, Topology } from './graph-layout';
 // A dynamic import gives this module its own hashed production chunk. Its URL
 // works both as an ordinary ES module and as a same-origin module worker.
 export function createLayoutWorker() { return new Worker(import.meta.url, { type: 'module' }); }
-export const workerModuleUrl = import.meta.url;
 
 export function calculateCoordinates(input: Topology): Coordinates {
   const geometry = input.geometry;

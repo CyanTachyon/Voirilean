@@ -31,7 +31,6 @@ export type GraphStatus =
   | 'ready'
   | 'blocked'
   | 'planned'
-  | 'partial'
   | 'design'
   | 'error'
   | 'pending_approval'
@@ -84,7 +83,6 @@ const STATUS: Record<GraphStatus, { label: string; color: string }> = {
   ready: { label: '依赖就绪', color: '#8cabdf' },
   blocked: { label: '待依赖', color: '#728395' },
   planned: { label: '规划中', color: '#637789' },
-  partial: { label: '部分完成', color: 'rgba(93, 43, 144, 0.62)' },
   design: { label: '已设计', color: '#63c6c9' },
   error: { label: '需处理', color: '#ee7b87' },
   pending_approval: { label: '待审批', color: '#f3b758' },
@@ -347,7 +345,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         <MiniMap
           position="bottom-right"
           nodeColor={(node) => STATUS[(node.data as DiagramData).status]?.color || '#637789'}
-          nodeStrokeColor={(node) => (node.data as DiagramData).status === 'partial' ? '#b779ff' : '#0f1a25'}
+          nodeStrokeColor="#0f1a25"
           nodeStrokeWidth={2}
           nodeBorderRadius={4}
           maskColor="rgba(9, 16, 24, 0.7)"

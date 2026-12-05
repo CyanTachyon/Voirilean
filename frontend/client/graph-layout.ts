@@ -4,7 +4,6 @@ export const LAYOUT_VERSION = 'dagre-3.1.1-worker-1';
 const STORAGE_KEY = 'voirilean.graph-layout.v1';
 const MAX_ENTRIES = 6;
 const MAX_CHARACTERS = 1_000_000;
-export type Point = { x: number; y: number };
 export type Coordinates = [string, number, number][];
 export interface Topology { key: string; ids: string[]; edges: [string, string][]; geometry: typeof GEOMETRY }
 export interface LayoutReply { key: string; positions?: Coordinates; error?: string }
