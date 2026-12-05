@@ -266,7 +266,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 requireTerminalApproval = systemConfig.defaultRequireTerminalApproval,
                 autoRollbackGenesis = systemConfig.defaultAutoRollbackGenesis,
                 requireCardNotes = systemConfig.defaultRequireCardNotes,
-                autoGenerateImports = systemConfig.autoGenerateImports,
+                autoGenerateImports = true,
             )
 
             val effectiveToolchain = req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }

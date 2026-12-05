@@ -136,7 +136,8 @@ private fun parseCommandLineArgs(args: Array<String>): CliOptions {
 
     val ignoredKeys = setOf("-config", "-workDir", "-work-dir", "-dataDir", "-data-dir", "-debug", "-mode", "-migrate", "-bootstrapAdmin", "-bootstrap-admin")
     val resArgs = (argsMap.entries.filterNot { it.key in ignoredKeys }.map { (k, v) -> "$k=$v" } + extraArgs).toTypedArray()
-    val configFile = explicitConfig ?: File(workDir, "config.yaml")
+    val defaultName = if (mode == ServerMode.WORKER) "worker.yaml" else "central.yaml"
+    val configFile = explicitConfig ?: File(workDir, defaultName)
     val migrateOnly = argsMap["-migrate"].toBoolean()
     val bootstrapAdmin = argsMap["-bootstrapAdmin"] ?: argsMap["-bootstrap-admin"]
 
@@ -164,11 +165,10 @@ fun main(args: Array<String>) {
 
     if (mode == ServerMode.WORKER) {
         Power.acquireInstanceLock(File(dataDir, ".worker.lock"))
-        val firstInit = !ConfigLoader.getConfigFile("worker.yml").exists()
-        ConfigLoader.initWorker()
+        val firstInit = ConfigLoader.initWorker(options.configFile)
         if (firstInit) {
             VoirileanLogger.getLogger().warning(
-                "Worker configs initialized under ${File(workDir, ConfigLoader.CONFIG_DIR).absolutePath}. Please review worker.yml/runtime.yml/capacity.yml and restart."
+                "Worker config initialized at ${options.configFile.absolutePath}. Please review worker.yaml and restart."
             )
             Power.releaseInstanceLock()
             return
@@ -182,24 +182,18 @@ fun main(args: Array<String>) {
     }
 
     Power.acquireInstanceLock(File(dataDir, ".central.lock"))
-    val configJustCreated = !options.configFile.exists()
+    val configJustCreated = ConfigLoader.initCentral(options.configFile)
     if (configJustCreated) {
-        options.configFile.parentFile?.mkdirs()
-        options.configFile.createNewFile()
-        Loader.getResource("default_config.yaml")?.readAllBytes()?.let(options.configFile::writeBytes)
-            ?: error("default_config.yaml not found")
-        ConfigLoader.initCentral()
         VoirileanLogger.getLogger().severe(
-            "config.yaml not found, default central configs created under ${workDir.absolutePath}. Modify them and restart."
+            "central.yaml not found, default central config created at ${options.configFile.absolutePath}. Modify it and restart."
         )
         Power.releaseInstanceLock()
         return
     }
-    ConfigLoader.initCentral()
 
     val defaultConfig = Loader.getResource("application.yaml") ?: error("application.yaml not found")
-    val customConfig = options.configFile.inputStream()
-    val resConfig = Loader.mergeConfigs(defaultConfig, customConfig)
+    val ktorSubsetStream = ConfigLoader.encodeKtorSubset().byteInputStream()
+    val resConfig = Loader.mergeConfigs(defaultConfig, ktorSubsetStream)
 
     if (options.migrateOnly || options.bootstrapAdmin != null) {
         val yamlText = Yaml.default.encodeToString(resConfig)

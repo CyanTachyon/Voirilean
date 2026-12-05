@@ -25,7 +25,4 @@ data class WorkerConfig(
     val heartbeatIntervalSeconds: Long = 15,
 )
 
-val workerConfig: WorkerConfig by config(
-    "worker.yml",
-    WorkerConfig()
-)
+val workerConfig: WorkerConfig get() = ConfigLoader.worker.worker

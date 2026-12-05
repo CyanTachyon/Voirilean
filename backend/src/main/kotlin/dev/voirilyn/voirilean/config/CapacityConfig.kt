@@ -15,10 +15,6 @@ data class CapacityConfig(
     val hostMemoryFloorBytes: Long = 512L * 1024 * 1024,
     @YamlComment("单作业最大 CPU 核数配额（0 表示按权重共享不限配额）")
     val maxCpuCores: Int = 0,
-    @YamlComment("作业磁盘安全余量下限（字节，默认 3 GiB）")
-    val minFreeDiskBytes: Long = 3L * 1024 * 1024 * 1024,
-    @YamlComment("单个作业目录允许最大占用字节数（默认 20 GiB）")
-    val maxJobDiskBytes: Long = 20L * 1024 * 1024 * 1024,
     @YamlComment("单作业默认最长执行秒数")
     val maxJobSeconds: Long = 7200,
     @YamlComment("诊断暖构建缓存保留条数")
@@ -33,7 +29,4 @@ data class CapacityConfig(
     val blobCacheMaxBytes: Long = 2L * 1024 * 1024 * 1024,
 )
 
-val capacityConfig: CapacityConfig by config(
-    "capacity.yml",
-    CapacityConfig()
-)
+val capacityConfig: CapacityConfig get() = ConfigLoader.capacity

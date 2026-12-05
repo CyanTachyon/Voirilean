@@ -11,7 +11,7 @@ data class JobConfig(
     val splitTypecheckTimeoutSeconds: Long = 600,
     @YamlComment("正式验收最大执行超时（秒）")
     val acceptanceTimeoutSeconds: Long = 7200,
-    @YamlComment("验收期间因主线前进触发的自动 rebase 最大重试次数")
+    @YamlComment("验收期间因主线 Lean 代码前进触发的自动重验最大次数")
     val maxRebaseAttempts: Int = 3,
     @YamlComment("节点资源失败时自动重新入队最大次数")
     val maxDiagnosticRetries: Int = 2,
@@ -25,7 +25,4 @@ data class JobConfig(
     val forbiddenTokens: List<String> = listOf("sorry", "admit", "axiom", "native_decide", "implemented_by", "unsafe"),
 )
 
-val jobConfig: JobConfig by config(
-    "jobs.yml",
-    JobConfig()
-)
+val jobConfig: JobConfig get() = ConfigLoader.central.jobs

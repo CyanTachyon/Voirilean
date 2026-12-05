@@ -13,10 +13,8 @@ data class SystemConfig(
     val workspaceTemplateDir: String? = null,
     @YamlComment("最低允许的 Agent 协议版本")
     val minAgentProtocol: Int = 1,
-    @YamlComment("对外公开基础 URL，写入 Agent 工作区配置")
+    @YamlComment("对外公开基础 URL（写入下载工作区 credentials.json，末尾不带 /）")
     val publicBaseUrl: String = "http://127.0.0.1:8080",
-    @YamlComment("新项目默认自动生成 src/Main.lean 与 test/Test.lean")
-    val autoGenerateImports: Boolean = true,
     @YamlComment("新项目默认单次 split 允许的最多子节点数")
     val defaultMaxChildrenPerSplit: Int = 32,
     @YamlComment("新项目默认最大拆卡深度")
@@ -33,7 +31,4 @@ data class SystemConfig(
     val defaultRequireCardNotes: Boolean = true,
 )
 
-val systemConfig: SystemConfig by config(
-    "system.yml",
-    SystemConfig()
-)
+val systemConfig: SystemConfig get() = ConfigLoader.central.system

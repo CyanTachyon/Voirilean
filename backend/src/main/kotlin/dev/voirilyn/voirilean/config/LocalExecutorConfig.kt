@@ -11,4 +11,4 @@ data class LocalExecutorConfig(
     val label: String = "中央服务器 (Central)",
 )
 
-val localExecutorConfig by config("local_executor.yml", LocalExecutorConfig())
+val localExecutorConfig: LocalExecutorConfig get() = ConfigLoader.central.localExecutor

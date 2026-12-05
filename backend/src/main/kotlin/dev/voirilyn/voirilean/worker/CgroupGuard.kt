@@ -60,7 +60,7 @@ class CgroupGuard {
         env: Map<String, String>,
         command: List<String>,
     ): Pair<List<String>, String?> {
-        val useBwrap = (runtimeConfig.isolationMode == IsolationMode.BUBBLEWRAP || runtimeConfig.useBubblewrap) &&
+        val useBwrap = runtimeConfig.isolationMode == IsolationMode.BUBBLEWRAP &&
             File(runtimeConfig.bwrapPath).canExecute()
         val inner = if (useBwrap) {
             listOf(

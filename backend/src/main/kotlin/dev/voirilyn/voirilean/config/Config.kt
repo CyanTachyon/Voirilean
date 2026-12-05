@@ -3,153 +3,217 @@ package dev.voirilyn.voirilean.config
 import com.charleskorn.kaml.AnchorsAndAliases
 import com.charleskorn.kaml.SequenceStyle
 import com.charleskorn.kaml.Yaml
+import com.charleskorn.kaml.YamlComment
 import com.charleskorn.kaml.YamlConfiguration
+import dev.voirilyn.voirilean.ServerMode
+import dev.voirilyn.voirilean.console.ColorDisplayMode
+import dev.voirilyn.voirilean.console.Console
+import dev.voirilyn.voirilean.console.EffectDisplayMode
+import dev.voirilyn.voirilean.logger.ToFileHandler
 import dev.voirilyn.voirilean.logger.VoirileanLogger
-import dev.voirilyn.voirilean.workDir
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.serializer
+import kotlinx.serialization.encodeToString
 import java.io.File
-import java.io.FileNotFoundException
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.reflect.KProperty
-import kotlin.reflect.KType
-import kotlin.reflect.typeOf
 
-inline fun <reified T : Any> config(
-    filename: String,
-    default: T,
-    readonly: Boolean = true,
-    vararg listeners: (T, T) -> Unit
-): ConfigLoader<T> = ConfigLoader.createLoader(filename, default, readonly, typeOf<T>(), *listeners)
+@Serializable
+data class KtorDeploymentConfig(
+    @YamlComment("监听地址")
+    val host: String = "0.0.0.0",
+    @YamlComment("监听端口")
+    val port: Int = 8080,
+    val rootPath: String = "",
+)
 
-class ConfigLoader<T : Any> private constructor(
-    private val default: T,
-    private val filename: String,
-    private val readonly: Boolean,
-    val type: KType,
-    private val listeners: MutableSet<(T, T) -> Unit> = mutableSetOf()
-) {
-    var config: T = default
+@Serializable
+data class KtorConfig(
+    val deployment: KtorDeploymentConfig = KtorDeploymentConfig(),
+)
+
+@Serializable
+data class JwtConfig(
+    @YamlComment("JWT 签名密钥（留空时每次启动自动生成随机临时密钥；生产环境请修改为持久化高熵随机字符串）")
+    val secret: String = "",
+)
+
+@Serializable
+data class SqlDbConfig(
+    val user: String = "voirilean",
+    val password: String = "CHANGE_ME",
+    val url: String = "jdbc:postgresql://127.0.0.1:5432/voirilean",
+    val driver: String? = null,
+    val lazyInit: Boolean = false,
+    val poolSize: Int = 10,
+)
+
+@Serializable
+data class DatabaseRootConfig(
+    val sql: SqlDbConfig = SqlDbConfig(),
+)
+
+@Serializable
+data class KtorSubsetConfig(
+    val ktor: KtorConfig = KtorConfig(),
+    val serverHost: List<String> = listOf("127.0.0.1", "localhost"),
+    val jwt: JwtConfig = JwtConfig(),
+    val database: DatabaseRootConfig = DatabaseRootConfig(),
+)
+
+@Serializable
+data class CentralYamlConfig(
+    @YamlComment("HTTP 服务监听配置")
+    val ktor: KtorConfig = KtorConfig(),
+    @YamlComment("CORS 允许的前端域名（支持通配符例如 *.example.com；debug=true 时自动放行全部）")
+    val serverHost: List<String> = listOf("127.0.0.1", "localhost"),
+    @YamlComment("JWT 令牌签名配置")
+    val jwt: JwtConfig = JwtConfig(),
+    @YamlComment("PostgreSQL 数据库连接配置")
+    val database: DatabaseRootConfig = DatabaseRootConfig(),
+    @YamlComment("平台全局与新项目默认策略")
+    val system: SystemConfig = SystemConfig(),
+    @YamlComment("注册、邀请码与看板读权限配置")
+    val auth: AuthConfig = AuthConfig(),
+    @YamlComment("Agent 会话并发与超时回收策略")
+    val sessions: SessionConfig = SessionConfig(),
+    @YamlComment("Lean 诊断与正式验收作业配置")
+    val jobs: JobConfig = JobConfig(),
+    @YamlComment("文件大小上限与受保护路径策略")
+    val files: FileConfig = FileConfig(),
+    @YamlComment("中央服务器内置本地 Lean 执行器配置")
+    val localExecutor: LocalExecutorConfig = LocalExecutorConfig(),
+    @YamlComment("多版本 Lean 工具链与隔离模式配置（供内置本地执行器使用）")
+    val runtime: RuntimeConfig = RuntimeConfig(),
+    @YamlComment("算力槽位、内存配额与暖缓存容量配置（供内置本地执行器使用）")
+    val capacity: CapacityConfig = CapacityConfig(),
+    @YamlComment("日志过滤与落盘配置")
+    val logger: LoggerConfig = LoggerConfig(),
+)
+
+@Serializable
+data class WorkerYamlConfig(
+    @YamlComment("从属算力节点连接中央服务器的配置")
+    val worker: WorkerConfig = WorkerConfig(),
+    @YamlComment("多版本 Lean 工具链自动供给与隔离模式配置")
+    val runtime: RuntimeConfig = RuntimeConfig(),
+    @YamlComment("本节点算力槽位、内存配额与暖缓存容量配置")
+    val capacity: CapacityConfig = CapacityConfig(),
+    @YamlComment("日志过滤与落盘配置")
+    val logger: LoggerConfig = LoggerConfig(),
+)
+
+object ConfigLoader {
+    private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
+
+    val configSerializer = Yaml(
+        configuration = YamlConfiguration(
+            sequenceStyle = SequenceStyle.Flow,
+            strictMode = false,
+            anchorsAndAliases = AnchorsAndAliases.Permitted(null),
+        )
+    )
+
+    @Volatile
+    var central: CentralYamlConfig = CentralYamlConfig()
         private set
 
-    private fun setValue0(value: T) {
-        val old = config
-        listeners.forEach {
-            runCatching { it(old, value) }.onFailure { err ->
-                logger.warning("Error in config listener for $filename", err)
+    @Volatile
+    var worker: WorkerYamlConfig = WorkerYamlConfig()
+        private set
+
+    @Volatile
+    var activeMode: ServerMode = ServerMode.CENTRAL
+        private set
+
+    @Volatile
+    var activeConfigFile: File? = null
+        private set
+
+    val runtime: RuntimeConfig
+        get() = if (activeMode == ServerMode.WORKER) worker.runtime else central.runtime
+
+    val capacity: CapacityConfig
+        get() = if (activeMode == ServerMode.WORKER) worker.capacity else central.capacity
+
+    var loggerCfg: LoggerConfig
+        get() = if (activeMode == ServerMode.WORKER) worker.logger else central.logger
+        set(value) {
+            if (activeMode == ServerMode.WORKER) {
+                worker = worker.copy(logger = value)
+            } else {
+                central = central.copy(logger = value)
             }
+            applyLoggerConfig(value)
         }
-        config = value
-        logger.config("Config $filename changed to $value")
-    }
 
-    fun setValue(value: T) {
-        if (readonly) error("Config $filename is readonly, cannot set value")
-        if (value == config) return
-        setValue0(value)
-        saveConfig()
-    }
-
-    fun saveConfig() = saveConfig(filename, config, type)
-
-    operator fun getValue(thisRef: Any?, property: KProperty<*>): T = config
-    operator fun setValue(thisRef: Any?, property: KProperty<*>, value: T) = setValue(value)
-
-    @Suppress("UNCHECKED_CAST")
-    fun reload() {
-        logger.config("Reloading config $filename")
-        val file = getConfigFile(filename)
+    /** Initializes central config from a single YAML file. Returns true if the file was newly generated. */
+    fun initCentral(file: File): Boolean {
+        activeMode = ServerMode.CENTRAL
+        activeConfigFile = file
         if (!file.exists()) {
-            setValue0(default)
-            saveConfig()
-            return
+            val defaults = CentralYamlConfig()
+            file.parentFile?.mkdirs()
+            file.writeText(configSerializer.encodeToString(defaults))
+            central = defaults
+            applyLoggerConfig(defaults.logger)
+            return true
         }
-        try {
-            setValue0(getConfig(filename, type) as T)
-        } catch (_: FileNotFoundException) {
-            setValue0(default)
-            saveConfig()
-        }
+        reloadAll()
+        return false
     }
 
-    @Suppress("unused", "MemberVisibilityCanBePrivate")
-    companion object {
-        private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader<*>>() }
-        val configSerializer = Yaml(
-            configuration = YamlConfiguration(
-                sequenceStyle = SequenceStyle.Flow,
-                strictMode = false,
-                anchorsAndAliases = AnchorsAndAliases.Permitted(null),
+    /** Initializes worker config from a single YAML file. Returns true if the file was newly generated. */
+    fun initWorker(file: File): Boolean {
+        activeMode = ServerMode.WORKER
+        activeConfigFile = file
+        if (!file.exists()) {
+            val defaults = WorkerYamlConfig()
+            file.parentFile?.mkdirs()
+            file.writeText(configSerializer.encodeToString(defaults))
+            worker = defaults
+            applyLoggerConfig(defaults.logger)
+            return true
+        }
+        reloadAll()
+        return false
+    }
+
+    fun reloadAll() {
+        val file = activeConfigFile ?: return
+        val text = file.readText()
+        if (activeMode == ServerMode.WORKER) {
+            val parsed = configSerializer.decodeFromString<WorkerYamlConfig>(text)
+            worker = parsed
+            applyLoggerConfig(parsed.logger)
+        } else {
+            val parsed = configSerializer.decodeFromString<CentralYamlConfig>(text)
+            central = parsed
+            applyLoggerConfig(parsed.logger)
+        }
+        logger.config("Reloaded config from ${file.absolutePath}")
+    }
+
+    fun encodeKtorSubset(cfg: CentralYamlConfig = central): String =
+        configSerializer.encodeToString(
+            KtorSubsetConfig(
+                ktor = cfg.ktor,
+                serverHost = cfg.serverHost,
+                jwt = cfg.jwt,
+                database = cfg.database,
             )
         )
 
-        private val configMap: MutableMap<String, ConfigLoader<*>> = ConcurrentHashMap()
+    fun sections(): Set<String> = if (activeMode == ServerMode.WORKER) {
+        setOf("worker", "runtime", "capacity", "logger")
+    } else {
+        setOf("ktor", "serverHost", "database", "system", "auth", "sessions", "jobs", "files", "localExecutor", "runtime", "capacity", "logger")
+    }
 
-        fun initCentral() {
-            listOf(loggerConfig, systemConfig, runtimeConfig, capacityConfig, localExecutorConfig, authConfig, sessionConfig, jobConfig, fileConfig)
-            reloadAll()
+    private fun applyLoggerConfig(new: LoggerConfig) {
+        runCatching {
+            VoirileanLogger.globalLogger.logger.level = new.level
+            Console.ansiEffectMode = if (new.effect) EffectDisplayMode.ON else EffectDisplayMode.OFF
+            Console.ansiColorMode = new.color
+            ToFileHandler.clearOld(new.logFileSaveTime)
         }
-
-        fun initWorker() {
-            listOf(loggerConfig, workerConfig, runtimeConfig, capacityConfig)
-            reloadAll()
-        }
-
-        fun configs(): Set<String> = configMap.keys
-        fun reload(name: String) = getConfigLoader(name)?.reload()
-        fun reloadAll() = configMap.values.forEach(ConfigLoader<*>::reload)
-        fun getConfigLoader(name: String) = configMap[name]
-
-        private fun addLoader(loader: ConfigLoader<*>) {
-            if (configMap[loader.filename] != null) error("Loader already exists: ${loader.filename}")
-            configMap[loader.filename] = loader
-        }
-
-        fun <T : Any> createLoader(
-            filename: String,
-            default: T,
-            readonly: Boolean,
-            type: KType,
-            vararg listeners: (T, T) -> Unit
-        ) = ConfigLoader(default, filename, readonly, type, listeners.toMutableSet()).also(Companion::addLoader)
-
-        const val CONFIG_DIR = "configs"
-
-        inline fun <reified T> getConfig(filename: String): T =
-            configSerializer.decodeFromString(getConfigFile(filename).readText())
-
-        fun getConfig(filename: String, type: KType): Any? =
-            configSerializer.decodeFromString(configSerializer.serializersModule.serializer(type), getConfigFile(filename).readText())
-
-        inline fun <reified T> getConfig(filename: String, default: T): T =
-            runCatching { getConfig<T>(filename) }.getOrDefault(default)
-
-        @Suppress("UNCHECKED_CAST")
-        fun <T> getConfig(filename: String, default: T, type: KType): T =
-            runCatching { getConfig(filename, type) }.getOrDefault(default) as T
-
-        inline fun <reified T> getConfigOrNull(filename: String): T? = getConfig(filename, null)
-        fun getConfigOrNull(filename: String, type: KType): Any? = getConfig(filename, null, type)
-
-        inline fun <reified T> getConfigOrCreate(filename: String, default: T): T =
-            getConfigOrNull<T>(filename) ?: default.also { saveConfig(filename, it) }
-
-        fun saveConfig(filename: String, config: Any, type: KType) =
-            createConfigFile(filename).writeText(
-                configSerializer.encodeToString(configSerializer.serializersModule.serializer(type), config)
-            )
-
-        inline fun <reified T> saveConfig(filename: String, config: T) =
-            createConfigFile(filename).writeText(
-                configSerializer.encodeToString(configSerializer.serializersModule.serializer(), config)
-            )
-
-        fun getConfigFile(filename: String): File = File(File(workDir, CONFIG_DIR), filename)
-
-        fun createConfigFile(filename: String): File =
-            getConfigFile(filename).also {
-                it.parentFile?.mkdirs()
-                if (!it.exists()) it.createNewFile()
-            }
     }
 }

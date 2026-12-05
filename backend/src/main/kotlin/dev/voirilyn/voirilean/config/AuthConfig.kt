@@ -25,7 +25,4 @@ data class AuthConfig(
     }
 }
 
-val authConfig: AuthConfig by config(
-    "auth.yml",
-    AuthConfig()
-)
+val authConfig: AuthConfig get() = ConfigLoader.central.auth

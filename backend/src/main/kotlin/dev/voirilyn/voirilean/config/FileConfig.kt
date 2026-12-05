@@ -30,7 +30,4 @@ data class FileConfig(
     val scratchPrefix: String = "scratch/",
 )
 
-val fileConfig: FileConfig by config(
-    "files.yml",
-    FileConfig()
-)
+val fileConfig: FileConfig get() = ConfigLoader.central.files
