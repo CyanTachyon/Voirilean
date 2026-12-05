@@ -57,4 +57,4 @@ java -jar voirilean.jar worker --work-dir ./worker
 java -jar voirilean.jar center --work-dir ./central --bootstrap-admin USERNAME
 ```
 
-部署节点时，用 [create-runtime-lock.sh](backend/tools/create-runtime-lock.sh) 将受信工具链、封存依赖、项目配置及审计策略写入清单。中央读 `dataDir/runtime.lock`，节点读 `runtime.yml` 里的 `toolchainFile`，两份文件的字节必须一致。节点物主可在面板调整本节点的槽数，管理员分配诊断或正式验收角色。正式验收只复用与本次完整输入树相符的已验证构建种子，并对本次构建产生的全部项目模块进行独立审计。
+节点部署时会与中央自动协同准备所需版本的 Lean 工具链与只读依赖缓存（无需手工生成 `runtime.lock`）。节点物主可在面板调整本节点的槽数，管理员分配诊断或正式验收角色。正式验收只复用与本次完整输入树相符的已验证构建种子，并对本次构建产生的全部项目模块进行独立审计。

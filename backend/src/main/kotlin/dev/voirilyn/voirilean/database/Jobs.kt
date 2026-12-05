@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import kotlinx.datetime.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -20,7 +21,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     object JobTable : IdTable<JobId>("jobs") {
         override val id = jobId("id").entityId()
         val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
-        val sessionId = sessionId("session_id").references(Sessions.SessionTable.id).index()
+        val sessionId = sessionId("session_id").references(Sessions.SessionTable.id)
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
         val userId = userId("user_id").references(Users.UserTable.id).index()
         val splitId = splitId("split_id").nullable().index()
@@ -53,23 +54,15 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val startedAt = timestamp("started_at").nullable()
         val finishedAt = timestamp("finished_at").nullable().index()
         override val primaryKey = PrimaryKey(id)
-    }
 
-    override fun Transaction.init() {
-        exec(
-            """
-            CREATE INDEX IF NOT EXISTS ix_jobs_queued_order
-            ON jobs (priority DESC, created_at ASC)
-            WHERE state = 'QUEUED'
-            """.trimIndent()
-        )
-        exec(
-            """
-            CREATE INDEX IF NOT EXISTS ix_jobs_active_session
-            ON jobs (session_id)
-            WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')
-            """.trimIndent()
-        )
+        init {
+            index("ix_jobs_queued_order", false, priority, createdAt) {
+                state eq JobState.QUEUED
+            }
+            index("ix_jobs_active_session", false, sessionId) {
+                state inList listOf(JobState.QUEUED, JobState.DISPATCHING, JobState.RUNNING)
+            }
+        }
     }
 
     private val activeStates = listOf(JobState.QUEUED, JobState.DISPATCHING, JobState.RUNNING)
@@ -277,35 +270,16 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .map(::deserializeSummary)
     }
 
-    suspend fun listSlowestFinishedSummaries(windowHours: Int, acceptanceOnly: Boolean, limit: Int = 12): List<JobSummary> = transactionQuery {
-        val kindClause = if (acceptanceOnly) "kind = 'ACCEPTANCE'" else "kind <> 'ACCEPTANCE'"
-        val sql = """
-            SELECT id
-            FROM jobs
-            WHERE $kindClause
-              AND finished_at IS NOT NULL
-              AND finished_at >= NOW() - (? * INTERVAL '1 hour')
-            ORDER BY COALESCE(
-              duration_ms / 1000.0,
-              CASE WHEN started_at IS NOT NULL AND finished_at >= started_at
-                   THEN EXTRACT(EPOCH FROM (finished_at - started_at))
-                   ELSE EXTRACT(EPOCH FROM (finished_at - created_at)) END
-            ) DESC NULLS LAST
-            LIMIT ?
-        """.trimIndent()
-        val ids = mutableListOf<JobId>()
-        exec(
-            sql,
-            args = listOf(IntegerColumnType() to windowHours, IntegerColumnType() to limit),
-            explicitStatementType = StatementType.SELECT,
-        ) { rs ->
-            while (rs.next()) {
-                rs.getString("id")?.let { ids += JobId(it) }
+    suspend fun listSlowestFinishedSummaries(windowHours: Int, acceptanceOnly: Boolean, limit: Int = 12): List<JobSummary> = query {
+        val cutoff = Clock.System.now() - windowHours.hours
+        select(summaryColumns)
+            .where {
+                val kindPred = if (acceptanceOnly) (table.kind eq JobKind.ACCEPTANCE) else (table.kind neq JobKind.ACCEPTANCE)
+                kindPred and table.finishedAt.isNotNull() and (table.finishedAt greaterEq cutoff)
             }
-        }
-        if (ids.isEmpty()) return@transactionQuery emptyList()
-        val byId = table.select(summaryColumns).where { table.id inList ids }.map(::deserializeSummary).associateBy { it.id }
-        ids.mapNotNull { byId[it] }
+            .orderBy(table.durationMs to SortOrder.DESC_NULLS_LAST, table.finishedAt to SortOrder.DESC)
+            .limit(limit)
+            .map(::deserializeSummary)
     }
 
     suspend fun listActiveBySession(sessionId: SessionId): List<JobSummary> = query {
@@ -393,6 +367,14 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         auditMs: Long? = null,
         logExcerpt: String? = null,
     ): Boolean = query {
+        val now = Clock.System.now()
+        val effectiveDurationMs = durationMs ?: select(table.startedAt, table.createdAt)
+            .where { (table.id eq id) and (table.state inList activeStates) }
+            .singleOrNull()
+            ?.let { row ->
+                val start = row[table.startedAt] ?: row[table.createdAt]
+                (now - start).inWholeMilliseconds.coerceAtLeast(0L)
+            }
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = state
             it[table.phase] = JobPhase.FINISHED
@@ -402,14 +384,14 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.auditPassed] = auditPassed
             it[table.auditedDeclarations] = auditedDeclarations
             it[table.buildSeedUsed] = buildSeedUsed
-            if (durationMs != null) it[table.durationMs] = durationMs
+            if (effectiveDurationMs != null) it[table.durationMs] = effectiveDurationMs
             if (prepareMs != null) it[table.prepareMs] = prepareMs
             if (buildMs != null) it[table.buildMs] = buildMs
             if (auditMs != null) it[table.auditMs] = auditMs
             if (logExcerpt != null) it[table.logExcerpt] = logExcerpt
             it[table.manifestJson] = emptyMap()
             it[table.payloadJson] = null
-            it[table.finishedAt] = Clock.System.now()
+            it[table.finishedAt] = now
         } > 0
     }
 

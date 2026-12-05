@@ -451,22 +451,21 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         total to items
     }
 
-    suspend fun countSummaryByProject(): Map<ProjectId, Pair<Int, Int>> = transactionQuery {
-        val sql = """
-            SELECT
-              project_id,
-              COUNT(*) FILTER (WHERE status NOT IN ('ARCHIVED', 'ROLLED_BACK'))::INT AS total_cnt,
-              COUNT(*) FILTER (WHERE status IN ('COMPLETED', 'DESIGN'))::INT AS completed_cnt
-            FROM cards
-            GROUP BY project_id
-        """.trimIndent()
-        val res = linkedMapOf<ProjectId, Pair<Int, Int>>()
-        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                res[ProjectId(rs.getString("project_id"))] =
-                    rs.getInt("total_cnt") to rs.getInt("completed_cnt")
+    suspend fun countSummaryByProject(): Map<ProjectId, Pair<Int, Int>> = query {
+        val cnt = table.id.count()
+        val totals = linkedMapOf<ProjectId, Int>()
+        val completed = linkedMapOf<ProjectId, Int>()
+        select(table.projectId, table.status, cnt)
+            .where { table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK) }
+            .groupBy(table.projectId, table.status)
+            .forEach { row ->
+                val pid = row[table.projectId]
+                val c = row[cnt].toInt()
+                totals[pid] = (totals[pid] ?: 0) + c
+                if (row[table.status].isTerminalComplete()) {
+                    completed[pid] = (completed[pid] ?: 0) + c
+                }
             }
-        }
-        res
+        totals.mapValues { (pid, total) -> total to (completed[pid] ?: 0) }
     }
 }

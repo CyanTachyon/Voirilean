@@ -1,6 +1,6 @@
 # Voirilean 详细架构与接口设计方案（PLAN）
 
-> 本文档是 **Voirilean** 平台的最新完整架构与接口设计规范（已并入并吸收 [PLAN_ext.md](./PLAN_ext.md) 的多项目固定布局、工具链协同供给与四项自治形式化机制），始终与实际代码、数据库 Schema、前端面板和 `test/` 隔离测试保持完全一致。
+> 本文档是 **Voirilean** 平台的最新完整架构与接口设计规范，始终与实际代码、数据库 Schema、前端面板和 `test/` 隔离测试保持完全一致。
 >
 > **定位说明**：Voirilean 是一套独立、全新的 Lean 4 多项目自主协作形式化验证平台，吸收 `deformation-quantization` 在 **固定 Lean 工具链校验、只读依赖共享、暖构建种子缓存、显式全项目公理审计、Linux cgroup 资源隔离** 上的工程实践，并演进出 **PostgreSQL 事务权威 + 数据库虚拟叠加工作区（中央零进程内锁、零磁盘工作区副本）、单文件 `central.yaml`/`worker.yaml` 配置、零配置固定 `src/`/`test/` 目录契约、仅含 Lean 编译文件的轻量化作业清单、中央协同多版本工具链自动供给、统一 `jobs` 作业管线与共享 `WorkerEngine`、`Targets/` 锁定签名与语义化 `Impl/` 解耦、独立 `notes/<CardCode>.tex` 数学笔记，以及 `GENESIS → TERMINAL → 单汇 DAG split → 连续命题错误回滚` 自治闭环**。
 
@@ -252,8 +252,6 @@ backend/
 │   └── wrapper/
 │       ├── gradle-wrapper.jar
 │       └── gradle-wrapper.properties
-├── tools/
-│   └── create-runtime-lock.sh                  # 生成中央与节点共用的 runtime.lock 锁定文件
 └── src/
     ├── main/
     │   ├── resources/

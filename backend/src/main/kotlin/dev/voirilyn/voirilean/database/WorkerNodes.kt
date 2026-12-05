@@ -45,17 +45,10 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
 
         init {
             uniqueIndex("ux_worker_owner_name", ownerUserId, nodeName)
+            uniqueIndex("ux_worker_builtin_central", isBuiltinCentral) {
+                isBuiltinCentral eq true
+            }
         }
-    }
-
-    override fun Transaction.init() {
-        exec(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS ux_worker_builtin_central
-            ON worker_nodes (is_builtin_central)
-            WHERE is_builtin_central = true
-            """.trimIndent()
-        )
     }
 
     private fun deserialize(row: ResultRow) = WorkerNodeRecord(

@@ -51,13 +51,11 @@ abstract class SqlDao<T : Table>(table: T) : KoinComponent {
     }
 
     protected val database: Database by inject()
-    open fun Transaction.init() = Unit
 
     val table: T by lazy {
         transaction(database) {
             @Suppress("DEPRECATION")
             SchemaUtils.createMissingTablesAndColumns(table)
-            init()
         }
         table
     }

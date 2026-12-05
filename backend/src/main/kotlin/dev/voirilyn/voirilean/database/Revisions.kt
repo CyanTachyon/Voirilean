@@ -31,15 +31,10 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         val summary = text("summary").default("")
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
-    }
 
-    override fun Transaction.init() {
-        exec(
-            """
-            CREATE INDEX IF NOT EXISTS ix_revisions_project_seq
-            ON revisions (project_id, seq DESC)
-            """.trimIndent()
-        )
+        init {
+            index("ix_revisions_project_seq", false, projectId, seq)
+        }
     }
 
     private fun deserialize(row: ResultRow) = RevisionRecord(
