@@ -8,14 +8,13 @@ enum class SessionState {
     ACTIVE,
     REVIEW,
     VALIDATION_FAILED,
-    CONFLICT,
     COMPLETED,
     GIVEN_UP,
     TIMED_OUT,
     ROLLED_BACK;
 
-    fun isActive(): Boolean = this == ACTIVE || this == REVIEW || this == VALIDATION_FAILED || this == CONFLICT
-    fun isEditable(): Boolean = this == ACTIVE || this == VALIDATION_FAILED || this == CONFLICT
+    fun isActive(): Boolean = this == ACTIVE || this == REVIEW || this == VALIDATION_FAILED
+    fun isEditable(): Boolean = this == ACTIVE || this == VALIDATION_FAILED
     fun isTerminal(): Boolean =
         this == COMPLETED || this == GIVEN_UP || this == TIMED_OUT || this == ROLLED_BACK
 }
@@ -36,7 +35,6 @@ data class SessionRecord(
     val state: SessionState,
     val baseRevisionId: RevisionId,
     val publishedRevisionId: RevisionId?,
-    val workspacePath: String?,
     val lastActivityAt: Instant,
     val expiresAt: Instant,
     val failureReason: String?,

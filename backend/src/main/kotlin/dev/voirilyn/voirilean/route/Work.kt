@@ -167,27 +167,29 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             }
             val depsDone = normDeps.all { allCards[it]?.status?.isTerminalComplete() == true }
             val initialStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
-            val targetSha = FileUtils.sha256Hex(req.targetCode)
 
-            val created = cards.insertCard(
-                projectId = project.id,
-                code = req.code,
-                title = req.title,
-                kind = req.kind,
-                groupCode = req.groupCode,
-                status = initialStatus,
-                priority = req.priority,
-                scope = req.scope,
-                description = req.description,
-                dependsOn = normDeps,
-                ownedPaths = cleanOwned,
-                deliverables = req.deliverables ?: cleanOwned.filter { it.startsWith("src/Impl/") },
-                notesPaths = if (req.notesPaths.isEmpty()) listOf("notes/${req.code}.tex") else req.notesPaths,
-                targetPath = targetPath,
-                targetCode = req.targetCode,
-                targetSha256 = targetSha,
-                createdBy = user.id,
-            )
+            val created = SqlDatabase.tx {
+                val c = cards.insertCard(
+                    projectId = project.id,
+                    code = req.code,
+                    title = req.title,
+                    kind = req.kind,
+                    groupCode = req.groupCode,
+                    status = initialStatus,
+                    priority = req.priority,
+                    scope = req.scope,
+                    description = req.description,
+                    dependsOn = normDeps,
+                    ownedPaths = cleanOwned,
+                    deliverables = req.deliverables ?: cleanOwned.filter { it.startsWith("src/Impl/") },
+                    notesPaths = if (req.notesPaths.isEmpty()) listOf("notes/${req.code}.tex") else req.notesPaths,
+                    targetPath = targetPath,
+                    targetCode = req.targetCode,
+                    createdBy = user.id,
+                )
+                projects.bumpStateVersion(project.id)
+                c
+            }
             snapshotService.notifyChanged(created.projectId)
             finishCall(
                 HttpStatus.Created,
@@ -203,7 +205,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     dependsOn = created.dependsOn,
                     ownedPaths = created.ownedPaths,
                     targetPath = created.targetPath,
-                    targetSha256 = created.targetSha256,
                     splitDepth = created.splitDepth,
                     invalidStatementStreak = created.invalidStatementStreak,
                     claimable = created.status == CardStatus.READY && depsDone,
@@ -270,7 +271,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                         dependsOn = card.dependsOn,
                         ownedPaths = card.ownedPaths,
                         targetPath = card.targetPath,
-                        targetSha256 = card.targetSha256,
                         splitDepth = card.splitDepth,
                         invalidStatementStreak = card.invalidStatementStreak,
                         claimable = true,
@@ -306,7 +306,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     dependsOn = card.dependsOn,
                     ownedPaths = card.ownedPaths,
                     targetPath = card.targetPath,
-                    targetSha256 = card.targetSha256,
                     splitDepth = card.splitDepth,
                     invalidStatementStreak = card.invalidStatementStreak,
                     claimable = isClaimable(card),
@@ -379,7 +378,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     notesPaths = card.notesPaths,
                     targetPath = card.targetPath,
                     targetCode = card.targetCode,
-                    targetSha256 = card.targetSha256,
                     splitDepth = card.splitDepth,
                     createdBySplitId = card.createdBySplitId,
                     invalidStatementStreak = card.invalidStatementStreak,
@@ -428,11 +426,9 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     lastAct = touched.first
                     exp = touched.second
                 }
-                val latestMainline = sourceStore.currentPointer(sess.projectId).revisionId
+                val latestMainline = sourceStore.currentRevision(sess.projectId).id
                 val changed = if (sess.state.isActive()) {
-                    sessionLifecycle.sessionLocks.withLock(sid) {
-                        workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
-                    }
+                    workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
                 } else emptyList()
                 val remaining = if (sess.state.isActive()) (exp - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
                 val diagViews = diagnosticService.listViewsForSession(sid, limit)
@@ -482,12 +478,10 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
                 val req = call.receive<SplitCardRequest>()
-                val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                    sessionLifecycle.touchSession(sid)
-                    cardSplitService.submitSplit(user, sess, req) { lock ->
-                        workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
-                    }
+                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                sessionLifecycle.touchSession(sid)
+                val res = cardSplitService.submitSplit(user, sess, req) { lock ->
+                    workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
                 }
                 finishCall(HttpStatus.Accepted, res)
             }
@@ -496,12 +490,10 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
                 val req = call.receive<SubmitTerminalRequest>()
-                val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                    sessionLifecycle.touchSession(sid)
-                    cardSplitService.submitTerminal(user, sess, req) { lock ->
-                        workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
-                    }
+                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                sessionLifecycle.touchSession(sid)
+                val res = cardSplitService.submitTerminal(user, sess, req) { lock ->
+                    workerRegistry.hasOnlineReadyWorker(lock, requireAcceptance = false)
                 }
                 finishCall(HttpStatus.Accepted, res)
             }
@@ -516,11 +508,9 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
                 val req = runCatching { call.receive<CheckRequest>() }.getOrElse { CheckRequest() }
-                val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                    sessionLifecycle.touchSession(sid)
-                    diagnosticService.submitDiagnostic(user, sess, req)
-                }
+                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                sessionLifecycle.touchSession(sid)
+                val res = diagnosticService.submitDiagnostic(user, sess, req)
                 finishCall(HttpStatus.Accepted, res)
             }
 
@@ -528,11 +518,9 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val user = call.agentUser
                 val sid = sessionIdParam()
                 val req = call.receive<FinishRequest>()
-                val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                    sessionLifecycle.touchSession(sid)
-                    acceptanceService.submitAcceptance(user, sess, req)
-                }
+                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                sessionLifecycle.touchSession(sid)
+                val res = acceptanceService.submitAcceptance(user, sess, req)
                 finishCall(HttpStatus.Accepted, res)
             }
 
@@ -541,74 +529,59 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     val user = call.agentUser
                     val sid = sessionIdParam()
                     val req = runCatching { call.receive<ListFilesRequest>() }.getOrElse { ListFilesRequest() }
-                    val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                        val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                        sessionLifecycle.touchSession(sid)
-                        val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
-                        workspaceManager.listFiles(sess, card.ownedPaths, req, card.kind)
-                    }
-                    finishCall(HttpStatus.OK, res)
+                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                    sessionLifecycle.touchSession(sid)
+                    val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
+                    finishCall(HttpStatus.OK, workspaceManager.listFiles(sess, card, req))
                 }
 
                 post("/read_file") {
                     val user = call.agentUser
                     val sid = sessionIdParam()
                     val req = call.receive<ReadFileRequest>()
-                    val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                        val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                        sessionLifecycle.touchSession(sid)
-                        val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
-                        workspaceManager.readFile(sess, card.ownedPaths, req, card.kind)
-                    }
-                    finishCall(HttpStatus.OK, res)
+                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                    sessionLifecycle.touchSession(sid)
+                    val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
+                    finishCall(HttpStatus.OK, workspaceManager.readFile(sess, card, req))
                 }
 
                 post("/write_file") {
                     val user = call.agentUser
                     val sid = sessionIdParam()
                     val req = call.receive<WriteFileRequest>()
-                    val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                        val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                        if (!sess.state.isEditable()) {
-                            finishCall(HttpStatus.InvalidSessionState.subStatus("正在正式验收中，禁止修改文件"))
-                        }
-                        sessionLifecycle.touchSession(sid)
-                        val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
-                        workspaceManager.writeFile(sess, card.ownedPaths, req, card.kind)
+                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                    if (!sess.state.isEditable()) {
+                        finishCall(HttpStatus.InvalidSessionState.subStatus("正在正式验收中，禁止修改文件"))
                     }
-                    finishCall(HttpStatus.OK, res)
+                    sessionLifecycle.touchSession(sid)
+                    val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
+                    finishCall(HttpStatus.OK, workspaceManager.writeFile(sess, card, req))
                 }
 
                 post("/delete_file") {
                     val user = call.agentUser
                     val sid = sessionIdParam()
                     val req = call.receive<DeleteFileRequest>()
-                    val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                        val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                        if (!sess.state.isEditable()) {
-                            finishCall(HttpStatus.InvalidSessionState.subStatus("正在正式验收中，禁止删除文件"))
-                        }
-                        sessionLifecycle.touchSession(sid)
-                        val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
-                        workspaceManager.deleteFile(sess, card.ownedPaths, req, card.kind)
+                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                    if (!sess.state.isEditable()) {
+                        finishCall(HttpStatus.InvalidSessionState.subStatus("正在正式验收中，禁止删除文件"))
                     }
-                    finishCall(HttpStatus.OK, res)
+                    sessionLifecycle.touchSession(sid)
+                    val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
+                    finishCall(HttpStatus.OK, workspaceManager.deleteFile(sess, card, req))
                 }
 
                 post("/replace_file") {
                     val user = call.agentUser
                     val sid = sessionIdParam()
                     val req = call.receive<ReplaceFileRequest>()
-                    val res = sessionLifecycle.sessionLocks.withLock(sid) {
-                        val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                        if (!sess.state.isEditable()) {
-                            finishCall(HttpStatus.InvalidSessionState.subStatus("正在正式验收中，禁止替换文件"))
-                        }
-                        sessionLifecycle.touchSession(sid)
-                        val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
-                        workspaceManager.replaceFile(sess, card.ownedPaths, req, card.kind)
+                    val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                    if (!sess.state.isEditable()) {
+                        finishCall(HttpStatus.InvalidSessionState.subStatus("正在正式验收中，禁止替换文件"))
                     }
-                    finishCall(HttpStatus.OK, res)
+                    sessionLifecycle.touchSession(sid)
+                    val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
+                    finishCall(HttpStatus.OK, workspaceManager.replaceFile(sess, card, req))
                 }
             }
 

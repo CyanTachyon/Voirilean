@@ -69,7 +69,8 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
         }
         val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound)
 
-        sourceStore.integrationLock(project.id).withLock {
+        val rejected = SqlDatabase.tx {
+            projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
             val freshCard = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (freshCard.status != CardStatus.PENDING_APPROVAL) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("TERMINAL 卡片当前状态为 ${freshCard.status}，无法审批"))
@@ -82,14 +83,19 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 if (!req.reason.isNullOrBlank()) {
                     cardFeedbacks.create(project.id, freshCard.id, null, actor.id, null, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 }
+                projects.bumpStateVersion(project.id)
+                null
             } else {
-                splitRollbackService.rollbackTerminalToGenesis(
-                    project,
-                    freshCard,
-                    req.reason ?: "Rejected by ${actor.username}",
-                    workerRegistry,
-                )
+                freshCard
             }
+        }
+        if (rejected != null) {
+            splitRollbackService.rollbackTerminalToGenesis(
+                project,
+                rejected,
+                req.reason ?: "Rejected by ${actor.username}",
+                workerRegistry,
+            )
         }
         snapshotService.notifyChanged(project.id)
         val updated = cards.findById(card.id)!!
@@ -110,7 +116,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             notesPaths = updated.notesPaths,
             targetPath = updated.targetPath,
             targetCode = updated.targetCode,
-            targetSha256 = updated.targetSha256,
             splitDepth = updated.splitDepth,
             createdBySplitId = updated.createdBySplitId,
             invalidStatementStreak = updated.invalidStatementStreak,
@@ -169,7 +174,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 notesPaths = card.notesPaths,
                 targetPath = card.targetPath,
                 targetCode = card.targetCode,
-                targetSha256 = card.targetSha256,
                 splitDepth = card.splitDepth,
                 createdBySplitId = card.createdBySplitId,
                 invalidStatementStreak = card.invalidStatementStreak,
@@ -188,7 +192,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 ApprovalReviewFile(
                     path = card.targetPath,
                     content = card.targetCode,
-                    sha256 = card.targetSha256 ?: FileUtils.sha256Hex(bytes),
+                    sha256 = FileUtils.sha256Hex(bytes),
                     size = bytes.size.toLong(),
                 )
             } else null
@@ -361,7 +365,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 notesPaths = listOf("notes/GENESIS.tex"),
                 targetPath = null,
                 targetCode = null,
-                targetSha256 = null,
                 splitDepth = 0,
                 createdBy = admin.id,
             )
@@ -422,34 +425,30 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             var nextRuntimeSha = existing.runtimeLockSha256
             val nextToolchain = req.leanToolchain?.trim()?.takeIf { it.isNotBlank() } ?: existing.leanToolchain
-            if (nextToolchain != existing.leanToolchain) {
-                val oldSpec = sourceStore.buildRuntimeSourceSpec(pid)
-                nextRuntimeSha = sourceStore.computeRuntimeLockSha256(nextToolchain, oldSpec.lakefileToml, oldSpec.lakeManifestJson)
-                sourceStore.commitDirectFiles(
-                    projectId = pid,
-                    updatedTextFiles = mapOf("lean-toolchain" to "$nextToolchain\n"),
-                    regenerateImports = false,
-                    authorUserId = admin.id,
-                    summary = "Update lean-toolchain to $nextToolchain",
-                )
-                FileUtils.atomicWriteText(
-                    sourceStore.runtimeLockFile(pid),
-                    dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson.encodeToString(
-                        RuntimeSourceSpec.serializer(),
-                        oldSpec.copy(runtimeLockSha256 = nextRuntimeSha, leanToolchain = nextToolchain),
+            SqlDatabase.tx {
+                projects.lockForUpdate(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+                if (nextToolchain != existing.leanToolchain) {
+                    val oldSpec = sourceStore.buildRuntimeSourceSpec(pid)
+                    nextRuntimeSha = sourceStore.computeRuntimeLockSha256(nextToolchain, oldSpec.lakefileToml, oldSpec.lakeManifestJson)
+                    sourceStore.commitDirectFiles(
+                        projectId = pid,
+                        updatedTextFiles = mapOf("lean-toolchain" to "$nextToolchain\n"),
+                        regenerateImports = false,
+                        authorUserId = admin.id,
+                        summary = "Update lean-toolchain to $nextToolchain",
                     )
+                }
+
+                projects.updateProject(
+                    id = pid,
+                    title = req.title,
+                    goal = req.goal,
+                    status = req.status,
+                    leanToolchain = nextToolchain,
+                    runtimeLockSha256 = nextRuntimeSha,
+                    config = nextConfig,
                 )
             }
-
-            projects.updateProject(
-                id = pid,
-                title = req.title,
-                goal = req.goal,
-                status = req.status,
-                leanToolchain = nextToolchain,
-                runtimeLockSha256 = nextRuntimeSha,
-                config = nextConfig,
-            )
             if (nextToolchain != existing.leanToolchain) {
                 runtimeProvisionManager.broadcastSpec(sourceStore.buildRuntimeSourceSpec(pid))
             }
@@ -645,7 +644,8 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             if (fromNorm == toNorm) finishCall(HttpStatus.BadRequest.subStatus("源路径与目标路径相同"))
             if (toNorm.startsWith("$fromNorm/")) finishCall(HttpStatus.BadRequest.subStatus("不能移动到自身子目录"))
 
-            val rev = sourceStore.integrationLock(pid).withLock {
+            val rev = SqlDatabase.tx {
+                projects.lockForUpdate(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 val files = sourceStore.currentManifest(pid).files
                 val copied = linkedMapOf<String, FileEntry>()
                 val deleted = linkedSetOf<String>()
@@ -696,7 +696,8 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             val norm = normalizeDocsPath(rawPath).trimEnd('/')
             if (norm == "docs/.keep") finishCall(HttpStatus.BadRequest.subStatus("不能删除 docs/.keep 根占位文件"))
 
-            val (deletedCount, rev) = sourceStore.integrationLock(pid).withLock {
+            val (deletedCount, rev) = SqlDatabase.tx {
+                projects.lockForUpdate(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 val files = sourceStore.currentManifest(pid).files
                 val toDelete = linkedSetOf<String>()
                 if (norm in files) {
@@ -749,7 +750,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             }
 
             var targetPath: String? = null
-            var targetSha: String? = null
             if (!req.targetCode.isNullOrBlank()) {
                 targetPath = "src/Targets/${req.code}.lean"
                 val scan = SourceChecks.scanTexts(mapOf(targetPath to req.targetCode), jobConfig.forbiddenTokens)
@@ -757,7 +757,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     val v = scan.violations.first()
                     finishCall(HttpStatus.BadRequest.subStatus("targetCode 包含禁用符号 '${v.token}' (line ${v.line})"))
                 }
-                targetSha = FileUtils.sha256Hex(req.targetCode)
             }
 
             val allCards = allCardsList.associateBy { it.code }
@@ -773,25 +772,28 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             }
             val notesPaths = if (req.notesPaths.isEmpty()) listOf("notes/${req.code}.tex") else req.notesPaths
 
-            val created = cards.insertCard(
-                projectId = project.id,
-                code = req.code,
-                title = req.title,
-                kind = req.kind,
-                groupCode = req.groupCode,
-                status = initialStatus,
-                priority = req.priority,
-                scope = req.scope,
-                description = req.description,
-                dependsOn = normalizedDeps,
-                ownedPaths = cleanOwned,
-                deliverables = deliverables,
-                notesPaths = notesPaths,
-                targetPath = targetPath,
-                targetCode = req.targetCode,
-                targetSha256 = targetSha,
-                createdBy = admin.id,
-            )
+            val created = SqlDatabase.tx {
+                val c = cards.insertCard(
+                    projectId = project.id,
+                    code = req.code,
+                    title = req.title,
+                    kind = req.kind,
+                    groupCode = req.groupCode,
+                    status = initialStatus,
+                    priority = req.priority,
+                    scope = req.scope,
+                    description = req.description,
+                    dependsOn = normalizedDeps,
+                    ownedPaths = cleanOwned,
+                    deliverables = deliverables,
+                    notesPaths = notesPaths,
+                    targetPath = targetPath,
+                    targetCode = req.targetCode,
+                    createdBy = admin.id,
+                )
+                projects.bumpStateVersion(project.id)
+                c
+            }
             snapshotService.notifyChanged(project.id)
             finishCall(
                 HttpStatus.Created,
@@ -815,7 +817,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     notesPaths = created.notesPaths,
                     targetPath = created.targetPath,
                     targetCode = created.targetCode,
-                    targetSha256 = created.targetSha256,
                     splitDepth = created.splitDepth,
                     createdBySplitId = created.createdBySplitId,
                     invalidStatementStreak = created.invalidStatementStreak,
@@ -844,18 +845,21 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 }
                 validated
             } else null
-            val newTargetSha = req.targetCode?.let {
+            req.targetCode?.let {
                 val tp = existing.targetPath ?: "src/Targets/${existing.code}.lean"
                 val scan = SourceChecks.scanTexts(mapOf(tp to it), jobConfig.forbiddenTokens)
                 if (!scan.passed) finishCall(HttpStatus.BadRequest.subStatus("targetCode 包含禁用符号 '${scan.violations.first().token}'"))
-                FileUtils.sha256Hex(it)
             }
             val newTargetPath = if (existing.targetPath.isNullOrBlank() && req.targetCode != null) {
                 "src/Targets/${existing.code}.lean"
             } else null
             val normalizedReq = if (cleanOwned != null) req.copy(ownedPaths = cleanOwned) else req
-            val updated = cards.updateCard(id, normalizedReq, newTargetSha, newTargetPath) ?: finishCall(HttpStatus.NotFound)
-            cards.refreshBlockedToReady(updated.projectId)
+            val updated = SqlDatabase.tx {
+                val u = cards.updateCard(id, normalizedReq, newTargetPath) ?: finishCall(HttpStatus.NotFound)
+                cards.refreshBlockedToReady(u.projectId)
+                projects.bumpStateVersion(u.projectId)
+                u
+            }
             snapshotService.notifyChanged(updated.projectId)
             finishCall(HttpStatus.OK, AdminCardStateView(id = updated.id.value, status = updated.status.name))
         }
@@ -884,16 +888,15 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     if (card.kind != CardKind.TERMINAL) {
                         finishCall(HttpStatus.BadRequest.subStatus("仅 TERMINAL 卡片支持 rollback_to_genesis"))
                     }
-                    sourceStore.integrationLock(project.id).withLock {
-                        splitRollbackService.rollbackTerminalToGenesis(project, card, req.reason ?: "Admin rolled back to GENESIS", workerRegistry)
-                    }
+                    splitRollbackService.rollbackTerminalToGenesis(project, card, req.reason ?: "Admin rolled back to GENESIS", workerRegistry)
                 }
                 "rollback_split" -> {
                     val sid = card.createdBySplitId ?: finishCall(HttpStatus.BadRequest.subStatus("该卡片没有关联的父拆卡记录"))
                     splitRollbackService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split", workerRegistry)
                 }
                 "reopen" -> {
-                    sourceStore.integrationLock(project.id).withLock {
+                    SqlDatabase.tx {
+                        projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
                         if (sessions.findActiveByCard(card.id) != null) {
                             finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
                         }
@@ -903,9 +906,8 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                             if (!scan.passed) {
                                 finishCall(HttpStatus.BadRequest.subStatus("targetCode 包含禁用符号 '${scan.violations.first().token}'"))
                             }
-                            val sha = FileUtils.sha256Hex(req.targetCode)
                             val newTp = if (card.targetPath.isNullOrBlank()) tp else null
-                            cards.updateCard(card.id, AdminUpdateCardRequest(targetCode = req.targetCode), sha, newTp)
+                            cards.updateCard(card.id, AdminUpdateCardRequest(targetCode = req.targetCode), newTp)
                         }
                         cards.updateInvalidStreak(card.id, 0)
                         cardFeedbacks.markResolvedForCard(card.id)
@@ -913,6 +915,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                         val depsDone = card.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
                         cards.updateStatus(card.id, if (depsDone) CardStatus.READY else CardStatus.BLOCKED)
                         cardFeedbacks.create(project.id, card.id, null, admin.id, null, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
+                        projects.bumpStateVersion(project.id)
                     }
                 }
                 else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
@@ -935,11 +938,13 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             call.requireAdmin()
             val id = call.parameters["id"]?.let(::CardId) ?: finishCall(HttpStatus.BadRequest)
             val archCard = cards.findById(id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-            sourceStore.integrationLock(archCard.projectId).withLock {
+            SqlDatabase.tx {
+                projects.lockForUpdate(archCard.projectId) ?: finishCall(HttpStatus.NotFound)
                 if (sessions.findActiveByCard(id) != null) {
                     finishCall(HttpStatus.Conflict.subStatus("无法归档正在进行的任务卡"))
                 }
                 cards.updateStatus(id, CardStatus.ARCHIVED)
+                projects.bumpStateVersion(archCard.projectId)
             }
             snapshotService.notifyChanged(archCard.projectId)
             finishCall(HttpStatus.OK, AdminCardStateView(id = id.value, status = CardStatus.ARCHIVED.name))

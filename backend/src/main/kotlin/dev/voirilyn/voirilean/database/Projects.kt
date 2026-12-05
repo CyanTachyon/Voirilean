@@ -8,6 +8,7 @@ import kotlinx.datetime.Clock
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
@@ -25,6 +26,10 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val config = jsonb("config", dataJson, ProjectPolicyConfig.serializer()).default(ProjectPolicyConfig())
         val genesisCardId = cardId("genesis_card_id").nullable()
         val terminalCardId = cardId("terminal_card_id").nullable()
+        val headRevisionId = revisionId("head_revision_id").nullable()
+        val headRevisionSeq = long("head_revision_seq").default(0L)
+        val headLeanRevisionSeq = long("head_lean_revision_seq").default(0L)
+        val stateVersion = long("state_version").default(1L)
         val createdByUserId = userId("created_by_user_id").references(Users.UserTable.id).nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
@@ -43,10 +48,22 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         config = row[ProjectTable.config],
         genesisCardId = row[ProjectTable.genesisCardId],
         terminalCardId = row[ProjectTable.terminalCardId],
+        headRevisionId = row[ProjectTable.headRevisionId],
+        headRevisionSeq = row[ProjectTable.headRevisionSeq],
+        headLeanRevisionSeq = row[ProjectTable.headLeanRevisionSeq],
+        stateVersion = row[ProjectTable.stateVersion],
         createdByUserId = row[ProjectTable.createdByUserId],
         createdAt = row[ProjectTable.createdAt],
         updatedAt = row[ProjectTable.updatedAt],
     )
+
+    suspend fun lockForUpdate(id: ProjectId): ProjectRecord? = query {
+        selectAll().where { table.id eq id }.forUpdate().singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun lockGlobalClaim() = transactionQuery {
+        exec("SELECT pg_advisory_xact_lock(701234567)")
+    }
 
     suspend fun create(
         id: ProjectId,
@@ -70,6 +87,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.runtimeLockSha256] = runtimeLockSha256
             it[table.config] = config
             it[table.genesisCardId] = genesisCardId
+            it[table.stateVersion] = 1L
             it[table.createdByUserId] = createdByUserId
             it[table.createdAt] = now
             it[table.updatedAt] = now
@@ -91,6 +109,28 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
 
     suspend fun listByRuntimeLock(lockSha: String): List<ProjectRecord> = query {
         selectAll().where { table.runtimeLockSha256 eq lockSha }.map(::deserialize)
+    }
+
+    suspend fun bumpStateVersion(id: ProjectId) = query {
+        update({ table.id eq id }) {
+            it[table.stateVersion] = table.stateVersion + 1L
+            it[table.updatedAt] = Clock.System.now()
+        }
+    }
+
+    suspend fun updateHeadRevision(
+        id: ProjectId,
+        revId: RevisionId,
+        revSeq: Long,
+        leanChanged: Boolean,
+    ) = query {
+        update({ table.id eq id }) {
+            it[table.headRevisionId] = revId
+            it[table.headRevisionSeq] = revSeq
+            if (leanChanged) it[table.headLeanRevisionSeq] = revSeq
+            it[table.stateVersion] = table.stateVersion + 1L
+            it[table.updatedAt] = Clock.System.now()
+        }
     }
 
     suspend fun updateProject(
@@ -115,6 +155,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             if (genesisCardId != null) it[table.genesisCardId] = genesisCardId
             if (clearTerminalCard) it[table.terminalCardId] = null
             else if (terminalCardId != null) it[table.terminalCardId] = terminalCardId
+            it[table.stateVersion] = table.stateVersion + 1L
             it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)

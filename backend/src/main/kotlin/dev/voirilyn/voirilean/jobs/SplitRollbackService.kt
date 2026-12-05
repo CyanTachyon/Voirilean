@@ -27,6 +27,8 @@ class SplitRollbackService(
 ) {
     private val logger = VoirileanLogger.getLogger<SplitRollbackService>()
 
+    private data class CancelJobEffect(val workerId: WorkerNodeId, val jobId: String, val reason: String)
+
     suspend fun handleGiveUpAndMaybeRollback(
         session: SessionRecord,
         user: AuthUser,
@@ -45,6 +47,8 @@ class SplitRollbackService(
             }
         }
 
+        val cancelEffects = mutableListOf<CancelJobEffect>()
+        val filesToDelete = mutableListOf<File>()
         var cancelledJobs = 0
         var workspaceDeleted = false
         var rollbackTriggered = false
@@ -53,21 +57,22 @@ class SplitRollbackService(
         var needsHumanReview = false
         lateinit var updatedSession: SessionRecord
 
-        sourceStore.integrationLock(session.projectId).withLock {
+        SqlDatabase.tx {
+            val project = projects.lockForUpdate(session.projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val freshSession = sessions.findById(session.id)
             if (freshSession == null || !freshSession.state.isActive()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
             }
 
-            // Cancel in-flight jobs & delete workspace under integrationLock so worker callbacks cannot race
             for (d in diagnostics.listActiveBySession(session.id)) {
-                d.workerNodeId?.let { workerRegistry.sendCancel(it, d.id.value, reasonText) }
+                d.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, d.id.value, reasonText)) }
                 diagnostics.markFinished(d.id, DiagnosticState.CANCELLED, null, reasonText, d.buildSeedUsed, null, d.logExcerpt)
-                cleanupPendingSplitForDiagnostic(d, reasonText)
+                cleanupPendingSplitForDiagnostic(d, reasonText, filesToDelete)
                 cancelledJobs++
             }
             for (a in acceptances.listActiveBySession(session.id)) {
-                a.workerNodeId?.let { workerRegistry.sendCancel(it, a.id.value, reasonText) }
+                a.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, a.id.value, reasonText)) }
                 acceptances.markFinished(a.id, AcceptanceState.CANCELLED, null, reasonText)
                 cancelledJobs++
             }
@@ -80,11 +85,9 @@ class SplitRollbackService(
                 giveUpReason = req.reasonType,
                 giveUpDetail = req.reason,
                 giveUpEvidence = req.evidence,
-                clearWorkspace = true,
                 finished = true,
             )!!
 
-            val project = projects.findById(session.projectId)!!
             val card = cards.findById(session.cardId)!!
             if (card.status == CardStatus.ACTIVE) {
                 cards.updateStatus(card.id, CardStatus.READY)
@@ -138,33 +141,40 @@ class SplitRollbackService(
                         )
                         needsHumanReview = true
                     } else if (card.kind == CardKind.TERMINAL && project.config.autoRollbackGenesis) {
-                        rollbackTerminalToGenesis(project, card, "Auto rollback from TERMINAL invalidation ($streak reports)", workerRegistry)
+                        rollbackTerminalInTx(project, card, "Auto rollback from TERMINAL invalidation ($streak reports)", cancelEffects, filesToDelete)
                         rollbackTriggered = true
                         revertedCardIds = listOf(card.code)
                     } else if (card.createdBySplitId != null) {
                         val split = cardSplits.findById(card.createdBySplitId)
                         if (split != null && split.status == SplitStatus.APPLIED) {
-                            val res = executeRollbackUnderLock(
+                            val res = executeRollbackInTx(
                                 project = project,
                                 rootSplit = split,
                                 triggerCard = card,
                                 reason = "Child ${card.code} reached $streak INVALID_STATEMENT reports",
-                                workerRegistry = workerRegistry,
+                                cancelEffects = cancelEffects,
+                                filesToDelete = filesToDelete,
                             )
                             rollbackTriggered = true
                             rolledBackSplitId = split.id
                             revertedCardIds = res
                         }
                     } else {
-                        // Top-level manually added card without parent split
                         cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
                         needsHumanReview = true
                     }
                 }
             }
+            projects.bumpStateVersion(project.id)
         }
 
+        // Dispatch WS cancels and cleanup disk temp payloads strictly after PG transaction commits
+        filesToDelete.forEach { runCatching { it.delete() } }
+        for (eff in cancelEffects) {
+            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
+        }
         snapshotService.notifyChanged(session.projectId)
+
         return GiveUpResponse(
             sessionId = session.id,
             projectId = session.projectId,
@@ -187,14 +197,33 @@ class SplitRollbackService(
         reason: String,
         workerRegistry: WorkerRegistry,
     ) {
+        val cancelEffects = mutableListOf<CancelJobEffect>()
+        val filesToDelete = mutableListOf<File>()
+        SqlDatabase.tx {
+            val locked = projects.lockForUpdate(project.id) ?: return@tx
+            rollbackTerminalInTx(locked, terminalCard, reason, cancelEffects, filesToDelete)
+        }
+        filesToDelete.forEach { runCatching { it.delete() } }
+        for (eff in cancelEffects) {
+            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
+        }
+    }
+
+    private suspend fun rollbackTerminalInTx(
+        project: ProjectRecord,
+        terminalCard: CardRecord,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+        filesToDelete: MutableList<File>,
+    ) {
         val childSplits = cardSplits.listByProject(project.id)
             .filter { it.status == SplitStatus.APPLIED && it.parentCardId == terminalCard.id }
         for (sp in childSplits) {
-            executeRollbackUnderLock(project, sp, null, "TERMINAL rolled back: $reason", workerRegistry, allowActiveParent = true)
+            executeRollbackInTx(project, sp, null, "TERMINAL rolled back: $reason", cancelEffects, filesToDelete, allowActiveParent = true)
         }
         val activeSess = sessions.findActiveByCard(terminalCard.id)
         if (activeSess != null) {
-            cancelAndCloseSession(activeSess, reason, workerRegistry)
+            cancelAndCloseSessionInTx(activeSess, reason, cancelEffects, filesToDelete)
         }
         cards.markRolledBack(terminalCard.id)
         cardFeedbacks.markResolvedForCard(terminalCard.id)
@@ -220,37 +249,57 @@ class SplitRollbackService(
         splitId: SplitId,
         reason: String,
         workerRegistry: WorkerRegistry,
-    ): List<String> = sourceStore.integrationLock(projectId).withLock {
-        val project = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-        val split = cardSplits.findById(splitId) ?: finishCall(HttpStatus.NotFound.subStatus("Split 记录不存在"))
-        if (split.projectId != projectId) finishCall(HttpStatus.BadRequest)
-        if (split.status != SplitStatus.APPLIED) {
-            finishCall(HttpStatus.InvalidSessionState.subStatus("Split 状态为 ${split.status}，无法回退"))
+    ): List<String> {
+        val cancelEffects = mutableListOf<CancelJobEffect>()
+        val filesToDelete = mutableListOf<File>()
+        val res = SqlDatabase.tx {
+            val project = projects.lockForUpdate(projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val split = cardSplits.findById(splitId) ?: finishCall(HttpStatus.NotFound.subStatus("Split 记录不存在"))
+            if (split.projectId != projectId) finishCall(HttpStatus.BadRequest)
+            if (split.status != SplitStatus.APPLIED) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("Split 状态为 ${split.status}，无法回退"))
+            }
+            val reverted = executeRollbackInTx(project, split, null, reason, cancelEffects, filesToDelete)
+            projects.bumpStateVersion(projectId)
+            reverted
         }
-        val res = executeRollbackUnderLock(project, split, null, reason, workerRegistry)
+        filesToDelete.forEach { runCatching { it.delete() } }
+        for (eff in cancelEffects) {
+            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
+        }
         snapshotService.notifyChanged(projectId)
-        res
+        return res
     }
 
-    private suspend fun cleanupPendingSplitForDiagnostic(d: DiagnosticRecord, reason: String) {
+    private suspend fun cleanupPendingSplitForDiagnostic(
+        d: DiagnosticRecord,
+        reason: String,
+        filesToDelete: MutableList<File>,
+    ) {
         if (d.kind != DiagnosticKind.SPLIT_TYPECHECK) return
         val spId = d.splitId
         if (spId != null) {
             runCatching { cardSplits.markFailed(spId, reason) }
-            File(dataDir, "projects/${d.projectId.value}/pending-splits/${spId.value}.json").delete()
+            filesToDelete.add(File(dataDir, "jobs/pending-splits/${d.projectId.value}/${spId.value}.json"))
         } else {
-            File(dataDir, "projects/${d.projectId.value}/pending-splits/terminal-${d.id.value}.json").delete()
+            filesToDelete.add(File(dataDir, "jobs/pending-splits/${d.projectId.value}/terminal-${d.id.value}.json"))
         }
     }
 
-    private suspend fun cancelAndCloseSession(sess: SessionRecord, reason: String, workerRegistry: WorkerRegistry) {
+    private suspend fun cancelAndCloseSessionInTx(
+        sess: SessionRecord,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+        filesToDelete: MutableList<File>,
+    ) {
         for (d in diagnostics.listActiveBySession(sess.id)) {
-            d.workerNodeId?.let { workerRegistry.sendCancel(it, d.id.value, reason) }
+            d.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, d.id.value, reason)) }
             diagnostics.markFinished(d.id, DiagnosticState.CANCELLED, null, reason, d.buildSeedUsed, null, d.logExcerpt)
-            cleanupPendingSplitForDiagnostic(d, reason)
+            cleanupPendingSplitForDiagnostic(d, reason, filesToDelete)
         }
         for (a in acceptances.listActiveBySession(sess.id)) {
-            a.workerNodeId?.let { workerRegistry.sendCancel(it, a.id.value, reason) }
+            a.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, a.id.value, reason)) }
             acceptances.markFinished(a.id, AcceptanceState.CANCELLED, null, reason)
         }
         workspaceManager.deleteWorkspace(sess.id)
@@ -258,17 +307,17 @@ class SplitRollbackService(
             id = sess.id,
             state = SessionState.ROLLED_BACK,
             failureReason = reason,
-            clearWorkspace = true,
             finished = true,
         )
     }
 
-    private suspend fun executeRollbackUnderLock(
+    private suspend fun executeRollbackInTx(
         project: ProjectRecord,
         rootSplit: CardSplitRecord,
         triggerCard: CardRecord?,
         reason: String,
-        workerRegistry: WorkerRegistry,
+        cancelEffects: MutableList<CancelJobEffect>,
+        filesToDelete: MutableList<File>,
         allowActiveParent: Boolean = false,
     ): List<String> {
         val parentBefore = cards.findById(rootSplit.parentCardId)
@@ -284,7 +333,6 @@ class SplitRollbackService(
             .filter { it.status == SplitStatus.APPLIED }
         val allProjectCards = cards.listByProject(project.id).associateBy { it.id.value }
 
-        // Collect all descendant splits & child cards rooted at rootSplit
         val splitsToRollback = linkedMapOf<SplitId, CardSplitRecord>()
         val queue = ArrayDeque<CardSplitRecord>()
         queue.addLast(rootSplit)
@@ -304,7 +352,6 @@ class SplitRollbackService(
             }
         }
 
-        // Preserve already COMPLETED sibling/descendant cards in mainline so mainline remains 100% buildable!
         val preservedCompleted = mutableListOf<String>()
         val revertedCodes = mutableListOf<String>()
         val evidenceSummary = StringBuilder()
@@ -318,7 +365,7 @@ class SplitRollbackService(
             if (!c.status.isVoided()) {
                 val activeSess = sessions.findActiveByCard(c.id)
                 if (activeSess != null) {
-                    cancelAndCloseSession(activeSess, "Split rolled back: $reason", workerRegistry)
+                    cancelAndCloseSessionInTx(activeSess, "Split rolled back: $reason", cancelEffects, filesToDelete)
                 }
                 cards.markRolledBack(c.id)
                 revertedCodes.add(c.code)
@@ -334,7 +381,6 @@ class SplitRollbackService(
             cardSplits.markRolledBack(sp.id, reason)
         }
 
-        // Restore root parent card dependencies & status
         val parentCard = cards.findById(rootSplit.parentCardId)
         if (parentCard != null) {
             val activeCardsNow = cards.listByProject(project.id).filter { !it.status.isVoided() }.associateBy { it.code }

@@ -65,7 +65,6 @@ data class ProgressNode(
     val evidence: List<String>,
     val priority: Int? = null,
     val targetPath: String? = null,
-    val targetSha256: String? = null,
     val splitDepth: Int = 0,
     val invalidStatementStreak: Int = 0,
     val feedbackCount: Int = 0,

@@ -20,7 +20,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE).index()
         val baseRevisionId = revisionId("base_revision_id")
         val publishedRevisionId = revisionId("published_revision_id").nullable()
-        val workspacePath = varchar("workspace_path", 256).nullable()
         val lastActivityAt = timestamp("last_activity_at").defaultExpression(CurrentTimestamp)
         val expiresAt = timestamp("expires_at").index()
         val failureReason = text("failure_reason").nullable()
@@ -38,7 +37,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             """
             CREATE UNIQUE INDEX IF NOT EXISTS ux_sessions_active_card
             ON sessions (card_id)
-            WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED', 'CONFLICT')
+            WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED')
             """.trimIndent()
         )
     }
@@ -51,7 +50,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         state = row[SessionTable.state],
         baseRevisionId = row[SessionTable.baseRevisionId],
         publishedRevisionId = row[SessionTable.publishedRevisionId],
-        workspacePath = row[SessionTable.workspacePath],
         lastActivityAt = row[SessionTable.lastActivityAt],
         expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
@@ -67,7 +65,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         SessionState.ACTIVE,
         SessionState.REVIEW,
         SessionState.VALIDATION_FAILED,
-        SessionState.CONFLICT,
     )
 
     suspend fun createSession(
@@ -76,7 +73,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         cardId: CardId,
         userId: UserId,
         baseRevisionId: RevisionId,
-        workspacePath: String,
         expiresAt: Instant,
     ): SessionRecord = query {
         val now = Clock.System.now()
@@ -87,7 +83,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.userId] = userId
             it[table.state] = SessionState.ACTIVE
             it[table.baseRevisionId] = baseRevisionId
-            it[table.workspacePath] = workspacePath
             it[table.lastActivityAt] = now
             it[table.expiresAt] = expiresAt
             it[table.createdAt] = now
@@ -101,11 +96,15 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     }
 
     suspend fun listActive(): List<SessionRecord> = query {
-        selectAll().where { table.state inList activeStates }.map(::deserialize)
+        selectAll().where { table.state inList activeStates }
+            .orderBy(table.updatedAt to SortOrder.DESC, table.id to SortOrder.ASC)
+            .map(::deserialize)
     }
 
     suspend fun listActiveByProject(projectId: ProjectId): List<SessionRecord> = query {
-        selectAll().where { (table.projectId eq projectId) and (table.state inList activeStates) }.map(::deserialize)
+        selectAll().where { (table.projectId eq projectId) and (table.state inList activeStates) }
+            .orderBy(table.updatedAt to SortOrder.DESC, table.id to SortOrder.ASC)
+            .map(::deserialize)
     }
 
     suspend fun listAll(limit: Int = 500): List<SessionRecord> = query {
@@ -149,7 +148,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         giveUpReason: GiveUpReason? = null,
         giveUpDetail: String? = null,
         giveUpEvidence: String? = null,
-        clearWorkspace: Boolean = false,
         finished: Boolean = false,
     ): SessionRecord? = query {
         val now = Clock.System.now()
@@ -160,7 +158,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             if (giveUpReason != null) it[table.giveUpReason] = giveUpReason
             if (giveUpDetail != null) it[table.giveUpDetail] = giveUpDetail
             if (giveUpEvidence != null) it[table.giveUpEvidence] = giveUpEvidence
-            if (clearWorkspace) it[table.workspacePath] = null
             if (finished) it[table.finishedAt] = now
             it[table.updatedAt] = now
         }
@@ -177,7 +174,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     }
 
     suspend fun findExpiredSessions(now: Instant): List<SessionRecord> = query {
-        val expirableStates = listOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED, SessionState.CONFLICT)
+        val expirableStates = listOf(SessionState.ACTIVE, SessionState.VALIDATION_FAILED)
         selectAll().where { (table.state inList expirableStates) and (table.expiresAt less now) }.map(::deserialize)
     }
 
@@ -185,7 +182,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val sql = """
             SELECT project_id, COUNT(*)::INT AS cnt
             FROM sessions
-            WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED', 'CONFLICT')
+            WHERE state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED')
             GROUP BY project_id
         """.trimIndent()
         val res = linkedMapOf<ProjectId, Int>()
@@ -217,7 +214,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             JOIN cards c ON c.id = s.card_id
             JOIN projects p ON p.id = s.project_id
             JOIN users u ON u.id = s.user_id
-            WHERE s.state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED', 'CONFLICT')
+            WHERE s.state IN ('ACTIVE', 'REVIEW', 'VALIDATION_FAILED')
             ORDER BY s.updated_at DESC
         """.trimIndent()
         val list = mutableListOf<ActiveClaimRow>()

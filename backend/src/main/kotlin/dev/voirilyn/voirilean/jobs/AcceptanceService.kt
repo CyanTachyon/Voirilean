@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.jobs
 
-import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
@@ -11,11 +10,9 @@ import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
-import dev.voirilyn.voirilean.source.MergeEngine
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
-import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
 import java.io.File
@@ -31,21 +28,30 @@ class AcceptanceService(
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
-    private val mergeEngine: MergeEngine,
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<AcceptanceService>()
 
-    private fun prepareCandidateManifest(
-        mergedManifest: TreeManifest,
+    /**
+     * Builds the Lean-only candidate manifest by overlaying the session's owned changes onto the latest
+     * mainline Lean tree, injecting authoritative `card.targetCode` from DB, and regenerating `Main`/`Test`/`AxiomAudit`.
+     * `docs/`, `OVERVIEW.md`, and `notes/` are strictly excluded from the worker build manifest.
+     */
+    private fun buildLeanCandidateManifest(
+        mainlineFiles: Map<String, FileEntry>,
+        overlayChanges: Map<String, FileEntry?>,
         card: CardRecord,
     ): TreeManifest {
-        val mutable = mergedManifest.files.toMutableMap()
-        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            mutable[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        val leanFiles = SourceStore.filterLeanBuildFiles(mainlineFiles).toMutableMap()
+        for ((path, entry) in overlayChanges) {
+            if (!SourceStore.isLeanBuildPath(path)) continue
+            if (entry == null) leanFiles.remove(path) else leanFiles[path] = entry
         }
-        LeanImportsGenerator.regenerateImports(mutable, jobConfig.allowedAxioms, sourceStore)
-        return sourceStore.buildManifest(mutable)
+        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
+            leanFiles[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        }
+        LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+        return sourceStore.buildManifest(leanFiles)
     }
 
     suspend fun submitAcceptance(
@@ -64,9 +70,18 @@ class AcceptanceService(
         }
 
         val accId = AcceptanceId.random()
-        val (project, prepared) = sourceStore.integrationLock(session.projectId).withLock {
-            val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+        val (project, prepared) = SqlDatabase.tx {
+            val project = projects.lockForUpdate(session.projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val freshSess = sessions.findById(session.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+            if (!freshSess.state.isEditable()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起验收"))
+            }
+            if (acceptances.listActiveBySession(freshSess.id).isNotEmpty()) {
+                finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的正式验收"))
+            }
+            val card = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (card.kind == CardKind.GENESIS) {
                 finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
             }
@@ -79,32 +94,8 @@ class AcceptanceService(
                 finishCall(HttpStatus.DependencyOrPathConflict.subStatus("依赖任务尚未完成: ${missingDeps.joinToString(", ")}"))
             }
 
-            val wsDir = workspaceManager.workspaceDir(session.id)
-            if (!wsDir.isDirectory) finishCall(HttpStatus.NotFound.subStatus("会话工作区目录不存在"))
-
-            val baseManifest = sourceStore.revisionManifest(project.id, session.baseRevisionId)
-            val wsManifest = sourceStore.ingestDirectory(wsDir)
-            val excludedPrefixes = listOf(fileConfig.scratchPrefix, "src/Targets/")
-
-            // Verify locked target wasn't corrupted if present in workspace
-            if (!card.targetPath.isNullOrBlank() && card.targetSha256 != null) {
-                val wsTarget = wsManifest.files[card.targetPath]
-                if (wsTarget != null && wsTarget.sha256 != card.targetSha256) {
-                    finishCall(
-                        HttpStatus.PathNotOwned.subStatus("锁定目标文件 ${card.targetPath} 被篡改 (expected=${card.targetSha256}, actual=${wsTarget.sha256})")
-                    )
-                }
-            }
-
-            val changed = (baseManifest.files.keys + wsManifest.files.keys)
-                .distinct()
-                .filter {
-                    it !in LeanImportsGenerator.GENERATED_PATHS &&
-                        excludedPrefixes.none { pref -> it.startsWith(pref) } &&
-                        baseManifest.files[it]?.sha256 != wsManifest.files[it]?.sha256
-                }
-                .sorted()
-
+            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS)
+            val changed = overlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
             if (changed.isEmpty()) {
                 finishCall(HttpStatus.BadRequest.subStatus("当前会话没有任何源码或文档变更"))
             }
@@ -112,9 +103,16 @@ class AcceptanceService(
             if (outside.isNotEmpty()) {
                 finishCall(HttpStatus.PathNotOwned.subStatus("存在越权修改的文件: ${outside.joinToString(", ")}"))
             }
+
+            val headRev = sourceStore.currentRevision(project.id)
+            val effectiveFull = headRev.files.toMutableMap()
+            for ((path, entry) in overlay) {
+                if (entry == null) effectiveFull.remove(path) else effectiveFull[path] = entry
+            }
+
             for (deliv in card.deliverables) {
                 val p = deliv.trimEnd('/')
-                val exists = wsManifest.files.keys.any { it == p || it.startsWith("$p/") }
+                val exists = effectiveFull.keys.any { it == p || it.startsWith("$p/") }
                 if (!exists) {
                     finishCall(HttpStatus.BadRequest.subStatus("缺少必需交付物: $deliv"))
                 }
@@ -122,7 +120,7 @@ class AcceptanceService(
 
             if (project.config.requireCardNotes) {
                 val notePath = "notes/${card.code}.tex"
-                val noteEntry = wsManifest.files[notePath]
+                val noteEntry = effectiveFull[notePath]
                     ?: finishCall(HttpStatus.BadRequest.subStatus("项目启用了 require_card_notes，缺少数学笔记 $notePath"))
                 val noteText = sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8)
                 if (noteText.isBlank()) {
@@ -130,70 +128,51 @@ class AcceptanceService(
                 }
             }
 
-            val targetPtr = sourceStore.currentPointer(project.id)
-            val mainlineManifest = sourceStore.revisionManifest(project.id, targetPtr.revisionId)
-            val merged = mergeEngine.threeWayMerge(
-                baseManifest,
-                wsManifest,
-                mainlineManifest,
-                sourceStore,
-                LeanImportsGenerator.GENERATED_PATHS,
-                excludedPrefixes,
+            val candidateManifest = buildLeanCandidateManifest(headRev.files, overlay, card)
+            val scan = SourceChecks.scanManifest(
+                manifest = candidateManifest,
+                sourceStore = sourceStore,
+                forbiddenTokens = jobConfig.forbiddenTokens,
+                exemptPaths = project.config.allowSorryPaths.toSet(),
             )
-            when (merged) {
-                is MergeEngine.MergeResult.Conflict -> {
-                    sessions.updateState(session.id, SessionState.CONFLICT, failureReason = merged.reason)
-                    finishCall(
-                        HttpStatus.MergeConflict.subStatus(merged.reason),
-                        MergeConflictDetail(merged.conflictFiles)
-                    )
-                }
-                is MergeEngine.MergeResult.Merged -> {
-                    val candidateManifest = prepareCandidateManifest(merged.manifest, card)
-                    val scan = SourceChecks.scanManifest(
-                        manifest = candidateManifest,
-                        sourceStore = sourceStore,
-                        forbiddenTokens = jobConfig.forbiddenTokens,
-                        exemptPaths = project.config.allowSorryPaths.toSet(),
-                    )
-                    if (!scan.passed) {
-                        val first = scan.violations.first()
-                        val msg = "${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
-                        finishCall(
-                            HttpStatus.BadRequest.subStatus("源码预检未通过: $msg"),
-                            mapOf("errors" to scan.violations.map { "${it.path}:${it.line}: ${it.token}" })
-                        )
-                    }
-                    val manifestRel = "jobs/acceptances/${accId.value}/manifest.json"
-                    val logRel = "jobs/acceptances/${accId.value}/output.log"
-                    sourceStore.writeJobManifest(manifestRel, candidateManifest)
-                    File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
-
-                    sessions.updateState(session.id, SessionState.REVIEW, failureReason = null)
-                    val rec = acceptances.create(
-                        id = accId,
-                        projectId = project.id,
-                        sessionId = session.id,
-                        cardId = session.cardId,
-                        userId = user.id,
-                        baseRevisionId = session.baseRevisionId,
-                        targetMainlineRevisionId = targetPtr.revisionId,
-                        candidateTreeHash = candidateManifest.treeHash,
-                        manifestPath = manifestRel,
-                        reviewText = req.review,
-                        changedFiles = merged.changedFiles,
-                        logPath = logRel,
-                        rebaseAttempt = 1,
-                    )
-                    snapshotService.notifyChanged(project.id)
-                    project to rec
-                }
+            if (!scan.passed) {
+                val first = scan.violations.first()
+                val msg = "${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
+                finishCall(
+                    HttpStatus.BadRequest.subStatus("源码预检未通过: $msg"),
+                    mapOf("errors" to scan.violations.map { "${it.path}:${it.line}: ${it.token}" })
+                )
             }
+
+            val manifestRel = "jobs/acceptances/${accId.value}/manifest.json"
+            val logRel = "jobs/acceptances/${accId.value}/output.log"
+            sourceStore.writeJobManifest(manifestRel, candidateManifest)
+            File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
+
+            sessions.updateState(freshSess.id, SessionState.REVIEW, failureReason = null)
+            val rec = acceptances.create(
+                id = accId,
+                projectId = project.id,
+                sessionId = freshSess.id,
+                cardId = freshSess.cardId,
+                userId = user.id,
+                baseRevisionId = freshSess.baseRevisionId,
+                targetMainlineRevisionId = headRev.id,
+                candidateTreeHash = accId.value.replace("-", "").padEnd(64, '0').take(64),
+                manifestPath = manifestRel,
+                reviewText = req.review,
+                changedFiles = changed,
+                logPath = logRel,
+                rebaseAttempt = 1,
+            )
+            projects.bumpStateVersion(project.id)
+            project to rec
         }
 
+        snapshotService.notifyChanged(project.id)
         val queuePos = acceptances.listQueued().indexOfFirst { it.id == accId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeLockSha256, requireAcceptance = true)) {
-            "当前无匹配 runtimeLock (${project.runtimeLockSha256.take(12)}) 且授权验收的在线 Worker，验收作业已排队等待。"
+            "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
         } else null
 
         return FinishResponse(
@@ -231,7 +210,7 @@ class AcceptanceService(
             return
         }
         if (result.runtimeLockSha256 != project.runtimeLockSha256) {
-            failAcceptance(acc, result.exitCode, "节点工具链锁与项目 ${project.slug} 不一致", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
+            failAcceptance(acc, result.exitCode, "节点工具链环境与项目 ${project.slug} 不一致", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
             return
         }
 
@@ -241,17 +220,20 @@ class AcceptanceService(
             return
         }
         if (stateUpper == "CANCELLED") {
-            acceptances.markFinished(
-                accId, AcceptanceState.CANCELLED, result.exitCode, result.reason,
-                logExcerpt = excerpt, durationMs = result.durationMs,
-                prepareMs = result.prepareMs, buildMs = result.buildMs, auditMs = result.auditMs,
-            )
-            val sess = sessions.findById(acc.sessionId)
-            if (sess != null && sess.state == SessionState.REVIEW) {
-                sessions.updateState(acc.sessionId, SessionState.ACTIVE, failureReason = result.reason)
-                sessions.touchActivity(acc.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
-                snapshotService.notifyChanged(acc.projectId)
+            SqlDatabase.tx {
+                acceptances.markFinished(
+                    accId, AcceptanceState.CANCELLED, result.exitCode, result.reason,
+                    logExcerpt = excerpt, durationMs = result.durationMs,
+                    prepareMs = result.prepareMs, buildMs = result.buildMs, auditMs = result.auditMs,
+                )
+                val sess = sessions.findById(acc.sessionId)
+                if (sess != null && sess.state == SessionState.REVIEW) {
+                    sessions.updateState(acc.sessionId, SessionState.ACTIVE, failureReason = result.reason)
+                    sessions.touchActivity(acc.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+                    projects.bumpStateVersion(acc.projectId)
+                }
             }
+            snapshotService.notifyChanged(acc.projectId)
             return
         }
         if (stateUpper != "PASSED" || result.exitCode != 0 || !result.auditPassed || result.auditedDeclarations <= 0) {
@@ -263,92 +245,59 @@ class AcceptanceService(
             failAcceptance(acc, result.exitCode, reason, excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
             return
         }
-        if (result.sourceTreeHash != acc.candidateTreeHash) {
-            failAcceptance(acc, result.exitCode, "回执源码树哈希与候选树不一致", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
-            return
-        }
 
-        sourceStore.integrationLock(acc.projectId).withLock {
+        val notifyProject = SqlDatabase.tx {
+            val lockedProject = projects.lockForUpdate(acc.projectId) ?: return@tx null
             val freshSession = sessions.findById(acc.sessionId)
             if (freshSession == null || !freshSession.state.isActive()) {
                 acceptances.markFinished(accId, AcceptanceState.CANCELLED, result.exitCode, "会话已结束", logExcerpt = excerpt, durationMs = result.durationMs)
-                return@withLock
+                return@tx acc.projectId
             }
-            val currentPtr = sourceStore.currentPointer(acc.projectId)
-            if (currentPtr.revisionId != acc.targetMainlineRevisionId) {
+
+            val targetRev = sourceStore.revisionManifest(acc.targetMainlineRevisionId).let {
+                // Determine target mainline seq; only Lean revisions invalidate the worker proof!
+                sourceStore.currentRevision(acc.projectId) to (revisionsSeqOf(acc.targetMainlineRevisionId) ?: 0L)
+            }
+            val headRev = targetRev.first
+            val targetRevSeq = targetRev.second
+
+            if (lockedProject.headLeanRevisionSeq > targetRevSeq) {
                 if (acc.rebaseAttempt >= jobConfig.maxRebaseAttempts) {
                     acceptances.markFinished(
                         id = accId,
-                        state = AcceptanceState.CONFLICT,
+                        state = AcceptanceState.FAILED,
                         exitCode = result.exitCode,
-                        failureReason = "验收期间主线多次推进，超过最大自动重检次数",
+                        failureReason = "验收期间主线 Lean 代码多次推进，超过最大自动重验次数，请重新提交 finish",
                         durationMs = result.durationMs,
                         logExcerpt = excerpt,
                     )
-                    sessions.updateState(acc.sessionId, SessionState.CONFLICT, failureReason = "主线已更新，请执行 refresh 后重试")
-                    snapshotService.notifyChanged(acc.projectId)
-                    return@withLock
+                    sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = "主线已更新，请重新 check/finish")
+                    projects.bumpStateVersion(acc.projectId)
+                    return@tx acc.projectId
                 }
-                val wsDir = workspaceManager.workspaceDir(acc.sessionId)
-                val baseManifest = sourceStore.revisionManifest(acc.projectId, acc.baseRevisionId)
-                val wsManifest = sourceStore.ingestDirectory(wsDir)
-                val mainlineManifest = sourceStore.revisionManifest(acc.projectId, currentPtr.revisionId)
                 val card = cards.findById(acc.cardId)!!
-                when (val remerged = mergeEngine.threeWayMerge(
-                    baseManifest,
-                    wsManifest,
-                    mainlineManifest,
-                    sourceStore,
-                    LeanImportsGenerator.GENERATED_PATHS,
-                    listOf(fileConfig.scratchPrefix, "src/Targets/"),
-                )) {
-                    is MergeEngine.MergeResult.Conflict -> {
-                        acceptances.markFinished(
-                            id = accId,
-                            state = AcceptanceState.CONFLICT,
-                            exitCode = result.exitCode,
-                            failureReason = remerged.reason,
-                            conflictFiles = remerged.conflictFiles,
-                            durationMs = result.durationMs,
-                            logExcerpt = excerpt,
-                        )
-                        sessions.updateState(acc.sessionId, SessionState.CONFLICT, failureReason = remerged.reason)
-                        snapshotService.notifyChanged(acc.projectId)
-                    }
-                    is MergeEngine.MergeResult.Merged -> {
-                        val nextCandidate = prepareCandidateManifest(remerged.manifest, card)
-                        val newManifestRel = "jobs/acceptances/${acc.id.value}/manifest.json"
-                        sourceStore.writeJobManifest(newManifestRel, nextCandidate)
-                        acceptances.requeueForRebase(
-                            id = accId,
-                            newTargetMainline = currentPtr.revisionId,
-                            newCandidateTreeHash = nextCandidate.treeHash,
-                            newManifestPath = newManifestRel,
-                            newRebaseAttempt = acc.rebaseAttempt + 1,
-                        )
-                        logger.info("Acceptance ${accId.value} rebased onto ${currentPtr.revisionId} (attempt ${acc.rebaseAttempt + 1})")
-                    }
-                }
-                return@withLock
+                val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS)
+                val nextCandidate = buildLeanCandidateManifest(headRev.files, overlay, card)
+                val newManifestRel = "jobs/acceptances/${acc.id.value}/manifest.json"
+                sourceStore.writeJobManifest(newManifestRel, nextCandidate)
+                acceptances.requeueForRebase(
+                    id = accId,
+                    newTargetMainline = headRev.id,
+                    newCandidateTreeHash = "${accId.value.replace("-", "")}${acc.rebaseAttempt + 1}".padEnd(64, '0').take(64),
+                    newManifestPath = newManifestRel,
+                    newRebaseAttempt = acc.rebaseAttempt + 1,
+                )
+                logger.info("Acceptance ${accId.value} rebased onto Lean mainline #${headRev.seq} (attempt ${acc.rebaseAttempt + 1})")
+                return@tx null
             }
 
-            val candidateManifest = sourceStore.loadManifest(acc.manifestPath)
             val card = cards.findById(acc.cardId)!!
-
-            // Final Target SHA-256 verification against locked DB contract
-            if (!card.targetPath.isNullOrBlank() && card.targetSha256 != null) {
-                val candTarget = candidateManifest.files[card.targetPath]
-                if (candTarget == null || candTarget.sha256 != card.targetSha256) {
-                    failAcceptance(acc, result.exitCode, "候选树缺少或篡改了锁定目标 ${card.targetPath}", excerpt, result.durationMs, result.prepareMs, result.buildMs, result.auditMs)
-                    return@withLock
-                }
-            }
-
+            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS)
             val rev = sourceStore.publishNewRevision(
                 projectId = acc.projectId,
-                expectedParent = acc.targetMainlineRevisionId,
-                newManifest = candidateManifest,
-                cardId = acc.cardId,
+                expectedLeanRevisionSeq = lockedProject.headLeanRevisionSeq,
+                overlayChanges = overlay,
+                card = card,
                 sessionId = acc.sessionId,
                 acceptanceId = acc.id,
                 authorUserId = acc.userId,
@@ -361,7 +310,6 @@ class AcceptanceService(
                 id = acc.sessionId,
                 state = SessionState.COMPLETED,
                 publishedRevisionId = rev.id,
-                clearWorkspace = true,
                 finished = true,
             )
             val nextCardStatus = if (card.kind == CardKind.DESIGN) CardStatus.DESIGN else CardStatus.COMPLETED
@@ -373,9 +321,9 @@ class AcceptanceService(
             )
             cards.refreshBlockedToReady(acc.projectId)
 
-            if (card.kind == CardKind.TERMINAL && nextCardStatus == CardStatus.COMPLETED) {
+            if (card.kind == CardKind.TERMINAL) {
                 projects.updateProject(acc.projectId, status = ProjectStatus.COMPLETED)
-                logger.info("Project '${acc.projectId}' reached COMPLETED via terminal card '${card.code}'!")
+                logger.info("TERMINAL card ${card.code} integrated; project ${acc.projectId} marked COMPLETED!")
             }
 
             acceptances.markFinished(
@@ -383,18 +331,26 @@ class AcceptanceService(
                 state = AcceptanceState.PASSED,
                 exitCode = 0,
                 failureReason = null,
-                auditPassed = result.auditPassed,
-                auditedDeclarations = result.auditedDeclarations,
                 publishedRevisionId = rev.id,
-                durationMs = result.durationMs,
+                auditPassed = true,
+                auditedDeclarations = result.auditedDeclarations,
                 logExcerpt = excerpt,
+                durationMs = result.durationMs,
                 prepareMs = result.prepareMs,
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
             )
-            snapshotService.notifyChanged(acc.projectId)
-            logger.info("Acceptance ${accId.value} passed and published revision=${rev.id} (seq=${rev.seq})")
+            logger.info("Integrated card ${card.code} (project=${acc.projectId}, session=${acc.sessionId}, rev=${rev.id}, decls=${result.auditedDeclarations})")
+            acc.projectId
         }
+        if (notifyProject != null) {
+            snapshotService.notifyChanged(notifyProject)
+        }
+    }
+
+    private suspend fun revisionsSeqOf(revId: RevisionId): Long? {
+        val revisions = org.koin.java.KoinJavaComponent.getKoin().get<Revisions>()
+        return revisions.findById(revId)?.seq
     }
 
     private suspend fun failAcceptance(
@@ -402,82 +358,87 @@ class AcceptanceService(
         exitCode: Int?,
         reason: String,
         excerpt: String,
-        durationMs: Long,
+        durationMs: Long?,
         prepareMs: Long? = null,
         buildMs: Long? = null,
         auditMs: Long? = null,
     ) {
-        acceptances.markFinished(
-            id = acc.id,
-            state = AcceptanceState.FAILED,
-            exitCode = exitCode,
-            failureReason = reason,
-            durationMs = durationMs,
-            logExcerpt = excerpt,
-            prepareMs = prepareMs,
-            buildMs = buildMs,
-            auditMs = auditMs,
-        )
-        sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
-        sessions.touchActivity(acc.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+        SqlDatabase.tx {
+            acceptances.markFinished(
+                id = acc.id,
+                state = AcceptanceState.FAILED,
+                exitCode = exitCode,
+                failureReason = reason,
+                auditPassed = false,
+                auditedDeclarations = 0,
+                logExcerpt = excerpt,
+                durationMs = durationMs,
+                prepareMs = prepareMs,
+                buildMs = buildMs,
+                auditMs = auditMs,
+            )
+            val sess = sessions.findById(acc.sessionId)
+            if (sess != null && sess.state.isActive()) {
+                sessions.updateState(acc.sessionId, SessionState.VALIDATION_FAILED, failureReason = reason)
+                sessions.touchActivity(acc.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+            }
+            projects.bumpStateVersion(acc.projectId)
+        }
         snapshotService.notifyChanged(acc.projectId)
-        logger.info("Acceptance ${acc.id.value} failed: $reason")
     }
 
     fun appendLog(logRelPath: String, chunk: String) {
         if (chunk.isEmpty()) return
-        val logFile = FileUtils.resolveSafePath(dataDir, logRelPath)
-        logFile.parentFile?.mkdirs()
-        if (logFile.isFile && logFile.length() >= 32L * 1024 * 1024) return
-        val capped = if (chunk.length > 262_144) chunk.take(262_144) else chunk
-        logFile.appendText(capped, Charsets.UTF_8)
+        val file = File(dataDir, logRelPath)
+        if (file.exists() && file.length() >= MAX_LOG_FILE_BYTES) return
+        file.parentFile?.mkdirs()
+        file.appendText(chunk)
     }
 
-    fun readLogTail(logRelPath: String, maxBytes: Int = 4096): String {
-        val logFile = File(dataDir, logRelPath)
-        if (!logFile.isFile) return ""
-        val len = logFile.length()
-        if (len <= 0L) return ""
-        val start = (len - maxBytes).coerceAtLeast(0L)
-        RandomAccessFile(logFile, "r").use { raf ->
-            raf.seek(start)
-            val buf = ByteArray((len - start).toInt())
+    fun readLogTail(logRelPath: String, maxChars: Int = 4096): String {
+        val file = File(dataDir, logRelPath)
+        if (!file.isFile) return ""
+        val len = file.length()
+        val toRead = minOf(len, maxChars.toLong()).toInt()
+        if (toRead <= 0) return ""
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(len - toRead)
+            val buf = ByteArray(toRead)
             raf.readFully(buf)
             return buf.toString(Charsets.UTF_8)
         }
     }
 
-    suspend fun readLogSlice(acc: AcceptanceRecord, offset: Long, limit: Int): JobLogSlice {
-        val logFile = File(dataDir, acc.logPath)
-        val safeOffset = offset.coerceAtLeast(0L)
-        val safeLimit = limit.coerceIn(1, 262144)
-        if (!logFile.isFile) {
-            return JobLogSlice(acc.id.value, acc.state.name, safeOffset, safeOffset, acc.state.isTerminal(), "")
-        }
-        val len = logFile.length()
-        if (safeOffset >= len) {
-            return JobLogSlice(acc.id.value, acc.state.name, safeOffset, len, acc.state.isTerminal(), "")
-        }
-        val toRead = (len - safeOffset).coerceAtMost(safeLimit.toLong()).toInt()
-        val buf = ByteArray(toRead)
-        RandomAccessFile(logFile, "r").use { raf ->
-            raf.seek(safeOffset)
-            raf.readFully(buf)
-        }
-        val next = safeOffset + toRead
+    fun readLogSlice(acc: AcceptanceRecord, offset: Long, limit: Int): JobLogSlice {
+        val file = File(dataDir, acc.logPath)
+        val total = if (file.isFile) file.length() else 0L
+        val safeOff = offset.coerceIn(0L, total)
+        val safeLim = limit.coerceIn(1, 262144)
+        val toRead = minOf(safeLim.toLong(), total - safeOff).toInt()
+        val content = if (toRead > 0 && file.isFile) {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(safeOff)
+                val buf = ByteArray(toRead)
+                raf.readFully(buf)
+                buf.toString(Charsets.UTF_8)
+            }
+        } else ""
+        val nextOffset = safeOff + toRead
+        val eof = acc.state.isTerminal() && nextOffset >= total
         return JobLogSlice(
             jobId = acc.id.value,
             state = acc.state.name,
-            offset = safeOffset,
-            nextOffset = next,
-            eof = next >= len && acc.state.isTerminal(),
-            content = buf.toString(Charsets.UTF_8),
+            offset = safeOff,
+            nextOffset = nextOffset,
+            eof = eof,
+            content = content,
         )
     }
 
-    suspend fun listViewsForSession(sessionId: SessionId, limit: Int): List<AcceptanceView> {
+    suspend fun listViewsForSession(sessionId: SessionId, limit: Int = 20): List<AcceptanceView> {
         val list = acceptances.listBySession(sessionId, limit)
-        val nodes = workerNodes.listAll().associateBy { it.id }
+        val nodeIds = list.mapNotNull { it.workerNodeId }.distinct()
+        val nodeNames = nodeIds.mapNotNull { workerNodes.findById(it) }.associate { it.id to it.nodeName }
         return list.map { a ->
             AcceptanceView(
                 id = a.id,
@@ -485,20 +446,20 @@ class AcceptanceService(
                 state = a.state,
                 phase = a.phase,
                 workerNodeId = a.workerNodeId,
-                workerNodeName = a.workerNodeId?.let { nodes[it]?.nodeName },
+                workerNodeName = a.workerNodeId?.let { nodeNames[it] },
                 slotIndex = a.slotIndex,
                 baseRevisionId = a.baseRevisionId,
                 targetMainlineRevisionId = a.targetMainlineRevisionId,
-                candidateTreeHash = a.candidateTreeHash,
                 publishedRevisionId = a.publishedRevisionId,
+                candidateTreeHash = a.candidateTreeHash,
                 changedFiles = a.changedFiles,
                 conflictFiles = a.conflictFiles,
-                auditPassed = a.auditPassed,
-                auditedDeclarations = a.auditedDeclarations,
-                rebaseAttempt = a.rebaseAttempt,
                 attempt = a.attempt,
+                rebaseAttempt = a.rebaseAttempt,
                 exitCode = a.exitCode,
                 failureReason = a.failureReason,
+                auditPassed = a.auditPassed,
+                auditedDeclarations = a.auditedDeclarations,
                 durationMs = a.durationMs,
                 logExcerpt = a.logExcerpt,
                 createdAt = a.createdAt,
@@ -506,5 +467,9 @@ class AcceptanceService(
                 finishedAt = a.finishedAt,
             )
         }
+    }
+
+    companion object {
+        private const val MAX_LOG_FILE_BYTES = 32L * 1024 * 1024
     }
 }

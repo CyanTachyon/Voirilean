@@ -2,43 +2,23 @@ package dev.voirilyn.voirilean.source
 
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.SessionFiles
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
-import java.io.File
-import java.nio.file.Files
 
-class WorkspaceManager(private val sourceStore: SourceStore) {
-
-    fun workspaceDir(sessionId: SessionId): File = File(sourceStore.workspacesDir, sessionId.value)
-
-    fun createWorkspace(
-        projectId: ProjectId,
-        sessionId: SessionId,
-        revisionId: RevisionId,
-        card: CardRecord,
-    ): String {
-        val dir = workspaceDir(sessionId)
-        sourceStore.checkoutRevision(projectId, revisionId, dir)
-        materializeCardTargetAndNote(dir, card)
-        return "workspaces/${sessionId.value}"
-    }
-
-    fun materializeCardTargetAndNote(dir: File, card: CardRecord) {
-        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            val targetFile = FileUtils.resolveSafePath(dir, card.targetPath)
-            targetFile.setWritable(true)
-            FileUtils.atomicWriteText(targetFile, card.targetCode)
-            runCatching { targetFile.setReadOnly() }
-        }
-    }
-
-    fun deleteWorkspace(sessionId: SessionId): Boolean {
-        val dir = workspaceDir(sessionId)
-        val existed = dir.exists()
-        FileUtils.deleteRecursivelySafe(dir)
-        return existed
-    }
+/**
+ * 100% virtual overlay workspace manager backed by PostgreSQL (`revisions.manifest_json` + `session_files`)
+ * and immutable blobs in `SourceStore.objectsDir`.
+ *
+ * Zero physical checkouts (`mainline/` or `workspaces/`) exist on the central server disk.
+ */
+class WorkspaceManager(
+    private val sourceStore: SourceStore,
+    private val sessionFiles: SessionFiles,
+) {
+    suspend fun deleteWorkspace(sessionId: SessionId): Boolean =
+        sessionFiles.deleteBySession(sessionId) > 0
 
     fun ownsPath(ownedPaths: List<String>, relPath: String): Boolean {
         return ownedPaths.any { pattern ->
@@ -60,24 +40,81 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         return ownsPath(ownedPaths, relPath)
     }
 
-    fun listChangedFiles(session: SessionRecord, excludePaths: Set<String> = emptySet()): List<String> {
-        val dir = workspaceDir(session.id)
-        if (!dir.isDirectory) return emptyList()
-        val base = sourceStore.revisionManifest(session.projectId, session.baseRevisionId).files
-        val current = sourceStore.scanDirectoryHashes(dir)
-        return (base.keys + current.keys)
-            .distinct()
-            .filter { it !in excludePaths && base[it]?.sha256 != current[it]?.sha256 }
-            .sorted()
+    /**
+     * Computes the session's virtual file tree:
+     * base revision manifest + `session_files` overlay + authoritative `card.targetCode` from DB.
+     */
+    suspend fun effectiveSessionFiles(
+        session: SessionRecord,
+        card: CardRecord,
+        includeScratch: Boolean = true,
+        baseFilesOverride: Map<String, FileEntry>? = null,
+    ): MutableMap<String, FileEntry> {
+        val merged = (baseFilesOverride ?: sourceStore.revisionManifest(session.baseRevisionId).files).toMutableMap()
+        val scratchPrefix = fileConfig.scratchPrefix
+        for (row in sessionFiles.listBySession(session.id)) {
+            if (!includeScratch && row.path.startsWith(scratchPrefix)) continue
+            if (row.deleted || row.blobSha256 == null) {
+                merged.remove(row.path)
+            } else {
+                merged[row.path] = FileEntry(sha256 = row.blobSha256, size = row.size)
+            }
+        }
+        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
+            merged[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        }
+        return merged
     }
 
-    fun listFilesInProject(projectId: ProjectId, relDir: String = "", recursive: Boolean = false): List<WorkspaceFileEntry> {
-        val root = sourceStore.mainlineDir(projectId)
-        if (!root.isDirectory) return emptyList()
-        return listFilesInDir(root, ownedPaths = emptyList(), rawDir = relDir, recursive = recursive, maxDepth = if (recursive) 6 else 1).entries
+    /**
+     * Returns overlay changes (excluding `scratch/` and [excludePaths]) directly from `session_files`
+     * in O(overlay size) with zero filesystem scanning or SHA-256 rehashing.
+     */
+    suspend fun sessionOverlayChanges(
+        session: SessionRecord,
+        excludePaths: Set<String> = emptySet(),
+    ): Map<String, FileEntry?> {
+        val scratchPrefix = fileConfig.scratchPrefix
+        val baseFiles = sourceStore.revisionManifest(session.baseRevisionId).files
+        val out = linkedMapOf<String, FileEntry?>()
+        for (row in sessionFiles.listBySession(session.id)) {
+            if (row.path.startsWith(scratchPrefix) || row.path in excludePaths) continue
+            if (row.deleted || row.blobSha256 == null) {
+                if (row.path in baseFiles) out[row.path] = null
+            } else {
+                val baseEntry = baseFiles[row.path]
+                if (baseEntry?.sha256 != row.blobSha256) {
+                    out[row.path] = FileEntry(row.blobSha256, row.size)
+                }
+            }
+        }
+        return out
     }
 
-    fun listAllProjectFilesWithTargets(projectId: ProjectId, projectCards: List<CardRecord>): List<WorkspaceFileEntry> {
+    suspend fun listChangedFiles(session: SessionRecord, excludePaths: Set<String> = emptySet()): List<String> =
+        sessionOverlayChanges(session, excludePaths).keys.sorted()
+
+    suspend fun listFilesInProject(
+        projectId: ProjectId,
+        relDir: String = "",
+        recursive: Boolean = false,
+    ): List<WorkspaceFileEntry> {
+        if (!sourceStore.hasProjectMainline(projectId)) return emptyList()
+        val files = sourceStore.currentManifest(projectId).files
+        return listFilesFromMap(
+            files = files,
+            ownedPaths = emptyList(),
+            rawDir = relDir,
+            recursive = recursive,
+            maxDepth = if (recursive) 6 else 1,
+            cardKind = CardKind.PROOF,
+        ).entries
+    }
+
+    suspend fun listAllProjectFilesWithTargets(
+        projectId: ProjectId,
+        projectCards: List<CardRecord>,
+    ): List<WorkspaceFileEntry> {
         val map = linkedMapOf<String, WorkspaceFileEntry>()
         for (entry in listFilesInProject(projectId, "", recursive = true)) {
             map[entry.path] = entry
@@ -125,25 +162,35 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         return false
     }
 
-    fun readProjectFile(projectId: ProjectId, rawPath: String, startLine: Int? = null, endLine: Int? = null): ProjectDocReadResponse {
-        val root = sourceStore.mainlineDir(projectId)
+    suspend fun readProjectFile(
+        projectId: ProjectId,
+        rawPath: String,
+        startLine: Int? = null,
+        endLine: Int? = null,
+    ): ProjectDocReadResponse {
         val norm = FileUtils.normalizeRelativePath(rawPath)
-        val file = FileUtils.resolveSafePath(root, norm)
-        if (!file.isFile) finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        val headSample = ByteArray(minOf(file.length(), 4096L).toInt()).also { buf ->
-            if (buf.isNotEmpty()) file.inputStream().use { it.read(buf) }
+        val entry = sourceStore.currentManifest(projectId).files[norm]
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+        if (entry.size > fileConfig.maxReadBytes) {
+            val dot = norm.lastIndexOf('.')
+            val ext = if (dot >= 0) norm.substring(dot).lowercase() else ""
+            if (ext in BINARY_EXTENSIONS) {
+                finishCall(
+                    HttpStatus.BadRequest.subStatus(
+                        "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
+                    )
+                )
+            }
+            finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过文本读取限制，请使用下载接口"))
         }
-        if (isLikelyBinary(norm, headSample)) {
+        val bytes = sourceStore.readObjectBytes(entry.sha256)
+        if (isLikelyBinary(norm, bytes)) {
             finishCall(
                 HttpStatus.BadRequest.subStatus(
                     "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
                 )
             )
         }
-        if (file.length() > fileConfig.maxReadBytes) {
-            finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过文本读取限制，请使用下载接口"))
-        }
-        val bytes = file.readBytes()
         val text = bytes.toString(Charsets.UTF_8)
         val content = if (startLine != null || endLine != null) {
             val lines = text.split('\n')
@@ -157,20 +204,19 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
             projectId = projectId,
             path = norm,
             content = content,
-            sha256 = FileUtils.sha256Hex(bytes),
-            size = bytes.size.toLong(),
+            sha256 = entry.sha256,
+            size = entry.size,
         )
     }
 
-    fun readProjectFileRaw(projectId: ProjectId, rawPath: String): Pair<String, ByteArray> {
-        val root = sourceStore.mainlineDir(projectId)
+    suspend fun readProjectFileRaw(projectId: ProjectId, rawPath: String): Pair<String, ByteArray> {
         val norm = FileUtils.normalizeRelativePath(rawPath)
-        val file = FileUtils.resolveSafePath(root, norm)
-        if (!file.isFile) finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        if (file.length() > fileConfig.maxDocUploadBytes) {
+        val entry = sourceStore.currentManifest(projectId).files[norm]
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+        if (entry.size > fileConfig.maxDocUploadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))
         }
-        return norm to file.readBytes()
+        return norm to sourceStore.readObjectBytes(entry.sha256)
     }
 
     companion object {
@@ -181,85 +227,100 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         )
     }
 
-    fun listFiles(session: SessionRecord, ownedPaths: List<String>, req: ListFilesRequest, cardKind: CardKind = CardKind.PROOF): ListFilesResponse {
-        val dir = workspaceDir(session.id)
-        if (!dir.isDirectory) finishCall(HttpStatus.NotFound.subStatus("工作区目录不存在"))
-        return listFilesInDir(
-            dir = dir,
-            ownedPaths = ownedPaths,
+    suspend fun listFiles(
+        session: SessionRecord,
+        card: CardRecord,
+        req: ListFilesRequest,
+    ): ListFilesResponse {
+        val files = effectiveSessionFiles(session, card)
+        return listFilesFromMap(
+            files = files,
+            ownedPaths = card.ownedPaths,
             rawDir = req.path,
             recursive = req.recursive,
             maxDepth = (req.maxDepth ?: if (req.recursive) 8 else 1).coerceIn(1, 8),
-            cardKind = cardKind,
+            cardKind = card.kind,
         )
     }
 
-    private fun listFilesInDir(
-        dir: File,
+    private fun listFilesFromMap(
+        files: Map<String, FileEntry>,
         ownedPaths: List<String>,
         rawDir: String,
         recursive: Boolean,
         maxDepth: Int,
-        cardKind: CardKind = CardKind.PROOF,
+        cardKind: CardKind,
     ): ListFilesResponse {
         val normDir = FileUtils.normalizeRelativePath(rawDir, allowEmpty = true)
-        val target = FileUtils.resolveSafePath(dir, normDir, allowEmpty = true)
-        if (!target.exists() || !target.isDirectory) {
+        val prefix = if (normDir.isEmpty()) "" else "$normDir/"
+        val matched = files.entries.filter { (path, _) ->
+            (prefix.isEmpty() || path.startsWith(prefix)) &&
+                !path.startsWith(".git/") && !path.startsWith(".lake/")
+        }
+        if (normDir.isNotEmpty() && matched.isEmpty()) {
             finishCall(HttpStatus.NotFound.subStatus("目录不存在: $normDir"))
         }
 
-        val maxEntries = fileConfig.maxListEntries
-        val basePath = dir.toPath().toAbsolutePath().normalize()
-        val entries = mutableListOf<WorkspaceFileEntry>()
-        var truncated = false
-
-        fun walk(current: File, depth: Int) {
-            if (entries.size >= maxEntries) {
-                truncated = true
-                return
+        val dirs = linkedSetOf<String>()
+        val fileEntries = linkedMapOf<String, FileEntry>()
+        for ((path, entry) in matched) {
+            val rel = if (prefix.isEmpty()) path else path.removePrefix(prefix)
+            val parts = rel.split('/')
+            val effectiveMax = if (recursive) maxDepth else 1
+            for (d in 1 until minOf(parts.size, effectiveMax + 1)) {
+                val dirRel = parts.subList(0, d).joinToString("/")
+                val fullDir = if (prefix.isEmpty()) dirRel else "$prefix$dirRel"
+                dirs.add(fullDir)
             }
-            val children = current.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name })) ?: return
-            for (child in children) {
-                if (entries.size >= maxEntries) {
-                    truncated = true
-                    return
-                }
-                if (Files.isSymbolicLink(child.toPath())) continue
-                if (child.name == ".git" || child.name == ".lake") continue
-                val rel = basePath.relativize(child.toPath().toAbsolutePath().normalize()).toString().replace('\\', '/')
-                val type = if (child.isDirectory) WorkspaceEntryType.DIRECTORY else WorkspaceEntryType.FILE
-                entries.add(
-                    WorkspaceFileEntry(
-                        path = rel,
-                        name = child.name,
-                        type = type,
-                        size = if (child.isFile) child.length() else 0L,
-                        owned = isWritablePath(ownedPaths, rel, cardKind),
-                    )
-                )
-                if (child.isDirectory && recursive && depth < maxDepth) {
-                    walk(child, depth + 1)
-                }
+            if (parts.size <= effectiveMax) {
+                fileEntries[path] = entry
             }
         }
 
-        walk(target, 1)
-        return ListFilesResponse(path = normDir, truncated = truncated, entries = entries)
+        val allEntries = mutableListOf<WorkspaceFileEntry>()
+        for (d in dirs) {
+            val name = d.substringAfterLast('/')
+            allEntries.add(
+                WorkspaceFileEntry(
+                    path = d,
+                    name = name,
+                    type = WorkspaceEntryType.DIRECTORY,
+                    size = 0L,
+                    owned = isWritablePath(ownedPaths, d, cardKind),
+                )
+            )
+        }
+        for ((p, entry) in fileEntries) {
+            allEntries.add(
+                WorkspaceFileEntry(
+                    path = p,
+                    name = p.substringAfterLast('/'),
+                    type = WorkspaceEntryType.FILE,
+                    size = entry.size,
+                    owned = isWritablePath(ownedPaths, p, cardKind),
+                )
+            )
+        }
+        allEntries.sortWith(compareBy({ it.type != WorkspaceEntryType.DIRECTORY }, { it.path }))
+
+        val maxEntries = fileConfig.maxListEntries
+        val truncated = allEntries.size > maxEntries
+        val limited = if (truncated) allEntries.take(maxEntries) else allEntries
+        return ListFilesResponse(path = normDir, truncated = truncated, entries = limited)
     }
 
-    fun readFile(session: SessionRecord, ownedPaths: List<String>, req: ReadFileRequest, cardKind: CardKind = CardKind.PROOF): ReadFileResponse {
-        val dir = workspaceDir(session.id)
+    suspend fun readFile(
+        session: SessionRecord,
+        card: CardRecord,
+        req: ReadFileRequest,
+    ): ReadFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        val file = FileUtils.resolveSafePath(dir, norm)
-        if (!file.exists() || !file.isFile) {
-            finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        }
-        val size = file.length()
-        if (size > fileConfig.maxReadBytes) {
+        val entry = effectiveSessionFiles(session, card)[norm]
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+        if (entry.size > fileConfig.maxReadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
         }
-        val bytes = file.readBytes()
-        val sha = FileUtils.sha256Hex(bytes)
+        val bytes = sourceStore.readObjectBytes(entry.sha256)
         val text = bytes.toString(Charsets.UTF_8)
         val lines = text.split('\n')
         val totalLines = lines.size
@@ -277,89 +338,82 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
             endLine = end,
             totalLines = totalLines,
             truncated = truncated,
-            size = size,
-            sha256 = sha,
-            owned = isWritablePath(ownedPaths, norm, cardKind),
+            size = entry.size,
+            sha256 = entry.sha256,
+            owned = isWritablePath(card.ownedPaths, norm, card.kind),
         )
     }
 
-    fun writeFile(session: SessionRecord, ownedPaths: List<String>, req: WriteFileRequest, cardKind: CardKind = CardKind.PROOF): WriteFileResponse {
-        val dir = workspaceDir(session.id)
+    suspend fun writeFile(
+        session: SessionRecord,
+        card: CardRecord,
+        req: WriteFileRequest,
+    ): WriteFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        if (!isWritablePath(ownedPaths, norm, cardKind)) {
+        if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许修改范围内"))
         }
         val bytes = req.content.toByteArray(Charsets.UTF_8)
         if (bytes.size.toLong() > fileConfig.maxWriteBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("写入内容超过限制 (${fileConfig.maxWriteBytes} bytes)"))
         }
-        val file = FileUtils.resolveSafePath(dir, norm)
-        val existed = file.exists()
-        if (existed && !file.isFile) {
-            finishCall(HttpStatus.BadRequest.subStatus("目标路径是目录，不能覆盖写入: $norm"))
-        }
+        val currentMap = effectiveSessionFiles(session, card)
+        val existing = currentMap[norm]
         if (req.expectedSha256 != null) {
-            if (!existed) {
+            if (existing == null) {
                 finishCall(HttpStatus.PreconditionConflict.subStatus("文件不存在，与 expectedSha256 不匹配"))
             }
-            val currentSha = FileUtils.sha256File(file)
-            if (currentSha != req.expectedSha256) {
-                finishCall(HttpStatus.PreconditionConflict.subStatus("文件已被修改 (current=$currentSha)"))
+            if (existing.sha256 != req.expectedSha256) {
+                finishCall(HttpStatus.PreconditionConflict.subStatus("文件已被修改 (current=${existing.sha256})"))
             }
         }
-        FileUtils.atomicWriteBytes(file, bytes)
-        val totalLines = req.content.split('\n').size
+        val blob = sourceStore.putObjectBytes(bytes)
+        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size, deleted = false)
         return WriteFileResponse(
             path = norm,
-            created = !existed,
-            size = bytes.size.toLong(),
-            totalLines = totalLines,
-            sha256 = FileUtils.sha256Hex(bytes),
+            created = existing == null,
+            size = blob.size,
+            totalLines = req.content.split('\n').size,
+            sha256 = blob.sha256,
         )
     }
 
-    fun deleteFile(session: SessionRecord, ownedPaths: List<String>, req: DeleteFileRequest, cardKind: CardKind = CardKind.PROOF): DeleteFileResponse {
-        val dir = workspaceDir(session.id)
+    suspend fun deleteFile(
+        session: SessionRecord,
+        card: CardRecord,
+        req: DeleteFileRequest,
+    ): DeleteFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        if (!isWritablePath(ownedPaths, norm, cardKind)) {
+        if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许删除范围内"))
         }
-        val file = FileUtils.resolveSafePath(dir, norm)
-        if (!file.exists()) {
-            finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+        val existing = effectiveSessionFiles(session, card)[norm]
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+        if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
+            finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
         }
-        if (!file.isFile) {
-            finishCall(HttpStatus.BadRequest.subStatus("仅允许删除普通文件: $norm"))
-        }
-        if (req.expectedSha256 != null) {
-            val currentSha = FileUtils.sha256File(file)
-            if (currentSha != req.expectedSha256) {
-                finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
-            }
-        }
-        val deleted = file.delete()
-        return DeleteFileResponse(path = norm, deleted = deleted)
+        sessionFiles.upsert(session.id, norm, blobSha256 = null, size = 0L, deleted = true)
+        return DeleteFileResponse(path = norm, deleted = true)
     }
 
-    fun replaceFile(session: SessionRecord, ownedPaths: List<String>, req: ReplaceFileRequest, cardKind: CardKind = CardKind.PROOF): ReplaceFileResponse {
-        val dir = workspaceDir(session.id)
+    suspend fun replaceFile(
+        session: SessionRecord,
+        card: CardRecord,
+        req: ReplaceFileRequest,
+    ): ReplaceFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        if (!isWritablePath(ownedPaths, norm, cardKind)) {
+        if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许修改范围内"))
         }
         if (req.oldText.isEmpty()) {
             finishCall(HttpStatus.BadRequest.subStatus("oldText 不能为空"))
         }
-        val file = FileUtils.resolveSafePath(dir, norm)
-        if (!file.exists() || !file.isFile) {
-            finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        }
-        val oldBytes = file.readBytes()
-        val currentSha = FileUtils.sha256Hex(oldBytes)
-        if (req.expectedSha256 != null && currentSha != req.expectedSha256) {
+        val existing = effectiveSessionFiles(session, card)[norm]
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+        if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
             finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
         }
-        val original = oldBytes.toString(Charsets.UTF_8)
+        val original = sourceStore.readObjectBytes(existing.sha256).toString(Charsets.UTF_8)
         var count = 0
         var idx = original.indexOf(req.oldText)
         while (idx >= 0) {
@@ -385,13 +439,14 @@ class WorkspaceManager(private val sourceStore: SourceStore) {
         if (newBytes.size.toLong() > fileConfig.maxWriteBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("替换后文件超过写入大小限制"))
         }
-        FileUtils.atomicWriteBytes(file, newBytes)
+        val blob = sourceStore.putObjectBytes(newBytes)
+        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size, deleted = false)
         return ReplaceFileResponse(
             path = norm,
             replacements = count,
-            size = newBytes.size.toLong(),
+            size = blob.size,
             totalLines = updated.split('\n').size,
-            sha256 = FileUtils.sha256Hex(newBytes),
+            sha256 = blob.sha256,
         )
     }
 }

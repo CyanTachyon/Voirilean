@@ -93,7 +93,8 @@ object CardGraphValidator {
             overviewPath = "OVERVIEW.md", status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeLockSha256 = "0".repeat(64),
             config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
-            terminalCardId = CardId.of(pid, parentCode), createdByUserId = null,
+            terminalCardId = CardId.of(pid, parentCode), headRevisionId = null, headRevisionSeq = 1L,
+            headLeanRevisionSeq = 1L, stateVersion = 1L, createdByUserId = null,
             createdAt = now, updatedAt = now,
         )
         val parent = CardRecord(
@@ -103,7 +104,7 @@ object CardGraphValidator {
             dependsOn = emptyList(), ownedPaths = listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
             deliverables = listOf("src/Impl/Main.lean"), notesPaths = listOf("notes/$parentCode.tex"),
             targetPath = "src/Targets/$parentCode.lean", targetCode = "example : True := trivial",
-            targetSha256 = "a".repeat(64), splitDepth = 0, createdBySplitId = null, createdBySessionId = null,
+            splitDepth = 0, createdBySplitId = null, createdBySessionId = null,
             invalidStatementStreak = 0, approvedByUserId = null, approvedAt = null, rolledBackAt = null,
             reviewSummary = null, resultRevisionId = null, createdBy = null, createdAt = now, updatedAt = now,
         )
@@ -127,7 +128,8 @@ object CardGraphValidator {
             overviewPath = "OVERVIEW.md", status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeLockSha256 = "0".repeat(64),
             config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
-            terminalCardId = null, createdByUserId = null,
+            terminalCardId = null, headRevisionId = null, headRevisionSeq = 1L,
+            headLeanRevisionSeq = 1L, stateVersion = 1L, createdByUserId = null,
             createdAt = now, updatedAt = now,
         )
         val parent = CardRecord(
@@ -140,7 +142,6 @@ object CardGraphValidator {
             notesPaths = listOf("notes/$parentCode.tex"),
             targetPath = if (parentKind == CardKind.GENESIS) null else "src/Targets/$parentCode.lean",
             targetCode = if (parentKind == CardKind.GENESIS) null else "example : True := trivial",
-            targetSha256 = if (parentKind == CardKind.GENESIS) null else "a".repeat(64),
             splitDepth = 0, createdBySplitId = null, createdBySessionId = null,
             invalidStatementStreak = 0, approvedByUserId = null, approvedAt = null, rolledBackAt = null,
             reviewSummary = null, resultRevisionId = null, createdBy = null, createdAt = now, updatedAt = now,

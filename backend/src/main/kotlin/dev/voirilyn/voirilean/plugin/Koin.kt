@@ -15,7 +15,6 @@ import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.DiagnosticService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.jobs.SplitRollbackService
-import dev.voirilyn.voirilean.source.MergeEngine
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.storage.StorageJanitor
@@ -40,8 +39,7 @@ fun Application.installCentralKoin() = install(Koin) {
     modules(module {
         single { this@installCentralKoin } bind Application::class
         single { SourceStore() }
-        single { WorkspaceManager(get()) }
-        single { MergeEngine() }
+        single { WorkspaceManager(get(), get()) }
         single { WorkerRegistry() }
         single { RuntimeProvisionManager(get(), get(), get(), get(), get()) }
         single { TelemetryStore() }
@@ -52,9 +50,9 @@ fun Application.installCentralKoin() = install(Koin) {
         single { SplitRollbackService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { DiagnosticService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { AcceptanceService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { AcceptanceService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { BlobCache { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() } }
+        single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }
         single { CgroupGuard() }
         single { SystemSampler() }

@@ -35,7 +35,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val notesPaths = jsonb("notes_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val targetPath = varchar("target_path", 256).nullable()
         val targetCode = text("target_code").nullable()
-        val targetSha256 = char("target_sha256", 64).nullable()
         val splitDepth = integer("split_depth").default(0)
         val createdBySplitId = splitId("created_by_split_id").nullable()
         val createdBySessionId = sessionId("created_by_session_id").nullable()
@@ -72,7 +71,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         notesPaths = row[CardTable.notesPaths],
         targetPath = row[CardTable.targetPath],
         targetCode = row[CardTable.targetCode],
-        targetSha256 = row[CardTable.targetSha256],
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
         createdBySessionId = row[CardTable.createdBySessionId],
@@ -103,7 +101,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         notesPaths: List<String>,
         targetPath: String?,
         targetCode: String?,
-        targetSha256: String?,
         splitDepth: Int = 0,
         createdBySplitId: SplitId? = null,
         createdBySessionId: SessionId? = null,
@@ -130,7 +127,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             it[table.notesPaths] = notesPaths
             it[table.targetPath] = targetPath
             it[table.targetCode] = targetCode
-            it[table.targetSha256] = targetSha256
             it[table.splitDepth] = splitDepth
             it[table.createdBySplitId] = createdBySplitId
             it[table.createdBySessionId] = createdBySessionId
@@ -210,7 +206,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
     suspend fun updateCard(
         id: CardId,
         req: AdminUpdateCardRequest,
-        targetCodeSha256: String? = null,
         targetPath: String? = null,
     ): CardRecord? = query {
         update({ table.id eq id }) {
@@ -228,7 +223,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             if (targetPath != null) it[table.targetPath] = targetPath
             if (req.targetCode != null) {
                 it[table.targetCode] = req.targetCode
-                if (targetCodeSha256 != null) it[table.targetSha256] = targetCodeSha256
             }
             it[table.updatedAt] = Clock.System.now()
         }

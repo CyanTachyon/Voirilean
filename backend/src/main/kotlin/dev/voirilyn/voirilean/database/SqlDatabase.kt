@@ -9,6 +9,7 @@ import io.ktor.server.application.*
 import io.ktor.server.config.*
 import kotlinx.coroutines.Dispatchers
 import org.jetbrains.exposed.sql.*
+import org.jetbrains.exposed.sql.transactions.TransactionManager
 import org.jetbrains.exposed.sql.transactions.experimental.newSuspendedTransaction
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.koin.core.Koin
@@ -22,13 +23,22 @@ import kotlin.reflect.KClass
 import kotlin.reflect.full.primaryConstructor
 
 abstract class SqlDao<T : Table>(table: T) : KoinComponent {
-    protected suspend inline fun <R> query(crossinline block: suspend T.() -> R) =
-        newSuspendedTransaction(Dispatchers.IO, database) {
+    protected suspend inline fun <R> query(crossinline block: suspend T.() -> R): R {
+        val current = TransactionManager.currentOrNull()
+        if (current != null && !current.connection.isClosed) {
+            return table.block()
+        }
+        return newSuspendedTransaction(Dispatchers.IO, database) {
             table.block()
         }
+    }
 
     protected suspend inline fun <R> transactionQuery(crossinline block: suspend Transaction.() -> R): R {
         table
+        val current = TransactionManager.currentOrNull()
+        if (current != null && !current.connection.isClosed) {
+            return current.block()
+        }
         return newSuspendedTransaction(Dispatchers.IO, database) {
             block()
         }
@@ -51,6 +61,21 @@ object SqlDatabase : KoinComponent {
     private val logger = VoirileanLogger.getLogger()
     private val drivers: List<Driver> = listOf(Driver())
 
+    /**
+     * Runs [block] inside a single PostgreSQL transaction shared across all DAO calls.
+     * Reuses an enclosing active transaction if already inside one.
+     */
+    suspend fun <R> tx(block: suspend Transaction.() -> R): R {
+        val current = TransactionManager.currentOrNull()
+        if (current != null && !current.connection.isClosed) {
+            return current.block()
+        }
+        val db: Database by inject()
+        return newSuspendedTransaction(Dispatchers.IO, db) {
+            block()
+        }
+    }
+
     val databases: List<KClass<out SqlDao<*>>> = listOf(
         Users::class,
         Projects::class,
@@ -60,6 +85,7 @@ object SqlDatabase : KoinComponent {
         WorkerNodes::class,
         WorkerRuntimes::class,
         Sessions::class,
+        SessionFiles::class,
         Diagnostics::class,
         Acceptances::class,
         Revisions::class,
@@ -78,7 +104,7 @@ object SqlDatabase : KoinComponent {
         if (!password.isNullOrEmpty()) this.password = password
         this.maximumPoolSize = poolSize.coerceIn(2, 64)
         this.isAutoCommit = false
-        this.transactionIsolation = "TRANSACTION_REPEATABLE_READ"
+        this.transactionIsolation = "TRANSACTION_READ_COMMITTED"
         this.poolName = "VoirileanPool"
         validate()
     })

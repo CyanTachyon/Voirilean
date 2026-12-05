@@ -11,16 +11,7 @@ data class FileEntry(
 
 @Serializable
 data class TreeManifest(
-    val treeHash: String,
     val files: Map<String, FileEntry>,
-)
-
-@Serializable
-data class CurrentRevisionPointer(
-    val projectId: ProjectId,
-    val revisionId: RevisionId,
-    val seq: Long,
-    val treeHash: String,
 )
 
 data class RevisionRecord(
@@ -32,8 +23,8 @@ data class RevisionRecord(
     val sessionId: SessionId?,
     val acceptanceId: AcceptanceId?,
     val authorUserId: UserId?,
-    val treeHash: String,
-    val manifestPath: String,
+    val leanChanged: Boolean,
+    val files: Map<String, FileEntry>,
     val changedPaths: List<String>,
     val summary: String,
     val createdAt: Instant,

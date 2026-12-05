@@ -6,7 +6,6 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
-import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
@@ -14,24 +13,20 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
-import kotlinx.datetime.Clock
 import java.io.File
 import java.io.RandomAccessFile
-import kotlin.time.Duration.Companion.seconds
 
 class DiagnosticService(
     private val projects: Projects,
-    private val sessions: Sessions,
     private val cards: Cards,
     private val diagnostics: Diagnostics,
+    private val acceptances: Acceptances,
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val workspaceManager: WorkspaceManager,
     private val cardSplitService: CardSplitService,
 ) {
-    private val logger = VoirileanLogger.getLogger<DiagnosticService>()
-
     suspend fun submitDiagnostic(
         user: AuthUser,
         session: SessionRecord,
@@ -40,8 +35,13 @@ class DiagnosticService(
         if (!session.state.isEditable()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许发起诊断"))
         }
-        if (!sessionConfig.allowConcurrentJobsPerSession && diagnostics.listActiveBySession(session.id).isNotEmpty()) {
-            finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有未完成的诊断作业"))
+        if (!sessionConfig.allowConcurrentJobsPerSession) {
+            if (diagnostics.listActiveBySession(session.id).isNotEmpty()) {
+                finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的诊断任务"))
+            }
+            if (acceptances.listActiveBySession(session.id).isNotEmpty()) {
+                finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的正式验收"))
+            }
         }
         val kind = req.kind ?: if (req.path != null) DiagnosticKind.LEAN else DiagnosticKind.CHECK
         if (kind == DiagnosticKind.SPLIT_TYPECHECK) {
@@ -54,18 +54,14 @@ class DiagnosticService(
 
         val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-        val wsDir = workspaceManager.workspaceDir(session.id)
-        if (!wsDir.isDirectory) finishCall(HttpStatus.NotFound.subStatus("会话工作区目录不存在"))
 
-        val rawFiles = sourceStore.ingestDirectory(wsDir).files.toMutableMap()
-        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            rawFiles[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
-        }
-        if (kind == DiagnosticKind.LEAN && targetPath !in rawFiles) {
+        val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false)
+        val leanFiles = SourceStore.filterLeanBuildFiles(fullFiles).toMutableMap()
+        if (kind == DiagnosticKind.LEAN && targetPath !in leanFiles) {
             finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
         }
-        LeanImportsGenerator.regenerateImports(rawFiles, jobConfig.allowedAxioms, sourceStore)
-        val manifest = sourceStore.buildManifest(rawFiles)
+        LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+        val manifest = sourceStore.buildManifest(leanFiles)
 
         val diagId = DiagnosticId.random()
         val manifestRel = "jobs/diagnostics/${diagId.value}/manifest.json"
@@ -73,6 +69,7 @@ class DiagnosticService(
         sourceStore.writeJobManifest(manifestRel, manifest)
         File(dataDir, logRel).apply { parentFile?.mkdirs(); writeText("") }
 
+        val fakeHash = diagId.value.replace("-", "").padEnd(64, '0').take(64)
         val rec = diagnostics.create(
             id = diagId,
             projectId = project.id,
@@ -82,7 +79,7 @@ class DiagnosticService(
             splitId = null,
             kind = kind,
             targetPath = targetPath,
-            sourceTreeHash = manifest.treeHash,
+            sourceTreeHash = fakeHash,
             manifestPath = manifestRel,
             logPath = logRel,
         )
@@ -119,7 +116,7 @@ class DiagnosticService(
                 kind = kind,
                 targetPath = targetPath,
                 state = updated.state,
-                sourceTreeHash = manifest.treeHash,
+                sourceTreeHash = fakeHash,
                 queuePosition = 0,
                 createdAt = updated.createdAt,
             )
@@ -127,7 +124,7 @@ class DiagnosticService(
 
         val queuePos = diagnostics.listQueued().indexOfFirst { it.id == diagId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeLockSha256, requireAcceptance = false)) {
-            "当前无匹配 runtimeLock (${project.runtimeLockSha256.take(12)}) 的在线 Worker，诊断任务已进入排队等待。"
+            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，诊断任务已进入排队等待。"
         } else null
 
         return CheckResponse(
@@ -137,7 +134,7 @@ class DiagnosticService(
             kind = kind,
             targetPath = targetPath,
             state = rec.state,
-            sourceTreeHash = manifest.treeHash,
+            sourceTreeHash = fakeHash,
             queuePosition = queuePos,
             warning = warning,
             createdAt = rec.createdAt,
@@ -146,58 +143,56 @@ class DiagnosticService(
 
     fun appendLog(logRelPath: String, chunk: String) {
         if (chunk.isEmpty()) return
-        val logFile = FileUtils.resolveSafePath(dataDir, logRelPath)
-        logFile.parentFile?.mkdirs()
-        if (logFile.isFile && logFile.length() >= 32L * 1024 * 1024) return
-        val capped = if (chunk.length > 262_144) chunk.take(262_144) else chunk
-        logFile.appendText(capped, Charsets.UTF_8)
+        val file = File(dataDir, logRelPath)
+        if (file.exists() && file.length() >= MAX_LOG_FILE_BYTES) return
+        file.parentFile?.mkdirs()
+        file.appendText(chunk)
     }
 
-    fun readLogTail(logRelPath: String, maxBytes: Int = 4096): String {
-        val logFile = File(dataDir, logRelPath)
-        if (!logFile.isFile) return ""
-        val len = logFile.length()
-        if (len <= 0L) return ""
-        val start = (len - maxBytes).coerceAtLeast(0L)
-        RandomAccessFile(logFile, "r").use { raf ->
-            raf.seek(start)
-            val buf = ByteArray((len - start).toInt())
+    fun readLogTail(logRelPath: String, maxChars: Int = 4096): String {
+        val file = File(dataDir, logRelPath)
+        if (!file.isFile) return ""
+        val len = file.length()
+        val toRead = minOf(len, maxChars.toLong()).toInt()
+        if (toRead <= 0) return ""
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(len - toRead)
+            val buf = ByteArray(toRead)
             raf.readFully(buf)
             return buf.toString(Charsets.UTF_8)
         }
     }
 
-    suspend fun readLogSlice(diag: DiagnosticRecord, offset: Long, limit: Int): JobLogSlice {
-        val logFile = File(dataDir, diag.logPath)
-        val safeOffset = offset.coerceAtLeast(0L)
-        val safeLimit = limit.coerceIn(1, 262144)
-        if (!logFile.isFile) {
-            return JobLogSlice(diag.id.value, diag.state.name, safeOffset, safeOffset, diag.state.isTerminal(), "")
-        }
-        val len = logFile.length()
-        if (safeOffset >= len) {
-            return JobLogSlice(diag.id.value, diag.state.name, safeOffset, len, diag.state.isTerminal(), "")
-        }
-        val toRead = (len - safeOffset).coerceAtMost(safeLimit.toLong()).toInt()
-        val buf = ByteArray(toRead)
-        RandomAccessFile(logFile, "r").use { raf ->
-            raf.seek(safeOffset)
-            raf.readFully(buf)
-        }
-        val next = safeOffset + toRead
+    fun readLogSlice(diag: DiagnosticRecord, offset: Long, limit: Int): JobLogSlice {
+        val file = File(dataDir, diag.logPath)
+        val total = if (file.isFile) file.length() else 0L
+        val safeOff = offset.coerceIn(0L, total)
+        val safeLim = limit.coerceIn(1, 262144)
+        val toRead = minOf(safeLim.toLong(), total - safeOff).toInt()
+        val content = if (toRead > 0 && file.isFile) {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(safeOff)
+                val buf = ByteArray(toRead)
+                raf.readFully(buf)
+                buf.toString(Charsets.UTF_8)
+            }
+        } else ""
+        val nextOffset = safeOff + toRead
+        val eof = diag.state.isTerminal() && nextOffset >= total
         return JobLogSlice(
             jobId = diag.id.value,
             state = diag.state.name,
-            offset = safeOffset,
-            nextOffset = next,
-            eof = next >= len && diag.state.isTerminal(),
-            content = buf.toString(Charsets.UTF_8),
+            offset = safeOff,
+            nextOffset = nextOffset,
+            eof = eof,
+            content = content,
         )
     }
 
-    suspend fun listViewsForSession(sessionId: SessionId, limit: Int): List<DiagnosticView> {
+    suspend fun listViewsForSession(sessionId: SessionId, limit: Int = 20): List<DiagnosticView> {
         val list = diagnostics.listBySession(sessionId, limit)
-        val nodes = workerNodes.listAll().associateBy { it.id }
+        val nodeIds = list.mapNotNull { it.workerNodeId }.distinct()
+        val nodeNames = nodeIds.mapNotNull { workerNodes.findById(it) }.associate { it.id to it.nodeName }
         return list.map { d ->
             DiagnosticView(
                 id = d.id,
@@ -208,7 +203,7 @@ class DiagnosticService(
                 state = d.state,
                 phase = d.phase,
                 workerNodeId = d.workerNodeId,
-                workerNodeName = d.workerNodeId?.let { nodes[it]?.nodeName },
+                workerNodeName = d.workerNodeId?.let { nodeNames[it] },
                 slotIndex = d.slotIndex,
                 sourceTreeHash = d.sourceTreeHash,
                 attempt = d.attempt,
@@ -227,47 +222,45 @@ class DiagnosticService(
     suspend fun handleWorkerResult(diagId: DiagnosticId, node: WorkerNodeRecord, result: WorkerFrame.WorkerJobResult) {
         val diag = diagnostics.findById(diagId) ?: return
         if (diag.state.isTerminal()) return
-        if (diag.workerNodeId != null && diag.workerNodeId != node.id) {
-            logger.warning("Ignoring diagnostic result for ${diagId.value} from non-owner node ${node.nodeName} (${node.id})")
-            return
-        }
+        if (diag.workerNodeId != null && diag.workerNodeId != node.id) return
         val excerpt = readLogTail(diag.logPath)
-
-        val finalState = when (result.state.uppercase()) {
-            "PASSED" -> DiagnosticState.PASSED
-            "CANCELLED" -> DiagnosticState.CANCELLED
-            "STALE" -> DiagnosticState.STALE
-            "RESOURCE_FAILED" -> DiagnosticState.RESOURCE_FAILED
-            else -> DiagnosticState.FAILED
-        }
-        if (finalState == DiagnosticState.RESOURCE_FAILED && result.retryable && diag.attempt <= jobConfig.maxDiagnosticRetries) {
+        val stateUpper = result.state.uppercase()
+        if (stateUpper == "RESOURCE_FAILED" && result.retryable && diag.attempt <= jobConfig.maxDiagnosticRetries) {
             diagnostics.requeue(diagId, result.reason)
             return
         }
-        var effectiveState = finalState
-        var effectiveReason = result.reason
+        val finalState = when (stateUpper) {
+            "PASSED" -> if (result.exitCode == 0) DiagnosticState.PASSED else DiagnosticState.FAILED
+            "CANCELLED" -> DiagnosticState.CANCELLED
+            "RESOURCE_FAILED" -> DiagnosticState.RESOURCE_FAILED
+            else -> DiagnosticState.FAILED
+        }
+        var appliedState = finalState
+        var appliedReason = result.reason
         if (diag.kind == DiagnosticKind.SPLIT_TYPECHECK) {
             runCatching {
-                cardSplitService.handleSplitTypecheckResult(diag, finalState == DiagnosticState.PASSED, result.reason)
+                cardSplitService.handleSplitTypecheckResult(
+                    diag = diag,
+                    passed = finalState == DiagnosticState.PASSED,
+                    failureReason = result.reason ?: excerpt.takeLast(500),
+                )
             }.onFailure { err ->
-                logger.severe("Failed post-processing SPLIT_TYPECHECK ${diag.id}", err)
-                effectiveState = DiagnosticState.FAILED
-                effectiveReason = "SPLIT_TYPECHECK post-processing failed: ${err.message}"
+                appliedState = DiagnosticState.FAILED
+                appliedReason = err.message ?: "Post-typecheck split/terminal apply failed"
             }
         }
         diagnostics.markFinished(
             id = diagId,
-            state = effectiveState,
+            state = appliedState,
             exitCode = result.exitCode,
-            failureReason = effectiveReason,
+            failureReason = appliedReason,
             buildSeedUsed = result.buildSeedUsed,
             durationMs = result.durationMs,
             logExcerpt = excerpt,
         )
-        val sess = sessions.findById(diag.sessionId)
-        if (sess != null && sess.state.isActive()) {
-            sessions.touchActivity(diag.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
-        }
-        logger.info("Diagnostic ${diagId.value} (${diag.kind}) finished: $effectiveState")
+    }
+
+    companion object {
+        private const val MAX_LOG_FILE_BYTES = 32L * 1024 * 1024
     }
 }

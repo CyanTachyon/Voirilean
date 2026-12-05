@@ -50,7 +50,7 @@ class PanelSnapshotService(
         return allProjects.map { p ->
             val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
             val activeCnt = activeSessionCounts[p.id] ?: 0
-            val revSeq = if (sourceStore.hasProjectMainline(p.id)) sourceStore.currentPointer(p.id).seq else 0L
+            val revSeq = p.headRevisionSeq
             val readyCount = liveWorkers.count { p.runtimeLockSha256 in it.readyLocks }
             ProjectSummary(
                 id = p.id,
@@ -144,7 +144,6 @@ class PanelSnapshotService(
             evidence = evidence,
             priority = card.priority,
             targetPath = card.targetPath,
-            targetSha256 = card.targetSha256,
             splitDepth = card.splitDepth,
             invalidStatementStreak = card.invalidStatementStreak,
             feedbackCount = fbViews.size,
@@ -156,8 +155,8 @@ class PanelSnapshotService(
         val project = resolveProject(projectIdParam) ?: return null
         if (!sourceStore.hasProjectMainline(project.id)) return null
         val card = cards.resolveCard(project.id, cardIdOrCode) ?: return null
-        val ptr = sourceStore.currentPointer(project.id)
-        val manifest = sourceStore.revisionManifest(project.id, ptr.revisionId)
+        val headRev = sourceStore.currentRevision(project.id)
+        val manifest = TreeManifest(headRev.files)
         val cardFbs = cardFeedbacks.listByCard(card.id)
         val activeSess = sessions.findActiveByCard(card.id)?.let { listOf(it) } ?: emptyList()
         val fbUsers = users.findByIds(cardFbs.mapNotNull { it.byUserId }.distinct())
@@ -169,7 +168,7 @@ class PanelSnapshotService(
             }
         }
         val node = toProgressNode(card, project.id, modIds, activeSess, cardFbs, fbUsers)
-        return TaskDetailResponse(revision = ptr.revisionId.value, node = node)
+        return TaskDetailResponse(revision = headRev.id.value, node = node)
     }
 
     suspend fun getModuleDetail(projectIdParam: String?, moduleId: String): LeanModule? {
@@ -198,9 +197,9 @@ class PanelSnapshotService(
         if (project == null || !sourceStore.hasProjectMainline(project.id)) {
             return ModuleSearchResponse(revision = "", query = q, ids = emptyList())
         }
-        val ptr = sourceStore.currentPointer(project.id)
-        if (q.isEmpty()) return ModuleSearchResponse(revision = ptr.revisionId.value, query = q, ids = emptyList())
-        val manifest = sourceStore.revisionManifest(project.id, ptr.revisionId)
+        val headRev = sourceStore.currentRevision(project.id)
+        if (q.isEmpty()) return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = emptyList())
+        val manifest = TreeManifest(headRev.files)
         val ids = manifest.files.entries.mapNotNull { (path, entry) ->
             if (!path.endsWith(".lean")) return@mapNotNull null
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
@@ -211,7 +210,7 @@ class PanelSnapshotService(
             }
             if (matched) parsed.id else null
         }
-        return ModuleSearchResponse(revision = ptr.revisionId.value, query = q, ids = ids)
+        return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = ids)
     }
 
     private suspend fun buildSnapshot(projectIdParam: String?): Snapshot {
@@ -247,8 +246,8 @@ class PanelSnapshotService(
             )
         }
 
-        val ptr = sourceStore.currentPointer(project.id)
-        val manifest = sourceStore.revisionManifest(project.id, ptr.revisionId)
+        val headRev = sourceStore.currentRevision(project.id)
+        val manifest = TreeManifest(headRev.files)
         val allCards = cards.listByProject(project.id)
         val activeSessions = sessions.listActiveByProject(project.id)
         val allFeedbacks = cardFeedbacks.listByProject(project.id)
@@ -353,13 +352,12 @@ class PanelSnapshotService(
             warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
         }
 
-        val fpInput = "${project.id.value}:${ptr.revisionId.value}:${ptr.treeHash}:${allCards.size}:$completedCount:$activeCount:${warnings.size}:${activeSessions.firstOrNull()?.updatedAt}"
-        val fingerprint = FileUtils.sha256Hex(fpInput).take(24)
+        val fingerprint = "v${project.stateVersion}-${warnings.size}"
 
         return Snapshot(
             version = 2,
             fingerprint = fingerprint,
-            sourceFingerprint = ptr.treeHash,
+            sourceFingerprint = headRev.id.value,
             generatedAt = Clock.System.now().toString(),
             project = SnapshotProject(
                 id = project.id.value,
@@ -368,10 +366,10 @@ class PanelSnapshotService(
                 title = project.title,
                 goal = project.goal,
                 status = project.status,
-                root = "projects/${project.slug}/mainline",
+                root = "projects/${project.slug}",
                 leanToolchain = project.leanToolchain,
                 runtimeLockSha256 = project.runtimeLockSha256,
-                head = ptr.revisionId.value,
+                head = headRev.id.value,
                 scope = project.id.value,
             ),
             consistency = SnapshotConsistency(
@@ -410,7 +408,7 @@ class PanelSnapshotService(
         } else if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
             val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
             val card = cards.findByProjectAndCode(project.id, code)
-            card?.targetCode?.let { it to (card.targetSha256 ?: FileUtils.sha256Hex(it)) }
+            card?.targetCode?.let { it to FileUtils.sha256Hex(it) }
         } else {
             null
         }

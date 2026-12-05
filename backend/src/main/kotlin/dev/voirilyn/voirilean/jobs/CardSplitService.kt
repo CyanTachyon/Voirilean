@@ -6,7 +6,6 @@ import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.database.*
-import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -16,7 +15,6 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
-import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
@@ -54,8 +52,8 @@ class CardSplitService(
 ) {
     private val logger = VoirileanLogger.getLogger<CardSplitService>()
 
-    private fun pendingSplitFile(projectId: ProjectId, splitId: SplitId): File =
-        File(sourceStore.projectRootDir(projectId), "splits/${splitId.value}.json")
+    fun pendingSplitFile(projectId: ProjectId, splitId: SplitId): File =
+        File(dataDir, "jobs/pending-splits/${projectId.value}/${splitId.value}.json")
 
     fun stubPathsForSplit(projectId: ProjectId, splitId: SplitId): List<String> {
         val file = pendingSplitFile(projectId, splitId)
@@ -65,8 +63,8 @@ class CardSplitService(
         }.getOrDefault(emptyList())
     }
 
-    private fun pendingTerminalFile(projectId: ProjectId, diagId: DiagnosticId): File =
-        File(sourceStore.projectRootDir(projectId), "terminal-checks/${diagId.value}.json")
+    fun pendingTerminalFile(projectId: ProjectId, diagId: DiagnosticId): File =
+        File(dataDir, "jobs/pending-splits/${projectId.value}/terminal-${diagId.value}.json")
 
     suspend fun submitSplit(
         user: AuthUser,
@@ -111,21 +109,7 @@ class CardSplitService(
             stubFiles = validated.normalizedStubFiles,
         )
 
-        cardSplits.create(
-            id = splitId,
-            projectId = project.id,
-            parentCardId = parentCard.id,
-            bySessionId = session.id,
-            byUserId = user.id,
-            childCardIds = childIds,
-            specPaths = validated.normalizedSpecFiles.keys.toList(),
-            parentPrevDependsOn = parentCard.dependsOn,
-            parentPrevStatus = parentCard.status,
-            splitTypecheckJobId = diagId,
-            status = SplitStatus.PENDING_TYPECHECK,
-        )
-
-        val mergedFiles = mainlineManifest.files.toMutableMap()
+        val mergedFiles = SourceStore.filterLeanBuildFiles(mainlineManifest.files).toMutableMap()
         val targetPaths = mutableListOf<String>()
         for ((p, content) in validated.normalizedSpecFiles) {
             mergedFiles[p] = sourceStore.putObjectBytes(content.toByteArray(Charsets.UTF_8))
@@ -151,22 +135,37 @@ class CardSplitService(
             dataJson.encodeToString(PendingSplitPayload(splitId, project.id, parentCard.id, session.id, user.id, normalizedReq))
         )
 
-        diagnostics.create(
-            id = diagId,
-            projectId = project.id,
-            sessionId = session.id,
-            cardId = parentCard.id,
-            userId = user.id,
-            splitId = splitId,
-            kind = DiagnosticKind.SPLIT_TYPECHECK,
-            targetPath = targetPaths.joinToString(","),
-            sourceTreeHash = checkManifest.treeHash,
-            manifestPath = manifestRel,
-            logPath = logRel,
-        )
+        SqlDatabase.tx {
+            cardSplits.create(
+                id = splitId,
+                projectId = project.id,
+                parentCardId = parentCard.id,
+                bySessionId = session.id,
+                byUserId = user.id,
+                childCardIds = childIds,
+                specPaths = validated.normalizedSpecFiles.keys.toList(),
+                parentPrevDependsOn = parentCard.dependsOn,
+                parentPrevStatus = parentCard.status,
+                splitTypecheckJobId = diagId,
+                status = SplitStatus.PENDING_TYPECHECK,
+            )
+            diagnostics.create(
+                id = diagId,
+                projectId = project.id,
+                sessionId = session.id,
+                cardId = parentCard.id,
+                userId = user.id,
+                splitId = splitId,
+                kind = DiagnosticKind.SPLIT_TYPECHECK,
+                targetPath = targetPaths.joinToString(","),
+                sourceTreeHash = diagId.value.replace("-", "").padEnd(64, '0').take(64),
+                manifestPath = manifestRel,
+                logPath = logRel,
+            )
+        }
 
         val warn = if (!hasReadyWorker(project.runtimeLockSha256)) {
-            "当前无匹配 runtimeLock (${project.runtimeLockSha256.take(12)}) 的在线 Worker，SPLIT_TYPECHECK 已进入等待队列。"
+            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，SPLIT_TYPECHECK 已进入等待队列。"
         } else null
 
         return SplitCardResponse(
@@ -241,7 +240,7 @@ class CardSplitService(
         }
 
         val diagId = DiagnosticId.random()
-        val mergedFiles = mainline.files.toMutableMap()
+        val mergedFiles = SourceStore.filterLeanBuildFiles(mainline.files).toMutableMap()
         for ((p, c) in normSpecs) {
             mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
         }
@@ -272,13 +271,13 @@ class CardSplitService(
             splitId = null,
             kind = DiagnosticKind.SPLIT_TYPECHECK,
             targetPath = "src/Targets/TERMINAL.lean",
-            sourceTreeHash = checkManifest.treeHash,
+            sourceTreeHash = diagId.value.replace("-", "").padEnd(64, '0').take(64),
             manifestPath = manifestRel,
             logPath = logRel,
         )
 
         val warn = if (!hasReadyWorker(project.runtimeLockSha256)) {
-            "当前无匹配 runtimeLock (${project.runtimeLockSha256.take(12)}) 的在线 Worker，TERMINAL 预检已进入等待队列。"
+            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，TERMINAL 预检已进入等待队列。"
         } else null
 
         val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
@@ -302,26 +301,28 @@ class CardSplitService(
     suspend fun handleSplitTypecheckResult(diag: DiagnosticRecord, passed: Boolean, failureReason: String?): Boolean {
         if (diag.kind != DiagnosticKind.SPLIT_TYPECHECK) return false
 
-        // Case 1: Split
         val spId = diag.splitId
         if (spId != null) {
             val payloadFile = pendingSplitFile(diag.projectId, spId)
             if (!passed) {
-                cardSplits.markFailed(spId, failureReason ?: "SPLIT_TYPECHECK failed")
+                SqlDatabase.tx {
+                    cardSplits.markFailed(spId, failureReason ?: "SPLIT_TYPECHECK failed")
+                    projects.bumpStateVersion(diag.projectId)
+                }
                 payloadFile.delete()
                 snapshotService.notifyChanged(diag.projectId)
                 return true
             }
             if (!payloadFile.isFile) return true
             val payload = dataJson.decodeFromString<PendingSplitPayload>(payloadFile.readText())
-            sourceStore.integrationLock(payload.projectId).withLock {
+            SqlDatabase.tx {
+                val project = projects.lockForUpdate(payload.projectId) ?: return@tx
                 val liveSession = sessions.findById(payload.sessionId)
                 if (liveSession == null || !liveSession.state.isActive()) {
                     cardSplits.markFailed(spId, "Splitting session is no longer active")
                     throw IllegalStateException("Splitting session is no longer active")
                 }
-                val project = projects.findById(payload.projectId) ?: return@withLock
-                val parentCard = cards.findById(payload.parentCardId) ?: return@withLock
+                val parentCard = cards.findById(payload.parentCardId) ?: return@tx
                 val allCards = cards.listByProject(project.id)
                 val mainlineManifest = sourceStore.currentManifest(project.id)
 
@@ -332,7 +333,6 @@ class CardSplitService(
                     throw IllegalStateException("Post-typecheck revalidation failed: ${e.message}", e)
                 }
 
-                // 1. Commit Specs to mainline (stubFiles are NEVER committed)
                 var revId: RevisionId? = null
                 if (validated.normalizedSpecFiles.isNotEmpty()) {
                     val rev = sourceStore.commitDirectFiles(
@@ -346,12 +346,10 @@ class CardSplitService(
                     revId = rev.id
                 }
 
-                // 2. Insert child cards
                 val existingCompletedCodes = allCards.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
                 for (child in validated.children) {
                     val depsReady = child.dependsOn.all { it in existingCompletedCodes }
                     val childStatus = if (depsReady) CardStatus.READY else CardStatus.BLOCKED
-                    val targetSha = FileUtils.sha256Hex(child.targetCode)
                     cards.insertCard(
                         projectId = project.id,
                         code = child.code,
@@ -370,7 +368,6 @@ class CardSplitService(
                         notesPaths = listOf("notes/${child.code}.tex"),
                         targetPath = "src/Targets/${child.code}.lean",
                         targetCode = child.targetCode,
-                        targetSha256 = targetSha,
                         splitDepth = parentCard.splitDepth + 1,
                         createdBySplitId = spId,
                         createdBySessionId = payload.sessionId,
@@ -378,22 +375,21 @@ class CardSplitService(
                     )
                 }
 
-                // 3. Close splitting session and update parent card dependencies
                 workspaceManager.deleteWorkspace(payload.sessionId)
                 sessions.updateState(
                     id = payload.sessionId,
                     state = SessionState.COMPLETED,
                     publishedRevisionId = revId,
-                    clearWorkspace = true,
                     finished = true,
                 )
                 cards.updateAfterSplit(parentCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
                 cards.refreshBlockedToReady(project.id)
                 cardSplits.markApplied(spId)
-                snapshotService.notifyChanged(project.id)
+                projects.bumpStateVersion(project.id)
                 logger.info("Applied split $spId on ${parentCard.code}: ${validated.children.map { it.code }}")
             }
             payloadFile.delete()
+            snapshotService.notifyChanged(payload.projectId)
             return true
         }
 
@@ -406,13 +402,13 @@ class CardSplitService(
             return true
         }
         val payload = dataJson.decodeFromString<PendingTerminalPayload>(termFile.readText())
-        sourceStore.integrationLock(payload.projectId).withLock {
+        SqlDatabase.tx {
+            val project = projects.lockForUpdate(payload.projectId) ?: return@tx
             val liveSession = sessions.findById(payload.sessionId)
             if (liveSession == null || !liveSession.state.isActive()) {
                 throw IllegalStateException("GENESIS session is no longer active")
             }
-            val project = projects.findById(payload.projectId) ?: return@withLock
-            val genesisCard = cards.findById(payload.genesisCardId) ?: return@withLock
+            val genesisCard = cards.findById(payload.genesisCardId) ?: return@tx
             if (genesisCard.status.isTerminalComplete()) {
                 throw IllegalStateException("GENESIS card is already completed")
             }
@@ -424,7 +420,6 @@ class CardSplitService(
             }
             val req = payload.req
 
-            // Determine terminal card code and validate ownedPaths BEFORE mutating mainline
             val existingTerm = cards.findByProjectAndCode(project.id, "TERMINAL")
             val termCode = if (existingTerm == null) "TERMINAL" else {
                 var idx = 2
@@ -434,7 +429,7 @@ class CardSplitService(
             val strippedOwned = req.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
             val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode)
 
-            var revId = sourceStore.currentPointer(project.id).revisionId
+            var revId = sourceStore.currentRevision(project.id).id
             if (req.specFiles.isNotEmpty()) {
                 val rev = sourceStore.commitDirectFiles(
                     projectId = project.id,
@@ -468,7 +463,6 @@ class CardSplitService(
                 notesPaths = listOf("notes/$termCode.tex"),
                 targetPath = "src/Targets/$termCode.lean",
                 targetCode = req.targetCode,
-                targetSha256 = FileUtils.sha256Hex(req.targetCode),
                 splitDepth = 0,
                 createdBySessionId = payload.sessionId,
                 createdBy = payload.userId,
@@ -479,7 +473,6 @@ class CardSplitService(
                 id = payload.sessionId,
                 state = SessionState.COMPLETED,
                 publishedRevisionId = revId,
-                clearWorkspace = true,
                 finished = true,
             )
             cards.updateStatus(
@@ -490,10 +483,10 @@ class CardSplitService(
             )
             projects.updateProject(project.id, terminalCardId = termCard.id)
             cards.refreshBlockedToReady(project.id)
-            snapshotService.notifyChanged(project.id)
             logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
         }
         termFile.delete()
+        snapshotService.notifyChanged(payload.projectId)
         return true
     }
 }

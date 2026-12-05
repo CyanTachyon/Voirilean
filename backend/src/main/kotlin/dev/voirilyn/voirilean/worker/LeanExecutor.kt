@@ -95,7 +95,7 @@ class LeanExecutor(
 
             // 4. Restore warm build seed
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Checking warm build seed...\n")
-            val compatKey = buildSeedCache.compatibilityKey(workDir, assign.runtimeLockSha256)
+            val compatKey = buildSeedCache.compatibilityKey(assign.manifest, assign.runtimeLockSha256)
             val inputs = assign.manifest.mapValues { it.value.sha256 }
             val seeded = buildSeedCache.restoreSeed(
                 workDir = workDir,
@@ -334,7 +334,6 @@ class LeanExecutor(
                     workDir = workDir,
                     verified = assign.category == JobCategory.ACCEPTANCE,
                     compatKey = compatKey,
-                    treeHash = assign.sourceTreeHash,
                     inputs = inputs,
                 )
             }

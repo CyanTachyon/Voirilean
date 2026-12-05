@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import kotlinx.datetime.Clock
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
@@ -23,8 +24,8 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         val sessionId = sessionId("session_id").references(Sessions.SessionTable.id).nullable()
         val acceptanceId = acceptanceId("acceptance_id").references(Acceptances.AcceptanceTable.id).nullable()
         val authorUserId = userId("author_user_id").references(Users.UserTable.id).nullable()
-        val treeHash = char("tree_hash", 64)
-        val manifestPath = varchar("manifest_path", 512)
+        val leanChanged = bool("lean_changed").default(true)
+        val manifestJson = jsonb("manifest_json", dataJson, MapSerializer(String.serializer(), FileEntry.serializer())).default(emptyMap())
         val changedPaths = jsonb("changed_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val summary = text("summary").default("")
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
@@ -40,8 +41,8 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         sessionId = row[RevisionTable.sessionId],
         acceptanceId = row[RevisionTable.acceptanceId],
         authorUserId = row[RevisionTable.authorUserId],
-        treeHash = row[RevisionTable.treeHash],
-        manifestPath = row[RevisionTable.manifestPath],
+        leanChanged = row[RevisionTable.leanChanged],
+        files = row[RevisionTable.manifestJson],
         changedPaths = row[RevisionTable.changedPaths],
         summary = row[RevisionTable.summary],
         createdAt = row[RevisionTable.createdAt],
@@ -55,8 +56,8 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
         sessionId: SessionId?,
         acceptanceId: AcceptanceId?,
         authorUserId: UserId?,
-        treeHash: String,
-        manifestPath: String,
+        leanChanged: Boolean,
+        files: Map<String, FileEntry>,
         changedPaths: List<String>,
         summary: String,
     ): RevisionRecord = query {
@@ -68,8 +69,8 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
             it[table.sessionId] = sessionId
             it[table.acceptanceId] = acceptanceId
             it[table.authorUserId] = authorUserId
-            it[table.treeHash] = treeHash
-            it[table.manifestPath] = manifestPath
+            it[table.leanChanged] = leanChanged
+            it[table.manifestJson] = files.toSortedMap()
             it[table.changedPaths] = changedPaths
             it[table.summary] = summary
             it[table.createdAt] = Clock.System.now()
@@ -94,5 +95,13 @@ class Revisions : SqlDao<Revisions.RevisionTable>(RevisionTable) {
             .orderBy(table.seq to SortOrder.DESC)
             .limit(limit)
             .map(::deserialize)
+    }
+
+    suspend fun listAllReferencedBlobs(): Set<String> = query {
+        val out = hashSetOf<String>()
+        select(table.manifestJson).forEach { row ->
+            row[table.manifestJson].values.forEach { out.add(it.sha256) }
+        }
+        out
     }
 }
