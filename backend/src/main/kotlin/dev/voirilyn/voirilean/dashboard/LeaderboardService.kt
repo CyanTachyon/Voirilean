@@ -38,8 +38,42 @@ class LeaderboardService(
                 entries = emptyList(),
             )
         }
-        val (rawEntries, unattributed) = cards.queryLeaderboard(if (isAll) null else project?.id)
-        val entries = if (includePrivateUserInfo) rawEntries else rawEntries.map { it.copy(email = null) }
+        val (aggregates, rawUnattributed) = cards.queryLeaderboardStats(if (isAll) null else project?.id)
+        val userMap = users.findByIds(aggregates.map { it.userId })
+        var unattributed = rawUnattributed
+        val sorted = aggregates.mapNotNull { agg ->
+            val u = userMap[agg.userId]
+            if (u == null) {
+                unattributed += agg.completedCount
+                return@mapNotNull null
+            }
+            LeaderboardEntry(
+                rank = 0,
+                userId = u.id.value.toLong(),
+                username = u.username,
+                displayName = u.displayName,
+                email = if (includePrivateUserInfo) u.email else null,
+                completedCount = agg.completedCount,
+                timedCount = agg.timedCount,
+                totalDurationMs = agg.totalDurationMs,
+                avgDurationMs = agg.avgDurationMs,
+                lastCompletedAt = agg.lastCompletedAt?.toString(),
+                kindCounts = agg.kindCounts,
+            )
+        }.sortedWith(
+            compareByDescending<LeaderboardEntry> { it.completedCount }
+                .thenByDescending { it.lastCompletedAt ?: "" }
+                .thenBy { it.username }
+        )
+
+        var prevCount: Int? = null
+        var prevRank = 0
+        val entries = sorted.mapIndexed { idx, entry ->
+            val rank = if (prevCount == entry.completedCount) prevRank else (idx + 1)
+            prevCount = entry.completedCount
+            prevRank = rank
+            entry.copy(rank = rank)
+        }
         return LeaderboardResponse(
             scope = if (isAll) "all" else "project",
             projectId = if (isAll) null else project?.id?.value,
@@ -57,19 +91,14 @@ class LeaderboardService(
         scopeParam: String? = null,
         page: Int = 1,
         pageSize: Int = 20,
-        includePrivateUserInfo: Boolean = false,
     ): LeaderboardUserTasksResponse? {
         val user = users.findById(userId) ?: return null
-        val visibleEmail = if (includePrivateUserInfo) user.email else null
         val safePage = page.coerceAtLeast(1)
         val safePageSize = pageSize.coerceIn(1, 100)
         val (isAll, project) = resolveProjectScope(projectIdParam, scopeParam)
         if (!isAll && project == null) {
             return LeaderboardUserTasksResponse(
                 userId = user.id.value.toLong(),
-                username = user.username,
-                displayName = user.displayName,
-                email = visibleEmail,
                 scope = "project",
                 projectId = projectIdParam?.trim(),
                 page = safePage,
@@ -88,9 +117,6 @@ class LeaderboardService(
         val totalPages = if (total == 0) 1 else (total + safePageSize - 1) / safePageSize
         return LeaderboardUserTasksResponse(
             userId = user.id.value.toLong(),
-            username = user.username,
-            displayName = user.displayName,
-            email = visibleEmail,
             scope = if (isAll) "all" else "project",
             projectId = if (isAll) null else project?.id?.value,
             page = safePage,

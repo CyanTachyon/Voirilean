@@ -10,8 +10,5 @@
   "ownedPaths": [
     "src/Impl/Helper.lean"
   ],
-  "deliverables": [
-    "src/Impl/Helper.lean"
-  ],
   "targetCode": "import Specs.Basic\nimport Impl.Helper\n\ntheorem verify_c01 (n : Nat) : n + 0 = n :=\n  Impl.Helper.add_zero_right n\n"
 }

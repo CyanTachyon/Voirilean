@@ -44,7 +44,6 @@ data class ProgressNode(
     val group: String,
     val status: String,
     val dependsOn: List<String>,
-    val paths: List<String>,
     val notes: List<String>,
     val review: String? = null,
     val validation: ValidationSummary? = null,
@@ -55,7 +54,6 @@ data class ProgressNode(
     val targetPath: String? = null,
     val splitDepth: Int = 0,
     val invalidStatementStreak: Int = 0,
-    val feedbackCount: Int = 0,
     val feedbacks: List<CardFeedbackView> = emptyList(),
 )
 
@@ -64,31 +62,21 @@ data class ProjectCardItem(
     val code: String,
     val title: String,
     val cardKind: CardKind,
-    val group: String,
     val status: String,
     val scope: String,
-    val priority: Int,
     val dependsOn: List<String>,
     val ownedPaths: List<String>,
     val targetPath: String? = null,
-    val splitDepth: Int = 0,
-    val invalidStatementStreak: Int = 0,
 )
 
 @Serializable
 data class SessionSummary(
     val id: String,
     val task: String,
-    val title: String,
     val state: String,
-    val participantId: String? = null,
     val username: String? = null,
     val displayName: String? = null,
     val email: String? = null,
-    val projectId: String? = null,
-    val createdAt: String? = null,
-    val updatedAt: String? = null,
-    val lastActivityAt: String? = null,
     val expiresAt: String? = null,
 )
 
@@ -96,17 +84,11 @@ data class SessionSummary(
 data class ActiveClaimRow(
     val sessionId: String,
     val projectId: String,
-    val projectTitle: String,
     val cardCode: String,
     val cardTitle: String,
-    val cardKind: String,
     val state: String,
     val ownerUsername: String,
     val ownerDisplayName: String,
-    val ownerEmail: String? = null,
-    val createdAt: String,
-    val updatedAt: String,
-    val expiresAt: String,
 )
 
 @Serializable
@@ -148,12 +130,6 @@ data class ProjectDocument(
     val line: Int,
     val totalLines: Int,
     val contentHash: String,
-)
-
-@Serializable
-data class TaskDetailResponse(
-    val revision: String,
-    val node: ProgressNode,
 )
 
 @Serializable
@@ -305,11 +281,9 @@ data class LeaderboardResponse(
 @Serializable
 data class LeaderboardTaskItem(
     val projectId: String,
-    val projectTitle: String,
     val cardCode: String,
     val title: String,
     val kind: String,
-    val status: String,
     val durationMs: Long? = null,
     val completedAt: String? = null,
 )
@@ -317,9 +291,6 @@ data class LeaderboardTaskItem(
 @Serializable
 data class LeaderboardUserTasksResponse(
     val userId: Long,
-    val username: String,
-    val displayName: String,
-    val email: String? = null,
     val scope: String,
     val projectId: String? = null,
     val page: Int,

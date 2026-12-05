@@ -88,15 +88,6 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, snap)
             }
 
-            get("/task") {
-                call.requireDashboardRead()
-                val id = call.request.queryParameters["id"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 id"))
-                val projectId = call.request.queryParameters["projectId"]
-                val detail = snapshotService.getTaskDetail(projectId, id)
-                    ?: finishCall(HttpStatus.NotFound.subStatus("任务未登记"))
-                finishCall(HttpStatus.OK, detail)
-            }
-
             get("/module") {
                 call.requireDashboardRead()
                 val id = call.request.queryParameters["id"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 id"))
@@ -131,22 +122,6 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, doc)
             }
 
-            get("/project/overview") {
-                call.requireDashboardRead()
-                val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
-                    ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
-                finishCall(HttpStatus.OK, projectDocsService.readProjectFile(project.id, project.overviewPath))
-            }
-
-            get("/project/docs") {
-                call.requireDashboardRead()
-                val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
-                    ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
-                val docs = projectDocsService.listFilesInProject(project.id, "docs", recursive = true)
-                    .filter { it.type == WorkspaceEntryType.FILE && it.name != ".keep" }
-                finishCall(HttpStatus.OK, docs)
-            }
-
             get("/project/doc/raw") {
                 call.requireDashboardRead()
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
@@ -178,8 +153,7 @@ fun Route.panelRoutes() {
 
             get("/operations") {
                 call.requireDashboardRead()
-                val includePrivate = call.getLoginUser() != null
-                finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot(includePrivate))
+                finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot())
             }
 
             get("/leaderboard") {
@@ -192,7 +166,6 @@ fun Route.panelRoutes() {
 
             get("/leaderboard/{userId}/tasks") {
                 call.requireDashboardRead()
-                val includePrivate = call.getLoginUser() != null
                 val rawUid = call.parameters["userId"]?.toIntOrNull()
                     ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 userId"))
                 val projectId = call.request.queryParameters["projectId"]
@@ -205,7 +178,6 @@ fun Route.panelRoutes() {
                     scope,
                     page,
                     pageSize,
-                    includePrivateUserInfo = includePrivate,
                 ) ?: finishCall(HttpStatus.NotFound.subStatus("未找到该用户"))
                 finishCall(HttpStatus.OK, result)
             }

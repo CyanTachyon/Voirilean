@@ -27,7 +27,6 @@ class JobService(
     private val projects: Projects,
     private val sessions: Sessions,
     private val cards: Cards,
-    private val revisions: Revisions,
     private val jobs: Jobs,
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
@@ -49,8 +48,9 @@ class JobService(
             if (!SourceStore.isLeanBuildPath(path)) continue
             if (entry == null) leanFiles.remove(path) else leanFiles[path] = entry
         }
-        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            leanFiles[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        val targetPath = card.targetPath
+        if (!targetPath.isNullOrBlank() && card.targetCode != null) {
+            leanFiles[targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
         }
         LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
         return leanFiles.toSortedMap()
@@ -227,7 +227,7 @@ class JobService(
         val jobId = JobId.random()
         jobLogStore.ensureLogFile(jobId)
 
-        val (project, prepared) = SqlDatabase.tx {
+        val (project, prepared, changedFiles) = SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val freshSess = sessions.findById(session.id)
@@ -265,14 +265,13 @@ class JobService(
                 userId = user.id,
                 kind = JobKind.ACCEPTANCE,
                 targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
-                targetMainlineRevisionId = headRev.id,
+                targetMainlineRevisionSeq = headRev.seq,
                 manifestFiles = candidateFiles,
-                changedFiles = changed,
                 reviewText = req.review,
                 rebaseAttempt = 0,
             )
             projects.bumpStateVersion(project.id)
-            project to rec
+            Triple(project, rec, changed)
         }
 
         snapshotService.notifyChanged(project.id)
@@ -287,9 +286,8 @@ class JobService(
             projectId = project.id,
             sessionId = session.id,
             state = prepared.state,
-            baseRevisionId = session.baseRevisionId,
-            targetMainlineRevisionId = prepared.targetMainlineRevisionId ?: session.baseRevisionId,
-            changedFiles = prepared.changedFiles,
+            targetMainlineRevisionSeq = prepared.targetMainlineRevisionSeq ?: project.headRevisionSeq,
+            changedFiles = changedFiles,
             queuePosition = queuePos,
             warning = warning,
             createdAt = prepared.createdAt,
@@ -355,8 +353,6 @@ class JobService(
                 state = appliedState,
                 exitCode = result.exitCode,
                 failureReason = appliedReason,
-                auditPassed = result.auditPassed,
-                auditedDeclarations = result.auditedDeclarations,
                 buildSeedUsed = result.buildSeedUsed,
                 durationMs = result.durationMs,
                 prepareMs = result.prepareMs,
@@ -429,7 +425,7 @@ class JobService(
                 return@tx job.projectId
             }
 
-            val targetRevSeq = job.targetMainlineRevisionId?.let { revisions.findSeqById(it) } ?: 0L
+            val targetRevSeq = job.targetMainlineRevisionSeq ?: 0L
             val headRev = sourceStore.currentRevision(job.projectId)
 
             // Only rebase if Lean files changed on mainline; concurrent docs/OVERVIEW edits are preserved without rebase!
@@ -452,7 +448,7 @@ class JobService(
                 val nextCandidate = buildLeanCandidateFiles(headRev.files, overlay, card)
                 jobs.requeueForRebase(
                     id = job.id,
-                    newTargetMainline = headRev.id,
+                    newTargetMainlineSeq = headRev.seq,
                     newManifestFiles = nextCandidate,
                 )
                 logger.info("Acceptance job ${job.id.value} rebased onto Lean mainline #${headRev.seq} (attempt ${job.rebaseAttempt + 1})")
@@ -466,18 +462,14 @@ class JobService(
                 expectedLeanRevisionSeq = lockedProject.headLeanRevisionSeq,
                 overlayChanges = overlay,
                 card = card,
-                sessionId = job.sessionId,
-                jobId = job.id,
-                authorUserId = job.userId,
-                changedPaths = job.changedFiles,
-                summary = "Integrate ${card.code}: ${card.title}",
             )
 
+            val now = Clock.System.now()
+            val completionDurationMs = (now - freshSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
             workspaceManager.deleteWorkspace(job.sessionId)
             sessions.updateState(
                 id = job.sessionId,
                 state = SessionState.COMPLETED,
-                publishedRevisionId = rev.id,
                 finished = true,
             )
             val nextCardStatus = if (card.kind == CardKind.DESIGN) CardStatus.DESIGN else CardStatus.COMPLETED
@@ -485,7 +477,9 @@ class JobService(
                 id = card.id,
                 status = nextCardStatus,
                 reviewSummary = job.reviewText,
-                resultRevisionId = rev.id,
+                completedByUserId = job.userId,
+                completedAt = now,
+                completionDurationMs = completionDurationMs,
             )
             cards.refreshBlockedToReady(job.projectId)
 
@@ -500,8 +494,6 @@ class JobService(
                 exitCode = 0,
                 failureReason = null,
                 publishedRevisionId = rev.id,
-                auditPassed = true,
-                auditedDeclarations = result.auditedDeclarations,
                 buildSeedUsed = result.buildSeedUsed,
                 durationMs = result.durationMs,
                 prepareMs = result.prepareMs,
@@ -573,19 +565,32 @@ class JobService(
         return true to projectChanged
     }
 
-    suspend fun cancelJobByAdmin(id: JobId, reason: String): Pair<JobSummary, Boolean> = SqlDatabase.tx {
-        val job = jobs.findSummaryById(id) ?: finishCall(HttpStatus.NotFound)
-        if (job.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
-        val (marked, notified) = terminateActiveJobInTx(
-            job = job,
-            terminalState = JobState.CANCELLED,
-            exitCode = 143,
-            reason = reason,
-            revertSessionState = SessionState.ACTIVE,
-            touchOnRevert = true,
-        )
-        if (!marked) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
-        job to notified
+    suspend fun cancelJobByAdmin(
+        id: JobId,
+        reason: String,
+        onWorkerCancel: suspend (WorkerNodeId, String, String) -> Unit = { wid, jid, r -> workerRegistry.sendCancel(wid, jid, r) },
+    ): AdminCancelJobView {
+        val initial = jobs.findSummaryById(id) ?: finishCall(HttpStatus.NotFound)
+        if (initial.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+        val (cancelledJob, projectNotified) = SqlDatabase.tx {
+            projects.lockForUpdate(initial.projectId)
+            val fresh = jobs.findSummaryById(id) ?: finishCall(HttpStatus.NotFound)
+            if (fresh.state.isTerminal()) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+            val (marked, notified) = terminateActiveJobInTx(
+                job = fresh,
+                terminalState = JobState.CANCELLED,
+                exitCode = 143,
+                reason = reason,
+                revertSessionState = SessionState.ACTIVE,
+                touchOnRevert = true,
+            )
+            if (!marked) finishCall(HttpStatus.Conflict.subStatus("作业已结束"))
+            fresh to notified
+        }
+        cancelledJob.workerNodeId?.let { onWorkerCancel(it, cancelledJob.id.value, reason) }
+        if (projectNotified) snapshotService.notifyChanged(cancelledJob.projectId)
+        snapshotService.notifyJobsChanged()
+        return AdminCancelJobView(jobId = id.value, state = "CANCELLED")
     }
 
     private suspend fun failAcceptance(
@@ -601,8 +606,6 @@ class JobService(
                 state = JobState.FAILED,
                 exitCode = exitCode,
                 failureReason = reason,
-                auditPassed = false,
-                auditedDeclarations = 0,
                 buildSeedUsed = result.buildSeedUsed,
                 durationMs = result.durationMs,
                 prepareMs = result.prepareMs,
@@ -634,11 +637,8 @@ class JobService(
                 workerNodeId = j.workerNodeId,
                 workerNodeName = j.workerNodeId?.let { nodeNames[it] },
                 slotIndex = j.slotIndex,
-                targetMainlineRevisionId = j.targetMainlineRevisionId,
+                targetMainlineRevisionSeq = j.targetMainlineRevisionSeq,
                 publishedRevisionId = j.publishedRevisionId,
-                changedFiles = j.changedFiles,
-                auditPassed = j.auditPassed,
-                auditedDeclarations = j.auditedDeclarations,
                 buildSeedUsed = j.buildSeedUsed,
                 attempt = j.attempt,
                 rebaseAttempt = j.rebaseAttempt,

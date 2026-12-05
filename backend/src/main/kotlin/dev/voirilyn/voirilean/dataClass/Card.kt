@@ -66,18 +66,21 @@ data class CardRecord(
     val description: String,
     val dependsOn: List<String>,
     val ownedPaths: List<String>,
-    val deliverables: List<String>,
-    val targetPath: String?,
     val targetCode: String?,
     val splitDepth: Int,
     val createdBySplitId: SplitId?,
     val invalidStatementStreak: Int,
     val reviewSummary: String?,
-    val resultRevisionId: RevisionId?,
-    val createdBy: UserId?,
+    val completedByUserId: UserId?,
+    val completedAt: Instant?,
+    val completionDurationMs: Long?,
     val createdAt: Instant,
     val updatedAt: Instant,
 ) {
+    val targetPath: String?
+        get() = if (targetCode != null) "src/Targets/$code.lean" else null
+    val deliverables: List<String>
+        get() = ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") }
     val notesPaths: List<String>
         get() = if (kind == CardKind.GENESIS) emptyList() else listOf("notes/$code.tex")
 }
@@ -97,7 +100,6 @@ data class CardFeedbackRecord(
     val projectId: ProjectId,
     val cardId: CardId,
     val byUserId: UserId?,
-    val splitId: SplitId?,
     val kind: FeedbackKind,
     val reason: String?,
     val message: String,
@@ -179,7 +181,6 @@ data class CardDetail(
     val activeSession: ActiveSessionBrief?,
     val feedbacks: List<CardFeedbackView> = emptyList(),
     val reviewSummary: String?,
-    val resultRevisionId: RevisionId?,
     val createdAt: Instant,
     val updatedAt: Instant,
 )
@@ -197,8 +198,6 @@ data class AdminCreateCardRequest(
     val description: String = "",
     val dependsOn: List<String> = emptyList(),
     val ownedPaths: List<String>,
-    val deliverables: List<String>? = null,
-    val notesPaths: List<String> = emptyList(),
     val targetCode: String? = null,
 )
 
@@ -213,8 +212,6 @@ data class AdminUpdateCardRequest(
     val description: String? = null,
     val dependsOn: List<String>? = null,
     val ownedPaths: List<String>? = null,
-    val deliverables: List<String>? = null,
-    val notesPaths: List<String>? = null,
     val targetCode: String? = null,
 )
 
@@ -322,9 +319,8 @@ data class CardPatch(
     val description: String? = null,
     val dependsOn: List<String>? = null,
     val ownedPaths: List<String>? = null,
-    val deliverables: List<String>? = null,
-    val targetPath: String? = null,
     val targetCode: String? = null,
+    val clearCompletion: Boolean = false,
 )
 
 @Serializable

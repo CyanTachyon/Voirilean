@@ -60,8 +60,9 @@ class WorkspaceManager(
                 merged[row.path] = FileEntry(sha256 = row.blobSha256, size = row.size)
             }
         }
-        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            merged[card.targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        val targetPath = card.targetPath
+        if (!targetPath.isNullOrBlank() && card.targetCode != null) {
+            merged[targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
         }
         return merged
     }
@@ -216,7 +217,7 @@ class WorkspaceManager(
             }
         }
         val blob = sourceStore.putObjectBytes(bytes)
-        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size, deleted = false)
+        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
         return WriteFileResponse(
             path = norm,
             created = existing == null,
@@ -240,7 +241,7 @@ class WorkspaceManager(
         if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
             finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
         }
-        sessionFiles.upsert(session.id, norm, blobSha256 = null, size = 0L, deleted = true)
+        sessionFiles.upsert(session.id, norm, blobSha256 = null, size = 0L)
         return DeleteFileResponse(path = norm, deleted = true)
     }
 
@@ -288,7 +289,7 @@ class WorkspaceManager(
             finishCall(HttpStatus.PayloadTooLarge.subStatus("替换后文件超过写入大小限制"))
         }
         val blob = sourceStore.putObjectBytes(newBytes)
-        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size, deleted = false)
+        sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
         return ReplaceFileResponse(
             path = norm,
             replacements = count,

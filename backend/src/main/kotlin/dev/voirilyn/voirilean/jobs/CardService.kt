@@ -104,7 +104,6 @@ class CardService(
             },
             feedbacks = sessionLifecycle.loadFeedbackViews(card.id),
             reviewSummary = card.reviewSummary,
-            resultRevisionId = card.resultRevisionId,
             createdAt = card.createdAt,
             updatedAt = card.updatedAt,
         )
@@ -211,9 +210,7 @@ class CardService(
             else CardGraphValidator.validateOwnedImplPaths(req.ownedPaths, req.code)
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
 
-        var targetPath: String? = null
         if (!req.targetCode.isNullOrBlank()) {
-            targetPath = "src/Targets/${req.code}.lean"
             validateTargetCode(req.code, req.targetCode)
         }
 
@@ -245,10 +242,6 @@ class CardService(
             } else {
                 if (depsDone) CardStatus.READY else CardStatus.BLOCKED
             }
-            val deliverables = req.deliverables ?: cleanOwned.filter {
-                it.startsWith("src/Impl/") || (req.kind == CardKind.SPEC && it.startsWith("src/Specs/"))
-            }
-
             val created = cards.insertCard(
                 projectId = project.id,
                 code = req.code,
@@ -261,10 +254,7 @@ class CardService(
                 description = req.description,
                 dependsOn = normDeps,
                 ownedPaths = cleanOwned,
-                deliverables = deliverables,
-                targetPath = targetPath,
                 targetCode = req.targetCode,
-                createdBy = actor.id,
             )
             projects.bumpStateVersion(project.id)
             created to project
@@ -346,10 +336,6 @@ class CardService(
                 norm
             }
 
-            val newTargetPath = if (fresh.targetPath.isNullOrBlank() && req.targetCode != null) {
-                "src/Targets/${fresh.code}.lean"
-            } else null
-
             val patch = CardPatch(
                 title = req.title,
                 kind = req.kind,
@@ -360,8 +346,6 @@ class CardService(
                 description = req.description,
                 dependsOn = normalizedDeps,
                 ownedPaths = cleanOwned,
-                deliverables = req.deliverables,
-                targetPath = newTargetPath,
                 targetCode = req.targetCode,
             )
             val u = cards.updateCard(cardId, patch) ?: finishCall(HttpStatus.NotFound)
@@ -401,15 +385,14 @@ class CardService(
                         finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
                     }
                     if (req.targetCode != null) {
-                        val newTp = if (card.targetPath.isNullOrBlank()) "src/Targets/${card.code}.lean" else null
-                        cards.updateCard(card.id, CardPatch(targetPath = newTp, targetCode = req.targetCode))
+                        cards.updateCard(card.id, CardPatch(targetCode = req.targetCode))
                     }
                     cards.updateInvalidStreak(card.id, 0)
                     cardFeedbacks.markResolvedForCard(card.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
                     val depsDone = card.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
-                    cards.updateStatus(card.id, if (depsDone) CardStatus.READY else CardStatus.BLOCKED)
-                    cardFeedbacks.create(project.id, card.id, admin.id, null, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
+                    cards.updateStatus(card.id, if (depsDone) CardStatus.READY else CardStatus.BLOCKED, clearCompletion = true)
+                    cardFeedbacks.create(project.id, card.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
                     projects.bumpStateVersion(project.id)
                 }
             }
@@ -447,10 +430,11 @@ class CardService(
         val manifest = sourceStore.currentManifest(project.id)
         val detail = buildCardDetail(project, card, allCards = allCards)
 
-        val targetFile = if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
+        val targetPath = card.targetPath
+        val targetFile = if (!targetPath.isNullOrBlank() && card.targetCode != null) {
             val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
             ApprovalReviewFile(
-                path = card.targetPath,
+                path = targetPath,
                 content = card.targetCode,
                 sha256 = FileUtils.sha256Hex(bytes),
                 size = bytes.size.toLong(),
@@ -483,7 +467,7 @@ class CardService(
                 )
             }
 
-        val genesisReview = project.genesisCardId?.let { gid -> allCards.firstOrNull { it.id == gid }?.reviewSummary }
+        val genesisReview = allCards.firstOrNull { it.id == project.genesisCardId }?.reviewSummary
         return CardApprovalContextResponse(
             card = detail,
             targetFile = targetFile,
@@ -520,7 +504,7 @@ class CardService(
                 val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                 cards.approveTerminal(freshCard.id, nextStatus)
                 if (!req.reason.isNullOrBlank()) {
-                    cardFeedbacks.create(project.id, freshCard.id, actor.id, null, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
+                    cardFeedbacks.create(project.id, freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 }
                 projects.bumpStateVersion(project.id)
                 null

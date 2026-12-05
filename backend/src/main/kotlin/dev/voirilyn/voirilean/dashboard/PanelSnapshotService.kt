@@ -108,15 +108,11 @@ class PanelSnapshotService(
                 code = c.code,
                 title = c.title,
                 cardKind = c.kind,
-                group = c.groupCode,
                 status = c.status.name.lowercase(),
                 scope = c.scope,
-                priority = c.priority,
                 dependsOn = c.dependsOn.map { CardId(it).cardCode() },
                 ownedPaths = c.ownedPaths,
                 targetPath = c.targetPath,
-                splitDepth = c.splitDepth,
-                invalidStatementStreak = c.invalidStatementStreak,
             )
         }
     }
@@ -211,10 +207,9 @@ class PanelSnapshotService(
             group = card.groupCode,
             status = mappedStatus,
             dependsOn = card.dependsOn.map { CardId(it).cardCode() },
-            paths = card.ownedPaths,
             notes = existingNotes,
             review = card.reviewSummary,
-            validation = if (card.status.isTerminalComplete()) ValidationSummary(0, card.updatedAt.toString()) else null,
+            validation = if (card.status.isTerminalComplete()) ValidationSummary(0, (card.completedAt ?: card.updatedAt).toString()) else null,
             scope = card.scope,
             modules = ownedModIds,
             sessionIds = cardSessions.map { it.id.value },
@@ -222,27 +217,8 @@ class PanelSnapshotService(
             targetPath = card.targetPath,
             splitDepth = card.splitDepth,
             invalidStatementStreak = card.invalidStatementStreak,
-            feedbackCount = fbViews.size,
             feedbacks = fbViews,
         )
-    }
-
-    suspend fun getTaskDetail(projectIdParam: String?, cardIdOrCode: String): TaskDetailResponse? {
-        val project = resolveProject(projectIdParam) ?: return null
-        val headRev = sourceStore.currentRevisionOrNull(project.id, project) ?: return null
-        val card = cards.resolveCard(project.id, cardIdOrCode) ?: return null
-        val cardFbs = cardFeedbacks.listByCard(card.id)
-        val activeSess = sessions.findActiveByCard(card.id)?.let { listOf(it) } ?: emptyList()
-        val fbUsers = users.findByIds(cardFbs.mapNotNull { it.byUserId }.distinct())
-        val modIds = buildMap {
-            for (path in card.ownedPaths) {
-                if (path.endsWith(".lean") && headRev.files.containsKey(path)) {
-                    put(path, path.removeSuffix(".lean").replace('/', '.'))
-                }
-            }
-        }
-        val node = toProgressNode(card, headRev.files, modIds, activeSess, cardFbs, fbUsers)
-        return TaskDetailResponse(revision = headRev.id.value, node = node)
     }
 
     suspend fun getModuleDetail(projectIdParam: String?, moduleId: String): LeanModule? {
@@ -340,16 +316,10 @@ class PanelSnapshotService(
             SessionSummary(
                 id = s.id.value,
                 task = c?.code ?: s.cardId.value,
-                title = c?.title ?: s.cardId.value,
                 state = s.state.name.lowercase(),
-                participantId = s.userId.toString(),
                 username = u?.username,
                 displayName = u?.displayName,
                 email = u?.email,
-                projectId = project.id.value,
-                createdAt = s.createdAt.toString(),
-                updatedAt = s.updatedAt.toString(),
-                lastActivityAt = s.lastActivityAt.toString(),
                 expiresAt = s.expiresAt.toString(),
             )
         }

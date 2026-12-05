@@ -22,7 +22,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val leanToolchain = varchar("lean_toolchain", 128)
         val runtimeEnvHash = char("runtime_env_hash", 64)
         val config = jsonb("config", dataJson, ProjectPolicyConfig.serializer()).default(ProjectPolicyConfig())
-        val genesisCardId = cardId("genesis_card_id").nullable()
         val terminalCardId = cardId("terminal_card_id").nullable()
         val headRevisionId = revisionId("head_revision_id").nullable()
         val headRevisionSeq = long("head_revision_seq").default(0L)
@@ -41,7 +40,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain = row[ProjectTable.leanToolchain],
         runtimeEnvHash = row[ProjectTable.runtimeEnvHash],
         config = row[ProjectTable.config],
-        genesisCardId = row[ProjectTable.genesisCardId],
         terminalCardId = row[ProjectTable.terminalCardId],
         headRevisionId = row[ProjectTable.headRevisionId],
         headRevisionSeq = row[ProjectTable.headRevisionSeq],
@@ -66,7 +64,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain: String,
         runtimeEnvHash: String,
         config: ProjectPolicyConfig,
-        genesisCardId: CardId?,
     ): ProjectRecord = query {
         val now = Clock.System.now()
         insert {
@@ -77,7 +74,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.leanToolchain] = leanToolchain
             it[table.runtimeEnvHash] = runtimeEnvHash
             it[table.config] = config
-            it[table.genesisCardId] = genesisCardId
             it[table.stateVersion] = 1L
             it[table.createdAt] = now
             it[table.updatedAt] = now
@@ -131,7 +127,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain: String? = null,
         runtimeEnvHash: String? = null,
         config: ProjectPolicyConfig? = null,
-        genesisCardId: CardId? = null,
         terminalCardId: CardId? = null,
         clearTerminalCard: Boolean = false,
     ): ProjectRecord? = query {
@@ -142,7 +137,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             if (leanToolchain != null) it[table.leanToolchain] = leanToolchain
             if (runtimeEnvHash != null) it[table.runtimeEnvHash] = runtimeEnvHash
             if (config != null) it[table.config] = config
-            if (genesisCardId != null) it[table.genesisCardId] = genesisCardId
             if (clearTerminalCard) it[table.terminalCardId] = null
             else if (terminalCardId != null) it[table.terminalCardId] = terminalCardId
             it[table.stateVersion] = table.stateVersion + 1L

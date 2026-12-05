@@ -66,9 +66,7 @@ class CentralLocalExecutor(
             cpuCores = hw.cpuCores,
             memoryTotalBytes = hw.memoryTotalBytes,
             diskTotalBytes = hw.diskTotalBytes,
-            sandboxed = cgroupGuard.isSandboxedAvailable(),
             readyEnvs = env.readyEnvs,
-            preparingEnvs = env.preparingEnvs,
             failedEnvs = env.failedEnvs,
             envVersions = env.envVersions,
         )

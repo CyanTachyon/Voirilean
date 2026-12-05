@@ -325,16 +325,12 @@ class CardSplitService(
                     return@tx failSplit("Post-typecheck revalidation failed: ${e.message}")
                 }
 
-                val revId = if (validated.normalizedSpecFiles.isNotEmpty()) {
+                if (validated.normalizedSpecFiles.isNotEmpty()) {
                     sourceStore.commitDirectFiles(
                         projectId = project.id,
                         updatedTextFiles = validated.normalizedSpecFiles,
-                        cardId = parentCard.id,
-                        sessionId = payload.sessionId,
-                        authorUserId = payload.userId,
-                        summary = "Publish Specs for split of ${parentCard.code} (${validated.normalizedSpecFiles.size} files)",
-                    ).id
-                } else null
+                    )
+                }
 
                 val existingCompletedCodes = allCards.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
                 for (child in validated.children) {
@@ -351,19 +347,14 @@ class CardSplitService(
                         description = child.description,
                         dependsOn = child.dependsOn,
                         ownedPaths = child.ownedPaths,
-                        deliverables = child.ownedPaths.filter {
-                            it.startsWith("src/Impl/") || (child.kind == CardKind.SPEC && it.startsWith("src/Specs/"))
-                        },
-                        targetPath = "src/Targets/${child.code}.lean",
                         targetCode = child.targetCode,
                         splitDepth = parentCard.splitDepth + 1,
                         createdBySplitId = spId,
-                        createdBy = payload.userId,
                     )
                 }
 
                 workspaceManager.deleteWorkspace(payload.sessionId)
-                sessions.updateState(payload.sessionId, SessionState.COMPLETED, publishedRevisionId = revId, finished = true)
+                sessions.updateState(payload.sessionId, SessionState.COMPLETED, finished = true)
                 cards.updateAfterSplit(parentCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
                 cards.refreshBlockedToReady(project.id)
                 cardSplits.markApplied(spId)
@@ -393,17 +384,11 @@ class CardSplitService(
                 val strippedOwned = req.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
                 val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode)
 
-                val revId = if (req.specFiles.isNotEmpty()) {
+                if (req.specFiles.isNotEmpty()) {
                     sourceStore.commitDirectFiles(
                         projectId = project.id,
                         updatedTextFiles = req.specFiles,
-                        cardId = genesisCard.id,
-                        sessionId = payload.sessionId,
-                        authorUserId = payload.userId,
-                        summary = "Publish TERMINAL Specs for project ${project.slug}",
-                    ).id
-                } else {
-                    sourceStore.currentRevision(project.id).id
+                    )
                 }
 
                 val initialTermStatus = if (project.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY
@@ -419,16 +404,22 @@ class CardSplitService(
                     description = req.description,
                     dependsOn = listOf(genesisCard.code),
                     ownedPaths = cleanOwned,
-                    deliverables = cleanOwned.filter { it.startsWith("src/Impl/") },
-                    targetPath = "src/Targets/$termCode.lean",
                     targetCode = req.targetCode,
                     splitDepth = 0,
-                    createdBy = payload.userId,
                 )
 
+                val now = kotlinx.datetime.Clock.System.now()
+                val completionDurationMs = (now - liveSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
                 workspaceManager.deleteWorkspace(payload.sessionId)
-                sessions.updateState(payload.sessionId, SessionState.COMPLETED, publishedRevisionId = revId, finished = true)
-                cards.updateStatus(genesisCard.id, CardStatus.COMPLETED, reviewSummary = req.review, resultRevisionId = revId)
+                sessions.updateState(payload.sessionId, SessionState.COMPLETED, finished = true)
+                cards.updateStatus(
+                    id = genesisCard.id,
+                    status = CardStatus.COMPLETED,
+                    reviewSummary = req.review,
+                    completedByUserId = payload.userId,
+                    completedAt = now,
+                    completionDurationMs = completionDurationMs,
+                )
                 projects.updateProject(project.id, terminalCardId = termCard.id)
                 cards.refreshBlockedToReady(project.id)
                 logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
@@ -477,7 +468,6 @@ class CardSplitService(
                 projectId = project.id,
                 cardId = card.id,
                 byUserId = actor.id,
-                splitId = null,
                 kind = FeedbackKind.ROLLBACK_NOTICE,
                 reason = "TERMINAL_INVALID_THRESHOLD",
                 message = "TERMINAL 卡片累计 $streak 次 INVALID_STATEMENT 报告，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
@@ -566,18 +556,15 @@ class CardSplitService(
         cards.markRolledBack(terminalCard.id)
         cardFeedbacks.markResolvedForCard(terminalCard.id)
         projects.updateProject(project.id, status = ProjectStatus.ACTIVE, clearTerminalCard = true)
-        project.genesisCardId?.let { genesisId ->
-            cards.updateStatus(genesisId, CardStatus.READY)
-            cardFeedbacks.create(
-                projectId = project.id,
-                cardId = genesisId,
-                byUserId = null,
-                splitId = null,
-                kind = FeedbackKind.ROLLBACK_NOTICE,
-                reason = "TERMINAL_ROLLED_BACK",
-                message = "终极卡 ${terminalCard.code} 已被撤销并退回 GENESIS: $reason",
-            )
-        }
+        cards.updateStatus(project.genesisCardId, CardStatus.READY, clearCompletion = true)
+        cardFeedbacks.create(
+            projectId = project.id,
+            cardId = project.genesisCardId,
+            byUserId = null,
+            kind = FeedbackKind.ROLLBACK_NOTICE,
+            reason = "TERMINAL_ROLLED_BACK",
+            message = "终极卡 ${terminalCard.code} 已被撤销并退回 GENESIS: $reason",
+        )
         logger.info("Rolled back TERMINAL card ${terminalCard.code} in project ${project.id} to GENESIS")
     }
 
@@ -679,8 +666,7 @@ class CardSplitService(
             cardFeedbacks.create(
                 projectId = project.id,
                 cardId = parentCard.id,
-                byUserId = triggerCard?.createdBy,
-                splitId = rootSplit.id,
+                byUserId = null,
                 kind = FeedbackKind.ROLLBACK_NOTICE,
                 reason = "SPLIT_ROLLED_BACK",
                 message = notice.trim(),

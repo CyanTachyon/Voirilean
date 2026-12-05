@@ -160,7 +160,6 @@ class ProjectService(
         )
 
         val genesisCode = "GENESIS"
-        val genesisCardId = CardId.of(pid, genesisCode)
         val genesisDesc = req.genesisDescription?.takeIf { it.isNotBlank() } ?: buildString {
             appendLine("项目 ${req.title} 的初始元卡片 (GENESIS)。")
             appendLine("请阅读 OVERVIEW.md 与 docs/ 下的参考文档，将项目总目标形式化，并通过 submit_terminal 提交 TERMINAL 卡片及公共 Specs/。")
@@ -178,13 +177,11 @@ class ProjectService(
                 leanToolchain = effectiveToolchain,
                 runtimeEnvHash = runtimeEnvHash,
                 config = cfg,
-                genesisCardId = genesisCardId,
             )
             sourceStore.insertInitialRevision(
                 projectId = pid,
                 files = initialFiles,
                 runtimeSha = runtimeEnvHash,
-                createdByUserId = admin.id,
             )
             cards.insertCard(
                 projectId = pid,
@@ -198,11 +195,8 @@ class ProjectService(
                 description = genesisDesc,
                 dependsOn = emptyList(),
                 ownedPaths = listOf("notes/GENESIS.tex"),
-                deliverables = emptyList(),
-                targetPath = null,
                 targetCode = null,
                 splitDepth = 0,
-                createdBy = admin.id,
             )
             projects.bumpStateVersion(pid)
         }
@@ -242,8 +236,6 @@ class ProjectService(
                     projectId = projectId,
                     updatedTextFiles = mapOf("lean-toolchain" to "$nextToolchain\n"),
                     regenerateImports = false,
-                    authorUserId = admin.id,
-                    summary = "Update lean-toolchain to $nextToolchain",
                 )
             }
             projects.updateProject(
@@ -275,8 +267,6 @@ class ProjectService(
             projectId = projectId,
             updatedTextFiles = mapOf("OVERVIEW.md" to content),
             regenerateImports = false,
-            authorUserId = admin.id,
-            summary = "Update OVERVIEW.md",
         )
         snapshotService.notifyChanged(projectId)
         return rev

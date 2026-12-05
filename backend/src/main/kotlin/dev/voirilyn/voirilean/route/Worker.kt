@@ -32,29 +32,6 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
     val projectService = getKoin().get<ProjectService>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
 
-    fun buildRuntimeEntries(rec: WorkerNodeRecord, live: WorkerRegistry.LiveWorker?): List<WorkerRuntimeEntryView> {
-        val readySet = live?.readyEnvs?.toSet() ?: rec.readyEnvs.toSet()
-        val prepSet = live?.preparingEnvs?.toSet() ?: rec.preparingEnvs.toSet()
-        val failedMap = live?.failedEnvs?.toMap() ?: rec.failedEnvs
-        val versMap = live?.envVersions?.toMap() ?: rec.envVersions
-        val allKeys = (readySet + prepSet + failedMap.keys).sorted()
-        val ts = live?.lastHeartbeatAt ?: rec.updatedAt
-        return allKeys.map { envHash ->
-            val state = when {
-                envHash in readySet -> "READY"
-                envHash in prepSet -> "PREPARING"
-                else -> "FAILED"
-            }
-            WorkerRuntimeEntryView(
-                runtimeEnvHash = envHash,
-                leanToolchain = versMap[envHash] ?: "unknown",
-                state = state,
-                errorMessage = failedMap[envHash],
-                updatedAt = ts,
-            )
-        }
-    }
-
     suspend fun toView(
         rec: WorkerNodeRecord,
         viewer: AuthUser,
@@ -69,12 +46,10 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
         val live = workerRegistry.getLive(rec.id)
         val online = WorkerRegistry.isOnline(rec, live)
         val readyList = live?.readyEnvs?.toList()?.sorted() ?: rec.readyEnvs
-        val prepList = live?.preparingEnvs?.toList()?.sorted() ?: rec.preparingEnvs
+        val prepList = live?.preparingEnvs?.toList()?.sorted() ?: emptyList()
         val failedMap = live?.failedEnvs?.toMap() ?: rec.failedEnvs
         val versMap = live?.envVersions?.toMap() ?: rec.envVersions
         val matched = targetEnvHash == null || targetEnvHash in readyList
-        val primaryVersion = targetEnvHash?.let { versMap[it] } ?: versMap.values.firstOrNull()
-        val canSeeNetInfo = WorkerRegistry.canSeeNetInfo(rec, viewer)
         return WorkerNodeView(
             id = rec.id,
             ownerUserId = rec.ownerUserId,
@@ -95,10 +70,6 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             preparingEnvs = prepList,
             failedEnvs = failedMap,
             envVersions = versMap,
-            leanVersion = primaryVersion,
-            hostname = if (canSeeNetInfo) rec.hostname else null,
-            remoteAddress = if (canSeeNetInfo) rec.remoteAddress else null,
-            sandboxed = rec.sandboxed,
             cpuCores = rec.cpuCores,
             memoryTotalBytes = rec.memoryTotalBytes,
             diskTotalBytes = rec.diskTotalBytes,
@@ -130,13 +101,6 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                 toView(rec, viewer, ownerMap, targetEnv)
             }
             finishCall(HttpStatus.OK, views)
-        }
-
-        get("/{id}/runtimes") {
-            call.loginUser
-            val id = call.parameters["id"]?.toWorkerNodeIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-            val rec = workerNodes.findById(id) ?: finishCall(HttpStatus.NotFound)
-            finishCall(HttpStatus.OK, buildRuntimeEntries(rec, workerRegistry.getLive(id)))
         }
 
         post("/{id}/provision") {

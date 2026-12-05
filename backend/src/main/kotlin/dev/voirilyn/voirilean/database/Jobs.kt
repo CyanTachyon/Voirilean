@@ -32,14 +32,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val workerNodeId = workerNodeId("worker_node_id").references(WorkerNodes.WorkerNodeTable.id).nullable().index()
         val slotIndex = integer("slot_index").nullable()
         val targetPaths = jsonb("target_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val targetMainlineRevisionId = revisionId("target_mainline_revision_id").nullable()
+        val targetMainlineRevisionSeq = long("target_mainline_revision_seq").nullable()
         val publishedRevisionId = revisionId("published_revision_id").nullable()
         val manifestJson = jsonb("manifest_json", dataJson, MapSerializer(String.serializer(), FileEntry.serializer())).default(emptyMap())
         val payloadJson = text("payload_json").nullable()
-        val changedFiles = jsonb("changed_files", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val reviewText = text("review_text").nullable()
-        val auditPassed = bool("audit_passed").default(false)
-        val auditedDeclarations = integer("audited_declarations").default(0)
         val buildSeedUsed = bool("build_seed_used").default(false)
         val attempt = integer("attempt").default(1)
         val rebaseAttempt = integer("rebase_attempt").default(0)
@@ -82,11 +79,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.workerNodeId,
         JobTable.slotIndex,
         JobTable.targetPaths,
-        JobTable.targetMainlineRevisionId,
+        JobTable.targetMainlineRevisionSeq,
         JobTable.publishedRevisionId,
-        JobTable.changedFiles,
-        JobTable.auditPassed,
-        JobTable.auditedDeclarations,
         JobTable.buildSeedUsed,
         JobTable.attempt,
         JobTable.rebaseAttempt,
@@ -116,11 +110,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         workerNodeId = row[JobTable.workerNodeId],
         slotIndex = row[JobTable.slotIndex],
         targetPaths = row[JobTable.targetPaths],
-        targetMainlineRevisionId = row[JobTable.targetMainlineRevisionId],
+        targetMainlineRevisionSeq = row[JobTable.targetMainlineRevisionSeq],
         publishedRevisionId = row[JobTable.publishedRevisionId],
-        changedFiles = row[JobTable.changedFiles],
-        auditPassed = row[JobTable.auditPassed],
-        auditedDeclarations = row[JobTable.auditedDeclarations],
         buildSeedUsed = row[JobTable.buildSeedUsed],
         attempt = row[JobTable.attempt],
         rebaseAttempt = row[JobTable.rebaseAttempt],
@@ -150,14 +141,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         workerNodeId = row[JobTable.workerNodeId],
         slotIndex = row[JobTable.slotIndex],
         targetPaths = row[JobTable.targetPaths],
-        targetMainlineRevisionId = row[JobTable.targetMainlineRevisionId],
+        targetMainlineRevisionSeq = row[JobTable.targetMainlineRevisionSeq],
         publishedRevisionId = row[JobTable.publishedRevisionId],
         manifestFiles = row[JobTable.manifestJson],
         payloadJson = row[JobTable.payloadJson],
-        changedFiles = row[JobTable.changedFiles],
         reviewText = row[JobTable.reviewText],
-        auditPassed = row[JobTable.auditPassed],
-        auditedDeclarations = row[JobTable.auditedDeclarations],
         buildSeedUsed = row[JobTable.buildSeedUsed],
         attempt = row[JobTable.attempt],
         rebaseAttempt = row[JobTable.rebaseAttempt],
@@ -182,10 +170,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         splitId: SplitId? = null,
         kind: JobKind,
         targetPaths: List<String> = emptyList(),
-        targetMainlineRevisionId: RevisionId? = null,
+        targetMainlineRevisionSeq: Long? = null,
         manifestFiles: Map<String, FileEntry>,
         payloadJson: String? = null,
-        changedFiles: List<String> = emptyList(),
         reviewText: String? = null,
         rebaseAttempt: Int = 0,
     ): JobRecord = query {
@@ -202,10 +189,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
             it[table.targetPaths] = targetPaths
-            it[table.targetMainlineRevisionId] = targetMainlineRevisionId
+            it[table.targetMainlineRevisionSeq] = targetMainlineRevisionSeq
             it[table.manifestJson] = manifestFiles.toSortedMap()
             it[table.payloadJson] = payloadJson
-            it[table.changedFiles] = changedFiles
             it[table.reviewText] = reviewText
             it[table.attempt] = 1
             it[table.rebaseAttempt] = rebaseAttempt
@@ -330,7 +316,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     suspend fun requeueForRebase(
         id: JobId,
-        newTargetMainline: RevisionId,
+        newTargetMainlineSeq: Long,
         newManifestFiles: Map<String, FileEntry>,
     ): Boolean = query {
         update({ (table.id eq id) and (table.state inList activeStates) }) {
@@ -338,7 +324,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.phase] = JobPhase.QUEUED
             it[table.workerNodeId] = null
             it[table.slotIndex] = null
-            it[table.targetMainlineRevisionId] = newTargetMainline
+            it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
             it[table.manifestJson] = newManifestFiles.toSortedMap()
             it[table.attempt] = table.attempt + 1
             it[table.rebaseAttempt] = table.rebaseAttempt + 1
@@ -353,8 +339,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         exitCode: Int?,
         failureReason: String?,
         publishedRevisionId: RevisionId? = null,
-        auditPassed: Boolean = false,
-        auditedDeclarations: Int = 0,
         buildSeedUsed: Boolean = false,
         durationMs: Long? = null,
         prepareMs: Long? = null,
@@ -376,8 +360,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.exitCode] = exitCode
             it[table.failureReason] = failureReason
             if (publishedRevisionId != null) it[table.publishedRevisionId] = publishedRevisionId
-            it[table.auditPassed] = auditPassed
-            it[table.auditedDeclarations] = auditedDeclarations
             it[table.buildSeedUsed] = buildSeedUsed
             if (effectiveDurationMs != null) it[table.durationMs] = effectiveDurationMs
             if (prepareMs != null) it[table.prepareMs] = prepareMs

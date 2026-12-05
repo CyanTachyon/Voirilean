@@ -1,7 +1,6 @@
 package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.config.fileConfig
-import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.JobId.Companion.toJobIdOrNull
 import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
@@ -35,7 +34,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val jobService = getKoin().get<JobService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
-    val snapshotService = getKoin().get<PanelSnapshotService>()
 
     route("api/admin") {
         install(createRouteScopedPlugin("RequireAdmin") {
@@ -74,12 +72,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 val pid = projectIdParam()
                 projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(pid))
-            }
-
-            get("/docs") {
-                val pid = projectIdParam()
-                projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                finishCall(HttpStatus.OK, projectDocsService.listFilesInProject(pid, "docs", recursive = true))
             }
 
             post("/docs") {
@@ -182,11 +174,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
         post("/jobs/{id}/cancel") {
             val id = call.parameters["id"]?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val reason = runCatching { call.receive<GiveUpRequest>() }.getOrNull()?.reason ?: "Cancelled by admin"
-            val (cancelledJob, projectNotified) = jobService.cancelJobByAdmin(id, reason)
-            cancelledJob.workerNodeId?.let { jobDispatcher.cancelJobDispatch(it, cancelledJob.id.value, reason) }
-            if (projectNotified) snapshotService.notifyChanged(cancelledJob.projectId)
-            snapshotService.notifyJobsChanged()
-            finishCall(HttpStatus.OK, AdminCancelJobView(jobId = id.value, state = "CANCELLED"))
+            finishCall(HttpStatus.OK, jobService.cancelJobByAdmin(id, reason, jobDispatcher::cancelJobDispatch))
         }
     }
 }

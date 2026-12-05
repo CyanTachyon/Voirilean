@@ -18,8 +18,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val userId = userId("user_id").references(Users.UserTable.id).index()
         val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE).index()
         val baseRevisionId = revisionId("base_revision_id")
-        val publishedRevisionId = revisionId("published_revision_id").nullable()
-        val lastActivityAt = timestamp("last_activity_at").defaultExpression(CurrentTimestamp)
         val expiresAt = timestamp("expires_at")
         val failureReason = text("failure_reason").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
@@ -44,8 +42,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         userId = row[SessionTable.userId],
         state = row[SessionTable.state],
         baseRevisionId = row[SessionTable.baseRevisionId],
-        publishedRevisionId = row[SessionTable.publishedRevisionId],
-        lastActivityAt = row[SessionTable.lastActivityAt],
         expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
         createdAt = row[SessionTable.createdAt],
@@ -75,7 +71,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.userId] = userId
             it[table.state] = SessionState.ACTIVE
             it[table.baseRevisionId] = baseRevisionId
-            it[table.lastActivityAt] = now
             it[table.expiresAt] = expiresAt
             it[table.createdAt] = now
             it[table.updatedAt] = now
@@ -114,7 +109,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     suspend fun touchActivity(id: SessionId, expiresAt: Instant): Instant = query {
         val now = Clock.System.now()
         update({ table.id eq id }) {
-            it[table.lastActivityAt] = now
             it[table.expiresAt] = expiresAt
             it[table.updatedAt] = now
         }
@@ -125,14 +119,12 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         id: SessionId,
         state: SessionState,
         failureReason: String? = null,
-        publishedRevisionId: RevisionId? = null,
         finished: Boolean = false,
     ): SessionRecord? = query {
         val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.state] = state
             it[table.failureReason] = failureReason
-            if (publishedRevisionId != null) it[table.publishedRevisionId] = publishedRevisionId
             if (finished) it[table.finishedAt] = now
             it[table.updatedAt] = now
         }
@@ -164,22 +156,15 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     suspend fun listActiveWithDetails(): List<ActiveClaimRow> = query {
         SessionTable
             .join(Cards.CardTable, JoinType.INNER, SessionTable.cardId, Cards.CardTable.id)
-            .join(Projects.ProjectTable, JoinType.INNER, SessionTable.projectId, Projects.ProjectTable.id)
             .join(Users.UserTable, JoinType.INNER, SessionTable.userId, Users.UserTable.id)
             .select(
                 SessionTable.id,
                 SessionTable.projectId,
-                Projects.ProjectTable.title,
                 Cards.CardTable.code,
                 Cards.CardTable.title,
-                Cards.CardTable.kind,
                 SessionTable.state,
                 Users.UserTable.username,
                 Users.UserTable.displayName,
-                Users.UserTable.email,
-                SessionTable.createdAt,
-                SessionTable.updatedAt,
-                SessionTable.expiresAt,
             )
             .where { SessionTable.state inList activeStates }
             .orderBy(SessionTable.updatedAt to SortOrder.DESC)
@@ -187,17 +172,11 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
                 ActiveClaimRow(
                     sessionId = row[SessionTable.id].value.value,
                     projectId = row[SessionTable.projectId].value,
-                    projectTitle = row[Projects.ProjectTable.title],
                     cardCode = row[Cards.CardTable.code],
                     cardTitle = row[Cards.CardTable.title],
-                    cardKind = row[Cards.CardTable.kind].name,
                     state = row[SessionTable.state].name.lowercase(),
                     ownerUsername = row[Users.UserTable.username],
                     ownerDisplayName = row[Users.UserTable.displayName],
-                    ownerEmail = row[Users.UserTable.email],
-                    createdAt = row[SessionTable.createdAt].toString(),
-                    updatedAt = row[SessionTable.updatedAt].toString(),
-                    expiresAt = row[SessionTable.expiresAt].toString(),
                 )
             }
     }

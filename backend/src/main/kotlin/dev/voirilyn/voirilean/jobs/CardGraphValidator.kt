@@ -207,7 +207,7 @@ object CardGraphValidator {
             id = pid, title = projectSlug, goal = "Goal",
             status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
-            config = cfg, genesisCardId = CardId.of(pid, "GENESIS"),
+            config = cfg,
             terminalCardId = null, headRevisionId = null, headRevisionSeq = 1L,
             headLeanRevisionSeq = 1L, stateVersion = 1L,
             createdAt = now, updatedAt = now,
@@ -218,12 +218,11 @@ object CardGraphValidator {
             status = CardStatus.READY, priority = 100, scope = "", description = "",
             dependsOn = emptyList(),
             ownedPaths = if (parentKind == CardKind.SPEC) listOf("src/Specs/Parent.lean", "notes/$parentCode.tex") else listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
-            deliverables = if (parentKind == CardKind.SPEC) listOf("src/Specs/Parent.lean") else listOf("src/Impl/Main.lean"),
-            targetPath = if (parentKind == CardKind.GENESIS) null else "src/Targets/$parentCode.lean",
             targetCode = if (parentKind == CardKind.GENESIS) null else "example : True := trivial",
             splitDepth = 0, createdBySplitId = null,
             invalidStatementStreak = 0,
-            reviewSummary = null, resultRevisionId = null, createdBy = null, createdAt = now, updatedAt = now,
+            reviewSummary = null, completedByUserId = null, completedAt = null, completionDurationMs = null,
+            createdAt = now, updatedAt = now,
         )
         return validateSplit(project, parent, listOf(parent), existingMainlinePaths, req)
     }

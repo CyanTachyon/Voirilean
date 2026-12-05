@@ -32,8 +32,6 @@ data class UserRecord(
         createdAt = createdAt,
     )
 
-    fun toPublicDto(): AuthUser = toAuthUser()
-
     fun toAdminView() = AdminUserView(
         id = id,
         username = username,

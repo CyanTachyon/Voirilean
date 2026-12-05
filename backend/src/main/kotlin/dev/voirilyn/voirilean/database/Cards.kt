@@ -15,9 +15,18 @@ import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
-import org.jetbrains.exposed.sql.statements.StatementType
 
 class Cards : SqlDao<Cards.CardTable>(CardTable) {
+    data class UserLeaderboardAggregate(
+        val userId: UserId,
+        val completedCount: Int,
+        val timedCount: Int,
+        val totalDurationMs: Long,
+        val avgDurationMs: Long?,
+        val lastCompletedAt: Instant?,
+        val kindCounts: Map<String, Int>,
+    )
+
     object CardTable : IdTable<CardId>("cards") {
         override val id = cardId("id").entityId()
         val projectId = projectId("project_id").references(Projects.ProjectTable.id)
@@ -31,15 +40,14 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val description = text("description").default("")
         val dependsOn = jsonb("depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val ownedPaths = jsonb("owned_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val deliverables = jsonb("deliverables", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val targetPath = varchar("target_path", 256).nullable()
         val targetCode = text("target_code").nullable()
         val splitDepth = integer("split_depth").default(0)
         val createdBySplitId = splitId("created_by_split_id").nullable()
         val invalidStatementStreak = integer("invalid_statement_streak").default(0)
         val reviewSummary = text("review_summary").nullable()
-        val resultRevisionId = revisionId("result_revision_id").nullable()
-        val createdBy = userId("created_by").references(Users.UserTable.id).nullable()
+        val completedByUserId = userId("completed_by_user_id").references(Users.UserTable.id).nullable().index()
+        val completedAt = timestamp("completed_at").nullable().index()
+        val completionDurationMs = long("completion_duration_ms").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
@@ -62,15 +70,14 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         description = row[CardTable.description],
         dependsOn = row[CardTable.dependsOn],
         ownedPaths = row[CardTable.ownedPaths],
-        deliverables = row[CardTable.deliverables],
-        targetPath = row[CardTable.targetPath],
         targetCode = row[CardTable.targetCode],
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
         invalidStatementStreak = row[CardTable.invalidStatementStreak],
         reviewSummary = row[CardTable.reviewSummary],
-        resultRevisionId = row[CardTable.resultRevisionId],
-        createdBy = row[CardTable.createdBy],
+        completedByUserId = row[CardTable.completedByUserId],
+        completedAt = row[CardTable.completedAt],
+        completionDurationMs = row[CardTable.completionDurationMs],
         createdAt = row[CardTable.createdAt],
         updatedAt = row[CardTable.updatedAt],
     )
@@ -87,12 +94,9 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         description: String,
         dependsOn: List<String>,
         ownedPaths: List<String>,
-        deliverables: List<String>,
-        targetPath: String?,
         targetCode: String?,
         splitDepth: Int = 0,
         createdBySplitId: SplitId? = null,
-        createdBy: UserId? = null,
     ): CardRecord = query {
         val now = Clock.System.now()
         val id = CardId.of(projectId, code)
@@ -109,13 +113,10 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             it[table.description] = description
             it[table.dependsOn] = dependsOn
             it[table.ownedPaths] = ownedPaths
-            it[table.deliverables] = deliverables
-            it[table.targetPath] = targetPath
             it[table.targetCode] = targetCode
             it[table.splitDepth] = splitDepth
             it[table.createdBySplitId] = createdBySplitId
             it[table.invalidStatementStreak] = 0
-            it[table.createdBy] = createdBy
             it[table.createdAt] = now
             it[table.updatedAt] = now
         }
@@ -205,9 +206,12 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             if (patch.description != null) it[table.description] = patch.description
             if (patch.dependsOn != null) it[table.dependsOn] = patch.dependsOn
             if (patch.ownedPaths != null) it[table.ownedPaths] = patch.ownedPaths
-            if (patch.deliverables != null) it[table.deliverables] = patch.deliverables
-            if (patch.targetPath != null) it[table.targetPath] = patch.targetPath
             if (patch.targetCode != null) it[table.targetCode] = patch.targetCode
+            if (patch.clearCompletion) {
+                it[table.completedByUserId] = null
+                it[table.completedAt] = null
+                it[table.completionDurationMs] = null
+            }
             it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
@@ -217,12 +221,23 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         id: CardId,
         status: CardStatus,
         reviewSummary: String? = null,
-        resultRevisionId: RevisionId? = null,
+        completedByUserId: UserId? = null,
+        completedAt: Instant? = null,
+        completionDurationMs: Long? = null,
+        clearCompletion: Boolean = false,
     ): Boolean = query {
         update({ table.id eq id }) {
             it[table.status] = status
             if (reviewSummary != null) it[table.reviewSummary] = reviewSummary
-            if (resultRevisionId != null) it[table.resultRevisionId] = resultRevisionId
+            if (clearCompletion) {
+                it[table.completedByUserId] = null
+                it[table.completedAt] = null
+                it[table.completionDurationMs] = null
+            } else if (completedByUserId != null || completedAt != null) {
+                it[table.completedByUserId] = completedByUserId
+                it[table.completedAt] = completedAt ?: Clock.System.now()
+                it[table.completionDurationMs] = completionDurationMs
+            }
             it[table.updatedAt] = Clock.System.now()
         } > 0
     }
@@ -260,6 +275,9 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.status] = CardStatus.ROLLED_BACK
+            it[table.completedByUserId] = null
+            it[table.completedAt] = null
+            it[table.completionDurationMs] = null
             it[table.updatedAt] = now
         } > 0
     }
@@ -279,169 +297,103 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         }
     }
 
-    private fun attributedCompletedCardsCte(projectId: ProjectId?): Pair<String, List<Pair<IColumnType<*>, Any?>>> {
-        val projectFilter = if (projectId != null) " AND c.project_id = ?" else ""
-        val args = if (projectId != null) listOf<Pair<IColumnType<*>, Any?>>(VarCharColumnType() to projectId.value) else emptyList()
-        val cte = """
-            WITH attributed AS (
-              SELECT
-                c.project_id,
-                c.code AS card_code,
-                c.title AS card_title,
-                c.kind AS card_kind,
-                c.status AS card_status,
-                COALESCE(s.user_id, r.author_user_id) AS completer_user_id,
-                CASE
-                  WHEN s.created_at IS NOT NULL AND COALESCE(s.finished_at, s.updated_at) >= s.created_at
-                  THEN EXTRACT(EPOCH FROM (COALESCE(s.finished_at, s.updated_at) - s.created_at)) * 1000.0
-                  ELSE NULL
-                END AS duration_ms,
-                COALESCE(s.finished_at, s.updated_at, r.created_at, c.updated_at) AS completed_at
-              FROM cards c
-              LEFT JOIN revisions r ON r.id = c.result_revision_id AND r.card_id = c.id
-              LEFT JOIN LATERAL (
-                SELECT s0.id, s0.user_id, s0.created_at, s0.updated_at, s0.finished_at
-                FROM sessions s0
-                WHERE s0.card_id = c.id AND s0.state = 'COMPLETED'
-                ORDER BY (r.session_id IS NOT NULL AND s0.id = r.session_id) DESC,
-                         s0.finished_at DESC NULLS LAST,
-                         s0.updated_at DESC
-                LIMIT 1
-              ) s ON TRUE
-              WHERE c.status IN ('COMPLETED', 'DESIGN')$projectFilter
-            )
-        """.trimIndent()
-        return cte to args
-    }
+    private val completedStatuses = listOf(CardStatus.COMPLETED, CardStatus.DESIGN)
 
-    suspend fun queryLeaderboard(projectId: ProjectId?): Pair<List<LeaderboardEntry>, Int> = transactionQuery {
-        val (cte, cteArgs) = attributedCompletedCardsCte(projectId)
-        val kindCols = CardKind.entries.joinToString(",\n                ") { kind ->
-            "COUNT(*) FILTER (WHERE a.card_kind = '${kind.name}')::INT AS cnt_${kind.name.lowercase()}"
-        }
-        val sql = """
-            $cte
-            SELECT
-              u.id AS user_id,
-              u.username,
-              u.display_name,
-              u.email,
-              COUNT(*)::INT AS completed_count,
-              COUNT(a.duration_ms)::INT AS timed_count,
-              COALESCE(ROUND(SUM(a.duration_ms)), 0)::BIGINT AS total_duration_ms,
-              ROUND(AVG(a.duration_ms))::BIGINT AS avg_duration_ms,
-              MAX(a.completed_at) AS last_completed_at,
-              $kindCols
-            FROM attributed a
-            LEFT JOIN users u ON u.id = a.completer_user_id
-            GROUP BY u.id, u.username, u.display_name, u.email
-            ORDER BY completed_count DESC, last_completed_at DESC NULLS LAST, u.username ASC
-        """.trimIndent()
+    /** Pure Exposed DSL single-table aggregation for contributor leaderboard (no LATERAL/revision join). */
+    suspend fun queryLeaderboardStats(projectId: ProjectId?): Pair<List<UserLeaderboardAggregate>, Int> = query {
+        val cntExpr = table.id.count()
+        val timedExpr = table.completionDurationMs.count()
+        val sumDurExpr = table.completionDurationMs.sum()
+        val maxAtExpr = table.completedAt.max()
 
-        var unattributedCount = 0
-        val rawEntries = mutableListOf<LeaderboardEntry>()
-        exec(sql, args = cteArgs, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                val count = rs.getInt("completed_count")
-                if (rs.getObject("user_id") == null) {
-                    unattributedCount += count
-                    continue
-                }
-                val kindCounts = buildMap {
-                    for (kind in CardKind.entries) {
-                        val c = rs.getInt("cnt_${kind.name.lowercase()}")
-                        if (c > 0) put(kind.name, c)
-                    }
-                }
-                val avgDuration = if (rs.getObject("avg_duration_ms") != null) rs.getLong("avg_duration_ms") else null
-                val lastCompletedAt = rs.getTimestamp("last_completed_at")?.toInstant()?.toString()
-                rawEntries += LeaderboardEntry(
-                    rank = 0,
-                    userId = rs.getLong("user_id"),
-                    username = rs.getString("username"),
-                    displayName = rs.getString("display_name"),
-                    email = rs.getString("email"),
-                    completedCount = count,
-                    timedCount = rs.getInt("timed_count"),
-                    totalDurationMs = rs.getLong("total_duration_ms"),
-                    avgDurationMs = avgDuration,
-                    lastCompletedAt = lastCompletedAt,
-                    kindCounts = kindCounts,
-                )
+        var unattributed = 0
+        data class Acc(
+            var completed: Int = 0,
+            var timed: Int = 0,
+            var totalDurationMs: Long = 0L,
+            var lastAt: Instant? = null,
+            val kinds: LinkedHashMap<String, Int> = linkedMapOf(),
+        )
+        val byUser = linkedMapOf<UserId, Acc>()
+
+        select(table.completedByUserId, table.kind, cntExpr, timedExpr, sumDurExpr, maxAtExpr)
+            .where {
+                val base = table.status inList completedStatuses
+                if (projectId != null) base and (table.projectId eq projectId) else base
             }
-        }
+            .groupBy(table.completedByUserId, table.kind)
+            .forEach { row ->
+                val uid = row[table.completedByUserId]
+                val count = row[cntExpr].toInt()
+                if (uid == null) {
+                    unattributed += count
+                    return@forEach
+                }
+                val acc = byUser.getOrPut(uid) { Acc() }
+                acc.completed += count
+                acc.timed += row[timedExpr].toInt()
+                acc.totalDurationMs += row[sumDurExpr] ?: 0L
+                val at = row[maxAtExpr]
+                if (at != null && (acc.lastAt == null || at > acc.lastAt!!)) {
+                    acc.lastAt = at
+                }
+                if (count > 0) {
+                    val kindName = row[table.kind].name
+                    acc.kinds[kindName] = (acc.kinds[kindName] ?: 0) + count
+                }
+            }
 
-        var prevCount: Int? = null
-        var prevRank = 0
-        val ranked = rawEntries.mapIndexed { idx, entry ->
-            val rank = if (prevCount == entry.completedCount) prevRank else (idx + 1)
-            prevCount = entry.completedCount
-            prevRank = rank
-            entry.copy(rank = rank)
+        val aggregates = byUser.map { (uid, acc) ->
+            UserLeaderboardAggregate(
+                userId = uid,
+                completedCount = acc.completed,
+                timedCount = acc.timed,
+                totalDurationMs = acc.totalDurationMs,
+                avgDurationMs = if (acc.timed > 0) (acc.totalDurationMs + acc.timed / 2) / acc.timed else null,
+                lastCompletedAt = acc.lastAt,
+                kindCounts = acc.kinds,
+            )
         }
-        ranked to unattributedCount
+        aggregates to unattributed
     }
 
+    /** Pure Exposed DSL paginated query for a contributor's completed cards. */
     suspend fun queryUserCompletedCards(
         userId: UserId,
         projectId: ProjectId?,
         page: Int,
         pageSize: Int,
-    ): Pair<Int, List<LeaderboardTaskItem>> = transactionQuery {
-        val (cte, cteArgs) = attributedCompletedCardsCte(projectId)
-        val countSql = """
-            $cte
-            SELECT COUNT(*)::INT AS total
-            FROM attributed a
-            WHERE a.completer_user_id = ?
-        """.trimIndent()
-        val countArgs = cteArgs + (IntegerColumnType() to userId.value)
-        val total = exec(countSql, args = countArgs, explicitStatementType = StatementType.SELECT) { rs ->
-            if (rs.next()) rs.getInt("total") else 0
-        } ?: 0
+    ): Pair<Int, List<LeaderboardTaskItem>> = query {
+        fun SqlExpressionBuilder.buildWhere(): Op<Boolean> {
+            val base = (table.status inList completedStatuses) and (table.completedByUserId eq userId)
+            return if (projectId != null) base and (table.projectId eq projectId) else base
+        }
+        val total = selectAll().where { buildWhere() }.count().toInt()
+        if (total == 0) return@query 0 to emptyList()
 
-        if (total == 0) return@transactionQuery 0 to emptyList()
-
-        val offset = ((page - 1).coerceAtLeast(0)) * pageSize
-        val listSql = """
-            $cte
-            SELECT
-              a.project_id,
-              p.title AS project_title,
-              a.card_code,
-              a.card_title,
-              a.card_kind,
-              a.card_status,
-              ROUND(a.duration_ms)::BIGINT AS duration_ms,
-              a.completed_at
-            FROM attributed a
-            JOIN projects p ON p.id = a.project_id
-            WHERE a.completer_user_id = ?
-            ORDER BY a.completed_at DESC NULLS LAST, a.card_code ASC
-            LIMIT ? OFFSET ?
-        """.trimIndent()
-        val listArgs = cteArgs + listOf(
-            IntegerColumnType() to userId.value,
-            IntegerColumnType() to pageSize,
-            IntegerColumnType() to offset,
+        val offset = ((page - 1).coerceAtLeast(0)).toLong() * pageSize
+        val items = select(
+            table.projectId,
+            table.code,
+            table.title,
+            table.kind,
+            table.completionDurationMs,
+            table.completedAt,
         )
-        val items = mutableListOf<LeaderboardTaskItem>()
-        exec(listSql, args = listArgs, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                val durationMs = if (rs.getObject("duration_ms") != null) rs.getLong("duration_ms") else null
-                val completedAt = rs.getTimestamp("completed_at")?.toInstant()?.toString()
-                items += LeaderboardTaskItem(
-                    projectId = rs.getString("project_id"),
-                    projectTitle = rs.getString("project_title"),
-                    cardCode = rs.getString("card_code"),
-                    title = rs.getString("card_title"),
-                    kind = rs.getString("card_kind"),
-                    status = rs.getString("card_status"),
-                    durationMs = durationMs,
-                    completedAt = completedAt,
+            .where { buildWhere() }
+            .orderBy(table.completedAt to SortOrder.DESC_NULLS_LAST, table.code to SortOrder.ASC)
+            .limit(pageSize)
+            .offset(offset)
+            .map { row ->
+                LeaderboardTaskItem(
+                    projectId = row[table.projectId].value,
+                    cardCode = row[table.code],
+                    title = row[table.title],
+                    kind = row[table.kind].name,
+                    durationMs = row[table.completionDurationMs],
+                    completedAt = row[table.completedAt]?.toString(),
                 )
             }
-        }
         total to items
     }
 

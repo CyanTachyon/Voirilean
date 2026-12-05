@@ -71,7 +71,7 @@ fun Route.authRoutes() = route("api/auth") {
                 throw e
             }
             val (token, expiresAt) = JwtAuth.makeToken(created.id)
-            finishCall(HttpStatus.Created, AuthResponse(token, expiresAt, created.toPublicDto()))
+            finishCall(HttpStatus.Created, AuthResponse(token, expiresAt, created.toAuthUser()))
         }
     }
 
@@ -87,7 +87,7 @@ fun Route.authRoutes() = route("api/auth") {
                 finishCall(HttpStatus.PasswordError)
             }
             val (token, expiresAt) = JwtAuth.makeToken(user.id)
-            finishCall(HttpStatus.OK, AuthResponse(token, expiresAt, user.toPublicDto()))
+            finishCall(HttpStatus.OK, AuthResponse(token, expiresAt, user.toAuthUser()))
         }
     }
 }

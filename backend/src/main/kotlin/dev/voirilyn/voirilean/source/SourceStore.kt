@@ -252,21 +252,12 @@ class SourceStore(
         projectId: ProjectId,
         files: Map<String, FileEntry>,
         runtimeSha: String,
-        createdByUserId: UserId? = null,
     ): RevisionRecord = SqlDatabase.tx {
         val revId = RevisionId.random()
         val record = revisions.insertRevision(
             id = revId,
             projectId = projectId,
-            parentId = null,
-            cardId = null,
-            sessionId = null,
-            jobId = null,
-            authorUserId = createdByUserId,
-            leanChanged = true,
             files = files,
-            changedPaths = files.keys.sorted(),
-            summary = "Initialize project ${projectId.value}",
         )
         projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = true)
         logger.info("Initialized project '${projectId.value}' at revision=$revId (${files.size} files, envHash=${runtimeSha.take(12)})")
@@ -280,10 +271,6 @@ class SourceStore(
         copiedEntries: Map<String, FileEntry> = emptyMap(),
         deletedPaths: Set<String> = emptySet(),
         regenerateImports: Boolean = true,
-        cardId: CardId? = null,
-        sessionId: SessionId? = null,
-        authorUserId: UserId? = null,
-        summary: String,
     ): RevisionRecord {
         // Persist content-addressed blobs to disk BEFORE acquiring the PostgreSQL project row lock.
         val normalizedDeleted = deletedPaths.map { FileUtils.normalizeRelativePath(it) }
@@ -325,15 +312,7 @@ class SourceStore(
             val record = revisions.insertRevision(
                 id = revId,
                 projectId = projectId,
-                parentId = headRev.id,
-                cardId = cardId,
-                sessionId = sessionId,
-                jobId = null,
-                authorUserId = authorUserId,
-                leanChanged = leanChanged,
                 files = merged,
-                changedPaths = allChanged,
-                summary = summary,
             )
             projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = leanChanged)
             record
@@ -350,11 +329,6 @@ class SourceStore(
         expectedLeanRevisionSeq: Long,
         overlayChanges: Map<String, FileEntry?>,
         card: CardRecord,
-        sessionId: SessionId,
-        jobId: JobId,
-        authorUserId: UserId,
-        changedPaths: List<String>,
-        summary: String,
     ): RevisionRecord = SqlDatabase.tx {
         val project = projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
         if (project.headLeanRevisionSeq != expectedLeanRevisionSeq) {
@@ -366,7 +340,7 @@ class SourceStore(
             if (entry == null) merged.remove(path) else merged[path] = entry
         }
         if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            merged[card.targetPath] = putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+            merged[card.targetPath!!] = putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
         }
         LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
 
@@ -374,15 +348,7 @@ class SourceStore(
         val record = revisions.insertRevision(
             id = newRevId,
             projectId = projectId,
-            parentId = headRev.id,
-            cardId = card.id,
-            sessionId = sessionId,
-            jobId = jobId,
-            authorUserId = authorUserId,
-            leanChanged = true,
             files = merged,
-            changedPaths = changedPaths,
-            summary = summary,
         )
         projects.updateHeadRevision(projectId, newRevId, record.seq, leanChanged = true)
         record

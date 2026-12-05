@@ -16,7 +16,6 @@ data class WorkerNodeRecord(
     val allowAcceptance: Boolean,
     val preferRemoteForDiagnostic: Boolean = true,
     val readyEnvs: List<String>,
-    val preparingEnvs: List<String>,
     val failedEnvs: Map<String, String>,
     val envVersions: Map<String, String>,
     val hostname: String?,
@@ -24,19 +23,9 @@ data class WorkerNodeRecord(
     val cpuCores: Int?,
     val memoryTotalBytes: Long?,
     val diskTotalBytes: Long?,
-    val sandboxed: Boolean,
     val lastSeenAt: Instant?,
     val createdAt: Instant,
     val updatedAt: Instant,
-)
-
-@Serializable
-data class WorkerRuntimeEntryView(
-    val runtimeEnvHash: String,
-    val leanToolchain: String,
-    val state: String,
-    val errorMessage: String? = null,
-    val updatedAt: Instant? = null,
 )
 
 @Serializable
@@ -60,10 +49,6 @@ data class WorkerNodeView(
     val preparingEnvs: List<String> = emptyList(),
     val failedEnvs: Map<String, String> = emptyMap(),
     val envVersions: Map<String, String> = emptyMap(),
-    val leanVersion: String?,
-    val hostname: String?,
-    val remoteAddress: String?,
-    val sandboxed: Boolean,
     val cpuCores: Int?,
     val memoryTotalBytes: Long?,
     val diskTotalBytes: Long?,

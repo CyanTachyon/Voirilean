@@ -136,7 +136,7 @@ class JobDispatcher(
 
     private suspend fun persistLiveRuntime(nodeId: WorkerNodeId) {
         val snap = workerRegistry.getLive(nodeId)?.runtimeSnapshot() ?: return
-        workerNodes.updateRuntimeReport(nodeId, snap.readyEnvs, snap.preparingEnvs, snap.failedEnvs, snap.envVersions)
+        workerNodes.updateRuntimeReport(nodeId, snap.readyEnvs, snap.failedEnvs, snap.envVersions)
     }
 
     // --- Job lifecycle & scheduling ---

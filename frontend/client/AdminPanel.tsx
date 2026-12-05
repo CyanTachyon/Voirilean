@@ -54,7 +54,7 @@ export function AdminPanel({
 
   const loadProjectOverview = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
-      const ov = await apiFetch<{ content: string }>(`/api/project/overview?projectId=${encodeURIComponent(pid)}`, { signal }).catch(() => ({ content: "" }));
+      const ov = await apiFetch<{ content: string }>(`/api/document?projectId=${encodeURIComponent(pid)}&path=OVERVIEW.md`, { signal }).catch(() => ({ content: "" }));
       if (signal?.aborted) return;
       setOverviewContent(ov.content || "");
       setOverviewLoadedFor(pid);

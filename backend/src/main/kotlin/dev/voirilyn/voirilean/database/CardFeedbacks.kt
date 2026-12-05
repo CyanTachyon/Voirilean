@@ -15,7 +15,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
         val cardId = cardId("card_id").references(Cards.CardTable.id).index()
         val byUserId = userId("by_user_id").references(Users.UserTable.id).nullable()
-        val splitId = splitId("split_id").nullable()
         val kind = enumerationByName<FeedbackKind>("kind", 32)
         val reason = varchar("reason", 64).nullable()
         val message = text("message")
@@ -33,7 +32,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         projectId = row[CardFeedbackTable.projectId],
         cardId = row[CardFeedbackTable.cardId],
         byUserId = row[CardFeedbackTable.byUserId],
-        splitId = row[CardFeedbackTable.splitId],
         kind = row[CardFeedbackTable.kind],
         reason = row[CardFeedbackTable.reason],
         message = row[CardFeedbackTable.message],
@@ -45,7 +43,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         projectId: ProjectId,
         cardId: CardId,
         byUserId: UserId?,
-        splitId: SplitId?,
         kind: FeedbackKind,
         reason: String?,
         message: String,
@@ -57,7 +54,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
             it[table.projectId] = projectId
             it[table.cardId] = cardId
             it[table.byUserId] = byUserId
-            it[table.splitId] = splitId
             it[table.kind] = kind
             it[table.reason] = reason
             it[table.message] = message

@@ -138,10 +138,6 @@ export interface WorkerNodeView {
   preparingEnvs?: string[];
   failedEnvs?: Record<string, string>;
   envVersions?: Record<string, string>;
-  leanVersion?: string | null;
-  hostname?: string | null;
-  remoteAddress?: string | null;
-  sandboxed: boolean;
   cpuCores?: number | null;
   memoryTotalBytes?: number | null;
   diskTotalBytes?: number | null;
@@ -157,7 +153,6 @@ export interface ProgressNode {
   group: string;
   status: NodeStatus;
   dependsOn: string[];
-  paths: string[];
   notes: string[];
   review?: string | null;
   validation?: { exitCode: number | null; checkedAt?: string | null } | null;
@@ -168,7 +163,6 @@ export interface ProgressNode {
   targetPath?: string | null;
   splitDepth: number;
   invalidStatementStreak: number;
-  feedbackCount: number;
   feedbacks: CardFeedbackView[];
 }
 
@@ -176,47 +170,31 @@ export interface ProjectCardItem {
   code: string;
   title: string;
   cardKind: CardKind;
-  group: string;
   status: NodeStatus;
   scope: string;
-  priority: number;
   dependsOn: string[];
   ownedPaths: string[];
   targetPath?: string | null;
-  splitDepth: number;
-  invalidStatementStreak: number;
 }
 
 export interface SessionSummary {
   id: string;
   task: string;
-  title: string;
   state: string;
-  participantId?: string | null;
   username?: string | null;
   displayName?: string | null;
   email?: string | null;
-  projectId?: string | null;
-  createdAt?: string | null;
-  updatedAt?: string | null;
-  lastActivityAt?: string | null;
   expiresAt?: string | null;
 }
 
 export interface ActiveClaimRow {
   sessionId: string;
   projectId: string;
-  projectTitle: string;
   cardCode: string;
   cardTitle: string;
-  cardKind: string;
   state: string;
   ownerUsername: string;
   ownerDisplayName: string;
-  ownerEmail?: string | null;
-  createdAt: string;
-  updatedAt: string;
-  expiresAt: string;
 }
 
 export interface Snapshot {
@@ -391,19 +369,14 @@ export interface LeaderboardResponse {
 }
 export interface LeaderboardTaskItem {
   projectId: string;
-  projectTitle: string;
   cardCode: string;
   title: string;
   kind: string;
-  status: string;
   durationMs?: number | null;
   completedAt?: string | null;
 }
 export interface LeaderboardUserTasksResponse {
   userId: number;
-  username: string;
-  displayName: string;
-  email?: string | null;
   scope: string;
   projectId?: string | null;
   page: number;

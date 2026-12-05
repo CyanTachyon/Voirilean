@@ -57,11 +57,10 @@ class OperationsQueryService(
         return ActiveWorkload(activeJobs, recentJobs, nodes, userMap, cardMap, formalActive, ordinaryActive)
     }
 
-    suspend fun getOperationsSnapshot(includePrivateUserInfo: Boolean = false): OperationsSnapshot {
+    suspend fun getOperationsSnapshot(): OperationsSnapshot {
         val nowSec = Clock.System.now().epochSeconds
         val w = loadActiveWorkload(includeRecent = true)
-        val rawClaims = sessions.listActiveWithDetails()
-        val activeClaims = if (includePrivateUserInfo) rawClaims else rawClaims.map { it.copy(ownerEmail = null) }
+        val activeClaims = sessions.listActiveWithDetails()
 
         val formalRecent = w.recentJobs.filter { it.kind.isFormalAcceptance() }.take(50)
             .map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
@@ -90,10 +89,9 @@ class OperationsQueryService(
     }
 
     /** Lightweight per-node workload view for `/api/monitor` without bundling the full `OperationsSnapshot`. */
-    suspend fun getMonitorWorkload(includePrivateUserInfo: Boolean = false): MonitorWorkloadBundle {
+    suspend fun getMonitorWorkload(): MonitorWorkloadBundle {
         val w = loadActiveWorkload(includeRecent = true)
-        val rawClaims = sessions.listActiveWithDetails()
-        val activeClaims = if (includePrivateUserInfo) rawClaims else rawClaims.map { it.copy(ownerEmail = null) }
+        val activeClaims = sessions.listActiveWithDetails()
 
         val activeRows = w.formalActive + w.ordinaryActive
         val recentByNode = w.recentJobs

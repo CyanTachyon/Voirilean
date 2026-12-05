@@ -33,7 +33,6 @@ data class ProjectRecord(
     val leanToolchain: String,
     val runtimeEnvHash: String,
     val config: ProjectPolicyConfig,
-    val genesisCardId: CardId?,
     val terminalCardId: CardId?,
     val headRevisionId: RevisionId?,
     val headRevisionSeq: Long,
@@ -44,6 +43,7 @@ data class ProjectRecord(
 ) {
     val slug: String get() = id.value
     val overviewPath: String get() = OVERVIEW_PATH
+    val genesisCardId: CardId get() = CardId.of(id, "GENESIS")
 }
 
 @Serializable

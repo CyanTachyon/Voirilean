@@ -34,8 +34,6 @@ data class SessionRecord(
     val userId: UserId,
     val state: SessionState,
     val baseRevisionId: RevisionId,
-    val publishedRevisionId: RevisionId?,
-    val lastActivityAt: Instant,
     val expiresAt: Instant,
     val failureReason: String?,
     val createdAt: Instant,
@@ -48,9 +46,9 @@ data class SessionFileRecord(
     val path: String,
     val blobSha256: String?,
     val size: Long,
-    val deleted: Boolean,
-    val updatedAt: Instant,
-)
+) {
+    val deleted: Boolean get() = blobSha256 == null
+}
 
 @Serializable
 data class CreateSessionRequest(
@@ -79,7 +77,6 @@ data class CreateSessionResponse(
     val deliverables: List<String>,
     val feedbacks: List<CardFeedbackView> = emptyList(),
     val inactivityTimeoutSeconds: Long,
-    val lastActivityAt: Instant,
     val expiresAt: Instant,
     val createdAt: Instant,
 )
@@ -89,7 +86,6 @@ data class HeartbeatResponse(
     val sessionId: SessionId,
     val state: SessionState,
     val serverTime: Instant,
-    val lastActivityAt: Instant,
     val expiresAt: Instant,
     val remainingSeconds: Long,
 )
@@ -138,13 +134,11 @@ data class SessionStatusView(
     val state: SessionState,
     val baseRevisionId: RevisionId,
     val latestMainlineRevisionId: RevisionId,
-    val publishedRevisionId: RevisionId?,
     val ownedPaths: List<String>,
     val targetPath: String? = null,
     val notesPaths: List<String> = emptyList(),
     val changedFiles: List<String>,
     val feedbacks: List<CardFeedbackView> = emptyList(),
-    val lastActivityAt: Instant,
     val expiresAt: Instant,
     val remainingSeconds: Long,
     val failureReason: String?,

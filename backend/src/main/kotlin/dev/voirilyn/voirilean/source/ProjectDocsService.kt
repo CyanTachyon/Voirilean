@@ -208,8 +208,6 @@ class ProjectDocsService(
             projectId = projectId,
             updatedTextFiles = mapOf(docPath to content),
             regenerateImports = false,
-            authorUserId = actorId,
-            summary = "Upload reference doc $docPath",
         )
         snapshotService.notifyChanged(projectId)
         return docPath to rev
@@ -295,8 +293,6 @@ class ProjectDocsService(
             updatedTextFiles = emptyMap(),
             updatedBinaryFiles = uploaded,
             regenerateImports = false,
-            authorUserId = actorId,
-            summary = "Upload ${uploaded.size} docs file(s)",
         )
         snapshotService.notifyChanged(projectId)
         return uploaded.keys.toList() to rev
@@ -349,8 +345,6 @@ class ProjectDocsService(
                 copiedEntries = copied,
                 deletedPaths = deleted,
                 regenerateImports = false,
-                authorUserId = actorId,
-                summary = "Rename/move $fromNorm -> $toNorm",
             )
         }
         snapshotService.notifyChanged(projectId)
@@ -385,8 +379,6 @@ class ProjectDocsService(
                 updatedTextFiles = emptyMap(),
                 deletedPaths = toDelete,
                 regenerateImports = false,
-                authorUserId = actorId,
-                summary = "Delete docs (${toDelete.size} file(s)) under $norm",
             )
             toDelete.size to r
         }
