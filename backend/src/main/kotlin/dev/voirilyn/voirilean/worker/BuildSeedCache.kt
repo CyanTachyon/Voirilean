@@ -17,8 +17,8 @@ data class SeedMetadata(
     val bytes: Long,
 )
 
-class BuildSeedCache {
-    private val cacheRoot get() = File(dataDir, "cache")
+class BuildSeedCache(private val customCacheRoot: File? = null) {
+    private val cacheRoot get() = customCacheRoot ?: File(dataDir, "cache")
     private val diagDir get() = File(cacheRoot, "diagnostic").apply { mkdirs() }
     private val verifiedDir get() = File(cacheRoot, "verified").apply { mkdirs() }
     private val diagLock = Any()

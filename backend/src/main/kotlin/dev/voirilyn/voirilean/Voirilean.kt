@@ -36,7 +36,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.koin.ktor.ext.inject
 import java.io.File
-import kotlin.properties.Delegates
 import kotlin.system.exitProcess
 
 enum class ServerMode {
@@ -50,7 +49,7 @@ lateinit var workDir: File
     private set
 lateinit var dataDir: File
     private set
-var debug by Delegates.notNull<Boolean>()
+var debug: Boolean = false
     private set
 var mode: ServerMode = ServerMode.CENTRAL
     private set

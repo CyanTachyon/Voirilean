@@ -1191,12 +1191,12 @@ stateDiagram-v2
 | Method & Path | 认证 | 说明 | Response `data` 结构 |
 | --- | --- | --- | --- |
 | `GET /api/projects` | 依 `publicDashboardRead` | 获取全部可用项目摘要列表（通过 SQL `GROUP BY` 一次性汇总 `completedCards`/`totalCards`/`activeSessions` 与就绪节点数） | `List<ProjectSummary>` |
-| `GET /api/projects/{id}/cards` | 同上 | 轻量拉取指定项目全量任务卡元数据列表（供管理台使用，不解析任何 Lean AST 或主线文档） | `List<CardDetail>` |
+| `GET /api/projects/{id}/cards` | 同上 | 轻量拉取指定项目全量任务卡元数据列表（供管理台使用，不解析任何 Lean AST 或主线文档） | `List<ProjectCardItem>` |
 | `GET /api/snapshot?projectId=...&view=overview\|full` | 同上（支持 `ETag` 预检 -> `304`） | 先调用轻量 `computeSnapshotEtag`（只读版本号/活跃态，零快照构建），`If-None-Match` 命中直接 `304`；未命中时查 16 槽 LRU 缓存或构建分项目进度快照（仅加载活跃会话、Lean 模块按 `(path, blobHash)` 缓存解析） | `Snapshot` |
 | `GET /api/task?projectId=...&id={cardIdOrCode}` | 同上 | 按需直接查询数据库单张任务卡完整 `ProgressNode`（含反馈与活跃会话，不触发全量快照重建） | `{ "revision": "...", "node": ProgressNode }` |
 | `GET /api/module?projectId=...&id={moduleId}` | 同上 | 按需从内容缓存索引单个 Lean 模块的全部声明签名（不触发全量快照重建） | `LeanModule` |
 | `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexLeanCached` 缓存搜索该项目主线 Lean 声明名称与签名 | `{ "revision": "...", "query": "...", "ids": [...] }` |
-| `GET /api/document?projectId=...&path={relPath}&line={n}` | 同上（支持 `ETag`） | 只读阅读该项目主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件 | `{ "path", "kind", "content", "line", "totalLines", "blobHash" }` |
+| `GET /api/document?projectId=...&path={relPath}&line={n}` | 同上（支持 `ETag`） | 只读阅读该项目主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件 | `{ "path", "kind", "content", "line", "totalLines", "contentHash" }` |
 | `GET /api/project/overview?projectId=...` | 同上 | 直接读取当前项目总纲 `OVERVIEW.md` 供前端「全项目计划」展示 | `{ "path", "kind", "content", ... }` |
 | `GET /api/project/docs?projectId=...` | 同上 | 列出项目 `docs/`、`OVERVIEW.md` 与 `notes/` 文件列表 | `List<WorkspaceFileEntry>` |
 | `GET /api/project/doc/raw?projectId=...&path=...&download=false` | 同上 | 按原始字节流读取或下载 `docs/` 内任意文件（支持前端 `<iframe>` 内联预览 PDF、图片与下载） | Binary / Text Stream |
@@ -1461,7 +1461,7 @@ stateDiagram-v2
    - **工作区依赖注入（`ToolchainManager.linkOrCopyPackagesFromRoot`）**：在作业临时目录链接 `.lake/packages/*` 的同时，若缺少 `lake-manifest.json` 而 `packages/<envHash>/lake-manifest.json` 存在，则补充拷贝该 manifest（不覆盖已有 manifest），保证离线复用 `.olean` 缓存而不触发重解析。
 2. **环境感知的执行隔离与引用计数暖缓存（`BuildSeedCache`）**：
    - `LeanExecutor` 根据 `assign.runtimeEnvHash` 与 `assign.leanToolchain` 精选对应版本的 `lean`/`lake` 二进制注入子进程 `PATH` 最前，并按 `runtimeEnvHash` 与诊断/验收用途隔离 `BuildSeedCache` 诊断暖缓存与验收 Verified Seed。
-   - `BuildSeedCache` 引入 **`ConcurrentHashMap<String, AtomicInteger>` 读锁引用计数与延迟清理机制**：`restoreSeed` 期间递增目标目录引用计数，`prune` 时跳过正在被拷贝的目录并在释放计数后补删，彻底根除高并发多槽读/删 `.olean` 竞态；且恢复拷贝后先清理已删 `Impl`/`Targets` 模块残留 `.olean`，每次仍执行内容 trace 的 `lake build` 与 `AxiomAudit.lean`。
+   - `BuildSeedCache` 引入 **分池同步锁 + 活跃拷贝计数跳过驱逐机制**：`restoreSeed` 期间递增目标目录活跃计数，`pruneDir` 跳过正在被拷贝的目录并在下次保存且计数归零后安全回收，彻底根除高并发多槽读/删 `.olean` 竞态；且恢复拷贝后先清理已删 `Impl`/`Targets` 模块残留 `.olean`，每次仍执行内容 trace 的 `lake build` 与 `AxiomAudit.lean`。
    - 支持 `allowSorryPaths` 在 `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` 时仅对临时 `stubFiles` 豁免 `sorry` 词法检测，而对其 `src/Targets/*.lean` 与 `src/Specs/**` 严格禁含禁用词。
 3. **Linux cgroup v2 与防 OOM（`CgroupGuard`）**：
    - 生产环境使用缓存探测后的 `systemd-run --user`（传递 `--working-directory` 与 `--setenv`，限制 `MemoryMax`、`MemorySwapMax=0`、`TasksMax=4096`、`RuntimeMaxSec`）并可选结合 `bwrap --unshare-net` 绑定作业目录、工具链与依赖只读挂载；若检测到 `oom_kill` 或退出码 `137`，回传 `RESOURCE_FAILED` (`retryable=true`) 触发自动重排。
