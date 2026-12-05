@@ -179,13 +179,14 @@ object SourceChecks {
         sourceStore: SourceStore,
         forbiddenTokens: List<String>,
         exemptPaths: Set<String> = emptySet(),
+        inlineTexts: Map<String, String> = emptyMap(),
     ): SourceCheckResult {
         val leanTexts = linkedMapOf<String, String>()
         for ((relPath, entry) in files) {
             if (!relPath.endsWith(".lean")) continue
             if (relPath == "test/Test/AxiomAudit.lean") continue
             if (relPath.startsWith(".lake/")) continue
-            val text = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+            val text = inlineTexts[relPath] ?: sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
             leanTexts[relPath] = text
         }
         return scanTexts(leanTexts, forbiddenTokens, exemptPaths)

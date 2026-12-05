@@ -72,11 +72,13 @@ class JobService(
         if (rawKind == "SOURCE") {
             val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false, persistTargetBlob = false)
             val leanFiles = SourceStore.filterLeanBuildFiles(fullFiles)
+            val targetInline = card.targetPath?.let { tp -> card.targetCode?.let { mapOf(tp to it) } } ?: emptyMap()
             val scan = SourceChecks.scanManifest(
                 files = leanFiles,
                 sourceStore = sourceStore,
                 forbiddenTokens = jobConfig.forbiddenTokens,
                 exemptPaths = emptySet(),
+                inlineTexts = targetInline,
             )
             val text = if (scan.passed) {
                 "Source checks passed (${scan.checkedFiles} Lean files).\n"
