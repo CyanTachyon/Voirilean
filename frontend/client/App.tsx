@@ -37,11 +37,16 @@ export default function App() {
       setProjects(list);
       if (list.length) {
         setSelectedProjectId(prev => (prev && list.some(p => p.id === prev) ? prev : list[0].id));
+      } else {
+        setSelectedProjectId("");
+        setSelection(undefined);
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setProjects([]);
         setSelectedProjectId("");
+        setSelection(undefined);
+        setDocument(undefined);
       }
     } finally {
       setProjectsLoaded(true);
@@ -82,26 +87,27 @@ export default function App() {
     resetPage(next);
   }, [resetPage]);
 
+  const handleAuthCleared = useCallback((usePush: boolean) => {
+    setUser(null);
+    setDocument(undefined);
+    setAuthVersion(v => v + 1);
+    void loadProjects();
+    setPage(prev => {
+      if (prev === "admin" || prev === "workers") {
+        const targetUrl = pageURL("project");
+        if (usePush) history.pushState(null, "", targetUrl);
+        else history.replaceState(null, "", targetUrl);
+        return "project";
+      }
+      return prev;
+    });
+  }, [loadProjects]);
+
   useEffect(() => {
-    const onAuthExpired = () => {
-      setUser(null);
-      setProjects([]);
-      setSelectedProjectId("");
-      setSelection(undefined);
-      setDocument(undefined);
-      setAuthVersion(v => v + 1);
-      void loadProjects();
-      setPage(prev => {
-        if (prev === "admin" || prev === "workers") {
-          history.replaceState(null, "", pageURL("project"));
-          return "project";
-        }
-        return prev;
-      });
-    };
+    const onAuthExpired = () => handleAuthCleared(false);
     window.addEventListener("voirilean:auth-expired", onAuthExpired);
     return () => window.removeEventListener("voirilean:auth-expired", onAuthExpired);
-  }, [loadProjects]);
+  }, [handleAuthCleared]);
 
   // Wait for projectsLoaded on cold start when no ?projectId= is in URL to avoid double snapshot fetch.
   const needsProject = page === "project" && (projectsLoaded || Boolean(selectedProjectId));
@@ -170,16 +176,7 @@ export default function App() {
 
   const handleLogout = () => {
     setToken(null);
-    setUser(null);
-    setProjects([]);
-    setSelectedProjectId("");
-    setSelection(undefined);
-    setDocument(undefined);
-    setAuthVersion(v => v + 1);
-    void loadProjects();
-    if (page === "admin" || page === "workers") {
-      navigate("project");
-    }
+    handleAuthCleared(true);
   };
 
   const handleProjectCreated = useCallback((created: ProjectSummary) => {

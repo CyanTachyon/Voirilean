@@ -155,7 +155,7 @@ def bounded_timeout(requested, default_val, max_val):
     return t
 
 
-def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limit=65536, output_stream=None):
+def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limit=65536, output_stream=None, raise_on_fail=True):
     if interval <= 0:
         raise RuntimeError("--interval must be > 0")
     out = output_stream or sys.stdout
@@ -194,14 +194,14 @@ def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limi
 
         if bool(data.get("eof")) or (state in TERMINAL_JOB_STATES and not content):
             print(f"\n[job {job_id}] finished with state={state}", file=sys.stderr)
-            if state != "PASSED":
+            if raise_on_fail and state != "PASSED":
                 raise SystemExit(1)
-            return
+            return state
 
         if time.monotonic() >= deadline:
             print(
                 f"\n[TIMEOUT] Timed out after {max_timeout}s waiting for job {job_id} (last state={state}). "
-                f"Backend job remains queued/running; resume with: vl.sh log --session {sid} --job {job_id} --follow",
+                f"Backend job remains queued/running; resume with: bash scripts/vl.sh log --session {sid} --job {job_id} --follow",
                 file=sys.stderr,
             )
             raise SystemExit(124)
@@ -390,22 +390,24 @@ def cmd_replace(args):
 def cmd_log(args):
     sid = resolve_session_id(args.session)
     if args.follow:
-        try:
-            stream_job_log(
-                sid,
-                args.job,
-                args.interval,
-                bounded_timeout(args.timeout, 600, 3600),
-                initial_offset=args.offset,
-                limit=args.limit,
-            )
-        finally:
+        state = stream_job_log(
+            sid,
+            args.job,
+            args.interval,
+            bounded_timeout(args.timeout, 600, 3600),
+            initial_offset=args.offset,
+            limit=args.limit,
+            raise_on_fail=False,
+        )
+        if state in TERMINAL_JOB_STATES:
             try:
                 st = api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}
                 if st.get("state") in TERMINAL_SESSION_STATES:
                     clear_session_if_matches(sid)
             except BaseException:
                 pass
+        if state != "PASSED":
+            raise SystemExit(1)
     else:
         q_job = urllib.parse.quote(str(args.job), safe="")
         print_json(api_request("GET", session_path(sid, f"/job/{q_job}/log"),

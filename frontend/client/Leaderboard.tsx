@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch } from "./api";
+import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
 import { durationMs, formatDateTime } from "./format";
 import { PaginationBar, VlSelect } from "./FormControls";
@@ -77,6 +77,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
         setTaskData(resp);
       } catch (cause) {
         if (controller.signal.aborted) return;
+        if (cause instanceof ApiError && cause.status === 401) setTaskData(null);
         setTaskError(cause instanceof Error ? cause.message : "加载用户任务明细失败");
       } finally {
         if (!controller.signal.aborted) setTaskLoading(false);

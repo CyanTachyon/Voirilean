@@ -833,12 +833,12 @@ stateDiagram-v2
 #### 1) `GET /work/card/list` — 分页获取任务列表（摘要）
 - **认证**：`X-User-UUID`
 - **Query 参数**：
-  - `projectId`（可选）：按项目筛选（未传时跨项目检索）
+  - `projectId`（可选）：按项目筛选（未传时默认回落至平台默认项目，仅返回单个项目的卡片列表）
   - `status`（可选，可逗号分隔多值，如 `READY,ACTIVE`）：按任务状态过滤
   - `kind`（可选）：`GENESIS` / `TERMINAL` / `SPEC` / `PROOF`
   - `group`（可选）：按卡片派生分组（`ROOT`/`S`/首字母）过滤
   - `readyOnly`（可选，`Boolean`，默认 `false`）：仅返回可立即领取的任务（依赖全完成且无活跃会话且无 `src/Impl/` 路径冲突）
-  - `q`（可选，最长 100 字符）：按 `id` / `code` / `title` 模糊搜索
+  - `q`（可选，最长 100 字符）：按 `code` / `title` 模糊搜索
   - `begin`（可选，`Long`，默认 `0`）、`count`（可选，`Int`，默认 `20`，最大 `100`）
 - **Response (`200`)**（含 `id`=`<slug>:<code>`、`projectId`、`code`、`kind`、`status`、`targetPath`、`ownedPaths`、`claimable`）。
 
@@ -1308,7 +1308,7 @@ stateDiagram-v2
 
 ### 7.1 分项目内容寻址对象库、PG 虚拟叠加工作区与 Lean-Only 验收发布
 
-1. **项目初始化（`ProjectService.createProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`lean-toolchain`、`lakefile.toml`（固定 4 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`））、`lake-manifest.json`、`docs/`、`src/Specs/Basic.lean`、`src/Main.lean`、`test/Test/AxiomAudit.lean`。全部文件内容经共享 `ContentAddressedStore` 按单文件 SHA-256 去重写入全局共享 `dataDir/source-store/objects/<ab>/<sha256>`，并在 PostgreSQL `project_manifests.manifest_json` 写入初始清单（`head_revision_seq = 1`）与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
+1. **项目初始化（`ProjectService.createProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`lean-toolchain`、`lakefile.toml`（固定 4 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`））、`lake-manifest.json`、`docs/`、`src/Main.lean`、`test/Test/AxiomAudit.lean`。全部文件内容经共享 `ContentAddressedStore` 按单文件 SHA-256 去重写入全局共享 `dataDir/source-store/objects/<ab>/<sha256>`，并在 PostgreSQL `project_manifests.manifest_json` 写入初始清单（`head_revision_seq = 1`）与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
 2. **实时主线虚拟叠加工作区与写入边界（`WorkspaceManager` + `session_files`）**：
    - 创建会话时在 PG 事务（`Projects.lockGlobalClaim` + `Projects.lockForUpdate`）内完成唯一认领与路径互斥校验，**零全量文件拷贝、无需 `base_revision_id` 或 `/refresh`**。
    - 读写/列目录/替换/删除全部直接基于「实时最新主线 `manifest_json` + `session_files` 叠加层 + 权威 `cards.target_code`」合成；写入或替换内容与实时主线一致时直接删行，删除仅存在于叠加层的文件时直接删行，否则落盘不可变对象库 `dataDir/source-store/objects/<ab>/<sha256>` 并 upsert `session_files`；`SessionLifecycleService` 在完成/放弃/超时/回滚时只需删除对应 `session_files` 行，彻底消除磁盘空间泄露与符号链接逃逸风险。
@@ -1385,7 +1385,7 @@ stateDiagram-v2
   - `styles.css` / `graph.css` / `dashboard-pages.css` / `performance-details.css` / `reader.css` 补齐 `pending_approval`/`needs_human_review`/`rolled_back`/`ready` 全状态节点/图例/徽章样式、浅色纸张风格 `.inspector-approval-card`、独立 `.vl-btn.danger`、规范化 `.project-*`/`.vl-project-*` 命名、清理死样式与 `operations-viewport` 滚动陷阱，并修复移动端 7 页签侧栏横向滚动；`build.ts` 保留 `chunks/` 内相对 chunk 导入、仅将 `dist/index.html` 的入口资源改写为根路径 `/...` 并附带构建后校验，同时保证深层 SPA 路由刷新与分块加载均不出现 404。
 - **薄壳路由（`App.tsx`, `AuthModal.tsx`, `WorkspaceModal.tsx`）与全页代码分割**：
   - `App.tsx` 仅保留全局鉴权/导航/侧栏外壳（配登录/注册/改密弹窗 `AuthModal.tsx` 与工作区 ZIP 下载/UUID 重置弹窗 `WorkspaceModal.tsx`），全部 7 个页面（`ProjectPage`, `OperationsPanel`, `DashboardPages`, `QueueMetrics`, `Leaderboard`, `WorkerManager`, `AdminPanel`）及 `GraphView` / `DocumentViewer` 均通过 `React.lazy` + `<Suspense>` 按需分块加载（生产构建 `NODE_ENV=production`，零 `development.js` 与 `dist/monitor/`）；
-  - 统一提供 SPA `navigate` 回调与浏览器 `popstate` / URL 查询参数同步；退出登录或 `401` 令牌失效时主动清空私有快照/项目列表/资源缓存，若停留在 `admin`/`workers` 自动切回 `project`；冷启动等待 `projectsLoaded` 后仅发起单次快照请求。
+  - 统一提供 SPA `navigate` 回调与浏览器 `popstate` / URL 查询参数同步；退出登录或 `401` 令牌失效时统一重拉项目列表与快照（公开面板保留 `?projectId=&task=` 深链接并避免双重请求；非公开面板收到 `401` 时立即清空项目列表、选中态与文档缓存），若停留在 `admin`/`workers` 自动切回 `project`；冷启动等待 `projectsLoaded` 后仅发起单次快照请求。
 - **「项目情况」与独立侧栏检视器（`ProjectPage.tsx`, `InspectorPanel.tsx`, `GraphView.tsx`, `graph-layout.ts`, `DocumentViewer.tsx`）**：
   - 项目切换 **`VlSelect`** 与视图/搜索/状态筛选本地状态均归属 `ProjectPage.tsx`，支持 `/?projectId=...&task=...` 与 `/?task=project:card` 深链接；维护 $O(1)$ `moduleById` 索引并将搜索词 `query` 与 `baseGraph` 解耦；提供 **「全项目计划」** 按钮直连 `GET /api/document?projectId=...&path=OVERVIEW.md` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`；
   - `GraphView.tsx` 对齐全 `NodeStatus` 与 `CARD_STATUS_META`，通过轻量同步 Dagre `computeGraphLayout`（`graph-layout.ts`，移除独立 Web Worker 与 LRU 缓存）按拓扑变化重排并复用 React Flow 原生 `<Controls showInteractive={false} />`；`DocumentViewer.tsx` 使用单次 `DOMPurify.sanitize`、支持 `ETag`/`304`，并在同文件行号跳转时复用已加载内容避免闪白；

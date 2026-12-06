@@ -15,7 +15,7 @@ export function UsersTab({
   const [begin, setBegin] = useState(0);
   const [slice, setSlice] = useState<Slice<AdminUserView> | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busyUserId, setBusyUserId] = useState<number | null>(null);
+  const [busyUserIds, setBusyUserIds] = useState<Set<number>>(() => new Set());
   const reloadControllerRef = useRef<AbortController | null>(null);
 
   const loadUsers = useCallback(async (offset: number, signal?: AbortSignal) => {
@@ -47,9 +47,18 @@ export function UsersTab({
     };
   }, [begin, loadUsers]);
 
+  useEffect(() => () => {
+    reloadControllerRef.current?.abort();
+    reloadControllerRef.current = null;
+  }, []);
+
   const patchUser = async (u: AdminUserView, patch: Record<string, unknown>) => {
-    if (busyUserId === u.id) return;
-    setBusyUserId(u.id);
+    if (busyUserIds.has(u.id)) return;
+    setBusyUserIds(prev => {
+      const next = new Set(prev);
+      next.add(u.id);
+      return next;
+    });
     onError("");
     try {
       await apiFetch(`/api/admin/users/${u.id}`, {
@@ -63,7 +72,12 @@ export function UsersTab({
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusyUserId(cur => (cur === u.id ? null : cur));
+      setBusyUserIds(prev => {
+        if (!prev.has(u.id)) return prev;
+        const next = new Set(prev);
+        next.delete(u.id);
+        return next;
+      });
     }
   };
 
@@ -85,7 +99,7 @@ export function UsersTab({
           </thead>
           <tbody>
             {(slice?.list || []).map(u => {
-              const rowBusy = busyUserId === u.id;
+              const rowBusy = busyUserIds.has(u.id);
               return (
                 <tr key={u.id}>
                   <td><strong>{u.username}</strong><br /><small className="muted">{u.displayName} · {u.disabled ? "已禁用" : "正常"}</small></td>

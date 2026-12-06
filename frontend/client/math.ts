@@ -359,7 +359,8 @@ export function renderTex(source: string): RenderedMathDocument {
   const cleaned = stripComments(source);
   const context: RenderContext = {
     warnings: new Set(), macros: readTexMacros(cleaned), mathCount: 0,
-    theoremNames: { ...defaultTheorems }, title: "", author: "", date: "",
+    theoremNames: Object.assign(Object.create(null) as Record<string, string>, defaultTheorems),
+    title: "", author: "", date: "",
   };
   const declarations = /\\(title|author|date|newtheorem)\*?/g;
   let match: RegExpExecArray | null;
@@ -387,7 +388,7 @@ const markdown = new Marked({ gfm: true, breaks: false, renderer: {
 } });
 
 export function renderMarkdownMath(source: string): RenderedMathDocument {
-  const context: RenderContext = { warnings: new Set(), macros: {}, mathCount: 0, theoremNames: {}, title: "", author: "", date: "" };
+  const context: RenderContext = { warnings: new Set(), macros: {}, mathCount: 0, theoremNames: Object.create(null) as Record<string, string>, title: "", author: "", date: "" };
   let prefix = "VLMATHTOKEN";
   while (source.includes(prefix)) prefix += "Q";
   const pieces: Array<{ key: string; html: string; display: boolean }> = [];
@@ -412,8 +413,8 @@ export function renderMarkdownMath(source: string): RenderedMathDocument {
   }
   let html = markdown.parse(protectedParts.join(""), { async: false }) as string;
   for (const piece of pieces) {
-    if (piece.display) html = html.replace(`<p>${piece.key}</p>`, piece.html);
-    html = html.replaceAll(piece.key, piece.html);
+    if (piece.display) html = html.replace(`<p>${piece.key}</p>`, () => piece.html);
+    html = html.replaceAll(piece.key, () => piece.html);
   }
   return { html, warnings: [...context.warnings], mathCount: context.mathCount };
 }

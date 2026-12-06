@@ -255,7 +255,7 @@ export function ServerMonitor({
           <button className="monitor-action" disabled={busy} onClick={() => void refresh(true)}>{busy ? "刷新中" : "刷新"}</button>
         </div>
       </header>
-      {failed && <p className="notice" role="status">监控数据暂时无法更新，15 秒后重试。上次取得的历史曲线仍可查看。</p>}
+      {failed && <p className="notice" role="status">{error || "监控数据暂时无法更新，15 秒后重试。"}</p>}
       {shown && (
         <>
           <h2>服务器 <small>{shown.nodes.filter(n => !stale(n)).length} 台在线 / {shown.nodes.filter(n => n.enabled).length} 台已启用</small></h2>

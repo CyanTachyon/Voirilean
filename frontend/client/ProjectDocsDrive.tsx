@@ -78,6 +78,9 @@ export function ProjectDocsDrive({
   selectedPathRef.current = selectedPath;
   const lastInitialPathRef = useRef<string | null>(null);
   const entriesAbortRef = useRef<AbortController | null>(null);
+  const openReqRef = useRef(0);
+  const openAbortRef = useRef<AbortController | null>(null);
+  const dirtyRef = useRef(false);
 
   const revokeBlob = useCallback(() => {
     if (blobUrlRef.current) {
@@ -114,6 +117,10 @@ export function ProjectDocsDrive({
   }, [projectId]);
 
   useEffect(() => {
+    openReqRef.current++;
+    openAbortRef.current?.abort();
+    openAbortRef.current = null;
+    setLoadingFile(false);
     lastInitialPathRef.current = null;
     setCwd(initialPath ? (initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "") : "docs");
     setSelectedPath(null);
@@ -173,10 +180,6 @@ export function ProjectDocsDrive({
       entries.some(e => e.path === c.path || e.path.startsWith(`${c.path}/`))
     );
   }, [entries]);
-
-  const openReqRef = useRef(0);
-  const openAbortRef = useRef<AbortController | null>(null);
-  const dirtyRef = useRef(false);
 
   const selectedExt = selectedPath ? extOf(selectedPath) : "";
   const isSelectedPdf = selectedExt === "pdf";
@@ -328,17 +331,36 @@ export function ProjectDocsDrive({
     });
   };
 
+  const previewCategory = (path: string): "pdf" | "image" | "binary" | "text" => {
+    const e = extOf(path);
+    if (e === "pdf") return "pdf";
+    if (IMAGE_EXTS.has(e)) return "image";
+    if (BINARY_EXTS.has(e)) return "binary";
+    return "text";
+  };
+
   const renameEntry = async (entry: DocsFileEntry) => {
     if (!entry.path.startsWith("docs/")) return;
     const rel = entry.path.slice("docs/".length);
     const nextRel = window.prompt(`重命名/移动 (${entry.path})，请输入 docs/ 下的新相对路径:`, rel)?.trim().replace(/^\/+/, "");
     if (!nextRel || nextRel === rel) return;
-    const toPath = nextRel.startsWith("docs/") ? nextRel : `docs/${nextRel}`;
+    const requestedTo = nextRel.startsWith("docs/") ? nextRel : `docs/${nextRel}`;
     await runAction(async () => {
-      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs/rename`, { method: "POST", body: JSON.stringify({ fromPath: entry.path, toPath }) });
-      if (selectedPath === entry.path) setSelectedPath(toPath);
-      else if (selectedPath?.startsWith(`${entry.path}/`)) setSelectedPath(`${toPath}${selectedPath.slice(entry.path.length)}`);
-      return `已重命名为 ${toPath}`;
+      const resp = await apiFetch<{ fromPath: string; toPath: string }>(
+        `/api/admin/projects/${encodeURIComponent(projectId)}/docs/rename`,
+        { method: "POST", body: JSON.stringify({ fromPath: entry.path, toPath: requestedTo }) },
+      );
+      const finalTo = resp.toPath || requestedTo;
+      if (selectedPath === entry.path) {
+        if (previewCategory(entry.path) !== previewCategory(finalTo)) {
+          await openFile({ ...entry, path: finalTo, name: finalTo.split("/").pop() || finalTo }, true, true);
+        } else {
+          setSelectedPath(finalTo);
+        }
+      } else if (selectedPath?.startsWith(`${entry.path}/`)) {
+        setSelectedPath(`${finalTo}${selectedPath.slice(entry.path.length)}`);
+      }
+      return `已重命名为 ${finalTo}`;
     });
   };
 
