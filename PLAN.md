@@ -1359,7 +1359,7 @@ stateDiagram-v2
 ### 7.4 「参与协作」弹窗（个人工作区 ZIP & 算力节点一键 ZIP）与 `voirilean.py` 限时设计
 
 - **统一「参与协作」入口**：面板右上角按钮统一为「参与协作」（同时在「从属计算节点」页提供快捷入口），弹窗顶部展示共用 `Work UUID`（复制/重置），下方分为 **「下载工作区 ZIP」** 与 **「下载算力节点 ZIP」** 两个页签。算力节点页签支持自动探测目标系统、填写节点名、实时查看中央 OpenJDK 17 JRE 缓存就绪状态并一键流式下载免装 Java 的 `.zip` 部署包（`Voirilean.kt` 继续严格强制 Java `== 17`）。
-内置 `scripts/voirilean.py`（零依赖 Python 3 标准库，附 `scripts/vl.sh` 与 `scripts/vl.ps1`）自动加载 `.voirilean/credentials.json` 与 `.voirilean/session.json`：
+- **工作区模板与 CLI**：`AGENTS.md` 及 `skills/{card-splitting-dag,genesis-formalization,lean-proof-and-notes}/SKILL.md` 完整写明 `card.ownedPaths` 规则（支持单文件、多文件与 `src/Impl/` 目录前缀、`SPEC` 卡 `src/Specs/*.lean` 精确文件约束、并发无依赖兄弟卡路径/目录重叠判定、`notes/<CODE>.tex` 自动附带）及 `scratch/*.lean` 单文件 `LEAN` 诊断支持；内置 `scripts/voirilean.py`（零依赖 Python 3 标准库，附 `scripts/vl.sh` 与 `scripts/vl.ps1`）自动加载 `.voirilean/credentials.json` 与 `.voirilean/session.json`：
 
 | CLI 命令（`bash scripts/vl.sh ...`） | 调用接口与说明 |
 | --- | --- |

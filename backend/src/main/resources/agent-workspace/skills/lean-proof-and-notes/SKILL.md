@@ -9,7 +9,7 @@ description: 实现标准卡、SPEC 卡或 TERMINAL 卡时使用：读取锁定�
 领卡后用 `--session <SID>` 查看 `status`、`read src/Targets/<CODE>.lean`、`ls src --recursive`：
 - 若证明庞大且具备 `canSplitCard`，优先转用 [`../card-splitting-dag/SKILL.md`](../card-splitting-dag/SKILL.md) 拆卡；
 - `src/Targets/<CODE>.lean` 只读锁定（写即 `403`），编译通过且全项目公理审计通过是唯一验收标准；
-- 可写区域：`ownedPaths`（`src/Impl/...`、`SPEC` 卡含独占 `src/Specs/...`）、`notes/<CODE>.tex` 与不入主线的 `scratch/`。
+- 可写区域：`ownedPaths`（可以是单个或多个 `src/Impl/*.lean` 文件，也可以是 `src/Impl/<Dir>` 目录前缀——目录前缀下可自由新建/拆分多个 `.lean` 子模块；`SPEC` 卡还含独占的 `src/Specs/*.lean`）、`notes/<CODE>.tex`（服务端自动附带）与不入主线的 `scratch/`。
 
 ## 2. 远程编辑与渐进式诊断
 ```sh
@@ -17,6 +17,7 @@ bash scripts/vl.sh write --session <SID> src/Impl/Feature.lean --from /tmp/impl.
 bash scripts/vl.sh replace --session <SID> src/Impl/Feature.lean --old "by sorry" --new "by exact ..."
 bash scripts/vl.sh check --session <SID> --kind SOURCE
 bash scripts/vl.sh check --session <SID> --kind LEAN --path src/Impl/Feature.lean --wait
+bash scripts/vl.sh check --session <SID> --kind LEAN --path scratch/Exp.lean --wait   # 临时实验单文件诊断（同样禁含 sorry，不入主线）
 bash scripts/vl.sh check --session <SID> --kind CHECK --wait
 ```
 超时退出码 `124` 时用 `vl.sh log --session <SID> --job <jobId> --follow` 续看。
