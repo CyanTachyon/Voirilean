@@ -23,8 +23,17 @@ object CardGraphValidator {
         val blockKind: ClaimBlockKind? = null,
     )
 
+    @JvmStatic
     fun ownedCodePaths(ownedPaths: List<String>): List<String> =
-        ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") }
+        ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") || it.startsWith("src/Targets/") }
+
+    @JvmStatic
+    fun ownedTargetCodes(ownedPaths: List<String>): List<String> =
+        ownedPaths.mapNotNull { path ->
+            if (!path.startsWith("src/Targets/") || !path.endsWith(".lean")) return@mapNotNull null
+            val inner = path.removePrefix("src/Targets/").removeSuffix(".lean")
+            if (inner.isEmpty() || '/' in inner) null else inner
+        }.distinct()
 
     fun validateSpecAndStubFiles(
         existingMainlinePaths: Set<String>,
@@ -143,6 +152,24 @@ object CardGraphValidator {
             val otherCode = allById[pathConflict.cardId]?.code ?: pathConflict.cardId.cardCode()
             return ClaimCheckResult(false, "路径与活跃任务 $otherCode 重叠", ClaimBlockKind.CONFLICT)
         }
+        if (card.kind == CardKind.MAINTENANCE) {
+            for (tc in ownedTargetCodes(card.ownedPaths)) {
+                val targetCard = allByCode[tc] ?: continue
+                val targetActive = targetCard.status == CardStatus.ACTIVE || activeSessions.any { it.cardId == targetCard.id }
+                if (targetActive) {
+                    return ClaimCheckResult(false, "目标卡片 $tc 正在活跃会话中，无法并发领取维护卡", ClaimBlockKind.CONFLICT)
+                }
+            }
+        }
+        val activeRepair = activeSessions.firstNotNullOfOrNull { s ->
+            val other = allById[s.cardId]
+            if (other != null && other.id != card.id && other.kind == CardKind.MAINTENANCE && card.code in ownedTargetCodes(other.ownedPaths)) {
+                other
+            } else null
+        }
+        if (activeRepair != null) {
+            return ClaimCheckResult(false, "目标文件 src/Targets/${card.code}.lean 正在被维护卡 ${activeRepair.code} 修复中", ClaimBlockKind.CONFLICT)
+        }
         if (card.status != CardStatus.READY) {
             return ClaimCheckResult(false, "任务状态为 ${card.status}", ClaimBlockKind.UNAVAILABLE)
         }
@@ -150,6 +177,59 @@ object CardGraphValidator {
     }
 
     fun validateOwnedPaths(paths: List<String>, cardCode: String, kind: CardKind): List<String> {
+        if (kind == CardKind.MAINTENANCE) {
+            require(paths.isNotEmpty()) { "$cardCode (MAINTENANCE) must declare at least one owned path" }
+            val normalized = mutableListOf<String>()
+            for (raw in paths) {
+                val norm = FileUtils.normalizeRelativePath(raw)
+                require(norm !in fileConfig.protectedPaths) { "$cardCode ownedPath cannot be a protected path: $norm" }
+                require(!norm.startsWith(".")) { "$cardCode ownedPath cannot be a hidden path: $norm" }
+                require(!norm.startsWith("docs/")) { "$cardCode ownedPath cannot be under docs/: $norm" }
+                require(!norm.startsWith(fileConfig.scratchPrefix)) { "$cardCode ownedPath cannot be under scratch/: $norm" }
+                when {
+                    norm == "OVERVIEW.md" || norm == "notes/$cardCode.tex" -> {
+                        normalized.add(norm)
+                    }
+                    norm.startsWith("src/Impl/") && norm != "src/Impl/" -> {
+                        require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                            "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
+                        }
+                        normalized.add(norm)
+                    }
+                    norm.startsWith("src/Specs/") && norm != "src/Specs/" -> {
+                        require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                            "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
+                        }
+                        normalized.add(norm)
+                    }
+                    norm.startsWith("src/Targets/") -> {
+                        require(norm.endsWith(".lean")) {
+                            "$cardCode (MAINTENANCE) src/Targets/ path must specify an exact .lean file: $norm"
+                        }
+                        val targetCardCode = norm.removePrefix("src/Targets/").removeSuffix(".lean")
+                        require('/' !in targetCardCode && CARD_CODE_REGEX.matches(targetCardCode)) {
+                            "$cardCode (MAINTENANCE) invalid target card file path: $norm"
+                        }
+                        require(targetCardCode != cardCode) {
+                            "$cardCode (MAINTENANCE) cannot edit its own verification target: $norm"
+                        }
+                        require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                            "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
+                        }
+                        normalized.add(norm)
+                    }
+                    else -> throw IllegalArgumentException(
+                        "$cardCode (MAINTENANCE) ownedPath '$norm' must be src/Targets/<Code>.lean, src/Specs/..., src/Impl/..., OVERVIEW.md, or notes/$cardCode.tex"
+                    )
+                }
+            }
+            val notePath = "notes/$cardCode.tex"
+            require(normalized.any { it != notePath }) {
+                "$cardCode (MAINTENANCE) must declare at least one non-note target/code/overview path"
+            }
+            if (notePath !in normalized) normalized.add(notePath)
+            return normalized.distinct()
+        }
         if (kind == CardKind.SPEC) {
             require(paths.isNotEmpty()) { "$cardCode must declare at least one owned path under src/Specs/*.lean" }
             val normalized = mutableListOf<String>()
@@ -269,6 +349,45 @@ object CardGraphValidator {
         return validateSplit(project, parent, listOf(parent), existingMainlinePaths, req)
     }
 
+    fun checkMaintenanceTargetLockForTest(activeCode: String, candidateCode: String): ClaimCheckResult {
+        val now = kotlinx.datetime.Clock.System.now()
+        val pid = ProjectId("demo")
+        val proj = ProjectRecord(
+            id = pid, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
+            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
+            config = ProjectPolicyConfig(),
+            headRevisionSeq = 1L, headLeanRevisionSeq = 1L, stateVersion = 1L,
+        )
+        val c03 = CardRecord(
+            id = CardId.of(pid, "C03"), projectId = pid, code = "C03", title = "Target Card",
+            kind = CardKind.PROOF, status = CardStatus.READY, priority = 10, description = "",
+            dependsOn = emptyList(),
+            ownedPaths = listOf("src/Impl/C03.lean", "notes/C03.tex"),
+            targetCode = "example : True := trivial",
+            splitDepth = 0, createdBySplitId = null, reviewSummary = null, completedAt = null,
+            updatedAt = now, hasTargetCode = true,
+        )
+        val fixC03 = CardRecord(
+            id = CardId.of(pid, "FIX_C03"), projectId = pid, code = "FIX_C03", title = "Fix C03",
+            kind = CardKind.MAINTENANCE, status = CardStatus.READY, priority = 200, description = "",
+            dependsOn = emptyList(),
+            ownedPaths = listOf("src/Targets/C03.lean", "notes/FIX_C03.tex"),
+            targetCode = null,
+            splitDepth = 0, createdBySplitId = null, reviewSummary = null, completedAt = null,
+            updatedAt = now, hasTargetCode = false,
+        )
+        val byCode = mapOf("C03" to c03, "FIX_C03" to fixC03)
+        val byId = mapOf(c03.id to c03, fixC03.id to fixC03)
+        val activeCard = byCode.getValue(activeCode)
+        val candidateCard = byCode.getValue(candidateCode)
+        val activeSess = SessionRecord(
+            id = SessionId("sess-test-1"), projectId = pid, cardId = activeCard.id, userId = UserId(1),
+            state = SessionState.ACTIVE, expiresAt = now, failureReason = null,
+            createdAt = now,
+        )
+        return checkClaimable(proj, candidateCard, byCode, byId, listOf(activeSess), emptyMap())
+    }
+
     fun validateSplit(
         project: ProjectRecord,
         parentCard: CardRecord,
@@ -278,6 +397,9 @@ object CardGraphValidator {
     ): ValidatedSplit {
         require(!parentCard.status.isTerminalComplete() && !parentCard.status.isVoided()) {
             "Parent card ${parentCard.code} in status ${parentCard.status} cannot be split"
+        }
+        require(parentCard.kind != CardKind.MAINTENANCE) {
+            "MAINTENANCE card ${parentCard.code} cannot be split"
         }
         val cfg = project.config
         require(req.children.isNotEmpty()) { "split must create at least 1 child card" }
@@ -303,7 +425,7 @@ object CardGraphValidator {
             require(seenNewCodes.add(code)) { "Duplicate child card code in split: '$code'" }
             require(code !in allExistingCodes) { "Child card code '$code' already exists in project '${project.id}'" }
             require(child.title.isNotBlank()) { "Child card $code title must not be blank" }
-            require(child.kind != CardKind.GENESIS && child.kind != CardKind.TERMINAL) {
+            require(child.kind != CardKind.GENESIS && child.kind != CardKind.TERMINAL && child.kind != CardKind.MAINTENANCE) {
                 "Child card $code cannot have kind ${child.kind}"
             }
             if (parentCard.kind == CardKind.GENESIS) {

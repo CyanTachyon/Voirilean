@@ -37,6 +37,7 @@ export function AdminPanel({
 
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [createCardOpen, setCreateCardOpen] = useState(false);
+  const [repairTargetCard, setRepairTargetCard] = useState<ProjectCardItem | null>(null);
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -172,7 +173,7 @@ export function AdminPanel({
               </span>
             </div>
             <div className="vl-drive-actions">
-              <button type="button" className="vl-btn primary" onClick={() => setCreateCardOpen(true)}>
+              <button type="button" className="vl-btn primary" onClick={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}>
                 <Plus size={14} /> 创建任务卡
               </button>
             </div>
@@ -210,7 +211,8 @@ export function AdminPanel({
             <CardsTab
               projectId={activeProject.id}
               cards={projectCards}
-              onOpenCreateCard={() => setCreateCardOpen(true)}
+              onOpenCreateCard={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}
+              onOpenRepairCard={card => { setRepairTargetCard(card); setCreateCardOpen(true); }}
               onOpenProjectFile={openProjectFile}
               onActionDone={async msg => {
                 setMessage(msg);
@@ -268,12 +270,15 @@ export function AdminPanel({
       <CreateCardModal
         open={createCardOpen}
         project={activeProject}
-        onClose={() => setCreateCardOpen(false)}
+        existingCards={projectCards || []}
+        prefillTargetCard={repairTargetCard}
+        onClose={() => { setCreateCardOpen(false); setRepairTargetCard(null); }}
         onCreated={async code => {
           if (!activeProject) return;
           setMessage(`已在 ${activeProject.slug} 创建任务卡 ${code}`);
           setError("");
           setCreateCardOpen(false);
+          setRepairTargetCard(null);
           onRefreshSnapshot();
           await loadProjectCards(activeProject.id);
         }}

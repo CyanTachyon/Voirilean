@@ -109,7 +109,22 @@ class LeanExecutor(
             when (assign.kind) {
                 JobKind.LEAN -> {
                     val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
-                    commands.add(JobPhase.COMPILING to listOf(lakeExe, "lean", target, "--", "-j${budget.threads}"))
+                    if (assign.stagedStubs.isNotEmpty()) {
+                        for ((stubPath, stubEntry) in assign.stagedStubs) {
+                            require(stubPath.startsWith("src/Impl/") && stubPath.endsWith(".lean") && stubPath !in assign.manifest) {
+                                "Unsafe or conflicting stub path: $stubPath"
+                            }
+                            val dst = FileUtils.resolveSafePath(workDir, stubPath)
+                            dst.parentFile?.mkdirs()
+                            dst.writeBytes(blobCache.readBlob(stubEntry.sha256))
+                        }
+                        val stubMods = assign.stagedStubs.keys.sorted()
+                            .map { LeanImportsGenerator.toLeanModuleName("Impl", it, "src/Impl/") }
+                        commands.add(JobPhase.COMPILING to (listOf(lakeExe, "build", "Main") + stubMods))
+                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", target))
+                    } else {
+                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "lean", target, "--", "-j${budget.threads}"))
+                    }
                 }
                 JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK -> {
                     commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
@@ -312,8 +327,10 @@ class LeanExecutor(
                 }
             }
 
-            val finalPassed = lastExit == 0 && auditOk
-            if (finalPassed && !assign.kind.isTypecheck()) {
+            val phase1Passed = lastExit == 0 && auditOk
+            val hasPreSeedStubs = assign.kind == JobKind.LEAN && assign.stagedStubs.isNotEmpty()
+            if (phase1Passed && !assign.kind.isTypecheck() && !hasPreSeedStubs) {
+                // Save build seed strictly from clean Phase 1 BEFORE any Phase 2 temporary stubs are materialized.
                 buildSeedCache.saveSeed(
                     workDir = workDir,
                     verified = assign.kind == JobKind.ACCEPTANCE,
@@ -322,6 +339,144 @@ class LeanExecutor(
                 )
             }
 
+            if (phase1Passed && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) && assign.stagedTargets.isNotEmpty()) {
+                onPhaseAndLog(JobPhase.COMPILING, "\n[Voirilean] Phase 2: Typechecking ${assign.stagedTargets.size} staged target(s) (${assign.stagedStubs.size} temporary stub(s))...\n")
+                for ((stubPath, stubEntry) in assign.stagedStubs) {
+                    if (!stubPath.startsWith("src/Impl/") || !stubPath.endsWith(".lean") || stubPath in assign.manifest) {
+                        val err = "Unsafe or conflicting temporary stub path in Phase 2: $stubPath"
+                        onPhaseAndLog(JobPhase.FINISHED, "\n[Security Error] $err\n")
+                        return ExecutionOutcome(
+                            state = "FAILED",
+                            exitCode = 1,
+                            auditedDeclarations = declCount,
+                            buildSeedUsed = seeded,
+                            retryable = false,
+                            durationMs = System.currentTimeMillis() - startMs,
+                            reason = err,
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
+                    }
+                    val dst = FileUtils.resolveSafePath(workDir, stubPath)
+                    dst.parentFile?.mkdirs()
+                    dst.writeBytes(blobCache.readBlob(stubEntry.sha256))
+                }
+                for ((targetRel, targetEntry) in assign.stagedTargets) {
+                    val dst = FileUtils.resolveSafePath(workDir, targetRel)
+                    dst.parentFile?.mkdirs()
+                    dst.writeBytes(blobCache.readBlob(targetEntry.sha256))
+                }
+                val phase2Commands = mutableListOf<List<String>>()
+                val stubMods = assign.stagedStubs.keys.sorted()
+                    .map { LeanImportsGenerator.toLeanModuleName("Impl", it, "src/Impl/") }
+                if (stubMods.isNotEmpty()) {
+                    phase2Commands.add(listOf(lakeExe, "build") + stubMods)
+                }
+                for (tp in assign.stagedTargets.keys.sorted()) {
+                    phase2Commands.add(listOf(lakeExe, "env", "lean", "-j${budget.threads}", tp))
+                }
+                val extraBins2 = buildList {
+                    execs.toolchainDir?.let { add(File(it, "bin")) }
+                    File(lakeExe).parentFile?.let { add(it) }
+                    File(leanExe).parentFile?.let { add(it) }
+                }.filter { it.isDirectory }.map { it.canonicalPath }.distinct()
+                val existingPath2 = System.getenv("PATH").orEmpty()
+                val effectivePath2 = if (extraBins2.isNotEmpty()) {
+                    (extraBins2 + listOf(existingPath2).filter { it.isNotBlank() }).joinToString(File.pathSeparator)
+                } else existingPath2
+                val cmdEnv2 = linkedMapOf(
+                    "TMPDIR" to tmpDir.absolutePath,
+                    "TEMP" to tmpDir.absolutePath,
+                    "TMP" to tmpDir.absolutePath,
+                    "LEAN_NUM_THREADS" to budget.threads.toString(),
+                    "PATH" to effectivePath2,
+                )
+                for (rawCmd in phase2Commands) {
+                    if (isCancelled()) {
+                        return ExecutionOutcome(
+                            "CANCELLED", 143, declCount, seeded, false,
+                            System.currentTimeMillis() - startMs, "Cancelled",
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
+                    }
+                    val cmdStartMs = System.currentTimeMillis()
+                    onPhaseAndLog(JobPhase.COMPILING, "\n+ ${rawCmd.joinToString(" ")}\n")
+                    val (cmd, unitName) = cgroupGuard.wrapCommand(
+                        jobId = assign.jobId,
+                        budget = budget,
+                        workDir = workDir,
+                        tmpDir = tmpDir,
+                        env = cmdEnv2,
+                        command = rawCmd,
+                        roBindDirs = roBindDirs,
+                    )
+                    val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
+                    val buf = StringBuilder()
+                    var lastFlush = System.currentTimeMillis()
+                    val procResult = ProcessRunner.runStreaming(
+                        command = cmd,
+                        workDir = workDir,
+                        env = cmdEnv2,
+                        removeEnv = listOf("ELAN_HOME"),
+                        timeoutMs = remainingMs,
+                        isCancelled = isCancelled,
+                        systemdUnit = unitName,
+                        tailLimitChars = 0,
+                    ) { line ->
+                        buf.append(line).append('\n')
+                        val now = System.currentTimeMillis()
+                        if (buf.length >= 2048 || now - lastFlush >= 1000) {
+                            val chunk = buf.toString()
+                            buf.clear()
+                            lastFlush = now
+                            onPhaseAndLog(JobPhase.COMPILING, chunk)
+                        }
+                    }
+                    if (buf.isNotEmpty()) onPhaseAndLog(JobPhase.COMPILING, buf.toString())
+                    if (procResult.cancelled) {
+                        return ExecutionOutcome(
+                            "CANCELLED", 143, declCount, seeded, false,
+                            System.currentTimeMillis() - startMs, "Cancelled",
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
+                    }
+                    if (procResult.timedOut) {
+                        return ExecutionOutcome(
+                            "RESOURCE_FAILED", 124, declCount, seeded, false,
+                            System.currentTimeMillis() - startMs, "Job runtime limit exceeded",
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
+                    }
+                    hasBuild = true
+                    buildAccumMs += (System.currentTimeMillis() - cmdStartMs).coerceAtLeast(0L)
+                    lastExit = procResult.exitCode
+                    if (lastExit != 0) break
+                }
+                if (lastExit != 0) {
+                    val isOom = lastExit == 137
+                    return ExecutionOutcome(
+                        state = if (isOom) "RESOURCE_FAILED" else "FAILED",
+                        exitCode = lastExit,
+                        auditedDeclarations = declCount,
+                        buildSeedUsed = seeded,
+                        retryable = isOom,
+                        durationMs = System.currentTimeMillis() - startMs,
+                        reason = if (isOom) "Staged target typecheck OOM (exit 137)" else "Staged target typecheck failed (exit $lastExit)",
+                        prepareMs = prepareMs,
+                        buildMs = if (hasBuild) buildAccumMs else null,
+                        auditMs = if (hasAudit) auditAccumMs else null,
+                    )
+                }
+            }
+
+            val finalPassed = phase1Passed && lastExit == 0
             return ExecutionOutcome(
                 state = if (finalPassed) "PASSED" else "FAILED",
                 exitCode = lastExit,
@@ -403,6 +558,10 @@ class LeanExecutor(
             if (file.isFile) {
                 leanTexts[relPath] = file.readText()
             }
+        }
+        for ((relPath, entry) in assign.stagedTargets) {
+            if (!relPath.endsWith(".lean")) continue
+            leanTexts[relPath] = blobCache.readBlob(entry.sha256).toString(Charsets.UTF_8)
         }
         val scan = SourceChecks.scanTexts(leanTexts, assign.forbiddenTokens, assign.allowSorryPaths.toSet())
         return scan.violations.map { v -> "${v.path}:${v.line}: forbidden '${v.token}'" }

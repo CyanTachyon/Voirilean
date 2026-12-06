@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
@@ -17,6 +18,7 @@ import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
+import kotlinx.serialization.encodeToString
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -28,6 +30,7 @@ class JobService(
     private val projects: Projects,
     private val sessions: Sessions,
     private val cards: Cards,
+    private val cardFeedbacks: CardFeedbacks,
     private val jobs: Jobs,
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
@@ -38,6 +41,100 @@ class JobService(
     private val snapshotService: PanelSnapshotService,
 ) {
     private val logger = VoirileanLogger.getLogger<JobService>()
+
+    private data class MaintenancePartition(
+        val mainlineOverlay: Map<String, FileEntry?>,
+        val stagedTargets: Map<String, FileEntry>,
+        val editedTargetCodes: List<String>,
+        val targetBaseShas: Map<String, String>,
+    )
+
+    private data class AcceptanceCandidate(
+        val changed: List<String>,
+        val candidateFiles: Map<String, FileEntry>,
+        val payload: PendingMaintenancePayload?,
+    )
+
+    private fun validateMaintenanceStubs(
+        card: CardRecord,
+        rawStubs: Map<String, String>,
+        mainlineFiles: Map<String, FileEntry>,
+        overlayKeys: Set<String>,
+    ): Map<String, FileEntry> {
+        if (rawStubs.isEmpty()) return emptyMap()
+        if (card.kind != CardKind.MAINTENANCE) {
+            finishCall(HttpStatus.BadRequest.subStatus("仅 MAINTENANCE 维护卡支持附带临时 stubFiles"))
+        }
+        val out = linkedMapOf<String, FileEntry>()
+        for ((rawPath, content) in rawStubs) {
+            val norm = runCatching { FileUtils.normalizeRelativePath(rawPath) }
+                .getOrElse { finishCall(HttpStatus.BadRequest.subStatus("非法 stub 路径 '$rawPath': ${it.message}")) }
+            if (!norm.startsWith("src/Impl/") || !norm.endsWith(".lean") || !LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                finishCall(HttpStatus.BadRequest.subStatus("临时 stubFiles 必须位于 src/Impl/*.lean 且路径合法: $norm"))
+            }
+            if (norm in mainlineFiles) {
+                finishCall(HttpStatus.BadRequest.subStatus("临时 stub 文件不能覆盖已存在于主线的模块: $norm"))
+            }
+            if (norm in overlayKeys) {
+                finishCall(HttpStatus.BadRequest.subStatus("临时 stub 文件不能与当前会话修改的正式文件重叠: $norm"))
+            }
+            out[norm] = sourceStore.putObjectBytes(content.toByteArray(Charsets.UTF_8))
+        }
+        return out
+    }
+
+    private suspend fun partitionMaintenanceTargets(
+        projectId: ProjectId,
+        headFiles: Map<String, FileEntry>,
+        overlay: Map<String, FileEntry?>,
+        card: CardRecord,
+    ): MaintenancePartition {
+        if (card.kind != CardKind.MAINTENANCE) {
+            return MaintenancePartition(
+                mainlineOverlay = overlay,
+                stagedTargets = emptyMap(),
+                editedTargetCodes = emptyList(),
+                targetBaseShas = emptyMap(),
+            )
+        }
+        val mainlineOverlay = linkedMapOf<String, FileEntry?>()
+        val stagedTargets = linkedMapOf<String, FileEntry>()
+        val editedCodes = mutableListOf<String>()
+        val baseShas = linkedMapOf<String, String>()
+        for ((path, entry) in overlay) {
+            if (path.startsWith("src/Targets/") && path.endsWith(".lean")) {
+                if (entry == null) {
+                    finishCall(HttpStatus.BadRequest.subStatus("不能删除已有任务卡的目标文件: $path"))
+                }
+                val tCode = path.removePrefix("src/Targets/").removeSuffix(".lean")
+                val tCard = cards.findByProjectAndCode(projectId, tCode)
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tCode' 不存在"))
+                if (tCard.status.isVoided() || tCard.targetCode == null) {
+                    finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tCode' 已作废或无锁定 targetCode"))
+                }
+                editedCodes.add(tCode)
+                baseShas[tCode] = FileUtils.sha256Hex(tCard.targetCode.toByteArray(Charsets.UTF_8))
+                if (tCard.status.isTerminalComplete() || path in headFiles) {
+                    mainlineOverlay[path] = entry
+                } else {
+                    stagedTargets[path] = entry
+                }
+            } else {
+                mainlineOverlay[path] = entry
+            }
+        }
+        return MaintenancePartition(
+            mainlineOverlay = mainlineOverlay,
+            stagedTargets = stagedTargets,
+            editedTargetCodes = editedCodes.distinct().sorted(),
+            targetBaseShas = baseShas,
+        )
+    }
+
+    private fun parseMaintenancePayload(raw: String?): PendingMaintenancePayload? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching { dataJson.decodeFromString<PendingMaintenancePayload>(raw) }.getOrNull()
+    }
 
     private fun buildLeanCandidateFiles(
         mainlineFiles: Map<String, FileEntry>,
@@ -127,14 +224,47 @@ class JobService(
             null
         }
         val includeScratch = targetScratchPath != null
-        val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = includeScratch, persistTargetBlob = true)
-        val preLeanFiles = buildDiagnosticLeanFiles(fullFiles, targetScratchPath)
-        if (kind == JobKind.LEAN && targetPath !in preLeanFiles) {
-            finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
+        val preHeadFiles = sourceStore.currentManifest(project.id)
+        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, preHeadFiles, card)
+        val validatedStubs = validateMaintenanceStubs(card, req.stubFiles, preHeadFiles, preOverlay.keys)
+
+        suspend fun buildCheckManifestAndPayload(
+            liveSess: SessionRecord,
+            liveCard: CardRecord,
+        ): Pair<MutableMap<String, FileEntry>, String?> {
+            val headFiles = sourceStore.currentManifest(liveSess.projectId)
+            val overlay = workspaceManager.sessionOverlayChanges(liveSess, LeanImportsGenerator.GENERATED_PATHS, headFiles, liveCard)
+            val stubs = validateMaintenanceStubs(liveCard, req.stubFiles, headFiles, overlay.keys)
+            if (kind == JobKind.CHECK && liveCard.kind == CardKind.MAINTENANCE) {
+                val part = partitionMaintenanceTargets(liveSess.projectId, headFiles, overlay, liveCard)
+                val leanFiles = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, liveCard).toMutableMap()
+                val payloadJson = if (part.stagedTargets.isNotEmpty() || stubs.isNotEmpty() || part.editedTargetCodes.isNotEmpty()) {
+                    dataJson.encodeToString(
+                        PendingMaintenancePayload(
+                            stagedTargets = part.stagedTargets,
+                            stagedStubs = stubs,
+                            editedTargetCodes = part.editedTargetCodes,
+                            targetBaseShas = part.targetBaseShas,
+                        )
+                    )
+                } else null
+                return leanFiles to payloadJson
+            }
+            val fullFiles = workspaceManager.effectiveSessionFiles(liveSess, liveCard, includeScratch = includeScratch, persistTargetBlob = true)
+            val leanFiles = buildDiagnosticLeanFiles(fullFiles, targetScratchPath)
+            if (kind == JobKind.LEAN && targetPath !in leanFiles) {
+                finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
+            }
+            if (kind == JobKind.CHECK) {
+                LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+            }
+            val payloadJson = if (stubs.isNotEmpty()) {
+                dataJson.encodeToString(PendingMaintenancePayload(stagedStubs = stubs))
+            } else null
+            return leanFiles to payloadJson
         }
-        if (kind == JobKind.CHECK) {
-            LeanImportsGenerator.regenerateImports(preLeanFiles, jobConfig.allowedAxioms, sourceStore)
-        }
+
+        val (preLeanFiles, prePayloadJson) = buildCheckManifestAndPayload(session, card)
 
         val jobId = JobId.random()
         val rec = SqlDatabase.tx {
@@ -148,10 +278,11 @@ class JobService(
             if (!sessionConfig.allowConcurrentJobsPerSession && jobs.hasActiveBySession(freshSess.id)) {
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
-            val leanFiles = if (lockedProject.headRevisionSeq == preHeadRevSeq) {
+            val freshCard = cards.findById(freshSess.cardId) ?: card
+            val (leanFiles, payloadJson) = if (lockedProject.headRevisionSeq == preHeadRevSeq && freshCard.kind != CardKind.MAINTENANCE && validatedStubs.isEmpty()) {
                 val liveFull = workspaceManager.effectiveSessionFiles(
                     freshSess,
-                    card,
+                    freshCard,
                     includeScratch = includeScratch,
                     persistTargetBlob = false,
                     computeTargetSha = true,
@@ -160,36 +291,9 @@ class JobService(
                 val ignoreGenerated = if (kind == JobKind.CHECK) LeanImportsGenerator.GENERATED_PATHS else emptySet()
                 val unchanged = liveLean.entries.filterNot { it.key in ignoreGenerated }.all { (k, v) -> preLeanFiles[k]?.sha256 == v.sha256 } &&
                     preLeanFiles.keys.filterNot { it in ignoreGenerated }.all { it in liveLean }
-                if (unchanged) preLeanFiles else {
-                    val rebuilt = liveLean.toMutableMap()
-                    val tPath = card.targetPath
-                    if (!tPath.isNullOrBlank() && card.targetCode != null) {
-                        rebuilt[tPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
-                    }
-                    if (kind == JobKind.LEAN && targetPath !in rebuilt) {
-                        finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
-                    }
-                    if (kind == JobKind.CHECK) {
-                        LeanImportsGenerator.regenerateImports(rebuilt, jobConfig.allowedAxioms, sourceStore)
-                    }
-                    rebuilt
-                }
+                if (unchanged) preLeanFiles to prePayloadJson else buildCheckManifestAndPayload(freshSess, freshCard)
             } else {
-                val freshCard = cards.findById(freshSess.cardId) ?: card
-                val freshFull = workspaceManager.effectiveSessionFiles(
-                    freshSess,
-                    freshCard,
-                    includeScratch = includeScratch,
-                    persistTargetBlob = true,
-                )
-                val rebuilt = buildDiagnosticLeanFiles(freshFull, targetScratchPath)
-                if (kind == JobKind.LEAN && targetPath !in rebuilt) {
-                    finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
-                }
-                if (kind == JobKind.CHECK) {
-                    LeanImportsGenerator.regenerateImports(rebuilt, jobConfig.allowedAxioms, sourceStore)
-                }
-                rebuilt
+                buildCheckManifestAndPayload(freshSess, freshCard)
             }
             jobs.create(
                 id = jobId,
@@ -197,6 +301,7 @@ class JobService(
                 kind = kind,
                 targetPaths = targetPath?.let(::listOf) ?: emptyList(),
                 manifestFiles = leanFiles,
+                payloadJson = payloadJson,
             )
         }
         jobLogStore.ensureLogFile(jobId)
@@ -218,13 +323,18 @@ class JobService(
         )
     }
 
-    private fun validateAndBuildAcceptanceCandidate(
+    private suspend fun validateAndBuildAcceptanceCandidate(
         project: ProjectRecord,
         card: CardRecord,
         headFiles: Map<String, FileEntry>,
         overlay: Map<String, FileEntry?>,
-    ): Pair<List<String>, Map<String, FileEntry>> {
-        val changed = overlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
+        rawStubs: Map<String, String>,
+    ): AcceptanceCandidate {
+        val changed = if (card.kind == CardKind.MAINTENANCE) {
+            overlay.keys.sorted()
+        } else {
+            overlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
+        }
         if (changed.isEmpty()) {
             finishCall(HttpStatus.BadRequest.subStatus("当前会话没有任何源码或文档变更"))
         }
@@ -242,7 +352,7 @@ class JobService(
                 finishCall(HttpStatus.BadRequest.subStatus("缺少必需交付物: $deliv"))
             }
         }
-        if (project.config.requireCardNotes) {
+        if (project.config.requireCardNotes && card.kind != CardKind.MAINTENANCE) {
             val notePath = "notes/${card.code}.tex"
             val noteEntry = effectiveFull[notePath]
                 ?: finishCall(HttpStatus.BadRequest.subStatus("项目启用了 require_card_notes，缺少数学笔记 $notePath"))
@@ -250,9 +360,15 @@ class JobService(
                 finishCall(HttpStatus.BadRequest.subStatus("数学笔记 $notePath 不能为空"))
             }
         }
-        val candidateFiles = buildLeanCandidateFiles(headFiles, overlay, card)
+        val part = partitionMaintenanceTargets(project.id, headFiles, overlay, card)
+        val stubs = validateMaintenanceStubs(card, rawStubs, headFiles, overlay.keys)
+        val candidateFiles = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, card)
+        val filesToScan = LinkedHashMap<String, FileEntry>(candidateFiles.size + part.stagedTargets.size).apply {
+            putAll(candidateFiles)
+            putAll(part.stagedTargets)
+        }
         val scan = SourceChecks.scanManifest(
-            files = candidateFiles,
+            files = filesToScan,
             sourceStore = sourceStore,
             forbiddenTokens = jobConfig.forbiddenTokens,
             exemptPaths = emptySet(),
@@ -265,7 +381,17 @@ class JobService(
                 mapOf("errors" to scan.violations.map { "${it.path}:${it.line}: ${it.token}" })
             )
         }
-        return changed to candidateFiles
+        val payload = if (card.kind == CardKind.MAINTENANCE &&
+            (part.stagedTargets.isNotEmpty() || stubs.isNotEmpty() || part.editedTargetCodes.isNotEmpty())
+        ) {
+            PendingMaintenancePayload(
+                stagedTargets = part.stagedTargets,
+                stagedStubs = stubs,
+                editedTargetCodes = part.editedTargetCodes,
+                targetBaseShas = part.targetBaseShas,
+            )
+        } else null
+        return AcceptanceCandidate(changed = changed, candidateFiles = candidateFiles, payload = payload)
     }
 
     suspend fun submitAcceptance(
@@ -288,8 +414,8 @@ class JobService(
             finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
         }
         val preHeadFiles = sourceStore.currentManifest(preProject.id)
-        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, preHeadFiles)
-        val (preChanged, preCandidateFiles) = validateAndBuildAcceptanceCandidate(preProject, preCard, preHeadFiles, preOverlay)
+        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, preHeadFiles, preCard)
+        val preCandidate = validateAndBuildAcceptanceCandidate(preProject, preCard, preHeadFiles, preOverlay, req.stubFiles)
 
         val jobId = JobId.random()
 
@@ -317,17 +443,28 @@ class JobService(
             }
 
             val headFiles = sourceStore.currentManifest(project.id)
-            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS, headFiles)
+            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
             val fastPathValid = project.headRevisionSeq == preProject.headRevisionSeq &&
                 overlay == preOverlay &&
                 card.targetCode == preCard.targetCode &&
                 card.ownedPaths == preCard.ownedPaths &&
+                card.kind != CardKind.MAINTENANCE &&
                 project.config.requireCardNotes == preProject.config.requireCardNotes
-            val (changed, candidateFiles) = if (fastPathValid) {
-                preChanged to preCandidateFiles
+            val cand = if (fastPathValid) {
+                preCandidate
             } else {
                 // Re-run full validation against the actually committed snapshot to close any TOCTOU window.
-                validateAndBuildAcceptanceCandidate(project, card, headFiles, overlay)
+                validateAndBuildAcceptanceCandidate(project, card, headFiles, overlay, req.stubFiles)
+            }
+
+            if (card.kind == CardKind.MAINTENANCE && cand.payload != null && cand.payload.editedTargetCodes.isNotEmpty()) {
+                val activeSessList = sessions.listActiveByProject(project.id)
+                for (tc in cand.payload.editedTargetCodes) {
+                    val tCard = projectCards[tc]
+                    if (tCard != null && (tCard.status == CardStatus.ACTIVE || activeSessList.any { it.cardId == tCard.id })) {
+                        finishCall(HttpStatus.DependencyOrPathConflict.subStatus("目标卡片 $tc 当前正处于活跃会话中，无法提交目标修复验收"))
+                    }
+                }
             }
 
             sessions.updateState(freshSess.id, SessionState.REVIEW, failureReason = null)
@@ -337,12 +474,13 @@ class JobService(
                 kind = JobKind.ACCEPTANCE,
                 targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
                 targetMainlineRevisionSeq = project.headRevisionSeq,
-                manifestFiles = candidateFiles,
+                manifestFiles = cand.candidateFiles,
+                payloadJson = cand.payload?.let { dataJson.encodeToString(it) },
                 reviewText = req.review,
                 rebaseAttempt = 0,
             )
             projects.bumpStateVersion(project.id)
-            Triple(project, rec, changed)
+            Triple(project, rec, cand.changed)
         }
 
         jobLogStore.ensureLogFile(jobId)
@@ -533,16 +671,44 @@ class JobService(
             val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: 0L
             val headFiles = sourceStore.currentManifest(freshJob.projectId)
             val card = cards.findById(freshJob.cardId)!!
+            val maintPayload = if (card.kind == CardKind.MAINTENANCE) parseMaintenancePayload(freshJob.payloadJson) else null
             val currentTargetPath = card.targetPath
             val targetCodeChanged = if (!currentTargetPath.isNullOrBlank() && card.targetCode != null) {
                 val currentSha = FileUtils.sha256Hex(card.targetCode.toByteArray(Charsets.UTF_8))
                 freshJob.manifestFiles[currentTargetPath]?.sha256 != currentSha
             } else false
 
-            // Rebase if Lean mainline advanced OR if admin edited this card's targetCode while acceptance was running.
-            if (lockedProject.headLeanRevisionSeq > targetRevSeq || targetCodeChanged) {
+            if (card.kind == CardKind.MAINTENANCE && maintPayload != null && maintPayload.editedTargetCodes.isNotEmpty()) {
+                val activeSessList = sessions.listActiveByProject(freshJob.projectId)
+                for (tc in maintPayload.editedTargetCodes) {
+                    val tCard = cards.findByProjectAndCode(freshJob.projectId, tc)
+                    if (tCard == null || tCard.status.isVoided()) {
+                        val goneReason = "目标卡片 $tc 在验收期间被删除或作废，请重新检查并提交 finish"
+                        jobs.markFinished(freshJob.id, JobState.FAILED, result.exitCode, goneReason, durationMs = result.durationMs, logExcerpt = excerpt)
+                        revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, goneReason, lockedSession = freshSession)
+                        return@tx (true to freshJob.projectId)
+                    }
+                    if (tCard.status == CardStatus.ACTIVE || activeSessList.any { it.cardId == tCard.id }) {
+                        val busyReason = "目标卡片 $tc 当前正在活跃会话中，无法写入修复后的 targetCode"
+                        jobs.markFinished(freshJob.id, JobState.FAILED, result.exitCode, busyReason, durationMs = result.durationMs, logExcerpt = excerpt)
+                        revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, busyReason, lockedSession = freshSession)
+                        return@tx (true to freshJob.projectId)
+                    }
+                }
+            }
+
+            val editedTargetBaseChanged = if (card.kind == CardKind.MAINTENANCE && maintPayload != null) {
+                maintPayload.targetBaseShas.any { (tc, expectedBaseSha) ->
+                    val tCard = cards.findByProjectAndCode(freshJob.projectId, tc)
+                    val curSha = tCard?.targetCode?.let { FileUtils.sha256Hex(it.toByteArray(Charsets.UTF_8)) }
+                    curSha != expectedBaseSha
+                }
+            } else false
+
+            // Rebase if Lean mainline advanced OR if targetCode changed while acceptance was running.
+            if (lockedProject.headLeanRevisionSeq > targetRevSeq || targetCodeChanged || editedTargetBaseChanged) {
                 if (freshJob.rebaseAttempt >= jobConfig.maxRebaseAttempts) {
-                    val rebaseReason = if (targetCodeChanged) {
+                    val rebaseReason = if (targetCodeChanged || editedTargetBaseChanged) {
                         "验收期间卡片 targetCode 发生变更且超过最大自动重验次数，请重新提交 finish"
                     } else {
                         "验收期间主线 Lean 代码多次推进，超过最大自动重验次数，请重新提交 finish"
@@ -558,22 +724,44 @@ class JobService(
                     revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebaseReason, lockedSession = freshSession)
                     return@tx (true to freshJob.projectId)
                 }
-                val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles)
-                val nextCandidate = buildLeanCandidateFiles(headFiles, overlay, card)
+                val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
+                val part = partitionMaintenanceTargets(freshJob.projectId, headFiles, overlay, card)
+                val preservedStubs = maintPayload?.stagedStubs.orEmpty().filterKeys { it !in headFiles && it !in overlay.keys }
+                val nextPayload = if (card.kind == CardKind.MAINTENANCE &&
+                    (part.stagedTargets.isNotEmpty() || preservedStubs.isNotEmpty() || part.editedTargetCodes.isNotEmpty())
+                ) {
+                    dataJson.encodeToString(
+                        PendingMaintenancePayload(
+                            stagedTargets = part.stagedTargets,
+                            stagedStubs = preservedStubs,
+                            editedTargetCodes = part.editedTargetCodes,
+                            targetBaseShas = part.targetBaseShas,
+                        )
+                    )
+                } else null
+                val nextCandidate = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, card)
                 jobs.requeueForRebase(
                     id = freshJob.id,
                     newTargetMainlineSeq = lockedProject.headRevisionSeq,
                     newManifestFiles = nextCandidate,
+                    newPayloadJson = nextPayload,
+                    updatePayload = card.kind == CardKind.MAINTENANCE,
                 )
-                logger.info("Acceptance job ${freshJob.id.value} rebased onto Lean mainline #${lockedProject.headRevisionSeq} (targetChanged=$targetCodeChanged, attempt ${freshJob.rebaseAttempt + 1})")
+                logger.info("Acceptance job ${freshJob.id.value} rebased onto Lean mainline #${lockedProject.headRevisionSeq} (targetChanged=$targetCodeChanged, editedTargetBaseChanged=$editedTargetBaseChanged, attempt ${freshJob.rebaseAttempt + 1})")
                 return@tx (true to null)
             }
 
-            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles)
-            // Defense-in-depth soundness check: every Lean build file in the overlay MUST match the worker-verified manifest.
+            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
+            val part = partitionMaintenanceTargets(freshJob.projectId, headFiles, overlay, card)
+            val stagedMap = maintPayload?.stagedTargets.orEmpty()
+            // Defense-in-depth soundness check: every Lean build file in the overlay MUST match the worker-verified manifest or stagedTargets.
             val unverifiedLeanChange = overlay.entries.any { (path, entry) ->
                 if (!SourceStore.isLeanBuildPath(path)) return@any false
-                if (entry == null) path in freshJob.manifestFiles else freshJob.manifestFiles[path]?.sha256 != entry.sha256
+                if (path in part.stagedTargets) {
+                    entry == null || stagedMap[path]?.sha256 != entry.sha256
+                } else {
+                    if (entry == null) path in freshJob.manifestFiles else freshJob.manifestFiles[path]?.sha256 != entry.sha256
+                }
             }
             if (unverifiedLeanChange) {
                 val mismatchReason = "会话 Lean 源码与已验收作业清单不一致，拒绝合并；请重新提交 finish"
@@ -589,15 +777,44 @@ class JobService(
                 return@tx (true to freshJob.projectId)
             }
 
-            val rev = sourceStore.publishNewRevision(
-                projectId = freshJob.projectId,
-                expectedLeanRevisionSeq = lockedProject.headLeanRevisionSeq,
-                overlayChanges = overlay,
-                card = card,
-                lockedProject = lockedProject,
-                currentFiles = headFiles,
-                preWrittenTargetEntry = currentTargetPath?.let { freshJob.manifestFiles[it] },
-            )
+            val publishedSeq = if (part.mainlineOverlay.isNotEmpty() || (!currentTargetPath.isNullOrBlank() && card.targetCode != null)) {
+                sourceStore.publishNewRevision(
+                    projectId = freshJob.projectId,
+                    expectedLeanRevisionSeq = lockedProject.headLeanRevisionSeq,
+                    overlayChanges = part.mainlineOverlay,
+                    card = card,
+                    lockedProject = lockedProject,
+                    currentFiles = headFiles,
+                    preWrittenTargetEntry = currentTargetPath?.let { freshJob.manifestFiles[it] },
+                ).seq
+            } else {
+                projects.bumpStateVersion(freshJob.projectId)
+                lockedProject.headRevisionSeq
+            }
+
+            if (card.kind == CardKind.MAINTENANCE && part.editedTargetCodes.isNotEmpty()) {
+                val allProjectCardsByCode = cards.listByProject(freshJob.projectId).associateBy { it.code }
+                for (tc in part.editedTargetCodes) {
+                    val tPath = "src/Targets/$tc.lean"
+                    val entry = overlay[tPath] ?: continue
+                    val tCard = cards.findByProjectAndCode(freshJob.projectId, tc) ?: continue
+                    val newTargetText = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+                    cards.updateTargetCode(tCard.id, newTargetText)
+                    val noteMsg = "目标文件 $tPath 已由维护卡 ${card.code} 修复更新" +
+                        (freshJob.reviewText?.trim()?.take(240)?.takeIf { it.isNotEmpty() }?.let { "：$it" } ?: "")
+                    cardFeedbacks.create(tCard.id, freshJob.userId, FeedbackKind.HUMAN_NOTE, "TARGET_REPAIRED", noteMsg)
+                    if (tCard.status == CardStatus.NEEDS_HUMAN_REVIEW) {
+                        cardFeedbacks.markResolvedForCard(tCard.id)
+                        val depsDone = tCard.dependsOn.all { dep ->
+                            allProjectCardsByCode[CardId(dep).cardCode()]?.status?.isTerminalComplete() == true
+                        }
+                        cards.updateStatus(
+                            id = tCard.id,
+                            status = if (depsDone) CardStatus.READY else CardStatus.BLOCKED,
+                        )
+                    }
+                }
+            }
 
             val now = Clock.System.now()
             val completionDurationMs = (now - freshSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
@@ -626,7 +843,7 @@ class JobService(
                 state = JobState.PASSED,
                 exitCode = 0,
                 failureReason = null,
-                publishedRevisionSeq = rev.seq,
+                publishedRevisionSeq = publishedSeq,
                 buildSeedUsed = result.buildSeedUsed,
                 durationMs = result.durationMs,
                 prepareMs = result.prepareMs,
@@ -634,7 +851,7 @@ class JobService(
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
             )
-            logger.info("Integrated card ${card.code} (project=${freshJob.projectId}, session=${freshJob.sessionId}, rev=#${rev.seq}, decls=${result.auditedDeclarations})")
+            logger.info("Integrated card ${card.code} (project=${freshJob.projectId}, session=${freshJob.sessionId}, rev=#$publishedSeq, decls=${result.auditedDeclarations})")
             true to freshJob.projectId
         }
         if (!handled) return

@@ -284,6 +284,16 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         } > 0
     }
 
+    suspend fun updateTargetCode(
+        id: CardId,
+        targetCode: String,
+    ): Boolean = query {
+        update({ table.id eq id }) {
+            it[table.targetCode] = targetCode
+            it[table.updatedAt] = Clock.System.now()
+        } > 0
+    }
+
     suspend fun refreshBlockedToReady(projectId: ProjectId): Int = query {
         data class LightCard(val id: CardId, val code: String, val status: CardStatus, val dependsOn: List<String>)
         val all = select(table.id, table.code, table.status, table.dependsOn)

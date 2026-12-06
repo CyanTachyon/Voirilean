@@ -22,7 +22,8 @@ enum class CardKind {
     GENESIS,
     TERMINAL,
     SPEC,
-    PROOF;
+    PROOF,
+    MAINTENANCE;
 }
 
 @Serializable
@@ -67,12 +68,13 @@ data class CardRecord(
         get() = when (kind) {
             CardKind.GENESIS, CardKind.TERMINAL -> "ROOT"
             CardKind.SPEC -> "S"
+            CardKind.MAINTENANCE -> "M"
             CardKind.PROOF -> code.firstOrNull()?.uppercaseChar()?.toString() ?: "G"
         }
     val targetPath: String?
         get() = if (hasTargetCode) "src/Targets/$code.lean" else null
     val deliverables: List<String>
-        get() = dev.voirilyn.voirilean.jobs.CardGraphValidator.ownedCodePaths(ownedPaths)
+        get() = if (kind == CardKind.MAINTENANCE) emptyList() else dev.voirilyn.voirilean.jobs.CardGraphValidator.ownedCodePaths(ownedPaths)
     val notesPaths: List<String>
         get() = if (kind == CardKind.GENESIS) emptyList() else listOf("notes/$code.tex")
 }
@@ -303,4 +305,12 @@ data class PendingTerminalPayload(
     val specPaths: List<String> = emptyList(),
     val stubPaths: List<String> = emptyList(),
     val review: String,
+)
+
+@Serializable
+data class PendingMaintenancePayload(
+    val stagedTargets: Map<String, FileEntry> = emptyMap(),
+    val stagedStubs: Map<String, FileEntry> = emptyMap(),
+    val editedTargetCodes: List<String> = emptyList(),
+    val targetBaseShas: Map<String, String> = emptyMap(),
 )

@@ -199,8 +199,8 @@ class CardService(
             if (req.code == "GENESIS" || req.code == "TERMINAL") {
                 finishCall(HttpStatus.BadRequest.subStatus("无效或保留卡片代号: ${req.code}"))
             }
-            if (req.kind == CardKind.GENESIS || req.kind == CardKind.TERMINAL || req.kind == CardKind.SPEC) {
-                finishCall(HttpStatus.BadRequest.subStatus("GENESIS / TERMINAL / SPEC 卡片不允许通过此接口创建，请使用 split 或 submit_terminal"))
+            if (req.kind == CardKind.GENESIS || req.kind == CardKind.TERMINAL || req.kind == CardKind.SPEC || req.kind == CardKind.MAINTENANCE) {
+                finishCall(HttpStatus.BadRequest.subStatus("GENESIS / TERMINAL / SPEC / MAINTENANCE 卡片不允许通过此接口创建，请使用 split、submit_terminal 或管理员建卡"))
             }
             if (req.targetCode.isNullOrBlank()) {
                 finishCall(HttpStatus.BadRequest.subStatus("自主建卡必须提供非空 Lean targetCode"))
@@ -234,6 +234,18 @@ class CardService(
             }
 
             val allByCode = allCardsList.associateBy { it.code }
+            if (req.kind == CardKind.MAINTENANCE) {
+                for (tc in CardGraphValidator.ownedTargetCodes(cleanOwned)) {
+                    val targetCard = allByCode[tc]
+                        ?: finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tc' 不存在"))
+                    if (targetCard.status.isVoided()) {
+                        finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tc' 已作废 (${targetCard.status})"))
+                    }
+                    if (!targetCard.hasTargetCode) {
+                        finishCall(HttpStatus.BadRequest.subStatus("目标卡片 '$tc' 没有锁定 targetCode，无法编辑 src/Targets/$tc.lean"))
+                    }
+                }
+            }
             val normDeps = req.dependsOn.map { CardId(it.trim()).cardCode() }.distinct()
             val unknownDeps = normDeps.filter { it !in allByCode || allByCode[it]!!.status.isVoided() }
             if (unknownDeps.isNotEmpty()) {

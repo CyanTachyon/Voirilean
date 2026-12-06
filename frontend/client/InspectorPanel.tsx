@@ -158,7 +158,13 @@ function NodeDetails({
   return (
     <div className="detail-body">
       <div className="detail-kicker">
-        {node.cardKind === "GENESIS" ? "GENESIS 初始元卡片" : node.cardKind === "TERMINAL" ? "TERMINAL 终极目标卡片" : "形式化任务"}
+        {node.cardKind === "GENESIS"
+          ? "GENESIS 初始元卡片"
+          : node.cardKind === "TERMINAL"
+            ? "TERMINAL 终极目标卡片"
+            : node.cardKind === "MAINTENANCE"
+              ? "MAINTENANCE 维护/修复卡"
+              : "形式化任务"}
         {" "}<span>{node.id}</span>
       </div>
       <h2>{node.title}</h2>

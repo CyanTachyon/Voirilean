@@ -46,7 +46,7 @@
 - `OVERVIEW.md`（只读）：项目总纲与全局数学计划；
 - `docs/`（只读）：论文与参考文献（支持文本 `vl.sh doc` 与二进制下载 `vl.sh download`）；
 - `src/Specs/`（契约锁定）：公共数学结构体与公设定义（`submit-terminal` / `split` 的 `specFiles` 写入，或由 `GENESIS`/`SPEC` 拆出的 `SPEC` 定义卡在独占且精确到 `.lean` 文件的 `src/Specs/*.lean` 内实现并经正式验收后锁定，`src/Specs/` 不支持目录通配）；
-- `src/Targets/<Code>.lean`（**只读锁定**）：每张卡的正式验收目标签名，任何证明会话禁止修改（写即 `403`，验收核对 SHA-256）；
+- `src/Targets/<Code>.lean`（**只读锁定**）：每张卡的正式验收目标签名，普通证明会话禁止修改（写即 `403`，验收核对 SHA-256）；**唯一例外**是管理员显式创建的 `MAINTENANCE`（维护/修复卡），仅允许修改其 `ownedPaths` 中明确授权的既有 `src/Targets/<OtherCode>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`（若修复尚未完成卡片的 target 且其 `Impl` 尚未入主线，可在 `check`/`finish` 传 `--stubs-file <stubs.json>` 做临时 Lean 类型预检，桩绝不入主线，target 本身仍严禁 `sorry`/`axiom`）。
 - `src/Impl/<语义化路径>`（可写所有区）：人类可读的数学实现模块；`ownedPaths` 支持**单个 `.lean` 文件、多个 `.lean` 文件，或 `src/Impl/<目录>` 目录前缀**（目录前缀下可自由新建多个 `.lean` 子模块；并发无依赖兄弟卡路径/目录不可重叠）；
 - `notes/<Code>.tex`（可写所有区，由服务端自动附带进 `ownedPaths`）：每张卡的独立 LaTeX 数学笔记（`requireCardNotes=true` 时提交验收要求非空）；
 - `scratch/`（仅会话内草稿）：可自由读写实验，支持 `vl.sh check --kind LEAN --path scratch/<File>.lean --wait` 单文件诊断（仍执行 `sorry` 等禁用词检查），**绝不进入主线**；

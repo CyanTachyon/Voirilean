@@ -341,8 +341,20 @@ def cmd_submit_terminal(args):
     submit_and_wait(args, "/submit_terminal", json.loads(Path(args.file).read_text(encoding="utf-8")), job_key="typecheckJobId")
 
 
+def load_stubs_file(stubs_file):
+    if not stubs_file:
+        return None
+    raw = json.loads(Path(stubs_file).read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and isinstance(raw.get("stubFiles"), dict) and len(raw) == 1:
+        raw = raw["stubFiles"]
+    if not isinstance(raw, dict):
+        raise RuntimeError("--stubs-file must contain a JSON object mapping 'src/Impl/*.lean' -> source text")
+    return {str(k): str(v) for k, v in raw.items()}
+
+
 def cmd_check(args):
-    resp = submit_and_wait(args, "/check", compact({"kind": args.kind, "path": args.path}),
+    stubs = load_stubs_file(getattr(args, "stubs_file", None))
+    resp = submit_and_wait(args, "/check", compact({"kind": args.kind, "path": args.path, "stubFiles": stubs}),
                            default_timeout=600, max_timeout=1800, clear_on_pass=False)
     data = resp.get("data") or {}
     if data.get("jobId") is None and data.get("state") != "PASSED":
@@ -351,7 +363,8 @@ def cmd_check(args):
 
 def cmd_finish(args):
     review = read_text_arg(args.review_file, args.review, err_msg="Provide --review-file <path> or --review <text>")
-    submit_and_wait(args, "/finish", {"review": review})
+    stubs = load_stubs_file(getattr(args, "stubs_file", None))
+    submit_and_wait(args, "/finish", compact({"review": review, "stubFiles": stubs}))
 
 
 def cmd_ls(args):
@@ -490,11 +503,13 @@ def build_parser():
     p = sub.add_parser("check", parents=[session_p, wait_p], help="Run diagnostic check")
     p.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
     p.add_argument("--path")
+    p.add_argument("--stubs-file", help="Optional JSON map of temporary src/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("finish", parents=[session_p, wait_p], help="Submit central acceptance")
     p.add_argument("--review-file")
     p.add_argument("--review")
+    p.add_argument("--stubs-file", help="Optional JSON map of temporary src/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_finish)
 
     p = sub.add_parser("ls", parents=[session_p], help="List workspace files")

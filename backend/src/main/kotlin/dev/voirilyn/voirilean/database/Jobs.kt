@@ -360,6 +360,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         id: JobId,
         newTargetMainlineSeq: Long,
         newManifestFiles: Map<String, FileEntry>,
+        newPayloadJson: String? = null,
+        updatePayload: Boolean = false,
     ): Boolean = query {
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = JobState.QUEUED
@@ -368,6 +370,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.slotIndex] = null
             it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
             it[table.manifestJson] = newManifestFiles
+            if (updatePayload) {
+                it[table.payloadJson] = newPayloadJson
+            }
             it[table.attempt] = table.attempt + 1
             it[table.rebaseAttempt] = table.rebaseAttempt + 1
             it[table.logExcerpt] = ""
@@ -425,6 +430,21 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
                 rs.getString("sha")?.let { out.add(it) }
+            }
+        }
+        val payloadSql = """
+            SELECT payload_json
+            FROM jobs
+            WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')
+              AND payload_json IS NOT NULL
+        """.trimIndent()
+        exec(payloadSql, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                val raw = rs.getString("payload_json") ?: continue
+                runCatching { dataJson.decodeFromString<PendingMaintenancePayload>(raw) }.getOrNull()?.let { payload ->
+                    payload.stagedTargets.values.forEach { out.add(it.sha256) }
+                    payload.stagedStubs.values.forEach { out.add(it.sha256) }
+                }
             }
         }
         out

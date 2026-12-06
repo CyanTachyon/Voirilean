@@ -184,7 +184,7 @@ class SessionLifecycleService(
         val card = cards.findById(sess.cardId)
         val owner = users.findById(sess.userId)
         val changed = if (sess.state.isActive()) {
-            workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet())
+            workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet(), card)
         } else emptyList()
         val remaining = if (sess.state.isActive()) (effectiveExpiresAt - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
         val feedbacks = if (card != null) loadFeedbackViews(card.id) else emptyList()

@@ -507,12 +507,12 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID（由 `ux_cards_project_code` 最左前缀索引覆盖） |
 | `code` | `VARCHAR(64)` | `NOT NULL` | 项目内卡片代号（`GENESIS`、`TERMINAL`、`C01` 等），唯一索引 `(project_id, code)` |
 | `title` | `VARCHAR(256)` | `NOT NULL` | 任务标题 |
-| `kind` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PROOF'` | `GENESIS` / `TERMINAL` / `SPEC` / `PROOF`（前端/筛选分组由 `(kind, code)` 动态派生） |
+| `kind` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PROOF'` | `GENESIS` / `TERMINAL` / `SPEC` / `PROOF` / `MAINTENANCE`（维护/修复卡，仅管理员可建；前端/筛选分组由 `(kind, code)` 动态派生，`MAINTENANCE` 归入 `M` 组） |
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'READY'` | `PENDING_APPROVAL` / `READY` / `BLOCKED` / `ACTIVE` / `COMPLETED` / `NEEDS_HUMAN_REVIEW` / `ROLLED_BACK` |
 | `priority` | `INTEGER` | `NOT NULL DEFAULT 0` | 优先级（越大越优先） |
 | `description` | `TEXT` | `NOT NULL DEFAULT ''` | 唯一权威目标、范围与任务卡描述正文 |
 | `depends_on` | `JSONB` | `NOT NULL DEFAULT '[]'` | 前置依赖卡片代号列表 `List<String>` |
-| `owned_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 允许修改的源码/笔记相对路径列表（`src/Impl/...`、`src/Specs/...`、`notes/<Code>.tex`） |
+| `owned_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 允许修改的源码/笔记相对路径列表（普通卡 `src/Impl/...`、`SPEC` 卡含独占 `src/Specs/*.lean`、`MAINTENANCE` 卡可由管理员自由指定已有卡 `src/Targets/<Code>.lean`、`src/Specs/...`、`src/Impl/...`、`OVERVIEW.md`；均自动附带 `notes/<Code>.tex`） |
 | `target_code` | `TEXT` | `NULL` | 锁定目标 Lean 源码文本（权威数据源，验收与虚拟工作区直接从 DB 注入；`targetPath` 派生为 `src/Targets/<Code>.lean`，`notesPaths` 动态派生自 `kind`/`code`） |
 | `split_depth` | `INTEGER` | `NOT NULL DEFAULT 0` | 拆卡层级深度（由 `card.splitDepth <= project.maxSplitDepth` 约束） |
 | `created_by_split_id` | `UUID` | `NULL` | 若由拆卡产生，记录对应的 `card_splits.id`（拆卡回滚直接据此派生子卡集） |
@@ -1001,20 +1001,21 @@ stateDiagram-v2
   "path": "src/Impl/FeatureA.lean"
 }
 ```
-  - `kind`：可选，默认当提供 `path` 时为 `LEAN`，不提供 `path` 时为 `CHECK`；可选值：
+  - `kind`：可选，默认当提供 `path` 时为 `LEAN`，不提供 `path` 时为 `CHECK`；`MAINTENANCE` 卡还可附带可选 `stubFiles: Map<String, String>`（仅允许尚不存在于主线和当前会话改动的 `src/Impl/*.lean` 临时编译桩，用于未完成目标卡 `src/Targets/<Code>.lean` 的类型预检，绝不入主线）；可选值：
     - `SOURCE`：**纯进程内同步执行**（零磁盘写、直接读取内存 `targetCode` 与内容库执行词法禁用词扫描），直接返回 HTTP **`200`**，`jobId = null`、`state = "PASSED" | "FAILED"`、`logExcerpt` 含详情（不写 `jobs` 表、不写日志文件、不进入派发队列）；
     - `LEAN`：单文件及导入闭包编译，仅打包 Lean 编译集清单落库 `jobs`（跳过 `regenerateImports`，返回 HTTP `202` 与 `jobId`）；当 `path` 位于 `scratch/*.lean` 时，仅附带该目标草稿文件参与本次单文件编译（仍严格执行 `SourceChecks`，不豁免 `sorry`，且不进入 `CHECK`/`ACCEPTANCE`/构建种子元数据/主线）；
-    - `CHECK`：完整构建 + 公理审计诊断（不发布主线），重建 `src/Main.lean` 与 `test/Test/AxiomAudit.lean` 后打包 Lean 编译集清单落库 `jobs`（返回 HTTP `202` 与 `jobId`）。
+    - `CHECK`：完整构建 + 公理审计诊断（不发布主线），重建 `src/Main.lean` 与 `test/Test/AxiomAudit.lean` 后打包 Lean 编译集清单落库 `jobs`（返回 HTTP `202` 与 `jobId`）；对 `MAINTENANCE` 卡编辑未完成卡 `src/Targets/<X>.lean` 时采用两阶段验证（先在无桩主线上完成完整构建与公理审计，再叠加临时 `stubFiles` 对未完成目标执行 `lake env lean` 类型检查）。
 - **Response (`200` for `SOURCE` / `202` for `LEAN`/`CHECK`)**：异步诊断在 PG 行锁事务内检查并发作业限制并在提交后初始化日志文件；若当前无匹配该项目 `runtimeEnvHash` 的在线诊断节点，依然安全落库 `QUEUED` 返回 `202`，并在 `CheckResponse.warning` 返回明确的排队告警提示。
 
 #### 7) `POST /work/session/{id}/finish` — 发起中央正式验收
 - **认证**：`X-User-UUID`（须为会话持有者；禁止对 `GENESIS` 卡调用）
+- **Request Body**：`{ "review": "...", "stubFiles": { ... } }`（`stubFiles` 仅 `MAINTENANCE` 维护卡可选提供，用于未完成目标卡 `src/Targets/<Code>.lean` 的第二阶段 Lean 类型预检，绝不入主线）。
 - **前置校验**：
-  - 全部 `changedFiles` 必须位于 `card.ownedPaths` 内且不能修改 `src/Targets/**`、`src/Specs/**`（`SPEC` 卡除外）或 `protectedPaths`；
-  - 若项目启用 `requireCardNotes`（默认 `true`），检查虚拟工作区内 `notes/<Code>.tex` 存在且非空；
-  - 虚拟工作区中的 `src/Targets/<Code>.lean` 直接源于 DB `cards.target_code` 权威注入且禁止写入/删除，且发布前二次核对 `card.targetCode` SHA-256 与送验清单一致（若验收期间管理员修改目标则自动 rebase）；
-  - `SourceChecks` 词法检查通过（禁含 `sorry`/`admit`/`axiom`/`native_decide`/`implemented_by`/`unsafe`）。
-- **Response (`202`)**：将当前 `session_files` 叠加至最新主线清单，重生成 `src/Main.lean` 与 `test/Test/AxiomAudit.lean`，筛选出 **Lean-only 编译集清单** 落库 `jobs`（`kind = ACCEPTANCE`，记录 `targetMainlineRevisionSeq`，返回 `jobId`）并派发至满足 `allowAcceptance == true && runtimeEnvHash in readyEnvs` 的算力节点（无在线匹配验收节点时 `FinishResponse.warning` 明确提示）；当 `kind == TERMINAL` 的卡片通过正式验收并发布时，自动将所属项目置为 `COMPLETED`。
+  - 全部 `changedFiles` 必须位于 `card.ownedPaths` 内且不能修改 `protectedPaths`；非 `MAINTENANCE` 卡不能修改 `src/Targets/**`、`src/Specs/**`（`SPEC` 卡除外）或 `OVERVIEW.md`；
+  - 若项目启用 `requireCardNotes`（默认 `true`），检查虚拟工作区内 `notes/<Code>.tex` 存在且非空（`MAINTENANCE` 维护卡不强制要求笔记）；
+  - 虚拟工作区中的 `src/Targets/<Code>.lean` 直接源于 DB `cards.target_code` 权威注入且禁止写入/删除，且发布前二次核对 `card.targetCode` SHA-256 与送验清单一致（若验收期间目标变更则自动 rebase）；
+  - `SourceChecks` 词法检查通过（所有主线文件与 `MAINTENANCE` 卡编辑的 `src/Targets/<X>.lean` 均严禁 `sorry`/`admit`/`axiom`/`native_decide`/`implemented_by`/`unsafe`）。
+- **Response (`202`)**：将当前 `session_files` 叠加至最新主线清单，重生成 `src/Main.lean` 与 `test/Test/AxiomAudit.lean`，筛选出 **Lean-only 编译集清单** 落库 `jobs`（`kind = ACCEPTANCE`，记录 `targetMainlineRevisionSeq`，返回 `jobId`）并派发至满足 `allowAcceptance == true && runtimeEnvHash in readyEnvs` 的算力节点（无在线匹配验收节点时 `FinishResponse.warning` 明确提示）；当 `kind == TERMINAL` 的卡片通过正式验收并发布时，自动将所属项目置为 `COMPLETED`。当 `kind == MAINTENANCE` 卡片通过两阶段正式验收（第一阶段干净主线全量构建 + 公理审计 + 保存暖种子；第二阶段叠加临时 `stubFiles` 编译未完成 `stagedTargets`）时，在单 PG 事务内：主线改动与已完成目标卡的 `src/Targets/<X>.lean` 原子发布至 `project_manifests`，所有被编辑的 `src/Targets/<X>.lean` 同步写回对应卡片 `X` 的 `cards.target_code` 并记入 `TARGET_REPAIRED` 反馈（若 `X` 原处于 `NEEDS_HUMAN_REVIEW`，自动清理未解决 `INVALID_STATEMENT` 反馈并恢复为 `READY`/`BLOCKED`；未完成目标与临时桩绝不泄露入主线）。
 
 #### 8) `POST /work/session/{id}/list_files` — 列出虚拟工作区指定目录文件
 - **认证**：`X-User-UUID`（须为会话持有者）
@@ -1326,7 +1327,7 @@ stateDiagram-v2
 2. **实时主线虚拟叠加工作区与写入边界（`WorkspaceManager` + `session_files`）**：
    - 创建会话时在 PG 事务（`Projects.lockGlobalClaim` + `Projects.lockForUpdate`）内完成唯一认领与路径互斥校验，**零全量文件拷贝、无需 `base_revision_id` 或 `/refresh`**。
    - 读写/列目录/替换/删除全部直接基于「实时最新主线 `manifest_json` + `session_files` 叠加层 + 权威 `cards.target_code`」合成；写入或替换内容与实时主线一致时直接删行，删除仅存在于叠加层的文件时直接删行，否则落盘不可变对象库 `dataDir/source-store/objects/<ab>/<sha256>` 并 upsert `session_files`；`SessionLifecycleService` 在完成/放弃/超时/回滚时只需删除对应 `session_files` 行，彻底消除磁盘空间泄露与符号链接逃逸风险。
-   - **工作区写入边界与安全防护**：写/改/删强制校验路径命中 `card.ownedPaths` 或 `scratch/`（`src/Impl/` 与 `src/Specs/` 仅允许合法 `.lean` 模块路径，禁止控制字符、空白、引号及 `«`/`»`），严禁修改 `protectedPaths` 及锁定目录 `src/Targets/`；`src/Specs/` 仅允许 `kind == CardKind.SPEC` 的卡片修改其独占声明的 `src/Specs/*.lean` 文件，其余卡片写入 `src/Specs/` 一律返回 `403`。`SourceChecks` 禁用词覆盖 `sorry`/`sorryAx`/`admit`/`axiom`/`native_decide`/`implemented_by`/`unsafe`/`extern`/`Lean.ofReduceBool`/`Lean.trustCompiler`，并在屏蔽 Lean 注释与字符串时正确区分标识符素号 `x'` 与单行字符字面量 `'a'`/`'\''`；`WorkWrite` 限流按已认证 `AgentPrincipal` 用户 ID 分桶；`SourceStore`/`BlobCache` 严格校验 64 位十六进制 SHA-256 并通过 `ContentAddressedStore` 分片锁同步读写 mtime 与过期驱逐；`FileUtils.deleteRecursivelySafe` 基于 `NOFOLLOW_LINKS` 安全删除目录与符号链接本身；面板只读/监控/SSE 路由统一执行 `publicDashboardRead` 鉴权，`/api/snapshot` 在 `txRepeatableReadOnly` 内同步重读最新项目版本并据实生成响应 `ETag` 与缓存键；静态文件服务剥离 `rootPath`、拒绝 `frontendDir` 指向 `workDir` 或其祖先目录并基于规范相对路径决定 `immutable` 缓存头，SVG 预览附带 `X-Content-Type-Options: nosniff` 与沙箱 `Content-Security-Policy`。
+   - **工作区写入边界与安全防护**：写/改/删强制校验路径命中 `card.ownedPaths` 或 `scratch/`（`src/Impl/`、`src/Specs/` 与维护卡的 `src/Targets/` 仅允许合法 `.lean` 模块路径，禁止控制字符、空白、引号及 `«`/`»`），严禁修改 `protectedPaths`；非 `MAINTENANCE` 卡严禁修改 `src/Targets/`、`OVERVIEW.md` 及（除 `SPEC` 卡独占声明外的）`src/Specs/`；**仅管理员可在管理台创建 `MAINTENANCE`（维护/修复卡，不可拆分、自身 `targetCode` 可选，并在卡片列表提供「修复 Target」一键快捷创建）**，授权精确的已有卡 `src/Targets/<Code>.lean`（禁止修改自身 target 或删除目标文件）、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`，并与目标卡执行双向活跃会话互斥锁（`C` 活跃时禁止领修复 `C` 的维护卡，维护卡活跃时禁止领 `C`）。`SourceChecks` 禁用词覆盖 `sorry`/`sorryAx`/`admit`/`axiom`/`native_decide`/`implemented_by`/`unsafe`/`extern`/`Lean.ofReduceBool`/`Lean.trustCompiler`，并在屏蔽 Lean 注释与字符串时正确区分标识符素号 `x'` 与单行字符字面量 `'a'`/`'\''`；`WorkWrite` 限流按已认证 `AgentPrincipal` 用户 ID 分桶；`SourceStore`/`BlobCache` 严格校验 64 位十六进制 SHA-256 并通过 `ContentAddressedStore` 分片锁同步读写 mtime 与过期驱逐；`FileUtils.deleteRecursivelySafe` 基于 `NOFOLLOW_LINKS` 安全删除目录与符号链接本身；面板只读/监控/SSE 路由统一执行 `publicDashboardRead` 鉴权，`/api/snapshot` 在 `txRepeatableReadOnly` 内同步重读最新项目版本并据实生成响应 `ETag` 与缓存键；静态文件服务剥离 `rootPath`、拒绝 `frontendDir` 指向 `workDir` 或其祖先目录并基于规范相对路径决定 `immutable` 缓存头，SVG 预览附带 `X-Content-Type-Options: nosniff` 与沙箱 `Content-Security-Policy`。
 3. **四项自治机制闭环（`CardSplitService`）**：
    - **目标与实现解耦 + 笔记约束**：每张标准/终极卡绑定 DB 权威目标 `cards.target_code`（逻辑路径 `src/Targets/<Code>.lean`，优先于主线解析且禁止会话修改；正式发布前二次校验 `card.targetCode` SHA-256 与送验清单一致）；普通卡实现代码统一放在语义化命名 `src/Impl/...` 下，而 `SPEC` 定义卡交付独占 `src/Specs/*.lean`（及可选辅助 `src/Impl/` 良定义性证明），并与个人数学笔记 `notes/<Code>.tex`（`requireCardNotes=true` 时提交验收校验非空）同属卡片所有区。
    - **创世 `GENESIS` → 前置 `SPEC` 定义卡（可选） → 终极卡 `TERMINAL`**：`GENESIS` 会话无目标锁定文件，在阅读 `OVERVIEW.md` / `docs/` 后，既可直接通过 `/submit_terminal` 提交 `src/Targets/<TERMINAL[-N]>.lean` 与 `Specs/`，也可先调用 `/split` 拆出 `kind == SPEC` 的前置定义卡 DAG 分治复杂定义与良定义性证明（`SPEC` 卡全部 `COMPLETED` 后 `GENESIS` 自动恢复 `READY` 再提交 `TERMINAL`）；`TERMINAL_TYPECHECK` 预检通过后创建 `TERMINAL` 卡（`requireTerminalApproval=true` 时初始为 `PENDING_APPROVAL`，需具备 `canApproveTerminal` 或 `ADMIN` 在审阅全量目标与 `Specs/` 代码后批准为 `READY`）并完结 `GENESIS`。当 `TERMINAL` 卡最终通过正式验收时，所属项目自动流转为 `COMPLETED`。

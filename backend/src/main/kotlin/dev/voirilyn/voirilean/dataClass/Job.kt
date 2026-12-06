@@ -98,6 +98,7 @@ data class JobRecord(
 data class CheckRequest(
     val kind: String? = null,
     val path: String? = null,
+    val stubFiles: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -116,6 +117,7 @@ data class CheckResponse(
 @Serializable
 data class FinishRequest(
     val review: String,
+    val stubFiles: Map<String, String> = emptyMap(),
 )
 
 @Serializable

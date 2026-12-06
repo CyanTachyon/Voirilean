@@ -140,6 +140,8 @@ sealed interface WorkerFrame {
         val forbiddenTokens: List<String>,
         val maxSeconds: Long,
         val manifest: Map<String, FileEntry>,
+        val stagedTargets: Map<String, FileEntry> = emptyMap(),
+        val stagedStubs: Map<String, FileEntry> = emptyMap(),
     ) : WorkerFrame
 
     @Serializable

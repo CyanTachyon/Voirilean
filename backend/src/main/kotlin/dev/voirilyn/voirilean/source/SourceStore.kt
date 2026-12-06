@@ -331,13 +331,19 @@ class SourceStore(
         for ((path, entry) in overlayChanges) {
             if (entry == null) merged.remove(path) else merged[path] = entry
         }
-        if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            merged[card.targetPath!!] = preWrittenTargetEntry ?: putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+        val ownTargetPath = card.targetPath
+        val ownTargetCode = card.targetCode
+        val hasOwnTarget = !ownTargetPath.isNullOrBlank() && ownTargetCode != null
+        if (!ownTargetPath.isNullOrBlank() && ownTargetCode != null) {
+            merged[ownTargetPath] = preWrittenTargetEntry ?: putObjectBytes(ownTargetCode.toByteArray(Charsets.UTF_8))
         }
-        LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
+        val leanChanged = overlayChanges.keys.any(::isLeanBuildPath) || hasOwnTarget
+        if (leanChanged) {
+            LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
+        }
 
         projectManifests.upsertManifest(projectId, merged)
-        val seq = projects.advanceRevision(projectId, leanChanged = true)
+        val seq = projects.advanceRevision(projectId, leanChanged = leanChanged)
         MainlineCommit(seq = seq)
     }
 }

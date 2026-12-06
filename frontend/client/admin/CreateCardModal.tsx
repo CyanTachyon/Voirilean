@@ -1,25 +1,39 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "../api";
+import { CARD_STATUS_NAMES } from "../domain";
 import { VlSelect } from "../FormControls";
 import { Modal } from "../Modal";
-import type { ProjectSummary } from "../schema";
+import type { ProjectCardItem, ProjectSummary } from "../schema";
 
-type CreateCardKind = "SPEC" | "PROOF";
+type CreateCardKind = "PROOF" | "SPEC" | "MAINTENANCE";
+
+function suggestRepairCode(targetCode: string, existingCodes: Set<string>): string {
+  const base = `FIX_${targetCode}`;
+  if (!existingCodes.has(base)) return base;
+  let i = 2;
+  while (existingCodes.has(`${base}_${i}`)) i++;
+  return `${base}_${i}`;
+}
 
 export function CreateCardModal({
   open,
   project,
+  existingCards = [],
+  prefillTargetCard = null,
   onClose,
   onCreated,
 }: {
   open: boolean;
   project: ProjectSummary | null;
+  existingCards?: ProjectCardItem[];
+  prefillTargetCard?: ProjectCardItem | null;
   onClose: () => void;
   onCreated: (cardCode: string) => Promise<void>;
 }) {
   const [cardCode, setCardCode] = useState("");
   const [cardTitle, setCardTitle] = useState("");
   const [cardKind, setCardKind] = useState<CreateCardKind>("PROOF");
+  const [cardPriority, setCardPriority] = useState("100");
   const [cardDeps, setCardDeps] = useState("");
   const [cardPaths, setCardPaths] = useState("src/Impl/CustomLemma.lean");
   const [cardTargetCode, setCardTargetCode] = useState("");
@@ -27,9 +41,53 @@ export function CreateCardModal({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
-  useEffect(() => { if (open) setError(""); }, [open]);
+  const existingCodeSet = useMemo(() => new Set(existingCards.map(c => c.code)), [existingCards]);
+  const repairableTargets = useMemo(
+    () => existingCards.filter(c => c.status !== "rolled_back" && Boolean(c.targetPath)),
+    [existingCards],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setError("");
+    if (prefillTargetCard && prefillTargetCard.targetPath) {
+      setCardKind("MAINTENANCE");
+      setCardCode(suggestRepairCode(prefillTargetCard.code, existingCodeSet));
+      setCardTitle(`修复 ${prefillTargetCard.code} 目标契约`);
+      setCardPriority("200");
+      setCardDeps("");
+      setCardPaths(prefillTargetCard.targetPath);
+      setCardTargetCode("");
+      setCardDesc(`修复卡片 ${prefillTargetCard.code} (${prefillTargetCard.title}) 的锁定目标文件 ${prefillTargetCard.targetPath}。`);
+    } else {
+      setCardKind("PROOF");
+      setCardCode("");
+      setCardTitle("");
+      setCardPriority("100");
+      setCardDeps("");
+      setCardPaths("src/Impl/CustomLemma.lean");
+      setCardTargetCode("");
+      setCardDesc("");
+    }
+  }, [open, prefillTargetCard, existingCodeSet]);
 
   if (!project) return null;
+
+  const toggleTargetPath = (targetCard: ProjectCardItem) => {
+    if (!targetCard.targetPath) return;
+    const current = cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+    const exists = current.includes(targetCard.targetPath);
+    const next = exists
+      ? current.filter(p => p !== targetCard.targetPath)
+      : [...current, targetCard.targetPath];
+    setCardPaths(next.join("\n"));
+    if (!exists) {
+      if (!cardCode.trim()) setCardCode(suggestRepairCode(targetCard.code, existingCodeSet));
+      if (!cardTitle.trim()) setCardTitle(`修复 ${targetCard.code} 目标契约`);
+    }
+  };
+
+  const selectedPathSet = new Set(cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -38,6 +96,7 @@ export function CreateCardModal({
     setError("");
     try {
       const code = cardCode.trim();
+      const prio = Number.parseInt(cardPriority.trim(), 10);
       await apiFetch("/api/admin/cards", {
         method: "POST",
         body: JSON.stringify({
@@ -45,6 +104,7 @@ export function CreateCardModal({
           code,
           title: cardTitle.trim(),
           kind: cardKind,
+          priority: Number.isFinite(prio) ? prio : 0,
           dependsOn: cardDeps.split(",").map(s => s.trim()).filter(Boolean),
           ownedPaths: cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean),
           targetCode: cardTargetCode.trim() || null,
@@ -65,7 +125,7 @@ export function CreateCardModal({
     <Modal open={open} wide title={`在项目 ${project.slug} 创建独立任务卡`} ariaLabel="创建任务卡" onClose={onClose}>
       <form className="vl-form" onSubmit={handleSubmit}>
         <div className="vl-stat-row">
-          <label><span>卡片代号 Code</span><input required value={cardCode} onChange={e => setCardCode(e.target.value)} placeholder="如 L01" /></label>
+          <label><span>卡片代号 Code</span><input required value={cardCode} onChange={e => setCardCode(e.target.value)} placeholder={cardKind === "MAINTENANCE" ? "如 FIX_C03" : "如 L01"} /></label>
           <label><span>标题</span><input required value={cardTitle} onChange={e => setCardTitle(e.target.value)} /></label>
           <label>
             <span>类型</span>
@@ -73,21 +133,96 @@ export function CreateCardModal({
               ariaLabel="任务卡类型"
               value={cardKind}
               options={[
-                { value: "PROOF", label: "PROOF" },
+                { value: "PROOF", label: "PROOF (证明卡)" },
                 { value: "SPEC", label: "SPEC (公共定义)" },
+                { value: "MAINTENANCE", label: "MAINTENANCE (维护/修复卡)" },
               ]}
               onChange={v => {
                 const nextKind = v as CreateCardKind;
                 setCardKind(nextKind);
-                if (nextKind === "SPEC" && cardPaths === "src/Impl/CustomLemma.lean") setCardPaths("src/Specs/CustomDefs.lean");
-                else if (nextKind !== "SPEC" && cardPaths === "src/Specs/CustomDefs.lean") setCardPaths("src/Impl/CustomLemma.lean");
+                if (nextKind === "SPEC" && (cardPaths === "src/Impl/CustomLemma.lean" || !cardPaths.trim())) {
+                  setCardPaths("src/Specs/CustomDefs.lean");
+                } else if (nextKind === "PROOF" && (cardPaths === "src/Specs/CustomDefs.lean" || !cardPaths.trim())) {
+                  setCardPaths("src/Impl/CustomLemma.lean");
+                } else if (nextKind === "MAINTENANCE") {
+                  setCardPriority("200");
+                  if (cardPaths === "src/Impl/CustomLemma.lean" || cardPaths === "src/Specs/CustomDefs.lean") {
+                    setCardPaths("");
+                  }
+                }
               }}
             />
           </label>
         </div>
-        <label><span>前置依赖（逗号分隔代号）</span><input value={cardDeps} onChange={e => setCardDeps(e.target.value)} placeholder="如 C01, C02" /></label>
-        <label><span>{cardKind === "SPEC" ? "ownedPaths (SPEC 卡须含至少一个 src/Specs/*.lean，可选辅助 src/Impl/)" : "ownedPaths (必须位于 src/Impl/)"}</span><textarea required rows={2} value={cardPaths} onChange={e => setCardPaths(e.target.value)} /></label>
-        <label><span>锁定目标 Lean 代码 (src/Targets/&lt;Code&gt;.lean)</span><textarea required rows={4} value={cardTargetCode} onChange={e => setCardTargetCode(e.target.value)} placeholder={"import Impl.CustomLemma\n\ntheorem verify_l01 : ..."} /></label>
+
+        <div className="vl-bundle-meta-grid">
+          <label><span>前置依赖（逗号分隔代号）</span><input value={cardDeps} onChange={e => setCardDeps(e.target.value)} placeholder="如 C01, C02" /></label>
+          <label><span>优先级 Priority</span><input type="number" value={cardPriority} onChange={e => setCardPriority(e.target.value)} /></label>
+        </div>
+
+        {cardKind === "MAINTENANCE" && (
+          <div className="vl-maint-picker">
+            <span>快捷选择待修复的目标卡片（点击加入 / 移除 <code>ownedPaths</code>）</span>
+            {repairableTargets.length > 0 ? (
+              <div className="vl-maint-chips">
+                {repairableTargets.map(c => {
+                  const active = Boolean(c.targetPath && selectedPathSet.has(c.targetPath));
+                  return (
+                    <button
+                      key={c.code}
+                      type="button"
+                      className={`vl-chip-btn${active ? " active" : ""}`}
+                      onClick={() => toggleTargetPath(c)}
+                      title={`${c.title} (${CARD_STATUS_NAMES[c.status] || c.status})`}
+                    >
+                      <code>{c.code}</code>
+                      <span>{CARD_STATUS_NAMES[c.status] || c.status}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="muted">当前项目暂无带锁定目标文件的已有卡片，可直接填写 <code>src/Specs/</code>、<code>src/Impl/</code> 或 <code>OVERVIEW.md</code>。</p>
+            )}
+          </div>
+        )}
+
+        <label>
+          <span>
+            {cardKind === "MAINTENANCE"
+              ? "ownedPaths（可自由组合已有卡 src/Targets/<Code>.lean、src/Specs/、src/Impl/、OVERVIEW.md，每行或逗号分隔）"
+              : cardKind === "SPEC"
+                ? "ownedPaths（SPEC 卡须含至少一个 src/Specs/*.lean，可选辅助 src/Impl/ 文件或目录）"
+                : "ownedPaths（位于 src/Impl/ 下，支持单文件、多文件或目录前缀）"}
+          </span>
+          <textarea
+            required
+            rows={3}
+            value={cardPaths}
+            onChange={e => setCardPaths(e.target.value)}
+            placeholder={cardKind === "MAINTENANCE" ? "src/Targets/C03.lean\nsrc/Specs/Shared.lean" : "src/Impl/CustomLemma.lean"}
+          />
+        </label>
+
+        <label>
+          <span>
+            {cardKind === "MAINTENANCE"
+              ? "本卡自身锁定目标 Lean 代码（可选，留空则仅验证并写回所编辑的 ownedPaths）"
+              : "锁定目标 Lean 代码 (src/Targets/<Code>.lean)"}
+          </span>
+          <textarea
+            required={cardKind !== "MAINTENANCE"}
+            rows={cardKind === "MAINTENANCE" ? 3 : 4}
+            value={cardTargetCode}
+            onChange={e => setCardTargetCode(e.target.value)}
+            placeholder={
+              cardKind === "MAINTENANCE"
+                ? "可留空。修复未完成卡的 src/Targets/<Code>.lean 时，Agent 可在 check/finish 附带 --stubs-file 进行类型预检，通过后自动写回目标卡 targetCode。"
+                : "import Impl.CustomLemma\n\ntheorem verify_l01 : ..."
+            }
+          />
+        </label>
+
         <label><span>目标与范围描述</span><textarea rows={3} value={cardDesc} onChange={e => setCardDesc(e.target.value)} /></label>
         {error && <p className="vl-error" role="alert">{error}</p>}
         <div className="vl-form-actions">

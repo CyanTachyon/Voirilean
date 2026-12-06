@@ -75,6 +75,13 @@
 .vl-platform-status.ready{color:#8adab7}
 .vl-platform-status.downloading{color:#8ac4e8}
 .vl-platform-status.failed{color:#ef9a9a}
+.vl-maint-picker{display:flex;flex-direction:column;gap:8px;padding:10px 12px;background:#0d1721;border:1px solid #263b48;border-radius:9px}
+.vl-maint-picker>span{font-size:11.5px;color:var(--muted)}
+.vl-maint-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:112px;overflow-y:auto}
+.vl-chip-btn{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:#142330;border:1px solid #2c4352;color:#b8cdd8;font-size:11.5px;cursor:pointer}
+.vl-chip-btn:hover{border-color:#447082;color:#ffffff}
+.vl-chip-btn.active{background:#1f483d;border-color:#3a8a73;color:#d6f5e6}
+.vl-chip-btn code{background:transparent;border:none;padding:0;color:inherit;font-size:11.5px}
 .vl-modal-body{display:flex;flex-direction:column;gap:14px}
 .vl-modal-body p.muted{margin:0;font-size:12.5px;line-height:1.65;color:#9fb2bd}
 .vl-modal-body code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:#0d1721;border:1px solid #253844;border-radius:4px;padding:1px 5px;color:#bfe6d6}

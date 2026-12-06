@@ -177,7 +177,10 @@ class WorkerEngine(
 
         val hw = systemSampler.hardwareInfo()
         val budget = cgroupGuard.computeBudget(configuredSlots, hw.memoryTotalBytes, hw.cpuCores, assign.maxSeconds)
-        val missing = assign.manifest.values.map { it.sha256 }.distinct().filterNot { blobCache.hasBlob(it) }
+        val missing = (assign.manifest.values + assign.stagedTargets.values + assign.stagedStubs.values)
+            .map { it.sha256 }
+            .distinct()
+            .filterNot { blobCache.hasBlob(it) }
 
         val acceptedFrame = WorkerFrame.WorkerJobAccepted(
             jobId = assign.jobId,

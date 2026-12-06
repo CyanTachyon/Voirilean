@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Plus, Wrench } from "lucide-react";
 import { CARD_STATUS_NAMES } from "../domain";
 import type { ProjectCardItem } from "../schema";
 import { ApprovalReviewPanel } from "./ApprovalReviewPanel";
@@ -7,6 +7,7 @@ export function CardsTab({
   projectId,
   cards,
   onOpenCreateCard,
+  onOpenRepairCard,
   onOpenProjectFile,
   onActionDone,
   onError,
@@ -14,6 +15,7 @@ export function CardsTab({
   projectId: string;
   cards: ProjectCardItem[] | null;
   onOpenCreateCard: () => void;
+  onOpenRepairCard: (card: ProjectCardItem) => void;
   onOpenProjectFile: (path: string) => void;
   onActionDone: (message: string) => Promise<void>;
   onError: (error: string) => void;
@@ -48,11 +50,13 @@ export function CardsTab({
               <th>状态</th>
               <th>前置依赖</th>
               <th>目标契约</th>
+              <th>操作</th>
             </tr>
           </thead>
           <tbody>
             {(cards || []).map(n => {
               const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
+              const canCreateRepair = n.status !== "rolled_back" && Boolean(n.targetPath);
               return (
                 <tr key={n.code}>
                   <td><code>{n.code}</code></td>
@@ -67,11 +71,18 @@ export function CardsTab({
                       </button>
                     ) : "—"}
                   </td>
+                  <td>
+                    {canCreateRepair ? (
+                      <button type="button" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                        <Wrench size={12} /> 修复 Target
+                      </button>
+                    ) : "—"}
+                  </td>
                 </tr>
               );
             })}
             {(!cards || cards.length === 0) && (
-              <tr><td colSpan={6} className="muted">暂无卡片。</td></tr>
+              <tr><td colSpan={7} className="muted">暂无卡片。</td></tr>
             )}
           </tbody>
         </table>

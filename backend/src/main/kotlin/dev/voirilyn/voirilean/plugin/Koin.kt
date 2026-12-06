@@ -44,7 +44,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { this@installCentralKoin } bind Application::class
         single { SourceStore(get(), get()) }
         single { JobLogStore() }
-        single { WorkspaceManager(get(), get(), get()) }
+        single { WorkspaceManager(get(), get(), get(), get()) }
         single { WorkerRegistry() }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
@@ -55,7 +55,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { LeaderboardService(get(), get(), get()) }
         single { ProjectService(get(), get(), get(), get(), get(), get(), get()) }
         single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }

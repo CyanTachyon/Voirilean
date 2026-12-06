@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.jobs.CardSplitService
 import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.storage.JobLogStore
 import kotlinx.coroutines.*
@@ -296,7 +297,13 @@ class JobDispatcher(
             val job = jobs.findById(summary.id) ?: continue
             if (job.state != JobState.QUEUED) continue
             if (!jobs.markDispatching(job.id, worker.record.id)) continue
-            val allowedShas = job.manifestFiles.values.mapTo(hashSetOf()) { it.sha256.lowercase() }
+            val maintPayload = if (!job.kind.isTypecheck() && !job.payloadJson.isNullOrBlank()) {
+                runCatching { dataJson.decodeFromString<PendingMaintenancePayload>(job.payloadJson) }.getOrNull()
+            } else null
+            val stagedTargets = maintPayload?.stagedTargets.orEmpty()
+            val stagedStubs = maintPayload?.stagedStubs.orEmpty()
+            val allowedShas = (job.manifestFiles.values + stagedTargets.values + stagedStubs.values)
+                .mapTo(hashSetOf()) { it.sha256.lowercase() }
             activeJobBlobs[job.id.value] = worker.record.id to allowedShas
             pendingAckByJob[job.id.value] = PendingAck(worker.record.id)
             workerRegistry.markJobDispatched(worker.record.id, job.id.value)
@@ -326,6 +333,8 @@ class JobDispatcher(
                     forbiddenTokens = jobConfig.forbiddenTokens,
                     maxSeconds = maxSec,
                     manifest = job.manifestFiles,
+                    stagedTargets = stagedTargets,
+                    stagedStubs = stagedStubs,
                 )
             )
             if (!sent) {
