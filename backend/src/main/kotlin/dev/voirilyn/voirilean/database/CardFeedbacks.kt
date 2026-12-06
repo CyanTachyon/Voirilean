@@ -13,7 +13,7 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     object CardFeedbackTable : IdTable<UUID>("card_feedbacks") {
         override val id = uuid("id").entityId()
         val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
-        val cardId = cardId("card_id").references(Cards.CardTable.id).index()
+        val cardId = cardId("card_id").references(Cards.CardTable.id)
         val byUserId = userId("by_user_id").references(Users.UserTable.id).nullable()
         val kind = enumerationByName<FeedbackKind>("kind", 32)
         val reason = varchar("reason", 64).nullable()
@@ -82,6 +82,24 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
                 (table.kind eq FeedbackKind.INVALID_STATEMENT) and
                 (table.resolvedByRollback eq false)
         }.orderBy(table.createdAt to SortOrder.DESC).map(::deserialize)
+    }
+
+    suspend fun countUnresolvedInvalidByProject(projectId: ProjectId, deduplicateByUser: Boolean): Map<CardId, Int> = query {
+        val rows = select(table.cardId, table.byUserId)
+            .where {
+                (table.projectId eq projectId) and
+                    (table.kind eq FeedbackKind.INVALID_STATEMENT) and
+                    (table.resolvedByRollback eq false)
+            }
+            .toList()
+        rows.groupBy { it[table.cardId] }.mapValues { (_, list) ->
+            if (deduplicateByUser) list.mapNotNull { it[table.byUserId] }.distinct().size else list.size
+        }
+    }
+
+    suspend fun countUnresolvedInvalidForCard(cardId: CardId, deduplicateByUser: Boolean): Int {
+        val unresolved = listUnresolvedInvalidForCard(cardId)
+        return if (deduplicateByUser) unresolved.mapNotNull { it.byUserId }.distinct().size else unresolved.size
     }
 
     suspend fun markResolvedForCard(cardId: CardId): Int = query {

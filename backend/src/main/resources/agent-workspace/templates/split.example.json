@@ -4,9 +4,7 @@
       "code": "L01",
       "title": "Auxiliary Lemma L01",
       "kind": "PROOF",
-      "groupCode": "L",
       "priority": 100,
-      "scope": "Prove the first prerequisite bound cleanly.",
       "description": "Implement Impl.Algebra.LemmaOne to satisfy Targets.L01.verify_l01.",
       "dependsOn": [],
       "ownedPaths": [
@@ -18,9 +16,7 @@
       "code": "L02",
       "title": "Combining Step L02",
       "kind": "PROOF",
-      "groupCode": "L",
       "priority": 90,
-      "scope": "Combine LemmaOne into the next step toward parent card.",
       "description": "Implement Impl.Algebra.StepTwo using LemmaOne.",
       "dependsOn": [
         "L01"

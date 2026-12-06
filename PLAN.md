@@ -470,9 +470,8 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `disabled` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否被管理员禁用 |
 | `last_password_change` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 修改密码时更新，早于此时间签发的 JWT 自动失效 |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
-| `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新时间 |
 
-索引：`idx_users_work_uuid (work_uuid)`、`idx_users_username (username)`。
+索引：唯一索引 `username`、`email`、`work_uuid`。
 
 #### 2) `projects` — 形式化项目表
 
@@ -485,8 +484,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `lean_toolchain` | `VARCHAR(128)` | `NOT NULL` | 项目固定 `lean-toolchain` 内容（如 `leanprover/lean4:v4.16.0`） |
 | `runtime_env_hash` | `CHAR(64)` | `NOT NULL` | 该项目依赖与工具链环境规范 SHA-256 |
 | `config` | `JSONB` | `NOT NULL` | `ProjectPolicyConfig`（`requireTerminalApproval`、`requireCardNotes`、`invalidStatementThreshold`、`deduplicateInvalidBySameUser`、`autoRollbackGenesis`、`maxSplitDepth`、`maxChildrenPerSplit`） |
-| `terminal_card_id` | `VARCHAR(128)` | `NULL` | 已提交的终极 `TERMINAL` 卡片 ID（`genesisCardId` 动态派生为 `<slug>:GENESIS`） |
-| `head_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 当前主线按项目单调递增修订序号 |
+| `head_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 当前主线按项目单调递增修订序号（`genesisCardId` 动态派生为 `<slug>:GENESIS`，活跃 `TERMINAL` 卡由 `Cards.findActiveTerminal` 实时查询） |
 | `head_lean_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 最近一次修改 Lean 编译集文件的修订序号（文档编辑不递增，避免无谓触发验收重验） |
 | `state_version` | `BIGINT` | `NOT NULL DEFAULT 1` | 项目可见状态单调版本号（供 `/api/snapshot` ETag 前置 304 短路） |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
@@ -500,26 +498,22 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID（由 `ux_cards_project_code` 最左前缀索引覆盖） |
 | `code` | `VARCHAR(64)` | `NOT NULL` | 项目内卡片代号（`GENESIS`、`TERMINAL`、`C01` 等），唯一索引 `(project_id, code)` |
 | `title` | `VARCHAR(256)` | `NOT NULL` | 任务标题 |
-| `kind` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PROOF'` | `GENESIS` / `TERMINAL` / `SPEC` / `PROOF` |
-| `group_code` | `VARCHAR(32)` | `NOT NULL DEFAULT 'G'` | 数学方向分组前缀（用于前端方向筛选与配色） |
+| `kind` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PROOF'` | `GENESIS` / `TERMINAL` / `SPEC` / `PROOF`（前端/筛选分组由 `(kind, code)` 动态派生） |
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'READY'` | `PENDING_APPROVAL` / `READY` / `BLOCKED` / `ACTIVE` / `COMPLETED` / `NEEDS_HUMAN_REVIEW` / `ROLLED_BACK` / `ARCHIVED` |
 | `priority` | `INTEGER` | `NOT NULL DEFAULT 0` | 优先级（越大越优先） |
-| `scope` | `TEXT` | `NOT NULL DEFAULT ''` | 目标与数学范围/假设摘要 |
-| `description` | `TEXT` | `NOT NULL DEFAULT ''` | 完整任务卡 Markdown 正文 |
+| `description` | `TEXT` | `NOT NULL DEFAULT ''` | 唯一权威目标、范围与任务卡描述正文 |
 | `depends_on` | `JSONB` | `NOT NULL DEFAULT '[]'` | 前置依赖卡片代号列表 `List<String>` |
-| `owned_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 允许修改的源码/笔记相对路径列表（`src/Impl/...`、`src/Specs/...`、`notes/<Code>.tex`；`deliverables` 动态过滤派生） |
+| `owned_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 允许修改的源码/笔记相对路径列表（`src/Impl/...`、`src/Specs/...`、`notes/<Code>.tex`） |
 | `target_code` | `TEXT` | `NULL` | 锁定目标 Lean 源码文本（权威数据源，验收与虚拟工作区直接从 DB 注入；`targetPath` 派生为 `src/Targets/<Code>.lean`，`notesPaths` 动态派生自 `kind`/`code`） |
 | `split_depth` | `INTEGER` | `NOT NULL DEFAULT 0` | 拆卡层级深度（由 `card.splitDepth <= project.maxSplitDepth` 约束） |
-| `created_by_split_id` | `UUID` | `NULL` | 若由拆卡产生，记录对应的 `card_splits.id` |
-| `invalid_statement_streak` | `INTEGER` | `NOT NULL DEFAULT 0` | 连续报告 `INVALID_STATEMENT`（「命题错误」）次数（验收通过或成功 `split` 时清零） |
+| `created_by_split_id` | `UUID` | `NULL` | 若由拆卡产生，记录对应的 `card_splits.id`（拆卡回滚直接据此派生子卡集） |
 | `review_summary` | `TEXT` | `NULL` | 最近一次通过验收的范围审查摘要 |
 | `completed_by_user_id` | `INTEGER` | `NULL REFERENCES users(id)` | 验收完成该卡片的协作者用户 ID（供纯 Exposed DSL 实时排行榜单表聚合） |
 | `completed_at` | `TIMESTAMPTZ` | `NULL` | 卡片正式完成时间 |
 | `completion_duration_ms` | `BIGINT` | `NULL` | 领取会话创建至正式完成的耗时毫秒数 |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新时间 |
 
-索引：`ux_cards_project_code (project_id, code)`、`idx_cards_status (status)`、`completed_by_user_id`、`completed_at`。
+索引：`ux_cards_project_code (project_id, code)`、`cards(status)`、部分复合索引 `ix_cards_completed_by_user (completed_by_user_id, completed_at) WHERE status = 'COMPLETED'`（`invalidStatementStreak` 由 `card_feedbacks` 按当前 `deduplicateInvalidBySameUser` 策略实时计算，永不漂移）。
 
 > **状态计算约定**：`GENESIS` 提交 `TERMINAL` 后先进入 `PENDING_APPROVAL`（若 `requireTerminalApproval=true`）；前置依赖有未完成卡时呈现 `BLOCKED`；前置依赖全部完成且无活跃会话占用时为 `READY`；存在活跃会话（`ACTIVE`/`REVIEW`）时为 `ACTIVE`；`TERMINAL` 卡片进入 `COMPLETED` 时自动标记所属 `projects.status = COMPLETED`；被回滚的分支卡置为 `ROLLED_BACK`。
 
@@ -529,11 +523,9 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | --- | --- | --- | --- |
 | `id` | `UUID` | `PRIMARY KEY` | 拆卡记录 UUID，对应 `SplitId`（仅在 `SPLIT_TYPECHECK` 通过并真正应用时插入） |
 | `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
-| `parent_card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 被拆分的父卡（也是该次拆卡子图的唯一汇点） |
-| `child_card_ids` | `JSONB` | `NOT NULL DEFAULT '[]'` | 本次生成的新前置子卡 ID 列表 |
+| `parent_card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 被拆分的父卡（也是该次拆卡子图的唯一汇点；子卡由 `cards.created_by_split_id` 派生） |
 | `parent_prev_depends_on` | `JSONB` | `NOT NULL DEFAULT '[]'` | 拆卡前父卡原有 `depends_on` 快照（供精确回滚） |
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'APPLIED'` | `APPLIED` / `ROLLED_BACK` |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 
 #### 5) `card_feedbacks` — 卡片放弃原因、命题错误与回滚历史表
 
@@ -549,7 +541,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `resolved_by_rollback` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否已被拆卡回滚消化处理 |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 记录时间 |
 
-索引：`project_id`、`card_id`、`ix_feedbacks_card_kind_resolved (card_id, kind, resolved_by_rollback)`。
+索引：`project_id`、`ix_feedbacks_card_kind_resolved (card_id, kind, resolved_by_rollback)`（左前缀已覆盖 `card_id`）。
 
 #### 6) `sessions` — 会话表
 
@@ -563,13 +555,11 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `expires_at` | `TIMESTAMPTZ` | `NOT NULL` | 超时截止时间（活跃操作与作业结束时自动续期 `NOW() + inactivityTimeoutSeconds`） |
 | `failure_reason` | `TEXT` | `NULL` | 最近一次验收失败/超时/放弃原因（结构化放弃与命题错误证据统一存于 `card_feedbacks`） |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
-| `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 最近活动/更新时间 |
-| `finished_at` | `TIMESTAMPTZ` | `NULL` | 进入终态时间 |
 
-约束与索引：
+约束与索引（全部紧凑部分索引，绝不膨胀历史终态会话）：
 - **部分唯一索引**：`ux_sessions_active_card ON sessions (card_id) WHERE state IN ('ACTIVE', 'REVIEW')` —— 数据库层兜底保证同一张任务卡同一时刻最多只有一个活跃会话。
 - **部分过期扫描索引**：`ix_sessions_expiring ON sessions (expires_at) WHERE state = 'ACTIVE'`。
-- 其余常规索引：`project_id`、`card_id`、`user_id`、`state`。
+- **部分活跃查询索引**：`ix_sessions_active_project ON sessions (project_id) WHERE state IN ('ACTIVE', 'REVIEW')`、`ix_sessions_active_user ON sessions (user_id) WHERE state IN ('ACTIVE', 'REVIEW')`。
 
 #### 7) `session_files` — 实时主线虚拟叠加文件表（零磁盘工作区）
 
@@ -589,8 +579,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `session_id` | `UUID` | `NOT NULL REFERENCES sessions(id)` | 所属会话 |
 | `card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 所属任务卡 |
 | `user_id` | `INTEGER` | `NOT NULL REFERENCES users(id)` | 提交用户 |
-| `kind` | `VARCHAR(24)` | `NOT NULL` | `LEAN` / `CHECK` / `ACCEPTANCE` / `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK`（同步 `SOURCE` 预检不入表） |
-| `priority` | `INTEGER` | `NOT NULL DEFAULT 10` | 调度优先级：`ACCEPTANCE=100`、`SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50`、`CHECK/LEAN=10` |
+| `kind` | `VARCHAR(24)` | `NOT NULL` | `LEAN` / `CHECK` / `ACCEPTANCE` / `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK`（同步 `SOURCE` 预检不入表；调度优先级由 `JobKind.defaultPriority()` 纯函数派生） |
 | `state` | `VARCHAR(24)` | `NOT NULL DEFAULT 'QUEUED'` | `QUEUED` / `DISPATCHING` / `RUNNING` / `PASSED` / `FAILED` / `RESOURCE_FAILED` / `CANCELLED` |
 | `phase` | `VARCHAR(24)` | `NOT NULL DEFAULT 'QUEUED'` | `QUEUED` / `SYNCING` / `SEEDING` / `SOURCE_CHECK` / `COMPILING` / `FULL_BUILD` / `AXIOM_AUDIT` / `FINISHED` |
 | `worker_node_id` | `UUID` | `NULL REFERENCES worker_nodes(id)` | 分配到的执行节点（验收须满足 `allow_acceptance = TRUE`） |
@@ -610,7 +599,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `duration_ms` / `prepare_ms` / `build_ms` / `audit_ms` | `BIGINT` | `NULL` | 实测总耗时与三阶段耗时（供 `/api/queue-metrics` 单扫窗口 SQL 聚合） |
 | `created_at` / `started_at` / `finished_at` | `TIMESTAMPTZ` | `created_at NOT NULL` | 入队、开始、结束时间 |
 
-热路径索引（均通过 Exposed 0.61 `JobTable.init {}` 声明）与轻量投影：`ix_jobs_queued_order ON jobs (priority, created_at) WHERE state = 'QUEUED'`、`ix_jobs_active_session ON jobs (session_id) WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')`、`ix_jobs_session_created ON jobs (session_id, created_at)`；运营/监控/日志/队列接口统一通过轻量 `JobSummary` 投影查询，避免反序列化 `manifest_json`/`payload_json`/`review_text`。
+热路径索引（均通过 Exposed 0.61 `JobTable.init {}` 声明）与轻量投影：`ix_jobs_active ON jobs (state, created_at) WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')`、`ix_jobs_active_session ON jobs (session_id) WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')`、`ix_jobs_session_created ON jobs (session_id, created_at)`、`worker_node_id`、`finished_at`；运营/监控/日志/队列/调度轮询统一先走轻量 `JobSummary` 投影查询，避免反序列化 `manifest_json`/`payload_json`/`review_text`。
 
 #### 9) `worker_nodes` — 计算节点表（含系统内置中央节点与从属节点）
 
@@ -632,7 +621,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `env_versions` | `JSONB` | `NOT NULL DEFAULT '{}'` | 环境哈希 -> `leanToolchain` 版本字符串映射 |
 | `hostname` / `remote_address` | `VARCHAR` | `NULL` | 主机名与最近连接来源 IP（仅用于监控页按权限脱敏展示） |
 | `cpu_cores` / `memory_total_bytes` / `disk_total_bytes` | `INT/BIGINT` | `NULL` | 硬件资源规格 |
-| `last_seen_at` / `created_at` / `updated_at` | `TIMESTAMPTZ` | — | 最近连接/断线/变更时间 |
+| `last_seen_at` | `TIMESTAMPTZ` | `NULL` | 最近连接/断线/状态更新时间 |
 
 #### 10) `project_manifests` — 分项目当前主线清单表（每项目严格 1 行）
 

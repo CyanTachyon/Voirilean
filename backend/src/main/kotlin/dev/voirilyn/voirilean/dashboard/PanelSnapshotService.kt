@@ -109,7 +109,7 @@ class PanelSnapshotService(
                 title = c.title,
                 cardKind = c.kind,
                 status = c.status.name.lowercase(),
-                scope = c.scope,
+                description = c.description,
                 dependsOn = c.dependsOn.map { CardId(it).cardCode() },
                 ownedPaths = c.ownedPaths,
                 targetPath = c.targetPath,
@@ -185,9 +185,16 @@ class PanelSnapshotService(
         cardSessions: List<SessionRecord>,
         cardFbs: List<CardFeedbackRecord>,
         fbUsers: Map<UserId, UserRecord>,
+        deduplicateInvalidBySameUser: Boolean,
     ): ProgressNode {
         val mappedStatus = card.status.name.lowercase()
         val existingNotes = card.notesPaths.filter { headFiles.containsKey(it) }
+        val unresolvedInvalid = cardFbs.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
+        val invalidStreak = if (deduplicateInvalidBySameUser) {
+            unresolvedInvalid.mapNotNull { it.byUserId }.distinct().size
+        } else {
+            unresolvedInvalid.size
+        }
         val fbViews = cardFbs.map { fb ->
             CardFeedbackView(
                 id = fb.id,
@@ -203,19 +210,18 @@ class PanelSnapshotService(
             id = card.code,
             title = card.title,
             cardKind = card.kind,
-            group = card.groupCode,
             status = mappedStatus,
             dependsOn = card.dependsOn.map { CardId(it).cardCode() },
             notes = existingNotes,
             review = card.reviewSummary,
             validation = if (card.status.isTerminalComplete()) ValidationSummary(0, (card.completedAt ?: card.updatedAt).toString()) else null,
-            scope = card.scope,
+            description = card.description,
             modules = ownedModIds,
             sessionIds = cardSessions.map { it.id.value },
             priority = card.priority,
             targetPath = card.targetPath,
             splitDepth = card.splitDepth,
-            invalidStatementStreak = card.invalidStatementStreak,
+            invalidStatementStreak = invalidStreak,
             feedbacks = fbViews,
         )
     }
@@ -301,6 +307,7 @@ class PanelSnapshotService(
                 cardSessions = activeByCard[card.id.value].orEmpty(),
                 cardFbs = fbByCard[card.id.value].orEmpty(),
                 fbUsers = fbUsers,
+                deduplicateInvalidBySameUser = project.config.deduplicateInvalidBySameUser,
             )
         }
 

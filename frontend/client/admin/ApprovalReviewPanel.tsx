@@ -130,8 +130,8 @@ export function ApprovalReviewPanel({
               </div>
 
               <div className="vl-review-meta">
-                {(ctx?.card.description || c.scope) && (
-                  <p>{ctx?.card.description || c.scope}</p>
+                {(ctx?.card.description || c.description) && (
+                  <p>{ctx?.card.description || c.description}</p>
                 )}
                 {ctx?.genesisReview && (
                   <p className="muted">GENESIS 审查摘要：{ctx.genesisReview}</p>

@@ -33,27 +33,26 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val code = varchar("code", 64)
         val title = varchar("title", 256)
         val kind = enumerationByName<CardKind>("kind", 24).default(CardKind.PROOF)
-        val groupCode = varchar("group_code", 32).default("G")
         val status = enumerationByName<CardStatus>("status", 24).default(CardStatus.READY).index()
         val priority = integer("priority").default(0)
-        val scope = text("scope").default("")
         val description = text("description").default("")
         val dependsOn = jsonb("depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val ownedPaths = jsonb("owned_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val targetCode = text("target_code").nullable()
         val splitDepth = integer("split_depth").default(0)
         val createdBySplitId = splitId("created_by_split_id").nullable()
-        val invalidStatementStreak = integer("invalid_statement_streak").default(0)
         val reviewSummary = text("review_summary").nullable()
-        val completedByUserId = userId("completed_by_user_id").references(Users.UserTable.id).nullable().index()
-        val completedAt = timestamp("completed_at").nullable().index()
+        val completedByUserId = userId("completed_by_user_id").references(Users.UserTable.id).nullable()
+        val completedAt = timestamp("completed_at").nullable()
         val completionDurationMs = long("completion_duration_ms").nullable()
-        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
 
         init {
             uniqueIndex("ux_cards_project_code", projectId, code)
+            index("ix_cards_completed_by_user", false, completedByUserId, completedAt) {
+                status eq CardStatus.COMPLETED
+            }
         }
     }
 
@@ -63,22 +62,18 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         code = row[CardTable.code],
         title = row[CardTable.title],
         kind = row[CardTable.kind],
-        groupCode = row[CardTable.groupCode],
         status = row[CardTable.status],
         priority = row[CardTable.priority],
-        scope = row[CardTable.scope],
         description = row[CardTable.description],
         dependsOn = row[CardTable.dependsOn],
         ownedPaths = row[CardTable.ownedPaths],
         targetCode = row[CardTable.targetCode],
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
-        invalidStatementStreak = row[CardTable.invalidStatementStreak],
         reviewSummary = row[CardTable.reviewSummary],
         completedByUserId = row[CardTable.completedByUserId],
         completedAt = row[CardTable.completedAt],
         completionDurationMs = row[CardTable.completionDurationMs],
-        createdAt = row[CardTable.createdAt],
         updatedAt = row[CardTable.updatedAt],
     )
 
@@ -87,10 +82,8 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         code: String,
         title: String,
         kind: CardKind,
-        groupCode: String,
         status: CardStatus,
         priority: Int,
-        scope: String,
         description: String,
         dependsOn: List<String>,
         ownedPaths: List<String>,
@@ -106,21 +99,25 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             it[table.code] = code
             it[table.title] = title
             it[table.kind] = kind
-            it[table.groupCode] = groupCode
             it[table.status] = status
             it[table.priority] = priority
-            it[table.scope] = scope
             it[table.description] = description
             it[table.dependsOn] = dependsOn
             it[table.ownedPaths] = ownedPaths
             it[table.targetCode] = targetCode
             it[table.splitDepth] = splitDepth
             it[table.createdBySplitId] = createdBySplitId
-            it[table.invalidStatementStreak] = 0
-            it[table.createdAt] = now
             it[table.updatedAt] = now
         }
         selectAll().where { table.id eq id }.single().let(::deserialize)
+    }
+
+    suspend fun findActiveTerminal(projectId: ProjectId): CardRecord? = query {
+        selectAll().where {
+            (table.projectId eq projectId) and
+                (table.kind eq CardKind.TERMINAL) and
+                (table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK))
+        }.limit(1).singleOrNull()?.let(::deserialize)
     }
 
     suspend fun findById(id: CardId): CardRecord? = query {
@@ -179,7 +176,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             query.andWhere { table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK) }
         }
         if (kind != null) query.andWhere { table.kind eq kind }
-        if (!groupCode.isNullOrBlank()) query.andWhere { table.groupCode eq groupCode }
         if (!search.isNullOrBlank()) {
             val pattern = "%${search.trim().lowercase()}%"
             query.andWhere {
@@ -227,14 +223,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         update({ table.id eq id }) {
             it[table.dependsOn] = newDependsOn
             it[table.status] = newStatus
-            it[table.invalidStatementStreak] = 0
-            it[table.updatedAt] = Clock.System.now()
-        } > 0
-    }
-
-    suspend fun updateInvalidStreak(id: CardId, streak: Int): Boolean = query {
-        update({ table.id eq id }) {
-            it[table.invalidStatementStreak] = streak
             it[table.updatedAt] = Clock.System.now()
         } > 0
     }

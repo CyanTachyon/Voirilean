@@ -13,15 +13,13 @@ import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     object SessionTable : IdTable<SessionId>("sessions") {
         override val id = sessionId("id").entityId()
-        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
-        val cardId = cardId("card_id").references(Cards.CardTable.id).index()
-        val userId = userId("user_id").references(Users.UserTable.id).index()
-        val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE).index()
+        val projectId = projectId("project_id").references(Projects.ProjectTable.id)
+        val cardId = cardId("card_id").references(Cards.CardTable.id)
+        val userId = userId("user_id").references(Users.UserTable.id)
+        val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE)
         val expiresAt = timestamp("expires_at")
         val failureReason = text("failure_reason").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
-        val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
-        val finishedAt = timestamp("finished_at").nullable()
         override val primaryKey = PrimaryKey(id)
 
         init {
@@ -30,6 +28,12 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             }
             index("ix_sessions_expiring", false, expiresAt) {
                 state eq SessionState.ACTIVE
+            }
+            index("ix_sessions_active_project", false, projectId) {
+                state inList listOf(SessionState.ACTIVE, SessionState.REVIEW)
+            }
+            index("ix_sessions_active_user", false, userId) {
+                state inList listOf(SessionState.ACTIVE, SessionState.REVIEW)
             }
         }
     }
@@ -43,8 +47,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
         createdAt = row[SessionTable.createdAt],
-        updatedAt = row[SessionTable.updatedAt],
-        finishedAt = row[SessionTable.finishedAt],
     )
 
     private val activeStates = listOf(
@@ -68,7 +70,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.state] = SessionState.ACTIVE
             it[table.expiresAt] = expiresAt
             it[table.createdAt] = now
-            it[table.updatedAt] = now
         }
         selectAll().where { table.id eq id }.single().let(::deserialize)
     }
@@ -81,15 +82,15 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         selectAll().where { table.id eq id }.forUpdate().singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun listActive(): List<SessionRecord> = query {
-        selectAll().where { table.state inList activeStates }
-            .orderBy(table.updatedAt to SortOrder.DESC, table.id to SortOrder.ASC)
+    suspend fun listActiveByUser(userId: UserId): List<SessionRecord> = query {
+        selectAll().where { (table.userId eq userId) and (table.state inList activeStates) }
+            .orderBy(table.expiresAt to SortOrder.DESC, table.id to SortOrder.ASC)
             .map(::deserialize)
     }
 
     suspend fun listActiveByProject(projectId: ProjectId): List<SessionRecord> = query {
         selectAll().where { (table.projectId eq projectId) and (table.state inList activeStates) }
-            .orderBy(table.updatedAt to SortOrder.DESC, table.id to SortOrder.ASC)
+            .orderBy(table.expiresAt to SortOrder.DESC, table.id to SortOrder.ASC)
             .map(::deserialize)
     }
 
@@ -109,7 +110,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.expiresAt] = expiresAt
-            it[table.updatedAt] = now
         }
         now
     }
@@ -118,14 +118,10 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         id: SessionId,
         state: SessionState,
         failureReason: String? = null,
-        finished: Boolean = false,
     ): SessionRecord? = query {
-        val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.state] = state
             it[table.failureReason] = failureReason
-            if (finished) it[table.finishedAt] = now
-            it[table.updatedAt] = now
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
@@ -156,7 +152,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
                 Users.UserTable.displayName,
             )
             .where { SessionTable.state inList activeStates }
-            .orderBy(SessionTable.updatedAt to SortOrder.DESC)
+            .orderBy(SessionTable.expiresAt to SortOrder.DESC)
             .map { row ->
                 ActiveClaimRow(
                     sessionId = row[SessionTable.id].value.value,

@@ -37,8 +37,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val memoryTotalBytes = long("memory_total_bytes").nullable()
         val diskTotalBytes = long("disk_total_bytes").nullable()
         val lastSeenAt = timestamp("last_seen_at").nullable()
-        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
-        val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
 
         init {
@@ -70,8 +68,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         memoryTotalBytes = row[WorkerNodeTable.memoryTotalBytes],
         diskTotalBytes = row[WorkerNodeTable.diskTotalBytes],
         lastSeenAt = row[WorkerNodeTable.lastSeenAt],
-        createdAt = row[WorkerNodeTable.createdAt],
-        updatedAt = row[WorkerNodeTable.updatedAt],
     )
 
     suspend fun upsertOnHello(
@@ -110,8 +106,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 it[table.memoryTotalBytes] = hello.hardware.memoryTotalBytes
                 it[table.diskTotalBytes] = hello.hardware.diskTotalBytes
                 it[table.lastSeenAt] = now
-                it[table.createdAt] = now
-                it[table.updatedAt] = now
             }.insertedCount > 0
             if (inserted) {
                 return@query selectAll().where { table.id eq newId }.single().let(::deserialize)
@@ -149,7 +143,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             it[memoryTotalBytes] = hello.hardware.memoryTotalBytes
             it[diskTotalBytes] = hello.hardware.diskTotalBytes
             it[lastSeenAt] = now
-            it[updatedAt] = now
         }
         return selectAll().where { this@updateExistingOnHello.id eq id }.single().let(::deserialize)
     }
@@ -197,8 +190,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 it[table.memoryTotalBytes] = memoryTotalBytes
                 it[table.diskTotalBytes] = diskTotalBytes
                 it[table.lastSeenAt] = now
-                it[table.createdAt] = now
-                it[table.updatedAt] = now
             }
             selectAll().where { table.id eq newId }.single().let(::deserialize)
         } else {
@@ -216,7 +207,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 it[table.memoryTotalBytes] = memoryTotalBytes
                 it[table.diskTotalBytes] = diskTotalBytes
                 it[table.lastSeenAt] = now
-                it[table.updatedAt] = now
             }
             selectAll().where { table.id eq id }.single().let(::deserialize)
         }
@@ -235,17 +225,16 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     suspend fun markDisconnected(id: WorkerNodeId, seenAt: kotlinx.datetime.Instant = Clock.System.now()) = query {
         update({ table.id eq id }) {
             it[table.lastSeenAt] = seenAt
-            it[table.updatedAt] = seenAt
         }
     }
 
     suspend fun listAll(): List<WorkerNodeRecord> = query {
-        selectAll().orderBy(table.isBuiltinCentral to SortOrder.DESC, table.createdAt to SortOrder.ASC).map(::deserialize)
+        selectAll().orderBy(table.isBuiltinCentral to SortOrder.DESC, table.nodeName to SortOrder.ASC).map(::deserialize)
     }
 
     suspend fun listByOwner(ownerUserId: UserId): List<WorkerNodeRecord> = query {
         selectAll().where { table.ownerUserId eq ownerUserId }
-            .orderBy(table.createdAt to SortOrder.ASC)
+            .orderBy(table.nodeName to SortOrder.ASC)
             .map(::deserialize)
     }
 
@@ -265,14 +254,12 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             it[table.failedEnvs] = failedEnvs.entries.take(256).associate { e -> e.key to e.value.take(512) }
             it[table.envVersions] = envVersions.entries.take(256).associate { e -> e.key to e.value.take(128) }
             it[table.lastSeenAt] = now
-            it[table.updatedAt] = now
         }
     }
 
     suspend fun updateSlots(id: WorkerNodeId, slots: Int): WorkerNodeRecord? = query {
         update({ table.id eq id }) {
             it[table.configuredSlots] = slots
-            it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
@@ -291,7 +278,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             if (preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
             if (enabled != null) it[table.enabled] = enabled
             if (label != null) it[table.label] = label.take(128)
-            it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }

@@ -213,21 +213,20 @@ object CardGraphValidator {
             status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = cfg,
-            terminalCardId = null, headRevisionSeq = 1L,
+            headRevisionSeq = 1L,
             headLeanRevisionSeq = 1L, stateVersion = 1L,
             createdAt = now, updatedAt = now,
         )
         val parent = CardRecord(
             id = CardId.of(pid, parentCode), projectId = pid, code = parentCode,
-            title = "Parent", kind = parentKind, groupCode = "ROOT",
-            status = CardStatus.READY, priority = 100, scope = "", description = "",
+            title = "Parent", kind = parentKind,
+            status = CardStatus.READY, priority = 100, description = "",
             dependsOn = emptyList(),
             ownedPaths = if (parentKind == CardKind.SPEC) listOf("src/Specs/Parent.lean", "notes/$parentCode.tex") else listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
             targetCode = if (parentKind == CardKind.GENESIS) null else "example : True := trivial",
             splitDepth = 0, createdBySplitId = null,
-            invalidStatementStreak = 0,
             reviewSummary = null, completedByUserId = null, completedAt = null, completionDurationMs = null,
-            createdAt = now, updatedAt = now,
+            updatedAt = now,
         )
         return validateSplit(project, parent, listOf(parent), existingMainlinePaths, req)
     }

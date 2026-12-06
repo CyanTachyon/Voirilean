@@ -63,7 +63,6 @@ class SessionLifecycleService(
                     id = fresh.id,
                     state = SessionState.TIMED_OUT,
                     failureReason = "Inactivity timeout exceeded",
-                    finished = true,
                 )
                 val card = cards.findById(fresh.cardId)
                 if (card != null && card.status == CardStatus.ACTIVE) {
@@ -221,7 +220,6 @@ class SessionLifecycleService(
             remainingSeconds = remaining,
             failureReason = sess.failureReason,
             createdAt = sess.createdAt,
-            finishedAt = sess.finishedAt,
             jobs = jobViews,
         )
     }
@@ -288,7 +286,6 @@ class SessionLifecycleService(
                 id = session.id,
                 state = SessionState.GIVEN_UP,
                 failureReason = reasonText,
-                finished = true,
             )!!
 
             val card = cards.findById(session.cardId)!!
@@ -319,13 +316,7 @@ class SessionLifecycleService(
             }
 
             if (req.reasonType == GiveUpReason.INVALID_STATEMENT) {
-                val unresolved = cardFeedbacks.listUnresolvedInvalidForCard(card.id)
-                val streak = if (project.config.deduplicateInvalidBySameUser) {
-                    unresolved.mapNotNull { it.byUserId }.distinct().size
-                } else {
-                    unresolved.size
-                }
-                cards.updateInvalidStreak(card.id, streak)
+                val streak = cardFeedbacks.countUnresolvedInvalidForCard(card.id, project.config.deduplicateInvalidBySameUser)
 
                 if (streak >= project.config.invalidStatementThreshold) {
                     rollbackOutcome = cardSplitService.handleInvalidThresholdInTx(
@@ -358,7 +349,6 @@ class SessionLifecycleService(
             rolledBackSplitId = rollbackOutcome.rolledBackSplitId,
             revertedCardIds = rollbackOutcome.revertedCardIds,
             needsHumanReview = rollbackOutcome.needsHumanReview,
-            finishedAt = updatedSession.finishedAt ?: Clock.System.now(),
         )
     }
 }

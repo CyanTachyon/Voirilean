@@ -17,7 +17,6 @@ data class UserRecord(
     val disabled: Boolean,
     val lastPasswordChange: Instant,
     val createdAt: Instant,
-    val updatedAt: Instant,
 ) {
     fun toAuthUser() = AuthUser(
         id = id,
@@ -43,7 +42,6 @@ data class UserRecord(
         canApproveTerminal = canApproveTerminal,
         disabled = disabled,
         createdAt = createdAt,
-        updatedAt = updatedAt,
     )
 }
 
@@ -89,7 +87,6 @@ data class AdminUserView(
     val canApproveTerminal: Boolean = false,
     val disabled: Boolean,
     val createdAt: Instant,
-    val updatedAt: Instant,
 )
 
 @Serializable

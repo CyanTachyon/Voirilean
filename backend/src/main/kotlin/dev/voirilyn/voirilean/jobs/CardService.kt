@@ -77,16 +77,17 @@ class CardService(
         }
         val (claimable, reason) = evaluateClaimability(project, card, allByCode, allById, liveSessions, activeUsers)
 
+        val feedbacks = sessionLifecycle.loadFeedbackViews(card.id)
+        val invalidStreak = cardFeedbacks.countUnresolvedInvalidForCard(card.id, project.config.deduplicateInvalidBySameUser)
+
         return CardDetail(
             id = card.id,
             projectId = card.projectId,
             code = card.code,
             title = card.title,
             kind = card.kind,
-            groupCode = card.groupCode,
             status = card.status,
             priority = card.priority,
-            scope = card.scope,
             description = card.description,
             dependsOn = depsView,
             ownedPaths = card.ownedPaths,
@@ -96,15 +97,14 @@ class CardService(
             targetCode = card.targetCode,
             splitDepth = card.splitDepth,
             createdBySplitId = card.createdBySplitId,
-            invalidStatementStreak = card.invalidStatementStreak,
+            invalidStatementStreak = invalidStreak,
             claimable = claimable,
             unclaimableReason = reason,
             activeSession = act?.let { s ->
                 ActiveSessionBrief(s.id, s.userId, activeUsers[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
             },
-            feedbacks = sessionLifecycle.loadFeedbackViews(card.id),
+            feedbacks = feedbacks,
             reviewSummary = card.reviewSummary,
-            createdAt = card.createdAt,
             updatedAt = card.updatedAt,
         )
     }
@@ -126,6 +126,7 @@ class CardService(
         val activeSessions = sessions.listActiveByProject(project.id)
         val userMap = users.findByIds(activeSessions.map { it.userId }.distinct())
         val activeByCard = activeSessions.associateBy { it.cardId }
+        val invalidStreaks = cardFeedbacks.countUnresolvedInvalidByProject(project.id, project.config.deduplicateInvalidBySameUser)
 
         fun toSummary(card: CardRecord, claimable: Boolean): CardSummary {
             val act = activeByCard[card.id]
@@ -135,14 +136,13 @@ class CardService(
                 code = card.code,
                 title = card.title,
                 kind = card.kind,
-                groupCode = card.groupCode,
                 status = card.status,
                 priority = card.priority,
                 dependsOn = card.dependsOn,
                 ownedPaths = card.ownedPaths,
                 targetPath = card.targetPath,
                 splitDepth = card.splitDepth,
-                invalidStatementStreak = card.invalidStatementStreak,
+                invalidStatementStreak = invalidStreaks[card.id] ?: 0,
                 claimable = claimable,
                 activeSession = act?.let { s ->
                     ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
@@ -160,7 +160,7 @@ class CardService(
                 }
                 statusOk &&
                     (kind == null || card.kind == kind) &&
-                    (group == null || card.groupCode == group) &&
+                    (group == null || card.derivedGroup.equals(group, ignoreCase = true)) &&
                     (search.isNullOrBlank() || card.code.contains(search, true) || card.title.contains(search, true))
             }
             .map { card -> card to evaluateClaimability(project, card, allByCode, allById, activeSessions, userMap).first }
@@ -238,10 +238,8 @@ class CardService(
                 code = req.code,
                 title = req.title,
                 kind = req.kind,
-                groupCode = req.groupCode,
                 status = initialStatus,
                 priority = req.priority,
-                scope = req.scope,
                 description = req.description,
                 dependsOn = normDeps,
                 ownedPaths = cleanOwned,
@@ -273,14 +271,13 @@ class CardService(
             code = created.code,
             title = created.title,
             kind = created.kind,
-            groupCode = created.groupCode,
             status = created.status,
             priority = created.priority,
             dependsOn = created.dependsOn,
             ownedPaths = created.ownedPaths,
             targetPath = created.targetPath,
             splitDepth = created.splitDepth,
-            invalidStatementStreak = created.invalidStatementStreak,
+            invalidStatementStreak = 0,
             claimable = claimable,
             activeSession = null,
             updatedAt = created.updatedAt,
@@ -320,7 +317,6 @@ class CardService(
                     if (sessions.findActiveByCard(fresh.id) != null) {
                         finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
                     }
-                    cards.updateInvalidStreak(fresh.id, 0)
                     cardFeedbacks.markResolvedForCard(fresh.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
                     val depsDone = fresh.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }

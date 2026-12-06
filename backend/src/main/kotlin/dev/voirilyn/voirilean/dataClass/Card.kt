@@ -52,24 +52,26 @@ data class CardRecord(
     val code: String,
     val title: String,
     val kind: CardKind,
-    val groupCode: String,
     val status: CardStatus,
     val priority: Int,
-    val scope: String,
     val description: String,
     val dependsOn: List<String>,
     val ownedPaths: List<String>,
     val targetCode: String?,
     val splitDepth: Int,
     val createdBySplitId: SplitId?,
-    val invalidStatementStreak: Int,
     val reviewSummary: String?,
     val completedByUserId: UserId?,
     val completedAt: Instant?,
     val completionDurationMs: Long?,
-    val createdAt: Instant,
     val updatedAt: Instant,
 ) {
+    val derivedGroup: String
+        get() = when (kind) {
+            CardKind.GENESIS, CardKind.TERMINAL -> "ROOT"
+            CardKind.SPEC -> "S"
+            CardKind.PROOF -> code.firstOrNull()?.uppercaseChar()?.toString() ?: "G"
+        }
     val targetPath: String?
         get() = if (targetCode != null) "src/Targets/$code.lean" else null
     val deliverables: List<String>
@@ -82,10 +84,8 @@ data class CardSplitRecord(
     val id: SplitId,
     val projectId: ProjectId,
     val parentCardId: CardId,
-    val childCardIds: List<String>,
     val parentPrevDependsOn: List<String>,
     val status: SplitStatus,
-    val createdAt: Instant,
 )
 
 data class CardFeedbackRecord(
@@ -127,7 +127,6 @@ data class CardSummary(
     val code: String,
     val title: String,
     val kind: CardKind,
-    val groupCode: String,
     val status: CardStatus,
     val priority: Int,
     val dependsOn: List<String>,
@@ -155,10 +154,8 @@ data class CardDetail(
     val code: String,
     val title: String,
     val kind: CardKind,
-    val groupCode: String,
     val status: CardStatus,
     val priority: Int,
-    val scope: String,
     val description: String,
     val dependsOn: List<CardDependencyView>,
     val ownedPaths: List<String>,
@@ -174,7 +171,6 @@ data class CardDetail(
     val activeSession: ActiveSessionBrief?,
     val feedbacks: List<CardFeedbackView> = emptyList(),
     val reviewSummary: String?,
-    val createdAt: Instant,
     val updatedAt: Instant,
 )
 
@@ -184,10 +180,8 @@ data class AdminCreateCardRequest(
     val code: String,
     val title: String,
     val kind: CardKind = CardKind.PROOF,
-    val groupCode: String = "G",
     val status: CardStatus = CardStatus.READY,
     val priority: Int = 0,
-    val scope: String = "",
     val description: String = "",
     val dependsOn: List<String> = emptyList(),
     val ownedPaths: List<String>,
@@ -199,9 +193,7 @@ data class SplitChildSpec(
     val code: String,
     val title: String,
     val kind: CardKind = CardKind.PROOF,
-    val groupCode: String = "G",
     val priority: Int = 0,
-    val scope: String = "",
     val description: String = "",
     val dependsOn: List<String> = emptyList(),
     val ownedPaths: List<String>,

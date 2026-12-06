@@ -59,7 +59,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
         get("/me") {
             val user = call.agentUser
             val projectList = projectService.listProjectSummaries()
-            val myActive = sessions.listActive().filter { it.userId == user.id }.map { s ->
+            val myActive = sessions.listActiveByUser(user.id).map { s ->
                 AgentActiveSessionBrief(
                     sessionId = s.id,
                     projectId = s.projectId,

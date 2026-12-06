@@ -142,8 +142,8 @@ function NodeDetails({
       <div className="detail-scope">
         <ShieldCheck size={17} />
         <div className="detail-scope-content">
-          <p>{node.scope ? node.scope.slice(0, 420) + (node.scope.length > 420 ? "…" : "") : "具体数学目标与假设以锁定 Targets 与 Lean 声明为准。"}</p>
-          {node.scope.length > 420 && <details><summary>展开完整目标与假设</summary><p>{node.scope}</p></details>}
+          <p>{node.description ? node.description.slice(0, 420) + (node.description.length > 420 ? "…" : "") : "具体数学目标与假设以锁定 Targets 与 Lean 声明为准。"}</p>
+          {node.description.length > 420 && <details><summary>展开完整目标与假设</summary><p>{node.description}</p></details>}
         </div>
       </div>
       <TaskHolders task={node.id} sessions={sessions} />

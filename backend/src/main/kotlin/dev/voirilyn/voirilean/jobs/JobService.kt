@@ -519,7 +519,6 @@ class JobService(
             sessions.updateState(
                 id = job.sessionId,
                 state = SessionState.COMPLETED,
-                finished = true,
             )
             cards.updateStatus(
                 id = card.id,

@@ -30,7 +30,6 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         val disabled = bool("disabled").default(false)
         val lastPasswordChange = timestamp("last_password_change").defaultExpression(CurrentTimestamp)
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
-        val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
     }
 
@@ -48,7 +47,6 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         disabled = row[UserTable.disabled],
         lastPasswordChange = row[UserTable.lastPasswordChange],
         createdAt = row[UserTable.createdAt],
-        updatedAt = row[UserTable.updatedAt],
     )
 
     suspend fun createUser(
@@ -78,7 +76,6 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
                 it[table.disabled] = false
                 it[table.lastPasswordChange] = now
                 it[table.createdAt] = now
-                it[table.updatedAt] = now
             }.value
             selectAll().where { table.id eq newId }.single().let(::deserialize)
         }
@@ -120,17 +117,14 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
             update({ table.id eq userId }) {
                 it[table.passwordHash] = hashed
                 it[table.lastPasswordChange] = now
-                it[table.updatedAt] = now
             } > 0
         }
     }
 
     suspend fun resetWorkUuid(userId: UserId): String = query {
         val uuid = UUID.randomUUID()
-        val now = Clock.System.now()
         update({ table.id eq userId }) {
             it[table.workUuid] = uuid
-            it[table.updatedAt] = now
         }
         uuid.toString()
     }
@@ -138,7 +132,6 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
     suspend fun updatePermission(userId: UserId, permission: Permission): Boolean = query {
         update({ table.id eq userId }) {
             it[table.permission] = permission
-            it[table.updatedAt] = Clock.System.now()
         } > 0
     }
 
@@ -158,7 +151,6 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
             if (canCreateCard != null) it[table.canCreateCard] = canCreateCard
             if (canSplitCard != null) it[table.canSplitCard] = canSplitCard
             if (canApproveTerminal != null) it[table.canApproveTerminal] = canApproveTerminal
-            it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)
     }

@@ -15,7 +15,7 @@ export interface UserDto {
 }
 
 export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
-export interface AdminUserView extends Omit<UserDto, "workUuid"> { disabled: boolean; updatedAt: string; }
+export interface AdminUserView extends Omit<UserDto, "workUuid"> { disabled: boolean; }
 export interface AuthSiteConfig { projectName: string; allowSelfRegister: boolean; inviteCodeRequired: boolean; publicDashboardRead: boolean; }
 export interface AuthResponse { token: string; expiresAt: string; user: UserDto; }
 
@@ -44,7 +44,6 @@ export interface ProjectSummary extends SnapshotProject {
   overviewPath: string;
   config: ProjectPolicyConfig;
   genesisCardId?: string | null;
-  terminalCardId?: string | null;
   completedCards: number;
   totalCards: number;
   activeSessions: number;
@@ -103,7 +102,6 @@ export interface CardApprovalContext {
     title: string;
     kind: string;
     status: string;
-    scope: string;
     description: string;
     ownedPaths: string[];
     targetPath?: string | null;
@@ -149,13 +147,12 @@ export interface ProgressNode {
   id: string;
   title: string;
   cardKind: CardKind;
-  group: string;
   status: NodeStatus;
   dependsOn: string[];
   notes: string[];
   review?: string | null;
   validation?: { exitCode: number | null; checkedAt?: string | null } | null;
-  scope: string;
+  description: string;
   modules: string[];
   sessionIds: string[];
   priority: number;
@@ -170,7 +167,7 @@ export interface ProjectCardItem {
   title: string;
   cardKind: CardKind;
   status: NodeStatus;
-  scope: string;
+  description: string;
   dependsOn: string[];
   ownedPaths: string[];
   targetPath?: string | null;

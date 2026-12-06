@@ -18,11 +18,10 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         override val id = projectId("id").entityId()
         val title = varchar("title", 256)
         val goal = text("goal")
-        val status = enumerationByName<ProjectStatus>("status", 24).default(ProjectStatus.ACTIVE).index()
+        val status = enumerationByName<ProjectStatus>("status", 24).default(ProjectStatus.ACTIVE)
         val leanToolchain = varchar("lean_toolchain", 128)
         val runtimeEnvHash = char("runtime_env_hash", 64)
         val config = jsonb("config", dataJson, ProjectPolicyConfig.serializer()).default(ProjectPolicyConfig())
-        val terminalCardId = cardId("terminal_card_id").nullable()
         val headRevisionSeq = long("head_revision_seq").default(0L)
         val headLeanRevisionSeq = long("head_lean_revision_seq").default(0L)
         val stateVersion = long("state_version").default(1L)
@@ -39,7 +38,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain = row[ProjectTable.leanToolchain],
         runtimeEnvHash = row[ProjectTable.runtimeEnvHash],
         config = row[ProjectTable.config],
-        terminalCardId = row[ProjectTable.terminalCardId],
         headRevisionSeq = row[ProjectTable.headRevisionSeq],
         headLeanRevisionSeq = row[ProjectTable.headLeanRevisionSeq],
         stateVersion = row[ProjectTable.stateVersion],
@@ -127,8 +125,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain: String? = null,
         runtimeEnvHash: String? = null,
         config: ProjectPolicyConfig? = null,
-        terminalCardId: CardId? = null,
-        clearTerminalCard: Boolean = false,
     ): ProjectRecord? = query {
         update({ table.id eq id }) {
             if (title != null) it[table.title] = title
@@ -137,8 +133,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             if (leanToolchain != null) it[table.leanToolchain] = leanToolchain
             if (runtimeEnvHash != null) it[table.runtimeEnvHash] = runtimeEnvHash
             if (config != null) it[table.config] = config
-            if (clearTerminalCard) it[table.terminalCardId] = null
-            else if (terminalCardId != null) it[table.terminalCardId] = terminalCardId
             it[table.stateVersion] = table.stateVersion + 1L
             it[table.updatedAt] = Clock.System.now()
         }

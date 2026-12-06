@@ -24,9 +24,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val sessionId = sessionId("session_id").references(Sessions.SessionTable.id)
         val cardId = cardId("card_id").references(Cards.CardTable.id)
         val userId = userId("user_id").references(Users.UserTable.id)
-        val kind = enumerationByName<JobKind>("kind", 24).index()
-        val priority = integer("priority").default(10)
-        val state = enumerationByName<JobState>("state", 24).default(JobState.QUEUED).index()
+        val kind = enumerationByName<JobKind>("kind", 24)
+        val state = enumerationByName<JobState>("state", 24).default(JobState.QUEUED)
         val phase = enumerationByName<JobPhase>("phase", 24).default(JobPhase.QUEUED)
         val workerNodeId = workerNodeId("worker_node_id").references(WorkerNodes.WorkerNodeTable.id).nullable().index()
         val slotIndex = integer("slot_index").nullable()
@@ -46,14 +45,14 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val prepareMs = long("prepare_ms").nullable()
         val buildMs = long("build_ms").nullable()
         val auditMs = long("audit_ms").nullable()
-        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp).index()
+        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val startedAt = timestamp("started_at").nullable()
         val finishedAt = timestamp("finished_at").nullable().index()
         override val primaryKey = PrimaryKey(id)
 
         init {
-            index("ix_jobs_queued_order", false, priority, createdAt) {
-                state eq JobState.QUEUED
+            index("ix_jobs_active", false, state, createdAt) {
+                state inList listOf(JobState.QUEUED, JobState.DISPATCHING, JobState.RUNNING)
             }
             index("ix_jobs_active_session", false, sessionId) {
                 state inList listOf(JobState.QUEUED, JobState.DISPATCHING, JobState.RUNNING)
@@ -71,7 +70,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.cardId,
         JobTable.userId,
         JobTable.kind,
-        JobTable.priority,
         JobTable.state,
         JobTable.phase,
         JobTable.workerNodeId,
@@ -101,7 +99,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         cardId = row[JobTable.cardId],
         userId = row[JobTable.userId],
         kind = row[JobTable.kind],
-        priority = row[JobTable.priority],
         state = row[JobTable.state],
         phase = row[JobTable.phase],
         workerNodeId = row[JobTable.workerNodeId],
@@ -131,7 +128,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         cardId = row[JobTable.cardId],
         userId = row[JobTable.userId],
         kind = row[JobTable.kind],
-        priority = row[JobTable.priority],
         state = row[JobTable.state],
         phase = row[JobTable.phase],
         workerNodeId = row[JobTable.workerNodeId],
@@ -179,7 +175,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.cardId] = cardId
             it[table.userId] = userId
             it[table.kind] = kind
-            it[table.priority] = kind.defaultPriority()
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
             it[table.targetPaths] = targetPaths
@@ -202,28 +197,29 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         select(summaryColumns).where { table.id eq id }.singleOrNull()?.let(::deserializeSummary)
     }
 
-    suspend fun listQueued(): List<JobRecord> = query {
-        selectAll().where { table.state eq JobState.QUEUED }
-            .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
-            .map(::deserialize)
+    suspend fun listQueuedSummaries(): List<JobSummary> = query {
+        select(summaryColumns).where { table.state eq JobState.QUEUED }
+            .map(::deserializeSummary)
+            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
     }
 
     suspend fun listQueuedIdsByKind(acceptanceOnly: Boolean): List<JobId> = query {
-        select(table.id).where {
+        select(table.id, table.kind, table.createdAt).where {
             if (acceptanceOnly) {
                 (table.state eq JobState.QUEUED) and (table.kind eq JobKind.ACCEPTANCE)
             } else {
                 (table.state eq JobState.QUEUED) and (table.kind neq JobKind.ACCEPTANCE)
             }
         }
-            .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
-            .map { it[table.id].value }
+            .map { Triple(it[table.id].value, it[table.kind], it[table.createdAt]) }
+            .sortedWith(compareByDescending<Triple<JobId, JobKind, kotlinx.datetime.Instant>> { it.second.defaultPriority() }.thenBy { it.third })
+            .map { it.first }
     }
 
     suspend fun listInFlightSummaries(): List<JobSummary> = query {
         select(summaryColumns).where { table.state inList listOf(JobState.DISPATCHING, JobState.RUNNING) }
-            .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
             .map(::deserializeSummary)
+            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
     }
 
     suspend fun listInFlightSummariesByWorker(workerNodeId: WorkerNodeId): List<JobSummary> = query {
@@ -240,8 +236,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     suspend fun listActiveSummaries(): List<JobSummary> = query {
         select(summaryColumns).where { table.state inList activeStates }
-            .orderBy(table.priority to SortOrder.DESC, table.createdAt to SortOrder.ASC)
             .map(::deserializeSummary)
+            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
     }
 
     suspend fun listRecentFinishedSummaries(limit: Int = 80): List<JobSummary> = query {

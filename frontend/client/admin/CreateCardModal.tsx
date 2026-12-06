@@ -23,7 +23,6 @@ export function CreateCardModal({
   const [cardDeps, setCardDeps] = useState("");
   const [cardPaths, setCardPaths] = useState("src/Impl/CustomLemma.lean");
   const [cardTargetCode, setCardTargetCode] = useState("");
-  const [cardScope, setCardScope] = useState("");
   const [cardDesc, setCardDesc] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -46,16 +45,14 @@ export function CreateCardModal({
           code,
           title: cardTitle.trim(),
           kind: cardKind,
-          groupCode: code.slice(0, 1).toUpperCase() || "G",
           dependsOn: cardDeps.split(",").map(s => s.trim()).filter(Boolean),
           ownedPaths: cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean),
           targetCode: cardTargetCode.trim() || null,
-          scope: cardScope,
           description: cardDesc,
         }),
       });
       setCardCode(""); setCardTitle(""); setCardDeps("");
-      setCardTargetCode(""); setCardScope(""); setCardDesc("");
+      setCardTargetCode(""); setCardDesc("");
       await onCreated(code);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -91,8 +88,7 @@ export function CreateCardModal({
         <label><span>前置依赖（逗号分隔代号）</span><input value={cardDeps} onChange={e => setCardDeps(e.target.value)} placeholder="如 C01, C02" /></label>
         <label><span>{cardKind === "SPEC" ? "ownedPaths (SPEC 卡须含至少一个 src/Specs/*.lean，可选辅助 src/Impl/)" : "ownedPaths (必须位于 src/Impl/)"}</span><textarea required rows={2} value={cardPaths} onChange={e => setCardPaths(e.target.value)} /></label>
         <label><span>锁定目标 Lean 代码 (src/Targets/&lt;Code&gt;.lean)</span><textarea required rows={4} value={cardTargetCode} onChange={e => setCardTargetCode(e.target.value)} placeholder={"import Impl.CustomLemma\n\ntheorem verify_l01 : ..."} /></label>
-        <label><span>范围摘要</span><input value={cardScope} onChange={e => setCardScope(e.target.value)} /></label>
-        <label><span>详细描述</span><textarea rows={2} value={cardDesc} onChange={e => setCardDesc(e.target.value)} /></label>
+        <label><span>目标与范围描述</span><textarea rows={3} value={cardDesc} onChange={e => setCardDesc(e.target.value)} /></label>
         {error && <p className="vl-error" role="alert">{error}</p>}
         <div className="vl-form-actions">
           <button type="button" onClick={onClose} disabled={creating}>取消</button>

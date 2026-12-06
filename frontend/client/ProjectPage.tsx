@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, ArrowUpRight, Check, Code2, GitBranch, Maximize2, Network, Search, X } from "lucide-react";
 import { apiFetch } from "./api";
-import { CARD_STATUS_NAMES, GROUP_NAMES } from "./domain";
+import { CARD_STATUS_NAMES, deriveCardGroup, GROUP_NAMES } from "./domain";
 import { shortPath } from "./format";
 import { VlSelect } from "./FormControls";
 import type { GraphItem, GraphLink } from "./GraphView";
@@ -92,7 +92,7 @@ export function ProjectPage({
   const tasks = scope.tasks;
   const active = scope.held;
   const families = useMemo(
-    () => Array.from(new Set(tasks.map(item => item.group || "G"))).sort(),
+    () => Array.from(new Set(tasks.map(item => deriveCardGroup(item.cardKind, item.id)))).sort(),
     [tasks],
   );
 
@@ -132,11 +132,12 @@ export function ProjectPage({
     }
 
     const moduleById = new Map(snapshot.modules.map(m => [m.id, m]));
-    const items = tasks.filter(item => group === "all" || (item.group || "G") === group);
+    const items = tasks.filter(item => group === "all" || deriveCardGroup(item.cardKind, item.id) === group);
     const ids = new Set(items.map(item => item.id));
     const taskModuleIds = new Map<string, string[]>();
     const nodes: GraphItem[] = items.map(item => {
       taskModuleIds.set(item.id, item.modules);
+      const itemGroup = deriveCardGroup(item.cardKind, item.id);
       return {
         id: item.id,
         title: item.title,
@@ -146,7 +147,7 @@ export function ProjectPage({
         }).join(" "),
         status: item.status,
         kind: item.cardKind,
-        group: item.group,
+        group: itemGroup,
         subtitle: item.targetPath ? shortPath(item.targetPath) : (item.modules.length ? `${item.modules.length} 个模块` : item.cardKind),
       };
     });

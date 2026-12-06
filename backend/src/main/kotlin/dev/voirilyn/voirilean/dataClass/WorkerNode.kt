@@ -24,8 +24,6 @@ data class WorkerNodeRecord(
     val memoryTotalBytes: Long?,
     val diskTotalBytes: Long?,
     val lastSeenAt: Instant?,
-    val createdAt: Instant,
-    val updatedAt: Instant,
 )
 
 @Serializable

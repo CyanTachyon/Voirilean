@@ -39,8 +39,6 @@ data class SessionRecord(
     val expiresAt: Instant,
     val failureReason: String?,
     val createdAt: Instant,
-    val updatedAt: Instant,
-    val finishedAt: Instant?,
 )
 
 data class SessionFileRecord(
@@ -102,7 +100,6 @@ data class GiveUpResponse(
     val rolledBackSplitId: SplitId? = null,
     val revertedCardIds: List<String> = emptyList(),
     val needsHumanReview: Boolean = false,
-    val finishedAt: Instant,
 )
 
 @Serializable
@@ -125,6 +122,5 @@ data class SessionStatusView(
     val remainingSeconds: Long,
     val failureReason: String?,
     val createdAt: Instant,
-    val finishedAt: Instant?,
     val jobs: List<JobView>,
 )

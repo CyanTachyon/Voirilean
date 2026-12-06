@@ -210,15 +210,15 @@ class JobDispatcher(
         val liveWorkers = workerRegistry.listLive()
         if (liveWorkers.isEmpty()) return
 
-        val queued = jobs.listQueued()
-        if (queued.isEmpty()) return
+        val queuedSummaries = jobs.listQueuedSummaries()
+        if (queuedSummaries.isEmpty()) return
 
         val projectById = projects.listAll().associateBy { it.id }
         val provisionedNodesThisCycle = hashSetOf<WorkerNodeId>()
 
-        for (job in queued) {
-            val project = projectById[job.projectId] ?: continue
-            val forAcceptance = job.kind.isFormalAcceptance()
+        for (summary in queuedSummaries) {
+            val project = projectById[summary.projectId] ?: continue
+            val forAcceptance = summary.kind.isFormalAcceptance()
             val worker = selectWorker(liveWorkers, project.runtimeEnvHash, forAcceptance)
             if (worker == null) {
                 if (runtimeConfig.autoProvision) {
@@ -239,6 +239,8 @@ class JobDispatcher(
                 continue
             }
 
+            val job = jobs.findById(summary.id) ?: continue
+            if (job.state != JobState.QUEUED) continue
             if (!jobs.markDispatching(job.id, worker.record.id)) continue
             val allowedShas = job.manifestFiles.values.mapTo(hashSetOf()) { it.sha256.lowercase() }
             activeJobBlobs[job.id.value] = worker.record.id to allowedShas

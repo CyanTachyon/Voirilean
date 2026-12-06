@@ -131,9 +131,9 @@ class CardSplitService(
 
         val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val parentCard = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("父任务卡不存在"))
-        if (parentCard.kind == CardKind.GENESIS && project.terminalCardId != null) {
-            val existingTerm = cards.findById(project.terminalCardId)
-            if (existingTerm != null && !existingTerm.status.isVoided()) {
+        if (parentCard.kind == CardKind.GENESIS) {
+            val existingTerm = cards.findActiveTerminal(project.id)
+            if (existingTerm != null) {
                 finishCall(HttpStatus.CardUnavailable.subStatus("项目已存在活跃的 TERMINAL 卡片 (${existingTerm.code})，GENESIS 不能再拆出前置卡"))
             }
         }
@@ -194,11 +194,9 @@ class CardSplitService(
         if (card.kind != CardKind.GENESIS) {
             finishCall(HttpStatus.BadRequest.subStatus("只有 GENESIS 卡片允许调用 submit_terminal"))
         }
-        if (project.terminalCardId != null) {
-            val existingTerm = cards.findById(project.terminalCardId)
-            if (existingTerm != null && !existingTerm.status.isVoided()) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("项目已存在活跃的 TERMINAL 卡片 (${existingTerm.code})"))
-            }
+        val existingTerm = cards.findActiveTerminal(project.id)
+        if (existingTerm != null) {
+            finishCall(HttpStatus.CardUnavailable.subStatus("项目已存在活跃的 TERMINAL 卡片 (${existingTerm.code})"))
         }
         if (req.targetCode.isBlank()) {
             finishCall(HttpStatus.BadRequest.subStatus("TERMINAL 卡片必须提供 Lean targetCode"))
@@ -321,12 +319,10 @@ class CardSplitService(
                 }
 
                 val splitId = SplitId.random()
-                val childIds = validated.children.map { CardId.of(project.id, it.code).value }
                 cardSplits.create(
                     id = splitId,
                     projectId = project.id,
                     parentCardId = parentCard.id,
-                    childCardIds = childIds,
                     parentPrevDependsOn = parentCard.dependsOn,
                     status = SplitStatus.APPLIED,
                 )
@@ -339,10 +335,8 @@ class CardSplitService(
                         code = child.code,
                         title = child.title,
                         kind = child.kind,
-                        groupCode = child.groupCode,
                         status = childStatus,
                         priority = child.priority,
-                        scope = child.scope,
                         description = child.description,
                         dependsOn = child.dependsOn,
                         ownedPaths = child.ownedPaths,
@@ -353,7 +347,8 @@ class CardSplitService(
                 }
 
                 workspaceManager.deleteWorkspace(job.sessionId)
-                sessions.updateState(job.sessionId, SessionState.COMPLETED, finished = true)
+                sessions.updateState(job.sessionId, SessionState.COMPLETED)
+                cardFeedbacks.markResolvedForCard(parentCard.id)
                 cards.updateAfterSplit(parentCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
                 cards.refreshBlockedToReady(project.id)
                 projects.bumpStateVersion(project.id)
@@ -370,11 +365,9 @@ class CardSplitService(
                 if (liveSession == null || !liveSession.state.isActive()) return@tx "GENESIS session is no longer active"
                 val genesisCard = cards.findById(job.cardId) ?: return@tx "GENESIS card no longer exists"
                 if (genesisCard.status.isTerminalComplete()) return@tx "GENESIS card is already completed"
-                if (project.terminalCardId != null) {
-                    val curTerm = cards.findById(project.terminalCardId)
-                    if (curTerm != null && !curTerm.status.isVoided()) {
-                        return@tx "Project already has active TERMINAL card ${curTerm.code}"
-                    }
+                val curTerm = cards.findActiveTerminal(project.id)
+                if (curTerm != null) {
+                    return@tx "Project already has active TERMINAL card ${curTerm.code}"
                 }
                 val mainlineFiles = sourceStore.currentManifest(project.id)
                 val specEntries = linkedMapOf<String, FileEntry>()
@@ -399,15 +392,13 @@ class CardSplitService(
                 }
 
                 val initialTermStatus = if (project.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY
-                val termCard = cards.insertCard(
+                cards.insertCard(
                     projectId = project.id,
                     code = termCode,
                     title = payload.title,
                     kind = CardKind.TERMINAL,
-                    groupCode = "ROOT",
                     status = initialTermStatus,
                     priority = 1000,
-                    scope = "Project Terminal Formalization Goal",
                     description = payload.description,
                     dependsOn = listOf(genesisCard.code),
                     ownedPaths = cleanOwned,
@@ -418,7 +409,7 @@ class CardSplitService(
                 val now = kotlinx.datetime.Clock.System.now()
                 val completionDurationMs = (now - liveSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
                 workspaceManager.deleteWorkspace(job.sessionId)
-                sessions.updateState(job.sessionId, SessionState.COMPLETED, finished = true)
+                sessions.updateState(job.sessionId, SessionState.COMPLETED)
                 cards.updateStatus(
                     id = genesisCard.id,
                     status = CardStatus.COMPLETED,
@@ -427,7 +418,7 @@ class CardSplitService(
                     completedAt = now,
                     completionDurationMs = completionDurationMs,
                 )
-                projects.updateProject(project.id, terminalCardId = termCard.id)
+                projects.bumpStateVersion(project.id)
                 cards.refreshBlockedToReady(project.id)
                 logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
                 null
@@ -563,7 +554,7 @@ class CardSplitService(
         sessions.findActiveByCard(terminalCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
         cards.markRolledBack(terminalCard.id)
         cardFeedbacks.markResolvedForCard(terminalCard.id)
-        projects.updateProject(project.id, status = ProjectStatus.ACTIVE, clearTerminalCard = true)
+        projects.updateProject(project.id, status = ProjectStatus.ACTIVE)
         cards.updateStatus(project.genesisCardId, CardStatus.READY, clearCompletion = true)
         cardFeedbacks.create(
             projectId = project.id,
@@ -583,7 +574,7 @@ class CardSplitService(
     ) {
         cancelSessionJobsInTx(sess.id, reason, cancelEffects)
         workspaceManager.deleteWorkspace(sess.id)
-        sessions.updateState(sess.id, SessionState.ROLLED_BACK, failureReason = reason, finished = true)
+        sessions.updateState(sess.id, SessionState.ROLLED_BACK, failureReason = reason)
     }
 
     private suspend fun executeRollbackInTx(
@@ -604,7 +595,9 @@ class CardSplitService(
             }
         }
         val allProjectSplits = cardSplits.listByProject(project.id).filter { it.status == SplitStatus.APPLIED }
-        val allProjectCards = cards.listByProject(project.id).associateBy { it.id.value }
+        val allProjectCardsList = cards.listByProject(project.id)
+        val allProjectCards = allProjectCardsList.associateBy { it.id.value }
+        val childrenBySplit = allProjectCardsList.groupBy { it.createdBySplitId }
 
         val splitsToRollback = linkedMapOf<SplitId, CardSplitRecord>()
         val queue = ArrayDeque<CardSplitRecord>()
@@ -614,7 +607,8 @@ class CardSplitService(
         val allAffectedCardIds = linkedSetOf<String>()
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
-            for (cid in cur.childCardIds) {
+            for (child in childrenBySplit[cur.id].orEmpty()) {
+                val cid = child.id.value
                 allAffectedCardIds.add(cid)
                 for (sub in allProjectSplits) {
                     if (sub.parentCardId.value == cid && sub.id !in splitsToRollback) {

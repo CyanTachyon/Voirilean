@@ -4,9 +4,7 @@
       "code": "D01",
       "title": "Formalize core objects in Specs",
       "kind": "SPEC",
-      "groupCode": "S",
       "priority": 1500,
-      "scope": "Define core mathematical structures and prove sanity axioms",
       "description": "Implement the shared definitions in src/Specs/CoreDefs.lean so TERMINAL can cleanly import them.",
       "dependsOn": [],
       "ownedPaths": [
