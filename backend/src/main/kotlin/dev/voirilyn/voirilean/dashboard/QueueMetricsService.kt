@@ -60,7 +60,7 @@ class QueueMetricsService(
         projectId = j.projectId.value,
         cardCode = j.cardId.cardCode(),
         state = OperationsQueryService.mapJobState(j),
-        phase = j.phase.name,
+        phase = j.phase.name.lowercase(),
         createdAt = j.createdAt.epochSeconds,
         startedAt = j.startedAt?.epochSeconds,
     )

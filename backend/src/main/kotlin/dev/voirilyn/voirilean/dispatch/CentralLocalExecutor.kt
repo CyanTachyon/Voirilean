@@ -9,6 +9,8 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.worker.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -27,6 +29,7 @@ class CentralLocalExecutor(
 ) {
     private val logger = VoirileanLogger.getLogger<CentralLocalExecutor>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inboundMutex = Mutex()
 
     @Volatile
     private var nodeRecord: WorkerNodeRecord? = null
@@ -128,8 +131,8 @@ class CentralLocalExecutor(
         workerRegistry.updateHeartbeat(rec.id, engine.buildHeartbeat(metrics))
     }
 
-    private suspend fun handleFrame(frame: WorkerFrame) {
-        val rec = nodeRecord ?: return
+    private suspend fun handleFrame(frame: WorkerFrame) = inboundMutex.withLock {
+        val rec = nodeRecord ?: return@withLock
         engine.handleCentralFrame(scope, localTransport, frame) { _, _ ->
             nodeRecord = workerRegistry.getLive(rec.id)?.record ?: rec
         }

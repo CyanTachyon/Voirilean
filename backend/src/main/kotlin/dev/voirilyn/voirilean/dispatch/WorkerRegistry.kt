@@ -105,13 +105,18 @@ class WorkerRegistry {
     private fun applyRuntimeSnapshot(live: LiveWorker, snap: RuntimeEnvSnapshot, preserveRecentPreparing: Boolean = false): Boolean {
         val nowMs = System.currentTimeMillis()
         val nextReady = snap.readyEnvs.take(256).toSet()
-        val nextFailed = snap.failedEnvs.entries.take(256).associate { it.key to it.value }
+        val rawFailed = snap.failedEnvs.entries.take(256).associate { it.key to it.value }
         val nextPrep = snap.preparingEnvs.take(256).toMutableSet()
         if (preserveRecentPreparing) {
             live.preparingMarkedAtMs.entries.removeIf { (envHash, markedAt) ->
-                envHash in nextReady || envHash in nextFailed || (nowMs - markedAt) > 15_000L
+                envHash in nextReady || (nowMs - markedAt) > 15_000L
             }
             nextPrep.addAll(live.preparingMarkedAtMs.keys)
+        }
+        val nextFailed = if (preserveRecentPreparing) {
+            rawFailed.filterKeys { !live.preparingMarkedAtMs.containsKey(it) }
+        } else {
+            rawFailed
         }
         val nextVersions = snap.envVersions.entries.take(256).associate { it.key to it.value }
 

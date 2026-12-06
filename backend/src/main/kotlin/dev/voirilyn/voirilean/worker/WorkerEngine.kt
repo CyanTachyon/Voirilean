@@ -56,6 +56,8 @@ class WorkerEngine(
             WorkerFrame.RunningJobBrief(jobId = jid, slotIndex = sl)
         }
 
+    fun pendingResultJobIds(): List<String> = pendingResults.map { it.jobId }.distinct()
+
     fun buildHeartbeat(metrics: WorkerFrame.TelemetryMetrics = systemSampler.sampleMetrics()): WorkerFrame.WorkerHeartbeat {
         val env = toolchainManager.runtimeSnapshot()
         return WorkerFrame.WorkerHeartbeat(

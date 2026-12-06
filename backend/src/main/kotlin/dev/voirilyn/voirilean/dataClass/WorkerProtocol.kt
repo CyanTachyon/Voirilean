@@ -19,7 +19,7 @@ sealed interface WorkerFrame {
         val cpuCores: Int,
         val memoryTotalBytes: Long,
         val diskTotalBytes: Long,
-        val diskFreeBytes: Long = 0L,
+        val diskFreeBytes: Long? = null,
         val recommendedSlots: Int,
         val hardwareMaxSlots: Int,
     )
@@ -52,6 +52,7 @@ sealed interface WorkerFrame {
         val envVersions: Map<String, String> = emptyMap(),
         val hardware: HardwareProfile,
         val runningJobs: List<RunningJobBrief> = emptyList(),
+        val pendingResultJobIds: List<String> = emptyList(),
     ) : WorkerFrame {
         fun runtimeSnapshot() = RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
     }

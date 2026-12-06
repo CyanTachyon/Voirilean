@@ -205,12 +205,15 @@ class JobDispatcher(
         for (job in jobs.listInFlightSummariesByWorker(nodeId)) {
             if (job.id.value in keepRunningJobIds) continue
             lastProgressFlushByJob.remove(job.id.value)
-            changed = true
-            if (job.attempt - job.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
-                jobs.requeue(job.id, reason)
-            } else {
-                val (_, projectChanged) = SqlDatabase.tx {
-                    projects.lockForUpdate(job.projectId)
+            val (jobChanged, projectChanged) = SqlDatabase.tx {
+                projects.lockForUpdate(job.projectId)
+                val fresh = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
+                if (fresh.state.isTerminal() || fresh.workerNodeId != nodeId || fresh.attempt != job.attempt) {
+                    return@tx (false to false)
+                }
+                if (fresh.attempt - fresh.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
+                    jobs.requeue(fresh.id, reason) to false
+                } else {
                     jobService.terminateActiveJobInTx(
                         job = job,
                         terminalState = JobState.RESOURCE_FAILED,
@@ -220,8 +223,9 @@ class JobDispatcher(
                         touchOnRevert = true,
                     )
                 }
-                if (projectChanged) snapshotService.notifyChanged(job.projectId)
             }
+            if (jobChanged) changed = true
+            if (projectChanged) snapshotService.notifyChanged(job.projectId)
         }
         if (changed) snapshotService.notifyJobsChanged()
     }
@@ -374,13 +378,18 @@ class JobDispatcher(
             is WorkerFrame.WorkerRuntimeFailed -> handleWorkerRuntimeFrame(node, frame)
 
             is WorkerFrame.WorkerJobAccepted -> {
+                val jobId = frame.jobId.toJobIdOrNull() ?: return
                 val pending = pendingAckByJob[frame.jobId]
                 if (pending == null || pending.nodeId != node.id) {
                     logger.warning("Rejected job_accepted for job ${frame.jobId} from node ${node.nodeName} (${node.id})")
+                    val summary = jobs.findSummaryById(jobId)
+                    if (summary == null || summary.state.isTerminal() || summary.workerNodeId != node.id) {
+                        workerRegistry.cancelJob(node.id, frame.jobId)
+                    }
                     return
                 }
                 if (!pendingAckByJob.remove(frame.jobId, pending)) return
-                val marked = jobs.markRunning(JobId(frame.jobId), node.id, frame.slotIndex)
+                val marked = jobs.markRunning(jobId, node.id, frame.slotIndex)
                 if (!marked) {
                     logger.warning("Job ${frame.jobId} is no longer dispatching on accept from ${node.nodeName}; cancelling")
                     workerRegistry.cancelJob(node.id, frame.jobId)

@@ -87,7 +87,12 @@ export function useSseEvents({
     source.addEventListener("connected", (event) => {
       try {
         const value = JSON.parse((event as MessageEvent).data);
-        if (value?.revision) lastSseRev.current = String(value.revision);
+        const rev = value?.revision != null ? String(value.revision) : "";
+        const prev = lastSseRev.current;
+        if (rev) lastSseRev.current = rev;
+        if (prev !== undefined && rev && prev !== rev) {
+          void triggerRefresh(false);
+        }
       } catch {
         // ignore
       }

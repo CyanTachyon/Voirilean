@@ -132,14 +132,22 @@ class JobService(
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
             val leanFiles = if (lockedProject.headRevisionSeq == preHeadRevSeq) {
-                val liveFull = workspaceManager.effectiveSessionFiles(freshSess, card, includeScratch = false, persistTargetBlob = false)
+                val liveFull = workspaceManager.effectiveSessionFiles(
+                    freshSess,
+                    card,
+                    includeScratch = false,
+                    persistTargetBlob = false,
+                    computeTargetSha = true,
+                )
                 val liveLean = SourceStore.filterLeanBuildFiles(liveFull)
                 val unchanged = liveLean.all { (k, v) -> preLeanFiles[k]?.sha256 == v.sha256 } &&
                     preLeanFiles.keys.filterNot { it in LeanImportsGenerator.GENERATED_PATHS }.all { it in liveLean }
                 if (unchanged) preLeanFiles else {
-                    val rebuilt = SourceStore.filterLeanBuildFiles(
-                        workspaceManager.effectiveSessionFiles(freshSess, card, includeScratch = false, persistTargetBlob = true)
-                    ).toMutableMap()
+                    val rebuilt = liveLean.toMutableMap()
+                    val tPath = card.targetPath
+                    if (!tPath.isNullOrBlank() && card.targetCode != null) {
+                        rebuilt[tPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+                    }
                     if (kind == JobKind.LEAN && targetPath !in rebuilt) {
                         finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
                     }

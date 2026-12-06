@@ -106,6 +106,7 @@ class WorkerWsClient(
                         hardwareMaxSlots = hw.hardwareMaxSlots,
                     ),
                     runningJobs = engine.runningJobBriefs(),
+                    pendingResultJobIds = engine.pendingResultJobIds(),
                 )
             )
             engine.flushPendingResults(transport)

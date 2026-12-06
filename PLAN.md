@@ -1183,7 +1183,7 @@ stateDiagram-v2
 ##### A. 注册与配置同步
 
 **`worker.hello`（Worker -> Central，连接建立后必发）**：
-上报 `protocolVersion`、`nodeName`、`hostname`、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）与 `runningJobs`。重连时中央先将 DB 中归属该节点的在途作业与 `runningJobs` 对账（未在跑的立即重新入队或终止），再下发 `central.welcome`，发送成功后才唤醒 `JobDispatcher` 派单。
+上报 `protocolVersion`、`nodeName`、`hostname`、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, 可选 `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）、`runningJobs` 与 `pendingResultJobIds`（断线期间已完工待回传结果 ID）。重连时中央先将 DB 中归属该节点的在途作业与 `runningJobs ∪ pendingResultJobIds` 对账（未在跑且无待回传结果的立即加锁重新入队或终止），再下发 `central.welcome`，发送成功后才唤醒 `JobDispatcher` 派单。
 
 **`central.welcome`（Central -> Worker）**：
 下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（按 `hardware.diskFreeBytes` 磁盘余量过滤后的各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`；若发送失败立即回滚 `preparingEnvs`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备。
@@ -1293,7 +1293,7 @@ stateDiagram-v2
 ```
 
 #### 3) 断线恢复与幂等保证
-- Worker 进程与执行中的 cgroup 子进程解耦：短暂网络抖动（如 10 秒断网）**不会中止**节点正在编译的 Lean 作业；重连后通过 `worker.hello.runningJobs` 重新对齐状态并续传剩余日志与结果。
+- Worker 进程与执行中的 cgroup 子进程解耦：短暂网络抖动（如 10 秒断网）**不会中止**节点正在编译的 Lean 作业；重连后通过 `worker.hello.runningJobs` 与 `pendingResultJobIds` 重新对齐状态并续传剩余日志与结果。
 - 仅当节点离线超过 `workerHeartbeatTimeoutSeconds`（默认 45 秒）且未重连，中央才将在该节点上的未完成作业标记为 `RESOURCE_FAILED` 并递增 `attempt` 按 `maxDiagnosticRetries` 自动重排至其他健康节点；若原节点随后重连并上报旧 `(jobId, attempt)`，中央直接丢弃陈旧结果并返回 `central.job_cancel` 清理孤儿任务，绝不重复发布。
 
 ---
