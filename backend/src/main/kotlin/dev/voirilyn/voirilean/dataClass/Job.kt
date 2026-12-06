@@ -13,6 +13,7 @@ enum class JobKind {
 
     fun isFormalAcceptance(): Boolean = this == ACCEPTANCE
     fun isTypecheck(): Boolean = this == SPLIT_TYPECHECK || this == TERMINAL_TYPECHECK
+    fun requiresTrustedWorker(): Boolean = this == ACCEPTANCE || isTypecheck()
     fun defaultPriority(): Int = when (this) {
         ACCEPTANCE -> 100
         SPLIT_TYPECHECK, TERMINAL_TYPECHECK -> 50

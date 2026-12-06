@@ -2,11 +2,13 @@
 
 package dev.voirilyn.voirilean.plugin.rateLimit
 
+import dev.voirilyn.voirilean.plugin.authentication.AgentPrincipal
 import dev.voirilyn.voirilean.route.utils.getLoginUser
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.respond
 import io.ktor.http.*
 import io.ktor.server.application.*
+import io.ktor.server.auth.*
 import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.ratelimit.*
 import io.ktor.server.response.*
@@ -57,7 +59,9 @@ sealed interface RateLimit {
             call.respond(HttpStatus.TooManyRequests.copy(message = "工作区操作过于频繁，请${duration}后再试"))
         }
         override suspend fun getKey(call: ApplicationCall): Any =
-            call.request.headers["X-User-UUID"] ?: call.getLoginUser()?.id ?: "anon:${call.request.origin.remoteHost}"
+            call.principal<AgentPrincipal>()?.user?.id
+                ?: call.getLoginUser()?.id
+                ?: "anon:${call.request.origin.remoteHost}"
     }
 }
 

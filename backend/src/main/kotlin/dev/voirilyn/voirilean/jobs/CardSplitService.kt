@@ -120,9 +120,9 @@ class CardSplitService(
         }
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyJobsChanged()
-        return if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = false)) {
+        return if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
             val label = if (kind == JobKind.SPLIT_TYPECHECK) "SPLIT_TYPECHECK" else "TERMINAL 预检"
-            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，$label 已进入等待队列。"
+            "当前无匹配环境 (${project.leanToolchain}) 的在线受信任验收节点 (allowAcceptance=true)，$label 已进入等待队列。"
         } else null
     }
 

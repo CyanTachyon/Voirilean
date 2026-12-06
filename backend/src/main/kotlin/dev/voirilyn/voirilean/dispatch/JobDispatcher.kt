@@ -271,12 +271,12 @@ class JobDispatcher(
 
         for (summary in queuedSummaries) {
             val project = projectById[summary.projectId] ?: continue
-            val forAcceptance = summary.kind.isFormalAcceptance()
-            val worker = selectWorker(project.runtimeEnvHash, forAcceptance)
+            val requiresTrusted = summary.kind.requiresTrustedWorker()
+            val worker = selectWorker(project.runtimeEnvHash, requiresTrusted)
             if (worker == null) {
                 if (runtimeConfig.autoProvision) {
                     for (candidate in liveWorkers) {
-                        val roleOk = if (forAcceptance) candidate.allowAcceptance else candidate.allowDiagnostic
+                        val roleOk = if (requiresTrusted) candidate.allowAcceptance else candidate.allowDiagnostic
                         if (
                             candidate.enabled &&
                             roleOk &&
@@ -340,15 +340,15 @@ class JobDispatcher(
 
     private fun selectWorker(
         runtimeEnvHash: String,
-        forAcceptance: Boolean,
+        requireTrusted: Boolean,
     ): WorkerRegistry.LiveWorker? {
         val eligible = workerRegistry.listOnlineEnabledWorkers().filter {
             it.hasReadyEnv(runtimeEnvHash) &&
                 it.freeSlotsCount > 0 &&
-                if (forAcceptance) it.allowAcceptance else it.allowDiagnostic
+                if (requireTrusted) it.allowAcceptance else it.allowDiagnostic
         }
         if (eligible.isEmpty()) return null
-        if (!forAcceptance) {
+        if (!requireTrusted) {
             val central = eligible.firstOrNull { it.isBuiltinCentral }
             if (central != null && central.preferRemoteForDiagnostic) {
                 eligible.filterNot { it.isBuiltinCentral }.maxByOrNull { it.freeSlotsCount }?.let { return it }

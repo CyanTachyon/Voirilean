@@ -391,17 +391,22 @@ class JobService(
             } else null
             var changedProject: ProjectId? = null
             if (freshJob.kind.isTypecheck()) {
-                val applyErr = cardSplitService.applyTypecheckResult(
-                    job = freshJob,
-                    passed = finalState == JobState.PASSED,
-                    workerRuntimeEnvHash = result.runtimeEnvHash,
-                )
-                if (applyErr != null) {
+                if (!node.allowAcceptance) {
                     appliedState = JobState.FAILED
-                    appliedReason = applyErr
-                }
-                if (appliedState == JobState.PASSED) {
-                    changedProject = freshJob.projectId
+                    appliedReason = "节点 ${node.nodeName} 未获得管理员验收授权，禁止执行 ${freshJob.kind}"
+                } else {
+                    val applyErr = cardSplitService.applyTypecheckResult(
+                        job = freshJob,
+                        passed = finalState == JobState.PASSED,
+                        workerRuntimeEnvHash = result.runtimeEnvHash,
+                    )
+                    if (applyErr != null) {
+                        appliedState = JobState.FAILED
+                        appliedReason = applyErr
+                    }
+                    if (appliedState == JobState.PASSED) {
+                        changedProject = freshJob.projectId
+                    }
                 }
             }
             val finished = jobs.markFinished(

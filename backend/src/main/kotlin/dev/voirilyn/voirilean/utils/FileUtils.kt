@@ -92,7 +92,7 @@ object FileUtils {
             if (allowEmpty) return ""
             throw IllegalArgumentException("路径不能为空")
         }
-        if (trimmed.length > 512 || '\\' in trimmed || '\u0000' in trimmed || ':' in trimmed) {
+        if (trimmed.length > 512 || '\\' in trimmed || ':' in trimmed || trimmed.any { it.code < 0x20 || it.code == 0x7F }) {
             throw IllegalArgumentException("非法路径字符: $raw")
         }
         val parts = trimmed.split('/')

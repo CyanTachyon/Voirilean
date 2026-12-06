@@ -20,7 +20,18 @@ data class JobConfig(
     @YamlComment("允许的 Lean 标准公理列表")
     val allowedAxioms: List<String> = listOf("propext", "Classical.choice", "Quot.sound"),
     @YamlComment("源码静态词法检查禁止出现的关键字")
-    val forbiddenTokens: List<String> = listOf("sorry", "admit", "axiom", "native_decide", "implemented_by", "unsafe"),
+    val forbiddenTokens: List<String> = listOf(
+        "sorry",
+        "sorryAx",
+        "admit",
+        "axiom",
+        "native_decide",
+        "implemented_by",
+        "unsafe",
+        "extern",
+        "Lean.ofReduceBool",
+        "Lean.trustCompiler",
+    ),
 )
 
 val jobConfig: JobConfig get() = ConfigLoader.central.jobs

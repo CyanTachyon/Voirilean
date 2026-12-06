@@ -3,10 +3,19 @@ package dev.voirilyn.voirilean.worker
 import dev.voirilyn.voirilean.config.IsolationMode
 import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.config.runtimeConfig
+import dev.voirilyn.voirilean.dataDir
+import dev.voirilyn.voirilean.workDir
 import java.io.File
 import java.util.UUID
 
 class CgroupGuard {
+    companion object {
+        private val NON_MASKABLE_ROOTS = setOf(
+            "/", "/usr", "/lib", "/lib64", "/bin", "/sbin",
+            "/etc", "/var", "/opt", "/tmp", "/proc", "/dev", "/sys", "/run",
+        )
+    }
+
     data class SlotBudget(
         val memoryBytes: Long,
         val threads: Int,
@@ -30,15 +39,73 @@ class CgroupGuard {
         )
     }
 
+    private val isLinux: Boolean
+        get() = System.getProperty("os.name")?.lowercase().orEmpty().contains("linux")
+
     private val systemdAvailable: Boolean by lazy {
-        val os = System.getProperty("os.name")?.lowercase().orEmpty()
-        if (!os.contains("linux")) return@lazy false
+        if (!isLinux) return@lazy false
         runCatching {
             val res = ProcessRunner.runQuick(listOf("systemd-run", "--user", "--wait", "--quiet", "true"), timeoutSeconds = 3)
             !res.timedOut && res.exitCode == 0
         }.getOrDefault(false)
     }
 
+    private fun wrapWithSystemd(
+        jobId: String,
+        budget: SlotBudget,
+        jobWorkDir: File,
+        env: Map<String, String>,
+        innerCommand: List<String>,
+    ): Pair<List<String>, String> {
+        val unitName = "voirilean-$jobId-${UUID.randomUUID().toString().take(8)}.service"
+        val wrapped = mutableListOf(
+            "systemd-run",
+            "--user",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "--unit=$unitName",
+            "--working-directory=${jobWorkDir.canonicalPath}",
+            "--property=KillMode=control-group",
+            "--property=MemoryMax=${budget.memoryBytes}",
+            "--property=MemorySwapMax=0",
+            "--property=TasksMax=4096",
+            "--property=RuntimeMaxSec=${budget.maxSeconds}",
+        )
+        if (capacityConfig.maxCpuCores > 0) {
+            wrapped.add("--property=CPUQuota=${capacityConfig.maxCpuCores * 100}%")
+        }
+        for ((k, v) in env) {
+            wrapped.add("--setenv=$k=$v")
+        }
+        wrapped.add("--")
+        wrapped.addAll(innerCommand)
+        return wrapped to unitName
+    }
+
+    private fun collectSensitiveMaskDirs(): List<String> {
+        val rawCandidates = buildList {
+            add(File("/root"))
+            System.getenv("HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(workDir)
+            add(dataDir)
+        }
+        val canonical = rawCandidates
+            .filter { it.isDirectory }
+            .mapNotNull { runCatching { it.canonicalPath }.getOrNull() }
+            .filter { p -> p.startsWith("/") && p !in NON_MASKABLE_ROOTS }
+            .distinct()
+            .sortedBy { it.length }
+        val minimal = mutableListOf<String>()
+        for (path in canonical) {
+            if (minimal.none { parent -> path == parent || path.startsWith("$parent/") }) {
+                minimal.add(path)
+            }
+        }
+        return minimal
+    }
+
+    @JvmOverloads
     fun wrapCommand(
         jobId: String,
         budget: SlotBudget,
@@ -46,51 +113,64 @@ class CgroupGuard {
         tmpDir: File,
         env: Map<String, String>,
         command: List<String>,
+        roBindDirs: List<File> = emptyList(),
     ): Pair<List<String>, String?> {
-        val useBwrap = runtimeConfig.isolationMode == IsolationMode.BUBBLEWRAP &&
-            File(runtimeConfig.bwrapPath).canExecute()
-        val inner = if (useBwrap) {
-            listOf(
-                runtimeConfig.bwrapPath,
-                "--ro-bind", "/", "/",
-                "--dev", "/dev",
-                "--proc", "/proc",
-                "--bind", workDir.canonicalPath, workDir.canonicalPath,
-                "--bind", tmpDir.canonicalPath, tmpDir.canonicalPath,
-                "--chdir", workDir.canonicalPath,
-                "--unshare-net",
-                "--die-with-parent",
-                "--",
-            ) + command
-        } else {
-            command
-        }
-        if (runtimeConfig.isolationMode == IsolationMode.SYSTEMD_CGROUP && systemdAvailable) {
-            val unitName = "voirilean-$jobId-${UUID.randomUUID().toString().take(8)}.service"
-            val wrapped = mutableListOf(
-                "systemd-run",
-                "--user",
-                "--wait",
-                "--pipe",
-                "--collect",
-                "--unit=$unitName",
-                "--working-directory=${workDir.canonicalPath}",
-                "--property=KillMode=control-group",
-                "--property=MemoryMax=${budget.memoryBytes}",
-                "--property=MemorySwapMax=0",
-                "--property=TasksMax=4096",
-                "--property=RuntimeMaxSec=${budget.maxSeconds}",
-            )
-            if (capacityConfig.maxCpuCores > 0) {
-                wrapped.add("--property=CPUQuota=${capacityConfig.maxCpuCores * 100}%")
+        return when (runtimeConfig.isolationMode) {
+            IsolationMode.SUBPROCESS -> command to null
+
+            IsolationMode.SYSTEMD_CGROUP -> {
+                if (!systemdAvailable) {
+                    throw IllegalStateException(
+                        "isolationMode=SYSTEMD_CGROUP requires Linux with a working 'systemd-run --user' session, which is unavailable on this host"
+                    )
+                }
+                wrapWithSystemd(jobId, budget, workDir, env, command)
             }
-            for ((k, v) in env) {
-                wrapped.add("--setenv=$k=$v")
+
+            IsolationMode.BUBBLEWRAP -> {
+                val bwrapBin = File(runtimeConfig.bwrapPath)
+                if (!isLinux || !bwrapBin.isFile || !bwrapBin.canExecute()) {
+                    throw IllegalStateException(
+                        "isolationMode=BUBBLEWRAP requires Linux with executable bwrap at '${runtimeConfig.bwrapPath}', which is unavailable on this host"
+                    )
+                }
+                val bwrapCmd = mutableListOf(
+                    runtimeConfig.bwrapPath,
+                    "--ro-bind", "/", "/",
+                    "--dev", "/dev",
+                    "--proc", "/proc",
+                )
+                for (maskDir in collectSensitiveMaskDirs()) {
+                    bwrapCmd.addAll(listOf("--tmpfs", maskDir))
+                }
+                val normalizedRoBinds = roBindDirs
+                    .filter { it.isDirectory }
+                    .mapNotNull { runCatching { it.canonicalPath }.getOrNull() }
+                    .filter { it.startsWith("/") && it != "/" }
+                    .distinct()
+                    .sortedBy { it.length }
+                for (roPath in normalizedRoBinds) {
+                    bwrapCmd.addAll(listOf("--ro-bind", roPath, roPath))
+                }
+                val jobWorkPath = workDir.canonicalPath
+                val jobTmpPath = tmpDir.canonicalPath
+                bwrapCmd.addAll(
+                    listOf(
+                        "--bind", jobWorkPath, jobWorkPath,
+                        "--bind", jobTmpPath, jobTmpPath,
+                        "--chdir", jobWorkPath,
+                        "--unshare-net",
+                        "--die-with-parent",
+                        "--",
+                    )
+                )
+                bwrapCmd.addAll(command)
+                if (systemdAvailable) {
+                    wrapWithSystemd(jobId, budget, workDir, env, bwrapCmd)
+                } else {
+                    bwrapCmd to null
+                }
             }
-            wrapped.add("--")
-            wrapped.addAll(inner)
-            return wrapped to unitName
         }
-        return inner to null
     }
 }

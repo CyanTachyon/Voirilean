@@ -160,7 +160,7 @@ class WorkerEngine(
             sendReject(transport, assign.jobId, "Node is disabled")
             return
         }
-        val roleAllowed = if (assign.kind.isFormalAcceptance()) allowAcceptance else allowDiagnostic
+        val roleAllowed = if (assign.kind.requiresTrustedWorker()) allowAcceptance else allowDiagnostic
         if (!roleAllowed) {
             sendReject(transport, assign.jobId, "Node role does not allow ${assign.kind}")
             return

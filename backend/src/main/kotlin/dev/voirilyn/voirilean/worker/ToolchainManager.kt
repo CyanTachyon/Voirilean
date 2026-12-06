@@ -167,6 +167,8 @@ class ToolchainManager {
         }
     }
 
+    fun packagesEnvDir(envHash: String): File = File(packagesRoot, envHash).canonicalFile
+
     fun linkOrCopyPackages(envHash: String, targetWorkDir: File) {
         linkOrCopyPackagesFromRoot(packagesRoot, envHash, targetWorkDir)
     }

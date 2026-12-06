@@ -100,6 +100,9 @@ class LeanExecutor(
             val leanExe = execs.leanExe
 
             val commands = mutableListOf<Pair<JobPhase, List<String>>>()
+            val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
+            val auditEntry = assign.manifest[auditPath]
+            val freshAuditFile = File(tmpDir, "VoirileanAxiomAudit.lean")
             when (assign.kind) {
                 JobKind.LEAN -> {
                     val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
@@ -122,8 +125,7 @@ class LeanExecutor(
                     } else if (assign.targetPaths.isNotEmpty() && File(workDir, assign.targetPaths.first()).isFile) {
                         commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", assign.targetPaths.first()))
                     }
-                    val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
-                    if (!File(workDir, auditPath).isFile) {
+                    if (auditEntry == null || !File(workDir, auditPath).isFile) {
                         return ExecutionOutcome(
                             state = "FAILED",
                             exitCode = 1,
@@ -135,8 +137,16 @@ class LeanExecutor(
                             prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
                         )
                     }
-                    commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", auditPath))
+                    commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", freshAuditFile.canonicalPath))
                 }
+            }
+
+            val roBindDirs = buildList {
+                execs.toolchainDir?.let { add(File(it)) }
+                File(lakeExe).parentFile?.let { add(it) }
+                File(leanExe).parentFile?.let { add(it) }
+                val pkgEnvDir = toolchainManager.packagesEnvDir(assign.runtimeEnvHash)
+                if (pkgEnvDir.isDirectory) add(pkgEnvDir)
             }
 
             val commandsStartMs = System.currentTimeMillis()
@@ -158,6 +168,11 @@ class LeanExecutor(
                         auditMs = if (hasAudit) auditAccumMs else null,
                     )
                 }
+                if (phase == JobPhase.AXIOM_AUDIT && auditEntry != null) {
+                    // Materialize verified audit script bytes fresh into tmpDir right before execution,
+                    // preventing any compile-time macro/metaprogram from tampering with the audit driver.
+                    freshAuditFile.writeBytes(blobCache.readBlob(auditEntry.sha256))
+                }
                 val cmdStartMs = System.currentTimeMillis()
                 onPhaseAndLog(phase, "\n+ ${rawCmd.joinToString(" ")}\n")
                 val extraBins = buildList {
@@ -177,7 +192,15 @@ class LeanExecutor(
                     "LEAN_NUM_THREADS" to budget.threads.toString(),
                     "PATH" to effectivePath,
                 )
-                val (cmd, unitName) = cgroupGuard.wrapCommand(assign.jobId, budget, workDir, tmpDir, cmdEnv, rawCmd)
+                val (cmd, unitName) = cgroupGuard.wrapCommand(
+                    jobId = assign.jobId,
+                    budget = budget,
+                    workDir = workDir,
+                    tmpDir = tmpDir,
+                    env = cmdEnv,
+                    command = rawCmd,
+                    roBindDirs = roBindDirs,
+                )
                 val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
                 val buf = StringBuilder()
                 var lastFlush = System.currentTimeMillis()
@@ -238,6 +261,24 @@ class LeanExecutor(
                 }
                 lastExit = procResult.exitCode
                 if (lastExit != 0) break
+                if (phase == JobPhase.FULL_BUILD || phase == JobPhase.COMPILING) {
+                    val tamperErr = verifyProtectedFilesIntact(workDir, assign.manifest)
+                    if (tamperErr != null) {
+                        onPhaseAndLog(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
+                        return ExecutionOutcome(
+                            state = "FAILED",
+                            exitCode = 1,
+                            auditedDeclarations = 0,
+                            buildSeedUsed = seeded,
+                            retryable = false,
+                            durationMs = System.currentTimeMillis() - startMs,
+                            reason = tamperErr,
+                            prepareMs = prepareMs,
+                            buildMs = if (hasBuild) buildAccumMs else null,
+                            auditMs = if (hasAudit) auditAccumMs else null,
+                        )
+                    }
+                }
             }
 
             if (lastExit != 0) {
@@ -305,6 +346,47 @@ class LeanExecutor(
         } finally {
             runCatching { FileUtils.deleteRecursivelySafe(jobDir) }
         }
+    }
+
+    private fun isProtectedBuildPath(relPath: String): Boolean =
+        relPath == "lean-toolchain" ||
+            relPath == "lakefile.toml" ||
+            relPath == "lakefile.lean" ||
+            relPath == "lake-manifest.json" ||
+            relPath == "src/Main.lean" ||
+            relPath == "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}" ||
+            relPath.startsWith("src/Specs/") ||
+            relPath.startsWith("src/Targets/")
+
+    private fun verifyProtectedFilesIntact(workDir: File, manifest: Map<String, FileEntry>): String? {
+        for ((relPath, entry) in manifest) {
+            if (!isProtectedBuildPath(relPath)) continue
+            val file = runCatching { FileUtils.resolveSafePath(workDir, relPath) }.getOrElse {
+                return "Protected build file path compromised after compilation: $relPath (${it.message})"
+            }
+            if (!file.isFile) {
+                return "Protected build file missing after compilation: $relPath"
+            }
+            val actualSha = FileUtils.sha256Hex(file.readBytes())
+            if (!actualSha.equals(entry.sha256, ignoreCase = true)) {
+                return "Protected build file modified during compilation: $relPath"
+            }
+        }
+        val expectedSpecsAndTargets = manifest.keys.filter { it.startsWith("src/Specs/") || it.startsWith("src/Targets/") }.toSet()
+        for (dirRel in listOf("src/Specs", "src/Targets")) {
+            val dir = File(workDir, dirRel)
+            if (!dir.isDirectory) continue
+            val basePath = workDir.toPath().toAbsolutePath().normalize()
+            dir.walkTopDown().forEach { f ->
+                if (f.isFile && f.name.endsWith(".lean")) {
+                    val rel = basePath.relativize(f.toPath().toAbsolutePath().normalize()).toString().replace('\\', '/')
+                    if (rel !in expectedSpecsAndTargets) {
+                        return "Unexpected file injected into protected directory during compilation: $rel"
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun checkWorkspaceSources(workDir: File, assign: WorkerFrame.CentralJobAssign): List<String> {

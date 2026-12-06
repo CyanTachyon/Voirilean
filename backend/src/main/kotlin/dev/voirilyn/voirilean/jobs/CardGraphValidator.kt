@@ -3,6 +3,7 @@ package dev.voirilyn.voirilean.jobs
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.utils.FileUtils
 
@@ -33,8 +34,8 @@ object CardGraphValidator {
         val normSpecs = linkedMapOf<String, String>()
         for ((rawPath, content) in specFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            require(norm.startsWith("src/Specs/") && norm.endsWith(".lean")) {
-                "Spec 文件必须位于 src/Specs/*.lean: $norm"
+            require(norm.startsWith("src/Specs/") && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                "Spec 文件必须位于 src/Specs/*.lean 且不含非法字符: $norm"
             }
             require(norm !in existingMainlinePaths) {
                 "Spec 文件已存在于主线且不可覆盖: $norm"
@@ -49,8 +50,8 @@ object CardGraphValidator {
         val normStubs = linkedMapOf<String, String>()
         for ((rawPath, content) in stubFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            require(norm.startsWith("src/Impl/") && norm.endsWith(".lean")) {
-                "Stub 文件必须位于 src/Impl/*.lean: $norm"
+            require(norm.startsWith("src/Impl/") && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                "Stub 文件必须位于 src/Impl/*.lean 且不含非法字符: $norm"
             }
             normStubs[norm] = content
         }
@@ -164,6 +165,9 @@ object CardGraphValidator {
                 require(isSpec || isImpl) {
                     "$cardCode (SPEC) ownedPath '$norm' must be under src/Specs/*.lean or src/Impl/"
                 }
+                require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                    "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
+                }
                 normalized.add(norm)
             }
             require(normalized.any { it.startsWith("src/Specs/") }) {
@@ -188,6 +192,9 @@ object CardGraphValidator {
             }
             require(norm.startsWith("src/Impl/") && norm != "src/Impl/") {
                 "$cardCode ownedPath '$norm' must be under src/Impl/ (not Targets/Specs/docs)"
+            }
+            require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
             }
             normalized.add(norm)
         }
