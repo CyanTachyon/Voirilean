@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.dataClass
 
-import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -34,8 +33,6 @@ data class ProjectRecord(
     val headRevisionSeq: Long,
     val headLeanRevisionSeq: Long,
     val stateVersion: Long,
-    val createdAt: Instant,
-    val updatedAt: Instant,
 ) {
     val slug: String get() = id.value
     val overviewPath: String get() = OVERVIEW_PATH
@@ -56,7 +53,6 @@ data class ProjectSummary(
     val totalCards: Int = 0,
     val activeSessions: Int = 0,
     val readyWorkers: Int = 0,
-    val updatedAt: Instant,
 )
 
 @Serializable

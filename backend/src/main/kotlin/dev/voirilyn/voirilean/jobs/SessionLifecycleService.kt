@@ -53,7 +53,7 @@ class SessionLifecycleService(
                 val fresh = sessions.findById(sess.id) ?: return@tx null
                 if (fresh.state != SessionState.ACTIVE) return@tx null
                 if (fresh.expiresAt >= Clock.System.now()) return@tx null
-                if (jobs.listActiveBySession(fresh.id).isNotEmpty()) return@tx null
+                if (jobs.hasActiveBySession(fresh.id)) return@tx null
 
                 logger.info("Session ${fresh.id} (card=${fresh.cardId}) timed out; clearing virtual overlay")
                 workspaceManager.deleteWorkspace(fresh.id)

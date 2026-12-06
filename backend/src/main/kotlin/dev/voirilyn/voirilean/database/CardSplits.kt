@@ -13,8 +13,7 @@ import org.jetbrains.exposed.sql.json.jsonb
 class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
     object CardSplitTable : IdTable<SplitId>("card_splits") {
         override val id = splitId("id").entityId()
-        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
-        val parentCardId = cardId("parent_card_id").references(Cards.CardTable.id)
+        val parentCardId = cardId("parent_card_id").references(Cards.CardTable.id).index()
         val parentPrevDependsOn = jsonb("parent_prev_depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val status = enumerationByName<SplitStatus>("status", 24).default(SplitStatus.APPLIED)
         override val primaryKey = PrimaryKey(id)
@@ -22,7 +21,6 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
 
     private fun deserialize(row: ResultRow) = CardSplitRecord(
         id = row[CardSplitTable.id].value,
-        projectId = row[CardSplitTable.projectId],
         parentCardId = row[CardSplitTable.parentCardId],
         parentPrevDependsOn = row[CardSplitTable.parentPrevDependsOn],
         status = row[CardSplitTable.status],
@@ -30,19 +28,22 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
 
     suspend fun create(
         id: SplitId,
-        projectId: ProjectId,
         parentCardId: CardId,
         parentPrevDependsOn: List<String>,
         status: SplitStatus = SplitStatus.APPLIED,
     ): CardSplitRecord = query {
         insert {
             it[table.id] = id
-            it[table.projectId] = projectId
             it[table.parentCardId] = parentCardId
             it[table.parentPrevDependsOn] = parentPrevDependsOn
             it[table.status] = status
         }
-        selectAll().where { table.id eq id }.single().let(::deserialize)
+        CardSplitRecord(
+            id = id,
+            parentCardId = parentCardId,
+            parentPrevDependsOn = parentPrevDependsOn,
+            status = status,
+        )
     }
 
     suspend fun findById(id: SplitId): CardSplitRecord? = query {
@@ -50,7 +51,15 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
     }
 
     suspend fun listByProject(projectId: ProjectId): List<CardSplitRecord> = query {
-        selectAll().where { table.projectId eq projectId }.map(::deserialize)
+        CardSplitTable
+            .innerJoin(Cards.CardTable, { CardSplitTable.parentCardId }, { Cards.CardTable.id })
+            .select(CardSplitTable.columns)
+            .where { Cards.CardTable.projectId eq projectId }
+            .map(::deserialize)
+    }
+
+    suspend fun listByParentCard(parentCardId: CardId): List<CardSplitRecord> = query {
+        selectAll().where { table.parentCardId eq parentCardId }.map(::deserialize)
     }
 
     suspend fun markRolledBack(id: SplitId): Boolean = query {

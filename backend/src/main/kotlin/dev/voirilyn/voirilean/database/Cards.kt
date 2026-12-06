@@ -33,7 +33,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val code = varchar("code", 64)
         val title = varchar("title", 256)
         val kind = enumerationByName<CardKind>("kind", 24).default(CardKind.PROOF)
-        val status = enumerationByName<CardStatus>("status", 24).default(CardStatus.READY).index()
+        val status = enumerationByName<CardStatus>("status", 24).default(CardStatus.READY)
         val priority = integer("priority").default(0)
         val description = text("description").default("")
         val dependsOn = jsonb("depends_on", dataJson, ListSerializer(String.serializer())).default(emptyList())
@@ -152,18 +152,86 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         return parsed
     }
 
+    private val hasTargetCodeExpr = Case()
+        .When(with(SqlExpressionBuilder) { CardTable.targetCode.isNotNull() }, booleanLiteral(true))
+        .Else(booleanLiteral(false))
+
+    private val lightColumns: List<Expression<*>> = listOf(
+        CardTable.id,
+        CardTable.projectId,
+        CardTable.code,
+        CardTable.title,
+        CardTable.kind,
+        CardTable.status,
+        CardTable.priority,
+        CardTable.description,
+        CardTable.dependsOn,
+        CardTable.ownedPaths,
+        CardTable.splitDepth,
+        CardTable.createdBySplitId,
+        CardTable.reviewSummary,
+        CardTable.completedByUserId,
+        CardTable.completedAt,
+        CardTable.completionDurationMs,
+        CardTable.updatedAt,
+        hasTargetCodeExpr,
+    )
+
+    private fun deserializeLight(row: ResultRow) = CardRecord(
+        id = row[CardTable.id].value,
+        projectId = row[CardTable.projectId],
+        code = row[CardTable.code],
+        title = row[CardTable.title],
+        kind = row[CardTable.kind],
+        status = row[CardTable.status],
+        priority = row[CardTable.priority],
+        description = row[CardTable.description],
+        dependsOn = row[CardTable.dependsOn],
+        ownedPaths = row[CardTable.ownedPaths],
+        targetCode = null,
+        splitDepth = row[CardTable.splitDepth],
+        createdBySplitId = row[CardTable.createdBySplitId],
+        reviewSummary = row[CardTable.reviewSummary],
+        completedByUserId = row[CardTable.completedByUserId],
+        completedAt = row[CardTable.completedAt],
+        completionDurationMs = row[CardTable.completionDurationMs],
+        updatedAt = row[CardTable.updatedAt],
+        hasTargetCode = row[hasTargetCodeExpr],
+    )
+
     suspend fun listByProject(projectId: ProjectId): List<CardRecord> = query {
-        selectAll().where { table.projectId eq projectId }
+        select(lightColumns).where { table.projectId eq projectId }
             .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
-            .map(::deserialize)
+            .map(::deserializeLight)
+    }
+
+    suspend fun listTargetSizesByProject(projectId: ProjectId): Map<String, Long> = transactionQuery {
+        val out = linkedMapOf<String, Long>()
+        val sql = """
+            SELECT code, octet_length(target_code) AS sz
+            FROM cards
+            WHERE project_id = ?
+              AND status NOT IN ('ARCHIVED', 'ROLLED_BACK')
+              AND target_code IS NOT NULL
+        """.trimIndent()
+        exec(
+            sql,
+            args = listOf(ProjectIdColumnType() to projectId),
+            explicitStatementType = org.jetbrains.exposed.sql.statements.StatementType.SELECT,
+        ) { rs ->
+            while (rs.next()) {
+                out["src/Targets/${rs.getString("code")}.lean"] = rs.getLong("sz")
+            }
+        }
+        out
     }
 
     suspend fun listRecentForConsole(limit: Int = 50): Slice<CardRecord> = query {
-        selectAll()
+        select(lightColumns)
             .where { table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK) }
             .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
             .asSlice(0, limit)
-            .map(::deserialize)
+            .map(::deserializeLight)
     }
 
     suspend fun updateStatus(

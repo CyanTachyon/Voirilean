@@ -82,7 +82,7 @@ class SourceStore(
             return line
         }
 
-        private val tomlHeaderRegex = Regex("""^\[{1,2}.*]{1,2}$""")
+        private val tomlHeaderRegex = Regex("""^(?:\[\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*]]|\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*])$""")
 
         fun parseTomlTables(toml: String): List<Pair<String, List<String>>> {
             val sections = mutableListOf<Pair<String, MutableList<String>>>()
@@ -176,7 +176,10 @@ class SourceStore(
         projectManifests.findFileEntry(projectId, path)
 
     suspend fun buildRuntimeSourceSpec(projectId: ProjectId): RuntimeSourceSpec {
-        val files = currentManifest(projectId)
+        val files = projectManifests.findFileEntries(
+            projectId,
+            listOf("lean-toolchain", "lakefile.toml", "lake-manifest.json"),
+        )
         val tc = files["lean-toolchain"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8).trim() }
             ?: "leanprover/lean4:v4.16.0"
         val lf = files["lakefile.toml"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
@@ -236,7 +239,7 @@ class SourceStore(
         }
         for ((rawPath, content) in seedFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            if (norm == "lean-toolchain" || norm == "lakefile.toml" || norm == "lake-manifest.json") continue
+            if (norm == "lean-toolchain" || norm == "lakefile.toml" || norm == "lakefile.lean" || norm == "lake-manifest.json") continue
             putText(norm, content)
         }
 
@@ -252,13 +255,12 @@ class SourceStore(
         projectManifests.upsertManifest(projectId, files)
         val seq = projects.advanceRevision(projectId, leanChanged = true)
         logger.info("Initialized project '${projectId.value}' at rev=#$seq (${files.size} files, envHash=${runtimeSha.take(12)})")
-        MainlineCommit(seq = seq, files = files.toSortedMap())
+        MainlineCommit(seq = seq)
     }
 
     suspend fun commitDirectFiles(
         projectId: ProjectId,
         updatedTextFiles: Map<String, String>,
-        updatedBinaryFiles: Map<String, ByteArray> = emptyMap(),
         copiedEntries: Map<String, FileEntry> = emptyMap(),
         deletedPaths: Set<String> = emptySet(),
         regenerateImports: Boolean = true,
@@ -271,10 +273,6 @@ class SourceStore(
         for ((rawPath, text) in updatedTextFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
             preWrittenEntries[norm] = putObjectBytes(text.toByteArray(Charsets.UTF_8))
-        }
-        for ((rawPath, bytes) in updatedBinaryFiles) {
-            val norm = FileUtils.normalizeRelativePath(rawPath)
-            preWrittenEntries[norm] = putObjectBytes(bytes)
         }
         for ((rawPath, entry) in copiedEntries) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
@@ -299,7 +297,7 @@ class SourceStore(
             }
             val allChanged = (changed + normDeleted).distinct().sorted()
             if (allChanged.isEmpty()) {
-                return@tx MainlineCommit(seq = project.headRevisionSeq, files = merged.toSortedMap())
+                return@tx MainlineCommit(seq = project.headRevisionSeq)
             }
             val leanChanged = allChanged.any(::isLeanBuildPath)
             if (regenerateImports && leanChanged) {
@@ -307,7 +305,7 @@ class SourceStore(
             }
             projectManifests.upsertManifest(projectId, merged)
             val seq = projects.advanceRevision(projectId, leanChanged = leanChanged)
-            MainlineCommit(seq = seq, files = merged.toSortedMap())
+            MainlineCommit(seq = seq)
         }
     }
 
@@ -323,6 +321,7 @@ class SourceStore(
         card: CardRecord,
         lockedProject: ProjectRecord? = null,
         currentFiles: Map<String, FileEntry>? = null,
+        preWrittenTargetEntry: FileEntry? = null,
     ): MainlineCommit = SqlDatabase.tx {
         val project = lockedProject ?: projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
         if (project.headLeanRevisionSeq != expectedLeanRevisionSeq) {
@@ -333,12 +332,12 @@ class SourceStore(
             if (entry == null) merged.remove(path) else merged[path] = entry
         }
         if (!card.targetPath.isNullOrBlank() && card.targetCode != null) {
-            merged[card.targetPath!!] = putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
+            merged[card.targetPath!!] = preWrittenTargetEntry ?: putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
         }
         LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
 
         projectManifests.upsertManifest(projectId, merged)
         val seq = projects.advanceRevision(projectId, leanChanged = true)
-        MainlineCommit(seq = seq, files = merged.toSortedMap())
+        MainlineCommit(seq = seq)
     }
 }

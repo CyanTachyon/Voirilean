@@ -38,7 +38,20 @@ export function ProjectSettingsTab({
     setStatus(project.status);
     setToolchain(project.leanToolchain);
     setPolicy(policyFromProject(project));
-  }, [project.id, project.updatedAt]);
+  }, [
+    project.id,
+    project.title,
+    project.goal,
+    project.status,
+    project.leanToolchain,
+    project.config.maxChildrenPerSplit,
+    project.config.maxSplitDepth,
+    project.config.invalidStatementThreshold,
+    project.config.deduplicateInvalidBySameUser,
+    project.config.requireTerminalApproval,
+    project.config.autoRollbackGenesis,
+    project.config.requireCardNotes,
+  ]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

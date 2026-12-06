@@ -10,5 +10,4 @@ data class FileEntry(
 
 data class MainlineCommit(
     val seq: Long,
-    val files: Map<String, FileEntry>,
 )

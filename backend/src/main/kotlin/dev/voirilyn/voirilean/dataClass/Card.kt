@@ -65,6 +65,7 @@ data class CardRecord(
     val completedAt: Instant?,
     val completionDurationMs: Long?,
     val updatedAt: Instant,
+    val hasTargetCode: Boolean = targetCode != null,
 ) {
     val derivedGroup: String
         get() = when (kind) {
@@ -73,7 +74,7 @@ data class CardRecord(
             CardKind.PROOF -> code.firstOrNull()?.uppercaseChar()?.toString() ?: "G"
         }
     val targetPath: String?
-        get() = if (targetCode != null) "src/Targets/$code.lean" else null
+        get() = if (hasTargetCode) "src/Targets/$code.lean" else null
     val deliverables: List<String>
         get() = ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") }
     val notesPaths: List<String>
@@ -82,11 +83,12 @@ data class CardRecord(
 
 data class CardSplitRecord(
     val id: SplitId,
-    val projectId: ProjectId,
     val parentCardId: CardId,
     val parentPrevDependsOn: List<String>,
     val status: SplitStatus,
-)
+) {
+    val projectId: ProjectId get() = ProjectId(parentCardId.value.substringBefore(':'))
+}
 
 data class CardFeedbackRecord(
     val id: String,

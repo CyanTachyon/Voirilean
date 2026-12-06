@@ -112,7 +112,12 @@ class CentralLocalExecutor(
         outboundPumpJob = null
         outboundFrames?.close()
         outboundFrames = null
-        nodeRecord?.let { workerRegistry.unregisterLocal(it.id) }
+        nodeRecord?.let { rec ->
+            workerRegistry.unregisterLocal(rec.id)
+            runCatching {
+                runBlocking { workerNodes.markDisconnected(rec.id, kotlinx.datetime.Clock.System.now()) }
+            }
+        }
         scope.cancel()
     }
 

@@ -129,7 +129,7 @@ class JobService(
             if (!freshSess.state.isEditable()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起诊断"))
             }
-            if (!sessionConfig.allowConcurrentJobsPerSession && jobs.listActiveBySession(freshSess.id).isNotEmpty()) {
+            if (!sessionConfig.allowConcurrentJobsPerSession && jobs.hasActiveBySession(freshSess.id)) {
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
             val leanFiles = if (lockedProject.headRevisionSeq == preHeadRevSeq) {
@@ -164,10 +164,7 @@ class JobService(
             }
             jobs.create(
                 id = jobId,
-                projectId = lockedProject.id,
                 sessionId = freshSess.id,
-                cardId = freshSess.cardId,
-                userId = user.id,
                 kind = kind,
                 targetPaths = targetPath?.let(::listOf) ?: emptyList(),
                 manifestFiles = leanFiles,
@@ -275,7 +272,7 @@ class JobService(
             if (!freshSess.state.isEditable()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起验收"))
             }
-            if (jobs.listActiveBySession(freshSess.id).isNotEmpty()) {
+            if (jobs.hasActiveBySession(freshSess.id)) {
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
             val card = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
@@ -304,10 +301,7 @@ class JobService(
             sessions.updateState(freshSess.id, SessionState.REVIEW, failureReason = null)
             val rec = jobs.create(
                 id = jobId,
-                projectId = project.id,
                 sessionId = freshSess.id,
-                cardId = freshSess.cardId,
-                userId = user.id,
                 kind = JobKind.ACCEPTANCE,
                 targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
                 targetMainlineRevisionSeq = project.headRevisionSeq,
@@ -576,6 +570,7 @@ class JobService(
                 card = card,
                 lockedProject = lockedProject,
                 currentFiles = headFiles,
+                preWrittenTargetEntry = currentTargetPath?.let { freshJob.manifestFiles[it] },
             )
 
             val now = Clock.System.now()
@@ -664,7 +659,7 @@ class JobService(
             exitCode = exitCode,
             failureReason = reason,
             buildSeedUsed = job.buildSeedUsed,
-            logExcerpt = job.logExcerpt,
+            logExcerpt = jobLogStore.readLogTail(job.id),
         )
         if (!marked) return false to false
         var projectChanged = false

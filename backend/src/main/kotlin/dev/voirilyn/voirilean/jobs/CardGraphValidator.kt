@@ -215,7 +215,6 @@ object CardGraphValidator {
             config = cfg,
             headRevisionSeq = 1L,
             headLeanRevisionSeq = 1L, stateVersion = 1L,
-            createdAt = now, updatedAt = now,
         )
         val parent = CardRecord(
             id = CardId.of(pid, parentCode), projectId = pid, code = parentCode,

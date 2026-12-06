@@ -97,9 +97,15 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         }
     }
 
-    suspend fun countUnresolvedInvalidForCard(cardId: CardId, deduplicateByUser: Boolean): Int {
-        val unresolved = listUnresolvedInvalidForCard(cardId)
-        return if (deduplicateByUser) unresolved.mapNotNull { it.byUserId }.distinct().size else unresolved.size
+    suspend fun countUnresolvedInvalidForCard(cardId: CardId, deduplicateByUser: Boolean): Int = query {
+        val rows = select(table.byUserId)
+            .where {
+                (table.cardId eq cardId) and
+                    (table.kind eq FeedbackKind.INVALID_STATEMENT) and
+                    (table.resolvedByRollback eq false)
+            }
+            .toList()
+        if (deduplicateByUser) rows.mapNotNull { it[table.byUserId] }.distinct().size else rows.size
     }
 
     suspend fun markResolvedForCard(cardId: CardId): Int = query {

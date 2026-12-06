@@ -487,8 +487,6 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `head_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 当前主线按项目单调递增修订序号（`genesisCardId` 动态派生为 `<slug>:GENESIS`，活跃 `TERMINAL` 卡由 `Cards.findActiveTerminal` 实时查询） |
 | `head_lean_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 最近一次修改 Lean 编译集文件的修订序号（文档编辑不递增，避免无谓触发验收重验） |
 | `state_version` | `BIGINT` | `NOT NULL DEFAULT 1` | 项目可见状态单调版本号（供 `/api/snapshot` ETag 前置 304 短路） |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
-| `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新时间 |
 
 #### 3) `cards` — 任务表
 
@@ -513,7 +511,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `completion_duration_ms` | `BIGINT` | `NULL` | 领取会话创建至正式完成的耗时毫秒数 |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 更新时间 |
 
-索引：`ux_cards_project_code (project_id, code)`、`cards(status)`、部分复合索引 `ix_cards_completed_by_user (completed_by_user_id, completed_at) WHERE status = 'COMPLETED'`（`invalidStatementStreak` 由 `card_feedbacks` 按当前 `deduplicateInvalidBySameUser` 策略实时计算，永不漂移）。
+索引：`ux_cards_project_code (project_id, code)`、部分复合索引 `ix_cards_completed_by_user (completed_by_user_id, completed_at) WHERE status = 'COMPLETED'`（`invalidStatementStreak` 由 `card_feedbacks` 按当前 `deduplicateInvalidBySameUser` 策略实时计算，永不漂移；列表查询默认采用轻投影不拉取 `target_code` 正文）。
 
 > **状态计算约定**：`GENESIS` 提交 `TERMINAL` 后先进入 `PENDING_APPROVAL`（若 `requireTerminalApproval=true`）；前置依赖有未完成卡时呈现 `BLOCKED`；前置依赖全部完成且无活跃会话占用时为 `READY`；存在活跃会话（`ACTIVE`/`REVIEW`）时为 `ACTIVE`；`TERMINAL` 卡片进入 `COMPLETED` 时自动标记所属 `projects.status = COMPLETED`；被回滚的分支卡置为 `ROLLED_BACK`。
 
@@ -522,8 +520,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `id` | `UUID` | `PRIMARY KEY` | 拆卡记录 UUID，对应 `SplitId`（仅在 `SPLIT_TYPECHECK` 通过并真正应用时插入） |
-| `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
-| `parent_card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 被拆分的父卡（也是该次拆卡子图的唯一汇点；子卡由 `cards.created_by_split_id` 派生） |
+| `parent_card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 被拆分的父卡（也是该次拆卡子图的唯一汇点，带索引 `card_splits_parent_card_id`；所属项目经 `INNER JOIN cards` 关联，子卡由 `cards.created_by_split_id` 派生） |
 | `parent_prev_depends_on` | `JSONB` | `NOT NULL DEFAULT '[]'` | 拆卡前父卡原有 `depends_on` 快照（供精确回滚） |
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'APPLIED'` | `APPLIED` / `ROLLED_BACK` |
 
@@ -575,10 +572,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `id` | `UUID` | `PRIMARY KEY` | 作业 UUID，对应 `JobId` |
-| `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
-| `session_id` | `UUID` | `NOT NULL REFERENCES sessions(id)` | 所属会话 |
-| `card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 所属任务卡 |
-| `user_id` | `INTEGER` | `NOT NULL REFERENCES users(id)` | 提交用户 |
+| `session_id` | `UUID` | `NOT NULL REFERENCES sessions(id)` | 所属会话（`project_id`/`card_id`/`user_id` 规范化由 `INNER JOIN sessions` 派生，避免三列冗余外键） |
 | `kind` | `VARCHAR(24)` | `NOT NULL` | `LEAN` / `CHECK` / `ACCEPTANCE` / `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK`（同步 `SOURCE` 预检不入表；调度优先级由 `JobKind.defaultPriority()` 纯函数派生） |
 | `state` | `VARCHAR(24)` | `NOT NULL DEFAULT 'QUEUED'` | `QUEUED` / `DISPATCHING` / `RUNNING` / `PASSED` / `FAILED` / `RESOURCE_FAILED` / `CANCELLED` |
 | `phase` | `VARCHAR(24)` | `NOT NULL DEFAULT 'QUEUED'` | `QUEUED` / `SYNCING` / `SEEDING` / `SOURCE_CHECK` / `COMPILING` / `FULL_BUILD` / `AXIOM_AUDIT` / `FINISHED` |
@@ -827,7 +821,7 @@ stateDiagram-v2
 
 #### 0) 环境自检、无会话项目探索/下载与自主建卡接口
 - `GET /work/me` — 返回当前登录身份、权限开关（`canCreateCard`, `canSplitCard`, `canApproveTerminal`）、当前活跃会话摘要与平台项目列表（供 `vl.sh doctor` 使用）。
-- `GET /work/projects` — 列出活跃项目摘要（`ProjectSummary`：`id`, `slug`, `title`, `goal`, `status`, `leanToolchain`, `config`, `headRevisionSeq`, `completedCards`, `totalCards`, `activeSessions`, `readyWorkers`, `updatedAt`）。
+- `GET /work/projects` — 列出活跃项目摘要（`ProjectSummary`：`id`, `slug`, `title`, `goal`, `status`, `leanToolchain`, `config`, `headRevisionSeq`, `completedCards`, `totalCards`, `activeSessions`, `readyWorkers`）。
 - `GET /work/project/{projectId}/docs?dir=&recursive=true` — 无会话只读列出项目主线目录/文档（如 `OVERVIEW.md`、`docs/`、`src/Specs/`、`src/Targets/`）。
 - `GET /work/project/{projectId}/doc?path=OVERVIEW.md&startLine=1&endLine=200` — 无会话只读读取项目 UTF-8 文本文件（返回 `projectId`, `path`, `content`, `startLine`, `endLine`, `totalLines`, `truncated`, `sha256`, `size`；对 `src/Targets/<Code>.lean` 优先解析 `cards.target_code` 权威内容，未完成卡亦可直接读取；遇到 `.pdf`/图片等二进制文件拒绝并返回 `400` 指引下载接口）。
 - `GET /work/project/{projectId}/doc/download?path=docs/paper.pdf` — 无会话只读下载项目原始二进制或大文档（上限 `maxDocUploadBytes`，供 `vl.sh download` 下载到本地阅读）。

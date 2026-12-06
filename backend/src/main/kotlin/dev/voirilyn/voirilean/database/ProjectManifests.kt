@@ -30,7 +30,7 @@ class ProjectManifests : SqlDao<ProjectManifests.ProjectManifestTable>(ProjectMa
     ) = query {
         upsert(table.id) {
             it[table.id] = projectId
-            it[table.manifestJson] = files.toSortedMap()
+            it[table.manifestJson] = files
         }
     }
 
@@ -56,6 +56,27 @@ class ProjectManifests : SqlDao<ProjectManifests.ProjectManifestTable>(ProjectMa
             if (rs.next()) raw = rs.getString("entry")
         }
         raw?.let { dataJson.decodeFromString(FileEntry.serializer(), it) }
+    }
+
+    suspend fun findFileEntries(projectId: ProjectId, paths: List<String>): Map<String, FileEntry> = transactionQuery {
+        if (paths.isEmpty()) return@transactionQuery emptyMap()
+        val placeholders = paths.joinToString(",") { "?" }
+        val sql = """
+            SELECT e.key AS k, e.value::text AS v
+            FROM project_manifests, jsonb_each(manifest_json) AS e
+            WHERE project_id = ? AND e.key IN ($placeholders)
+        """.trimIndent()
+        val args = mutableListOf<Pair<IColumnType<*>, Any?>>(ProjectIdColumnType() to projectId)
+        for (p in paths) args += VarCharColumnType() to p
+        val out = linkedMapOf<String, FileEntry>()
+        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                val k = rs.getString("k") ?: continue
+                val v = rs.getString("v") ?: continue
+                out[k] = dataJson.decodeFromString(FileEntry.serializer(), v)
+            }
+        }
+        out
     }
 
     suspend fun listAllReferencedBlobs(): Set<String> = transactionQuery {

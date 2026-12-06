@@ -66,7 +66,6 @@ class ProjectService(
         totalCards = totalCards,
         activeSessions = activeSessions,
         readyWorkers = onlineLiveWorkers.count { p.runtimeEnvHash in it.readyEnvs },
-        updatedAt = p.updatedAt,
     )
 
     private fun onlineEnabledWorkers(): List<WorkerRegistry.LiveWorker> {
@@ -192,7 +191,12 @@ class ProjectService(
             projects.bumpStateVersion(pid)
         }
 
-        val spec = sourceStore.buildRuntimeSourceSpec(pid)
+        val spec = RuntimeSourceSpec(
+            runtimeEnvHash = runtimeEnvHash,
+            leanToolchain = effectiveToolchain,
+            lakefileToml = effectiveLakefile,
+            lakeManifestJson = trimmedManifest,
+        )
         jobDispatcher.broadcastSpec(spec)
         snapshotService.notifyChanged(pid)
         return getProjectSummary(pid)

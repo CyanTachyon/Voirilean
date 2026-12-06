@@ -4,8 +4,10 @@ import dev.voirilyn.voirilean.dataClass.JobId
 import dev.voirilyn.voirilean.dataClass.JobLogSlice
 import dev.voirilyn.voirilean.dataClass.JobSummary
 import dev.voirilyn.voirilean.dataDir
+import java.io.EOFException
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 
 /**
@@ -33,17 +35,19 @@ class JobLogStore(
         if (currentLen >= MAX_LOG_FILE_BYTES) return
         file.parentFile?.mkdirs()
         val bytes = chunk.toByteArray(Charsets.UTF_8)
-        if (currentLen + bytes.size > MAX_LOG_FILE_BYTES) {
-            val remaining = (MAX_LOG_FILE_BYTES - currentLen).toInt().coerceAtLeast(0)
-            if (remaining > 0) {
-                val slice = bytes.copyOf(remaining)
-                val (s, e) = alignUtf8Bounds(slice, atFileStart = true, mayHaveMore = true)
-                if (e > s) file.appendText(String(slice, s, e - s, Charsets.UTF_8))
+        FileOutputStream(file, true).use { fos ->
+            if (currentLen + bytes.size > MAX_LOG_FILE_BYTES) {
+                val remaining = (MAX_LOG_FILE_BYTES - currentLen).toInt().coerceAtLeast(0)
+                if (remaining > 0) {
+                    val slice = bytes.copyOf(remaining)
+                    val (s, e) = alignUtf8Bounds(slice, atFileStart = true, mayHaveMore = true)
+                    if (e > s) fos.write(slice, s, e - s)
+                }
+                fos.write(TRUNCATION_NOTICE_BYTES)
+            } else {
+                fos.write(bytes)
             }
-            file.appendText(TRUNCATION_NOTICE)
-            return
         }
-        file.appendText(chunk)
     }
 
     fun readLogTail(jobId: JobId, maxBytes: Int = 4096): String {
@@ -52,9 +56,15 @@ class JobLogStore(
         val len = file.length()
         val toRead = minOf(len, maxBytes.coerceAtLeast(1).toLong()).toInt()
         if (toRead <= 0) return ""
-        val buf = RandomAccessFile(file, "r").use { raf ->
-            raf.seek(len - toRead)
-            ByteArray(toRead).also { raf.readFully(it) }
+        val buf = try {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(len - toRead)
+                ByteArray(toRead).also { raf.readFully(it) }
+            }
+        } catch (_: FileNotFoundException) {
+            return ""
+        } catch (_: EOFException) {
+            return ""
         }
         val (startIdx, endIdx) = alignUtf8Bounds(buf, atFileStart = (len == toRead.toLong()), mayHaveMore = false)
         return if (endIdx <= startIdx) "" else String(buf, startIdx, endIdx - startIdx, Charsets.UTF_8)
@@ -129,6 +139,7 @@ class JobLogStore(
         const val MAX_LOG_FILE_BYTES = 32L * 1024 * 1024
         const val DEFAULT_RETENTION_MS = 7L * 24 * 60 * 60 * 1000L
         private const val TRUNCATION_NOTICE = "\n[Voirilean] Log file reached 32 MiB limit; further output truncated.\n"
+        private val TRUNCATION_NOTICE_BYTES = TRUNCATION_NOTICE.toByteArray(Charsets.UTF_8)
 
         /**
          * Returns `(startIdx, endIdx)` slice bounds inside [buf] that avoid splitting UTF-8 multi-byte

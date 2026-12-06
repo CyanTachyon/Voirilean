@@ -4,14 +4,10 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
-import kotlinx.datetime.Clock
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.json.jsonb
-import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
-import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
 class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     object ProjectTable : IdTable<ProjectId>("projects") {
@@ -25,8 +21,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val headRevisionSeq = long("head_revision_seq").default(0L)
         val headLeanRevisionSeq = long("head_lean_revision_seq").default(0L)
         val stateVersion = long("state_version").default(1L)
-        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
-        val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
     }
 
@@ -41,8 +35,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         headRevisionSeq = row[ProjectTable.headRevisionSeq],
         headLeanRevisionSeq = row[ProjectTable.headLeanRevisionSeq],
         stateVersion = row[ProjectTable.stateVersion],
-        createdAt = row[ProjectTable.createdAt],
-        updatedAt = row[ProjectTable.updatedAt],
     )
 
     suspend fun lockForUpdate(id: ProjectId): ProjectRecord? = query {
@@ -61,7 +53,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         runtimeEnvHash: String,
         config: ProjectPolicyConfig,
     ): ProjectRecord = query {
-        val now = Clock.System.now()
         insert {
             it[table.id] = id
             it[table.title] = title
@@ -71,8 +62,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.runtimeEnvHash] = runtimeEnvHash
             it[table.config] = config
             it[table.stateVersion] = 1L
-            it[table.createdAt] = now
-            it[table.updatedAt] = now
         }
         selectAll().where { table.id eq id }.single().let(::deserialize)
     }
@@ -82,7 +71,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     }
 
     suspend fun listAll(): List<ProjectRecord> = query {
-        selectAll().orderBy(table.createdAt to SortOrder.ASC).map(::deserialize)
+        selectAll().orderBy(table.id to SortOrder.ASC).map(::deserialize)
     }
 
     suspend fun resolve(requestedProjectId: String?, allowDefaultFallback: Boolean = true): ProjectRecord? {
@@ -96,7 +85,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     suspend fun bumpStateVersion(id: ProjectId) = query {
         update({ table.id eq id }) {
             it[table.stateVersion] = table.stateVersion + 1L
-            it[table.updatedAt] = Clock.System.now()
         }
     }
 
@@ -112,7 +100,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.headRevisionSeq] = nextSeq
             if (leanChanged) it[table.headLeanRevisionSeq] = nextSeq
             it[table.stateVersion] = table.stateVersion + 1L
-            it[table.updatedAt] = Clock.System.now()
         }
         nextSeq
     }
@@ -134,7 +121,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             if (runtimeEnvHash != null) it[table.runtimeEnvHash] = runtimeEnvHash
             if (config != null) it[table.config] = config
             it[table.stateVersion] = table.stateVersion + 1L
-            it[table.updatedAt] = Clock.System.now()
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }

@@ -45,7 +45,6 @@ export interface ProjectSummary extends Omit<SnapshotProject, "runtimeEnvHash"> 
   totalCards: number;
   activeSessions: number;
   readyWorkers: number;
-  updatedAt: string;
 }
 
 export interface ProjectListResponse { projects: ProjectSummary[]; }

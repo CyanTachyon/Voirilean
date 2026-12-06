@@ -98,7 +98,7 @@ class CardSplitService(
             if (!freshSess.state.isEditable()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许提交预检"))
             }
-            if (!sessionConfig.allowConcurrentJobsPerSession && jobs.listActiveBySession(freshSess.id).isNotEmpty()) {
+            if (!sessionConfig.allowConcurrentJobsPerSession && jobs.hasActiveBySession(freshSess.id)) {
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
             val mergedFiles = if (lockedProject.headRevisionSeq == project.headRevisionSeq) {
@@ -113,10 +113,7 @@ class CardSplitService(
             }
             jobs.create(
                 id = jobId,
-                projectId = lockedProject.id,
                 sessionId = freshSess.id,
-                cardId = card.id,
-                userId = user.id,
                 kind = kind,
                 targetPaths = targetFiles.keys.toList(),
                 targetMainlineRevisionSeq = lockedProject.headLeanRevisionSeq,
@@ -348,7 +345,6 @@ class CardSplitService(
                 val splitId = SplitId.random()
                 cardSplits.create(
                     id = splitId,
-                    projectId = project.id,
                     parentCardId = parentCard.id,
                     parentPrevDependsOn = parentCard.dependsOn,
                     status = SplitStatus.APPLIED,
@@ -476,7 +472,7 @@ class CardSplitService(
         var count = 0
         for (j in jobs.listActiveBySession(sessionId)) {
             j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value)) }
-            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
+            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed, logExcerpt = jobLogStore.readLogTail(j.id))
             count++
         }
         return count
@@ -582,8 +578,8 @@ class CardSplitService(
         reason: String,
         cancelEffects: MutableList<CancelJobEffect>,
     ) {
-        val childSplits = cardSplits.listByProject(project.id)
-            .filter { it.status == SplitStatus.APPLIED && it.parentCardId == terminalCard.id }
+        val childSplits = cardSplits.listByParentCard(terminalCard.id)
+            .filter { it.status == SplitStatus.APPLIED }
         for (sp in childSplits) {
             executeRollbackInTx(project, sp, null, "TERMINAL rolled back: $reason", cancelEffects, allowActiveParent = true)
         }

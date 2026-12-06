@@ -202,10 +202,9 @@ object SqlDatabase : KoinComponent {
         }
         koin.loadModules(listOf(module))
 
-        if (!lazyInit) {
-            databases.forEach { dao ->
-                koin.get<SqlDao<*>>(dao).table
-            }
+        // Always create missing tables/columns eagerly at startup (outside any read-only or user tx).
+        databases.forEach { dao ->
+            koin.get<SqlDao<*>>(dao).table
         }
     }
 }

@@ -336,6 +336,7 @@ class JobDispatcher(
             if (!WorkerRegistry.isOnline(live.record, live, nowSec)) {
                 logger.warning("Worker ${live.record.nodeName} heartbeat timed out")
                 workerRegistry.unregister(live.record.id, live)
+                runCatching { workerNodes.markDisconnected(live.record.id, live.lastHeartbeatAt) }
                 handleWorkerDisconnected(live.record.id, "Worker heartbeat timeout")
                 snapshotService.notifyWorkersChanged()
             }

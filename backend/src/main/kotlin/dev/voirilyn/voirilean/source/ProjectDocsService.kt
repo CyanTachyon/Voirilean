@@ -83,24 +83,21 @@ class ProjectDocsService(
             files = files,
             rawDir = relDir,
             recursive = recursive,
-            maxDepth = if (recursive) 6 else 1,
+            maxDepth = if (recursive) Int.MAX_VALUE else 1,
             isOwned = { false },
         ).entries
     }
 
     suspend fun listAllProjectFilesWithTargets(projectId: ProjectId): List<WorkspaceFileEntry> {
         val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return emptyList()
-        for (card in cards.listByProject(projectId)) {
-            if (card.status.isVoided()) continue
-            val tp = card.targetPath?.trim()?.takeIf { it.isNotBlank() } ?: continue
-            val code = card.targetCode ?: continue
-            files[tp] = FileEntry(sha256 = "", size = code.toByteArray(Charsets.UTF_8).size.toLong())
+        for ((tp, size) in cards.listTargetSizesByProject(projectId)) {
+            files[tp] = FileEntry(sha256 = "", size = size)
         }
         return WorkspaceManager.listFilesFromMap(
             files = files,
             rawDir = "",
             recursive = true,
-            maxDepth = 6,
+            maxDepth = Int.MAX_VALUE,
             isOwned = { path -> path == "docs" || path.startsWith("docs/") },
             maxEntries = Int.MAX_VALUE,
         ).entries
@@ -359,6 +356,7 @@ class ProjectDocsService(
     ): Triple<String, String, MainlineCommit> {
         val fromNorm = normalizeDocsPath(fromPath).trimEnd('/')
         val toNorm = normalizeDocsPath(toPath).trimEnd('/')
+        if (fromNorm == "docs/.keep") finishCall(HttpStatus.BadRequest.subStatus("不能重命名 docs/.keep 根占位文件"))
         if (fromNorm == toNorm) finishCall(HttpStatus.BadRequest.subStatus("源路径与目标路径相同"))
         if (toNorm.startsWith("$fromNorm/")) finishCall(HttpStatus.BadRequest.subStatus("不能移动到自身子目录"))
 
@@ -370,7 +368,7 @@ class ProjectDocsService(
 
             val directEntry = files[fromNorm]
             if (directEntry != null) {
-                ensureNoPathCollision(files, toNorm)
+                ensureNoPathCollision(files - fromNorm, toNorm)
                 copied[toNorm] = directEntry
                 deleted += fromNorm
             } else {

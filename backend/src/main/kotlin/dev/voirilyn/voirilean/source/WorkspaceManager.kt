@@ -54,6 +54,7 @@ class WorkspaceManager(
         card: CardRecord,
         includeScratch: Boolean = true,
         persistTargetBlob: Boolean = false,
+        computeTargetSha: Boolean = persistTargetBlob,
     ): MutableMap<String, FileEntry> {
         val merged = sourceStore.currentManifest(session.projectId).toMutableMap()
         val scratchPrefix = fileConfig.scratchPrefix
@@ -68,10 +69,10 @@ class WorkspaceManager(
         val targetPath = card.targetPath
         if (!targetPath.isNullOrBlank() && card.targetCode != null) {
             val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
-            merged[targetPath] = if (persistTargetBlob) {
-                sourceStore.putObjectBytes(bytes)
-            } else {
-                FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
+            merged[targetPath] = when {
+                persistTargetBlob -> sourceStore.putObjectBytes(bytes)
+                computeTargetSha -> FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
+                else -> FileEntry(sha256 = "", size = bytes.size.toLong())
             }
         }
         return merged
@@ -294,19 +295,14 @@ class WorkspaceManager(
         if (req.oldText.isEmpty()) {
             finishCall(HttpStatus.BadRequest.subStatus("oldText 不能为空"))
         }
-        val (count, updated, finalEntry) = SqlDatabase.tx {
-            val freshSession = sessions.lockForUpdate(session.id)
-                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!freshSession.state.isEditable()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止替换文件"))
-            }
-            val mainEntry = resolveSingleMainlineEntry(freshSession.projectId, norm)
-            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry, hasMainEntry = true)
+        for (attempt in 0..1) {
+            val preMainEntry = resolveSingleMainlineEntry(session.projectId, norm)
+            val preExisting = resolveSessionFileEntry(session, norm, preMainEntry, hasMainEntry = true)
                 ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-            if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
+            if (req.expectedSha256 != null && preExisting.sha256 != req.expectedSha256) {
                 finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
             }
-            val original = sourceStore.readObjectBytes(existing.sha256).toString(Charsets.UTF_8)
+            val original = sourceStore.readObjectBytes(preExisting.sha256).toString(Charsets.UTF_8)
             var count = 0
             var idx = original.indexOf(req.oldText)
             while (idx >= 0) {
@@ -332,17 +328,36 @@ class WorkspaceManager(
             if (newBytes.size.toLong() > fileConfig.maxWriteBytes) {
                 finishCall(HttpStatus.PayloadTooLarge.subStatus("替换后文件超过写入大小限制"))
             }
-            val blob = sourceStore.putObjectBytes(newBytes)
-            val entry = commitOverlayFileInTx(freshSession.id, norm, blob, mainEntry)
-            Triple(count, updated, entry)
+            val preBlob = sourceStore.putObjectBytes(newBytes)
+
+            val committed = SqlDatabase.tx {
+                val freshSession = sessions.lockForUpdate(session.id)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+                if (!freshSession.state.isEditable()) {
+                    finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止替换文件"))
+                }
+                val mainEntry = resolveSingleMainlineEntry(freshSession.projectId, norm)
+                val existing = resolveSessionFileEntry(freshSession, norm, mainEntry, hasMainEntry = true)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+                if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
+                    finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
+                }
+                if (existing.sha256 != preExisting.sha256) {
+                    return@tx null
+                }
+                commitOverlayFileInTx(freshSession.id, norm, preBlob, mainEntry)
+            }
+            if (committed != null) {
+                return ReplaceFileResponse(
+                    path = norm,
+                    replacements = count,
+                    size = committed.size,
+                    totalLines = countLines(updated),
+                    sha256 = committed.sha256,
+                )
+            }
         }
-        return ReplaceFileResponse(
-            path = norm,
-            replacements = count,
-            size = finalEntry.size,
-            totalLines = countLines(updated),
-            sha256 = finalEntry.sha256,
-        )
+        finishCall(HttpStatus.PreconditionConflict.subStatus("文件并发修改，请重试 replace"))
     }
 
     companion object {
