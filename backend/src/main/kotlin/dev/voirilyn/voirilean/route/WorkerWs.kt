@@ -90,7 +90,7 @@ fun Route.workerWsRoutes() {
 
         val remoteIp = call.request.origin.remoteHost
         val record = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
-        val live = workerRegistry.register(record, this, hello.runtimeSnapshot(), hello.runningJobs)
+        val live = workerRegistry.register(record, this, hello.runtimeSnapshot(), hello.runningJobs, hello.pendingResultJobIds)
         snapshotService.notifyWorkersChanged()
 
         val keepJobIds = (hello.runningJobs.map { it.jobId } + hello.pendingResultJobIds).toHashSet()

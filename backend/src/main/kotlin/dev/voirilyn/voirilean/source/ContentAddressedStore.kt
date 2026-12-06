@@ -61,6 +61,27 @@ class ContentAddressedStore(private val rootDirProvider: () -> File) {
         return dst
     }
 
+    fun touchIfExists(sha256: String): Boolean {
+        val dst = runCatching { blobFile(sha256) }.getOrNull() ?: return false
+        return synchronized(lockFor(sha256)) {
+            if (dst.isFile) {
+                runCatching { dst.setLastModified(System.currentTimeMillis()) }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    fun readBytesAndTouch(sha256: String): ByteArray {
+        val dst = blobFile(sha256)
+        return synchronized(lockFor(sha256)) {
+            if (!dst.isFile) error("Object blob missing: $sha256")
+            runCatching { dst.setLastModified(System.currentTimeMillis()) }
+            dst.readBytes()
+        }
+    }
+
     fun deleteIfOlderThan(sha256: String, cutoffMs: Long): Boolean {
         val dst = runCatching { blobFile(sha256) }.getOrNull() ?: return false
         return synchronized(lockFor(sha256)) {

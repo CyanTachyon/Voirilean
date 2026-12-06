@@ -173,11 +173,12 @@ fun main(args: Array<String>) {
         val koinApp = startWorkerKoin()
         val wsClient = koinApp.koin.get<WorkerWsClient>()
         val blobCache = koinApp.koin.get<BlobCache>()
-        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val workerSupervisor = SupervisorJob()
+        val workerScope = CoroutineScope(workerSupervisor + Dispatchers.IO)
         val workerJob = workerScope.launch { wsClient.connectLoop(workerScope) }
         Power.registerShutdownCallback {
             workerScope.cancel()
-            runCatching { runBlocking { withTimeoutOrNull(2000L) { workerJob.join() } } }
+            runCatching { runBlocking { withTimeoutOrNull(2000L) { workerSupervisor.join() } } }
             wsClient.close()
         }
         Console.startConsoleCommandHandler()

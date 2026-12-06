@@ -80,6 +80,18 @@ class PanelSnapshotService(
         return Triple(key, ready, prep)
     }
 
+    fun formatEtag(
+        projectId: String?,
+        stateVersion: Long,
+        workerReadinessKey: String,
+        overview: Boolean,
+        includePrivateUserInfo: Boolean,
+    ): String {
+        val vis = if (includePrivateUserInfo) "auth" else "pub"
+        if (projectId.isNullOrEmpty()) return "\"${if (overview) "ov-" else ""}$vis-empty\""
+        return "\"${if (overview) "ov-" else ""}$vis-$projectId-v$stateVersion-$workerReadinessKey\""
+    }
+
     /**
      * Resolves the project and live worker readiness ONCE so ETag computation and snapshot building
      * share a single consistent view (zero duplicate DB queries or ETag/body races).
@@ -90,12 +102,12 @@ class PanelSnapshotService(
         includePrivateUserInfo: Boolean = false,
     ): SnapshotContext {
         val project = resolveProject(projectIdParam)
-        val vis = if (includePrivateUserInfo) "auth" else "pub"
         if (project == null || project.headRevisionSeq <= 0L) {
-            return SnapshotContext(null, "empty", 0, 0, "\"${if (overview) "ov-" else ""}$vis-empty\"")
+            val emptyTag = formatEtag(null, 0L, "empty", overview, includePrivateUserInfo)
+            return SnapshotContext(null, "empty", 0, 0, emptyTag)
         }
         val (wKey, ready, prep) = workerReadiness(project.runtimeEnvHash)
-        val tag = "\"${if (overview) "ov-" else ""}$vis-${project.id.value}-v${project.stateVersion}-$wKey\""
+        val tag = formatEtag(project.id.value, project.stateVersion, wKey, overview, includePrivateUserInfo)
         return SnapshotContext(project, wKey, ready, prep, tag)
     }
 
@@ -144,13 +156,14 @@ class PanelSnapshotService(
         return lock.withLock {
             snapshotCache[cacheKey]?.let { return@withLock it }
             val built = buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
+            val actualCacheKey = "${project.id.value}:${built.stateVersion}:${ctx.workerReadinessKey}"
             val prefix = "${project.id.value}:"
             synchronized(snapshotCache) {
                 val prevVer = latestCachedVersionByProject[project.id] ?: 0L
-                if (project.stateVersion >= prevVer) {
-                    latestCachedVersionByProject[project.id] = project.stateVersion
-                    snapshotCache.keys.removeIf { it.startsWith(prefix) && it != cacheKey }
-                    snapshotCache[cacheKey] = built
+                if (built.stateVersion >= prevVer) {
+                    latestCachedVersionByProject[project.id] = built.stateVersion
+                    snapshotCache.keys.removeIf { it.startsWith(prefix) && it != actualCacheKey }
+                    snapshotCache[actualCacheKey] = built
                 }
             }
             built
@@ -250,6 +263,7 @@ class PanelSnapshotService(
 
     private suspend fun buildSnapshot(project: ProjectRecord, readyWorkers: Int, preparingWorkers: Int): Snapshot {
         data class SnapshotReadSet(
+            val freshProject: ProjectRecord,
             val headFiles: Map<String, FileEntry>,
             val allCards: List<CardRecord>,
             val activeSessions: List<SessionRecord>,
@@ -257,14 +271,15 @@ class PanelSnapshotService(
             val fbUsers: Map<UserId, UserRecord>,
         )
         val readSet = SqlDatabase.txRepeatableReadOnly {
+            val freshProject = projects.findById(project.id) ?: project
             val headFiles = sourceStore.currentManifest(project.id)
             val allCards = cards.listByProject(project.id)
             val activeSessions = sessions.listActiveByProject(project.id)
             val allFeedbacks = cardFeedbacks.listByProject(project.id)
             val fbUsers = users.findByIds((activeSessions.map { it.userId } + allFeedbacks.mapNotNull { it.byUserId }).distinct())
-            SnapshotReadSet(headFiles, allCards, activeSessions, allFeedbacks, fbUsers)
+            SnapshotReadSet(freshProject, headFiles, allCards, activeSessions, allFeedbacks, fbUsers)
         }
-        val (headFiles, allCards, activeSessions, allFeedbacks, fbUsers) = readSet
+        val (freshProject, headFiles, allCards, activeSessions, allFeedbacks, fbUsers) = readSet
         val fbByCard = allFeedbacks.groupBy { it.cardId.value }
         val activeByCard = activeSessions.groupBy { it.cardId.value }
 
@@ -308,7 +323,7 @@ class PanelSnapshotService(
                 cardSessions = activeByCard[card.id.value].orEmpty(),
                 cardFbs = fbByCard[card.id.value].orEmpty(),
                 fbUsers = fbUsers,
-                deduplicateInvalidBySameUser = project.config.deduplicateInvalidBySameUser,
+                deduplicateInvalidBySameUser = freshProject.config.deduplicateInvalidBySameUser,
             )
         }
 
@@ -339,9 +354,9 @@ class PanelSnapshotService(
         val warnings = mutableListOf<String>()
         if (readyWorkers == 0) {
             if (preparingWorkers > 0) {
-                warnings.add("有 $preparingWorkers 个 Worker 正在下载/编译项目工具链 (${project.leanToolchain})")
+                warnings.add("有 $preparingWorkers 个 Worker 正在下载/编译项目工具链 (${freshProject.leanToolchain})")
             } else {
-                warnings.add("当前无匹配项目工具链 (${project.leanToolchain}) 的在线 Worker")
+                warnings.add("当前无匹配项目工具链 (${freshProject.leanToolchain}) 的在线 Worker")
             }
         }
         if (nonVoidCards.any { it.status == CardStatus.PENDING_APPROVAL }) {
@@ -352,16 +367,16 @@ class PanelSnapshotService(
         }
 
         return Snapshot(
-            stateVersion = project.stateVersion,
+            stateVersion = freshProject.stateVersion,
             generatedAt = Clock.System.now().toString(),
             project = SnapshotProject(
-                id = project.id.value,
-                slug = project.slug,
-                title = project.title,
-                goal = project.goal,
-                status = project.status,
-                leanToolchain = project.leanToolchain,
-                headRevisionSeq = project.headRevisionSeq,
+                id = freshProject.id.value,
+                slug = freshProject.slug,
+                title = freshProject.title,
+                goal = freshProject.goal,
+                status = freshProject.status,
+                leanToolchain = freshProject.leanToolchain,
+                headRevisionSeq = freshProject.headRevisionSeq,
             ),
             nodes = nodes,
             edges = edges,

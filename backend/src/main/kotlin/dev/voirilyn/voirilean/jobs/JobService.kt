@@ -257,6 +257,9 @@ class JobService(
         // Optimistically run overlay, deliverables, notes, and lexical source scan BEFORE locking the project row.
         val preProject = projects.findById(session.projectId)
             ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        if (preProject.status == ProjectStatus.ARCHIVED) {
+            finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止发起正式验收"))
+        }
         val preCard = cards.findById(session.cardId)
             ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
         if (preCard.kind == CardKind.GENESIS) {
@@ -271,6 +274,9 @@ class JobService(
         val (project, prepared, changedFiles) = SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (project.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止发起正式验收"))
+            }
             val freshSess = sessions.lockForUpdate(session.id)
                 ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
             if (!freshSess.state.isEditable()) {

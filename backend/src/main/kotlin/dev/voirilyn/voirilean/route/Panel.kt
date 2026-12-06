@@ -83,7 +83,14 @@ fun Route.panelRoutes() {
                     return@get
                 }
                 val snap = snapshotService.getSnapshot(ctx, overview, includePrivate)
-                call.response.header(HttpHeaders.ETag, ctx.etag)
+                val responseEtag = snapshotService.formatEtag(
+                    projectId = ctx.project?.id?.value,
+                    stateVersion = snap.stateVersion,
+                    workerReadinessKey = ctx.workerReadinessKey,
+                    overview = overview,
+                    includePrivateUserInfo = includePrivate,
+                )
+                call.response.header(HttpHeaders.ETag, responseEtag)
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 finishCall(HttpStatus.OK, snap)
             }

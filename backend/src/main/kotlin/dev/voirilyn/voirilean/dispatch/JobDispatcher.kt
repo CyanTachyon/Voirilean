@@ -40,6 +40,7 @@ class JobDispatcher(
     private val lastProgressFlushByJob = ConcurrentHashMap<String, Pair<JobPhase, Long>>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var loopJob: Job? = null
+    private var lastZombieCheckMs: Long = 0L
 
     init {
         workerRegistry.registerCancelListener { nodeId, jobId ->
@@ -373,15 +374,86 @@ class JobDispatcher(
         val ackTimeout = 30.seconds
         for ((jid, pending) in pendingAckByJob.entries.toList()) {
             if (now - pending.dispatchedAt > ackTimeout && pendingAckByJob.remove(jid, pending)) {
-                activeJobBlobs.remove(jid)
+                activeJobBlobs.computeIfPresent(jid) { _, entry -> if (entry.first == pending.nodeId) null else entry }
                 workerRegistry.markJobFinished(pending.nodeId, jid)
                 val job = jobs.findSummaryById(JobId(jid))
-                if (job != null && job.state == JobState.DISPATCHING) {
+                if (job != null && job.state == JobState.DISPATCHING && job.workerNodeId == pending.nodeId) {
                     jobs.requeue(job.id, "Dispatch acknowledgment timeout")
                     snapshotService.notifyJobsChanged()
                 }
             }
         }
+
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastZombieCheckMs >= 5_000L) {
+            lastZombieCheckMs = nowMs
+            reconcileZombieInFlightJobs(now, nowMs)
+        }
+    }
+
+    private suspend fun reconcileZombieInFlightJobs(now: Instant, nowMs: Long) {
+        var anyJobChanged = false
+        for (job in jobs.listInFlightSummaries()) {
+            val wid = job.workerNodeId ?: continue
+            val live = workerRegistry.getLive(wid)
+            val referenceTime = job.startedAt ?: job.createdAt
+            val elapsedSec = (now - referenceTime).inWholeSeconds
+            val hardTimeoutSec = when {
+                job.kind.isFormalAcceptance() -> jobConfig.acceptanceTimeoutSeconds
+                job.kind.isTypecheck() -> jobConfig.splitTypecheckTimeoutSeconds
+                else -> jobConfig.diagnosticTimeoutSeconds
+            } + 120L
+
+            var cancelOnWorker = false
+            val zombieReason = when {
+                live == null -> "Assigned worker is no longer connected"
+                job.state == JobState.RUNNING && elapsedSec > hardTimeoutSec -> {
+                    cancelOnWorker = true
+                    "Job exceeded server hard runtime limit (${hardTimeoutSec}s)"
+                }
+                job.state == JobState.RUNNING &&
+                    !live.trackedJobs.containsKey(job.id.value) &&
+                    (live.pendingResultDeadlines[job.id.value]?.let { nowMs > it } ?: true) &&
+                    elapsedSec >= 45L -> {
+                    "Assigned worker no longer reports in-flight job after heartbeat/grace window"
+                }
+                job.state == JobState.DISPATCHING &&
+                    pendingAckByJob[job.id.value]?.nodeId != wid &&
+                    !live.trackedJobs.containsKey(job.id.value) &&
+                    elapsedSec >= 45L -> {
+                    "Dispatching job orphaned without pending acknowledgement"
+                }
+                else -> null
+            } ?: continue
+
+            val (jobChanged, projectChanged) = SqlDatabase.tx {
+                projects.lockForUpdate(job.projectId)
+                val fresh = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
+                if (fresh.state.isTerminal() || fresh.workerNodeId != wid || fresh.attempt != job.attempt) {
+                    return@tx (false to false)
+                }
+                if (fresh.attempt - fresh.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
+                    jobs.requeue(fresh.id, zombieReason) to false
+                } else {
+                    jobService.terminateActiveJobInTx(job = job, reason = zombieReason)
+                }
+            }
+            if (jobChanged) {
+                logger.warning("Reconciling zombie job ${job.id.value} (state=${job.state}, worker=${wid.value}, attempt=${job.attempt}): $zombieReason")
+                pendingAckByJob.computeIfPresent(job.id.value) { _, p -> if (p.nodeId == wid) null else p }
+                activeJobBlobs.computeIfPresent(job.id.value) { _, entry -> if (entry.first == wid) null else entry }
+                lastProgressFlushByJob.remove(job.id.value)
+                live?.pendingResultDeadlines?.remove(job.id.value)
+                if (cancelOnWorker) {
+                    runCatching { workerRegistry.cancelJob(wid, job.id.value) }
+                } else {
+                    workerRegistry.markJobFinished(wid, job.id.value)
+                }
+                anyJobChanged = true
+            }
+            if (projectChanged) snapshotService.notifyChanged(job.projectId)
+        }
+        if (anyJobChanged) snapshotService.notifyJobsChanged()
     }
 
     suspend fun onWorkerFrame(node: WorkerNodeRecord, frame: WorkerFrame) {

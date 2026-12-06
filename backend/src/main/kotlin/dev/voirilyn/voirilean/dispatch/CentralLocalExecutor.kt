@@ -122,7 +122,15 @@ class CentralLocalExecutor(
                 runBlocking { workerNodes.markDisconnected(id, kotlinx.datetime.Clock.System.now()) }
             }
         }
+        val parentJob = scope.coroutineContext[Job]
         scope.cancel()
+        if (parentJob != null) {
+            runCatching {
+                runBlocking {
+                    withTimeoutOrNull(2000L) { parentJob.join() }
+                }
+            }
+        }
     }
 
     private fun emitHeartbeat() {

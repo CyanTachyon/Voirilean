@@ -50,7 +50,8 @@ class SessionLifecycleService(
         for (sess in expired) {
             val changedProject = SqlDatabase.tx {
                 projects.lockForUpdate(sess.projectId) ?: return@tx null
-                val fresh = sessions.findById(sess.id) ?: return@tx null
+                if (jobs.hasActiveBySession(sess.id)) return@tx null
+                val fresh = sessions.lockForUpdate(sess.id) ?: return@tx null
                 if (fresh.state != SessionState.ACTIVE) return@tx null
                 if (fresh.expiresAt >= Clock.System.now()) return@tx null
                 if (jobs.hasActiveBySession(fresh.id)) return@tx null
@@ -165,11 +166,10 @@ class SessionLifecycleService(
         return session
     }
 
-    suspend fun touchSession(sessionId: SessionId): Pair<kotlinx.datetime.Instant, kotlinx.datetime.Instant> {
-        val now = Clock.System.now()
-        val expires = now + sessionConfig.inactivityTimeoutSeconds.seconds
-        val touched = sessions.touchActivity(sessionId, expires)
-        return touched to expires
+    suspend fun touchSession(sessionId: SessionId): kotlinx.datetime.Instant {
+        val expires = Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds
+        sessions.touchActivity(sessionId, expires)
+        return expires
     }
 
     suspend fun getSessionStatus(user: AuthUser, sessionId: SessionId, limit: Int): SessionStatusView {
@@ -179,7 +179,7 @@ class SessionLifecycleService(
         val jobViews = jobService.listViewsForSession(sessionId, limit)
         val sess = if (initialSess.state.isActive()) sessions.findById(sessionId) ?: initialSess else initialSess
         val effectiveExpiresAt = if (sess.state.isActive()) {
-            touchSession(sessionId).second
+            touchSession(sessionId)
         } else sess.expiresAt
         val card = cards.findById(sess.cardId)
         val owner = users.findById(sess.userId)
@@ -261,12 +261,16 @@ class SessionLifecycleService(
         SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val freshSession = sessions.findById(session.id)
-            if (freshSession == null || !freshSession.state.isActive()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
+            val preSession = sessions.findById(session.id)
+            if (preSession == null || !preSession.state.isActive()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${preSession?.state})，无法执行 giveup"))
             }
 
             cancelledJobs = cardSplitService.cancelSessionJobsInTx(session.id, reasonText, cancelEffects)
+            val freshSession = sessions.lockForUpdate(session.id)
+            if (freshSession == null || !freshSession.state.isActive()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
+            }
             workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
 
             sessions.updateState(

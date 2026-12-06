@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.respond
@@ -14,7 +15,10 @@ fun resolveFrontendRootDir(rawDir: String, baseWorkDir: File): File? {
     if (raw.isEmpty()) return null
     val f = File(raw).let { if (it.isAbsolute) it else File(baseWorkDir, raw) }
     val canonical = f.canonicalFile
-    if (canonical == baseWorkDir.canonicalFile) return null
+    val workCanonicalPath = baseWorkDir.canonicalFile.toPath()
+    val canonicalPath = canonical.toPath()
+    // Reject frontendDir pointing to workDir itself or any ancestor of workDir (e.g. ".." or "/").
+    if (workCanonicalPath.startsWith(canonicalPath)) return null
     return if (canonical.isDirectory) canonical else null
 }
 
@@ -22,7 +26,13 @@ fun Route.staticRoutes() {
     fun resolveFrontendDir(): File? = resolveFrontendRootDir(systemConfig.frontendDir, workDir)
 
     get("{...}") {
-        val path = call.request.local.uri.substringBefore('?')
+        val rawPath = call.request.local.uri.substringBefore('?')
+        val rootPrefix = ConfigLoader.central.ktor.deployment.rootPath.trim().trimEnd('/')
+        val path = if (rootPrefix.isNotEmpty() && (rawPath == rootPrefix || rawPath.startsWith("$rootPrefix/"))) {
+            rawPath.removePrefix(rootPrefix)
+        } else {
+            rawPath
+        }
         val cleanRel = path.trimStart('/')
         if (
             cleanRel == "api" || cleanRel.startsWith("api/") ||
@@ -37,25 +47,28 @@ fun Route.staticRoutes() {
             call.respond(HttpStatus.OK, mapOf("message" to "Voirilean 中央服务器已启动（未配置前端 dist 目录）"))
             return@get
         }
+        val rootPath = root.canonicalFile.toPath()
         val candidate = if (cleanRel.isEmpty()) File(root, "index.html") else File(root, cleanRel)
+        val candidateCanonical = candidate.canonicalFile
         val isSpaFallback: Boolean
-        val target = if (candidate.isFile && candidate.canonicalFile.toPath().startsWith(root.canonicalFile.toPath())) {
+        val target = if (candidate.isFile && candidateCanonical.toPath().startsWith(rootPath)) {
             isSpaFallback = cleanRel.isEmpty() || cleanRel == "index.html"
-            candidate
+            candidateCanonical
         } else if (!cleanRel.contains('.')) {
             isSpaFallback = true
-            File(root, "index.html")
+            File(root, "index.html").canonicalFile
         } else {
             call.respond(HttpStatus.NotFound)
             return@get
         }
-        if (!target.isFile) {
+        if (!target.isFile || !target.toPath().startsWith(rootPath)) {
             call.respond(HttpStatus.NotFound)
             return@get
         }
+        val canonicalRel = rootPath.relativize(target.toPath()).toString().replace('\\', '/')
         val isImmutableHashed = !isSpaFallback && (
-            cleanRel.startsWith("chunks/") ||
-                cleanRel.startsWith("assets/")
+            canonicalRel.startsWith("chunks/") ||
+                canonicalRel.startsWith("assets/")
             )
         call.response.header(
             HttpHeaders.CacheControl,

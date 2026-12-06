@@ -50,6 +50,7 @@ class WorkerRegistry {
         @Volatile var lastHeartbeatAt: Instant,
         @Volatile var reportedBusySlotsCount: Int = 0,
         val trackedJobs: ConcurrentHashMap<String, TrackedJob> = ConcurrentHashMap(),
+        val pendingResultDeadlines: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
         @Volatile var lastMetrics: WorkerFrame.TelemetryMetrics? = null,
     ) {
         val isBuiltinCentral: Boolean get() = record.isBuiltinCentral
@@ -142,6 +143,7 @@ class WorkerRegistry {
         session: WebSocketSession,
         env: RuntimeEnvSnapshot,
         runningJobs: List<WorkerFrame.RunningJobBrief>,
+        pendingResultJobIds: List<String> = emptyList(),
     ): LiveWorker {
         val live = LiveWorker(
             record = record,
@@ -152,6 +154,12 @@ class WorkerRegistry {
         val nowMs = System.currentTimeMillis()
         for (rj in runningJobs) {
             live.trackedJobs[rj.jobId] = TrackedJob(nowMs, running = true)
+        }
+        val graceDeadlineMs = nowMs + 30_000L
+        for (jid in pendingResultJobIds) {
+            if (!live.trackedJobs.containsKey(jid)) {
+                live.pendingResultDeadlines[jid] = graceDeadlineMs
+            }
         }
         applyRuntimeSnapshot(live, env)
         val previous = byId.put(record.id, live)
@@ -250,6 +258,7 @@ class WorkerRegistry {
         live.trackedJobs.entries.removeIf { (jid, tj) ->
             jid !in runningSet && (tj.cancelling || (nowMs - tj.dispatchedAtMs) > 30_000L)
         }
+        live.pendingResultDeadlines.entries.removeIf { (_, deadlineMs) -> nowMs > deadlineMs }
         live.lastMetrics = hb.metrics
         return applyRuntimeSnapshot(live, hb.runtimeSnapshot(), preserveRecentPreparing = true)
     }
@@ -294,6 +303,7 @@ class WorkerRegistry {
     fun markJobFinished(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId] ?: return
         live.trackedJobs.remove(jobId)
+        live.pendingResultDeadlines.remove(jobId)
         live.reportedBusySlotsCount = minOf(live.reportedBusySlotsCount, live.trackedJobs.values.count { it.running })
     }
 

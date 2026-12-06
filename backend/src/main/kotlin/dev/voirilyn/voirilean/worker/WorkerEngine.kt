@@ -83,7 +83,6 @@ class WorkerEngine(
         transport: WorkerTransport,
         frame: WorkerFrame,
         onHeartbeatInterval: ((Long) -> Unit)? = null,
-        onConfigUpdated: (suspend (prevEnabled: Boolean, frame: WorkerFrame.CentralConfigUpdate) -> Unit)? = null,
     ) {
         when (frame) {
             is WorkerFrame.CentralWelcome -> {
@@ -101,10 +100,8 @@ class WorkerEngine(
                 triggerPrepareRuntime(scope, transport, frame.spec, force = frame.force)
             }
             is WorkerFrame.CentralConfigUpdate -> {
-                val prevEnabled = enabled
                 initConfig(frame.configuredSlots, frame.enabled, frame.allowDiagnostic, frame.allowAcceptance)
                 logger.info("Updated worker config from central: slots=$configuredSlots, enabled=$enabled, diag=$allowDiagnostic, accept=$allowAcceptance")
-                onConfigUpdated?.invoke(prevEnabled, frame)
             }
             is WorkerFrame.CentralJobAssign -> handleJobAssign(scope, transport, frame)
             is WorkerFrame.CentralJobCancel -> {

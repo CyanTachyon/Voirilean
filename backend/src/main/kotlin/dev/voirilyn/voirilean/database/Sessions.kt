@@ -115,12 +115,12 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         selectAll().where { (table.cardId eq cardId) and (table.state inList activeStates) }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun touchActivity(id: SessionId, expiresAt: Instant): Instant = query {
-        val now = Clock.System.now()
-        update({ table.id eq id }) {
-            it[table.expiresAt] = expiresAt
+    suspend fun touchActivity(id: SessionId, expiresAt: Instant) {
+        query {
+            update({ table.id eq id }) {
+                it[table.expiresAt] = expiresAt
+            }
         }
-        now
     }
 
     suspend fun updateState(
