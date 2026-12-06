@@ -38,6 +38,7 @@ class WorkerRegistry {
         val dispatchedAtMs: Long,
         val slotIndex: Int? = null,
         val running: Boolean = false,
+        val cancelling: Boolean = false,
     )
 
     class LiveWorker(
@@ -237,7 +238,7 @@ class WorkerRegistry {
             }
         }
         live.trackedJobs.entries.removeIf { (jid, tj) ->
-            jid !in runningSet && (nowMs - tj.dispatchedAtMs) > 30_000L
+            jid !in runningSet && (tj.cancelling || (nowMs - tj.dispatchedAtMs) > 30_000L)
         }
         live.lastMetrics = hb.metrics
         return applyRuntimeSnapshot(live, hb.runtimeSnapshot())
@@ -303,10 +304,16 @@ class WorkerRegistry {
     }
 
     suspend fun cancelJob(nodeId: WorkerNodeId, jobId: String) {
-        markJobFinished(nodeId, jobId)
+        val live = byId[nodeId]
+        if (live != null) {
+            live.trackedJobs.computeIfPresent(jobId) { _, existing -> existing.copy(cancelling = true) }
+        }
         for (listener in cancelListeners) {
             runCatching { listener(jobId) }
         }
-        sendFrame(nodeId, WorkerFrame.CentralJobCancel(jobId))
+        val sent = sendFrame(nodeId, WorkerFrame.CentralJobCancel(jobId))
+        if (!sent) {
+            markJobFinished(nodeId, jobId)
+        }
     }
 }

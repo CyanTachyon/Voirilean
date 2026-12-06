@@ -274,12 +274,19 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         enabled: Boolean? = null,
         label: String? = null,
     ): WorkerNodeRecord? = query {
-        update({ table.id eq id }) {
-            if (allowDiagnostic != null) it[table.allowDiagnostic] = allowDiagnostic
-            if (allowAcceptance != null) it[table.allowAcceptance] = allowAcceptance
-            if (preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
-            if (enabled != null) it[table.enabled] = enabled
-            if (label != null) it[table.label] = label.take(128)
+        val hasChange = allowDiagnostic != null ||
+            allowAcceptance != null ||
+            preferRemoteForDiagnostic != null ||
+            enabled != null ||
+            label != null
+        if (hasChange) {
+            update({ table.id eq id }) {
+                if (allowDiagnostic != null) it[table.allowDiagnostic] = allowDiagnostic
+                if (allowAcceptance != null) it[table.allowAcceptance] = allowAcceptance
+                if (preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
+                if (enabled != null) it[table.enabled] = enabled
+                if (label != null) it[table.label] = label.take(128)
+            }
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }

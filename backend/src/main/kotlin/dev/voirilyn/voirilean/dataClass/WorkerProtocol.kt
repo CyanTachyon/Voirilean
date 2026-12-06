@@ -19,6 +19,7 @@ sealed interface WorkerFrame {
         val cpuCores: Int,
         val memoryTotalBytes: Long,
         val diskTotalBytes: Long,
+        val diskFreeBytes: Long = 0L,
         val recommendedSlots: Int,
         val hardwareMaxSlots: Int,
     )

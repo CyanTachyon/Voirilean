@@ -26,7 +26,9 @@ class WorkspaceManager(
     fun ownsPath(ownedPaths: List<String>, relPath: String): Boolean {
         return ownedPaths.any { pattern ->
             val p = pattern.trimEnd('/')
-            relPath == pattern || (pattern.endsWith("/") && relPath.startsWith(pattern)) || relPath.startsWith("$p/")
+            val isDirPattern = pattern.endsWith("/") ||
+                (!p.endsWith(".lean") && !p.endsWith(".tex") && !p.endsWith(".md"))
+            relPath == pattern || (isDirPattern && relPath.startsWith("$p/"))
         }
     }
 
@@ -215,6 +217,21 @@ class WorkspaceManager(
             }
             val mainEntry = resolveSingleMainlineEntry(freshSession.projectId, norm)
             val existing = resolveSessionFileEntry(freshSession, norm, mainEntry, hasMainEntry = true)
+            if (existing == null) {
+                val effectiveKeys = effectiveSessionFiles(freshSession, card, includeScratch = true, persistTargetBlob = false).keys
+                var slash = norm.lastIndexOf('/')
+                while (slash > 0) {
+                    val ancestor = norm.substring(0, slash)
+                    if (ancestor in effectiveKeys) {
+                        finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法写入子路径: $ancestor"))
+                    }
+                    slash = norm.lastIndexOf('/', slash - 1)
+                }
+                val prefix = "$norm/"
+                if (effectiveKeys.any { it.startsWith(prefix) }) {
+                    finishCall(HttpStatus.Conflict.subStatus("路径已是目录，无法作为文件写入: $norm"))
+                }
+            }
             if (req.expectedSha256 != null) {
                 if (existing == null) {
                     finishCall(HttpStatus.PreconditionConflict.subStatus("文件不存在，与 expectedSha256 不匹配"))

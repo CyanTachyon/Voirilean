@@ -144,13 +144,21 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         canSplitCard: Boolean? = null,
         canApproveTerminal: Boolean? = null,
     ): UserRecord? = query {
-        update({ table.id eq userId }) {
-            if (permission != null) it[table.permission] = permission
-            if (disabled != null) it[table.disabled] = disabled
-            if (displayName != null) it[table.displayName] = displayName
-            if (canCreateCard != null) it[table.canCreateCard] = canCreateCard
-            if (canSplitCard != null) it[table.canSplitCard] = canSplitCard
-            if (canApproveTerminal != null) it[table.canApproveTerminal] = canApproveTerminal
+        val hasChange = permission != null ||
+            disabled != null ||
+            displayName != null ||
+            canCreateCard != null ||
+            canSplitCard != null ||
+            canApproveTerminal != null
+        if (hasChange) {
+            update({ table.id eq userId }) {
+                if (permission != null) it[table.permission] = permission
+                if (disabled != null) it[table.disabled] = disabled
+                if (displayName != null) it[table.displayName] = displayName
+                if (canCreateCard != null) it[table.canCreateCard] = canCreateCard
+                if (canSplitCard != null) it[table.canSplitCard] = canSplitCard
+                if (canApproveTerminal != null) it[table.canApproveTerminal] = canApproveTerminal
+            }
         }
         selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)
     }

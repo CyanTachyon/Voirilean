@@ -193,6 +193,10 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
+    suspend fun lockForUpdate(id: JobId): JobRecord? = query {
+        selectAll().where { table.id eq id }.forUpdate().singleOrNull()?.let(::deserialize)
+    }
+
     suspend fun findSummaryById(id: JobId): JobSummary? = query {
         select(summaryColumns).where { table.id eq id }.singleOrNull()?.let(::deserializeSummary)
     }

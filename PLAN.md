@@ -1194,10 +1194,10 @@ stateDiagram-v2
 ##### A. 注册与配置同步
 
 **`worker.hello`（Worker -> Central，连接建立后必发）**：
-上报 `protocolVersion`、`nodeName`、`hostname`、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `recommendedSlots`, `hardwareMaxSlots`）与 `runningJobs`。
+上报 `protocolVersion`、`nodeName`、`hostname`、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）与 `runningJobs`。重连时中央先将 DB 中归属该节点的在途作业与 `runningJobs` 对账（未在跑的立即重新入队或终止），再下发 `central.welcome`，发送成功后才唤醒 `JobDispatcher` 派单。
 
 **`central.welcome`（Central -> Worker）**：
-下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（按磁盘余量过滤后的各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`；若发送失败立即回滚 `preparingEnvs`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备。
+下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（按 `hardware.diskFreeBytes` 磁盘余量过滤后的各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`；若发送失败立即回滚 `preparingEnvs`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备。
 
 ##### A2. 中央协同工具链自动供给帧
 - **`central.prepare_runtime`（Central -> Worker）**：携带 `spec: RuntimeSourceSpec` 与 `force: Boolean = false`（手动 `/api/workers/{id}/provision` 置 `force=true` 绕过 Worker 侧 `autoProvision=false` 开关，且先校验节点在线否则返回 `409`；启用节点时自动下发预热），指示 Worker 在隔离目录 `toolchainsDir` + `packagesDir` 中下载/绑定 `leanToolchain` 并准备依赖包。

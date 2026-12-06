@@ -80,16 +80,20 @@ class CardSplitService(
         targetFiles: Map<String, String>,
         payloadStr: String,
     ): String? {
-        val mergedFiles = SourceStore.filterLeanBuildFiles(mainlineFiles).toMutableMap()
-        for ((p, c) in specFiles) mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
-        for ((p, c) in stubFiles) mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
-        for ((p, c) in targetFiles) mergedFiles[p] = sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8))
-        LeanImportsGenerator.regenerateImports(mergedFiles, jobConfig.allowedAxioms, sourceStore)
+        val preSpecEntries = specFiles.mapValues { (_, c) -> sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8)) }
+        val preStubEntries = stubFiles.mapValues { (_, c) -> sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8)) }
+        val preTargetEntries = targetFiles.mapValues { (_, c) -> sourceStore.putObjectBytes(c.toByteArray(Charsets.UTF_8)) }
+        val preMergedFiles = SourceStore.filterLeanBuildFiles(mainlineFiles).toMutableMap().apply {
+            putAll(preSpecEntries)
+            putAll(preStubEntries)
+            putAll(preTargetEntries)
+            LeanImportsGenerator.regenerateImports(this, jobConfig.allowedAxioms, sourceStore)
+        }
 
         SqlDatabase.tx {
-            projects.lockForUpdate(project.id)
+            val lockedProject = projects.lockForUpdate(project.id)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val freshSess = sessions.findById(session.id)
+            val freshSess = sessions.lockForUpdate(session.id)
                 ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
             if (!freshSess.state.isEditable()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许提交预检"))
@@ -97,14 +101,25 @@ class CardSplitService(
             if (!sessionConfig.allowConcurrentJobsPerSession && jobs.listActiveBySession(freshSess.id).isNotEmpty()) {
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
+            val mergedFiles = if (lockedProject.headRevisionSeq == project.headRevisionSeq) {
+                preMergedFiles
+            } else {
+                SourceStore.filterLeanBuildFiles(sourceStore.currentManifest(lockedProject.id)).toMutableMap().apply {
+                    putAll(preSpecEntries)
+                    putAll(preStubEntries)
+                    putAll(preTargetEntries)
+                    LeanImportsGenerator.regenerateImports(this, jobConfig.allowedAxioms, sourceStore)
+                }
+            }
             jobs.create(
                 id = jobId,
-                projectId = project.id,
+                projectId = lockedProject.id,
                 sessionId = freshSess.id,
                 cardId = card.id,
                 userId = user.id,
                 kind = kind,
                 targetPaths = targetFiles.keys.toList(),
+                targetMainlineRevisionSeq = lockedProject.headLeanRevisionSeq,
                 manifestFiles = mergedFiles,
                 payloadJson = payloadStr,
             )
@@ -277,7 +292,11 @@ class CardSplitService(
      * Applies SPLIT_TYPECHECK / TERMINAL_TYPECHECK outcome inside the caller's (or a new) DB transaction.
      * Returns `null` when handled cleanly, or an error message if post-typecheck validation failed.
      */
-    suspend fun applyTypecheckResult(job: JobRecord, passed: Boolean): String? {
+    suspend fun applyTypecheckResult(
+        job: JobRecord,
+        passed: Boolean,
+        workerRuntimeEnvHash: String? = null,
+    ): String? {
         if (!passed) return null
         val rawPayload = job.payloadJson ?: return null
 
@@ -285,9 +304,16 @@ class CardSplitService(
             val payload = dataJson.decodeFromString<PendingSplitPayload>(rawPayload)
             return SqlDatabase.tx {
                 val project = projects.lockForUpdate(job.projectId) ?: return@tx "Project no longer exists"
-                val liveSession = sessions.findById(job.sessionId)
-                if (liveSession == null || !liveSession.state.isActive()) {
-                    return@tx "Splitting session is no longer active"
+                if (workerRuntimeEnvHash != null && workerRuntimeEnvHash != project.runtimeEnvHash) {
+                    return@tx "Worker runtime environment mismatch (${workerRuntimeEnvHash.take(12)} vs ${project.runtimeEnvHash.take(12)})"
+                }
+                val expectedLeanSeq = job.targetMainlineRevisionSeq
+                if (expectedLeanSeq != null && project.headLeanRevisionSeq > expectedLeanSeq) {
+                    return@tx "Mainline Lean code advanced during SPLIT_TYPECHECK (#$expectedLeanSeq -> #${project.headLeanRevisionSeq}); please resubmit split"
+                }
+                val liveSession = sessions.lockForUpdate(job.sessionId)
+                if (liveSession == null || !liveSession.state.isEditable()) {
+                    return@tx "Splitting session is no longer editable (${liveSession?.state})"
                 }
                 val parentCard = cards.findById(job.cardId) ?: return@tx "Parent card no longer exists"
                 val allCards = cards.listByProject(project.id)
@@ -362,8 +388,15 @@ class CardSplitService(
             val payload = dataJson.decodeFromString<PendingTerminalPayload>(rawPayload)
             return SqlDatabase.tx {
                 val project = projects.lockForUpdate(job.projectId) ?: return@tx "Project no longer exists"
-                val liveSession = sessions.findById(job.sessionId)
-                if (liveSession == null || !liveSession.state.isActive()) return@tx "GENESIS session is no longer active"
+                if (workerRuntimeEnvHash != null && workerRuntimeEnvHash != project.runtimeEnvHash) {
+                    return@tx "Worker runtime environment mismatch (${workerRuntimeEnvHash.take(12)} vs ${project.runtimeEnvHash.take(12)})"
+                }
+                val expectedLeanSeq = job.targetMainlineRevisionSeq
+                if (expectedLeanSeq != null && project.headLeanRevisionSeq > expectedLeanSeq) {
+                    return@tx "Mainline Lean code advanced during TERMINAL_TYPECHECK (#$expectedLeanSeq -> #${project.headLeanRevisionSeq}); please resubmit terminal"
+                }
+                val liveSession = sessions.lockForUpdate(job.sessionId)
+                if (liveSession == null || !liveSession.state.isEditable()) return@tx "GENESIS session is no longer editable (${liveSession?.state})"
                 val genesisCard = cards.findById(job.cardId) ?: return@tx "GENESIS card no longer exists"
                 if (genesisCard.status.isTerminalComplete()) return@tx "GENESIS card is already completed"
                 val curTerm = cards.findActiveTerminal(project.id)

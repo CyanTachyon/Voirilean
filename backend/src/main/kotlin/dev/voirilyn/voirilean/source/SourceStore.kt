@@ -190,6 +190,9 @@ class SourceStore(
 
     fun readObjectBytes(sha256: String): ByteArray = cas.readBytes(sha256)
 
+    fun deleteUnreferencedBlobIfOlderThan(sha256: String, cutoffMs: Long): Boolean =
+        cas.deleteIfOlderThan(sha256, cutoffMs)
+
     fun prepareInitialProjectFiles(
         projectId: ProjectId,
         title: String,

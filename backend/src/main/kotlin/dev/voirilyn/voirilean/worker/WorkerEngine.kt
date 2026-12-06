@@ -106,9 +106,9 @@ class WorkerEngine(
             }
             is WorkerFrame.CentralJobAssign -> handleJobAssign(scope, transport, frame)
             is WorkerFrame.CentralJobCancel -> {
-                if (activeJobs.containsKey(frame.jobId)) {
-                    cancelledJobs.add(frame.jobId)
-                } else {
+                cancelledJobs.add(frame.jobId)
+                if (!activeJobs.containsKey(frame.jobId)) {
+                    cancelledJobs.remove(frame.jobId)
                     transport.send(WorkerFrame.WorkerCancelAck(frame.jobId))
                 }
             }
@@ -248,8 +248,8 @@ class WorkerEngine(
                 )
                 if (!transport.send(errFrame)) pendingResults.offer(errFrame)
             } finally {
-                val wasCancelled = cancelledJobs.remove(assign.jobId)
                 activeJobs.remove(assign.jobId)
+                val wasCancelled = cancelledJobs.remove(assign.jobId)
                 jobSlots.remove(assign.jobId)
                 synchronized(slotLock) { busySlots.remove(slot) }
                 if (wasCancelled) {

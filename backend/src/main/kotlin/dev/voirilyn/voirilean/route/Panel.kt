@@ -189,7 +189,7 @@ fun Route.panelRoutes() {
 
             route("/events") {
                 install(createRouteScopedPlugin("RequireSseDashboardRead") {
-                    onCall { call ->
+                    on(AuthenticationChecked) { call ->
                         call.requireDashboardRead()
                     }
                 })

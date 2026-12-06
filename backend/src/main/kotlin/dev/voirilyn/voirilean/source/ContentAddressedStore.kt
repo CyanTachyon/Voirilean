@@ -13,6 +13,10 @@ class ContentAddressedStore(private val rootDirProvider: () -> File) {
 
     val rootDir: File get() = rootDirProvider()
 
+    private val shardLocks = Array(64) { Any() }
+
+    private fun lockFor(sha256: String): Any = shardLocks[(sha256.lowercase().hashCode() and 0x3F)]
+
     fun ensureDir() {
         rootDir.mkdirs()
     }
@@ -28,13 +32,19 @@ class ContentAddressedStore(private val rootDirProvider: () -> File) {
     fun has(sha256: String): Boolean =
         runCatching { blobFile(sha256).isFile }.getOrDefault(false)
 
+    private fun writeOrTouchLocked(dst: File, bytes: ByteArray) {
+        if (dst.isFile) {
+            val touched = runCatching { dst.setLastModified(System.currentTimeMillis()) }.getOrDefault(false)
+            if (touched && dst.isFile) return
+        }
+        FileUtils.atomicWriteBytes(dst, bytes)
+    }
+
     fun put(bytes: ByteArray): FileEntry {
         val sha = FileUtils.sha256Hex(bytes)
         val dst = blobFile(sha)
-        if (!dst.exists()) {
-            FileUtils.atomicWriteBytes(dst, bytes)
-        } else {
-            runCatching { dst.setLastModified(System.currentTimeMillis()) }
+        synchronized(lockFor(sha)) {
+            writeOrTouchLocked(dst, bytes)
         }
         return FileEntry(sha256 = sha, size = bytes.size.toLong())
     }
@@ -45,12 +55,17 @@ class ContentAddressedStore(private val rootDirProvider: () -> File) {
         require(actual == expectedSha256.lowercase()) {
             "Blob SHA-256 mismatch: expected=$expectedSha256 actual=$actual"
         }
-        if (!dst.exists()) {
-            FileUtils.atomicWriteBytes(dst, bytes)
-        } else {
-            runCatching { dst.setLastModified(System.currentTimeMillis()) }
+        synchronized(lockFor(actual)) {
+            writeOrTouchLocked(dst, bytes)
         }
         return dst
+    }
+
+    fun deleteIfOlderThan(sha256: String, cutoffMs: Long): Boolean {
+        val dst = runCatching { blobFile(sha256) }.getOrNull() ?: return false
+        return synchronized(lockFor(sha256)) {
+            dst.isFile && dst.lastModified() < cutoffMs && dst.delete()
+        }
     }
 
     fun readBytes(sha256: String): ByteArray {

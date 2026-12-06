@@ -98,6 +98,7 @@ class WorkerWsClient(
                         cpuCores = hw.cpuCores,
                         memoryTotalBytes = hw.memoryTotalBytes,
                         diskTotalBytes = hw.diskTotalBytes,
+                        diskFreeBytes = hw.diskFreeBytes,
                         recommendedSlots = hw.recommendedSlots,
                         hardwareMaxSlots = hw.hardwareMaxSlots,
                     ),

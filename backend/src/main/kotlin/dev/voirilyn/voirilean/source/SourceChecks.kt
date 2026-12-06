@@ -110,7 +110,8 @@ object SourceChecks {
                 inString -> {
                     when {
                         c == '\\' && i + 1 < source.length -> {
-                            out.append("  ")
+                            out.append(' ')
+                            out.append(if (source[i + 1] == '\n') '\n' else ' ')
                             i += 2
                         }
                         inInterpolatedString && c == '{' -> {
@@ -163,7 +164,7 @@ object SourceChecks {
                     repeat(k - i + 1) { out.append(' ') }
                     i = k + 1
                 }
-                (c == 's' || c == 'm') && next == '!' && i + 2 < source.length && source[i + 2] == '"' &&
+                (c == 's' || c == 'm' || c == 'f') && next == '!' && i + 2 < source.length && source[i + 2] == '"' &&
                     (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'')) -> {
                     inString = true
                     inInterpolatedString = true

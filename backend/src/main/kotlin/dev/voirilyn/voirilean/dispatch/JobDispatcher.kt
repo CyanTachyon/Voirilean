@@ -161,14 +161,33 @@ class JobDispatcher(
     }
 
     suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
-        pendingAckByJob.entries.removeIf { (_, p) -> p.nodeId == nodeId }
-        val removedJobs = activeJobBlobs.entries.filter { it.value.first == nodeId }.map { it.key }
+        reconcileWorkerInFlightJobs(nodeId, keepRunningJobIds = emptySet(), reason = reason)
+    }
+
+    suspend fun reconcileReconnectedWorker(nodeId: WorkerNodeId, reportedRunningJobIds: Set<String>) {
+        reconcileWorkerInFlightJobs(
+            nodeId = nodeId,
+            keepRunningJobIds = reportedRunningJobIds,
+            reason = "Worker reconnected without previously assigned in-flight job",
+        )
+    }
+
+    private suspend fun reconcileWorkerInFlightJobs(
+        nodeId: WorkerNodeId,
+        keepRunningJobIds: Set<String>,
+        reason: String,
+    ) {
+        pendingAckByJob.entries.removeIf { (jid, p) -> p.nodeId == nodeId && jid !in keepRunningJobIds }
+        val removedJobs = activeJobBlobs.entries
+            .filter { (jid, v) -> v.first == nodeId && jid !in keepRunningJobIds }
+            .map { it.key }
         for (jid in removedJobs) {
             activeJobBlobs.remove(jid)
             lastProgressFlushByJob.remove(jid)
         }
         var changed = false
         for (job in jobs.listInFlightSummariesByWorker(nodeId)) {
+            if (job.id.value in keepRunningJobIds) continue
             lastProgressFlushByJob.remove(job.id.value)
             changed = true
             if (job.attempt <= jobConfig.maxDiagnosticRetries) {

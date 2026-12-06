@@ -17,7 +17,7 @@ export function WorkerManager({
   projects?: ProjectSummary[];
   authVersion?: number;
 }) {
-  const [workers, setWorkers] = useState<WorkerNodeView[]>([]);
+  const [workers, setWorkers] = useState<WorkerNodeView[] | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [scopeAll, setScopeAll] = useState(true);
   const [notice, setNotice] = useState("");
@@ -73,7 +73,7 @@ export function WorkerManager({
         method: "PATCH",
         body: JSON.stringify({ configuredSlots: nextSlots }),
       });
-      setWorkers(prev => prev.map(w => (w.id === updated.id ? updated : w)));
+      setWorkers(prev => (prev ?? []).map(w => (w.id === updated.id ? updated : w)));
       setSlotDrafts(prev => ({ ...prev, [updated.id]: String(updated.configuredSlots) }));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -108,7 +108,7 @@ export function WorkerManager({
         method: "PATCH",
         body: JSON.stringify(patch),
       });
-      setWorkers(prev => prev.map(w => (w.id === updated.id ? updated : w)));
+      setWorkers(prev => (prev ?? []).map(w => (w.id === updated.id ? updated : w)));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -139,7 +139,7 @@ export function WorkerManager({
     setError("");
     try {
       await apiFetch(`/api/workers/${encodeURIComponent(worker.id)}`, { method: "DELETE" });
-      setWorkers(prev => prev.filter(w => w.id !== worker.id));
+      setWorkers(prev => (prev ?? []).filter(w => w.id !== worker.id));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -178,7 +178,9 @@ export function WorkerManager({
       {error && <p className="vl-error" role="alert">{error}</p>}
       {notice && <p className="vl-success" role="status">{notice}</p>}
 
-      {workers.length === 0 ? (
+      {workers === null ? (
+        <p className="muted">{error ? "节点列表加载失败。" : "正在加载节点列表…"}</p>
+      ) : workers.length === 0 ? (
         <p className="muted">{loading ? "正在加载节点列表…" : "暂无已注册从属节点。"}</p>
       ) : (
         <div className="vl-worker-grid">

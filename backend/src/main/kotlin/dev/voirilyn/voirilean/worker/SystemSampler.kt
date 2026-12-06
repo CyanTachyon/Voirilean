@@ -11,6 +11,7 @@ class SystemSampler {
         val cpuCores: Int,
         val memoryTotalBytes: Long,
         val diskTotalBytes: Long,
+        val diskFreeBytes: Long,
         val recommendedSlots: Int,
         val hardwareMaxSlots: Int,
     )
@@ -19,6 +20,7 @@ class SystemSampler {
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val memTotal = readTotalPhysicalMemory()
         val diskTotal = dataDir.totalSpace.coerceAtLeast(1L)
+        val diskFree = dataDir.usableSpace.coerceAtLeast(0L)
         val usableMem = (memTotal - reserveMemoryBytes).coerceAtLeast(3L * 1024 * 1024 * 1024)
         val usableCores = (cores - reserveCpuCores).coerceAtLeast(1)
         val memSlots = (usableMem / (3L * 1024 * 1024 * 1024)).toInt().coerceAtLeast(1)
@@ -33,6 +35,7 @@ class SystemSampler {
             cpuCores = cores,
             memoryTotalBytes = memTotal,
             diskTotalBytes = diskTotal,
+            diskFreeBytes = diskFree,
             recommendedSlots = recommended,
             hardwareMaxSlots = hwMax,
         )

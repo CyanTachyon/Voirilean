@@ -38,13 +38,14 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     return `/api/leaderboard?${qs}`;
   }, [effectiveScope, selectedProject]);
 
-  const { data, error, busy: loading, refresh } = useSseResource<LeaderboardResponse>({
+  const { data: rawData, dataUrl, error, busy: loading, refresh } = useSseResource<LeaderboardResponse>({
     url: leaderboardUrl,
     events: LEADERBOARD_EVENTS,
     authVersion,
     pollMs: 0,
     errorMessage: "查询协作者排行榜失败",
   });
+  const data = dataUrl === leaderboardUrl ? rawData : undefined;
 
   const prevRefreshKeyRef = useRef(refreshKey);
   useEffect(() => {

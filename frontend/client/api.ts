@@ -21,13 +21,14 @@ export function setToken(token: string | null) {
 }
 
 function notifyAuthExpired() {
+  if (!getToken()) return;
   setToken(null);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
   }
 }
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,

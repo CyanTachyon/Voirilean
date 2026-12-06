@@ -159,12 +159,19 @@ export function useSseResource<T>({
   validate?: (value: T) => boolean;
 }) {
   const [data, setData] = useState<T>();
+  const [dataUrl, setDataUrl] = useState<string>("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const validateRef = useRef(validate);
   validateRef.current = validate;
+  const reqSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (!enabled) setBusy(false);
+  }, [enabled]);
 
   const onRefresh = useCallback(async (signal: AbortSignal) => {
+    const seq = ++reqSeqRef.current;
     setBusy(true);
     try {
       const next = await apiFetch<T>(url, {
@@ -172,14 +179,17 @@ export function useSseResource<T>({
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       });
       if (validateRef.current && !validateRef.current(next)) throw new Error(errorMessage);
-      if (!signal.aborted) {
+      if (!signal.aborted && reqSeqRef.current === seq) {
         setData(next);
+        setDataUrl(url);
         setError("");
       }
-    } catch {
-      if (!signal.aborted) setError(errorMessage);
+    } catch (err) {
+      if (!signal.aborted && reqSeqRef.current === seq) {
+        setError(err instanceof Error && err.message ? err.message : errorMessage);
+      }
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (reqSeqRef.current === seq) setBusy(false);
     }
   }, [url, timeoutMs, errorMessage]);
 
@@ -192,5 +202,5 @@ export function useSseResource<T>({
     }
   }, [enabled, url, sse.refresh]);
 
-  return { data, error, setError, busy, connection: sse.connection, refresh: sse.refresh };
+  return { data, dataUrl, error, setError, busy, connection: sse.connection, refresh: sse.refresh };
 }

@@ -59,8 +59,8 @@ class StorageJanitor(
         }
         var removed = 0
         objectsDir.walkTopDown().filter { it.isFile }.forEach { f ->
-            if (f.lastModified() < cutoffMs && f.name !in referenced) {
-                if (f.delete()) removed++
+            if (f.name !in referenced && sourceStore.deleteUnreferencedBlobIfOlderThan(f.name, cutoffMs)) {
+                removed++
             }
         }
         if (removed > 0) {

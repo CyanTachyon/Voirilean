@@ -92,7 +92,10 @@ fun Route.workerWsRoutes() {
         val record = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
         val live = workerRegistry.register(record, this, hello.runtimeSnapshot(), hello.runningJobs)
         snapshotService.notifyWorkersChanged()
-        jobDispatcher.wake()
+
+        val reportedRunningIds = hello.runningJobs.mapTo(hashSetOf()) { it.jobId }
+        // Reconcile DB jobs still marked DISPATCHING/RUNNING on this node that the restarted worker no longer runs.
+        jobDispatcher.reconcileReconnectedWorker(record.id, reportedRunningIds)
 
         // Cancel any orphaned jobs still running on the reconnecting worker that Central no longer assigns to it.
         for (rj in hello.runningJobs) {
@@ -102,7 +105,10 @@ fun Route.workerWsRoutes() {
             }
         }
 
-        val diskOk = hello.hardware.diskTotalBytes <= 0L || hello.hardware.diskTotalBytes >= runtimeConfig.minFreeDiskBytesForProvision
+        val diskFree = hello.hardware.diskFreeBytes
+        val diskOk = (diskFree <= 0L && hello.hardware.diskTotalBytes <= 0L) ||
+            (diskFree > 0L && diskFree >= runtimeConfig.minFreeDiskBytesForProvision) ||
+            (diskFree == 0L && hello.hardware.diskTotalBytes > 0L && hello.hardware.diskTotalBytes >= runtimeConfig.minFreeDiskBytesForProvision)
         val requiredSpecs = if (runtimeConfig.autoProvision && live.enabled && diskOk) {
             jobDispatcher.collectActiveRuntimeSpecs().filter { spec ->
                 spec.runtimeEnvHash !in live.readyEnvs &&
@@ -128,6 +134,8 @@ fun Route.workerWsRoutes() {
         )
         if (!welcomeSent) {
             for (spec in requiredSpecs) live.preparingEnvs.remove(spec.runtimeEnvHash)
+        } else {
+            jobDispatcher.wake()
         }
 
         try {

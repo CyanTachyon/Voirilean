@@ -125,13 +125,8 @@ class CentralLocalExecutor(
 
     private suspend fun handleFrame(frame: WorkerFrame) {
         val rec = nodeRecord ?: return
-        engine.handleCentralFrame(scope, localTransport, frame) { prevEnabled, cfgFrame ->
+        engine.handleCentralFrame(scope, localTransport, frame) { _, _ ->
             nodeRecord = workerRegistry.getLive(rec.id)?.record ?: rec
-            if (!prevEnabled && cfgFrame.enabled && runtimeConfig.autoProvision) {
-                scope.launch {
-                    runCatching { jobDispatcher.provisionNode(rec.id) }
-                }
-            }
         }
     }
 }

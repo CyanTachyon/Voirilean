@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, FileText, FolderKanban, Layers, Plus, Settings, Shield, Users as UsersIcon } from "lucide-react";
-import { apiFetch } from "./api";
+import { ApiError, apiFetch } from "./api";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import type { ProjectCardItem, ProjectSummary, UserProfile } from "./schema";
 import { CardsTab } from "./admin/CardsTab";
@@ -56,12 +56,17 @@ export function AdminPanel({
 
   const loadProjectOverview = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
-      const ov = await apiFetch<{ content: string }>(`/api/document?projectId=${encodeURIComponent(pid)}&path=OVERVIEW.md`, { signal }).catch(() => ({ content: "" }));
+      const ov = await apiFetch<{ content: string }>(`/api/document?projectId=${encodeURIComponent(pid)}&path=OVERVIEW.md`, { signal });
       if (signal?.aborted) return;
       setOverviewContent(ov.content || "");
       setOverviewLoadedFor(pid);
     } catch (err) {
       if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      if (err instanceof ApiError && err.status === 404) {
+        setOverviewContent("");
+        setOverviewLoadedFor(pid);
+        return;
+      }
       setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
