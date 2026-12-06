@@ -23,6 +23,7 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipFile
 
 class ToolchainManager {
     private val logger = VoirileanLogger.getLogger<ToolchainManager>()
@@ -104,6 +105,18 @@ class ToolchainManager {
             ?: runtimeConfig.offlineLocalToolchains["*"]
     }
 
+    private val isWindows: Boolean
+        get() = (System.getProperty("os.name") ?: "").lowercase().contains("win")
+
+    private fun findBinExecutable(binDir: File, baseName: String): File? {
+        if (isWindows) {
+            val exe = File(binDir, "$baseName.exe")
+            if (exe.isFile) return exe
+        }
+        val plain = File(binDir, baseName)
+        return if (plain.isFile) plain else null
+    }
+
     fun resolveExecutables(envHash: String, leanToolchain: String): ResolvedExecutables {
         offlineSpecFor(leanToolchain)?.let { spec ->
             val lake = resolveExePath(spec.lakePath)
@@ -113,9 +126,9 @@ class ToolchainManager {
         }
         val dir = File(toolchainsRoot, sanitizedVersion(leanToolchain))
         val bin = File(dir, "bin")
-        val lake = File(bin, "lake")
-        val lean = File(bin, "lean")
-        if (lake.isFile && lean.isFile) {
+        val lake = findBinExecutable(bin, "lake")
+        val lean = findBinExecutable(bin, "lean")
+        if (lake != null && lean != null) {
             return ResolvedExecutables(lake.absolutePath, lean.absolutePath, dir.absolutePath)
         }
         error("No local or cached toolchain available for '$leanToolchain' (env=${envHash.take(12)})")
@@ -165,6 +178,71 @@ class ToolchainManager {
                 }
             }
         }
+
+        @JvmStatic
+        fun buildDownloadCandidates(mirrors: List<String>, tag: String, platformSuffix: String): List<String> {
+            val cleanVer = tag.removePrefix("v")
+            return mirrors.flatMap { base ->
+                val cleanBase = base.trim().trimEnd('/')
+                if (platformSuffix == "windows") {
+                    listOf(
+                        "$cleanBase/$tag/lean-$cleanVer-$platformSuffix.zip",
+                        "$cleanBase/$tag/lean-$cleanVer-$platformSuffix.tar.zst",
+                        "$cleanBase/$tag/lean-$cleanVer-$platformSuffix.tar.gz",
+                    )
+                } else {
+                    listOf(
+                        "$cleanBase/$tag/lean-$cleanVer-$platformSuffix.tar.zst",
+                        "$cleanBase/$tag/lean-$cleanVer-$platformSuffix.tar.gz",
+                    )
+                }
+            }
+        }
+
+        @JvmStatic
+        fun extractZipStrippingTopLevel(zipFile: File, targetDir: File) {
+            targetDir.mkdirs()
+            val targetCanonical = targetDir.canonicalPath
+            val targetPrefix = if (targetCanonical.endsWith(File.separator)) targetCanonical else "$targetCanonical${File.separator}"
+            ZipFile(zipFile).use { jf ->
+                val entries = jf.entries().toList()
+                val normalized = entries.mapNotNull { entry ->
+                    val clean = entry.name.replace('\\', '/').trimStart('/').trimEnd('/')
+                    if (clean.isEmpty()) null else entry to clean
+                }
+                val topSegments = normalized.map { it.second.substringBefore('/') }.toSet()
+                val stripPrefix = if (topSegments.size == 1 && normalized.any { '/' in it.second }) {
+                    "${topSegments.first()}/"
+                } else {
+                    null
+                }
+                for ((entry, clean) in normalized) {
+                    val rel = if (stripPrefix != null) {
+                        if (clean == stripPrefix.removeSuffix("/")) continue
+                        clean.removePrefix(stripPrefix)
+                    } else {
+                        clean
+                    }
+                    if (rel.isEmpty()) continue
+                    val parts = rel.split('/')
+                    if (parts.any { it.isEmpty() || it == "." || it == ".." }) {
+                        throw SecurityException("Unsafe zip entry path: ${entry.name}")
+                    }
+                    val outFile = File(targetDir, rel).canonicalFile
+                    if (outFile.path != targetCanonical && !outFile.path.startsWith(targetPrefix)) {
+                        throw SecurityException("Zip slip detected: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        jf.getInputStream(entry).use { ins ->
+                            outFile.outputStream().use { outs -> ins.copyTo(outs, 64 * 1024) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun packagesEnvDir(envHash: String): File = File(packagesRoot, envHash).canonicalFile
@@ -211,7 +289,7 @@ class ToolchainManager {
                 if (hasManifestPackages) {
                     onProgress("packages", "Materializing locked Lake packages for env ${envHash.take(12)}")
                     runCommand(
-                        listOf(execs.lakeExe, "env", "true"),
+                        listOf(execs.lakeExe, "env", execs.leanExe, "--version"),
                         pkgWorkDir,
                         execs.toolchainDir,
                         onOutputLine = { line -> onProgress("packages", line) },
@@ -277,9 +355,9 @@ class ToolchainManager {
 
         val targetDir = File(toolchainsRoot, sanitizedVersion(spec.leanToolchain))
         val binDir = File(targetDir, "bin")
-        val existingLake = File(binDir, "lake")
-        val existingLean = File(binDir, "lean")
-        if (existingLake.isFile && existingLean.isFile) {
+        val existingLake = findBinExecutable(binDir, "lake")
+        val existingLean = findBinExecutable(binDir, "lean")
+        if (existingLake != null && existingLean != null) {
             return ResolvedExecutables(existingLake.absolutePath, existingLean.absolutePath, targetDir.absolutePath)
         }
 
@@ -301,12 +379,7 @@ class ToolchainManager {
             "https://releases.lean-lang.org/lean4",
             "https://github.com/leanprover/lean4/releases/download",
         )).filter { it.isNotBlank() }.distinct()
-        val candidates = normalizedMirrors.flatMap { base ->
-            listOf(
-                "$base/$tag/lean-${tag.removePrefix("v")}-$platformSuffix.tar.zst",
-                "$base/$tag/lean-${tag.removePrefix("v")}-$platformSuffix.tar.gz",
-            )
-        }
+        val candidates = buildDownloadCandidates(normalizedMirrors, tag, platformSuffix)
 
         val freeDisk = toolchainsRoot.usableSpace
         if (freeDisk < runtimeConfig.minFreeDiskBytesForProvision) {
@@ -319,7 +392,11 @@ class ToolchainManager {
         var lastError: String? = null
         for (url in candidates) {
             onProgress("downloading", "Trying $url")
-            val ext = if (url.endsWith(".tar.zst")) ".tar.zst" else ".tar.gz"
+            val ext = when {
+                url.endsWith(".zip") -> ".zip"
+                url.endsWith(".tar.zst") -> ".tar.zst"
+                else -> ".tar.gz"
+            }
             val tmp = File(toolchainsRoot, ".download-${sanitizedVersion(spec.leanToolchain)}$ext")
             try {
                 val req = HttpRequest.newBuilder(URI.create(url))
@@ -328,7 +405,7 @@ class ToolchainManager {
                     .build()
                 val resp = client.send(req, HttpResponse.BodyHandlers.ofFile(tmp.toPath()))
                 val contentType = resp.headers().firstValue("content-type").orElse("").lowercase()
-                val magicOk = tmp.length() > 1024 && isValidArchiveMagic(tmp, ext == ".tar.zst")
+                val magicOk = tmp.length() > 1024 && isValidArchiveMagic(tmp, ext)
                 if (resp.statusCode() in 200..299 && !contentType.startsWith("text/") && magicOk) {
                     downloadedFile = tmp
                     break
@@ -348,8 +425,12 @@ class ToolchainManager {
         val extractStage = File(toolchainsRoot, ".extract-${sanitizedVersion(spec.leanToolchain)}-${System.currentTimeMillis()}")
         extractStage.mkdirs()
         try {
-            val tarCmd = listOf("tar", "-xf", archive.absolutePath, "-C", extractStage.absolutePath, "--strip-components=1")
-            runCommand(tarCmd, toolchainsRoot, null)
+            if (archive.name.endsWith(".zip")) {
+                extractZipStrippingTopLevel(archive, extractStage)
+            } else {
+                val tarCmd = listOf("tar", "-xf", archive.absolutePath, "-C", extractStage.absolutePath, "--strip-components=1")
+                runCommand(tarCmd, toolchainsRoot, null)
+            }
             FileUtils.deleteRecursivelySafe(targetDir)
             if (!extractStage.renameTo(targetDir)) {
                 FileUtils.copyDirectory(extractStage, targetDir)
@@ -358,9 +439,10 @@ class ToolchainManager {
             archive.delete()
             FileUtils.deleteRecursivelySafe(extractStage)
         }
-        val finalLake = File(targetDir, "bin/lake")
-        val finalLean = File(targetDir, "bin/lean")
-        if (!finalLake.isFile || !finalLean.isFile) {
+        val finalBin = File(targetDir, "bin")
+        val finalLake = findBinExecutable(finalBin, "lake")
+        val finalLean = findBinExecutable(finalBin, "lean")
+        if (finalLake == null || finalLean == null) {
             error("Extracted toolchain missing bin/lake or bin/lean")
         }
         finalLake.setExecutable(true)
@@ -368,16 +450,16 @@ class ToolchainManager {
         return ResolvedExecutables(finalLake.absolutePath, finalLean.absolutePath, targetDir.absolutePath)
     }
 
-    private fun isValidArchiveMagic(file: File, isZst: Boolean): Boolean {
+    private fun isValidArchiveMagic(file: File, ext: String): Boolean {
         if (!file.isFile || file.length() < 4L) return false
         val b = ByteArray(4)
         file.inputStream().use { ins ->
             if (ins.read(b) < 4) return false
         }
-        return if (isZst) {
-            b[0] == 0x28.toByte() && b[1] == 0xB5.toByte() && b[2] == 0x2F.toByte() && b[3] == 0xFD.toByte()
-        } else {
-            b[0] == 0x1F.toByte() && b[1] == 0x8B.toByte()
+        return when (ext) {
+            ".zip" -> b[0] == 0x50.toByte() && b[1] == 0x4B.toByte() && b[2] == 0x03.toByte() && b[3] == 0x04.toByte()
+            ".tar.zst" -> b[0] == 0x28.toByte() && b[1] == 0xB5.toByte() && b[2] == 0x2F.toByte() && b[3] == 0xFD.toByte()
+            else -> b[0] == 0x1F.toByte() && b[1] == 0x8B.toByte()
         }
     }
 
@@ -408,7 +490,7 @@ class ToolchainManager {
         val env = linkedMapOf("XDG_CACHE_HOME" to File(packagesRoot, ".cache").apply { mkdirs() }.absolutePath)
         if (!toolchainDir.isNullOrBlank()) {
             val oldPath = System.getenv("PATH") ?: ""
-            env["PATH"] = "$toolchainDir/bin${File.pathSeparator}$oldPath"
+            env["PATH"] = "${File(toolchainDir, "bin").absolutePath}${File.pathSeparator}$oldPath"
         }
         val timeoutSec = runtimeConfig.packageDownloadTimeoutSeconds.coerceAtLeast(60)
         var lastEmitMs = 0L

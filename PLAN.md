@@ -168,7 +168,7 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
 | `ktor` / `serverHost` / `jwt` / `database` | `CentralYamlConfig`（直接由 `Voirilean.kt`、`CORS.kt`、`JwtAuth.kt`、`SqlDatabase.kt` 读取，无 `/tmp` 临时配置） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警；缓存线程安全 `JWTVerifier`）、`database.sql.{url, user, password, driver, poolSize}` |
-| `system` | `SystemConfig` | `frontendDir: "../frontend/dist"`、`workspaceTemplateDir: null`、`minAgentProtocol: 1`、`publicBaseUrl: "http://127.0.0.1:8080"`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
+| `system` | `SystemConfig` | `frontendDir: "../frontend/dist"`、`workspaceTemplateDir: null`、`minAgentProtocol: 1`、`publicBaseUrl: "http://127.0.0.1:8080"`、`workerBundle: WorkerBundleConfig(enabled=true, autoDownloadJreOnStartup=true, platforms=["linux-x64","linux-arm64","macos-arm64","macos-x64","windows-x64"], jreCacheDir="./data/worker-jres", workerJarPath=null, jreDownloadUrls=[Adoptium OpenJDK 17 LTS JRE], localJreOverrides={}, downloadTimeoutSeconds=600)`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
 | `auth` | `AuthConfig` | `inviteCodeEnabled: true`、`inviteCode: "CHANGE_ME_INVITE"`、`inviteCodes: []`、`tokenValidityDays: 30`、`publicDashboardRead: true`、`allowSelfRegister: true` |
 | `sessions` | `SessionConfig` | `inactivityTimeoutSeconds: 7200`、`sweepIntervalSeconds: 30`、`maxActiveSessionsGlobal: 32`、`maxActiveSessionsPerUser: 4`、`allowConcurrentJobsPerSession: false` |
 | `jobs` | `JobConfig` | `diagnosticTimeoutSeconds: 3600`、`splitTypecheckTimeoutSeconds: 600`、`acceptanceTimeoutSeconds: 7200`、`maxRebaseAttempts: 3`、`maxDiagnosticRetries: 2`、`workerHeartbeatTimeoutSeconds: 45`、`allowedAxioms: ["propext", "Classical.choice", "Quot.sound"]`、`forbiddenTokens: ["sorry", "sorryAx", "admit", "axiom", "native_decide", "implemented_by", "unsafe", "extern", "Lean.ofReduceBool", "Lean.trustCompiler"]` |
@@ -184,7 +184,7 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `worker` | `WorkerConfig` | `centralHost: "127.0.0.1"`、`centralPort: 8080`、`useTls: false`、`wsPath: "/ws/worker"`、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`（心跳周期由中央在 `central.welcome` 下发） |
+| `worker` | `WorkerConfig` | `serverUrl: "ws://127.0.0.1:8080/ws/worker"`（单一接入 URL，支持 `ws://`/`wss://` 亦可宽容转换 `http://`/`https://` 并保留反向代理子路径前缀、自动推导 HTTP Blob 拉取基址）、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`（心跳周期由中央在 `central.welcome` 下发） |
 | `runtime` | `RuntimeConfig` | `toolchainsDir: "./runtime/toolchains"`、`packagesDir: "./runtime/packages"`、`autoProvision: true`、`toolchainDownloadMirrors: ["https://releases.lean-lang.org/lean4", "https://github.com/leanprover/lean4/releases/download"]`、`packageDownloadTimeoutSeconds: 1800`、`offlineLocalToolchains: {}`、`minFreeDiskBytesForProvision: 2 GiB`、`isolationMode: "SUBPROCESS"`（三种模式均 fail-closed：`SUBPROCESS` 默认跨平台普通子进程、`SYSTEMD_CGROUP` 仅 Linux `systemd-run --user` cgroup 硬限制、`BUBBLEWRAP` Linux `bwrap` 只读根+`--tmpfs` 遮蔽敏感目录+断网并在支持时自动叠加 `systemd-run --user` cgroup 硬限制；工具缺失直接报错不回退）、`bwrapPath: "/usr/bin/bwrap"` |
 | `capacity` | `CapacityConfig` | `defaultSlots: 0`（`0` 按硬件自动推荐 $\max(1, \min(\lfloor\text{availMem}/3\text{GiB}\rfloor, \lfloor\text{cpus}/2\rfloor, 8))$）、`hardwareMaxSlots: 8`、`memoryFraction: 0.90`、`hostMemoryFloorBytes: 536870912`、`maxCpuCores: 0`、`maxJobSeconds: 7200`、`diagnosticCacheEntries: 3`、`diagnosticCacheMaxBytes: 4294967296`、`verifiedSeedEntries: 2`、`verifiedSeedMaxBytes: 4294967296`、`blobCacheMaxBytes: 2147483648` |
 | `logger` | `LoggerConfig` | 同上 |
@@ -205,6 +205,7 @@ central/
     ├── .central.lock                       # 文件排他锁，防止同目录重复启动中央实例
     ├── source-store/objects/<ab>/<sha256>  # [全局共享] 内容寻址不可变文件对象（多项目去重只读存储）
     ├── jobs/<jobId>.log                    # 统一作业流式构建/审计日志（StorageJanitor 定期清理过期日志）
+    ├── worker-jres/<platform>.{zip,ready.json} # [WorkerBundleService] 中央启动自动预下载并标准化缓存的各平台 OpenJDK 17 JRE
     ├── cache/{diagnostic,verified}/        # 内置本地执行器暖构建缓存与 Verified Seed
     └── executor-jobs/<jobId>/              # 内置本地执行器临时构建目录（作业结束 finally 自动删除）
 
@@ -403,7 +404,8 @@ backend/
     │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘/网络指标（Linux 读 `/proc/meminfo` `MemAvailable` 并兼容容器 cgroup v2/v1 扣减 `inactive_file`、读 `/proc/net/dev` 计算入站/出站字节速率与增量；macOS 通过 `netstat -ibn` 采集网络；其余回退 `OperatingSystemMXBean`）供心跳上报与硬件槽位推算
     │       │
     │       ├── workspace/
-    │       │   └── WorkspaceZipBuilder.kt      # 打包 agent-workspace 模板并动态替换 .voirilean/credentials.json
+    │       │   ├── WorkspaceZipBuilder.kt      # 打包 agent-workspace 模板并动态替换 .voirilean/credentials.json
+    │       │   └── WorkerBundleService.kt      # 启动后台自动下载并标准化缓存各平台 OpenJDK 17 JRE（保留 POSIX 权限/符号链接并校检 Java 17），按需流式组装算力节点 ZIP（当前运行 voirilean.jar + worker.yaml + 分系统启动脚本 + 零重压 raw-copy JRE）
     │       │
     │       ├── dashboard/
     │       │   ├── LeanSourceIndexer.kt        # 索引主线 .lean 模块与声明签名（按 path:sha256 LRU 缓存）
@@ -419,7 +421,7 @@ backend/
     │       ├── route/
     │       │   ├── Router.kt                   # 总路由装配（/work、/ws/worker、/api、/ 静态前端）
     │       │   ├── Auth.kt                     # /api/auth/**（配置查询、注册、登录）
-    │       │   ├── User.kt                     # /api/user/**（个人资料、改密、重置 UUID、下载 workspace.zip）
+    │       │   ├── User.kt                     # /api/user/**（个人资料、改密、重置 UUID、下载 workspace.zip、算力节点包状态/预热/流式下载 worker-bundle.zip）
     │       │   ├── Work.kt                     # /work/**（薄路由层：委托 Project/ProjectDocs/Card/Session/Job/Workspace 服务）
     │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/cards/{id}/{approval-context,approve}、/api/snapshot、module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
     │       │   ├── Worker.kt                   # /api/workers/**（节点列表、槽位、角色、预热、删除）
@@ -815,6 +817,14 @@ stateDiagram-v2
 - **响应格式**：二进制流 `Content-Type: application/zip`、`Content-Disposition: attachment; filename="voirilean-workspace-<username>.zip"`、`Cache-Control: no-store`。
 - **内容**：静态模板文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`README.md`、`.gitignore`、`skills/*/SKILL.md`、`templates/*.example.json`、`scripts/{voirilean.py,vl.sh,vl.ps1}`）+ 动态实时生成的 `.voirilean/credentials.json`（含当前用户 `workUuid` 与中央 `publicBaseUrl`）。
 
+#### 8) `GET /api/user/worker-bundle/status` / `POST /api/user/worker-bundle/prepare` / `GET /api/user/worker-bundle.zip` — 算力节点一键打包下载
+- **认证**：JWT Bearer（面板右上角「参与协作」弹窗与「从属计算节点」页快捷入口调用）
+- **`GET /api/user/worker-bundle/status`**：返回 `WorkerBundleStatusResponse`（`enabled`, `jarAvailable`, `jarSizeBytes`, 自动转换好的 `serverUrl`, 自动去重的 `suggestedNodeName` 及各目标平台 `linux-x64` / `linux-arm64` / `macos-arm64` / `macos-x64` / `windows-x64` / `jar-only` 的 OpenJDK 17 JRE 缓存状态、版本号与估算体积）。
+- **`POST /api/user/worker-bundle/prepare?platform=<id>`**：对失败或待准备的平台立即触发后台 OpenJDK 17 JRE 预缓存并返回 `202 Accepted` 及最新状态。
+- **`GET /api/user/worker-bundle.zip?platform=<id>&nodeName=<name>`**：流式返回统一 `.zip` 归档（`Compression` 插件已排除 `application/zip` 二次压缩；`voirilean.jar` 以 `STORED` 零重压写入；标准化 JRE 通过 `commons-compress` `addRawArchiveEntry` 零重压原样拷贝并保留 POSIX `+x` 权限与符号链接）：
+  - **必含**：当前正在运行的服务端 `voirilean.jar`、预填好 `worker.serverUrl`（由 `system.publicBaseUrl` 自动 `https→wss` / `http→ws` 转换并补全 `/ws/worker`）、`worker.userUuid`、`worker.nodeName` 的 `worker.yaml`，以及对应平台的 `README.txt`；
+  - **分平台启动脚本与内置 OpenJDK 17 JRE**：Windows 平台包仅含 `start.ps1`（UTF-8 BOM）与 `start.cmd`（`chcp 65001`）及 `jre/`；Linux / macOS 平台包仅含 `start.sh`（POSIX `0755` 权限，同时探测 `jre/bin/java` 与 macOS `jre/Contents/Home/bin/java` 并自动兜底 `chmod +x`）及 `jre/`；`jar-only` 通用精简版不含 `jre/` 并同时打包三套启动脚本。若所选平台 JRE 仍在下载中，返回 `409 Conflict` 并自动续传准备。
+
 ---
 
 ### 6.3 Agent 工作接口（`/work/**`）
@@ -1175,7 +1185,7 @@ stateDiagram-v2
 ### 6.7 中央 ↔ 从属服务器 WebSocket 协议（`GET /ws/worker`）
 
 #### 1) 连接与握手认证
-- URL：`ws(s)://<centralHost>:<centralPort>/ws/worker`
+- URL：`worker.serverUrl`（由 `WorkerServerUrls.resolveEndpoints` 规范化为 `ws(s)://<authority>[<basePath>]/ws/worker`，同时自动推导出 `http(s)://<authority>[<basePath>]` 供授权 HTTP Blob Pull 使用）
 - 握手请求头：
   - `X-User-UUID: <workerConfig.userUuid>`（必填，决定该节点的 `ownerUserId`）
   - `X-Node-Name: <workerConfig.nodeName>`（必填，正则 `[A-Za-z0-9_.-]{1,64}`）
@@ -1331,7 +1341,7 @@ stateDiagram-v2
 
 1. **分项目运行环境哈希与自动供给**：
    - 中央根据每个项目主线的 **`lean-toolchain` + `lakefile.toml` 中的 `[[require]]` 外部依赖块 + `lake-manifest.json` 中的 `"packages"` 规范化列表** 计算确定性 `runtimeEnvHash`（自动忽略项目 `name`、`version`、`defaultTargets`、`[[lean_lib]]`、`srcDir` 及 manifest 根项目 `"name"`），使得相同 Lean 版本与相同外部依赖的不同项目直接复用同一环境而不重复下载；`BuildSeedCache` 则直接基于 `manifest["lean-toolchain"]`、`manifest["lakefile.toml"]`、`manifest["lake-manifest.json"]` 与 `runtimeEnvHash` 计算兼容键 `compatibilityKey` 隔离 `.lake/build` 缓存。
-   - 从属节点与中央内置 `central` 节点共用同一套 **`WorkerEngine`**（`CentralLocalExecutor` 与 `WorkerWsClient` 均为极薄传输适配层，消除重复执行逻辑）。启动时扫描本地 `toolchainsDir` 与 `packagesDir`，上报 `readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`。当收到 `central.welcome.requiredEnvs` 或 `central.prepare_runtime`（且 `autoProvision=true`）时，优先匹配 `offlineLocalToolchains`（按精准字符串、去掉前缀或通配 `*`）或在完全隔离的 `toolchains/<sanitized>/` 目录从镜像下载解压 Lean Release 并准备 `packages/<envHash>/` 依赖（含 `lake-manifest.json` 外部包时执行 `lake env true` 物化锁定包，否则含 `[[require]]` 时执行 `lake update --keep-toolchain` 解析依赖；检测到 `mathlib` 依赖或 `.lake/packages/mathlib` 时自动执行 `lake exe cache get` 拉取预编译 `.olean` 缓存），命令均隔离置空 `ELAN_HOME` 并重定向 `XDG_CACHE_HOME` 至 `packagesRoot/.cache`，默认 `packageDownloadTimeoutSeconds = 1800`，**严禁污染宿主机 `~/.elan` / `~/.lake` / `~/.cache`**。
+   - 从属节点与中央内置 `central` 节点共用同一套 **`WorkerEngine`**（`CentralLocalExecutor` 与 `WorkerWsClient` 均为极薄传输适配层，消除重复执行逻辑）。启动时扫描本地 `toolchainsDir` 与 `packagesDir`，上报 `readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`。当收到 `central.welcome.requiredEnvs` 或 `central.prepare_runtime`（且 `autoProvision=true`）时，优先匹配 `offlineLocalToolchains`（按精准字符串、去掉前缀或通配 `*`）或在完全隔离的 `toolchains/<sanitized>/` 目录从镜像下载解压 Lean Release（Linux/macOS 优先 `.tar.zst`/`.tar.gz`，Windows 原生优先 `.zip` 并以内置纯 Java 解压防 Zip Slip，同时自动解析 `lake.exe`/`lean.exe`、透传 `TEMP`/`TMP` 并清理 Windows 只读文件属性）并准备 `packages/<envHash>/` 依赖（含 `lake-manifest.json` 外部包时执行跨平台 `lake env <leanExe> --version` 物化锁定包，否则含 `[[require]]` 时执行 `lake update --keep-toolchain` 解析依赖；检测到 `mathlib` 依赖或 `.lake/packages/mathlib` 时自动执行 `lake exe cache get` 拉取预编译 `.olean` 缓存），命令均隔离置空 `ELAN_HOME` 并重定向 `XDG_CACHE_HOME` 至 `packagesRoot/.cache`，默认 `packageDownloadTimeoutSeconds = 1800`，**严禁污染宿主机 `~/.elan` / `~/.lake` / `~/.cache`**。
    - **工作区依赖注入（`ToolchainManager.linkOrCopyPackagesFromRoot`）**：在作业临时目录链接 `.lake/packages/*` 的同时，若缺少 `lake-manifest.json` 而 `packages/<envHash>/lake-manifest.json` 存在，则补充拷贝该 manifest（不覆盖已有 manifest），保证离线复用 `.olean` 缓存而不触发重解析。
 2. **环境感知的执行隔离与引用计数暖缓存（`BuildSeedCache`）**：
    - `LeanExecutor` 根据 `assign.runtimeEnvHash` 从本地 `ToolchainManager` 查得对应版本的 `lean`/`lake` 二进制注入子进程 `PATH` 最前，并按 `runtimeEnvHash` 与诊断/验收用途隔离 `BuildSeedCache` 诊断暖缓存与验收 Verified Seed。
@@ -1346,8 +1356,9 @@ stateDiagram-v2
 - **零在线算力节点安全排队**：当无匹配算力节点在线时，`check`（`LEAN`/`CHECK`）、`finish`、`split`、`submit_terminal` 均安全落库 `jobs`（`QUEUED`）返回 `202` 并在响应中附带 `warning`；`GET /api/operations` 的 `warnings` 实时汇总缺节点/供给中提示；待匹配 Worker 上线或工具链供给就绪并上报 `worker.runtime_ready` 后自动恢复派单。
 - **活跃作业会话超时豁免**：`SessionLifecycleService.sweepExpiredSessions()` 除豁免 `REVIEW` 状态外，同步豁免在统一 `jobs` 表存在任意活跃作业（`QUEUED`/`DISPATCHING`/`RUNNING`，覆盖 `LEAN`/`CHECK`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`/`ACCEPTANCE`）的会话不被不活动超时清理。
 
-### 7.4 个人工作区 ZIP 包与 `voirilean.py` 限时设计
+### 7.4 「参与协作」弹窗（个人工作区 ZIP & 算力节点一键 ZIP）与 `voirilean.py` 限时设计
 
+- **统一「参与协作」入口**：面板右上角按钮统一为「参与协作」（同时在「从属计算节点」页提供快捷入口），弹窗顶部展示共用 `Work UUID`（复制/重置），下方分为 **「下载工作区 ZIP」** 与 **「下载算力节点 ZIP」** 两个页签。算力节点页签支持自动探测目标系统、填写节点名、实时查看中央 OpenJDK 17 JRE 缓存就绪状态并一键流式下载免装 Java 的 `.zip` 部署包（`Voirilean.kt` 继续严格强制 Java `== 17`）。
 内置 `scripts/voirilean.py`（零依赖 Python 3 标准库，附 `scripts/vl.sh` 与 `scripts/vl.ps1`）自动加载 `.voirilean/credentials.json` 与 `.voirilean/session.json`：
 
 | CLI 命令（`bash scripts/vl.sh ...`） | 调用接口与说明 |

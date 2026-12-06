@@ -38,6 +38,7 @@ data class HttpStatus(val code: HttpStatusCode, val message: String, val subStat
         val VersionTooOld = HttpStatus(HttpStatusCode.UpgradeRequired, "工作区协议版本过旧，请重新下载工作区")
         val TooManyRequests = HttpStatus(HttpStatusCode.TooManyRequests, "请求过于频繁")
         val InternalServerError = HttpStatus(HttpStatusCode.InternalServerError, "服务器内部错误")
+        val ServiceUnavailable = HttpStatus(HttpStatusCode.ServiceUnavailable, "服务暂不可用")
     }
 
     fun subStatus(message: String? = null, code: Int = this.subStatus): HttpStatus =

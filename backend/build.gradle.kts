@@ -59,6 +59,7 @@ dependencies {
     // utils
     implementation("ch.qos.logback:logback-classic:$logback_version")
     implementation("com.charleskorn.kaml:kaml:0.80.0")
+    implementation("org.apache.commons:commons-compress:1.27.1")
     implementation("org.fusesource.jansi:jansi:2.4.1")
     implementation("org.jline:jline:$jline_version")
     implementation("at.favre.lib:bcrypt:0.10.2")

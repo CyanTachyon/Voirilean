@@ -28,6 +28,7 @@ import dev.voirilyn.voirilean.storage.StorageJanitor
 import dev.voirilyn.voirilean.utils.Power
 import dev.voirilyn.voirilean.worker.BlobCache
 import dev.voirilyn.voirilean.worker.WorkerWsClient
+import dev.voirilyn.voirilean.workspace.WorkerBundleService
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.netty.*
@@ -274,6 +275,7 @@ fun Application.init() {
     val jobDispatcher by inject<JobDispatcher>()
     val centralLocalExecutor by inject<CentralLocalExecutor>()
     val storageJanitor by inject<StorageJanitor>()
+    val workerBundleService by inject<WorkerBundleService>()
 
     sourceStore.ensureBaseDirs()
     runBlocking { jobDispatcher.recoverOrphanedJobsOnStartup() }
@@ -281,8 +283,10 @@ fun Application.init() {
     jobDispatcher.start(this)
     runBlocking { centralLocalExecutor.start() }
     storageJanitor.start(this)
+    workerBundleService.start(this)
 
     Power.registerShutdownCallback {
+        workerBundleService.stop()
         centralLocalExecutor.stop()
         jobDispatcher.stop()
         sessionLifecycle.stop()

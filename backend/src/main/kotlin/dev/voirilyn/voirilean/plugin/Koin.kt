@@ -29,6 +29,7 @@ import dev.voirilyn.voirilean.worker.SystemSampler
 import dev.voirilyn.voirilean.worker.ToolchainManager
 import dev.voirilyn.voirilean.worker.WorkerEngine
 import dev.voirilyn.voirilean.worker.WorkerWsClient
+import dev.voirilyn.voirilean.workspace.WorkerBundleService
 import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
 import io.ktor.server.application.*
 import org.koin.core.context.startKoin
@@ -67,6 +68,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { WorkerEngine(get(), get(), get(), get(), get()) }
         single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
+        single { WorkerBundleService() }
         single { StorageJanitor(get(), get(), get(), get(), get()) }
     })
 }

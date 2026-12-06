@@ -7,7 +7,7 @@ import { InspectorPanel, ViewBoundary, type DocumentTarget } from "./InspectorPa
 import { currentPage, pages, pageURL, parseInitialLocation, replaceQueryParams, type Page } from "./navigation";
 import type { ProjectListResponse, ProjectSummary, UserProfile } from "./schema";
 import { useModuleDetails, useSnapshot } from "./useSnapshot";
-import { WorkspaceModal } from "./WorkspaceModal";
+import { WorkspaceModal, type CollaborateTab } from "./WorkspaceModal";
 import "./dashboard-pages.css";
 
 const ProjectPage = lazy(() => import("./ProjectPage").then(m => ({ default: m.ProjectPage })));
@@ -24,6 +24,7 @@ export default function App() {
   const [authVersion, setAuthVersion] = useState(0);
   const [authOpen, setAuthOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<CollaborateTab>("workspace");
 
   const initialLoc = useMemo(() => parseInitialLocation(), []);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -226,7 +227,7 @@ export default function App() {
             )}
             {user ? (
               <>
-                <button type="button" className="topbar-btn" onClick={() => setWorkspaceOpen(true)}><Download size={14} /><span>工作区</span></button>
+                <button type="button" className="topbar-btn" onClick={() => { setWorkspaceTab("workspace"); setWorkspaceOpen(true); }}><Download size={14} /><span>参与协作</span></button>
                 <button type="button" className="topbar-btn" onClick={() => setAuthOpen(true)}><UserIcon size={14} /><span>{user.username} ({user.permission})</span></button>
                 <button type="button" className="icon-button" title="退出登录" aria-label="退出登录" onClick={handleLogout}><LogOut size={15} /></button>
               </>
@@ -270,7 +271,12 @@ export default function App() {
             <ViewBoundary label="页面视图" resetKey={page}>
               <Suspense fallback={pageFallback}>
                 {page === "workers" ? (
-                  <WorkerManager user={user} projects={projects} authVersion={authVersion} />
+                  <WorkerManager
+                    user={user}
+                    projects={projects}
+                    authVersion={authVersion}
+                    onOpenWorkerBundle={() => { setWorkspaceTab("worker"); setWorkspaceOpen(true); }}
+                  />
                 ) : page === "admin" ? (
                   <AdminPanel user={user} projects={projects} onProjectCreated={handleProjectCreated} onRefreshSnapshot={refreshPage} />
                 ) : page === "servers" ? (
@@ -334,7 +340,13 @@ export default function App() {
         </div>
       </div>
       <AuthModal open={authOpen} user={user} onClose={() => setAuthOpen(false)} onSuccess={handleAuthSuccess} />
-      <WorkspaceModal open={workspaceOpen} user={user} onClose={() => setWorkspaceOpen(false)} onUserUpdated={() => void loadUser()} />
+      <WorkspaceModal
+        open={workspaceOpen}
+        user={user}
+        initialTab={workspaceTab}
+        onClose={() => setWorkspaceOpen(false)}
+        onUserUpdated={() => void loadUser()}
+      />
     </>
   );
 }

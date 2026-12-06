@@ -122,6 +122,13 @@ export async function downloadWorkspaceZip(username: string): Promise<void> {
   triggerBlobDownload(await response.blob(), `voirilean-workspace-${username}.zip`);
 }
 
+export async function downloadWorkerBundleZip(platform: string, nodeName: string): Promise<void> {
+  if (!getToken()) throw new Error("请先登录");
+  const qs = new URLSearchParams({ platform, nodeName });
+  const response = await apiFetchRaw(`/api/user/worker-bundle.zip?${qs.toString()}`);
+  triggerBlobDownload(await response.blob(), `voirilean-worker-${nodeName}-${platform}.zip`);
+}
+
 export async function approveTerminalCard(
   projectId: string,
   cardCode: string,

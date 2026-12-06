@@ -152,20 +152,29 @@ object FileUtils {
         }
     }
 
+    private fun deletePathClearingReadOnly(path: Path) {
+        try {
+            Files.deleteIfExists(path)
+        } catch (_: IOException) {
+            runCatching { path.toFile().setWritable(true) }
+            Files.deleteIfExists(path)
+        }
+    }
+
     fun deleteRecursivelySafe(target: File) {
         val rootPath = target.toPath()
         if (!Files.exists(rootPath, LinkOption.NOFOLLOW_LINKS)) return
         if (Files.isSymbolicLink(rootPath) || !Files.isDirectory(rootPath, LinkOption.NOFOLLOW_LINKS)) {
-            Files.deleteIfExists(rootPath)
+            deletePathClearingReadOnly(rootPath)
             return
         }
         Files.walkFileTree(rootPath, object : SimpleFileVisitor<Path>() {
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                Files.deleteIfExists(file)
+                deletePathClearingReadOnly(file)
                 return FileVisitResult.CONTINUE
             }
             override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                Files.deleteIfExists(dir)
+                deletePathClearingReadOnly(dir)
                 return FileVisitResult.CONTINUE
             }
         })

@@ -192,6 +192,8 @@ class LeanExecutor(
                 } else existingPath
                 val cmdEnv = linkedMapOf(
                     "TMPDIR" to tmpDir.absolutePath,
+                    "TEMP" to tmpDir.absolutePath,
+                    "TMP" to tmpDir.absolutePath,
                     "LEAN_NUM_THREADS" to budget.threads.toString(),
                     "PATH" to effectivePath,
                 )

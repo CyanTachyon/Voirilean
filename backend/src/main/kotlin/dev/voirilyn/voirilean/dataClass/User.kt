@@ -155,3 +155,26 @@ data class AgentWhoAmIResponse(
     val activeSessions: List<AgentActiveSessionBrief>,
     val projects: List<ProjectSummary>,
 )
+
+@Serializable
+data class WorkerBundlePlatformView(
+    val id: String,
+    val label: String,
+    val osFamily: String,
+    val includesJre: Boolean,
+    val status: String,
+    val jreVersion: String? = null,
+    val jreSizeBytes: Long? = null,
+    val estimatedBundleBytes: Long? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class WorkerBundleStatusResponse(
+    val enabled: Boolean,
+    val jarAvailable: Boolean,
+    val jarSizeBytes: Long? = null,
+    val serverUrl: String,
+    val suggestedNodeName: String,
+    val platforms: List<WorkerBundlePlatformView>,
+)

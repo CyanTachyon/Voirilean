@@ -14,6 +14,25 @@ export interface UserDto {
 }
 
 export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
+export interface WorkerBundlePlatformView {
+  id: string;
+  label: string;
+  osFamily: "linux" | "macos" | "windows" | "any" | string;
+  includesJre: boolean;
+  status: "READY" | "DOWNLOADING" | "PENDING" | "FAILED" | string;
+  jreVersion?: string | null;
+  jreSizeBytes?: number | null;
+  estimatedBundleBytes?: number | null;
+  error?: string | null;
+}
+export interface WorkerBundleStatusResponse {
+  enabled: boolean;
+  jarAvailable: boolean;
+  jarSizeBytes?: number | null;
+  serverUrl: string;
+  suggestedNodeName: string;
+  platforms: WorkerBundlePlatformView[];
+}
 export interface AdminUserView extends Omit<UserDto, "workUuid" | "email"> { disabled: boolean; }
 export interface AuthSiteConfig { allowSelfRegister: boolean; inviteCodeRequired: boolean; }
 export interface AuthResponse { token: string; user: UserDto; }

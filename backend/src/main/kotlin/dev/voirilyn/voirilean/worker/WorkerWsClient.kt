@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.worker
 
+import dev.voirilyn.voirilean.config.WorkerServerUrls
 import dev.voirilyn.voirilean.config.workerConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -30,7 +31,7 @@ class WorkerWsClient(
     private var heartbeatIntervalSec: Long = 15L
 
     private val httpBaseUrl: String
-        get() = "${if (workerConfig.useTls) "https" else "http"}://${workerConfig.centralHost}:${workerConfig.centralPort}"
+        get() = WorkerServerUrls.resolveEndpoints(workerConfig.serverUrl).second
 
     private val transport = object : WorkerTransport {
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
@@ -74,7 +75,7 @@ class WorkerWsClient(
     }
 
     private suspend fun runConnection(scope: CoroutineScope) {
-        val url = "${if (workerConfig.useTls) "wss" else "ws"}://${workerConfig.centralHost}:${workerConfig.centralPort}${workerConfig.wsPath}"
+        val (url, _) = WorkerServerUrls.resolveEndpoints(workerConfig.serverUrl)
         logger.info("Connecting worker WebSocket to $url (node=${workerConfig.nodeName})")
 
         client.webSocket(

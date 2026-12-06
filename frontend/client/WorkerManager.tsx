@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Cpu, DownloadCloud, RefreshCw, Server, Trash2 } from "lucide-react";
+import { Cpu, Download, DownloadCloud, RefreshCw, Server, Trash2 } from "lucide-react";
 import { apiFetch } from "./api";
 import { formatBytes } from "./format";
 import { VlCheckbox, VlSelect } from "./FormControls";
@@ -12,10 +12,12 @@ export function WorkerManager({
   user,
   projects = [],
   authVersion = 0,
+  onOpenWorkerBundle,
 }: {
   user: UserProfile | null;
   projects?: ProjectSummary[];
   authVersion?: number;
+  onOpenWorkerBundle?: () => void;
 }) {
   const [workers, setWorkers] = useState<WorkerNodeView[] | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
@@ -169,6 +171,11 @@ export function WorkerManager({
             />
           )}
           <VlCheckbox checked={scopeAll} onChange={setScopeAll} label="显示全部节点" />
+          {onOpenWorkerBundle && (
+            <button type="button" onClick={onOpenWorkerBundle}>
+              <Download size={14} /> 下载算力节点
+            </button>
+          )}
           <button type="button" onClick={() => void refresh(true)} disabled={loading}>
             <RefreshCw size={14} /> 刷新
           </button>
