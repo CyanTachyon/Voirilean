@@ -245,19 +245,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
     }
 
-    suspend fun listQueuedIdsByKind(acceptanceOnly: Boolean): List<JobId> = query {
-        select(table.id, table.kind, table.createdAt).where {
-            if (acceptanceOnly) {
-                (table.state eq JobState.QUEUED) and (table.kind eq JobKind.ACCEPTANCE)
-            } else {
-                (table.state eq JobState.QUEUED) and (table.kind neq JobKind.ACCEPTANCE)
-            }
-        }
-            .map { Triple(it[table.id].value, it[table.kind], it[table.createdAt]) }
-            .sortedWith(compareByDescending<Triple<JobId, JobKind, Instant>> { it.second.defaultPriority() }.thenBy { it.third })
-            .map { it.first }
-    }
-
     suspend fun listInFlightSummaries(): List<JobSummary> = query {
         jobsWithSession.select(summaryColumnsNoLog).where { JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING) }
             .map { deserializeSummary(it, includeLog = false) }

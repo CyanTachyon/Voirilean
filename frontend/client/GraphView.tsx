@@ -34,7 +34,6 @@ export interface GraphItem {
 export interface GraphLink {
   source: string;
   target: string;
-  kind?: string;
 }
 
 interface GraphViewProps {
@@ -106,7 +105,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
   const visibleLinks = useMemo(() => {
     const seen = new Set<string>();
     return links.filter((link) => {
-      const key = `${link.source}\0${link.target}\0${link.kind || ''}`;
+      const key = `${link.source}\0${link.target}`;
       if (!ids.has(link.source) || !ids.has(link.target) || seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -184,7 +183,6 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         animated: highlighted && (source.data.status === 'active' || target.data.status === 'active'),
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 15, height: 15 },
         style: { stroke: color, strokeWidth: highlighted ? 2 : 1.35, opacity: dimmed ? 0.13 : highlighted ? 0.95 : 0.62 },
-        data: { kind: link.kind },
       };
     });
   }, [visibleLinks, diagramNodes, selectedId, selectedExists]);

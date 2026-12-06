@@ -100,7 +100,7 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
   useEffect(() => () => { if (download) URL.revokeObjectURL(download); }, [download]);
 
   const sourceVisible = mode === "source" || !rendered;
-  const targetLine = line ?? document?.line ?? undefined;
+  const targetLine = line ?? undefined;
   useEffect(() => {
     if (!sourceVisible || !targetLine || !document) return;
     const target = contentRef.current?.querySelector(`[data-source-line="${Number(targetLine)}"]`);

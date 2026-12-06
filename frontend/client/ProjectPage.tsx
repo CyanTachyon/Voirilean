@@ -86,7 +86,7 @@ export function ProjectPage({
         const value = await apiFetch<{ ids: string[] }>(`/api/module-search?${qs}`, { signal: controller.signal });
         if (!controller.signal.aborted && Array.isArray(value.ids)) setModuleMatches(value.ids);
       } catch {
-        // ignore search abort
+        if (!controller.signal.aborted) setModuleMatches([]);
       }
     }, 180);
     return () => { clearTimeout(timer); controller.abort(); };
@@ -131,7 +131,7 @@ export function ProjectPage({
         item.imports
           .map(dep => byImportName.get(dep))
           .filter((srcId): srcId is string => !!srcId && srcId !== item.id)
-          .map(srcId => ({ source: srcId, target: item.id, kind: "dependency" }))
+          .map(srcId => ({ source: srcId, target: item.id }))
       );
       return { nodes, edges, taskModuleIds: new Map<string, string[]>() };
     }
@@ -159,7 +159,7 @@ export function ProjectPage({
         subtitle: item.targetPath ? shortPath(item.targetPath) : (item.modules.length ? `${item.modules.length} 个模块` : item.cardKind),
       };
     });
-    const edges = snapshot.edges.filter(edge => edge.kind === "dependency" && ids.has(edge.source) && ids.has(edge.target));
+    const edges = snapshot.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target));
     return { nodes, edges, taskModuleIds };
   }, [snapshot, mode, group, scope, tasks]);
 

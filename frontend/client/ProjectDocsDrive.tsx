@@ -181,7 +181,7 @@ export function ProjectDocsDrive({
   const selectedExt = selectedPath ? extOf(selectedPath) : "";
   const isSelectedPdf = selectedExt === "pdf";
   const isSelectedImage = IMAGE_EXTS.has(selectedExt);
-  const isSelectedText = Boolean(selectedPath) && !BINARY_EXTS.has(selectedExt);
+  const isSelectedText = Boolean(selectedPath) && !isSelectedPdf && !isSelectedImage && !BINARY_EXTS.has(selectedExt);
   const isSelectedEditable = Boolean(selectedPath && selectedPath.startsWith("docs/"));
   const isDirty = isSelectedText && isSelectedEditable && textContent !== savedContent;
   dirtyRef.current = isDirty;

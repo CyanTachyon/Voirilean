@@ -35,11 +35,10 @@ export interface SnapshotProject {
   goal: string;
   status: "ACTIVE" | "COMPLETED" | "ARCHIVED";
   leanToolchain: string;
-  runtimeEnvHash: string;
   headRevisionSeq: number;
 }
 
-export interface ProjectSummary extends Omit<SnapshotProject, "runtimeEnvHash"> {
+export interface ProjectSummary extends SnapshotProject {
   config: ProjectPolicyConfig;
   completedCards: number;
   totalCards: number;
@@ -91,11 +90,7 @@ export interface CardFeedbackView {
 
 export interface CardApprovalContext {
   card: {
-    code: string;
-    title: string;
-    status: string;
     description: string;
-    ownedPaths: string[];
     targetPath?: string | null;
     feedbacks: CardFeedbackView[];
   };
@@ -139,7 +134,7 @@ export interface ProgressNode {
   dependsOn: string[];
   notes: string[];
   review?: string | null;
-  validation?: { exitCode: number | null; checkedAt?: string | null } | null;
+  validation?: { checkedAt?: string | null } | null;
   description: string;
   modules: string[];
   sessionIds: string[];
@@ -186,7 +181,7 @@ export interface Snapshot {
   generatedAt: string;
   project: SnapshotProject;
   nodes: ProgressNode[];
-  edges: { source: string; target: string; kind: string }[];
+  edges: { source: string; target: string }[];
   modules: LeanModule[];
   sessions: SessionSummary[];
   warnings: string[];
@@ -196,7 +191,6 @@ export interface ProjectDocument {
   path: string;
   kind: "lean" | "tex" | "markdown" | "json";
   content: string;
-  line?: number | null;
   totalLines: number;
   contentHash: string;
 }
@@ -257,7 +251,6 @@ export interface MonitorNode {
   allowAcceptance: boolean;
   configuredSlots: number;
   busySlots: number;
-  sampledAt: number;
   lastSeenAt?: number | null;
   current: MonitorCurrent;
   capacity: MonitorCapacity;

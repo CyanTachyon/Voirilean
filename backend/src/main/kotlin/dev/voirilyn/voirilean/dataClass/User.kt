@@ -118,7 +118,6 @@ data class ChangePasswordRequest(
 @Serializable
 data class ChangePasswordResponse(
     val token: String,
-    val expiresAt: Instant,
 )
 
 @Serializable

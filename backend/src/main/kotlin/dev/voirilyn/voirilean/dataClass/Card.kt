@@ -275,11 +275,7 @@ data class ApprovalSpecCardBrief(
 
 @Serializable
 data class ApprovalCardBrief(
-    val code: String,
-    val title: String,
-    val status: CardStatus,
     val description: String,
-    val ownedPaths: List<String>,
     val targetPath: String? = null,
     val feedbacks: List<CardFeedbackView> = emptyList(),
 )

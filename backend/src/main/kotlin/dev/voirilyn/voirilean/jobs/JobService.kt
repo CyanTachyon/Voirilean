@@ -94,7 +94,6 @@ class JobService(
                 kind = "SOURCE",
                 targetPath = null,
                 state = if (scan.passed) JobState.PASSED else JobState.FAILED,
-                queuePosition = 0,
                 logExcerpt = text,
                 createdAt = Clock.System.now(),
             )
@@ -173,7 +172,6 @@ class JobService(
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyJobsChanged()
 
-        val queuePos = jobs.listQueuedIdsByKind(acceptanceOnly = false).indexOfFirst { it == jobId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = false)) {
             "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，诊断任务已进入排队等待。"
         } else null
@@ -185,7 +183,6 @@ class JobService(
             kind = kind.name,
             targetPath = targetPath,
             state = rec.state,
-            queuePosition = queuePos,
             warning = warning,
             createdAt = rec.createdAt,
         )
@@ -316,7 +313,6 @@ class JobService(
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyChanged(project.id)
         snapshotService.notifyJobsChanged()
-        val queuePos = jobs.listQueuedIdsByKind(acceptanceOnly = true).indexOfFirst { it == jobId }.let { if (it < 0) 1 else it + 1 }
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
             "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
         } else null
@@ -328,7 +324,6 @@ class JobService(
             state = prepared.state,
             targetMainlineRevisionSeq = prepared.targetMainlineRevisionSeq ?: project.headRevisionSeq,
             changedFiles = changedFiles,
-            queuePosition = queuePos,
             warning = warning,
             createdAt = prepared.createdAt,
         )

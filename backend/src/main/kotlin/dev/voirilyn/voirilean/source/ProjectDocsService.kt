@@ -173,7 +173,6 @@ class ProjectDocsService(
     suspend fun readDocument(
         project: ProjectRecord,
         path: String,
-        line: Int?,
         ifNoneMatch: String? = null,
     ): Pair<String, ProjectDocument?>? {
         val resolved = resolveMainlineBlob(project.id, path) ?: return null
@@ -198,7 +197,6 @@ class ProjectDocsService(
             path = resolved.path,
             kind = kind,
             content = content,
-            line = line?.coerceIn(1, totalLines.coerceAtLeast(1)),
             totalLines = totalLines,
             contentHash = resolved.sha256,
         )

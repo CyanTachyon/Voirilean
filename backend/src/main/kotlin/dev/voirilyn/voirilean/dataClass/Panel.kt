@@ -32,7 +32,6 @@ data class LeanModule(
 
 @Serializable
 data class ValidationSummary(
-    val exitCode: Int? = null,
     val checkedAt: String? = null,
 )
 
@@ -98,7 +97,6 @@ data class SnapshotProject(
     val goal: String,
     val status: ProjectStatus,
     val leanToolchain: String,
-    val runtimeEnvHash: String,
     val headRevisionSeq: Long,
 )
 
@@ -106,7 +104,6 @@ data class SnapshotProject(
 data class SnapshotEdge(
     val source: String,
     val target: String,
-    val kind: String,
 )
 
 @Serializable
@@ -126,7 +123,6 @@ data class ProjectDocument(
     val path: String,
     val kind: String,
     val content: String,
-    val line: Int? = null,
     val totalLines: Int,
     val contentHash: String,
 )
@@ -215,7 +211,6 @@ data class MonitorNode(
     val allowAcceptance: Boolean,
     val configuredSlots: Int,
     val busySlots: Int,
-    val sampledAt: Long,
     val lastSeenAt: Long? = null,
     val current: MonitorCurrent,
     val capacity: MonitorCapacity,

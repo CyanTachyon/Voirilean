@@ -115,7 +115,7 @@ function stripComments(source: string): string {
   }).join("\n");
 }
 
-export function readTexMacros(source: string): Record<string, string> {
+function readTexMacros(source: string): Record<string, string> {
   const macros: Record<string, string> = Object.create(null);
   const commands = /\\(?:newcommand|renewcommand|providecommand|DeclareMathOperator)\*?/g;
   let match: RegExpExecArray | null;

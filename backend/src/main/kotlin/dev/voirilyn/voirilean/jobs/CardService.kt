@@ -371,11 +371,7 @@ class CardService(
         val manifest = sourceStore.currentManifest(project.id)
         val feedbacks = sessionLifecycle.loadFeedbackViews(card.id)
         val brief = ApprovalCardBrief(
-            code = card.code,
-            title = card.title,
-            status = card.status,
             description = card.description,
-            ownedPaths = card.ownedPaths,
             targetPath = card.targetPath,
             feedbacks = feedbacks,
         )

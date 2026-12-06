@@ -340,7 +340,7 @@ backend/
     │       │   ├── Session.kt                  # SessionState（6 态，移除 VALIDATION_FAILED）、GiveUpReason（3 态）、ReasonRequest、SessionRecord、SessionStatusView
     │       │   ├── Job.kt                      # 统一 JobKind、JobState、JobPhase、JobSummary、JobRecord、Check/Finish/JobView/JobLogSlice
     │       │   ├── WorkerNode.kt               # WorkerNodeRecord（readyEnvs/failedEnvs/envVersions）、WorkerNodeView
-    │       │   ├── Revision.kt                 # RevisionRecord（5 列极简版本快照）、FileEntry
+    │       │   ├── Revision.kt                 # MainlineCommit、FileEntry
     │       │   ├── WorkApi.kt                  # list_files/read_file/write_file/delete_file/replace_file 请求与响应 DTO
     │       │   ├── Panel.kt                    # 统一 camelCase Snapshot、ProjectCardItem、OpsJobRow、OperationsSnapshot、MonitorSnapshot、QueueMetricsResponse、LeaderboardResponse
     │       │   └── WorkerProtocol.kt           # 中央↔从属 WebSocket sealed interface WorkerFrame 与 RuntimeEnvSnapshot（含 attempt/targetPaths/runtimeEnvHash/readyEnvs）
@@ -370,7 +370,7 @@ backend/
     │       │
     │       ├── jobs/
     │       │   ├── ProjectService.kt           # 项目原子创建（单事务建项目+Revision#1+GENESIS）、配置与 OVERVIEW 更新、严格项目解析与单项目摘要
-    │       │   ├── CardService.kt              # 卡片列表/详情、统一可领取判定（含归档项目拦截）、建卡/改卡全图环检测、重开/归档与 TERMINAL 审批
+    │       │   ├── CardService.kt              # 卡片列表/详情、统一可领取判定（含归档项目拦截）、建卡、重开/回滚与 TERMINAL 审批
     │       │   ├── CardGraphValidator.kt       # 单汇点诱导子图 DAG 校验、环检测、并发 Impl/Specs 路径互斥与 Target 词法检验
     │       │   ├── CardSplitService.kt         # 单汇 DAG split、GENESIS submit_terminal、jobs.payload_json 暂存、SPLIT/TERMINAL_TYPECHECK 落库与连续 INVALID_STATEMENT 树形回滚
     │       │   ├── SessionLifecycleService.kt  # 会话创建/续期/状态聚合/普通与强制放弃（阈值回滚委托 CardSplitService）与超时回收
@@ -464,7 +464,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `password_hash` | `TEXT` | `NOT NULL` | BCrypt 2B（cost=12）密码哈希 |
 | `permission` | `VARCHAR(16)` | `NOT NULL DEFAULT 'USER'` | `USER` 或 `ADMIN` |
 | `can_create_card` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许其 Agent 直接调用 `/work/cards` 新建规划卡 |
-| `can_split_card` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许其 Agent 对已有卡片执行 `split` / `submit_terminal` |
+| `can_split_card` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许其 Agent 对已有卡片执行 `split`（`GENESIS` 的 `submit_terminal` 由持有该会话者直接调用） |
 | `can_approve_terminal` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许其审批 `PENDING_APPROVAL` 终极卡（`ADMIN` 默认允许） |
 | `work_uuid` | `UUID` | `NOT NULL UNIQUE` | 用户专属工作凭据 UUID（Agent 请求头与 Worker 配置使用） |
 | `disabled` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否被管理员禁用 |
@@ -477,7 +477,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `id` | `VARCHAR(64)` | `PRIMARY KEY` | 项目唯一标识符（正则 `[a-z0-9][a-z0-9_-]{1,47}`；DTO 中 `slug` 计算等于 `id`，`overviewPath` 固定 `"OVERVIEW.md"`） |
+| `id` | `VARCHAR(64)` | `PRIMARY KEY` | 项目唯一标识符（正则 `[a-z0-9][a-z0-9_-]{1,47}`；DTO 中 `slug` 计算等于 `id`） |
 | `title` | `VARCHAR(256)` | `NOT NULL` | 项目标题 |
 | `goal` | `TEXT` | `NOT NULL` | 项目总目标描述 |
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'ACTIVE'` | `ACTIVE` / `COMPLETED` / `ARCHIVED` |
@@ -694,10 +694,10 @@ stateDiagram-v2
 | `201` | `0` | 创建成功 | 注册、创建会话、创建任务卡 |
 | `202` | `0` | 已受理入队 | 提交异步诊断 `check`（`LEAN`/`CHECK`）、提交正式验收 `finish`、提交 `split`/`submit_terminal` |
 | `400` | `0` / 细分子码 | 请求参数非法 | 路径包含 `..`、无效枚举、空 `review`、非法 `begin/count` |
-| `401` | `1001` / `1002` / `1003` | 未认证或凭据无效 | 缺少/失效 JWT（1001）、缺少/无效 `X-User-UUID`（1002）、账号密码错误或已禁用（1003） |
+| `401` | `0` / `1002` / `1003` | 未认证或凭据无效 | 缺少/失效 JWT（0）、缺少/无效 `X-User-UUID`（1002）、账号密码错误或已禁用（1003） |
 | `403` | `2001` / `2002` / `2003` / `2004` | 权限不足 | 非 ADMIN 访问管理接口（2001）、访问他人会话/他人节点（2002）、写入或删除 `ownedPaths` 之外的文件（2003）、邀请码错误或未开放注册（2004） |
 | `404` | `0` | 资源不存在 | 任务卡/会话/文件/节点/作业不存在 |
-| `409` | `3001`..`3008` | 状态或并发冲突 | 用户名重复（3001）、任务卡已被占用或已完成（3002）、前置依赖未完成或文件路径与活跃会话重叠（3003）、会话已进入终态或非预期状态（3004）、同一会话存在未结束的活跃作业（3005）、`replace_file` 匹配次数不符或 `expectedSha256` 过期（3006）、虚拟叠加叠加至最新主线时同 ownedPath 冲突（3007）、达到并发会话上限（3008） |
+| `409` | `3001`..`3006`, `3008` | 状态或并发冲突 | 用户名重复（3001）、任务卡已被占用或已完成（3002）、前置依赖未完成或文件路径与活跃会话重叠（3003）、会话已进入终态或非预期状态（3004）、同一会话存在未结束的活跃作业（3005）、`replace_file` 匹配次数不符或 `expectedSha256` 过期（3006）、达到并发会话上限（3008） |
 | `413` | `0` | 请求体或文件过大 | 超过 `files.maxWriteBytes` |
 | `426` | `0` | 协议版本过旧 | `X-Voirilean-Protocol < system.minAgentProtocol`，提示重新下载工作区 ZIP |
 | `429` | `0` | 请求过于频繁 | 触发 `RateLimit` |
@@ -716,10 +716,8 @@ stateDiagram-v2
   "subStatus": 0,
   "message": "操作成功",
   "data": {
-    "projectName": "Voirilean",
     "allowSelfRegister": true,
-    "inviteCodeRequired": true,
-    "publicDashboardRead": true
+    "inviteCodeRequired": true
   }
 }
 ```
@@ -746,7 +744,6 @@ stateDiagram-v2
   "message": "创建成功",
   "data": {
     "token": "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9...",
-    "expiresAt": "2027-01-02T15:30:00Z",
     "user": {
       "id": 2,
       "username": "alice",
@@ -756,8 +753,7 @@ stateDiagram-v2
       "canCreateCard": false,
       "canSplitCard": false,
       "canApproveTerminal": false,
-      "workUuid": "8d4c7a90-2b3f-4e1a-9f6b-1c8e7d6a5b4c",
-      "createdAt": "2026-12-03T15:30:00Z"
+      "workUuid": "8d4c7a90-2b3f-4e1a-9f6b-1c8e7d6a5b4c"
     }
   }
 }
@@ -773,7 +769,7 @@ stateDiagram-v2
   "password": "StrongPassword123"
 }
 ```
-- **Response (`200`)**：同注册响应 `data`（`token`, `expiresAt`, `user`）。
+- **Response (`200`)**：同注册响应 `data`（`token`, `user`）。
 - **典型错误**：`401/1003`（用户名或密码错误 / 账号已禁用）。
 
 #### 4) `GET /api/user/me` — 获取当前用户信息
@@ -789,7 +785,7 @@ stateDiagram-v2
   "newPassword": "NewStrongPassword456"
 }
 ```
-- **Response (`200`)**：更新 `lastPasswordChange` 使旧 Token 失效，并签发并返回新 `token` 与 `expiresAt`。
+- **Response (`200`)**：更新 `lastPasswordChange` 使旧 Token 失效，并签发并返回新 `token`。
 
 #### 6) `POST /api/user/uuid/reset` — 重置个人工作 UUID
 - **认证**：JWT Bearer
@@ -817,7 +813,7 @@ stateDiagram-v2
 ### 6.3 Agent 工作接口（`/work/**`）
 
 > 所有 `/work/**` 接口必须在请求头携带 `X-User-UUID: <uuid>`；推荐携带 `X-Voirilean-Protocol: 1`。
-> 所有 `/work/session/{id}/**` 活跃写/查询操作（不含 `GET /job/{jobId}/log`）及异步作业结束时，自动刷新 `sessions.updated_at = NOW()` 和 `sessions.expires_at = NOW() + inactivityTimeout`。
+> 所有 `/work/session/{id}/**` 活跃写/查询操作（不含 `GET /job/{jobId}/log`）及异步作业结束时，自动刷新 `sessions.expires_at = NOW() + inactivityTimeout`。
 
 #### 0) 环境自检、无会话项目探索/下载与自主建卡接口
 - `GET /work/me` — 返回当前登录身份、权限开关（`canCreateCard`, `canSplitCard`, `canApproveTerminal`）、当前活跃会话摘要与平台项目列表（供 `vl.sh doctor` 使用）。
@@ -833,7 +829,7 @@ stateDiagram-v2
   - `projectId`（可选）：按项目筛选（未传时跨项目检索）
   - `status`（可选，可逗号分隔多值，如 `READY,ACTIVE`）：按任务状态过滤
   - `kind`（可选）：`GENESIS` / `TERMINAL` / `SPEC` / `PROOF`
-  - `group`（可选）：按 `groupCode` 过滤
+  - `group`（可选）：按卡片派生分组（`ROOT`/`S`/首字母）过滤
   - `readyOnly`（可选，`Boolean`，默认 `false`）：仅返回可立即领取的任务（依赖全完成且无活跃会话且无 `src/Impl/` 路径冲突）
   - `q`（可选，最长 100 字符）：按 `id` / `code` / `title` 模糊搜索
   - `begin`（可选，`Long`，默认 `0`）、`count`（可选，`Int`，默认 `20`，最大 `100`）
@@ -894,7 +890,6 @@ stateDiagram-v2
     "remainingSeconds": 7200,
     "failureReason": null,
     "createdAt": "2026-12-03T15:30:00Z",
-    "finishedAt": null,
     "jobs": [
       {
         "id": "d1000000-0000-4000-8000-000000000001",
@@ -964,11 +959,11 @@ stateDiagram-v2
 }
 ```
   - `reasonType`：`TOO_HARD` / `INVALID_STATEMENT` / `OTHER`（默认 `OTHER`）。当为 `INVALID_STATEMENT` 时必须提供 ≥20 字符 `evidence`（否则 `400`）。
-- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = GIVEN_UP`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则递增 `cards.invalid_statement_streak`，一旦达到项目 `invalidStatementThreshold` 即由 `CardSplitService` 自动触发树形拆卡回滚（或终极卡转 `NEEDS_HUMAN_REVIEW` / `GENESIS` 重开），并在响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
+- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = GIVEN_UP`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则按当前项目 `deduplicateInvalidBySameUser` 策略实时统计未消化反馈计数，一旦达到 `invalidStatementThreshold` 即由 `CardSplitService` 自动触发树形拆卡回滚（或终极卡转 `NEEDS_HUMAN_REVIEW` / `GENESIS` 重开），并在响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
 
 #### 5a) `POST /work/session/{id}/split` — 单汇点 DAG 自主拆卡（返回 `202`）
 - **认证**：`X-User-UUID`（须为会话持有者且具备 `canSplitCard` 或 `ADMIN`）
-- **Request Body**：提交 `children`（每张含 `code`, `title`, `kind`, `groupCode`, `priority`, `dependsOn`, `ownedPaths`, `targetCode`）、`rewireParentDependsOn`、`specFiles`（`src/Specs/*.lean` 词法禁含禁用词，且不可与新 `SPEC` 子卡 `ownedPaths` 重叠）与 `stubFiles`（临时桩代码：`src/Impl/*.lean` 或对应新建 `SPEC` 子卡专属 `src/Specs/*.lean`）。
+- **Request Body**：提交 `children`（每张含 `code`, `title`, `kind`, `priority`, `description`, `dependsOn`, `ownedPaths`, `targetCode`）、`rewireParentDependsOn`、`specFiles`（`src/Specs/*.lean` 词法禁含禁用词，且不可与新 `SPEC` 子卡 `ownedPaths` 重叠）与 `stubFiles`（临时桩代码：`src/Impl/*.lean` 或对应新建 `SPEC` 子卡专属 `src/Specs/*.lean`）。
 - **卡型与路径规则**：
   - `GENESIS` 允许拆卡，但子卡 `kind` **必须为 `SPEC`**（前置定义卡），且要求尚未生成活跃 `TERMINAL` 卡；
   - `SPEC` 父卡可继续拆出 `SPEC` / `PROOF` 子卡；非 `GENESIS`/`SPEC` 父卡只允许拆出 `PROOF` 子卡；
@@ -1083,7 +1078,7 @@ stateDiagram-v2
 
 | 接口 | 说明 | Request / Query | Response `data` |
 | --- | --- | --- | --- |
-| `GET /work/session/{id}/job/{jobId}/log` | 统一按字节偏移分页读取任意类型作业（`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`）完整日志（不触发 `touchSession`） | `?offset=0&limit=65536` | `{ "jobId", "state", "phase", "offset", "nextOffset", "totalBytes", "eof", "content" }` |
+| `GET /work/session/{id}/job/{jobId}/log` | 统一按字节偏移分页读取任意类型作业（`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`）完整日志（不触发 `touchSession`） | `?offset=0&limit=65536` | `{ "jobId", "state", "phase", "offset", "nextOffset", "eof", "content" }` |
 
 ---
 
@@ -1091,12 +1086,12 @@ stateDiagram-v2
 
 | Method & Path | 认证 | 说明 | Response `data` 结构 |
 | --- | --- | --- | --- |
-| `GET /api/projects` | 依 `publicDashboardRead` | 获取全部可用项目摘要列表（通过 SQL `GROUP BY` 一次性汇总 `completedCards`/`totalCards`/`activeSessions` 与就绪节点数） | `List<ProjectSummary>` |
+| `GET /api/projects` | 依 `publicDashboardRead` | 获取全部可用项目摘要列表（通过 SQL `GROUP BY` 一次性汇总 `completedCards`/`totalCards`/`activeSessions` 与就绪节点数） | `{ "projects": List<ProjectSummary> }` |
 | `GET /api/projects/{id}/cards` | 同上 | 轻量拉取指定项目全量任务卡元数据列表（供管理台使用，不解析任何 Lean AST 或主线文档） | `List<ProjectCardItem>` |
 | `GET /api/snapshot?projectId=...&view=overview\|full` | 同上（支持 `ETag` 预检 -> `304`） | 先调用轻量 `resolveSnapshotContext`（单次查库 + 版本号 ETag），`If-None-Match` 命中直接 `304`；未命中时查 LRU 缓存或构建分项目进度快照（仅加载活跃会话、Lean 模块按 `(path, blobHash)` 缓存解析、`notes` 按主线实际文件过滤） | `Snapshot` |
 | `GET /api/module?projectId=...&id={moduleId}` | 同上 | 按需从内容缓存索引单个 Lean 模块的全部声明签名（不触发全量快照重建） | `LeanModule` |
 | `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexLeanCached` 缓存搜索该项目主线 Lean 声明名称与签名 | `{ "ids": [...] }` |
-| `GET /api/document?projectId=...&path={relPath}&line={n}` | 同上（支持前置 `ETag` -> `304`） | 只读阅读该项目主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件（含 `OVERVIEW.md` 与 `cards.target_code` 权威目标；未传 `line` 时返回 `line = null` 不误高亮第 1 行） | `{ "path", "kind", "content", "line?", "totalLines", "contentHash" }` |
+| `GET /api/document?projectId=...&path={relPath}` | 同上（支持前置 `ETag` -> `304`） | 只读阅读该项目主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件（含 `OVERVIEW.md` 与 `cards.target_code` 权威目标） | `{ "path", "kind", "content", "totalLines", "contentHash" }` |
 | `GET /api/project/doc/raw?projectId=...&path=...&download=false` | 同上 | 按原始字节流读取或下载任意文件（含 `docs/` 二进制 PDF/图片与权威 `src/Targets/*.lean`） | Binary / Text Stream |
 | `GET /api/operations` | 同上 | 实时诊断/验收排队与最近记录（统一 `camelCase`：`formalActive`/`ordinaryActive`/`formalRecent`/`ordinaryRecent` 均按严格 FIFO `createdAt ASC` 排序）、全局活跃领取任务 `claims`（精简 `ActiveClaimRow`，不含隐私邮箱）、总槽位 `totalSlots` 及零算力告警 `warnings` | `OperationsSnapshot` |
 | `GET /api/events?projectId=...` | 同上（支持 `?token=<jwt>`） | 类型化 SSE 事件流：推送 `project_changed`（按 `projectId` 过滤）、`jobs_changed` 与 `workers_changed` 三类轻量事件 + 25s keepalive（前端各视图按事件类型精准刷新，零盲轮询） | `text/event-stream` |
@@ -1147,9 +1142,9 @@ stateDiagram-v2
   - 业务说明：管理员通过此接口明确指定哪些节点负责普通诊断、哪些节点负责中央正式验收（同一节点可兼任，亦可专机专用；内置 `central` 额外支持 `preferRemoteForDiagnostic`）。落库后立即推送 `central.config_update` 并广播 `workers_changed` SSE 事件。
 - **Response (`200`)**：返回更新后的 `WorkerNodeView`。
 
-#### 5) `DELETE /api/workers/{id}` — 删除已下线从属节点记录
+#### 5) `DELETE /api/workers/{id}` — 删除从属节点记录
 - **认证**：JWT Bearer（节点所有者或 `ADMIN`）
-- **前置校验**：禁止删除系统内置 `central` 节点；仅允许删除当前离线且无活跃作业的远程节点（否则返回 `409`）。
+- **前置校验**：禁止删除系统内置 `central` 节点；若节点当前在线则先优雅断开 WebSocket 并由 `handleWorkerDisconnected` 回收在途作业，再删除数据库与遥测记录。
 - **Response (`200`)**：`data = { "id": "...", "deleted": true }`。
 
 ---
@@ -1329,7 +1324,7 @@ stateDiagram-v2
    - 从属节点与中央内置 `central` 节点共用同一套 **`WorkerEngine`**（`CentralLocalExecutor` 与 `WorkerWsClient` 均为极薄传输适配层，消除重复执行逻辑）。启动时扫描本地 `toolchainsDir` 与 `packagesDir`，上报 `readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`。当收到 `central.welcome.requiredEnvs` 或 `central.prepare_runtime`（且 `autoProvision=true`）时，优先匹配 `offlineLocalToolchains`（按精准字符串、去掉前缀或通配 `*`）或在完全隔离的 `toolchains/<sanitized>/` 目录从镜像下载解压 Lean Release 并准备 `packages/<envHash>/` 依赖（含 `lake-manifest.json` 外部包时执行 `lake env true` 物化锁定包，否则含 `[[require]]` 时执行 `lake update --keep-toolchain` 解析依赖；检测到 `mathlib` 依赖或 `.lake/packages/mathlib` 时自动执行 `lake exe cache get` 拉取预编译 `.olean` 缓存），命令均隔离置空 `ELAN_HOME` 并重定向 `XDG_CACHE_HOME` 至 `packagesRoot/.cache`，默认 `packageDownloadTimeoutSeconds = 1800`，**严禁污染宿主机 `~/.elan` / `~/.lake` / `~/.cache`**。
    - **工作区依赖注入（`ToolchainManager.linkOrCopyPackagesFromRoot`）**：在作业临时目录链接 `.lake/packages/*` 的同时，若缺少 `lake-manifest.json` 而 `packages/<envHash>/lake-manifest.json` 存在，则补充拷贝该 manifest（不覆盖已有 manifest），保证离线复用 `.olean` 缓存而不触发重解析。
 2. **环境感知的执行隔离与引用计数暖缓存（`BuildSeedCache`）**：
-   - `LeanExecutor` 根据 `assign.runtimeEnvHash` 与 `assign.leanToolchain` 精选对应版本的 `lean`/`lake` 二进制注入子进程 `PATH` 最前，并按 `runtimeEnvHash` 与诊断/验收用途隔离 `BuildSeedCache` 诊断暖缓存与验收 Verified Seed。
+   - `LeanExecutor` 根据 `assign.runtimeEnvHash` 从本地 `ToolchainManager` 查得对应版本的 `lean`/`lake` 二进制注入子进程 `PATH` 最前，并按 `runtimeEnvHash` 与诊断/验收用途隔离 `BuildSeedCache` 诊断暖缓存与验收 Verified Seed。
    - `BuildSeedCache` 引入 **分池同步锁 + 活跃拷贝计数跳过驱逐机制**：`restoreSeed` 期间递增目标目录活跃计数，`pruneDir` 跳过正在被拷贝的目录并在下次保存且计数归零后安全回收，彻底根除高并发多槽读/删 `.olean` 竞态；且恢复拷贝后先清理已删 `Impl`/`Targets` 模块残留 `.olean`，每次仍执行内容 trace 的 `lake build` 与 `AxiomAudit.lean`。
    - 支持 `allowSorryPaths` 在 `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` 时仅对临时 `stubFiles` 豁免 `sorry` 词法检测，而对其 `src/Targets/*.lean` 与 `src/Specs/**` 严格禁含禁用词。
 3. **Linux cgroup v2 与防 OOM（`CgroupGuard`）**：
@@ -1354,7 +1349,7 @@ stateDiagram-v2
 | `download <path> [--project SLUG] [--out LOCAL]` | `GET /work/project/{id}/doc/download` —— 下载项目主线二进制/PDF 论文至 `downloads/` 本地阅读 |
 | `cards [--project SLUG] [--status ...] [--ready] [--q KEY]` | `GET /work/card/list` —— 筛选项目任务卡 |
 | `card <cardIdOrCode> [--project SLUG]` | `GET /work/card/{id}` —— 读取详情、锁定目标、笔记与 `feedbacks` |
-| `create-card --spec-file <card.json> [--project SLUG]` | `POST /work/cards` —— 拥有 `canCreateCard` 时自主建卡 |
+| `create-card --file <card.json> [--project SLUG]` | `POST /work/cards` —— 拥有 `canCreateCard` 时自主建卡 |
 | `start <cardIdOrCode> [--project SLUG]` | `POST /work/session` —— 领卡并写入 `.voirilean/session.json` |
 | `status` | `GET /work/session/{id}/status` —— 状态轮询（含统一 `jobs` 列表，并自动续期会话） |
 | `split --file <split.json> [--wait] [--timeout S]` | `POST /work/session/{id}/split` —— 提交单汇 DAG 子卡与临时桩预检（返回 `typecheckJobId`） |
@@ -1366,7 +1361,7 @@ stateDiagram-v2
 | `log --job <id> [--follow] [--timeout S]` | 统一按字节偏移分页/跟踪任意作业日志 |
 
 - **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与四大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，路径中的 `sessionId`/`jobId` 统一 URL 编码，`session.json` 写入与 `download` 64 KiB 分块下载均采用临时文件 + `os.replace` 原子落盘；`docs --non-recursive`、`create-card` 读取 JSON 内 `projectId`、同步 `check --kind SOURCE` 失败非零退出，以及 `stream_job_log` 瞬断退避重试与自适应轮询间隔均已内置。
-- **限时等待约定**：`check --wait` 默认 `--timeout 600`（硬上限 `1800s`）；`finish --wait`、`split --wait`、`submit-terminal --wait` 与 `log --job --follow` 默认 `--timeout 1200`（硬上限 `3600s`）。超时（`<=0` 报错，超过硬上限自动截断并在 `stderr` 提示）到达时 **不取消服务端后台作业**，打印 `jobId` 与恢复命令并以退出码 **`124`** 退出。
+- **限时等待约定**：`check --wait` 与 `log --job --follow` 默认 `--timeout 600`（`check` 硬上限 `1800s`，`log --follow` 硬上限 `3600s`）；`finish --wait`、`split --wait`、`submit-terminal --wait` 默认 `--timeout 1200`（硬上限 `3600s`）。超时（`<=0` 报错，超过硬上限自动截断并在 `stderr` 提示）到达时 **不取消服务端后台作业**，打印 `jobId` 与恢复命令并以退出码 **`124`** 退出。
 
 ---
 

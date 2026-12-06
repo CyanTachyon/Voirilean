@@ -121,7 +121,6 @@ data class CheckResponse(
     val kind: String,
     val targetPath: String? = null,
     val state: JobState,
-    val queuePosition: Int,
     val warning: String? = null,
     val logExcerpt: String? = null,
     val createdAt: Instant,
@@ -140,7 +139,6 @@ data class FinishResponse(
     val state: JobState,
     val targetMainlineRevisionSeq: Long,
     val changedFiles: List<String>,
-    val queuePosition: Int,
     val warning: String? = null,
     val createdAt: Instant,
 )
@@ -180,7 +178,6 @@ data class JobLogSlice(
     val phase: JobPhase? = null,
     val offset: Long,
     val nextOffset: Long,
-    val totalBytes: Long = 0L,
     val eof: Boolean,
     val content: String,
 )

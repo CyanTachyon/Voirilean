@@ -89,7 +89,6 @@ class JobLogStore(
                     phase = job.phase,
                     offset = 0L,
                     nextOffset = 0L,
-                    totalBytes = 0L,
                     eof = job.state.isTerminal(),
                     content = "",
                 )
@@ -113,7 +112,6 @@ class JobLogStore(
             phase = job.phase,
             offset = safeOff,
             nextOffset = nextOffset,
-            totalBytes = total,
             eof = eof,
             content = content,
         )

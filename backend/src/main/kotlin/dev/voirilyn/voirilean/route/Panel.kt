@@ -110,9 +110,8 @@ fun Route.panelRoutes() {
                 val path = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path"))
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
                     ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                val line = call.request.queryParameters["line"]?.toIntOrNull()
                 val ifNoneMatch = call.request.header(HttpHeaders.IfNoneMatch)
-                val (etag, doc) = projectDocsService.readDocument(project, path, line, ifNoneMatch)
+                val (etag, doc) = projectDocsService.readDocument(project, path, ifNoneMatch)
                     ?: finishCall(HttpStatus.NotFound.subStatus("文档不存在"))
                 call.response.header(HttpHeaders.ETag, etag)
                 if (doc == null) {

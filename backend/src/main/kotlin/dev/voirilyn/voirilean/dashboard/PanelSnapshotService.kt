@@ -169,7 +169,6 @@ class PanelSnapshotService(
                 goal = "管理员或授权用户创建项目后即可开始形式化推进。",
                 status = ProjectStatus.ACTIVE,
                 leanToolchain = "lean4",
-                runtimeEnvHash = "",
                 headRevisionSeq = 0L,
             ),
             nodes = emptyList(),
@@ -206,7 +205,7 @@ class PanelSnapshotService(
             dependsOn = card.dependsOn.map { CardId(it).cardCode() },
             notes = existingNotes,
             review = card.reviewSummary,
-            validation = if (card.status.isTerminalComplete()) ValidationSummary(0, (card.completedAt ?: card.updatedAt).toString()) else null,
+            validation = if (card.status.isTerminalComplete()) ValidationSummary((card.completedAt ?: card.updatedAt).toString()) else null,
             description = card.description,
             modules = ownedModIds,
             sessionIds = cardSessions.map { it.id.value },
@@ -306,7 +305,7 @@ class PanelSnapshotService(
         val edges = allCards.flatMap { card ->
             card.dependsOn.mapNotNull { dep ->
                 val srcCode = CardId(dep).cardCode()
-                if (srcCode in activeCardCodes) SnapshotEdge(source = srcCode, target = card.code, kind = "dependency") else null
+                if (srcCode in activeCardCodes) SnapshotEdge(source = srcCode, target = card.code) else null
             }
         }
 
@@ -351,7 +350,6 @@ class PanelSnapshotService(
                 goal = project.goal,
                 status = project.status,
                 leanToolchain = project.leanToolchain,
-                runtimeEnvHash = project.runtimeEnvHash,
                 headRevisionSeq = project.headRevisionSeq,
             ),
             nodes = nodes,

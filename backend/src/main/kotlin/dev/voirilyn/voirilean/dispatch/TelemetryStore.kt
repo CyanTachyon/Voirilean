@@ -121,7 +121,6 @@ class TelemetryStore {
                 allowAcceptance = rec.allowAcceptance,
                 configuredSlots = rec.configuredSlots,
                 busySlots = live?.busySlotsCount ?: 0,
-                sampledAt = live?.lastHeartbeatAt?.epochSeconds ?: (rec.lastSeenAt?.epochSeconds ?: 0L),
                 lastSeenAt = live?.lastHeartbeatAt?.epochSeconds ?: rec.lastSeenAt?.epochSeconds,
                 current = MonitorCurrent(
                     cpu = metrics?.cpuPercent,

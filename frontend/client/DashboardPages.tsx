@@ -231,7 +231,7 @@ export function ServerMonitor({
 
   const shown = view ?? null;
   const serverNow = shown?.now ?? Math.floor(Date.now() / 1000);
-  const stale = (n: MonitorNode) => failed || !n.online || !valid(n.sampledAt) || serverNow - n.sampledAt > 45;
+  const stale = (n: MonitorNode) => failed || !n.online || !valid(n.lastSeenAt) || serverNow - (n.lastSeenAt as number) > 45;
   const node = shown?.nodes.find(n => n.id === selected)
     || shown?.nodes.find(n => n.isBuiltinCentral)
     || shown?.nodes[0];

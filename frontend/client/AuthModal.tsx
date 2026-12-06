@@ -24,24 +24,26 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const isLoggedIn = Boolean(user);
+
   useEffect(() => {
     if (!open) {
       setPassword("");
       setOldPassword("");
       setNewPassword("");
       setInviteCode("");
-      if (!user) setUsername("");
+      if (!isLoggedIn) setUsername("");
       return;
     }
     setError("");
     setNotice("");
-    setTab(user ? "password" : "login");
+    setTab(isLoggedIn ? "password" : "login");
     const controller = new AbortController();
     void apiFetch<AuthSiteConfig>("/api/auth/config", { signal: controller.signal })
       .then(cfg => { if (!controller.signal.aborted) setSiteConfig(cfg); })
       .catch(() => { if (!controller.signal.aborted) setSiteConfig(null); });
     return () => controller.abort();
-  }, [open, user]);
+  }, [open, isLoggedIn]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

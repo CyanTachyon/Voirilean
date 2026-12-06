@@ -64,7 +64,11 @@ export function ApprovalReviewPanel({
       if (!controller.signal.aborted) {
         setContexts(prev => ({ ...prev, ...next }));
         setLoaded(prev => ({ ...prev, ...loadedFlags }));
-        setContextErrors(prev => ({ ...prev, ...nextErrs }));
+        setContextErrors(prev => {
+          const merged = { ...prev, ...nextErrs };
+          for (const k of Object.keys(next)) delete merged[k];
+          return merged;
+        });
       }
     })();
     return () => controller.abort();

@@ -111,6 +111,7 @@ function NodeDetails({
   const [approving, setApproving] = useState(false);
   const [approveReason, setApproveReason] = useState("");
   const [approveMsg, setApproveMsg] = useState("");
+  const [approveIsError, setApproveIsError] = useState(false);
   const [approvalCtx, setApprovalCtx] = useState<CardApprovalContext | null>(null);
   const canApprove = node.status === "pending_approval" && !!projectId && (user?.permission === "ADMIN" || user?.canApproveTerminal);
 
@@ -118,6 +119,7 @@ function NodeDetails({
     setApproving(false);
     setApproveReason("");
     setApproveMsg("");
+    setApproveIsError(false);
     setApprovalCtx(null);
     if (!canApprove || !projectId) return;
     const controller = new AbortController();
@@ -134,12 +136,14 @@ function NodeDetails({
     if (!projectId) return;
     setApproving(true);
     setApproveMsg("");
+    setApproveIsError(false);
     try {
       await approveTerminalCard(projectId, node.id, approved, approveReason);
       setApproveReason("");
       setApproveMsg(approved ? "已批准锁定 TERMINAL 卡片。" : "已驳回并退回 GENESIS。");
       onApproved?.();
     } catch (err) {
+      setApproveIsError(true);
       setApproveMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setApproving(false);
@@ -185,7 +189,11 @@ function NodeDetails({
             <button type="button" className="vl-btn primary" disabled={approving} onClick={() => void submitApproval(true)}>批准并锁定目标</button>
             <button type="button" className="vl-btn danger" disabled={approving} onClick={() => void submitApproval(false)}>驳回并退回 GENESIS</button>
           </div>
-          {approveMsg && <p className="muted small" style={{ marginTop: 6 }}>{approveMsg}</p>}
+          {approveMsg && (
+            <p className={approveIsError ? "vl-error" : "vl-success"} role={approveIsError ? "alert" : "status"} style={{ marginTop: 6 }}>
+              {approveMsg}
+            </p>
+          )}
         </section>
       )}
       <div className="detail-scope">
@@ -238,7 +246,7 @@ function NodeDetails({
           <h3><ShieldCheck size={15} /> 集成验收</h3>
           <div className="evidence-row">
             <span>全项目验收</span>
-            <strong>{node.validation.exitCode === 0 ? "通过" : "未通过"}</strong>
+            <strong>通过</strong>
           </div>
           <div className="evidence-row">
             <span>记录时间</span>

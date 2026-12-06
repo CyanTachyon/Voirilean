@@ -63,8 +63,8 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.PasswordError.subStatus("原密码不正确"))
             }
             users.changePassword(u.id, req.newPassword)
-            val (token, expiresAt) = JwtAuth.makeToken(u.id)
-            finishCall(HttpStatus.OK, ChangePasswordResponse(token, expiresAt))
+            val (token, _) = JwtAuth.makeToken(u.id)
+            finishCall(HttpStatus.OK, ChangePasswordResponse(token))
         }
 
         post("/uuid/reset") {
