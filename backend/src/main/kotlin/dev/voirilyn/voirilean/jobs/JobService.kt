@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.jobs
 
+import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
@@ -56,6 +57,17 @@ class JobService(
         return leanFiles.toSortedMap()
     }
 
+    private fun buildDiagnosticLeanFiles(
+        fullFiles: Map<String, FileEntry>,
+        targetScratchPath: String?,
+    ): MutableMap<String, FileEntry> {
+        val leanFiles = SourceStore.filterLeanBuildFiles(fullFiles).toMutableMap()
+        if (targetScratchPath != null) {
+            fullFiles[targetScratchPath]?.let { leanFiles[targetScratchPath] = it }
+        }
+        return leanFiles
+    }
+
     suspend fun submitCheck(
         session: SessionRecord,
         req: CheckRequest,
@@ -109,8 +121,14 @@ class JobService(
         }
 
         val preHeadRevSeq = project.headRevisionSeq
-        val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false, persistTargetBlob = true)
-        val preLeanFiles = SourceStore.filterLeanBuildFiles(fullFiles).toMutableMap()
+        val targetScratchPath = if (kind == JobKind.LEAN && targetPath != null && targetPath.startsWith(fileConfig.scratchPrefix)) {
+            targetPath
+        } else {
+            null
+        }
+        val includeScratch = targetScratchPath != null
+        val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = includeScratch, persistTargetBlob = true)
+        val preLeanFiles = buildDiagnosticLeanFiles(fullFiles, targetScratchPath)
         if (kind == JobKind.LEAN && targetPath !in preLeanFiles) {
             finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
         }
@@ -134,11 +152,11 @@ class JobService(
                 val liveFull = workspaceManager.effectiveSessionFiles(
                     freshSess,
                     card,
-                    includeScratch = false,
+                    includeScratch = includeScratch,
                     persistTargetBlob = false,
                     computeTargetSha = true,
                 )
-                val liveLean = SourceStore.filterLeanBuildFiles(liveFull)
+                val liveLean = buildDiagnosticLeanFiles(liveFull, targetScratchPath)
                 val ignoreGenerated = if (kind == JobKind.CHECK) LeanImportsGenerator.GENERATED_PATHS else emptySet()
                 val unchanged = liveLean.entries.filterNot { it.key in ignoreGenerated }.all { (k, v) -> preLeanFiles[k]?.sha256 == v.sha256 } &&
                     preLeanFiles.keys.filterNot { it in ignoreGenerated }.all { it in liveLean }
@@ -158,9 +176,13 @@ class JobService(
                 }
             } else {
                 val freshCard = cards.findById(freshSess.cardId) ?: card
-                val rebuilt = SourceStore.filterLeanBuildFiles(
-                    workspaceManager.effectiveSessionFiles(freshSess, freshCard, includeScratch = false, persistTargetBlob = true)
-                ).toMutableMap()
+                val freshFull = workspaceManager.effectiveSessionFiles(
+                    freshSess,
+                    freshCard,
+                    includeScratch = includeScratch,
+                    persistTargetBlob = true,
+                )
+                val rebuilt = buildDiagnosticLeanFiles(freshFull, targetScratchPath)
                 if (kind == JobKind.LEAN && targetPath !in rebuilt) {
                     finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
                 }

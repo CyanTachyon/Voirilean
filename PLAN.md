@@ -993,7 +993,7 @@ stateDiagram-v2
 ```
   - `kind`：可选，默认当提供 `path` 时为 `LEAN`，不提供 `path` 时为 `CHECK`；可选值：
     - `SOURCE`：**纯进程内同步执行**（零磁盘写、直接读取内存 `targetCode` 与内容库执行词法禁用词扫描），直接返回 HTTP **`200`**，`jobId = null`、`state = "PASSED" | "FAILED"`、`logExcerpt` 含详情（不写 `jobs` 表、不写日志文件、不进入派发队列）；
-    - `LEAN`：单文件及导入闭包编译，仅打包 Lean 编译集清单落库 `jobs`（跳过 `regenerateImports`，返回 HTTP `202` 与 `jobId`）；
+    - `LEAN`：单文件及导入闭包编译，仅打包 Lean 编译集清单落库 `jobs`（跳过 `regenerateImports`，返回 HTTP `202` 与 `jobId`）；当 `path` 位于 `scratch/*.lean` 时，仅附带该目标草稿文件参与本次单文件编译（仍严格执行 `SourceChecks`，不豁免 `sorry`，且不进入 `CHECK`/`ACCEPTANCE`/构建种子元数据/主线）；
     - `CHECK`：完整构建 + 公理审计诊断（不发布主线），重建 `src/Main.lean` 与 `test/Test/AxiomAudit.lean` 后打包 Lean 编译集清单落库 `jobs`（返回 HTTP `202` 与 `jobId`）。
 - **Response (`200` for `SOURCE` / `202` for `LEAN`/`CHECK`)**：异步诊断在 PG 行锁事务内检查并发作业限制并在提交后初始化日志文件；若当前无匹配该项目 `runtimeEnvHash` 的在线诊断节点，依然安全落库 `QUEUED` 返回 `202`，并在 `CheckResponse.warning` 返回明确的排队告警提示。
 

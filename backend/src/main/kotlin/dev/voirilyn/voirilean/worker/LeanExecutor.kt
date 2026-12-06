@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
+import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
 import java.io.File
@@ -83,7 +84,9 @@ class LeanExecutor(
             // 4. Restore warm build seed
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Checking warm build seed...\n")
             val compatKey = buildSeedCache.compatibilityKey(assign.manifest, assign.runtimeEnvHash)
-            val inputs = assign.manifest.mapValues { it.value.sha256 }
+            val inputs = assign.manifest
+                .filterKeys(SourceStore::isLeanBuildPath)
+                .mapValues { it.value.sha256 }
             val seeded = buildSeedCache.restoreSeed(
                 workDir = workDir,
                 verifiedOnly = assign.kind == JobKind.ACCEPTANCE,
