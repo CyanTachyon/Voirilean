@@ -19,7 +19,7 @@ object CardCommand : TreeCommand(ListCmd) {
                 sender.err("card command is only available in central mode")
                 return true
             }
-            val slice = getKoin().get<Cards>().listCards(begin = 0, count = 50)
+            val slice = getKoin().get<Cards>().listRecentForConsole(limit = 50)
             sender.out("Total cards: ${slice.totalSize}")
             slice.list.forEach {
                 sender.out("- [${it.id}] ${it.title} status=${it.status} kind=${it.kind} priority=${it.priority}")

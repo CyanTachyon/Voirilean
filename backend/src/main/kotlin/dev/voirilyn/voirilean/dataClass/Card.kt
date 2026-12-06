@@ -210,7 +210,6 @@ data class SplitCardRequest(
 
 @Serializable
 data class SplitCardResponse(
-    val splitId: SplitId? = null,
     val parentCardId: CardId,
     val status: String = "PENDING_TYPECHECK",
     val typecheckJobId: JobId? = null,

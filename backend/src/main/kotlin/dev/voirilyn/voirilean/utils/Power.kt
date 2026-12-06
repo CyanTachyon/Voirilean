@@ -100,11 +100,6 @@ object Power : KoinComponent {
 
     @JvmStatic
     fun init() = runCatching {
-        val javaVersion = System.getProperty("java.specification.version")
-        if (javaVersion != "17") {
-            logger.severe("Java version is $javaVersion, but Voirilean requires Java 17.")
-            shutdown(1, "Java version is $javaVersion, but Voirilean requires Java 17.")
-        }
         val location = runCatching {
             File(this.javaClass.protectionDomain.codeSource.location.toURI())
         }.getOrNull()

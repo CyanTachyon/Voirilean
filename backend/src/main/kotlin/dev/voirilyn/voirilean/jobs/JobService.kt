@@ -336,7 +336,7 @@ class JobService(
 
         // Non-acceptance jobs: LEAN / CHECK / SPLIT_TYPECHECK / TERMINAL_TYPECHECK
         val finalState = when (stateUpper) {
-            "PASSED" -> if (result.exitCode == 0 && (job.kind != JobKind.CHECK || (result.auditPassed && result.auditedDeclarations > 0))) {
+            "PASSED" -> if (result.exitCode == 0 && (job.kind != JobKind.CHECK || result.auditedDeclarations > 0)) {
                 JobState.PASSED
             } else {
                 JobState.FAILED
@@ -347,8 +347,8 @@ class JobService(
         }
         val notifyProject = SqlDatabase.tx {
             var appliedState = finalState
-            var appliedReason = result.reason ?: if (finalState == JobState.FAILED && job.kind == JobKind.CHECK && !result.auditPassed) {
-                "显式公理审计未通过"
+            var appliedReason = result.reason ?: if (finalState == JobState.FAILED && job.kind == JobKind.CHECK && result.auditedDeclarations <= 0) {
+                "显式公理审计未通过或未检测到有效项目声明"
             } else null
             var changedProject: ProjectId? = null
             if (job.kind.isTypecheck()) {
@@ -427,10 +427,9 @@ class JobService(
             snapshotService.notifyJobsChanged()
             return
         }
-        if (stateUpper != "PASSED" || result.exitCode != 0 || !result.auditPassed || result.auditedDeclarations <= 0) {
+        if (stateUpper != "PASSED" || result.exitCode != 0 || result.auditedDeclarations <= 0) {
             val reason = result.reason ?: when {
-                !result.auditPassed -> "显式公理审计未通过"
-                result.auditedDeclarations <= 0 -> "公理审计未检测到任何有效项目声明"
+                result.exitCode == 0 && result.auditedDeclarations <= 0 -> "显式公理审计未通过或未检测到有效项目声明"
                 else -> "正式验收构建失败 (exitCode=${result.exitCode})"
             }
             failAcceptance(job, result.exitCode, reason, excerpt, result)
@@ -511,6 +510,8 @@ class JobService(
                 expectedLeanRevisionSeq = lockedProject.headLeanRevisionSeq,
                 overlayChanges = overlay,
                 card = card,
+                lockedProject = lockedProject,
+                currentFiles = headFiles,
             )
 
             val now = Clock.System.now()

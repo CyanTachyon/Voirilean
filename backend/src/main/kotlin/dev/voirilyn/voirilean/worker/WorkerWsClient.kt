@@ -13,10 +13,8 @@ import io.ktor.websocket.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.datetime.Clock
 
 class WorkerWsClient(
-    private val cgroupGuard: CgroupGuard,
     private val systemSampler: SystemSampler,
     private val toolchainManager: ToolchainManager,
     private val engine: WorkerEngine,
@@ -81,7 +79,6 @@ class WorkerWsClient(
             request = {
                 header("X-User-UUID", workerConfig.userUuid)
                 header("X-Node-Name", workerConfig.nodeName)
-                header("X-Worker-Protocol", "1")
             }
         ) {
             currentSession = this
@@ -90,7 +87,6 @@ class WorkerWsClient(
 
             sendControlFrame(
                 WorkerFrame.WorkerHello(
-                    ts = Clock.System.now(),
                     protocolVersion = 1,
                     nodeName = workerConfig.nodeName,
                     hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost"),
@@ -98,7 +94,6 @@ class WorkerWsClient(
                     preparingEnvs = env.preparingEnvs,
                     failedEnvs = env.failedEnvs,
                     envVersions = env.envVersions,
-                    sandboxed = cgroupGuard.isSandboxedAvailable(),
                     hardware = WorkerFrame.HardwareProfile(
                         cpuCores = hw.cpuCores,
                         memoryTotalBytes = hw.memoryTotalBytes,

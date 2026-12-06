@@ -138,6 +138,10 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             .associate { row -> row[table.projectId] to row[cnt].toInt() }
     }
 
+    suspend fun countActiveByProject(projectId: ProjectId): Int = query {
+        selectAll().where { (table.projectId eq projectId) and (table.state inList activeStates) }.count().toInt()
+    }
+
     suspend fun listActiveWithDetails(): List<ActiveClaimRow> = query {
         SessionTable
             .join(Cards.CardTable, JoinType.INNER, SessionTable.cardId, Cards.CardTable.id)

@@ -3,7 +3,6 @@ package dev.voirilyn.voirilean.worker
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import kotlinx.coroutines.*
-import kotlinx.datetime.Clock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -60,7 +59,6 @@ class WorkerEngine(
     fun buildHeartbeat(metrics: WorkerFrame.TelemetryMetrics = systemSampler.sampleMetrics()): WorkerFrame.WorkerHeartbeat {
         val env = toolchainManager.runtimeSnapshot()
         return WorkerFrame.WorkerHeartbeat(
-            ts = Clock.System.now(),
             metrics = metrics,
             busySlots = busySlots.toList().sorted(),
             runningJobIds = activeJobs.keys.toList(),
@@ -97,8 +95,8 @@ class WorkerEngine(
                 }
             }
             is WorkerFrame.CentralPrepareRuntime -> {
-                logger.info("Received CentralPrepareRuntime for env=${frame.spec.runtimeEnvHash.take(12)} (${frame.spec.leanToolchain})")
-                triggerPrepareRuntime(scope, transport, frame.spec)
+                logger.info("Received CentralPrepareRuntime for env=${frame.spec.runtimeEnvHash.take(12)} (${frame.spec.leanToolchain}, force=${frame.force})")
+                triggerPrepareRuntime(scope, transport, frame.spec, force = frame.force)
             }
             is WorkerFrame.CentralConfigUpdate -> {
                 val prevEnabled = enabled
@@ -111,22 +109,21 @@ class WorkerEngine(
                 if (activeJobs.containsKey(frame.jobId)) {
                     cancelledJobs.add(frame.jobId)
                 } else {
-                    transport.send(WorkerFrame.WorkerCancelAck(Clock.System.now(), frame.jobId))
+                    transport.send(WorkerFrame.WorkerCancelAck(frame.jobId))
                 }
             }
             else -> Unit
         }
     }
 
-    fun triggerPrepareRuntime(scope: CoroutineScope, transport: WorkerTransport, spec: RuntimeSourceSpec) {
+    fun triggerPrepareRuntime(scope: CoroutineScope, transport: WorkerTransport, spec: RuntimeSourceSpec, force: Boolean = false) {
         if (toolchainManager.isReady(spec.runtimeEnvHash) || spec.runtimeEnvHash in toolchainManager.listPreparingEnvs()) {
             return
         }
         scope.launch(Dispatchers.IO) {
-            val res = toolchainManager.prepareRuntime(spec) { stage, message ->
+            val res = toolchainManager.prepareRuntime(spec, force = force) { stage, message ->
                 transport.send(
                     WorkerFrame.WorkerRuntimeProgress(
-                        ts = Clock.System.now(),
                         runtimeEnvHash = spec.runtimeEnvHash,
                         leanToolchain = spec.leanToolchain,
                         stage = stage,
@@ -135,11 +132,10 @@ class WorkerEngine(
                 )
             }
             if (res.isSuccess) {
-                transport.send(WorkerFrame.WorkerRuntimeReady(Clock.System.now(), spec.runtimeEnvHash, spec.leanToolchain))
+                transport.send(WorkerFrame.WorkerRuntimeReady(spec.runtimeEnvHash, spec.leanToolchain))
             } else {
                 transport.send(
                     WorkerFrame.WorkerRuntimeFailed(
-                        ts = Clock.System.now(),
                         runtimeEnvHash = spec.runtimeEnvHash,
                         leanToolchain = spec.leanToolchain,
                         reason = res.exceptionOrNull()?.message ?: "Provision failed",
@@ -150,7 +146,7 @@ class WorkerEngine(
     }
 
     private suspend fun sendReject(transport: WorkerTransport, jobId: String, reason: String) {
-        transport.send(WorkerFrame.WorkerJobRejected(Clock.System.now(), jobId, reason))
+        transport.send(WorkerFrame.WorkerJobRejected(jobId, reason))
     }
 
     private suspend fun handleJobAssign(
@@ -185,7 +181,6 @@ class WorkerEngine(
         val missing = assign.manifest.values.map { it.sha256 }.distinct().filterNot { blobCache.hasBlob(it) }
 
         val acceptedFrame = WorkerFrame.WorkerJobAccepted(
-            ts = Clock.System.now(),
             jobId = assign.jobId,
             slotIndex = slot,
         )
@@ -195,7 +190,6 @@ class WorkerEngine(
                 if (missing.isNotEmpty()) {
                     transport.send(
                         WorkerFrame.WorkerJobProgress(
-                            ts = Clock.System.now(),
                             jobId = assign.jobId,
                             phase = JobPhase.SYNCING,
                             logChunk = "[Voirilean] Fetching ${missing.size} missing blob(s) over HTTP...\n",
@@ -214,19 +208,17 @@ class WorkerEngine(
                     budget = budget,
                     cgroupGuard = cgroupGuard,
                     onPhaseAndLog = { phase, chunk ->
-                        transport.send(WorkerFrame.WorkerJobProgress(Clock.System.now(), assign.jobId, phase, chunk))
+                        transport.send(WorkerFrame.WorkerJobProgress(assign.jobId, phase, chunk))
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                 )
                 if (outcome.state != "CANCELLED") {
                     val resultFrame = WorkerFrame.WorkerJobResult(
-                        ts = Clock.System.now(),
                         jobId = assign.jobId,
                         attempt = assign.attempt,
                         state = outcome.state,
                         exitCode = outcome.exitCode,
                         runtimeEnvHash = assign.runtimeEnvHash,
-                        auditPassed = outcome.auditPassed,
                         auditedDeclarations = outcome.auditedDeclarations,
                         buildSeedUsed = outcome.buildSeedUsed,
                         retryable = outcome.retryable,
@@ -243,13 +235,11 @@ class WorkerEngine(
             } catch (t: Throwable) {
                 logger.warning("Worker job ${assign.jobId} execution error: ${t.message}", t)
                 val errFrame = WorkerFrame.WorkerJobResult(
-                    ts = Clock.System.now(),
                     jobId = assign.jobId,
                     attempt = assign.attempt,
                     state = "RESOURCE_FAILED",
                     exitCode = 125,
                     runtimeEnvHash = assign.runtimeEnvHash,
-                    auditPassed = false,
                     auditedDeclarations = 0,
                     buildSeedUsed = false,
                     retryable = true,
@@ -265,7 +255,7 @@ class WorkerEngine(
                 if (wasCancelled) {
                     runCatching {
                         withContext(NonCancellable) {
-                            transport.send(WorkerFrame.WorkerCancelAck(Clock.System.now(), assign.jobId))
+                            transport.send(WorkerFrame.WorkerCancelAck(assign.jobId))
                         }
                     }
                 }

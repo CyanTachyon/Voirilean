@@ -4,9 +4,8 @@ import org.koin.mp.KoinPlatformTools
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.io.PrintStream
-import java.util.*
+import java.util.UUID
 
-@Suppress("unused")
 fun String?.toUUIDOrNull(): UUID? = runCatching { this?.let(UUID::fromString) }.getOrNull()
 
 inline fun <reified T : Enum<T>> String?.toEnumOrNull(): T? =
@@ -25,7 +24,9 @@ open class LineOutputStream(private val line: (String) -> Unit) : OutputStream()
             }
             runCatching { line(str) }
         } else {
-            arrayOutputStream.write(b)
+            synchronized(arrayOutputStream) {
+                arrayOutputStream.write(b)
+            }
         }
     }
 }

@@ -4,7 +4,6 @@ import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
-import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.WorkspaceManager
@@ -21,7 +20,6 @@ class SessionLifecycleService(
     private val sessions: Sessions,
     private val jobs: Jobs,
     private val workspaceManager: WorkspaceManager,
-    private val workerRegistry: WorkerRegistry,
     private val cardSplitService: CardSplitService,
     private val jobService: JobService,
     private val snapshotService: PanelSnapshotService,
@@ -186,10 +184,11 @@ class SessionLifecycleService(
     }
 
     suspend fun getSessionStatus(user: AuthUser, sessionId: SessionId, limit: Int): SessionStatusView {
-        // Fetch jobs BEFORE reading session so any terminal job transition committed atomically
-        // with a session state update (e.g. REVIEW -> ACTIVE/COMPLETED) is reflected in sess.
+        // Authorize ownership first, then fetch jobs, then refresh active session state so any
+        // concurrent terminal job transition (e.g. REVIEW -> ACTIVE/COMPLETED) is consistent with jobViews.
+        val initialSess = requireOwnedSession(sessionId, user, requireActive = false)
         val jobViews = jobService.listViewsForSession(sessionId, limit)
-        val sess = requireOwnedSession(sessionId, user, requireActive = false)
+        val sess = if (initialSess.state.isActive()) sessions.findById(sessionId) ?: initialSess else initialSess
         val effectiveExpiresAt = if (sess.state.isActive()) {
             touchSession(sessionId).second
         } else sess.expiresAt
@@ -331,9 +330,7 @@ class SessionLifecycleService(
             projects.bumpStateVersion(project.id)
         }
 
-        for (eff in cancelEffects) {
-            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
-        }
+        cardSplitService.dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(session.projectId)
         snapshotService.notifyJobsChanged()
 

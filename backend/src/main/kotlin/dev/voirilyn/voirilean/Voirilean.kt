@@ -119,7 +119,6 @@ private fun parseCommandLineArgs(args: Array<String>): CliOptions {
         "worker" -> ServerMode.WORKER
         else -> throw IllegalArgumentException("Unknown server mode '$rawMode', expected 'center' or 'worker'.\n$CLI_USAGE")
     }
-    val extraArgs = positionalArgs.drop(1)
 
     val explicitConfig = argsMap["-config"]?.let { File(it) }
     workDir = (argsMap["-workDir"] ?: argsMap["-work-dir"])?.let { File(it) }

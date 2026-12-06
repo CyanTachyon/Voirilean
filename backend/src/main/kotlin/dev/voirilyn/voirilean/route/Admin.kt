@@ -3,8 +3,6 @@ package dev.voirilyn.voirilean.route
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
-import dev.voirilyn.voirilean.dataClass.UserId.Companion.toUserIdOrNull
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
@@ -45,7 +43,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
         post("/projects") {
             val req = call.receive<CreateProjectRequest>()
-            finishCall(HttpStatus.Created, projectService.createProject(call.loginUser, req))
+            finishCall(HttpStatus.Created, projectService.createProject(req))
         }
 
         route("/projects/{id}") {
@@ -54,12 +52,12 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             patch("/config") {
                 val req = call.receive<UpdateProjectConfigRequest>()
-                finishCall(HttpStatus.OK, projectService.updateProjectConfig(call.loginUser, projectIdParam(), req))
+                finishCall(HttpStatus.OK, projectService.updateProjectConfig(projectIdParam(), req))
             }
 
             put("/overview") {
                 val req = call.receive<UpdateProjectOverviewRequest>()
-                val rev = projectService.updateProjectOverview(call.loginUser, projectIdParam(), req.content)
+                val rev = projectService.updateProjectOverview(projectIdParam(), req.content)
                 finishCall(HttpStatus.OK, RevisionCommitResponse(revisionSeq = rev.seq))
             }
 
@@ -71,7 +69,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             post("/docs") {
                 val req = call.receive<ProjectDocUploadRequest>()
-                val (docPath, rev) = projectDocsService.uploadTextDoc(projectIdParam(), req.path, req.content, call.loginUser.id)
+                val (docPath, rev) = projectDocsService.uploadTextDoc(projectIdParam(), req.path, req.content)
                 finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
             }
 
@@ -81,7 +79,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     projectId = projectIdParam(),
                     defaultDir = call.request.queryParameters["dir"],
                     multipart = multipart,
-                    actorId = call.loginUser.id,
                 )
                 finishCall(
                     HttpStatus.Created,
@@ -91,14 +88,14 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             post("/docs/rename") {
                 val req = call.receive<ProjectDocRenameRequest>()
-                val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(projectIdParam(), req.fromPath, req.toPath, call.loginUser.id)
+                val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(projectIdParam(), req.fromPath, req.toPath)
                 finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
             }
 
             delete("/docs") {
                 val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
                 val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
-                val (deletedCount, rev) = projectDocsService.deleteDocs(projectIdParam(), rawPath, recursive, call.loginUser.id)
+                val (deletedCount, rev) = projectDocsService.deleteDocs(projectIdParam(), rawPath, recursive)
                 finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
             }
         }

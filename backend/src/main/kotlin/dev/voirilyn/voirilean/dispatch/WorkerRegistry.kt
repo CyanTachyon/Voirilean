@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 interface CentralToWorkerTransport {
     suspend fun send(frame: WorkerFrame): Boolean
@@ -70,6 +71,11 @@ class WorkerRegistry {
     }
 
     private val byId = ConcurrentHashMap<WorkerNodeId, LiveWorker>()
+    private val cancelListeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+    fun registerCancelListener(listener: (String) -> Unit) {
+        cancelListeners.add(listener)
+    }
 
     private fun wsTransport(session: WebSocketSession): CentralToWorkerTransport = object : CentralToWorkerTransport {
         private val sendMutex = Mutex()
@@ -167,11 +173,12 @@ class WorkerRegistry {
         }
     }
 
-    fun unregister(nodeId: WorkerNodeId, live: LiveWorker? = null) {
+    fun unregister(nodeId: WorkerNodeId, live: LiveWorker? = null): Boolean {
         val removed = if (live != null) byId.remove(nodeId, live) else byId.remove(nodeId) != null
         if (removed) {
             logger.info("Worker disconnected: ${live?.record?.nodeName ?: nodeId.value} ($nodeId)")
         }
+        return removed
     }
 
     suspend fun disconnectByOwner(ownerUserId: UserId, reason: String): List<WorkerNodeId> {
@@ -282,7 +289,6 @@ class WorkerRegistry {
         sendFrame(
             record.id,
             WorkerFrame.CentralConfigUpdate(
-                ts = Clock.System.now(),
                 enabled = record.enabled,
                 configuredSlots = record.configuredSlots,
                 allowDiagnostic = record.allowDiagnostic,
@@ -296,7 +302,11 @@ class WorkerRegistry {
         return live.transport.send(frame)
     }
 
-    suspend fun sendCancel(nodeId: WorkerNodeId, jobId: String, reason: String) {
-        sendFrame(nodeId, WorkerFrame.CentralJobCancel(Clock.System.now(), jobId, reason))
+    suspend fun cancelJob(nodeId: WorkerNodeId, jobId: String) {
+        markJobFinished(nodeId, jobId)
+        for (listener in cancelListeners) {
+            runCatching { listener(jobId) }
+        }
+        sendFrame(nodeId, WorkerFrame.CentralJobCancel(jobId))
     }
 }

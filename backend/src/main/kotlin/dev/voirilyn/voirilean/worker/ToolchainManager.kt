@@ -88,6 +88,7 @@ class ToolchainManager {
     fun listPreparingEnvs(): List<String> = preparing.toList().sorted()
     fun listFailedEnvs(): Map<String, String> = failedReasons.toMap()
     fun envVersions(): Map<String, String> = versionsByEnv.toMap()
+    fun envVersion(envHash: String): String? = versionsByEnv[envHash] ?: readyMarkers[envHash]?.leanToolchain
     fun runtimeSnapshot(): RuntimeEnvSnapshot =
         RuntimeEnvSnapshot(listReadyEnvs(), listPreparingEnvs(), listFailedEnvs(), envVersions())
 
@@ -172,6 +173,7 @@ class ToolchainManager {
 
     suspend fun prepareRuntime(
         spec: RuntimeSourceSpec,
+        force: Boolean = false,
         onProgress: suspend (stage: String, message: String) -> Unit,
     ): Result<ReadyMarker> {
         val envHash = spec.runtimeEnvHash
@@ -185,7 +187,7 @@ class ToolchainManager {
                 // 1. Ensure toolchain binaries exist (offline or auto-download)
                 onProgress("toolchain", "Checking toolchain ${spec.leanToolchain}")
                 val tcMutex = toolchainMutexes.computeIfAbsent(sanitizedVersion(spec.leanToolchain)) { Mutex() }
-                val execs = tcMutex.withLock { ensureToolchainBinaries(spec, onProgress) }
+                val execs = tcMutex.withLock { ensureToolchainBinaries(spec, force, onProgress) }
 
                 // 2. Verify executable versions
                 probeExecutable(execs.leanExe, "--version")
@@ -260,6 +262,7 @@ class ToolchainManager {
 
     private suspend fun ensureToolchainBinaries(
         spec: RuntimeSourceSpec,
+        force: Boolean,
         onProgress: suspend (stage: String, message: String) -> Unit,
     ): ResolvedExecutables {
         offlineSpecFor(spec.leanToolchain)?.let { local ->
@@ -278,7 +281,7 @@ class ToolchainManager {
             return ResolvedExecutables(existingLake.absolutePath, existingLean.absolutePath, targetDir.absolutePath)
         }
 
-        if (!runtimeConfig.autoProvision) {
+        if (!force && !runtimeConfig.autoProvision) {
             error("autoProvision=false and no offlineLocalToolchains entry matched '${spec.leanToolchain}'")
         }
 

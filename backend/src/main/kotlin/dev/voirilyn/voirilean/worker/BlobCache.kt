@@ -13,8 +13,6 @@ class BlobCache(
     private val cas = ContentAddressedStore { blobsDir }
     private val pruneLock = Any()
 
-    fun blobFile(sha256: String): File = cas.blobFile(sha256)
-
     fun hasBlob(sha256: String): Boolean {
         if (fallbackReader != null) return true
         val f = cas.openFileOrNull(sha256)

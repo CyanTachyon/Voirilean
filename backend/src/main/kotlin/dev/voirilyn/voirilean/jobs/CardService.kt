@@ -35,14 +35,16 @@ class CardService(
         }
     }
 
-    suspend fun resolveCardByIdOrCode(rawId: String, projectIdParam: String?): CardRecord {
-        val card = if (rawId.contains(':')) {
-            cards.findById(CardId(rawId))
+    suspend fun resolveCardWithProject(rawId: String, projectIdParam: String?): Pair<CardRecord, ProjectRecord> {
+        return if (rawId.contains(':')) {
+            val card = cards.findById(CardId(rawId)) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            card to project
         } else {
             val project = projectService.resolveProjectOrFail(projectIdParam)
-            cards.findByProjectAndCode(project.id, rawId)
+            val card = cards.findByProjectAndCode(project.id, rawId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            card to project
         }
-        return card ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
     }
 
     fun evaluateClaimability(
@@ -172,8 +174,7 @@ class CardService(
     }
 
     suspend fun getCardDetail(rawId: String, projectIdParam: String?): CardDetail {
-        val card = resolveCardByIdOrCode(rawId, projectIdParam)
-        val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         return buildCardDetail(project, card)
     }
 
@@ -295,10 +296,10 @@ class CardService(
         projectIdParam: String?,
         req: AdminRollbackDecisionRequest,
     ): AdminCardStateView {
-        val card = resolveCardByIdOrCode(rawId, projectIdParam)
-        val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound)
+        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        val action = req.action.lowercase()
 
-        when (req.action.lowercase()) {
+        when (action) {
             "rollback_to_genesis" -> {
                 if (card.kind != CardKind.TERMINAL) {
                     finishCall(HttpStatus.BadRequest.subStatus("仅 TERMINAL 卡片支持 rollback_to_genesis"))
@@ -332,7 +333,9 @@ class CardService(
             }
             else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
         }
-        snapshotService.notifyChanged(project.id)
+        if (action != "rollback_split") {
+            snapshotService.notifyChanged(project.id)
+        }
         return AdminCardStateView(id = card.id.value, status = (cards.findById(card.id)?.status ?: card.status).name)
     }
 
@@ -344,8 +347,7 @@ class CardService(
         if (!actor.permission.isAdmin() && !actor.canApproveTerminal) {
             finishCall(HttpStatus.Forbidden.subStatus("当前用户未获审批权限 (canApproveTerminal=false)"))
         }
-        val card = resolveCardByIdOrCode(rawId, projectIdParam)
-        val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         val allCards = cards.listByProject(project.id)
         val manifest = sourceStore.currentManifest(project.id)
         val detail = buildCardDetail(project, card, allCards = allCards)
@@ -406,11 +408,10 @@ class CardService(
         if (!actor.permission.isAdmin() && !actor.canApproveTerminal) {
             finishCall(HttpStatus.Forbidden.subStatus("当前用户未获 TERMINAL 审批权限 (canApproveTerminal=false)"))
         }
-        val card = resolveCardByIdOrCode(rawId, projectIdParam)
+        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         if (card.kind != CardKind.TERMINAL) {
             finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
         }
-        val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound)
 
         val cancelEffects = mutableListOf<CancelJobEffect>()
         val jobsAffected = SqlDatabase.tx {
@@ -423,7 +424,7 @@ class CardService(
                 val projectCards = cards.listByProject(lockedProject.id).associateBy { it.code }
                 val depsDone = freshCard.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
                 val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
-                cards.approveTerminal(freshCard.id, nextStatus)
+                cards.updateStatus(freshCard.id, nextStatus)
                 if (!req.reason.isNullOrBlank()) {
                     cardFeedbacks.create(lockedProject.id, freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 }

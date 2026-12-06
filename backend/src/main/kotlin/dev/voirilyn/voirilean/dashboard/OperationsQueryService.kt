@@ -101,14 +101,14 @@ class OperationsQueryService(
 
         val assignedActive = activeRows.filter { it.workerNodeId != null }
         val unassignedActive = activeRows.filter { it.workerNodeId == null }.sortedBy { it.createdAt }
-        val assignedSessionIds = assignedActive.map { it.sessionId }.toSet()
+        val activeJobSessionIds = activeRows.map { it.sessionId }.toSet()
 
         return MonitorWorkloadBundle(
             nodes = w.nodes.values.toList(),
             activeByNode = assignedActive.groupBy { it.workerNodeId!! },
             recentByNode = recentByNode,
             unassignedJobs = unassignedActive,
-            idleClaims = activeClaims.filter { it.sessionId !in assignedSessionIds },
+            idleClaims = activeClaims.filter { it.sessionId !in activeJobSessionIds },
             queuedAcceptanceCount = w.activeJobs.count { it.kind.isFormalAcceptance() && it.state == JobState.QUEUED },
             queuedDiagnosticCount = w.activeJobs.count { !it.kind.isFormalAcceptance() && it.state == JobState.QUEUED },
         )

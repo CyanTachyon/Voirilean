@@ -41,12 +41,6 @@ class CgroupGuard {
         }.getOrDefault(false)
     }
 
-    fun isSandboxedAvailable(): Boolean = when (runtimeConfig.isolationMode) {
-        IsolationMode.SYSTEMD_CGROUP -> systemdAvailable
-        IsolationMode.BUBBLEWRAP -> File(runtimeConfig.bwrapPath).canExecute()
-        IsolationMode.SUBPROCESS -> false
-    }
-
     fun wrapCommand(
         jobId: String,
         budget: SlotBudget,

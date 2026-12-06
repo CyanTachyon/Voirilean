@@ -96,18 +96,20 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                 ?.filter { it.isDirectory && !it.name.startsWith(".") }
                 ?.sortedByDescending { it.lastModified() }
                 ?: return emptyList()
+            var kept = 0
             var used = 0L
             val evicted = mutableListOf<File>()
-            dirs.forEachIndexed { idx, dir ->
+            for (dir in dirs) {
                 val size = runCatching {
                     val metaFile = File(dir, "meta.json")
                     if (metaFile.isFile) dataJson.decodeFromString<SeedMetadata>(metaFile.readText()).bytes else 0L
                 }.getOrDefault(0L)
                 val inUse = (activeRestores[dir.name] ?: 0) > 0
-                if (!inUse && (idx >= maxE || used + size > maxB)) {
+                if (!inUse && (kept >= maxE || used + size > maxB)) {
                     val tomb = File(root, ".evict-${dir.name}-${UUID.randomUUID().toString().take(8)}")
                     if (dir.renameTo(tomb)) evicted.add(tomb)
                 } else {
+                    kept++
                     used += size
                 }
             }

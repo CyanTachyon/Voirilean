@@ -22,7 +22,6 @@ class CentralLocalExecutor(
     private val jobDispatcher: JobDispatcher,
     private val telemetryStore: TelemetryStore,
     private val toolchainManager: ToolchainManager,
-    private val cgroupGuard: CgroupGuard,
     private val systemSampler: SystemSampler,
     private val engine: WorkerEngine,
 ) {

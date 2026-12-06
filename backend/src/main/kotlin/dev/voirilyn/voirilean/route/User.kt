@@ -33,24 +33,23 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
     route("api/user") {
         get("/me") {
             val u = call.loginUser
-            val rec = users.findById(u.id) ?: finishCall(HttpStatus.NotFound)
             val activeSessions = sessions.countActiveByUser(u.id)
             val nodesCount = workerNodes.countByOwner(u.id)
             finishCall(
                 HttpStatus.OK,
                 UserProfile(
-                    id = rec.id,
-                    username = rec.username,
-                    displayName = rec.displayName,
-                    email = rec.email,
-                    permission = rec.permission,
-                    canCreateCard = rec.canCreateCard,
-                    canSplitCard = rec.canSplitCard,
-                    canApproveTerminal = rec.canApproveTerminal,
-                    workUuid = rec.workUuid,
+                    id = u.id,
+                    username = u.username,
+                    displayName = u.displayName,
+                    email = u.email,
+                    permission = u.permission,
+                    canCreateCard = u.canCreateCard,
+                    canSplitCard = u.canSplitCard,
+                    canApproveTerminal = u.canApproveTerminal,
+                    workUuid = u.workUuid,
                     activeSessionsCount = activeSessions,
                     workerNodesCount = nodesCount,
-                    createdAt = rec.createdAt,
+                    createdAt = u.createdAt,
                 )
             )
         }
@@ -88,13 +87,12 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
 
         get("/workspace.zip") {
             val u = call.loginUser
-            val rec = users.findById(u.id) ?: finishCall(HttpStatus.NotFound)
-            val bytes = zipBuilder.buildZip(rec.toAuthUser())
+            val bytes = zipBuilder.buildZip(u)
             call.response.header(
                 HttpHeaders.ContentDisposition,
                 ContentDisposition.Attachment.withParameter(
                     ContentDisposition.Parameters.FileName,
-                    "voirilean-workspace-${rec.username}.zip"
+                    "voirilean-workspace-${u.username}.zip"
                 ).toString()
             )
             call.response.header(HttpHeaders.CacheControl, "no-store")

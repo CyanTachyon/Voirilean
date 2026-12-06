@@ -42,6 +42,14 @@ class JobDispatcher(
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var loopJob: Job? = null
 
+    init {
+        workerRegistry.registerCancelListener { jobId ->
+            pendingAckByJob.remove(jobId)
+            activeJobBlobs.remove(jobId)
+            lastProgressFlushByJob.remove(jobId)
+        }
+    }
+
     fun wake() {
         wakeSignal.trySend(Unit)
     }
@@ -91,9 +99,9 @@ class JobDispatcher(
         for (spec in specs) {
             if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
             if (!force && live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
-            logger.info("Dispatching CentralPrepareRuntime to ${live.record.nodeName} for env=${spec.runtimeEnvHash.take(12)} (${spec.leanToolchain})")
+            logger.info("Dispatching CentralPrepareRuntime to ${live.record.nodeName} for env=${spec.runtimeEnvHash.take(12)} (${spec.leanToolchain}, force=$force)")
             workerRegistry.markRuntimePreparing(nodeId, spec.runtimeEnvHash, spec.leanToolchain)
-            if (!workerRegistry.sendFrame(nodeId, WorkerFrame.CentralPrepareRuntime(Clock.System.now(), spec))) {
+            if (!workerRegistry.sendFrame(nodeId, WorkerFrame.CentralPrepareRuntime(spec, force = force))) {
                 live.preparingEnvs.remove(spec.runtimeEnvHash)
             }
         }
@@ -105,7 +113,7 @@ class JobDispatcher(
             if (!live.enabled) continue
             if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
             workerRegistry.markRuntimePreparing(live.record.id, spec.runtimeEnvHash, spec.leanToolchain)
-            if (!workerRegistry.sendFrame(live.record.id, WorkerFrame.CentralPrepareRuntime(Clock.System.now(), spec))) {
+            if (!workerRegistry.sendFrame(live.record.id, WorkerFrame.CentralPrepareRuntime(spec, force = false))) {
                 live.preparingEnvs.remove(spec.runtimeEnvHash)
             }
         }
@@ -167,6 +175,7 @@ class JobDispatcher(
                 jobs.requeue(job.id, reason)
             } else {
                 val (_, projectChanged) = SqlDatabase.tx {
+                    projects.lockForUpdate(job.projectId)
                     jobService.terminateActiveJobInTx(
                         job = job,
                         terminalState = JobState.RESOURCE_FAILED,
@@ -180,14 +189,6 @@ class JobDispatcher(
             }
         }
         if (changed) snapshotService.notifyJobsChanged()
-    }
-
-    suspend fun cancelJobDispatch(nodeId: WorkerNodeId, jobId: String, reason: String) {
-        pendingAckByJob.remove(jobId)
-        activeJobBlobs.remove(jobId)
-        lastProgressFlushByJob.remove(jobId)
-        workerRegistry.markJobFinished(nodeId, jobId)
-        workerRegistry.sendCancel(nodeId, jobId, reason)
     }
 
     fun start(scope: CoroutineScope) {
@@ -262,7 +263,6 @@ class JobDispatcher(
             val sent = workerRegistry.sendFrame(
                 worker.record.id,
                 WorkerFrame.CentralJobAssign(
-                    ts = Clock.System.now(),
                     jobId = job.id.value,
                     attempt = job.attempt,
                     kind = job.kind,
@@ -270,7 +270,6 @@ class JobDispatcher(
                     targetPaths = job.targetPaths,
                     allowSorryPaths = allowSorry,
                     runtimeEnvHash = project.runtimeEnvHash,
-                    leanToolchain = project.leanToolchain,
                     forbiddenTokens = jobConfig.forbiddenTokens,
                     maxSeconds = maxSec,
                     manifest = job.manifestFiles,
@@ -327,7 +326,7 @@ class JobDispatcher(
             if (now - pending.dispatchedAt > ackTimeout && pendingAckByJob.remove(jid, pending)) {
                 activeJobBlobs.remove(jid)
                 workerRegistry.markJobFinished(pending.nodeId, jid)
-                val job = jobs.findById(JobId(jid))
+                val job = jobs.findSummaryById(JobId(jid))
                 if (job != null && job.state == JobState.DISPATCHING) {
                     jobs.requeue(job.id, "Dispatch acknowledgment timeout")
                     snapshotService.notifyJobsChanged()
@@ -352,9 +351,7 @@ class JobDispatcher(
                 val marked = jobs.markRunning(JobId(frame.jobId), node.id, frame.slotIndex)
                 if (!marked) {
                     logger.warning("Job ${frame.jobId} is no longer dispatching on accept from ${node.nodeName}; cancelling")
-                    activeJobBlobs.remove(frame.jobId)
-                    workerRegistry.markJobFinished(node.id, frame.jobId)
-                    workerRegistry.sendCancel(node.id, frame.jobId, "Job no longer dispatching")
+                    workerRegistry.cancelJob(node.id, frame.jobId)
                     return
                 }
                 workerRegistry.markJobAccepted(node.id, frame.jobId, frame.slotIndex)
@@ -396,7 +393,6 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerJobResult -> {
-                lastProgressFlushByJob.remove(frame.jobId)
                 val job = jobs.findSummaryById(JobId(frame.jobId))
                 if (pendingAckByJob[frame.jobId]?.nodeId == node.id) pendingAckByJob.remove(frame.jobId)
                 if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
@@ -406,6 +402,7 @@ class JobDispatcher(
                     wake()
                     return
                 }
+                lastProgressFlushByJob.remove(frame.jobId)
                 jobService.handleWorkerResult(job.id, node, frame)
                 wake()
             }

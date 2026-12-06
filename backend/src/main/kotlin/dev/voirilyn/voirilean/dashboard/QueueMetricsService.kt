@@ -69,12 +69,15 @@ class QueueMetricsService(
             so.forEach { extraUserIds += it.userId }
         }
         val w = operationsQueryService.loadActiveWorkload(includeRecent = false, extraUserIds = extraUserIds)
+        val metricsByWindow = jobs.queryWindowMetricsAll(windowHours)
+        val throughputByWindow = jobs.queryNodeThroughputAll(windowHours)
+        val emptyRow = JobWindowStatsRow(0, 0, 0, null, null, 0, null, null, null, null, null)
 
         val windows = windowHours.associate { h ->
-            val (fRow, oRow) = jobs.queryWindowMetricsPair(h)
+            val (fRow, oRow) = metricsByWindow[h] ?: (emptyRow to emptyRow)
             val fStats = toWindowSummary(fRow)
             val oStats = toWindowSummary(oRow)
-            val nodeStats = jobs.queryNodeThroughput(h).map { r ->
+            val nodeStats = throughputByWindow[h].orEmpty().map { r ->
                 NodeThroughputStats(
                     nodeId = r.workerNodeId?.value,
                     nodeName = r.workerNodeId?.let { w.nodes[it]?.nodeName } ?: "未记录节点",

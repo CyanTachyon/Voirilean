@@ -18,7 +18,7 @@ import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.serialization.encodeToString
 
-data class CancelJobEffect(val workerId: WorkerNodeId, val jobId: String, val reason: String)
+data class CancelJobEffect(val workerId: WorkerNodeId, val jobId: String)
 
 data class ThresholdRollbackOutcome(
     val rollbackTriggered: Boolean = false,
@@ -171,7 +171,6 @@ class CardSplitService(
         )
 
         return SplitCardResponse(
-            splitId = null,
             parentCardId = parentCard.id,
             status = "PENDING_TYPECHECK",
             typecheckJobId = jobId,
@@ -315,6 +314,8 @@ class CardSplitService(
                         projectId = project.id,
                         updatedTextFiles = emptyMap(),
                         copiedEntries = specEntries,
+                        lockedProject = project,
+                        currentFiles = mainlineFiles,
                     )
                 }
 
@@ -388,6 +389,8 @@ class CardSplitService(
                         projectId = project.id,
                         updatedTextFiles = emptyMap(),
                         copiedEntries = specEntries,
+                        lockedProject = project,
+                        currentFiles = mainlineFiles,
                     )
                 }
 
@@ -439,7 +442,7 @@ class CardSplitService(
     ): Int {
         var count = 0
         for (j in jobs.listActiveBySession(sessionId)) {
-            j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value, reason)) }
+            j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value)) }
             jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed, logExcerpt = j.logExcerpt)
             count++
         }
@@ -496,7 +499,7 @@ class CardSplitService(
 
     suspend fun dispatchCancelEffects(cancelEffects: List<CancelJobEffect>) {
         for (eff in cancelEffects) {
-            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
+            runCatching { workerRegistry.cancelJob(eff.workerId, eff.jobId) }
         }
     }
 
@@ -508,7 +511,9 @@ class CardSplitService(
         val cancelEffects = mutableListOf<CancelJobEffect>()
         SqlDatabase.tx {
             val locked = projects.lockForUpdate(project.id) ?: return@tx
-            rollbackTerminalInTx(locked, terminalCard, reason, cancelEffects)
+            val freshTerminal = cards.findById(terminalCard.id) ?: return@tx
+            if (freshTerminal.status.isVoided()) return@tx
+            rollbackTerminalInTx(locked, freshTerminal, reason, cancelEffects)
         }
         dispatchCancelEffects(cancelEffects)
         snapshotService.notifyJobsChanged()
@@ -532,9 +537,7 @@ class CardSplitService(
             projects.bumpStateVersion(projectId)
             reverted
         }
-        for (eff in cancelEffects) {
-            runCatching { workerRegistry.sendCancel(eff.workerId, eff.jobId, eff.reason) }
-        }
+        dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(projectId)
         snapshotService.notifyJobsChanged()
         return res
@@ -552,7 +555,7 @@ class CardSplitService(
             executeRollbackInTx(project, sp, null, "TERMINAL rolled back: $reason", cancelEffects, allowActiveParent = true)
         }
         sessions.findActiveByCard(terminalCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
-        cards.markRolledBack(terminalCard.id)
+        cards.updateStatus(terminalCard.id, CardStatus.ROLLED_BACK, clearCompletion = true)
         cardFeedbacks.markResolvedForCard(terminalCard.id)
         projects.updateProject(project.id, status = ProjectStatus.ACTIVE)
         cards.updateStatus(project.genesisCardId, CardStatus.READY, clearCompletion = true)
@@ -633,7 +636,7 @@ class CardSplitService(
                 sessions.findActiveByCard(c.id)?.let {
                     cancelAndCloseSessionInTx(it, "Split rolled back: $reason", cancelEffects)
                 }
-                cards.markRolledBack(c.id)
+                cards.updateStatus(c.id, CardStatus.ROLLED_BACK, clearCompletion = true)
                 revertedCodes.add(c.code)
                 for (fb in cardFeedbacks.listUnresolvedInvalidForCard(c.id)) {
                     evidenceSummary.append("- [${c.code}] ${fb.message.take(240)}\n")

@@ -96,7 +96,7 @@ object ProcessRunner {
                 }
             }
         } finally {
-            if (!killed && (proc.isAlive || (systemdUnit != null && (cancelled || timedOut)))) {
+            if (!killed && proc.isAlive) {
                 killProcessTree(proc, systemdUnit)
             }
         }

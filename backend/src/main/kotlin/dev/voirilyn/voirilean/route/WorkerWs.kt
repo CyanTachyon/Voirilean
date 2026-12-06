@@ -20,7 +20,6 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import io.ktor.websocket.*
-import kotlinx.datetime.Clock
 
 private val nodeNameRegex = Regex("^[A-Za-z0-9_.-]{1,64}$")
 
@@ -99,12 +98,12 @@ fun Route.workerWsRoutes() {
         for (rj in hello.runningJobs) {
             val summary = jobs.findSummaryById(JobId(rj.jobId))
             if (summary == null || summary.state.isTerminal() || summary.workerNodeId != record.id) {
-                workerRegistry.markJobFinished(record.id, rj.jobId)
-                workerRegistry.sendCancel(record.id, rj.jobId, "Job no longer assigned to worker")
+                workerRegistry.cancelJob(record.id, rj.jobId)
             }
         }
 
-        val requiredSpecs = if (runtimeConfig.autoProvision && live.enabled) {
+        val diskOk = hello.hardware.diskTotalBytes <= 0L || hello.hardware.diskTotalBytes >= runtimeConfig.minFreeDiskBytesForProvision
+        val requiredSpecs = if (runtimeConfig.autoProvision && live.enabled && diskOk) {
             jobDispatcher.collectActiveRuntimeSpecs().filter { spec ->
                 spec.runtimeEnvHash !in live.readyEnvs &&
                     spec.runtimeEnvHash !in live.preparingEnvs &&
@@ -115,10 +114,9 @@ fun Route.workerWsRoutes() {
         } else {
             emptyList()
         }
-        workerRegistry.sendFrame(
+        val welcomeSent = workerRegistry.sendFrame(
             record.id,
             WorkerFrame.CentralWelcome(
-                ts = Clock.System.now(),
                 nodeId = record.id.value,
                 requiredEnvs = requiredSpecs,
                 enabled = live.enabled,
@@ -128,6 +126,9 @@ fun Route.workerWsRoutes() {
                 heartbeatIntervalSeconds = 15L,
             )
         )
+        if (!welcomeSent) {
+            for (spec in requiredSpecs) live.preparingEnvs.remove(spec.runtimeEnvHash)
+        }
 
         try {
             for (frame in incoming) {
@@ -155,14 +156,16 @@ fun Route.workerWsRoutes() {
                 }
             }
         } finally {
-            workerRegistry.unregister(record.id, live)
-            runCatching { workerNodes.markDisconnected(record.id, live.lastHeartbeatAt) }
-            snapshotService.notifyWorkersChanged()
-            if (workerRegistry.getLive(record.id) == null) {
-                runCatching {
-                    jobDispatcher.handleWorkerDisconnected(record.id, "Worker WebSocket disconnected")
-                }.onFailure { err ->
-                    logger.warning("Failed recovering jobs after disconnect of ${live.record.nodeName}: ${err.message}", err)
+            val removed = workerRegistry.unregister(record.id, live)
+            if (removed) {
+                runCatching { workerNodes.markDisconnected(record.id, live.lastHeartbeatAt) }
+                snapshotService.notifyWorkersChanged()
+                if (workerRegistry.getLive(record.id) == null) {
+                    runCatching {
+                        jobDispatcher.handleWorkerDisconnected(record.id, "Worker WebSocket disconnected")
+                    }.onFailure { err ->
+                        logger.warning("Failed recovering jobs after disconnect of ${live.record.nodeName}: ${err.message}", err)
+                    }
                 }
             }
         }

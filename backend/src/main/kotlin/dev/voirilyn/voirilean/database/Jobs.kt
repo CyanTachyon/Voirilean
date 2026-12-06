@@ -383,13 +383,15 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         out
     }
 
-    /** Full PostgreSQL SQL aggregation for window wait/run/phase latency percentiles (formal & ordinary in one scan). */
-    suspend fun queryWindowMetricsPair(windowHours: Int): Pair<JobWindowStatsRow, JobWindowStatsRow> = transactionQuery {
+    /** Single-scan PostgreSQL SQL aggregation for all (1h, 24h, 168h) window wait/run/phase latency percentiles. */
+    suspend fun queryWindowMetricsAll(windowHours: List<Int>): Map<Int, Pair<JobWindowStatsRow, JobWindowStatsRow>> = transactionQuery {
+        val maxHours = windowHours.maxOrNull() ?: 168
         val sql = """
-            WITH w AS (
+            WITH base AS (
               SELECT
                 (kind = 'ACCEPTANCE') AS is_formal,
                 state,
+                finished_at,
                 CASE WHEN started_at IS NOT NULL AND started_at >= created_at
                      THEN EXTRACT(EPOCH FROM (started_at - created_at)) ELSE NULL END AS wait_s,
                 CASE
@@ -404,28 +406,32 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
               FROM jobs
               WHERE finished_at IS NOT NULL
                 AND finished_at >= NOW() - (? * INTERVAL '1 hour')
-            )
+            ),
+            win(h) AS (VALUES (1), (24), (168))
             SELECT
-              is_formal,
+              win.h AS h,
+              base.is_formal AS is_formal,
               COUNT(*)::INT AS total,
-              COUNT(*) FILTER (WHERE state = 'PASSED')::INT AS passed,
-              COUNT(wait_s)::INT AS wait_n,
-              AVG(wait_s) AS wait_mean,
-              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY wait_s) AS wait_p90,
-              COUNT(run_s)::INT AS run_n,
-              AVG(run_s) AS run_mean,
-              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY run_s) AS run_p90,
-              AVG(prepare_s) AS prep_mean,
-              AVG(build_s) AS build_mean,
-              AVG(audit_s) AS audit_mean
-            FROM w
-            GROUP BY is_formal
+              COUNT(*) FILTER (WHERE base.state = 'PASSED')::INT AS passed,
+              COUNT(base.wait_s)::INT AS wait_n,
+              AVG(base.wait_s) AS wait_mean,
+              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY base.wait_s) AS wait_p90,
+              COUNT(base.run_s)::INT AS run_n,
+              AVG(base.run_s) AS run_mean,
+              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY base.run_s) AS run_p90,
+              AVG(base.prepare_s) AS prep_mean,
+              AVG(base.build_s) AS build_mean,
+              AVG(base.audit_s) AS audit_mean
+            FROM win
+            JOIN base ON base.finished_at >= NOW() - (win.h * INTERVAL '1 hour')
+            GROUP BY win.h, base.is_formal
         """.trimIndent()
         val empty = JobWindowStatsRow(0, 0, 0, null, null, 0, null, null, null, null, null)
-        var formal = empty
-        var ordinary = empty
-        exec(sql, args = listOf(IntegerColumnType() to windowHours), explicitStatementType = StatementType.SELECT) { rs ->
+        val out = windowHours.associateWith { empty to empty }.toMutableMap()
+        exec(sql, args = listOf(IntegerColumnType() to maxHours), explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
+                val h = rs.getInt("h")
+                if (h !in out) continue
                 fun d(col: String): Double? = rs.getObject(col)?.let { (it as Number).toDouble() }
                 val row = JobWindowStatsRow(
                     total = rs.getInt("total"),
@@ -440,38 +446,50 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                     buildMeanSec = d("build_mean"),
                     auditMeanSec = d("audit_mean"),
                 )
-                if (rs.getBoolean("is_formal")) formal = row else ordinary = row
+                val prev = out[h]!!
+                out[h] = if (rs.getBoolean("is_formal")) row to prev.second else prev.first to row
             }
         }
-        formal to ordinary
+        out
     }
 
-    suspend fun queryNodeThroughput(windowHours: Int): List<NodeJobThroughputRow> = transactionQuery {
+    /** Single-scan PostgreSQL SQL aggregation for node throughput across all (1h, 24h, 168h) windows. */
+    suspend fun queryNodeThroughputAll(windowHours: List<Int>): Map<Int, List<NodeJobThroughputRow>> = transactionQuery {
+        val maxHours = windowHours.maxOrNull() ?: 168
         val sql = """
-            SELECT
-              worker_node_id,
-              COUNT(*)::INT AS total,
-              COUNT(*) FILTER (WHERE state = 'PASSED')::INT AS passed,
-              AVG(COALESCE(duration_ms / 1000.0,
-                CASE WHEN finished_at >= started_at THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE NULL END
-              )) AS avg_s,
-              PERCENTILE_CONT(0.9) WITHIN GROUP (
-                ORDER BY COALESCE(duration_ms / 1000.0,
+            WITH base AS (
+              SELECT
+                worker_node_id,
+                state,
+                finished_at,
+                COALESCE(duration_ms / 1000.0,
                   CASE WHEN finished_at >= started_at THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE NULL END
-                )
-              ) AS p90_s
-            FROM jobs
-            WHERE finished_at IS NOT NULL
-              AND finished_at >= NOW() - (? * INTERVAL '1 hour')
-            GROUP BY worker_node_id
-            ORDER BY total DESC
+                ) AS eff_s
+              FROM jobs
+              WHERE finished_at IS NOT NULL
+                AND finished_at >= NOW() - (? * INTERVAL '1 hour')
+            ),
+            win(h) AS (VALUES (1), (24), (168))
+            SELECT
+              win.h AS h,
+              base.worker_node_id,
+              COUNT(*)::INT AS total,
+              COUNT(*) FILTER (WHERE base.state = 'PASSED')::INT AS passed,
+              AVG(base.eff_s) AS avg_s,
+              PERCENTILE_CONT(0.9) WITHIN GROUP (ORDER BY base.eff_s) AS p90_s
+            FROM win
+            JOIN base ON base.finished_at >= NOW() - (win.h * INTERVAL '1 hour')
+            GROUP BY win.h, base.worker_node_id
+            ORDER BY win.h, total DESC
         """.trimIndent()
-        val list = mutableListOf<NodeJobThroughputRow>()
-        exec(sql, args = listOf(IntegerColumnType() to windowHours), explicitStatementType = StatementType.SELECT) { rs ->
+        val out = windowHours.associateWith { mutableListOf<NodeJobThroughputRow>() }
+        exec(sql, args = listOf(IntegerColumnType() to maxHours), explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
+                val h = rs.getInt("h")
+                val bucket = out[h] ?: continue
                 val wid = rs.getObject("worker_node_id")?.toString()?.let(::WorkerNodeId)
                 fun d(col: String): Double? = rs.getObject(col)?.let { (it as Number).toDouble() }
-                list += NodeJobThroughputRow(
+                bucket += NodeJobThroughputRow(
                     workerNodeId = wid,
                     total = rs.getInt("total"),
                     passed = rs.getInt("passed"),
@@ -480,6 +498,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 )
             }
         }
-        list
+        out
     }
 }

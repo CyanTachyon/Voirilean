@@ -216,10 +216,12 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findByIds(ids: Collection<WorkerNodeId>): Map<WorkerNodeId, WorkerNodeRecord> = query {
+    suspend fun findByIds(ids: Collection<WorkerNodeId>): Map<WorkerNodeId, WorkerNodeRecord> {
         val uniq = ids.distinct()
-        if (uniq.isEmpty()) return@query emptyMap()
-        selectAll().where { table.id inList uniq }.map(::deserialize).associateBy { it.id }
+        if (uniq.isEmpty()) return emptyMap()
+        return query {
+            selectAll().where { table.id inList uniq }.map(::deserialize).associateBy { it.id }
+        }
     }
 
     suspend fun markDisconnected(id: WorkerNodeId, seenAt: kotlinx.datetime.Instant = Clock.System.now()) = query {

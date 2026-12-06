@@ -55,7 +55,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { ProjectService(get(), get(), get(), get(), get(), get(), get()) }
         single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
@@ -65,7 +65,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { ToolchainManager() }
         single { LeanExecutor(get(), get(), get()) }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
-        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
         single { StorageJanitor(get(), get(), get(), get(), get()) }
     })
@@ -80,6 +80,6 @@ fun startWorkerKoin() = startKoin {
         single { ToolchainManager() }
         single { LeanExecutor(get(), get(), get()) }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
-        single { WorkerWsClient(get(), get(), get(), get()) }
+        single { WorkerWsClient(get(), get(), get()) }
     })
 }

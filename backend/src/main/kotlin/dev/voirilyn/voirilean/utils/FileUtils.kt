@@ -63,18 +63,6 @@ object FileUtils {
         return String(out)
     }
 
-    fun fromHex(hex: String): ByteArray {
-        require(hex.length == 64) { "Expected 64 hex chars" }
-        val out = ByteArray(32)
-        for (i in out.indices) {
-            val hi = Character.digit(hex[i * 2], 16)
-            val lo = Character.digit(hex[i * 2 + 1], 16)
-            require(hi >= 0 && lo >= 0) { "Invalid hex digit" }
-            out[i] = ((hi shl 4) or lo).toByte()
-        }
-        return out
-    }
-
     fun atomicWriteBytes(target: File, bytes: ByteArray) {
         val parent = target.parentFile ?: error("Missing parent dir for ${target.path}")
         parent.mkdirs()

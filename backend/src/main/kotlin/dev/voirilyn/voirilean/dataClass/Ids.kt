@@ -15,20 +15,12 @@ value class ProjectId(val value: String) : Comparable<ProjectId> {
 
     override fun compareTo(other: ProjectId): Int = value.compareTo(other.value)
     override fun toString(): String = value
-
-    companion object {
-        fun String.toProjectIdOrNull(): ProjectId? = if (PROJECT_ID_REGEX.matches(this)) ProjectId(this) else null
-    }
 }
 
 @JvmInline
 @Serializable
 value class UserId(val value: Int) {
     override fun toString(): String = value.toString()
-
-    companion object {
-        fun String.toUserIdOrNull(): UserId? = toIntOrNull()?.let(::UserId)
-    }
 }
 
 @JvmInline
@@ -50,48 +42,40 @@ value class CardId(val value: String) : Comparable<CardId> {
 @JvmInline
 @Serializable
 value class SplitId(val value: String) {
-    fun toUuid(): UUID = UUID.fromString(value)
     override fun toString(): String = value
 
     companion object {
         fun random(): SplitId = SplitId(UUID.randomUUID().toString())
-        fun String.toSplitIdOrNull(): SplitId? = runCatching { UUID.fromString(this).toSplitId() }.getOrNull()
     }
 }
 
 @JvmInline
 @Serializable
 value class SessionId(val value: String) {
-    fun toUuid(): UUID = UUID.fromString(value)
     override fun toString(): String = value
 
     companion object {
         fun random(): SessionId = SessionId(UUID.randomUUID().toString())
-        fun String.toSessionIdOrNull(): SessionId? = runCatching { UUID.fromString(this).toSessionId() }.getOrNull()
     }
 }
 
 @JvmInline
 @Serializable
 value class JobId(val value: String) {
-    fun toUuid(): UUID = UUID.fromString(value)
     override fun toString(): String = value
 
     companion object {
         fun random(): JobId = JobId(UUID.randomUUID().toString())
-        fun String.toJobIdOrNull(): JobId? = runCatching { UUID.fromString(this).toJobId() }.getOrNull()
     }
 }
 
 @JvmInline
 @Serializable
 value class WorkerNodeId(val value: String) {
-    fun toUuid(): UUID = UUID.fromString(value)
     override fun toString(): String = value
 
     companion object {
         fun random(): WorkerNodeId = WorkerNodeId(UUID.randomUUID().toString())
-        fun String.toWorkerNodeIdOrNull(): WorkerNodeId? = runCatching { UUID.fromString(this).toWorkerNodeId() }.getOrNull()
     }
 }
 

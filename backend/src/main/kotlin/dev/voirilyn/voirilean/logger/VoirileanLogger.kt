@@ -20,7 +20,10 @@ import me.nullaqua.api.kotlin.reflect.getCallerClasses
 import me.nullaqua.api.kotlin.utils.LoggerUtil
 import me.nullaqua.api.reflect.CallerSensitive
 import java.io.*
-import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.*
 import java.util.logging.*
 import java.util.logging.Formatter
@@ -54,7 +57,9 @@ object VoirileanLogger {
     internal val nativeOut: PrintStream = System.out
     internal val nativeErr: PrintStream = System.err
 
-    val loggerDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
+    val loggerDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
+
+    fun formatLogTime(epochMillis: Long): String = loggerDateFormat.format(Instant.ofEpochMilli(epochMillis))
 
     val out: PrintStream = LoggerPrintStream(Level.INFO)
     val err: PrintStream = LoggerPrintStream(Level.SEVERE)
@@ -148,7 +153,7 @@ object ToConsoleHandler : Handler() {
                 val head = if (loggerConfig.showLoggerName) String.format(
                     "%s[%s]%s[%s]%s[%s]%s",
                     PURPLE.bright(),
-                    VoirileanLogger.loggerDateFormat.format(record.millis),
+                    VoirileanLogger.formatLogTime(record.millis),
                     CYAN.bright(),
                     record.loggerName.parseLoggerName(),
                     ansiStyle,
@@ -157,7 +162,7 @@ object ToConsoleHandler : Handler() {
                 ) else String.format(
                     "%s[%s]%s[%s]%s",
                     PURPLE.bright(),
-                    VoirileanLogger.loggerDateFormat.format(record.millis),
+                    VoirileanLogger.formatLogTime(record.millis),
                     ansiStyle,
                     getLevelName(level),
                     RESET,
@@ -179,7 +184,7 @@ object ToConsoleHandler : Handler() {
 }
 
 object ToFileHandler : Handler() {
-    private val fileDateFormat = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss")
+    private val fileDateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")
     private val logDir get() = File(workDir, "logs")
     private val logFile get() = File(logDir, "latest.log")
     private var cnt = 0
@@ -195,12 +200,12 @@ object ToFileHandler : Handler() {
                 val level = record.level
                 val head = if (loggerConfig.showLoggerName) String.format(
                     "[%s][%s][%s]",
-                    VoirileanLogger.loggerDateFormat.format(record.millis),
+                    VoirileanLogger.formatLogTime(record.millis),
                     record.loggerName.parseLoggerName(),
                     getLevelName(level)
                 ) else String.format(
                     "[%s][%s]",
-                    VoirileanLogger.loggerDateFormat.format(record.millis),
+                    VoirileanLogger.formatLogTime(record.millis),
                     getLevelName(level)
                 )
                 return messages.joinToString("\n") { "$head $it" }
@@ -211,7 +216,8 @@ object ToFileHandler : Handler() {
     private fun new() {
         if (!logDir.exists()) logDir.mkdirs()
         if (logFile.exists()) {
-            val zipFile = File(logDir, "${fileDateFormat.format(System.currentTimeMillis())}.zip")
+            val stamp = fileDateFormat.format(Instant.now().atZone(ZoneId.systemDefault()))
+            val zipFile = File(logDir, "$stamp.zip")
             zipFile(zipFile)
             logFile.delete()
         }
@@ -234,13 +240,16 @@ object ToFileHandler : Handler() {
 
     fun clearOld(duration: Duration = loggerConfig.logFileSaveTime) {
         val files = logDir.listFiles() ?: return
+        val zone = ZoneId.systemDefault()
         files.asSequence()
             .filter { it.name.endsWith(".zip") }
             .mapNotNull { file ->
                 val dateStr = file.name.substringBeforeLast(".zip")
-                runCatching { file to fileDateFormat.parse(dateStr) }.getOrNull()
+                runCatching {
+                    val instant = LocalDateTime.parse(dateStr, fileDateFormat).atZone(zone).toInstant()
+                    file to instant.toKotlinInstant()
+                }.getOrNull()
             }
-            .map { it.first to it.second.toInstant().toKotlinInstant() }
             .map { it.first to (Clock.System.now() - it.second) }
             .filter { it.second > duration }
             .forEach { it.first.delete() }

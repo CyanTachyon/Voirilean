@@ -75,13 +75,20 @@ class WorkspaceManager(
         return merged
     }
 
+    private suspend fun resolveSingleMainlineEntry(projectId: ProjectId, normPath: String): FileEntry? {
+        if (normPath.startsWith(fileConfig.scratchPrefix)) return null
+        return sourceStore.findMainlineFile(projectId, normPath)
+    }
+
     /**
-     * Fast single-path lookup inside a session's live virtual overlay without loading all overlay rows.
+     * Fast single-path lookup inside a session's live virtual overlay without loading all overlay rows
+     * or deserializing the entire project manifest.
      */
     private suspend fun resolveSessionFileEntry(
         session: SessionRecord,
         normPath: String,
-        mainlineFiles: Map<String, FileEntry>? = null,
+        mainEntry: FileEntry? = null,
+        hasMainEntry: Boolean = false,
     ): FileEntry? {
         val overlayRow = sessionFiles.find(session.id, normPath)
         if (overlayRow != null) {
@@ -91,8 +98,23 @@ class WorkspaceManager(
                 FileEntry(sha256 = overlayRow.blobSha256, size = overlayRow.size)
             }
         }
-        return (mainlineFiles ?: sourceStore.currentManifest(session.projectId))[normPath]
+        return if (hasMainEntry) mainEntry else resolveSingleMainlineEntry(session.projectId, normPath)
     }
+
+    private suspend fun commitOverlayFileInTx(
+        sessionId: SessionId,
+        normPath: String,
+        blob: FileEntry,
+        mainEntry: FileEntry?,
+    ): FileEntry = if (mainEntry != null && mainEntry.sha256 == blob.sha256) {
+        sessionFiles.delete(sessionId, normPath)
+        mainEntry
+    } else {
+        sessionFiles.upsert(sessionId, normPath, blob.sha256, blob.size)
+        blob
+    }
+
+    private fun countLines(text: String): Int = text.count { it == '\n' } + 1
 
     /**
      * Returns overlay changes relative to live mainline (excluding `scratch/` and [excludePaths])
@@ -191,8 +213,8 @@ class WorkspaceManager(
             if (!freshSession.state.isEditable()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止修改文件"))
             }
-            val mainEntry = sourceStore.findMainlineFile(freshSession.projectId, norm)
-            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry?.let { mapOf(norm to it) } ?: emptyMap())
+            val mainEntry = resolveSingleMainlineEntry(freshSession.projectId, norm)
+            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry, hasMainEntry = true)
             if (req.expectedSha256 != null) {
                 if (existing == null) {
                     finishCall(HttpStatus.PreconditionConflict.subStatus("文件不存在，与 expectedSha256 不匹配"))
@@ -201,20 +223,14 @@ class WorkspaceManager(
                     finishCall(HttpStatus.PreconditionConflict.subStatus("文件已被修改 (current=${existing.sha256})"))
                 }
             }
-            val entry = if (mainEntry != null && mainEntry.sha256 == preWrittenBlob.sha256) {
-                sessionFiles.delete(freshSession.id, norm)
-                mainEntry
-            } else {
-                sessionFiles.upsert(freshSession.id, norm, preWrittenBlob.sha256, preWrittenBlob.size)
-                preWrittenBlob
-            }
+            val entry = commitOverlayFileInTx(freshSession.id, norm, preWrittenBlob, mainEntry)
             (existing == null) to entry
         }
         return WriteFileResponse(
             path = norm,
             created = created,
             size = finalEntry.size,
-            totalLines = req.content.split('\n').size,
+            totalLines = countLines(req.content),
             sha256 = finalEntry.sha256,
         )
     }
@@ -234,8 +250,8 @@ class WorkspaceManager(
             if (!freshSession.state.isEditable()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止删除文件"))
             }
-            val mainEntry = sourceStore.findMainlineFile(freshSession.projectId, norm)
-            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry?.let { mapOf(norm to it) } ?: emptyMap())
+            val mainEntry = resolveSingleMainlineEntry(freshSession.projectId, norm)
+            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry, hasMainEntry = true)
                 ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
             if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
                 finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
@@ -267,8 +283,8 @@ class WorkspaceManager(
             if (!freshSession.state.isEditable()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止替换文件"))
             }
-            val mainEntry = sourceStore.findMainlineFile(freshSession.projectId, norm)
-            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry?.let { mapOf(norm to it) } ?: emptyMap())
+            val mainEntry = resolveSingleMainlineEntry(freshSession.projectId, norm)
+            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry, hasMainEntry = true)
                 ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
             if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
                 finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
@@ -300,20 +316,14 @@ class WorkspaceManager(
                 finishCall(HttpStatus.PayloadTooLarge.subStatus("替换后文件超过写入大小限制"))
             }
             val blob = sourceStore.putObjectBytes(newBytes)
-            val entry = if (mainEntry != null && mainEntry.sha256 == blob.sha256) {
-                sessionFiles.delete(freshSession.id, norm)
-                mainEntry
-            } else {
-                sessionFiles.upsert(freshSession.id, norm, blob.sha256, blob.size)
-                blob
-            }
+            val entry = commitOverlayFileInTx(freshSession.id, norm, blob, mainEntry)
             Triple(count, updated, entry)
         }
         return ReplaceFileResponse(
             path = norm,
             replacements = count,
             size = finalEntry.size,
-            totalLines = updated.split('\n').size,
+            totalLines = countLines(updated),
             sha256 = finalEntry.sha256,
         )
     }

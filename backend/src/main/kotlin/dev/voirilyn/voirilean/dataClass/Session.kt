@@ -14,8 +14,6 @@ enum class SessionState {
 
     fun isActive(): Boolean = this == ACTIVE || this == REVIEW
     fun isEditable(): Boolean = this == ACTIVE
-    fun isTerminal(): Boolean =
-        this == COMPLETED || this == GIVEN_UP || this == TIMED_OUT || this == ROLLED_BACK
 }
 
 @Serializable

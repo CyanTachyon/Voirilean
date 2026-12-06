@@ -20,7 +20,6 @@ class LeanExecutor(
     data class ExecutionOutcome(
         val state: String,
         val exitCode: Int?,
-        val auditPassed: Boolean,
         val auditedDeclarations: Int,
         val buildSeedUsed: Boolean,
         val retryable: Boolean,
@@ -73,7 +72,6 @@ class LeanExecutor(
                 return ExecutionOutcome(
                     state = "FAILED",
                     exitCode = 1,
-                    auditPassed = false,
                     auditedDeclarations = 0,
                     buildSeedUsed = false,
                     retryable = false,
@@ -95,7 +93,9 @@ class LeanExecutor(
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seeded\n")
 
             // 5. Resolve runtime executables from ToolchainManager
-            val execs = toolchainManager.resolveExecutables(assign.runtimeEnvHash, assign.leanToolchain)
+            val leanToolchain = toolchainManager.envVersion(assign.runtimeEnvHash)
+                ?: error("Unknown leanToolchain for ready env ${assign.runtimeEnvHash.take(12)}")
+            val execs = toolchainManager.resolveExecutables(assign.runtimeEnvHash, leanToolchain)
             val lakeExe = execs.lakeExe
             val leanExe = execs.leanExe
 
@@ -127,7 +127,6 @@ class LeanExecutor(
                         return ExecutionOutcome(
                             state = "FAILED",
                             exitCode = 1,
-                            auditPassed = false,
                             auditedDeclarations = 0,
                             buildSeedUsed = seeded,
                             retryable = false,
@@ -152,7 +151,7 @@ class LeanExecutor(
             for ((phase, rawCmd) in commands) {
                 if (isCancelled()) {
                     return ExecutionOutcome(
-                        "CANCELLED", 143, false, 0, seeded, false,
+                        "CANCELLED", 143, 0, seeded, false,
                         System.currentTimeMillis() - startMs, "Cancelled",
                         prepareMs = prepareMs,
                         buildMs = if (hasBuild) buildAccumMs else null,
@@ -209,7 +208,7 @@ class LeanExecutor(
                 }
                 if (procResult.cancelled) {
                     return ExecutionOutcome(
-                        "CANCELLED", 143, false, 0, seeded, false,
+                        "CANCELLED", 143, 0, seeded, false,
                         System.currentTimeMillis() - startMs, "Cancelled",
                         prepareMs = prepareMs,
                         buildMs = if (hasBuild) buildAccumMs else null,
@@ -218,7 +217,7 @@ class LeanExecutor(
                 }
                 if (procResult.timedOut) {
                     return ExecutionOutcome(
-                        "RESOURCE_FAILED", 124, false, 0, seeded, false,
+                        "RESOURCE_FAILED", 124, 0, seeded, false,
                         System.currentTimeMillis() - startMs, "Job runtime limit exceeded",
                         prepareMs = prepareMs,
                         buildMs = if (hasBuild) buildAccumMs else null,
@@ -246,7 +245,6 @@ class LeanExecutor(
                 return ExecutionOutcome(
                     state = if (isOom) "RESOURCE_FAILED" else "FAILED",
                     exitCode = lastExit,
-                    auditPassed = false,
                     auditedDeclarations = 0,
                     buildSeedUsed = seeded,
                     retryable = isOom,
@@ -258,17 +256,17 @@ class LeanExecutor(
                 )
             }
 
-            var auditPassed = assign.kind == JobKind.LEAN || assign.kind.isTypecheck()
+            var auditOk = assign.kind == JobKind.LEAN || assign.kind.isTypecheck()
             var declCount = 0
             if (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) {
                 val match = auditRegex.find(auditOutput.toString())
                 if (match != null) {
                     declCount = match.groupValues[1].toIntOrNull() ?: 0
-                    auditPassed = declCount > 0
+                    auditOk = declCount > 0
                 }
             }
 
-            val finalPassed = lastExit == 0 && auditPassed
+            val finalPassed = lastExit == 0 && auditOk
             if (finalPassed && !assign.kind.isTypecheck()) {
                 buildSeedCache.saveSeed(
                     workDir = workDir,
@@ -281,7 +279,6 @@ class LeanExecutor(
             return ExecutionOutcome(
                 state = if (finalPassed) "PASSED" else "FAILED",
                 exitCode = lastExit,
-                auditPassed = auditPassed,
                 auditedDeclarations = declCount,
                 buildSeedUsed = seeded,
                 retryable = false,
@@ -299,7 +296,6 @@ class LeanExecutor(
             return ExecutionOutcome(
                 state = "RESOURCE_FAILED",
                 exitCode = 125,
-                auditPassed = false,
                 auditedDeclarations = 0,
                 buildSeedUsed = false,
                 retryable = true,
@@ -315,7 +311,7 @@ class LeanExecutor(
         val leanTexts = linkedMapOf<String, String>()
         for ((relPath, _) in assign.manifest) {
             if (!relPath.endsWith(".lean")) continue
-            if (relPath == "test/Test/AxiomAudit.lean") continue
+            if (relPath in LeanImportsGenerator.GENERATED_PATHS) continue
             val file = File(workDir, relPath)
             if (file.isFile) {
                 leanTexts[relPath] = file.readText()

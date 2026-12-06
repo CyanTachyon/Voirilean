@@ -2,7 +2,6 @@ package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.dataClass.WorkerNodeId.Companion.toWorkerNodeIdOrNull
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
@@ -13,7 +12,6 @@ import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.route.utils.requireAdmin
-import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.server.auth.*
@@ -28,11 +26,10 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
     val telemetryStore = getKoin().get<TelemetryStore>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val users = getKoin().get<Users>()
-    val sourceStore = getKoin().get<SourceStore>()
     val projectService = getKoin().get<ProjectService>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
 
-    suspend fun toView(
+    fun toView(
         rec: WorkerNodeRecord,
         viewer: AuthUser,
         ownerMap: Map<UserId, UserRecord>,
@@ -111,6 +108,9 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.NotOwner)
             }
             val req = runCatching { call.receive<WorkerProvisionRequest>() }.getOrElse { WorkerProvisionRequest() }
+            if (workerRegistry.getLive(id) == null) {
+                finishCall(HttpStatus.Conflict.subStatus("节点当前不在线，无法下发预热指令"))
+            }
             if (req.projectId != null) {
                 val p = projects.findById(req.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 if (p.headRevisionSeq <= 0L) {
@@ -144,6 +144,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             val admin = call.requireAdmin()
             val id = call.parameters["id"]?.toWorkerNodeIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val req = call.receive<UpdateWorkerRolesRequest>()
+            val prevEnabled = workerNodes.findById(id)?.enabled ?: false
             val updated = workerNodes.updateRoles(
                 id = id,
                 allowDiagnostic = req.allowDiagnostic,
@@ -153,6 +154,9 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                 label = req.label,
             ) ?: finishCall(HttpStatus.NotFound)
             workerRegistry.pushConfigUpdate(updated)
+            if (!prevEnabled && updated.enabled && workerRegistry.getLive(id) != null) {
+                jobDispatcher.provisionNode(id, force = false)
+            }
             snapshotService.notifyWorkersChanged()
             val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
             val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"])?.runtimeEnvHash

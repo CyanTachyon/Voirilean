@@ -82,10 +82,8 @@ class ProjectService(
 
     private suspend fun getProjectSummary(projectId: ProjectId): ProjectSummary? {
         val p = projects.findById(projectId) ?: return null
-        val projectCards = cards.listByProject(projectId)
-        val totalCnt = projectCards.count { !it.status.isVoided() }
-        val completedCnt = projectCards.count { it.status.isTerminalComplete() }
-        val activeCnt = sessions.listActiveByProject(projectId).size
+        val (totalCnt, completedCnt) = cards.countSummaryByProject(projectId)[projectId] ?: (0 to 0)
+        val activeCnt = sessions.countActiveByProject(projectId)
         return buildProjectSummary(p, totalCnt, completedCnt, activeCnt, onlineEnabledWorkers())
     }
 
@@ -100,7 +98,7 @@ class ProjectService(
         }
     }
 
-    suspend fun createProject(admin: AuthUser, req: CreateProjectRequest): ProjectSummary {
+    suspend fun createProject(req: CreateProjectRequest): ProjectSummary {
         val pid = req.slug.trim().toProjectIdOrNull()
             ?: finishCall(HttpStatus.BadRequest.subStatus("无效项目 slug (需匹配 ^[a-z0-9][a-z0-9_-]{1,47}$)"))
         if (req.title.isBlank()) finishCall(HttpStatus.BadRequest.subStatus("项目标题不能为空"))
@@ -206,11 +204,14 @@ class ProjectService(
     }
 
     suspend fun updateProjectConfig(
-        admin: AuthUser,
         projectId: ProjectId,
         req: UpdateProjectConfigRequest,
     ): ProjectSummary {
-        val toolchainChanged = SqlDatabase.tx {
+        val trimmedToolchain = req.leanToolchain?.trim()?.takeIf { it.isNotBlank() }
+        val preWrittenToolchain = trimmedToolchain?.let { tc ->
+            tc to sourceStore.putObjectBytes("$tc\n".toByteArray(Charsets.UTF_8))
+        }
+        val broadcastSpec = SqlDatabase.tx {
             val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val nextConfig = locked.config.copy(
                 maxChildrenPerSplit = req.maxChildrenPerSplit ?: locked.config.maxChildrenPerSplit,
@@ -222,16 +223,23 @@ class ProjectService(
                 requireCardNotes = req.requireCardNotes ?: locked.config.requireCardNotes,
             )
             var nextRuntimeEnvHash = locked.runtimeEnvHash
-            val nextToolchain = req.leanToolchain?.trim()?.takeIf { it.isNotBlank() } ?: locked.leanToolchain
-            val changed = nextToolchain != locked.leanToolchain
-            if (changed) {
-                val oldSpec = sourceStore.buildRuntimeSourceSpec(projectId)
-                nextRuntimeEnvHash = sourceStore.computeRuntimeEnvHash(nextToolchain, oldSpec.lakefileToml, oldSpec.lakeManifestJson)
+            val nextToolchain = preWrittenToolchain?.first ?: locked.leanToolchain
+            var newSpec: RuntimeSourceSpec? = null
+            if (preWrittenToolchain != null && nextToolchain != locked.leanToolchain) {
+                val files = sourceStore.currentManifest(projectId)
+                val lf = files["lakefile.toml"]?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
+                    ?: LeanImportsGenerator.defaultLakefileToml(projectId)
+                val lm = files["lake-manifest.json"]?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
+                nextRuntimeEnvHash = sourceStore.computeRuntimeEnvHash(nextToolchain, lf, lm)
                 sourceStore.commitDirectFiles(
                     projectId = projectId,
-                    updatedTextFiles = mapOf("lean-toolchain" to "$nextToolchain\n"),
+                    updatedTextFiles = emptyMap(),
+                    copiedEntries = mapOf("lean-toolchain" to preWrittenToolchain.second),
                     regenerateImports = false,
+                    lockedProject = locked,
+                    currentFiles = files,
                 )
+                newSpec = RuntimeSourceSpec(nextRuntimeEnvHash, nextToolchain, lf, lm)
             }
             projects.updateProject(
                 id = projectId,
@@ -242,11 +250,11 @@ class ProjectService(
                 runtimeEnvHash = nextRuntimeEnvHash,
                 config = nextConfig,
             )
-            changed
+            newSpec
         }
 
-        if (toolchainChanged) {
-            jobDispatcher.broadcastSpec(sourceStore.buildRuntimeSourceSpec(projectId))
+        if (broadcastSpec != null) {
+            jobDispatcher.broadcastSpec(broadcastSpec)
         }
         snapshotService.notifyChanged(projectId)
         return getProjectSummary(projectId)
@@ -254,7 +262,6 @@ class ProjectService(
     }
 
     suspend fun updateProjectOverview(
-        admin: AuthUser,
         projectId: ProjectId,
         content: String,
     ): MainlineCommit {

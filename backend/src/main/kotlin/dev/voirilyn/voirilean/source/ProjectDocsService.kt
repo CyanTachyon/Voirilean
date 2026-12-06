@@ -94,9 +94,7 @@ class ProjectDocsService(
             if (card.status.isVoided()) continue
             val tp = card.targetPath?.trim()?.takeIf { it.isNotBlank() } ?: continue
             val code = card.targetCode ?: continue
-            if (tp !in files) {
-                files[tp] = FileEntry(sha256 = "", size = code.toByteArray(Charsets.UTF_8).size.toLong())
-            }
+            files[tp] = FileEntry(sha256 = "", size = code.toByteArray(Charsets.UTF_8).size.toLong())
         }
         return WorkspaceManager.listFilesFromMap(
             files = files,
@@ -212,15 +210,15 @@ class ProjectDocsService(
         projectId: ProjectId,
         rawPath: String,
         content: String,
-        actorId: UserId,
     ): Pair<String, MainlineCommit> {
-        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-        if (content.toByteArray(Charsets.UTF_8).size.toLong() > fileConfig.maxDocUploadBytes) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (bytes.size.toLong() > fileConfig.maxDocUploadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超出上限"))
         }
         val docPath = normalizeDocsPath(rawPath)
+        val preEntry = sourceStore.putObjectBytes(bytes)
         val rev = SqlDatabase.tx {
-            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val files = sourceStore.currentManifest(projectId)
             // Overwriting an existing file is allowed, but cannot collide with an existing directory or ancestor file.
             if (files.keys.any { it.startsWith("$docPath/") }) {
@@ -236,8 +234,11 @@ class ProjectDocsService(
             }
             sourceStore.commitDirectFiles(
                 projectId = projectId,
-                updatedTextFiles = mapOf(docPath to content),
+                updatedTextFiles = emptyMap(),
+                copiedEntries = mapOf(docPath to preEntry),
                 regenerateImports = false,
+                lockedProject = locked,
+                currentFiles = files,
             )
         }
         snapshotService.notifyChanged(projectId)
@@ -254,7 +255,6 @@ class ProjectDocsService(
         projectId: ProjectId,
         defaultDir: String?,
         multipart: MultiPartData,
-        actorId: UserId,
     ): Pair<List<String>, MainlineCommit> {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
 
@@ -319,10 +319,11 @@ class ProjectDocsService(
             uploaded[destPath] = item.bytes
         }
 
+        val preEntries = uploaded.mapValues { (_, bytes) -> sourceStore.putObjectBytes(bytes) }
         val rev = SqlDatabase.tx {
-            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val files = sourceStore.currentManifest(projectId)
-            val batchPaths = uploaded.keys
+            val batchPaths = preEntries.keys
             for (destPath in batchPaths) {
                 if (files.keys.any { it.startsWith("$destPath/") } || batchPaths.any { it.startsWith("$destPath/") }) {
                     finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $destPath"))
@@ -339,8 +340,10 @@ class ProjectDocsService(
             sourceStore.commitDirectFiles(
                 projectId = projectId,
                 updatedTextFiles = emptyMap(),
-                updatedBinaryFiles = uploaded,
+                copiedEntries = preEntries,
                 regenerateImports = false,
+                lockedProject = locked,
+                currentFiles = files,
             )
         }
         snapshotService.notifyChanged(projectId)
@@ -351,16 +354,14 @@ class ProjectDocsService(
         projectId: ProjectId,
         fromPath: String,
         toPath: String,
-        actorId: UserId,
     ): Triple<String, String, MainlineCommit> {
-        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val fromNorm = normalizeDocsPath(fromPath).trimEnd('/')
         val toNorm = normalizeDocsPath(toPath).trimEnd('/')
         if (fromNorm == toNorm) finishCall(HttpStatus.BadRequest.subStatus("源路径与目标路径相同"))
         if (toNorm.startsWith("$fromNorm/")) finishCall(HttpStatus.BadRequest.subStatus("不能移动到自身子目录"))
 
         val rev = SqlDatabase.tx {
-            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val files = sourceStore.currentManifest(projectId)
             val copied = linkedMapOf<String, FileEntry>()
             val deleted = linkedSetOf<String>()
@@ -401,6 +402,8 @@ class ProjectDocsService(
                 copiedEntries = copied,
                 deletedPaths = deleted,
                 regenerateImports = false,
+                lockedProject = locked,
+                currentFiles = files,
             )
         }
         snapshotService.notifyChanged(projectId)
@@ -411,14 +414,12 @@ class ProjectDocsService(
         projectId: ProjectId,
         rawPath: String,
         recursive: Boolean,
-        actorId: UserId,
     ): Pair<Int, MainlineCommit> {
-        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val norm = normalizeDocsPath(rawPath).trimEnd('/')
         if (norm == "docs/.keep") finishCall(HttpStatus.BadRequest.subStatus("不能删除 docs/.keep 根占位文件"))
 
         val (deletedCount, rev) = SqlDatabase.tx {
-            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val files = sourceStore.currentManifest(projectId)
             val toDelete = linkedSetOf<String>()
             if (norm in files) {
@@ -435,6 +436,8 @@ class ProjectDocsService(
                 updatedTextFiles = emptyMap(),
                 deletedPaths = toDelete,
                 regenerateImports = false,
+                lockedProject = locked,
+                currentFiles = files,
             )
             toDelete.size to r
         }

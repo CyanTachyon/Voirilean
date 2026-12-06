@@ -186,8 +186,6 @@ class SourceStore(
         return RuntimeSourceSpec(sha, tc, lf, lm)
     }
 
-    fun blobFile(sha256: String): File = cas.blobFile(sha256)
-
     fun putObjectBytes(bytes: ByteArray): FileEntry = cas.put(bytes)
 
     fun readObjectBytes(sha256: String): ByteArray = cas.readBytes(sha256)
@@ -261,6 +259,8 @@ class SourceStore(
         copiedEntries: Map<String, FileEntry> = emptyMap(),
         deletedPaths: Set<String> = emptySet(),
         regenerateImports: Boolean = true,
+        lockedProject: ProjectRecord? = null,
+        currentFiles: Map<String, FileEntry>? = null,
     ): MainlineCommit {
         // Persist content-addressed blobs to disk BEFORE acquiring the PostgreSQL project row lock.
         val normalizedDeleted = deletedPaths.map { FileUtils.normalizeRelativePath(it) }
@@ -279,8 +279,8 @@ class SourceStore(
         }
 
         return SqlDatabase.tx {
-            projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
-            val merged = currentManifest(projectId).toMutableMap()
+            val project = lockedProject ?: projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
+            val merged = (currentFiles ?: currentManifest(projectId)).toMutableMap()
             val normDeleted = mutableListOf<String>()
             for (norm in normalizedDeleted) {
                 if (merged.remove(norm) != null) {
@@ -289,10 +289,15 @@ class SourceStore(
             }
             val changed = mutableListOf<String>()
             for ((norm, entry) in preWrittenEntries) {
-                merged[norm] = entry
-                changed.add(norm)
+                if (merged[norm]?.sha256 != entry.sha256) {
+                    merged[norm] = entry
+                    changed.add(norm)
+                }
             }
             val allChanged = (changed + normDeleted).distinct().sorted()
+            if (allChanged.isEmpty()) {
+                return@tx MainlineCommit(seq = project.headRevisionSeq, files = merged.toSortedMap())
+            }
             val leanChanged = allChanged.any(::isLeanBuildPath)
             if (regenerateImports && leanChanged) {
                 LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
@@ -313,12 +318,14 @@ class SourceStore(
         expectedLeanRevisionSeq: Long,
         overlayChanges: Map<String, FileEntry?>,
         card: CardRecord,
+        lockedProject: ProjectRecord? = null,
+        currentFiles: Map<String, FileEntry>? = null,
     ): MainlineCommit = SqlDatabase.tx {
-        val project = projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
+        val project = lockedProject ?: projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
         if (project.headLeanRevisionSeq != expectedLeanRevisionSeq) {
             error("Mainline Lean tree advanced concurrently (expectedLeanSeq=$expectedLeanRevisionSeq, actual=${project.headLeanRevisionSeq})")
         }
-        val merged = currentManifest(projectId).toMutableMap()
+        val merged = (currentFiles ?: currentManifest(projectId)).toMutableMap()
         for ((path, entry) in overlayChanges) {
             if (entry == null) merged.remove(path) else merged[path] = entry
         }

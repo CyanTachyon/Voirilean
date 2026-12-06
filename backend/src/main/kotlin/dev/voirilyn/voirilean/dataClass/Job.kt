@@ -30,7 +30,6 @@ enum class JobState {
     RESOURCE_FAILED,
     CANCELLED;
 
-    fun isActive(): Boolean = this == QUEUED || this == DISPATCHING || this == RUNNING
     fun isTerminal(): Boolean =
         this == PASSED || this == FAILED || this == RESOURCE_FAILED || this == CANCELLED
 }

@@ -1184,24 +1184,23 @@ stateDiagram-v2
 - 握手请求头：
   - `X-User-UUID: <workerConfig.userUuid>`（必填，决定该节点的 `ownerUserId`）
   - `X-Node-Name: <workerConfig.nodeName>`（必填，正则 `[A-Za-z0-9_.-]{1,64}`）
-  - `X-Worker-Protocol: 1`
 - 鉴权失败直接拒绝升级返回 HTTP `401` / `403`。
-- 若同一 `(ownerUserId, nodeName)` 已有旧活跃连接，先优雅踢下旧连接（Close `4001: Replaced by newer connection`），避免双连接分裂。
+- 若同一 `(ownerUserId, nodeName)` 已有旧活跃连接，先优雅踢下旧连接（Close `4001: Replaced by newer connection`），避免双连接分裂；旧连接 `finally` 清理时以 `WorkerRegistry.unregister(id, live): Boolean` 原子返回值判定，防止覆盖新连接在线状态。
 
 #### 2) 文本帧信封格式（JSON）
 
-所有控制与状态帧均为 UTF-8 JSON Text Frame，包含统一判别字段 `type` 与时间戳 `ts`：
+所有控制与状态帧均为 UTF-8 JSON Text Frame，由 `sealed interface WorkerFrame` 配合 `wsJson` 自动多态序列化，包含统一判别字段 `type`（去除无消费方的 `ts` 字段）：
 
 ##### A. 注册与配置同步
 
-**`worker.hello`（Worker -> Central，连接建立后 10 秒内必发）**：
-上报多环境就绪集合：`readyEnvs: List<String>`、`preparingEnvs: List<String>`、`failedEnvs: Map<String, String>`、`envVersions: Map<String, String>`、`sandboxed`、`hardware`（含 `recommendedSlots`, `hardwareMaxSlots`）与 `runningJobs`。
+**`worker.hello`（Worker -> Central，连接建立后必发）**：
+上报 `protocolVersion`、`nodeName`、`hostname`、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `recommendedSlots`, `hardwareMaxSlots`）与 `runningJobs`。
 
 **`central.welcome`（Central -> Worker）**：
-下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备。
+下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（按磁盘余量过滤后的各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`；若发送失败立即回滚 `preparingEnvs`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备。
 
 ##### A2. 中央协同工具链自动供给帧
-- **`central.prepare_runtime`（Central -> Worker）**：携带 `RuntimeSourceSpec` 指示 Worker 在隔离目录 `toolchainsDir` + `packagesDir` 中下载/绑定 `leanToolchain` 并准备依赖包。
+- **`central.prepare_runtime`（Central -> Worker）**：携带 `spec: RuntimeSourceSpec` 与 `force: Boolean = false`（手动 `/api/workers/{id}/provision` 置 `force=true` 绕过 Worker 侧 `autoProvision=false` 开关，且先校验节点在线否则返回 `409`；启用节点时自动下发预热），指示 Worker 在隔离目录 `toolchainsDir` + `packagesDir` 中下载/绑定 `leanToolchain` 并准备依赖包。
 - **`worker.runtime_progress`（Worker -> Central）**：上报 `runtimeEnvHash`, `leanToolchain`, `stage`, `message`。
 - **`worker.runtime_ready`（Worker -> Central）**：上报就绪环境哈希，中央更新 `worker_nodes.ready_envs` JSONB 并立刻唤醒 `JobDispatcher` 派单、广播 `workers_changed`。
 - **`worker.runtime_failed`（Worker -> Central）**：上报 `reason`，中央记录至 `worker_nodes.failed_envs` 并防止频繁盲目重试。
@@ -1210,7 +1209,6 @@ stateDiagram-v2
 ```json
 {
   "type": "central.config_update",
-  "ts": "2026-12-03T16:05:00Z",
   "enabled": true,
   "configuredSlots": 3,
   "allowDiagnostic": true,
@@ -1225,7 +1223,6 @@ stateDiagram-v2
 ```json
 {
   "type": "worker.heartbeat",
-  "ts": "2026-12-03T16:00:15Z",
   "metrics": {
     "cpuPercent": 42.5,
     "memoryUsedBytes": 12884901888,
@@ -1235,7 +1232,6 @@ stateDiagram-v2
     "diskTotalBytes": 536870912000
   },
   "busySlots": [0],
-  "freeSlots": [1],
   "runningJobIds": ["d1000000-0000-4000-8000-000000000001"],
   "readyEnvs": ["3f9a...c210"],
   "preparingEnvs": [],
@@ -1247,22 +1243,19 @@ stateDiagram-v2
 ##### C. 作业派发与增量文件同步
 
 **`central.job_assign`（Central -> Worker）**：
-携带 `jobId`, `attempt`（单调重试代次围栏）, `kind` (`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`), `projectId`, `targetPaths`, `allowSorryPaths`（用于 `SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK` 允许 `stubFiles` 含 `sorry`）, `runtimeEnvHash`, `leanToolchain`, `allowedAxioms`, `forbiddenTokens`, `maxSeconds`, `manifest`（**仅含 Lean 编译集文件**，不含 `docs/`、`notes/`、`OVERVIEW.md` 等非编译文档）。
+携带 `jobId`, `attempt`（单调重试代次围栏）, `kind` (`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`), `projectId`, `targetPaths`, `allowSorryPaths`（用于 `SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK` 允许 `stubFiles` 含 `sorry`）, `runtimeEnvHash`（Worker 侧直接经 `ToolchainManager.envVersion(runtimeEnvHash)` 查得工具链版本，不再重复传输 `leanToolchain`）, `forbiddenTokens`, `maxSeconds`, `manifest`（**仅含 Lean 编译集文件**，不含 `docs/`、`notes/`、`OVERVIEW.md` 等非编译文档）。
   - 当 `kind = "ACCEPTANCE"` 时，强制执行全流程（词法检查 + Verified Seed 恢复 + 完整 `lake build Main` + `lake build Targets.*` + `lake env lean test/Test/AxiomAudit.lean`）。
 
 **`worker.job_accepted` / `worker.job_rejected`（Worker -> Central）**：
 ```json
 {
   "type": "worker.job_accepted",
-  "ts": "2026-12-03T16:01:00Z",
   "jobId": "d1000000-0000-4000-8000-000000000001",
-  "slotIndex": 1,
-  "memoryBudgetBytes": 10737418240,
-  "threads": 4
+  "slotIndex": 1
 }
 ```
   - 节点在本地执行前对比 `blobs/` 缓存，仅对缺失 SHA-256 发起授权 HTTP Blob Pull。
-  - 若节点因资源不足/槽满/环境不匹配拒单，发送 `worker.job_rejected`（含 `jobId`, `retryable: true`, `reason`），中央立即改派其他节点。
+  - 若节点因资源不足/槽满/环境不匹配拒单，发送 `worker.job_rejected`（含 `jobId`, `reason`），中央立即改派其他节点。
 
 **授权 HTTP Blob Pull（Worker -> Central，`GET /api/worker/jobs/{jobId}/blobs/{sha256}`）**：
 替代原 WebSocket 二进制分片帧，所有控制面保持纯 JSON 文本帧，缺失的内容寻址 Blob 由 Worker 直接通过标准 HTTP GET 拉取：
@@ -1276,27 +1269,22 @@ stateDiagram-v2
 ```json
 {
   "type": "worker.job_progress",
-  "ts": "2026-12-03T16:01:05Z",
   "jobId": "d1000000-0000-4000-8000-000000000001",
   "phase": "COMPILING",
-  "logOffset": 0,
   "logChunk": "Building Impl.Config.NormalSphereClosure\n"
 }
 ```
 
 **`worker.job_result`（Worker -> Central，终态回执）**：
-以 `(jobId, attempt)` 围栏精确校验归属与防乱序覆盖（移除无意义的 `sourceTreeHash` 回声字段）：
+以 `(jobId, attempt)` 围栏精确校验归属与防乱序覆盖；对于 `CHECK`/`ACCEPTANCE`，直接以 `exitCode == 0 && auditedDeclarations > 0` 判定显式公理审计通过（不再冗余传输 `auditPassed`）：
 ```json
 {
   "type": "worker.job_result",
-  "ts": "2026-12-03T16:01:16Z",
   "jobId": "d1000000-0000-4000-8000-000000000001",
   "attempt": 1,
-  "kind": "ACCEPTANCE",
   "state": "PASSED",
   "exitCode": 0,
   "runtimeEnvHash": "3f9a...c210",
-  "auditPassed": true,
   "auditedDeclarations": 1482,
   "buildSeedUsed": true,
   "retryable": false,
@@ -1309,9 +1297,10 @@ stateDiagram-v2
 ```
 
 **`central.job_cancel`（Central -> Worker）与 `worker.cancel_ack`（Worker -> Central）**：
+统一经 `WorkerRegistry.cancelJob(nodeId, jobId)` 清理在线追踪与 `JobDispatcher` 缓存（`pendingAckByJob`/`activeJobBlobs`/`lastProgressFlushByJob`）并下发取消帧：
 ```json
-{ "type": "central.job_cancel", "ts": "2026-12-03T16:02:00Z", "jobId": "...", "reason": "Session given up" }
-{ "type": "worker.cancel_ack", "ts": "2026-12-03T16:02:01Z", "jobId": "...", "state": "CANCELLED" }
+{ "type": "central.job_cancel", "jobId": "..." }
+{ "type": "worker.cancel_ack", "jobId": "..." }
 ```
 
 #### 3) 断线恢复与幂等保证

@@ -158,33 +158,11 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             .map(::deserialize)
     }
 
-    suspend fun listCards(
-        projectId: ProjectId? = null,
-        statuses: Set<CardStatus>? = null,
-        kind: CardKind? = null,
-        groupCode: String? = null,
-        search: String? = null,
-        includeVoided: Boolean = false,
-        begin: Long,
-        count: Int,
-    ): Slice<CardRecord> = query {
-        val query = selectAll()
-        if (projectId != null) query.andWhere { table.projectId eq projectId }
-        if (!statuses.isNullOrEmpty()) {
-            query.andWhere { table.status inList statuses.toList() }
-        } else if (!includeVoided) {
-            query.andWhere { table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK) }
-        }
-        if (kind != null) query.andWhere { table.kind eq kind }
-        if (!search.isNullOrBlank()) {
-            val pattern = "%${search.trim().lowercase()}%"
-            query.andWhere {
-                (table.code.lowerCase() like pattern) or
-                    (table.title.lowerCase() like pattern)
-            }
-        }
-        query.orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
-            .asSlice(begin, count)
+    suspend fun listRecentForConsole(limit: Int = 50): Slice<CardRecord> = query {
+        selectAll()
+            .where { table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK) }
+            .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
+            .asSlice(0, limit)
             .map(::deserialize)
     }
 
@@ -227,28 +205,18 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         } > 0
     }
 
-    suspend fun approveTerminal(id: CardId, nextStatus: CardStatus): CardRecord? = query {
-        val now = Clock.System.now()
-        update({ table.id eq id }) {
-            it[table.status] = nextStatus
-            it[table.updatedAt] = now
-        }
-        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
-    }
-
-    suspend fun markRolledBack(id: CardId): Boolean = query {
-        val now = Clock.System.now()
-        update({ table.id eq id }) {
-            it[table.status] = CardStatus.ROLLED_BACK
-            it[table.completedByUserId] = null
-            it[table.completedAt] = null
-            it[table.completionDurationMs] = null
-            it[table.updatedAt] = now
-        } > 0
-    }
-
     suspend fun refreshBlockedToReady(projectId: ProjectId): Int = query {
-        val all = selectAll().where { table.projectId eq projectId }.map(::deserialize)
+        data class LightCard(val id: CardId, val code: String, val status: CardStatus, val dependsOn: List<String>)
+        val all = select(table.id, table.code, table.status, table.dependsOn)
+            .where { table.projectId eq projectId }
+            .map { row ->
+                LightCard(
+                    id = row[table.id].value,
+                    code = row[table.code],
+                    status = row[table.status],
+                    dependsOn = row[table.dependsOn],
+                )
+            }
         val completedCodes = all.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
         val completedIds = all.filter { it.status.isTerminalComplete() }.map { it.id.value }.toSet()
         val toReady = all.filter { card ->
@@ -374,12 +342,15 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         total to items
     }
 
-    suspend fun countSummaryByProject(): Map<ProjectId, Pair<Int, Int>> = query {
+    suspend fun countSummaryByProject(projectId: ProjectId? = null): Map<ProjectId, Pair<Int, Int>> = query {
         val cnt = table.id.count()
         val totals = linkedMapOf<ProjectId, Int>()
         val completed = linkedMapOf<ProjectId, Int>()
         select(table.projectId, table.status, cnt)
-            .where { table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK) }
+            .where {
+                val base = table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK)
+                if (projectId != null) base and (table.projectId eq projectId) else base
+            }
             .groupBy(table.projectId, table.status)
             .forEach { row ->
                 val pid = row[table.projectId]
