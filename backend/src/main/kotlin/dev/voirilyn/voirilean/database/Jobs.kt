@@ -101,8 +101,23 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     private val summaryColumns: List<Expression<*>> = summaryColumnsNoLog + JobTable.logExcerpt
 
+    private val recordJobColumns: List<Expression<*>> = listOf(
+        JobTable.id,
+        JobTable.sessionId,
+        JobTable.kind,
+        JobTable.state,
+        JobTable.workerNodeId,
+        JobTable.targetPaths,
+        JobTable.targetMainlineRevisionSeq,
+        JobTable.manifestJson,
+        JobTable.payloadJson,
+        JobTable.reviewText,
+        JobTable.attempt,
+        JobTable.rebaseAttempt,
+    )
+
     private val recordColumns: List<Expression<*>> =
-        JobTable.columns + listOf(
+        recordJobColumns + listOf(
             Sessions.SessionTable.projectId,
             Sessions.SessionTable.cardId,
             Sessions.SessionTable.userId,
@@ -150,28 +165,14 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         userId = userId,
         kind = jobRow[JobTable.kind],
         state = jobRow[JobTable.state],
-        phase = jobRow[JobTable.phase],
         workerNodeId = jobRow[JobTable.workerNodeId],
-        slotIndex = jobRow[JobTable.slotIndex],
         targetPaths = jobRow[JobTable.targetPaths],
         targetMainlineRevisionSeq = jobRow[JobTable.targetMainlineRevisionSeq],
-        publishedRevisionSeq = jobRow[JobTable.publishedRevisionSeq],
         manifestFiles = jobRow[JobTable.manifestJson],
         payloadJson = jobRow[JobTable.payloadJson],
         reviewText = jobRow[JobTable.reviewText],
-        buildSeedUsed = jobRow[JobTable.buildSeedUsed],
         attempt = jobRow[JobTable.attempt],
         rebaseAttempt = jobRow[JobTable.rebaseAttempt],
-        exitCode = jobRow[JobTable.exitCode],
-        failureReason = jobRow[JobTable.failureReason],
-        logExcerpt = jobRow[JobTable.logExcerpt],
-        durationMs = jobRow[JobTable.durationMs],
-        prepareMs = jobRow[JobTable.prepareMs],
-        buildMs = jobRow[JobTable.buildMs],
-        auditMs = jobRow[JobTable.auditMs],
-        createdAt = jobRow[JobTable.createdAt],
-        startedAt = jobRow[JobTable.startedAt],
-        finishedAt = jobRow[JobTable.finishedAt],
     )
 
     private fun deserialize(row: ResultRow) = deserializeRecordFromParts(
@@ -222,7 +223,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     /** Locks ONLY the `jobs` row (preserving `projects -> jobs -> sessions` lock order), then reads immutable session keys. */
     suspend fun lockForUpdate(id: JobId): JobRecord? = query {
-        val jobRow = selectAll().where { table.id eq id }.forUpdate().singleOrNull() ?: return@query null
+        val jobRow = select(recordJobColumns).where { table.id eq id }.forUpdate().singleOrNull() ?: return@query null
         val sessRow = Sessions.SessionTable
             .select(Sessions.SessionTable.projectId, Sessions.SessionTable.cardId, Sessions.SessionTable.userId)
             .where { Sessions.SessionTable.id eq jobRow[JobTable.sessionId] }
@@ -235,8 +236,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         )
     }
 
-    suspend fun findSummaryById(id: JobId): JobSummary? = query {
-        jobsWithSession.select(summaryColumns).where { JobTable.id eq id }.singleOrNull()?.let { deserializeSummary(it, includeLog = true) }
+    suspend fun findSummaryById(id: JobId, includeLog: Boolean = true): JobSummary? = query {
+        val cols = if (includeLog) summaryColumns else summaryColumnsNoLog
+        jobsWithSession.select(cols).where { JobTable.id eq id }.singleOrNull()?.let { deserializeSummary(it, includeLog = includeLog) }
     }
 
     suspend fun listQueuedSummaries(): List<JobSummary> = query {
@@ -278,8 +280,13 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .map { deserializeSummary(it, includeLog = true) }
     }
 
-    suspend fun listSlowestFinishedSummaries(windowHours: Int, acceptanceOnly: Boolean, limit: Int = 12): List<JobSummary> = query {
-        val cutoff = Clock.System.now() - windowHours.hours
+    suspend fun listSlowestFinishedSummaries(
+        windowHours: Int,
+        acceptanceOnly: Boolean,
+        limit: Int = 12,
+        now: Instant = Clock.System.now(),
+    ): List<JobSummary> = query {
+        val cutoff = now - windowHours.hours
         jobsWithSession.select(summaryColumnsNoLog)
             .where {
                 val kindPred = if (acceptanceOnly) (JobTable.kind eq JobKind.ACCEPTANCE) else (JobTable.kind neq JobKind.ACCEPTANCE)

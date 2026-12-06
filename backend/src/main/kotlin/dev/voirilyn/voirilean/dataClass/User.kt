@@ -132,7 +132,6 @@ data class AdminUpdateUserRequest(
     val canSplitCard: Boolean? = null,
     val canApproveTerminal: Boolean? = null,
     val disabled: Boolean? = null,
-    val displayName: String? = null,
 )
 
 @Serializable

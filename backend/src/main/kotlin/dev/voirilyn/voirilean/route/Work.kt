@@ -189,7 +189,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = call.receive<SubmitTerminalRequest>()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                val res = cardSplitService.submitTerminal(user, sess, req)
+                val res = cardSplitService.submitTerminal(sess, req)
                 sessionLifecycle.touchSession(sid)
                 jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)
@@ -200,7 +200,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = runCatching { call.receive<CheckRequest>() }.getOrElse { CheckRequest() }
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                val res = jobService.submitCheck(user, sess, req)
+                val res = jobService.submitCheck(sess, req)
                 sessionLifecycle.touchSession(sid)
                 if (res.jobId != null) jobDispatcher.wake()
                 val status = if (res.jobId == null) HttpStatus.OK else HttpStatus.Accepted
@@ -212,7 +212,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = call.receive<FinishRequest>()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                val res = jobService.submitAcceptance(user, sess, req)
+                val res = jobService.submitAcceptance(sess, req)
                 sessionLifecycle.touchSession(sid)
                 jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)

@@ -1,7 +1,6 @@
 package dev.voirilyn.voirilean.database
 
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.utils.single
 import kotlinx.datetime.Clock
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
@@ -43,7 +42,7 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         kind: FeedbackKind,
         reason: String?,
         message: String,
-    ): CardFeedbackRecord = query {
+    ) = query {
         val id = UUID.randomUUID()
         val now = Clock.System.now()
         insert {
@@ -56,7 +55,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
             it[table.resolvedByRollback] = false
             it[table.createdAt] = now
         }
-        selectAll().where { table.id eq id }.single().let(::deserialize)
     }
 
     suspend fun listByCard(cardId: CardId, limit: Int = 50): List<CardFeedbackRecord> = query {

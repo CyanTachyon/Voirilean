@@ -257,7 +257,6 @@ class SessionLifecycleService(
         var cancelledJobs = 0
         var workspaceDeleted = false
         var rollbackOutcome = ThresholdRollbackOutcome()
-        lateinit var updatedSession: SessionRecord
 
         SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
@@ -270,11 +269,11 @@ class SessionLifecycleService(
             cancelledJobs = cardSplitService.cancelSessionJobsInTx(session.id, reasonText, cancelEffects)
             workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
 
-            updatedSession = sessions.updateState(
+            sessions.updateState(
                 id = session.id,
                 state = SessionState.GIVEN_UP,
                 failureReason = reasonText,
-            )!!
+            )
 
             val card = cards.findById(session.cardId)!!
             if (card.status == CardStatus.ACTIVE) {
@@ -326,7 +325,7 @@ class SessionLifecycleService(
             sessionId = session.id,
             projectId = session.projectId,
             cardId = session.cardId,
-            state = updatedSession.state,
+            state = SessionState.GIVEN_UP,
             reasonType = req.reasonType,
             workspaceDeleted = workspaceDeleted,
             cancelledJobs = cancelledJobs,

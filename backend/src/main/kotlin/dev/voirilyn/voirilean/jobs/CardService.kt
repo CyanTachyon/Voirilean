@@ -68,7 +68,8 @@ class CardService(
         val allByCode = projectCards.associateBy { it.code }
         val allById = projectCards.associateBy { it.id }
         val liveSessions = activeSessions ?: sessions.listActiveByProject(project.id)
-        val activeUsers = users.findByIds(liveSessions.map { it.userId }.distinct())
+        val rawFeedbacks = cardFeedbacks.listByCard(card.id)
+        val userMap = users.findByIds((liveSessions.map { it.userId } + rawFeedbacks.mapNotNull { it.byUserId }).distinct())
         val act = liveSessions.firstOrNull { it.cardId == card.id }
 
         val depsView = card.dependsOn.map { dep ->
@@ -76,11 +77,9 @@ class CardService(
             val dc = allByCode[code]
             CardDependencyView(dc?.id ?: CardId.of(project.id, code), code, dc?.title ?: code, dc?.status ?: CardStatus.BLOCKED)
         }
-        val (claimable, reason) = evaluateClaimability(project, card, allByCode, allById, liveSessions, activeUsers)
+        val (claimable, reason) = evaluateClaimability(project, card, allByCode, allById, liveSessions, userMap)
 
-        val rawFeedbacks = cardFeedbacks.listByCard(card.id)
-        val fbUsers = users.findByIds(rawFeedbacks.mapNotNull { it.byUserId }.distinct())
-        val feedbacks = rawFeedbacks.map { it.toView(fbUsers) }
+        val feedbacks = rawFeedbacks.map { it.toView(userMap) }
         val unresolvedInvalid = rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
         val invalidStreak = if (project.config.deduplicateInvalidBySameUser) {
             unresolvedInvalid.mapNotNull { it.byUserId }.distinct().size
@@ -108,7 +107,7 @@ class CardService(
             claimable = claimable,
             unclaimableReason = reason,
             activeSession = act?.let { s ->
-                ActiveSessionBrief(s.id, s.userId, activeUsers[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
+                ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
             },
             feedbacks = feedbacks,
             reviewSummary = card.reviewSummary,
@@ -241,11 +240,7 @@ class CardService(
                 finishCall(HttpStatus.BadRequest.subStatus("未知或已作废前置依赖: ${unknownDeps.joinToString(", ")}"))
             }
             val depsDone = normDeps.all { allByCode[it]?.status?.isTerminalComplete() == true }
-            val initialStatus = if (isAdmin) {
-                if (req.status == CardStatus.READY && !depsDone) CardStatus.BLOCKED else req.status
-            } else {
-                if (depsDone) CardStatus.READY else CardStatus.BLOCKED
-            }
+            val initialStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
             val created = cards.insertCard(
                 projectId = project.id,
                 code = req.code,
@@ -322,7 +317,6 @@ class CardService(
                 cardSplitService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split")
             }
             "reopen" -> {
-                req.targetCode?.let { validateTargetCode(card.code, it) }
                 val nextStatus = SqlDatabase.tx {
                     val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
                     val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
@@ -345,7 +339,6 @@ class CardService(
                     cards.updateStatus(
                         id = fresh.id,
                         status = targetStatus,
-                        targetCode = req.targetCode,
                         clearCompletion = true,
                     )
                     cards.refreshBlockedToReady(project.id)

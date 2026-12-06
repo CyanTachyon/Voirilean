@@ -5,7 +5,6 @@ import dev.voirilyn.voirilean.dataClass.SessionId
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 
 class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
     object SessionFileTable : Table("session_files") {

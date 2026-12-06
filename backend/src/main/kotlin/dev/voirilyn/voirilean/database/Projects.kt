@@ -52,7 +52,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain: String,
         runtimeEnvHash: String,
         config: ProjectPolicyConfig,
-    ): ProjectRecord = query {
+    ) = query {
         insert {
             it[table.id] = id
             it[table.title] = title
@@ -63,7 +63,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.config] = config
             it[table.stateVersion] = 1L
         }
-        selectAll().where { table.id eq id }.single().let(::deserialize)
     }
 
     suspend fun findById(id: ProjectId): ProjectRecord? = query {
@@ -112,7 +111,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain: String? = null,
         runtimeEnvHash: String? = null,
         config: ProjectPolicyConfig? = null,
-    ): ProjectRecord? = query {
+    ): Boolean = query {
         update({ table.id eq id }) {
             if (title != null) it[table.title] = title
             if (goal != null) it[table.goal] = goal
@@ -121,7 +120,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             if (runtimeEnvHash != null) it[table.runtimeEnvHash] = runtimeEnvHash
             if (config != null) it[table.config] = config
             it[table.stateVersion] = table.stateVersion + 1L
-        }
-        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+        } > 0
     }
 }

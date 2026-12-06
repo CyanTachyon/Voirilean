@@ -9,13 +9,12 @@ enum class CardStatus {
     BLOCKED,
     ACTIVE,
     COMPLETED,
-    ARCHIVED,
     PENDING_APPROVAL,
     NEEDS_HUMAN_REVIEW,
     ROLLED_BACK;
 
     fun isTerminalComplete(): Boolean = this == COMPLETED
-    fun isVoided(): Boolean = this == ARCHIVED || this == ROLLED_BACK
+    fun isVoided(): Boolean = this == ROLLED_BACK
 }
 
 @Serializable
@@ -187,7 +186,6 @@ data class AdminCreateCardRequest(
     val code: String,
     val title: String,
     val kind: CardKind = CardKind.PROOF,
-    val status: CardStatus = CardStatus.READY,
     val priority: Int = 0,
     val description: String = "",
     val dependsOn: List<String> = emptyList(),
@@ -251,7 +249,6 @@ data class SubmitTerminalResponse(
 data class AdminRollbackDecisionRequest(
     val action: String,
     val reason: String? = null,
-    val targetCode: String? = null,
 )
 
 @Serializable

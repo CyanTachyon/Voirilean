@@ -86,8 +86,8 @@ class QueueMetricsService(
             val slowOrdByH = mutableMapOf<Int, List<JobSummary>>()
             val userIds = hashSetOf<UserId>()
             for (h in windowHours) {
-                val sf = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = true, limit = 12)
-                val so = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = false, limit = 12)
+                val sf = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = true, limit = 12, now = now)
+                val so = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = false, limit = 12, now = now)
                 slowFormalByH[h] = sf
                 slowOrdByH[h] = so
                 sf.forEach { userIds += it.userId }

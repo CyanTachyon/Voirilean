@@ -1,7 +1,6 @@
 package dev.voirilyn.voirilean.database
 
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import kotlinx.serialization.builtins.ListSerializer

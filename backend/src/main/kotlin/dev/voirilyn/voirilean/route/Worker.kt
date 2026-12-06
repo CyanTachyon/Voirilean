@@ -83,7 +83,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                 scopeParam == "all" -> true
                 else -> viewer.permission.isAdmin()
             }
-            val targetProject = projectService.resolveProject(call.request.queryParameters["projectId"])
+            val targetProject = projectService.resolveProject(call.request.queryParameters["projectId"], allowDefaultFallback = false)
             val targetEnv = targetProject?.runtimeEnvHash
 
             val records = if (showAll) {
@@ -134,7 +134,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             workerRegistry.pushConfigUpdate(updated)
             snapshotService.notifyWorkersChanged()
             val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
-            val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"])?.runtimeEnvHash
+            val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"], allowDefaultFallback = false)?.runtimeEnvHash
             finishCall(HttpStatus.OK, toView(updated, viewer, ownerMap, targetEnv))
         }
 
@@ -149,7 +149,6 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
                 allowAcceptance = req.allowAcceptance,
                 preferRemoteForDiagnostic = req.preferRemoteForDiagnostic,
                 enabled = req.enabled,
-                label = req.label,
             ) ?: finishCall(HttpStatus.NotFound)
             workerRegistry.pushConfigUpdate(updated)
             if (!prevEnabled && updated.enabled && workerRegistry.getLive(id) != null) {
@@ -157,7 +156,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             }
             snapshotService.notifyWorkersChanged()
             val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
-            val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"])?.runtimeEnvHash
+            val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"], allowDefaultFallback = false)?.runtimeEnvHash
             finishCall(HttpStatus.OK, toView(updated, admin, ownerMap, targetEnv))
         }
 

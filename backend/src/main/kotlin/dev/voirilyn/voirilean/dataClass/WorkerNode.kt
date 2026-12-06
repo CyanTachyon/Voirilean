@@ -64,7 +64,6 @@ data class UpdateWorkerRolesRequest(
     val allowAcceptance: Boolean? = null,
     val preferRemoteForDiagnostic: Boolean? = null,
     val enabled: Boolean? = null,
-    val label: String? = null,
 )
 
 @Serializable

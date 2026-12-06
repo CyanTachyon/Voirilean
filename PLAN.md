@@ -497,7 +497,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `code` | `VARCHAR(64)` | `NOT NULL` | 项目内卡片代号（`GENESIS`、`TERMINAL`、`C01` 等），唯一索引 `(project_id, code)` |
 | `title` | `VARCHAR(256)` | `NOT NULL` | 任务标题 |
 | `kind` | `VARCHAR(24)` | `NOT NULL DEFAULT 'PROOF'` | `GENESIS` / `TERMINAL` / `SPEC` / `PROOF`（前端/筛选分组由 `(kind, code)` 动态派生） |
-| `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'READY'` | `PENDING_APPROVAL` / `READY` / `BLOCKED` / `ACTIVE` / `COMPLETED` / `NEEDS_HUMAN_REVIEW` / `ROLLED_BACK` / `ARCHIVED` |
+| `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'READY'` | `PENDING_APPROVAL` / `READY` / `BLOCKED` / `ACTIVE` / `COMPLETED` / `NEEDS_HUMAN_REVIEW` / `ROLLED_BACK` |
 | `priority` | `INTEGER` | `NOT NULL DEFAULT 0` | 优先级（越大越优先） |
 | `description` | `TEXT` | `NOT NULL DEFAULT ''` | 唯一权威目标、范围与任务卡描述正文 |
 | `depends_on` | `JSONB` | `NOT NULL DEFAULT '[]'` | 前置依赖卡片代号列表 `List<String>` |
@@ -1158,7 +1158,7 @@ stateDiagram-v2
 | `POST /api/admin/projects/{id}/docs/{upload,rename}` | `multipart/form-data` 二进制/拖拽上传（`upload`，支持 `.pdf`/图片等最大 32 MiB）、文件或目录无损重命名移动（`rename`，校验文件/目录及祖先路径冲突）；均不推进 `head_lean_revision_seq` | Multipart / `{ "fromPath", "toPath" }` | `DocsBatchUploadResponse` / `DocRenameResponse` |
 | `POST /api/admin/cards` | 在指定项目创建任务卡（非 `GENESIS` 卡须绑定 `targetCode`；`SPEC` 卡须声明独占 `src/Specs/*.lean`；普通证明卡须含至少一个 `src/Impl/` 路径） | `{ "projectId", "code", "title", "kind", "dependsOn", "ownedPaths", "targetCode" }` | `CardDetail` (`201`) |
 | `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve` | `ADMIN` 或 `canApproveTerminal` 拉取审批上下文（含完整 `src/Targets/<Code>.lean`、全量 `src/Specs/*.lean`、`SPEC` 定义卡列表、`GENESIS` 审查摘要与 `feedbacks`）并审批或驳回 `PENDING_APPROVAL` 终极卡（统一注册于 `Panel.kt`，驳回在单一 PG 事务内回滚至 `GENESIS`） | `{ "approved": true, "reason": "..." }` | `CardApprovalContextResponse` / `CardDetail` |
-| `POST /api/admin/cards/{id}/rollback` | 管理员按目标子卡手动触发树形拆卡回滚或重开（保留已完成兄弟卡，撤回未完成子树；重开清空完成归属并支持更新 `targetCode`） | `{ "action": "reopen|rollback_split|rollback_to_genesis", "reason": "..." }` | `AdminCardStateView` |
+| `POST /api/admin/cards/{id}/rollback` | 管理员按目标子卡手动触发树形拆卡回滚或重开（保留已完成兄弟卡，撤回未完成子树；重开清空完成归属与旧审查摘要并校验防复活作废卡片） | `{ "action": "reopen|rollback_split|rollback_to_genesis", "reason": "..." }` | `AdminCardStateView` |
 | `GET /api/admin/users?begin=0&count=20` | 分页查看全部用户（含 `canCreateCard`、`canSplitCard`、`canApproveTerminal`，**不下发他人 `workUuid`**） | Query | `Slice<AdminUserView>` |
 | `PATCH /api/admin/users/{id}` | 修改用户角色、禁用/启用及 Agent 能力开关（禁止取消最后一个 `ADMIN` 的管理员权限；禁用用户时立即断开其在线 Worker 并重排在途作业） | `{ "permission": "USER", "disabled": false, "canCreateCard": true, "canSplitCard": true, "canApproveTerminal": false }` | `AdminUserView` |
 | `POST /api/admin/sessions/{id}/force_close` | 强制关闭异常会话、取消关联活跃作业、清空 `session_files` 并释放卡片（请求体 `ReasonRequest`） | `{ "reason": "管理员手动释放" }` | `GiveUpResponse` |

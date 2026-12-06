@@ -3,7 +3,7 @@ package dev.voirilyn.voirilean.dispatch
 import dev.voirilyn.voirilean.config.localExecutorConfig
 import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
-import dev.voirilyn.voirilean.dataClass.WorkerNodeRecord
+import dev.voirilyn.voirilean.dataClass.WorkerNodeId
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.worker.*
@@ -32,7 +32,7 @@ class CentralLocalExecutor(
     private val inboundMutex = Mutex()
 
     @Volatile
-    private var nodeRecord: WorkerNodeRecord? = null
+    private var nodeId: WorkerNodeId? = null
 
     @Volatile
     private var outboundFrames: Channel<WorkerFrame>? = null
@@ -42,7 +42,7 @@ class CentralLocalExecutor(
 
     private val localTransport = object : WorkerTransport {
         override suspend fun send(frame: WorkerFrame): Boolean {
-            if (nodeRecord == null) return false
+            if (nodeId == null) return false
             return outboundFrames?.trySend(frame)?.isSuccess == true
         }
     }
@@ -72,7 +72,7 @@ class CentralLocalExecutor(
             failedEnvs = env.failedEnvs,
             envVersions = env.envVersions,
         )
-        nodeRecord = rec
+        nodeId = rec.id
         engine.initConfig(rec.configuredSlots, rec.enabled, rec.allowDiagnostic, rec.allowAcceptance)
 
         outboundPumpJob?.cancel()
@@ -81,7 +81,8 @@ class CentralLocalExecutor(
         outboundFrames = channel
         outboundPumpJob = scope.launch {
             for (frame in channel) {
-                val currentRec = nodeRecord ?: continue
+                val id = nodeId ?: continue
+                val currentRec = workerRegistry.getLive(id)?.record ?: continue
                 runCatching { jobDispatcher.onWorkerFrame(currentRec, frame) }.onFailure {
                     logger.warning("Local executor outbound frame handling failed: ${it.message}", it)
                 }
@@ -115,26 +116,24 @@ class CentralLocalExecutor(
         outboundPumpJob = null
         outboundFrames?.close()
         outboundFrames = null
-        nodeRecord?.let { rec ->
-            workerRegistry.unregisterLocal(rec.id)
+        nodeId?.let { id ->
+            workerRegistry.unregisterLocal(id)
             runCatching {
-                runBlocking { workerNodes.markDisconnected(rec.id, kotlinx.datetime.Clock.System.now()) }
+                runBlocking { workerNodes.markDisconnected(id, kotlinx.datetime.Clock.System.now()) }
             }
         }
         scope.cancel()
     }
 
     private fun emitHeartbeat() {
-        val rec = nodeRecord ?: return
+        val id = nodeId ?: return
         val metrics = systemSampler.sampleMetrics()
-        telemetryStore.recordWorkerHeartbeat(rec.id, metrics)
-        workerRegistry.updateHeartbeat(rec.id, engine.buildHeartbeat(metrics))
+        telemetryStore.recordWorkerHeartbeat(id, metrics)
+        workerRegistry.updateHeartbeat(id, engine.buildHeartbeat(metrics))
     }
 
     private suspend fun handleFrame(frame: WorkerFrame) = inboundMutex.withLock {
-        val rec = nodeRecord ?: return@withLock
-        engine.handleCentralFrame(scope, localTransport, frame) { _, _ ->
-            nodeRecord = workerRegistry.getLive(rec.id)?.record ?: rec
-        }
+        if (nodeId == null) return@withLock
+        engine.handleCentralFrame(scope, localTransport, frame)
     }
 }

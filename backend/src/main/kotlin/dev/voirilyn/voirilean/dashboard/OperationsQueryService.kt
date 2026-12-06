@@ -5,14 +5,13 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import kotlinx.datetime.Clock
 
-data class ActiveWorkload(
+private data class ActiveWorkload(
     val activeJobs: List<JobSummary>,
     val recentJobs: List<JobSummary>,
     val nodes: Map<WorkerNodeId, WorkerNodeRecord>,
     val userMap: Map<UserId, UserRecord>,
     val cardMap: Map<CardId, CardBrief>,
-    val formalActive: List<OpsJobRow>,
-    val ordinaryActive: List<OpsJobRow>,
+    val activeRows: List<OpsJobRow>,
 )
 
 data class MonitorWorkloadBundle(
@@ -33,35 +32,28 @@ class OperationsQueryService(
     private val cards: Cards,
     private val users: Users,
 ) {
-    suspend fun loadActiveWorkload(
-        includeRecent: Boolean = true,
-        extraUserIds: Collection<UserId> = emptyList(),
-    ): ActiveWorkload {
+    private suspend fun loadActiveWorkload(): ActiveWorkload {
         val activeJobs = jobs.listActiveSummaries()
-        val recentJobs = if (includeRecent) jobs.listRecentFinishedSummaries(100) else emptyList()
+        val recentJobs = jobs.listRecentFinishedSummaries(100)
         val nodes = workerNodes.listAll().associateBy { it.id }
-        val userIds = (activeJobs.map { it.userId } + recentJobs.map { it.userId } + extraUserIds).distinct()
+        val userIds = (activeJobs.map { it.userId } + recentJobs.map { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
         val cardIds = (activeJobs.map { it.cardId } + recentJobs.map { it.cardId }).distinct()
         val cardMap = cards.findBriefMapByIds(cardIds)
 
-        val formalActive = activeJobs
-            .filter { it.kind.isFormalAcceptance() }
-            .sortedBy { it.createdAt }
-            .map { toOpsJobRow(it, nodes, userMap, cardMap) }
-        val ordinaryActive = activeJobs
-            .filterNot { it.kind.isFormalAcceptance() }
+        val activeRows = activeJobs
             .sortedBy { it.createdAt }
             .map { toOpsJobRow(it, nodes, userMap, cardMap) }
 
-        return ActiveWorkload(activeJobs, recentJobs, nodes, userMap, cardMap, formalActive, ordinaryActive)
+        return ActiveWorkload(activeJobs, recentJobs, nodes, userMap, cardMap, activeRows)
     }
 
     suspend fun getOperationsSnapshot(): OperationsSnapshot {
         val nowSec = Clock.System.now().epochSeconds
-        val w = loadActiveWorkload(includeRecent = true)
+        val w = loadActiveWorkload()
         val activeClaims = sessions.listActiveWithDetails()
 
+        val (formalActive, ordinaryActive) = w.activeRows.partition { it.kind.isFormalAcceptance() }
         val formalRecent = w.recentJobs.filter { it.kind.isFormalAcceptance() }.take(50)
             .map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
         val ordinaryRecent = w.recentJobs.filterNot { it.kind.isFormalAcceptance() }.take(50)
@@ -78,9 +70,9 @@ class OperationsQueryService(
             totalSlots = totalSlots,
             onlineWorkers = liveNodes.size,
             warnings = warnings,
-            formalActive = w.formalActive,
+            formalActive = formalActive,
             formalRecent = formalRecent,
-            ordinaryActive = w.ordinaryActive,
+            ordinaryActive = ordinaryActive,
             ordinaryRecent = ordinaryRecent,
             claims = activeClaims,
         )
@@ -88,18 +80,16 @@ class OperationsQueryService(
 
     /** Lightweight per-node workload view for `/api/monitor` without bundling the full `OperationsSnapshot`. */
     suspend fun getMonitorWorkload(): MonitorWorkloadBundle {
-        val w = loadActiveWorkload(includeRecent = true)
+        val w = loadActiveWorkload()
         val activeClaims = sessions.listActiveWithDetails()
 
-        val activeRows = w.formalActive + w.ordinaryActive
         val recentByNode = w.recentJobs
             .filter { it.workerNodeId != null }
             .groupBy { it.workerNodeId!!.value }
             .mapValues { (_, list) -> list.take(12).map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) } }
 
-        val assignedActive = activeRows.filter { it.workerNodeId != null }
-        val unassignedActive = activeRows.filter { it.workerNodeId == null }.sortedBy { it.createdAt }
-        val activeJobSessionIds = activeRows.map { it.sessionId }.toSet()
+        val (assignedActive, unassignedActive) = w.activeRows.partition { it.workerNodeId != null }
+        val activeJobSessionIds = w.activeRows.map { it.sessionId }.toSet()
 
         return MonitorWorkloadBundle(
             nodes = w.nodes.values.toList(),

@@ -59,15 +59,19 @@ class ProjectManifests : SqlDao<ProjectManifests.ProjectManifestTable>(ProjectMa
     }
 
     suspend fun findFileEntries(projectId: ProjectId, paths: List<String>): Map<String, FileEntry> = transactionQuery {
-        if (paths.isEmpty()) return@transactionQuery emptyMap()
-        val placeholders = paths.joinToString(",") { "?" }
+        val distinctPaths = paths.distinct()
+        if (distinctPaths.isEmpty()) return@transactionQuery emptyMap()
+        val keyValues = distinctPaths.joinToString(", ") { "(CAST(? AS TEXT))" }
         val sql = """
-            SELECT e.key AS k, e.value::text AS v
-            FROM project_manifests, jsonb_each(manifest_json) AS e
-            WHERE project_id = ? AND e.key IN ($placeholders)
+            SELECT keys.k AS k, (pm.manifest_json -> keys.k)::text AS v
+            FROM project_manifests pm
+            CROSS JOIN (VALUES $keyValues) AS keys(k)
+            WHERE pm.project_id = ?
+              AND (pm.manifest_json -> keys.k) IS NOT NULL
         """.trimIndent()
-        val args = mutableListOf<Pair<IColumnType<*>, Any?>>(ProjectIdColumnType() to projectId)
-        for (p in paths) args += VarCharColumnType() to p
+        val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
+        for (p in distinctPaths) args += VarCharColumnType() to p
+        args += ProjectIdColumnType() to projectId
         val out = linkedMapOf<String, FileEntry>()
         exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {

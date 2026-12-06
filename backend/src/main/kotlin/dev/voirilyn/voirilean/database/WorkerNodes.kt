@@ -12,7 +12,6 @@ import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.json.jsonb
-import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
 class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
@@ -272,20 +271,17 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         allowAcceptance: Boolean? = null,
         preferRemoteForDiagnostic: Boolean? = null,
         enabled: Boolean? = null,
-        label: String? = null,
     ): WorkerNodeRecord? = query {
         val hasChange = allowDiagnostic != null ||
             allowAcceptance != null ||
             preferRemoteForDiagnostic != null ||
-            enabled != null ||
-            label != null
+            enabled != null
         if (hasChange) {
             update({ table.id eq id }) {
                 if (allowDiagnostic != null) it[table.allowDiagnostic] = allowDiagnostic
                 if (allowAcceptance != null) it[table.allowAcceptance] = allowAcceptance
                 if (preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
                 if (enabled != null) it[table.enabled] = enabled
-                if (label != null) it[table.label] = label.take(128)
             }
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)

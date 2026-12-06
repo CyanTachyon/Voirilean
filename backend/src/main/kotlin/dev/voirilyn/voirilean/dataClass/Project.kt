@@ -84,7 +84,6 @@ data class CreateProjectRequest(
     val goal: String,
     val leanToolchain: String = "leanprover/lean4:v4.16.0",
     val overviewMarkdown: String? = null,
-    val genesisDescription: String? = null,
     val useMathlib: Boolean = false,
     val mathlibRev: String? = null,
     val lakefileToml: String? = null,

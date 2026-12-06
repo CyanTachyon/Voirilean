@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.jobs
 
-import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
@@ -147,7 +146,7 @@ class ProjectService(
         )
 
         val genesisCode = "GENESIS"
-        val genesisDesc = req.genesisDescription?.takeIf { it.isNotBlank() } ?: buildString {
+        val genesisDesc = buildString {
             appendLine("项目 ${req.title} 的初始元卡片 (GENESIS)。")
             appendLine("请阅读 OVERVIEW.md 与 docs/ 下的参考文档，将项目总目标形式化，并通过 submit_terminal 提交 TERMINAL 卡片及公共 Specs/。")
             appendLine("总目标: ${req.goal.trim()}")

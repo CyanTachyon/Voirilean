@@ -1,13 +1,11 @@
 package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.config.fileConfig
-import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.CardService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
@@ -135,7 +133,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     userId = targetId,
                     permission = req.permission,
                     disabled = req.disabled,
-                    displayName = req.displayName,
                     canCreateCard = req.canCreateCard,
                     canSplitCard = req.canSplitCard,
                     canApproveTerminal = req.canApproveTerminal,

@@ -77,7 +77,21 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
                 it[table.lastPasswordChange] = now
                 it[table.createdAt] = now
             }.value
-            selectAll().where { table.id eq newId }.single().let(::deserialize)
+            UserRecord(
+                id = newId,
+                username = username,
+                displayName = displayName,
+                email = email,
+                passwordHash = hashed,
+                permission = permission,
+                canCreateCard = canCreateCard,
+                canSplitCard = canSplitCard,
+                canApproveTerminal = canApproveTerminal,
+                workUuid = uuid.toString(),
+                disabled = false,
+                lastPasswordChange = now,
+                createdAt = now,
+            )
         }
     }
 
@@ -139,14 +153,12 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         userId: UserId,
         permission: Permission?,
         disabled: Boolean?,
-        displayName: String?,
         canCreateCard: Boolean? = null,
         canSplitCard: Boolean? = null,
         canApproveTerminal: Boolean? = null,
     ): UserRecord? = query {
         val hasChange = permission != null ||
             disabled != null ||
-            displayName != null ||
             canCreateCard != null ||
             canSplitCard != null ||
             canApproveTerminal != null
@@ -154,7 +166,6 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
             update({ table.id eq userId }) {
                 if (permission != null) it[table.permission] = permission
                 if (disabled != null) it[table.disabled] = disabled
-                if (displayName != null) it[table.displayName] = displayName
                 if (canCreateCard != null) it[table.canCreateCard] = canCreateCard
                 if (canSplitCard != null) it[table.canSplitCard] = canSplitCard
                 if (canApproveTerminal != null) it[table.canApproveTerminal] = canApproveTerminal

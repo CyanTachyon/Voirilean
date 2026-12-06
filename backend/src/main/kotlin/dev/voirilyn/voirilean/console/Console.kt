@@ -1,14 +1,12 @@
 package dev.voirilyn.voirilean.console
 
 import dev.voirilyn.voirilean.console.AnsiStyle.Companion.RESET
-import dev.voirilyn.voirilean.console.Console.historyFile
 import dev.voirilyn.voirilean.console.command.CommandSender
 import dev.voirilyn.voirilean.console.command.LineParser
 import dev.voirilyn.voirilean.console.command.ParsedLine
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.logger.VoirileanLogger.nativeOut
-import dev.voirilyn.voirilean.utils.Power.shutdown
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope

@@ -107,14 +107,32 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             it[table.createdBySplitId] = createdBySplitId
             it[table.updatedAt] = now
         }
-        selectAll().where { table.id eq id }.single().let(::deserialize)
+        CardRecord(
+            id = id,
+            projectId = projectId,
+            code = code,
+            title = title,
+            kind = kind,
+            status = status,
+            priority = priority,
+            description = description,
+            dependsOn = dependsOn,
+            ownedPaths = ownedPaths,
+            targetCode = targetCode,
+            hasTargetCode = targetCode != null,
+            splitDepth = splitDepth,
+            createdBySplitId = createdBySplitId,
+            reviewSummary = null,
+            completedAt = null,
+            updatedAt = now,
+        )
     }
 
     suspend fun findActiveTerminal(projectId: ProjectId): CardRecord? = query {
         selectAll().where {
             (table.projectId eq projectId) and
                 (table.kind eq CardKind.TERMINAL) and
-                (table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK))
+                (table.status neq CardStatus.ROLLED_BACK)
         }.limit(1).singleOrNull()?.let(::deserialize)
     }
 
@@ -205,7 +223,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             SELECT code, octet_length(target_code) AS sz
             FROM cards
             WHERE project_id = ?
-              AND status NOT IN ('ARCHIVED', 'ROLLED_BACK')
+              AND status != 'ROLLED_BACK'
               AND target_code IS NOT NULL
         """.trimIndent()
         exec(
@@ -222,7 +240,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
 
     suspend fun listRecentForConsole(limit: Int = 50): Slice<CardRecord> = query {
         select(lightColumns)
-            .where { table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK) }
+            .where { table.status neq CardStatus.ROLLED_BACK }
             .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
             .asSlice(0, limit)
             .map(::deserializeLight)
@@ -232,7 +250,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         id: CardId,
         status: CardStatus,
         reviewSummary: String? = null,
-        targetCode: String? = null,
         completedByUserId: UserId? = null,
         completedAt: Instant? = null,
         completionDurationMs: Long? = null,
@@ -241,7 +258,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         update({ table.id eq id }) {
             it[table.status] = status
             if (reviewSummary != null) it[table.reviewSummary] = reviewSummary
-            if (targetCode != null) it[table.targetCode] = targetCode
             if (clearCompletion) {
                 if (reviewSummary == null) it[table.reviewSummary] = null
                 it[table.completedByUserId] = null
@@ -409,7 +425,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val completed = linkedMapOf<ProjectId, Int>()
         select(table.projectId, table.status, cnt)
             .where {
-                val base = table.status notInList listOf(CardStatus.ARCHIVED, CardStatus.ROLLED_BACK)
+                val base = table.status neq CardStatus.ROLLED_BACK
                 if (projectId != null) base and (table.projectId eq projectId) else base
             }
             .groupBy(table.projectId, table.status)

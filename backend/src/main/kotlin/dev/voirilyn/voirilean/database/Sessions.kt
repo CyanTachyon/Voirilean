@@ -71,7 +71,16 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.expiresAt] = expiresAt
             it[table.createdAt] = now
         }
-        selectAll().where { table.id eq id }.single().let(::deserialize)
+        SessionRecord(
+            id = id,
+            projectId = projectId,
+            cardId = cardId,
+            userId = userId,
+            state = SessionState.ACTIVE,
+            expiresAt = expiresAt,
+            failureReason = null,
+            createdAt = now,
+        )
     }
 
     suspend fun findById(id: SessionId): SessionRecord? = query {
@@ -118,12 +127,11 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         id: SessionId,
         state: SessionState,
         failureReason: String? = null,
-    ): SessionRecord? = query {
+    ): Boolean = query {
         update({ table.id eq id }) {
             it[table.state] = state
             it[table.failureReason] = failureReason
-        }
-        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+        } > 0
     }
 
     suspend fun findExpiredSessions(now: Instant): List<SessionRecord> = query {

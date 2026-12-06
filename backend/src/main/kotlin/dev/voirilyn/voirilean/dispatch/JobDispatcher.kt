@@ -217,14 +217,7 @@ class JobDispatcher(
                 if (fresh.attempt - fresh.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
                     jobs.requeue(fresh.id, reason) to false
                 } else {
-                    jobService.terminateActiveJobInTx(
-                        job = job,
-                        terminalState = JobState.RESOURCE_FAILED,
-                        exitCode = 125,
-                        reason = reason,
-                        revertSessionState = SessionState.ACTIVE,
-                        touchOnRevert = true,
-                    )
+                    jobService.terminateActiveJobInTx(job = job, reason = reason)
                 }
             }
             if (jobChanged) changed = true
@@ -439,7 +432,7 @@ class JobDispatcher(
 
             is WorkerFrame.WorkerJobResult -> {
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
-                val job = jobs.findSummaryById(jobId)
+                val job = jobs.findSummaryById(jobId, includeLog = false)
                 if (pendingAckByJob[frame.jobId]?.nodeId == node.id) pendingAckByJob.remove(frame.jobId)
                 if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
@@ -449,7 +442,7 @@ class JobDispatcher(
                     return
                 }
                 lastProgressFlushByJob.remove(frame.jobId)
-                jobService.handleWorkerResult(job.id, node, frame)
+                jobService.handleWorkerResult(job, node, frame)
                 wake()
             }
 

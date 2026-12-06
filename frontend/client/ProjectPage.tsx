@@ -283,7 +283,7 @@ export function ProjectPage({
               options={[
                 { value: "all", label: "全部状态" },
                 ...Object.entries(CARD_STATUS_NAMES)
-                  .filter(([value]) => value !== "rolled_back" && value !== "archived")
+                  .filter(([value]) => value !== "rolled_back")
                   .map(([value, label]) => ({ value, label })),
               ]}
               onChange={setStatusFilter}

@@ -57,7 +57,6 @@ class JobService(
     }
 
     suspend fun submitCheck(
-        user: AuthUser,
         session: SessionRecord,
         req: CheckRequest,
     ): CheckResponse {
@@ -247,7 +246,6 @@ class JobService(
     }
 
     suspend fun submitAcceptance(
-        user: AuthUser,
         session: SessionRecord,
         req: FinishRequest,
     ): FinishResponse {
@@ -337,15 +335,17 @@ class JobService(
         )
     }
 
-    private fun isJobResultFresh(freshJob: JobRecord, nodeId: WorkerNodeId, attempt: Int): Boolean =
-        !freshJob.state.isTerminal() &&
-            freshJob.attempt == attempt &&
-            (freshJob.workerNodeId == null || freshJob.workerNodeId == nodeId)
+    private fun isJobResultFresh(state: JobState, jobAttempt: Int, workerNodeId: WorkerNodeId?, nodeId: WorkerNodeId, attempt: Int): Boolean =
+        !state.isTerminal() &&
+            jobAttempt == attempt &&
+            (workerNodeId == null || workerNodeId == nodeId)
 
-    suspend fun handleWorkerResult(jobId: JobId, node: WorkerNodeRecord, result: WorkerFrame.WorkerJobResult) {
-        val job = jobs.findById(jobId) ?: return
-        if (!isJobResultFresh(job, node.id, result.attempt)) {
-            logger.warning("Ignoring stale/unauthorized job result for ${jobId.value} from ${node.nodeName} (state=${job.state}, attempt=${result.attempt}/${job.attempt})")
+    private fun isJobResultFresh(freshJob: JobRecord, nodeId: WorkerNodeId, attempt: Int): Boolean =
+        isJobResultFresh(freshJob.state, freshJob.attempt, freshJob.workerNodeId, nodeId, attempt)
+
+    suspend fun handleWorkerResult(job: JobSummary, node: WorkerNodeRecord, result: WorkerFrame.WorkerJobResult) {
+        if (!isJobResultFresh(job.state, job.attempt, job.workerNodeId, node.id, result.attempt)) {
+            logger.warning("Ignoring stale/unauthorized job result for ${job.id.value} from ${node.nodeName} (state=${job.state}, attempt=${result.attempt}/${job.attempt})")
             return
         }
         val excerpt = jobLogStore.readLogTail(job.id)
@@ -354,10 +354,10 @@ class JobService(
         if (stateUpper == "RESOURCE_FAILED" && result.retryable && (job.attempt - job.rebaseAttempt) <= jobConfig.maxDiagnosticRetries) {
             val requeued = SqlDatabase.tx {
                 projects.lockForUpdate(job.projectId)
-                val freshJob = jobs.lockForUpdate(jobId) ?: return@tx false
+                val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
                 if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx false
                 if ((freshJob.attempt - freshJob.rebaseAttempt) > jobConfig.maxDiagnosticRetries) return@tx false
-                jobs.requeue(jobId, result.reason)
+                jobs.requeue(job.id, result.reason)
             }
             if (requeued) snapshotService.notifyJobsChanged()
             return
@@ -381,7 +381,7 @@ class JobService(
         }
         val (applied, notifyProject) = SqlDatabase.tx {
             projects.lockForUpdate(job.projectId)
-            val freshJob = jobs.lockForUpdate(jobId) ?: return@tx (false to null)
+            val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to null)
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
 
             var appliedState = finalState
@@ -404,7 +404,7 @@ class JobService(
                 }
             }
             val finished = jobs.markFinished(
-                id = jobId,
+                id = job.id,
                 state = appliedState,
                 exitCode = result.exitCode,
                 failureReason = appliedReason,
@@ -430,23 +430,14 @@ class JobService(
     }
 
     private suspend fun handleAcceptanceResult(
-        job: JobRecord,
+        job: JobSummary,
         node: WorkerNodeRecord,
         result: WorkerFrame.WorkerJobResult,
         excerpt: String,
         stateUpper: String,
     ) {
-        val project = projects.findById(job.projectId)
-        if (project == null) {
-            failAcceptance(job, node.id, result.exitCode, "项目已不存在", excerpt, result)
-            return
-        }
         if (!node.allowAcceptance) {
             failAcceptance(job, node.id, null, "节点 ${node.nodeName} 未获得管理员验收授权", excerpt, result)
-            return
-        }
-        if (result.runtimeEnvHash != project.runtimeEnvHash) {
-            failAcceptance(job, node.id, result.exitCode, "节点工具链环境与项目 ${project.slug} 不一致", excerpt, result)
             return
         }
         if (stateUpper == "CANCELLED") {
@@ -466,7 +457,7 @@ class JobService(
                     logExcerpt = excerpt,
                 )
                 if (!marked) return@tx false
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, SessionState.ACTIVE, result.reason, onlyIfReview = true, touchActivity = true)
+                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, result.reason)
                 true
             }
             if (handled) {
@@ -490,7 +481,7 @@ class JobService(
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 jobs.markFinished(freshJob.id, JobState.FAILED, result.exitCode, "节点工具链环境与项目 ${lockedProject.slug} 不一致", logExcerpt = excerpt, durationMs = result.durationMs)
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, SessionState.ACTIVE, "节点工具链环境不一致", onlyIfReview = true, touchActivity = true)
+                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, "节点工具链环境不一致")
                 return@tx (true to freshJob.projectId)
             }
             val freshSession = sessions.lockForUpdate(freshJob.sessionId)
@@ -501,7 +492,7 @@ class JobService(
             if (lockedProject.status == ProjectStatus.ARCHIVED) {
                 val archivedReason = "项目已归档，无法合并验收结果"
                 jobs.markFinished(freshJob.id, JobState.CANCELLED, result.exitCode, archivedReason, logExcerpt = excerpt, durationMs = result.durationMs)
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, SessionState.ACTIVE, archivedReason, onlyIfReview = true, touchActivity = true)
+                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, archivedReason, lockedSession = freshSession)
                 return@tx (true to freshJob.projectId)
             }
 
@@ -530,9 +521,7 @@ class JobService(
                         durationMs = result.durationMs,
                         logExcerpt = excerpt,
                     )
-                    sessions.updateState(freshJob.sessionId, SessionState.ACTIVE, failureReason = rebaseReason)
-                    sessions.touchActivity(freshJob.sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
-                    projects.bumpStateVersion(freshJob.projectId)
+                    revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebaseReason, lockedSession = freshSession)
                     return@tx (true to freshJob.projectId)
                 }
                 val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles)
@@ -562,7 +551,7 @@ class JobService(
                     durationMs = result.durationMs,
                     logExcerpt = excerpt,
                 )
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, SessionState.ACTIVE, mismatchReason, onlyIfReview = true, touchActivity = true)
+                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, mismatchReason, lockedSession = freshSession)
                 return@tx (true to freshJob.projectId)
             }
 
@@ -622,44 +611,35 @@ class JobService(
     }
 
     /**
-     * Reverts an acceptance job's session out of `REVIEW` (or active state) and bumps project stateVersion.
+     * Reverts an acceptance job's session out of `REVIEW` back to `ACTIVE` and bumps project stateVersion.
      * Returns true iff the session state was updated.
      */
     private suspend fun revertAcceptanceSessionInTx(
         sessionId: SessionId,
         projectId: ProjectId,
-        nextState: SessionState,
         reason: String?,
-        onlyIfReview: Boolean,
-        touchActivity: Boolean,
+        lockedSession: SessionRecord? = null,
     ): Boolean {
-        val sess = sessions.findById(sessionId) ?: return false
-        val matches = if (onlyIfReview) sess.state == SessionState.REVIEW else sess.state.isActive()
-        if (!matches) return false
-        sessions.updateState(sessionId, nextState, failureReason = reason)
-        if (touchActivity) {
-            sessions.touchActivity(sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
-        }
+        val sess = lockedSession ?: sessions.findById(sessionId) ?: return false
+        if (sess.state != SessionState.REVIEW) return false
+        sessions.updateState(sessionId, SessionState.ACTIVE, failureReason = reason)
+        sessions.touchActivity(sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
         projects.bumpStateVersion(projectId)
         return true
     }
 
     /**
-     * Marks a single job cancelled/failed inside a transaction, reverting REVIEW session or failing
-     * pending typecheck split as needed. Used by admin cancel and worker disconnect cleanup.
+     * Marks a single job `RESOURCE_FAILED` inside a transaction (used by worker disconnect/reconnect cleanup),
+     * reverting a `REVIEW` session back to `ACTIVE` and refreshing session activity.
      */
     suspend fun terminateActiveJobInTx(
         job: JobSummary,
-        terminalState: JobState,
-        exitCode: Int?,
         reason: String,
-        revertSessionState: SessionState,
-        touchOnRevert: Boolean,
     ): Pair<Boolean, Boolean> {
         val marked = jobs.markFinished(
             id = job.id,
-            state = terminalState,
-            exitCode = exitCode,
+            state = JobState.RESOURCE_FAILED,
+            exitCode = 125,
             failureReason = reason,
             buildSeedUsed = job.buildSeedUsed,
             logExcerpt = jobLogStore.readLogTail(job.id),
@@ -667,8 +647,8 @@ class JobService(
         if (!marked) return false to false
         var projectChanged = false
         if (job.kind == JobKind.ACCEPTANCE) {
-            projectChanged = revertAcceptanceSessionInTx(job.sessionId, job.projectId, revertSessionState, reason, onlyIfReview = true, touchActivity = touchOnRevert)
-        } else if (touchOnRevert) {
+            projectChanged = revertAcceptanceSessionInTx(job.sessionId, job.projectId, reason)
+        } else {
             val liveSess = sessions.findById(job.sessionId)
             if (liveSess != null && liveSess.state.isActive()) {
                 sessions.touchActivity(liveSess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
@@ -678,7 +658,7 @@ class JobService(
     }
 
     private suspend fun failAcceptance(
-        job: JobRecord,
+        job: JobSummary,
         nodeId: WorkerNodeId,
         exitCode: Int?,
         reason: String,
@@ -702,7 +682,7 @@ class JobService(
                 logExcerpt = excerpt,
             )
             if (!marked) return@tx false
-            if (!revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, SessionState.ACTIVE, reason, onlyIfReview = true, touchActivity = true)) {
+            if (!revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, reason)) {
                 projects.bumpStateVersion(freshJob.projectId)
             }
             true

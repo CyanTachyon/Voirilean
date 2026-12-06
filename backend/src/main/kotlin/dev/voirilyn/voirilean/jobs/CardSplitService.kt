@@ -14,7 +14,6 @@ import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.storage.JobLogStore
-import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.serialization.encodeToString
 
@@ -70,8 +69,6 @@ class CardSplitService(
     private suspend fun enqueueTypecheckJob(
         project: ProjectRecord,
         session: SessionRecord,
-        card: CardRecord,
-        user: AuthUser,
         jobId: JobId,
         kind: JobKind,
         mainlineFiles: Map<String, FileEntry>,
@@ -171,8 +168,6 @@ class CardSplitService(
         val warn = enqueueTypecheckJob(
             project = project,
             session = session,
-            card = parentCard,
-            user = user,
             jobId = jobId,
             kind = JobKind.SPLIT_TYPECHECK,
             mainlineFiles = mainlineFiles,
@@ -193,7 +188,6 @@ class CardSplitService(
     }
 
     suspend fun submitTerminal(
-        user: AuthUser,
         session: SessionRecord,
         req: SubmitTerminalRequest,
     ): SubmitTerminalResponse {
@@ -242,8 +236,6 @@ class CardSplitService(
         val warn = enqueueTypecheckJob(
             project = project,
             session = session,
-            card = card,
-            user = user,
             jobId = jobId,
             kind = JobKind.TERMINAL_TYPECHECK,
             mainlineFiles = mainline,
