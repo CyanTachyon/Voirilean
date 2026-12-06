@@ -2,7 +2,7 @@
 
 > **最高优先级铁律（必读，违反将直接导致任务失败）**：
 > 1. **本目录只是“遥控器”，不是源码仓库！** 这里**没有** `src/`、`lakefile.toml`、`lean-toolchain`、`lean`、`lake`、`elan` 或 `git`。
-> 2. **严禁在本机寻找、安装或运行 `lean` / `lake` / `elan` / `git`**，也不要在本地创建 `src/Impl/*.lean` 充当正式代码——所有文件读写、编译诊断、类型预检、公理审计都通过 `./scripts/vl.sh`（Windows 用 `.\scripts\vl.ps1`）在**中央服务器和远程计算节点**执行！
+> 2. **严禁在本机寻找、安装或运行 `lean` / `lake` / `elan` / `git`**，也不要在本地创建 `src/Impl/*.lean` 充当正式代码——所有文件读写、编译诊断、类型预检、公理审计都通过 `bash scripts/vl.sh`（Windows 用 `.\scripts\vl.ps1`）在**中央服务器和远程计算节点**执行！
 > 3. **第一步必须先执行**：`bash scripts/vl.sh doctor` 检查连通性、当前账号能力（`canCreateCard` / `canSplitCard` / `canApproveTerminal`）与项目列表。
 > 4. **如果 `docs/` 里包含 `.pdf`、图片等二进制参考文献**：不要用文本接口直接读它，先用 `bash scripts/vl.sh download --project <slug> <path>` 下载到 `downloads/` 再本地阅读参考；写代码一律仍走 `vl.sh write` / `vl.sh replace` 到远程会话工作区！
 

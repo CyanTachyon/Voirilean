@@ -1,10 +1,10 @@
 import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, ChevronRight, Code2, FileText, ShieldCheck, X } from "lucide-react";
-import { apiFetch } from "./api";
+import { apiFetch, approveTerminalCard } from "./api";
 import { CARD_STATUS_NAMES } from "./domain";
 import { formatDateTime, formatTime, shortPath } from "./format";
 import type { DeclarationLink } from "./math";
-import type { LeanModule, ProgressNode, SessionSummary, UserProfile } from "./schema";
+import type { CardApprovalContext, LeanDeclaration, LeanModule, ProgressNode, SessionSummary, UserProfile } from "./schema";
 import { TaskHolders } from "./TaskHolders";
 
 const DocumentViewer = lazy(() => import("./DocumentViewer").then(m => ({ default: m.DocumentViewer })));
@@ -59,6 +59,36 @@ function FileLink({ path, label, onOpen, line }: { path: string; label?: string;
   );
 }
 
+function DeclarationList({
+  items,
+  showPath,
+  onOpen,
+}: {
+  items: (LeanDeclaration & { path: string })[];
+  showPath: boolean;
+  onOpen: (doc: DocumentTarget) => void;
+}) {
+  return (
+    <div className="declarations">
+      {items.map((declaration, index) => (
+        <button
+          key={`${declaration.path}:${declaration.line}:${index}`}
+          className="declaration"
+          onClick={() => onOpen({ path: declaration.path, line: declaration.line })}
+        >
+          <span className={`decl-kind decl-${declaration.kind}`}>{declaration.kind}</span>
+          <strong title={declaration.name}>{declaration.shortName}</strong>
+          <code>{declaration.context?.length ? declaration.context.join("\n") + "\n" : ""}{declaration.signature}</code>
+          <span className="decl-location">
+            {showPath ? `${shortPath(declaration.path)}:${declaration.line}` : `第 ${declaration.line} 行`}
+            <ArrowUpRight size={12} />
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function NodeDetails({
   node,
   modules,
@@ -81,23 +111,31 @@ function NodeDetails({
   const [approving, setApproving] = useState(false);
   const [approveReason, setApproveReason] = useState("");
   const [approveMsg, setApproveMsg] = useState("");
+  const [approvalCtx, setApprovalCtx] = useState<CardApprovalContext | null>(null);
   const canApprove = node.status === "pending_approval" && !!projectId && (user?.permission === "ADMIN" || user?.canApproveTerminal);
 
   useEffect(() => {
     setApproving(false);
     setApproveReason("");
     setApproveMsg("");
-  }, [node.id]);
+    setApprovalCtx(null);
+    if (!canApprove || !projectId) return;
+    const controller = new AbortController();
+    void apiFetch<CardApprovalContext>(
+      `/api/cards/${encodeURIComponent(node.id)}/approval-context?projectId=${encodeURIComponent(projectId)}`,
+      { signal: controller.signal },
+    )
+      .then(ctx => { if (!controller.signal.aborted) setApprovalCtx(ctx); })
+      .catch(() => { /* ignore preview load error; approve action still works */ });
+    return () => controller.abort();
+  }, [projectId, node.id, canApprove]);
 
   const submitApproval = async (approved: boolean) => {
     if (!projectId) return;
     setApproving(true);
     setApproveMsg("");
     try {
-      await apiFetch(`/api/cards/${encodeURIComponent(node.id)}/approve?projectId=${encodeURIComponent(projectId)}`, {
-        method: "POST",
-        body: JSON.stringify({ approved, reason: approveReason.trim() || undefined }),
-      });
+      await approveTerminalCard(projectId, node.id, approved, approveReason);
       setApproveReason("");
       setApproveMsg(approved ? "已批准锁定 TERMINAL 卡片。" : "已驳回并退回 GENESIS。");
       onApproved?.();
@@ -126,6 +164,17 @@ function NodeDetails({
       {canApprove && (
         <section className="inspector-approval-card">
           <h3>TERMINAL 人工审批</h3>
+          {approvalCtx?.genesisReview && <p>GENESIS 摘要：{approvalCtx.genesisReview}</p>}
+          {approvalCtx && (approvalCtx.targetFile || approvalCtx.specFiles.length > 0) && (
+            <div>
+              {approvalCtx.targetFile && (
+                <FileLink path={approvalCtx.targetFile.path} label={`${shortPath(approvalCtx.targetFile.path)} · 审阅锁定目标`} onOpen={onOpen} />
+              )}
+              {approvalCtx.specFiles.map(sf => (
+                <FileLink key={sf.path} path={sf.path} label={`${shortPath(sf.path)} · 审阅 TCB Specs`} onOpen={onOpen} />
+              ))}
+            </div>
+          )}
           <input
             type="text"
             value={approveReason}
@@ -181,16 +230,7 @@ function NodeDetails({
         {declarations.length === 0 ? (
           <p className="muted small">当前没有已集成的声明索引。规划或设计内容不会计作证明。</p>
         ) : (
-          <div className="declarations">
-            {declarations.map((declaration, index) => (
-              <button key={`${declaration.path}:${declaration.line}:${index}`} className="declaration" onClick={() => onOpen({ path: declaration.path, line: declaration.line })}>
-                <span className={`decl-kind decl-${declaration.kind}`}>{declaration.kind}</span>
-                <strong title={declaration.name}>{declaration.shortName}</strong>
-                <code>{declaration.context?.length ? declaration.context.join("\n") + "\n" : ""}{declaration.signature}</code>
-                <span className="decl-location">{shortPath(declaration.path)}:{declaration.line}<ArrowUpRight size={12} /></span>
-              </button>
-            ))}
-          </div>
+          <DeclarationList items={declarations} showPath onOpen={onOpen} />
         )}
       </section>
       {node.validation && (
@@ -198,7 +238,7 @@ function NodeDetails({
           <h3><ShieldCheck size={15} /> 集成验收</h3>
           <div className="evidence-row">
             <span>全项目验收</span>
-            <strong>{node.validation.exitCode === 0 ? "通过" : node.validation.exitCode === null ? "未记录" : "未通过"}</strong>
+            <strong>{node.validation.exitCode === 0 ? "通过" : "未通过"}</strong>
           </div>
           <div className="evidence-row">
             <span>记录时间</span>
@@ -231,16 +271,11 @@ function ModuleDetails({ module, onOpen, onSelect }: { module: LeanModule; onOpe
       </section>
       <section>
         <h3>声明</h3>
-        <div className="declarations">
-          {module.declarations.map((declaration, index) => (
-            <button key={`${declaration.line}:${index}`} className="declaration" onClick={() => onOpen({ path: module.path, line: declaration.line })}>
-              <span className="decl-kind">{declaration.kind}</span>
-              <strong>{declaration.shortName}</strong>
-              <code>{declaration.context?.length ? declaration.context.join("\n") + "\n" : ""}{declaration.signature}</code>
-              <span className="decl-location">第 {declaration.line} 行<ArrowUpRight size={12} /></span>
-            </button>
-          ))}
-        </div>
+        <DeclarationList
+          items={module.declarations.map(d => ({ ...d, path: module.path }))}
+          showPath={false}
+          onOpen={onOpen}
+        />
       </section>
     </div>
   );

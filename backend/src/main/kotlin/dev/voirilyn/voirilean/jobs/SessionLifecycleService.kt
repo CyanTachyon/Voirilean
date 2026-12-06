@@ -141,7 +141,6 @@ class SessionLifecycleService(
             targetPath = card.targetPath,
             targetCode = card.targetCode,
             notesPaths = card.notesPaths,
-            deliverables = card.deliverables,
             feedbacks = feedbackViews,
             inactivityTimeoutSeconds = sessionConfig.inactivityTimeoutSeconds,
             expiresAt = sess.expiresAt,

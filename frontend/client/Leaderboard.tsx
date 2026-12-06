@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
 import { durationMs, formatDateTime } from "./format";
-import { VlSelect } from "./FormControls";
+import { PaginationBar, VlSelect } from "./FormControls";
 import { Modal } from "./Modal";
 import type { LeaderboardEntry, LeaderboardResponse, LeaderboardUserTasksResponse, ProjectSummary } from "./schema";
-import { useSseEvents } from "./useSseEvents";
+import { useSseResource } from "./useSseEvents";
 
 const PAGE_SIZE = 20;
 const LEADERBOARD_EVENTS = ["project_changed"] as const;
@@ -17,10 +17,6 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
   onSelect: (cardCode: string, projectId?: string) => void;
 }) {
   const [selectedProject, setSelectedProject] = useState<string>("");
-  const [data, setData] = useState<LeaderboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-
   const [selectedUser, setSelectedUser] = useState<LeaderboardEntry | null>(null);
   const [taskPage, setTaskPage] = useState(1);
   const [taskData, setTaskData] = useState<LeaderboardUserTasksResponse | null>(null);
@@ -36,41 +32,27 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     setTaskError("");
   }, [selectedProject]);
 
-  const loadLeaderboard = useCallback(async (signal: AbortSignal) => {
-    setLoading(true);
-    try {
-      const qs = new URLSearchParams({ scope: effectiveScope });
-      if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
-      const resp = await apiFetch<LeaderboardResponse>(`/api/leaderboard?${qs}`, {
-        cache: "no-store",
-        signal,
-      });
-      if (signal.aborted) return;
-      setData(resp);
-      setError("");
-    } catch (cause) {
-      if (signal.aborted) return;
-      setError(cause instanceof Error ? cause.message : "查询协作者排行榜失败");
-    } finally {
-      if (!signal.aborted) setLoading(false);
-    }
+  const leaderboardUrl = useMemo(() => {
+    const qs = new URLSearchParams({ scope: effectiveScope });
+    if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
+    return `/api/leaderboard?${qs}`;
   }, [effectiveScope, selectedProject]);
 
-  const { refresh } = useSseEvents({
+  const { data, error, busy: loading, refresh } = useSseResource<LeaderboardResponse>({
+    url: leaderboardUrl,
     events: LEADERBOARD_EVENTS,
     authVersion,
     pollMs: 0,
-    onRefresh: loadLeaderboard,
+    errorMessage: "查询协作者排行榜失败",
   });
 
-  const filterKey = `${effectiveScope}:${selectedProject}:${refreshKey}`;
-  const prevFilterKeyRef = useRef(filterKey);
+  const prevRefreshKeyRef = useRef(refreshKey);
   useEffect(() => {
-    if (prevFilterKeyRef.current !== filterKey) {
-      prevFilterKeyRef.current = filterKey;
+    if (prevRefreshKeyRef.current !== refreshKey) {
+      prevRefreshKeyRef.current = refreshKey;
       void refresh(true);
     }
-  }, [filterKey, refresh]);
+  }, [refreshKey, refresh]);
 
   useEffect(() => {
     if (!selectedUser) return;
@@ -294,23 +276,14 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
               )}
 
               {taskData && (
-                <div className="leaderboard-pagination">
-                  <button
-                    type="button"
-                    className="vl-btn"
-                    disabled={taskLoading || taskData.page <= 1}
-                    onClick={() => setTaskPage(p => Math.max(1, p - 1))}
-                  >上一页</button>
-                  <span className="leaderboard-page-info">
-                    第 {taskData.page} / {taskData.totalPages} 页（共 {taskData.total} 项）
-                  </span>
-                  <button
-                    type="button"
-                    className="vl-btn"
-                    disabled={taskLoading || taskData.page >= taskData.totalPages}
-                    onClick={() => setTaskPage(p => Math.min(taskData.totalPages, p + 1))}
-                  >下一页</button>
-                </div>
+                <PaginationBar
+                  page={taskData.page}
+                  totalPages={taskData.totalPages}
+                  total={taskData.total}
+                  unit="项"
+                  disabled={taskLoading}
+                  onPageChange={setTaskPage}
+                />
               )}
             </div>
         )}

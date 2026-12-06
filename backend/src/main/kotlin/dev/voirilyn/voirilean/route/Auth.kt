@@ -2,7 +2,6 @@ package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.config.authConfig
-import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
@@ -25,10 +24,8 @@ fun Route.authRoutes() = route("api/auth") {
         finishCall(
             HttpStatus.OK,
             AuthSiteConfig(
-                projectName = systemConfig.projectName,
                 allowSelfRegister = authConfig.allowSelfRegister,
                 inviteCodeRequired = authConfig.inviteCodeEnabled,
-                publicDashboardRead = authConfig.publicDashboardRead,
             )
         )
     }
@@ -70,8 +67,8 @@ fun Route.authRoutes() = route("api/auth") {
                 }
                 throw e
             }
-            val (token, expiresAt) = JwtAuth.makeToken(created.id)
-            finishCall(HttpStatus.Created, AuthResponse(token, expiresAt, created.toAuthUser()))
+            val (token, _) = JwtAuth.makeToken(created.id)
+            finishCall(HttpStatus.Created, AuthResponse(token, created.toAuthUser()))
         }
     }
 
@@ -86,8 +83,8 @@ fun Route.authRoutes() = route("api/auth") {
             if (user == null || user.disabled || !verified) {
                 finishCall(HttpStatus.PasswordError)
             }
-            val (token, expiresAt) = JwtAuth.makeToken(user.id)
-            finishCall(HttpStatus.OK, AuthResponse(token, expiresAt, user.toAuthUser()))
+            val (token, _) = JwtAuth.makeToken(user.id)
+            finishCall(HttpStatus.OK, AuthResponse(token, user.toAuthUser()))
         }
     }
 }

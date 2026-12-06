@@ -49,7 +49,7 @@ class LeaderboardService(
             }
             LeaderboardEntry(
                 rank = 0,
-                userId = u.id.value.toLong(),
+                userId = u.id.value,
                 username = u.username,
                 displayName = u.displayName,
                 email = if (includePrivateUserInfo) u.email else null,
@@ -98,11 +98,7 @@ class LeaderboardService(
         val (isAll, project) = resolveProjectScope(projectIdParam, scopeParam)
         if (!isAll && project == null) {
             return LeaderboardUserTasksResponse(
-                userId = user.id.value.toLong(),
-                scope = "project",
-                projectId = projectIdParam?.trim(),
                 page = safePage,
-                pageSize = safePageSize,
                 total = 0,
                 totalPages = 1,
                 items = emptyList(),
@@ -116,11 +112,7 @@ class LeaderboardService(
         )
         val totalPages = if (total == 0) 1 else (total + safePageSize - 1) / safePageSize
         return LeaderboardUserTasksResponse(
-            userId = user.id.value.toLong(),
-            scope = if (isAll) "all" else "project",
-            projectId = if (isAll) null else project?.id?.value,
             page = safePage,
-            pageSize = safePageSize,
             total = total,
             totalPages = totalPages,
             items = items,

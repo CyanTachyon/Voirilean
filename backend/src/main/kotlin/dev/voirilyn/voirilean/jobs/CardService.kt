@@ -93,7 +93,6 @@ class CardService(
             description = card.description,
             dependsOn = depsView,
             ownedPaths = card.ownedPaths,
-            deliverables = card.deliverables,
             notesPaths = card.notesPaths,
             targetPath = card.targetPath,
             targetCode = card.targetCode,
@@ -350,16 +349,22 @@ class CardService(
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         val allCards = cards.listByProject(project.id)
         val manifest = sourceStore.currentManifest(project.id)
-        val detail = buildCardDetail(project, card, allCards = allCards)
+        val feedbacks = sessionLifecycle.loadFeedbackViews(card.id)
+        val brief = ApprovalCardBrief(
+            code = card.code,
+            title = card.title,
+            status = card.status,
+            description = card.description,
+            ownedPaths = card.ownedPaths,
+            targetPath = card.targetPath,
+            feedbacks = feedbacks,
+        )
 
         val targetPath = card.targetPath
         val targetFile = if (!targetPath.isNullOrBlank() && card.targetCode != null) {
-            val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
             ApprovalReviewFile(
                 path = targetPath,
                 content = card.targetCode,
-                sha256 = FileUtils.sha256Hex(bytes),
-                size = bytes.size.toLong(),
             )
         } else null
 
@@ -371,8 +376,6 @@ class CardService(
                 ApprovalReviewFile(
                     path = p,
                     content = bytes.toString(Charsets.UTF_8),
-                    sha256 = entry.sha256,
-                    size = entry.size,
                 )
             }
 
@@ -382,16 +385,14 @@ class CardService(
             .map { sc ->
                 ApprovalSpecCardBrief(
                     code = sc.code,
-                    title = sc.title,
                     status = sc.status,
                     ownedPaths = sc.ownedPaths,
-                    targetPath = sc.targetPath,
                 )
             }
 
         val genesisReview = allCards.firstOrNull { it.id == project.genesisCardId }?.reviewSummary
         return CardApprovalContextResponse(
-            card = detail,
+            card = brief,
             targetFile = targetFile,
             specFiles = specFiles,
             specCards = specCards,

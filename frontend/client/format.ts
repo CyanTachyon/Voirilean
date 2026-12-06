@@ -2,17 +2,16 @@ export function duration(seconds: number | null | undefined): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
   const n = Math.round(seconds);
   if (n < 60) return `${n} 秒`;
-  if (n < 3600) return `${Math.floor(n / 60)} 分 ${n % 60} 秒`;
-  return `${Math.floor(n / 3600)} 小时 ${Math.floor((n % 3600) / 60)} 分`;
+  const minutes = Math.floor(n / 60);
+  if (minutes < 60) return `${minutes} 分 ${n % 60} 秒`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`;
+  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
 }
 
 export function durationMs(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return "—";
-  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
-  const minutes = Math.round(ms / 60_000);
-  if (minutes < 60) return `${minutes} 分钟`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours} 小时 ${minutes % 60} 分钟` : `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+  return duration(ms < 1000 && ms > 0 ? 1 : ms / 1000);
 }
 
 export function clockTime(epochSec: number | null | undefined, withSeconds = true): string {

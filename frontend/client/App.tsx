@@ -169,6 +169,11 @@ export default function App() {
     }
   };
 
+  const handleProjectCreated = useCallback((created: ProjectSummary) => {
+    setProjects(prev => (prev.some(p => p.id === created.id) ? prev.map(p => (p.id === created.id ? created : p)) : [created, ...prev]));
+    setSelectedProjectId(prev => prev || created.id);
+  }, []);
+
   const handleAuthSuccess = () => {
     setAuthVersion(v => v + 1);
     void loadUser();
@@ -257,7 +262,7 @@ export default function App() {
                 {page === "workers" ? (
                   <WorkerManager user={user} projects={projects} authVersion={authVersion} />
                 ) : page === "admin" ? (
-                  <AdminPanel user={user} projects={projects} onRefreshSnapshot={refreshPage} />
+                  <AdminPanel user={user} projects={projects} onProjectCreated={handleProjectCreated} onRefreshSnapshot={refreshPage} />
                 ) : page === "servers" ? (
                   <ServerMonitor authVersion={authVersion} onSelect={selectNode} onNavigate={navigate} />
                 ) : page === "performance" ? (
@@ -267,7 +272,7 @@ export default function App() {
                     projects={projects}
                     user={user}
                     authVersion={authVersion}
-                    onSelect={(cardCode, projId) => selectNode(cardCode, projId)}
+                    onSelect={selectNode}
                     onNavigate={navigate}
                   />
                 ) : page === "people" ? (
@@ -275,7 +280,7 @@ export default function App() {
                     projects={projects}
                     refreshKey={leaderboardRefresh}
                     authVersion={authVersion}
-                    onSelect={(cardCode, projId) => selectNode(cardCode, projId)}
+                    onSelect={selectNode}
                   />
                 ) : (
                   <ProjectPage
@@ -313,7 +318,7 @@ export default function App() {
             onOpenDoc={setDocument}
             onCloseDoc={() => setDocument(undefined)}
             onCloseAll={() => { setDocument(undefined); setSelection(undefined); }}
-            onSelectNode={id => selectNode(id)}
+            onSelectNode={selectNode}
             onApproved={() => void refresh(true)}
           />
         </div>

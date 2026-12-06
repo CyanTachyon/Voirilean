@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { FileText } from "lucide-react";
 import { apiFetch } from "../api";
+import { FileImportButton } from "../CodeViewer";
 import type { ProjectSummary } from "../schema";
 
 export function OverviewTab({
@@ -48,21 +48,7 @@ export function OverviewTab({
           <small className="muted">Agent 通过 <code>vl.sh doc --project {project.slug} OVERVIEW.md</code> 与看板「全项目计划」直接阅读此文档。</small>
         </div>
         <div className="vl-drive-actions">
-          <label className="vl-btn" style={{ cursor: "pointer" }}>
-            <FileText size={13} /> 导入本地 .md
-            <input
-              type="file"
-              accept=".md,.markdown,.txt"
-              style={{ display: "none" }}
-              onChange={async e => {
-                const f = e.target.files?.[0];
-                if (f) {
-                  setContent(await f.text());
-                  e.target.value = "";
-                }
-              }}
-            />
-          </label>
+          <FileImportButton accept=".md,.markdown,.txt" label="导入本地 .md" onText={setContent} />
           <button
             type="button"
             className="vl-btn primary"

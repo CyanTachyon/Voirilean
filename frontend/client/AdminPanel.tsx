@@ -17,10 +17,12 @@ type ProjectConfigTab = "docs" | "cards" | "overview" | "settings";
 export function AdminPanel({
   user,
   projects,
+  onProjectCreated,
   onRefreshSnapshot,
 }: {
   user: UserProfile | null;
   projects: ProjectSummary[];
+  onProjectCreated: (project: ProjectSummary) => void;
   onRefreshSnapshot: () => void;
 }) {
   const [section, setSection] = useState<AdminSection>("projects");
@@ -251,6 +253,7 @@ export function AdminPanel({
           setMessage(`已创建项目 ${created.slug}，并自动生成 GENESIS 初始卡片`);
           setError("");
           setCreateProjectOpen(false);
+          onProjectCreated(created);
           setEditingProjectId(created.id);
           setProjectTab("docs");
           onRefreshSnapshot();

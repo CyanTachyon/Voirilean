@@ -11,13 +11,12 @@ export interface UserDto {
   canSplitCard: boolean;
   canApproveTerminal: boolean;
   workUuid: string;
-  createdAt: string;
 }
 
 export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
-export interface AdminUserView extends Omit<UserDto, "workUuid"> { disabled: boolean; }
-export interface AuthSiteConfig { projectName: string; allowSelfRegister: boolean; inviteCodeRequired: boolean; publicDashboardRead: boolean; }
-export interface AuthResponse { token: string; expiresAt: string; user: UserDto; }
+export interface AdminUserView extends Omit<UserDto, "workUuid" | "email"> { disabled: boolean; }
+export interface AuthSiteConfig { allowSelfRegister: boolean; inviteCodeRequired: boolean; }
+export interface AuthResponse { token: string; user: UserDto; }
 
 export interface ProjectPolicyConfig {
   maxChildrenPerSplit: number;
@@ -40,22 +39,19 @@ export interface SnapshotProject {
   headRevisionSeq: number;
 }
 
-export interface ProjectSummary extends SnapshotProject {
-  overviewPath: string;
+export interface ProjectSummary extends Omit<SnapshotProject, "runtimeEnvHash"> {
   config: ProjectPolicyConfig;
-  genesisCardId?: string | null;
   completedCards: number;
   totalCards: number;
   activeSessions: number;
   readyWorkers: number;
-  createdAt: string;
   updatedAt: string;
 }
 
 export interface ProjectListResponse { projects: ProjectSummary[]; }
-export interface DocsFileEntry { path: string; name: string; type: "FILE" | "DIRECTORY"; size: number; owned: boolean; }
-export interface ApprovalReviewFile { path: string; content: string; sha256: string; size: number; }
-export interface ApprovalSpecCardBrief { code: string; title: string; status: string; ownedPaths: string[]; targetPath?: string | null; }
+export interface DocsFileEntry { path: string; name: string; type: "FILE" | "DIRECTORY"; size: number; }
+export interface ApprovalReviewFile { path: string; content: string; }
+export interface ApprovalSpecCardBrief { code: string; status: string; ownedPaths: string[]; }
 
 export type NodeStatus =
   | "completed" | "active" | "ready" | "blocked"
@@ -96,18 +92,13 @@ export interface CardFeedbackView {
 
 export interface CardApprovalContext {
   card: {
-    id: string;
-    projectId: string;
     code: string;
     title: string;
-    kind: string;
     status: string;
     description: string;
     ownedPaths: string[];
     targetPath?: string | null;
-    targetCode?: string | null;
     feedbacks: CardFeedbackView[];
-    reviewSummary?: string | null;
   };
   targetFile?: ApprovalReviewFile | null;
   specFiles: ApprovalReviewFile[];
@@ -117,7 +108,6 @@ export interface CardApprovalContext {
 
 export interface WorkerNodeView {
   id: string;
-  ownerUserId: number | null;
   ownerUsername: string;
   nodeName: string;
   label: string;
@@ -140,7 +130,6 @@ export interface WorkerNodeView {
   diskTotalBytes?: number | null;
   canEditSlots: boolean;
   canEditRoles: boolean;
-  lastSeenAt?: string | null;
 }
 
 export interface ProgressNode {
@@ -208,7 +197,7 @@ export interface ProjectDocument {
   path: string;
   kind: "lean" | "tex" | "markdown" | "json";
   content: string;
-  line: number;
+  line?: number | null;
   totalLines: number;
   contentHash: string;
 }
@@ -313,7 +302,6 @@ export interface SlowJobEntry {
   id: string;
   projectId: string;
   cardCode: string;
-  kind: JobKind;
   state: string;
   ownerUsername?: string | null;
   workerNodeName?: string | null;
@@ -327,6 +315,14 @@ export interface SlowJobEntry {
   buildSec?: number | null;
   auditSec?: number | null;
 }
+export interface ActiveJobBrief {
+  projectId: string;
+  cardCode: string;
+  state: string;
+  phase: string;
+  createdAt: number;
+  startedAt?: number | null;
+}
 export interface QueueMetricsWindow {
   formal: QueueWindowSummary;
   ordinary: QueueWindowSummary;
@@ -336,8 +332,8 @@ export interface QueueMetricsWindow {
 }
 export interface QueueMetricsResponse {
   at: number;
-  formalActive: OpsJobRow[];
-  ordinaryActive: OpsJobRow[];
+  formalActive: ActiveJobBrief[];
+  ordinaryActive: ActiveJobBrief[];
   windows: Record<string, QueueMetricsWindow>;
 }
 
@@ -372,11 +368,7 @@ export interface LeaderboardTaskItem {
   completedAt?: string | null;
 }
 export interface LeaderboardUserTasksResponse {
-  userId: number;
-  scope: string;
-  projectId?: string | null;
   page: number;
-  pageSize: number;
   total: number;
   totalPages: number;
   items: LeaderboardTaskItem[];

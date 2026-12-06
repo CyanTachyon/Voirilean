@@ -37,7 +37,7 @@ export interface GraphLink {
   kind?: string;
 }
 
-export interface GraphViewProps {
+interface GraphViewProps {
   nodes: GraphItem[];
   edges: GraphLink[];
   selectedId?: string;

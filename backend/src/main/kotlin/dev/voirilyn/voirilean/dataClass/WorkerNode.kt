@@ -29,7 +29,6 @@ data class WorkerNodeRecord(
 @Serializable
 data class WorkerNodeView(
     val id: WorkerNodeId,
-    val ownerUserId: UserId? = null,
     val ownerUsername: String,
     val nodeName: String,
     val label: String,
@@ -52,7 +51,6 @@ data class WorkerNodeView(
     val diskTotalBytes: Long?,
     val canEditSlots: Boolean,
     val canEditRoles: Boolean,
-    val lastSeenAt: Instant?,
 )
 
 @Serializable

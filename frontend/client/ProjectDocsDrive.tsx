@@ -29,6 +29,10 @@ const BINARY_EXTS = new Set([
   "zip", "tar", "gz", "zst", "7z", "xz", "bin", "exe", "so", "dylib", "olean", "docx", "pptx", "xlsx",
 ]);
 
+function isDocsPath(path: string): boolean {
+  return path === "docs" || path.startsWith("docs/");
+}
+
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
@@ -73,6 +77,7 @@ export function ProjectDocsDrive({
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedPath;
   const lastInitialPathRef = useRef<string | null>(null);
+  const entriesAbortRef = useRef<AbortController | null>(null);
 
   const revokeBlob = useCallback(() => {
     if (blobUrlRef.current) {
@@ -82,22 +87,34 @@ export function ProjectDocsDrive({
     setPreviewBlobUrl(null);
   }, []);
 
-  useEffect(() => () => revokeBlob(), [revokeBlob]);
+  useEffect(() => () => {
+    revokeBlob();
+    entriesAbortRef.current?.abort();
+  }, [revokeBlob]);
 
   const loadEntries = useCallback(async () => {
+    entriesAbortRef.current?.abort();
+    const controller = new AbortController();
+    entriesAbortRef.current = controller;
     setLoading(true);
     setError("");
     try {
-      const list = await apiFetch<DocsFileEntry[]>(`/api/admin/projects/${encodeURIComponent(projectId)}/files`);
+      const list = await apiFetch<DocsFileEntry[]>(
+        `/api/admin/projects/${encodeURIComponent(projectId)}/files`,
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
       setEntries(list || []);
     } catch (err) {
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [projectId]);
 
   useEffect(() => {
+    lastInitialPathRef.current = null;
     setCwd(initialPath ? (initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "") : "docs");
     setSelectedPath(null);
     setTextContent("");
@@ -107,7 +124,7 @@ export function ProjectDocsDrive({
   }, [projectId, loadEntries, revokeBlob]);
 
   const dirPrefix = cwd ? `${cwd}/` : "";
-  const inDocs = cwd === "docs" || cwd.startsWith("docs/");
+  const inDocs = isDocsPath(cwd);
 
   const visibleItems = useMemo(() => {
     const dirSet = new Map<string, DocsFileEntry>();
@@ -126,7 +143,6 @@ export function ProjectDocsDrive({
             name: subName,
             type: "DIRECTORY",
             size: 0,
-            owned: subPath === "docs" || subPath.startsWith("docs/"),
           });
         }
       } else if (item.type === "DIRECTORY") {
@@ -188,7 +204,7 @@ export function ProjectDocsDrive({
     setCwd(nextDir);
   }, [cwd, confirmDiscardIfDirty]);
 
-  const openFile = useCallback(async (entry: DocsFileEntry, skipDirtyCheck = false) => {
+  const openFile = useCallback(async (entry: DocsFileEntry, skipDirtyCheck = false, preserveNotice = false) => {
     if (!skipDirtyCheck && !confirmDiscardIfDirty(entry.path)) return;
     const reqId = ++openReqRef.current;
     openAbortRef.current?.abort();
@@ -196,7 +212,7 @@ export function ProjectDocsDrive({
     openAbortRef.current = controller;
     setSelectedPath(entry.path);
     setError("");
-    setNotice("");
+    if (!preserveNotice) setNotice("");
     setLoadingFile(true);
     revokeBlob();
     const ext = extOf(entry.name);
@@ -239,8 +255,8 @@ export function ProjectDocsDrive({
     const parent = initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "";
     setCwd(parent);
     const name = initialPath.split("/").pop() || initialPath;
-    void openFile({ path: initialPath, name, type: "FILE", size: 0, owned: initialPath.startsWith("docs/") }, true);
-  }, [initialPath, openFile]);
+    void openFile({ path: initialPath, name, type: "FILE", size: 0 }, true);
+  }, [projectId, initialPath, openFile]);
 
   const runAction = async (fn: () => Promise<string | void>, setBusy?: (v: boolean) => void) => {
     setBusy?.(true);
@@ -296,6 +312,7 @@ export function ProjectDocsDrive({
 
   const createEmptyFile = async () => {
     if (!inDocs) return;
+    if (!confirmDiscardIfDirty()) return;
     const raw = window.prompt(`请输入新建文档文件名（位于 ${cwd}/ 下，如 theorem_notes.md 或 refs.bib）:`);
     const name = raw?.trim().replace(/^\/+|\/+$/g, "");
     if (!name || name.includes("..")) {
@@ -303,9 +320,10 @@ export function ProjectDocsDrive({
       return;
     }
     const targetPath = `${dirPrefix}${name}`;
+    const initialBody = `# ${name}\n\n`;
     await runAction(async () => {
-      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: targetPath, content: `# ${name}\n\n` }) });
-      void openFile({ path: targetPath, name: name.split("/").pop() || name, type: "FILE", size: 0, owned: true });
+      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: targetPath, content: initialBody }) });
+      await openFile({ path: targetPath, name: name.split("/").pop() || name, type: "FILE", size: initialBody.length }, true, true);
       return `已创建文件 ${targetPath}`;
     });
   };
@@ -487,7 +505,7 @@ export function ProjectDocsDrive({
                   {renderEntryIcon(dir)}
                   <span className="vl-drive-name">{dir.name}/</span>
                   <span className="vl-drive-size">
-                    {dir.path === "docs" || dir.path.startsWith("docs/") ? "可编辑目录" : "只读目录"}
+                    {isDocsPath(dir.path) ? "可编辑目录" : "只读目录"}
                   </span>
                   {canEditDir && (
                     <span className="vl-drive-row-btns" onClick={e => e.stopPropagation()}>

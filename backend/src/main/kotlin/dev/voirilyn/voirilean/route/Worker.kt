@@ -49,7 +49,6 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
         val matched = targetEnvHash == null || targetEnvHash in readyList
         return WorkerNodeView(
             id = rec.id,
-            ownerUserId = rec.ownerUserId,
             ownerUsername = ownerName,
             nodeName = rec.nodeName,
             label = rec.label,
@@ -72,7 +71,6 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             diskTotalBytes = rec.diskTotalBytes,
             canEditSlots = viewer.permission.isAdmin() || (!rec.isBuiltinCentral && rec.ownerUserId == viewer.id),
             canEditRoles = viewer.permission.isAdmin(),
-            lastSeenAt = live?.lastHeartbeatAt ?: rec.lastSeenAt,
         )
     }
 

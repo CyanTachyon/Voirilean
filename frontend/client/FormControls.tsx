@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-export type VlSelectOption<T extends string = string> = {
+type VlSelectOption<T extends string = string> = {
   value: T;
   label: string;
   disabled?: boolean;
@@ -71,5 +71,43 @@ export function VlCheckbox({
       />
       {label != null && <span className="vl-chk-label">{label}</span>}
     </label>
+  );
+}
+
+export function PaginationBar({
+  page,
+  totalPages,
+  total,
+  unit = "项",
+  disabled = false,
+  onPageChange,
+  style,
+}: {
+  page: number;
+  totalPages: number;
+  total: number;
+  unit?: string;
+  disabled?: boolean;
+  onPageChange: (nextPage: number) => void;
+  style?: React.CSSProperties;
+}) {
+  return (
+    <div className="leaderboard-pagination" style={style}>
+      <button
+        type="button"
+        className="vl-btn"
+        disabled={disabled || page <= 1}
+        onClick={() => onPageChange(Math.max(1, page - 1))}
+      >上一页</button>
+      <span className="leaderboard-page-info">
+        第 {page} / {totalPages} 页（共 {total} {unit}）
+      </span>
+      <button
+        type="button"
+        className="vl-btn"
+        disabled={disabled || page >= totalPages}
+        onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+      >下一页</button>
+    </div>
   );
 }

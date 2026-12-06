@@ -1,6 +1,6 @@
 import type { ProgressNode, Snapshot } from "./schema";
 
-export const isIntegrated = (task: ProgressNode) =>
+const isIntegrated = (task: ProgressNode) =>
   task.status === "completed";
 
 export function projectScope(snapshot: Snapshot | null) {

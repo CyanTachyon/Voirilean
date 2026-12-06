@@ -126,15 +126,13 @@ data class ProjectDocument(
     val path: String,
     val kind: String,
     val content: String,
-    val line: Int,
+    val line: Int? = null,
     val totalLines: Int,
     val contentHash: String,
 )
 
 @Serializable
 data class ModuleSearchResponse(
-    val revision: String,
-    val query: String,
     val ids: List<String>,
 )
 
@@ -248,7 +246,7 @@ data class AdminCardStateView(
 @Serializable
 data class LeaderboardEntry(
     val rank: Int,
-    val userId: Long,
+    val userId: Int,
     val username: String,
     val displayName: String,
     val email: String? = null,
@@ -283,11 +281,7 @@ data class LeaderboardTaskItem(
 
 @Serializable
 data class LeaderboardUserTasksResponse(
-    val userId: Long,
-    val scope: String,
-    val projectId: String? = null,
     val page: Int,
-    val pageSize: Int,
     val total: Int,
     val totalPages: Int,
     val items: List<LeaderboardTaskItem>,
@@ -327,7 +321,6 @@ data class SlowJobEntry(
     val id: String,
     val projectId: String,
     val cardCode: String,
-    val kind: JobKind,
     val state: String,
     val ownerUsername: String? = null,
     val workerNodeName: String? = null,
@@ -343,6 +336,16 @@ data class SlowJobEntry(
 )
 
 @Serializable
+data class ActiveJobBrief(
+    val projectId: String,
+    val cardCode: String,
+    val state: String,
+    val phase: String,
+    val createdAt: Long,
+    val startedAt: Long? = null,
+)
+
+@Serializable
 data class QueueMetricsWindow(
     val formal: QueueWindowSummary,
     val ordinary: QueueWindowSummary,
@@ -354,7 +357,7 @@ data class QueueMetricsWindow(
 @Serializable
 data class QueueMetricsResponse(
     val at: Long,
-    val formalActive: List<OpsJobRow>,
-    val ordinaryActive: List<OpsJobRow>,
+    val formalActive: List<ActiveJobBrief>,
+    val ordinaryActive: List<ActiveJobBrief>,
     val windows: Map<String, QueueMetricsWindow>,
 )

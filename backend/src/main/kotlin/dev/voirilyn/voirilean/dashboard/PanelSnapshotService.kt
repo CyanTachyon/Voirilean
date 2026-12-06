@@ -242,9 +242,8 @@ class PanelSnapshotService(
         val q = rawQuery.trim().lowercase()
         val project = resolveProject(projectIdParam)
         val files = project?.let { sourceStore.currentManifestOrNull(it.id) }
-            ?: return ModuleSearchResponse(revision = "", query = q, ids = emptyList())
-        val revStr = project.headRevisionSeq.toString()
-        if (q.isEmpty()) return ModuleSearchResponse(revision = revStr, query = q, ids = emptyList())
+            ?: return ModuleSearchResponse(ids = emptyList())
+        if (q.isEmpty()) return ModuleSearchResponse(ids = emptyList())
         val ids = files.entries.mapNotNull { (path, entry) ->
             if (!path.endsWith(".lean")) return@mapNotNull null
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
@@ -255,7 +254,7 @@ class PanelSnapshotService(
             }
             if (matched) parsed.id else null
         }
-        return ModuleSearchResponse(revision = revStr, query = q, ids = ids)
+        return ModuleSearchResponse(ids = ids)
     }
 
     private suspend fun buildSnapshot(project: ProjectRecord, readyWorkers: Int, preparingWorkers: Int): Snapshot {

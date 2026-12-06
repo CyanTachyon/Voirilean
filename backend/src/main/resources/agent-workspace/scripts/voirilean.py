@@ -76,7 +76,7 @@ def atomic_write(target: Path, writer, *, mode="w", prefix=".tmp."):
                 os.fsync(fh.fileno())
         os.replace(tmp_name, target)
         return result
-    except Exception:
+    except BaseException:
         try:
             os.unlink(tmp_name)
         except OSError:
@@ -200,7 +200,7 @@ def stream_job_log(sid, job_id, interval, max_timeout, *, output_stream=None):
         if time.monotonic() >= deadline:
             print(
                 f"\n[TIMEOUT] Timed out after {max_timeout}s waiting for job {job_id} (last state={state}). "
-                f"Backend job remains queued/running; resume with: vl.sh log --job {job_id} --follow",
+                f"Backend job remains queued/running; resume with: vl.sh log --session {sid} --job {job_id} --follow",
                 file=sys.stderr,
             )
             raise SystemExit(124)
@@ -266,16 +266,16 @@ def cmd_download(args):
         rel_safe = Path(*[p for p in Path(remote_path).parts if p not in ("", ".", "..")])
         out_path = (WORKSPACE_ROOT / "downloads" / pid / rel_safe).resolve()
 
-    def write_stream(fh):
-        total = 0
-        with open_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/doc/download",
-                          query={"path": remote_path}, accept=None, timeout=120) as resp:
+    with open_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/doc/download",
+                      query={"path": remote_path}, accept=None, timeout=120) as resp:
+        def write_stream(fh):
+            total = 0
             while chunk := resp.read(65536):
                 fh.write(chunk)
                 total += len(chunk)
-        return total
+            return total
 
-    total_bytes = atomic_write(out_path, write_stream, mode="wb", prefix=".dl.")
+        total_bytes = atomic_write(out_path, write_stream, mode="wb", prefix=".dl.")
     print(json.dumps({"ok": True, "projectId": pid, "remotePath": remote_path,
                       "localPath": str(out_path), "bytes": total_bytes}, ensure_ascii=False, indent=2))
 
@@ -389,10 +389,15 @@ def cmd_replace(args):
 def cmd_log(args):
     sid = resolve_session_id(args.session)
     if args.follow:
-        stream_job_log(sid, args.job, args.interval, bounded_timeout(args.timeout, 600, 3600))
-        st = api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}
-        if st.get("state") in TERMINAL_SESSION_STATES:
-            clear_session_if_matches(sid)
+        try:
+            stream_job_log(sid, args.job, args.interval, bounded_timeout(args.timeout, 600, 3600))
+        finally:
+            try:
+                st = api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}
+                if st.get("state") in TERMINAL_SESSION_STATES:
+                    clear_session_if_matches(sid)
+            except BaseException:
+                pass
     else:
         q_job = urllib.parse.quote(str(args.job), safe="")
         print_json(api_request("GET", session_path(sid, f"/job/{q_job}/log"),
@@ -533,7 +538,7 @@ def main():
     args = build_parser().parse_args()
     try:
         args.func(args)
-    except RuntimeError as exc:
+    except (RuntimeError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(2)
 

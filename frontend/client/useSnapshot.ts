@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, apiFetchWithHeaders } from "./api";
 import type { LeanModule, ProgressNode, Snapshot } from "./schema";
 import { useSseEvents } from "./useSseEvents";
@@ -102,15 +102,23 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: ProgressN
     return () => controller.abort();
   }, [key]);
 
-  const modules = (snapshot?.modules || []).map(module => {
-    const cached = loaded.find(value => value.id === module.id && (!module.blobHash || value.blobHash === module.blobHash));
-    return cached ? { ...module, declarations: cached.declarations } : module;
-  });
-  return {
-    modules,
-    error,
-    loading: !error && targets.some(
-      module => module.declarationIndex && !modules.find(value => value.id === module.id)?.declarations.length && (module.declarationCount || 0) > 0,
-    ),
-  };
+  const modules = useMemo(() => {
+    const byId = new Map(loaded.map(m => [m.id, m]));
+    return (snapshot?.modules || []).map(module => {
+      const cached = byId.get(module.id);
+      return cached && (!module.blobHash || cached.blobHash === module.blobHash)
+        ? { ...module, declarations: cached.declarations }
+        : module;
+    });
+  }, [snapshot?.modules, loaded]);
+
+  const loading = useMemo(() => {
+    if (error) return false;
+    const byId = new Map(modules.map(m => [m.id, m]));
+    return targets.some(
+      module => module.declarationIndex && !byId.get(module.id)?.declarations.length && (module.declarationCount || 0) > 0,
+    );
+  }, [error, targets, modules]);
+
+  return { modules, error, loading };
 }

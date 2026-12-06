@@ -27,7 +27,7 @@ function notifyAuthExpired() {
   }
 }
 
-export class ApiError extends Error {
+class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
@@ -119,4 +119,16 @@ export async function downloadWorkspaceZip(username: string): Promise<void> {
   if (!getToken()) throw new Error("请先登录");
   const response = await apiFetchRaw("/api/user/workspace.zip");
   triggerBlobDownload(await response.blob(), `voirilean-workspace-${username}.zip`);
+}
+
+export async function approveTerminalCard(
+  projectId: string,
+  cardCode: string,
+  approved: boolean,
+  reason?: string,
+): Promise<void> {
+  await apiFetch(`/api/cards/${encodeURIComponent(cardCode)}/approve?projectId=${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    body: JSON.stringify({ approved, reason: reason?.trim() || undefined }),
+  });
 }

@@ -71,7 +71,6 @@ data class CreateSessionResponse(
     val targetPath: String? = null,
     val targetCode: String? = null,
     val notesPaths: List<String> = emptyList(),
-    val deliverables: List<String>,
     val feedbacks: List<CardFeedbackView> = emptyList(),
     val inactivityTimeoutSeconds: Long,
     val expiresAt: Instant,

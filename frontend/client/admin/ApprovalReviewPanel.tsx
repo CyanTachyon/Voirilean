@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, FileCode } from "lucide-react";
-import { apiFetch } from "../api";
+import { apiFetch, approveTerminalCard } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from "../schema";
 
@@ -25,6 +25,16 @@ export function ApprovalReviewPanel({
   const [actionBusy, setActionBusy] = useState<Record<string, boolean>>({});
 
   const targetCodesKey = targets.map(t => `${t.code}:${t.status}`).join(",");
+  const cacheKey = (code: string) => `${projectId}:${code}`;
+
+  useEffect(() => {
+    setContexts({});
+    setLoaded({});
+    setContextErrors({});
+    setActiveFileByCard({});
+    setReasons({});
+    setActionBusy({});
+  }, [projectId]);
 
   useEffect(() => {
     if (!projectId || targets.length === 0) return;
@@ -35,18 +45,19 @@ export function ApprovalReviewPanel({
       const nextErrs: Record<string, string> = {};
       await Promise.all(
         targets.map(async n => {
+          const key = `${projectId}:${n.code}`;
           try {
             const ctx = await apiFetch<CardApprovalContext>(
               `/api/cards/${encodeURIComponent(n.code)}/approval-context?projectId=${encodeURIComponent(projectId)}`,
               { signal: controller.signal }
             );
-            next[n.code] = ctx;
+            next[key] = ctx;
           } catch (err) {
             if (!controller.signal.aborted) {
-              nextErrs[n.code] = err instanceof Error ? err.message : String(err);
+              nextErrs[key] = err instanceof Error ? err.message : String(err);
             }
           } finally {
-            loadedFlags[n.code] = true;
+            loadedFlags[key] = true;
           }
         })
       );
@@ -60,31 +71,32 @@ export function ApprovalReviewPanel({
   }, [projectId, targetCodesKey]);
 
   const approveTerminal = async (cardCode: string, approved: boolean) => {
-    if (actionBusy[cardCode]) return;
-    setActionBusy(prev => ({ ...prev, [cardCode]: true }));
+    const key = cacheKey(cardCode);
+    if (actionBusy[key]) return;
+    setActionBusy(prev => ({ ...prev, [key]: true }));
     onError("");
-    const customReason = (reasons[cardCode] || "").trim();
+    const customReason = (reasons[key] || "").trim();
     try {
-      await apiFetch(`/api/cards/${encodeURIComponent(cardCode)}/approve?projectId=${encodeURIComponent(projectId)}`, {
-        method: "POST",
-        body: JSON.stringify({
-          approved,
-          reason: customReason || (approved ? "Approved via AdminPanel" : "Rejected via AdminPanel"),
-        }),
-      });
+      await approveTerminalCard(
+        projectId,
+        cardCode,
+        approved,
+        customReason || (approved ? "Approved via AdminPanel" : "Rejected via AdminPanel"),
+      );
       await onActionDone(approved ? `已审批通过 TERMINAL (${cardCode})` : "已拒绝并将项目退回 GENESIS");
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
-      setActionBusy(prev => ({ ...prev, [cardCode]: false }));
+      setActionBusy(prev => ({ ...prev, [key]: false }));
     }
   };
 
   const rollbackAction = async (cardCode: string, action: string) => {
-    if (actionBusy[cardCode]) return;
-    setActionBusy(prev => ({ ...prev, [cardCode]: true }));
+    const key = cacheKey(cardCode);
+    if (actionBusy[key]) return;
+    setActionBusy(prev => ({ ...prev, [key]: true }));
     onError("");
-    const customReason = (reasons[cardCode] || "").trim();
+    const customReason = (reasons[key] || "").trim();
     try {
       await apiFetch(`/api/admin/cards/${encodeURIComponent(cardCode)}/rollback?projectId=${encodeURIComponent(projectId)}`, {
         method: "POST",
@@ -94,7 +106,7 @@ export function ApprovalReviewPanel({
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
-      setActionBusy(prev => ({ ...prev, [cardCode]: false }));
+      setActionBusy(prev => ({ ...prev, [key]: false }));
     }
   };
 
@@ -105,8 +117,9 @@ export function ApprovalReviewPanel({
       <h4>待人工审批 / 异常干预（含完整 TCB 代码核验）</h4>
       <div className="vl-project-list">
         {targets.map(c => {
+          const key = cacheKey(c.code);
           const isApproval = c.status === "pending_approval";
-          const ctx = contexts[c.code];
+          const ctx = contexts[key];
           const reviewFiles: { file: ApprovalReviewFile; role: string }[] = [];
           if (ctx?.targetFile) reviewFiles.push({ file: ctx.targetFile, role: "锁定目标契约" });
           if (ctx?.specFiles) {
@@ -114,11 +127,11 @@ export function ApprovalReviewPanel({
               reviewFiles.push({ file: sf, role: "TCB 公共定义" });
             }
           }
-          const chosenPath = activeFileByCard[c.code];
+          const chosenPath = activeFileByCard[key];
           const activeItem = reviewFiles.find(x => x.file.path === chosenPath) || reviewFiles[0] || null;
 
           return (
-            <article className="vl-review-panel" key={c.code}>
+            <article className="vl-review-panel" key={key}>
               <div className="vl-project-item-head">
                 <div>
                   <strong>{c.code} · {c.title}</strong>
@@ -148,8 +161,8 @@ export function ApprovalReviewPanel({
                 )}
               </div>
 
-              {contextErrors[c.code] && (
-                <p className="vl-error" role="alert">加载审批上下文失败：{contextErrors[c.code]}</p>
+              {contextErrors[key] && (
+                <p className="vl-error" role="alert">加载审批上下文失败：{contextErrors[key]}</p>
               )}
 
               {reviewFiles.length > 0 ? (
@@ -160,7 +173,7 @@ export function ApprovalReviewPanel({
                         key={file.path}
                         type="button"
                         className={`vl-review-tab ${activeItem?.file.path === file.path ? "active" : ""}`}
-                        onClick={() => setActiveFileByCard(prev => ({ ...prev, [c.code]: file.path }))}
+                        onClick={() => setActiveFileByCard(prev => ({ ...prev, [key]: file.path }))}
                       >
                         <FileCode size={13} />
                         <span>{file.path}</span>
@@ -185,9 +198,9 @@ export function ApprovalReviewPanel({
                   )}
                 </div>
               ) : (
-                !contextErrors[c.code] && (
+                !contextErrors[key] && (
                   <p className="muted" style={{ margin: 0 }}>
-                    {loaded[c.code] ? "暂无可预览的 Target/Specs 代码" : "正在加载待审 Lean 目标与 Specs 代码…"}
+                    {loaded[key] ? "暂无可预览的 Target/Specs 代码" : "正在加载待审 Lean 目标与 Specs 代码…"}
                   </p>
                 )
               )}
@@ -208,20 +221,20 @@ export function ApprovalReviewPanel({
                 <input
                   type="text"
                   placeholder={isApproval ? "填写审批意见 / 拒绝退回原因（可选）" : "填写人工处理备注（可选）"}
-                  value={reasons[c.code] || ""}
-                  onChange={e => setReasons(prev => ({ ...prev, [c.code]: e.target.value }))}
+                  value={reasons[key] || ""}
+                  onChange={e => setReasons(prev => ({ ...prev, [key]: e.target.value }))}
                 />
                 <div className="vl-project-item-actions">
                   {isApproval ? (
                     <>
-                      <button type="button" className="primary" disabled={!!actionBusy[c.code]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
-                      <button type="button" className="danger" disabled={!!actionBusy[c.code]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
+                      <button type="button" className="primary" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
+                      <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
                     </>
                   ) : (
                     <>
-                      <button type="button" disabled={!!actionBusy[c.code]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
+                      <button type="button" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
                       {c.cardKind === "TERMINAL" && (
-                        <button type="button" className="danger" disabled={!!actionBusy[c.code]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
+                        <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
                       )}
                     </>
                   )}

@@ -37,7 +37,6 @@ class QueueMetricsService(
             id = j.id.value,
             projectId = j.projectId.value,
             cardCode = j.cardId.cardCode(),
-            kind = j.kind,
             state = OperationsQueryService.mapJobState(j),
             ownerUsername = userMap[j.userId]?.username,
             workerNodeName = j.workerNodeId?.let { nodes[it]?.nodeName },
@@ -97,10 +96,19 @@ class QueueMetricsService(
             )
         }
 
+        fun toBrief(r: OpsJobRow) = ActiveJobBrief(
+            projectId = r.projectId,
+            cardCode = r.cardCode,
+            state = r.state,
+            phase = r.phase,
+            createdAt = r.createdAt,
+            startedAt = r.startedAt,
+        )
+
         return QueueMetricsResponse(
             at = nowSec,
-            formalActive = w.formalActive,
-            ordinaryActive = w.ordinaryActive,
+            formalActive = w.formalActive.map(::toBrief),
+            ordinaryActive = w.ordinaryActive.map(::toBrief),
             windows = windows,
         )
     }

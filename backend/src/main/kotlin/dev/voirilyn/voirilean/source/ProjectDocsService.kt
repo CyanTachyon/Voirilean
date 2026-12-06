@@ -146,14 +146,16 @@ class ProjectDocsService(
         val bytes = resolved.loadBytes()
         if (isLikelyBinary(norm, bytes)) finishCall(HttpStatus.BadRequest.subStatus(binaryHint))
         val text = bytes.toString(Charsets.UTF_8)
-        val content = if (startLine != null || endLine != null) {
-            runCatching { FileUtils.sliceTextLines(text, startLine, endLine).content }
-                .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
-        } else text
+        val slice = runCatching { FileUtils.sliceTextLines(text, startLine, endLine) }
+            .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
         return ProjectDocReadResponse(
             projectId = projectId,
             path = norm,
-            content = content,
+            content = slice.content,
+            startLine = slice.startLine,
+            endLine = slice.endLine,
+            totalLines = slice.totalLines,
+            truncated = slice.truncated,
             sha256 = resolved.sha256,
             size = resolved.size,
         )
@@ -199,7 +201,7 @@ class ProjectDocsService(
             path = resolved.path,
             kind = kind,
             content = content,
-            line = (line ?: 1).coerceIn(1, totalLines.coerceAtLeast(1)),
+            line = line?.coerceIn(1, totalLines.coerceAtLeast(1)),
             totalLines = totalLines,
             contentHash = resolved.sha256,
         )

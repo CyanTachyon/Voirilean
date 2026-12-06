@@ -12,7 +12,7 @@ import { HolderNames } from "./TaskHolders";
 
 const GraphView = lazy(() => import("./GraphView").then(m => ({ default: m.GraphView })));
 
-export type GraphMode = "tasks" | "modules";
+type GraphMode = "tasks" | "modules";
 
 export function ProjectPage({
   projects,
@@ -73,14 +73,17 @@ export function ProjectPage({
   const [moduleMatches, setModuleMatches] = useState<string[]>([]);
 
   useEffect(() => {
-    setModuleMatches([]);
-    if (!query.trim() || !snapshot?.modules.some(m => m.declarationIndex)) return;
+    const trimmed = query.trim();
+    if (!trimmed || !snapshot?.modules.some(m => m.declarationIndex)) {
+      setModuleMatches([]);
+      return;
+    }
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const qs = new URLSearchParams({ q: query.trim().slice(0, 200) });
+        const qs = new URLSearchParams({ q: trimmed.slice(0, 200) });
         if (snapshot.project.id) qs.set("projectId", snapshot.project.id);
-        const value = await apiFetch<{ revision: string; ids: string[] }>(`/api/module-search?${qs}`, { signal: controller.signal });
+        const value = await apiFetch<{ ids: string[] }>(`/api/module-search?${qs}`, { signal: controller.signal });
         if (!controller.signal.aborted && Array.isArray(value.ids)) setModuleMatches(value.ids);
       } catch {
         // ignore search abort
@@ -111,7 +114,9 @@ export function ProjectPage({
           id: item.id,
           title: leanName,
           status,
-          searchText: (item.declarationIndex || item.declarations).map(d => d.name + ("signature" in d ? " " + d.signature : "")).join(" "),
+          searchText: item.declarationIndex
+            ? item.declarationIndex.map(d => d.name).join(" ")
+            : item.declarations.map(d => `${d.name} ${d.signature}`).join(" "),
           kind: "module",
           group: leanName.split(".")[0],
           subtitle: `${item.declarationCount ?? item.declarations.length} 个声明`,
@@ -143,7 +148,10 @@ export function ProjectPage({
         title: item.title,
         searchText: item.modules.flatMap(id => {
           const m = moduleById.get(id);
-          return (m?.declarationIndex || m?.declarations || []).map(d => d.name + ("signature" in d ? " " + d.signature : ""));
+          if (!m) return [];
+          return m.declarationIndex
+            ? m.declarationIndex.map(d => d.name)
+            : m.declarations.map(d => `${d.name} ${d.signature}`);
         }).join(" "),
         status: item.status,
         kind: item.cardKind,
@@ -274,7 +282,9 @@ export function ProjectPage({
               value={statusFilter}
               options={[
                 { value: "all", label: "全部状态" },
-                ...Object.entries(CARD_STATUS_NAMES).map(([value, label]) => ({ value, label })),
+                ...Object.entries(CARD_STATUS_NAMES)
+                  .filter(([value]) => value !== "rolled_back" && value !== "archived")
+                  .map(([value, label]) => ({ value, label })),
               ]}
               onChange={setStatusFilter}
             />
@@ -300,7 +310,7 @@ export function ProjectPage({
         </div>
         <div className="graph-footer">
           <div className="legend">
-            {["completed", "active", "ready", "pending_approval", "needs_human_review", "rolled_back"].map(status => (
+            {["completed", "active", "ready", "blocked", "pending_approval", "needs_human_review"].map(status => (
               <span key={status}><i className={`legend-${status}`} />{CARD_STATUS_NAMES[status]}</span>
             ))}
           </div>

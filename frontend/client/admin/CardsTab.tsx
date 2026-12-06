@@ -1,4 +1,5 @@
 import { Plus } from "lucide-react";
+import { CARD_STATUS_NAMES } from "../domain";
 import type { ProjectCardItem } from "../schema";
 import { ApprovalReviewPanel } from "./ApprovalReviewPanel";
 
@@ -51,13 +52,13 @@ export function CardsTab({
           </thead>
           <tbody>
             {(cards || []).map(n => {
-              const targetViewPath = n.targetPath || n.ownedPaths?.[0];
+              const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
               return (
                 <tr key={n.code}>
                   <td><code>{n.code}</code></td>
                   <td>{n.title}</td>
                   <td><span className="vl-badge">{n.cardKind || "PROOF"}</span></td>
-                  <td>{n.status}</td>
+                  <td>{CARD_STATUS_NAMES[n.status] || n.status}</td>
                   <td>{n.dependsOn.length ? n.dependsOn.join(", ") : "—"}</td>
                   <td>
                     {targetViewPath ? (

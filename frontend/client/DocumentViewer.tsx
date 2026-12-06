@@ -7,7 +7,7 @@ import { linkDeclarationCodes, renderMarkdownMath, renderTex, resolveDocumentLin
 import type { DeclarationLink } from "./math";
 import type { ProjectDocument } from "./schema";
 import { apiFetchWithHeaders } from "./api";
-import { copyTextToClipboard } from "./browser";
+import { CopyButton } from "./CodeViewer";
 
 interface DocumentViewerProps {
   projectId?: string;
@@ -24,7 +24,6 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<"preview" | "source">("preview");
-  const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -42,7 +41,6 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
       setLoading(true);
     }
     setError(null);
-    setCopied(false);
     setCopyError(null);
     const read = async () => {
       try {
@@ -102,29 +100,12 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
   useEffect(() => () => { if (download) URL.revokeObjectURL(download); }, [download]);
 
   const sourceVisible = mode === "source" || !rendered;
-  const targetLine = line ?? document?.line;
+  const targetLine = line ?? document?.line ?? undefined;
   useEffect(() => {
     if (!sourceVisible || !targetLine || !document) return;
     const target = contentRef.current?.querySelector(`[data-source-line="${Number(targetLine)}"]`);
     target?.scrollIntoView({ block: "center", behavior: "instant" });
   }, [sourceVisible, targetLine, document?.path]);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
-
-  const copy = async () => {
-    if (!document) return;
-    const ok = await copyTextToClipboard(document.content);
-    if (ok) {
-      setCopied(true);
-      setCopyError(null);
-    } else {
-      setCopyError("浏览器未允许复制，请使用原文下载。");
-    }
-  };
 
   const followLink = (event: MouseEvent<HTMLDivElement>) => {
     const target = event.target instanceof Element ? event.target.closest("a") : null;
@@ -157,7 +138,14 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
       <button type="button" role="tab" aria-selected={rendered == null || mode === "source"} onClick={() => setMode("source")}>原文</button>
       <div className="doc-actions">
         <button type="button" onClick={() => setRefresh((value) => value + 1)} aria-label="重新读取文档">刷新</button>
-        <button type="button" onClick={() => void copy()} disabled={!document}>{copied ? "已复制" : "复制"}</button>
+        <CopyButton
+          text={document?.content ?? ""}
+          className=""
+          showIcon={false}
+          disabled={!document}
+          onCopied={() => setCopyError(null)}
+          onError={setCopyError}
+        />
         {download && document && <a href={download} download={document.path.split("/").at(-1)}>下载</a>}
       </div>
     </div>

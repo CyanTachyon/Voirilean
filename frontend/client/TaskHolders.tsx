@@ -2,7 +2,7 @@ import { ACTIVE_SESSION_STATES, SESSION_STATE_LABELS } from "./domain";
 import { formatDateTime } from "./format";
 import type { SessionSummary } from "./schema";
 
-export function currentHolders(task: string, sessions: SessionSummary[]): SessionSummary[] {
+function currentHolders(task: string, sessions: SessionSummary[]): SessionSummary[] {
   return sessions
     .filter(session => session.task === task && ACTIVE_SESSION_STATES.has(session.state.toLowerCase()))
     .sort((a, b) => a.id.localeCompare(b.id));

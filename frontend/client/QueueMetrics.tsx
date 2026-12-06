@@ -3,12 +3,12 @@ import { PerformanceDetails } from "./PerformanceDetails";
 import { JOB_PHASE_LABELS } from "./domain";
 import { clockTime, duration } from "./format";
 import type { Page } from "./navigation";
-import type { OpsJobRow, QueueMetricsResponse } from "./schema";
+import type { ActiveJobBrief, QueueMetricsResponse } from "./schema";
 import { useSseResource } from "./useSseEvents";
 
 const QUEUE_EVENTS = ["jobs_changed"] as const;
 
-export function useQueueMetrics(authVersion = 0) {
+function useQueueMetrics(authVersion = 0) {
   const { data: value, error } = useSseResource<QueueMetricsResponse>({
     url: "/api/queue-metrics",
     events: QUEUE_EVENTS,
@@ -28,7 +28,7 @@ function LiveQueues({
   value?: QueueMetricsResponse;
   onNavigate?: (page: Page) => void;
 }) {
-  const lanes: readonly [string, OpsJobRow[] | undefined][] = [
+  const lanes: readonly [string, ActiveJobBrief[] | undefined][] = [
     ["正式验收", value?.formalActive],
     ["普通诊断与拆卡预检", value?.ordinaryActive],
   ];

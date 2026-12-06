@@ -58,18 +58,14 @@ class ProjectService(
         slug = p.slug,
         title = p.title,
         goal = p.goal,
-        overviewPath = p.overviewPath,
         status = p.status,
         leanToolchain = p.leanToolchain,
-        runtimeEnvHash = p.runtimeEnvHash,
         config = p.config,
-        genesisCardId = p.genesisCardId,
         headRevisionSeq = p.headRevisionSeq,
         completedCards = completedCards,
         totalCards = totalCards,
         activeSessions = activeSessions,
         readyWorkers = onlineLiveWorkers.count { p.runtimeEnvHash in it.readyEnvs },
-        createdAt = p.createdAt,
         updatedAt = p.updatedAt,
     )
 

@@ -24,7 +24,8 @@ bash scripts/vl.sh download --project <slug> docs/paper.pdf
 
 ## 3. 排队告警、超时退出码 `124` 与主线刷新
 - `check --kind SOURCE` 在中央进程内同步返回；其余异步 `--wait`/`--follow` 命令受有界 `--timeout` 保护：
-  - `check --wait` / `log --follow`：默认 `600s`（上限 `1800s`）；
+  - `check --wait`：默认 `600s`（上限 `1800s`）；
+  - `log --follow`：默认 `600s`（上限 `3600s`）；
   - `finish` / `split` / `submit-terminal --wait`：默认 `1200s`（上限 `3600s`）。
 - 若出现 `[WARNING]` 提示无匹配在线 Worker 或作业长时间 `QUEUED`（节点正在自动准备工具链），**不要放弃会话**；活跃作业会话享有不活动超时豁免。
 - 到达 `--timeout` 时 CLI 返回退出码 **`124`** 且**不会取消后台作业**，用以下方式续看结果：

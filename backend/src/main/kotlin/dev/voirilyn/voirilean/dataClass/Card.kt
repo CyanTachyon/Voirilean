@@ -159,7 +159,6 @@ data class CardDetail(
     val description: String,
     val dependsOn: List<CardDependencyView>,
     val ownedPaths: List<String>,
-    val deliverables: List<String>,
     val notesPaths: List<String>,
     val targetPath: String? = null,
     val targetCode: String? = null,
@@ -257,22 +256,29 @@ data class AdminApproveTerminalRequest(
 data class ApprovalReviewFile(
     val path: String,
     val content: String,
-    val sha256: String,
-    val size: Long,
 )
 
 @Serializable
 data class ApprovalSpecCardBrief(
     val code: String,
-    val title: String,
     val status: CardStatus,
     val ownedPaths: List<String>,
+)
+
+@Serializable
+data class ApprovalCardBrief(
+    val code: String,
+    val title: String,
+    val status: CardStatus,
+    val description: String,
+    val ownedPaths: List<String>,
     val targetPath: String? = null,
+    val feedbacks: List<CardFeedbackView> = emptyList(),
 )
 
 @Serializable
 data class CardApprovalContextResponse(
-    val card: CardDetail,
+    val card: ApprovalCardBrief,
     val targetFile: ApprovalReviewFile? = null,
     val specFiles: List<ApprovalReviewFile> = emptyList(),
     val specCards: List<ApprovalSpecCardBrief> = emptyList(),

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, sseEventsUrl } from "./api";
 
-export type SseConnectionState = "connecting" | "live" | "offline";
+type SseConnectionState = "connecting" | "live" | "offline";
 
-export interface UseSseEventsOptions {
+interface UseSseEventsOptions {
   enabled?: boolean;
   path?: string;
   events: readonly string[];

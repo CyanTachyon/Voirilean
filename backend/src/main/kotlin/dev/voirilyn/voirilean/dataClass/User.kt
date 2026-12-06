@@ -28,20 +28,17 @@ data class UserRecord(
         canSplitCard = canSplitCard,
         canApproveTerminal = canApproveTerminal,
         workUuid = workUuid,
-        createdAt = createdAt,
     )
 
     fun toAdminView() = AdminUserView(
         id = id,
         username = username,
         displayName = displayName,
-        email = email,
         permission = permission,
         canCreateCard = canCreateCard,
         canSplitCard = canSplitCard,
         canApproveTerminal = canApproveTerminal,
         disabled = disabled,
-        createdAt = createdAt,
     )
 }
 
@@ -56,7 +53,6 @@ data class AuthUser(
     val canSplitCard: Boolean = false,
     val canApproveTerminal: Boolean = false,
     val workUuid: String,
-    val createdAt: Instant,
 )
 
 @Serializable
@@ -72,7 +68,6 @@ data class UserProfile(
     val workUuid: String,
     val activeSessionsCount: Int,
     val workerNodesCount: Int,
-    val createdAt: Instant,
 )
 
 @Serializable
@@ -80,21 +75,17 @@ data class AdminUserView(
     val id: UserId,
     val username: String,
     val displayName: String,
-    val email: String?,
     val permission: Permission,
     val canCreateCard: Boolean = false,
     val canSplitCard: Boolean = false,
     val canApproveTerminal: Boolean = false,
     val disabled: Boolean,
-    val createdAt: Instant,
 )
 
 @Serializable
 data class AuthSiteConfig(
-    val projectName: String,
     val allowSelfRegister: Boolean,
     val inviteCodeRequired: Boolean,
-    val publicDashboardRead: Boolean,
 )
 
 @Serializable
@@ -115,7 +106,6 @@ data class LoginRequest(
 @Serializable
 data class AuthResponse(
     val token: String,
-    val expiresAt: Instant,
     val user: AuthUser,
 )
 

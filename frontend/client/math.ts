@@ -2,14 +2,14 @@ import katex from "katex";
 import { Marked } from "marked";
 import type { DOMPurify } from "dompurify";
 
-export interface RenderedMathDocument {
+interface RenderedMathDocument {
   /** The browser must still pass this HTML through DOMPurify before insertion. */
   html: string;
   warnings: string[];
   mathCount: number;
 }
 
-export function escapeHtml(value: string): string {
+function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   })[character]!);

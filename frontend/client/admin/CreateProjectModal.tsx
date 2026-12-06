@@ -73,9 +73,9 @@ export function CreateProjectModal({
           config: { ...policy },
         }),
       });
-      setSlug(""); setProjTitle(""); setProjGoal(""); setProjOverview("");
+      setSlug(""); setProjTitle(""); setProjGoal(""); setProjToolchain("leanprover/lean4:v4.16.0"); setProjOverview("");
       setUseMathlib(false); setMathlibRev(""); setShowAdvancedDeps(false);
-      setCustomLakefile(""); setCustomManifest("");
+      setCustomLakefile(""); setCustomManifest(""); setPolicy(DEFAULT_POLICY);
       onCreated(created);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -128,13 +128,13 @@ export function CreateProjectModal({
             <div className="vl-dep-advanced">
               <div>
                 <div className="vl-dep-head">
-                  <span>自定义 <code>lakefile.toml</code>（可选；须保留 Specs/Targets/Impl/Main/Test 五个 <code>[[lean_lib]]</code>）</span>
+                  <span>自定义 <code>lakefile.toml</code>（可选；须保留 Specs/Targets/Impl/Main 四个 <code>[[lean_lib]]</code>）</span>
                   <div className="vl-drive-actions">
                     <button type="button" className="vl-btn" onClick={() => setCustomLakefile(buildLakefileTemplate(slug, projToolchain, useMathlib, mathlibRev))}>填入模板</button>
                     <FileImportButton accept=".toml,.txt" onText={setCustomLakefile} />
                   </div>
                 </div>
-                <textarea className="vl-code-textarea" rows={7} spellCheck={false} value={customLakefile} onChange={e => setCustomLakefile(e.target.value)} placeholder="留空则按上方选项自动生成默认 5 库 lakefile.toml；如需引入 batteries / aesop 等任意依赖可在此编辑" />
+                <textarea className="vl-code-textarea" rows={7} spellCheck={false} value={customLakefile} onChange={e => setCustomLakefile(e.target.value)} placeholder="留空则按上方选项自动生成默认 4 库 lakefile.toml；如需引入 batteries / aesop 等任意依赖可在此编辑" />
               </div>
               <div>
                 <div className="vl-dep-head">

@@ -827,9 +827,9 @@ stateDiagram-v2
 
 #### 0) 环境自检、无会话项目探索/下载与自主建卡接口
 - `GET /work/me` — 返回当前登录身份、权限开关（`canCreateCard`, `canSplitCard`, `canApproveTerminal`）、当前活跃会话摘要与平台项目列表（供 `vl.sh doctor` 使用）。
-- `GET /work/projects` — 分页/全量列出活跃项目摘要（`id`, `slug`, `title`, `status`, `leanToolchain`, `runtimeEnvHash`）。
+- `GET /work/projects` — 列出活跃项目摘要（`ProjectSummary`：`id`, `slug`, `title`, `goal`, `status`, `leanToolchain`, `config`, `headRevisionSeq`, `completedCards`, `totalCards`, `activeSessions`, `readyWorkers`, `updatedAt`）。
 - `GET /work/project/{projectId}/docs?dir=&recursive=true` — 无会话只读列出项目主线目录/文档（如 `OVERVIEW.md`、`docs/`、`src/Specs/`、`src/Targets/`）。
-- `GET /work/project/{projectId}/doc?path=OVERVIEW.md&startLine=1&endLine=200` — 无会话只读读取项目 UTF-8 文本文件（对 `src/Targets/<Code>.lean` 优先解析 `cards.target_code` 权威内容，未完成卡亦可直接读取；遇到 `.pdf`/图片等二进制文件拒绝并返回 `400` 指引下载接口）。
+- `GET /work/project/{projectId}/doc?path=OVERVIEW.md&startLine=1&endLine=200` — 无会话只读读取项目 UTF-8 文本文件（返回 `projectId`, `path`, `content`, `startLine`, `endLine`, `totalLines`, `truncated`, `sha256`, `size`；对 `src/Targets/<Code>.lean` 优先解析 `cards.target_code` 权威内容，未完成卡亦可直接读取；遇到 `.pdf`/图片等二进制文件拒绝并返回 `400` 指引下载接口）。
 - `GET /work/project/{projectId}/doc/download?path=docs/paper.pdf` — 无会话只读下载项目原始二进制或大文档（上限 `maxDocUploadBytes`，供 `vl.sh download` 下载到本地阅读）。
 - `POST /work/cards` — 需 `user.canCreateCard == true || ADMIN`：提交 `AdminCreateCardRequest`（`projectId`, `code`, `title`, `kind`, `dependsOn`, `ownedPaths` 须在 `src/Impl/` 内且自动附加 `notes/<Code>.tex`, `targetCode`），经 `SourceChecks` 校验后原子建卡。
 
@@ -848,7 +848,7 @@ stateDiagram-v2
 #### 2) `GET /work/card/{id}` — 获取指定任务的详细信息
 - **认证**：`X-User-UUID`
 - **Path / Query 参数**：`id`（可为完整 `<slug>:<code>` 或卡片 `code`）；传 `code` 时可通过 `?projectId=<slug>` 定位项目。
-- **Response (`200`)**：包含 `targetPath`、`targetCode`、`splitDepth`、`createdBySplitId`、`invalidStatementStreak`、`dependsOn`（含状态）、`ownedPaths`、`deliverables`、`notesPaths`、`feedbacks`（持久化放弃/命题错误/回滚记录列表）、`claimable`、`unclaimableReason`。
+- **Response (`200`)**：包含 `targetPath`、`targetCode`、`splitDepth`、`createdBySplitId`、`invalidStatementStreak`、`dependsOn`（含状态）、`ownedPaths`、`notesPaths`、`feedbacks`（持久化放弃/命题错误/回滚记录列表）、`claimable`、`unclaimableReason`。
 - **典型错误**：`404`（任务卡不存在）。
 
 #### 3) `POST /work/session` — 创建新会话（实时主线虚拟叠加工作区）
@@ -864,7 +864,7 @@ stateDiagram-v2
   1. 在单个 PostgreSQL 事务内加全局领取咨询锁并锁定项目行（`Projects.lockForUpdate`），校验 `X-User-UUID` 对应用户有效且未达 `maxActiveSessionsPerUser` / `maxActiveSessionsGlobal`。
   2. 检查项目为 `ACTIVE`（拒绝 `COMPLETED`/`ARCHIVED`）、任务存在且状态为 `READY`；全部 `dependsOn` 均为 `COMPLETED`；无其他活跃会话占用同一 `cardId` 或与 `ownedPaths` 中 `src/Impl/` / `src/Specs/` 文件重叠（辅以部分唯一索引 `ux_sessions_active_card` 兜底）。
   3. 插入 `sessions` 记录（`state = ACTIVE`），**零磁盘拷贝、无需固定 `base_revision_id`**——后续所有文件操作直接将 `session_files` 实时叠加于项目最新主线之上，并更新 `cards.status = ACTIVE`。
-- **Response (`201`)**：返回 `sessionId`, `projectId`, `cardId`, `cardCode`, `cardTitle`, `cardKind`, `userId`, `username`, `state`, `runtimeEnvHash`, `leanToolchain`, `ownedPaths`, `targetPath`, `targetCode`, `notesPaths`, `deliverables`, `feedbacks`, `inactivityTimeoutSeconds`, `expiresAt`, `createdAt`。
+- **Response (`201`)**：返回 `sessionId`, `projectId`, `cardId`, `cardCode`, `cardTitle`, `cardKind`, `userId`, `username`, `state`, `runtimeEnvHash`, `leanToolchain`, `ownedPaths`, `targetPath`, `targetCode`, `notesPaths`, `feedbacks`, `inactivityTimeoutSeconds`, `expiresAt`, `createdAt`。
 - **典型错误**：`404`（任务不存在）、`409/3002`（任务已占用/已完成/待审批 `PENDING_APPROVAL` 或项目已完结/归档）、`409/3003`（前置依赖未完成或实现路径重叠）、`409/3008`（超过并发上限）。
 
 #### 4) `GET /work/session/{id}/status` — 获取会话状态与统一作业列表（兼作活跃续期）
@@ -1101,16 +1101,16 @@ stateDiagram-v2
 | `GET /api/projects/{id}/cards` | 同上 | 轻量拉取指定项目全量任务卡元数据列表（供管理台使用，不解析任何 Lean AST 或主线文档） | `List<ProjectCardItem>` |
 | `GET /api/snapshot?projectId=...&view=overview\|full` | 同上（支持 `ETag` 预检 -> `304`） | 先调用轻量 `resolveSnapshotContext`（单次查库 + 版本号 ETag），`If-None-Match` 命中直接 `304`；未命中时查 LRU 缓存或构建分项目进度快照（仅加载活跃会话、Lean 模块按 `(path, blobHash)` 缓存解析、`notes` 按主线实际文件过滤） | `Snapshot` |
 | `GET /api/module?projectId=...&id={moduleId}` | 同上 | 按需从内容缓存索引单个 Lean 模块的全部声明签名（不触发全量快照重建） | `LeanModule` |
-| `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexLeanCached` 缓存搜索该项目主线 Lean 声明名称与签名 | `{ "revision": "...", "query": "...", "ids": [...] }` |
-| `GET /api/document?projectId=...&path={relPath}&line={n}` | 同上（支持前置 `ETag` -> `304`） | 只读阅读该项目主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件（含 `OVERVIEW.md` 与 `cards.target_code` 权威目标） | `{ "path", "kind", "content", "line", "totalLines", "contentHash" }` |
+| `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexLeanCached` 缓存搜索该项目主线 Lean 声明名称与签名 | `{ "ids": [...] }` |
+| `GET /api/document?projectId=...&path={relPath}&line={n}` | 同上（支持前置 `ETag` -> `304`） | 只读阅读该项目主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件（含 `OVERVIEW.md` 与 `cards.target_code` 权威目标；未传 `line` 时返回 `line = null` 不误高亮第 1 行） | `{ "path", "kind", "content", "line?", "totalLines", "contentHash" }` |
 | `GET /api/project/doc/raw?projectId=...&path=...&download=false` | 同上 | 按原始字节流读取或下载任意文件（含 `docs/` 二进制 PDF/图片与权威 `src/Targets/*.lean`） | Binary / Text Stream |
 | `GET /api/operations` | 同上 | 实时诊断/验收排队与最近记录（统一 `camelCase`：`formalActive`/`ordinaryActive`/`formalRecent`/`ordinaryRecent` 均按严格 FIFO `createdAt ASC` 排序）、全局活跃领取任务 `claims`（精简 `ActiveClaimRow`，不含隐私邮箱）、总槽位 `totalSlots` 及零算力告警 `warnings` | `OperationsSnapshot` |
 | `GET /api/events?projectId=...` | 同上（支持 `?token=<jwt>`） | 类型化 SSE 事件流：推送 `project_changed`（按 `projectId` 过滤）、`jobs_changed` 与 `workers_changed` 三类轻量事件 + 25s keepalive（前端各视图按事件类型精准刷新，零盲轮询） | `text/event-stream` |
 | `GET /api/monitor?range=1h\|5h\|1d\|3d` | 同上 | 全局集群 CPU/内存/磁盘历史曲线、各节点按真实 `WorkerNodeId`（含 `isBuiltinCentral`）展示运行/派发中的作业（含 `ACCEPTANCE` 与 `DISPATCHING`）、未分配队列 `unassignedJobs` 与无活跃作业的领取会话 `idleClaims`（含 `REVIEW`）；`ip`/`hostname` 仅向管理员或节点所有者返回 | `MonitorSnapshot` |
 | `GET /api/leaderboard?scope=project\|all&projectId=...` | 同上 | 通过 `Cards` 单表纯 Exposed DSL 实时汇总处于 `COMPLETED` 状态的卡片及 `completed_by_user_id` 归属排名（支持按单项目或全平台聚合，不一次性下发任务明细） | `LeaderboardResponse` |
-| `GET /api/leaderboard/{userId}/tasks?scope=...&projectId=...&page=1&pageSize=20` | 同上 | 通过 `Cards` 单表纯 Exposed DSL 懒加载分页查询指定协作者在当前项目或全平台下已完成的卡片清单与耗时明细 | `LeaderboardUserTasksResponse` |
-| `GET /api/queue-metrics` | 同上 | 单扫窗口 SQL 汇总 `jobs` 表的 `24h`/`168h` 正式/普通排队与执行分位统计（`AVG`/`PERCENTILE_CONT(0.9)`）、实测落库的 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、慢作业榜与节点吞吐表现 | `QueueMetricsResponse` |
-| `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve?projectId=...` | JWT（需 `canApproveTerminal` 或 `ADMIN`） | 拉取审批上下文并审批或驳回 `PENDING_APPROVAL` 终极卡（驳回在单一 PG 事务内原子回滚至 `GENESIS`） | `CardApprovalContextResponse` / `CardDetail` |
+| `GET /api/leaderboard/{userId}/tasks?scope=...&projectId=...&page=1&pageSize=20` | 同上 | 通过 `Cards` 单表纯 Exposed DSL 懒加载分页查询指定协作者在当前项目或全平台下已完成的卡片清单与耗时明细 | `LeaderboardUserTasksResponse` (`page`, `total`, `totalPages`, `items`) |
+| `GET /api/queue-metrics` | 同上 | 单扫 CTE SQL 汇总 `jobs` 表的 `1h`/`24h`/`168h` 正式/普通排队与执行分位统计（`AVG`/`PERCENTILE_CONT(0.9)`）、实测落库的 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、精简在途摘要（`ActiveJobBrief`）、慢作业榜与节点吞吐表现 | `QueueMetricsResponse` |
+| `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve?projectId=...` | JWT（需 `canApproveTerminal` 或 `ADMIN`） | 拉取精简审批上下文（`ApprovalCardBrief` + `targetFile`/`specFiles` 内容 + `specCards` + `genesisReview`）并审批或驳回 `PENDING_APPROVAL` 终极卡（驳回在单一 PG 事务内原子回滚至 `GENESIS`） | `CardApprovalContextResponse` / `CardDetail` |
 
 ---
 
@@ -1382,10 +1382,10 @@ stateDiagram-v2
 
 - **模块化基础层与共享 Hooks（`navigation.ts`, `format.ts`, `domain.ts`, `browser.ts`, `api.ts`, `useSseEvents.ts`, `useSnapshot.ts`）**：
   - `navigation.ts` 统一维护页面定义、URL 路径/查询串解析与 `replaceQueryParams`（消除 `DashboardPages` 与 `QueueMetrics` 循环引用）；`format.ts` 集中提供时长/时间/字节数/路径格式化；`domain.ts` 统一声明 `CARD_STATUS_META`、状态中文名、分组与作业/会话阶段映射；`browser.ts` 提供剪贴板回退复制与 Blob 下载；
-  - `api.ts` 收敛为单一 `rawRequest` 核心，原生支持 `AbortSignal`、`FormData`、HTTP `204`/`304` 以及登录失效判定（仅 `401 && subStatus !== 1003` 触发全局登出事件）；`schema.ts` 集中定义全部后端 DTO（含 `Leaderboard*` 与 `AdminUserView extends UserDto`）；
-  - `useSseEvents.ts` 统一封装 `/api/events` SSE 订阅、`visibilitychange` 后台节流恢复、防抖合并刷新、`authVersion` 重连、`AbortController` 防竞态及高层资源加载 Hook **`useSseResource<T>`**（供 `OperationsPanel`、`DashboardPages`、`QueueMetrics` 复用）；`useSnapshot.ts` 仅在「项目情况」页挂载并自动清理离页陈旧快照，同时提供按需 `useModuleDetails`。
+  - `api.ts` 收敛为单一 `rawRequest` 核心，原生支持 `AbortSignal`、`FormData`、HTTP `204`/`304`、统一终极卡审批辅助函数 `approveTerminalCard` 以及登录失效判定（仅 `401 && subStatus !== 1003` 触发全局登出事件）；`schema.ts` 集中定义全部精简后端 DTO；
+  - `useSseEvents.ts` 统一封装 `/api/events` SSE 订阅、`visibilitychange` 后台节流恢复、防抖合并刷新、`authVersion` 重连、`AbortController` 防竞态及高层资源加载 Hook **`useSseResource<T>`**（供 `OperationsPanel`、`DashboardPages`、`QueueMetrics`、`WorkerManager`、`Leaderboard` 统一复用）；`useSnapshot.ts` 仅在「项目情况」页挂载并自动清理离页陈旧快照，同时提供 `useMemo` 化的按需 `useModuleDetails`。
 - **共享 UI 基元（`FormControls.tsx`, `Modal.tsx`, `CodeViewer.tsx`, `admin/ProjectPolicyFields.tsx`）与去遗留清理（`scope.ts`, `TaskHolders.tsx`, `math.ts`）**：
-  - `FormControls.tsx` 提供统一深青主题样式化的原生语义控件封装 **`VlSelect`** 与 **`VlCheckbox`**（无手写弹出层定位与状态机负担）；`Modal.tsx` 统一模态框外壳与 ESC/遮罩关闭；`CodeViewer.tsx` 抽离可复用的代码查看器、`CopyButton` 与 `FileImportButton`；`admin/ProjectPolicyFields.tsx` 统一新建项目与项目设置的 7 项自治策略表单；
+  - `FormControls.tsx` 提供统一深青主题样式化的原生语义控件封装 **`VlSelect`**、**`VlCheckbox`** 与共享分页条 **`PaginationBar`**（供 `Leaderboard` 与 `UsersTab` 复用）；`Modal.tsx` 统一模态框外壳与 ESC/遮罩关闭；`CodeViewer.tsx` 抽离可复用的代码查看器、带卸载清理的 `CopyButton`（`DocumentViewer` 复用）与 `FileImportButton`（`CreateProjectModal`/`OverviewTab` 复用）；`admin/ProjectPolicyFields.tsx` 统一新建项目与项目设置的 7 项自治策略表单；
   - 清除 `scope.ts` 中基于中文 `evidence` 魔术字判断、`campaign`/`horizon`/`P00` 遗留逻辑及冗余死字段，直接依据 `CardStatus`/`CardKind` 分类；`TaskHolders.tsx` 直接展示 Voirilean 在线用户、会话状态与到期时间；`math.ts` 使用通用 `VLMATHTOKEN` 占位符并以粘性正则（`BLANK_LINE_RE`/`TEX_COMMAND_RE`）与数组拼接消除 `renderTexFragment` 的 $O(N^2)$ 切片拷贝；
   - `styles.css` / `graph.css` / `dashboard-pages.css` 补齐 `pending_approval`/`needs_human_review`/`rolled_back`/`archived`/`ready` 全状态节点/图例/徽章样式、浅色纸张风格 `.inspector-approval-card`、独立 `.vl-btn.danger`、规范化 `.project-*`/`.vl-project-*` 命名、清理死样式与 `operations-viewport` 滚动陷阱，并修复移动端 7 页签侧栏横向滚动。
 - **薄壳路由（`App.tsx`）与全页代码分割**：
@@ -1394,7 +1394,7 @@ stateDiagram-v2
 - **「项目情况」与独立侧栏检视器（`ProjectPage.tsx`, `InspectorPanel.tsx`, `GraphView.tsx`, `graph-layout.ts`, `DocumentViewer.tsx`）**：
   - 项目切换 **`VlSelect`** 与视图/搜索/状态筛选本地状态均归属 `ProjectPage.tsx`，支持 `/?projectId=...&task=...` 与 `/?task=project:card` 深链接；维护 $O(1)$ `moduleById` 索引并将搜索词 `query` 与 `baseGraph` 解耦；提供 **「全项目计划」** 按钮直连 `GET /api/document?projectId=...&path=OVERVIEW.md` 打开 `OVERVIEW.md`，底部「项目说明」链接指向 `https://github.com/CyanTachyon/Voirilean`；
   - `GraphView.tsx` 对齐全 `NodeStatus` 与 `CARD_STATUS_META`，通过轻量同步 Dagre `computeGraphLayout`（`graph-layout.ts`，移除独立 Web Worker 与 LRU 缓存）按拓扑变化重排并复用 React Flow 原生 `<Controls showInteractive={false} />`；`DocumentViewer.tsx` 使用单次 `DOMPurify.sanitize`、支持 `ETag`/`304`，并在同文件行号跳转时复用已加载内容避免闪白；
-  - `InspectorPanel.tsx` 内置按 `resetKey` 自动复位的 `ViewBoundary`，展示 `targetPath` 锁定目标、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex`、`createdBySplitId` / `invalidStatementStreak`、历史 `feedbacks`（含 `reason` 分类）及浅色风格终极卡行内「审批通过 / 驳回并退回 GENESIS」操作（切卡自动重置表单态）。
+  - `InspectorPanel.tsx` 内置按 `resetKey` 自动复位的 `ViewBoundary` 与共享 `DeclarationList`，展示 `targetPath` 锁定目标、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex`、`invalidStatementStreak`、历史 `feedbacks`（含 `reason` 分类）及面向 `ADMIN` 与非管理员 `canApproveTerminal` 用户的终极卡 TCB Target/Specs 预览与行内「审批通过 / 驳回并退回 GENESIS」操作（切卡自动重置表单态）。
 - **算力节点、服务器与统一队列/性能观测（`WorkerManager.tsx`, `OperationsPanel.tsx`, `DashboardPages.tsx`, `QueueMetrics.tsx`, `PerformanceDetails.tsx`）**：
   - `OperationsPanel.tsx` 通过 `useSseResource` 订阅 `jobs_changed`/`workers_changed`，单请求直连 `GET /api/operations` 展示告警、按严格 FIFO 排序的排队队列与「领取中的任务」；右上角提供项目筛选 **`VlSelect`**，且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**；
   - `DashboardPages.tsx`（服务器监控页）通过 `useSseResource` 刷新并使用服务端 `shown.now` 计算过期判定，对齐真实 `WorkerNodeId` UUID（识别 `isBuiltinCentral`）、展示 CPU/内存/磁盘历史曲线与 `DISPATCHING`/`RUNNING` 作业及 `idleClaims`；
@@ -1475,7 +1475,7 @@ Voirilean/test/
 | **T11** | 连续 3 次 `INVALID_STATEMENT` 树形回滚并保留已完成兄弟卡 | `invalid_statement_rollback_preserves_completed_siblings`（要求 ≥20 字符 `evidence`；子卡 A 先 `finish` 通过进入主线；兄弟子卡 B 由同用户不同会话连续 3 次报 `INVALID_STATEMENT` 后自动触发回滚，B 标 `ROLLED_BACK`、父卡 `SINK` 恢复 `READY` 且 `SINK` 目标保留、已完成子卡 A 及其 `src/Impl/` 实现完好保留在主线）。 |
 | **T12** | 零算力节点排队告警、Lean-only 排队清单、活跃诊断免超时与 CLI 限时 `124` 退出 | `zero_worker_queue_warning_and_cli_exit_124`（下线全部 Worker 后提交 `CHECK`，校验排队中 `jobs.manifest_json` 含 `lean-toolchain`/`src/Impl/` 且严格剔除 `docs/keep.pdf` 与 `OVERVIEW.md`，响应附带 `warning` 且 `/api/operations` 展示告警；活跃 `QUEUED` 诊断会话跳过 `inactivityTimeout` 不被超时清理；`vl.sh log --follow --timeout 2` 以退出码 `124` 退出且服务端作业未被取消）。 |
 | **T13** | `GENESIS → SPEC` 前置定义拆卡、审批代码上下文与闭环 | `genesis_spec_split_and_approval_context`（`GENESIS` 拆出 `kind=SPEC` 前置定义卡 `D01` 并使用 `src/Specs/` 临时 `stubFiles` 通过 `SPLIT_TYPECHECK`；`D01` 仅允许修改自身独占 `src/Specs/Defs.lean`、完成后 `GENESIS` 自动恢复 `READY` 并引用 `Specs.Defs` 提交 `TERMINAL`；检验 `/api/cards/TERMINAL/approval-context` 返回完整 `targetFile`、`specFiles` 与 `specCards` 且 `/api/admin/projects/{id}/files` 含虚拟 `src/Targets/TERMINAL.lean`；批准并证明 `TERMINAL` 后项目流转为 `COMPLETED`）。 |
-| **T14** | 中央内置执行器（共享 `WorkerEngine` 零远程 Worker 自动诊断）、真实 UUID 监控不重影、强制 Giveup 与零连接泄漏校验 | `builtin_central_executor_and_force_giveup`（全部远程 Worker 下线后开启内置 `central` 节点 4 项开关，自动接管并完成 T12 排队中的 `CHECK` 诊断；校验 `/api/workers` 中 `central` 为 `isBuiltinCentral=true`、`ownerUserId=null`、不可删除、非管理员禁止改配置；校验 `/api/monitor` 仅存在唯一 `isBuiltinCentral=true` 真实 UUID 服务器卡片且含真实物理内存/磁盘指标、`/api/queue-metrics` 仅汇总单个 `central` 节点；校验管理员调用 `/api/admin/sessions/{id}/force_close` 强制 Giveup 会话恢复卡片为 `READY`；末尾断言中央磁盘零实体检出目录且 `pg_stat_activity` 中 `idle in transaction` 连接数为 `0`）。 |
+| **T14** | 中央内置执行器（共享 `WorkerEngine` 零远程 Worker 自动诊断）、真实 UUID 监控不重影、强制 Giveup 与零连接泄漏校验 | `builtin_central_executor_and_force_giveup`（全部远程 Worker 下线后开启内置 `central` 节点 4 项开关，自动接管并完成 T12 排队中的 `CHECK` 诊断；校验 `/api/workers` 中 `central` 为 `isBuiltinCentral=true`、不可删除、非管理员禁止改配置；校验 `/api/monitor` 仅存在唯一 `isBuiltinCentral=true` 真实 UUID 服务器卡片且含真实物理内存/磁盘指标、`/api/queue-metrics` 仅汇总单个 `central` 节点；校验管理员调用 `/api/admin/sessions/{id}/force_close` 强制 Giveup 会话恢复卡片为 `READY`；末尾断言中央磁盘零实体检出目录且 `pg_stat_activity` 中 `idle in transaction` 连接数为 `0`）。 |
 
 ### 9.5 本地运行与清理命令
 

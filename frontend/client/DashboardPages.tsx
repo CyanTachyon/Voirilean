@@ -229,7 +229,7 @@ export function ServerMonitor({
   });
   const failed = Boolean(error);
 
-  const shown = view?.range === range ? view : null;
+  const shown = view ?? null;
   const serverNow = shown?.now ?? Math.floor(Date.now() / 1000);
   const stale = (n: MonitorNode) => failed || !n.online || !valid(n.sampledAt) || serverNow - n.sampledAt > 45;
   const node = shown?.nodes.find(n => n.id === selected)
@@ -263,13 +263,23 @@ export function ServerMonitor({
             {shown.nodes.map(n => {
               const aged = stale(n);
               const v = n.current || {};
-              const roleLabel = !n.enabled ? "已停用" : aged ? "无新采样" : n.allowAcceptance ? "在线 · 正式验收" : "在线 · 诊断";
+              const roleLabel = !n.enabled
+                ? "已停用"
+                : aged
+                  ? "无新采样"
+                  : n.allowAcceptance && n.allowDiagnostic
+                    ? "在线 · 验收+诊断"
+                    : n.allowAcceptance
+                      ? "在线 · 正式验收"
+                      : n.allowDiagnostic
+                        ? "在线 · 诊断"
+                        : "在线 · 待命";
               return (
                 <button
                   key={n.id}
                   aria-pressed={n.id === node?.id}
                   className="host-choice"
-                  onClick={() => { setSelected(n.id); replaceQueryParams({ view: "servers", server: n.id }); }}
+                  onClick={() => { setSelected(n.id); replaceQueryParams({ view: "servers", server: n.id, job: null }); }}
                 >
                   <span className="host-title">
                     <strong>{n.label}</strong>

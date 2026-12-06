@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "../api";
-import { VlCheckbox } from "../FormControls";
+import { PaginationBar, VlCheckbox } from "../FormControls";
 import type { AdminUserView, Slice } from "../schema";
 
 const PAGE_SIZE = 50;
@@ -98,21 +98,15 @@ export function UsersTab({
         </table>
       </div>
       {total > PAGE_SIZE && (
-        <div className="leaderboard-pagination" style={{ marginTop: 12 }}>
-          <button
-            type="button"
-            className="vl-btn"
-            disabled={loading || begin <= 0}
-            onClick={() => setBegin(Math.max(0, begin - PAGE_SIZE))}
-          >上一页</button>
-          <span className="leaderboard-page-info">第 {currentPage} / {totalPages} 页（共 {total} 人）</span>
-          <button
-            type="button"
-            className="vl-btn"
-            disabled={loading || begin + PAGE_SIZE >= total}
-            onClick={() => setBegin(begin + PAGE_SIZE)}
-          >下一页</button>
-        </div>
+        <PaginationBar
+          page={currentPage}
+          totalPages={totalPages}
+          total={total}
+          unit="人"
+          disabled={loading}
+          onPageChange={nextPage => setBegin((nextPage - 1) * PAGE_SIZE)}
+          style={{ marginTop: 12 }}
+        />
       )}
     </div>
   );

@@ -49,7 +49,6 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                     workUuid = u.workUuid,
                     activeSessionsCount = activeSessions,
                     workerNodesCount = nodesCount,
-                    createdAt = u.createdAt,
                 )
             )
         }

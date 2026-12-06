@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Cpu, DownloadCloud, RefreshCw, Server, Trash2 } from "lucide-react";
 import { apiFetch } from "./api";
 import { formatBytes } from "./format";
 import { VlCheckbox, VlSelect } from "./FormControls";
 import type { ProjectSummary, UserProfile, WorkerNodeView } from "./schema";
-import { useSseEvents } from "./useSseEvents";
+import { useSseResource } from "./useSseEvents";
 
 const WORKER_EVENTS = ["workers_changed"] as const;
 
@@ -20,58 +20,40 @@ export function WorkerManager({
   const [workers, setWorkers] = useState<WorkerNodeView[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
   const [scopeAll, setScopeAll] = useState(true);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [slotDrafts, setSlotDrafts] = useState<Record<string, string>>({});
   const focusedSlotWorkerId = useRef<string | null>(null);
 
-  const load = useCallback(async (signal: AbortSignal) => {
-    if (!user) return;
-    setLoading(true);
-    setError("");
-    try {
-      const qs = new URLSearchParams();
-      qs.set("scope", scopeAll ? "all" : "mine");
-      if (selectedProjectId) qs.set("projectId", selectedProjectId);
-      const data = await apiFetch<WorkerNodeView[]>(`/api/workers?${qs}`, { signal });
-      if (signal.aborted) return;
-      setWorkers(data);
-      // Preserve in-progress user draft for whichever slot input is currently focused.
-      setSlotDrafts(prev => {
-        const next: Record<string, string> = {};
-        for (const w of data) {
-          next[w.id] = focusedSlotWorkerId.current === w.id && prev[w.id] !== undefined
-            ? prev[w.id]
-            : String(w.configuredSlots);
-        }
-        return next;
-      });
-    } catch (err) {
-      if (signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!signal.aborted) setLoading(false);
-    }
-  }, [user, scopeAll, selectedProjectId]);
+  const workersUrl = useMemo(() => {
+    const qs = new URLSearchParams();
+    qs.set("scope", scopeAll ? "all" : "mine");
+    if (selectedProjectId) qs.set("projectId", selectedProjectId);
+    return `/api/workers?${qs}`;
+  }, [scopeAll, selectedProjectId]);
 
-  const { refresh } = useSseEvents({
-    enabled: !!user,
+  const { data: fetchedWorkers, error, setError, busy: loading, refresh } = useSseResource<WorkerNodeView[]>({
+    url: workersUrl,
     events: WORKER_EVENTS,
+    enabled: !!user,
     authVersion,
     pollMs: 0,
-    onRefresh: load,
+    errorMessage: "加载从属节点列表失败。",
   });
 
-  const filterKey = `${scopeAll}:${selectedProjectId}`;
-  const prevFilterKeyRef = useRef(filterKey);
   useEffect(() => {
-    if (prevFilterKeyRef.current !== filterKey) {
-      prevFilterKeyRef.current = filterKey;
-      if (user) void refresh(true);
-    }
-  }, [user, filterKey, refresh]);
+    if (!fetchedWorkers) return;
+    setWorkers(fetchedWorkers);
+    setSlotDrafts(prev => {
+      const next: Record<string, string> = {};
+      for (const w of fetchedWorkers) {
+        next[w.id] = focusedSlotWorkerId.current === w.id && prev[w.id] !== undefined
+          ? prev[w.id]
+          : String(w.configuredSlots);
+      }
+      return next;
+    });
+  }, [fetchedWorkers]);
 
   if (!user) {
     return (
@@ -235,7 +217,7 @@ export function WorkerManager({
                   <span><Cpu size={13} /> {w.cpuCores ?? "—"} 核</span>
                   <span>内存 {formatBytes(w.memoryTotalBytes)}</span>
                   <span>磁盘 {formatBytes(w.diskTotalBytes)}</span>
-                  <span>就绪环境: {readyToolchains.length}</span>
+                  <span>就绪环境: {(w.readyEnvs || []).length}</span>
                   {(w.preparingEnvs?.length ?? 0) > 0 && <span>预热中: {w.preparingEnvs?.length}</span>}
                 </div>
 
