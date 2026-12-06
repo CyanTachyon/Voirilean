@@ -222,7 +222,7 @@ central/
 │   ├── Targets/<CardCode>.lean             # [DB 权威只读注入 · Lean 编译集] 直接从 cards.target_code 注入，验收核对目标 SHA
 │   └── Impl/                               # [卡所有区 · Lean 编译集] 人类可读语义化路径实现代码
 └── test/
-    └── Test/AxiomAudit.lean                # [自动生成 · Lean 编译集] 仅 `import Lean`，在独立 `importModules ... (trustLevel := 0)` 环境中对 Main + Targets.* 全声明执行 `CollectAxioms.collect`（防宏/elaborator 污染）
+    └── Test/AxiomAudit.lean                # [自动生成 · Lean 编译集] 仅 `import Lean`，在独立 `importModules ... (trustLevel := 0)` 环境中对 Main + Targets.* 全部安全声明（含 `private`）执行 `CollectAxioms.collect`（精准跳过 Lean 编译器内部 `unsafe` IR 桩并拒绝用户 `unsafe` 声明）
 
 # 从属服务器 workDir/ 与 workerDataDir/
 worker/
@@ -1325,7 +1325,7 @@ stateDiagram-v2
 4. **虚拟候选叠加、Lean-Only 清单裁剪与原子发布（`JobService`）**：
    - `POST /work/session/{id}/finish` 在内存将 `session_files` 叠加至当前最新主线清单（自动忽略 `scratch/` 与自动生成文件），重建 `src/Main.lean` 与 `test/Test/AxiomAudit.lean`，再经 `SourceStore.filterLeanBuildFiles` 仅保留 **Lean 编译必需文件**（`lean-toolchain`, `lakefile.toml`, `lake-manifest.json`, `src/**`, `test/**`，剔除 `docs/*.pdf`、`OVERVIEW.md`、`notes/*.tex`）写入 `jobs.manifest_json` 派发至算力节点。
    - 当管理员更新 `OVERVIEW.md` 或 `docs/` 时，**不推进 `projects.head_lean_revision_seq`**；因此仅当主线发生真实 Lean 代码变更（`head_lean_revision_seq > job.targetMainlineRevisionSeq`）或管理员中途编辑了卡片 `targetCode` 时，正在验收的作业才在回执发布前触发自动 rebase（最多 `maxRebaseAttempts = 3` 次）。
-   - 验收节点通过 `lake build Main` + `lake build Targets.<Mod>`（每次编译后均核验 `lean-toolchain`/`lakefile.*`/`lake-manifest.json`/`src/Main.lean`/`src/Specs/**`/`src/Targets/**` SHA-256 未被编译期宏篡改）+ 在 `tmpDir` 现取已校验 Blob 执行隔离式 `VoirileanAxiomAudit.lean`（仅 `import Lean` 并以 `importModules ... (trustLevel := 0)` 与 `CollectAxioms.collect` 离线审计 `.olean`，仅对 `JobPhase.AXIOM_AUDIT` 阶段输出执行公理扫描）后，中央以 `(jobId, attempt)` 围栏校验归属并在单个 PG 事务内执行行锁发布：将完整变更（含 `notes/<Code>.tex`）合入最新主线发布新 Revision、清空 `session_files`、更新卡片 `COMPLETED` 并写入完成者归属与耗时（`TERMINAL` 同步标记项目 `COMPLETED`）并广播 `project_changed` + `jobs_changed` SSE 事件。
+   - 验收节点通过 `lake build Main` + `lake build Targets.<Mod>`（每次编译后均核验 `lean-toolchain`/`lakefile.*`/`lake-manifest.json`/`src/Main.lean`/`src/Specs/**`/`src/Targets/**` SHA-256 未被编译期宏篡改）+ 在 `tmpDir` 现取已校验 Blob 执行隔离式 `VoirileanAxiomAudit.lean`（仅 `import Lean` 并以 `importModules ... (trustLevel := 0)` 与 `CollectAxioms.collect` 离线审计 `.olean`，精准跳过 Lean 编译器内部 `unsafe` IR 桩 `cinfo.isUnsafe && isInternalModuloPrivate` 如 `_cstage1`/`_cstage2`/`_elambda_*`/`_spec_*`，拒绝非内部 `unsafe` 声明并全量审计公开与 `private` 安全声明，仅对 `JobPhase.AXIOM_AUDIT` 阶段输出执行公理扫描）后，中央以 `(jobId, attempt)` 围栏校验归属并在单个 PG 事务内执行行锁发布：将完整变更（含 `notes/<Code>.tex`）合入最新主线发布新 Revision、清空 `session_files`、更新卡片 `COMPLETED` 并写入完成者归属与耗时（`TERMINAL` 同步标记项目 `COMPLETED`）并广播 `project_changed` + `jobs_changed` SSE 事件。
 
 ### 7.2 多版本 Lean 工具链自动供给（`ToolchainManager` & `JobDispatcher`）、共享 `WorkerEngine` 与资源隔离
 
