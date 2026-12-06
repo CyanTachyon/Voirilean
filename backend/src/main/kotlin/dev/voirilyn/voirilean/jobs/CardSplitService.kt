@@ -223,30 +223,9 @@ class CardSplitService(
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
 
         val mainline = sourceStore.currentManifest(project.id)
-        val normSpecs = linkedMapOf<String, String>()
-        for ((rawPath, content) in req.specFiles) {
-            val norm = FileUtils.normalizeRelativePath(rawPath)
-            if (!norm.startsWith("src/Specs/") || !norm.endsWith(".lean")) {
-                finishCall(HttpStatus.BadRequest.subStatus("Spec 文件必须位于 src/Specs/*.lean: $norm"))
-            }
-            if (norm in mainline) {
-                finishCall(HttpStatus.BadRequest.subStatus("Spec 文件已存在于主线且不可覆盖: $norm"))
-            }
-            val scan = SourceChecks.scanTexts(mapOf(norm to content), jobConfig.forbiddenTokens)
-            if (!scan.passed) {
-                val v = scan.violations.first()
-                finishCall(HttpStatus.BadRequest.subStatus("Spec '$norm' 禁止包含 '${v.token}' (line ${v.line})"))
-            }
-            normSpecs[norm] = content
-        }
-        val normStubs = linkedMapOf<String, String>()
-        for ((rawPath, content) in req.stubFiles) {
-            val norm = FileUtils.normalizeRelativePath(rawPath)
-            if (!norm.startsWith("src/Impl/") || !norm.endsWith(".lean")) {
-                finishCall(HttpStatus.BadRequest.subStatus("Stub 文件必须位于 src/Impl/*.lean: $norm"))
-            }
-            normStubs[norm] = content
-        }
+        val (normSpecs, normStubs) = runCatching {
+            CardGraphValidator.validateSpecAndStubFiles(mainline.keys, req.specFiles, req.stubFiles)
+        }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "specFiles / stubFiles 不合法")) }
 
         val jobId = JobId.random()
         val payloadStr = dataJson.encodeToString(
@@ -588,6 +567,7 @@ class CardSplitService(
         cardFeedbacks.markResolvedForCard(terminalCard.id)
         projects.updateProject(project.id, status = ProjectStatus.ACTIVE)
         cards.updateStatus(project.genesisCardId, CardStatus.READY, clearCompletion = true)
+        cards.refreshBlockedToReady(project.id)
         cardFeedbacks.create(
             projectId = project.id,
             cardId = project.genesisCardId,
@@ -676,9 +656,12 @@ class CardSplitService(
 
         for (sp in splitsToRollback.values) cardSplits.markRolledBack(sp.id)
 
-        val parentCard = cards.findById(rootSplit.parentCardId)
+        val parentCard = allProjectCards[rootSplit.parentCardId.value] ?: cards.findById(rootSplit.parentCardId)
         if (parentCard != null) {
-            val activeCardsNow = cards.listByProject(project.id).filter { !it.status.isVoided() }.associateBy { it.code }
+            val rolledBackIds = revertedCodes.mapTo(hashSetOf()) { CardId.of(project.id, it).value }
+            val activeCardsNow = allProjectCardsList
+                .filter { !it.status.isVoided() && it.id.value !in rolledBackIds }
+                .associateBy { it.code }
             val restoredDeps = rootSplit.parentPrevDependsOn
                 .map { CardId(it).cardCode() }
                 .filter { it in activeCardsNow }

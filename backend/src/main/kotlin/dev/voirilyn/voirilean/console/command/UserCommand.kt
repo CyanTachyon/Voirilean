@@ -1,11 +1,9 @@
 package dev.voirilyn.voirilean.console.command
 
 import dev.voirilyn.voirilean.ServerMode
-import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.Permission
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.mode
 import dev.voirilyn.voirilean.utils.getKoin
 
@@ -70,15 +68,7 @@ object UserCommand : TreeCommand(Create, Promote, ResetUuid, ListCmd) {
                 return true
             }
             val uuid = users.resetWorkUuid(user.id)
-            val workerRegistry = getKoin().get<WorkerRegistry>()
-            val jobDispatcher = getKoin().get<JobDispatcher>()
-            val disconnected = workerRegistry.disconnectByOwner(user.id, "Work UUID rotated via console")
-            for (wid in disconnected) {
-                jobDispatcher.handleWorkerDisconnected(wid, "Work UUID rotated via console")
-            }
-            if (disconnected.isNotEmpty()) {
-                getKoin().get<PanelSnapshotService>().notifyWorkersChanged()
-            }
+            getKoin().get<JobDispatcher>().disconnectOwnerWorkers(user.id, "Work UUID rotated via console")
             sender.out("New workUuid for ${user.username}: $uuid")
             return true
         }

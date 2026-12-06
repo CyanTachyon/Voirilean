@@ -31,7 +31,6 @@ class JobDispatcher(
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
 
     private data class PendingAck(
-        val jobId: String,
         val nodeId: WorkerNodeId,
         val dispatchedAt: Instant = Clock.System.now(),
     )
@@ -76,6 +75,19 @@ class JobDispatcher(
      * - [force] = false: respects `runtimeConfig.autoProvision`, `live.enabled`, disk floor, and skips `failedEnvs`.
      * - [force] = true: retries `failedEnvs` and ignores `autoProvision` (used by `POST /api/workers/{id}/provision`).
      */
+    private suspend fun dispatchPrepareRuntime(
+        live: WorkerRegistry.LiveWorker,
+        spec: RuntimeSourceSpec,
+        force: Boolean,
+    ) {
+        val nodeId = live.record.id
+        workerRegistry.markRuntimePreparing(nodeId, spec.runtimeEnvHash, spec.leanToolchain)
+        if (!workerRegistry.sendFrame(nodeId, WorkerFrame.CentralPrepareRuntime(spec, force = force))) {
+            live.preparingEnvs.remove(spec.runtimeEnvHash)
+            live.preparingMarkedAtMs.remove(spec.runtimeEnvHash)
+        }
+    }
+
     suspend fun provisionNode(
         nodeId: WorkerNodeId,
         targetProjectId: ProjectId? = null,
@@ -100,10 +112,7 @@ class JobDispatcher(
             if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
             if (!force && live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
             logger.info("Dispatching CentralPrepareRuntime to ${live.record.nodeName} for env=${spec.runtimeEnvHash.take(12)} (${spec.leanToolchain}, force=$force)")
-            workerRegistry.markRuntimePreparing(nodeId, spec.runtimeEnvHash, spec.leanToolchain)
-            if (!workerRegistry.sendFrame(nodeId, WorkerFrame.CentralPrepareRuntime(spec, force = force))) {
-                live.preparingEnvs.remove(spec.runtimeEnvHash)
-            }
+            dispatchPrepareRuntime(live, spec, force)
         }
     }
 
@@ -112,10 +121,7 @@ class JobDispatcher(
         for (live in workerRegistry.listLive()) {
             if (!live.enabled) continue
             if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
-            workerRegistry.markRuntimePreparing(live.record.id, spec.runtimeEnvHash, spec.leanToolchain)
-            if (!workerRegistry.sendFrame(live.record.id, WorkerFrame.CentralPrepareRuntime(spec, force = false))) {
-                live.preparingEnvs.remove(spec.runtimeEnvHash)
-            }
+            dispatchPrepareRuntime(live, spec, force = false)
         }
     }
 
@@ -160,6 +166,16 @@ class JobDispatcher(
         }
     }
 
+    suspend fun disconnectOwnerWorkers(ownerUserId: UserId, reason: String) {
+        val disconnected = workerRegistry.disconnectByOwner(ownerUserId, reason)
+        for (wid in disconnected) {
+            handleWorkerDisconnected(wid, reason)
+        }
+        if (disconnected.isNotEmpty()) {
+            snapshotService.notifyWorkersChanged()
+        }
+    }
+
     suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
         reconcileWorkerInFlightJobs(nodeId, keepRunningJobIds = emptySet(), reason = reason)
     }
@@ -190,7 +206,7 @@ class JobDispatcher(
             if (job.id.value in keepRunningJobIds) continue
             lastProgressFlushByJob.remove(job.id.value)
             changed = true
-            if (job.attempt <= jobConfig.maxDiagnosticRetries) {
+            if (job.attempt - job.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
                 jobs.requeue(job.id, reason)
             } else {
                 val (_, projectChanged) = SqlDatabase.tx {
@@ -239,7 +255,7 @@ class JobDispatcher(
         for (summary in queuedSummaries) {
             val project = projectById[summary.projectId] ?: continue
             val forAcceptance = summary.kind.isFormalAcceptance()
-            val worker = selectWorker(liveWorkers, project.runtimeEnvHash, forAcceptance)
+            val worker = selectWorker(project.runtimeEnvHash, forAcceptance)
             if (worker == null) {
                 if (runtimeConfig.autoProvision) {
                     for (candidate in liveWorkers) {
@@ -264,7 +280,7 @@ class JobDispatcher(
             if (!jobs.markDispatching(job.id, worker.record.id)) continue
             val allowedShas = job.manifestFiles.values.mapTo(hashSetOf()) { it.sha256.lowercase() }
             activeJobBlobs[job.id.value] = worker.record.id to allowedShas
-            pendingAckByJob[job.id.value] = PendingAck(job.id.value, worker.record.id)
+            pendingAckByJob[job.id.value] = PendingAck(worker.record.id)
             workerRegistry.markJobDispatched(worker.record.id, job.id.value)
 
             val maxSec = when {
@@ -306,15 +322,11 @@ class JobDispatcher(
     }
 
     private fun selectWorker(
-        liveWorkers: List<WorkerRegistry.LiveWorker>,
         runtimeEnvHash: String,
         forAcceptance: Boolean,
     ): WorkerRegistry.LiveWorker? {
-        val nowSec = Clock.System.now().epochSeconds
-        val eligible = liveWorkers.filter {
-            it.enabled &&
-                WorkerRegistry.isOnline(it.record, it, nowSec) &&
-                it.hasReadyEnv(runtimeEnvHash) &&
+        val eligible = workerRegistry.listOnlineEnabledWorkers().filter {
+            it.hasReadyEnv(runtimeEnvHash) &&
                 it.freeSlotsCount > 0 &&
                 if (forAcceptance) it.allowAcceptance else it.allowDiagnostic
         }
@@ -374,7 +386,7 @@ class JobDispatcher(
                     workerRegistry.cancelJob(node.id, frame.jobId)
                     return
                 }
-                workerRegistry.markJobAccepted(node.id, frame.jobId, frame.slotIndex)
+                workerRegistry.markJobAccepted(node.id, frame.jobId)
                 snapshotService.notifyJobsChanged()
             }
 

@@ -151,17 +151,7 @@ class SessionLifecycleService(
     suspend fun loadFeedbackViews(cardId: CardId): List<CardFeedbackView> {
         val list = cardFeedbacks.listByCard(cardId)
         val userMap = users.findByIds(list.mapNotNull { it.byUserId }.distinct())
-        return list.map { fb ->
-            CardFeedbackView(
-                id = fb.id,
-                kind = fb.kind,
-                reason = fb.reason,
-                message = fb.message,
-                byUsername = fb.byUserId?.let { userMap[it]?.username },
-                resolvedByRollback = fb.resolvedByRollback,
-                createdAt = fb.createdAt,
-            )
-        }
+        return list.map { it.toView(userMap) }
     }
 
     suspend fun requireOwnedSession(sessionId: SessionId, user: AuthUser, requireActive: Boolean): SessionRecord {

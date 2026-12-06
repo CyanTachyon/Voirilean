@@ -6,8 +6,6 @@ import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.WorkerRegistry
-import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -25,9 +23,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
     val users = getKoin().get<Users>()
     val sessions = getKoin().get<Sessions>()
     val workerNodes = getKoin().get<WorkerNodes>()
-    val workerRegistry = getKoin().get<WorkerRegistry>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
-    val snapshotService = getKoin().get<PanelSnapshotService>()
     val zipBuilder = getKoin().get<WorkspaceZipBuilder>()
 
     route("api/user") {
@@ -74,13 +70,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
         post("/uuid/reset") {
             val u = call.loginUser
             val newUuid = users.resetWorkUuid(u.id)
-            val disconnected = workerRegistry.disconnectByOwner(u.id, "Work UUID rotated")
-            for (wid in disconnected) {
-                jobDispatcher.handleWorkerDisconnected(wid, "Work UUID rotated")
-            }
-            if (disconnected.isNotEmpty()) {
-                snapshotService.notifyWorkersChanged()
-            }
+            jobDispatcher.disconnectOwnerWorkers(u.id, "Work UUID rotated")
             finishCall(HttpStatus.OK, ResetUuidResponse(newUuid))
         }
 

@@ -20,8 +20,6 @@ data class ProjectPolicyConfig(
     val requireCardNotes: Boolean = true,
 )
 
-const val OVERVIEW_PATH = "OVERVIEW.md"
-
 data class ProjectRecord(
     val id: ProjectId,
     val title: String,
@@ -35,7 +33,6 @@ data class ProjectRecord(
     val stateVersion: Long,
 ) {
     val slug: String get() = id.value
-    val overviewPath: String get() = OVERVIEW_PATH
     val genesisCardId: CardId get() = CardId.of(id, "GENESIS")
 }
 

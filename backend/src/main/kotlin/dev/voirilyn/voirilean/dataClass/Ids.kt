@@ -79,14 +79,12 @@ value class WorkerNodeId(val value: String) {
     }
 }
 
-fun UUID.toSplitId(): SplitId = SplitId(toString())
 fun UUID.toSessionId(): SessionId = SessionId(toString())
 fun UUID.toJobId(): JobId = JobId(toString())
 fun UUID.toWorkerNodeId(): WorkerNodeId = WorkerNodeId(toString())
 
 fun String.toUserIdOrNull(): UserId? = toIntOrNull()?.let(::UserId)
 fun String.toProjectIdOrNull(): ProjectId? = if (PROJECT_ID_REGEX.matches(this)) ProjectId(this) else null
-fun String.toSplitIdOrNull(): SplitId? = runCatching { UUID.fromString(this).toSplitId() }.getOrNull()
 fun String.toSessionIdOrNull(): SessionId? = runCatching { UUID.fromString(this).toSessionId() }.getOrNull()
 fun String.toJobIdOrNull(): JobId? = runCatching { UUID.fromString(this).toJobId() }.getOrNull()
 fun String.toWorkerNodeIdOrNull(): WorkerNodeId? = runCatching { UUID.fromString(this).toWorkerNodeId() }.getOrNull()

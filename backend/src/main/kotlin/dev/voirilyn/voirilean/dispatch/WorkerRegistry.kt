@@ -34,9 +34,7 @@ class WorkerRegistry {
     private val logger = VoirileanLogger.getLogger<WorkerRegistry>()
 
     data class TrackedJob(
-        val jobId: String,
         val dispatchedAtMs: Long,
-        val slotIndex: Int? = null,
         val running: Boolean = false,
         val cancelling: Boolean = false,
     )
@@ -46,6 +44,7 @@ class WorkerRegistry {
         val transport: CentralToWorkerTransport,
         val readyEnvs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         val preparingEnvs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        val preparingMarkedAtMs: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
         val failedEnvs: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
         val envVersions: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
         @Volatile var lastHeartbeatAt: Instant,
@@ -103,10 +102,17 @@ class WorkerRegistry {
             }.getOrDefault(false)
         }
 
-    private fun applyRuntimeSnapshot(live: LiveWorker, snap: RuntimeEnvSnapshot): Boolean {
+    private fun applyRuntimeSnapshot(live: LiveWorker, snap: RuntimeEnvSnapshot, preserveRecentPreparing: Boolean = false): Boolean {
+        val nowMs = System.currentTimeMillis()
         val nextReady = snap.readyEnvs.take(256).toSet()
-        val nextPrep = snap.preparingEnvs.take(256).toSet()
         val nextFailed = snap.failedEnvs.entries.take(256).associate { it.key to it.value }
+        val nextPrep = snap.preparingEnvs.take(256).toMutableSet()
+        if (preserveRecentPreparing) {
+            live.preparingMarkedAtMs.entries.removeIf { (envHash, markedAt) ->
+                envHash in nextReady || envHash in nextFailed || (nowMs - markedAt) > 15_000L
+            }
+            nextPrep.addAll(live.preparingMarkedAtMs.keys)
+        }
         val nextVersions = snap.envVersions.entries.take(256).associate { it.key to it.value }
 
         val changed = live.readyEnvs != nextReady ||
@@ -140,7 +146,7 @@ class WorkerRegistry {
         )
         val nowMs = System.currentTimeMillis()
         for (rj in runningJobs) {
-            live.trackedJobs[rj.jobId] = TrackedJob(rj.jobId, nowMs, rj.slotIndex, running = true)
+            live.trackedJobs[rj.jobId] = TrackedJob(nowMs, running = true)
         }
         applyRuntimeSnapshot(live, env)
         val previous = byId.put(record.id, live)
@@ -199,6 +205,9 @@ class WorkerRegistry {
 
     fun listLive(): List<LiveWorker> = byId.values.toList()
 
+    fun listOnlineEnabledWorkers(nowSec: Long = Clock.System.now().epochSeconds): List<LiveWorker> =
+        byId.values.filter { it.enabled && isOnline(it.record, it, nowSec) }
+
     fun getJobNodeId(jobId: String): WorkerNodeId? =
         byId.values.firstOrNull { it.trackedJobs.containsKey(jobId) }?.record?.id
 
@@ -212,15 +221,11 @@ class WorkerRegistry {
         }
     }
 
-    fun hasOnlineReadyWorker(runtimeEnvHash: String, requireAcceptance: Boolean): Boolean {
-        val nowSec = Clock.System.now().epochSeconds
-        return byId.values.any { live ->
-            live.enabled &&
-                isOnline(live.record, live, nowSec) &&
-                live.hasReadyEnv(runtimeEnvHash) &&
+    fun hasOnlineReadyWorker(runtimeEnvHash: String, requireAcceptance: Boolean): Boolean =
+        listOnlineEnabledWorkers().any { live ->
+            live.hasReadyEnv(runtimeEnvHash) &&
                 if (requireAcceptance) live.allowAcceptance else live.allowDiagnostic
         }
-    }
 
     /**
      * Updates in-memory live worker heartbeat state.
@@ -234,19 +239,20 @@ class WorkerRegistry {
         val runningSet = hb.runningJobIds.toSet()
         for (jid in runningSet) {
             live.trackedJobs.compute(jid) { _, existing ->
-                existing?.copy(running = true) ?: TrackedJob(jid, nowMs, running = true)
+                existing?.copy(running = true) ?: TrackedJob(nowMs, running = true)
             }
         }
         live.trackedJobs.entries.removeIf { (jid, tj) ->
             jid !in runningSet && (tj.cancelling || (nowMs - tj.dispatchedAtMs) > 30_000L)
         }
         live.lastMetrics = hb.metrics
-        return applyRuntimeSnapshot(live, hb.runtimeSnapshot())
+        return applyRuntimeSnapshot(live, hb.runtimeSnapshot(), preserveRecentPreparing = true)
     }
 
     fun markRuntimePreparing(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) {
         val live = byId[nodeId] ?: return
         live.preparingEnvs.add(envHash)
+        live.preparingMarkedAtMs[envHash] = System.currentTimeMillis()
         live.failedEnvs.remove(envHash)
         if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
     }
@@ -254,6 +260,7 @@ class WorkerRegistry {
     fun markRuntimeReady(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) {
         val live = byId[nodeId] ?: return
         live.preparingEnvs.remove(envHash)
+        live.preparingMarkedAtMs.remove(envHash)
         live.failedEnvs.remove(envHash)
         live.readyEnvs.add(envHash)
         if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
@@ -262,19 +269,20 @@ class WorkerRegistry {
     fun markRuntimeFailed(nodeId: WorkerNodeId, envHash: String, leanToolchain: String, reason: String) {
         val live = byId[nodeId] ?: return
         live.preparingEnvs.remove(envHash)
+        live.preparingMarkedAtMs.remove(envHash)
         live.failedEnvs[envHash] = reason
         if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
     }
 
     fun markJobDispatched(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId] ?: return
-        live.trackedJobs.putIfAbsent(jobId, TrackedJob(jobId, System.currentTimeMillis()))
+        live.trackedJobs.putIfAbsent(jobId, TrackedJob(System.currentTimeMillis()))
     }
 
-    fun markJobAccepted(nodeId: WorkerNodeId, jobId: String, slotIndex: Int) {
+    fun markJobAccepted(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId] ?: return
         live.trackedJobs.compute(jobId) { _, existing ->
-            TrackedJob(jobId, existing?.dispatchedAtMs ?: System.currentTimeMillis(), slotIndex, running = true)
+            TrackedJob(existing?.dispatchedAtMs ?: System.currentTimeMillis(), running = true)
         }
     }
 

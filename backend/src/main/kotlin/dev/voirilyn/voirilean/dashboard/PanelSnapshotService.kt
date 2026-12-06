@@ -45,6 +45,7 @@ class PanelSnapshotService(
         }
     )
     private val snapshotFillLocks = ConcurrentHashMap<ProjectId, Mutex>()
+    private val latestCachedVersionByProject = ConcurrentHashMap<ProjectId, Long>()
 
     fun currentRevisionSeq(): String = revisionSeq.get().toString()
 
@@ -72,10 +73,7 @@ class PanelSnapshotService(
     )
 
     private fun workerReadiness(runtimeEnvHash: String): Triple<String, Int, Int> {
-        val nowSec = Clock.System.now().epochSeconds
-        val liveNodes = workerRegistry.listLive().filter {
-            it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec)
-        }
+        val liveNodes = workerRegistry.listOnlineEnabledWorkers()
         val ready = liveNodes.count { runtimeEnvHash in it.readyEnvs }
         val prep = liveNodes.count { runtimeEnvHash in it.preparingEnvs }
         val key = if (ready > 0) "r1" else "r0p$prep"
@@ -148,8 +146,12 @@ class PanelSnapshotService(
             val built = buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
             val prefix = "${project.id.value}:"
             synchronized(snapshotCache) {
-                snapshotCache.keys.removeIf { it.startsWith(prefix) && it != cacheKey }
-                snapshotCache[cacheKey] = built
+                val prevVer = latestCachedVersionByProject[project.id] ?: 0L
+                if (project.stateVersion >= prevVer) {
+                    latestCachedVersionByProject[project.id] = project.stateVersion
+                    snapshotCache.keys.removeIf { it.startsWith(prefix) && it != cacheKey }
+                    snapshotCache[cacheKey] = built
+                }
             }
             built
         }
@@ -195,17 +197,7 @@ class PanelSnapshotService(
         } else {
             unresolvedInvalid.size
         }
-        val fbViews = cardFbs.map { fb ->
-            CardFeedbackView(
-                id = fb.id,
-                kind = fb.kind,
-                reason = fb.reason,
-                message = fb.message,
-                byUsername = fb.byUserId?.let { fbUsers[it]?.username },
-                resolvedByRollback = fb.resolvedByRollback,
-                createdAt = fb.createdAt,
-            )
-        }
+        val fbViews = cardFbs.map { it.toView(fbUsers) }
         return ProgressNode(
             id = card.code,
             title = card.title,
@@ -240,10 +232,10 @@ class PanelSnapshotService(
 
     suspend fun searchModules(projectIdParam: String?, rawQuery: String): ModuleSearchResponse {
         val q = rawQuery.trim().lowercase()
+        if (q.isEmpty()) return ModuleSearchResponse(ids = emptyList())
         val project = resolveProject(projectIdParam)
         val files = project?.let { sourceStore.currentManifestOrNull(it.id) }
             ?: return ModuleSearchResponse(ids = emptyList())
-        if (q.isEmpty()) return ModuleSearchResponse(ids = emptyList())
         val ids = files.entries.mapNotNull { (path, entry) ->
             if (!path.endsWith(".lean")) return@mapNotNull null
             val parsed = indexer.indexLeanCached(path, entry.sha256) {

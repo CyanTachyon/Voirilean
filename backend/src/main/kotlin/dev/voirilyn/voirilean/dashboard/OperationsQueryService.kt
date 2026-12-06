@@ -67,9 +67,7 @@ class OperationsQueryService(
         val ordinaryRecent = w.recentJobs.filterNot { it.kind.isFormalAcceptance() }.take(50)
             .map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
 
-        val liveNodes = workerRegistry.listLive().filter {
-            it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec)
-        }
+        val liveNodes = workerRegistry.listOnlineEnabledWorkers(nowSec)
         val totalSlots = liveNodes.sumOf { it.configuredSlots }
         val warnings = mutableListOf<String>()
         if (liveNodes.none { it.allowDiagnostic }) warnings.add("当前无在线诊断 Worker (allowDiagnostic=true)")

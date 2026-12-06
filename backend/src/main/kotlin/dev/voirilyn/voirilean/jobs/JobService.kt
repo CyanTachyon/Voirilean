@@ -348,12 +348,12 @@ class JobService(
         val excerpt = jobLogStore.readLogTail(job.id)
         val stateUpper = result.state.uppercase()
 
-        if (stateUpper == "RESOURCE_FAILED" && result.retryable && job.attempt <= jobConfig.maxDiagnosticRetries) {
+        if (stateUpper == "RESOURCE_FAILED" && result.retryable && (job.attempt - job.rebaseAttempt) <= jobConfig.maxDiagnosticRetries) {
             val requeued = SqlDatabase.tx {
                 projects.lockForUpdate(job.projectId)
                 val freshJob = jobs.lockForUpdate(jobId) ?: return@tx false
                 if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx false
-                if (freshJob.attempt > jobConfig.maxDiagnosticRetries) return@tx false
+                if ((freshJob.attempt - freshJob.rebaseAttempt) > jobConfig.maxDiagnosticRetries) return@tx false
                 jobs.requeue(jobId, result.reason)
             }
             if (requeued) snapshotService.notifyJobsChanged()

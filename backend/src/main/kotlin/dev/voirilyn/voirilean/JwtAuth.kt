@@ -11,7 +11,6 @@ import dev.voirilyn.voirilean.dataClass.UserId
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.utils.FileUtils
-import io.ktor.server.application.*
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.datetime.toJavaInstant

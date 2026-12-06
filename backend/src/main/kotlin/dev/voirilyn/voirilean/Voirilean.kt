@@ -37,6 +37,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.ktor.ext.inject
 import java.io.File
 import kotlin.system.exitProcess
@@ -173,13 +174,15 @@ fun main(args: Array<String>) {
         val wsClient = koinApp.koin.get<WorkerWsClient>()
         val blobCache = koinApp.koin.get<BlobCache>()
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val workerJob = workerScope.launch { wsClient.connectLoop(workerScope) }
         Power.registerShutdownCallback {
             workerScope.cancel()
+            runCatching { runBlocking { withTimeoutOrNull(2000L) { workerJob.join() } } }
             wsClient.close()
         }
         Console.startConsoleCommandHandler()
         blobCache.pruneIfNeeded()
-        runBlocking { workerScope.launch { wsClient.connectLoop(workerScope) }.join() }
+        runBlocking { workerJob.join() }
         Power.shutdown(0, "Worker exited")
     }
 

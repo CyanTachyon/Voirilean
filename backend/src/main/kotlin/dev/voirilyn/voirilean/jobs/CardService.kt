@@ -7,7 +7,6 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
-import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 
 /**
@@ -79,8 +78,15 @@ class CardService(
         }
         val (claimable, reason) = evaluateClaimability(project, card, allByCode, allById, liveSessions, activeUsers)
 
-        val feedbacks = sessionLifecycle.loadFeedbackViews(card.id)
-        val invalidStreak = cardFeedbacks.countUnresolvedInvalidForCard(card.id, project.config.deduplicateInvalidBySameUser)
+        val rawFeedbacks = cardFeedbacks.listByCard(card.id)
+        val fbUsers = users.findByIds(rawFeedbacks.mapNotNull { it.byUserId }.distinct())
+        val feedbacks = rawFeedbacks.map { it.toView(fbUsers) }
+        val unresolvedInvalid = rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
+        val invalidStreak = if (project.config.deduplicateInvalidBySameUser) {
+            unresolvedInvalid.mapNotNull { it.byUserId }.distinct().size
+        } else {
+            unresolvedInvalid.size
+        }
 
         return CardDetail(
             id = card.id,
@@ -177,7 +183,13 @@ class CardService(
         return buildCardDetail(project, card)
     }
 
-    suspend fun createCard(actor: AuthUser, req: AdminCreateCardRequest, isAdmin: Boolean): Pair<CardRecord, ProjectRecord> {
+    private data class CreatedCardResult(
+        val card: CardRecord,
+        val project: ProjectRecord,
+        val allCards: List<CardRecord>,
+    )
+
+    private suspend fun createCardInternal(actor: AuthUser, req: AdminCreateCardRequest, isAdmin: Boolean): CreatedCardResult {
         if (!isAdmin && !actor.permission.isAdmin() && !actor.canCreateCard) {
             finishCall(HttpStatus.Forbidden.subStatus("当前用户未获授权创建任务卡 (canCreateCard=false)"))
         }
@@ -246,15 +258,14 @@ class CardService(
                 targetCode = req.targetCode,
             )
             projects.bumpStateVersion(project.id)
-            created to project
+            CreatedCardResult(created, project, allCardsList + created)
         }
-        snapshotService.notifyChanged(result.second.id)
+        snapshotService.notifyChanged(result.project.id)
         return result
     }
 
     suspend fun createCardSummaryForWork(actor: AuthUser, req: AdminCreateCardRequest): CardSummary {
-        val (created, project) = createCard(actor, req, isAdmin = false)
-        val projectCards = cards.listByProject(project.id)
+        val (created, project, projectCards) = createCardInternal(actor, req, isAdmin = false)
         val activeSessions = sessions.listActiveByProject(project.id)
         val activeUsers = users.findByIds(activeSessions.map { it.userId }.distinct())
         val (claimable, _) = evaluateClaimability(
@@ -285,8 +296,8 @@ class CardService(
     }
 
     suspend fun createCardDetailForAdmin(admin: AuthUser, req: AdminCreateCardRequest): CardDetail {
-        val (created, project) = createCard(admin, req, isAdmin = true)
-        return buildCardDetail(project, created)
+        val (created, project, projectCards) = createCardInternal(admin, req, isAdmin = true)
+        return buildCardDetail(project, created, allCards = projectCards)
     }
 
     suspend fun rollbackOrReopenCard(
@@ -311,8 +322,8 @@ class CardService(
             }
             "reopen" -> {
                 req.targetCode?.let { validateTargetCode(card.code, it) }
-                SqlDatabase.tx {
-                    projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
+                val nextStatus = SqlDatabase.tx {
+                    val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
                     val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
                     if (sessions.findActiveByCard(fresh.id) != null) {
                         finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
@@ -320,15 +331,24 @@ class CardService(
                     cardFeedbacks.markResolvedForCard(fresh.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
                     val depsDone = fresh.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
+                    val targetStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                     cards.updateStatus(
                         id = fresh.id,
-                        status = if (depsDone) CardStatus.READY else CardStatus.BLOCKED,
+                        status = targetStatus,
                         targetCode = req.targetCode,
                         clearCompletion = true,
                     )
+                    cards.refreshBlockedToReady(project.id)
+                    if (fresh.kind == CardKind.TERMINAL && lockedProject.status == ProjectStatus.COMPLETED) {
+                        projects.updateProject(project.id, status = ProjectStatus.ACTIVE)
+                    } else {
+                        projects.bumpStateVersion(project.id)
+                    }
                     cardFeedbacks.create(project.id, fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
-                    projects.bumpStateVersion(project.id)
+                    targetStatus
                 }
+                snapshotService.notifyChanged(project.id)
+                return AdminCardStateView(id = card.id.value, status = nextStatus.name)
             }
             else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
         }
@@ -414,15 +434,22 @@ class CardService(
             finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
         }
 
+        data class ApproveOutcome(
+            val jobsAffected: Boolean,
+            val project: ProjectRecord,
+            val card: CardRecord,
+            val allCards: List<CardRecord>?,
+        )
         val cancelEffects = mutableListOf<CancelJobEffect>()
-        val jobsAffected = SqlDatabase.tx {
+        val outcome = SqlDatabase.tx {
             val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
             val freshCard = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (freshCard.status != CardStatus.PENDING_APPROVAL) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("TERMINAL 卡片当前状态为 ${freshCard.status}，无法审批"))
             }
             if (req.approved) {
-                val projectCards = cards.listByProject(lockedProject.id).associateBy { it.code }
+                val allCardsList = cards.listByProject(lockedProject.id)
+                val projectCards = allCardsList.associateBy { it.code }
                 val depsDone = freshCard.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
                 val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                 cards.updateStatus(freshCard.id, nextStatus)
@@ -430,7 +457,9 @@ class CardService(
                     cardFeedbacks.create(lockedProject.id, freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 }
                 projects.bumpStateVersion(lockedProject.id)
-                false
+                val updated = freshCard.copy(status = nextStatus)
+                val nextList = allCardsList.map { if (it.id == freshCard.id) updated else it }
+                ApproveOutcome(false, lockedProject, updated, nextList)
             } else {
                 cardSplitService.rollbackTerminalInTx(
                     lockedProject,
@@ -438,15 +467,20 @@ class CardService(
                     req.reason ?: "Rejected by ${actor.username}",
                     cancelEffects,
                 )
-                true
+                val refreshedProject = projects.findById(lockedProject.id) ?: lockedProject
+                val refreshedCard = cards.findById(freshCard.id) ?: freshCard.copy(status = CardStatus.ROLLED_BACK)
+                ApproveOutcome(true, refreshedProject, refreshedCard, null)
             }
         }
         if (cancelEffects.isNotEmpty()) {
             cardSplitService.dispatchCancelEffects(cancelEffects)
         }
         snapshotService.notifyChanged(project.id)
-        if (jobsAffected) snapshotService.notifyJobsChanged()
-        val updated = cards.findById(card.id)!!
-        return buildCardDetail(project, updated)
+        if (outcome.jobsAffected) snapshotService.notifyJobsChanged()
+        return buildCardDetail(
+            project = outcome.project,
+            card = outcome.card,
+            allCards = outcome.allCards,
+        )
     }
 }

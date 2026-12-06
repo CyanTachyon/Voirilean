@@ -8,13 +8,12 @@ import java.util.UUID
 
 class CgroupGuard {
     data class SlotBudget(
-        val slotIndex: Int,
         val memoryBytes: Long,
         val threads: Int,
         val maxSeconds: Long,
     )
 
-    fun computeBudget(slotIndex: Int, activeSlots: Int, totalMemoryBytes: Long, cpuCores: Int, maxSeconds: Long): SlotBudget {
+    fun computeBudget(activeSlots: Int, totalMemoryBytes: Long, cpuCores: Int, maxSeconds: Long): SlotBudget {
         val slots = activeSlots.coerceAtLeast(1)
         val usable = minOf(
             (totalMemoryBytes * capacityConfig.memoryFraction).toLong(),
@@ -25,7 +24,6 @@ class CgroupGuard {
         val maxCpu = if (capacityConfig.maxCpuCores > 0) minOf(cpuCores, capacityConfig.maxCpuCores) else cpuCores
         val threads = minOf(maxCpu.coerceAtLeast(1), memThreads, 16).coerceAtLeast(1)
         return SlotBudget(
-            slotIndex = slotIndex,
             memoryBytes = perSlotMem,
             threads = threads,
             maxSeconds = maxSeconds.coerceAtMost(capacityConfig.maxJobSeconds),

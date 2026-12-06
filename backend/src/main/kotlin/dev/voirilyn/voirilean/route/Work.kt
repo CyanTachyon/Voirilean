@@ -22,7 +22,6 @@ import io.ktor.server.plugins.ratelimit.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
-import kotlinx.datetime.Clock
 
 fun Route.workRoutes() = authenticate("auth-agent") {
     val cards = getKoin().get<Cards>()

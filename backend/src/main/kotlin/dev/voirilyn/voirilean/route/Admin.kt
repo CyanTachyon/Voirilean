@@ -30,9 +30,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val projectDocsService = getKoin().get<ProjectDocsService>()
     val cardService = getKoin().get<CardService>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
-    val workerRegistry = getKoin().get<WorkerRegistry>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
-    val snapshotService = getKoin().get<PanelSnapshotService>()
 
     route("api/admin") {
         install(createRouteScopedPlugin("RequireAdmin") {
@@ -126,6 +124,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.BadRequest.subStatus("不能禁用自己"))
             }
             val updated = SqlDatabase.tx {
+                exec("SELECT pg_advisory_xact_lock(701234568)")
                 val target = users.findById(targetId) ?: finishCall(HttpStatus.NotFound)
                 val removingAdmin = target.permission == Permission.ADMIN && !target.disabled &&
                     ((req.permission != null && req.permission != Permission.ADMIN) || req.disabled == true)
@@ -143,13 +142,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 ) ?: finishCall(HttpStatus.NotFound)
             }
             if (updated.disabled) {
-                val disconnected = workerRegistry.disconnectByOwner(targetId, "User disabled by admin")
-                for (wid in disconnected) {
-                    jobDispatcher.handleWorkerDisconnected(wid, "User disabled by admin")
-                }
-                if (disconnected.isNotEmpty()) {
-                    snapshotService.notifyWorkersChanged()
-                }
+                jobDispatcher.disconnectOwnerWorkers(targetId, "User disabled by admin")
             }
             finishCall(HttpStatus.OK, updated.toAdminView())
         }

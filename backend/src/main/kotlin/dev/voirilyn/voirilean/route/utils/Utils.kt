@@ -8,7 +8,6 @@ import dev.voirilyn.voirilean.plugin.authentication.AgentPrincipal
 import dev.voirilyn.voirilean.utils.HttpStatus
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
-import io.ktor.server.plugins.origin
 
 inline fun ApplicationCall.getPage(defaultCount: Int = 20, maxCount: Int = 100): Pair<Long, Int> {
     val begin = request.queryParameters["begin"]?.toLongOrNull() ?: 0L
@@ -39,5 +38,3 @@ inline fun ApplicationCall.requireAdmin(): AuthUser {
     if (!user.permission.isAdmin()) finishCall(HttpStatus.AdminRequired)
     return user
 }
-
-inline fun ApplicationCall.getRealIp(): String = request.origin.remoteHost

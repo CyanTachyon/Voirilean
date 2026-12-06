@@ -3,7 +3,6 @@ package dev.voirilyn.voirilean.worker
 import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataDir
-import java.io.File
 import java.lang.management.ManagementFactory
 
 class SystemSampler {

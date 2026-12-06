@@ -25,6 +25,38 @@ object CardGraphValidator {
     fun ownedCodePaths(ownedPaths: List<String>): List<String> =
         ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") }
 
+    fun validateSpecAndStubFiles(
+        existingMainlinePaths: Set<String>,
+        specFiles: Map<String, String>,
+        stubFiles: Map<String, String>,
+    ): Pair<Map<String, String>, Map<String, String>> {
+        val normSpecs = linkedMapOf<String, String>()
+        for ((rawPath, content) in specFiles) {
+            val norm = FileUtils.normalizeRelativePath(rawPath)
+            require(norm.startsWith("src/Specs/") && norm.endsWith(".lean")) {
+                "Spec 文件必须位于 src/Specs/*.lean: $norm"
+            }
+            require(norm !in existingMainlinePaths) {
+                "Spec 文件已存在于主线且不可覆盖: $norm"
+            }
+            val scan = SourceChecks.scanTexts(mapOf(norm to content), jobConfig.forbiddenTokens)
+            if (!scan.passed) {
+                val v = scan.violations.first()
+                throw IllegalArgumentException("Spec '$norm' 禁止包含 '${v.token}' (line ${v.line})")
+            }
+            normSpecs[norm] = content
+        }
+        val normStubs = linkedMapOf<String, String>()
+        for ((rawPath, content) in stubFiles) {
+            val norm = FileUtils.normalizeRelativePath(rawPath)
+            require(norm.startsWith("src/Impl/") && norm.endsWith(".lean")) {
+                "Stub 文件必须位于 src/Impl/*.lean: $norm"
+            }
+            normStubs[norm] = content
+        }
+        return normSpecs to normStubs
+    }
+
     fun findCycleNode(edges: Map<String, Set<String>>): String? {
         val visiting = hashSetOf<String>()
         val visited = hashSetOf<String>()
@@ -224,7 +256,7 @@ object CardGraphValidator {
             ownedPaths = if (parentKind == CardKind.SPEC) listOf("src/Specs/Parent.lean", "notes/$parentCode.tex") else listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
             targetCode = if (parentKind == CardKind.GENESIS) null else "example : True := trivial",
             splitDepth = 0, createdBySplitId = null,
-            reviewSummary = null, completedByUserId = null, completedAt = null, completionDurationMs = null,
+            reviewSummary = null, completedAt = null,
             updatedAt = now,
         )
         return validateSplit(project, parent, listOf(parent), existingMainlinePaths, req)

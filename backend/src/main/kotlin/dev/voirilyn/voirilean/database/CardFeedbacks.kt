@@ -29,7 +29,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
 
     private fun deserialize(row: ResultRow) = CardFeedbackRecord(
         id = row[CardFeedbackTable.id].value.toString(),
-        projectId = row[CardFeedbackTable.projectId],
         cardId = row[CardFeedbackTable.cardId],
         byUserId = row[CardFeedbackTable.byUserId],
         kind = row[CardFeedbackTable.kind],

@@ -6,8 +6,6 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class SystemConfig(
-    @YamlComment("平台显示名称")
-    val projectName: String = "Voirilean",
     @YamlComment("前端构建静态资源目录（留空则不托管前端静态文件，仅提供 API）")
     val frontendDir: String = "../frontend/dist",
     @YamlComment("Agent 工作区模板目录（为空则从 classpath:/agent-workspace 读取）")

@@ -71,9 +71,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
         reviewSummary = row[CardTable.reviewSummary],
-        completedByUserId = row[CardTable.completedByUserId],
         completedAt = row[CardTable.completedAt],
-        completionDurationMs = row[CardTable.completionDurationMs],
         updatedAt = row[CardTable.updatedAt],
     )
 
@@ -131,7 +129,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                 .where { table.id inList ids.toList() }
                 .associate { row ->
                     val cid = row[table.id].value
-                    cid to CardBrief(id = cid, code = row[table.code], title = row[table.title])
+                    cid to CardBrief(code = row[table.code], title = row[table.title])
                 }
         }
     }
@@ -170,9 +168,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         CardTable.splitDepth,
         CardTable.createdBySplitId,
         CardTable.reviewSummary,
-        CardTable.completedByUserId,
         CardTable.completedAt,
-        CardTable.completionDurationMs,
         CardTable.updatedAt,
         hasTargetCodeExpr,
     )
@@ -192,9 +188,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
         reviewSummary = row[CardTable.reviewSummary],
-        completedByUserId = row[CardTable.completedByUserId],
         completedAt = row[CardTable.completedAt],
-        completionDurationMs = row[CardTable.completionDurationMs],
         updatedAt = row[CardTable.updatedAt],
         hasTargetCode = row[hasTargetCodeExpr],
     )

@@ -67,9 +67,6 @@ object Power : KoinComponent {
             isShutdown = code
         }
         logger.warning("${PURPLE}Server is shutting down: ${CYAN}$cause${RESET}")
-        shutdownCallbacks.forEach { cb ->
-            runCatching { cb() }.onFailure { logger.warning("Shutdown callback failed", it) }
-        }
         if (this != null) {
             runCatching {
                 monitor.raise(ApplicationStopPreparing, environment)
@@ -78,6 +75,9 @@ object Power : KoinComponent {
                 runBlocking { this@shutdown.disposeAndJoin() }
                 logger.info("Ktor is stopped.")
             }.onFailure { logger.warning("Failed to stop Ktor cleanly", it) }
+        }
+        shutdownCallbacks.forEach { cb ->
+            runCatching { cb() }.onFailure { logger.warning("Shutdown callback failed", it) }
         }
         releaseInstanceLock()
         startForceExitHook(code)

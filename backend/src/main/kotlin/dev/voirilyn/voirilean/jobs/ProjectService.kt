@@ -12,7 +12,6 @@ import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
-import kotlinx.datetime.Clock
 import kotlinx.serialization.json.Json
 
 /**
@@ -68,12 +67,8 @@ class ProjectService(
         readyWorkers = onlineLiveWorkers.count { p.runtimeEnvHash in it.readyEnvs },
     )
 
-    private fun onlineEnabledWorkers(): List<WorkerRegistry.LiveWorker> {
-        val nowSec = Clock.System.now().epochSeconds
-        return workerRegistry.listLive().filter {
-            it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec)
-        }
-    }
+    private fun onlineEnabledWorkers(): List<WorkerRegistry.LiveWorker> =
+        workerRegistry.listOnlineEnabledWorkers()
 
     private suspend fun getProjectSummary(projectId: ProjectId): ProjectSummary? {
         val p = projects.findById(projectId) ?: return null

@@ -40,7 +40,6 @@ data class SessionRecord(
 )
 
 data class SessionFileRecord(
-    val sessionId: SessionId,
     val path: String,
     val blobSha256: String?,
     val size: Long,

@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -92,7 +93,10 @@ object ProcessRunner {
                     }
                 }
                 if (!cancelled && !timedOut) {
-                    readerJob.join()
+                    if (withTimeoutOrNull(5_000L) { readerJob.join() } == null) {
+                        runCatching { proc.inputStream.close() }
+                        readerJob.cancel()
+                    }
                 }
             }
         } finally {

@@ -17,7 +17,6 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
     }
 
     private fun deserialize(row: ResultRow) = SessionFileRecord(
-        sessionId = row[SessionFileTable.sessionId],
         path = row[SessionFileTable.path],
         blobSha256 = row[SessionFileTable.blobSha256],
         size = row[SessionFileTable.size],
@@ -47,7 +46,7 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
             it[table.blobSha256] = blobSha256
             it[table.size] = size
         }
-        SessionFileRecord(sessionId, path, blobSha256, size)
+        SessionFileRecord(path, blobSha256, size)
     }
 
     suspend fun delete(sessionId: SessionId, path: String): Int = query {

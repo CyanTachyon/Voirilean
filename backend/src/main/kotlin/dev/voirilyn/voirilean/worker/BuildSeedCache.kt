@@ -27,7 +27,20 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
     ) {
         private val lock = Any()
         private val activeRestores = hashMapOf<String, Int>()
-        private fun rootDir(): File = File(cacheRoot, subDir).apply { mkdirs() }
+        @Volatile
+        private var cleanedOrphans = false
+
+        private fun rootDir(): File = File(cacheRoot, subDir).apply {
+            mkdirs()
+            if (!cleanedOrphans) {
+                cleanedOrphans = true
+                listFiles()?.forEach { child ->
+                    if (child.name.startsWith(".staging-") || child.name.startsWith(".evict-")) {
+                        FileUtils.deleteRecursivelySafe(child)
+                    }
+                }
+            }
+        }
 
         fun restore(workDir: File, targetBuild: File, compatKey: String, inputs: Map<String, String>): Boolean {
             val root = rootDir()

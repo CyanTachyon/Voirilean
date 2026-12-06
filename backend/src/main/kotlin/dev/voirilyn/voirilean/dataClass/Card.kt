@@ -41,7 +41,6 @@ enum class FeedbackKind {
 }
 
 data class CardBrief(
-    val id: CardId,
     val code: String,
     val title: String,
 )
@@ -61,9 +60,7 @@ data class CardRecord(
     val splitDepth: Int,
     val createdBySplitId: SplitId?,
     val reviewSummary: String?,
-    val completedByUserId: UserId?,
     val completedAt: Instant?,
-    val completionDurationMs: Long?,
     val updatedAt: Instant,
     val hasTargetCode: Boolean = targetCode != null,
 ) {
@@ -76,7 +73,7 @@ data class CardRecord(
     val targetPath: String?
         get() = if (hasTargetCode) "src/Targets/$code.lean" else null
     val deliverables: List<String>
-        get() = ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") }
+        get() = dev.voirilyn.voirilean.jobs.CardGraphValidator.ownedCodePaths(ownedPaths)
     val notesPaths: List<String>
         get() = if (kind == CardKind.GENESIS) emptyList() else listOf("notes/$code.tex")
 }
@@ -92,7 +89,6 @@ data class CardSplitRecord(
 
 data class CardFeedbackRecord(
     val id: String,
-    val projectId: ProjectId,
     val cardId: CardId,
     val byUserId: UserId?,
     val kind: FeedbackKind,
@@ -100,7 +96,17 @@ data class CardFeedbackRecord(
     val message: String,
     val resolvedByRollback: Boolean,
     val createdAt: Instant,
-)
+) {
+    fun toView(users: Map<UserId, UserRecord>): CardFeedbackView = CardFeedbackView(
+        id = id,
+        kind = kind,
+        reason = reason,
+        message = message,
+        byUsername = byUserId?.let { users[it]?.username },
+        resolvedByRollback = resolvedByRollback,
+        createdAt = createdAt,
+    )
+}
 
 @Serializable
 data class CardFeedbackView(

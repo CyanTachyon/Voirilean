@@ -57,9 +57,12 @@ class WorkerWsClient(
         toolchainManager.scanExistingEnvs()
         var backoff = workerConfig.reconnectInitialMs.coerceAtLeast(500)
         while (scope.isActive) {
+            val startedAtMs = System.currentTimeMillis()
             try {
                 runConnection(scope)
-                backoff = workerConfig.reconnectInitialMs.coerceAtLeast(500)
+                if (System.currentTimeMillis() - startedAtMs >= 10_000L) {
+                    backoff = workerConfig.reconnectInitialMs.coerceAtLeast(500)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
