@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.dataClass
 
-import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -9,10 +8,7 @@ data class FileEntry(
     val size: Long,
 )
 
-data class RevisionRecord(
-    val id: RevisionId,
-    val projectId: ProjectId,
+data class MainlineCommit(
     val seq: Long,
     val files: Map<String, FileEntry>,
-    val createdAt: Instant,
 )

@@ -93,7 +93,7 @@ class PanelSnapshotService(
     ): SnapshotContext {
         val project = resolveProject(projectIdParam)
         val vis = if (includePrivateUserInfo) "auth" else "pub"
-        if (project == null || project.headRevisionId == null) {
+        if (project == null || project.headRevisionSeq <= 0L) {
             return SnapshotContext(null, "empty", 0, 0, "\"${if (overview) "ov-" else ""}$vis-empty\"")
         }
         val (wKey, ready, prep) = workerReadiness(project.runtimeEnvHash)
@@ -139,7 +139,7 @@ class PanelSnapshotService(
 
     private suspend fun buildOrCacheSnapshot(ctx: SnapshotContext): Snapshot {
         val project = ctx.project ?: return emptySnapshot()
-        if (project.headRevisionId == null) return emptySnapshot()
+        if (project.headRevisionSeq <= 0L) return emptySnapshot()
         val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
         snapshotCache[cacheKey]?.let { return it }
         val lock = snapshotFillLocks.computeIfAbsent(project.id) { Mutex() }
@@ -181,13 +181,12 @@ class PanelSnapshotService(
     private fun toProgressNode(
         card: CardRecord,
         headFiles: Map<String, FileEntry>,
-        moduleIdByPath: Map<String, String>,
+        ownedModIds: List<String>,
         cardSessions: List<SessionRecord>,
         cardFbs: List<CardFeedbackRecord>,
         fbUsers: Map<UserId, UserRecord>,
     ): ProgressNode {
         val mappedStatus = card.status.name.lowercase()
-        val ownedModIds = card.ownedPaths.mapNotNull { moduleIdByPath[it] }
         val existingNotes = card.notesPaths.filter { headFiles.containsKey(it) }
         val fbViews = cardFbs.map { fb ->
             CardFeedbackView(
@@ -223,7 +222,7 @@ class PanelSnapshotService(
 
     suspend fun getModuleDetail(projectIdParam: String?, moduleId: String): LeanModule? {
         val project = resolveProject(projectIdParam) ?: return null
-        val files = sourceStore.currentRevisionOrNull(project.id, project)?.files ?: return null
+        val files = sourceStore.currentManifestOrNull(project.id) ?: return null
         val match = files.entries.firstOrNull { (path, _) ->
             path.endsWith(".lean") && path.removeSuffix(".lean").replace('/', '.') == moduleId
         } ?: return null
@@ -236,10 +235,11 @@ class PanelSnapshotService(
     suspend fun searchModules(projectIdParam: String?, rawQuery: String): ModuleSearchResponse {
         val q = rawQuery.trim().lowercase()
         val project = resolveProject(projectIdParam)
-        val headRev = project?.let { sourceStore.currentRevisionOrNull(it.id, it) }
+        val files = project?.let { sourceStore.currentManifestOrNull(it.id) }
             ?: return ModuleSearchResponse(revision = "", query = q, ids = emptyList())
-        if (q.isEmpty()) return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = emptyList())
-        val ids = headRev.files.entries.mapNotNull { (path, entry) ->
+        val revStr = project.headRevisionSeq.toString()
+        if (q.isEmpty()) return ModuleSearchResponse(revision = revStr, query = q, ids = emptyList())
+        val ids = files.entries.mapNotNull { (path, entry) ->
             if (!path.endsWith(".lean")) return@mapNotNull null
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
                 sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
@@ -249,11 +249,11 @@ class PanelSnapshotService(
             }
             if (matched) parsed.id else null
         }
-        return ModuleSearchResponse(revision = headRev.id.value, query = q, ids = ids)
+        return ModuleSearchResponse(revision = revStr, query = q, ids = ids)
     }
 
     private suspend fun buildSnapshot(project: ProjectRecord, readyWorkers: Int, preparingWorkers: Int): Snapshot {
-        val headRev = sourceStore.currentRevision(project.id, project)
+        val headFiles = sourceStore.currentManifest(project.id)
         val allCards = cards.listByProject(project.id)
         val activeSessions = sessions.listActiveByProject(project.id)
         val allFeedbacks = cardFeedbacks.listByProject(project.id)
@@ -276,7 +276,8 @@ class PanelSnapshotService(
         }
 
         val modulesList = mutableListOf<LeanModule>()
-        for ((path, entry) in headRev.files) {
+        val moduleIdsByCardCode = hashMapOf<String, MutableList<String>>()
+        for ((path, entry) in headFiles) {
             if (!path.endsWith(".lean")) continue
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
                 sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
@@ -286,15 +287,17 @@ class PanelSnapshotService(
             for ((prefix, code) in dirPrefixOwners) {
                 if (path.startsWith(prefix)) owners.add(code)
             }
+            for (code in owners) {
+                moduleIdsByCardCode.getOrPut(code) { mutableListOf() }.add(parsed.id)
+            }
             modulesList.add(parsed.copy(taskIds = owners.toList()))
         }
 
-        val moduleIdByPath = modulesList.associate { it.path to it.id }
         val nodes = allCards.map { card ->
             toProgressNode(
                 card = card,
-                headFiles = headRev.files,
-                moduleIdByPath = moduleIdByPath,
+                headFiles = headFiles,
+                ownedModIds = moduleIdsByCardCode[card.code].orEmpty(),
                 cardSessions = activeByCard[card.id.value].orEmpty(),
                 cardFbs = fbByCard[card.id.value].orEmpty(),
                 fbUsers = fbUsers,
@@ -351,7 +354,7 @@ class PanelSnapshotService(
                 status = project.status,
                 leanToolchain = project.leanToolchain,
                 runtimeEnvHash = project.runtimeEnvHash,
-                headRevisionSeq = headRev.seq,
+                headRevisionSeq = project.headRevisionSeq,
             ),
             nodes = nodes,
             edges = edges,

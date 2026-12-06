@@ -9,12 +9,17 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import java.io.File
 
+fun resolveFrontendRootDir(rawDir: String, baseWorkDir: File): File? {
+    val raw = rawDir.trim()
+    if (raw.isEmpty()) return null
+    val f = File(raw).let { if (it.isAbsolute) it else File(baseWorkDir, raw) }
+    val canonical = f.canonicalFile
+    if (canonical == baseWorkDir.canonicalFile) return null
+    return if (canonical.isDirectory) canonical else null
+}
+
 fun Route.staticRoutes() {
-    fun resolveFrontendDir(): File? {
-        val raw = systemConfig.frontendDir
-        val f = File(raw).let { if (it.isAbsolute) it else File(workDir, raw) }
-        return if (f.isDirectory) f.canonicalFile else null
-    }
+    fun resolveFrontendDir(): File? = resolveFrontendRootDir(systemConfig.frontendDir, workDir)
 
     get("{...}") {
         val path = call.request.local.uri.substringBefore('?')

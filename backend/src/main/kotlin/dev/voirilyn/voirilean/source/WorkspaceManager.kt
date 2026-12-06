@@ -3,18 +3,21 @@ package dev.voirilyn.voirilean.source
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.SessionFiles
+import dev.voirilyn.voirilean.database.Sessions
+import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 
 /**
- * 100% virtual overlay workspace manager backed by PostgreSQL (`revisions.manifest_json` + `session_files`)
+ * 100% virtual overlay workspace manager backed by PostgreSQL (`project_manifests.manifest_json` + `session_files`)
  * and immutable blobs in `SourceStore.objectsDir`.
  *
  * Zero physical checkouts (`mainline/` or `workspaces/`) exist on the central server disk.
  */
 class WorkspaceManager(
     private val sourceStore: SourceStore,
+    private val sessions: Sessions,
     private val sessionFiles: SessionFiles,
 ) {
     suspend fun deleteWorkspace(sessionId: SessionId): Boolean =
@@ -181,29 +184,35 @@ class WorkspaceManager(
         if (bytes.size.toLong() > fileConfig.maxWriteBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("写入内容超过限制 (${fileConfig.maxWriteBytes} bytes)"))
         }
-        val mainline = sourceStore.currentManifest(session.projectId)
-        val existing = resolveSessionFileEntry(session, norm, mainline)
-        if (req.expectedSha256 != null) {
-            if (existing == null) {
-                finishCall(HttpStatus.PreconditionConflict.subStatus("文件不存在，与 expectedSha256 不匹配"))
+        val preWrittenBlob = sourceStore.putObjectBytes(bytes)
+        val (created, finalEntry) = SqlDatabase.tx {
+            val freshSession = sessions.lockForUpdate(session.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+            if (!freshSession.state.isEditable()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止修改文件"))
             }
-            if (existing.sha256 != req.expectedSha256) {
-                finishCall(HttpStatus.PreconditionConflict.subStatus("文件已被修改 (current=${existing.sha256})"))
+            val mainEntry = sourceStore.findMainlineFile(freshSession.projectId, norm)
+            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry?.let { mapOf(norm to it) } ?: emptyMap())
+            if (req.expectedSha256 != null) {
+                if (existing == null) {
+                    finishCall(HttpStatus.PreconditionConflict.subStatus("文件不存在，与 expectedSha256 不匹配"))
+                }
+                if (existing.sha256 != req.expectedSha256) {
+                    finishCall(HttpStatus.PreconditionConflict.subStatus("文件已被修改 (current=${existing.sha256})"))
+                }
             }
-        }
-        val sha = FileUtils.sha256Hex(bytes)
-        val mainEntry = mainline[norm]
-        val finalEntry = if (mainEntry != null && mainEntry.sha256 == sha) {
-            sessionFiles.delete(session.id, norm)
-            mainEntry
-        } else {
-            val blob = sourceStore.putObjectBytes(bytes)
-            sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
-            blob
+            val entry = if (mainEntry != null && mainEntry.sha256 == preWrittenBlob.sha256) {
+                sessionFiles.delete(freshSession.id, norm)
+                mainEntry
+            } else {
+                sessionFiles.upsert(freshSession.id, norm, preWrittenBlob.sha256, preWrittenBlob.size)
+                preWrittenBlob
+            }
+            (existing == null) to entry
         }
         return WriteFileResponse(
             path = norm,
-            created = existing == null,
+            created = created,
             size = finalEntry.size,
             totalLines = req.content.split('\n').size,
             sha256 = finalEntry.sha256,
@@ -219,16 +228,23 @@ class WorkspaceManager(
         if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许删除范围内"))
         }
-        val mainline = sourceStore.currentManifest(session.projectId)
-        val existing = resolveSessionFileEntry(session, norm, mainline)
-            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
-            finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
-        }
-        if (norm in mainline) {
-            sessionFiles.upsert(session.id, norm, blobSha256 = null, size = 0L)
-        } else {
-            sessionFiles.delete(session.id, norm)
+        SqlDatabase.tx {
+            val freshSession = sessions.lockForUpdate(session.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+            if (!freshSession.state.isEditable()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止删除文件"))
+            }
+            val mainEntry = sourceStore.findMainlineFile(freshSession.projectId, norm)
+            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry?.let { mapOf(norm to it) } ?: emptyMap())
+                ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+            if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
+                finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 不匹配，拒绝删除"))
+            }
+            if (mainEntry != null) {
+                sessionFiles.upsert(freshSession.id, norm, blobSha256 = null, size = 0L)
+            } else {
+                sessionFiles.delete(freshSession.id, norm)
+            }
         }
         return DeleteFileResponse(path = norm, deleted = true)
     }
@@ -245,47 +261,53 @@ class WorkspaceManager(
         if (req.oldText.isEmpty()) {
             finishCall(HttpStatus.BadRequest.subStatus("oldText 不能为空"))
         }
-        val mainline = sourceStore.currentManifest(session.projectId)
-        val existing = resolveSessionFileEntry(session, norm, mainline)
-            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-        if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
-            finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
-        }
-        val original = sourceStore.readObjectBytes(existing.sha256).toString(Charsets.UTF_8)
-        var count = 0
-        var idx = original.indexOf(req.oldText)
-        while (idx >= 0) {
-            count++
-            idx = original.indexOf(req.oldText, idx + req.oldText.length)
-        }
-        if (!req.replaceAll) {
-            if (count != req.expectedOccurrences) {
+        val (count, updated, finalEntry) = SqlDatabase.tx {
+            val freshSession = sessions.lockForUpdate(session.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+            if (!freshSession.state.isEditable()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止替换文件"))
+            }
+            val mainEntry = sourceStore.findMainlineFile(freshSession.projectId, norm)
+            val existing = resolveSessionFileEntry(freshSession, norm, mainEntry?.let { mapOf(norm to it) } ?: emptyMap())
+                ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
+            if (req.expectedSha256 != null && existing.sha256 != req.expectedSha256) {
+                finishCall(HttpStatus.PreconditionConflict.subStatus("文件 SHA-256 已变化"))
+            }
+            val original = sourceStore.readObjectBytes(existing.sha256).toString(Charsets.UTF_8)
+            var count = 0
+            var idx = original.indexOf(req.oldText)
+            while (idx >= 0) {
+                count++
+                idx = original.indexOf(req.oldText, idx + req.oldText.length)
+            }
+            if (!req.replaceAll) {
+                if (count != req.expectedOccurrences) {
+                    finishCall(
+                        HttpStatus.PreconditionConflict.subStatus("匹配次数不符合预期 (actual=$count, expected=${req.expectedOccurrences})"),
+                        mapOf("actualOccurrences" to count, "expectedOccurrences" to req.expectedOccurrences)
+                    )
+                }
+            } else if (count == 0) {
                 finishCall(
-                    HttpStatus.PreconditionConflict.subStatus("匹配次数不符合预期 (actual=$count, expected=${req.expectedOccurrences})"),
-                    mapOf("actualOccurrences" to count, "expectedOccurrences" to req.expectedOccurrences)
+                    HttpStatus.PreconditionConflict.subStatus("未找到待替换文本"),
+                    mapOf("actualOccurrences" to 0)
                 )
             }
-        } else if (count == 0) {
-            finishCall(
-                HttpStatus.PreconditionConflict.subStatus("未找到待替换文本"),
-                mapOf("actualOccurrences" to 0)
-            )
-        }
 
-        val updated = original.replace(req.oldText, req.newText)
-        val newBytes = updated.toByteArray(Charsets.UTF_8)
-        if (newBytes.size.toLong() > fileConfig.maxWriteBytes) {
-            finishCall(HttpStatus.PayloadTooLarge.subStatus("替换后文件超过写入大小限制"))
-        }
-        val sha = FileUtils.sha256Hex(newBytes)
-        val mainEntry = mainline[norm]
-        val finalEntry = if (mainEntry != null && mainEntry.sha256 == sha) {
-            sessionFiles.delete(session.id, norm)
-            mainEntry
-        } else {
+            val updated = original.replace(req.oldText, req.newText)
+            val newBytes = updated.toByteArray(Charsets.UTF_8)
+            if (newBytes.size.toLong() > fileConfig.maxWriteBytes) {
+                finishCall(HttpStatus.PayloadTooLarge.subStatus("替换后文件超过写入大小限制"))
+            }
             val blob = sourceStore.putObjectBytes(newBytes)
-            sessionFiles.upsert(session.id, norm, blob.sha256, blob.size)
-            blob
+            val entry = if (mainEntry != null && mainEntry.sha256 == blob.sha256) {
+                sessionFiles.delete(freshSession.id, norm)
+                mainEntry
+            } else {
+                sessionFiles.upsert(freshSession.id, norm, blob.sha256, blob.size)
+                blob
+            }
+            Triple(count, updated, entry)
         }
         return ReplaceFileResponse(
             path = norm,

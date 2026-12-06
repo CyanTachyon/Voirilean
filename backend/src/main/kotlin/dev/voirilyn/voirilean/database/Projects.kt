@@ -23,7 +23,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val runtimeEnvHash = char("runtime_env_hash", 64)
         val config = jsonb("config", dataJson, ProjectPolicyConfig.serializer()).default(ProjectPolicyConfig())
         val terminalCardId = cardId("terminal_card_id").nullable()
-        val headRevisionId = revisionId("head_revision_id").nullable()
         val headRevisionSeq = long("head_revision_seq").default(0L)
         val headLeanRevisionSeq = long("head_lean_revision_seq").default(0L)
         val stateVersion = long("state_version").default(1L)
@@ -41,7 +40,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         runtimeEnvHash = row[ProjectTable.runtimeEnvHash],
         config = row[ProjectTable.config],
         terminalCardId = row[ProjectTable.terminalCardId],
-        headRevisionId = row[ProjectTable.headRevisionId],
         headRevisionSeq = row[ProjectTable.headRevisionSeq],
         headLeanRevisionSeq = row[ProjectTable.headLeanRevisionSeq],
         stateVersion = row[ProjectTable.stateVersion],
@@ -104,19 +102,21 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         }
     }
 
-    suspend fun updateHeadRevision(
+    suspend fun advanceRevision(
         id: ProjectId,
-        revId: RevisionId,
-        revSeq: Long,
         leanChanged: Boolean,
-    ) = query {
+    ): Long = query {
+        val currentSeq = select(table.headRevisionSeq)
+            .where { table.id eq id }
+            .single()[table.headRevisionSeq]
+        val nextSeq = currentSeq + 1L
         update({ table.id eq id }) {
-            it[table.headRevisionId] = revId
-            it[table.headRevisionSeq] = revSeq
-            if (leanChanged) it[table.headLeanRevisionSeq] = revSeq
+            it[table.headRevisionSeq] = nextSeq
+            if (leanChanged) it[table.headLeanRevisionSeq] = nextSeq
             it[table.stateVersion] = table.stateVersion + 1L
             it[table.updatedAt] = Clock.System.now()
         }
+        nextSeq
     }
 
     suspend fun updateProject(

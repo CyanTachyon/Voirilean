@@ -81,7 +81,7 @@ class ProjectService(
         }
     }
 
-    suspend fun getProjectSummary(projectId: ProjectId): ProjectSummary? {
+    private suspend fun getProjectSummary(projectId: ProjectId): ProjectSummary? {
         val p = projects.findById(projectId) ?: return null
         val projectCards = cards.listByProject(projectId)
         val totalCnt = projectCards.count { !it.status.isVoided() }
@@ -178,7 +178,7 @@ class ProjectService(
                 runtimeEnvHash = runtimeEnvHash,
                 config = cfg,
             )
-            sourceStore.insertInitialRevision(
+            sourceStore.insertInitialManifest(
                 projectId = pid,
                 files = initialFiles,
                 runtimeSha = runtimeEnvHash,
@@ -260,7 +260,7 @@ class ProjectService(
         admin: AuthUser,
         projectId: ProjectId,
         content: String,
-    ): RevisionRecord {
+    ): MainlineCommit {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val rev = sourceStore.commitDirectFiles(
             projectId = projectId,

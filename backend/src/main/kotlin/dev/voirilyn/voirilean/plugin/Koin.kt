@@ -43,7 +43,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { this@installCentralKoin } bind Application::class
         single { SourceStore(get(), get()) }
         single { JobLogStore() }
-        single { WorkspaceManager(get(), get()) }
+        single { WorkspaceManager(get(), get(), get()) }
         single { WorkerRegistry() }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }

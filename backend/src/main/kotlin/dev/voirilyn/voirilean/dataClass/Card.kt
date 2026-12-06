@@ -195,20 +195,6 @@ data class AdminCreateCardRequest(
 )
 
 @Serializable
-data class AdminUpdateCardRequest(
-    val title: String? = null,
-    val kind: CardKind? = null,
-    val groupCode: String? = null,
-    val status: CardStatus? = null,
-    val priority: Int? = null,
-    val scope: String? = null,
-    val description: String? = null,
-    val dependsOn: List<String>? = null,
-    val ownedPaths: List<String>? = null,
-    val targetCode: String? = null,
-)
-
-@Serializable
 data class SplitChildSpec(
     val code: String,
     val title: String,
@@ -300,20 +286,6 @@ data class CardApprovalContextResponse(
     val specFiles: List<ApprovalReviewFile> = emptyList(),
     val specCards: List<ApprovalSpecCardBrief> = emptyList(),
     val genesisReview: String? = null,
-)
-
-data class CardPatch(
-    val title: String? = null,
-    val kind: CardKind? = null,
-    val groupCode: String? = null,
-    val status: CardStatus? = null,
-    val priority: Int? = null,
-    val scope: String? = null,
-    val description: String? = null,
-    val dependsOn: List<String>? = null,
-    val ownedPaths: List<String>? = null,
-    val targetCode: String? = null,
-    val clearCompletion: Boolean = false,
 )
 
 @Serializable

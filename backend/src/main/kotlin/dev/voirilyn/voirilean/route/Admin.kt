@@ -1,16 +1,16 @@
 package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.config.fileConfig
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.dataClass.JobId.Companion.toJobIdOrNull
 import dev.voirilyn.voirilean.dataClass.SessionId.Companion.toSessionIdOrNull
 import dev.voirilyn.voirilean.dataClass.UserId.Companion.toUserIdOrNull
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.CardService
-import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -32,8 +32,9 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val projectDocsService = getKoin().get<ProjectDocsService>()
     val cardService = getKoin().get<CardService>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
-    val jobService = getKoin().get<JobService>()
+    val workerRegistry = getKoin().get<WorkerRegistry>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
+    val snapshotService = getKoin().get<PanelSnapshotService>()
 
     route("api/admin") {
         install(createRouteScopedPlugin("RequireAdmin") {
@@ -51,12 +52,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             fun RoutingContext.projectIdParam(): ProjectId =
                 call.parameters["id"]?.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest)
 
-            get {
-                val summary = projectService.getProjectSummary(projectIdParam())
-                    ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                finishCall(HttpStatus.OK, summary)
-            }
-
             patch("/config") {
                 val req = call.receive<UpdateProjectConfigRequest>()
                 finishCall(HttpStatus.OK, projectService.updateProjectConfig(call.loginUser, projectIdParam(), req))
@@ -65,7 +60,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             put("/overview") {
                 val req = call.receive<UpdateProjectOverviewRequest>()
                 val rev = projectService.updateProjectOverview(call.loginUser, projectIdParam(), req.content)
-                finishCall(HttpStatus.OK, mapOf("revisionId" to rev.id.value, "seq" to rev.seq.toString()))
+                finishCall(HttpStatus.OK, RevisionCommitResponse(revisionSeq = rev.seq))
             }
 
             get("/files") {
@@ -77,7 +72,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             post("/docs") {
                 val req = call.receive<ProjectDocUploadRequest>()
                 val (docPath, rev) = projectDocsService.uploadTextDoc(projectIdParam(), req.path, req.content, call.loginUser.id)
-                finishCall(HttpStatus.Created, mapOf("path" to docPath, "revisionId" to rev.id.value))
+                finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
             }
 
             post("/docs/upload") {
@@ -90,21 +85,21 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 )
                 finishCall(
                     HttpStatus.Created,
-                    mapOf("count" to paths.size.toString(), "paths" to paths.joinToString(","), "revisionId" to rev.id.value)
+                    DocsBatchUploadResponse(count = paths.size, paths = paths, revisionSeq = rev.seq)
                 )
             }
 
             post("/docs/rename") {
                 val req = call.receive<ProjectDocRenameRequest>()
                 val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(projectIdParam(), req.fromPath, req.toPath, call.loginUser.id)
-                finishCall(HttpStatus.OK, mapOf("fromPath" to fromNorm, "toPath" to toNorm, "revisionId" to rev.id.value))
+                finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
             }
 
             delete("/docs") {
                 val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
                 val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
                 val (deletedCount, rev) = projectDocsService.deleteDocs(projectIdParam(), rawPath, recursive, call.loginUser.id)
-                finishCall(HttpStatus.OK, mapOf("deletedCount" to deletedCount.toString(), "revisionId" to rev.id.value))
+                finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
             }
         }
 
@@ -113,26 +108,12 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             finishCall(HttpStatus.Created, cardService.createCardDetailForAdmin(call.loginUser, req))
         }
 
-        put("/cards/{id}") {
-            val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
-            val card = cardService.resolveCardByIdOrCode(rawId, call.request.queryParameters["projectId"])
-            val req = call.receive<AdminUpdateCardRequest>()
-            val updated = cardService.updateCard(card.id, req)
-            finishCall(HttpStatus.OK, AdminCardStateView(id = updated.id.value, status = updated.status.name))
-        }
-
         post("/cards/{id}/rollback") {
             val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
             val projectId = call.request.queryParameters["projectId"]
             val req = runCatching { call.receive<AdminRollbackDecisionRequest>() }
                 .getOrElse { AdminRollbackDecisionRequest("reopen") }
             finishCall(HttpStatus.OK, cardService.rollbackOrReopenCard(call.loginUser, rawId, projectId, req))
-        }
-
-        delete("/cards/{id}") {
-            val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
-            val card = cardService.resolveCardByIdOrCode(rawId, call.request.queryParameters["projectId"])
-            finishCall(HttpStatus.OK, cardService.archiveCard(card.id))
         }
 
         get("/users") {
@@ -164,6 +145,15 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     canApproveTerminal = req.canApproveTerminal,
                 ) ?: finishCall(HttpStatus.NotFound)
             }
+            if (updated.disabled) {
+                val disconnected = workerRegistry.disconnectByOwner(targetId, "User disabled by admin")
+                for (wid in disconnected) {
+                    jobDispatcher.handleWorkerDisconnected(wid, "User disabled by admin")
+                }
+                if (disconnected.isNotEmpty()) {
+                    snapshotService.notifyWorkersChanged()
+                }
+            }
             finishCall(HttpStatus.OK, updated.toAdminView())
         }
 
@@ -171,12 +161,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             val sid = call.parameters["id"]?.toSessionIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val req = runCatching { call.receive<ReasonRequest>() }.getOrNull()
             finishCall(HttpStatus.OK, sessionLifecycle.forceCloseByAdmin(call.loginUser, sid, req?.reason))
-        }
-
-        post("/jobs/{id}/cancel") {
-            val id = call.parameters["id"]?.toJobIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-            val reason = runCatching { call.receive<ReasonRequest>() }.getOrNull()?.reason ?: "Cancelled by admin"
-            finishCall(HttpStatus.OK, jobService.cancelJobByAdmin(id, reason, jobDispatcher::cancelJobDispatch))
         }
     }
 }

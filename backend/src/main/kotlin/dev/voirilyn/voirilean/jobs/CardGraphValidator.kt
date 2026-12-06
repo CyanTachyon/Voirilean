@@ -159,6 +159,9 @@ object CardGraphValidator {
             }
             normalized.add(norm)
         }
+        require(normalized.any { it.startsWith("src/Impl/") }) {
+            "$cardCode must declare at least one owned path under src/Impl/"
+        }
         val notePath = "notes/$cardCode.tex"
         if (notePath !in normalized) normalized.add(notePath)
         return normalized.distinct()
@@ -210,7 +213,7 @@ object CardGraphValidator {
             status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = cfg,
-            terminalCardId = null, headRevisionId = null, headRevisionSeq = 1L,
+            terminalCardId = null, headRevisionSeq = 1L,
             headLeanRevisionSeq = 1L, stateVersion = 1L,
             createdAt = now, updatedAt = now,
         )

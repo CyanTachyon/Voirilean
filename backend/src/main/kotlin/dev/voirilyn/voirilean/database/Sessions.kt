@@ -77,6 +77,10 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
+    suspend fun lockForUpdate(id: SessionId): SessionRecord? = query {
+        selectAll().where { table.id eq id }.forUpdate().singleOrNull()?.let(::deserialize)
+    }
+
     suspend fun listActive(): List<SessionRecord> = query {
         selectAll().where { table.state inList activeStates }
             .orderBy(table.updatedAt to SortOrder.DESC, table.id to SortOrder.ASC)

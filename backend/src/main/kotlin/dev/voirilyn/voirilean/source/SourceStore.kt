@@ -3,8 +3,8 @@ package dev.voirilyn.voirilean.source
 import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
+import dev.voirilyn.voirilean.database.ProjectManifests
 import dev.voirilyn.voirilean.database.Projects
-import dev.voirilyn.voirilean.database.Revisions
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.utils.FileUtils
@@ -18,7 +18,7 @@ import java.io.File
 
 /**
  * Content-addressed blob store (`dataDir/source-store/objects/<2hex>/<sha256>`)
- * paired with PostgreSQL-resident revision manifests (`revisions.manifest_json`).
+ * paired with PostgreSQL-resident current project manifests (`project_manifests.manifest_json`).
  *
  * Central server NEVER maintains physical mainline/ or workspaces/ checkouts on disk.
  * All project mainline updates are serialized via PostgreSQL row locks (`SELECT ... FOR UPDATE`)
@@ -26,7 +26,7 @@ import java.io.File
  */
 class SourceStore(
     private val projects: Projects,
-    private val revisions: Revisions,
+    private val projectManifests: ProjectManifests,
 ) {
     private val logger = VoirileanLogger.getLogger<SourceStore>()
 
@@ -165,20 +165,18 @@ class SourceStore(
         lakeManifestJson: String?,
     ): String = computeRuntimeEnvHashCanonical(leanToolchain, lakefileToml, lakeManifestJson)
 
-    suspend fun currentRevisionOrNull(projectId: ProjectId, preloaded: ProjectRecord? = null): RevisionRecord? {
-        val project = preloaded ?: projects.findById(projectId) ?: return null
-        return project.headRevisionId?.let { revisions.findById(it) } ?: revisions.findLatest(projectId)
-    }
-
-    suspend fun currentRevision(projectId: ProjectId, preloaded: ProjectRecord? = null): RevisionRecord =
-        currentRevisionOrNull(projectId, preloaded)
-            ?: error("Project '${projectId.value}' is not initialized")
+    suspend fun currentManifestOrNull(projectId: ProjectId): Map<String, FileEntry>? =
+        projectManifests.findFiles(projectId)
 
     suspend fun currentManifest(projectId: ProjectId): Map<String, FileEntry> =
-        currentRevision(projectId).files
+        currentManifestOrNull(projectId)
+            ?: error("Project '${projectId.value}' is not initialized")
+
+    suspend fun findMainlineFile(projectId: ProjectId, path: String): FileEntry? =
+        projectManifests.findFileEntry(projectId, path)
 
     suspend fun buildRuntimeSourceSpec(projectId: ProjectId): RuntimeSourceSpec {
-        val files = currentRevision(projectId).files
+        val files = currentManifest(projectId)
         val tc = files["lean-toolchain"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8).trim() }
             ?: "leanprover/lean4:v4.16.0"
         val lf = files["lakefile.toml"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
@@ -245,20 +243,15 @@ class SourceStore(
         return files to runtimeSha
     }
 
-    suspend fun insertInitialRevision(
+    suspend fun insertInitialManifest(
         projectId: ProjectId,
         files: Map<String, FileEntry>,
         runtimeSha: String,
-    ): RevisionRecord = SqlDatabase.tx {
-        val revId = RevisionId.random()
-        val record = revisions.insertRevision(
-            id = revId,
-            projectId = projectId,
-            files = files,
-        )
-        projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = true)
-        logger.info("Initialized project '${projectId.value}' at revision=$revId (${files.size} files, envHash=${runtimeSha.take(12)})")
-        record
+    ): MainlineCommit = SqlDatabase.tx {
+        projectManifests.upsertManifest(projectId, files)
+        val seq = projects.advanceRevision(projectId, leanChanged = true)
+        logger.info("Initialized project '${projectId.value}' at rev=#$seq (${files.size} files, envHash=${runtimeSha.take(12)})")
+        MainlineCommit(seq = seq, files = files.toSortedMap())
     }
 
     suspend fun commitDirectFiles(
@@ -268,7 +261,7 @@ class SourceStore(
         copiedEntries: Map<String, FileEntry> = emptyMap(),
         deletedPaths: Set<String> = emptySet(),
         regenerateImports: Boolean = true,
-    ): RevisionRecord {
+    ): MainlineCommit {
         // Persist content-addressed blobs to disk BEFORE acquiring the PostgreSQL project row lock.
         val normalizedDeleted = deletedPaths.map { FileUtils.normalizeRelativePath(it) }
         val preWrittenEntries = linkedMapOf<String, FileEntry>()
@@ -287,8 +280,7 @@ class SourceStore(
 
         return SqlDatabase.tx {
             projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
-            val headRev = currentRevision(projectId)
-            val merged = headRev.files.toMutableMap()
+            val merged = currentManifest(projectId).toMutableMap()
             val normDeleted = mutableListOf<String>()
             for (norm in normalizedDeleted) {
                 if (merged.remove(norm) != null) {
@@ -305,14 +297,9 @@ class SourceStore(
             if (regenerateImports && leanChanged) {
                 LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
             }
-            val revId = RevisionId.random()
-            val record = revisions.insertRevision(
-                id = revId,
-                projectId = projectId,
-                files = merged,
-            )
-            projects.updateHeadRevision(projectId, revId, record.seq, leanChanged = leanChanged)
-            record
+            projectManifests.upsertManifest(projectId, merged)
+            val seq = projects.advanceRevision(projectId, leanChanged = leanChanged)
+            MainlineCommit(seq = seq, files = merged.toSortedMap())
         }
     }
 
@@ -326,13 +313,12 @@ class SourceStore(
         expectedLeanRevisionSeq: Long,
         overlayChanges: Map<String, FileEntry?>,
         card: CardRecord,
-    ): RevisionRecord = SqlDatabase.tx {
+    ): MainlineCommit = SqlDatabase.tx {
         val project = projects.lockForUpdate(projectId) ?: error("Project not found: ${projectId.value}")
         if (project.headLeanRevisionSeq != expectedLeanRevisionSeq) {
             error("Mainline Lean tree advanced concurrently (expectedLeanSeq=$expectedLeanRevisionSeq, actual=${project.headLeanRevisionSeq})")
         }
-        val headRev = currentRevision(projectId)
-        val merged = headRev.files.toMutableMap()
+        val merged = currentManifest(projectId).toMutableMap()
         for ((path, entry) in overlayChanges) {
             if (entry == null) merged.remove(path) else merged[path] = entry
         }
@@ -341,13 +327,8 @@ class SourceStore(
         }
         LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
 
-        val newRevId = RevisionId.random()
-        val record = revisions.insertRevision(
-            id = newRevId,
-            projectId = projectId,
-            files = merged,
-        )
-        projects.updateHeadRevision(projectId, newRevId, record.seq, leanChanged = true)
-        record
+        projectManifests.upsertManifest(projectId, merged)
+        val seq = projects.advanceRevision(projectId, leanChanged = true)
+        MainlineCommit(seq = seq, files = merged.toSortedMap())
     }
 }

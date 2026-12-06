@@ -164,7 +164,7 @@ function JobCard({
             {job.slotIndex != null ? ` · 槽位 ${job.slotIndex}` : ""}
             {job.exitCode != null ? ` · 退出码 ${job.exitCode}` : ""}
           </p>
-          {job.publishedRevisionId && <p>修订 <code>{job.publishedRevisionId}</code></p>}
+          {job.publishedRevisionSeq != null && <p>修订 <code>Rev #{job.publishedRevisionSeq}</code></p>}
           {job.failureReason && <p>{job.failureReason}</p>}
           {job.logExcerpt && <pre>{job.logExcerpt.slice(-400)}</pre>}
         </div>

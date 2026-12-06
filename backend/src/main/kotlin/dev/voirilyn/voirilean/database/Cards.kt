@@ -192,35 +192,11 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             .map(::deserialize)
     }
 
-    suspend fun updateCard(
-        id: CardId,
-        patch: CardPatch,
-    ): CardRecord? = query {
-        update({ table.id eq id }) {
-            if (patch.title != null) it[table.title] = patch.title
-            if (patch.kind != null) it[table.kind] = patch.kind
-            if (patch.groupCode != null) it[table.groupCode] = patch.groupCode
-            if (patch.status != null) it[table.status] = patch.status
-            if (patch.priority != null) it[table.priority] = patch.priority
-            if (patch.scope != null) it[table.scope] = patch.scope
-            if (patch.description != null) it[table.description] = patch.description
-            if (patch.dependsOn != null) it[table.dependsOn] = patch.dependsOn
-            if (patch.ownedPaths != null) it[table.ownedPaths] = patch.ownedPaths
-            if (patch.targetCode != null) it[table.targetCode] = patch.targetCode
-            if (patch.clearCompletion) {
-                it[table.completedByUserId] = null
-                it[table.completedAt] = null
-                it[table.completionDurationMs] = null
-            }
-            it[table.updatedAt] = Clock.System.now()
-        }
-        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
-    }
-
     suspend fun updateStatus(
         id: CardId,
         status: CardStatus,
         reviewSummary: String? = null,
+        targetCode: String? = null,
         completedByUserId: UserId? = null,
         completedAt: Instant? = null,
         completionDurationMs: Long? = null,
@@ -229,6 +205,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         update({ table.id eq id }) {
             it[table.status] = status
             if (reviewSummary != null) it[table.reviewSummary] = reviewSummary
+            if (targetCode != null) it[table.targetCode] = targetCode
             if (clearCompletion) {
                 it[table.completedByUserId] = null
                 it[table.completedAt] = null

@@ -15,7 +15,7 @@ export interface UserDto {
 }
 
 export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
-export interface AdminUserView extends UserDto { disabled: boolean; updatedAt: string; }
+export interface AdminUserView extends Omit<UserDto, "workUuid"> { disabled: boolean; updatedAt: string; }
 export interface AuthSiteConfig { projectName: string; allowSelfRegister: boolean; inviteCodeRequired: boolean; publicDashboardRead: boolean; }
 export interface AuthResponse { token: string; expiresAt: string; user: UserDto; }
 
@@ -236,7 +236,7 @@ export interface OpsJobRow {
   exitCode?: number | null;
   failureReason?: string | null;
   buildSeedUsed: boolean;
-  publishedRevisionId?: string | null;
+  publishedRevisionSeq?: number | null;
   logExcerpt?: string | null;
   createdAt: number;
   startedAt?: number | null;

@@ -160,7 +160,7 @@ data class OpsJobRow(
     val exitCode: Int? = null,
     val failureReason: String? = null,
     val buildSeedUsed: Boolean = false,
-    val publishedRevisionId: String? = null,
+    val publishedRevisionSeq: Long? = null,
     val logExcerpt: String? = null,
     val createdAt: Long,
     val startedAt: Long? = null,
@@ -244,12 +244,6 @@ data class MonitorSnapshot(
 data class AdminCardStateView(
     val id: String,
     val status: String,
-)
-
-@Serializable
-data class AdminCancelJobView(
-    val jobId: String,
-    val state: String,
 )
 
 @Serializable

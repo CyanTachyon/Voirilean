@@ -25,6 +25,9 @@ object SourceChecks {
         var inLineComment = false
         var inString = false
         var inInterpolatedString = false
+        var inRawString = false
+        var rawStringHashes = 0
+        var inGuillemet = false
         val interpBraceStack = ArrayDeque<Int>()
 
         while (i < source.length) {
@@ -61,6 +64,47 @@ object SourceChecks {
                             out.append(' ')
                             i++
                         }
+                    }
+                }
+                inGuillemet -> {
+                    when {
+                        c == '»' -> {
+                            inGuillemet = false
+                            out.append(' ')
+                        }
+                        c == '\n' -> out.append('\n')
+                        c.isLetterOrDigit() || c == '_' -> out.append(c)
+                        else -> out.append(' ')
+                    }
+                    i++
+                }
+                inRawString -> {
+                    if (c == '"') {
+                        var matches = true
+                        if (i + rawStringHashes < source.length) {
+                            for (h in 1..rawStringHashes) {
+                                if (source[i + h] != '#') {
+                                    matches = false
+                                    break
+                                }
+                            }
+                        } else {
+                            matches = false
+                        }
+                        if (matches) {
+                            inRawString = false
+                            repeat(1 + rawStringHashes) { out.append(' ') }
+                            i += 1 + rawStringHashes
+                        } else {
+                            out.append(' ')
+                            i++
+                        }
+                    } else if (c == '\n') {
+                        out.append('\n')
+                        i++
+                    } else {
+                        out.append(' ')
+                        i++
                     }
                 }
                 inString -> {
@@ -101,6 +145,23 @@ object SourceChecks {
                     blockDepth = 1
                     out.append("  ")
                     i += 2
+                }
+                c == '«' -> {
+                    inGuillemet = true
+                    out.append(' ')
+                    i++
+                }
+                c == 'r' && (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'' || source[i - 1] == '»')) && run {
+                    var k = i + 1
+                    while (k < source.length && source[k] == '#') k++
+                    k < source.length && source[k] == '"'
+                } -> {
+                    var k = i + 1
+                    while (k < source.length && source[k] == '#') k++
+                    rawStringHashes = k - (i + 1)
+                    inRawString = true
+                    repeat(k - i + 1) { out.append(' ') }
+                    i = k + 1
                 }
                 (c == 's' || c == 'm') && next == '!' && i + 2 < source.length && source[i + 2] == '"' &&
                     (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'')) -> {

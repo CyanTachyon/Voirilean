@@ -59,7 +59,7 @@ class JobDispatcher(
             .filter { it.status == ProjectStatus.ACTIVE }
             .distinctBy { it.runtimeEnvHash }
             .mapNotNull { p ->
-                if (p.headRevisionId == null) null
+                if (p.headRevisionSeq <= 0L) null
                 else runCatching { sourceStore.buildRuntimeSourceSpec(p.id) }.getOrNull()
             }
 

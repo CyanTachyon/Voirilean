@@ -92,6 +92,24 @@ object SqlDatabase : KoinComponent {
         }
     }
 
+    /**
+     * Runs [block] inside a single PostgreSQL `REPEATABLE READ READ ONLY` transaction so multi-table
+     * mark-and-sweep reads (e.g. `StorageJanitor`) observe one atomic MVCC snapshot.
+     */
+    suspend fun <R> txRepeatableReadOnly(block: suspend Transaction.() -> R): R {
+        val db = cachedDb ?: getKoin().get<Database>().also { cachedDb = it }
+        return newSuspendedTransaction(
+            context = Dispatchers.IO,
+            db = db,
+            transactionIsolation = java.sql.Connection.TRANSACTION_REPEATABLE_READ,
+            readOnly = true,
+        ) {
+            withContext(ActiveTxElement(this)) {
+                block()
+            }
+        }
+    }
+
     fun close() {
         runCatching { dataSource?.close() }
         dataSource = null
@@ -108,7 +126,7 @@ object SqlDatabase : KoinComponent {
         Sessions::class,
         SessionFiles::class,
         Jobs::class,
-        Revisions::class,
+        ProjectManifests::class,
     )
 
     private fun createHikariDataSource(
@@ -222,6 +240,3 @@ fun Table.jobId(name: String) = registerColumn(name, JobIdColumnType())
 
 class WorkerNodeIdColumnType : WrapColumnType<UUID, WorkerNodeId>(UUIDColumnType(), { WorkerNodeId(it.toString()) }, { UUID.fromString(it.value) })
 fun Table.workerNodeId(name: String) = registerColumn(name, WorkerNodeIdColumnType())
-
-class RevisionIdColumnType : WrapColumnType<UUID, RevisionId>(UUIDColumnType(), { RevisionId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.revisionId(name: String) = registerColumn(name, RevisionIdColumnType())

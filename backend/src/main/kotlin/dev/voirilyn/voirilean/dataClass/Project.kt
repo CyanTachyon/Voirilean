@@ -32,7 +32,6 @@ data class ProjectRecord(
     val runtimeEnvHash: String,
     val config: ProjectPolicyConfig,
     val terminalCardId: CardId?,
-    val headRevisionId: RevisionId?,
     val headRevisionSeq: Long,
     val headLeanRevisionSeq: Long,
     val stateVersion: Long,
@@ -127,4 +126,35 @@ data class UpdateProjectOverviewRequest(
 @Serializable
 data class ProjectListResponse(
     val projects: List<ProjectSummary>,
+)
+
+@Serializable
+data class RevisionCommitResponse(
+    val revisionSeq: Long,
+)
+
+@Serializable
+data class DocUploadResponse(
+    val path: String,
+    val revisionSeq: Long,
+)
+
+@Serializable
+data class DocsBatchUploadResponse(
+    val count: Int,
+    val paths: List<String>,
+    val revisionSeq: Long,
+)
+
+@Serializable
+data class DocRenameResponse(
+    val fromPath: String,
+    val toPath: String,
+    val revisionSeq: Long,
+)
+
+@Serializable
+data class DocDeleteResponse(
+    val deletedCount: Int,
+    val revisionSeq: Long,
 )

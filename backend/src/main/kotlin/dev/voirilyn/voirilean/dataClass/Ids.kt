@@ -95,23 +95,10 @@ value class WorkerNodeId(val value: String) {
     }
 }
 
-@JvmInline
-@Serializable
-value class RevisionId(val value: String) {
-    fun toUuid(): UUID = UUID.fromString(value)
-    override fun toString(): String = value
-
-    companion object {
-        fun random(): RevisionId = RevisionId(UUID.randomUUID().toString())
-        fun String.toRevisionIdOrNull(): RevisionId? = runCatching { UUID.fromString(this).toRevisionId() }.getOrNull()
-    }
-}
-
 fun UUID.toSplitId(): SplitId = SplitId(toString())
 fun UUID.toSessionId(): SessionId = SessionId(toString())
 fun UUID.toJobId(): JobId = JobId(toString())
 fun UUID.toWorkerNodeId(): WorkerNodeId = WorkerNodeId(toString())
-fun UUID.toRevisionId(): RevisionId = RevisionId(toString())
 
 fun String.toUserIdOrNull(): UserId? = toIntOrNull()?.let(::UserId)
 fun String.toProjectIdOrNull(): ProjectId? = if (PROJECT_ID_REGEX.matches(this)) ProjectId(this) else null
@@ -119,4 +106,3 @@ fun String.toSplitIdOrNull(): SplitId? = runCatching { UUID.fromString(this).toS
 fun String.toSessionIdOrNull(): SessionId? = runCatching { UUID.fromString(this).toSessionId() }.getOrNull()
 fun String.toJobIdOrNull(): JobId? = runCatching { UUID.fromString(this).toJobId() }.getOrNull()
 fun String.toWorkerNodeIdOrNull(): WorkerNodeId? = runCatching { UUID.fromString(this).toWorkerNodeId() }.getOrNull()
-fun String.toRevisionIdOrNull(): RevisionId? = runCatching { UUID.fromString(this).toRevisionId() }.getOrNull()

@@ -32,7 +32,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val slotIndex = integer("slot_index").nullable()
         val targetPaths = jsonb("target_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val targetMainlineRevisionSeq = long("target_mainline_revision_seq").nullable()
-        val publishedRevisionId = revisionId("published_revision_id").nullable()
+        val publishedRevisionSeq = long("published_revision_seq").nullable()
         val manifestJson = jsonb("manifest_json", dataJson, MapSerializer(String.serializer(), FileEntry.serializer())).default(emptyMap())
         val payloadJson = text("payload_json").nullable()
         val reviewText = text("review_text").nullable()
@@ -78,7 +78,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.slotIndex,
         JobTable.targetPaths,
         JobTable.targetMainlineRevisionSeq,
-        JobTable.publishedRevisionId,
+        JobTable.publishedRevisionSeq,
         JobTable.buildSeedUsed,
         JobTable.attempt,
         JobTable.rebaseAttempt,
@@ -108,7 +108,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         slotIndex = row[JobTable.slotIndex],
         targetPaths = row[JobTable.targetPaths],
         targetMainlineRevisionSeq = row[JobTable.targetMainlineRevisionSeq],
-        publishedRevisionId = row[JobTable.publishedRevisionId],
+        publishedRevisionSeq = row[JobTable.publishedRevisionSeq],
         buildSeedUsed = row[JobTable.buildSeedUsed],
         attempt = row[JobTable.attempt],
         rebaseAttempt = row[JobTable.rebaseAttempt],
@@ -138,7 +138,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         slotIndex = row[JobTable.slotIndex],
         targetPaths = row[JobTable.targetPaths],
         targetMainlineRevisionSeq = row[JobTable.targetMainlineRevisionSeq],
-        publishedRevisionId = row[JobTable.publishedRevisionId],
+        publishedRevisionSeq = row[JobTable.publishedRevisionSeq],
         manifestFiles = row[JobTable.manifestJson],
         payloadJson = row[JobTable.payloadJson],
         reviewText = row[JobTable.reviewText],
@@ -230,6 +230,12 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         select(summaryColumns).where {
             (table.workerNodeId eq workerNodeId) and (table.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
         }.map(::deserializeSummary)
+    }
+
+    suspend fun listActiveIds(): Set<String> = query {
+        select(table.id)
+            .where { table.state inList activeStates }
+            .mapTo(hashSetOf()) { it[table.id].value.value }
     }
 
     suspend fun listActiveSummaries(): List<JobSummary> = query {
@@ -332,7 +338,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         state: JobState,
         exitCode: Int?,
         failureReason: String?,
-        publishedRevisionId: RevisionId? = null,
+        publishedRevisionSeq: Long? = null,
         buildSeedUsed: Boolean = false,
         durationMs: Long? = null,
         prepareMs: Long? = null,
@@ -341,19 +347,17 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         logExcerpt: String? = null,
     ): Boolean = query {
         val now = Clock.System.now()
-        val effectiveDurationMs = durationMs ?: select(table.startedAt, table.createdAt)
+        val effectiveDurationMs = durationMs ?: select(table.startedAt)
             .where { (table.id eq id) and (table.state inList activeStates) }
             .singleOrNull()
-            ?.let { row ->
-                val start = row[table.startedAt] ?: row[table.createdAt]
-                (now - start).inWholeMilliseconds.coerceAtLeast(0L)
-            }
+            ?.get(table.startedAt)
+            ?.let { start -> (now - start).inWholeMilliseconds.coerceAtLeast(0L) }
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = state
             it[table.phase] = JobPhase.FINISHED
             it[table.exitCode] = exitCode
             it[table.failureReason] = failureReason
-            if (publishedRevisionId != null) it[table.publishedRevisionId] = publishedRevisionId
+            if (publishedRevisionSeq != null) it[table.publishedRevisionSeq] = publishedRevisionSeq
             it[table.buildSeedUsed] = buildSeedUsed
             if (effectiveDurationMs != null) it[table.durationMs] = effectiveDurationMs
             if (prepareMs != null) it[table.prepareMs] = prepareMs
@@ -367,11 +371,19 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         } > 0
     }
 
-    suspend fun listReferencedBlobsForActive(): Set<String> = query {
+    suspend fun listReferencedBlobsForActive(): Set<String> = transactionQuery {
         val out = hashSetOf<String>()
-        select(table.manifestJson)
-            .where { table.state inList activeStates }
-            .forEach { row -> row[table.manifestJson].values.forEach { out.add(it.sha256) } }
+        val sql = """
+            SELECT DISTINCT e.value->>'sha256' AS sha
+            FROM jobs, jsonb_each(manifest_json) AS e
+            WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')
+              AND e.value->>'sha256' IS NOT NULL
+        """.trimIndent()
+        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                rs.getString("sha")?.let { out.add(it) }
+            }
+        }
         out
     }
 

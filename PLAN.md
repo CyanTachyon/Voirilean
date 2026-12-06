@@ -27,7 +27,7 @@
 Voirilean 在运行时由四个核心逻辑组件协作完成（后端单一 FatJar `voirilean.jar` 通过 `--mode` / `-mode` 切换中央与从属两种启动模式）：
 
 1. **中央服务器（Central Mode，Kotlin + Ktor）**
-   - 唯一状态与源码权威：连接 PostgreSQL，以 PostgreSQL ACID 事务（`SqlDatabase.tx` + `projects` 行级 `FOR UPDATE` + `pg_advisory_xact_lock`）彻底取代进程内互斥锁与三方磁盘合并，统一管理用户能力权限（`canCreateCard`/`canSplitCard`/`canApproveTerminal`）、多项目定义、任务卡、会话、虚拟叠加文件（`session_files`）、统一作业队列（`jobs`）、拆卡谱系/反馈、从属节点配置与分项目主线版本链（`revisions.manifest_json`）。
+   - 唯一状态与源码权威：连接 PostgreSQL，以 PostgreSQL ACID 事务（`SqlDatabase.tx` + `projects` 行级 `FOR UPDATE` + `sessions` 行级 `FOR UPDATE` + `pg_advisory_xact_lock`）彻底取代进程内互斥锁与三方磁盘合并，统一管理用户能力权限（`canCreateCard`/`canSplitCard`/`canApproveTerminal`）、多项目定义、任务卡、会话、虚拟叠加文件（`session_files`）、统一作业队列（`jobs`）、拆卡谱系/反馈、从属节点配置与每项目单行当前主线清单（`project_manifests.manifest_json`）。
    - 在 `dataDir/objects/` 下维护全局去重内容寻址对象库，在 `dataDir/jobs/` 下仅存放流式构建日志（**中央磁盘不落地 `mainline/`、`workspaces/`、`CURRENT.json`、`runtime.lock` 或 `revisions/*.json`**）；固定采用 `OVERVIEW.md` + `docs/` + `notes/<CardCode>.tex` + `src/{Specs,Targets,Impl,Main.lean}` + `test/Test/AxiomAudit.lean` 目录契约。
    - 暴露三类网络入口：
      - `/work/**`：供 Agent 调用的 HTTP 工作接口（`X-User-UUID` 鉴权，含无会话项目级探索、自主建卡、单汇 DAG `split`、`submit_terminal`、同步进程内 `SOURCE` 预检与结构化 `giveup`）。
@@ -38,7 +38,7 @@ Voirilean 在运行时由四个核心逻辑组件协作完成（后端单一 Fat
    - 通过 `ToolchainManager` 在本地隔离 `toolchainsDir` 与 `packagesDir` 中维护按 `leanToolchain` / `runtimeEnvHash` 隔离的多版本 Lean/Lake 工具链、只读 `.lake/packages`、内容寻址 Blob 缓存与引用计数防竞态的暖构建种子缓存（`BuildSeedCache`），不触碰宿主机 `~/.elan`。
    - 按槽位与项目环境命中（`runtimeEnvHash in readyEnvs`）并发执行中央派发的统一作业（`LEAN` / `CHECK` / `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` / `ACCEPTANCE`；派发清单经 `SourceStore.filterLeanBuildFiles` 过滤，绝不向 Worker 传输 `docs/` PDF 或 `notes/`），通过 Linux `systemd-run --user` + cgroup v2 实施内存/进程/超时硬隔离，以 `(jobId, attempt)` 代际校验防陈旧回执，并持续上报主机 CPU/内存/磁盘指标与增量日志。
 3. **数据库（PostgreSQL）**
-   - 使用 Exposed + HikariCP 管理 **10 张表**：`users`、`projects`、`cards`、`card_splits`、`card_feedbacks`、`worker_nodes`、`sessions`、`session_files`、`jobs`、`revisions`（已将旧 `diagnostics` + `acceptances` 合并为 `jobs`，移除冗余 `worker_runtimes` 表，新增虚拟叠加表 `session_files`）。
+   - 使用 Exposed + HikariCP 管理 **10 张表**：`users`、`projects`、`cards`、`card_splits`、`card_feedbacks`、`worker_nodes`、`sessions`、`session_files`、`jobs`、`project_manifests`（已将旧 `diagnostics` + `acceptances` 合并为 `jobs`，移除冗余 `worker_runtimes` 与无上限历史 `revisions` 表，改用每项目 1 行的 `project_manifests` 与虚拟叠加表 `session_files`）。
 4. **面板前端（React + Bun）与个人工作区工具包**
    - 适配并扩展 React 面板前端（移除原 Bun 服务端，统一接入 Kotlin 中央 `/api/**`），支持多项目切换、`OVERVIEW.md`「全项目计划」预览、SPA 无刷新跨页跳转、类型化 SSE 实时更新、登录/注册、个人工作区 ZIP 下载、`GENESIS`/`TERMINAL` 审批与回滚历史展示、多环境算力节点监控与工具链供给控制。
    - 用户从面板下载预配置好个人 `workUuid` 与服务器地址的工作区 ZIP 包，解压后本地无需维护 Git 副本，Agent 直接通过随包脚本调用中央 `/work/**` 接口完成探索、证明、拆卡与验收全流程。
@@ -55,12 +55,12 @@ flowchart LR
     subgraph Central["中央服务器 (voirilean.jar center · central.yaml)"]
         KtorHTTP["Ktor Netty\n/api/** · /work/** · /"]
         KtorWS["Ktor WebSocket Hub\n/ws/worker"]
-        SourceStore["Content-Addressed SourceStore\n(仅 dataDir/objects/ + DB revisions.manifest_json)"]
+        SourceStore["Content-Addressed SourceStore\n(仅 dataDir/objects/ + DB project_manifests.manifest_json)"]
         AutoEngine["Autonomy Engine\n(JobService · CardSplitService [含树形回滚])"]
         Dispatcher["JobDispatcher & CentralLocalExecutor\n(按 project.runtimeEnvHash 匹配 readyEnvs · 运行环境自动供给 · HTTP Blob 授权 · 共享 WorkerEngine)"]
     end
 
-    PG[("PostgreSQL (10 Tables · ACID TX)\nusers · projects · cards · card_splits · card_feedbacks\nsessions · session_files · jobs · revisions · worker_nodes")]
+    PG[("PostgreSQL (10 Tables · ACID TX)\nusers · projects · cards · card_splits · card_feedbacks\nsessions · session_files · jobs · project_manifests · worker_nodes")]
 
     subgraph Workers["从属执行节点群 (voirilean.jar worker · worker.yaml)"]
         W1["Worker A (诊断 / 拆卡预检)\n共享 WorkerEngine · toolchains/ + packages/ · cgroup v2"]
@@ -191,7 +191,7 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 
 ### 3.4 磁盘数据目录布局与固定多项目源码结构
 
-中央服务器磁盘彻底轻量化，**仅保存不可变内容对象与作业流式日志**；主线清单驻留 PostgreSQL `revisions.manifest_json`，活跃会话工作区完全由 PostgreSQL `session_files` 虚拟叠加层提供，**不产生任何 `mainline/`、`workspaces/`、`CURRENT.json`、`runtime.lock` 或 `revisions/*.json` 目录/文件**：
+中央服务器磁盘彻底轻量化，**仅保存不可变内容对象与作业流式日志**；主线清单驻留 PostgreSQL `project_manifests.manifest_json`，活跃会话工作区完全由 PostgreSQL `session_files` 虚拟叠加层提供，**不产生任何 `mainline/`、`workspaces/`、`CURRENT.json`、`runtime.lock` 或 `revisions/*.json` 目录/文件**：
 
 ```text
 # 中央服务器 dataDir/（零磁盘工作区、零磁盘主线副本）
@@ -201,7 +201,7 @@ central/data/
 └── jobs/
     └── <jobId>.log                         # 统一作业流式构建/审计日志（StorageJanitor 定期清理过期日志）
 
-# 逻辑多项目固定布局（存储于 revisions.manifest_json + objects/，Worker 仅物化 Lean 编译必需子集）
+# 逻辑多项目固定布局（存储于 project_manifests.manifest_json + objects/，Worker 仅物化 Lean 编译必需子集）
 <virtual-project-tree>/
 ├── OVERVIEW.md                             # [受保护] 项目总纲 Markdown（直连“全项目计划”，修改不触发 Lean 重验）
 ├── docs/                                   # [受保护] 参考 PDF 与辅助文档（绝不随作业下发至 Worker）
@@ -331,7 +331,7 @@ backend/
     │       │   └── WebSockets.kt               # Ktor Server WebSockets（心跳、8 MiB 帧上限）
     │       │
     │       ├── dataClass/
-    │       │   ├── Ids.kt                      # UserId、ProjectId、CardId、SplitId、SessionId、JobId、WorkerNodeId、RevisionId
+    │       │   ├── Ids.kt                      # UserId、ProjectId、CardId、SplitId、SessionId、JobId、WorkerNodeId
     │       │   ├── Project.kt                  # ProjectId/ProjectRecord/ProjectStatus/ProjectPolicyConfig/ProjectSummary DTO（含 runtimeEnvHash、headLeanRevisionSeq、stateVersion）
     │       │   ├── Permission.kt               # enum Permission { USER, ADMIN }
     │       │   ├── Slice.kt                    # 统一分页容器 Slice<T>
@@ -356,7 +356,7 @@ backend/
     │       │   ├── SessionFiles.kt             # session_files 表 DAO（实时主线虚拟叠加层，FK CASCADE）
     │       │   ├── Jobs.kt                     # 统一 jobs 表 DAO（manifest_json/payload_json/target_paths/单扫窗口 PERCENTILE_CONT 与节点吞吐聚合）
     │       │   ├── WorkerNodes.kt              # worker_nodes 表 DAO（ready_envs/failed_envs/env_versions JSONB）
-    │       │   ├── Revisions.kt                # revisions 表 DAO（5 列极简版本表：id/project_id/seq/manifest_json/created_at）
+    │       │   ├── ProjectManifests.kt         # project_manifests 表 DAO（每项目 1 行当前主线清单：project_id PK / manifest_json，支持单键 JSONB 查找与 Blob 引用扫描）
     │       │   └── utils/
     │       │       └── Utils.kt                # Query.asSlice、single/singleOrNull、WithQuery
     │       │
@@ -405,7 +405,7 @@ backend/
     │       │
     │       ├── storage/
     │       │   ├── JobLogStore.kt              # 作业日志落盘、UTF-8 多字节边界对齐尾读/分片读取与 7 天过期日志回收
-    │       │   └── StorageJanitor.kt           # 定期清理未被引用的 objects/ Blob（受 revisions + session_files + active jobs 保护）与调用 JobLogStore 回收日志
+    │       │   └── StorageJanitor.kt           # 定期在单个 REPEATABLE READ READ ONLY 事务快照下清理未被引用的 objects/ Blob（受 project_manifests + session_files + active jobs 保护）与调用 JobLogStore 回收日志
     │       │
     │       ├── route/
     │       │   ├── Router.kt                   # 总路由装配（/work、/ws/worker、/api、/ 静态前端）
@@ -449,7 +449,7 @@ backend/
 PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0.61 `SchemaUtils.create` 自动建表，全部部分索引与组合索引均直接在各 `Table.init {}` 中以 Exposed DSL `index`/`uniqueIndex` + `filterCondition` 声明，已移除手写 `Transaction.init()` DDL 与 `SqlDao.init()`）：
 
 - **核心业务表**：`users`、`projects`、`cards`、`card_splits`、`card_feedbacks`、`sessions`、`session_files`、`jobs`
-- **运行与版本支撑表**：`worker_nodes`、`revisions`
+- **运行与清单支撑表**：`worker_nodes`、`project_manifests`
 
 ### 5.2 各表详细结构
 
@@ -486,8 +486,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `runtime_env_hash` | `CHAR(64)` | `NOT NULL` | 该项目依赖与工具链环境规范 SHA-256 |
 | `config` | `JSONB` | `NOT NULL` | `ProjectPolicyConfig`（`requireTerminalApproval`、`requireCardNotes`、`invalidStatementThreshold`、`deduplicateInvalidBySameUser`、`autoRollbackGenesis`、`maxSplitDepth`、`maxChildrenPerSplit`） |
 | `terminal_card_id` | `VARCHAR(128)` | `NULL` | 已提交的终极 `TERMINAL` 卡片 ID（`genesisCardId` 动态派生为 `<slug>:GENESIS`） |
-| `head_revision_id` | `UUID` | `NULL` | 当前主线 HEAD 版本 UUID（取代磁盘 `CURRENT.json`） |
-| `head_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 当前主线修订序号 |
+| `head_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 当前主线按项目单调递增修订序号 |
 | `head_lean_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 最近一次修改 Lean 编译集文件的修订序号（文档编辑不递增，避免无谓触发验收重验） |
 | `state_version` | `BIGINT` | `NOT NULL DEFAULT 1` | 项目可见状态单调版本号（供 `/api/snapshot` ETag 前置 304 短路） |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
@@ -598,7 +597,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `slot_index` | `INTEGER` | `NULL` | 占用的槽位编号（从 0 起） |
 | `target_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 需要编译检查的目标文件路径列表 `List<String>` |
 | `target_mainline_revision_seq` | `BIGINT` | `NULL` | 验收叠加时的主线修订序号（用于直接比对 `projects.head_lean_revision_seq` 判断是否需 rebase） |
-| `published_revision_id` | `UUID` | `NULL` | 发布成功后生成的新主线版本 UUID |
+| `published_revision_seq` | `BIGINT` | `NULL` | 发布成功后生成的新主线修订序号（`Rev #N`） |
 | `manifest_json` | `JSONB` | `NOT NULL DEFAULT '{}'` | 仅含 Lean 编译集的作业清单 `Map<String, FileEntry>`（进入终态时在 `markFinished` 自动清空，防止 JSONB 膨胀） |
 | `payload_json` | `TEXT` | `NULL` | `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` 精简元数据载荷（仅存 `specPaths`/`stubPaths` 路径与子卡定义，不含重复 ID 或源码全文；终态自动清空） |
 | `review_text` | `TEXT` | `NULL` | 正式验收提交的数学/范围审查文本（终态自动清空） |
@@ -635,17 +634,14 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `cpu_cores` / `memory_total_bytes` / `disk_total_bytes` | `INT/BIGINT` | `NULL` | 硬件资源规格 |
 | `last_seen_at` / `created_at` / `updated_at` | `TIMESTAMPTZ` | — | 最近连接/断线/变更时间 |
 
-#### 10) `revisions` — 分项目主线版本快照表（极简 5 列）
+#### 10) `project_manifests` — 分项目当前主线清单表（每项目严格 1 行）
 
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `id` | `UUID` | `PRIMARY KEY` | 版本 UUID，对应 `RevisionId` |
-| `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
-| `seq` | `BIGSERIAL` | `NOT NULL UNIQUE` | 全局单调发布序号 |
-| `manifest_json` | `JSONB` | `NOT NULL DEFAULT '{}'` | 主线全量文件清单 `Map<String, FileEntry>`（取代磁盘 `revisions/*.json`） |
-| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 发布时间 |
+| `project_id` | `VARCHAR(64)` | `PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE` | 所属项目 ID |
+| `manifest_json` | `JSONB` | `NOT NULL DEFAULT '{}'` | 当前主线全量文件清单 `Map<String, FileEntry>`（仅保留 HEAD，被替换/删除的旧 Blob 由 `StorageJanitor` 自动回收） |
 
-索引与原生 SQL 边界：`ix_revisions_project_seq ON revisions (project_id, seq)`（Exposed `RevisionTable.init {}` 声明，PG B-Tree 逆序扫描 $O(\log N)$）；`worker_nodes` 通过 `WorkerNodeTable.init {}` 声明 `ux_worker_builtin_central` 部分唯一索引。排行榜已完全改为 `Cards` 单表纯 Exposed DSL 聚合与分页，全库仅保留 **4 处** PostgreSQL 专有语法原生 SQL（`pg_advisory_xact_lock`、`jsonb_each(manifest_json)`、`PERCENTILE_CONT(0.9)` 窗口聚合与节点吞吐聚合）。
+索引与原生 SQL 边界：`worker_nodes` 通过 `WorkerNodeTable.init {}` 声明 `ux_worker_builtin_central` 部分唯一索引；`StorageJanitor` 在单个 `REPEATABLE READ READ ONLY` 事务中跨 `project_manifests`、`session_files`、`jobs` 读取 MVCC 一致引用快照。原生 SQL 仅用于 PostgreSQL 专有语法（`pg_advisory_xact_lock`、`manifest_json -> ?` 单键查询、`jsonb_each(manifest_json)`、`PERCENTILE_CONT(0.9)` 窗口聚合与节点吞吐聚合）。
 
 ### 5.3 核心状态机
 
@@ -928,7 +924,7 @@ stateDiagram-v2
         "workerNodeName": "pc-ubuntu-01",
         "slotIndex": 0,
         "targetMainlineRevisionSeq": null,
-        "publishedRevisionId": null,
+        "publishedRevisionSeq": null,
         "buildSeedUsed": true,
         "attempt": 1,
         "rebaseAttempt": 0,
@@ -954,7 +950,7 @@ stateDiagram-v2
         "workerNodeName": "central-verifier-01",
         "slotIndex": 0,
         "targetMainlineRevisionSeq": 12,
-        "publishedRevisionId": null,
+        "publishedRevisionSeq": null,
         "buildSeedUsed": true,
         "attempt": 1,
         "rebaseAttempt": 1,
@@ -1180,17 +1176,15 @@ stateDiagram-v2
 | Method & Path | 功能 | Request Body 示例 | Response `data` |
 | --- | --- | --- | --- |
 | `POST /api/admin/projects` | 初始化并创建新形式化项目（列表查询统一复用 `GET /api/projects`；支持 `useMathlib`/`mathlibRev` 一键启用 Mathlib 或自定义 `lakefileToml`（校验含 `Specs`/`Targets`/`Impl`/`Main` 四库）与 `lakeManifestJson`（校验合法 JSON），在 PG 写 `Revision #1`（`manifest_json`）并自动创建 `GENESIS` 初始卡） | `{ "slug", "title", "goal", "leanToolchain", "useMathlib", "mathlibRev", "lakefileToml", "lakeManifestJson", "overviewMarkdown", "docs", "seedFiles", "config": {...} }` | `ProjectSummary` (`201`) |
-| `GET /api/admin/projects/{id}` / `PATCH /api/admin/projects/{id}/config` | 查询项目详情 / 在行锁事务内修改项目自治策略（`requireTerminalApproval`、`requireCardNotes`、`invalidStatementThreshold`、`deduplicateInvalidBySameUser`、`autoRollbackGenesis`、`maxSplitDepth`、`maxChildrenPerSplit`） | `{ "requireTerminalApproval": true, ... }` | `ProjectDetail` |
-| `PUT /api/admin/projects/{id}/overview` / `GET /api/admin/projects/{id}/files` / `POST/DELETE /api/admin/projects/{id}/docs` | 更新项目 `OVERVIEW.md`、列出全项目文件树（含 `docs/`、`src/Specs/`、`src/Targets/`、`src/Impl/`、`notes/` 与 DB 虚拟目标，且仅 `docs/` 标记 `owned=true` 可写）、仅限 `docs/` 的文本写入/删除（支持 `?recursive=true`）并推进主线 Revision（纯文档变更**不推进 `head_lean_revision_seq`，绝不触发在途验收 rebase**） | `{ "content": "..." }` / `{ "path", "content" }` | 全项目条目列表或 Revision 信息 |
-| `POST /api/admin/projects/{id}/docs/{upload,rename}` | `multipart/form-data` 二进制/拖拽上传（`upload`，支持 `.pdf`/图片等最大 32 MiB）、文件或目录无损重命名移动（`rename`）；均不推进 `head_lean_revision_seq` | Multipart / `{ "fromPath", "toPath" }` | 上传结果与 Revision 信息 |
-| `POST /api/admin/cards` / `PUT /api/admin/cards/{id}` | 在指定项目创建/更新任务卡（`PUT`/`DELETE` 均支持 `<slug>:<code>` 或 `<code>?projectId=...`；非 `GENESIS` 卡须绑定 `targetCode`；`SPEC` 卡须声明独占 `src/Specs/*.lean` 且改卡复检冲突；依依赖变化双向同步 `READY <-> BLOCKED`；活跃卡禁改 `ownedPaths`） | `{ "projectId", "code", "title", "kind", "dependsOn", "ownedPaths", "targetCode" }` | `CardDetail` / `AdminCardStateView` |
+| `PATCH /api/admin/projects/{id}/config` | 在行锁事务内修改项目自治策略（`requireTerminalApproval`、`requireCardNotes`、`invalidStatementThreshold`、`deduplicateInvalidBySameUser`、`autoRollbackGenesis`、`maxSplitDepth`、`maxChildrenPerSplit`）与工具链 | `{ "requireTerminalApproval": true, ... }` | `ProjectSummary` |
+| `PUT /api/admin/projects/{id}/overview` / `GET /api/admin/projects/{id}/files` / `POST/DELETE /api/admin/projects/{id}/docs` | 更新项目 `OVERVIEW.md`、列出全项目文件树（含 `docs/`、`src/Specs/`、`src/Targets/`、`src/Impl/`、`notes/` 与 DB 虚拟目标）、仅限 `docs/` 的文本写入/删除（支持 `?recursive=true`，校验目录/文件冲突）并推进主线修订序号（纯文档变更**不推进 `head_lean_revision_seq`，绝不触发在途验收 rebase**） | `{ "content": "..." }` / `{ "path", "content" }` | 全项目条目列表或类型化 `RevisionCommitResponse` / `DocUploadResponse` / `DocDeleteResponse` |
+| `POST /api/admin/projects/{id}/docs/{upload,rename}` | `multipart/form-data` 二进制/拖拽上传（`upload`，支持 `.pdf`/图片等最大 32 MiB）、文件或目录无损重命名移动（`rename`，校验文件/目录及祖先路径冲突）；均不推进 `head_lean_revision_seq` | Multipart / `{ "fromPath", "toPath" }` | `DocsBatchUploadResponse` / `DocRenameResponse` |
+| `POST /api/admin/cards` | 在指定项目创建任务卡（非 `GENESIS` 卡须绑定 `targetCode`；`SPEC` 卡须声明独占 `src/Specs/*.lean`；普通证明卡须含至少一个 `src/Impl/` 路径） | `{ "projectId", "code", "title", "kind", "dependsOn", "ownedPaths", "targetCode" }` | `CardDetail` (`201`) |
 | `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve` | `ADMIN` 或 `canApproveTerminal` 拉取审批上下文（含完整 `src/Targets/<Code>.lean`、全量 `src/Specs/*.lean`、`SPEC` 定义卡列表、`GENESIS` 审查摘要与 `feedbacks`）并审批或驳回 `PENDING_APPROVAL` 终极卡（统一注册于 `Panel.kt`，驳回在单一 PG 事务内回滚至 `GENESIS`） | `{ "approved": true, "reason": "..." }` | `CardApprovalContextResponse` / `CardDetail` |
-| `POST /api/admin/cards/{id}/rollback` | 管理员按目标子卡手动触发树形拆卡回滚或重开（保留已完成兄弟卡，撤回未完成子树；重开清空完成归属） | `{ "action": "reopen|rollback_split|rollback_to_genesis", "reason": "..." }` | `AdminCardStateView` |
-| `DELETE /api/admin/cards/{id}` | 归档任务卡（支持 ID 或 `code?projectId=...`，置 `status = ARCHIVED`，仅允许无活跃会话的卡片） | 无 | `{ "id", "status": "ARCHIVED" }` |
-| `GET /api/admin/users?begin=0&count=20` | 分页查看全部用户（含 `canCreateCard`、`canSplitCard`、`canApproveTerminal`） | Query | `Slice<AdminUserView>` |
-| `PATCH /api/admin/users/{id}` | 修改用户角色、禁用/启用及 Agent 能力开关（禁止取消最后一个 `ADMIN` 的管理员权限） | `{ "permission": "USER", "disabled": false, "canCreateCard": true, "canSplitCard": true, "canApproveTerminal": false }` | `AdminUserView` |
+| `POST /api/admin/cards/{id}/rollback` | 管理员按目标子卡手动触发树形拆卡回滚或重开（保留已完成兄弟卡，撤回未完成子树；重开清空完成归属并支持更新 `targetCode`） | `{ "action": "reopen|rollback_split|rollback_to_genesis", "reason": "..." }` | `AdminCardStateView` |
+| `GET /api/admin/users?begin=0&count=20` | 分页查看全部用户（含 `canCreateCard`、`canSplitCard`、`canApproveTerminal`，**不下发他人 `workUuid`**） | Query | `Slice<AdminUserView>` |
+| `PATCH /api/admin/users/{id}` | 修改用户角色、禁用/启用及 Agent 能力开关（禁止取消最后一个 `ADMIN` 的管理员权限；禁用用户时立即断开其在线 Worker 并重排在途作业） | `{ "permission": "USER", "disabled": false, "canCreateCard": true, "canSplitCard": true, "canApproveTerminal": false }` | `AdminUserView` |
 | `POST /api/admin/sessions/{id}/force_close` | 强制关闭异常会话、取消关联活跃作业、清空 `session_files` 并释放卡片（请求体 `ReasonRequest`） | `{ "reason": "管理员手动释放" }` | `GiveUpResponse` |
-| `POST /api/admin/jobs/{id}/cancel` | 在项目行锁事务内统一取消指定作业（覆盖全部 `JobKind`，请求体 `ReasonRequest`） | `{ "reason": "..." }` | `{ "jobId", "state": "CANCELLED" }` |
 
 ---
 
@@ -1341,7 +1335,7 @@ stateDiagram-v2
 
 ### 7.1 分项目内容寻址对象库、PG 虚拟叠加工作区与 Lean-Only 验收发布
 
-1. **项目初始化（`ProjectService.createProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`lean-toolchain`、`lakefile.toml`（固定 4 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`））、`lake-manifest.json`、`docs/`、`src/Specs/Basic.lean`、`src/Main.lean`、`test/Test/AxiomAudit.lean`。全部文件内容经共享 `ContentAddressedStore` 按单文件 SHA-256 去重写入全局共享 `dataDir/objects/<ab>/<sha256>`，并在 PostgreSQL `revisions.manifest_json` 写入 `Revision #1` 与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
+1. **项目初始化（`ProjectService.createProject`）**：管理员通过 `POST /api/admin/projects` 创建项目时，生成或校验标准化固定目录结构：`OVERVIEW.md`、`lean-toolchain`、`lakefile.toml`（固定 4 个库：`Specs`、`Targets`、`Impl`、`Main`（`srcDir="src"`））、`lake-manifest.json`、`docs/`、`src/Specs/Basic.lean`、`src/Main.lean`、`test/Test/AxiomAudit.lean`。全部文件内容经共享 `ContentAddressedStore` 按单文件 SHA-256 去重写入全局共享 `dataDir/objects/<ab>/<sha256>`，并在 PostgreSQL `project_manifests.manifest_json` 写入初始清单（`head_revision_seq = 1`）与唯一创世卡 `GENESIS`（**中央磁盘不落地任何 `mainline/`、`workspaces/` 或 `revisions/*.json` 目录**）。
 2. **实时主线虚拟叠加工作区与写入边界（`WorkspaceManager` + `session_files`）**：
    - 创建会话时在 PG 事务（`Projects.lockGlobalClaim` + `Projects.lockForUpdate`）内完成唯一认领与路径互斥校验，**零全量文件拷贝、无需 `base_revision_id` 或 `/refresh`**。
    - 读写/列目录/替换/删除全部直接基于「实时最新主线 `manifest_json` + `session_files` 叠加层 + 权威 `cards.target_code`」合成；写入或替换内容与实时主线一致时直接删行，删除仅存在于叠加层的文件时直接删行，否则落盘不可变对象库 `dataDir/objects/<ab>/<sha256>` 并 upsert `session_files`；`SessionLifecycleService` 在完成/放弃/超时/回滚时只需删除对应 `session_files` 行，彻底消除磁盘空间泄露与符号链接逃逸风险。
@@ -1490,7 +1484,7 @@ Voirilean/test/
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
 | **UnitChecks** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ConfigLoader`、`BuildSeedCache`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`TelemetryStore`、`JobLogStore`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`OVERVIEW.md`/`notes/*.tex`；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成与回环加载；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、传统及 Lean 4.16 `.lake/build/lib/lean/` 过期 `.olean` 清理、诊断回退至 `verified` 种子及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`LeanImportsGenerator` Mathlib 模板与 4 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别与 `lake-manifest.json` 兜底复制；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`TelemetryStore.downsampleHistory` 3 指标（CPU/内存/磁盘）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`CgroupGuard.isSandboxedAvailable()` 默认 `SUBPROCESS` 模式返回 `false`。 |
-| **T1** | 双模式启动、单文件配置、10 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`（验证生成单文件 `central.yaml`，不生成旧 `config.yaml`/`configs/`）、`first_run_worker_config_generation`（验证生成单文件 `worker.yaml`）、`migrate_creates_10_tables_and_partial_index`（核对全部 10 张表：`users`, `projects`, `cards`, `card_splits`, `card_feedbacks`, `worker_nodes`, `sessions`, `session_files`, `jobs`, `revisions` 与 `ux_sessions_active_card`，确认不存在旧 `diagnostics`/`acceptances`/`worker_runtimes` 表）、`central_startup_and_empty_projects`。 |
+| **T1** | 双模式启动、单文件配置、10 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`（验证生成单文件 `central.yaml`，不生成旧 `config.yaml`/`configs/`）、`first_run_worker_config_generation`（验证生成单文件 `worker.yaml`）、`migrate_creates_10_tables_and_partial_index`（核对全部 10 张表：`users`, `projects`, `cards`, `card_splits`, `card_feedbacks`, `worker_nodes`, `sessions`, `session_files`, `jobs`, `project_manifests` 与 `ux_sessions_active_card`，确认不存在旧 `diagnostics`/`acceptances`/`worker_runtimes`/`revisions` 表）、`central_startup_and_empty_projects`。 |
 | **T2** | 用户注册、邀请码、JWT/UUID 失效、能力字段与 ZIP 工作区 | `auth_register_login_and_capabilities`（校验 `canCreateCard`/`canSplitCard`/`canApproveTerminal`、改密 JWT 失效、重置 UUID 拦截）、`workspace_zip_extracted_and_usable`（验证 `workspace.zip` 含 `skills/*/SKILL.md` 与 `templates/*.example.json`，并运行 `vl.sh doctor` 检验 `GET /work/me`）。 |
 | **T3** | 多项目固定布局创建、依赖校验、项目文件与 `docs/` 非 Lean 变更边界、自主建卡 | `multiproject_creation_and_fixed_layout`（创建 `demo`/`proj2` 并自动生成 `GENESIS` 与固定 4 库目录，确认不生成 `test/Test.lean`；校验非法自定义 `lakefileToml` 缺库或损坏 `lakeManifestJson` 返回 `400`；验证 `GET /api/admin/projects/demo/files` 全目录只读/可写边界仅 `docs/` 标记 `owned=true`、`docs/` multipart 上传 PDF 二进制且不推进 `projects.head_lean_revision_seq`、`docs/rename`、`DELETE /docs`、`vl.sh doc` 对二进制返回 `400` 及 `vl.sh download` 字节一致下载）、`agent_create_card_rbac_and_locked_targets`（开关用户权限、`POST /work/cards` 自主建卡、`403`/`400` 边界检查与管理员 `force_close`）。 |
 | **T4** | 多项目路径隔离、虚拟工作区零磁盘拷贝、权威目标读取、写保护与超时清理 | `multiproject_path_isolation_on_claim`、`locked_target_write_guard_timeout_and_force_close`（验证 `vl.sh docs/doc/start/ls/read/write/replace/delete`、未完成卡可经 `vl.sh doc src/Targets/C01.lean` 读取权威目标、写 `src/Targets/*.lean` 返回 `403`、**确认中央磁盘零 `projects/*/mainline` 与 `projects/*/workspaces` 目录**、短超时清空 `session_files` 与 `force_close`）。 |

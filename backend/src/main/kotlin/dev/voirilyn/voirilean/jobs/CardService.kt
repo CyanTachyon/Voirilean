@@ -292,73 +292,6 @@ class CardService(
         return buildCardDetail(project, created)
     }
 
-    suspend fun updateCard(cardId: CardId, req: AdminUpdateCardRequest): CardRecord {
-        val existing = cards.findById(cardId) ?: finishCall(HttpStatus.NotFound)
-        val cleanOwned = req.ownedPaths?.let {
-            runCatching { CardGraphValidator.validateOwnedPaths(it, existing.code, req.kind ?: existing.kind) }
-                .getOrElse { e -> finishCall(HttpStatus.BadRequest.subStatus(e.message ?: "ownedPaths 不合法")) }
-        }
-        req.targetCode?.let { validateTargetCode(existing.code, it) }
-
-        val updated = SqlDatabase.tx {
-            projects.lockForUpdate(existing.projectId) ?: finishCall(HttpStatus.NotFound)
-            val fresh = cards.findById(cardId) ?: finishCall(HttpStatus.NotFound)
-            if (cleanOwned != null && sessions.findActiveByCard(cardId) != null && cleanOwned != fresh.ownedPaths) {
-                finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，不能修改 ownedPaths"))
-            }
-            val effectiveKind = req.kind ?: fresh.kind
-            if (effectiveKind == CardKind.SPEC && cleanOwned != null) {
-                val mainlineFiles = sourceStore.currentManifest(fresh.projectId).keys
-                val specOwned = cleanOwned.filter { it.startsWith("src/Specs/") }
-                val existingSpecs = cards.listByProject(fresh.projectId)
-                    .filter { !it.status.isVoided() && it.id != fresh.id }
-                    .flatMap { it.ownedPaths.filter { p -> p.startsWith("src/Specs/") } }
-                CardGraphValidator.findSpecPathConflict(specOwned, mainlineFiles, existingSpecs)?.let { err ->
-                    finishCall(HttpStatus.Conflict.subStatus(err))
-                }
-            }
-
-            val normalizedDeps = req.dependsOn?.let { rawDeps ->
-                val norm = rawDeps.map { CardId(it.trim()).cardCode() }.distinct()
-                if (fresh.code in norm) {
-                    finishCall(HttpStatus.BadRequest.subStatus("卡片 ${fresh.code} 不能依赖自身"))
-                }
-                val allActive = cards.listByProject(fresh.projectId).filter { !it.status.isVoided() }.associateBy { it.code }
-                val unknown = norm.filter { it !in allActive }
-                if (unknown.isNotEmpty()) {
-                    finishCall(HttpStatus.BadRequest.subStatus("未知或已作废前置依赖: ${unknown.joinToString(", ")}"))
-                }
-                // Full-graph cycle detection after updating fresh.code's dependencies
-                val edges = allActive.mapValues { (code, c) ->
-                    if (code == fresh.code) norm.toSet() else c.dependsOn.map { CardId(it).cardCode() }.toSet()
-                }
-                CardGraphValidator.findCycleNode(edges)?.let { node ->
-                    finishCall(HttpStatus.BadRequest.subStatus("依赖图存在循环依赖 (涉及卡片 '$node')"))
-                }
-                norm
-            }
-
-            val patch = CardPatch(
-                title = req.title,
-                kind = req.kind,
-                groupCode = req.groupCode,
-                status = req.status,
-                priority = req.priority,
-                scope = req.scope,
-                description = req.description,
-                dependsOn = normalizedDeps,
-                ownedPaths = cleanOwned,
-                targetCode = req.targetCode,
-            )
-            val u = cards.updateCard(cardId, patch) ?: finishCall(HttpStatus.NotFound)
-            cards.refreshBlockedToReady(u.projectId)
-            projects.bumpStateVersion(u.projectId)
-            u
-        }
-        snapshotService.notifyChanged(updated.projectId)
-        return updated
-    }
-
     suspend fun rollbackOrReopenCard(
         admin: AuthUser,
         rawId: String,
@@ -383,18 +316,21 @@ class CardService(
                 req.targetCode?.let { validateTargetCode(card.code, it) }
                 SqlDatabase.tx {
                     projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
-                    if (sessions.findActiveByCard(card.id) != null) {
+                    val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+                    if (sessions.findActiveByCard(fresh.id) != null) {
                         finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
                     }
-                    if (req.targetCode != null) {
-                        cards.updateCard(card.id, CardPatch(targetCode = req.targetCode))
-                    }
-                    cards.updateInvalidStreak(card.id, 0)
-                    cardFeedbacks.markResolvedForCard(card.id)
+                    cards.updateInvalidStreak(fresh.id, 0)
+                    cardFeedbacks.markResolvedForCard(fresh.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
-                    val depsDone = card.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
-                    cards.updateStatus(card.id, if (depsDone) CardStatus.READY else CardStatus.BLOCKED, clearCompletion = true)
-                    cardFeedbacks.create(project.id, card.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
+                    val depsDone = fresh.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
+                    cards.updateStatus(
+                        id = fresh.id,
+                        status = if (depsDone) CardStatus.READY else CardStatus.BLOCKED,
+                        targetCode = req.targetCode,
+                        clearCompletion = true,
+                    )
+                    cardFeedbacks.create(project.id, fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
                     projects.bumpStateVersion(project.id)
                 }
             }
@@ -402,20 +338,6 @@ class CardService(
         }
         snapshotService.notifyChanged(project.id)
         return AdminCardStateView(id = card.id.value, status = (cards.findById(card.id)?.status ?: card.status).name)
-    }
-
-    suspend fun archiveCard(cardId: CardId): AdminCardStateView {
-        val archCard = cards.findById(cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-        SqlDatabase.tx {
-            projects.lockForUpdate(archCard.projectId) ?: finishCall(HttpStatus.NotFound)
-            if (sessions.findActiveByCard(cardId) != null) {
-                finishCall(HttpStatus.Conflict.subStatus("无法归档正在进行的任务卡"))
-            }
-            cards.updateStatus(cardId, CardStatus.ARCHIVED)
-            projects.bumpStateVersion(archCard.projectId)
-        }
-        snapshotService.notifyChanged(archCard.projectId)
-        return AdminCardStateView(id = cardId.value, status = CardStatus.ARCHIVED.name)
     }
 
     suspend fun getApprovalContext(

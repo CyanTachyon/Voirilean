@@ -1,8 +1,9 @@
 package dev.voirilyn.voirilean.storage
 
 import dev.voirilyn.voirilean.database.Jobs
-import dev.voirilyn.voirilean.database.Revisions
+import dev.voirilyn.voirilean.database.ProjectManifests
 import dev.voirilyn.voirilean.database.SessionFiles
+import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.SourceStore
 import kotlinx.coroutines.*
@@ -14,7 +15,7 @@ import kotlin.time.Duration.Companion.minutes
  * and expired job log files older than retention window.
  */
 class StorageJanitor(
-    private val revisions: Revisions,
+    private val projectManifests: ProjectManifests,
     private val sessionFiles: SessionFiles,
     private val jobs: Jobs,
     private val sourceStore: SourceStore,
@@ -47,11 +48,15 @@ class StorageJanitor(
     private suspend fun gcUnreferencedBlobs() {
         val objectsDir = sourceStore.objectsDir
         if (!objectsDir.isDirectory) return
-        val referenced = hashSetOf<String>()
-        referenced.addAll(revisions.listAllReferencedBlobs())
-        referenced.addAll(sessionFiles.listAllReferencedBlobs())
-        referenced.addAll(jobs.listReferencedBlobsForActive())
-        val cutoffMs = System.currentTimeMillis() - 60 * 60 * 1000L // protect recently written blobs
+        // Capture grace cutoff BEFORE opening the MVCC snapshot so no concurrent publish/move can evade all 3 tables.
+        val cutoffMs = System.currentTimeMillis() - 60 * 60 * 1000L
+        val referenced = SqlDatabase.txRepeatableReadOnly {
+            val refs = hashSetOf<String>()
+            refs.addAll(projectManifests.listAllReferencedBlobs())
+            refs.addAll(sessionFiles.listAllReferencedBlobs())
+            refs.addAll(jobs.listReferencedBlobsForActive())
+            refs
+        }
         var removed = 0
         objectsDir.walkTopDown().filter { it.isFile }.forEach { f ->
             if (f.lastModified() < cutoffMs && f.name !in referenced) {
@@ -64,7 +69,7 @@ class StorageJanitor(
     }
 
     private suspend fun gcExpiredJobLogs() {
-        val activeJobIds = jobs.listActiveSummaries().mapTo(hashSetOf()) { it.id.value }
+        val activeJobIds = jobs.listActiveIds()
         val removed = jobLogStore.gcExpiredLogs(activeJobIds)
         if (removed > 0) {
             logger.info("Storage janitor removed $removed expired job log files")

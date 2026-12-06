@@ -56,12 +56,29 @@ class ProjectDocsService(
         return norm
     }
 
+    private fun ensureNoPathCollision(files: Map<String, FileEntry>, targetPath: String, ignorePrefix: String? = null) {
+        if (targetPath in files && (ignorePrefix == null || !targetPath.startsWith(ignorePrefix))) {
+            finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $targetPath"))
+        }
+        if (files.keys.any { it.startsWith("$targetPath/") && (ignorePrefix == null || !it.startsWith(ignorePrefix)) }) {
+            finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $targetPath"))
+        }
+        var slash = targetPath.lastIndexOf('/')
+        while (slash > 0) {
+            val ancestor = targetPath.substring(0, slash)
+            if (ancestor in files && (ignorePrefix == null || !ancestor.startsWith(ignorePrefix))) {
+                finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
+            }
+            slash = targetPath.lastIndexOf('/', slash - 1)
+        }
+    }
+
     suspend fun listFilesInProject(
         projectId: ProjectId,
         relDir: String = "",
         recursive: Boolean = false,
     ): List<WorkspaceFileEntry> {
-        val files = sourceStore.currentRevisionOrNull(projectId)?.files ?: return emptyList()
+        val files = sourceStore.currentManifestOrNull(projectId) ?: return emptyList()
         return WorkspaceManager.listFilesFromMap(
             files = files,
             rawDir = relDir,
@@ -72,7 +89,7 @@ class ProjectDocsService(
     }
 
     suspend fun listAllProjectFilesWithTargets(projectId: ProjectId): List<WorkspaceFileEntry> {
-        val files = sourceStore.currentRevisionOrNull(projectId)?.files?.toMutableMap() ?: return emptyList()
+        val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return emptyList()
         for (card in cards.listByProject(projectId)) {
             if (card.status.isVoided()) continue
             val tp = card.targetPath?.trim()?.takeIf { it.isNotBlank() } ?: continue
@@ -106,7 +123,7 @@ class ProjectDocsService(
                 return ResolvedBlob(norm, FileUtils.sha256Hex(bytes), bytes.size.toLong()) { bytes }
             }
         }
-        val entry = sourceStore.currentManifest(projectId)[norm]
+        val entry = sourceStore.findMainlineFile(projectId, norm)
         if (entry != null) {
             return ResolvedBlob(norm, entry.sha256, entry.size) { sourceStore.readObjectBytes(entry.sha256) }
         }
@@ -196,17 +213,33 @@ class ProjectDocsService(
         rawPath: String,
         content: String,
         actorId: UserId,
-    ): Pair<String, RevisionRecord> {
+    ): Pair<String, MainlineCommit> {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         if (content.toByteArray(Charsets.UTF_8).size.toLong() > fileConfig.maxDocUploadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超出上限"))
         }
         val docPath = normalizeDocsPath(rawPath)
-        val rev = sourceStore.commitDirectFiles(
-            projectId = projectId,
-            updatedTextFiles = mapOf(docPath to content),
-            regenerateImports = false,
-        )
+        val rev = SqlDatabase.tx {
+            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val files = sourceStore.currentManifest(projectId)
+            // Overwriting an existing file is allowed, but cannot collide with an existing directory or ancestor file.
+            if (files.keys.any { it.startsWith("$docPath/") }) {
+                finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $docPath"))
+            }
+            var slash = docPath.lastIndexOf('/')
+            while (slash > 0) {
+                val ancestor = docPath.substring(0, slash)
+                if (ancestor in files) {
+                    finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
+                }
+                slash = docPath.lastIndexOf('/', slash - 1)
+            }
+            sourceStore.commitDirectFiles(
+                projectId = projectId,
+                updatedTextFiles = mapOf(docPath to content),
+                regenerateImports = false,
+            )
+        }
         snapshotService.notifyChanged(projectId)
         return docPath to rev
     }
@@ -222,7 +255,7 @@ class ProjectDocsService(
         defaultDir: String?,
         multipart: MultiPartData,
         actorId: UserId,
-    ): Pair<List<String>, RevisionRecord> {
+    ): Pair<List<String>, MainlineCommit> {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
 
         var targetDir = defaultDir ?: "docs"
@@ -286,12 +319,30 @@ class ProjectDocsService(
             uploaded[destPath] = item.bytes
         }
 
-        val rev = sourceStore.commitDirectFiles(
-            projectId = projectId,
-            updatedTextFiles = emptyMap(),
-            updatedBinaryFiles = uploaded,
-            regenerateImports = false,
-        )
+        val rev = SqlDatabase.tx {
+            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val files = sourceStore.currentManifest(projectId)
+            val batchPaths = uploaded.keys
+            for (destPath in batchPaths) {
+                if (files.keys.any { it.startsWith("$destPath/") } || batchPaths.any { it.startsWith("$destPath/") }) {
+                    finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $destPath"))
+                }
+                var slash = destPath.lastIndexOf('/')
+                while (slash > 0) {
+                    val ancestor = destPath.substring(0, slash)
+                    if (ancestor in files || ancestor in batchPaths) {
+                        finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
+                    }
+                    slash = destPath.lastIndexOf('/', slash - 1)
+                }
+            }
+            sourceStore.commitDirectFiles(
+                projectId = projectId,
+                updatedTextFiles = emptyMap(),
+                updatedBinaryFiles = uploaded,
+                regenerateImports = false,
+            )
+        }
         snapshotService.notifyChanged(projectId)
         return uploaded.keys.toList() to rev
     }
@@ -301,7 +352,7 @@ class ProjectDocsService(
         fromPath: String,
         toPath: String,
         actorId: UserId,
-    ): Triple<String, String, RevisionRecord> {
+    ): Triple<String, String, MainlineCommit> {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val fromNorm = normalizeDocsPath(fromPath).trimEnd('/')
         val toNorm = normalizeDocsPath(toPath).trimEnd('/')
@@ -316,9 +367,7 @@ class ProjectDocsService(
 
             val directEntry = files[fromNorm]
             if (directEntry != null) {
-                if (toNorm in files || files.keys.any { it.startsWith("$toNorm/") }) {
-                    finishCall(HttpStatus.Conflict.subStatus("目标路径已存在: $toNorm"))
-                }
+                ensureNoPathCollision(files, toNorm)
                 copied[toNorm] = directEntry
                 deleted += fromNorm
             } else {
@@ -327,11 +376,20 @@ class ProjectDocsService(
                 if (matched.isEmpty()) {
                     finishCall(HttpStatus.NotFound.subStatus("源文档或目录不存在: $fromNorm"))
                 }
+                if (toNorm in files) {
+                    finishCall(HttpStatus.Conflict.subStatus("目标路径已存在同名文件: $toNorm"))
+                }
+                var slash = toNorm.lastIndexOf('/')
+                while (slash > 0) {
+                    val ancestor = toNorm.substring(0, slash)
+                    if (ancestor in files && ancestor != fromNorm) {
+                        finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
+                    }
+                    slash = toNorm.lastIndexOf('/', slash - 1)
+                }
                 for ((oldKey, entry) in matched) {
                     val newKey = toNorm + "/" + oldKey.removePrefix(prefix)
-                    if (newKey in files && !newKey.startsWith(prefix)) {
-                        finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $newKey"))
-                    }
+                    ensureNoPathCollision(files, newKey, ignorePrefix = prefix)
                     copied[newKey] = entry
                     deleted += oldKey
                 }
@@ -354,7 +412,7 @@ class ProjectDocsService(
         rawPath: String,
         recursive: Boolean,
         actorId: UserId,
-    ): Pair<Int, RevisionRecord> {
+    ): Pair<Int, MainlineCommit> {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val norm = normalizeDocsPath(rawPath).trimEnd('/')
         if (norm == "docs/.keep") finishCall(HttpStatus.BadRequest.subStatus("不能删除 docs/.keep 根占位文件"))

@@ -153,7 +153,7 @@ class OperationsQueryService(
                 exitCode = j.exitCode,
                 failureReason = j.failureReason,
                 buildSeedUsed = j.buildSeedUsed,
-                publishedRevisionId = j.publishedRevisionId?.value,
+                publishedRevisionSeq = j.publishedRevisionSeq,
                 logExcerpt = j.logExcerpt.takeIf { it.isNotBlank() },
                 createdAt = j.createdAt.epochSeconds,
                 startedAt = j.startedAt?.epochSeconds,

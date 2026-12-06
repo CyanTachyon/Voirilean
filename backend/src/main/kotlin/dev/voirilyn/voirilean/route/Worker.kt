@@ -113,7 +113,7 @@ fun Route.workerRoutes() = authenticate("auth-jwt") {
             val req = runCatching { call.receive<WorkerProvisionRequest>() }.getOrElse { WorkerProvisionRequest() }
             if (req.projectId != null) {
                 val p = projects.findById(req.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                if (p.headRevisionId == null) {
+                if (p.headRevisionSeq <= 0L) {
                     finishCall(HttpStatus.BadRequest.subStatus("项目尚未初始化主线，暂无法预热工具链"))
                 }
             }

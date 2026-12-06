@@ -266,7 +266,7 @@ export function ProjectDocsDrive({
       const fd = new FormData();
       fd.append("dir", cwd);
       for (const f of arr) fd.append("file", f, f.name);
-      const res = await apiFetch<{ count: string; paths: string }>(`/api/admin/projects/${encodeURIComponent(projectId)}/docs/upload`, { method: "POST", body: fd });
+      const res = await apiFetch<{ count: number; paths: string[] }>(`/api/admin/projects/${encodeURIComponent(projectId)}/docs/upload`, { method: "POST", body: fd });
       return `已上传 ${res.count || arr.length} 个文件到 ${cwd}/`;
     }, setUploading);
   };
