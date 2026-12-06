@@ -28,12 +28,20 @@ class TelemetryStore {
                         cpu = pts.mapNotNull { it.cpu }.takeIf { it.isNotEmpty() }?.average(),
                         memory = pts.mapNotNull { it.memory }.takeIf { it.isNotEmpty() }?.average(),
                         disk = pts.mapNotNull { it.disk }.takeIf { it.isNotEmpty() }?.average(),
+                        rx = pts.mapNotNull { it.rx }.takeIf { it.isNotEmpty() }?.average(),
+                        tx = pts.mapNotNull { it.tx }.takeIf { it.isNotEmpty() }?.average(),
                     )
                 }
         }
     }
 
-    private val historyByNode = ConcurrentHashMap<String, ConcurrentLinkedDeque<MonitorPoint>>()
+    private data class StoredSample(
+        val point: MonitorPoint,
+        val rxDeltaBytes: Long?,
+        val txDeltaBytes: Long?,
+    )
+
+    private val historyByNode = ConcurrentHashMap<String, ConcurrentLinkedDeque<StoredSample>>()
 
     fun removeNode(nodeId: WorkerNodeId) {
         historyByNode.remove(nodeId.value)
@@ -51,18 +59,60 @@ class TelemetryStore {
             cpu = metrics.cpuPercent,
             memory = memPct,
             disk = diskPct,
+            rx = metrics.netRxBytesPerSec,
+            tx = metrics.netTxBytesPerSec,
         )
-        appendPoint(nodeId.value, point)
+        appendSample(
+            nodeId.value,
+            StoredSample(
+                point = point,
+                rxDeltaBytes = metrics.netRxDeltaBytes,
+                txDeltaBytes = metrics.netTxDeltaBytes,
+            ),
+        )
     }
 
-    private fun appendPoint(nodeKey: String, point: MonitorPoint) {
+    private fun appendSample(nodeKey: String, sample: StoredSample) {
         val deque = historyByNode.computeIfAbsent(nodeKey) { ConcurrentLinkedDeque() }
-        deque.addLast(point)
-        val cutoff = point.t - 4L * 86400L
+        deque.addLast(sample)
+        val cutoff = sample.point.t - 4L * 86400L
         while (true) {
             val head = deque.peekFirst() ?: break
-            if (head.t < cutoff) deque.pollFirst() else break
+            if (head.point.t < cutoff) deque.pollFirst() else break
         }
+    }
+
+    private fun computeNetworkTotals(samples: List<StoredSample>, fromSec: Long, spanSec: Long): MonitorNetworkTotals? {
+        var rxSum = 0L
+        var txSum = 0L
+        var covered = 0L
+        var count = 0
+        var prevT: Long? = null
+        for (s in samples) {
+            val t = s.point.t
+            if (t < fromSec) {
+                if (s.rxDeltaBytes != null && s.txDeltaBytes != null) prevT = t
+                continue
+            }
+            val rxD = s.rxDeltaBytes
+            val txD = s.txDeltaBytes
+            if (rxD != null && txD != null && rxD >= 0L && txD >= 0L) {
+                rxSum += rxD
+                txSum += txD
+                val step = prevT?.let { (t - it).coerceIn(1L, 60L) } ?: 15L
+                covered += step
+                count++
+                prevT = t
+            }
+        }
+        if (count == 0) return null
+        return MonitorNetworkTotals(
+            rxBytes = rxSum,
+            txBytes = txSum,
+            totalBytes = rxSum + txSum,
+            coveredSeconds = covered.coerceAtMost(spanSec),
+            periodSeconds = spanSec,
+        )
     }
 
     fun buildMonitorSnapshot(
@@ -93,8 +143,9 @@ class TelemetryStore {
             val live = liveMap[rec.id]
             val online = WorkerRegistry.isOnline(rec, live, nowSec)
             val metrics = live?.lastMetrics
-            val rawHist = historyByNode[rec.id.value]?.toList() ?: emptyList()
-            val hist = downsampleHistory(rawHist, fromSec, bucket)
+            val rawSamples = historyByNode[rec.id.value]?.toList() ?: emptyList()
+            val hist = downsampleHistory(rawSamples.map { it.point }, fromSec, bucket)
+            val netTotals = computeNetworkTotals(rawSamples, fromSec, span)
             val memTotal = metrics?.memoryTotalBytes ?: rec.memoryTotalBytes ?: 0L
             val memUsed = metrics?.memoryUsedBytes ?: 0L
             val memPct = if (metrics != null && memTotal > 0L) memUsed.toDouble() / memTotal.toDouble() * 100.0 else null
@@ -126,6 +177,8 @@ class TelemetryStore {
                     cpu = metrics?.cpuPercent,
                     memory = memPct,
                     disk = diskPct,
+                    rx = metrics?.netRxBytesPerSec,
+                    tx = metrics?.netTxBytesPerSec,
                 ),
                 capacity = MonitorCapacity(
                     cpus = rec.cpuCores ?: 0,
@@ -134,6 +187,7 @@ class TelemetryStore {
                     diskUsed = diskUsed,
                     diskTotal = diskTotal,
                 ),
+                networkTotals = netTotals,
                 history = hist,
                 activeJobs = workload.activeByNode[rec.id.value].orEmpty(),
                 recentJobs = workload.recentByNode[rec.id.value].orEmpty(),

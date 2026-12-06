@@ -174,11 +174,13 @@ data class OperationsSnapshot(
 )
 
 @Serializable
-data class MonitorPoint(
+data class MonitorPoint @JvmOverloads constructor(
     val t: Long,
     val cpu: Double? = null,
     val memory: Double? = null,
     val disk: Double? = null,
+    val rx: Double? = null,
+    val tx: Double? = null,
 )
 
 @Serializable
@@ -186,6 +188,17 @@ data class MonitorCurrent(
     val cpu: Double? = null,
     val memory: Double? = null,
     val disk: Double? = null,
+    val rx: Double? = null,
+    val tx: Double? = null,
+)
+
+@Serializable
+data class MonitorNetworkTotals(
+    val rxBytes: Long,
+    val txBytes: Long,
+    val totalBytes: Long,
+    val coveredSeconds: Long,
+    val periodSeconds: Long,
 )
 
 @Serializable
@@ -214,6 +227,7 @@ data class MonitorNode(
     val lastSeenAt: Long? = null,
     val current: MonitorCurrent,
     val capacity: MonitorCapacity,
+    val networkTotals: MonitorNetworkTotals? = null,
     val history: List<MonitorPoint>,
     val activeJobs: List<OpsJobRow> = emptyList(),
     val recentJobs: List<OpsJobRow> = emptyList(),

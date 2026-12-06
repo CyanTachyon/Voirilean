@@ -234,8 +234,21 @@ export interface OperationsSnapshot {
   claims: ActiveClaimRow[];
 }
 
-export interface MonitorCurrent { cpu?: number | null; memory?: number | null; disk?: number | null; }
+export interface MonitorCurrent {
+  cpu?: number | null;
+  memory?: number | null;
+  disk?: number | null;
+  rx?: number | null;
+  tx?: number | null;
+}
 export interface MonitorPoint extends MonitorCurrent { t: number; }
+export interface MonitorNetworkTotals {
+  rxBytes: number;
+  txBytes: number;
+  totalBytes: number;
+  coveredSeconds: number;
+  periodSeconds: number;
+}
 export interface MonitorCapacity { cpus: number; memoryTotal: number; memoryAvailable: number; diskUsed: number; diskTotal: number; }
 
 export interface MonitorNode {
@@ -254,6 +267,7 @@ export interface MonitorNode {
   lastSeenAt?: number | null;
   current: MonitorCurrent;
   capacity: MonitorCapacity;
+  networkTotals?: MonitorNetworkTotals | null;
   history: MonitorPoint[];
   activeJobs: OpsJobRow[];
   recentJobs: OpsJobRow[];

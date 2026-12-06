@@ -38,6 +38,10 @@ sealed interface WorkerFrame {
         val diskUsedBytes: Long,
         val diskFreeBytes: Long,
         val diskTotalBytes: Long,
+        val netRxBytesPerSec: Double? = null,
+        val netTxBytesPerSec: Double? = null,
+        val netRxDeltaBytes: Long? = null,
+        val netTxDeltaBytes: Long? = null,
     )
 
     @Serializable

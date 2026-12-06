@@ -400,7 +400,7 @@ backend/
     │       │   ├── BuildSeedCache.kt           # 基于 manifest 哈希直算 compatibilityKey 与 SeedPool 引用计数防删除竞态的暖种子缓存
     │       │   ├── LeanExecutor.kt             # 注入选中版本 bin PATH 与只读 packages 软链、执行 Lean/Lake 编译、解析公理审计输出
     │       │   ├── CgroupGuard.kt              # Linux systemd-run --user + cgroup v2 / bubblewrap 隔离与 OOM 检测
-    │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘指标供心跳上报与硬件槽位推算
+    │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘/网络指标（Linux 读 `/proc/meminfo` `MemAvailable` 并兼容容器 cgroup v2/v1 扣减 `inactive_file`、读 `/proc/net/dev` 计算入站/出站字节速率与增量；macOS 通过 `netstat -ibn` 采集网络；其余回退 `OperatingSystemMXBean`）供心跳上报与硬件槽位推算
     │       │
     │       ├── workspace/
     │       │   └── WorkspaceZipBuilder.kt      # 打包 agent-workspace 模板并动态替换 .voirilean/credentials.json
@@ -1214,17 +1214,21 @@ stateDiagram-v2
 ##### B. 定时心跳与遥测上报
 
 **`worker.heartbeat`（Worker -> Central，默认每 15 秒）**：
-仅采集真实 CPU、内存与磁盘指标（移除恒零网络流量字段）；中央收到心跳后仅更新内存遥测与活跃时间，**仅当 `readyEnvs`/`preparingEnvs`/`failedEnvs`/`envVersions` 与内存快照发生实质变化时才写 PostgreSQL**，消除周期性 DB 写风暴：
+采集真实 CPU、内存（Linux 基于 `/proc/meminfo` `MemAvailable` / 容器 cgroup 工作集，不把可回收页缓存算作已用）、磁盘与网络流量（Linux 读 `/proc/net/dev`、macOS 读 `netstat -ibn`，剔除回环与虚拟桥接网卡后计算入站/出站字节速率与本周期增量，暂不支持平台回传 `null`）；中央收到心跳后仅更新内存遥测与活跃时间，**仅当 `readyEnvs`/`preparingEnvs`/`failedEnvs`/`envVersions` 与内存快照发生实质变化时才写 PostgreSQL**，消除周期性 DB 写风暴：
 ```json
 {
   "type": "worker.heartbeat",
   "metrics": {
     "cpuPercent": 42.5,
-    "memoryUsedBytes": 12884901888,
-    "memoryTotalBytes": 34359738368,
+    "memoryUsedBytes": 4037269258,
+    "memoryTotalBytes": 15891378176,
     "diskUsedBytes": 214748364800,
     "diskFreeBytes": 322122547200,
-    "diskTotalBytes": 536870912000
+    "diskTotalBytes": 536870912000,
+    "netRxBytesPerSec": 18432.5,
+    "netTxBytesPerSec": 6144.0,
+    "netRxDeltaBytes": 276488,
+    "netTxDeltaBytes": 92160
   },
   "busySlots": [0],
   "runningJobIds": ["d1000000-0000-4000-8000-000000000001"],
@@ -1392,7 +1396,7 @@ stateDiagram-v2
   - `InspectorPanel.tsx` 内置按 `resetKey` 自动复位的 `ViewBoundary` 与共享 `DeclarationList`，展示 `targetPath` 锁定目标、语义化 `src/Impl/` 交付文件、KaTeX 渲染的 `notes/<Code>.tex`、`invalidStatementStreak`、历史 `feedbacks`（含 `reason` 分类）及面向 `ADMIN` 与非管理员 `canApproveTerminal` 用户的终极卡 TCB Target/Specs 预览与行内「审批通过 / 驳回并退回 GENESIS」操作（切卡自动重置表单态）。
 - **算力节点、服务器与统一队列/性能观测（`WorkerManager.tsx`, `OperationsPanel.tsx`, `DashboardPages.tsx`, `QueueMetrics.tsx`, `PerformanceDetails.tsx`）**：
   - `OperationsPanel.tsx` 通过 `useSseResource` 订阅 `jobs_changed`/`project_changed`/`workers_changed`，单请求直连 `GET /api/operations` 展示告警、按严格 FIFO 排序的排队队列与「领取中的任务」；右上角提供项目筛选 **`VlSelect`**，且**仅在「领取中的任务」卡片上展示管理员 `强制 Giveup` 按钮**；
-  - `DashboardPages.tsx`（服务器监控页）通过 `useSseResource` 刷新并使用服务端 `shown.now` 计算过期判定，对齐真实 `WorkerNodeId` UUID（识别 `isBuiltinCentral`）、展示 CPU/内存/磁盘历史曲线与 `DISPATCHING`/`RUNNING` 作业及 `idleClaims`；
+  - `DashboardPages.tsx`（服务器监控页）通过 `useSseResource` 刷新并使用服务端 `shown.now` 计算过期判定，对齐真实 `WorkerNodeId` UUID（识别 `isBuiltinCentral`）、展示 CPU/内存/磁盘/网络流量（入站/出站双折线与所选周期累计字节 `networkTotals`）4 项指标卡与 2×2 历史趋势图、以及 `DISPATCHING`/`RUNNING` 作业与 `idleClaims`；
   - `QueueMetrics.tsx` 与 `PerformanceDetails.tsx` 共用单个合并接口 `GET /api/queue-metrics` 展示队列分位、实测 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、慢作业榜与节点吞吐；
   - `WorkerManager.tsx` 将系统内置 **`中央服务器 (central)`** 纳入统一管理（以 `focusedSlotWorkerId` 防止 SSE 刷新覆盖正在输入的槽位数值），提供可选目标项目 **`VlSelect`** 检查 `runtimeMatched`，按 Lean 工具链版本对 `readyEnvs` 聚合去重展示并支持手动 `POST /api/workers/{id}/provision`。
 - **协作者榜单（`Leaderboard.tsx`）**：通过 `useSseResource` 实时联动并请求 `GET /api/leaderboard` 汇总 `COMPLETED` 卡片统计（默认 **`全部项目`**），点击协作者行后通过 `GET /api/leaderboard/{userId}/tasks` 懒加载并分页展示已完成卡片清单（复用共享 `Modal.tsx`，支持 SPA 跳转对应项目任务卡）。

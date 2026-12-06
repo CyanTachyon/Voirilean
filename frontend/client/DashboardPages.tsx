@@ -15,6 +15,7 @@ const ranges = {
 } as const;
 type Range = keyof typeof ranges;
 type Field = "cpu" | "memory" | "disk";
+type SeriesKey = Field | "rx" | "tx";
 const fields: readonly (readonly [Field, string])[] = [
   ["cpu", "CPU 使用率"],
   ["memory", "内存使用率"],
@@ -23,12 +24,29 @@ const fields: readonly (readonly [Field, string])[] = [
 const valid = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const fmtNum = (v: unknown, digits = 1) => valid(v) ? v.toLocaleString("zh-CN", { maximumFractionDigits: digits }) : "—";
 const fmtPct = (v: unknown) => !valid(v) ? "—" : fmtNum(v, 2) + "%";
-const fieldColor: Record<Field, string> = { cpu: "#82d3b2", memory: "#88b9ef", disk: "#ffc478" };
+const fmtRate = (v: unknown) => valid(v) ? `${formatBytes(v, true)}/s` : "—";
+const fieldColor: Record<SeriesKey, string> = {
+  cpu: "#82d3b2",
+  memory: "#88b9ef",
+  disk: "#ffc478",
+  rx: "#78b4ff",
+  tx: "#4ad295",
+};
 const seriesNames: Record<Field, string> = { cpu: "CPU", memory: "内存", disk: "磁盘" };
 
-function geometry(points: MonitorPoint[], key: Field, start: number, end: number, bucket: number, w: number, h: number) {
+function geometry(
+  points: MonitorPoint[],
+  key: SeriesKey,
+  start: number,
+  end: number,
+  bucket: number,
+  w: number,
+  h: number,
+  ymax = 100,
+) {
+  const safeMax = ymax > 0 ? ymax : 1;
   const x = (t: number) => (t - start) / (end - start) * w;
-  const y = (v: number) => h * (1 - Math.max(0, Math.min(100, v)) / 100);
+  const y = (v: number) => h * (1 - Math.max(0, Math.min(safeMax, v)) / safeMax);
   let path = "";
   let previous: number | null = null;
   const isolated: { t: number; v: number }[] = [];
@@ -115,6 +133,116 @@ function Trend({ points, field, view, mini = false }: { points: MonitorPoint[]; 
           ? <>{clockTime(chosen.t)} · {seriesNames[field]} {fmtPct(chosen[field])}</>
           : <span style={{ color: fieldColor[field] }}>{seriesNames[field]}</span>}
         {!points.some(p => valid(p[field])) && " · 等待采样"}
+      </div>
+    </div>
+  );
+}
+
+function NetworkTrend({ points, view, mini = false }: { points: MonitorPoint[]; view: MonitorSnapshot; mini?: boolean }) {
+  const [cursor, setCursor] = useState<number | null>(null);
+  const end = view.now;
+  const start = end - ranges[view.range][1];
+  const w = mini ? 220 : 390;
+  const h = mini ? 28 : 105;
+  const ymax = useMemo(() => {
+    let peak = 0;
+    for (const p of points) {
+      if (p.t < start || p.t > end) continue;
+      if (valid(p.rx) && p.rx > peak) peak = p.rx;
+      if (valid(p.tx) && p.tx > peak) peak = p.tx;
+    }
+    return Math.max(1024, peak * 1.12);
+  }, [points, start, end]);
+  const rxSeries = useMemo(() => geometry(points, "rx", start, end, view.bucket, w, h, ymax), [points, start, end, view.bucket, w, h, ymax]);
+  const txSeries = useMemo(() => geometry(points, "tx", start, end, view.bucket, w, h, ymax), [points, start, end, view.bucket, w, h, ymax]);
+  if (mini) {
+    return (
+      <svg className="host-spark" viewBox="0 0 220 28" preserveAspectRatio="none" aria-hidden="true">
+        {rxSeries}
+        {txSeries}
+      </svg>
+    );
+  }
+  const item = cursor != null && points.length ? points.reduce((a, b) => Math.abs(a.t - cursor) < Math.abs(b.t - cursor) ? a : b) : undefined;
+  const chosen = item && cursor != null && Math.abs(item.t - cursor) <= view.bucket * 1.6 ? item : undefined;
+  const timeLabel = (t: number) => new Date(t * 1000).toLocaleString("zh-CN", { ...(ranges[view.range][1] >= 86400 ? { day: "2-digit" as const } : {}), hour: "2-digit", minute: "2-digit", hour12: false });
+  const ticks = [0, 0.5, 1];
+  const hasAny = points.some(p => valid(p.rx) || valid(p.tx));
+  return (
+    <div className="host-trend">
+      <svg
+        className="plot-focus"
+        viewBox="0 0 461 145"
+        tabIndex={0}
+        role="img"
+        aria-label="网络流量历史折线图，可用左右键查看采样"
+        onPointerMove={e => {
+          const m = e.currentTarget.getScreenCTM();
+          if (!m) return;
+          const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+          setCursor(pos.x >= 62 && pos.x <= 452 ? start + (pos.x - 62) / w * (end - start) : null);
+        }}
+        onPointerLeave={() => setCursor(null)}
+        onBlur={() => setCursor(null)}
+        onFocus={() => setCursor(points.at(-1)?.t ?? null)}
+        onKeyDown={e => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            setCursor(Math.max(start, Math.min(end, (chosen?.t ?? cursor ?? end) + (e.key === "ArrowLeft" ? -1 : 1) * view.bucket)));
+          }
+        }}
+      >
+        <g transform="translate(62 10)">
+          {ticks.map(f => (
+            <g key={f}>
+              <line x1={0} x2={w} y1={h * f} y2={h * f} />
+              <text x={-7} y={h * f + 4} textAnchor="end">{fmtRate(ymax * (1 - f))}</text>
+            </g>
+          ))}
+          {rxSeries}
+          {txSeries}
+          {ticks.map(f => <text key={f} x={w * f} y={h + 20} textAnchor={f === 0 ? "start" : f === 1 ? "end" : "middle"}>{timeLabel(start + (end - start) * f)}</text>)}
+          {chosen && <line className="crosshair" x1={(chosen.t - start) / (end - start) * w} x2={(chosen.t - start) / (end - start) * w} y1={0} y2={h} />}
+        </g>
+      </svg>
+      <div className="trend-readout">
+        {chosen ? (
+          <>
+            {clockTime(chosen.t)} ·{" "}
+            <span style={{ color: fieldColor.rx }}>↓ 入站 {fmtRate(chosen.rx)}</span> ·{" "}
+            <span style={{ color: fieldColor.tx }}>↑ 出站 {fmtRate(chosen.tx)}</span>
+          </>
+        ) : (
+          <span className="trend-legend">
+            <span style={{ color: fieldColor.rx }}>↓ 入站</span>
+            <span style={{ color: fieldColor.tx }}>↑ 出站</span>
+          </span>
+        )}
+        {!hasAny && " · 等待流量采样"}
+      </div>
+    </div>
+  );
+}
+
+function NetworkTotalsStrip({ node, range }: { node: MonitorNode; range: Range }) {
+  const totals = node.networkTotals;
+  const available = Boolean(totals && valid(totals.totalBytes));
+  const partial = Boolean(totals && totals.coveredSeconds < totals.periodSeconds * 0.85);
+  const coveredText = totals
+    ? totals.coveredSeconds >= 3600
+      ? `${(totals.coveredSeconds / 3600).toFixed(1)} 小时`
+      : `${Math.max(1, Math.floor(totals.coveredSeconds / 60))} 分钟`
+    : "";
+  return (
+    <div className="network-totals">
+      <div className="network-totals-head">
+        <span>所选 {ranges[range][0]} 累计</span>
+        <small>{!available ? "等待流量采样" : partial ? `已覆盖 ${coveredText} · 采样累计` : "采样累计"}</small>
+      </div>
+      <div className="network-totals-grid">
+        <span><small>合计</small><strong>{available ? formatBytes(totals!.totalBytes, true) : "—"}</strong></span>
+        <span><small>↓ 入站</small><strong>{available ? formatBytes(totals!.rxBytes, true) : "—"}</strong></span>
+        <span><small>↑ 出站</small><strong>{available ? formatBytes(totals!.txBytes, true) : "—"}</strong></span>
       </div>
     </div>
   );
@@ -293,6 +421,10 @@ export function ServerMonitor({
                         <strong>{fmtPct(aged ? null : v[k])}</strong>
                       </span>
                     ))}
+                    <span title={aged ? undefined : `入站 ${fmtRate(v.rx)} / 出站 ${fmtRate(v.tx)}`}>
+                      <small>网络 ↑↓</small>
+                      <strong>{fmtRate(!aged && valid(v.rx) && valid(v.tx) ? v.rx + v.tx : null)}</strong>
+                    </span>
                   </span>
                   <small>
                     在途作业 {n.activeJobs.length} 个 · 槽位 {n.busySlots}/{n.configuredSlots}
@@ -316,6 +448,22 @@ export function ServerMonitor({
                     <Trend mini field={k} points={node.history || []} view={shown} />
                   </article>
                 ))}
+                <article className="telemetry-block host-kpi">
+                  <small>网络流量</small>
+                  <strong>
+                    {fmtRate(
+                      !stale(node) && valid(node.current?.rx) && valid(node.current?.tx)
+                        ? (node.current.rx as number) + (node.current.tx as number)
+                        : null,
+                    )}
+                  </strong>
+                  <small>
+                    {stale(node)
+                      ? "最后在线 " + clockTime(node.lastSeenAt)
+                      : `↓ ${fmtRate(node.current?.rx)} · ↑ ${fmtRate(node.current?.tx)}`}
+                  </small>
+                  <NetworkTrend mini points={node.history || []} view={shown} />
+                </article>
               </div>
               <h2>资源趋势</h2>
               <div className="host-charts">
@@ -325,6 +473,11 @@ export function ServerMonitor({
                     <Trend field={k} points={node.history || []} view={shown} />
                   </article>
                 ))}
+                <article className="telemetry-block host-chart">
+                  <header><h3>网络流量</h3><small>{shown.bucket} 秒均值</small></header>
+                  <NetworkTotalsStrip node={node} range={range} />
+                  <NetworkTrend points={node.history || []} view={shown} />
+                </article>
               </div>
 
               <div className="host-policy">
