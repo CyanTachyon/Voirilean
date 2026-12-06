@@ -71,9 +71,9 @@ class WorkerRegistry {
     }
 
     private val byId = ConcurrentHashMap<WorkerNodeId, LiveWorker>()
-    private val cancelListeners = CopyOnWriteArrayList<(String) -> Unit>()
+    private val cancelListeners = CopyOnWriteArrayList<(WorkerNodeId, String) -> Unit>()
 
-    fun registerCancelListener(listener: (String) -> Unit) {
+    fun registerCancelListener(listener: (WorkerNodeId, String) -> Unit) {
         cancelListeners.add(listener)
     }
 
@@ -322,7 +322,7 @@ class WorkerRegistry {
             live.trackedJobs.computeIfPresent(jobId) { _, existing -> existing.copy(cancelling = true) }
         }
         for (listener in cancelListeners) {
-            runCatching { listener(jobId) }
+            runCatching { listener(nodeId, jobId) }
         }
         val sent = sendFrame(nodeId, WorkerFrame.CentralJobCancel(jobId))
         if (!sent) {

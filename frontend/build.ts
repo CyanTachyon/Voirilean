@@ -11,7 +11,6 @@ rmSync(distDir, { recursive: true, force: true });
 const result = await Bun.build({
   entrypoints: [resolve(root, "index.html")],
   outdir: distDir,
-  publicPath: "/",
   ...browserBuildOptions,
   sourcemap: "external",
   splitting: true,
@@ -55,9 +54,22 @@ for (const output of result.outputs) {
 }
 
 for (const [path, rawHtml] of htmlTexts) {
-  let html = rawHtml;
+  let html = rawHtml
+    .replaceAll('href="./', 'href="/')
+    .replaceAll('src="./', 'src="/');
   for (const [before, after] of styles) html = html.replaceAll(before, after);
   await Bun.write(path, html);
+}
+
+// Guard against Bun emitting broken root-relative chunk imports (e.g. from"/foo.js" instead of "./foo.js")
+const brokenChunkImportRe = /(?:from|import\s*\()\s*["']\/(?!chunks\/)/;
+for (const output of result.outputs) {
+  if (!output.path.endsWith(".js")) continue;
+  const text = await Bun.file(output.path).text();
+  if (brokenChunkImportRe.test(text)) {
+    console.error(`Broken root-relative chunk import detected in ${output.path}`);
+    process.exit(1);
+  }
 }
 
 console.log(`Built ${result.outputs.length + fontCount} local assets -> dist/`);

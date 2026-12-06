@@ -84,31 +84,34 @@ class WorkerWsClient(
                 header("X-Node-Name", workerConfig.nodeName)
             }
         ) {
-            currentSession = this
             val hw = systemSampler.hardwareInfo()
             val env = toolchainManager.runtimeSnapshot()
-
-            sendControlFrame(
-                WorkerFrame.WorkerHello(
-                    protocolVersion = 1,
-                    nodeName = workerConfig.nodeName,
-                    hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost"),
-                    readyEnvs = env.readyEnvs,
-                    preparingEnvs = env.preparingEnvs,
-                    failedEnvs = env.failedEnvs,
-                    envVersions = env.envVersions,
-                    hardware = WorkerFrame.HardwareProfile(
-                        cpuCores = hw.cpuCores,
-                        memoryTotalBytes = hw.memoryTotalBytes,
-                        diskTotalBytes = hw.diskTotalBytes,
-                        diskFreeBytes = hw.diskFreeBytes,
-                        recommendedSlots = hw.recommendedSlots,
-                        hardwareMaxSlots = hw.hardwareMaxSlots,
-                    ),
-                    runningJobs = engine.runningJobBriefs(),
-                    pendingResultJobIds = engine.pendingResultJobIds(),
-                )
+            val hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost")
+            val helloFrame = WorkerFrame.WorkerHello(
+                protocolVersion = 1,
+                nodeName = workerConfig.nodeName,
+                hostname = hostname,
+                readyEnvs = env.readyEnvs,
+                preparingEnvs = env.preparingEnvs,
+                failedEnvs = env.failedEnvs,
+                envVersions = env.envVersions,
+                hardware = WorkerFrame.HardwareProfile(
+                    cpuCores = hw.cpuCores,
+                    memoryTotalBytes = hw.memoryTotalBytes,
+                    diskTotalBytes = hw.diskTotalBytes,
+                    diskFreeBytes = hw.diskFreeBytes,
+                    recommendedSlots = hw.recommendedSlots,
+                    hardwareMaxSlots = hw.hardwareMaxSlots,
+                ),
+                runningJobs = engine.runningJobBriefs(),
+                pendingResultJobIds = engine.pendingResultJobIds(),
             )
+            // Send WorkerHello strictly as the first frame on the socket before exposing currentSession
+            // to concurrent progress/result senders.
+            sendMutex.withLock {
+                send(Frame.Text(wsJson.encodeToString(WorkerFrame.serializer(), helloFrame)))
+                currentSession = this
+            }
             engine.flushPendingResults(transport)
 
             val hbJob = launch {
@@ -141,10 +144,10 @@ class WorkerWsClient(
     }
 
     private suspend fun sendControlFrame(frame: WorkerFrame): Boolean {
-        val sess = currentSession ?: return false
         val json = wsJson.encodeToString(WorkerFrame.serializer(), frame)
         return runCatching {
             sendMutex.withLock {
+                val sess = currentSession ?: return false
                 sess.send(Frame.Text(json))
             }
             true

@@ -42,10 +42,27 @@ class JobDispatcher(
     private var loopJob: Job? = null
 
     init {
-        workerRegistry.registerCancelListener { jobId ->
-            pendingAckByJob.remove(jobId)
-            activeJobBlobs.remove(jobId)
-            lastProgressFlushByJob.remove(jobId)
+        workerRegistry.registerCancelListener { nodeId, jobId ->
+            var removed = false
+            pendingAckByJob.computeIfPresent(jobId) { _, pending ->
+                if (pending.nodeId == nodeId) {
+                    removed = true
+                    null
+                } else {
+                    pending
+                }
+            }
+            activeJobBlobs.computeIfPresent(jobId) { _, entry ->
+                if (entry.first == nodeId) {
+                    removed = true
+                    null
+                } else {
+                    entry
+                }
+            }
+            if (removed) {
+                lastProgressFlushByJob.remove(jobId)
+            }
         }
     }
 
@@ -433,14 +450,16 @@ class JobDispatcher(
             is WorkerFrame.WorkerJobResult -> {
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
                 val job = jobs.findSummaryById(jobId, includeLog = false)
-                if (pendingAckByJob[frame.jobId]?.nodeId == node.id) pendingAckByJob.remove(frame.jobId)
-                if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
-                workerRegistry.markJobFinished(node.id, frame.jobId)
-                if (job == null || job.state.isTerminal() || job.workerNodeId != node.id) {
-                    logger.warning("Rejected unauthorized/stale job result for ${frame.jobId} from ${node.nodeName}")
+                if (job == null || job.state.isTerminal() || job.workerNodeId != node.id || job.attempt != frame.attempt) {
+                    logger.warning(
+                        "Rejected unauthorized/stale job result for ${frame.jobId} (attempt=${frame.attempt}, expected=${job?.attempt}) from ${node.nodeName}"
+                    )
                     wake()
                     return
                 }
+                pendingAckByJob.computeIfPresent(frame.jobId) { _, pending -> if (pending.nodeId == node.id) null else pending }
+                activeJobBlobs.computeIfPresent(frame.jobId) { _, entry -> if (entry.first == node.id) null else entry }
+                workerRegistry.markJobFinished(node.id, frame.jobId)
                 lastProgressFlushByJob.remove(frame.jobId)
                 jobService.handleWorkerResult(job, node, frame)
                 wake()

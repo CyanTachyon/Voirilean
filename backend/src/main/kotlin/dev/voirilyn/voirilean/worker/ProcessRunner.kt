@@ -63,17 +63,21 @@ object ProcessRunner {
         try {
             coroutineScope {
                 val readerJob = launch(Dispatchers.IO) {
-                    proc.inputStream.bufferedReader().use { br ->
-                        while (true) {
-                            val line = br.readLine() ?: break
-                            if (tailLimitChars > 0) {
-                                tail.append(line).append('\n')
-                                if (tail.length > tailLimitChars + 1024) {
-                                    tail.delete(0, tail.length - tailLimitChars)
+                    try {
+                        proc.inputStream.bufferedReader().use { br ->
+                            while (true) {
+                                val line = br.readLine() ?: break
+                                if (tailLimitChars > 0) {
+                                    tail.append(line).append('\n')
+                                    if (tail.length > tailLimitChars + 1024) {
+                                        tail.delete(0, tail.length - tailLimitChars)
+                                    }
                                 }
+                                onLine?.invoke(line)
                             }
-                            onLine?.invoke(line)
                         }
+                    } catch (_: java.io.IOException) {
+                        // Pipe closed due to cancellation, timeout, or forced process termination.
                     }
                 }
                 while (!proc.waitFor(250, TimeUnit.MILLISECONDS)) {
@@ -81,6 +85,7 @@ object ProcessRunner {
                         cancelled = true
                         killed = true
                         killProcessTree(proc, systemdUnit)
+                        runCatching { proc.inputStream.close() }
                         readerJob.cancel()
                         break
                     }
@@ -88,6 +93,7 @@ object ProcessRunner {
                         timedOut = true
                         killed = true
                         killProcessTree(proc, systemdUnit)
+                        runCatching { proc.inputStream.close() }
                         readerJob.cancel()
                         break
                     }

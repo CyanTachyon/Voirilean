@@ -139,8 +139,9 @@ class JobService(
                     computeTargetSha = true,
                 )
                 val liveLean = SourceStore.filterLeanBuildFiles(liveFull)
-                val unchanged = liveLean.all { (k, v) -> preLeanFiles[k]?.sha256 == v.sha256 } &&
-                    preLeanFiles.keys.filterNot { it in LeanImportsGenerator.GENERATED_PATHS }.all { it in liveLean }
+                val ignoreGenerated = if (kind == JobKind.CHECK) LeanImportsGenerator.GENERATED_PATHS else emptySet()
+                val unchanged = liveLean.entries.filterNot { it.key in ignoreGenerated }.all { (k, v) -> preLeanFiles[k]?.sha256 == v.sha256 } &&
+                    preLeanFiles.keys.filterNot { it in ignoreGenerated }.all { it in liveLean }
                 if (unchanged) preLeanFiles else {
                     val rebuilt = liveLean.toMutableMap()
                     val tPath = card.targetPath
