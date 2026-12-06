@@ -95,6 +95,7 @@ function NodeDetails({
   sessions,
   projectId,
   user,
+  loading,
   onOpen,
   onSelect,
   onApproved,
@@ -104,6 +105,7 @@ function NodeDetails({
   sessions: SessionSummary[];
   projectId?: string;
   user: UserProfile | null;
+  loading?: boolean;
   onOpen: (doc: DocumentTarget) => void;
   onSelect: (id: string) => void;
   onApproved?: () => void;
@@ -234,8 +236,10 @@ function NodeDetails({
         </section>
       )}
       <section>
-        <h3><Code2 size={15} /> Lean 声明 <span>{declarations.length}</span></h3>
-        {declarations.length === 0 ? (
+        <h3><Code2 size={15} /> Lean 声明 <span>{loading && declarations.length === 0 ? "…" : declarations.length}</span></h3>
+        {loading && declarations.length === 0 ? (
+          <p className="muted small">正在读取完整 Lean 声明索引…</p>
+        ) : declarations.length === 0 ? (
           <p className="muted small">当前没有已集成的声明索引。规划或设计内容不会计作证明。</p>
         ) : (
           <DeclarationList items={declarations} showPath onOpen={onOpen} />
@@ -265,10 +269,11 @@ function NodeDetails({
   );
 }
 
-function ModuleDetails({ module, onOpen, onSelect }: { module: LeanModule; onOpen: (doc: DocumentTarget) => void; onSelect: (id: string) => void }) {
+function ModuleDetails({ module, loading, onOpen, onSelect }: { module: LeanModule; loading?: boolean; onOpen: (doc: DocumentTarget) => void; onSelect: (id: string) => void }) {
+  const declCount = module.declarationCount ?? module.declarations.length;
   return (
     <div className="detail-body">
-      <div className="detail-kicker">LEAN 模块 <span>{module.declarations.length} 声明</span></div>
+      <div className="detail-kicker">LEAN 模块 <span>{declCount} 声明</span></div>
       <h2 className="module-heading">{module.id}</h2>
       <FileLink path={module.path} label="打开完整 Lean 源码" onOpen={onOpen} />
       <section>
@@ -279,11 +284,15 @@ function ModuleDetails({ module, onOpen, onSelect }: { module: LeanModule; onOpe
       </section>
       <section>
         <h3>声明</h3>
-        <DeclarationList
-          items={module.declarations.map(d => ({ ...d, path: module.path }))}
-          showPath={false}
-          onOpen={onOpen}
-        />
+        {loading && module.declarations.length === 0 ? (
+          <p className="muted small">正在读取完整 Lean 声明索引…</p>
+        ) : (
+          <DeclarationList
+            items={module.declarations.map(d => ({ ...d, path: module.path }))}
+            showPath={false}
+            onOpen={onOpen}
+          />
+        )}
       </section>
     </div>
   );
@@ -351,6 +360,7 @@ export function InspectorPanel({
           sessions={sessions}
           projectId={projectId}
           user={user}
+          loading={details.loading}
           onOpen={onOpenDoc}
           onSelect={onSelectNode}
           onApproved={onApproved}
@@ -358,6 +368,7 @@ export function InspectorPanel({
       ) : module ? (
         <ModuleDetails
           module={details.modules.find(item => item.id === module.id) || module}
+          loading={details.loading}
           onOpen={onOpenDoc}
           onSelect={onSelectNode}
         />

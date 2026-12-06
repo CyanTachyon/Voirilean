@@ -123,7 +123,7 @@ class ProjectDocsService(
         val resolved = resolveMainlineBlob(projectId, rawPath)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
         val norm = resolved.path
-        val binaryHint = "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
+        val binaryHint = "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 bash scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
         if (resolved.size > fileConfig.maxReadBytes) {
             val ext = norm.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }.lowercase()
             if (ext in BINARY_EXTENSIONS) finishCall(HttpStatus.BadRequest.subStatus(binaryHint))

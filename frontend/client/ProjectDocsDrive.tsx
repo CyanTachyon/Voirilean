@@ -473,7 +473,7 @@ export function ProjectDocsDrive({
             {inDocs ? (
               <>
                 <UploadCloud size={15} />
-                <span>拖拽任意文件（`.md` / `.tex` / `.pdf` / 图片，上限 32 MiB）到此上传至 {dirPrefix || "docs/"}</span>
+                <span>拖拽任意文件（<code>.md</code> / <code>.tex</code> / <code>.pdf</code> / 图片，上限 32 MiB）到此上传至 {dirPrefix || "docs/"}</span>
               </>
             ) : (
               <>

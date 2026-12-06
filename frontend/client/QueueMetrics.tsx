@@ -130,7 +130,7 @@ export function QueueMetrics({
       />
       <details className="method" open>
         <summary>统计口径</summary>
-        <p>所有窗口均值与 P90 均由 PostgreSQL `PERCENTILE_CONT(0.9)` 直接在数据库全量聚合计算，不受内存条数截断影响。等待从入队算到实际开始，处理从实际开始算到结束。</p>
+        <p>所有窗口均值与 P90 均由 PostgreSQL <code>PERCENTILE_CONT(0.9)</code> 直接在数据库全量聚合计算，不受内存条数截断影响。等待从入队算到实际开始，处理从实际开始算到结束。</p>
       </details>
     </section>
   );

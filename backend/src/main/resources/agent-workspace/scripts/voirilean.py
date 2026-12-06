@@ -155,16 +155,17 @@ def bounded_timeout(requested, default_val, max_val):
     return t
 
 
-def stream_job_log(sid, job_id, interval, max_timeout, *, output_stream=None):
+def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limit=65536, output_stream=None):
     if interval <= 0:
         raise RuntimeError("--interval must be > 0")
     out = output_stream or sys.stdout
     log_path = session_path(sid, f"/job/{urllib.parse.quote(str(job_id), safe='')}/log")
-    offset, queued_since, warned_queued, net_errors = 0, None, False, 0
+    offset, queued_since, warned_queued, net_errors = max(0, int(initial_offset)), None, False, 0
+    chunk_limit = max(1, int(limit))
     deadline = time.monotonic() + max_timeout
     while True:
         try:
-            resp = api_request("GET", log_path, query={"offset": offset, "limit": 65536})
+            resp = api_request("GET", log_path, query={"offset": offset, "limit": chunk_limit})
             net_errors = 0
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             net_errors += 1
@@ -390,7 +391,14 @@ def cmd_log(args):
     sid = resolve_session_id(args.session)
     if args.follow:
         try:
-            stream_job_log(sid, args.job, args.interval, bounded_timeout(args.timeout, 600, 3600))
+            stream_job_log(
+                sid,
+                args.job,
+                args.interval,
+                bounded_timeout(args.timeout, 600, 3600),
+                initial_offset=args.offset,
+                limit=args.limit,
+            )
         finally:
             try:
                 st = api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}

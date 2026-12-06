@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, sseEventsUrl } from "./api";
+import { ApiError, apiFetch, sseEventsUrl } from "./api";
 
 type SseConnectionState = "connecting" | "live" | "offline";
 
@@ -191,6 +191,10 @@ export function useSseResource<T>({
       }
     } catch (err) {
       if (!signal.aborted && reqSeqRef.current === seq) {
+        if (err instanceof ApiError && err.status === 401) {
+          setData(undefined);
+          setDataUrl("");
+        }
         setError(err instanceof Error && err.message ? err.message : errorMessage);
       }
     } finally {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink, FileCode } from "lucide-react";
 import { apiFetch, approveTerminalCard } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
+import { CARD_STATUS_NAMES } from "../domain";
 import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from "../schema";
 
 export function ApprovalReviewPanel({
@@ -158,7 +159,7 @@ export function ApprovalReviewPanel({
                     <span>前置 SPEC 定义卡：</span>
                     {ctx.specCards.map(sc => (
                       <span className="vl-badge" key={sc.code}>
-                        {sc.code} ({sc.status}) · {sc.ownedPaths.filter(p => p.startsWith("src/Specs/")).join(", ")}
+                        {sc.code} ({CARD_STATUS_NAMES[sc.status.toLowerCase()] || sc.status}) · {sc.ownedPaths.filter(p => p.startsWith("src/Specs/")).join(", ")}
                       </span>
                     ))}
                   </div>

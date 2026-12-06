@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Download, LogIn, LogOut, Network, RefreshCw, ShieldCheck, User as UserIcon } from "lucide-react";
-import { apiFetch, getToken, setToken } from "./api";
+import { ApiError, apiFetch, getToken, setToken } from "./api";
 import { AuthModal } from "./AuthModal";
 import { formatTime } from "./format";
 import { InspectorPanel, ViewBoundary, type DocumentTarget } from "./InspectorPanel";
@@ -38,8 +38,11 @@ export default function App() {
       if (list.length) {
         setSelectedProjectId(prev => (prev && list.some(p => p.id === prev) ? prev : list[0].id));
       }
-    } catch {
-      // ignore if central is unreachable or private
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setProjects([]);
+        setSelectedProjectId("");
+      }
     } finally {
       setProjectsLoaded(true);
     }
@@ -82,7 +85,12 @@ export default function App() {
   useEffect(() => {
     const onAuthExpired = () => {
       setUser(null);
+      setProjects([]);
+      setSelectedProjectId("");
+      setSelection(undefined);
+      setDocument(undefined);
       setAuthVersion(v => v + 1);
+      void loadProjects();
       setPage(prev => {
         if (prev === "admin" || prev === "workers") {
           history.replaceState(null, "", pageURL("project"));
@@ -93,7 +101,7 @@ export default function App() {
     };
     window.addEventListener("voirilean:auth-expired", onAuthExpired);
     return () => window.removeEventListener("voirilean:auth-expired", onAuthExpired);
-  }, []);
+  }, [loadProjects]);
 
   // Wait for projectsLoaded on cold start when no ?projectId= is in URL to avoid double snapshot fetch.
   const needsProject = page === "project" && (projectsLoaded || Boolean(selectedProjectId));
@@ -163,7 +171,12 @@ export default function App() {
   const handleLogout = () => {
     setToken(null);
     setUser(null);
+    setProjects([]);
+    setSelectedProjectId("");
+    setSelection(undefined);
+    setDocument(undefined);
     setAuthVersion(v => v + 1);
+    void loadProjects();
     if (page === "admin" || page === "workers") {
       navigate("project");
     }

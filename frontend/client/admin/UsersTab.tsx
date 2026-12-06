@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api";
 import { PaginationBar, VlCheckbox } from "../FormControls";
 import type { AdminUserView, Slice } from "../schema";
@@ -15,6 +15,8 @@ export function UsersTab({
   const [begin, setBegin] = useState(0);
   const [slice, setSlice] = useState<Slice<AdminUserView> | null>(null);
   const [loading, setLoading] = useState(false);
+  const [busyUserId, setBusyUserId] = useState<number | null>(null);
+  const reloadControllerRef = useRef<AbortController | null>(null);
 
   const loadUsers = useCallback(async (offset: number, signal?: AbortSignal) => {
     setLoading(true);
@@ -35,21 +37,33 @@ export function UsersTab({
   }, [onError, onTotalChange]);
 
   useEffect(() => {
+    reloadControllerRef.current?.abort();
     const controller = new AbortController();
+    reloadControllerRef.current = controller;
     void loadUsers(begin, controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (reloadControllerRef.current === controller) reloadControllerRef.current = null;
+    };
   }, [begin, loadUsers]);
 
   const patchUser = async (u: AdminUserView, patch: Record<string, unknown>) => {
+    if (busyUserId === u.id) return;
+    setBusyUserId(u.id);
     onError("");
     try {
       await apiFetch(`/api/admin/users/${u.id}`, {
         method: "PATCH",
         body: JSON.stringify(patch),
       });
-      await loadUsers(begin);
+      reloadControllerRef.current?.abort();
+      const controller = new AbortController();
+      reloadControllerRef.current = controller;
+      await loadUsers(begin, controller.signal);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyUserId(cur => (cur === u.id ? null : cur));
     }
   };
 
@@ -70,27 +84,30 @@ export function UsersTab({
             </tr>
           </thead>
           <tbody>
-            {(slice?.list || []).map(u => (
-              <tr key={u.id}>
-                <td><strong>{u.username}</strong><br /><small className="muted">{u.displayName} · {u.disabled ? "已禁用" : "正常"}</small></td>
-                <td>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center" }}>
-                    <span className="vl-badge">{u.permission}</span>
-                    <VlCheckbox checked={u.canCreateCard} onChange={v => void patchUser(u, { canCreateCard: v })} label="允许建卡 (canCreateCard)" />
-                    <VlCheckbox checked={u.canSplitCard} onChange={v => void patchUser(u, { canSplitCard: v })} label="允许拆卡 (canSplitCard)" />
-                    <VlCheckbox checked={u.canApproveTerminal} onChange={v => void patchUser(u, { canApproveTerminal: v })} label="允许审批 TERMINAL" />
-                  </div>
-                </td>
-                <td>
-                  <button type="button" onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
-                    {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
-                  </button>
-                  <button type="button" onClick={() => void patchUser(u, { disabled: !u.disabled })}>
-                    {u.disabled ? "启用" : "禁用"}
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {(slice?.list || []).map(u => {
+              const rowBusy = busyUserId === u.id;
+              return (
+                <tr key={u.id}>
+                  <td><strong>{u.username}</strong><br /><small className="muted">{u.displayName} · {u.disabled ? "已禁用" : "正常"}</small></td>
+                  <td>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center" }}>
+                      <span className="vl-badge">{u.permission}</span>
+                      <VlCheckbox checked={u.canCreateCard} disabled={rowBusy} onChange={v => void patchUser(u, { canCreateCard: v })} label="允许建卡 (canCreateCard)" />
+                      <VlCheckbox checked={u.canSplitCard} disabled={rowBusy} onChange={v => void patchUser(u, { canSplitCard: v })} label="允许拆卡 (canSplitCard)" />
+                      <VlCheckbox checked={u.canApproveTerminal} disabled={rowBusy} onChange={v => void patchUser(u, { canApproveTerminal: v })} label="允许审批 TERMINAL" />
+                    </div>
+                  </td>
+                  <td>
+                    <button type="button" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
+                      {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
+                    </button>
+                    <button type="button" disabled={rowBusy} onClick={() => void patchUser(u, { disabled: !u.disabled })}>
+                      {u.disabled ? "启用" : "禁用"}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
             {(!slice || slice.list.length === 0) && (
               <tr><td colSpan={3} className="muted">{loading ? "正在加载用户列表…" : "暂无用户。"}</td></tr>
             )}

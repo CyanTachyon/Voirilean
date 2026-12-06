@@ -55,9 +55,7 @@ fun Route.staticRoutes() {
         }
         val isImmutableHashed = !isSpaFallback && (
             cleanRel.startsWith("chunks/") ||
-                cleanRel.startsWith("assets/") ||
-                cleanRel.startsWith("fonts/") ||
-                (cleanRel.startsWith("style-") && cleanRel.endsWith(".css"))
+                cleanRel.startsWith("assets/")
             )
         call.response.header(
             HttpHeaders.CacheControl,

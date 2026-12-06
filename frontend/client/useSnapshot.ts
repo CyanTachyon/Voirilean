@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, apiFetchWithHeaders } from "./api";
+import { ApiError, apiFetch, apiFetchWithHeaders } from "./api";
 import type { LeanModule, ProgressNode, Snapshot } from "./schema";
 import { useSseEvents } from "./useSseEvents";
 
@@ -38,6 +38,10 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0)
       setError("");
     } catch (cause) {
       if (signal.aborted) return;
+      if (cause instanceof ApiError && cause.status === 401) {
+        etag.current = undefined;
+        setSnapshot(null);
+      }
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }, [projectId]);
