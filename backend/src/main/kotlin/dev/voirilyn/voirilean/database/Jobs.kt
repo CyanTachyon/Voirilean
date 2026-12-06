@@ -430,7 +430,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         if (validWindows.isEmpty()) return@transactionQuery emptyMap()
         val maxHours = validWindows.max()
         val maxCutoff = now - maxHours.hours
-        val winValuesSql = validWindows.joinToString(", ") { "(?, ?)" }
+        val winValuesSql = validWindows.joinToString(", ") { "(CAST(? AS INT), CAST(? AS TIMESTAMP))" }
         val sql = """
             WITH base AS (
               SELECT
@@ -508,7 +508,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         if (validWindows.isEmpty()) return@transactionQuery emptyMap()
         val maxHours = validWindows.max()
         val maxCutoff = now - maxHours.hours
-        val winValuesSql = validWindows.joinToString(", ") { "(?, ?)" }
+        val winValuesSql = validWindows.joinToString(", ") { "(CAST(? AS INT), CAST(? AS TIMESTAMP))" }
         val sql = """
             WITH base AS (
               SELECT
