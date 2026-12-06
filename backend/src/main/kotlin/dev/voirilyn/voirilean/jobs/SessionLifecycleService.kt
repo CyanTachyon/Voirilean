@@ -294,7 +294,6 @@ class SessionLifecycleService(
                     }
                 }
                 cardFeedbacks.create(
-                    projectId = project.id,
                     cardId = card.id,
                     byUserId = actor.id,
                     kind = fbKind,

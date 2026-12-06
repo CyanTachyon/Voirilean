@@ -173,10 +173,30 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                 if (!subDir.isDirectory) continue
                 subDir.walkTopDown().filter { it.isFile }.forEach { f ->
                     val rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
-                    if (rel.substringBefore('.') !in expectedBases) f.delete()
+                    if (stripArtifactExtensions(rel) !in expectedBases) f.delete()
                 }
             }
         }
+    }
+
+    private fun stripArtifactExtensions(rel: String): String {
+        var cur = rel
+        var changed = true
+        while (changed) {
+            changed = false
+            for (ext in ARTIFACT_SUFFIXES) {
+                if (cur.endsWith(ext) && cur.length > ext.length) {
+                    cur = cur.removeSuffix(ext)
+                    changed = true
+                    break
+                }
+            }
+        }
+        return if (cur == rel) rel.substringBeforeLast('.') else cur
+    }
+
+    companion object {
+        private val ARTIFACT_SUFFIXES = listOf(".hash", ".trace", ".o", ".c", ".ir", ".olean", ".ilean", ".arts", ".private", ".server")
     }
 
     fun restoreSeed(workDir: File, verifiedOnly: Boolean, compatKey: String, inputs: Map<String, String>): Boolean {

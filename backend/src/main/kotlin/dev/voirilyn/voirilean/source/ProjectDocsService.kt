@@ -23,17 +23,6 @@ class ProjectDocsService(
     private val cards: Cards,
     private val snapshotService: PanelSnapshotService,
 ) {
-    fun isLikelyBinary(path: String, bytes: ByteArray): Boolean {
-        val dot = path.lastIndexOf('.')
-        val ext = if (dot >= 0) path.substring(dot).lowercase() else ""
-        if (ext in BINARY_EXTENSIONS) return true
-        val sampleLen = minOf(bytes.size, 4096)
-        for (i in 0 until sampleLen) {
-            if (bytes[i].toInt() == 0) return true
-        }
-        return false
-    }
-
     fun normalizeDocsPath(raw: String): String {
         val cleaned = raw.trim().trimStart('/')
         if (cleaned.isEmpty() || cleaned == "docs") {
@@ -449,5 +438,16 @@ class ProjectDocsService(
             ".zip", ".tar", ".gz", ".zst", ".7z", ".xz", ".bin", ".exe", ".so",
             ".dylib", ".olean", ".docx", ".pptx", ".xlsx",
         )
+
+        fun isLikelyBinary(path: String, bytes: ByteArray): Boolean {
+            val dot = path.lastIndexOf('.')
+            val ext = if (dot >= 0) path.substring(dot).lowercase() else ""
+            if (ext in BINARY_EXTENSIONS) return true
+            val sampleLen = minOf(bytes.size, 4096)
+            for (i in 0 until sampleLen) {
+                if (bytes[i].toInt() == 0) return true
+            }
+            return false
+        }
     }
 }

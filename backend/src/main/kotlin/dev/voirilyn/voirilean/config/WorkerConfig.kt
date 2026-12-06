@@ -21,8 +21,6 @@ data class WorkerConfig(
     val reconnectInitialMs: Long = 1000,
     @YamlComment("断线重连最大退避（毫秒）")
     val reconnectMaxMs: Long = 30000,
-    @YamlComment("心跳发送周期（秒）")
-    val heartbeatIntervalSeconds: Long = 15,
 )
 
 val workerConfig: WorkerConfig get() = ConfigLoader.worker.worker

@@ -3,6 +3,7 @@
 package dev.voirilyn.voirilean.plugin.authentication
 
 import dev.voirilyn.voirilean.JwtAuth
+import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -58,8 +59,9 @@ fun AuthenticationConfig.agentUuid(name: String, configure: AgentUuidAuthConfig.
 fun Application.installAuthentication() = install(Authentication) {
     bearer("auth-jwt") {
         authHeader { call ->
+            val eventsPath = ConfigLoader.central.ktor.deployment.rootPath.trimEnd('/') + "/api/events"
             val raw = call.request.header(HttpHeaders.Authorization)
-                ?: if (call.request.path() == "/api/events") {
+                ?: if (call.request.path() == eventsPath || call.request.path() == "/api/events") {
                     call.request.queryParameters["token"]?.let { "Bearer $it" }
                 } else {
                     null

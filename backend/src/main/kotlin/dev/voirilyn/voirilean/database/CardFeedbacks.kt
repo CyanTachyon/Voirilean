@@ -12,7 +12,6 @@ import java.util.UUID
 class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable) {
     object CardFeedbackTable : IdTable<UUID>("card_feedbacks") {
         override val id = uuid("id").entityId()
-        val projectId = projectId("project_id").references(Projects.ProjectTable.id).index()
         val cardId = cardId("card_id").references(Cards.CardTable.id)
         val byUserId = userId("by_user_id").references(Users.UserTable.id).nullable()
         val kind = enumerationByName<FeedbackKind>("kind", 32)
@@ -39,7 +38,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     )
 
     suspend fun create(
-        projectId: ProjectId,
         cardId: CardId,
         byUserId: UserId?,
         kind: FeedbackKind,
@@ -50,7 +48,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         val now = Clock.System.now()
         insert {
             it[table.id] = id
-            it[table.projectId] = projectId
             it[table.cardId] = cardId
             it[table.byUserId] = byUserId
             it[table.kind] = kind
@@ -70,7 +67,9 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     }
 
     suspend fun listByProject(projectId: ProjectId): List<CardFeedbackRecord> = query {
-        selectAll().where { table.projectId eq projectId }
+        table.innerJoin(Cards.CardTable, { table.cardId }, { Cards.CardTable.id })
+            .select(table.columns)
+            .where { Cards.CardTable.projectId eq projectId }
             .orderBy(table.createdAt to SortOrder.DESC)
             .map(::deserialize)
     }
@@ -84,9 +83,10 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     }
 
     suspend fun countUnresolvedInvalidByProject(projectId: ProjectId, deduplicateByUser: Boolean): Map<CardId, Int> = query {
-        val rows = select(table.cardId, table.byUserId)
+        val rows = table.innerJoin(Cards.CardTable, { table.cardId }, { Cards.CardTable.id })
+            .select(table.cardId, table.byUserId)
             .where {
-                (table.projectId eq projectId) and
+                (Cards.CardTable.projectId eq projectId) and
                     (table.kind eq FeedbackKind.INVALID_STATEMENT) and
                     (table.resolvedByRollback eq false)
             }

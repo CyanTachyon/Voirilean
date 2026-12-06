@@ -249,11 +249,22 @@ class PanelSnapshotService(
     }
 
     private suspend fun buildSnapshot(project: ProjectRecord, readyWorkers: Int, preparingWorkers: Int): Snapshot {
-        val headFiles = sourceStore.currentManifest(project.id)
-        val allCards = cards.listByProject(project.id)
-        val activeSessions = sessions.listActiveByProject(project.id)
-        val allFeedbacks = cardFeedbacks.listByProject(project.id)
-        val fbUsers = users.findByIds((activeSessions.map { it.userId } + allFeedbacks.mapNotNull { it.byUserId }).distinct())
+        data class SnapshotReadSet(
+            val headFiles: Map<String, FileEntry>,
+            val allCards: List<CardRecord>,
+            val activeSessions: List<SessionRecord>,
+            val allFeedbacks: List<CardFeedbackRecord>,
+            val fbUsers: Map<UserId, UserRecord>,
+        )
+        val readSet = SqlDatabase.txRepeatableReadOnly {
+            val headFiles = sourceStore.currentManifest(project.id)
+            val allCards = cards.listByProject(project.id)
+            val activeSessions = sessions.listActiveByProject(project.id)
+            val allFeedbacks = cardFeedbacks.listByProject(project.id)
+            val fbUsers = users.findByIds((activeSessions.map { it.userId } + allFeedbacks.mapNotNull { it.byUserId }).distinct())
+            SnapshotReadSet(headFiles, allCards, activeSessions, allFeedbacks, fbUsers)
+        }
+        val (headFiles, allCards, activeSessions, allFeedbacks, fbUsers) = readSet
         val fbByCard = allFeedbacks.groupBy { it.cardId.value }
         val activeByCard = activeSessions.groupBy { it.cardId.value }
 

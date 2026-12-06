@@ -213,8 +213,9 @@ class CardService(
             else CardGraphValidator.validateOwnedImplPaths(req.ownedPaths, req.code)
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
 
-        if (!req.targetCode.isNullOrBlank()) {
-            validateTargetCode(req.code, req.targetCode)
+        val normalizedTargetCode = req.targetCode?.takeIf { it.isNotBlank() }
+        if (normalizedTargetCode != null) {
+            validateTargetCode(req.code, normalizedTargetCode)
         }
 
         val result = SqlDatabase.tx {
@@ -255,7 +256,7 @@ class CardService(
                 description = req.description,
                 dependsOn = normDeps,
                 ownedPaths = cleanOwned,
-                targetCode = req.targetCode,
+                targetCode = normalizedTargetCode,
             )
             projects.bumpStateVersion(project.id)
             CreatedCardResult(created, project, allCardsList + created)
@@ -325,6 +326,15 @@ class CardService(
                 val nextStatus = SqlDatabase.tx {
                     val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
                     val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+                    if (fresh.status.isVoided()) {
+                        finishCall(HttpStatus.InvalidSessionState.subStatus("已作废卡片 (${fresh.status}) 不可直接 reopen"))
+                    }
+                    if (fresh.kind == CardKind.GENESIS && cards.findActiveTerminal(project.id) != null) {
+                        finishCall(HttpStatus.Conflict.subStatus("项目已存在活跃 TERMINAL 卡片，请先对 TERMINAL 执行 rollback_to_genesis"))
+                    }
+                    if (fresh.kind == CardKind.TERMINAL && cards.findActiveTerminal(project.id)?.let { it.id != fresh.id } == true) {
+                        finishCall(HttpStatus.Conflict.subStatus("项目已存在另一张活跃 TERMINAL 卡片"))
+                    }
                     if (sessions.findActiveByCard(fresh.id) != null) {
                         finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
                     }
@@ -344,7 +354,7 @@ class CardService(
                     } else {
                         projects.bumpStateVersion(project.id)
                     }
-                    cardFeedbacks.create(project.id, fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
+                    cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
                     targetStatus
                 }
                 snapshotService.notifyChanged(project.id)
@@ -450,7 +460,7 @@ class CardService(
                 val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                 cards.updateStatus(freshCard.id, nextStatus)
                 if (!req.reason.isNullOrBlank()) {
-                    cardFeedbacks.create(lockedProject.id, freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
+                    cardFeedbacks.create(freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 }
                 projects.bumpStateVersion(lockedProject.id)
                 val updated = freshCard.copy(status = nextStatus)

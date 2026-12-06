@@ -41,7 +41,6 @@ data class SqlDbConfig(
     val password: String = "CHANGE_ME",
     val url: String = "jdbc:postgresql://127.0.0.1:5432/voirilean",
     val driver: String? = null,
-    val lazyInit: Boolean = false,
     val poolSize: Int = 10,
 )
 

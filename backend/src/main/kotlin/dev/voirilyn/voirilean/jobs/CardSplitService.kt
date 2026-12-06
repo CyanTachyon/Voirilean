@@ -471,7 +471,6 @@ class CardSplitService(
         if (card.kind == CardKind.TERMINAL && !project.config.autoRollbackGenesis) {
             cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
             cardFeedbacks.create(
-                projectId = project.id,
                 cardId = card.id,
                 byUserId = actor.id,
                 kind = FeedbackKind.ROLLBACK_NOTICE,
@@ -565,11 +564,20 @@ class CardSplitService(
         sessions.findActiveByCard(terminalCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
         cards.updateStatus(terminalCard.id, CardStatus.ROLLED_BACK, clearCompletion = true)
         cardFeedbacks.markResolvedForCard(terminalCard.id)
+        val terminalTargetPath = terminalCard.targetPath
+        if (!terminalTargetPath.isNullOrBlank()) {
+            sourceStore.commitDirectFiles(
+                projectId = project.id,
+                updatedTextFiles = emptyMap(),
+                deletedPaths = setOf(terminalTargetPath),
+                regenerateImports = true,
+                lockedProject = project,
+            )
+        }
         projects.updateProject(project.id, status = ProjectStatus.ACTIVE)
         cards.updateStatus(project.genesisCardId, CardStatus.READY, clearCompletion = true)
         cards.refreshBlockedToReady(project.id)
         cardFeedbacks.create(
-            projectId = project.id,
             cardId = project.genesisCardId,
             byUserId = null,
             kind = FeedbackKind.ROLLBACK_NOTICE,
@@ -681,7 +689,6 @@ class CardSplitService(
                 }
             }
             cardFeedbacks.create(
-                projectId = project.id,
                 cardId = parentCard.id,
                 byUserId = null,
                 kind = FeedbackKind.ROLLBACK_NOTICE,

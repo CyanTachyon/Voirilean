@@ -167,7 +167,7 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `ktor` / `serverHost` / `jwt` / `database` | `CentralYamlConfig`（直接由 `Voirilean.kt`、`CORS.kt`、`JwtAuth.kt`、`SqlDatabase.kt` 读取，无 `/tmp` 临时配置） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警；缓存线程安全 `JWTVerifier`）、`database.sql.{url, user, password, driver, lazyInit, poolSize}` |
+| `ktor` / `serverHost` / `jwt` / `database` | `CentralYamlConfig`（直接由 `Voirilean.kt`、`CORS.kt`、`JwtAuth.kt`、`SqlDatabase.kt` 读取，无 `/tmp` 临时配置） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警；缓存线程安全 `JWTVerifier`）、`database.sql.{url, user, password, driver, poolSize}` |
 | `system` | `SystemConfig` | `frontendDir: "../frontend/dist"`、`workspaceTemplateDir: null`、`minAgentProtocol: 1`、`publicBaseUrl: "http://127.0.0.1:8080"`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
 | `auth` | `AuthConfig` | `inviteCodeEnabled: true`、`inviteCode: "CHANGE_ME_INVITE"`、`inviteCodes: []`、`tokenValidityDays: 30`、`publicDashboardRead: true`、`allowSelfRegister: true` |
 | `sessions` | `SessionConfig` | `inactivityTimeoutSeconds: 7200`、`sweepIntervalSeconds: 30`、`maxActiveSessionsGlobal: 32`、`maxActiveSessionsPerUser: 4`、`allowConcurrentJobsPerSession: false` |
@@ -184,7 +184,7 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `worker` | `WorkerConfig` | `centralHost: "127.0.0.1"`、`centralPort: 8080`、`useTls: false`、`wsPath: "/ws/worker"`、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`、`heartbeatIntervalSeconds: 15` |
+| `worker` | `WorkerConfig` | `centralHost: "127.0.0.1"`、`centralPort: 8080`、`useTls: false`、`wsPath: "/ws/worker"`、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`（心跳周期由中央在 `central.welcome` 下发） |
 | `runtime` | `RuntimeConfig` | `toolchainsDir: "./runtime/toolchains"`、`packagesDir: "./runtime/packages"`、`autoProvision: true`、`toolchainDownloadMirrors: ["https://releases.lean-lang.org/lean4", "https://github.com/leanprover/lean4/releases/download"]`、`packageDownloadTimeoutSeconds: 1800`、`offlineLocalToolchains: {}`、`minFreeDiskBytesForProvision: 2 GiB`、`isolationMode: "SUBPROCESS"`（Linux 生产可设为 `SYSTEMD_CGROUP`） |
 | `capacity` | `CapacityConfig` | `defaultSlots: 0`（`0` 按硬件自动推荐 $\max(1, \min(\lfloor\text{availMem}/3\text{GiB}\rfloor, \lfloor\text{cpus}/2\rfloor, 8))$）、`hardwareMaxSlots: 8`、`memoryFraction: 0.90`、`hostMemoryFloorBytes: 536870912`、`maxCpuCores: 0`、`maxJobSeconds: 7200`、`diagnosticCacheEntries: 3`、`diagnosticCacheMaxBytes: 4294967296`、`verifiedSeedEntries: 2`、`verifiedSeedMaxBytes: 4294967296`、`blobCacheMaxBytes: 2147483648` |
 | `logger` | `LoggerConfig` | 同上 |
@@ -529,8 +529,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `id` | `UUID` | `PRIMARY KEY` | 反馈记录原生 UUID |
-| `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
-| `card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 关联任务卡 |
+| `card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 关联任务卡（所属项目通过 `INNER JOIN cards` 推导） |
 | `by_user_id` | `INTEGER` | `NULL REFERENCES users(id)` | 提交用户 |
 | `kind` | `VARCHAR(32)` | `NOT NULL` | `GIVE_UP` / `INVALID_STATEMENT` / `ROLLBACK_NOTICE` / `HUMAN_NOTE` |
 | `reason` | `VARCHAR(64)` | `NULL` | 枚举分类或简短原因（`INVALID_STATEMENT` / `TOO_HARD` / `OTHER` 等） |
@@ -538,7 +537,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时通过 Exposed 0
 | `resolved_by_rollback` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否已被拆卡回滚消化处理 |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 记录时间 |
 
-索引：`project_id`、`ix_feedbacks_card_kind_resolved (card_id, kind, resolved_by_rollback)`（左前缀已覆盖 `card_id`）。
+索引：`ix_feedbacks_card_kind_resolved (card_id, kind, resolved_by_rollback)`（左前缀已覆盖 `card_id`；按项目查询通过 `INNER JOIN cards`）。
 
 #### 6) `sessions` — 会话表
 

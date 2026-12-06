@@ -92,6 +92,16 @@ class JobLogStore(
                     eof = job.state.isTerminal(),
                     content = "",
                 )
+            } catch (_: EOFException) {
+                return JobLogSlice(
+                    jobId = job.id.value,
+                    state = job.state.name,
+                    phase = job.phase,
+                    offset = safeOff,
+                    nextOffset = safeOff,
+                    eof = job.state.isTerminal(),
+                    content = "",
+                )
             }
             val hasMore = (safeOff + toRead) < total || !job.state.isTerminal()
             val (startIdx, endIdx) = alignUtf8Bounds(buf, atFileStart = (safeOff == 0L), mayHaveMore = hasMore)

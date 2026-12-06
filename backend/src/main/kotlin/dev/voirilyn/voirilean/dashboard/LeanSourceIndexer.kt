@@ -32,8 +32,10 @@ class LeanSourceIndexer {
         """^[ \t]*(?:@\[[^\]]*\]\s*)*(?:(private|protected|noncomputable|unsafe|partial)\s+)*(namespace|section|end|variable|universe|theorem|lemma|def|abbrev|structure|class|inductive|instance|opaque|constant)\b[ \t]*([^\n]*)""",
         RegexOption.MULTILINE
     )
-    private val nameRegex = Regex("""^(«[^»]+»|[\p{L}\p{N}_'.]+)""")
+    private val nameRegex = Regex("""^([\p{L}\p{N}_'.]+)""")
     private val whitespaceRegex = Regex("\\s+")
+
+    private fun isIdentChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_' || c == '\''
 
     private fun signatureEnd(masked: String, from: Int): Int {
         var depth = 0
@@ -46,9 +48,9 @@ class LeanSourceIndexer {
             }
             if (depth == 0) {
                 if (i + 1 < masked.length && masked[i] == ':' && masked[i + 1] == '=') return i
-                if (masked.startsWith("where", i) && (i == 0 || !masked[i - 1].isLetterOrDigit())) {
+                if (masked.startsWith("where", i) && (i == 0 || !isIdentChar(masked[i - 1]))) {
                     val after = if (i + 5 < masked.length) masked[i + 5] else ' '
-                    if (!after.isLetterOrDigit()) return i
+                    if (!isIdentChar(after)) return i
                 }
                 if (i > from && ch == '\n' && boundaryRegex.matchAt(masked, i + 1) != null) {
                     return i
@@ -110,8 +112,8 @@ class LeanSourceIndexer {
             val from = match.range.first
             val lineNum = lineOf(from)
             val shortName = nameRegex.find(tail.trim())?.value ?: "$kind@$lineNum"
-            val kindIdx = match.value.indexOf(kind)
-            val end = signatureEnd(masked, from + kindIdx + kind.length)
+            val kindEnd = match.groups[2]?.range?.last?.plus(1) ?: (from + match.value.indexOf(kind) + kind.length)
+            val end = signatureEnd(masked, kindEnd)
             var sig = source.substring(from, end).trim()
             if (sig.length > 4000) sig = sig.take(4000) + " …"
             val fullName = if (shortName.startsWith("_root_.")) shortName.removePrefix("_root_.")

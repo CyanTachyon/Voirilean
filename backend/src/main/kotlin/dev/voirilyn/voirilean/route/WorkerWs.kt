@@ -2,8 +2,8 @@ package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
-import dev.voirilyn.voirilean.dataClass.JobId
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
+import dev.voirilyn.voirilean.dataClass.toJobIdOrNull
 import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
@@ -99,7 +99,8 @@ fun Route.workerWsRoutes() {
 
         // Cancel any orphaned jobs still running on the reconnecting worker that Central no longer assigns to it.
         for (rj in hello.runningJobs) {
-            val summary = jobs.findSummaryById(JobId(rj.jobId))
+            val jid = rj.jobId.toJobIdOrNull()
+            val summary = jid?.let { jobs.findSummaryById(it) }
             if (summary == null || summary.state.isTerminal() || summary.workerNodeId != record.id) {
                 workerRegistry.cancelJob(record.id, rj.jobId)
             }

@@ -178,7 +178,11 @@ class WorkspaceManager(
             if (resolved.size > fileConfig.maxReadBytes) {
                 finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
             }
-            sourceStore.readObjectBytes(resolved.sha256).toString(Charsets.UTF_8) to resolved
+            val bytes = sourceStore.readObjectBytes(resolved.sha256)
+            if (ProjectDocsService.isLikelyBinary(norm, bytes)) {
+                finishCall(HttpStatus.BadRequest.subStatus("该文件 ($norm) 为二进制文件，无法以文本方式读取，请使用下载接口"))
+            }
+            bytes.toString(Charsets.UTF_8) to resolved
         }
         val slice = runCatching {
             FileUtils.sliceTextLines(text, req.startLine, req.endLine, maxLines = fileConfig.maxReadLines)

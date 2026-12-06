@@ -243,6 +243,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             if (reviewSummary != null) it[table.reviewSummary] = reviewSummary
             if (targetCode != null) it[table.targetCode] = targetCode
             if (clearCompletion) {
+                if (reviewSummary == null) it[table.reviewSummary] = null
                 it[table.completedByUserId] = null
                 it[table.completedAt] = null
                 it[table.completionDurationMs] = null
@@ -304,8 +305,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         updated
     }
 
-    private val completedStatuses = listOf(CardStatus.COMPLETED)
-
     /** Pure Exposed DSL single-table aggregation for contributor leaderboard (no LATERAL/revision join). */
     suspend fun queryLeaderboardStats(projectId: ProjectId?): Pair<List<UserLeaderboardAggregate>, Int> = query {
         val cntExpr = table.id.count()
@@ -325,7 +324,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
 
         select(table.completedByUserId, table.kind, cntExpr, timedExpr, sumDurExpr, maxAtExpr)
             .where {
-                val base = table.status inList completedStatuses
+                val base = table.status eq CardStatus.COMPLETED
                 if (projectId != null) base and (table.projectId eq projectId) else base
             }
             .groupBy(table.completedByUserId, table.kind)
@@ -372,7 +371,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         pageSize: Int,
     ): Pair<Int, List<LeaderboardTaskItem>> = query {
         fun SqlExpressionBuilder.buildWhere(): Op<Boolean> {
-            val base = (table.status inList completedStatuses) and (table.completedByUserId eq userId)
+            val base = (table.status eq CardStatus.COMPLETED) and (table.completedByUserId eq userId)
             return if (projectId != null) base and (table.projectId eq projectId) else base
         }
         val total = selectAll().where { buildWhere() }.count().toInt()

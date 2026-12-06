@@ -152,10 +152,10 @@ object SqlDatabase : KoinComponent {
     }
 
     fun initStandalone(koin: Koin) {
-        initFromConfig(koin, forceEager = true)
+        initFromConfig(koin)
     }
 
-    private fun initFromConfig(koin: Koin, forceEager: Boolean = false) {
+    private fun initFromConfig(koin: Koin) {
         val sqlCfg = ConfigLoader.central.database.sql
         if (sqlCfg.url.isBlank()) {
             logger.severe("Database configuration database.sql.url is blank.")
@@ -168,7 +168,6 @@ object SqlDatabase : KoinComponent {
             user = sqlCfg.user,
             password = sqlCfg.password,
             poolSize = sqlCfg.poolSize,
-            lazyInit = if (forceEager) false else sqlCfg.lazyInit,
             koin = koin,
         )
     }
@@ -185,15 +184,14 @@ object SqlDatabase : KoinComponent {
         user: String?,
         password: String?,
         poolSize: Int,
-        lazyInit: Boolean,
         koin: Koin,
     ) {
-        logger.info("Connecting PostgreSQL: url=$url, poolSize=$poolSize, lazyInit=$lazyInit")
+        logger.info("Connecting PostgreSQL: url=$url, poolSize=$poolSize")
         val ds = createHikariDataSource(url, driver, user, password, poolSize)
         val db = Database.connect(ds)
         dataSource = ds
         cachedDb = db
-        val module = module(!lazyInit) {
+        val module = module(createdAtStart = true) {
             single { db }.bind<Database>()
             databases.forEach { dao ->
                 @Suppress("UNCHECKED_CAST")

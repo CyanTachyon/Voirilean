@@ -27,7 +27,7 @@ class WorkerWsClient(
     private var currentSession: DefaultClientWebSocketSession? = null
 
     @Volatile
-    private var heartbeatIntervalSec: Long = workerConfig.heartbeatIntervalSeconds.coerceAtLeast(5)
+    private var heartbeatIntervalSec: Long = 15L
 
     private val httpBaseUrl: String
         get() = "${if (workerConfig.useTls) "https" else "http"}://${workerConfig.centralHost}:${workerConfig.centralPort}"

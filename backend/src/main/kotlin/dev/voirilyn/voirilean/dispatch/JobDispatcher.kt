@@ -120,7 +120,10 @@ class JobDispatcher(
         if (!runtimeConfig.autoProvision) return
         for (live in workerRegistry.listLive()) {
             if (!live.enabled) continue
+            val diskFree = live.lastMetrics?.diskFreeBytes
+            if (diskFree != null && diskFree < runtimeConfig.minFreeDiskBytesForProvision) continue
             if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
+            if (live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
             dispatchPrepareRuntime(live, spec, force = false)
         }
     }
@@ -400,6 +403,7 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerJobRejected -> {
+                val jobId = frame.jobId.toJobIdOrNull() ?: return
                 val pending = pendingAckByJob[frame.jobId]
                 if (pending == null || pending.nodeId != node.id) {
                     logger.warning("Rejected job_rejected for job ${frame.jobId} from non-owner ${node.nodeName}")
@@ -408,14 +412,14 @@ class JobDispatcher(
                 if (!pendingAckByJob.remove(frame.jobId, pending)) return
                 activeJobBlobs.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
-                jobs.requeue(JobId(frame.jobId), frame.reason)
+                jobs.requeue(jobId, frame.reason)
                 snapshotService.notifyJobsChanged()
                 wake()
             }
 
             is WorkerFrame.WorkerJobProgress -> {
                 val chunk = if (frame.logChunk.length > 262_144) frame.logChunk.take(262_144) else frame.logChunk
-                val jobId = JobId(frame.jobId)
+                val jobId = frame.jobId.toJobIdOrNull() ?: return
                 val ownerInMem = workerRegistry.getJobNodeId(frame.jobId)
                 val authorized = if (ownerInMem != null) {
                     ownerInMem == node.id
@@ -434,7 +438,8 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerJobResult -> {
-                val job = jobs.findSummaryById(JobId(frame.jobId))
+                val jobId = frame.jobId.toJobIdOrNull() ?: return
+                val job = jobs.findSummaryById(jobId)
                 if (pendingAckByJob[frame.jobId]?.nodeId == node.id) pendingAckByJob.remove(frame.jobId)
                 if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
