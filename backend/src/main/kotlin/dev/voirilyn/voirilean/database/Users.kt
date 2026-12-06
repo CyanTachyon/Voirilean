@@ -24,7 +24,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         val passwordHash = text("password_hash")
         val permission = enumerationByName<Permission>("permission", 16).default(Permission.USER)
         val canCreateCard = bool("can_create_card").default(false)
-        val canSplitCard = bool("can_split_card").default(false)
+        val canSplitCard = bool("can_split_card").default(true)
         val canApproveTerminal = bool("can_approve_terminal").default(false)
         val workUuid = uuid("work_uuid").uniqueIndex()
         val disabled = bool("disabled").default(false)
@@ -56,7 +56,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         password: String,
         permission: Permission = Permission.USER,
         canCreateCard: Boolean = permission == Permission.ADMIN,
-        canSplitCard: Boolean = permission == Permission.ADMIN,
+        canSplitCard: Boolean = true,
         canApproveTerminal: Boolean = permission == Permission.ADMIN,
     ): UserRecord {
         val hashed = withContext(Dispatchers.Default) { JwtAuth.encryptPassword(password) }

@@ -475,7 +475,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `password_hash` | `TEXT` | `NOT NULL` | BCrypt 2B（cost=12）密码哈希 |
 | `permission` | `VARCHAR(16)` | `NOT NULL DEFAULT 'USER'` | `USER` 或 `ADMIN` |
 | `can_create_card` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许其 Agent 直接调用 `/work/cards` 新建规划卡 |
-| `can_split_card` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许其 Agent 对已有卡片执行 `split`（`GENESIS` 的 `submit_terminal` 由持有该会话者直接调用） |
+| `can_split_card` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | 是否允许其 Agent 对已有卡片执行 `split`（默认开启；`GENESIS` 的 `submit_terminal` 由持有该会话者直接调用） |
 | `can_approve_terminal` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许其审批 `PENDING_APPROVAL` 终极卡（`ADMIN` 默认允许） |
 | `work_uuid` | `UUID` | `NOT NULL UNIQUE` | 用户专属工作凭据 UUID（Agent 请求头与 Worker 配置使用） |
 | `disabled` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否被管理员禁用 |
@@ -760,7 +760,7 @@ stateDiagram-v2
       "email": "alice@example.com",
       "permission": "USER",
       "canCreateCard": false,
-      "canSplitCard": false,
+      "canSplitCard": true,
       "canApproveTerminal": false,
       "workUuid": "8d4c7a90-2b3f-4e1a-9f6b-1c8e7d6a5b4c"
     }
