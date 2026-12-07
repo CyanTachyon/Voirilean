@@ -72,7 +72,7 @@ export interface ApprovalSpecCardBrief { code: string; status: string; ownedPath
 
 export type NodeStatus =
   | "completed" | "active" | "ready" | "blocked"
-  | "pending_approval" | "needs_human_review" | "rolled_back";
+  | "pending_approval" | "needs_human_review" | "error" | "canceled";
 
 export type CardKind = "GENESIS" | "TERMINAL" | "SPEC" | "PROOF" | "MAINTENANCE";
 export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK";

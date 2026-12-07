@@ -329,13 +329,12 @@ class CardSplitService(
                 cardSplits.create(
                     id = splitId,
                     parentCardId = parentCard.id,
-                    parentPrevDependsOn = parentCard.dependsOn,
                     status = SplitStatus.APPLIED,
                 )
 
-                val existingCompletedCodes = allCards.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
+                val existingSatisfiedCodes = allCards.filter { it.status.isDependencySatisfied() }.map { it.code }.toSet()
                 for (child in validated.children) {
-                    val childStatus = if (child.dependsOn.all { it in existingCompletedCodes }) CardStatus.READY else CardStatus.BLOCKED
+                    val childStatus = if (child.dependsOn.all { it in existingSatisfiedCodes }) CardStatus.READY else CardStatus.BLOCKED
                     cards.insertCard(
                         projectId = project.id,
                         code = child.code,
@@ -493,29 +492,6 @@ class CardSplitService(
         if (card.createdBySplitId != null) {
             val split = cardSplits.findById(card.createdBySplitId)
             if (split != null && split.status == SplitStatus.APPLIED) {
-                val parentCard = cards.findById(split.parentCardId)
-                val allProjectSplits = cardSplits.listByProject(project.id).filter { it.status == SplitStatus.APPLIED }
-                val allProjectCardsList = cards.listByProject(project.id)
-                val childrenBySplit = allProjectCardsList.groupBy { it.createdBySplitId }
-                val blockedReason = when {
-                    parentCard == null -> "父卡已不存在"
-                    parentCard.status.isTerminalComplete() -> "父卡 ${parentCard.code} 已完成集成"
-                    sessions.findActiveByCard(parentCard.id) != null -> "父卡 ${parentCard.code} 存在活跃会话"
-                    isSplitSuperseded(split, parentCard, allProjectSplits, childrenBySplit) ->
-                        "拆卡 ${split.id} 已被父卡 ${parentCard.code} 的后续拆卡覆盖"
-                    else -> null
-                }
-                if (blockedReason != null) {
-                    cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
-                    cardFeedbacks.create(
-                        cardId = card.id,
-                        byUserId = actor.id,
-                        kind = FeedbackKind.ROLLBACK_NOTICE,
-                        reason = "AUTO_ROLLBACK_BLOCKED",
-                        message = "卡片 ${card.code} 累计 $streak 次 INVALID_STATEMENT 报告，但无法自动回退（$blockedReason），已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
-                    )
-                    return ThresholdRollbackOutcome(needsHumanReview = true)
-                }
                 val reverted = executeRollbackInTx(
                     project = project,
                     rootSplit = split,
@@ -553,6 +529,7 @@ class CardSplitService(
             rollbackTerminalInTx(locked, freshTerminal, reason, cancelEffects)
         }
         dispatchCancelEffects(cancelEffects)
+        snapshotService.notifyChanged(project.id)
         snapshotService.notifyJobsChanged()
     }
 
@@ -589,10 +566,10 @@ class CardSplitService(
         val childSplits = cardSplits.listByParentCard(terminalCard.id)
             .filter { it.status == SplitStatus.APPLIED }
         for (sp in childSplits) {
-            executeRollbackInTx(project, sp, null, "TERMINAL rolled back: $reason", cancelEffects, allowActiveParent = true)
+            executeRollbackInTx(project, sp, null, "TERMINAL rolled back: $reason", cancelEffects)
         }
         sessions.findActiveByCard(terminalCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
-        cards.updateStatus(terminalCard.id, CardStatus.ROLLED_BACK, clearCompletion = true)
+        cards.updateStatus(terminalCard.id, CardStatus.CANCELED, clearCompletion = true)
         cardFeedbacks.markResolvedForCard(terminalCard.id)
         val terminalTargetPath = terminalCard.targetPath
         if (!terminalTargetPath.isNullOrBlank()) {
@@ -606,6 +583,8 @@ class CardSplitService(
         }
         if (project.status == ProjectStatus.COMPLETED) {
             projects.updateProject(project.id, status = ProjectStatus.ACTIVE)
+        } else {
+            projects.bumpStateVersion(project.id)
         }
         cards.updateStatus(project.genesisCardId, CardStatus.READY, clearCompletion = true)
         cards.refreshBlockedToReady(project.id)
@@ -630,50 +609,17 @@ class CardSplitService(
         sessions.updateState(sess.id, SessionState.ROLLED_BACK, failureReason = reason)
     }
 
-    private fun isSplitSuperseded(
-        rootSplit: CardSplitRecord,
-        parentCard: CardRecord?,
-        allAppliedSplits: List<CardSplitRecord>,
-        childrenBySplit: Map<SplitId?, List<CardRecord>>,
-    ): Boolean {
-        val siblingSplits = allAppliedSplits.filter { it.parentCardId == rootSplit.parentCardId && it.id != rootSplit.id }
-        if (siblingSplits.isEmpty()) return false
-        val rootChildCodes = childrenBySplit[rootSplit.id].orEmpty().map { it.code }.toSet()
-        if (siblingSplits.any { other -> other.parentPrevDependsOn.map { CardId(it).cardCode() }.any { it in rootChildCodes } }) {
-            return true
-        }
-        val parentDepCodes = parentCard?.dependsOn.orEmpty().map { CardId(it).cardCode() }.toSet()
-        val rootReferencedByParent = rootChildCodes.any { it in parentDepCodes }
-        val otherReferencedByParent = siblingSplits.any { other ->
-            childrenBySplit[other.id].orEmpty().any { it.code in parentDepCodes }
-        }
-        return !rootReferencedByParent && otherReferencedByParent
-    }
-
     private suspend fun executeRollbackInTx(
         project: ProjectRecord,
         rootSplit: CardSplitRecord,
         triggerCard: CardRecord?,
         reason: String,
         cancelEffects: MutableList<CancelJobEffect>,
-        allowActiveParent: Boolean = false,
     ): List<String> {
-        val parentBefore = cards.findById(rootSplit.parentCardId)
         val allProjectSplits = cardSplits.listByProject(project.id).filter { it.status == SplitStatus.APPLIED }
         val allProjectCardsList = cards.listByProject(project.id)
         val allProjectCards = allProjectCardsList.associateBy { it.id.value }
         val childrenBySplit = allProjectCardsList.groupBy { it.createdBySplitId }
-        if (parentBefore != null && !allowActiveParent) {
-            if (parentBefore.status.isTerminalComplete()) {
-                finishCall(HttpStatus.Conflict.subStatus("父卡 ${parentBefore.code} 已完成集成，无法回退该拆卡"))
-            }
-            if (sessions.findActiveByCard(parentBefore.id) != null) {
-                finishCall(HttpStatus.Conflict.subStatus("父卡 ${parentBefore.code} 当前存在活跃会话，请先关闭后再回退"))
-            }
-            if (isSplitSuperseded(rootSplit, parentBefore, allProjectSplits, childrenBySplit)) {
-                finishCall(HttpStatus.Conflict.subStatus("拆卡 ${rootSplit.id} 已被父卡 ${parentBefore.code} 的后续拆卡覆盖，请先回退最新的拆卡"))
-            }
-        }
 
         val splitsToRollback = linkedMapOf<SplitId, CardSplitRecord>()
         val queue = ArrayDeque<CardSplitRecord>()
@@ -696,7 +642,8 @@ class CardSplitService(
         }
 
         val preservedCompleted = mutableListOf<String>()
-        val revertedCodes = mutableListOf<String>()
+        val errorCodes = mutableListOf<String>()
+        val canceledCodes = mutableListOf<String>()
         val evidenceSummary = StringBuilder()
 
         for (cid in allAffectedCardIds) {
@@ -707,12 +654,18 @@ class CardSplitService(
             }
             if (!c.status.isVoided()) {
                 sessions.findActiveByCard(c.id)?.let {
-                    cancelAndCloseSessionInTx(it, "Split rolled back: $reason", cancelEffects)
+                    cancelAndCloseSessionInTx(it, "Split canceled: $reason", cancelEffects)
                 }
-                cards.updateStatus(c.id, CardStatus.ROLLED_BACK, clearCompletion = true)
-                revertedCodes.add(c.code)
+                val nextStatus = if (triggerCard != null && c.id == triggerCard.id) {
+                    errorCodes.add(c.code)
+                    CardStatus.ERROR
+                } else {
+                    canceledCodes.add(c.code)
+                    CardStatus.CANCELED
+                }
+                cards.updateStatus(c.id, nextStatus, clearCompletion = true)
                 for (fb in cardFeedbacks.listUnresolvedInvalidForCard(c.id)) {
-                    evidenceSummary.append("- [${c.code}] ${fb.message.take(240)}\n")
+                    evidenceSummary.append("- [${c.code} / ${c.title}] ${fb.message.take(1000)}\n")
                 }
                 cardFeedbacks.markResolvedForCard(c.id)
             }
@@ -722,27 +675,18 @@ class CardSplitService(
 
         val parentCard = allProjectCards[rootSplit.parentCardId.value] ?: cards.findById(rootSplit.parentCardId)
         if (parentCard != null) {
-            val rolledBackIds = revertedCodes.mapTo(hashSetOf()) { CardId.of(project.id, it).value }
-            val activeCardsNow = allProjectCardsList
-                .filter { !it.status.isVoided() && it.id.value !in rolledBackIds }
-                .associateBy { it.code }
-            val restoredDeps = rootSplit.parentPrevDependsOn
-                .map { CardId(it).cardCode() }
-                .filter { it in activeCardsNow }
-            val depsDone = restoredDeps.all { activeCardsNow[it]?.status?.isTerminalComplete() == true }
-            cards.updateAfterSplit(parentCard.id, restoredDeps, if (depsDone) CardStatus.READY else CardStatus.BLOCKED)
-
             val notice = buildString {
-                appendLine("拆卡 ${rootSplit.id} 已自动回退: $reason")
-                if (triggerCard != null) appendLine("触发子卡: ${triggerCard.code}")
-                if (revertedCodes.isNotEmpty()) appendLine("已作废未完成子卡: ${revertedCodes.joinToString(", ")}")
+                appendLine("拆卡 ${rootSplit.id} 触发错误终结: $reason")
+                if (errorCodes.isNotEmpty()) appendLine("错误子卡 (ERROR): ${errorCodes.joinToString(", ")}")
+                if (canceledCodes.isNotEmpty()) appendLine("已取消的同次拆卡未完成子卡 (CANCELED): ${canceledCodes.joinToString(", ")}")
                 if (preservedCompleted.isNotEmpty()) {
-                    appendLine("已保留已完成并集成的兄弟子卡: ${preservedCompleted.joinToString(", ")} (主线代码仍可正常引用)")
+                    appendLine("已保留的已完成兄弟子卡 (COMPLETED): ${preservedCompleted.joinToString(", ")} (主线代码仍可正常引用)")
                 }
                 if (evidenceSummary.isNotEmpty()) {
                     appendLine("汇总的无效声明/反馈依据:")
                     append(evidenceSummary.toString())
                 }
+                appendLine("提示：可通过 vl.sh card <子卡CODE> 或 vl.sh doc src/Targets/<子卡CODE>.lean 查看失败子卡的完整目标契约与反例，避免重复拆出不可证子卡。")
             }
             cardFeedbacks.create(
                 cardId = parentCard.id,
@@ -753,8 +697,10 @@ class CardSplitService(
             )
         }
 
+        // Rule 2: COMPLETED / ERROR / CANCELED all satisfy dependsOn; refreshing automatically unlocks parentCard to READY.
         cards.refreshBlockedToReady(project.id)
-        logger.info("Rolled back split ${rootSplit.id} on ${rootSplit.parentCardId}: reverted=$revertedCodes preserved=$preservedCompleted")
-        return revertedCodes
+        val affectedCodes = errorCodes + canceledCodes
+        logger.info("Finalized failed split ${rootSplit.id} on ${rootSplit.parentCardId}: error=$errorCodes canceled=$canceledCodes preserved=$preservedCompleted")
+        return affectedCodes
     }
 }

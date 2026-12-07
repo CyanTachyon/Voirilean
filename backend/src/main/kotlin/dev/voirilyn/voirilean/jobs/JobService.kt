@@ -436,7 +436,7 @@ class JobService(
             val card = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             val projectCards = cards.listByProject(project.id).associateBy { it.code }
             val missingDeps = card.dependsOn.filter { dep ->
-                projectCards[CardId(dep).cardCode()]?.status?.isTerminalComplete() != true
+                projectCards[CardId(dep).cardCode()]?.status?.isDependencySatisfied() != true
             }
             if (missingDeps.isNotEmpty()) {
                 finishCall(HttpStatus.DependencyOrPathConflict.subStatus("依赖任务尚未完成: ${missingDeps.joinToString(", ")}"))
@@ -806,7 +806,7 @@ class JobService(
                     if (tCard.status == CardStatus.NEEDS_HUMAN_REVIEW) {
                         cardFeedbacks.markResolvedForCard(tCard.id)
                         val depsDone = tCard.dependsOn.all { dep ->
-                            allProjectCardsByCode[CardId(dep).cardCode()]?.status?.isTerminalComplete() == true
+                            allProjectCardsByCode[CardId(dep).cardCode()]?.status?.isDependencySatisfied() == true
                         }
                         cards.updateStatus(
                             id = tCard.id,

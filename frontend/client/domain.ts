@@ -7,7 +7,8 @@ export const CARD_STATUS_META: Record<NodeStatus, { label: string; graphLabel: s
   blocked: { label: "等待依赖", graphLabel: "待依赖", color: "#728395" },
   pending_approval: { label: "待审批", graphLabel: "待审批", color: "#f3b758" },
   needs_human_review: { label: "需人工复核", graphLabel: "需人工复核", color: "#ee7b87" },
-  rolled_back: { label: "已回退", graphLabel: "已回退", color: "#8a6c7a" },
+  error: { label: "命题错误", graphLabel: "错误", color: "#e56b73" },
+  canceled: { label: "已取消", graphLabel: "已取消", color: "#7f8490" },
 };
 
 export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(

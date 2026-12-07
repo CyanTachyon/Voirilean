@@ -46,7 +46,8 @@
 .formalization-node.status-ready { --node-accent: #8cabdf; }
 .formalization-node.status-pending_approval { --node-accent: #f3b758; border-color: #9b773c; background: linear-gradient(140deg, #3b3020, #292727); }
 .formalization-node.status-needs_human_review { --node-accent: #ee7b87; border-color: #92515c; background: linear-gradient(140deg, #3a2733, #292731); }
-.formalization-node.status-rolled_back { --node-accent: #8a6c7a; border-color: #5b4855; background: linear-gradient(140deg, #27222b, #1d222b); }
+.formalization-node.status-error { --node-accent: #e56b73; border-color: #9e4750; background: linear-gradient(140deg, #3e2229, #291e26); opacity: 0.88; }
+.formalization-node.status-canceled { --node-accent: #7f8490; border-color: #4f5866; background: linear-gradient(140deg, #242933, #1b2029); opacity: 0.72; }
 .formalization-node.status-archived { --node-accent: #566471; border-color: #394652; background: linear-gradient(140deg, #19222b, #141c24); opacity: 0.78; }
 .formalization-node.status-blocked { --node-accent: #728395; }
 

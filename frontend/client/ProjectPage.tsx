@@ -283,7 +283,6 @@ export function ProjectPage({
               options={[
                 { value: "all", label: "全部状态" },
                 ...Object.entries(CARD_STATUS_NAMES)
-                  .filter(([value]) => value !== "rolled_back")
                   .map(([value, label]) => ({ value, label })),
               ]}
               onChange={setStatusFilter}
@@ -310,7 +309,7 @@ export function ProjectPage({
         </div>
         <div className="graph-footer">
           <div className="legend">
-            {["completed", "active", "ready", "blocked", "pending_approval", "needs_human_review"].map(status => (
+            {["completed", "active", "ready", "blocked", "pending_approval", "needs_human_review", "error", "canceled"].map(status => (
               <span key={status}><i className={`legend-${status}`} />{CARD_STATUS_NAMES[status]}</span>
             ))}
           </div>

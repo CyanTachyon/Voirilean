@@ -251,7 +251,7 @@ class CardService(
             if (unknownDeps.isNotEmpty()) {
                 finishCall(HttpStatus.BadRequest.subStatus("未知或已作废前置依赖: ${unknownDeps.joinToString(", ")}"))
             }
-            val depsDone = normDeps.all { allByCode[it]?.status?.isTerminalComplete() == true }
+            val depsDone = normDeps.all { allByCode[it]?.status?.isDependencySatisfied() == true }
             val initialStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
             val created = cards.insertCard(
                 projectId = project.id,
@@ -346,7 +346,7 @@ class CardService(
                     }
                     cardFeedbacks.markResolvedForCard(fresh.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
-                    val depsDone = fresh.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
+                    val depsDone = fresh.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isDependencySatisfied() == true }
                     val targetStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                     cards.updateStatus(
                         id = fresh.id,
@@ -366,9 +366,6 @@ class CardService(
                 return AdminCardStateView(id = card.id.value, status = nextStatus.name)
             }
             else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
-        }
-        if (action != "rollback_split") {
-            snapshotService.notifyChanged(project.id)
         }
         return AdminCardStateView(id = card.id.value, status = (cards.findById(card.id)?.status ?: card.status).name)
     }
@@ -461,7 +458,7 @@ class CardService(
             if (req.approved) {
                 val allCardsList = cards.listByProject(lockedProject.id)
                 val projectCards = allCardsList.associateBy { it.code }
-                val depsDone = freshCard.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isTerminalComplete() == true }
+                val depsDone = freshCard.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isDependencySatisfied() == true }
                 val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                 cards.updateStatus(freshCard.id, nextStatus)
                 if (!req.reason.isNullOrBlank()) {
@@ -479,7 +476,7 @@ class CardService(
                     cancelEffects,
                 )
                 val refreshedProject = projects.findById(lockedProject.id) ?: lockedProject
-                val refreshedCard = cards.findById(freshCard.id) ?: freshCard.copy(status = CardStatus.ROLLED_BACK)
+                val refreshedCard = cards.findById(freshCard.id) ?: freshCard.copy(status = CardStatus.CANCELED)
                 ApproveOutcome(true, refreshedProject, refreshedCard, null)
             }
         }

@@ -9,7 +9,7 @@ description: 持有标准卡、GENESIS 或 TERMINAL 且具备 canSplitCard 时�
 
 ## 1. 拆卡前检查
 1. `vl.sh doctor` 确认 `canSplitCard: true`（`GENESIS` 只能拆 `SPEC`；`SPEC` 可拆 `SPEC`/`PROOF`；普通卡只能拆 `PROOF`）。
-2. 查看 `vl.sh card` / `vl.sh status` 的 `feedbacks`，避开历史回滚或无效命题踩过的坑。
+2. 查看 `vl.sh card <CODE>` / `vl.sh status` 的 `feedbacks`（特别是 `ROLLBACK_NOTICE`）以及 `dependsOn` 中标记为 `ERROR` / `CANCELED` 的历史失败子卡——可用 `vl.sh card <子卡CODE>` 或 `vl.sh doc src/Targets/<子卡CODE>.lean` 查阅其完整目标契约与 `INVALID_STATEMENT` 反例，避免重复拆出已证伪的不可实现子卡。
 3. 用 `vl.sh ls --session <SID> src --recursive` 复用主线已有 `Specs/` 与已完成兄弟卡的 `Impl/` 模块。
 
 ## 2. 单汇点 DAG 与路径规则（参考 [`../../templates/split.example.json`](../../templates/split.example.json)）

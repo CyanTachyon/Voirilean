@@ -122,7 +122,7 @@ object CardGraphValidator {
             return ClaimCheckResult(false, "任务已完成 (${card.status})", ClaimBlockKind.UNAVAILABLE)
         }
         if (card.status.isVoided()) {
-            return ClaimCheckResult(false, "任务已作废 (${card.status})", ClaimBlockKind.UNAVAILABLE)
+            return ClaimCheckResult(false, "任务已终结 (${card.status})", ClaimBlockKind.UNAVAILABLE)
         }
         if (card.status == CardStatus.PENDING_APPROVAL) {
             return ClaimCheckResult(false, "TERMINAL 卡片等待审批 (PENDING_APPROVAL)", ClaimBlockKind.UNAVAILABLE)
@@ -137,7 +137,7 @@ object CardGraphValidator {
             return ClaimCheckResult(false, msg, ClaimBlockKind.UNAVAILABLE)
         }
         val missingDeps = card.dependsOn.map { CardId(it).cardCode() }.filter { code ->
-            allByCode[code]?.status?.isTerminalComplete() != true
+            allByCode[code]?.status?.isDependencySatisfied() != true
         }
         if (missingDeps.isNotEmpty()) {
             return ClaimCheckResult(false, "前置依赖未完成: ${missingDeps.joinToString(", ")}", ClaimBlockKind.CONFLICT)

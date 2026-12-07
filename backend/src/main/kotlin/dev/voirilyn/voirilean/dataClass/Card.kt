@@ -11,10 +11,18 @@ enum class CardStatus {
     COMPLETED,
     PENDING_APPROVAL,
     NEEDS_HUMAN_REVIEW,
-    ROLLED_BACK;
+    ERROR,
+    CANCELED;
 
     fun isTerminalComplete(): Boolean = this == COMPLETED
-    fun isVoided(): Boolean = this == ROLLED_BACK
+    fun isDependencySatisfied(): Boolean =
+        this == COMPLETED || this == ERROR || this == CANCELED
+    fun isVoided(): Boolean =
+        this == ERROR || this == CANCELED
+
+    companion object {
+        val voidedStatuses: List<CardStatus> = listOf(ERROR, CANCELED)
+    }
 }
 
 @Serializable
@@ -82,7 +90,6 @@ data class CardRecord(
 data class CardSplitRecord(
     val id: SplitId,
     val parentCardId: CardId,
-    val parentPrevDependsOn: List<String>,
     val status: SplitStatus,
 ) {
     val projectId: ProjectId get() = ProjectId(parentCardId.value.substringBefore(':'))

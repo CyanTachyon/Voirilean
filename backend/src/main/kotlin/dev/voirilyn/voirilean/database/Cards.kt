@@ -132,7 +132,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         selectAll().where {
             (table.projectId eq projectId) and
                 (table.kind eq CardKind.TERMINAL) and
-                (table.status neq CardStatus.ROLLED_BACK)
+                (table.status notInList CardStatus.voidedStatuses)
         }.limit(1).singleOrNull()?.let(::deserialize)
     }
 
@@ -223,7 +223,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             SELECT code, octet_length(target_code) AS sz
             FROM cards
             WHERE project_id = ?
-              AND status != 'ROLLED_BACK'
+              AND status NOT IN ('ERROR', 'CANCELED')
               AND target_code IS NOT NULL
         """.trimIndent()
         exec(
@@ -240,7 +240,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
 
     suspend fun listRecentForConsole(limit: Int = 50): Slice<CardRecord> = query {
         select(lightColumns)
-            .where { table.status neq CardStatus.ROLLED_BACK }
+            .where { table.status notInList CardStatus.voidedStatuses }
             .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
             .asSlice(0, limit)
             .map(::deserializeLight)
@@ -306,13 +306,13 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                     dependsOn = row[table.dependsOn],
                 )
             }
-        val completedCodes = all.filter { it.status.isTerminalComplete() }.map { it.code }.toSet()
-        val completedIds = all.filter { it.status.isTerminalComplete() }.map { it.id.value }.toSet()
+        val satisfiedCodes = all.filter { it.status.isDependencySatisfied() }.map { it.code }.toSet()
+        val satisfiedIds = all.filter { it.status.isDependencySatisfied() }.map { it.id.value }.toSet()
         val toReady = all.filter { card ->
-            card.status == CardStatus.BLOCKED && card.dependsOn.all { it in completedCodes || it in completedIds }
+            card.status == CardStatus.BLOCKED && card.dependsOn.all { it in satisfiedCodes || it in satisfiedIds }
         }.map { it.id }
         val toBlocked = all.filter { card ->
-            card.status == CardStatus.READY && card.dependsOn.any { it !in completedCodes && it !in completedIds }
+            card.status == CardStatus.READY && card.dependsOn.any { it !in satisfiedCodes && it !in satisfiedIds }
         }.map { it.id }
         val now = Clock.System.now()
         var updated = 0
@@ -435,7 +435,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val completed = linkedMapOf<ProjectId, Int>()
         select(table.projectId, table.status, cnt)
             .where {
-                val base = table.status neq CardStatus.ROLLED_BACK
+                val base = table.status notInList CardStatus.voidedStatuses
                 if (projectId != null) base and (table.projectId eq projectId) else base
             }
             .groupBy(table.projectId, table.status)

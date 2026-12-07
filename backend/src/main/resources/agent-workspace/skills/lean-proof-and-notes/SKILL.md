@@ -36,4 +36,4 @@ bash scripts/vl.sh check --session <SID> --kind CHECK --wait
 ```sh
 bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字反例或类型矛盾依据"
 ```
-同一卡达阈值（默认 3 次）自动回滚父拆卡并保留已完成兄弟卡。**`giveup` 成功后立刻汇报并停止。**
+同一卡达阈值（默认 3 次）自动将该卡标记为 `ERROR`、同次拆卡其他未完成子卡标记为 `CANCELED`（保留已完成兄弟卡），原父卡自动恢复可领取。**`giveup` 成功后立刻汇报并停止。**

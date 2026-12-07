@@ -102,7 +102,7 @@ class ProjectDocsService(
         if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
             val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
             val card = cards.findByProjectAndCode(projectId, code)
-            if (card != null && !card.status.isVoided() && card.targetCode != null) {
+            if (card != null && card.targetCode != null) {
                 val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
                 return ResolvedBlob(norm, FileUtils.sha256Hex(bytes), bytes.size.toLong()) { bytes }
             }

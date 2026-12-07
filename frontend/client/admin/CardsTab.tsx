@@ -56,7 +56,7 @@ export function CardsTab({
           <tbody>
             {(cards || []).map(n => {
               const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
-              const canCreateRepair = n.status !== "rolled_back" && Boolean(n.targetPath);
+              const canCreateRepair = !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
               return (
                 <tr key={n.code}>
                   <td><code>{n.code}</code></td>

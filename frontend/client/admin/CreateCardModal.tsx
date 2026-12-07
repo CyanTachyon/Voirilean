@@ -43,7 +43,7 @@ export function CreateCardModal({
 
   const existingCodeSet = useMemo(() => new Set(existingCards.map(c => c.code)), [existingCards]);
   const repairableTargets = useMemo(
-    () => existingCards.filter(c => c.status !== "rolled_back" && Boolean(c.targetPath)),
+    () => existingCards.filter(c => !["error", "canceled"].includes(c.status) && Boolean(c.targetPath)),
     [existingCards],
   );
 
