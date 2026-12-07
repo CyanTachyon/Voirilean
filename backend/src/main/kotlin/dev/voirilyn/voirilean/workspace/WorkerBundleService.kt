@@ -875,7 +875,7 @@ class WorkerBundleService {
                 }
                 "linux" -> {
                     appendLine("  终端执行:    bash start.sh  （或 ./start.sh）")
-                    appendLine("  安全建议:    若本机已安装 bubblewrap (bwrap)，可在 worker.yaml 中将 runtime.isolationMode 改为 BUBBLEWRAP。")
+                    appendLine("  安全隔离:    runtime.isolationMode 默认已设为 AUTO，在 Linux 上自动启用 bubblewrap (bwrap) / systemd-run 隔离（建议预先安装 bubblewrap）。")
                 }
                 else -> {
                     appendLine("  Linux/macOS: bash start.sh")

@@ -14,6 +14,28 @@ class CgroupGuard {
             "/", "/usr", "/lib", "/lib64", "/bin", "/sbin",
             "/etc", "/var", "/opt", "/tmp", "/proc", "/dev", "/sys", "/run",
         )
+
+        @JvmStatic
+        @JvmOverloads
+        fun resolveEffectiveMode(
+            configured: IsolationMode,
+            isLinux: Boolean,
+            bwrapAvailable: Boolean,
+            systemdAvailable: Boolean,
+            bwrapPath: String = "/usr/bin/bwrap",
+        ): IsolationMode = when (configured) {
+            IsolationMode.AUTO -> when {
+                !isLinux -> IsolationMode.SUBPROCESS
+                bwrapAvailable -> IsolationMode.BUBBLEWRAP
+                systemdAvailable -> IsolationMode.SYSTEMD_CGROUP
+                else -> throw IllegalStateException(
+                    "isolationMode=AUTO requires Linux isolation (bubblewrap at '$bwrapPath' or 'systemd-run --user'), neither of which is available on this host. Install bubblewrap (e.g. apt install bubblewrap) or explicitly set runtime.isolationMode: SUBPROCESS to opt out."
+                )
+            }
+            IsolationMode.SUBPROCESS -> IsolationMode.SUBPROCESS
+            IsolationMode.SYSTEMD_CGROUP -> IsolationMode.SYSTEMD_CGROUP
+            IsolationMode.BUBBLEWRAP -> IsolationMode.BUBBLEWRAP
+        }
     }
 
     data class SlotBudget(
@@ -41,6 +63,19 @@ class CgroupGuard {
 
     private val isLinux: Boolean
         get() = System.getProperty("os.name")?.lowercase().orEmpty().contains("linux")
+
+    private val bwrapAvailable: Boolean by lazy {
+        if (!isLinux) return@lazy false
+        val bwrapBin = File(runtimeConfig.bwrapPath)
+        if (!bwrapBin.isFile || !bwrapBin.canExecute()) return@lazy false
+        runCatching {
+            val res = ProcessRunner.runQuick(
+                listOf(runtimeConfig.bwrapPath, "--ro-bind", "/", "/", "--", "true"),
+                timeoutSeconds = 3,
+            )
+            !res.timedOut && res.exitCode == 0
+        }.getOrDefault(false)
+    }
 
     private val systemdAvailable: Boolean by lazy {
         if (!isLinux) return@lazy false
@@ -115,7 +150,15 @@ class CgroupGuard {
         command: List<String>,
         roBindDirs: List<File> = emptyList(),
     ): Pair<List<String>, String?> {
-        return when (runtimeConfig.isolationMode) {
+        val effectiveMode = resolveEffectiveMode(
+            configured = runtimeConfig.isolationMode,
+            isLinux = isLinux,
+            bwrapAvailable = bwrapAvailable,
+            systemdAvailable = systemdAvailable,
+            bwrapPath = runtimeConfig.bwrapPath,
+        )
+        return when (effectiveMode) {
+            IsolationMode.AUTO -> error("IsolationMode.AUTO must be resolved before wrapCommand")
             IsolationMode.SUBPROCESS -> command to null
 
             IsolationMode.SYSTEMD_CGROUP -> {
