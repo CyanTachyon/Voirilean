@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
-import type { ActiveClaimRow, MonitorNode, MonitorPoint, MonitorSnapshot, OpsJobRow } from "./schema";
+import { XCircle } from "lucide-react";
+import { apiFetch } from "./api";
+import type { ActiveClaimRow, MonitorNode, MonitorPoint, MonitorSnapshot, OpsJobRow, UserProfile } from "./schema";
 import { JOB_PHASE_PROGRESS, JOB_STATE_LABELS } from "./domain";
 import { clockTime, formatBytes } from "./format";
 import { replaceQueryParams, type Page } from "./navigation";
@@ -253,11 +255,17 @@ function JobCard({
   history = false,
   selected,
   onSelect,
+  canCancel,
+  busyJobId,
+  onCancel,
 }: {
   job: OpsJobRow;
   history?: boolean;
   selected: string | null;
   onSelect?: (cardCode: string, projectId?: string) => void;
+  canCancel?: (job: OpsJobRow) => boolean;
+  busyJobId?: string | null;
+  onCancel?: (job: OpsJobRow) => void;
 }) {
   const chosen = !!selected && job.id === selected;
   const [pct, phaseLabel] = JOB_PHASE_PROGRESS[job.phase] || [50, JOB_STATE_LABELS[job.state] || job.state];
@@ -265,6 +273,8 @@ function JobCard({
   const label = job.kind === "ACCEPTANCE"
     ? (job.state === "running" ? phaseLabel : `验收 · ${JOB_STATE_LABELS[job.state] || job.state}`)
     : `${job.kind} · ${JOB_STATE_LABELS[job.state] || job.state}`;
+  const showCancel = !history && !!onCancel && !!canCancel?.(job) &&
+    (job.state === "queued" || job.state === "dispatching" || job.state === "running");
 
   return (
     <article className={"compute-card monitor-job" + (chosen ? " chosen" : "")}>
@@ -275,7 +285,19 @@ function JobCard({
         <span className="compute-state" data-state={job.state}>{label}</span>
       </header>
       <p className="claim-subject" title={job.cardTitle}>{job.cardTitle}</p>
-      <small>持有者 · {owner}</small>
+      <div className="compute-meta">
+        <small>持有者 · {owner}</small>
+        {showCancel && (
+          <button
+            type="button"
+            className="vl-btn danger-inline"
+            disabled={busyJobId === job.id}
+            onClick={() => onCancel(job)}
+          >
+            <XCircle size={12} /> {busyJobId === job.id ? "取消中…" : "取消作业"}
+          </button>
+        )}
+      </div>
       {!history && (
         <div className="stage-progress">
           <div><span>{phaseLabel}</span><span>约 {pct}%</span></div>
@@ -337,16 +359,21 @@ function metricFoot(key: Field, n: MonitorNode, stale: boolean) {
 }
 
 export function ServerMonitor({
+  user,
   authVersion = 0,
   onSelect,
   onNavigate,
 }: {
+  user?: UserProfile | null;
   authVersion?: number;
   onSelect?: (cardCode: string, projectId?: string) => void;
   onNavigate?: (page: Page, params?: Record<string, string>) => void;
 }) {
   const [range, setRange] = useState<Range>(chooseRange);
   const [selected, setSelected] = useState(() => new URLSearchParams(location.search).get("server") || "");
+  const [busyJob, setBusyJob] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState("");
+  const [actionError, setActionError] = useState("");
   const { data: view, error, busy, refresh } = useSseResource<MonitorSnapshot>({
     url: "/api/monitor?range=" + range,
     events: MONITOR_EVENTS,
@@ -356,6 +383,35 @@ export function ServerMonitor({
     validate: next => next.range === range && Array.isArray(next.nodes),
   });
   const failed = Boolean(error);
+
+  const isAdmin = user?.permission === "ADMIN";
+  const canCancelJob = (job: OpsJobRow) => isAdmin || (!!user && !!job.ownerUsername && job.ownerUsername === user.username);
+  const cancelJob = async (job: OpsJobRow) => {
+    const label = `${job.projectId}:${job.cardCode} (${job.kind} / ${job.id.slice(0, 8)})`;
+    const extraHint = job.kind === "ACCEPTANCE"
+      ? "取消后会话将从验收状态退回 ACTIVE（保留已有修改），可继续编辑或重新提交。"
+      : "这将立即终止该编译/诊断作业并释放计算槽位，保留当前会话与已有修改。";
+    const reason = window.prompt(
+      `确定取消进行中的作业 ${label} 吗？\n${extraHint}\n\n请输入取消原因：`,
+      "在服务器监控页面手动取消",
+    );
+    if (reason === null) return;
+    setBusyJob(job.id);
+    setActionError("");
+    setActionNotice("");
+    try {
+      await apiFetch(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reason.trim() || "在服务器监控页面手动取消" }),
+      });
+      setActionNotice(`已取消作业 ${job.id.slice(0, 8)}（${job.projectId}:${job.cardCode} · ${job.kind}）。`);
+      await refresh(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyJob(null);
+    }
+  };
 
   const shown = view ?? null;
   const serverNow = shown?.now ?? Math.floor(Date.now() / 1000);
@@ -384,6 +440,8 @@ export function ServerMonitor({
         </div>
       </header>
       {failed && <p className="notice" role="status">{error || "监控数据暂时无法更新，15 秒后重试。"}</p>}
+      {actionError && <p className="notice" role="status">{actionError}</p>}
+      {actionNotice && <p className="vl-success" role="status">{actionNotice}</p>}
       {shown && (
         <>
           <h2>服务器 <small>{shown.nodes.filter(n => !stale(n)).length} 台在线 / {shown.nodes.filter(n => n.enabled).length} 台已启用</small></h2>
@@ -494,7 +552,17 @@ export function ServerMonitor({
                 <h2>此节点正在执行的作业 ({node.activeJobs.length})</h2>
                 {node.activeJobs.length > 0 ? (
                   <div className="server-jobs">
-                    {node.activeJobs.map(j => <JobCard key={j.id} job={j} selected={selectedJob} onSelect={onSelect} />)}
+                    {node.activeJobs.map(j => (
+                      <JobCard
+                        key={j.id}
+                        job={j}
+                        selected={selectedJob}
+                        onSelect={onSelect}
+                        canCancel={canCancelJob}
+                        busyJobId={busyJob}
+                        onCancel={job => void cancelJob(job)}
+                      />
+                    ))}
                   </div>
                 ) : (
                   <p className="measure-time">当前没有分配给此节点的在途作业。</p>
@@ -513,7 +581,17 @@ export function ServerMonitor({
               <details className="host-fold">
                 <summary>待派发作业与未占用算力的活跃会话（{shown.unassignedJobs.length + shown.idleClaims.length}）</summary>
                 <div className="server-jobs">
-                  {shown.unassignedJobs.map(j => <JobCard key={j.id} job={j} selected={selectedJob} onSelect={onSelect} />)}
+                  {shown.unassignedJobs.map(j => (
+                    <JobCard
+                      key={j.id}
+                      job={j}
+                      selected={selectedJob}
+                      onSelect={onSelect}
+                      canCancel={canCancelJob}
+                      busyJobId={busyJob}
+                      onCancel={job => void cancelJob(job)}
+                    />
+                  ))}
                   {shown.idleClaims.map(c => <ClaimOnlyCard key={c.sessionId} claim={c} onSelect={onSelect} />)}
                 </div>
                 {!shown.unassignedJobs.length && !shown.idleClaims.length && (

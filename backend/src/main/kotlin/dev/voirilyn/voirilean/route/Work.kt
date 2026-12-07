@@ -278,6 +278,18 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536
                 finishCall(HttpStatus.OK, jobLogStore.readLogSlice(job, offset, limit))
             }
+
+            post("/job/{jobId}/cancel") {
+                val user = call.agentUser
+                val sid = sessionIdParam()
+                sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                val jobId = call.parameters["jobId"]?.toJobIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效作业 UUID"))
+                val req = runCatching { call.receive<ReasonRequest>() }.getOrNull()
+                val res = jobService.cancelJob(user, jobId, expectedSessionId = sid, reason = req?.reason)
+                jobDispatcher.wake()
+                finishCall(HttpStatus.OK, res)
+            }
         }
     }
 }

@@ -30,7 +30,7 @@ function ClaimBadge({ kind, state, position }: { kind: "验收" | "诊断"; stat
 }
 
 function RequestRows({
-  rows, formal, history = false, onSelect, onNavigate, at, positions,
+  rows, formal, history = false, onSelect, onNavigate, at, positions, canCancel, busyJobId, onCancel,
 }: {
   positions?: Map<string, number>;
   rows: OpsJobRow[];
@@ -39,6 +39,9 @@ function RequestRows({
   onSelect: Props["onSelect"];
   onNavigate?: Props["onNavigate"];
   at: number;
+  canCancel?: (row: OpsJobRow) => boolean;
+  busyJobId?: string | null;
+  onCancel?: (row: OpsJobRow) => void;
 }) {
   return (
     <div className="request-list">
@@ -50,6 +53,8 @@ function RequestRows({
         const context = row.targetPath || (formal ? `正式验收 · ${row.cardTitle}` : `${row.kind} · ${row.cardTitle}`);
         const timing = history ? "结束" : row.startedAt != null ? "已处理" : "已等待";
         const owner = row.ownerDisplayName || row.ownerUsername || "未记录";
+        const showCancel = !history && !!onCancel && !!canCancel?.(row) &&
+          (row.state === "queued" || row.state === "dispatching" || row.state === "running");
         return (
           <article className="compute-card" key={row.id}>
             <header>
@@ -60,6 +65,16 @@ function RequestRows({
             <div className="compute-meta">
               <span title={`持有者 · ${owner}`}><UserRound size={13} aria-hidden="true" /><span className="sr-only">持有者 </span>{owner}</span>
               <span title={timing}><Clock3 size={13} aria-hidden="true" />{timing} {history ? clockTime(row.finishedAt) : elapsed}</span>
+              {showCancel && (
+                <button
+                  type="button"
+                  className="vl-btn danger-inline"
+                  disabled={busyJobId === row.id}
+                  onClick={() => onCancel(row)}
+                >
+                  <XCircle size={12} /> {busyJobId === row.id ? "取消中…" : "取消作业"}
+                </button>
+              )}
             </div>
             <details className="request-detail">
               <summary>详情</summary>
@@ -116,6 +131,7 @@ export function OperationsPanel({ projects, user, authVersion = 0, onSelect, onN
   const [claimProject, setClaimProject] = useState("");
   const [notice, setNotice] = useState("");
   const [busySession, setBusySession] = useState<string | null>(null);
+  const [busyJob, setBusyJob] = useState<string | null>(null);
 
   const { data: value, error, setError, refresh } = useSseResource<OperationsSnapshot>({
     url: "/api/operations",
@@ -127,6 +143,35 @@ export function OperationsPanel({ projects, user, authVersion = 0, onSelect, onN
   });
 
   const isAdmin = user?.permission === "ADMIN";
+  const canCancelJob = (row: OpsJobRow) => isAdmin || (!!user && !!row.ownerUsername && row.ownerUsername === user.username);
+
+  const cancelJob = async (row: OpsJobRow) => {
+    const label = `${row.projectId}:${row.cardCode} (${row.kind} / ${row.id.slice(0, 8)})`;
+    const extraHint = row.kind === "ACCEPTANCE"
+      ? "取消后会话将从验收状态退回 ACTIVE（保留已有修改），可继续编辑或重新提交。"
+      : "这将立即终止该编译/诊断作业并释放计算槽位，保留当前会话与已有修改。";
+    const reason = window.prompt(
+      `确定取消进行中的作业 ${label} 吗？\n${extraHint}\n\n请输入取消原因：`,
+      "在任务与计算页面手动取消",
+    );
+    if (reason === null) return;
+    setBusyJob(row.id);
+    setError("");
+    setNotice("");
+    try {
+      await apiFetch(`/api/jobs/${encodeURIComponent(row.id)}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: reason.trim() || "在任务与计算页面手动取消" }),
+      });
+      setNotice(`已取消作业 ${row.id.slice(0, 8)}（${row.projectId}:${row.cardCode} · ${row.kind}）。`);
+      await refresh(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyJob(null);
+    }
+  };
+
   const forceGiveUpSession = async (sessionId: string, label: string) => {
     const reason = window.prompt(
       `确定强制 Giveup 会话（${label} / ${sessionId.slice(0, 8)}）吗？\n这将取消该会话的所有在途作业、清理暂存修改并把卡片退回可领取状态。\n\n请输入释放原因：`,
@@ -183,7 +228,17 @@ export function OperationsPanel({ projects, user, authVersion = 0, onSelect, onN
             <span>{value ? rows.length + " 个当前请求" : "读取中"}</span>
           </header>
           {rows.length ? (
-            <RequestRows rows={rows} positions={positions[key]} formal={key === "formal"} onSelect={onSelect} onNavigate={onNavigate} at={atSec} />
+            <RequestRows
+              rows={rows}
+              positions={positions[key]}
+              formal={key === "formal"}
+              onSelect={onSelect}
+              onNavigate={onNavigate}
+              at={atSec}
+              canCancel={canCancelJob}
+              busyJobId={busyJob}
+              onCancel={row => void cancelJob(row)}
+            />
           ) : (
             <p className="operations-empty">{value ? "当前没有运行或排队的请求。" : "正在读取计算状态…"}</p>
           )}

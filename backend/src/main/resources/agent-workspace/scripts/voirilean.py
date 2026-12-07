@@ -201,7 +201,8 @@ def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limi
         if time.monotonic() >= deadline:
             print(
                 f"\n[TIMEOUT] Timed out after {max_timeout}s waiting for job {job_id} (last state={state}). "
-                f"Backend job remains queued/running; resume with: bash scripts/vl.sh log --session {sid} --job {job_id} --follow",
+                f"Backend job remains queued/running; resume with: bash scripts/vl.sh log --session {sid} --job {job_id} --follow "
+                f"or cancel with: bash scripts/vl.sh cancel --session {sid} --job {job_id}",
                 file=sys.stderr,
             )
             raise SystemExit(124)
@@ -427,6 +428,23 @@ def cmd_log(args):
                                query={"offset": args.offset, "limit": args.limit}))
 
 
+def cmd_cancel(args):
+    sid = resolve_session_id(args.session)
+    job_id = str(args.job).strip() if args.job else None
+    if not job_id:
+        st = api_request("GET", session_path(sid, "/status"), query={"limit": 20}).get("data") or {}
+        active = [j for j in (st.get("jobs") or []) if j.get("state") not in TERMINAL_JOB_STATES]
+        if not active:
+            raise RuntimeError(f"No active in-flight job found in session {sid}")
+        if len(active) > 1:
+            ids = ", ".join(str(j.get("id")) for j in active)
+            raise RuntimeError(f"Multiple active jobs in session {sid}; specify --job <JOB_ID>: {ids}")
+        job_id = str(active[0]["id"])
+    q_job = urllib.parse.quote(job_id, safe="")
+    print_json(api_request("POST", session_path(sid, f"/job/{q_job}/cancel"),
+                           body=compact({"reason": args.reason})))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="Voirilean workspace CLI")
     parser.add_argument("--session", help="Override active session UUID")
@@ -556,6 +574,11 @@ def build_parser():
     p.add_argument("--timeout", type=int)
     p.add_argument("--interval", type=float, default=2.0)
     p.set_defaults(func=cmd_log)
+
+    p = sub.add_parser("cancel", parents=[session_p], help="Cancel an active in-flight job in the session")
+    p.add_argument("--job", help="Optional job UUID (defaults to the single active job in the session)")
+    p.add_argument("--reason", help="Optional cancellation reason")
+    p.set_defaults(func=cmd_cancel)
     return parser
 
 

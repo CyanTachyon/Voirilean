@@ -20,7 +20,7 @@ bash scripts/vl.sh check --session <SID> --kind LEAN --path src/Impl/Feature.lea
 bash scripts/vl.sh check --session <SID> --kind LEAN --path scratch/Exp.lean --wait   # 临时实验单文件诊断（同样禁含 sorry，不入主线）
 bash scripts/vl.sh check --session <SID> --kind CHECK --wait
 ```
-超时退出码 `124` 时用 `vl.sh log --session <SID> --job <jobId> --follow` 续看。
+超时退出码 `124` 时用 `vl.sh log --session <SID> --job <jobId> --follow` 续看；若确认作业卡死或需中止重改，可用 `bash scripts/vl.sh cancel --session <SID> [--job <jobId>]` 立即取消在途作业（验收作业取消后会话自动退回 `ACTIVE`）。
 
 ## 3. 撰写数学笔记与正式验收
 1. 写非空 `notes/<CODE>.tex`（列出对应的 `Targets.<CODE>` / `Impl.*` 声明、关键引理与证明主线）并上传：`vl.sh write --session <SID> notes/<CODE>.tex --from /tmp/note.tex`。

@@ -1092,11 +1092,12 @@ stateDiagram-v2
   - `oldText` 不能为空字符串；当 `replaceAll = false` 时默认要求全文恰好出现 `expectedOccurrences`（默认 `1`）次，若实际匹配次数为 `0` 或多于预期则返回 `409/3006` 并在 `data` 中返回实际 `actualOccurrences`，避免静默误改；替换后与实时主线一致时自动删除 `session_files` 行。
 - **Response (`200`)**：返回 `path`, `replacements`, `size`, `totalLines`, `sha256`。
 
-#### 13) 作业日志流式读取接口
+#### 13) 作业日志流式读取与取消接口
 
 | 接口 | 说明 | Request / Query | Response `data` |
 | --- | --- | --- | --- |
 | `GET /work/session/{id}/job/{jobId}/log` | 统一按字节偏移分页读取任意类型作业（`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`）完整日志（不触发 `touchSession`） | `?offset=0&limit=65536` | `{ "jobId", "state", "phase", "offset", "nextOffset", "eof", "content" }` |
+| `POST /work/session/{id}/job/{jobId}/cancel` | 立即取消会话内进行中的作业（`QUEUED`/`DISPATCHING`/`RUNNING`，仅会话持有者或管理员可调）；已派发作业向 Worker 下发 `CentralJobCancel` 强制终止子进程树并释放槽位，若取消的是 `ACCEPTANCE` 验收作业则同步将会话由 `REVIEW` 退回 `ACTIVE` 并保留暂存修改；终态作业返回 `409` | `{ "reason": "..." }`（可选） | `CancelJobResponse` |
 
 ---
 
@@ -1118,6 +1119,7 @@ stateDiagram-v2
 | `GET /api/leaderboard/{userId}/tasks?scope=...&projectId=...&page=1&pageSize=20` | 同上 | 通过 `Cards` 单表纯 Exposed DSL 懒加载分页查询指定协作者在当前项目或全平台下已完成的卡片清单与耗时明细 | `LeaderboardUserTasksResponse` (`page`, `total`, `totalPages`, `items`) |
 | `GET /api/queue-metrics` | 同上 | 单扫 CTE SQL 汇总 `jobs` 表的 `1h`/`24h`/`168h` 正式/普通排队与执行分位统计（`AVG`/`PERCENTILE_CONT(0.9)`）、实测落库的 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、精简在途摘要（`ActiveJobBrief`）、慢作业榜与节点吞吐表现 | `QueueMetricsResponse` |
 | `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve?projectId=...` | JWT（需 `canApproveTerminal` 或 `ADMIN`） | 拉取精简审批上下文（`ApprovalCardBrief` + `targetFile`/`specFiles` 内容 + `specCards` + `genesisReview`）并审批或驳回 `PENDING_APPROVAL` 终极卡（驳回在单一 PG 事务内原子回滚至 `GENESIS`） | `CardApprovalContextResponse` / `CardDetail` |
+| `POST /api/jobs/{id}/cancel` | JWT（作业持有者或 `ADMIN`） | 在前端「任务与计算」或「服务器监控」一键取消进行中作业（`QUEUED`/`DISPATCHING`/`RUNNING`），终止 Worker 子进程树释放槽位，取消 `ACCEPTANCE` 时自动将会话退回 `ACTIVE` 并保留暂存修改 | `CancelJobResponse` |
 
 ---
 
@@ -1381,6 +1383,7 @@ stateDiagram-v2
 | `finish --review-file <path> [--wait] [--timeout S]` | `POST /work/session/{id}/finish` —— 提交正式验收（返回 `jobId`） |
 | `ls` / `read` / `write` / `delete` / `replace` | 虚拟工作区文件操作（修改 `src/Targets/**` 等由服务端返回 `403`） |
 | `log --job <id> [--follow] [--timeout S]` | 统一按字节偏移分页/跟踪任意作业日志 |
+| `cancel [--job <id>] [--reason "..."]` | `POST /work/session/{id}/job/{jobId}/cancel` —— 取消会话内进行中作业（省略 `--job` 时自动定位当前唯一活跃作业；验收作业取消后会话退回 `ACTIVE`） |
 
 - **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与四大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，路径中的 `sessionId`/`jobId` 统一 URL 编码，`session.json` 写入与 `download` 64 KiB 分块下载均采用临时文件 + `os.replace` 原子落盘；`docs --non-recursive`、`create-card` 读取 JSON 内 `projectId`、同步 `check --kind SOURCE` 失败非零退出，以及 `stream_job_log` 瞬断退避重试与自适应轮询间隔均已内置。
 - **限时等待约定**：`check --wait` 与 `log --job --follow` 默认 `--timeout 600`（`check` 硬上限 `1800s`，`log --follow` 硬上限 `3600s`）；`finish --wait`、`split --wait`、`submit-terminal --wait` 默认 `--timeout 1200`（硬上限 `3600s`）。超时（`<=0` 报错，超过硬上限自动截断并在 `stderr` 提示）到达时 **不取消服务端后台作业**，打印 `jobId` 与恢复命令并以退出码 **`124`** 退出。
@@ -1487,6 +1490,8 @@ Voirilean/test/
 | **T12** | 零算力节点排队告警、Lean-only 排队清单、活跃诊断免超时与 CLI 限时 `124` 退出 | `zero_worker_queue_warning_and_cli_exit_124`（下线全部 Worker 后提交 `CHECK`，校验排队中 `jobs.manifest_json` 含 `lean-toolchain`/`src/Impl/` 且严格剔除 `docs/keep.pdf` 与 `OVERVIEW.md`，响应附带 `warning` 且 `/api/operations` 展示告警；活跃 `QUEUED` 诊断会话跳过 `inactivityTimeout` 不被超时清理；`vl.sh log --follow --timeout 2` 以退出码 `124` 退出且服务端作业未被取消）。 |
 | **T13** | `GENESIS → SPEC` 前置定义拆卡、审批代码上下文与闭环 | `genesis_spec_split_and_approval_context`（`GENESIS` 拆出 `kind=SPEC` 前置定义卡 `D01` 并使用 `src/Specs/` 临时 `stubFiles` 通过 `SPLIT_TYPECHECK`；`D01` 仅允许修改自身独占 `src/Specs/Defs.lean`、完成后 `GENESIS` 自动恢复 `READY` 并引用 `Specs.Defs` 提交 `TERMINAL`；检验 `/api/cards/TERMINAL/approval-context` 返回完整 `targetFile`、`specFiles` 与 `specCards` 且 `/api/admin/projects/{id}/files` 含虚拟 `src/Targets/TERMINAL.lean`；批准并证明 `TERMINAL` 后项目流转为 `COMPLETED`）。 |
 | **T14** | 中央内置执行器（共享 `WorkerEngine` 零远程 Worker 自动诊断）、真实 UUID 监控不重影、强制 Giveup 与零连接泄漏校验 | `builtin_central_executor_and_force_giveup`（全部远程 Worker 下线后开启内置 `central` 节点 4 项开关，自动接管并完成 T12 排队中的 `CHECK` 诊断；校验 `/api/workers` 中 `central` 为 `isBuiltinCentral=true`、不可删除、非管理员禁止改配置；校验 `/api/monitor` 仅存在唯一 `isBuiltinCentral=true` 真实 UUID 服务器卡片且含真实物理内存/磁盘指标、`/api/queue-metrics` 仅汇总单个 `central` 节点；校验管理员调用 `/api/admin/sessions/{id}/force_close` 强制 Giveup 会话恢复卡片为 `READY`；末尾断言中央磁盘零实体检出目录且 `pg_stat_activity` 中 `idle in transaction` 连接数为 `0`）。 |
+| **T15** | 管理员专属 `MAINTENANCE` 维护卡修复未完成/已完成目标、两阶段临时桩验证与 `NEEDS_HUMAN_REVIEW` 自动恢复 | `maintenance_card_target_repair_and_recovery`（校验非管理员禁建 `MAINTENANCE` 卡、目标卡与维护卡双向并发锁、未完成卡 3 次 `INVALID_STATEMENT` 进入 `NEEDS_HUMAN_REVIEW`、带 `stubFiles` 诊断 `LEAN` 与两阶段 `finish` 验收、未完成目标与临时桩不泄露入 `project_manifests`、`cards.target_code` 原子回写并自动恢复 `READY`、修复后正常完成证明，以及已完成卡目标修复同步更新主线与 DB）。 |
+| **T16** | 进行中作业取消（CLI `cancel` + Web JWT `/api/jobs/{id}/cancel`）、权限隔离、`ACCEPTANCE` 会话回退与真实失控 Lean 进程树强杀释放槽位 | `cancel_inflight_job_via_cli_and_web_api`（校验非持有者 `403` 越权拦截；`QUEUED` 诊断通过 CLI `vl.sh cancel` 自动识别单活跃作业取消且重复取消返回 `409`；`QUEUED` 正式验收取消后会话由 `REVIEW` 无损退回 `ACTIVE`；`RUNNING` 无限递归 Lean 进程取消后强制终止子进程树并在 15s 内归零 `busySlots`，随后同一会话正常通过新检查）。 |
 
 ### 9.5 本地运行与清理命令
 
@@ -1497,7 +1502,7 @@ bash test/scripts/setup_env.sh
 # 2. 运行核心模块单元测试（直接基于 voirilean.jar 运行，不污染主工程）
 java -cp backend/build/libs/voirilean.jar test/scripts/UnitChecks.java
 
-# 3. 运行 T1~T14 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
+# 3. 运行 T1~T16 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
 python3 test/scripts/run_all_tests.py
 
 # 4. 清理测试容器与残留进程（追加 --purge-runtime 可清除 pgdata 与临时 workDir，保留 toolchain 缓存）

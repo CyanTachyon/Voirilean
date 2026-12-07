@@ -944,6 +944,99 @@ class JobService(
         }
     }
 
+    suspend fun cancelJob(
+        actor: AuthUser,
+        jobId: JobId,
+        expectedSessionId: SessionId? = null,
+        reason: String? = null,
+    ): CancelJobResponse {
+        val preSummary = jobs.findSummaryById(jobId, includeLog = false)
+            ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
+        if (expectedSessionId != null && preSummary.sessionId != expectedSessionId) {
+            finishCall(HttpStatus.NotFound.subStatus("作业不属于当前会话"))
+        }
+        if (preSummary.userId != actor.id && !actor.permission.isAdmin()) {
+            finishCall(HttpStatus.NotOwner.subStatus("无权取消他人的作业"))
+        }
+        if (preSummary.state.isTerminal()) {
+            finishCall(HttpStatus.Conflict.subStatus("作业已处于终态 (${preSummary.state})，无法取消"))
+        }
+
+        val defaultReason = if (actor.permission.isAdmin() && preSummary.userId != actor.id) {
+            "已由管理员 ${actor.username} 手动取消"
+        } else {
+            "已由用户 ${actor.username} 手动取消"
+        }
+        val cancelReason = reason?.trim()?.takeIf { it.isNotEmpty() }?.take(500) ?: defaultReason
+
+        val (cancelledJob, nextSessState, projectChanged) = SqlDatabase.tx {
+            projects.lockForUpdate(preSummary.projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val freshJob = jobs.lockForUpdate(jobId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
+            if (expectedSessionId != null && freshJob.sessionId != expectedSessionId) {
+                finishCall(HttpStatus.NotFound.subStatus("作业不属于当前会话"))
+            }
+            if (freshJob.userId != actor.id && !actor.permission.isAdmin()) {
+                finishCall(HttpStatus.NotOwner.subStatus("无权取消他人的作业"))
+            }
+            if (freshJob.state.isTerminal()) {
+                finishCall(HttpStatus.Conflict.subStatus("作业已处于终态 (${freshJob.state})，无法取消"))
+            }
+
+            runCatching { jobLogStore.appendLog(freshJob.id, "\n[Voirilean] Cancelled: $cancelReason\n") }
+            val excerpt = jobLogStore.readLogTail(freshJob.id)
+            val marked = jobs.markFinished(
+                id = freshJob.id,
+                state = JobState.CANCELLED,
+                exitCode = if (freshJob.workerNodeId != null) 143 else null,
+                failureReason = cancelReason,
+                logExcerpt = excerpt,
+            )
+            if (!marked) {
+                finishCall(HttpStatus.Conflict.subStatus("作业已结束，无法取消"))
+            }
+
+            val freshSess = sessions.lockForUpdate(freshJob.sessionId)
+            if (freshJob.kind == JobKind.ACCEPTANCE) {
+                val reverted = revertAcceptanceSessionInTx(
+                    sessionId = freshJob.sessionId,
+                    projectId = freshJob.projectId,
+                    reason = cancelReason,
+                    lockedSession = freshSess,
+                )
+                val sessState = if (reverted) SessionState.ACTIVE else (freshSess?.state ?: SessionState.ACTIVE)
+                Triple(freshJob, sessState, reverted)
+            } else {
+                if (freshSess != null && freshSess.state.isActive()) {
+                    sessions.touchActivity(freshSess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+                }
+                Triple(freshJob, freshSess?.state ?: SessionState.ACTIVE, false)
+            }
+        }
+
+        val workerId = cancelledJob.workerNodeId
+        if (workerId != null) {
+            runCatching { workerRegistry.cancelJob(workerId, cancelledJob.id.value) }
+        }
+        if (projectChanged) {
+            snapshotService.notifyChanged(cancelledJob.projectId)
+        }
+        snapshotService.notifyJobsChanged()
+        logger.info("Cancelled job ${cancelledJob.id.value} (kind=${cancelledJob.kind}, session=${cancelledJob.sessionId}, by=${actor.username}, workerNotified=${workerId != null}): $cancelReason")
+
+        return CancelJobResponse(
+            jobId = cancelledJob.id,
+            projectId = cancelledJob.projectId,
+            sessionId = cancelledJob.sessionId,
+            kind = cancelledJob.kind,
+            state = JobState.CANCELLED,
+            sessionState = nextSessState,
+            workerNotified = workerId != null,
+            reason = cancelReason,
+        )
+    }
+
     suspend fun listViewsForSession(sessionId: SessionId, limit: Int = 30): List<JobView> {
         val list = jobs.listSummariesBySession(sessionId, limit)
         val nodeIds = list.mapNotNull { it.workerNodeId }.distinct()

@@ -171,6 +171,18 @@ data class JobLogSlice(
     val content: String,
 )
 
+@Serializable
+data class CancelJobResponse(
+    val jobId: JobId,
+    val projectId: ProjectId,
+    val sessionId: SessionId,
+    val kind: JobKind,
+    val state: JobState,
+    val sessionState: SessionState,
+    val workerNotified: Boolean,
+    val reason: String,
+)
+
 data class JobWindowStatsRow(
     val total: Int,
     val passed: Int,

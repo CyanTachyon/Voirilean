@@ -200,8 +200,10 @@ class WorkerEngine(
                     for (sha in missing) {
                         if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
                         if (blobCache.hasBlob(sha)) continue
-                        val bytes = transport.fetchBlob(assign.jobId, sha)
-                            ?: error("Failed to fetch blob $sha for job ${assign.jobId}")
+                        val bytes = transport.fetchBlob(assign.jobId, sha) ?: run {
+                            if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
+                            error("Failed to fetch blob $sha for job ${assign.jobId}")
+                        }
                         blobCache.putVerified(sha, bytes)
                     }
                 }

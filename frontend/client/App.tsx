@@ -280,7 +280,7 @@ export default function App() {
                 ) : page === "admin" ? (
                   <AdminPanel user={user} projects={projects} onProjectCreated={handleProjectCreated} onRefreshSnapshot={refreshPage} />
                 ) : page === "servers" ? (
-                  <ServerMonitor authVersion={authVersion} onSelect={selectNode} onNavigate={navigate} />
+                  <ServerMonitor user={user} authVersion={authVersion} onSelect={selectNode} onNavigate={navigate} />
                 ) : page === "performance" ? (
                   <QueueMetrics authVersion={authVersion} onSelect={selectNode} onNavigate={navigate} />
                 ) : page === "operations" ? (

@@ -5,7 +5,9 @@ import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
+import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getLoginUser
@@ -36,6 +38,8 @@ fun Route.panelRoutes() {
     val queueMetricsService = getKoin().get<QueueMetricsService>()
     val leaderboardService = getKoin().get<LeaderboardService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
+    val jobService = getKoin().get<JobService>()
+    val jobDispatcher = getKoin().get<JobDispatcher>()
 
     authenticate("auth-jwt") {
         route("api/cards") {
@@ -50,6 +54,17 @@ fun Route.panelRoutes() {
                 val projectId = call.request.queryParameters["projectId"]
                 val req = runCatching { call.receive<AdminApproveTerminalRequest>() }.getOrElse { AdminApproveTerminalRequest() }
                 finishCall(HttpStatus.OK, cardService.approveTerminal(call.loginUser, rawId, projectId, req))
+            }
+        }
+
+        route("api/jobs") {
+            post("/{id}/cancel") {
+                val jobId = call.parameters["id"]?.toJobIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效作业 UUID"))
+                val req = runCatching { call.receive<ReasonRequest>() }.getOrNull()
+                val res = jobService.cancelJob(call.loginUser, jobId, expectedSessionId = null, reason = req?.reason)
+                jobDispatcher.wake()
+                finishCall(HttpStatus.OK, res)
             }
         }
     }
