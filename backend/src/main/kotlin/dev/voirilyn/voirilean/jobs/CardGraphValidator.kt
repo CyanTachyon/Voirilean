@@ -349,6 +349,46 @@ object CardGraphValidator {
         return validateSplit(project, parent, listOf(parent), existingMainlinePaths, req)
     }
 
+    fun validateReSplitRetainsHistoryForTest(req: SplitCardRequest): ValidatedSplit {
+        val now = kotlinx.datetime.Clock.System.now()
+        val pid = ProjectId("demo")
+        val project = ProjectRecord(
+            id = pid, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
+            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
+            config = ProjectPolicyConfig(),
+            headRevisionSeq = 1L, headLeanRevisionSeq = 1L, stateVersion = 1L,
+        )
+        val a1 = CardRecord(
+            id = CardId.of(pid, "A1"), projectId = pid, code = "A1", title = "Completed Child",
+            kind = CardKind.PROOF, status = CardStatus.COMPLETED, priority = 10, description = "",
+            dependsOn = emptyList(), ownedPaths = listOf("src/Impl/A1.lean", "notes/A1.tex"),
+            targetCode = "example : True := trivial", splitDepth = 1, createdBySplitId = null,
+            reviewSummary = null, completedAt = now, updatedAt = now,
+        )
+        val a2 = CardRecord(
+            id = CardId.of(pid, "A2"), projectId = pid, code = "A2", title = "Errored Child",
+            kind = CardKind.PROOF, status = CardStatus.ERROR, priority = 10, description = "",
+            dependsOn = emptyList(), ownedPaths = listOf("src/Impl/A2.lean", "notes/A2.tex"),
+            targetCode = "example : True := trivial", splitDepth = 1, createdBySplitId = null,
+            reviewSummary = null, completedAt = null, updatedAt = now,
+        )
+        val otherErr = CardRecord(
+            id = CardId.of(pid, "OTHER_ERR"), projectId = pid, code = "OTHER_ERR", title = "Unrelated Errored Card",
+            kind = CardKind.PROOF, status = CardStatus.ERROR, priority = 10, description = "",
+            dependsOn = emptyList(), ownedPaths = listOf("src/Impl/OtherErr.lean", "notes/OTHER_ERR.tex"),
+            targetCode = "example : True := trivial", splitDepth = 0, createdBySplitId = null,
+            reviewSummary = null, completedAt = null, updatedAt = now,
+        )
+        val parent = CardRecord(
+            id = CardId.of(pid, "A"), projectId = pid, code = "A", title = "Parent A",
+            kind = CardKind.PROOF, status = CardStatus.READY, priority = 100, description = "",
+            dependsOn = listOf("A1", "A2"), ownedPaths = listOf("src/Impl/A.lean", "notes/A.tex"),
+            targetCode = "example : True := trivial", splitDepth = 0, createdBySplitId = null,
+            reviewSummary = null, completedAt = null, updatedAt = now,
+        )
+        return validateSplit(project, parent, listOf(parent, a1, a2, otherErr), setOf("OVERVIEW.md"), req)
+    }
+
     fun checkMaintenanceTargetLockForTest(activeCode: String, candidateCode: String): ClaimCheckResult {
         val now = kotlinx.datetime.Clock.System.now()
         val pid = ProjectId("demo")
@@ -457,17 +497,25 @@ object CardGraphValidator {
         }
 
         val newCodeSet = seenNewCodes.toSet()
+        val existingParentDeps = parentCard.dependsOn
+            .map { CardId(it.trim()).cardCode() }
+            .filter { it.isNotEmpty() && it != parentCard.code }
+            .distinct()
+        val existingParentDepSet = existingParentDeps.toSet()
         val rewireDeps = req.rewireParentDependsOn.map { CardId(it.trim()).cardCode() }.distinct()
         require(rewireDeps.isNotEmpty()) { "rewireParentDependsOn must not be empty" }
         for (dep in rewireDeps) {
             require(dep != parentCard.code) { "rewireParentDependsOn cannot self-reference parent ${parentCard.code}" }
-            require(dep in newCodeSet || dep in activeExistingByCode) {
+            require(dep in newCodeSet || dep in activeExistingByCode || dep in existingParentDepSet) {
                 "Unknown dependency '$dep' in rewireParentDependsOn"
             }
         }
         require(rewireDeps.any { it in newCodeSet }) {
             "rewireParentDependsOn must include at least one newly created child card"
         }
+        // Always retain parentCard's existing dependencies (including previously COMPLETED or ERROR/CANCELED
+        // split children) so re-splitting never disconnects historical dependencies into orphan nodes.
+        val mergedParentDeps = (existingParentDeps + rewireDeps).distinct()
 
         for (child in normalizedChildren) {
             for (dep in child.dependsOn) {
@@ -485,7 +533,7 @@ object CardGraphValidator {
         val edges = linkedMapOf<String, Set<String>>()
         for (c in activeExistingByCode.values) {
             if (c.code == parentCard.code) {
-                edges[c.code] = rewireDeps.toSet()
+                edges[c.code] = mergedParentDeps.toSet()
             } else {
                 edges[c.code] = c.dependsOn.map { CardId(it).cardCode() }.toSet()
             }
@@ -623,7 +671,7 @@ object CardGraphValidator {
 
         return ValidatedSplit(
             children = normalizedChildren,
-            rewireParentDependsOn = rewireDeps,
+            rewireParentDependsOn = mergedParentDeps,
             normalizedSpecFiles = normSpecs,
             normalizedStubFiles = normStubs,
         )

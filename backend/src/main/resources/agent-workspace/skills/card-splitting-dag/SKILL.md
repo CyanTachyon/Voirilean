@@ -13,7 +13,7 @@ description: 持有标准卡、GENESIS 或 TERMINAL 且具备 canSplitCard 时�
 3. 用 `vl.sh ls --session <SID> src --recursive` 复用主线已有 `Specs/` 与已完成兄弟卡的 `Impl/` 模块。
 
 ## 2. 单汇点 DAG 与路径规则（参考 [`../../templates/split.example.json`](../../templates/split.example.json)）
-- **唯一汇点**：每张新增子卡必须有向路径通往父卡（无孤儿、无环、不能依赖父卡）；`rewireParentDependsOn` 包含汇入父卡的终末子卡及必要原依赖。
+- **唯一汇点**：每张新增子卡必须有向路径通往父卡（无孤儿、无环、不能依赖父卡）；`rewireParentDependsOn` 包含汇入父卡的终末子卡（后端会自动保留父卡既有的 `dependsOn`，含历史已完成与 `ERROR`/`CANCELED` 拆卡子卡，二次拆卡不会断开原有连接）。
 - **路径所有权（`ownedPaths`）与互斥规则**：
   - `ownedPaths` 是路径列表，**不限于单个文件**：既可列多个具体 `.lean` 文件（如 `["src/Impl/Topo/A.lean", "src/Impl/Topo/B.lean"]`），也可对 `src/Impl/` 使用**目录前缀**（如 `["src/Impl/Topology"]` 或 `["src/Impl/Topology/"]`；以 `/` 结尾或不以 `.lean`/`.tex`/`.md` 结尾即按目录前缀匹配，领卡者可在该目录下自由新建和编辑任意层级的 `.lean` 子模块）。对于需要拆出辅助子模块的较大子卡，建议优先分配专属子目录而非强塞进单文件。
   - 普通 `PROOF` 子卡须至少声明一条 `src/Impl/` 下的语义化路径（不要用卡号命名），不可写 `src/Specs/`。
