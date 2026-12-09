@@ -109,6 +109,13 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             finishCall(HttpStatus.OK, cardService.rollbackOrReopenCard(call.loginUser, rawId, projectId, req))
         }
 
+        post("/cards/{id}/status") {
+            val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+            val projectId = call.request.queryParameters["projectId"]
+            val req = call.receive<AdminMarkCardStatusRequest>()
+            finishCall(HttpStatus.OK, cardService.adminMarkCardStatus(call.loginUser, rawId, projectId, req))
+        }
+
         get("/users") {
             val (begin, count) = call.getPage(defaultCount = 20, maxCount = 100)
             finishCall(HttpStatus.OK, users.listUsers(begin, count).map(UserRecord::toAdminView))

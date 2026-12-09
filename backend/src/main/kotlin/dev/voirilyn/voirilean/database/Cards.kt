@@ -73,6 +73,8 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         reviewSummary = row[CardTable.reviewSummary],
         completedAt = row[CardTable.completedAt],
         updatedAt = row[CardTable.updatedAt],
+        completedByUserId = row[CardTable.completedByUserId],
+        completionDurationMs = row[CardTable.completionDurationMs],
     )
 
     suspend fun insertCard(
@@ -186,7 +188,9 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         CardTable.splitDepth,
         CardTable.createdBySplitId,
         CardTable.reviewSummary,
+        CardTable.completedByUserId,
         CardTable.completedAt,
+        CardTable.completionDurationMs,
         CardTable.updatedAt,
         hasTargetCodeExpr,
     )
@@ -209,6 +213,8 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         completedAt = row[CardTable.completedAt],
         updatedAt = row[CardTable.updatedAt],
         hasTargetCode = row[hasTargetCodeExpr],
+        completedByUserId = row[CardTable.completedByUserId],
+        completionDurationMs = row[CardTable.completionDurationMs],
     )
 
     suspend fun listByProject(projectId: ProjectId): List<CardRecord> = query {

@@ -423,7 +423,7 @@ backend/
     │       │   ├── Auth.kt                     # /api/auth/**（配置查询、注册、登录）
     │       │   ├── User.kt                     # /api/user/**（个人资料、改密、重置 UUID、下载 workspace.zip、算力节点包状态/预热/流式下载 worker-bundle.zip）
     │       │   ├── Work.kt                     # /work/**（薄路由层：委托 Project/ProjectDocs/Card/Session/Job/Workspace 服务）
-    │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/cards/{id}/{approval-context,approve}、/api/snapshot、module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
+    │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/cards/{id}/{detail,approval-context,approve}、/api/snapshot、module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
     │       │   ├── Worker.kt                   # /api/workers/**（节点列表、槽位、角色、预热、删除）
     │       │   ├── WorkerWs.kt                 # /ws/worker（控制面 WebSocket）与 GET /api/worker/jobs/{jobId}/blobs/{sha256}（授权 HTTP Blob Pull）
     │       │   ├── Admin.kt                    # /api/admin/**（路由级 RequireAdmin 插件 + 薄路由层：委托 Project/ProjectDocs/Card/Session/CardSplit 服务与事务化用户管理）
@@ -566,6 +566,7 @@ PostgreSQL 共创建 **10 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 - **部分唯一索引**：`ux_sessions_active_card ON sessions (card_id) WHERE state IN ('ACTIVE', 'REVIEW')` —— 数据库层兜底保证同一张任务卡同一时刻最多只有一个活跃会话。
 - **部分过期扫描索引**：`ix_sessions_expiring ON sessions (expires_at) WHERE state = 'ACTIVE'`。
 - **部分活跃查询索引**：`ix_sessions_active_project ON sessions (project_id) WHERE state IN ('ACTIVE', 'REVIEW')`、`ix_sessions_active_user ON sessions (user_id) WHERE state IN ('ACTIVE', 'REVIEW')`。
+- **按卡历史会话索引**：`ix_sessions_card_created ON sessions (card_id, created_at)` —— 支撑面板侧栏按需拉取单卡全部历史/活跃会话与放弃统计。
 
 #### 7) `session_files` — 实时主线虚拟叠加文件表（零磁盘工作区）
 
@@ -691,7 +692,7 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | 公开/认证入口 | `/api/auth/**` | 无需认证 | 获取配置、注册、登录 |
 | 面板与管理接口 | `/api/user/**`, `/api/workers/**`, `/api/admin/**` | `Authorization: Bearer <jwt>` | 登录用户的 JWT；`/api/admin/**` 额外要求 `permission == ADMIN`；`GET /api/cards/{id}/approval-context` 与 `POST /api/cards/{id}/approve` 供 `canApproveTerminal`/`ADMIN` 审阅代码并审批 |
-| 面板观测接口 | `/api/projects`, `/api/projects/{id}/cards`, `/api/snapshot`, `/api/module`, `/api/module-search`, `/api/document`, `/api/project/doc/raw`, `/api/operations`, `/api/events`, `/api/monitor`, `/api/leaderboard`, `/api/queue-metrics` | 可选 JWT（当 `auth.publicDashboardRead=false` 时强制 JWT；`?token=<jwt>` 仅限 `/api/events` SSE 端点；SSE 在升级前通过 route-scoped 插件拒绝未授权请求返回 `401`；未登录视图自动屏蔽用户 `email` 与节点 `ip`/`hostname`） | 多项目观测接口（全 `camelCase` DTO；`/api/snapshot` 与 `/api/document` 支持轻量 ETag 预检；`/api/projects/{id}/cards` 专供管理台轻量拉卡；`/api/document` 与 `/api/project/doc/raw` 优先解析 `cards.target_code` 权威目标） |
+| 面板观测接口 | `/api/projects`, `/api/projects/{id}/cards`, `/api/cards/{id}/detail`, `/api/snapshot`, `/api/module`, `/api/module-search`, `/api/document`, `/api/project/doc/raw`, `/api/operations`, `/api/events`, `/api/monitor`, `/api/leaderboard`, `/api/queue-metrics` | 可选 JWT（当 `auth.publicDashboardRead=false` 时强制 JWT；`?token=<jwt>` 仅限 `/api/events` SSE 端点；SSE 在升级前通过 route-scoped 插件拒绝未授权请求返回 `401`；未登录视图自动屏蔽用户 `email` 与节点 `ip`/`hostname`） | 多项目观测接口（全 `camelCase` DTO；`/api/snapshot` 与 `/api/document` 支持轻量 ETag 预检；`/api/projects/{id}/cards` 专供管理台轻量拉卡；`/api/cards/{id}/detail` 按需聚合单卡完整会话历史、按原因分类的放弃统计、拆卡血缘与反向下游依赖；`/api/document` 与 `/api/project/doc/raw` 优先解析 `cards.target_code` 权威目标） |
 | Agent 工作接口 | `/work/**` | 请求头 `X-User-UUID: <uuid>`（可选 `X-Voirilean-Protocol: 1`） | 校验用户存在且未禁用；`/work/session/{id}/**` 额外校验 `session.userId == 当前用户` 并自动刷新会话活动时间 |
 | 从属节点信道 | `/ws/worker` | 握手请求头 `X-User-UUID: <uuid>` + `X-Node-Name: <name>` | 校验所属用户存在且未禁用，首帧 `worker.hello` 完成注册 |
 
@@ -1106,6 +1107,7 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | `GET /api/projects` | 依 `publicDashboardRead` | 获取全部可用项目摘要列表（通过 SQL `GROUP BY` 一次性汇总 `completedCards`/`totalCards`/`activeSessions` 与就绪节点数） | `{ "projects": List<ProjectSummary> }` |
 | `GET /api/projects/{id}/cards` | 同上 | 轻量拉取指定项目全量任务卡元数据列表（供管理台使用，不解析任何 Lean AST 或主线文档） | `List<ProjectCardItem>` |
+| `GET /api/cards/{id}/detail?projectId=...` | 同上 | 按需在 `REPEATABLE READ` 只读事务内聚合单卡完整上下文：全部活跃/历史会话（含单次查询汇总的作业数、最近作业类型/状态与失败原因，未登录自动隐藏 `email`）、按原因拆分的放弃与会话统计（`INVALID_STATEMENT`/`TOO_HARD`/`OTHER`/`TIMED_OUT`/`ROLLED_BACK`/`COMPLETED`）、拆卡父卡与同次拆卡兄弟卡、前后置双向依赖、`ownedPaths` 及完成者/耗时归属 | `PanelCardDetailResponse` |
 | `GET /api/snapshot?projectId=...&view=overview\|full` | 同上（支持 `ETag` 预检 -> `304`） | 先调用轻量 `resolveSnapshotContext`（单次查库 + 版本号 ETag），`If-None-Match` 命中直接 `304`；未命中时查 LRU 缓存或构建分项目进度快照（仅加载活跃会话、Lean 模块按 `(path, blobHash)` 缓存解析、`notes` 按主线实际文件过滤） | `Snapshot` |
 | `GET /api/module?projectId=...&id={moduleId}` | 同上 | 按需从内容缓存索引单个 Lean 模块的全部声明签名（不触发全量快照重建） | `LeanModule` |
 | `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexLeanCached` 缓存搜索该项目主线 Lean 声明名称与签名 | `{ "ids": [...] }` |
@@ -1178,6 +1180,7 @@ stateDiagram-v2
 | `POST /api/admin/cards` | 在指定项目创建任务卡（`PROOF`/`SPEC` 卡须绑定 `targetCode`；`SPEC` 卡须声明独占 `src/Specs/*.lean`；普通证明卡须含至少一个 `src/Impl/` 路径；`MAINTENANCE` 维护卡 `targetCode` 可选，可指定已有卡 `src/Targets/<Code>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`） | `{ "projectId", "code", "title", "kind", "dependsOn", "ownedPaths", "targetCode" }` | `CardDetail` (`201`) |
 | `GET /api/cards/{id}/approval-context` / `POST /api/cards/{id}/approve` | `ADMIN` 或 `canApproveTerminal` 拉取审批上下文（含完整 `src/Targets/<Code>.lean`、全量 `src/Specs/*.lean`、`SPEC` 定义卡列表、`GENESIS` 审查摘要与 `feedbacks`）并审批或驳回 `PENDING_APPROVAL` 终极卡（统一注册于 `Panel.kt`，驳回在单一 PG 事务内回滚至 `GENESIS`） | `{ "approved": true, "reason": "..." }` | `CardApprovalContextResponse` / `CardDetail` |
 | `POST /api/admin/cards/{id}/rollback` | 管理员按目标子卡手动触发树形拆卡回滚或重开（保留已完成兄弟卡，撤回未完成子树；重开清空完成归属与旧审查摘要并校验防复活作废卡片） | `{ "action": "reopen|rollback_split|rollback_to_genesis", "reason": "..." }` | `AdminCardStateView` |
+| `POST /api/admin/cards/{id}/status?projectId=...` | 管理员在面板直接将未完成且非 `GENESIS`/`TERMINAL` 卡片标记为 `ERROR` 或 `CANCELED`（`COMPLETED`/已作废卡返回 `409`）：标记 `ERROR` 走正常错误流程（若属有效拆卡，则将同次拆卡其他未完成子卡标为 `CANCELED`、保留已完成兄弟卡、关闭活跃会话并经规则 2 自动解锁父卡）；标记 `CANCELED` 仅将当前节点标为 `CANCELED` 并关闭其活跃会话，不影响同次拆卡其他兄弟卡；两者均随后执行出边全作废不动点传播（`propagateDeadOutgoingEdgesInTx`），将所有出边非空且下游均已处于 `ERROR`/`CANCELED` 的未完成非元卡片自动标记为 `ERROR` | `{ "status": "ERROR\|CANCELED", "reason": "..." }` | `AdminMarkCardStatusResponse` |
 | `GET /api/admin/users?begin=0&count=20` | 分页查看全部用户（含 `canCreateCard`、`canSplitCard`、`canApproveTerminal`，**不下发他人 `workUuid`**） | Query | `Slice<AdminUserView>` |
 | `PATCH /api/admin/users/{id}` | 修改用户角色、禁用/启用及 Agent 能力开关（禁止取消最后一个 `ADMIN` 的管理员权限；禁用用户时立即断开其在线 Worker 并重排在途作业） | `{ "permission": "USER", "disabled": false, "canCreateCard": true, "canSplitCard": true, "canApproveTerminal": false }` | `AdminUserView` |
 | `POST /api/admin/sessions/{id}/force_close` | 强制关闭异常会话、取消关联活跃作业、清空 `session_files` 并释放卡片（请求体 `ReasonRequest`） | `{ "reason": "管理员手动释放" }` | `GiveUpResponse` |
@@ -1333,7 +1336,7 @@ stateDiagram-v2
    - **目标与实现解耦 + 笔记约束**：每张标准/终极卡绑定 DB 权威目标 `cards.target_code`（逻辑路径 `src/Targets/<Code>.lean`，优先于主线解析且禁止会话修改；正式发布前二次校验 `card.targetCode` SHA-256 与送验清单一致）；普通卡实现代码统一放在语义化命名 `src/Impl/...` 下，而 `SPEC` 定义卡交付独占 `src/Specs/*.lean`（及可选辅助 `src/Impl/` 良定义性证明），并与个人数学笔记 `notes/<Code>.tex`（`requireCardNotes=true` 时提交验收校验非空）同属卡片所有区。
    - **创世 `GENESIS` → 前置 `SPEC` 定义卡（可选） → 终极卡 `TERMINAL`**：`GENESIS` 会话无目标锁定文件，在阅读 `OVERVIEW.md` / `docs/` 后，既可直接通过 `/submit_terminal` 提交 `src/Targets/<TERMINAL[-N]>.lean` 与 `Specs/`，也可先调用 `/split` 拆出 `kind == SPEC` 的前置定义卡 DAG 分治复杂定义与良定义性证明（`SPEC` 卡全部 `COMPLETED` 后 `GENESIS` 自动恢复 `READY` 再提交 `TERMINAL`）；`TERMINAL_TYPECHECK` 预检通过后创建 `TERMINAL` 卡（`requireTerminalApproval=true` 时初始为 `PENDING_APPROVAL`，需具备 `canApproveTerminal` 或 `ADMIN` 在审阅全量目标与 `Specs/` 代码后批准为 `READY`）并完结 `GENESIS`。当 `TERMINAL` 卡最终通过正式验收时，所属项目自动流转为 `COMPLETED`。
    - **单汇点 DAG 拆卡（`CardGraphValidator`）**：子卡数量受 `maxChildrenPerSplit`（默认 `32`）、深度受 `maxSplitDepth`（默认 `10`）约束；同层并发未完成兄弟卡在 `src/Impl/` 上互斥；诱导子图 `G_split` 保证全图无环、全部新增子卡均存在有向路径抵达被拆父卡且唯一出度为 0 的汇点即父卡；合并父卡依赖时始终保留 `parentCard.dependsOn` 既有历史依赖（`(existingParentDeps + rewireDeps).distinct()`，含前次拆卡留下的 `COMPLETED` 与 `ERROR`/`CANCELED` 子卡，避免二次拆卡导致历史子卡脱链成为孤立节点）；临时 `stubFiles` 随 `SPLIT_TYPECHECK` 丢弃，绝不入主线。
-   - **结构化放弃与「命题错误」两项独立规则**：`giveup` 支持 `INVALID_STATEMENT`（强制 ≥20 字符 `evidence`）；默认 `deduplicateInvalidBySameUser=false`（允许同用户不同独立 AI 会话独立累计）；达到 `invalidStatementThreshold`（默认 `3`）时，由 `CardSplitService` 在 PG 事务（按 `projects → jobs → sessions` 严格行锁序先锁会话再清虚拟覆写）内按两条独立规则处理：（1）**标记终结**：将达到错误条件的触发子卡标记为 **`ERROR`**，并将同一次拆卡拆出的其他未完成兄弟子卡及未完成子孙卡标记为 **`CANCELED`**（关闭其活跃会话并清空 `session_files`、**保留主线中已 `COMPLETED` 的兄弟卡及实现模块**，且**不删除子卡、不改写父卡 `dependsOn`**；已 `ARCHIVED` 项目禁止提交/合并拆卡、终极卡与验收）；同时向父卡写入含完整反例依据（单条最高 1000 字符）与错误/取消子卡代号的 `ROLLBACK_NOTICE` 反馈，且 `ERROR`/`CANCELED` 子卡的 `targetCode` 仍可通过 `vl.sh card <CODE>` 与 `vl.sh doc src/Targets/<CODE>.lean` 只读查阅以防重复拆出错误卡；（2）**依赖结清自动解锁**：调用 `refreshBlockedToReady`，因 `COMPLETED`/`ERROR`/`CANCELED` 均满足依赖条件（`isDependencySatisfied()`），原父卡无需手动修改状态即自动恢复为 `READY`（且 `submitAcceptance` 同步遵循该依赖规则）；终极卡触发驳回或退回 `GENESIS` 时标记为 `CANCELED` 并重开 `GENESIS`（`autoRollbackGenesis=false` 时转 `NEEDS_HUMAN_REVIEW`）。
+   - **结构化放弃与「命题错误」两项独立规则 + 出边全作废级联**：`giveup` 支持 `INVALID_STATEMENT`（强制 ≥20 字符 `evidence`）；默认 `deduplicateInvalidBySameUser=false`（允许同用户不同独立 AI 会话独立累计）；达到 `invalidStatementThreshold`（默认 `3`）时，由 `CardSplitService` 在 PG 事务（按 `projects → jobs → sessions` 严格行锁序先锁会话再清虚拟覆写）内按两条独立规则处理：（1）**标记终结**：将达到错误条件的触发子卡标记为 **`ERROR`**，并将同一次拆卡拆出的其他未完成兄弟子卡及未完成子孙卡标记为 **`CANCELED`**（关闭其活跃会话并清空 `session_files`、**保留主线中已 `COMPLETED` 的兄弟卡及实现模块**，且**不删除子卡、不改写父卡 `dependsOn`**；已 `ARCHIVED` 项目禁止提交/合并拆卡、终极卡与验收）；同时向父卡写入含完整反例依据（单条最高 1000 字符）与错误/取消子卡代号的 `ROLLBACK_NOTICE` 反馈，且 `ERROR`/`CANCELED` 子卡的 `targetCode` 仍可通过 `vl.sh card <CODE>` 与 `vl.sh doc src/Targets/<CODE>.lean` 只读查阅以防重复拆出错误卡；（2）**出边全作废不动点传播（`propagateDeadOutgoingEdgesInTx`）**：任何卡片转为 `ERROR`/`CANCELED` 后，在同事务内不动点扫描全图——凡未完成、未作废、非 `GENESIS`/`TERMINAL` 且至少存在一条出边（被下游依赖）的卡片，若其全部下游出边均已处于 `ERROR`/`CANCELED`，则自动关闭其活跃会话并将其标记为 **`ERROR`**（写 `OUTGOING_ALL_VOIDED` 反馈），并沿依赖链继续向上游传递；（3）**依赖结清自动解锁**：调用 `refreshBlockedToReady`，因 `COMPLETED`/`ERROR`/`CANCELED` 均满足依赖条件（`isDependencySatisfied()`），原父卡无需手动修改状态即自动恢复为 `READY`（且 `submitAcceptance` 同步遵循该依赖规则）；终极卡触发驳回或退回 `GENESIS` 时标记为 `CANCELED` 并重开 `GENESIS`（`autoRollbackGenesis=false` 时转 `NEEDS_HUMAN_REVIEW`）。
 4. **虚拟候选叠加、Lean-Only 清单裁剪与原子发布（`JobService`）**：
    - `POST /work/session/{id}/finish` 在内存将 `session_files` 叠加至当前最新主线清单（自动忽略 `scratch/` 与自动生成文件），重建 `src/Main.lean` 与 `test/Test/AxiomAudit.lean`，再经 `SourceStore.filterLeanBuildFiles` 仅保留 **Lean 编译必需文件**（`lean-toolchain`, `lakefile.toml`, `lake-manifest.json`, `src/**`, `test/**`，剔除 `docs/*.pdf`、`OVERVIEW.md`、`notes/*.tex`）写入 `jobs.manifest_json` 派发至算力节点。
    - 当管理员更新 `OVERVIEW.md` 或 `docs/` 时，**不推进 `projects.head_lean_revision_seq`**；因此仅当主线发生真实 Lean 代码变更（`head_lean_revision_seq > job.targetMainlineRevisionSeq`）或管理员中途编辑了卡片 `targetCode` 时，正在验收的作业才在回执发布前触发自动 rebase（最多 `maxRebaseAttempts = 3` 次）。
@@ -1445,7 +1448,7 @@ Voirilean/test/
 ├── scripts/
 │   ├── setup_env.sh                    # 启动 Docker Compose PG、下载 Lean 4 到 test/toolchain/、构建并冒烟测试 sample-lean-project
 │   ├── UnitChecks.java                 # 核心模块单元测试（SourceChecks、FileUtils、ContentAddressedStore、BlobCache、CardGraphValidator、SourceStore、ConfigLoader、BuildSeedCache、LeanImportsGenerator、ToolchainManager、LeanSourceIndexer、TelemetryStore、JobLogStore、CgroupGuard）
-│   ├── run_all_tests.py                # 端到端全功能自动化测试主脚本（覆盖 T1~T16，异常即停并自动清理子进程）
+│   ├── run_all_tests.py                # 端到端全功能自动化测试主脚本（覆盖 T1~T17，异常即停并自动清理子进程）
 │   └── teardown_env.sh                 # 停止测试 JVM 进程并执行 docker compose down
 └── logs/
     ├── central.log
@@ -1470,7 +1473,7 @@ Voirilean/test/
 - `test/sample-lean-project/` 采用平台统一的固定 `src/`（含 `Main.lean`、`Specs/Basic.lean`）+ `test/Test/AxiomAudit.lean` + `OVERVIEW.md` + `docs/` 结构；Worker 测试节点 `worker-diag` 与 `worker-accept` 在各自单文件 `worker.yaml` 的 `runtime.offlineLocalToolchains` 中指向 `test/toolchain/`，由中央通过 `central.prepare_runtime` 下发完成就绪绑定，而 `worker-unready` 设 `runtime.autoProvision=false` 且不配置本地工具链以验证失败回执 `worker.runtime_failed` 与零误派。
 - `setup_env.sh` 会在独立临时目录 `test/tmp-smoke/` 内实测一次 `lake build Main` + `lake env lean test/Test/AxiomAudit.lean`，提前确认独立工具链在本机可正常编译并审计通过（随后删除 `test/tmp-smoke/`）。
 
-### 9.4 全面测试矩阵（UnitChecks + T1 ~ T16）
+### 9.4 全面测试矩阵（UnitChecks + T1 ~ T17）
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
@@ -1491,6 +1494,7 @@ Voirilean/test/
 | **T14** | 中央内置执行器（共享 `WorkerEngine` 零远程 Worker 自动诊断）、真实 UUID 监控不重影、强制 Giveup 与零连接泄漏校验 | `builtin_central_executor_and_force_giveup`（全部远程 Worker 下线后开启内置 `central` 节点 4 项开关，自动接管并完成 T12 排队中的 `CHECK` 诊断；校验 `/api/workers` 中 `central` 为 `isBuiltinCentral=true`、不可删除、非管理员禁止改配置；校验 `/api/monitor` 仅存在唯一 `isBuiltinCentral=true` 真实 UUID 服务器卡片且含真实物理内存/磁盘指标、`/api/queue-metrics` 仅汇总单个 `central` 节点；校验管理员调用 `/api/admin/sessions/{id}/force_close` 强制 Giveup 会话恢复卡片为 `READY`；末尾断言中央磁盘零实体检出目录且 `pg_stat_activity` 中 `idle in transaction` 连接数为 `0`）。 |
 | **T15** | 管理员专属 `MAINTENANCE` 维护卡修复未完成/已完成目标、两阶段临时桩验证与 `NEEDS_HUMAN_REVIEW` 自动恢复 | `maintenance_card_target_repair_and_recovery`（校验非管理员禁建 `MAINTENANCE` 卡、目标卡与维护卡双向并发锁、未完成卡 3 次 `INVALID_STATEMENT` 进入 `NEEDS_HUMAN_REVIEW`、带 `stubFiles` 诊断 `LEAN` 与两阶段 `finish` 验收、未完成目标与临时桩不泄露入 `project_manifests`、`cards.target_code` 原子回写并自动恢复 `READY`、修复后正常完成证明，以及已完成卡目标修复同步更新主线与 DB）。 |
 | **T16** | 进行中作业取消（CLI `cancel` + Web JWT `/api/jobs/{id}/cancel`）、权限隔离、`ACCEPTANCE` 会话回退与真实失控 Lean 进程树强杀释放槽位 | `cancel_inflight_job_via_cli_and_web_api`（校验非持有者 `403` 越权拦截；`QUEUED` 诊断通过 CLI `vl.sh cancel` 自动识别单活跃作业取消且重复取消返回 `409`；`QUEUED` 正式验收取消后会话由 `REVIEW` 无损退回 `ACTIVE`；`RUNNING` 无限递归 Lean 进程取消后强制终止子进程树并在 15s 内归零 `busySlots`，随后同一会话正常通过新检查）。 |
+| **T17** | 面板卡片扩展详情（全量会话历史、按原因放弃统计、脱敏）、管理员标记 `ERROR`/`CANCELED`、二次拆卡保留历史连接与出边全作废级联标错 | `panel_card_detail_and_admin_mark_status`（校验 `GET /api/cards/{id}/detail` 返回精确会话历史与 `TOO_HARD`/`OTHER`/`INVALID_STATEMENT` 放弃统计且未登录脱敏 `email`；校验 `POST /api/admin/cards/{id}/status` 非管理员 `403`、`COMPLETED`/`ERROR`/`CANCELED` 返回 `409`、`GENESIS`/非法目标态返回 `400`；验证标记单个拆卡子卡 `CANCELED` 仅影响该节点不触碰兄弟卡，两子卡均结清后父卡自动恢复 `READY`；验证标记拆卡子卡 `ERROR` 走完整错误级联——关闭兄弟卡活跃会话并将其标为 `CANCELED`、父卡自动解锁并附 `ROLLBACK_NOTICE`；验证父卡 `P1` 二次拆卡后仍保留原 `E_BAD`/`E_SIB` 依赖边不脱链成孤立节点；验证 `U2 -> U1 -> T_TARGET` 链上取消 `T_TARGET` 后 `U1` 与持有活跃会话的 `U2` 均级联标为 `ERROR` 并写 `OUTGOING_ALL_VOIDED`，而被未取消卡片 `T_ALIVE` 共享的前置卡 `U_SHARED` 保持 `READY`，待 `T_ALIVE` 也取消后 `U_SHARED` 才自动转为 `ERROR`）。 |
 
 ### 9.5 本地运行与清理命令
 
@@ -1501,7 +1505,7 @@ bash test/scripts/setup_env.sh
 # 2. 运行核心模块单元测试（直接基于 voirilean.jar 运行，不污染主工程）
 java -cp backend/build/libs/voirilean.jar test/scripts/UnitChecks.java
 
-# 3. 运行 T1~T16 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
+# 3. 运行 T1~T17 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
 python3 test/scripts/run_all_tests.py
 
 # 4. 清理测试容器与残留进程（追加 --purge-runtime 可清除 pgdata 与临时 workDir，保留 toolchain 缓存）

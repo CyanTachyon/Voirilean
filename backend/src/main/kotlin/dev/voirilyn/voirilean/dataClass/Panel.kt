@@ -253,6 +253,75 @@ data class AdminCardStateView(
 )
 
 @Serializable
+data class PanelCardRef(
+    val code: String,
+    val title: String,
+    val kind: CardKind,
+    val status: String,
+)
+
+@Serializable
+data class CardGiveUpStats(
+    val totalSessions: Int = 0,
+    val activeSessions: Int = 0,
+    val completedSessions: Int = 0,
+    val givenUpSessions: Int = 0,
+    val timedOutSessions: Int = 0,
+    val rolledBackSessions: Int = 0,
+    val invalidStatementTotal: Int = 0,
+    val invalidStatementUnresolved: Int = 0,
+    val invalidStatementThreshold: Int = 3,
+    val deduplicateInvalidBySameUser: Boolean = false,
+    val tooHardCount: Int = 0,
+    val otherGiveUpCount: Int = 0,
+)
+
+@Serializable
+data class PanelCardSessionItem(
+    val id: String,
+    val state: String,
+    val username: String? = null,
+    val displayName: String? = null,
+    val email: String? = null,
+    val failureReason: String? = null,
+    val jobCount: Int = 0,
+    val lastJobKind: String? = null,
+    val lastJobState: String? = null,
+    val createdAt: String,
+    val expiresAt: String,
+)
+
+@Serializable
+data class PanelCardDetailResponse(
+    val id: String,
+    val projectId: String,
+    val code: String,
+    val title: String,
+    val kind: CardKind,
+    val status: String,
+    val priority: Int,
+    val splitDepth: Int,
+    val description: String,
+    val ownedPaths: List<String>,
+    val notesPaths: List<String>,
+    val targetPath: String? = null,
+    val createdBySplitId: String? = null,
+    val parentCard: PanelCardRef? = null,
+    val siblings: List<PanelCardRef> = emptyList(),
+    val dependsOn: List<PanelCardRef> = emptyList(),
+    val dependents: List<PanelCardRef> = emptyList(),
+    val completedByUsername: String? = null,
+    val completedByDisplayName: String? = null,
+    val completedAt: String? = null,
+    val completionDurationMs: Long? = null,
+    val reviewSummary: String? = null,
+    val updatedAt: String,
+    val giveUpStats: CardGiveUpStats,
+    val sessions: List<PanelCardSessionItem> = emptyList(),
+    val feedbacks: List<CardFeedbackView> = emptyList(),
+)
+
+@Serializable
 data class LeaderboardEntry(
     val rank: Int,
     val userId: Int,

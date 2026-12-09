@@ -71,6 +71,8 @@ data class CardRecord(
     val completedAt: Instant?,
     val updatedAt: Instant,
     val hasTargetCode: Boolean = targetCode != null,
+    val completedByUserId: UserId? = null,
+    val completionDurationMs: Long? = null,
 ) {
     val derivedGroup: String
         get() = when (kind) {
@@ -258,6 +260,20 @@ data class SubmitTerminalResponse(
 data class AdminRollbackDecisionRequest(
     val action: String,
     val reason: String? = null,
+)
+
+@Serializable
+data class AdminMarkCardStatusRequest(
+    val status: CardStatus,
+    val reason: String? = null,
+)
+
+@Serializable
+data class AdminMarkCardStatusResponse(
+    val id: String,
+    val code: String,
+    val status: CardStatus,
+    val affectedCardCodes: List<String> = emptyList(),
 )
 
 @Serializable

@@ -85,6 +85,14 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, snapshotService.listProjectCards(project.id))
             }
 
+            get("/cards/{id}/detail") {
+                call.requireDashboardRead()
+                val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+                val projectId = call.request.queryParameters["projectId"]
+                val includePrivate = call.getLoginUser() != null
+                finishCall(HttpStatus.OK, cardService.getPanelCardDetail(rawId, projectId, includePrivate))
+            }
+
             get("/snapshot") {
                 call.requireDashboardRead()
                 val includePrivate = call.getLoginUser() != null

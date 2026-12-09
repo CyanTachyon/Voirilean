@@ -57,7 +57,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }

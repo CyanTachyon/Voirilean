@@ -587,6 +587,7 @@ class CardSplitService(
             projects.bumpStateVersion(project.id)
         }
         cards.updateStatus(project.genesisCardId, CardStatus.READY, clearCompletion = true)
+        propagateDeadOutgoingEdgesInTx(project, "TERMINAL rolled back: $reason", cancelEffects)
         cards.refreshBlockedToReady(project.id)
         cardFeedbacks.create(
             cardId = project.genesisCardId,
@@ -598,7 +599,7 @@ class CardSplitService(
         logger.info("Rolled back TERMINAL card ${terminalCard.code} in project ${project.id} to GENESIS")
     }
 
-    private suspend fun cancelAndCloseSessionInTx(
+    internal suspend fun cancelAndCloseSessionInTx(
         sess: SessionRecord,
         reason: String,
         cancelEffects: MutableList<CancelJobEffect>,
@@ -609,7 +610,63 @@ class CardSplitService(
         sessions.updateState(sess.id, SessionState.ROLLED_BACK, failureReason = reason)
     }
 
-    private suspend fun executeRollbackInTx(
+    /**
+     * Fixed-point DAG propagation: any uncompleted, non-voided, non-GENESIS/non-TERMINAL card
+     * with at least one outgoing edge (at least one card depends on it) whose outgoing targets
+     * are ALL voided (`ERROR` or `CANCELED`) is marked `ERROR` (closing any active session).
+     * Repeats until convergence so multi-hop upstream chains also cascade cleanly.
+     */
+    internal suspend fun propagateDeadOutgoingEdgesInTx(
+        project: ProjectRecord,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ): List<String> {
+        val allCards = cards.listByProject(project.id)
+        val statusByCode = allCards.associate { it.code to it.status }.toMutableMap()
+        val cardByCode = allCards.associateBy { it.code }
+        val dependentsByCode = hashMapOf<String, MutableList<String>>()
+        for (c in allCards) {
+            for (dep in c.dependsOn) {
+                val depCode = CardId(dep).cardCode()
+                if (depCode in cardByCode && depCode != c.code) {
+                    dependentsByCode.getOrPut(depCode) { mutableListOf() }.add(c.code)
+                }
+            }
+        }
+
+        val propagatedCodes = mutableListOf<String>()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (c in allCards) {
+                if (c.kind == CardKind.GENESIS || c.kind == CardKind.TERMINAL) continue
+                val curStatus = statusByCode[c.code] ?: continue
+                if (curStatus.isTerminalComplete() || curStatus.isVoided()) continue
+                val outgoing = dependentsByCode[c.code]
+                if (outgoing.isNullOrEmpty()) continue
+                if (outgoing.all { depTarget -> statusByCode[depTarget]?.isVoided() == true }) {
+                    sessions.findActiveByCard(c.id)?.let {
+                        cancelAndCloseSessionInTx(it, "All outgoing dependents voided: $reason", cancelEffects)
+                    }
+                    cards.updateStatus(c.id, CardStatus.ERROR, clearCompletion = true)
+                    cardFeedbacks.markResolvedForCard(c.id)
+                    cardFeedbacks.create(
+                        cardId = c.id,
+                        byUserId = null,
+                        kind = FeedbackKind.ROLLBACK_NOTICE,
+                        reason = "OUTGOING_ALL_VOIDED",
+                        message = "该卡片的全部下游依赖方 (${outgoing.distinct().joinToString(", ")}) 均已处于 ERROR / CANCELED 状态，本卡自动标记为 ERROR：$reason",
+                    )
+                    statusByCode[c.code] = CardStatus.ERROR
+                    propagatedCodes.add(c.code)
+                    changed = true
+                }
+            }
+        }
+        return propagatedCodes
+    }
+
+    internal suspend fun executeRollbackInTx(
         project: ProjectRecord,
         rootSplit: CardSplitRecord,
         triggerCard: CardRecord?,
@@ -697,10 +754,12 @@ class CardSplitService(
             )
         }
 
+        // Propagate ERROR upstream to any uncompleted card whose outgoing dependents are all ERROR/CANCELED.
+        val propagatedCodes = propagateDeadOutgoingEdgesInTx(project, reason, cancelEffects)
         // Rule 2: COMPLETED / ERROR / CANCELED all satisfy dependsOn; refreshing automatically unlocks parentCard to READY.
         cards.refreshBlockedToReady(project.id)
-        val affectedCodes = errorCodes + canceledCodes
-        logger.info("Finalized failed split ${rootSplit.id} on ${rootSplit.parentCardId}: error=$errorCodes canceled=$canceledCodes preserved=$preservedCompleted")
+        val affectedCodes = (errorCodes + canceledCodes + propagatedCodes).distinct()
+        logger.info("Finalized failed split ${rootSplit.id} on ${rootSplit.parentCardId}: error=$errorCodes canceled=$canceledCodes propagated=$propagatedCodes preserved=$preservedCompleted")
         return affectedCodes
     }
 }

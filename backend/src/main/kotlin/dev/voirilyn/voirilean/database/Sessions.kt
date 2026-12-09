@@ -35,6 +35,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             index("ix_sessions_active_user", false, userId) {
                 state inList listOf(SessionState.ACTIVE, SessionState.REVIEW)
             }
+            index("ix_sessions_card_created", false, cardId, createdAt)
         }
     }
 
@@ -113,6 +114,13 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
 
     suspend fun findActiveByCard(cardId: CardId): SessionRecord? = query {
         selectAll().where { (table.cardId eq cardId) and (table.state inList activeStates) }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun listByCard(cardId: CardId, limit: Int = 100): List<SessionRecord> = query {
+        selectAll().where { table.cardId eq cardId }
+            .orderBy(table.createdAt to SortOrder.DESC, table.id to SortOrder.ASC)
+            .limit(limit)
+            .map(::deserialize)
     }
 
     suspend fun touchActivity(id: SessionId, expiresAt: Instant) {

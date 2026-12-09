@@ -585,4 +585,30 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }
         out
     }
+
+    data class SessionJobRollup(
+        val count: Int,
+        val lastKind: JobKind?,
+        val lastState: JobState?,
+    )
+
+    suspend fun summarizeBySessions(sessionIds: Collection<SessionId>): Map<SessionId, SessionJobRollup> {
+        if (sessionIds.isEmpty()) return emptyMap()
+        return query {
+            val counts = linkedMapOf<SessionId, Int>()
+            val latest = linkedMapOf<SessionId, Pair<JobKind, JobState>>()
+            select(table.sessionId, table.kind, table.state)
+                .where { table.sessionId inList sessionIds.toList() }
+                .orderBy(table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
+                .forEach { row ->
+                    val sid = row[table.sessionId]
+                    counts[sid] = (counts[sid] ?: 0) + 1
+                    latest.putIfAbsent(sid, row[table.kind] to row[table.state])
+                }
+            counts.mapValues { (sid, cnt) ->
+                val pair = latest[sid]
+                SessionJobRollup(count = cnt, lastKind = pair?.first, lastState = pair?.second)
+            }
+        }
+    }
 }

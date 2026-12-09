@@ -16,8 +16,10 @@ import dev.voirilyn.voirilean.utils.HttpStatus
 class CardService(
     private val projects: Projects,
     private val cards: Cards,
+    private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
     private val sessions: Sessions,
+    private val jobs: Jobs,
     private val users: Users,
     private val sourceStore: SourceStore,
     private val projectService: ProjectService,
@@ -180,6 +182,229 @@ class CardService(
     suspend fun getCardDetail(rawId: String, projectIdParam: String?): CardDetail {
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         return buildCardDetail(project, card)
+    }
+
+    suspend fun getPanelCardDetail(
+        rawId: String,
+        projectIdParam: String?,
+        includePrivateUserInfo: Boolean,
+    ): PanelCardDetailResponse {
+        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        data class DetailReadSet(
+            val freshCard: CardRecord,
+            val freshProject: ProjectRecord,
+            val allCards: List<CardRecord>,
+            val cardSessions: List<SessionRecord>,
+            val jobRollups: Map<SessionId, Jobs.SessionJobRollup>,
+            val rawFeedbacks: List<CardFeedbackRecord>,
+            val splitRecord: CardSplitRecord?,
+            val userMap: Map<UserId, UserRecord>,
+        )
+        val data = SqlDatabase.txRepeatableReadOnly {
+            val freshCard = cards.findById(card.id) ?: card
+            val freshProject = projects.findById(project.id) ?: project
+            val allCards = cards.listByProject(project.id)
+            val cardSessions = sessions.listByCard(freshCard.id, limit = 100)
+            val jobRollups = jobs.summarizeBySessions(cardSessions.map { it.id })
+            val rawFeedbacks = cardFeedbacks.listByCard(freshCard.id, limit = 100)
+            val splitRecord = freshCard.createdBySplitId?.let { cardSplits.findById(it) }
+            val userIds = (
+                cardSessions.map { it.userId } +
+                    rawFeedbacks.mapNotNull { it.byUserId } +
+                    listOfNotNull(freshCard.completedByUserId)
+                ).distinct()
+            val userMap = users.findByIds(userIds)
+            DetailReadSet(freshCard, freshProject, allCards, cardSessions, jobRollups, rawFeedbacks, splitRecord, userMap)
+        }
+        val freshCard = data.freshCard
+        val freshProject = data.freshProject
+        val allByCode = data.allCards.associateBy { it.code }
+        val allById = data.allCards.associateBy { it.id }
+
+        fun CardRecord.toRef(): PanelCardRef = PanelCardRef(
+            code = code,
+            title = title,
+            kind = kind,
+            status = status.name.lowercase(),
+        )
+
+        val parentCard = data.splitRecord?.let { allById[it.parentCardId] }?.toRef()
+        val siblings = if (freshCard.createdBySplitId != null) {
+            data.allCards
+                .filter { it.createdBySplitId == freshCard.createdBySplitId && it.id != freshCard.id }
+                .map { it.toRef() }
+        } else emptyList()
+        val dependsOn = freshCard.dependsOn.mapNotNull { dep -> allByCode[CardId(dep).cardCode()]?.toRef() }
+        val dependents = data.allCards
+            .filter { other -> other.id != freshCard.id && other.dependsOn.any { CardId(it).cardCode() == freshCard.code } }
+            .map { it.toRef() }
+
+        val activeSessions = data.cardSessions.count { it.state.isActive() }
+        val completedSessions = data.cardSessions.count { it.state == SessionState.COMPLETED }
+        val givenUpSessions = data.cardSessions.count { it.state == SessionState.GIVEN_UP }
+        val timedOutSessions = data.cardSessions.count { it.state == SessionState.TIMED_OUT }
+        val rolledBackSessions = data.cardSessions.count { it.state == SessionState.ROLLED_BACK }
+
+        val invalidStatementTotal = data.rawFeedbacks.count { it.kind == FeedbackKind.INVALID_STATEMENT }
+        val unresolvedInvalid = data.rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
+        val invalidStatementUnresolved = if (freshProject.config.deduplicateInvalidBySameUser) {
+            unresolvedInvalid.mapNotNull { it.byUserId }.distinct().size
+        } else {
+            unresolvedInvalid.size
+        }
+        val tooHardCount = data.rawFeedbacks.count {
+            it.kind == FeedbackKind.GIVE_UP && it.reason.equals("TOO_HARD", ignoreCase = true)
+        }
+        val explicitOtherCount = data.rawFeedbacks.count {
+            it.kind == FeedbackKind.GIVE_UP && !it.reason.equals("TOO_HARD", ignoreCase = true)
+        }
+        val otherGiveUpCount = maxOf(explicitOtherCount, (givenUpSessions - invalidStatementTotal - tooHardCount).coerceAtLeast(0))
+
+        val sessionItems = data.cardSessions.map { s ->
+            val u = data.userMap[s.userId]
+            val rollup = data.jobRollups[s.id]
+            PanelCardSessionItem(
+                id = s.id.value,
+                state = s.state.name.lowercase(),
+                username = u?.username,
+                displayName = u?.displayName,
+                email = if (includePrivateUserInfo) u?.email else null,
+                failureReason = s.failureReason,
+                jobCount = rollup?.count ?: 0,
+                lastJobKind = rollup?.lastKind?.name,
+                lastJobState = rollup?.lastState?.name?.lowercase(),
+                createdAt = s.createdAt.toString(),
+                expiresAt = s.expiresAt.toString(),
+            )
+        }
+
+        val completedByUser = freshCard.completedByUserId?.let { data.userMap[it] }
+        return PanelCardDetailResponse(
+            id = freshCard.id.value,
+            projectId = freshCard.projectId.value,
+            code = freshCard.code,
+            title = freshCard.title,
+            kind = freshCard.kind,
+            status = freshCard.status.name.lowercase(),
+            priority = freshCard.priority,
+            splitDepth = freshCard.splitDepth,
+            description = freshCard.description,
+            ownedPaths = freshCard.ownedPaths,
+            notesPaths = freshCard.notesPaths,
+            targetPath = freshCard.targetPath,
+            createdBySplitId = freshCard.createdBySplitId?.value,
+            parentCard = parentCard,
+            siblings = siblings,
+            dependsOn = dependsOn,
+            dependents = dependents,
+            completedByUsername = completedByUser?.username,
+            completedByDisplayName = completedByUser?.displayName,
+            completedAt = freshCard.completedAt?.toString(),
+            completionDurationMs = freshCard.completionDurationMs,
+            reviewSummary = freshCard.reviewSummary,
+            updatedAt = freshCard.updatedAt.toString(),
+            giveUpStats = CardGiveUpStats(
+                totalSessions = data.cardSessions.size,
+                activeSessions = activeSessions,
+                completedSessions = completedSessions,
+                givenUpSessions = givenUpSessions,
+                timedOutSessions = timedOutSessions,
+                rolledBackSessions = rolledBackSessions,
+                invalidStatementTotal = invalidStatementTotal,
+                invalidStatementUnresolved = invalidStatementUnresolved,
+                invalidStatementThreshold = freshProject.config.invalidStatementThreshold,
+                deduplicateInvalidBySameUser = freshProject.config.deduplicateInvalidBySameUser,
+                tooHardCount = tooHardCount,
+                otherGiveUpCount = otherGiveUpCount,
+            ),
+            sessions = sessionItems,
+            feedbacks = data.rawFeedbacks.map { it.toView(data.userMap) },
+        )
+    }
+
+    suspend fun adminMarkCardStatus(
+        admin: AuthUser,
+        rawId: String,
+        projectIdParam: String?,
+        req: AdminMarkCardStatusRequest,
+    ): AdminMarkCardStatusResponse {
+        if (req.status != CardStatus.ERROR && req.status != CardStatus.CANCELED) {
+            finishCall(HttpStatus.BadRequest.subStatus("仅支持将卡片标记为 ERROR 或 CANCELED"))
+        }
+        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        val reasonText = req.reason?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
+            ?: "管理员 ${admin.username} 手动标记为 ${req.status.name}"
+        val cancelEffects = mutableListOf<CancelJobEffect>()
+
+        val affected = SqlDatabase.tx {
+            val lockedProject = projects.lockForUpdate(project.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val fresh = cards.findById(card.id)
+                ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            if (fresh.kind == CardKind.GENESIS) {
+                finishCall(HttpStatus.BadRequest.subStatus("GENESIS 初始元卡片不可标记为 ${req.status}"))
+            }
+            if (fresh.kind == CardKind.TERMINAL) {
+                finishCall(HttpStatus.BadRequest.subStatus("TERMINAL 终极卡请使用「退回 GENESIS」或审批驳回操作"))
+            }
+            if (fresh.status.isTerminalComplete()) {
+                finishCall(HttpStatus.Conflict.subStatus("已完成 (COMPLETED) 的卡片不可标记为 ${req.status}"))
+            }
+            if (fresh.status.isVoided()) {
+                finishCall(HttpStatus.Conflict.subStatus("卡片已处于终结状态 (${fresh.status})，无法重复标记"))
+            }
+
+            val codes = if (req.status == CardStatus.ERROR) {
+                val split = fresh.createdBySplitId
+                    ?.let { cardSplits.findById(it) }
+                    ?.takeIf { it.status == SplitStatus.APPLIED }
+                if (split != null) {
+                    val cascaded = cardSplitService.executeRollbackInTx(
+                        project = lockedProject,
+                        rootSplit = split,
+                        triggerCard = fresh,
+                        reason = reasonText,
+                        cancelEffects = cancelEffects,
+                    )
+                    cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_ERROR", reasonText)
+                    cascaded
+                } else {
+                    sessions.findActiveByCard(fresh.id)?.let {
+                        cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked ERROR: $reasonText", cancelEffects)
+                    }
+                    cards.updateStatus(fresh.id, CardStatus.ERROR, clearCompletion = true)
+                    cardFeedbacks.markResolvedForCard(fresh.id)
+                    cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_ERROR", reasonText)
+                    val propagated = cardSplitService.propagateDeadOutgoingEdgesInTx(lockedProject, reasonText, cancelEffects)
+                    cards.refreshBlockedToReady(lockedProject.id)
+                    (listOf(fresh.code) + propagated).distinct()
+                }
+            } else {
+                sessions.findActiveByCard(fresh.id)?.let {
+                    cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked CANCELED: $reasonText", cancelEffects)
+                }
+                cards.updateStatus(fresh.id, CardStatus.CANCELED, clearCompletion = true)
+                cardFeedbacks.markResolvedForCard(fresh.id)
+                cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_CANCELED", reasonText)
+                val propagated = cardSplitService.propagateDeadOutgoingEdgesInTx(lockedProject, reasonText, cancelEffects)
+                cards.refreshBlockedToReady(lockedProject.id)
+                (listOf(fresh.code) + propagated).distinct()
+            }
+            projects.bumpStateVersion(lockedProject.id)
+            codes
+        }
+
+        cardSplitService.dispatchCancelEffects(cancelEffects)
+        snapshotService.notifyChanged(project.id)
+        if (cancelEffects.isNotEmpty()) {
+            snapshotService.notifyJobsChanged()
+        }
+        return AdminMarkCardStatusResponse(
+            id = card.id.value,
+            code = card.code,
+            status = req.status,
+            affectedCardCodes = affected,
+        )
     }
 
     private data class CreatedCardResult(
