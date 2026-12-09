@@ -1,5 +1,5 @@
 import { triggerBlobDownload } from "./browser";
-import type { ApiResponse } from "./schema";
+import type { AdminMarkCardStatusResponse, ApiResponse, PanelCardDetailResponse } from "./schema";
 
 const TOKEN_KEY = "voirilean_jwt";
 
@@ -139,4 +139,45 @@ export async function approveTerminalCard(
     method: "POST",
     body: JSON.stringify({ approved, reason: reason?.trim() || undefined }),
   });
+}
+
+export async function fetchPanelCardDetail(
+  projectId: string,
+  cardCode: string,
+  signal?: AbortSignal,
+): Promise<PanelCardDetailResponse> {
+  return apiFetch<PanelCardDetailResponse>(
+    `/api/cards/${encodeURIComponent(cardCode)}/detail?projectId=${encodeURIComponent(projectId)}`,
+    { signal },
+  );
+}
+
+export async function markAdminCardStatus(
+  projectId: string,
+  cardCode: string,
+  status: "ERROR" | "CANCELED",
+  reason?: string,
+): Promise<AdminMarkCardStatusResponse> {
+  return apiFetch<AdminMarkCardStatusResponse>(
+    `/api/admin/cards/${encodeURIComponent(cardCode)}/status?projectId=${encodeURIComponent(projectId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ status, reason: reason?.trim() || undefined }),
+    },
+  );
+}
+
+export async function adminCardRollbackAction(
+  projectId: string,
+  cardCode: string,
+  action: "reopen" | "rollback_to_genesis" | "rollback_split",
+  reason?: string,
+): Promise<{ id: string; status: string }> {
+  return apiFetch<{ id: string; status: string }>(
+    `/api/admin/cards/${encodeURIComponent(cardCode)}/rollback?projectId=${encodeURIComponent(projectId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ action, reason: reason?.trim() || undefined }),
+    },
+  );
 }

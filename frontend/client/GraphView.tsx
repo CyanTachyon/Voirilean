@@ -41,6 +41,7 @@ interface GraphViewProps {
   edges: GraphLink[];
   selectedId?: string;
   onSelect: (id: string) => void;
+  onClearSelection?: () => void;
   query?: string;
   extraMatchIds?: ReadonlySet<string>;
   statusFilter?: string;
@@ -96,7 +97,7 @@ function FitOnTopologyChange({ fitKey, count }: { fitKey: string; count: number 
   return null;
 }
 
-function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query = '', extraMatchIds, statusFilter = 'all', graphKey = 'default', loading = false }: GraphViewProps) {
+function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, onClearSelection, query = '', extraMatchIds, statusFilter = 'all', graphKey = 'default', loading = false }: GraphViewProps) {
   const visibleItems = useMemo(
     () => items.filter((item) => !statusFilter || statusFilter === 'all' || item.status === statusFilter),
     [items, statusFilter],
@@ -205,6 +206,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         nodeTypes={nodeTypes}
         onNodeClick={(_, node) => onSelect(node.id)}
         onNodeDoubleClick={(_, node) => onSelect(node.id)}
+        onPaneClick={() => onClearSelection?.()}
         nodesDraggable={false}
         nodesConnectable={false}
         edgesFocusable={false}
@@ -234,7 +236,7 @@ function GraphCanvas({ nodes: items, edges: links, selectedId, onSelect, query =
         />
       </ReactFlow>
       {needle && <div className="graph-search-summary" role="status">匹配 {matches.size} 个节点 · 保留完整依赖位置</div>}
-      <div className="graph-interaction-hint" role="status">拖动平移 · 滚轮缩放 · 点击节点查看证明</div>
+      <div className="graph-interaction-hint" role="status">拖动平移 · 滚轮缩放 · 点击节点查看详情 · 点击空白收起</div>
     </div>
   );
 }

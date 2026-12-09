@@ -13,13 +13,14 @@ interface DocumentViewerProps {
   projectId?: string;
   path: string;
   line?: number;
+  embedded?: boolean;
   onClose: () => void;
   onNavigate?: (path: string, line?: number) => void;
   declarationLinks?: DeclarationLink[];
 }
 
 /** All previews remain local. This component never invokes Lean, TeX, or the shell. */
-export function DocumentViewer({ projectId, path, line, onClose, onNavigate, declarationLinks = [] }: DocumentViewerProps) {
+export function DocumentViewer({ projectId, path, line, embedded = false, onClose, onNavigate, declarationLinks = [] }: DocumentViewerProps) {
   const [document, setDocument] = useState<ProjectDocument | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -127,10 +128,12 @@ export function DocumentViewer({ projectId, path, line, onClose, onNavigate, dec
   };
 
   return <section className="document-viewer" aria-label="项目文档阅读器">
-    <header className="doc-toolbar">
-      <div className="doc-title"><span className="eyebrow">PROJECT DOCUMENT</span><h3 title={path}>{path.split("/").at(-1)}</h3><p title={path}>{path}{targetLine ? `:${targetLine}` : ""}</p></div>
-      <button type="button" className="icon-button" onClick={onClose} aria-label="关闭文档">×</button>
-    </header>
+    {!embedded && (
+      <header className="doc-toolbar">
+        <div className="doc-title"><span className="eyebrow">PROJECT DOCUMENT</span><h3 title={path}>{path.split("/").at(-1)}</h3><p title={path}>{path}{targetLine ? `:${targetLine}` : ""}</p></div>
+        <button type="button" className="icon-button" onClick={onClose} aria-label="关闭文档">×</button>
+      </header>
+    )}
     <div className="doc-tabs" role="tablist" aria-label="阅读模式">
       {rendered != null && (
         <button type="button" role="tab" aria-selected={mode === "preview"} onClick={() => setMode("preview")}>阅读预览</button>

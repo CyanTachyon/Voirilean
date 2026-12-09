@@ -119,6 +119,78 @@ export interface CardApprovalContext {
   genesisReview?: string | null;
 }
 
+export interface PanelCardRef {
+  code: string;
+  title: string;
+  kind: CardKind;
+  status: NodeStatus;
+}
+
+export interface CardGiveUpStats {
+  totalSessions: number;
+  activeSessions: number;
+  completedSessions: number;
+  givenUpSessions: number;
+  timedOutSessions: number;
+  rolledBackSessions: number;
+  invalidStatementTotal: number;
+  invalidStatementUnresolved: number;
+  invalidStatementThreshold: number;
+  deduplicateInvalidBySameUser: boolean;
+  tooHardCount: number;
+  otherGiveUpCount: number;
+}
+
+export interface PanelCardSessionItem {
+  id: string;
+  state: string;
+  username?: string | null;
+  displayName?: string | null;
+  email?: string | null;
+  failureReason?: string | null;
+  jobCount: number;
+  lastJobKind?: string | null;
+  lastJobState?: string | null;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface PanelCardDetailResponse {
+  id: string;
+  projectId: string;
+  code: string;
+  title: string;
+  kind: CardKind;
+  status: NodeStatus;
+  priority: number;
+  splitDepth: number;
+  description: string;
+  ownedPaths: string[];
+  notesPaths: string[];
+  targetPath?: string | null;
+  createdBySplitId?: string | null;
+  parentCard?: PanelCardRef | null;
+  siblings: PanelCardRef[];
+  dependsOn: PanelCardRef[];
+  dependents: PanelCardRef[];
+  completedByUsername?: string | null;
+  completedByDisplayName?: string | null;
+  completedAt?: string | null;
+  completionDurationMs?: number | null;
+  reviewSummary?: string | null;
+  updatedAt: string;
+  giveUpStats: CardGiveUpStats;
+  sessions: PanelCardSessionItem[];
+  feedbacks: CardFeedbackView[];
+}
+
+export interface AdminMarkCardStatusResponse {
+  id: string;
+  code: string;
+  status: string;
+  affectedCardCodes: string[];
+}
+
 export interface WorkerNodeView {
   id: string;
   ownerUsername: string;

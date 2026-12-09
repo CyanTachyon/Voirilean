@@ -209,7 +209,7 @@ export function ProjectPage({
             <span className="project-eyebrow">当前项目 · {snapshot?.project.slug || "未选择"}</span>
             <h2>{snapshot?.project.goal || "请在管理控制台创建一个形式化项目"}</h2>
           </div>
-          {snapshot?.project.id && <button className="project-document" onClick={() => onOpenDoc({ path: "OVERVIEW.md" })}>全项目计划<ArrowUpRight size={14} /></button>}
+          {snapshot?.project.id && <button className="project-document" data-inspector-trigger="true" onClick={() => onOpenDoc({ path: "OVERVIEW.md" })}>全项目计划<ArrowUpRight size={14} /></button>}
         </div>
         <div className="project-summary">
           <span><strong>{scope.pending.length}</strong> 未完成卡片</span>
@@ -223,7 +223,7 @@ export function ProjectPage({
           <div className="project-row-label">可领取卡片</div>
           <div>
             {scope.ready.length ? scope.ready.slice(0, 8).map(item => (
-              <button key={item.id} onClick={() => onSelectNode(item.id)}>
+              <button key={item.id} data-inspector-trigger="true" onClick={() => onSelectNode(item.id)}>
                 <code>{item.id}</code><span>{item.title}</span><ArrowUpRight size={12} />
               </button>
             )) : <span className="project-empty">当前没有可直接领取的卡片。</span>}
@@ -300,6 +300,7 @@ export function ProjectPage({
                 edges={baseGraph.edges}
                 selectedId={selection}
                 onSelect={onSelectNode}
+                onClearSelection={onClearSelection}
                 query={query}
                 extraMatchIds={extraMatchIds}
                 statusFilter={statusFilter}
@@ -320,7 +321,7 @@ export function ProjectPage({
         <div className="activity-heading"><span className="pulse-dot" /><strong>正在推进</strong><span>{active.length} 个活跃任务</span></div>
         <div className="active-tasks">
           {active.length ? active.map(item => (
-            <button key={item.id} onClick={() => onSelectNode(item.id)}>
+            <button key={item.id} data-inspector-trigger="true" onClick={() => onSelectNode(item.id)}>
               <span>{item.id}</span>{item.title}<HolderNames task={item.id} sessions={snapshot?.sessions || []} /><ArrowUpRight size={13} />
             </button>
           )) : <span className="muted">当前没有活跃会话。</span>}

@@ -261,7 +261,7 @@ export default function App() {
             <div className="sidebar-bottom">
               <div className="proof-boundary"><ShieldCheck size={17} /><span>每一步，都有证明边界</span></div>
               {snapshot?.project.id && (
-                <button type="button" className="project-document" onClick={() => setDocument({ path: "OVERVIEW.md" })}>全项目计划 <ArrowUpRight size={13} /></button>
+                <button type="button" className="project-document" data-inspector-trigger="true" onClick={() => setDocument({ path: "OVERVIEW.md" })}>全项目计划 <ArrowUpRight size={13} /></button>
               )}
               <a href="https://github.com/CyanTachyon/Voirilean" target="_blank" rel="noreferrer">项目说明<ArrowUpRight size={13} /></a>
               <span className="toolchain">{snapshot?.project.leanToolchain || "自动管理 Lean 工具链"}</span>
@@ -324,6 +324,7 @@ export default function App() {
           </main>
           <InspectorPanel
             projectId={snapshot?.project.id || selectedProjectId || undefined}
+            snapshotVersion={snapshot?.stateVersion ?? 0}
             node={node}
             module={module}
             document={document}

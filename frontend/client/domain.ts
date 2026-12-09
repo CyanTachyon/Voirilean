@@ -53,5 +53,32 @@ export const JOB_PHASE_LABELS: Record<string, string> = Object.fromEntries(
 export const ACTIVE_SESSION_STATES = new Set(["active", "review"]);
 
 export const SESSION_STATE_LABELS: Record<string, string> = {
-  active: "实现中", review: "正式验收中",
+  active: "实现中",
+  review: "正式验收中",
+  completed: "已完成",
+  given_up: "已放弃",
+  timed_out: "已超时",
+  rolled_back: "已回退关闭",
+};
+
+export const FEEDBACK_KIND_LABELS: Record<string, string> = {
+  INVALID_STATEMENT: "命题错误",
+  GIVE_UP: "放弃反馈",
+  ROLLBACK_NOTICE: "回退通知",
+  HUMAN_NOTE: "人工备注",
+};
+
+export const GIVE_UP_REASON_LABELS: Record<string, string> = {
+  INVALID_STATEMENT: "命题错误",
+  TOO_HARD: "难度过高",
+  OTHER: "其他原因",
+  ADMIN_MARK_ERROR: "管理员标记 ERROR",
+  ADMIN_MARK_CANCELED: "管理员标记 CANCELED",
+  ADMIN_REOPEN: "管理员重新开放",
+  APPROVED: "审批通过",
+  SPLIT_ROLLED_BACK: "拆卡错误终结",
+  TERMINAL_ROLLED_BACK: "终极卡退回",
+  TERMINAL_INVALID_THRESHOLD: "终极卡达报错阈值",
+  TARGET_REPAIRED: "目标契约已修复",
+  OUTGOING_ALL_VOIDED: "下游出边全作废",
 };
