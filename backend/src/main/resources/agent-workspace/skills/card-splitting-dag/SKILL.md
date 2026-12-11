@@ -26,7 +26,8 @@ description: 持有标准卡、GENESIS 或 TERMINAL 且具备 canSplitCard 时�
 - **配额**：默认单次最多 32 子卡、最大深度 10。
 
 ## 3. 提交与收尾
+将拆卡 JSON 写入 `start` 自动创建的 `sessions/<SID>/` 目录（不要写入 `/tmp`）：
 ```sh
-bash scripts/vl.sh split --session <SID> --file /tmp/split.json --wait
+bash scripts/vl.sh split --session <SID> --file sessions/<SID>/split.json --wait
 ```
 失败则按 `vl.sh log --session <SID> --job <jobId>` 报错修正重试；返回 `PASSED` 后子卡即投入公共池。**立刻向用户汇报拆卡结构并停止，严禁自领拆出的任何子卡！**

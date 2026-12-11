@@ -1,5 +1,6 @@
 .voirilean/
 downloads/
+sessions/
 .tmp/
 *.tmp
 *.log

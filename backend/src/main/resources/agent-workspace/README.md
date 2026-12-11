@@ -6,6 +6,7 @@
 - 分场景操作技能：[`skills/`](./skills/)
 - JSON 请求模板：[`templates/`](./templates/)
 - 下载的二进制文献：`downloads/`
+- 各会话本地临时目录：`sessions/<SESSION_ID>/`（执行 `vl.sh start` 时自动创建，用于存放待上传草稿、JSON 与审查说明，会话结束后保留）
 
 ```sh
 bash scripts/vl.sh doctor

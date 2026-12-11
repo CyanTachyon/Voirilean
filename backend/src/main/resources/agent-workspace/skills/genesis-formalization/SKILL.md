@@ -20,12 +20,13 @@ description: 领取 GENESIS 创世卡时使用：无弱化形式化公共定义 
 - `targetCode`：`src/Targets/TERMINAL.lean` 最终锁定契约（**严禁禁用词**）；
 - `review`：说明与 `OVERVIEW.md`/论文的一致性。
 
+（请将待提交 JSON 文件写入 `start` 自动创建的 `sessions/<SID>/` 目录中，不要写入 `/tmp`。）
 ```sh
-bash scripts/vl.sh submit-terminal --session <SID> --file /tmp/terminal.json --wait
+bash scripts/vl.sh submit-terminal --session <SID> --file sessions/<SID>/terminal.json --wait
 ```
 失败按 Lean 报错修改重提；`PASSED` 即完成 `GENESIS` 并创建 `TERMINAL`。**立刻汇报并停止，严禁等待审批或自己领取 `TERMINAL`！**
 
 ## 3. 路径 B：`GENESIS` 拆出 `SPEC` 前置卡
 - 子卡 `kind` 必须为 `"SPEC"`，每张须至少声明一条精确到 `.lean` 文件、互不重叠且不在主线的 `src/Specs/<Topic>.lean`（可列多个 `.lean` 文件，但 `src/Specs/` 不支持目录通配；可额外搭配 `src/Impl/` 下的单文件、多文件或目录前缀，`notes/<CODE>.tex` 自动附带），并附无 `sorry` 的接口 `targetCode`；
 - `stubFiles` 可临时放置对应 `src/Specs/*.lean` 或 `src/Impl/*.lean` 占位桩（仅用于 `SPLIT_TYPECHECK`，不入主线）。
-- `vl.sh split --session <SID> --file /tmp/genesis-split.json --wait` 返回 `PASSED` 后**立刻汇报并停止，严禁自领 `SPEC` 子卡**。
+- `vl.sh split --session <SID> --file sessions/<SID>/genesis-split.json --wait` 返回 `PASSED` 后**立刻汇报并停止，严禁自领 `SPEC` 子卡**。

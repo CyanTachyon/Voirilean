@@ -8,7 +8,7 @@ description: Voirilean 远程工作区通用操作规程：单卡决策树、PDF
 > 远程执行铁律与「单卡边界 / 主动拆卡 / 硬停止」总规程见根目录 [`../../AGENTS.md`](../../AGENTS.md)。
 
 ## 1. 单卡路径决策
-执行 `vl.sh doctor` → `vl.sh start --project <slug> <CODE>`（记住 `<SID>`，严禁接手其他 `activeSessions`）→ 阅读 `OVERVIEW.md`、`docs/` 与 `src/Targets/<CODE>.lean` 后选择唯一路径：
+执行 `vl.sh doctor` → `vl.sh start --project <slug> <CODE>`（记住 `<SID>`，严禁接手其他 `activeSessions`；`start` 会自动在工作区创建 `sessions/<SID>/` 本地临时目录，本会话所有待上传草稿、JSON、审查说明等临时文件**一律放入 `sessions/<SID>/`**，禁止写入 `/tmp` 或工作区外部路径，会话结束后目录会保留）→ 阅读 `OVERVIEW.md`、`docs/` 与 `src/Targets/<CODE>.lean` 后选择唯一路径：
 - **`GENESIS` 卡**：读 [`../genesis-formalization/SKILL.md`](../genesis-formalization/SKILL.md)，走 `submit-terminal` 或拆 `SPEC` 子卡。
 - **大型/多引理卡（具备 `canSplitCard`）**：读 [`../card-splitting-dag/SKILL.md`](../card-splitting-dag/SKILL.md)，主动 `split` 拆成单汇点 DAG。
 - **聚焦单卡**：读 [`../lean-proof-and-notes/SKILL.md`](../lean-proof-and-notes/SKILL.md)，写证明 + `notes/<CODE>.tex` + `finish`。

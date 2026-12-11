@@ -15,6 +15,7 @@ from pathlib import Path
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 CREDENTIALS_FILE = WORKSPACE_ROOT / ".voirilean" / "credentials.json"
 SESSION_FILE = WORKSPACE_ROOT / ".voirilean" / "session.json"
+SESSIONS_DIR = WORKSPACE_ROOT / "sessions"
 TERMINAL_JOB_STATES = {"PASSED", "FAILED", "RESOURCE_FAILED", "CANCELLED"}
 TERMINAL_SESSION_STATES = {"COMPLETED", "GIVEN_UP", "TIMED_OUT", "ROLLED_BACK"}
 
@@ -62,6 +63,30 @@ def resolve_project_id(explicit_project, required=False):
 
 def session_path(sid, suffix):
     return f"/work/session/{urllib.parse.quote(str(sid), safe='')}{suffix}"
+
+
+def session_temp_dir(sid) -> Path:
+    sid_str = str(sid).strip()
+    if (
+        not sid_str
+        or sid_str in (".", "..")
+        or "/" in sid_str
+        or "\\" in sid_str
+        or "\x00" in sid_str
+        or Path(sid_str).name != sid_str
+    ):
+        raise RuntimeError(f"Invalid sessionId for local directory: {sid!r}")
+    sessions_root = SESSIONS_DIR.resolve()
+    target = (sessions_root / sid_str).resolve()
+    if target.parent != sessions_root:
+        raise RuntimeError(f"Unsafe session directory path for sessionId: {sid!r}")
+    return target
+
+
+def ensure_session_dir(sid) -> Path:
+    target = session_temp_dir(sid)
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def atomic_write(target: Path, writer, *, mode="w", prefix=".tmp."):
@@ -227,9 +252,18 @@ def cmd_doctor(_args):
     server_url, user_uuid, protocol = load_credentials()
     me = api_request("GET", "/work/me")
     local_sess = load_session_data()
+    local_sess_dir = None
+    if local_sess:
+        local_sess_dir = local_sess.get("sessionDir")
+        if not local_sess_dir and local_sess.get("sessionId"):
+            try:
+                local_sess_dir = str(session_temp_dir(local_sess["sessionId"]))
+            except RuntimeError:
+                local_sess_dir = None
     print(json.dumps({
         "ok": True,
         "workspaceRoot": str(WORKSPACE_ROOT),
+        "sessionsDir": str(SESSIONS_DIR),
         "serverUrl": server_url,
         "protocolVersion": protocol,
         "userUuidPrefix": user_uuid[:8] + "...",
@@ -237,6 +271,7 @@ def cmd_doctor(_args):
             "sessionId": local_sess.get("sessionId"),
             "projectId": local_sess.get("projectId"),
             "cardCode": local_sess.get("cardCode") or local_sess.get("cardId"),
+            "sessionDir": local_sess_dir,
         } if local_sess else None,
         "account": me.get("data") if isinstance(me, dict) else {},
     }, ensure_ascii=False, indent=2))
@@ -308,14 +343,33 @@ def cmd_start(args):
     pid = resolve_project_id(args.project, required=True)
     resp = api_request("POST", "/work/session", body={"projectId": pid, "cardId": args.card_id})
     data = resp.get("data")
+    session_dir = None
+    rel_dir = None
     if isinstance(data, dict) and data.get("sessionId"):
+        sid = str(data["sessionId"])
+        session_dir = ensure_session_dir(sid)
+        rel_dir = f"sessions/{sid}"
         save_session(compact({
-            "sessionId": data.get("sessionId"),
+            "sessionId": sid,
             "projectId": data.get("projectId") or pid,
             "cardId": data.get("cardId"),
             "cardCode": data.get("cardCode"),
+            "sessionDir": str(session_dir),
         }))
+        data["localSessionDir"] = str(session_dir)
+        data["localSessionRelDir"] = rel_dir
+        data["localSessionHint"] = (
+            f"请将该会话的所有本地临时文件（如待上传的 .lean/.tex 草稿、review.md、split.json、terminal.json、stubs.json 等）"
+            f"统一放入工作区目录 `{rel_dir}/`（{session_dir}），禁止写入 /tmp 或工作区外部路径；会话结束后目录会保留。"
+        )
     print_json(resp)
+    if session_dir is not None and rel_dir is not None:
+        print(
+            f"[INFO] 已在工作区自动创建本会话临时目录: {session_dir} ({rel_dir}/)\n"
+            f"[INFO] 请将该会话的全部临时内容（待上传的 .lean/.tex 草稿、review.md、split.json、terminal.json、stubs.json 等）"
+            f"放在 {rel_dir}/ 中，不要写入 /tmp 或工作区外部路径（会话结束后目录会保留）。",
+            file=sys.stderr,
+        )
 
 
 def cmd_status(args):
@@ -496,7 +550,7 @@ def build_parser():
     p.add_argument("--file", required=True)
     p.set_defaults(func=cmd_create_card)
 
-    p = sub.add_parser("start", parents=[project_p], help="Claim card and create session")
+    p = sub.add_parser("start", parents=[project_p], help="Claim card, create session, and create sessions/<sessionId>/ temp dir")
     p.add_argument("card_id")
     p.set_defaults(func=cmd_start)
 
