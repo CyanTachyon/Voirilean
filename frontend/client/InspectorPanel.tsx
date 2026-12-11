@@ -400,7 +400,7 @@ function NodeDetails({
             ? `已将 ${res.code} 标记为 ERROR，并联动处理相关未完成卡片：${others.join("、")}。`
             : `已将 ${res.code} 标记为 ERROR。`
           : others.length > 0
-            ? `已将 ${res.code} 标记为 CANCELED，出边全部作废的未完成上游卡已自动标记为 ERROR：${others.join("、")}。`
+            ? `已将 ${res.code} 标记为 CANCELED，出边全部作废的未完成上游卡已自动标记为 CANCELED：${others.join("、")}。`
             : `已仅将 ${res.code} 标记为 CANCELED（未影响其他卡片）。`
       );
       setDetailRefreshKey(k => k + 1);
@@ -654,7 +654,7 @@ function NodeDetails({
                 {pendingConfirm === "CANCELED" && (
                   <div className="inspector-confirm-bar tone-warn">
                     <p>
-                      仅将当前卡片 <strong>{node.id}</strong> 标记为 CANCELED（若存在活跃会话将自动关闭），不影响同次拆卡的其他兄弟卡；若某未完成前置卡的全部下游出边均已处于 ERROR/CANCELED，该前置卡会自动级联标记为 ERROR。
+                      仅将当前卡片 <strong>{node.id}</strong> 标记为 CANCELED（若存在活跃会话将自动关闭），不影响同次拆卡的其他兄弟卡；若某未完成前置卡的全部下游出边均已处于 ERROR/CANCELED，该前置卡会自动级联标记为 CANCELED。
                     </p>
                     <div className="inspector-action-row">
                       <button type="button" className="vl-btn primary" disabled={adminBusy} onClick={() => void executeAdminMark("CANCELED")}>

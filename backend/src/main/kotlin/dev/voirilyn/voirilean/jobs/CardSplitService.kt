@@ -613,7 +613,7 @@ class CardSplitService(
     /**
      * Fixed-point DAG propagation: any uncompleted, non-voided, non-GENESIS/non-TERMINAL card
      * with at least one outgoing edge (at least one card depends on it) whose outgoing targets
-     * are ALL voided (`ERROR` or `CANCELED`) is marked `ERROR` (closing any active session).
+     * are ALL voided (`ERROR` or `CANCELED`) is marked `CANCELED` (closing any active session).
      * Repeats until convergence so multi-hop upstream chains also cascade cleanly.
      */
     internal suspend fun propagateDeadOutgoingEdgesInTx(
@@ -648,16 +648,16 @@ class CardSplitService(
                     sessions.findActiveByCard(c.id)?.let {
                         cancelAndCloseSessionInTx(it, "All outgoing dependents voided: $reason", cancelEffects)
                     }
-                    cards.updateStatus(c.id, CardStatus.ERROR, clearCompletion = true)
+                    cards.updateStatus(c.id, CardStatus.CANCELED, clearCompletion = true)
                     cardFeedbacks.markResolvedForCard(c.id)
                     cardFeedbacks.create(
                         cardId = c.id,
                         byUserId = null,
                         kind = FeedbackKind.ROLLBACK_NOTICE,
                         reason = "OUTGOING_ALL_VOIDED",
-                        message = "该卡片的全部下游依赖方 (${outgoing.distinct().joinToString(", ")}) 均已处于 ERROR / CANCELED 状态，本卡自动标记为 ERROR：$reason",
+                        message = "该卡片的全部下游依赖方 (${outgoing.distinct().joinToString(", ")}) 均已处于 ERROR / CANCELED 状态，本卡自动标记为 CANCELED：$reason",
                     )
-                    statusByCode[c.code] = CardStatus.ERROR
+                    statusByCode[c.code] = CardStatus.CANCELED
                     propagatedCodes.add(c.code)
                     changed = true
                 }
@@ -754,7 +754,7 @@ class CardSplitService(
             )
         }
 
-        // Propagate ERROR upstream to any uncompleted card whose outgoing dependents are all ERROR/CANCELED.
+        // Propagate CANCELED upstream to any uncompleted card whose outgoing dependents are all ERROR/CANCELED.
         val propagatedCodes = propagateDeadOutgoingEdgesInTx(project, reason, cancelEffects)
         // Rule 2: COMPLETED / ERROR / CANCELED all satisfy dependsOn; refreshing automatically unlocks parentCard to READY.
         cards.refreshBlockedToReady(project.id)
