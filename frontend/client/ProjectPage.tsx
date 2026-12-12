@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Activity, AlertTriangle, ArrowUpRight, Check, Code2, GitBranch, Maximize2, Network, Search, X } from "lucide-react";
+import { Activity, AlertTriangle, ArrowUpRight, Check, ChevronRight, Code2, GitBranch, List, Maximize2, Minimize2, Network, Search, X } from "lucide-react";
 import { apiFetch } from "./api";
-import { CARD_STATUS_NAMES, deriveCardGroup, GROUP_NAMES } from "./domain";
+import { acquireBodyScrollLock } from "./browser";
+import { CARD_STATUS_META, CARD_STATUS_NAMES, deriveCardGroup, GROUP_NAMES } from "./domain";
 import { shortPath } from "./format";
 import { VlSelect } from "./FormControls";
 import type { GraphItem, GraphLink } from "./GraphView";
@@ -44,9 +45,31 @@ export function ProjectPage({
   onRetry: () => void;
 }) {
   const [mode, setMode] = useState<GraphMode>("tasks");
+  const [displayMode, setDisplayMode] = useState<"graph" | "list">("graph");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [group, setGroup] = useState("all");
+
+  useEffect(() => {
+    if (!expanded) return;
+    setDisplayMode("graph");
+    const mq = window.matchMedia("(max-width: 768px)");
+    let release: (() => void) | null = null;
+    const syncLock = () => {
+      if (mq.matches) {
+        if (!release) release = acquireBodyScrollLock();
+      } else if (release) {
+        release();
+        release = null;
+      }
+    };
+    syncLock();
+    mq.addEventListener("change", syncLock);
+    return () => {
+      mq.removeEventListener("change", syncLock);
+      release?.();
+    };
+  }, [expanded]);
 
   useEffect(() => {
     setGroup("all");
@@ -174,6 +197,20 @@ export function ProjectPage({
     return matchedTasks;
   }, [baseGraph.taskModuleIds, mode, moduleMatches, query]);
 
+  const filteredListItems = useMemo(() => {
+    const needle = query.trim().toLocaleLowerCase();
+    return baseGraph.nodes.filter(item => {
+      if (statusFilter !== "all" && item.status !== statusFilter) return false;
+      if (!needle) return true;
+      if (extraMatchIds?.has(item.id)) return true;
+      return [item.id, item.title, item.subtitle, item.group, item.searchText]
+        .filter(Boolean)
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(needle);
+    });
+  }, [baseGraph.nodes, statusFilter, query, extraMatchIds]);
+
   return (
     <>
       <div className="project-heading">
@@ -239,6 +276,25 @@ export function ProjectPage({
       {error && <div className="notice error-notice">{error} <button type="button" onClick={onRetry}>重试</button></div>}
       <section className="graph-section">
         <div className="graph-controls">
+          <div className="segment graph-view-switch" role="group" aria-label="展示方式">
+            <button
+              type="button"
+              aria-pressed={displayMode === "graph"}
+              onClick={() => setDisplayMode("graph")}
+            >
+              <Network size={13} /> 图谱
+            </button>
+            <button
+              type="button"
+              aria-pressed={displayMode === "list"}
+              onClick={() => {
+                if (expanded) onToggleExpanded();
+                setDisplayMode("list");
+              }}
+            >
+              <List size={13} /> 列表
+            </button>
+          </div>
           <div className="graph-control-field">
             <span>视图</span>
             <VlSelect
@@ -269,12 +325,16 @@ export function ProjectPage({
           )}
         </div>
         <div className="graph-toolbar">
-          <div className="graph-title"><Network size={17} /><strong>{mode === "tasks" ? "任务依赖 DAG" : "模块依赖图"}</strong><span>{baseGraph.nodes.length} 节点</span></div>
+          <div className="graph-title">
+            {displayMode === "graph" ? <Network size={17} /> : <List size={17} />}
+            <strong>{mode === "tasks" ? (displayMode === "graph" ? "任务依赖 DAG" : "任务卡片列表") : (displayMode === "graph" ? "模块依赖图" : "Lean 模块列表")}</strong>
+            <span>{displayMode === "list" ? `${filteredListItems.length} / ${baseGraph.nodes.length}` : `${baseGraph.nodes.length} 节点`}</span>
+          </div>
           <div className="graph-actions">
             <label className="search">
               <Search size={15} />
               <input aria-label="搜索节点或命题" maxLength={200} placeholder="搜索节点、声明…" value={query} onChange={e => setQuery(e.target.value)} />
-              {query && <button onClick={() => setQuery("")} aria-label="清除搜索"><X size={12} /></button>}
+              {query && <button type="button" onClick={() => setQuery("")} aria-label="清除搜索"><X size={12} /></button>}
             </label>
             <VlSelect
               size="sm"
@@ -287,34 +347,78 @@ export function ProjectPage({
               ]}
               onChange={setStatusFilter}
             />
-            <button className="icon-button" onClick={onToggleExpanded} aria-label={expanded ? "退出专注模式" : "专注模式"} title="专注模式"><Maximize2 size={16} /></button>
+            {displayMode === "graph" && (
+              <button
+                type="button"
+                className={expanded ? "graph-expand-btn is-expanded" : "icon-button graph-expand-btn"}
+                onClick={onToggleExpanded}
+                aria-label={expanded ? "退出专注模式" : "专注模式"}
+                title={expanded ? "退出专注模式" : "专注模式"}
+              >
+                {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                {expanded && <span className="graph-expand-label">退出专注</span>}
+              </button>
+            )}
           </div>
         </div>
-        <div className="graph-canvas">
-          <ViewBoundary label="依赖图" resetKey={`${selectedProjectId}:${mode}:${group}`}>
-            <Suspense fallback={<div className="loading-state" role="status">正在载入依赖图…</div>}>
-              <GraphView
-                loading={!snapshot}
-                graphKey={`${selectedProjectId}:${mode}:${group}`}
-                nodes={baseGraph.nodes}
-                edges={baseGraph.edges}
-                selectedId={selection}
-                onSelect={onSelectNode}
-                onClearSelection={onClearSelection}
-                query={query}
-                extraMatchIds={extraMatchIds}
-                statusFilter={statusFilter}
-              />
-            </Suspense>
-          </ViewBoundary>
-        </div>
+        {displayMode === "graph" ? (
+          <div className="graph-canvas">
+            <ViewBoundary label="依赖图" resetKey={`${selectedProjectId}:${mode}:${group}`}>
+              <Suspense fallback={<div className="loading-state" role="status">正在载入依赖图…</div>}>
+                <GraphView
+                  loading={!snapshot}
+                  graphKey={`${selectedProjectId}:${mode}:${group}`}
+                  nodes={baseGraph.nodes}
+                  edges={baseGraph.edges}
+                  selectedId={selection}
+                  onSelect={onSelectNode}
+                  onClearSelection={onClearSelection}
+                  query={query}
+                  extraMatchIds={extraMatchIds}
+                  statusFilter={statusFilter}
+                />
+              </Suspense>
+            </ViewBoundary>
+          </div>
+        ) : (
+          <div className="project-card-list" role="list" aria-label={mode === "tasks" ? "任务卡片列表" : "Lean 模块列表"}>
+            {!snapshot ? (
+              <div className="project-card-list-empty">正在载入项目卡片…</div>
+            ) : filteredListItems.length === 0 ? (
+              <div className="project-card-list-empty">当前筛选条件下暂无匹配项，可清除搜索或切换状态查看全部。</div>
+            ) : (
+              filteredListItems.map(item => {
+                const statusLabel = CARD_STATUS_META[item.status]?.label || CARD_STATUS_NAMES[item.status] || item.status;
+                const selected = item.id === selection;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="listitem"
+                    data-inspector-trigger="true"
+                    className={`project-card-row status-${item.status}${selected ? " is-selected" : ""}`}
+                    onClick={() => onSelectNode(item.id)}
+                  >
+                    <div className="project-card-row-top">
+                      <code>{item.id}</code>
+                      <span className={`status-pill status-${item.status}`}><i />{statusLabel}</span>
+                      <ChevronRight size={15} className="project-card-row-chevron" aria-hidden="true" />
+                    </div>
+                    <strong className="project-card-row-title">{item.title}</strong>
+                    {item.subtitle && <span className="project-card-row-sub">{item.subtitle}</span>}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
         <div className="graph-footer">
           <div className="legend">
             {["completed", "active", "ready", "blocked", "pending_approval", "needs_human_review", "error", "canceled"].map(status => (
               <span key={status}><i className={`legend-${status}`} />{CARD_STATUS_NAMES[status]}</span>
             ))}
           </div>
-          <span>拖动平移 · 滚轮缩放 · 点击查看 Targets / Notes / Feedback</span>
+          {displayMode === "graph" && <span>拖动平移 · 滚轮缩放 · 点击查看 Targets / Notes / Feedback</span>}
         </div>
       </section>
       <section className="activity-strip">

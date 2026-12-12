@@ -29,6 +29,7 @@ import {
   fetchPanelCardDetail,
   markAdminCardStatus,
 } from "./api";
+import { acquireBodyScrollLock } from "./browser";
 import {
   ACTIVE_SESSION_STATES,
   CARD_KIND_LABELS,
@@ -1003,7 +1004,27 @@ export function InspectorPanel({
     if (!document) setWideDoc(false);
   }, [document]);
 
-  // Close drawer on outside mousedown (excluding React Flow canvas, modal dialogs, and explicit open triggers)
+  useEffect(() => {
+    if (!isOpen) return;
+    const mq = window.matchMedia("(max-width: 768px)");
+    let release: (() => void) | null = null;
+    const syncLock = () => {
+      if (mq.matches) {
+        if (!release) release = acquireBodyScrollLock();
+      } else if (release) {
+        release();
+        release = null;
+      }
+    };
+    syncLock();
+    mq.addEventListener("change", syncLock);
+    return () => {
+      mq.removeEventListener("change", syncLock);
+      release?.();
+    };
+  }, [isOpen]);
+
+  // Close drawer on outside mousedown (excluding React Flow canvas, modal dialogs, mobile sheet, and explicit open triggers)
   // and on Escape key (backing out of document preview first when attached to a node/module).
   useEffect(() => {
     if (!isOpen) return;
@@ -1012,6 +1033,7 @@ export function InspectorPanel({
       if (!(target instanceof Element)) return;
       if (drawerRef.current?.contains(target)) return;
       if (target.closest(".vl-modal-backdrop")) return;
+      if (target.closest(".mobile-sheet-backdrop")) return;
       if (target.closest("[data-inspector-trigger]")) return;
       if (target.closest(".react-flow")) return;
       onCloseAll();
@@ -1060,7 +1082,7 @@ export function InspectorPanel({
             <div className="inspector-doc-controls">
               <button
                 type="button"
-                className="icon-button"
+                className="icon-button inspector-wide-btn"
                 onClick={() => setWideDoc(v => !v)}
                 aria-label={wideDoc ? "恢复标准宽度" : "宽屏阅读"}
                 title={wideDoc ? "恢复标准宽度" : "宽屏阅读"}

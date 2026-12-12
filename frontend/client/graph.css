@@ -90,7 +90,12 @@
   .formalization-node, .formalization-graph .react-flow__edge-path { transition: none; }
   .status-active .formalization-node-led, .status-pending_approval .formalization-node-led, .graph-loading-indicator { animation: none; }
 }
-@media (max-width: 700px) {
+@media (max-width: 768px) {
   .formalization-graph .react-flow__minimap { width: 115px; height: 76px; }
   .graph-interaction-hint { display: none; }
+}
+@media (max-width: 640px) {
+  .formalization-graph .react-flow__minimap { display: none; }
+  .formalization-graph .react-flow__controls-button { height: 34px; width: 34px; padding: 6px; }
+  .formalization-graph .react-flow__controls-button svg { width: 18px; height: 18px; max-width: 18px; max-height: 18px; }
 }
