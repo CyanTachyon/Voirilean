@@ -736,11 +736,11 @@
 .vl-success{margin:0;padding:9px 12px;border-radius:8px;background:rgba(44,116,92,.22);border:1px solid rgba(109,196,161,.45);color:#b5ebd2;font-size:12.5px;line-height:1.5}
 
 .vl-form-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:4px;padding-top:12px;border-top:1px solid var(--line)}
-.vl-btn,.vl-worker-actions button,.vl-form-actions button,.vl-panel-actions button,.vl-uuid-box button,.vl-card-box button,.vl-user-table button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 13px;border-radius:8px;background:#1a2b36;border:1px solid #2d4453;color:#cfe0e8;font-size:12.5px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
-.vl-btn:hover:not(:disabled),.vl-worker-actions button:hover:not(:disabled),.vl-form-actions button:hover:not(:disabled),.vl-panel-actions button:hover:not(:disabled),.vl-uuid-box button:hover:not(:disabled),.vl-card-box button:hover:not(:disabled),.vl-user-table button:hover:not(:disabled){background:#223846;border-color:#3a5a6e;color:#ffffff}
-.vl-btn:disabled,.vl-worker-actions button:disabled,.vl-form-actions button:disabled,.vl-panel-actions button:disabled,.vl-uuid-box button:disabled,.vl-card-box button:disabled,.vl-user-table button:disabled{opacity:.5;cursor:not-allowed}
-.vl-form-actions button.primary,.vl-card-box button.primary{background:#246858;border-color:#358a76;color:#effbf6}
-.vl-form-actions button.primary:hover:not(:disabled),.vl-card-box button.primary:hover:not(:disabled){background:#2c7d6a;color:#ffffff}
+.vl-btn,.vl-worker-actions button,.vl-form-actions button,.vl-panel-actions button:not(.vl-select),.vl-uuid-box button,.vl-card-box button:not(.vl-select),.vl-user-table button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 13px;border-radius:8px;background:#1a2b36;border:1px solid #2d4453;color:#cfe0e8;font-size:12.5px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.vl-btn:hover:not(:disabled),.vl-worker-actions button:hover:not(:disabled),.vl-form-actions button:hover:not(:disabled),.vl-panel-actions button:not(.vl-select):hover:not(:disabled),.vl-uuid-box button:hover:not(:disabled),.vl-card-box button:not(.vl-select):hover:not(:disabled),.vl-user-table button:hover:not(:disabled){background:#223846;border-color:#3a5a6e;color:#ffffff}
+.vl-btn:disabled,.vl-worker-actions button:disabled,.vl-form-actions button:disabled,.vl-panel-actions button:not(.vl-select):disabled,.vl-uuid-box button:disabled,.vl-card-box button:not(.vl-select):disabled,.vl-user-table button:disabled{opacity:.5;cursor:not-allowed}
+.vl-form-actions button.primary,.vl-card-box button:not(.vl-select).primary{background:#246858;border-color:#358a76;color:#effbf6}
+.vl-form-actions button.primary:hover:not(:disabled),.vl-card-box button:not(.vl-select).primary:hover:not(:disabled){background:#2c7d6a;color:#ffffff}
 .vl-btn.danger{background:#472227;border-color:#72353d;color:#f5c8cc}
 .vl-btn.danger:hover:not(:disabled){background:#5c2a31;border-color:#8a404a;color:#ffffff}
 
@@ -891,12 +891,42 @@
 .vl-dep-advanced{display:flex;flex-direction:column;gap:12px;padding-top:8px;border-top:1px solid #1e313d}
 .vl-code-textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace!important;font-size:12px!important;line-height:1.5!important;margin-top:6px}
 
-/* Unified native select (VlSelect) & checkbox (VlCheckbox) */
-.vl-select{min-width:140px;max-width:100%;background:#0f1d28;border:1px solid #2b4454;border-radius:7px;padding:7px 26px 7px 10px;color:#dbe9ef;font-size:13px;line-height:1.35;cursor:pointer;transition:border-color .15s,background-color .15s,box-shadow .15s;color-scheme:dark}
-.vl-select-sm{min-width:124px;padding:5px 24px 5px 9px;font-size:12px;border-radius:6px}
-.vl-select:hover:not(:disabled){border-color:#447082;background:#132533}
-.vl-select:focus-visible{border-color:#6dc4a1;box-shadow:0 0 0 2px rgba(109,196,161,.18);outline:none}
-.vl-select:disabled{opacity:.5;cursor:not-allowed}
+/* Custom dropdown (VlSelect) & checkbox (VlCheckbox) */
+@keyframes vl-select-pop{from{opacity:0;transform:translateY(-4px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes vl-select-pop-up{from{opacity:0;transform:translateY(4px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+
+button.vl-select{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-width:144px;max-width:100%;background:#0f1d28;border:1px solid #2b4454;border-radius:8px;padding:7px 10px 7px 11px;color:#dbe9ef;font:inherit;font-size:13px;font-weight:450;line-height:1.35;text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s,box-shadow .15s,color .15s}
+button.vl-select.vl-select-sm{min-width:124px;padding:5px 8px 5px 10px;font-size:12px;border-radius:7px}
+button.vl-select:hover:not(:disabled){border-color:#447082;background:#132533;color:#eff7fa}
+button.vl-select:focus-visible,button.vl-select.is-open{border-color:#6dc4a1;box-shadow:0 0 0 2px rgba(109,196,161,.2);outline:none;background:#132533}
+button.vl-select:disabled{opacity:.5;cursor:not-allowed}
+.vl-select-value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vl-select-value.is-placeholder{color:#7a93a1}
+.vl-select-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0;box-shadow:0 0 0 1px rgba(0,0,0,.28)}
+.vl-select-chevron{flex-shrink:0;color:#7fa1b2;transition:transform .16s ease,color .16s ease}
+button.vl-select:hover:not(:disabled) .vl-select-chevron,button.vl-select.is-open .vl-select-chevron{color:#9ce0c1}
+button.vl-select.is-open .vl-select-chevron{transform:rotate(180deg)}
+
+.vl-select-popover{z-index:300;display:flex;flex-direction:column;background:rgba(15,28,39,.97);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid #304c5e;border-radius:10px;box-shadow:0 16px 38px rgba(3,9,15,.62),0 0 0 1px rgba(109,196,161,.08);overflow:hidden;animation:vl-select-pop .13s cubic-bezier(.16,1,.3,1);transform-origin:top center}
+.vl-select-popover.is-top{animation-name:vl-select-pop-up;transform-origin:bottom center}
+.vl-select-list{display:flex;flex-direction:column;gap:2px;padding:5px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#2c4657 transparent}
+.vl-select-option{display:flex;align-items:center;gap:8px;width:100%;padding:8px 10px;border:0;border-radius:7px;background:transparent;color:#cde0e8;font:inherit;font-size:12.5px;font-weight:450;line-height:1.4;text-align:left;cursor:pointer;transition:background-color .12s,color .12s}
+.vl-select-option.is-active,.vl-select-option:hover:not(:disabled){background:#1a303f;color:#f1f9fc}
+.vl-select-option.is-selected{background:rgba(36,92,78,.36);color:#b7f0d6;font-weight:550}
+.vl-select-option.is-selected.is-active,.vl-select-option.is-selected:hover:not(:disabled){background:rgba(42,108,92,.48);color:#d7faea}
+.vl-select-option:disabled{opacity:.42;cursor:not-allowed}
+.vl-select-opt-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vl-select-check{flex-shrink:0;color:#6dc4a1;margin-left:auto}
+
+.vl-select-sheet-backdrop{position:fixed;inset:0;z-index:300;display:flex;align-items:flex-end;justify-content:center;background:rgba(5,12,18,.74);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.vl-select-sheet{width:100%;max-height:76dvh;display:flex;flex-direction:column;background:#12202c;border-top:1px solid #2e4555;border-radius:18px 18px 0 0;padding:10px calc(14px + var(--safe-right)) calc(14px + var(--safe-bottom)) calc(14px + var(--safe-left));box-shadow:0 -18px 48px rgba(3,9,14,.65);animation:sheet-slide-up .18s ease-out}
+.vl-select-sheet-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 2px 10px;border-bottom:1px solid #223544;flex-shrink:0}
+.vl-select-sheet-head h3{margin:0;font-size:15px;font-weight:600;color:#e7f2f5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vl-select-sheet-list{display:flex;flex-direction:column;gap:6px;padding:10px 0 2px;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.vl-select-sheet-list .vl-select-option{min-height:46px;padding:11px 13px;border:1px solid #223544;border-radius:10px;background:#0e1923;font-size:14px;line-height:1.45}
+.vl-select-sheet-list .vl-select-option:active:not(:disabled){background:#182a38}
+.vl-select-sheet-list .vl-select-option.is-selected{background:#193530;border-color:#346e5f;color:#c9f2df}
+.vl-select-sheet-list .vl-select-opt-label{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 
 .vl-chk{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12.5px;color:#c8dae3;line-height:1.4}
 .vl-chk.disabled{opacity:.52;cursor:not-allowed}
@@ -1133,7 +1163,7 @@
   .vl-panel-head{flex-direction:column;align-items:stretch;gap:12px}
   .vl-panel-actions{width:100%;gap:8px}
   .vl-panel-actions .vl-select{flex:1 1 100%;min-width:0}
-  .vl-panel-actions>button{min-height:38px}
+  .vl-panel-actions>button:not(.vl-select){min-height:38px}
   .vl-slot-control{flex-wrap:wrap}
   .vl-project-meta .vl-error{width:100%;overflow-wrap:anywhere}
   .vl-subtabs{display:flex;flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;width:100%}
@@ -1162,12 +1192,14 @@
   .vl-review-reason-row .vl-project-item-actions{width:100%}
   .vl-review-reason-row .vl-project-item-actions button{flex:1 1 130px;min-height:38px}
 
+  /* Touch-friendly custom dropdown trigger heights on mobile */
+  button.vl-select{min-height:42px;padding:8px 11px;font-size:14px}
+  button.vl-select.vl-select-sm{min-height:38px;padding:7px 10px;font-size:13px}
+
   /* Prevent iOS Safari auto-zoom on form focus (must be >= 16px) */
   .vl-form input:not(.vl-chk-input),
   .vl-form select:not(.vl-select),
   .vl-form textarea,
-  .vl-select,
-  .vl-select-sm,
   .search input,
   .inspector-input,
   .vl-slot-control input[type=number],

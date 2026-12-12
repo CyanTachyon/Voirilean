@@ -1,10 +1,21 @@
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Check, ChevronDown, X } from "lucide-react";
+import { acquireBodyScrollLock } from "./browser";
 
-type VlSelectOption<T extends string = string> = {
+export type VlSelectOption<T extends string = string> = {
   value: T;
   label: string;
   disabled?: boolean;
+  dotColor?: string;
 };
+
+const MOBILE_SELECT_QUERY = "(max-width: 640px)";
+
+function readIsMobileViewport(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia(MOBILE_SELECT_QUERY).matches;
+}
 
 export function VlSelect<T extends string = string>({
   value,
@@ -25,23 +36,379 @@ export function VlSelect<T extends string = string>({
   size?: "sm" | "md";
   className?: string;
 }) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const [isMobile, setIsMobile] = useState(readIsMobileViewport);
+  const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
+  const [placement, setPlacement] = useState<"bottom" | "top">("bottom");
+
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
+
+  const selectedIndex = options.findIndex(o => o.value === value);
+  const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+
+  const findFirstEnabled = useCallback((): number => {
+    return options.findIndex(o => !o.disabled);
+  }, [options]);
+
+  const findLastEnabled = useCallback((): number => {
+    for (let i = options.length - 1; i >= 0; i -= 1) {
+      if (!options[i].disabled) return i;
+    }
+    return -1;
+  }, [options]);
+
+  const findNextEnabled = useCallback((start: number, delta: 1 | -1): number => {
+    const len = options.length;
+    if (len === 0) return -1;
+    let idx = start;
+    for (let step = 0; step < len; step += 1) {
+      idx = idx < 0
+        ? (delta === 1 ? 0 : len - 1)
+        : (idx + delta + len) % len;
+      if (!options[idx].disabled) return idx;
+    }
+    return -1;
+  }, [options]);
+
+  const openMenu = useCallback(() => {
+    if (disabled) return;
+    const initial = selectedIndex >= 0 && !options[selectedIndex]?.disabled
+      ? selectedIndex
+      : findFirstEnabled();
+    setActiveIndex(initial);
+    setOpen(true);
+  }, [disabled, selectedIndex, options, findFirstEnabled]);
+
+  const closeMenu = useCallback((restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      triggerRef.current?.focus();
+    }
+  }, []);
+
+  const selectOption = useCallback((opt: VlSelectOption<T>) => {
+    if (opt.disabled) return;
+    if (opt.value !== value) {
+      onChange(opt.value);
+    }
+    closeMenu(true);
+  }, [value, onChange, closeMenu]);
+
+  // Track mobile breakpoint (<= 640px)
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(MOBILE_SELECT_QUERY);
+    const sync = () => setIsMobile(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  // Auto-close if disabled flips true while open
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
+
+  // Lock body scroll while mobile bottom-sheet picker is open
+  useEffect(() => {
+    if (!open || !isMobile) return;
+    return acquireBodyScrollLock();
+  }, [open, isMobile]);
+
+  // Compute desktop popover viewport coordinates & flip direction
+  const updatePopoverPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const gap = 6;
+
+    const spaceBelow = vh - rect.bottom - gap - margin;
+    const spaceAbove = rect.top - gap - margin;
+    const openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const availSpace = Math.max(120, Math.floor(openAbove ? spaceAbove : spaceBelow));
+    const maxHeight = Math.min(304, availSpace);
+
+    const maxAllowedWidth = Math.max(160, Math.min(360, vw - margin * 2));
+    const desiredMinWidth = Math.min(Math.max(Math.ceil(rect.width), 160), maxAllowedWidth);
+    const preferRight = rect.left + Math.max(rect.width, 220) > vw - margin && rect.right > vw / 2;
+
+    const style: CSSProperties = {
+      position: "fixed",
+      minWidth: `${desiredMinWidth}px`,
+      maxHeight: `${maxHeight}px`,
+    };
+
+    if (preferRight) {
+      const rightOffset = Math.max(margin, Math.round(vw - rect.right));
+      style.right = `${rightOffset}px`;
+      style.maxWidth = `${Math.max(desiredMinWidth, Math.min(360, vw - rightOffset - margin))}px`;
+    } else {
+      const leftOffset = Math.max(margin, Math.min(Math.round(rect.left), vw - desiredMinWidth - margin));
+      style.left = `${leftOffset}px`;
+      style.maxWidth = `${Math.max(desiredMinWidth, Math.min(360, vw - leftOffset - margin))}px`;
+    }
+
+    if (openAbove) {
+      style.bottom = `${Math.max(margin, Math.round(vh - rect.top + gap))}px`;
+    } else {
+      style.top = `${Math.max(margin, Math.round(rect.bottom + gap))}px`;
+    }
+
+    setPlacement(openAbove ? "top" : "bottom");
+    setPopoverStyle(style);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open || isMobile) {
+      setPopoverStyle(null);
+      return;
+    }
+    updatePopoverPosition();
+
+    const onResize = () => updatePopoverPosition();
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && menuRef.current?.contains(target)) return;
+      const trigger = triggerRef.current;
+      if (!trigger) {
+        setOpen(false);
+        return;
+      }
+      const rect = trigger.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight || rect.right < 0 || rect.left > window.innerWidth) {
+        setOpen(false);
+        return;
+      }
+      updatePopoverPosition();
+    };
+
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open, isMobile, updatePopoverPosition]);
+
+  // Outside pointerdown dismissal for desktop popover
+  useEffect(() => {
+    if (!open || isMobile) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [open, isMobile]);
+
+  // Capture-phase keyboard handling while open so Escape closes only the dropdown (not enclosing Modal/Inspector)
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        closeMenu(true);
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveIndex(prev => findNextEnabled(prev, 1));
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveIndex(prev => findNextEnabled(prev, -1));
+        return;
+      }
+      if (event.key === "Home") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveIndex(findFirstEnabled());
+        return;
+      }
+      if (event.key === "End") {
+        event.preventDefault();
+        event.stopPropagation();
+        setActiveIndex(findLastEnabled());
+        return;
+      }
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        const opt = activeIndex >= 0 ? options[activeIndex] : undefined;
+        if (opt && !opt.disabled) {
+          selectOption(opt);
+        }
+        return;
+      }
+      if (event.key === "Tab") {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, activeIndex, options, closeMenu, findNextEnabled, findFirstEnabled, findLastEnabled, selectOption]);
+
+  // Keep active option visible inside scrollable list
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    const item = listRef.current?.querySelector<HTMLElement>(`[data-opt-idx="${activeIndex}"]`);
+    item?.scrollIntoView({ block: "nearest" });
+  }, [open, activeIndex]);
+
+  const sheetTitle = ariaLabel || placeholder || "请选择";
+
+  const optionItems = options.map((opt, idx) => {
+    const isSelected = opt.value === value;
+    const isActive = idx === activeIndex;
+    return (
+      <button
+        key={`${idx}:${opt.value}`}
+        id={`${listboxId}-opt-${idx}`}
+        type="button"
+        role="option"
+        aria-selected={isSelected}
+        aria-disabled={opt.disabled || undefined}
+        disabled={opt.disabled}
+        data-opt-idx={idx}
+        className={`vl-select-option${isSelected ? " is-selected" : ""}${isActive ? " is-active" : ""}`}
+        onMouseEnter={() => { if (!opt.disabled) setActiveIndex(idx); }}
+        onClick={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          selectOption(opt);
+        }}
+      >
+        {opt.dotColor && (
+          <span className="vl-select-dot" style={{ background: opt.dotColor }} aria-hidden="true" />
+        )}
+        <span className="vl-select-opt-label">{opt.label}</span>
+        {isSelected && <Check size={14} className="vl-select-check" aria-hidden="true" />}
+      </button>
+    );
+  });
+
+  const portalMenu = open && typeof document !== "undefined"
+    ? createPortal(
+      <div className="vl-select-portal">
+        {isMobile ? (
+          <div
+            className="vl-select-sheet-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={sheetTitle}
+            onClick={event => {
+              if (event.target === event.currentTarget) {
+                event.preventDefault();
+                event.stopPropagation();
+                closeMenu(true);
+              }
+            }}
+          >
+            <div ref={menuRef} className="vl-select-sheet">
+              <div className="mobile-sheet-handle" aria-hidden="true" />
+              <div className="vl-select-sheet-head">
+                <h3>{sheetTitle}</h3>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="关闭选项"
+                  onClick={event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closeMenu(true);
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div
+                ref={listRef}
+                id={listboxId}
+                role="listbox"
+                aria-label={sheetTitle}
+                className="vl-select-sheet-list"
+              >
+                {optionItems}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            ref={menuRef}
+            className={`vl-select-popover${placement === "top" ? " is-top" : ""}`}
+            style={popoverStyle ?? { position: "fixed", visibility: "hidden" }}
+          >
+            <div
+              ref={listRef}
+              id={listboxId}
+              role="listbox"
+              aria-label={sheetTitle}
+              className="vl-select-list"
+            >
+              {optionItems}
+            </div>
+          </div>
+        )}
+      </div>,
+      document.body,
+    )
+    : null;
+
   return (
-    <select
-      aria-label={ariaLabel}
-      disabled={disabled}
-      value={value}
-      onChange={e => onChange(e.target.value as T)}
-      className={`vl-select vl-select-${size}${className ? ` ${className}` : ""}`}
-    >
-      {placeholder && !options.some(o => o.value === value) && (
-        <option value="" disabled>{placeholder}</option>
-      )}
-      {options.map((opt, idx) => (
-        <option key={`${idx}:${opt.value}`} value={opt.value} disabled={opt.disabled}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="combobox"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={open && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined}
+        disabled={disabled}
+        className={`vl-select vl-select-${size}${open ? " is-open" : ""}${className ? ` ${className}` : ""}`}
+        onClick={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (open) {
+            closeMenu(false);
+          } else {
+            openMenu();
+          }
+        }}
+        onKeyDown={event => {
+          if (open) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            openMenu();
+          }
+        }}
+      >
+        {selectedOption?.dotColor && (
+          <span className="vl-select-dot" style={{ background: selectedOption.dotColor }} aria-hidden="true" />
+        )}
+        <span className={`vl-select-value${selectedOption ? "" : " is-placeholder"}`}>
+          {selectedOption ? selectedOption.label : (placeholder || "")}
+        </span>
+        <ChevronDown size={size === "sm" ? 13 : 14} className="vl-select-chevron" aria-hidden="true" />
+      </button>
+      {portalMenu}
+    </>
   );
 }
 

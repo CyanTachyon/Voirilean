@@ -522,8 +522,8 @@ export function ProjectPage({
               value={statusFilter}
               options={[
                 { value: "all", label: "全部状态" },
-                ...Object.entries(CARD_STATUS_NAMES)
-                  .map(([value, label]) => ({ value, label })),
+                ...Object.entries(CARD_STATUS_META)
+                  .map(([value, meta]) => ({ value, label: meta.label, dotColor: meta.color })),
               ]}
               onChange={setStatusFilter}
             />

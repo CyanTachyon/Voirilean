@@ -1034,6 +1034,7 @@ export function InspectorPanel({
       if (!(target instanceof Element)) return;
       if (drawerRef.current?.contains(target)) return;
       if (target.closest(".vl-modal-backdrop")) return;
+      if (target.closest(".vl-select-portal")) return;
       if (target.closest(".mobile-sheet-backdrop")) return;
       if (target.closest("[data-inspector-trigger]")) return;
       if (target.closest(".react-flow")) return;
