@@ -836,7 +836,7 @@ stateDiagram-v2
 - **`POST /api/user/worker-bundle/prepare?platform=<id>`**：对失败或待准备的平台立即触发后台 OpenJDK 17 JRE 预缓存并返回 `202 Accepted` 及最新状态。
 - **`GET /api/user/worker-bundle.zip?platform=<id>&nodeName=<name>`**：流式返回统一 `.zip` 归档（`Compression` 插件已排除 `application/zip` 二次压缩；`voirilean.jar` 以 `STORED` 零重压写入；标准化 JRE 通过 `commons-compress` `addRawArchiveEntry` 零重压原样拷贝并保留 POSIX `+x` 权限与符号链接）：
   - **必含**：当前正在运行的服务端 `voirilean.jar`、预填好 `worker.serverUrl`（由 `system.publicBaseUrl` 自动 `https→wss` / `http→ws` 转换并补全 `/ws/worker`）、`worker.userUuid`、`worker.nodeName` 的 `worker.yaml`，以及对应平台的 `README.txt`；
-  - **分平台启动脚本与内置 OpenJDK 17 JRE**：Windows 平台包仅含 `start.ps1`（UTF-8 BOM）与 `start.cmd`（`chcp 65001`）及 `jre/`；Linux / macOS 平台包仅含 `start.sh`（POSIX `0755` 权限，同时探测 `jre/bin/java` 与 macOS `jre/Contents/Home/bin/java` 并自动兜底 `chmod +x`）及 `jre/`；`jar-only` 通用精简版不含 `jre/` 并同时打包三套启动脚本。若所选平台 JRE 仍在下载中，返回 `409 Conflict` 并自动续传准备。
+  - **分平台启动脚本与内置 OpenJDK 17 JRE**：Windows 平台包仅含 `start.ps1`（UTF-8 BOM，`-workDir (Join-Path $ScriptDir ".")` 兼容盘符根目录）与 `start.cmd`（`chcp 65001`，`-workDir "%SCRIPT_DIR%."` 规避 `%~dp0` 末尾反斜杠转义双引号）及 `jre/`；Linux / macOS 平台包仅含 `start.sh`（POSIX `0755` 权限，同时探测 `jre/bin/java` 与 macOS `jre/Contents/Home/bin/java` 并自动兜底 `chmod +x`）及 `jre/`；`jar-only` 通用精简版不含 `jre/` 并同时打包三套启动脚本。若所选平台 JRE 仍在下载中，返回 `409 Conflict` 并自动续传准备。
 
 ---
 

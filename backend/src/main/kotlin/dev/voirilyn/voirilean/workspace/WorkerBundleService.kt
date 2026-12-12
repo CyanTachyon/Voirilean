@@ -829,7 +829,7 @@ class WorkerBundleService {
                     "    }\r\n" +
                     "    \$JavaBin = \$cmd.Source\r\n" +
                     "}\r\n" +
-                    "& \$JavaBin -jar (Join-Path \$ScriptDir \"voirilean.jar\") worker -config (Join-Path \$ScriptDir \"worker.yaml\") -workDir \$ScriptDir @args\r\n" +
+                    "& \$JavaBin -jar (Join-Path \$ScriptDir \"voirilean.jar\") worker -config (Join-Path \$ScriptDir \"worker.yaml\") -workDir (Join-Path \$ScriptDir \".\") @args\r\n" +
                     "exit \$LASTEXITCODE\r\n"
                 )
             // Prepend UTF-8 BOM so Windows PowerShell 5.1 renders Chinese output cleanly.
@@ -855,7 +855,7 @@ class WorkerBundleService {
                 "    )\r\n" +
                 "    set \"JAVA_BIN=java\"\r\n" +
                 ")\r\n" +
-                "\"%JAVA_BIN%\" -jar \"%SCRIPT_DIR%voirilean.jar\" worker -config \"%SCRIPT_DIR%worker.yaml\" -workDir \"%SCRIPT_DIR%\" %*\r\n" +
+                "\"%JAVA_BIN%\" -jar \"%SCRIPT_DIR%voirilean.jar\" worker -config \"%SCRIPT_DIR%worker.yaml\" -workDir \"%SCRIPT_DIR%.\" %*\r\n" +
                 "exit /b %ERRORLEVEL%\r\n"
             ).toByteArray(Charsets.UTF_8)
 
