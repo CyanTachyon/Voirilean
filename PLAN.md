@@ -1339,7 +1339,8 @@ stateDiagram-v2
    - **结构化放弃与「命题错误」两项独立规则 + 出边全作废级联**：`giveup` 支持 `INVALID_STATEMENT`（强制 ≥20 字符 `evidence`）；默认 `deduplicateInvalidBySameUser=false`（允许同用户不同独立 AI 会话独立累计）；达到 `invalidStatementThreshold`（默认 `3`）时，由 `CardSplitService` 在 PG 事务（按 `projects → jobs → sessions` 严格行锁序先锁会话再清虚拟覆写）内按两条独立规则处理：（1）**标记终结**：将达到错误条件的触发子卡标记为 **`ERROR`**，并将同一次拆卡拆出的其他未完成兄弟子卡及未完成子孙卡标记为 **`CANCELED`**（关闭其活跃会话并清空 `session_files`、**保留主线中已 `COMPLETED` 的兄弟卡及实现模块**，且**不删除子卡、不改写父卡 `dependsOn`**；已 `ARCHIVED` 项目禁止提交/合并拆卡、终极卡与验收）；同时向父卡写入含完整反例依据（单条最高 1000 字符）与错误/取消子卡代号的 `ROLLBACK_NOTICE` 反馈，且 `ERROR`/`CANCELED` 子卡的 `targetCode` 仍可通过 `vl.sh card <CODE>` 与 `vl.sh doc src/Targets/<CODE>.lean` 只读查阅以防重复拆出错误卡；（2）**出边全作废不动点传播（`propagateDeadOutgoingEdgesInTx`）**：任何卡片转为 `ERROR`/`CANCELED` 后，在同事务内不动点扫描全图——凡未完成、未作废、非 `GENESIS`/`TERMINAL` 且至少存在一条出边（被下游依赖）的卡片，若其全部下游出边均已处于 `ERROR`/`CANCELED`，则自动关闭其活跃会话并将其标记为 **`CANCELED`**（写 `OUTGOING_ALL_VOIDED` 反馈），并沿依赖链继续向上游传递；（3）**依赖结清自动解锁**：调用 `refreshBlockedToReady`，因 `COMPLETED`/`ERROR`/`CANCELED` 均满足依赖条件（`isDependencySatisfied()`），原父卡无需手动修改状态即自动恢复为 `READY`（且 `submitAcceptance` 同步遵循该依赖规则）；终极卡触发驳回或退回 `GENESIS` 时标记为 `CANCELED` 并重开 `GENESIS`（`autoRollbackGenesis=false` 时转 `NEEDS_HUMAN_REVIEW`）。
 4. **虚拟候选叠加、Lean-Only 清单裁剪与原子发布（`JobService`）**：
    - `POST /work/session/{id}/finish` 在内存将 `session_files` 叠加至当前最新主线清单（自动忽略 `scratch/` 与自动生成文件），重建 `src/Main.lean` 与 `test/Test/AxiomAudit.lean`，再经 `SourceStore.filterLeanBuildFiles` 仅保留 **Lean 编译必需文件**（`lean-toolchain`, `lakefile.toml`, `lake-manifest.json`, `src/**`, `test/**`，剔除 `docs/*.pdf`、`OVERVIEW.md`、`notes/*.tex`）写入 `jobs.manifest_json` 派发至算力节点。
-   - 当管理员更新 `OVERVIEW.md` 或 `docs/` 时，**不推进 `projects.head_lean_revision_seq`**；因此仅当主线发生真实 Lean 代码变更（`head_lean_revision_seq > job.targetMainlineRevisionSeq`）或管理员中途编辑了卡片 `targetCode` 时，正在验收的作业才在回执发布前触发自动 rebase（最多 `maxRebaseAttempts = 3` 次）。
+   - **同项目严格串行验收 + 派发前自动刷新基线 + 跨项目并行**：`JobDispatcher` 派发 `ACCEPTANCE` 时按 `projectId` 强制串行（同一项目同一时刻最多 1 个 `DISPATCHING`/`RUNNING` 正式验收，绝不浪费多槽位重复编译，同时**不同项目之间的 `ACCEPTANCE` 与任意诊断 `LEAN`/`CHECK` 仍完全并行**）；排队中的 `ACCEPTANCE` 轮到出队派发时，由 `JobService.prepareAndClaimAcceptanceForDispatch` 在 `projects → jobs → sessions` 行锁事务内原子核对单项目串行约束、依赖与维护卡目标锁，若期间 `projects.head_lean_revision_seq` 推进或卡片 `targetCode` 变更，则**直接在派发前将候选重新叠加到最新主线并更新 `manifest_json`/`target_mainline_revision_seq`（不消耗 `rebaseAttempt` 与 `attempt` 计数，并可复用前序验收的 Verified Build Seed）**。
+   - 当管理员更新 `OVERVIEW.md` 或 `docs/` 时，**不推进 `projects.head_lean_revision_seq`**；若验收执行期间主线仍发生真实 Lean 代码变更（如 `SPLIT_TYPECHECK` 提交 `Specs/`）或卡片 `targetCode` 变更，回执发布前的乐观并发兜底仍会自动 rebase 重验（最多 `maxRebaseAttempts = 3` 次）。
    - 验收节点通过 `lake build Main` + `lake build Targets.<Mod>`（每次编译后均核验 `lean-toolchain`/`lakefile.*`/`lake-manifest.json`/`src/Main.lean`/`src/Specs/**`/`src/Targets/**` SHA-256 未被编译期宏篡改）+ 在 `tmpDir` 现取已校验 Blob 执行隔离式 `VoirileanAxiomAudit.lean`（仅 `import Lean` 并以 `importModules ... (trustLevel := 0)` 与 `CollectAxioms.collect` 离线审计 `.olean`，精准跳过 Lean 编译器内部 `unsafe` IR 桩 `cinfo.isUnsafe && isInternalModuloPrivate` 如 `_cstage1`/`_cstage2`/`_elambda_*`/`_spec_*`，拒绝非内部 `unsafe` 声明并全量审计公开与 `private` 安全声明，仅对 `JobPhase.AXIOM_AUDIT` 阶段输出执行公理扫描）后，中央以 `(jobId, attempt)` 围栏校验归属并在单个 PG 事务内执行行锁发布：将完整变更（含 `notes/<Code>.tex`）合入最新主线发布新 Revision、清空 `session_files`、更新卡片 `COMPLETED` 并写入完成者归属与耗时（`TERMINAL` 同步标记项目 `COMPLETED`）并广播 `project_changed` + `jobs_changed` SSE 事件。
 
 ### 7.2 多版本 Lean 工具链自动供给（`ToolchainManager` & `JobDispatcher`）、共享 `WorkerEngine` 与资源隔离
@@ -1357,7 +1358,7 @@ stateDiagram-v2
 
 ### 7.3 统一调度器（`JobDispatcher`）、零节点排队告警与超时豁免（`SessionLifecycleService`）
 
-- **统一作业调度与安全围栏**：基于单表 `jobs` 按 `priority DESC, created_at ASC` 调度（`ACCEPTANCE=100 > SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50 > CHECK/LEAN=10`，同级严格 FIFO）；仅向满足 `online && enabled && runtimeEnvHash in live.readyEnvs && freeSlots.isNotEmpty()` 且角色匹配的节点派单——凡会触发主线/DAG 状态变更的 **`ACCEPTANCE`、`SPLIT_TYPECHECK` 与 `TERMINAL_TYPECHECK` 均强制要求受信任节点 `allowAcceptance == true`**（`JobKind.requiresTrustedWorker()`，派发端、Worker 端与结果入库端三层校验），而普通用户注册节点默认保持 `enabled=true, allowDiagnostic=true, allowAcceptance=false` 仅承担非变更诊断（`LEAN`/`CHECK`）。内置 `central` 执行器通过进程内 `CentralLocalExecutor`（使用异步 `Channel<WorkerFrame>` 队列包装传输无关的 `WorkerEngine`，彻底消除同步重入与 `isLocal`/`yield()` 特判；停机时等待取消中的执行协程最多 2s 释放子进程）直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore`、`Monitor` 与 `OperationsQueryService` 全部使用内置 `central` 的真实 `WorkerNodeId` UUID（并带 `isBuiltinCentral=true`），彻底消除虚构节点与监控重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、30s 重连待回传结果宽限与僵尸 `RUNNING` 作业自动对账（心跳失踪或超过 `maxTimeout + 120s` 硬超时均加锁重试/终结）、`(jobId, attempt)` 结果围栏核验、在途作业授权 HTTP Blob Pull（`activeJobBlobs` 白名单校验 + `BlobCache.putVerified` SHA-256 校验）、单日志 32 MiB 上限、`JobLogStore` UTF-8 多字节边界对齐分片读与 Worker 断线重连后待回传结果队列。
+- **统一作业调度与安全围栏**：基于单表 `jobs` 按 `priority DESC, created_at ASC` 调度（`ACCEPTANCE=100 > SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50 > CHECK/LEAN=10`，同级严格 FIFO）；`ACCEPTANCE` 按项目串行派发（`Jobs.listInFlightAcceptanceProjectIds` + `JobService.prepareAndClaimAcceptanceForDispatch` 在 `projects → jobs → sessions` 锁序下双重兜底并执行派发前基线刷新），不同项目的 `ACCEPTANCE` 与普通诊断互不阻塞；仅向满足 `online && enabled && runtimeEnvHash in live.readyEnvs && freeSlots.isNotEmpty()` 且角色匹配的节点派单——凡会触发主线/DAG 状态变更的 **`ACCEPTANCE`、`SPLIT_TYPECHECK` 与 `TERMINAL_TYPECHECK` 均强制要求受信任节点 `allowAcceptance == true`**（`JobKind.requiresTrustedWorker()`，派发端、Worker 端与结果入库端三层校验），而普通用户注册节点默认保持 `enabled=true, allowDiagnostic=true, allowAcceptance=false` 仅承担非变更诊断（`LEAN`/`CHECK`）。内置 `central` 执行器通过进程内 `CentralLocalExecutor`（使用异步 `Channel<WorkerFrame>` 队列包装传输无关的 `WorkerEngine`，彻底消除同步重入与 `isLocal`/`yield()` 特判；停机时等待取消中的执行协程最多 2s 释放子进程）直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore`、`Monitor` 与 `OperationsQueryService` 全部使用内置 `central` 的真实 `WorkerNodeId` UUID（并带 `isBuiltinCentral=true`），彻底消除虚构节点与监控重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、30s 重连待回传结果宽限与僵尸 `RUNNING` 作业自动对账（心跳失踪或超过 `maxTimeout + 120s` 硬超时均加锁重试/终结）、`(jobId, attempt)` 结果围栏核验、在途作业授权 HTTP Blob Pull（`activeJobBlobs` 白名单校验 + `BlobCache.putVerified` SHA-256 校验）、单日志 32 MiB 上限、`JobLogStore` UTF-8 多字节边界对齐分片读与 Worker 断线重连后待回传结果队列。
 - **零在线算力节点安全排队**：当无匹配算力节点在线时，`check`（`LEAN`/`CHECK`）、`finish`、`split`、`submit_terminal` 均安全落库 `jobs`（`QUEUED`）返回 `202` 并在响应中附带 `warning`；`GET /api/operations` 的 `warnings` 实时汇总缺节点/供给中提示；待匹配 Worker 上线或工具链供给就绪并上报 `worker.runtime_ready` 后自动恢复派单。
 - **活跃作业会话超时豁免**：`SessionLifecycleService.sweepExpiredSessions()` 除豁免 `REVIEW` 状态外，同步豁免在统一 `jobs` 表存在任意活跃作业（`QUEUED`/`DISPATCHING`/`RUNNING`，覆盖 `LEAN`/`CHECK`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`/`ACCEPTANCE`）的会话不被不活动超时清理。
 
@@ -1449,7 +1450,7 @@ Voirilean/test/
 ├── scripts/
 │   ├── setup_env.sh                    # 启动 Docker Compose PG、下载 Lean 4 到 test/toolchain/、构建并冒烟测试 sample-lean-project
 │   ├── UnitChecks.java                 # 核心模块单元测试（SourceChecks、FileUtils、ContentAddressedStore、BlobCache、CardGraphValidator、SourceStore、ConfigLoader、BuildSeedCache、LeanImportsGenerator、ToolchainManager、LeanSourceIndexer、TelemetryStore、JobLogStore、CgroupGuard）
-│   ├── run_all_tests.py                # 端到端全功能自动化测试主脚本（覆盖 T1~T17，异常即停并自动清理子进程）
+│   ├── run_all_tests.py                # 端到端全功能自动化测试主脚本（覆盖 T1~T18，异常即停并自动清理子进程）
 │   └── teardown_env.sh                 # 停止测试 JVM 进程并执行 docker compose down
 └── logs/
     ├── central.log
@@ -1474,7 +1475,7 @@ Voirilean/test/
 - `test/sample-lean-project/` 采用平台统一的固定 `src/`（含 `Main.lean`、`Specs/Basic.lean`）+ `test/Test/AxiomAudit.lean` + `OVERVIEW.md` + `docs/` 结构；Worker 测试节点 `worker-diag` 与 `worker-accept` 在各自单文件 `worker.yaml` 的 `runtime.offlineLocalToolchains` 中指向 `test/toolchain/`，由中央通过 `central.prepare_runtime` 下发完成就绪绑定，而 `worker-unready` 设 `runtime.autoProvision=false` 且不配置本地工具链以验证失败回执 `worker.runtime_failed` 与零误派。
 - `setup_env.sh` 会在独立临时目录 `test/tmp-smoke/` 内实测一次 `lake build Main` + `lake env lean test/Test/AxiomAudit.lean`，提前确认独立工具链在本机可正常编译并审计通过（随后删除 `test/tmp-smoke/`）。
 
-### 9.4 全面测试矩阵（UnitChecks + T1 ~ T17）
+### 9.4 全面测试矩阵（UnitChecks + T1 ~ T18）
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
@@ -1496,6 +1497,7 @@ Voirilean/test/
 | **T15** | 管理员专属 `MAINTENANCE` 维护卡修复未完成/已完成目标、两阶段临时桩验证与 `NEEDS_HUMAN_REVIEW` 自动恢复 | `maintenance_card_target_repair_and_recovery`（校验非管理员禁建 `MAINTENANCE` 卡、目标卡与维护卡双向并发锁、未完成卡 3 次 `INVALID_STATEMENT` 进入 `NEEDS_HUMAN_REVIEW`、带 `stubFiles` 诊断 `LEAN` 与两阶段 `finish` 验收、未完成目标与临时桩不泄露入 `project_manifests`、`cards.target_code` 原子回写并自动恢复 `READY`、修复后正常完成证明，以及已完成卡目标修复同步更新主线与 DB）。 |
 | **T16** | 进行中作业取消（CLI `cancel` + Web JWT `/api/jobs/{id}/cancel`）、权限隔离、`ACCEPTANCE` 会话回退与真实失控 Lean 进程树强杀释放槽位 | `cancel_inflight_job_via_cli_and_web_api`（校验非持有者 `403` 越权拦截；`QUEUED` 诊断通过 CLI `vl.sh cancel` 自动识别单活跃作业取消且重复取消返回 `409`；`QUEUED` 正式验收取消后会话由 `REVIEW` 无损退回 `ACTIVE`；`RUNNING` 无限递归 Lean 进程取消后强制终止子进程树并在 15s 内归零 `busySlots`，随后同一会话正常通过新检查）。 |
 | **T17** | 面板卡片扩展详情（全量会话历史、按原因放弃统计、脱敏）、管理员标记 `ERROR`/`CANCELED`、二次拆卡保留历史连接与出边全作废级联取消 | `panel_card_detail_and_admin_mark_status`（校验 `GET /api/cards/{id}/detail` 返回精确会话历史与 `TOO_HARD`/`OTHER`/`INVALID_STATEMENT` 放弃统计且未登录脱敏 `email`；校验 `POST /api/admin/cards/{id}/status` 非管理员 `403`、`COMPLETED`/`ERROR`/`CANCELED` 返回 `409`、`GENESIS`/非法目标态返回 `400`；验证标记单个拆卡子卡 `CANCELED` 仅影响该节点不触碰兄弟卡，两子卡均结清后父卡自动恢复 `READY`；验证标记拆卡子卡 `ERROR` 走完整错误级联——关闭兄弟卡活跃会话并将其标为 `CANCELED`、父卡自动解锁并附 `ROLLBACK_NOTICE`；验证父卡 `P1` 二次拆卡后仍保留原 `E_BAD`/`E_SIB` 依赖边不脱链成孤立节点；验证 `U2 -> U1 -> T_TARGET` 链上取消 `T_TARGET` 后 `U1` 与持有活跃会话的 `U2` 均级联标为 `CANCELED` 并写 `OUTGOING_ALL_VOIDED`，而被未取消卡片 `T_ALIVE` 共享的前置卡 `U_SHARED` 保持 `READY`，待 `T_ALIVE` 也取消后 `U_SHARED` 才自动转为 `CANCELED`）。 |
+| **T18** | 同项目严格串行验收、派发前基线自动刷新与跨项目并行验收 | `serial_per_project_acceptance_and_cross_project_parallel`（在内置 `central` 节点双槽位下，向同项目 `serial-accept-proj` 并发提交 `S1`/`S2` 正式验收并同时向第二项目 `cross-accept-proj` 提交 `X1` 正式验收；实时轮询验证 `S1` 运行期间 `S2` 始终保持 `QUEUED` 绝不并发编译，而跨项目 `X1` 与 `S1` 并行执行；待 `S1` 集成后 `S2` 在派发前自动刷新到最新主线并以 `attempt == 1`、`rebaseAttempt == 0` 一次通过，日志含派发前刷新记录且主线 `src/Main.lean` 同时包含 `Impl.S1` 与 `Impl.S2`）。 |
 
 ### 9.5 本地运行与清理命令
 
@@ -1506,7 +1508,7 @@ bash test/scripts/setup_env.sh
 # 2. 运行核心模块单元测试（直接基于 voirilean.jar 运行，不污染主工程）
 java -cp backend/build/libs/voirilean.jar test/scripts/UnitChecks.java
 
-# 3. 运行 T1~T17 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
+# 3. 运行 T1~T18 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
 python3 test/scripts/run_all_tests.py
 
 # 4. 清理测试容器与残留进程（追加 --purge-runtime 可清除 pgdata 与临时 workDir，保留 toolchain 缓存）

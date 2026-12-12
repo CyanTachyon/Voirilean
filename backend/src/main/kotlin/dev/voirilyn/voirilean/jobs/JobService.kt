@@ -42,6 +42,13 @@ class JobService(
 ) {
     private val logger = VoirileanLogger.getLogger<JobService>()
 
+    sealed interface AcceptanceDispatchClaim {
+        data class Claimed(val job: JobRecord, val refreshedFromSeq: Long?) : AcceptanceDispatchClaim
+        data object Deferred : AcceptanceDispatchClaim
+        data object Skipped : AcceptanceDispatchClaim
+        data class Aborted(val projectId: ProjectId, val projectChanged: Boolean) : AcceptanceDispatchClaim
+    }
+
     private data class MaintenancePartition(
         val mainlineOverlay: Map<String, FileEntry?>,
         val stagedTargets: Map<String, FileEntry>,
@@ -53,6 +60,12 @@ class JobService(
         val changed: List<String>,
         val candidateFiles: Map<String, FileEntry>,
         val payload: PendingMaintenancePayload?,
+    )
+
+    private data class RebuiltAcceptanceCandidate(
+        val candidateFiles: Map<String, FileEntry>? = null,
+        val payloadJson: String? = null,
+        val errorReason: String? = null,
     )
 
     private fun validateMaintenanceStubs(
@@ -83,18 +96,20 @@ class JobService(
         return out
     }
 
-    private suspend fun partitionMaintenanceTargets(
+    private suspend fun partitionMaintenanceTargetsResult(
         projectId: ProjectId,
         headFiles: Map<String, FileEntry>,
         overlay: Map<String, FileEntry?>,
         card: CardRecord,
-    ): MaintenancePartition {
+    ): Result<MaintenancePartition> {
         if (card.kind != CardKind.MAINTENANCE) {
-            return MaintenancePartition(
-                mainlineOverlay = overlay,
-                stagedTargets = emptyMap(),
-                editedTargetCodes = emptyList(),
-                targetBaseShas = emptyMap(),
+            return Result.success(
+                MaintenancePartition(
+                    mainlineOverlay = overlay,
+                    stagedTargets = emptyMap(),
+                    editedTargetCodes = emptyList(),
+                    targetBaseShas = emptyMap(),
+                )
             )
         }
         val mainlineOverlay = linkedMapOf<String, FileEntry?>()
@@ -104,13 +119,13 @@ class JobService(
         for ((path, entry) in overlay) {
             if (path.startsWith("src/Targets/") && path.endsWith(".lean")) {
                 if (entry == null) {
-                    finishCall(HttpStatus.BadRequest.subStatus("不能删除已有任务卡的目标文件: $path"))
+                    return Result.failure(IllegalArgumentException("不能删除已有任务卡的目标文件: $path"))
                 }
                 val tCode = path.removePrefix("src/Targets/").removeSuffix(".lean")
                 val tCard = cards.findByProjectAndCode(projectId, tCode)
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tCode' 不存在"))
+                    ?: return Result.failure(IllegalArgumentException("待修复目标卡片 '$tCode' 不存在"))
                 if (tCard.status.isVoided() || tCard.targetCode == null) {
-                    finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tCode' 已作废或无锁定 targetCode"))
+                    return Result.failure(IllegalArgumentException("待修复目标卡片 '$tCode' 已作废或无锁定 targetCode"))
                 }
                 editedCodes.add(tCode)
                 baseShas[tCode] = FileUtils.sha256Hex(tCard.targetCode.toByteArray(Charsets.UTF_8))
@@ -123,12 +138,97 @@ class JobService(
                 mainlineOverlay[path] = entry
             }
         }
-        return MaintenancePartition(
-            mainlineOverlay = mainlineOverlay,
-            stagedTargets = stagedTargets,
-            editedTargetCodes = editedCodes.distinct().sorted(),
-            targetBaseShas = baseShas,
+        return Result.success(
+            MaintenancePartition(
+                mainlineOverlay = mainlineOverlay,
+                stagedTargets = stagedTargets,
+                editedTargetCodes = editedCodes.distinct().sorted(),
+                targetBaseShas = baseShas,
+            )
         )
+    }
+
+    private suspend fun partitionMaintenanceTargets(
+        projectId: ProjectId,
+        headFiles: Map<String, FileEntry>,
+        overlay: Map<String, FileEntry?>,
+        card: CardRecord,
+    ): MaintenancePartition = partitionMaintenanceTargetsResult(projectId, headFiles, overlay, card).getOrElse { err ->
+        finishCall(HttpStatus.BadRequest.subStatus(err.message ?: "维护卡目标校验失败"))
+    }
+
+    private suspend fun rebuildAcceptanceCandidateInTx(
+        project: ProjectRecord,
+        session: SessionRecord,
+        card: CardRecord,
+        headFiles: Map<String, FileEntry>,
+        maintPayload: PendingMaintenancePayload?,
+    ): RebuiltAcceptanceCandidate {
+        val overlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
+        val changed = if (card.kind == CardKind.MAINTENANCE) {
+            overlay.keys.sorted()
+        } else {
+            overlay.keys.filter { !it.startsWith("src/Targets/") }.sorted()
+        }
+        if (changed.isEmpty()) {
+            return RebuiltAcceptanceCandidate(errorReason = "主线推进后当前会话不再包含有效变更，请重新检查并提交 finish")
+        }
+        val outside = changed.filterNot { workspaceManager.ownsPath(card.ownedPaths, it) }
+        if (outside.isNotEmpty()) {
+            return RebuiltAcceptanceCandidate(errorReason = "存在越权修改的文件: ${outside.joinToString(", ")}")
+        }
+        val effectiveFull = headFiles.toMutableMap()
+        for ((path, entry) in overlay) {
+            if (entry == null) effectiveFull.remove(path) else effectiveFull[path] = entry
+        }
+        for (deliv in card.deliverables) {
+            val p = deliv.trimEnd('/')
+            if (effectiveFull.keys.none { it == p || it.startsWith("$p/") }) {
+                return RebuiltAcceptanceCandidate(errorReason = "缺少必需交付物: $deliv")
+            }
+        }
+        if (project.config.requireCardNotes && card.kind != CardKind.MAINTENANCE) {
+            val notePath = "notes/${card.code}.tex"
+            val noteEntry = effectiveFull[notePath]
+                ?: return RebuiltAcceptanceCandidate(errorReason = "项目启用了 require_card_notes，缺少数学笔记 $notePath")
+            if (sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8).isBlank()) {
+                return RebuiltAcceptanceCandidate(errorReason = "数学笔记 $notePath 不能为空")
+            }
+        }
+        val part = partitionMaintenanceTargetsResult(project.id, headFiles, overlay, card).getOrElse { err ->
+            return RebuiltAcceptanceCandidate(errorReason = err.message ?: "维护卡目标校验失败")
+        }
+        val preservedStubs = maintPayload?.stagedStubs.orEmpty().filterKeys { it !in headFiles && it !in overlay.keys }
+        val nextPayloadJson = if (card.kind == CardKind.MAINTENANCE &&
+            (part.stagedTargets.isNotEmpty() || preservedStubs.isNotEmpty() || part.editedTargetCodes.isNotEmpty())
+        ) {
+            dataJson.encodeToString(
+                PendingMaintenancePayload(
+                    stagedTargets = part.stagedTargets,
+                    stagedStubs = preservedStubs,
+                    editedTargetCodes = part.editedTargetCodes,
+                    targetBaseShas = part.targetBaseShas,
+                )
+            )
+        } else null
+        val nextCandidate = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, card)
+        val filesToScan = LinkedHashMap<String, FileEntry>(nextCandidate.size + part.stagedTargets.size).apply {
+            putAll(nextCandidate)
+            putAll(part.stagedTargets)
+        }
+        val scan = SourceChecks.scanManifest(
+            files = filesToScan,
+            sourceStore = sourceStore,
+            forbiddenTokens = jobConfig.forbiddenTokens,
+            exemptPaths = emptySet(),
+        )
+        if (!scan.passed) {
+            val first = scan.violations.first()
+            return RebuiltAcceptanceCandidate(
+                errorReason = "主线刷新后源码预检未通过: ${first.path}:${first.line}: forbidden '${first.token}': ${first.excerpt}"
+            )
+        }
+        return RebuiltAcceptanceCandidate(candidateFiles = nextCandidate, payloadJson = nextPayloadJson)
     }
 
     private fun parseMaintenancePayload(raw: String?): PendingMaintenancePayload? {
@@ -502,6 +602,194 @@ class JobService(
         )
     }
 
+    /**
+     * Atomically enforces per-project serial acceptance and refreshes a queued `ACCEPTANCE`
+     * candidate onto the latest mainline before dispatch (without incrementing `rebaseAttempt`).
+     */
+    suspend fun prepareAndClaimAcceptanceForDispatch(
+        jobId: JobId,
+        workerNodeId: WorkerNodeId,
+    ): AcceptanceDispatchClaim {
+        val preSummary = jobs.findSummaryById(jobId, includeLog = false) ?: return AcceptanceDispatchClaim.Skipped
+        if (preSummary.state != JobState.QUEUED || preSummary.kind != JobKind.ACCEPTANCE) {
+            return AcceptanceDispatchClaim.Skipped
+        }
+        val outcome = SqlDatabase.tx {
+            val lockedProject = projects.lockForUpdate(preSummary.projectId)
+                ?: return@tx AcceptanceDispatchClaim.Skipped
+            val freshJob = jobs.lockForUpdate(jobId)
+                ?: return@tx AcceptanceDispatchClaim.Skipped
+            if (freshJob.state != JobState.QUEUED || freshJob.kind != JobKind.ACCEPTANCE) {
+                return@tx AcceptanceDispatchClaim.Skipped
+            }
+            if (jobs.hasInFlightAcceptanceForProject(lockedProject.id, excludeJobId = freshJob.id)) {
+                return@tx AcceptanceDispatchClaim.Deferred
+            }
+            val freshSession = sessions.lockForUpdate(freshJob.sessionId)
+            if (freshSession == null || freshSession.state != SessionState.REVIEW) {
+                val reason = "会话已不在验收状态 (${freshSession?.state})"
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.CANCELLED,
+                    exitCode = null,
+                    failureReason = reason,
+                    logExcerpt = jobLogStore.readLogTail(freshJob.id),
+                )
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
+            }
+            if (lockedProject.status == ProjectStatus.ARCHIVED) {
+                val reason = "项目已归档，无法执行正式验收"
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.CANCELLED,
+                    exitCode = null,
+                    failureReason = reason,
+                    logExcerpt = jobLogStore.readLogTail(freshJob.id),
+                )
+                revertAcceptanceSessionInTx(freshSession.id, lockedProject.id, reason, lockedSession = freshSession)
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+            }
+            val card = cards.findById(freshJob.cardId)
+            if (card == null || card.status.isVoided() || card.status.isTerminalComplete()) {
+                val reason = "任务卡已不存在或已处于终态 (${card?.status})"
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.CANCELLED,
+                    exitCode = null,
+                    failureReason = reason,
+                    logExcerpt = jobLogStore.readLogTail(freshJob.id),
+                )
+                val reverted = revertAcceptanceSessionInTx(freshSession.id, lockedProject.id, reason, lockedSession = freshSession)
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = reverted)
+            }
+
+            val allProjectCards = cards.listByProject(lockedProject.id).associateBy { it.code }
+            val missingDeps = card.dependsOn.filter { dep ->
+                allProjectCards[CardId(dep).cardCode()]?.status?.isDependencySatisfied() != true
+            }
+            if (missingDeps.isNotEmpty()) {
+                val reason = "依赖任务尚未完成: ${missingDeps.joinToString(", ")}"
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.FAILED,
+                    exitCode = null,
+                    failureReason = reason,
+                    logExcerpt = jobLogStore.readLogTail(freshJob.id),
+                )
+                revertAcceptanceSessionInTx(freshSession.id, lockedProject.id, reason, lockedSession = freshSession)
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+            }
+
+            val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: 0L
+            val maintPayload = if (card.kind == CardKind.MAINTENANCE) parseMaintenancePayload(freshJob.payloadJson) else null
+            val currentTargetPath = card.targetPath
+            val targetCodeChanged = if (!currentTargetPath.isNullOrBlank() && card.targetCode != null) {
+                val currentSha = FileUtils.sha256Hex(card.targetCode.toByteArray(Charsets.UTF_8))
+                freshJob.manifestFiles[currentTargetPath]?.sha256 != currentSha
+            } else false
+
+            if (card.kind == CardKind.MAINTENANCE && maintPayload != null && maintPayload.editedTargetCodes.isNotEmpty()) {
+                val activeSessList = sessions.listActiveByProject(lockedProject.id)
+                for (tc in maintPayload.editedTargetCodes) {
+                    val tCard = allProjectCards[tc]
+                    if (tCard == null || tCard.status.isVoided()) {
+                        val goneReason = "目标卡片 $tc 在排队期间被删除或作废，请重新检查并提交 finish"
+                        jobs.markFinished(
+                            id = freshJob.id,
+                            state = JobState.FAILED,
+                            exitCode = null,
+                            failureReason = goneReason,
+                            logExcerpt = jobLogStore.readLogTail(freshJob.id),
+                        )
+                        revertAcceptanceSessionInTx(freshSession.id, lockedProject.id, goneReason, lockedSession = freshSession)
+                        return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+                    }
+                    if (tCard.status == CardStatus.ACTIVE || activeSessList.any { it.cardId == tCard.id }) {
+                        val busyReason = "目标卡片 $tc 当前正在活跃会话中，无法写入修复后的 targetCode"
+                        jobs.markFinished(
+                            id = freshJob.id,
+                            state = JobState.FAILED,
+                            exitCode = null,
+                            failureReason = busyReason,
+                            logExcerpt = jobLogStore.readLogTail(freshJob.id),
+                        )
+                        revertAcceptanceSessionInTx(freshSession.id, lockedProject.id, busyReason, lockedSession = freshSession)
+                        return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+                    }
+                }
+            }
+
+            val editedTargetBaseChanged = if (card.kind == CardKind.MAINTENANCE && maintPayload != null) {
+                maintPayload.targetBaseShas.any { (tc, expectedBaseSha) ->
+                    val curSha = allProjectCards[tc]?.targetCode?.let { FileUtils.sha256Hex(it.toByteArray(Charsets.UTF_8)) }
+                    curSha != expectedBaseSha
+                }
+            } else false
+
+            val needsRefresh = lockedProject.headLeanRevisionSeq > targetRevSeq || targetCodeChanged || editedTargetBaseChanged
+            var nextManifest = freshJob.manifestFiles
+            var nextPayloadJson = freshJob.payloadJson
+            var nextTargetSeq = freshJob.targetMainlineRevisionSeq
+            var refreshedFromSeq: Long? = null
+
+            if (needsRefresh) {
+                val headFiles = sourceStore.currentManifest(lockedProject.id)
+                val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, maintPayload)
+                if (rebuilt.errorReason != null) {
+                    jobs.markFinished(
+                        id = freshJob.id,
+                        state = JobState.FAILED,
+                        exitCode = null,
+                        failureReason = rebuilt.errorReason,
+                        logExcerpt = jobLogStore.readLogTail(freshJob.id),
+                    )
+                    revertAcceptanceSessionInTx(freshSession.id, lockedProject.id, rebuilt.errorReason, lockedSession = freshSession)
+                    return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+                }
+                nextManifest = rebuilt.candidateFiles!!
+                nextPayloadJson = rebuilt.payloadJson
+                nextTargetSeq = lockedProject.headRevisionSeq
+                refreshedFromSeq = targetRevSeq
+            }
+
+            val claimed = jobs.markDispatchingWithCandidate(
+                id = freshJob.id,
+                workerNodeId = workerNodeId,
+                newTargetMainlineSeq = if (needsRefresh) nextTargetSeq else null,
+                newManifestFiles = if (needsRefresh) nextManifest else null,
+                newPayloadJson = nextPayloadJson,
+                updatePayload = needsRefresh && card.kind == CardKind.MAINTENANCE,
+            )
+            if (!claimed) {
+                return@tx AcceptanceDispatchClaim.Skipped
+            }
+            val dispatchedJob = freshJob.copy(
+                state = JobState.DISPATCHING,
+                workerNodeId = workerNodeId,
+                targetMainlineRevisionSeq = nextTargetSeq,
+                manifestFiles = nextManifest,
+                payloadJson = if (needsRefresh && card.kind == CardKind.MAINTENANCE) nextPayloadJson else freshJob.payloadJson,
+            )
+            AcceptanceDispatchClaim.Claimed(dispatchedJob, refreshedFromSeq)
+        }
+
+        when (outcome) {
+            is AcceptanceDispatchClaim.Claimed -> {
+                if (outcome.refreshedFromSeq != null) {
+                    val msg = "[Voirilean] Refreshed queued acceptance candidate onto latest mainline #${outcome.job.targetMainlineRevisionSeq} before dispatch (was #${outcome.refreshedFromSeq}).\n"
+                    runCatching { jobLogStore.appendLog(outcome.job.id, msg) }
+                    logger.info("Pre-dispatch refreshed acceptance job ${outcome.job.id.value} onto mainline #${outcome.job.targetMainlineRevisionSeq} (was #${outcome.refreshedFromSeq}, rebaseAttempt=${outcome.job.rebaseAttempt})")
+                }
+            }
+            is AcceptanceDispatchClaim.Aborted -> {
+                if (outcome.projectChanged) snapshotService.notifyChanged(outcome.projectId)
+                snapshotService.notifyJobsChanged()
+            }
+            else -> Unit
+        }
+        return outcome
+    }
+
     private fun isJobResultFresh(state: JobState, jobAttempt: Int, workerNodeId: WorkerNodeId?, nodeId: WorkerNodeId, attempt: Int): Boolean =
         !state.isTerminal() &&
             jobAttempt == attempt &&
@@ -724,27 +1012,24 @@ class JobService(
                     revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebaseReason, lockedSession = freshSession)
                     return@tx (true to freshJob.projectId)
                 }
-                val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
-                val part = partitionMaintenanceTargets(freshJob.projectId, headFiles, overlay, card)
-                val preservedStubs = maintPayload?.stagedStubs.orEmpty().filterKeys { it !in headFiles && it !in overlay.keys }
-                val nextPayload = if (card.kind == CardKind.MAINTENANCE &&
-                    (part.stagedTargets.isNotEmpty() || preservedStubs.isNotEmpty() || part.editedTargetCodes.isNotEmpty())
-                ) {
-                    dataJson.encodeToString(
-                        PendingMaintenancePayload(
-                            stagedTargets = part.stagedTargets,
-                            stagedStubs = preservedStubs,
-                            editedTargetCodes = part.editedTargetCodes,
-                            targetBaseShas = part.targetBaseShas,
-                        )
+                val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, maintPayload)
+                if (rebuilt.errorReason != null) {
+                    jobs.markFinished(
+                        id = freshJob.id,
+                        state = JobState.FAILED,
+                        exitCode = result.exitCode,
+                        failureReason = rebuilt.errorReason,
+                        durationMs = result.durationMs,
+                        logExcerpt = excerpt,
                     )
-                } else null
-                val nextCandidate = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, card)
+                    revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebuilt.errorReason, lockedSession = freshSession)
+                    return@tx (true to freshJob.projectId)
+                }
                 jobs.requeueForRebase(
                     id = freshJob.id,
                     newTargetMainlineSeq = lockedProject.headRevisionSeq,
-                    newManifestFiles = nextCandidate,
-                    newPayloadJson = nextPayload,
+                    newManifestFiles = rebuilt.candidateFiles!!,
+                    newPayloadJson = rebuilt.payloadJson,
                     updatePayload = card.kind == CardKind.MAINTENANCE,
                 )
                 logger.info("Acceptance job ${freshJob.id.value} rebased onto Lean mainline #${lockedProject.headRevisionSeq} (targetChanged=$targetCodeChanged, editedTargetBaseChanged=$editedTargetBaseChanged, attempt ${freshJob.rebaseAttempt + 1})")

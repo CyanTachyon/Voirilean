@@ -259,6 +259,32 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }.map { deserializeSummary(it, includeLog = false) }
     }
 
+    suspend fun listInFlightAcceptanceProjectIds(): Set<ProjectId> = query {
+        jobsWithSession
+            .select(Sessions.SessionTable.projectId)
+            .where {
+                (JobTable.kind eq JobKind.ACCEPTANCE) and
+                    (JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
+            }
+            .mapTo(hashSetOf()) { it[Sessions.SessionTable.projectId] }
+    }
+
+    suspend fun hasInFlightAcceptanceForProject(
+        projectId: ProjectId,
+        excludeJobId: JobId? = null,
+    ): Boolean = query {
+        jobsWithSession
+            .select(JobTable.id)
+            .where {
+                val base = (Sessions.SessionTable.projectId eq projectId) and
+                    (JobTable.kind eq JobKind.ACCEPTANCE) and
+                    (JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
+                if (excludeJobId != null) base and (JobTable.id neq excludeJobId) else base
+            }
+            .limit(1)
+            .any()
+    }
+
     suspend fun listActiveIds(): Set<String> = query {
         select(table.id)
             .where { table.state inList activeStates }
@@ -322,6 +348,30 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.state] = JobState.DISPATCHING
             it[table.phase] = JobPhase.SYNCING
             it[table.workerNodeId] = workerNodeId
+        } > 0
+    }
+
+    suspend fun markDispatchingWithCandidate(
+        id: JobId,
+        workerNodeId: WorkerNodeId,
+        newTargetMainlineSeq: Long? = null,
+        newManifestFiles: Map<String, FileEntry>? = null,
+        newPayloadJson: String? = null,
+        updatePayload: Boolean = false,
+    ): Boolean = query {
+        update({ (table.id eq id) and (table.state eq JobState.QUEUED) }) {
+            it[table.state] = JobState.DISPATCHING
+            it[table.phase] = JobPhase.SYNCING
+            it[table.workerNodeId] = workerNodeId
+            if (newTargetMainlineSeq != null) {
+                it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
+            }
+            if (newManifestFiles != null) {
+                it[table.manifestJson] = newManifestFiles
+            }
+            if (updatePayload) {
+                it[table.payloadJson] = newPayloadJson
+            }
         } > 0
     }
 

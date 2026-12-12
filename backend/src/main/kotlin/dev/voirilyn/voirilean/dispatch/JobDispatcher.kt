@@ -269,10 +269,14 @@ class JobDispatcher(
         if (queuedSummaries.isEmpty()) return
 
         val projectById = projects.listAll().associateBy { it.id }
+        val inFlightAcceptanceProjects = jobs.listInFlightAcceptanceProjectIds().toMutableSet()
         val provisionedNodesThisCycle = hashSetOf<WorkerNodeId>()
 
         for (summary in queuedSummaries) {
             val project = projectById[summary.projectId] ?: continue
+            if (summary.kind == JobKind.ACCEPTANCE && summary.projectId in inFlightAcceptanceProjects) {
+                continue
+            }
             val requiresTrusted = summary.kind.requiresTrustedWorker()
             val worker = selectWorker(project.runtimeEnvHash, requiresTrusted)
             if (worker == null) {
@@ -294,9 +298,25 @@ class JobDispatcher(
                 continue
             }
 
-            val job = jobs.findById(summary.id) ?: continue
-            if (job.state != JobState.QUEUED) continue
-            if (!jobs.markDispatching(job.id, worker.record.id)) continue
+            val job = if (summary.kind == JobKind.ACCEPTANCE) {
+                when (val claim = jobService.prepareAndClaimAcceptanceForDispatch(summary.id, worker.record.id)) {
+                    is JobService.AcceptanceDispatchClaim.Claimed -> {
+                        inFlightAcceptanceProjects.add(summary.projectId)
+                        claim.job
+                    }
+                    is JobService.AcceptanceDispatchClaim.Deferred -> {
+                        inFlightAcceptanceProjects.add(summary.projectId)
+                        continue
+                    }
+                    is JobService.AcceptanceDispatchClaim.Skipped,
+                    is JobService.AcceptanceDispatchClaim.Aborted -> continue
+                }
+            } else {
+                val found = jobs.findById(summary.id) ?: continue
+                if (found.state != JobState.QUEUED) continue
+                if (!jobs.markDispatching(found.id, worker.record.id)) continue
+                found
+            }
             val maintPayload = if (!job.kind.isTypecheck() && !job.payloadJson.isNullOrBlank()) {
                 runCatching { dataJson.decodeFromString<PendingMaintenancePayload>(job.payloadJson) }.getOrNull()
             } else null
@@ -342,6 +362,9 @@ class JobDispatcher(
                 activeJobBlobs.remove(job.id.value)
                 workerRegistry.markJobFinished(worker.record.id, job.id.value)
                 jobs.requeue(job.id, "Failed to transmit job assignment over WebSocket")
+                if (job.kind == JobKind.ACCEPTANCE) {
+                    inFlightAcceptanceProjects.remove(summary.projectId)
+                }
             } else {
                 snapshotService.notifyJobsChanged()
             }
