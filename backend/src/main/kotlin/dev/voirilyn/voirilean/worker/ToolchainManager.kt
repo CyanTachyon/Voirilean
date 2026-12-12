@@ -188,6 +188,9 @@ class ToolchainManager {
             osName: String = System.getProperty("os.name").orEmpty(),
             hostTarget: String? = System.getenv("MACOSX_DEPLOYMENT_TARGET"),
         ) {
+            if (env["MATHLIB_NO_CACHE_ON_UPDATE"].isNullOrBlank()) {
+                env["MATHLIB_NO_CACHE_ON_UPDATE"] = "1"
+            }
             val lower = osName.lowercase()
             if (lower.contains("mac") || lower.contains("darwin")) {
                 if (env["MACOSX_DEPLOYMENT_TARGET"].isNullOrBlank()) {
@@ -552,7 +555,10 @@ class ToolchainManager {
         toolchainDir: String?,
         onOutputLine: (suspend (String) -> Unit)? = null,
     ) {
-        val env = linkedMapOf("XDG_CACHE_HOME" to File(packagesRoot, ".cache").apply { mkdirs() }.absolutePath)
+        val env = linkedMapOf(
+            "XDG_CACHE_HOME" to File(packagesRoot, ".cache").apply { mkdirs() }.absolutePath,
+            "MATHLIB_NO_CACHE_ON_UPDATE" to "1",
+        )
         applyPlatformLeanEnv(env)
         if (!toolchainDir.isNullOrBlank()) {
             val oldPath = System.getenv("PATH") ?: ""
