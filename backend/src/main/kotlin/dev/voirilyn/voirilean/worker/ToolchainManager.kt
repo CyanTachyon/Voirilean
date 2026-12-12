@@ -179,6 +179,24 @@ class ToolchainManager {
             }
         }
 
+        const val DEFAULT_MACOS_DEPLOYMENT_TARGET = "14.0"
+
+        @JvmStatic
+        @JvmOverloads
+        fun applyPlatformLeanEnv(
+            env: MutableMap<String, String>,
+            osName: String = System.getProperty("os.name").orEmpty(),
+            hostTarget: String? = System.getenv("MACOSX_DEPLOYMENT_TARGET"),
+        ) {
+            val lower = osName.lowercase()
+            if (lower.contains("mac") || lower.contains("darwin")) {
+                if (env["MACOSX_DEPLOYMENT_TARGET"].isNullOrBlank()) {
+                    env["MACOSX_DEPLOYMENT_TARGET"] = hostTarget?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: DEFAULT_MACOS_DEPLOYMENT_TARGET
+                }
+            }
+        }
+
         @JvmStatic
         fun buildDownloadCandidates(mirrors: List<String>, tag: String, platformSuffix: String): List<String> {
             val cleanVer = tag.removePrefix("v")
@@ -260,7 +278,11 @@ class ToolchainManager {
         versionsByEnv[envHash] = spec.leanToolchain
         val mutex = envMutexes.computeIfAbsent(envHash) { Mutex() }
         return mutex.withLock {
-            readyMarkers[envHash]?.let { return@withLock Result.success(it) }
+            if (!force) {
+                readyMarkers[envHash]?.let { return@withLock Result.success(it) }
+            } else {
+                readyMarkers.remove(envHash)
+            }
             preparing.add(envHash)
             failedReasons.remove(envHash)
             try {
@@ -276,6 +298,10 @@ class ToolchainManager {
                 // 3. Prepare per-env Lake package workspace
                 val pkgWorkDir = File(packagesRoot, envHash)
                 pkgWorkDir.mkdirs()
+                if (force) {
+                    File(pkgWorkDir, ".ready.json").delete()
+                    cleanPackageNativeBins(pkgWorkDir)
+                }
                 File(pkgWorkDir, "src").mkdirs()
                 File(pkgWorkDir, "test").mkdirs()
                 FileUtils.atomicWriteText(File(pkgWorkDir, "lean-toolchain"), "${spec.leanToolchain.trim()}\n")
@@ -307,13 +333,33 @@ class ToolchainManager {
                 if ((hasManifestPackages || hasRequireBlocks) &&
                     requiresMathlibCache(spec.lakefileToml, spec.lakeManifestJson, pkgWorkDir)
                 ) {
+                    val hadPrebuiltCacheBin = File(pkgWorkDir, ".lake/packages/mathlib/.lake/build/bin").exists()
                     onProgress("cache", "Downloading Mathlib precompiled cache (lake exe cache get) for env ${envHash.take(12)}")
-                    runCommand(
-                        listOf(execs.lakeExe, "exe", "cache", "get"),
-                        pkgWorkDir,
-                        execs.toolchainDir,
-                        onOutputLine = { line -> onProgress("cache", line) },
-                    )
+                    try {
+                        runCommand(
+                            listOf(execs.lakeExe, "exe", "cache", "get"),
+                            pkgWorkDir,
+                            execs.toolchainDir,
+                            onOutputLine = { line -> onProgress("cache", line) },
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (firstErr: Throwable) {
+                        cleanPackageNativeBins(pkgWorkDir)
+                        if (!hadPrebuiltCacheBin) throw firstErr
+                        onProgress("cache", "Cleaned stale cache executable artifacts; retrying lake exe cache get for env ${envHash.take(12)}")
+                        try {
+                            runCommand(
+                                listOf(execs.lakeExe, "exe", "cache", "get"),
+                                pkgWorkDir,
+                                execs.toolchainDir,
+                                onOutputLine = { line -> onProgress("cache", line) },
+                            )
+                        } catch (retryErr: Throwable) {
+                            cleanPackageNativeBins(pkgWorkDir)
+                            throw retryErr
+                        }
+                    }
                 }
 
                 val marker = ReadyMarker(
@@ -481,6 +527,25 @@ class ToolchainManager {
         if (res.exitCode != 0) error("Executable probe failed for $exe $arg: ${res.outputTail}")
     }
 
+    private fun cleanPackageNativeBins(pkgWorkDir: File) {
+        val pkgsDir = File(pkgWorkDir, ".lake/packages")
+        if (!pkgsDir.isDirectory) return
+        pkgsDir.listFiles()?.forEach { pkg ->
+            val binDir = File(pkg, ".lake/build/bin")
+            if (binDir.exists()) {
+                runCatching { FileUtils.deleteRecursivelySafe(binDir) }
+            }
+            if (pkg.name == "mathlib") {
+                val irDir = File(pkg, ".lake/build/ir")
+                irDir.listFiles()?.forEach { f ->
+                    if (f.name == "Cache" || f.name.startsWith("Cache.")) {
+                        runCatching { FileUtils.deleteRecursivelySafe(f) }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun runCommand(
         cmd: List<String>,
         dir: File,
@@ -488,6 +553,7 @@ class ToolchainManager {
         onOutputLine: (suspend (String) -> Unit)? = null,
     ) {
         val env = linkedMapOf("XDG_CACHE_HOME" to File(packagesRoot, ".cache").apply { mkdirs() }.absolutePath)
+        applyPlatformLeanEnv(env)
         if (!toolchainDir.isNullOrBlank()) {
             val oldPath = System.getenv("PATH") ?: ""
             env["PATH"] = "${File(toolchainDir, "bin").absolutePath}${File.pathSeparator}$oldPath"

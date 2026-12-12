@@ -211,7 +211,7 @@ class LeanExecutor(
                     "TMP" to tmpDir.absolutePath,
                     "LEAN_NUM_THREADS" to budget.threads.toString(),
                     "PATH" to effectivePath,
-                )
+                ).also { ToolchainManager.applyPlatformLeanEnv(it) }
                 val (cmd, unitName) = cgroupGuard.wrapCommand(
                     jobId = assign.jobId,
                     budget = budget,
@@ -391,7 +391,7 @@ class LeanExecutor(
                     "TMP" to tmpDir.absolutePath,
                     "LEAN_NUM_THREADS" to budget.threads.toString(),
                     "PATH" to effectivePath2,
-                )
+                ).also { ToolchainManager.applyPlatformLeanEnv(it) }
                 for (rawCmd in phase2Commands) {
                     if (isCancelled()) {
                         return ExecutionOutcome(

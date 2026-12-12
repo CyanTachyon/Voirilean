@@ -805,6 +805,9 @@ class WorkerBundleService {
                 "    chmod +x \"\$helper\" 2>/dev/null || true\n" +
                 "  fi\n" +
                 "done\n\n" +
+                "if [ \"\$(uname -s 2>/dev/null)\" = \"Darwin\" ] && [ -z \"\${MACOSX_DEPLOYMENT_TARGET:-}\" ]; then\n" +
+                "  export MACOSX_DEPLOYMENT_TARGET=\"14.0\"\n" +
+                "fi\n\n" +
                 "exec \"\$JAVA_BIN\" -jar \"\$SCRIPT_DIR/voirilean.jar\" worker -config \"\$SCRIPT_DIR/worker.yaml\" -workDir \"\$SCRIPT_DIR\" \"\$@\"\n"
             ).toByteArray(Charsets.UTF_8)
 
