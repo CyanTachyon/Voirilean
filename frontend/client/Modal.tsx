@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { acquireBodyScrollLock } from "./browser";
 
 export function Modal({
   open,
@@ -18,11 +19,15 @@ export function Modal({
 }) {
   useEffect(() => {
     if (!open) return;
+    const releaseScroll = acquireBodyScrollLock();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      releaseScroll();
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [open, onClose]);
 
   if (!open) return null;

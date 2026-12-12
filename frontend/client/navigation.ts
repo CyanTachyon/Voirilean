@@ -1,16 +1,23 @@
 import { Activity, BarChart3, Cpu, Layers3, Server, Shield, Users } from "lucide-react";
 
 export const pages = [
-  { id: "project", title: "项目情况", icon: Layers3 },
-  { id: "operations", title: "任务与计算", icon: Activity },
-  { id: "people", title: "协作者榜单", icon: Users },
-  { id: "servers", title: "服务器监控", icon: Server },
-  { id: "performance", title: "性能监控", icon: BarChart3 },
-  { id: "workers", title: "计算节点", icon: Cpu },
-  { id: "admin", title: "系统管理", icon: Shield },
+  { id: "project", title: "项目情况", shortTitle: "项目", icon: Layers3 },
+  { id: "operations", title: "任务与计算", shortTitle: "任务", icon: Activity },
+  { id: "people", title: "协作者榜单", shortTitle: "榜单", icon: Users },
+  { id: "servers", title: "服务器监控", shortTitle: "监控", icon: Server },
+  { id: "performance", title: "性能监控", shortTitle: "性能", icon: BarChart3 },
+  { id: "workers", title: "计算节点", shortTitle: "节点", icon: Cpu },
+  { id: "admin", title: "系统管理", shortTitle: "管理", icon: Shield },
 ] as const;
 
 export type Page = (typeof pages)[number]["id"];
+
+export const MOBILE_PRIMARY_PAGE_IDS: readonly Page[] = [
+  "project",
+  "operations",
+  "people",
+  "servers",
+];
 
 export function currentPage(): Page {
   const id = new URLSearchParams(location.search).get("view");
