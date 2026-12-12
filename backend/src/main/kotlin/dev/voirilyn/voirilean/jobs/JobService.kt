@@ -732,6 +732,7 @@ class JobService(
             var nextPayloadJson = freshJob.payloadJson
             var nextTargetSeq = freshJob.targetMainlineRevisionSeq
             var refreshedFromSeq: Long? = null
+            var manifestUpdated = needsRefresh
 
             if (needsRefresh) {
                 val headFiles = sourceStore.currentManifest(lockedProject.id)
@@ -751,13 +752,22 @@ class JobService(
                 nextPayloadJson = rebuilt.payloadJson
                 nextTargetSeq = lockedProject.headRevisionSeq
                 refreshedFromSeq = targetRevSeq
+            } else {
+                val mutable = nextManifest.toMutableMap()
+                val prevMain = mutable["src/Main.lean"]?.sha256
+                val prevAudit = mutable["test/Test/AxiomAudit.lean"]?.sha256
+                LeanImportsGenerator.regenerateImports(mutable, jobConfig.allowedAxioms, sourceStore)
+                if (mutable["src/Main.lean"]?.sha256 != prevMain || mutable["test/Test/AxiomAudit.lean"]?.sha256 != prevAudit) {
+                    nextManifest = mutable.toSortedMap()
+                    manifestUpdated = true
+                }
             }
 
             val claimed = jobs.markDispatchingWithCandidate(
                 id = freshJob.id,
                 workerNodeId = workerNodeId,
                 newTargetMainlineSeq = if (needsRefresh) nextTargetSeq else null,
-                newManifestFiles = if (needsRefresh) nextManifest else null,
+                newManifestFiles = if (manifestUpdated) nextManifest else null,
                 newPayloadJson = nextPayloadJson,
                 updatePayload = needsRefresh && card.kind == CardKind.MAINTENANCE,
             )
