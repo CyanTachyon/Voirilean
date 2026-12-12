@@ -263,11 +263,19 @@ export function VlSelect<T extends string = string>({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, activeIndex, options, closeMenu, findNextEnabled, findFirstEnabled, findLastEnabled, selectOption]);
 
-  // Keep active option visible inside scrollable list
+  // Keep active option visible inside scrollable list without affecting ancestor/window scroll
   useEffect(() => {
     if (!open || activeIndex < 0) return;
-    const item = listRef.current?.querySelector<HTMLElement>(`[data-opt-idx="${activeIndex}"]`);
-    item?.scrollIntoView({ block: "nearest" });
+    const list = listRef.current;
+    const item = list?.querySelector<HTMLElement>(`[data-opt-idx="${activeIndex}"]`);
+    if (!list || !item) return;
+    const listRect = list.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < listRect.top) {
+      list.scrollTop -= listRect.top - itemRect.top;
+    } else if (itemRect.bottom > listRect.bottom) {
+      list.scrollTop += itemRect.bottom - listRect.bottom;
+    }
   }, [open, activeIndex]);
 
   const sheetTitle = ariaLabel || placeholder || "请选择";
@@ -351,7 +359,7 @@ export function VlSelect<T extends string = string>({
           <div
             ref={menuRef}
             className={`vl-select-popover${placement === "top" ? " is-top" : ""}`}
-            style={popoverStyle ?? { position: "fixed", visibility: "hidden" }}
+            style={popoverStyle ?? { position: "fixed", top: 0, left: 0, visibility: "hidden", pointerEvents: "none" }}
           >
             <div
               ref={listRef}

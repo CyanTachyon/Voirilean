@@ -90,6 +90,19 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 769px)");
+    const syncDesktopScroll = () => {
+      if (mq.matches && (window.scrollY !== 0 || window.scrollX !== 0)) {
+        window.scrollTo(0, 0);
+      }
+    };
+    syncDesktopScroll();
+    mq.addEventListener("change", syncDesktopScroll);
+    return () => mq.removeEventListener("change", syncDesktopScroll);
+  }, []);
+
+  useEffect(() => {
     if (!moreOpen) return;
     const releaseScroll = acquireBodyScrollLock();
     const onKeyDown = (e: KeyboardEvent) => {
