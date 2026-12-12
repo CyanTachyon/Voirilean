@@ -77,8 +77,22 @@ class ToolchainManager {
             if (markerFile.isFile) {
                 runCatching {
                     val m = dataJson.decodeFromString<ReadyMarker>(markerFile.readText())
-                    readyMarkers[m.runtimeEnvHash] = m
-                    versionsByEnv[m.runtimeEnvHash] = m.leanToolchain
+                    if (dir.name == m.runtimeEnvHash && m.leanToolchain.isNotBlank()) {
+                        versionsByEnv[m.runtimeEnvHash] = m.leanToolchain
+                    }
+                    val err = if (dir.name != m.runtimeEnvHash) {
+                        "directory hash mismatch (${dir.name} != ${m.runtimeEnvHash})"
+                    } else {
+                        diagnoseEnvHealth(m.runtimeEnvHash, m)
+                    }
+                    if (err == null) {
+                        readyMarkers[m.runtimeEnvHash] = m
+                    } else {
+                        logger.warning(
+                            "Invalidating stale runtime marker for env ${m.runtimeEnvHash.take(12)} (${m.leanToolchain}): $err"
+                        )
+                        markerFile.delete()
+                    }
                 }
             }
         }
@@ -90,8 +104,53 @@ class ToolchainManager {
     fun listFailedEnvs(): Map<String, String> = failedReasons.toMap()
     fun envVersions(): Map<String, String> = versionsByEnv.toMap()
     fun envVersion(envHash: String): String? = versionsByEnv[envHash] ?: readyMarkers[envHash]?.leanToolchain
-    fun runtimeSnapshot(): RuntimeEnvSnapshot =
-        RuntimeEnvSnapshot(listReadyEnvs(), listPreparingEnvs(), listFailedEnvs(), envVersions())
+
+    private fun diagnoseExecutableHealth(envHash: String, leanToolchain: String): String? {
+        val execs = runCatching { resolveExecutables(envHash, leanToolchain) }.getOrElse {
+            return it.message ?: "Toolchain binaries missing"
+        }
+        if ((execs.lakeExe.contains('/') || execs.lakeExe.contains('\\')) && !File(execs.lakeExe).isFile) {
+            return "Missing lake binary: ${execs.lakeExe}"
+        }
+        if ((execs.leanExe.contains('/') || execs.leanExe.contains('\\')) && !File(execs.leanExe).isFile) {
+            return "Missing lean binary: ${execs.leanExe}"
+        }
+        return null
+    }
+
+    private fun diagnoseEnvHealth(envHash: String, marker: ReadyMarker): String? =
+        diagnoseExecutableHealth(envHash, marker.leanToolchain)
+            ?: diagnosePackageEnvHealth(File(packagesRoot, envHash))
+
+    fun invalidateEnv(envHash: String, reason: String): Boolean {
+        if (envHash in preparing) return false
+        val removed = readyMarkers.remove(envHash)
+        val markerFile = File(File(packagesRoot, envHash), ".ready.json")
+        val deleted = if (envHash !in preparing && markerFile.isFile) markerFile.delete() else false
+        if (removed != null || deleted) {
+            logger.warning("Invalidated runtime environment ${envHash.take(12)}: $reason")
+            return true
+        }
+        return false
+    }
+
+    fun ensureReadyEnvHealthy(envHash: String): String? {
+        val marker = readyMarkers[envHash] ?: return "Runtime env ${envHash.take(12)} not ready on worker"
+        val err = diagnoseEnvHealth(envHash, marker) ?: return null
+        invalidateEnv(envHash, err)
+        return "Runtime env ${envHash.take(12)} invalidated ($err)"
+    }
+
+    fun runtimeSnapshot(): RuntimeEnvSnapshot {
+        for ((envHash, marker) in readyMarkers.entries.toList()) {
+            if (envHash in preparing) continue
+            val err = diagnoseEnvHealth(envHash, marker)
+            if (err != null) {
+                invalidateEnv(envHash, err)
+            }
+        }
+        return RuntimeEnvSnapshot(listReadyEnvs(), listPreparingEnvs(), listFailedEnvs(), envVersions())
+    }
 
     fun isReady(envHash: String): Boolean = readyMarkers.containsKey(envHash)
 
@@ -154,6 +213,69 @@ class ToolchainManager {
             val manifestPkgs = SourceStore.extractCanonicalManifestPackages(lakeManifestJson)
             if (manifestPkgs.contains("\"name\":\"mathlib\"")) return true
             return false
+        }
+
+        @JvmStatic
+        fun isMathlibCacheHealthy(pkgOrWorkDir: File): Boolean {
+            val mathlibBuildLib = File(pkgOrWorkDir, ".lake/packages/mathlib/.lake/build/lib")
+            val candidates = listOf(mathlibBuildLib, File(mathlibBuildLib, "lean"))
+            return candidates.any { root ->
+                File(root, "Mathlib.olean").isFile &&
+                    File(root, "Mathlib.trace").isFile &&
+                    File(root, "Mathlib/Init.olean").isFile &&
+                    File(root, "Mathlib/Init.trace").isFile
+            }
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun diagnosePackageEnvHealth(
+            pkgWorkDir: File,
+            lakefileToml: String? = null,
+            lakeManifestJson: String? = null,
+        ): String? {
+            if (!pkgWorkDir.isDirectory) return "Package runtime directory does not exist"
+            val effectiveLakefile = lakefileToml
+                ?: File(pkgWorkDir, "lakefile.toml").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+                ?: return "Missing lakefile.toml in package runtime directory"
+            val effectiveManifest = lakeManifestJson
+                ?: File(pkgWorkDir, "lake-manifest.json").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+            if (hasExternalPackages(effectiveLakefile, effectiveManifest)) {
+                val pkgsDir = File(pkgWorkDir, ".lake/packages")
+                if (!pkgsDir.isDirectory || pkgsDir.listFiles()?.any { it.isDirectory } != true) {
+                    return "Missing materialized .lake/packages directory"
+                }
+            }
+            if (requiresMathlibCache(effectiveLakefile, effectiveManifest, pkgWorkDir)) {
+                if (!File(pkgWorkDir, ".lake/packages/mathlib").isDirectory) {
+                    return "Missing .lake/packages/mathlib directory"
+                }
+                if (!isMathlibCacheHealthy(pkgWorkDir)) {
+                    return "Missing precompiled Mathlib cache artifacts (.lake/packages/mathlib/.lake/build/lib/Mathlib.olean)"
+                }
+            }
+            return null
+        }
+
+        @JvmStatic
+        fun cleanPartialMathlibArtifacts(pkgWorkDir: File) {
+            val mathlibBuild = File(pkgWorkDir, ".lake/packages/mathlib/.lake/build")
+            if (!mathlibBuild.isDirectory) return
+            val targetRoots = listOf(
+                File(mathlibBuild, "lib"),
+                File(mathlibBuild, "lib/lean"),
+                File(mathlibBuild, "ir"),
+            )
+            val prefixes = listOf("Mathlib", "Archive", "Counterexamples")
+            for (dir in targetRoots) {
+                if (!dir.isDirectory) continue
+                dir.listFiles()?.forEach { entry ->
+                    val name = entry.name
+                    if (prefixes.any { p -> name == p || name.startsWith("$p.") }) {
+                        runCatching { FileUtils.deleteRecursivelySafe(entry) }
+                    }
+                }
+            }
         }
 
         @JvmStatic
@@ -282,7 +404,12 @@ class ToolchainManager {
         val mutex = envMutexes.computeIfAbsent(envHash) { Mutex() }
         return mutex.withLock {
             if (!force) {
-                readyMarkers[envHash]?.let { return@withLock Result.success(it) }
+                readyMarkers[envHash]?.let { existing ->
+                    if (diagnoseEnvHealth(envHash, existing) == null) {
+                        return@withLock Result.success(existing)
+                    }
+                    readyMarkers.remove(envHash)
+                }
             } else {
                 readyMarkers.remove(envHash)
             }
@@ -301,8 +428,8 @@ class ToolchainManager {
                 // 3. Prepare per-env Lake package workspace
                 val pkgWorkDir = File(packagesRoot, envHash)
                 pkgWorkDir.mkdirs()
+                File(pkgWorkDir, ".ready.json").delete()
                 if (force) {
-                    File(pkgWorkDir, ".ready.json").delete()
                     cleanPackageNativeBins(pkgWorkDir)
                 }
                 File(pkgWorkDir, "src").mkdirs()
@@ -336,6 +463,10 @@ class ToolchainManager {
                 if ((hasManifestPackages || hasRequireBlocks) &&
                     requiresMathlibCache(spec.lakefileToml, spec.lakeManifestJson, pkgWorkDir)
                 ) {
+                    val hadHealthyMathlib = isMathlibCacheHealthy(pkgWorkDir)
+                    if (force || !hadHealthyMathlib) {
+                        cleanPartialMathlibArtifacts(pkgWorkDir)
+                    }
                     val hadPrebuiltCacheBin = File(pkgWorkDir, ".lake/packages/mathlib/.lake/build/bin").exists()
                     onProgress("cache", "Downloading Mathlib precompiled cache (lake exe cache get) for env ${envHash.take(12)}")
                     try {
@@ -349,6 +480,7 @@ class ToolchainManager {
                         throw e
                     } catch (firstErr: Throwable) {
                         cleanPackageNativeBins(pkgWorkDir)
+                        cleanPartialMathlibArtifacts(pkgWorkDir)
                         if (!hadPrebuiltCacheBin) throw firstErr
                         onProgress("cache", "Cleaned stale cache executable artifacts; retrying lake exe cache get for env ${envHash.take(12)}")
                         try {
@@ -363,6 +495,11 @@ class ToolchainManager {
                             throw retryErr
                         }
                     }
+                }
+
+                val postHealthErr = diagnosePackageEnvHealth(pkgWorkDir, spec.lakefileToml, spec.lakeManifestJson)
+                if (postHealthErr != null) {
+                    error("Runtime package verification failed after preparation: $postHealthErr")
                 }
 
                 val marker = ReadyMarker(

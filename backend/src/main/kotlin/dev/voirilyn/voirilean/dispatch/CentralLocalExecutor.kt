@@ -133,11 +133,11 @@ class CentralLocalExecutor(
         }
     }
 
-    private fun emitHeartbeat() {
+    private suspend fun emitHeartbeat() {
         val id = nodeId ?: return
         val metrics = systemSampler.sampleMetrics()
         telemetryStore.recordWorkerHeartbeat(id, metrics)
-        workerRegistry.updateHeartbeat(id, engine.buildHeartbeat(metrics))
+        jobDispatcher.onWorkerRuntimeHeartbeat(id, engine.buildHeartbeat(metrics))
     }
 
     private suspend fun handleFrame(frame: WorkerFrame) = inboundMutex.withLock {

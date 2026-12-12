@@ -488,8 +488,23 @@ class JobDispatcher(
         if (anyJobChanged) snapshotService.notifyJobsChanged()
     }
 
+    suspend fun onWorkerRuntimeHeartbeat(nodeId: WorkerNodeId, msg: WorkerFrame.WorkerHeartbeat) {
+        val envsChanged = workerRegistry.updateHeartbeat(nodeId, msg)
+        if (envsChanged) {
+            workerNodes.updateRuntimeReport(nodeId, msg.readyEnvs, msg.failedEnvs, msg.envVersions)
+            snapshotService.notifyWorkersChanged()
+            if (runtimeConfig.autoProvision) {
+                runCatching { provisionNode(nodeId, force = false) }.onFailure { err ->
+                    logger.warning("Auto-provision after runtime report change on ${nodeId.value} failed: ${err.message}")
+                }
+            }
+            wake()
+        }
+    }
+
     suspend fun onWorkerFrame(node: WorkerNodeRecord, frame: WorkerFrame) {
         when (frame) {
+            is WorkerFrame.WorkerHeartbeat -> onWorkerRuntimeHeartbeat(node.id, frame)
             is WorkerFrame.WorkerRuntimeProgress,
             is WorkerFrame.WorkerRuntimeReady,
             is WorkerFrame.WorkerRuntimeFailed -> handleWorkerRuntimeFrame(node, frame)

@@ -116,7 +116,9 @@ class WorkerEngine(
     }
 
     fun triggerPrepareRuntime(scope: CoroutineScope, transport: WorkerTransport, spec: RuntimeSourceSpec, force: Boolean = false) {
-        if (toolchainManager.isReady(spec.runtimeEnvHash) || spec.runtimeEnvHash in toolchainManager.listPreparingEnvs()) {
+        if ((!force && toolchainManager.ensureReadyEnvHealthy(spec.runtimeEnvHash) == null) ||
+            spec.runtimeEnvHash in toolchainManager.listPreparingEnvs()
+        ) {
             return
         }
         scope.launch(Dispatchers.IO) {
@@ -162,8 +164,10 @@ class WorkerEngine(
             sendReject(transport, assign.jobId, "Node role does not allow ${assign.kind}")
             return
         }
-        if (!toolchainManager.isReady(assign.runtimeEnvHash)) {
-            sendReject(transport, assign.jobId, "Runtime env ${assign.runtimeEnvHash.take(12)} not ready on worker")
+        val envErr = toolchainManager.ensureReadyEnvHealthy(assign.runtimeEnvHash)
+        if (envErr != null) {
+            transport.send(buildHeartbeat())
+            sendReject(transport, assign.jobId, envErr)
             return
         }
         val slot = synchronized(slotLock) {
@@ -217,6 +221,9 @@ class WorkerEngine(
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                 )
                 if (outcome.state != "CANCELLED") {
+                    if (!toolchainManager.isReady(assign.runtimeEnvHash)) {
+                        transport.send(buildHeartbeat())
+                    }
                     val resultFrame = WorkerFrame.WorkerJobResult(
                         jobId = assign.jobId,
                         attempt = assign.attempt,

@@ -148,13 +148,8 @@ fun Route.workerWsRoutes() {
                 runCatching {
                     when (msg) {
                         is WorkerFrame.WorkerHeartbeat -> {
-                            val envsChanged = workerRegistry.updateHeartbeat(record.id, msg)
                             telemetryStore.recordWorkerHeartbeat(record.id, msg.metrics)
-                            if (envsChanged) {
-                                workerNodes.updateRuntimeReport(record.id, msg.readyEnvs, msg.failedEnvs, msg.envVersions)
-                                snapshotService.notifyWorkersChanged()
-                                jobDispatcher.wake()
-                            }
+                            jobDispatcher.onWorkerRuntimeHeartbeat(record.id, msg)
                         }
                         else -> jobDispatcher.onWorkerFrame(live.record, msg)
                     }

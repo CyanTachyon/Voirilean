@@ -64,6 +64,35 @@ class LeanExecutor(
             // 2. Link/copy isolated Lake packages for this project's runtimeEnvHash
             toolchainManager.linkOrCopyPackages(assign.runtimeEnvHash, workDir)
 
+            // 2b. Verify runtime env & precompiled Mathlib cache integrity before invoking Lake
+            val envHealthErr = toolchainManager.ensureReadyEnvHealthy(assign.runtimeEnvHash)
+            val wsLakefile = File(workDir, "lakefile.toml").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }.orEmpty()
+            val wsManifest = File(workDir, "lake-manifest.json").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+            val wsMathlibErr = if (ToolchainManager.requiresMathlibCache(wsLakefile, wsManifest, workDir) &&
+                !ToolchainManager.isMathlibCacheHealthy(workDir)
+            ) {
+                val msg = "Workspace Mathlib precompiled cache is missing or incomplete (.lake/packages/mathlib/.lake/build/lib/Mathlib.olean)"
+                toolchainManager.invalidateEnv(assign.runtimeEnvHash, msg)
+                msg
+            } else {
+                null
+            }
+            val brokenEnvReason = envHealthErr ?: wsMathlibErr
+            if (brokenEnvReason != null) {
+                val logMsg = "[Voirilean] Aborting local build to prevent from-source Mathlib recompilation: $brokenEnvReason. Invalidating worker runtime env and re-queueing job...\n"
+                onPhaseAndLog(JobPhase.FINISHED, logMsg)
+                return ExecutionOutcome(
+                    state = "RESOURCE_FAILED",
+                    exitCode = 125,
+                    auditedDeclarations = 0,
+                    buildSeedUsed = false,
+                    retryable = true,
+                    durationMs = System.currentTimeMillis() - startMs,
+                    reason = brokenEnvReason,
+                    prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                )
+            }
+
             // 3. Lexical source checks (Targets are never exempt from sorry/axiom checks)
             onPhaseAndLog(JobPhase.SOURCE_CHECK, "[Voirilean] Running source checks (project=${assign.projectId})...\n")
             val sourceErrors = checkWorkspaceSources(workDir, assign)
