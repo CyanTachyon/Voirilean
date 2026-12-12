@@ -15,6 +15,7 @@ import dev.voirilyn.voirilean.utils.HttpStatus
  */
 class CardService(
     private val projects: Projects,
+    private val projectAdmins: ProjectAdmins,
     private val cards: Cards,
     private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
@@ -39,6 +40,9 @@ class CardService(
     suspend fun resolveCardWithProject(rawId: String, projectIdParam: String?): Pair<CardRecord, ProjectRecord> {
         return if (rawId.contains(':')) {
             val card = cards.findById(CardId(rawId)) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            if (!projectIdParam.isNullOrBlank() && card.projectId.value != projectIdParam.trim()) {
+                finishCall(HttpStatus.BadRequest.subStatus("卡片所属项目 (${card.projectId.value}) 与 projectId 参数不一致"))
+            }
             val project = projects.findById(card.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             card to project
         } else {
@@ -332,6 +336,7 @@ class CardService(
             finishCall(HttpStatus.BadRequest.subStatus("仅支持将卡片标记为 ERROR 或 CANCELED"))
         }
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        projectAdmins.requireProjectAdmin(admin, project.id)
         val reasonText = req.reason?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
             ?: "管理员 ${admin.username} 手动标记为 ${req.status.name}"
         val cancelEffects = mutableListOf<CancelJobEffect>()
@@ -414,7 +419,7 @@ class CardService(
     )
 
     private suspend fun createCardInternal(actor: AuthUser, req: AdminCreateCardRequest, isAdmin: Boolean): CreatedCardResult {
-        if (!isAdmin && !actor.permission.isAdmin() && !actor.canCreateCard) {
+        if (!isAdmin && !actor.permission.isAdmin() && !actor.canCreateCard && !projectAdmins.isProjectAdmin(req.projectId, actor.id)) {
             finishCall(HttpStatus.Forbidden.subStatus("当前用户未获授权创建任务卡 (canCreateCard=false)"))
         }
         if (!CARD_CODE_REGEX.matches(req.code)) {
@@ -529,6 +534,7 @@ class CardService(
     }
 
     suspend fun createCardDetailForAdmin(admin: AuthUser, req: AdminCreateCardRequest): CardDetail {
+        projectAdmins.requireProjectAdmin(admin, req.projectId)
         val (created, project, projectCards) = createCardInternal(admin, req, isAdmin = true)
         return buildCardDetail(project, created, allCards = projectCards)
     }
@@ -540,6 +546,7 @@ class CardService(
         req: AdminRollbackDecisionRequest,
     ): AdminCardStateView {
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        projectAdmins.requireProjectAdmin(admin, project.id)
         val action = req.action.lowercase()
 
         when (action) {
@@ -600,10 +607,10 @@ class CardService(
         rawId: String,
         projectIdParam: String?,
     ): CardApprovalContextResponse {
-        if (!actor.permission.isAdmin() && !actor.canApproveTerminal) {
-            finishCall(HttpStatus.Forbidden.subStatus("当前用户未获审批权限 (canApproveTerminal=false)"))
-        }
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        if (!actor.permission.isAdmin() && !actor.canApproveTerminal && !projectAdmins.isProjectAdmin(project.id, actor.id)) {
+            finishCall(HttpStatus.Forbidden.subStatus("当前用户未获该项目审批权限 (canApproveTerminal=false)"))
+        }
         val allCards = cards.listByProject(project.id)
         val manifest = sourceStore.currentManifest(project.id)
         val feedbacks = sessionLifecycle.loadFeedbackViews(card.id)
@@ -659,10 +666,10 @@ class CardService(
         projectIdParam: String?,
         req: AdminApproveTerminalRequest,
     ): CardDetail {
-        if (!actor.permission.isAdmin() && !actor.canApproveTerminal) {
-            finishCall(HttpStatus.Forbidden.subStatus("当前用户未获 TERMINAL 审批权限 (canApproveTerminal=false)"))
-        }
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        if (!actor.permission.isAdmin() && !actor.canApproveTerminal && !projectAdmins.isProjectAdmin(project.id, actor.id)) {
+            finishCall(HttpStatus.Forbidden.subStatus("当前用户未获该项目 TERMINAL 审批权限 (canApproveTerminal=false)"))
+        }
         if (card.kind != CardKind.TERMINAL) {
             finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
         }

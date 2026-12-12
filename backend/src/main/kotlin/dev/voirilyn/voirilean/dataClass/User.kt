@@ -18,7 +18,7 @@ data class UserRecord(
     val lastPasswordChange: Instant,
     val createdAt: Instant,
 ) {
-    fun toAuthUser() = AuthUser(
+    fun toAuthUser(adminProjectIds: List<ProjectId> = emptyList()) = AuthUser(
         id = id,
         username = username,
         displayName = displayName,
@@ -28,9 +28,10 @@ data class UserRecord(
         canSplitCard = canSplitCard,
         canApproveTerminal = canApproveTerminal,
         workUuid = workUuid,
+        adminProjectIds = adminProjectIds,
     )
 
-    fun toAdminView() = AdminUserView(
+    fun toAdminView(adminProjectIds: List<ProjectId> = emptyList()) = AdminUserView(
         id = id,
         username = username,
         displayName = displayName,
@@ -39,6 +40,7 @@ data class UserRecord(
         canSplitCard = canSplitCard,
         canApproveTerminal = canApproveTerminal,
         disabled = disabled,
+        adminProjectIds = adminProjectIds,
     )
 }
 
@@ -53,6 +55,7 @@ data class AuthUser(
     val canSplitCard: Boolean = true,
     val canApproveTerminal: Boolean = false,
     val workUuid: String,
+    val adminProjectIds: List<ProjectId> = emptyList(),
 )
 
 @Serializable
@@ -68,6 +71,7 @@ data class UserProfile(
     val workUuid: String,
     val activeSessionsCount: Int,
     val workerNodesCount: Int,
+    val adminProjectIds: List<ProjectId> = emptyList(),
 )
 
 @Serializable
@@ -80,6 +84,7 @@ data class AdminUserView(
     val canSplitCard: Boolean = true,
     val canApproveTerminal: Boolean = false,
     val disabled: Boolean,
+    val adminProjectIds: List<ProjectId> = emptyList(),
 )
 
 @Serializable
@@ -154,6 +159,7 @@ data class AgentWhoAmIResponse(
     val canApproveTerminal: Boolean,
     val activeSessions: List<AgentActiveSessionBrief>,
     val projects: List<ProjectSummary>,
+    val adminProjectIds: List<ProjectId> = emptyList(),
 )
 
 @Serializable

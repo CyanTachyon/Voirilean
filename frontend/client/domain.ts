@@ -82,3 +82,19 @@ export const GIVE_UP_REASON_LABELS: Record<string, string> = {
   TARGET_REPAIRED: "目标契约已修复",
   OUTGOING_ALL_VOIDED: "下游出边全作废",
 };
+
+export function isProjectAdmin(
+  user: { permission: string; adminProjectIds?: string[] } | null | undefined,
+  projectId: string | null | undefined,
+): boolean {
+  if (!user) return false;
+  if (user.permission === "ADMIN") return true;
+  return Boolean(projectId && user.adminProjectIds?.includes(projectId));
+}
+
+export function hasAnyAdminAccess(
+  user: { permission: string; adminProjectIds?: string[] } | null | undefined,
+): boolean {
+  if (!user) return false;
+  return user.permission === "ADMIN" || (user.adminProjectIds?.length ?? 0) > 0;
+}

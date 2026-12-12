@@ -1191,3 +1191,66 @@
   .project-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
   .leaderboard-mobile-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* Project code statistics & multi-project overview */
+.project-panel-head-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.project-manage-btn{border-color:rgba(98,220,161,.35);color:#b9f0d2}
+.project-manage-btn:hover{border-color:rgba(98,220,161,.65);background:rgba(34,68,60,.45)}
+.project-stats-toggle{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.project-code-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid rgba(113,102,68,.24)}
+.pcs-card{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border-radius:8px;background:rgba(12,23,33,.66);border:1px solid rgba(122,175,163,.16)}
+.pcs-label{display:flex;align-items:center;gap:6px;font-size:11px;color:#8faea8;font-weight:500}
+.pcs-value{font-size:19px;font-weight:600;color:#ebe1c6;line-height:1.25;display:flex;align-items:baseline;gap:5px}
+.pcs-value span{font-size:11px;font-weight:400;color:#93aba7}
+.pcs-sub{font-size:11px;color:#7f9d99;line-height:1.35}
+.pcs-bar{display:flex;height:7px;border-radius:999px;overflow:hidden;background:rgba(122,175,163,.14);margin:6px 0 4px}
+.pcs-seg-impl{background:#62dca1;height:100%}
+.pcs-seg-spec{background:#8cabdf;height:100%}
+.pcs-seg-target{background:#e4c47a;height:100%}
+.pcs-legend{display:flex;flex-wrap:wrap;gap:6px 10px;font-size:11px;color:#8faea8}
+.pcs-legend span{display:inline-flex;align-items:center;gap:4px}
+.pcs-legend i{display:inline-block;width:7px;height:7px;border-radius:50%}
+.pcs-dot-impl{background:#62dca1}
+.pcs-dot-spec{background:#8cabdf}
+.pcs-dot-target{background:#e4c47a}
+
+.project-stats-overview{margin-bottom:16px;padding:16px 18px;border-radius:12px;background:linear-gradient(180deg,rgba(16,30,41,.92),rgba(12,22,31,.94));border:1px solid rgba(122,175,163,.22)}
+.project-stats-overview-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.project-stats-overview-head h3{margin:2px 0 0;font-size:15px;color:#e7dfc8}
+.project-stats-table tbody tr{cursor:pointer}
+.project-stats-table tbody tr:hover{background:rgba(46,96,85,.18)}
+.project-stats-table tbody tr.is-current-project{background:rgba(34,68,60,.34)}
+
+.vl-platform-stats-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.vl-platform-stat{display:flex;flex-direction:column;gap:3px;padding:10px 13px;border-radius:9px;background:#0e1a25;border:1px solid var(--line)}
+.vl-platform-stat span{font-size:11px;color:var(--muted)}
+.vl-platform-stat strong{font-size:18px;color:#ebe1c6;font-weight:600}
+.vl-platform-stat small{font-size:11px;color:#8aa4a0}
+.vl-project-code-meta{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:#9fc5bc;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(122,175,163,.16)}
+.vl-project-code-meta span{display:inline-flex;align-items:center;gap:5px}
+
+/* Project admins management */
+.vl-project-admins-box{display:flex;flex-direction:column;gap:14px}
+.vl-project-admins-header h3{margin:0 0 4px}
+.vl-project-admins-header p{margin:0;font-size:12.5px;line-height:1.5}
+.vl-project-admin-add-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.vl-project-admin-search{flex:1 1 260px;display:flex;align-items:center;gap:8px;padding:0 11px;border-radius:8px;background:#0b151e;border:1px solid var(--line);color:var(--muted)}
+.vl-project-admin-search input{flex:1;min-width:0;border:0;background:transparent;color:var(--text);padding:8px 0;font-size:13px;outline:none}
+.vl-project-admin-candidates{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:9px;background:#0c1721;border:1px solid rgba(122,175,163,.14)}
+.vl-project-admin-cand-label{font-size:11.5px;color:var(--muted)}
+.vl-project-admin-cand-list{display:flex;flex-wrap:wrap;gap:8px}
+.vl-project-admin-cand-chip{display:inline-flex;align-items:center;gap:10px;padding:6px 8px 6px 11px;border-radius:8px;background:#122230;border:1px solid rgba(122,175,163,.2);font-size:12.5px}
+.vl-global-admins-note{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:9px;background:rgba(34,68,60,.2);border:1px solid rgba(98,220,161,.2)}
+.vl-global-admins-title{display:flex;align-items:center;gap:6px;font-size:12px;color:#b8e7cf}
+.vl-global-admins-chips{display:flex;flex-wrap:wrap;gap:6px}
+.vl-badge-project-admin{background:rgba(98,220,161,.14);color:#9de8c4;border:1px solid rgba(98,220,161,.32)}
+
+@media(max-width:960px){
+  .project-code-stats,.vl-platform-stats-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:640px){
+  .project-code-stats,.vl-platform-stats-strip{grid-template-columns:1fr}
+  .project-panel-head-actions{width:100%;flex-wrap:wrap}
+  .project-panel-head-actions button{flex:1 1 130px;justify-content:center}
+  .vl-project-admin-search input{font-size:16px}
+}

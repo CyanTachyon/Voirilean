@@ -30,6 +30,7 @@ class PanelSnapshotService(
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val indexer: LeanSourceIndexer,
+    private val codeStatsService: ProjectCodeStatsService,
 ) {
     private val revisionSeq = AtomicLong(0)
     private val _revisions = MutableSharedFlow<RevisionEvent>(
@@ -366,6 +367,8 @@ class PanelSnapshotService(
             warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
         }
 
+        val codeStats = codeStatsService.computeFromManifest(freshProject.id, freshProject.headRevisionSeq, headFiles)
+
         return Snapshot(
             stateVersion = freshProject.stateVersion,
             generatedAt = Clock.System.now().toString(),
@@ -383,6 +386,7 @@ class PanelSnapshotService(
             modules = modulesList,
             sessions = sessionSummaries,
             warnings = warnings,
+            codeStats = codeStats,
         )
     }
 }

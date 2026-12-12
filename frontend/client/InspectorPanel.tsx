@@ -37,6 +37,7 @@ import {
   CARD_STATUS_NAMES,
   FEEDBACK_KIND_LABELS,
   GIVE_UP_REASON_LABELS,
+  isProjectAdmin,
   JOB_STATE_LABELS,
   SESSION_STATE_LABELS,
 } from "./domain";
@@ -312,11 +313,11 @@ function NodeDetails({
   const [adminMsg, setAdminMsg] = useState("");
   const [adminIsError, setAdminIsError] = useState(false);
 
-  const isAdmin = user?.permission === "ADMIN";
-  const canApprove = node.status === "pending_approval" && !!projectId && (isAdmin || user?.canApproveTerminal);
+  const canManageProject = isProjectAdmin(user, projectId);
+  const canApprove = node.status === "pending_approval" && !!projectId && (canManageProject || user?.canApproveTerminal);
   const isUncompletedMutable = !["completed", "error", "canceled"].includes(node.status);
-  const canAdminMarkStatus = isAdmin && !!projectId && isUncompletedMutable && node.cardKind !== "GENESIS" && node.cardKind !== "TERMINAL";
-  const canAdminTerminalAction = isAdmin && !!projectId && isUncompletedMutable && node.cardKind === "TERMINAL" && node.status !== "pending_approval";
+  const canAdminMarkStatus = canManageProject && !!projectId && isUncompletedMutable && node.cardKind !== "GENESIS" && node.cardKind !== "TERMINAL";
+  const canAdminTerminalAction = canManageProject && !!projectId && isUncompletedMutable && node.cardKind === "TERMINAL" && node.status !== "pending_approval";
 
   useEffect(() => {
     setTab("overview");

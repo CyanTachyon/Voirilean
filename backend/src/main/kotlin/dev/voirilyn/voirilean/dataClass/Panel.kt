@@ -116,6 +116,7 @@ data class Snapshot(
     val modules: List<LeanModule>,
     val sessions: List<SessionSummary>,
     val warnings: List<String>,
+    val codeStats: ProjectCodeStats = ProjectCodeStats(),
 )
 
 @Serializable

@@ -32,6 +32,7 @@ data class ThresholdRollbackOutcome(
  */
 class CardSplitService(
     private val projects: Projects,
+    private val projectAdmins: ProjectAdmins,
     private val cards: Cards,
     private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
@@ -134,7 +135,7 @@ class CardSplitService(
         session: SessionRecord,
         req: SplitCardRequest,
     ): SplitCardResponse {
-        if (!user.permission.isAdmin() && !user.canSplitCard) {
+        if (!user.permission.isAdmin() && !user.canSplitCard && !projectAdmins.isProjectAdmin(session.projectId, user.id)) {
             finishCall(HttpStatus.Forbidden.subStatus("当前用户未获授权拆卡 (canSplitCard=false)"))
         }
         if (!session.state.isEditable()) {

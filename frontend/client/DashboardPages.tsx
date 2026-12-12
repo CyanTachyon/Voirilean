@@ -2,7 +2,7 @@ import { useMemo, useState, type PointerEvent as ReactPointerEvent } from "react
 import { XCircle } from "lucide-react";
 import { apiFetch } from "./api";
 import type { ActiveClaimRow, MonitorNode, MonitorPoint, MonitorSnapshot, OpsJobRow, UserProfile } from "./schema";
-import { JOB_PHASE_PROGRESS, JOB_STATE_LABELS } from "./domain";
+import { isProjectAdmin, JOB_PHASE_PROGRESS, JOB_STATE_LABELS } from "./domain";
 import { clockTime, formatBytes } from "./format";
 import { replaceQueryParams, type Page } from "./navigation";
 import { useSseResource } from "./useSseEvents";
@@ -388,8 +388,8 @@ export function ServerMonitor({
   });
   const failed = Boolean(error);
 
-  const isAdmin = user?.permission === "ADMIN";
-  const canCancelJob = (job: OpsJobRow) => isAdmin || (!!user && !!job.ownerUsername && job.ownerUsername === user.username);
+  const canCancelJob = (job: OpsJobRow) =>
+    isProjectAdmin(user, job.projectId) || (!!user && !!job.ownerUsername && job.ownerUsername === user.username);
   const cancelJob = async (job: OpsJobRow) => {
     const label = `${job.projectId}:${job.cardCode} (${job.kind} / ${job.id.slice(0, 8)})`;
     const extraHint = job.kind === "ACCEPTANCE"

@@ -161,11 +161,11 @@ export function WorkerManager({
           {projects.length > 0 && (
             <VlSelect
               size="sm"
-              ariaLabel="选择检查目标项目"
+              ariaLabel="按项目对照工具链就绪状态与定向预热"
               value={selectedProjectId}
               options={[
-                { value: "", label: "全部项目" },
-                ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
+                { value: "", label: "环境对照：全部项目" },
+                ...projects.map(p => ({ value: p.id, label: `环境对照：${p.slug} · ${p.title}` })),
               ]}
               onChange={setSelectedProjectId}
             />

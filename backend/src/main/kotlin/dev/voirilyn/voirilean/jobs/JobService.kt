@@ -28,6 +28,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 class JobService(
     private val projects: Projects,
+    private val projectAdmins: ProjectAdmins,
     private val sessions: Sessions,
     private val cards: Cards,
     private val cardFeedbacks: CardFeedbacks,
@@ -1240,17 +1241,18 @@ class JobService(
         if (expectedSessionId != null && preSummary.sessionId != expectedSessionId) {
             finishCall(HttpStatus.NotFound.subStatus("作业不属于当前会话"))
         }
-        if (preSummary.userId != actor.id && !actor.permission.isAdmin()) {
+        val canAdminProject = actor.permission.isAdmin() || projectAdmins.isProjectAdmin(preSummary.projectId, actor.id)
+        if (preSummary.userId != actor.id && !canAdminProject) {
             finishCall(HttpStatus.NotOwner.subStatus("无权取消他人的作业"))
         }
         if (preSummary.state.isTerminal()) {
             finishCall(HttpStatus.Conflict.subStatus("作业已处于终态 (${preSummary.state})，无法取消"))
         }
 
-        val defaultReason = if (actor.permission.isAdmin() && preSummary.userId != actor.id) {
-            "已由管理员 ${actor.username} 手动取消"
-        } else {
-            "已由用户 ${actor.username} 手动取消"
+        val defaultReason = when {
+            preSummary.userId == actor.id -> "已由用户 ${actor.username} 手动取消"
+            actor.permission.isAdmin() -> "已由管理员 ${actor.username} 手动取消"
+            else -> "已由项目管理员 ${actor.username} 手动取消"
         }
         val cancelReason = reason?.trim()?.takeIf { it.isNotEmpty() }?.take(500) ?: defaultReason
 
@@ -1262,7 +1264,7 @@ class JobService(
             if (expectedSessionId != null && freshJob.sessionId != expectedSessionId) {
                 finishCall(HttpStatus.NotFound.subStatus("作业不属于当前会话"))
             }
-            if (freshJob.userId != actor.id && !actor.permission.isAdmin()) {
+            if (freshJob.userId != actor.id && !actor.permission.isAdmin() && !projectAdmins.isProjectAdmin(freshJob.projectId, actor.id)) {
                 finishCall(HttpStatus.NotOwner.subStatus("无权取消他人的作业"))
             }
             if (freshJob.state.isTerminal()) {

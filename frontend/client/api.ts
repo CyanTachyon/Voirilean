@@ -1,5 +1,11 @@
 import { triggerBlobDownload } from "./browser";
-import type { AdminMarkCardStatusResponse, ApiResponse, PanelCardDetailResponse } from "./schema";
+import type {
+  AdminMarkCardStatusResponse,
+  ApiResponse,
+  PanelCardDetailResponse,
+  ProjectAdminCandidateView,
+  ProjectAdminListResponse,
+} from "./schema";
 
 const TOKEN_KEY = "voirilean_jwt";
 
@@ -179,5 +185,52 @@ export async function adminCardRollbackAction(
       method: "POST",
       body: JSON.stringify({ action, reason: reason?.trim() || undefined }),
     },
+  );
+}
+
+export async function fetchProjectAdmins(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<ProjectAdminListResponse> {
+  return apiFetch<ProjectAdminListResponse>(
+    `/api/admin/projects/${encodeURIComponent(projectId)}/admins`,
+    { signal },
+  );
+}
+
+export async function searchProjectAdminCandidates(
+  projectId: string,
+  q: string,
+  signal?: AbortSignal,
+): Promise<ProjectAdminCandidateView[]> {
+  const qs = new URLSearchParams();
+  if (q.trim()) qs.set("q", q.trim());
+  const suffix = qs.toString() ? `?${qs}` : "";
+  return apiFetch<ProjectAdminCandidateView[]>(
+    `/api/admin/projects/${encodeURIComponent(projectId)}/admin-candidates${suffix}`,
+    { signal },
+  );
+}
+
+export async function addProjectAdmin(
+  projectId: string,
+  payload: { userId?: number; username?: string },
+): Promise<ProjectAdminListResponse> {
+  return apiFetch<ProjectAdminListResponse>(
+    `/api/admin/projects/${encodeURIComponent(projectId)}/admins`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function removeProjectAdmin(
+  projectId: string,
+  userId: number,
+): Promise<ProjectAdminListResponse> {
+  return apiFetch<ProjectAdminListResponse>(
+    `/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`,
+    { method: "DELETE" },
   );
 }

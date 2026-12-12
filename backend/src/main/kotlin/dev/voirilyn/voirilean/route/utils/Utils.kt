@@ -4,6 +4,8 @@ package dev.voirilyn.voirilean.route.utils
 
 import dev.voirilyn.voirilean.config.authConfig
 import dev.voirilyn.voirilean.dataClass.AuthUser
+import dev.voirilyn.voirilean.dataClass.ProjectId
+import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.plugin.authentication.AgentPrincipal
 import dev.voirilyn.voirilean.utils.HttpStatus
 import io.ktor.server.application.*
@@ -36,5 +38,14 @@ inline fun ApplicationCall.requireDashboardRead() {
 inline fun ApplicationCall.requireAdmin(): AuthUser {
     val user = loginUser
     if (!user.permission.isAdmin()) finishCall(HttpStatus.AdminRequired)
+    return user
+}
+
+suspend fun ApplicationCall.requireProjectAdmin(
+    projectId: ProjectId,
+    projectAdmins: ProjectAdmins,
+): AuthUser {
+    val user = loginUser
+    projectAdmins.requireProjectAdmin(user, projectId)
     return user
 }

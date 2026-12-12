@@ -25,6 +25,7 @@ import io.ktor.server.routing.*
 
 fun Route.workRoutes() = authenticate("auth-agent") {
     val cards = getKoin().get<Cards>()
+    val projectAdmins = getKoin().get<ProjectAdmins>()
     val sessions = getKoin().get<Sessions>()
     val jobs = getKoin().get<Jobs>()
     val workspaceManager = getKoin().get<WorkspaceManager>()
@@ -66,6 +67,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     expiresAt = s.expiresAt,
                 )
             }
+            val adminProjects = projectAdmins.listProjectIdsByUser(user.id)
             finishCall(
                 HttpStatus.OK,
                 AgentWhoAmIResponse(
@@ -77,6 +79,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     canApproveTerminal = user.canApproveTerminal,
                     activeSessions = myActive,
                     projects = projectList,
+                    adminProjectIds = adminProjects,
                 )
             )
         }

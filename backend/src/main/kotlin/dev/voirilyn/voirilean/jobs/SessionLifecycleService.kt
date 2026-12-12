@@ -14,6 +14,7 @@ import kotlin.time.Duration.Companion.seconds
 
 class SessionLifecycleService(
     private val projects: Projects,
+    private val projectAdmins: ProjectAdmins,
     private val cards: Cards,
     private val cardFeedbacks: CardFeedbacks,
     private val users: Users,
@@ -227,6 +228,7 @@ class SessionLifecycleService(
         reason: String?,
     ): GiveUpResponse {
         val sess = sessions.findById(sessionId) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+        projectAdmins.requireProjectAdmin(adminUser, sess.projectId)
         if (!sess.state.isActive()) finishCall(HttpStatus.InvalidSessionState.subStatus("会话已处于终态"))
         return abandonSession(
             session = sess,

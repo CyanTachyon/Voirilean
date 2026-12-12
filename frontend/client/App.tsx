@@ -3,6 +3,7 @@ import { ArrowUpRight, BookOpen, Check, Download, LogIn, LogOut, MoreHorizontal,
 import { ApiError, apiFetch, getToken, setToken } from "./api";
 import { AuthModal } from "./AuthModal";
 import { acquireBodyScrollLock } from "./browser";
+import { hasAnyAdminAccess, isProjectAdmin } from "./domain";
 import { formatTime } from "./format";
 import { InspectorPanel, ViewBoundary, type DocumentTarget } from "./InspectorPanel";
 import { currentPage, MOBILE_PRIMARY_PAGE_IDS, pages, pageURL, parseInitialLocation, replaceQueryParams, type Page } from "./navigation";
@@ -32,6 +33,7 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(initialLoc.projectId);
+  const [adminTargetProjectId, setAdminTargetProjectId] = useState<string | null>(null);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -141,9 +143,16 @@ export default function App() {
 
   const visiblePages = useMemo(() => pages.filter(item => {
     if (item.id === "workers") return !!user;
-    if (item.id === "admin") return user?.permission === "ADMIN";
+    if (item.id === "admin") return hasAnyAdminAccess(user);
     return true;
   }), [user]);
+
+  useEffect(() => {
+    if (page === "admin" && user && !hasAnyAdminAccess(user)) {
+      history.replaceState(null, "", pageURL("project"));
+      setPage("project");
+    }
+  }, [page, user]);
 
   const activePageMeta = useMemo(() => pages.find(item => item.id === page) || pages[0], [page]);
   const mobilePrimaryPages = useMemo(
@@ -330,7 +339,15 @@ export default function App() {
                     onOpenWorkerBundle={() => { setWorkspaceTab("worker"); setWorkspaceOpen(true); }}
                   />
                 ) : page === "admin" ? (
-                  <AdminPanel user={user} projects={projects} onProjectCreated={handleProjectCreated} onRefreshSnapshot={refreshPage} />
+                  <AdminPanel
+                    user={user}
+                    projects={projects}
+                    initialProjectId={adminTargetProjectId}
+                    onConsumeInitialProject={() => setAdminTargetProjectId(null)}
+                    onProjectCreated={handleProjectCreated}
+                    onRefreshSnapshot={refreshPage}
+                    onRefreshUser={() => void loadUser()}
+                  />
                 ) : page === "servers" ? (
                   <ServerMonitor user={user} authVersion={authVersion} onSelect={selectNode} onNavigate={navigate} />
                 ) : page === "performance" ? (
@@ -359,6 +376,11 @@ export default function App() {
                     selection={selection}
                     filterResetKey={filterResetKey}
                     expanded={expanded}
+                    canManageProject={isProjectAdmin(user, snapshot?.project.id || selectedProjectId)}
+                    onManageProject={pid => {
+                      setAdminTargetProjectId(pid);
+                      navigate("admin");
+                    }}
                     onSelectProject={nextId => {
                       setSelectedProjectId(nextId);
                       setSelection(undefined);

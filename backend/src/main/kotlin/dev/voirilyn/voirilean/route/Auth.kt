@@ -3,6 +3,7 @@ package dev.voirilyn.voirilean.route
 import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.config.authConfig
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -19,6 +20,7 @@ private val DUMMY_BCRYPT_HASH: String by lazy { JwtAuth.encryptPassword("voirile
 
 fun Route.authRoutes() = route("api/auth") {
     val users = getKoin().get<Users>()
+    val projectAdmins = getKoin().get<ProjectAdmins>()
 
     get("/config") {
         finishCall(
@@ -84,7 +86,8 @@ fun Route.authRoutes() = route("api/auth") {
                 finishCall(HttpStatus.PasswordError)
             }
             val (token, _) = JwtAuth.makeToken(user.id)
-            finishCall(HttpStatus.OK, AuthResponse(token, user.toAuthUser()))
+            val adminProjects = projectAdmins.listProjectIdsByUser(user.id)
+            finishCall(HttpStatus.OK, AuthResponse(token, user.toAuthUser(adminProjects)))
         }
     }
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ChevronRight, Clock3, UserRound, XCircle } from "lucide-react";
 import { apiFetch } from "./api";
-import { JOB_PHASE_LABELS, JOB_STATE_LABELS, SESSION_STATE_LABELS } from "./domain";
+import { isProjectAdmin, JOB_PHASE_LABELS, JOB_STATE_LABELS, SESSION_STATE_LABELS } from "./domain";
 import { clockTime, duration } from "./format";
 import { VlSelect } from "./FormControls";
 import type { Page } from "./navigation";
@@ -142,8 +142,8 @@ export function OperationsPanel({ projects, user, authVersion = 0, onSelect, onN
     errorMessage: "调度与运行详情暂时无法更新。",
   });
 
-  const isAdmin = user?.permission === "ADMIN";
-  const canCancelJob = (row: OpsJobRow) => isAdmin || (!!user && !!row.ownerUsername && row.ownerUsername === user.username);
+  const canCancelJob = (row: OpsJobRow) =>
+    isProjectAdmin(user, row.projectId) || (!!user && !!row.ownerUsername && row.ownerUsername === user.username);
 
   const cancelJob = async (row: OpsJobRow) => {
     const label = `${row.projectId}:${row.cardCode} (${row.kind} / ${row.id.slice(0, 8)})`;
@@ -280,7 +280,7 @@ export function OperationsPanel({ projects, user, authVersion = 0, onSelect, onN
                 <p className="claim-subject" title={c.cardTitle}>{c.cardTitle}</p>
                 <div className="compute-meta">
                   <span title={`持有者 · ${owner} (@${c.ownerUsername})`}><UserRound size={13} aria-hidden="true" /><span className="sr-only">持有者 </span>{owner}</span>
-                  {isAdmin && (
+                  {isProjectAdmin(user, c.projectId) && (
                     <button
                       type="button"
                       className="vl-btn danger-inline"

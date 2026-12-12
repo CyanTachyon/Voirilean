@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.jobs
 
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
+import dev.voirilyn.voirilean.dashboard.ProjectCodeStatsService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
@@ -19,12 +20,15 @@ import kotlinx.serialization.json.Json
  */
 class ProjectService(
     private val projects: Projects,
+    private val projectAdmins: ProjectAdmins,
+    private val users: Users,
     private val cards: Cards,
     private val sessions: Sessions,
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val jobDispatcher: JobDispatcher,
     private val snapshotService: PanelSnapshotService,
+    private val codeStatsService: ProjectCodeStatsService,
 ) {
     /**
      * Resolves an optional project ID string.
@@ -51,6 +55,7 @@ class ProjectService(
         completedCards: Int,
         activeSessions: Int,
         onlineLiveWorkers: List<WorkerRegistry.LiveWorker>,
+        codeStats: ProjectCodeStats,
     ): ProjectSummary = ProjectSummary(
         id = p.id,
         slug = p.slug,
@@ -64,6 +69,7 @@ class ProjectService(
         totalCards = totalCards,
         activeSessions = activeSessions,
         readyWorkers = onlineLiveWorkers.count { p.runtimeEnvHash in it.readyEnvs },
+        codeStats = codeStats,
     )
 
     private fun onlineEnabledWorkers(): List<WorkerRegistry.LiveWorker> =
@@ -73,7 +79,8 @@ class ProjectService(
         val p = projects.findById(projectId) ?: return null
         val (totalCnt, completedCnt) = cards.countSummaryByProject(projectId)[projectId] ?: (0 to 0)
         val activeCnt = sessions.countActiveByProject(projectId)
-        return buildProjectSummary(p, totalCnt, completedCnt, activeCnt, onlineEnabledWorkers())
+        val stats = codeStatsService.getProjectStats(p)
+        return buildProjectSummary(p, totalCnt, completedCnt, activeCnt, onlineEnabledWorkers(), stats)
     }
 
     suspend fun listProjectSummaries(): List<ProjectSummary> {
@@ -83,8 +90,72 @@ class ProjectService(
         val liveWorkers = onlineEnabledWorkers()
         return allProjects.map { p ->
             val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
-            buildProjectSummary(p, totalCnt, completedCnt, activeSessionCounts[p.id] ?: 0, liveWorkers)
+            val stats = codeStatsService.getProjectStats(p)
+            buildProjectSummary(p, totalCnt, completedCnt, activeSessionCounts[p.id] ?: 0, liveWorkers, stats)
         }
+    }
+
+    suspend fun listProjectAdmins(projectId: ProjectId): ProjectAdminListResponse {
+        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val rows = projectAdmins.listByProject(projectId)
+        val globalAdmins = users.listActiveGlobalAdmins()
+        val userIds = (rows.map { it.userId } + rows.mapNotNull { it.grantedByUserId }).distinct()
+        val userMap = users.findByIds(userIds)
+        val members = rows.mapNotNull { r ->
+            val target = userMap[r.userId] ?: return@mapNotNull null
+            ProjectAdminMemberView(
+                userId = target.id,
+                username = target.username,
+                displayName = target.displayName,
+                grantedByUsername = r.grantedByUserId?.let { userMap[it]?.username },
+                createdAt = r.createdAt.toString(),
+            )
+        }
+        return ProjectAdminListResponse(
+            projectId = projectId,
+            admins = members,
+            globalAdmins = globalAdmins.map {
+                ProjectGlobalAdminBrief(userId = it.id, username = it.username, displayName = it.displayName)
+            },
+        )
+    }
+
+    suspend fun searchProjectAdminCandidates(projectId: ProjectId, query: String): List<ProjectAdminCandidateView> {
+        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val existingIds = projectAdmins.listByProject(projectId).mapTo(hashSetOf()) { it.userId }
+        return users.searchProjectAdminCandidates(query, existingIds, limit = 20).map {
+            ProjectAdminCandidateView(userId = it.id, username = it.username, displayName = it.displayName)
+        }
+    }
+
+    suspend fun addProjectAdmin(
+        actor: AuthUser,
+        projectId: ProjectId,
+        req: AddProjectAdminRequest,
+    ): ProjectAdminListResponse {
+        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val target = when {
+            req.userId != null -> users.findById(req.userId)
+            !req.username.isNullOrBlank() -> users.findByUsername(req.username.trim())
+            else -> finishCall(HttpStatus.BadRequest.subStatus("请提供 userId 或 username"))
+        } ?: finishCall(HttpStatus.NotFound.subStatus("未找到指定用户"))
+        if (target.disabled) {
+            finishCall(HttpStatus.BadRequest.subStatus("不能将已禁用账号设为项目管理员"))
+        }
+        if (target.permission == Permission.ADMIN) {
+            finishCall(HttpStatus.BadRequest.subStatus("用户 ${target.username} 已是全局管理员，默认拥有全部项目管理权限"))
+        }
+        projectAdmins.addProjectAdmin(projectId, target.id, actor.id)
+        return listProjectAdmins(projectId)
+    }
+
+    suspend fun removeProjectAdmin(
+        projectId: ProjectId,
+        targetUserId: UserId,
+    ): ProjectAdminListResponse {
+        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        projectAdmins.removeProjectAdmin(projectId, targetUserId)
+        return listProjectAdmins(projectId)
     }
 
     suspend fun createProject(req: CreateProjectRequest): ProjectSummary {

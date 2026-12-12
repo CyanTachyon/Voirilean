@@ -3,6 +3,7 @@ package dev.voirilyn.voirilean.route
 import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
@@ -24,6 +25,7 @@ import kotlinx.coroutines.withContext
 
 fun Route.userRoutes() = authenticate("auth-jwt") {
     val users = getKoin().get<Users>()
+    val projectAdmins = getKoin().get<ProjectAdmins>()
     val sessions = getKoin().get<Sessions>()
     val workerNodes = getKoin().get<WorkerNodes>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
@@ -43,6 +45,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             val u = call.loginUser
             val activeSessions = sessions.countActiveByUser(u.id)
             val nodesCount = workerNodes.countByOwner(u.id)
+            val adminProjects = projectAdmins.listProjectIdsByUser(u.id)
             finishCall(
                 HttpStatus.OK,
                 UserProfile(
@@ -57,6 +60,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                     workUuid = u.workUuid,
                     activeSessionsCount = activeSessions,
                     workerNodesCount = nodesCount,
+                    adminProjectIds = adminProjects,
                 )
             )
         }

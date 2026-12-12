@@ -119,6 +119,7 @@ object SqlDatabase : KoinComponent {
     val databases: List<KClass<out SqlDao<*>>> = listOf(
         Users::class,
         Projects::class,
+        ProjectAdmins::class,
         Cards::class,
         CardSplits::class,
         CardFeedbacks::class,

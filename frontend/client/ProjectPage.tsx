@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { Activity, AlertTriangle, ArrowUpRight, Check, ChevronRight, Code2, GitBranch, List, Maximize2, Minimize2, Network, Search, X } from "lucide-react";
+import { Activity, AlertTriangle, ArrowUpRight, BarChart3, BookOpen, Check, ChevronRight, Code2, GitBranch, List, Maximize2, Minimize2, Network, Search, Settings, X } from "lucide-react";
 import { apiFetch } from "./api";
 import { acquireBodyScrollLock } from "./browser";
 import { CARD_STATUS_META, CARD_STATUS_NAMES, deriveCardGroup, GROUP_NAMES } from "./domain";
-import { shortPath } from "./format";
+import { formatBytes, shortPath } from "./format";
 import { VlSelect } from "./FormControls";
 import type { GraphItem, GraphLink } from "./GraphView";
 import { ViewBoundary, type DocumentTarget } from "./InspectorPanel";
@@ -23,6 +23,8 @@ export function ProjectPage({
   selection,
   filterResetKey,
   expanded,
+  canManageProject = false,
+  onManageProject,
   onSelectProject,
   onClearSelection,
   onToggleExpanded,
@@ -37,6 +39,8 @@ export function ProjectPage({
   selection?: string;
   filterResetKey: number;
   expanded: boolean;
+  canManageProject?: boolean;
+  onManageProject?: (projectId: string) => void;
   onSelectProject: (nextId: string) => void;
   onClearSelection: () => void;
   onToggleExpanded: () => void;
@@ -49,6 +53,7 @@ export function ProjectPage({
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [group, setGroup] = useState("all");
+  const [showAllStats, setShowAllStats] = useState(false);
 
   useEffect(() => {
     if (!expanded) return;
@@ -211,6 +216,33 @@ export function ProjectPage({
     });
   }, [baseGraph.nodes, statusFilter, query, extraMatchIds]);
 
+  const currentProjectId = snapshot?.project.id || selectedProjectId;
+  const currentCodeStats = useMemo(
+    () => snapshot?.codeStats ?? projects.find(p => p.id === currentProjectId)?.codeStats,
+    [snapshot?.codeStats, projects, currentProjectId],
+  );
+  const allProjectTotals = useMemo(
+    () => projects.reduce(
+      (acc, p) => {
+        acc.completed += p.completedCards;
+        acc.totalCards += p.totalCards;
+        acc.leanFiles += p.codeStats?.leanFiles ?? 0;
+        acc.leanTotalLines += p.codeStats?.leanTotalLines ?? 0;
+        acc.leanCodeLines += p.codeStats?.leanCodeLines ?? 0;
+        acc.theorems += p.codeStats?.theorems ?? 0;
+        acc.declarations += p.codeStats?.declarations ?? 0;
+        acc.noteFiles += p.codeStats?.noteFiles ?? 0;
+        acc.noteLines += p.codeStats?.noteLines ?? 0;
+        return acc;
+      },
+      { completed: 0, totalCards: 0, leanFiles: 0, leanTotalLines: 0, leanCodeLines: 0, theorems: 0, declarations: 0, noteFiles: 0, noteLines: 0 },
+    ),
+    [projects],
+  );
+  const segTotal = currentCodeStats
+    ? Math.max(1, currentCodeStats.implLines + currentCodeStats.specLines + currentCodeStats.targetLines)
+    : 1;
+
   return (
     <>
       <div className="project-heading">
@@ -224,6 +256,15 @@ export function ProjectPage({
         </div>
         {projects.length > 0 && (
           <div className="project-switcher">
+            <button
+              type="button"
+              className={`vl-btn project-stats-toggle ${showAllStats ? "primary" : ""}`}
+              onClick={() => setShowAllStats(v => !v)}
+              title="展开或收起全部项目的代码规模与定理统计对比"
+            >
+              <BarChart3 size={14} />
+              <span>多项目统计 ({projects.length})</span>
+            </button>
             <span className="project-switcher-label">当前项目</span>
             <VlSelect
               ariaLabel="切换项目"
@@ -234,6 +275,94 @@ export function ProjectPage({
           </div>
         )}
       </div>
+      {showAllStats && projects.length > 0 && (
+        <section className="project-stats-overview" aria-label="多项目代码与形式化统计总览">
+          <div className="project-stats-overview-head">
+            <div>
+              <span className="project-eyebrow">PLATFORM METRICS · MULTI-PROJECT</span>
+              <h3>全部项目形式化代码规模对比</h3>
+            </div>
+            <button type="button" className="icon-button" aria-label="关闭多项目统计" onClick={() => setShowAllStats(false)}>
+              <X size={15} />
+            </button>
+          </div>
+          <div className="vl-platform-stats-strip">
+            <div className="vl-platform-stat">
+              <span>项目总数</span>
+              <strong>{projects.length}</strong>
+              <small>完成卡片 {allProjectTotals.completed} / {allProjectTotals.totalCards}</small>
+            </div>
+            <div className="vl-platform-stat">
+              <span>累计 Lean 代码</span>
+              <strong>{allProjectTotals.leanTotalLines.toLocaleString()} 行</strong>
+              <small>净代码 {allProjectTotals.leanCodeLines.toLocaleString()} 行 · {allProjectTotals.leanFiles} 模块</small>
+            </div>
+            <div className="vl-platform-stat">
+              <span>累计形式化声明</span>
+              <strong>{allProjectTotals.declarations.toLocaleString()}</strong>
+              <small>定理/引理 {allProjectTotals.theorems.toLocaleString()} 个</small>
+            </div>
+            <div className="vl-platform-stat">
+              <span>累计数学笔记</span>
+              <strong>{allProjectTotals.noteFiles} 篇</strong>
+              <small>{allProjectTotals.noteLines.toLocaleString()} 行 TeX</small>
+            </div>
+          </div>
+          <div className="vl-user-table-wrap">
+            <table className="vl-user-table project-stats-table">
+              <thead>
+                <tr>
+                  <th>项目</th>
+                  <th>状态</th>
+                  <th>卡片进度</th>
+                  <th>Lean 总行数 / 净代码</th>
+                  <th>实现 / 规格 / 契约</th>
+                  <th>定理 / 声明</th>
+                  <th>TeX 笔记</th>
+                </tr>
+              </thead>
+              <tbody>
+                {projects.map(p => {
+                  const cs = p.codeStats;
+                  const pct = p.totalCards > 0 ? Math.round((p.completedCards / p.totalCards) * 100) : 0;
+                  const isCur = p.id === currentProjectId;
+                  return (
+                    <tr
+                      key={p.id}
+                      className={isCur ? "is-current-project" : ""}
+                      onClick={() => {
+                        onSelectProject(p.id);
+                        setShowAllStats(false);
+                      }}
+                    >
+                      <td>
+                        <strong>{p.title}</strong>
+                        <code style={{ marginLeft: 8 }}>{p.slug}</code>
+                      </td>
+                      <td><span className="vl-badge">{p.status}</span></td>
+                      <td>{p.completedCards}/{p.totalCards} ({pct}%)</td>
+                      <td>
+                        <strong>{(cs?.leanTotalLines ?? 0).toLocaleString()}</strong>
+                        <span className="muted"> / {(cs?.leanCodeLines ?? 0).toLocaleString()} 行</span>
+                      </td>
+                      <td className="muted">
+                        {(cs?.implLines ?? 0).toLocaleString()} / {(cs?.specLines ?? 0).toLocaleString()} / {(cs?.targetLines ?? 0).toLocaleString()}
+                      </td>
+                      <td>
+                        <strong>{(cs?.theorems ?? 0).toLocaleString()}</strong>
+                        <span className="muted"> / {(cs?.declarations ?? 0).toLocaleString()}</span>
+                      </td>
+                      <td className="muted">
+                        {cs?.noteFiles ?? 0} 篇 ({(cs?.noteLines ?? 0).toLocaleString()} 行)
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       {snapshot?.warnings?.length ? (
         <div className="claim-notice" role="status">
           <AlertTriangle size={16} />
@@ -246,7 +375,14 @@ export function ProjectPage({
             <span className="project-eyebrow">当前项目 · {snapshot?.project.slug || "未选择"}</span>
             <h2>{snapshot?.project.goal || "请在管理控制台创建一个形式化项目"}</h2>
           </div>
-          {snapshot?.project.id && <button className="project-document" data-inspector-trigger="true" onClick={() => onOpenDoc({ path: "OVERVIEW.md" })}>全项目计划<ArrowUpRight size={14} /></button>}
+          <div className="project-panel-head-actions">
+            {canManageProject && currentProjectId && onManageProject && (
+              <button type="button" className="project-document project-manage-btn" onClick={() => onManageProject(currentProjectId)}>
+                <Settings size={13} /> 管理此项目
+              </button>
+            )}
+            {snapshot?.project.id && <button className="project-document" data-inspector-trigger="true" onClick={() => onOpenDoc({ path: "OVERVIEW.md" })}>全项目计划<ArrowUpRight size={14} /></button>}
+          </div>
         </div>
         <div className="project-summary">
           <span><strong>{scope.pending.length}</strong> 未完成卡片</span>
@@ -256,6 +392,50 @@ export function ProjectPage({
           <span><strong>{scope.integrated.length}</strong> 已集成</span>
           {scope.attention.length > 0 && <span><strong>{scope.attention.length}</strong> 需人工/审批</span>}
         </div>
+        {currentCodeStats && (
+          <div className="project-code-stats" aria-label="项目代码与形式化规模统计">
+            <div className="pcs-card">
+              <div className="pcs-label"><Code2 size={13} /> Lean 代码行数</div>
+              <div className="pcs-value">{currentCodeStats.leanTotalLines.toLocaleString()}<span>行</span></div>
+              <div className="pcs-sub">
+                净代码 {currentCodeStats.leanCodeLines.toLocaleString()} 行 · {currentCodeStats.leanFiles} 个模块
+              </div>
+            </div>
+            <div className="pcs-card">
+              <div className="pcs-label"><GitBranch size={13} /> 形式化声明</div>
+              <div className="pcs-value">{currentCodeStats.declarations.toLocaleString()}<span>个</span></div>
+              <div className="pcs-sub">
+                定理/引理 {currentCodeStats.theorems.toLocaleString()} · 定义/结构 {currentCodeStats.definitions.toLocaleString()}
+              </div>
+            </div>
+            <div className="pcs-card pcs-card-wide">
+              <div className="pcs-label">代码分层构成</div>
+              <div className="pcs-bar" role="img" aria-label={`实现 ${currentCodeStats.implLines} 行，规格 ${currentCodeStats.specLines} 行，契约 ${currentCodeStats.targetLines} 行`}>
+                {currentCodeStats.implLines > 0 && (
+                  <span className="pcs-seg-impl" style={{ width: `${(currentCodeStats.implLines / segTotal) * 100}%` }} />
+                )}
+                {currentCodeStats.specLines > 0 && (
+                  <span className="pcs-seg-spec" style={{ width: `${(currentCodeStats.specLines / segTotal) * 100}%` }} />
+                )}
+                {currentCodeStats.targetLines > 0 && (
+                  <span className="pcs-seg-target" style={{ width: `${(currentCodeStats.targetLines / segTotal) * 100}%` }} />
+                )}
+              </div>
+              <div className="pcs-legend">
+                <span><i className="pcs-dot-impl" /> 实现 {currentCodeStats.implLines.toLocaleString()}</span>
+                <span><i className="pcs-dot-spec" /> 规格 {currentCodeStats.specLines.toLocaleString()}</span>
+                <span><i className="pcs-dot-target" /> 契约 {currentCodeStats.targetLines.toLocaleString()}</span>
+              </div>
+            </div>
+            <div className="pcs-card">
+              <div className="pcs-label"><BookOpen size={13} /> 数学笔记与文献</div>
+              <div className="pcs-value">{currentCodeStats.noteFiles}<span>篇 TeX</span></div>
+              <div className="pcs-sub">
+                {currentCodeStats.noteLines.toLocaleString()} 行笔记 · {currentCodeStats.docFiles} 份文档 ({formatBytes(currentCodeStats.docBytes)})
+              </div>
+            </div>
+          </div>
+        )}
         <div className="project-ready">
           <div className="project-row-label">可领取卡片</div>
           <div>

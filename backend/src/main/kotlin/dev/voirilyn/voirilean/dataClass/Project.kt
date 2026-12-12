@@ -37,6 +37,23 @@ data class ProjectRecord(
 }
 
 @Serializable
+data class ProjectCodeStats(
+    val leanFiles: Int = 0,
+    val leanTotalLines: Int = 0,
+    val leanCodeLines: Int = 0,
+    val specLines: Int = 0,
+    val implLines: Int = 0,
+    val targetLines: Int = 0,
+    val declarations: Int = 0,
+    val theorems: Int = 0,
+    val definitions: Int = 0,
+    val noteFiles: Int = 0,
+    val noteLines: Int = 0,
+    val docFiles: Int = 0,
+    val docBytes: Long = 0L,
+)
+
+@Serializable
 data class ProjectSummary(
     val id: ProjectId,
     val slug: String,
@@ -50,6 +67,43 @@ data class ProjectSummary(
     val totalCards: Int = 0,
     val activeSessions: Int = 0,
     val readyWorkers: Int = 0,
+    val codeStats: ProjectCodeStats = ProjectCodeStats(),
+)
+
+@Serializable
+data class ProjectAdminMemberView(
+    val userId: UserId,
+    val username: String,
+    val displayName: String,
+    val grantedByUsername: String? = null,
+    val createdAt: String,
+)
+
+@Serializable
+data class ProjectGlobalAdminBrief(
+    val userId: UserId,
+    val username: String,
+    val displayName: String,
+)
+
+@Serializable
+data class ProjectAdminListResponse(
+    val projectId: ProjectId,
+    val admins: List<ProjectAdminMemberView>,
+    val globalAdmins: List<ProjectGlobalAdminBrief>,
+)
+
+@Serializable
+data class ProjectAdminCandidateView(
+    val userId: UserId,
+    val username: String,
+    val displayName: String,
+)
+
+@Serializable
+data class AddProjectAdminRequest(
+    val userId: UserId? = null,
+    val username: String? = null,
 )
 
 @Serializable

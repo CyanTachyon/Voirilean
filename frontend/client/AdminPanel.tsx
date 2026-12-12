@@ -1,29 +1,37 @@
-import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, FileText, FolderKanban, Layers, Plus, Settings, Shield, Users as UsersIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, FileText, FolderKanban, Layers, Plus, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
+import { hasAnyAdminAccess, isProjectAdmin } from "./domain";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import type { ProjectCardItem, ProjectSummary, UserProfile } from "./schema";
 import { CardsTab } from "./admin/CardsTab";
 import { CreateCardModal } from "./admin/CreateCardModal";
 import { CreateProjectModal } from "./admin/CreateProjectModal";
 import { OverviewTab } from "./admin/OverviewTab";
+import { ProjectAdminsTab } from "./admin/ProjectAdminsTab";
 import { ProjectListView } from "./admin/ProjectListView";
 import { ProjectSettingsTab } from "./admin/ProjectSettingsTab";
 import { UsersTab } from "./admin/UsersTab";
 
 type AdminSection = "projects" | "users";
-type ProjectConfigTab = "docs" | "cards" | "overview" | "settings";
+type ProjectConfigTab = "docs" | "cards" | "overview" | "admins" | "settings";
 
 export function AdminPanel({
   user,
   projects,
+  initialProjectId,
+  onConsumeInitialProject,
   onProjectCreated,
   onRefreshSnapshot,
+  onRefreshUser,
 }: {
   user: UserProfile | null;
   projects: ProjectSummary[];
+  initialProjectId?: string | null;
+  onConsumeInitialProject?: () => void;
   onProjectCreated: (project: ProjectSummary) => void;
   onRefreshSnapshot: () => void;
+  onRefreshUser?: () => void;
 }) {
   const [section, setSection] = useState<AdminSection>("projects");
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -42,7 +50,34 @@ export function AdminPanel({
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
-  const activeProject = editingProjectId ? projects.find(p => p.id === editingProjectId) || null : null;
+  const isGlobalAdmin = user?.permission === "ADMIN";
+  const managedProjects = useMemo(
+    () => (isGlobalAdmin ? projects : projects.filter(p => isProjectAdmin(user, p.id))),
+    [isGlobalAdmin, projects, user],
+  );
+  const activeProject = editingProjectId ? managedProjects.find(p => p.id === editingProjectId) || null : null;
+
+  useEffect(() => {
+    if (!isGlobalAdmin && section === "users") {
+      setSection("projects");
+    }
+  }, [isGlobalAdmin, section]);
+
+  useEffect(() => {
+    if (editingProjectId && !managedProjects.some(p => p.id === editingProjectId)) {
+      setEditingProjectId(null);
+    }
+  }, [editingProjectId, managedProjects]);
+
+  useEffect(() => {
+    if (!initialProjectId) return;
+    if (managedProjects.some(p => p.id === initialProjectId)) {
+      setSection("projects");
+      setEditingProjectId(initialProjectId);
+      setProjectTab("docs");
+      onConsumeInitialProject?.();
+    }
+  }, [initialProjectId, managedProjects, onConsumeInitialProject]);
 
   const loadProjectCards = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
@@ -91,11 +126,11 @@ export function AdminPanel({
     return () => ac.abort();
   }, [editingProjectId, projectTab, overviewLoadedFor, loadProjectOverview]);
 
-  if (!user || user.permission !== "ADMIN") {
+  if (!user || !hasAnyAdminAccess(user)) {
     return (
       <section className="vl-panel">
-        <h2>系统管理</h2>
-        <p className="muted">仅管理员可以创建项目、管理项目文件、审批 TERMINAL 卡片与配置用户能力。</p>
+        <h2>系统与项目管理</h2>
+        <p className="muted">仅全局管理员或对应项目的项目管理员可以管理项目文件、任务卡、配置与项目成员。</p>
       </section>
     );
   }
@@ -121,10 +156,14 @@ export function AdminPanel({
     <section className="vl-panel" aria-label="管理员控制台">
       <div className="vl-panel-head">
         <div>
-          <div className="eyebrow">ADMINISTRATION · MULTI-PROJECT</div>
+          <div className="eyebrow">{isGlobalAdmin ? "ADMINISTRATION · MULTI-PROJECT" : "PROJECT ADMINISTRATION"}</div>
           <h1>
             <Shield size={20} />
-            <span>{activeProject && section === "projects" ? `项目配置 · ${activeProject.title}` : "系统与项目管理"}</span>
+            <span>
+              {activeProject && section === "projects"
+                ? `项目配置 · ${activeProject.title}`
+                : isGlobalAdmin ? "系统与项目管理" : "项目管理"}
+            </span>
           </h1>
         </div>
         <div className="vl-panel-actions">
@@ -134,17 +173,19 @@ export function AdminPanel({
               className={section === "projects" ? "active" : ""}
               onClick={() => setSection("projects")}
             >
-              <FolderKanban size={14} /> 项目管理 ({projects.length})
+              <FolderKanban size={14} /> {isGlobalAdmin ? "项目管理" : "我管理的项目"} ({managedProjects.length})
             </button>
-            <button
-              type="button"
-              className={section === "users" ? "active" : ""}
-              onClick={() => setSection("users")}
-            >
-              <UsersIcon size={14} /> 用户与权限{usersCount != null ? ` (${usersCount})` : ""}
-            </button>
+            {isGlobalAdmin && (
+              <button
+                type="button"
+                className={section === "users" ? "active" : ""}
+                onClick={() => setSection("users")}
+              >
+                <UsersIcon size={14} /> 用户与权限{usersCount != null ? ` (${usersCount})` : ""}
+              </button>
+            )}
           </div>
-          {section === "projects" && !activeProject && (
+          {isGlobalAdmin && section === "projects" && !activeProject && (
             <button type="button" className="vl-btn primary" onClick={() => setCreateProjectOpen(true)}>
               <Plus size={15} /> 新建项目
             </button>
@@ -156,7 +197,7 @@ export function AdminPanel({
       {message && <p className="vl-success" role="status">{message}</p>}
 
       {section === "projects" && !activeProject && (
-        <ProjectListView projects={projects} onOpenProject={openProjectConfig} />
+        <ProjectListView projects={managedProjects} canCreateProject={isGlobalAdmin} onOpenProject={openProjectConfig} />
       )}
 
       {section === "projects" && activeProject && (
@@ -189,6 +230,9 @@ export function AdminPanel({
             </button>
             <button type="button" className={projectTab === "overview" ? "active" : ""} onClick={() => setProjectTab("overview")}>
               <FileText size={14} /> 项目总纲 (OVERVIEW.md)
+            </button>
+            <button type="button" className={projectTab === "admins" ? "active" : ""} onClick={() => setProjectTab("admins")}>
+              <UserCheck size={14} /> 项目管理员
             </button>
             <button type="button" className={projectTab === "settings" ? "active" : ""} onClick={() => setProjectTab("settings")}>
               <Settings size={14} /> 基本信息与自治策略
@@ -236,6 +280,18 @@ export function AdminPanel({
             />
           )}
 
+          {projectTab === "admins" && (
+            <ProjectAdminsTab
+              project={activeProject}
+              currentUser={user}
+              onChanged={msg => {
+                setMessage(msg);
+                onRefreshUser?.();
+              }}
+              onError={setError}
+            />
+          )}
+
           {projectTab === "settings" && (
             <ProjectSettingsTab
               project={activeProject}
@@ -249,7 +305,7 @@ export function AdminPanel({
         </div>
       )}
 
-      {section === "users" && (
+      {isGlobalAdmin && section === "users" && (
         <UsersTab onTotalChange={setUsersCount} onError={setError} />
       )}
 

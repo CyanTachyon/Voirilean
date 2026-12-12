@@ -181,4 +181,34 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
     suspend fun listUsers(begin: Long, count: Int): Slice<UserRecord> = query {
         selectAll().orderBy(table.id to SortOrder.ASC).asSlice(begin, count).map(::deserialize)
     }
+
+    suspend fun listActiveGlobalAdmins(): List<UserRecord> = query {
+        selectAll()
+            .where { (table.permission eq Permission.ADMIN) and (table.disabled eq false) }
+            .orderBy(table.id to SortOrder.ASC)
+            .map(::deserialize)
+    }
+
+    suspend fun searchProjectAdminCandidates(
+        rawQuery: String,
+        excludeUserIds: Set<UserId>,
+        limit: Int = 20,
+    ): List<UserRecord> = query {
+        val needle = rawQuery.trim().lowercase()
+        val pattern = if (needle.isNotEmpty()) "%${needle.replace("%", "\\%").replace("_", "\\_")}%" else null
+        selectAll()
+            .where {
+                var cond: Op<Boolean> = (table.disabled eq false) and (table.permission neq Permission.ADMIN)
+                if (excludeUserIds.isNotEmpty()) {
+                    cond = cond and (table.id notInList excludeUserIds)
+                }
+                if (pattern != null) {
+                    cond = cond and ((table.username.lowerCase() like pattern) or (table.displayName.lowerCase() like pattern))
+                }
+                cond
+            }
+            .orderBy(table.username to SortOrder.ASC)
+            .limit(limit.coerceIn(1, 50))
+            .map(::deserialize)
+    }
 }

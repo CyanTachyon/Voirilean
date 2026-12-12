@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.dashboard.LeaderboardService
 import dev.voirilyn.voirilean.dashboard.LeanSourceIndexer
 import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
+import dev.voirilyn.voirilean.dashboard.ProjectCodeStatsService
 import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dispatch.CentralLocalExecutor
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
@@ -48,16 +49,17 @@ fun Application.installCentralKoin() = install(Koin) {
         single { WorkerRegistry() }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
-        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { ProjectCodeStatsService(get(), get()) }
+        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { ProjectDocsService(get(), get(), get(), get()) }
         single { OperationsQueryService(get(), get(), get(), get(), get(), get()) }
         single { QueueMetricsService(get(), get(), get()) }
         single { LeaderboardService(get(), get(), get()) }
-        single { ProjectService(get(), get(), get(), get(), get(), get(), get()) }
-        single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { ProjectService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }

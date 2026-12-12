@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
@@ -13,6 +14,7 @@ import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getPage
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.route.utils.requireAdmin
+import dev.voirilyn.voirilean.route.utils.requireProjectAdmin
 import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
@@ -23,6 +25,7 @@ import io.ktor.server.routing.*
 
 fun Route.adminRoutes() = authenticate("auth-jwt") {
     val projects = getKoin().get<Projects>()
+    val projectAdmins = getKoin().get<ProjectAdmins>()
     val users = getKoin().get<Users>()
     val projectService = getKoin().get<ProjectService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
@@ -31,48 +34,52 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val jobDispatcher = getKoin().get<JobDispatcher>()
 
     route("api/admin") {
-        install(createRouteScopedPlugin("RequireAdmin") {
-            on(AuthenticationChecked) { call ->
-                call.requireAdmin()
-            }
-        })
-
+        // Global-only: creating a brand new project requires global ADMIN.
         post("/projects") {
+            call.requireAdmin()
             val req = call.receive<CreateProjectRequest>()
             finishCall(HttpStatus.Created, projectService.createProject(req))
         }
 
+        // Project-scoped: allowed for global ADMIN or Project Admin of {id}.
         route("/projects/{id}") {
-            fun RoutingContext.projectIdParam(): ProjectId =
-                call.parameters["id"]?.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest)
+            suspend fun RoutingContext.requireManagedProjectId(): ProjectId {
+                val pid = call.parameters["id"]?.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest)
+                call.requireProjectAdmin(pid, projectAdmins)
+                return pid
+            }
 
             patch("/config") {
+                val pid = requireManagedProjectId()
                 val req = call.receive<UpdateProjectConfigRequest>()
-                finishCall(HttpStatus.OK, projectService.updateProjectConfig(projectIdParam(), req))
+                finishCall(HttpStatus.OK, projectService.updateProjectConfig(pid, req))
             }
 
             put("/overview") {
+                val pid = requireManagedProjectId()
                 val req = call.receive<UpdateProjectOverviewRequest>()
-                val rev = projectService.updateProjectOverview(projectIdParam(), req.content)
+                val rev = projectService.updateProjectOverview(pid, req.content)
                 finishCall(HttpStatus.OK, RevisionCommitResponse(revisionSeq = rev.seq))
             }
 
             get("/files") {
-                val pid = projectIdParam()
+                val pid = requireManagedProjectId()
                 projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(pid))
             }
 
             post("/docs") {
+                val pid = requireManagedProjectId()
                 val req = call.receive<ProjectDocUploadRequest>()
-                val (docPath, rev) = projectDocsService.uploadTextDoc(projectIdParam(), req.path, req.content)
+                val (docPath, rev) = projectDocsService.uploadTextDoc(pid, req.path, req.content)
                 finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
             }
 
             post("/docs/upload") {
+                val pid = requireManagedProjectId()
                 val multipart = call.receiveMultipart(formFieldLimit = fileConfig.maxDocUploadBytes)
                 val (paths, rev) = projectDocsService.uploadMultipartDocs(
-                    projectId = projectIdParam(),
+                    projectId = pid,
                     defaultDir = call.request.queryParameters["dir"],
                     multipart = multipart,
                 )
@@ -83,22 +90,49 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             }
 
             post("/docs/rename") {
+                val pid = requireManagedProjectId()
                 val req = call.receive<ProjectDocRenameRequest>()
-                val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(projectIdParam(), req.fromPath, req.toPath)
+                val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(pid, req.fromPath, req.toPath)
                 finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
             }
 
             delete("/docs") {
+                val pid = requireManagedProjectId()
                 val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
                 val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
-                val (deletedCount, rev) = projectDocsService.deleteDocs(projectIdParam(), rawPath, recursive)
+                val (deletedCount, rev) = projectDocsService.deleteDocs(pid, rawPath, recursive)
                 finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
+            }
+
+            get("/admins") {
+                val pid = requireManagedProjectId()
+                finishCall(HttpStatus.OK, projectService.listProjectAdmins(pid))
+            }
+
+            get("/admin-candidates") {
+                val pid = requireManagedProjectId()
+                val q = call.request.queryParameters["q"] ?: ""
+                finishCall(HttpStatus.OK, projectService.searchProjectAdminCandidates(pid, q))
+            }
+
+            post("/admins") {
+                val pid = requireManagedProjectId()
+                val req = call.receive<AddProjectAdminRequest>()
+                finishCall(HttpStatus.OK, projectService.addProjectAdmin(call.loginUser, pid, req))
+            }
+
+            delete("/admins/{userId}") {
+                val pid = requireManagedProjectId()
+                val targetUserId = call.parameters["userId"]?.toUserIdOrNull() ?: finishCall(HttpStatus.BadRequest)
+                finishCall(HttpStatus.OK, projectService.removeProjectAdmin(pid, targetUserId))
             }
         }
 
+        // Project-scoped card actions (authorize against target card's project).
         post("/cards") {
             val req = call.receive<AdminCreateCardRequest>()
-            finishCall(HttpStatus.Created, cardService.createCardDetailForAdmin(call.loginUser, req))
+            val actor = call.requireProjectAdmin(req.projectId, projectAdmins)
+            finishCall(HttpStatus.Created, cardService.createCardDetailForAdmin(actor, req))
         }
 
         post("/cards/{id}/rollback") {
@@ -116,13 +150,17 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             finishCall(HttpStatus.OK, cardService.adminMarkCardStatus(call.loginUser, rawId, projectId, req))
         }
 
+        // Global-only: user accounts & global permissions require global ADMIN.
         get("/users") {
+            call.requireAdmin()
             val (begin, count) = call.getPage(defaultCount = 20, maxCount = 100)
-            finishCall(HttpStatus.OK, users.listUsers(begin, count).map(UserRecord::toAdminView))
+            val slice = users.listUsers(begin, count)
+            val adminMap = projectAdmins.listProjectIdsByUsers(slice.list.map { it.id })
+            finishCall(HttpStatus.OK, slice.map { it.toAdminView(adminMap[it.id].orEmpty()) })
         }
 
         patch("/users/{id}") {
-            val admin = call.loginUser
+            val admin = call.requireAdmin()
             val targetId = call.parameters["id"]?.toUserIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val req = call.receive<AdminUpdateUserRequest>()
             if (admin.id == targetId && req.disabled == true) {
@@ -148,9 +186,10 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             if (updated.disabled) {
                 jobDispatcher.disconnectOwnerWorkers(targetId, "User disabled by admin")
             }
-            finishCall(HttpStatus.OK, updated.toAdminView())
+            finishCall(HttpStatus.OK, updated.toAdminView(projectAdmins.listProjectIdsByUser(updated.id)))
         }
 
+        // Project-scoped: allowed for global ADMIN or Project Admin of the session's project.
         post("/sessions/{id}/force_close") {
             val sid = call.parameters["id"]?.toSessionIdOrNull() ?: finishCall(HttpStatus.BadRequest)
             val req = runCatching { call.receive<ReasonRequest>() }.getOrNull()

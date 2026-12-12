@@ -11,6 +11,7 @@ export interface UserDto {
   canSplitCard: boolean;
   canApproveTerminal: boolean;
   workUuid: string;
+  adminProjectIds?: string[];
 }
 
 export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
@@ -57,12 +58,55 @@ export interface SnapshotProject {
   headRevisionSeq: number;
 }
 
+export interface ProjectCodeStats {
+  leanFiles: number;
+  leanTotalLines: number;
+  leanCodeLines: number;
+  specLines: number;
+  implLines: number;
+  targetLines: number;
+  declarations: number;
+  theorems: number;
+  definitions: number;
+  noteFiles: number;
+  noteLines: number;
+  docFiles: number;
+  docBytes: number;
+}
+
 export interface ProjectSummary extends SnapshotProject {
   config: ProjectPolicyConfig;
   completedCards: number;
   totalCards: number;
   activeSessions: number;
   readyWorkers: number;
+  codeStats?: ProjectCodeStats;
+}
+
+export interface ProjectAdminMemberView {
+  userId: number;
+  username: string;
+  displayName: string;
+  grantedByUsername?: string | null;
+  createdAt: string;
+}
+
+export interface ProjectGlobalAdminBrief {
+  userId: number;
+  username: string;
+  displayName: string;
+}
+
+export interface ProjectAdminListResponse {
+  projectId: string;
+  admins: ProjectAdminMemberView[];
+  globalAdmins: ProjectGlobalAdminBrief[];
+}
+
+export interface ProjectAdminCandidateView {
+  userId: number;
+  username: string;
+  displayName: string;
 }
 
 export interface ProjectListResponse { projects: ProjectSummary[]; }
@@ -276,6 +320,7 @@ export interface Snapshot {
   modules: LeanModule[];
   sessions: SessionSummary[];
   warnings: string[];
+  codeStats?: ProjectCodeStats;
 }
 
 export interface ProjectDocument {
