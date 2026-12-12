@@ -16,6 +16,8 @@ class SystemSampler {
 
     companion object {
         private val MEMINFO_LINE = Regex("""^([A-Za-z0-9_()]+):\s+(\d+)\s*(kB|B)?""")
+        private val VM_STAT_PAGE_SIZE = Regex("""page size of (\d+) bytes""")
+        private val VM_STAT_FIELD = Regex("""^([^:]+):\s+(\d+)\.?$""")
         private val LINUX_IGNORED_IFACE_PREFIXES = listOf("veth", "docker", "br-", "virbr", "cni", "flannel", "cali")
         private val MAC_IGNORED_IFACE_PREFIXES = listOf("lo", "gif", "stf", "utun", "awdl", "llw", "bridge", "anpi", "ap")
 
@@ -151,6 +153,39 @@ class SystemSampler {
                 ?: parseStatField(statText, "inactive_file")
             return (usage - inactiveFile).coerceIn(0L, limitBytes.coerceAtLeast(0L))
         }
+
+        /**
+         * Parses macOS `vm_stat` output and returns used memory bytes aligned with `btop`
+         * (`(Pages active + Pages wired down) * pageSize`), clamped to `[0, totalBytes]`.
+         */
+        @JvmStatic
+        fun parseMacVmStatUsedBytes(content: String, totalBytes: Long): Long? {
+            if (content.isBlank() || totalBytes <= 0L) return null
+            var pageSize = 4096L
+            var activePages: Long? = null
+            var wiredPages: Long? = null
+            for (rawLine in content.lineSequence()) {
+                val line = rawLine.trim()
+                if (line.isEmpty()) continue
+                val headerMatch = VM_STAT_PAGE_SIZE.find(line)
+                if (headerMatch != null) {
+                    val ps = headerMatch.groupValues[1].toLongOrNull()
+                    if (ps != null && ps > 0L) pageSize = ps
+                    continue
+                }
+                val fieldMatch = VM_STAT_FIELD.matchEntire(line) ?: continue
+                val key = fieldMatch.groupValues[1].trim()
+                val count = fieldMatch.groupValues[2].toLongOrNull() ?: continue
+                when (key) {
+                    "Pages active" -> activePages = count
+                    "Pages wired down" -> wiredPages = count
+                }
+            }
+            val active = activePages ?: return null
+            val wired = wiredPages ?: return null
+            if (active < 0L || wired < 0L) return null
+            return ((active + wired) * pageSize).coerceIn(0L, totalBytes)
+        }
     }
 
     data class HardwareInfo(
@@ -267,6 +302,15 @@ class SystemSampler {
                     return osTotal to cgroupUsed
                 }
                 return hostTotal to (hostTotal - hostAvailable).coerceIn(0L, hostTotal)
+            }
+        }
+        if (isMac && osTotal > 0L) {
+            val macUsed = runCatching {
+                val res = ProcessRunner.runQuick(listOf("vm_stat"), timeoutSeconds = 2, tailLimitChars = 16384)
+                if (!res.timedOut && res.exitCode == 0) parseMacVmStatUsedBytes(res.outputTail, osTotal) else null
+            }.getOrNull()
+            if (macUsed != null) {
+                return osTotal to macUsed
             }
         }
         val memFree = readFreePhysicalMemory(osTotal)

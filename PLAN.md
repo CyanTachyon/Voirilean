@@ -402,7 +402,7 @@ backend/
     │       │   ├── BuildSeedCache.kt           # 基于 manifest 哈希直算 compatibilityKey 与 SeedPool 引用计数防删除竞态的暖种子缓存
     │       │   ├── LeanExecutor.kt             # 注入选中版本 bin PATH 与只读 packages 软链、执行 Lean/Lake 编译、解析公理审计输出
     │       │   ├── CgroupGuard.kt              # Linux systemd-run --user + cgroup v2 / bubblewrap 隔离与 OOM 检测
-    │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘/网络指标（Linux 读 `/proc/meminfo` `MemAvailable` 并兼容容器 cgroup v2/v1 扣减 `inactive_file`、读 `/proc/net/dev` 计算入站/出站字节速率与增量；macOS 通过 `netstat -ibn` 采集网络；其余回退 `OperatingSystemMXBean`）供心跳上报与硬件槽位推算
+    │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘/网络指标（Linux 读 `/proc/meminfo` `MemAvailable` 并兼容容器 cgroup v2/v1 扣减 `inactive_file`、读 `/proc/net/dev` 计算入站/出站字节速率与增量；macOS 通过 `vm_stat` 按 `btop` 口径计算 `(Pages active + Pages wired down) * pageSize` 内存占用并通过 `netstat -ibn` 采集网络；其余回退 `OperatingSystemMXBean`）供心跳上报与硬件槽位推算
     │       │
     │       ├── workspace/
     │       │   ├── WorkspaceZipBuilder.kt      # 打包 agent-workspace 模板并动态替换 .voirilean/credentials.json
@@ -1245,7 +1245,7 @@ stateDiagram-v2
 ##### B. 定时心跳与遥测上报
 
 **`worker.heartbeat`（Worker -> Central，默认每 15 秒）**：
-采集真实 CPU、内存（Linux 基于 `/proc/meminfo` `MemAvailable` / 容器 cgroup 工作集，不把可回收页缓存算作已用）、磁盘与网络流量（Linux 读 `/proc/net/dev`、macOS 读 `netstat -ibn`，剔除回环与虚拟桥接网卡后计算入站/出站字节速率与本周期增量，暂不支持平台回传 `null`）；中央收到心跳后仅更新内存遥测与活跃时间，**仅当 `readyEnvs`/`preparingEnvs`/`failedEnvs`/`envVersions` 与内存快照发生实质变化时才写 PostgreSQL**，消除周期性 DB 写风暴：
+采集真实 CPU、内存（Linux 基于 `/proc/meminfo` `MemAvailable` / 容器 cgroup 工作集，不把可回收页缓存算作已用；macOS 基于 `vm_stat` 对齐 `btop` 的 `(Pages active + Pages wired down) * pageSize` 口径）、磁盘与网络流量（Linux 读 `/proc/net/dev`、macOS 读 `netstat -ibn`，剔除回环与虚拟桥接网卡后计算入站/出站字节速率与本周期增量，暂不支持平台回传 `null`）；中央收到心跳后仅更新内存遥测与活跃时间，**仅当 `readyEnvs`/`preparingEnvs`/`failedEnvs`/`envVersions` 与内存快照发生实质变化时才写 PostgreSQL**，消除周期性 DB 写风暴：
 ```json
 {
   "type": "worker.heartbeat",
