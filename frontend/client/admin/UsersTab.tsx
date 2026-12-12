@@ -128,6 +128,38 @@ export function UsersTab({
           </tbody>
         </table>
       </div>
+      <div className="vl-mobile-card-list">
+        {(slice?.list || []).map(u => {
+          const rowBusy = busyUserIds.has(u.id);
+          return (
+            <article key={u.id} className="vl-mobile-item-card">
+              <div className="vl-mobile-item-head">
+                <div className="vl-mobile-user-ident">
+                  <strong>{u.username}</strong>
+                  <small className="muted">{u.displayName} · {u.disabled ? "已禁用" : "正常"}</small>
+                </div>
+                <span className="vl-badge">{u.permission}</span>
+              </div>
+              <div className="vl-mobile-user-toggles">
+                <VlCheckbox checked={u.canCreateCard} disabled={rowBusy} onChange={v => void patchUser(u, { canCreateCard: v })} label="允许建卡 (canCreateCard)" />
+                <VlCheckbox checked={u.canSplitCard} disabled={rowBusy} onChange={v => void patchUser(u, { canSplitCard: v })} label="允许拆卡 (canSplitCard)" />
+                <VlCheckbox checked={u.canApproveTerminal} disabled={rowBusy} onChange={v => void patchUser(u, { canApproveTerminal: v })} label="允许审批 TERMINAL" />
+              </div>
+              <div className="vl-mobile-item-actions">
+                <button type="button" className="vl-btn" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
+                  {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
+                </button>
+                <button type="button" className={u.disabled ? "vl-btn primary" : "vl-btn danger"} disabled={rowBusy} onClick={() => void patchUser(u, { disabled: !u.disabled })}>
+                  {u.disabled ? "启用账号" : "禁用账号"}
+                </button>
+              </div>
+            </article>
+          );
+        })}
+        {(!slice || slice.list.length === 0) && (
+          <p className="muted">{loading ? "正在加载用户列表…" : "暂无用户。"}</p>
+        )}
+      </div>
       {total > PAGE_SIZE && (
         <PaginationBar
           page={currentPage}

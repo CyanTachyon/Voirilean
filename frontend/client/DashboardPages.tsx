@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { XCircle } from "lucide-react";
 import { apiFetch } from "./api";
 import type { ActiveClaimRow, MonitorNode, MonitorPoint, MonitorSnapshot, OpsJobRow, UserProfile } from "./schema";
@@ -94,6 +94,12 @@ function Trend({ points, field, view, mini = false }: { points: MonitorPoint[]; 
   const chosen = item && cursor != null && Math.abs(item.t - cursor) <= view.bucket * 1.6 ? item : undefined;
   const timeLabel = (t: number) => new Date(t * 1000).toLocaleString("zh-CN", { ...(ranges[view.range][1] >= 86400 ? { day: "2-digit" as const } : {}), hour: "2-digit", minute: "2-digit", hour12: false });
   const ticks = [0, 0.5, 1];
+  const updateCursorFromPointer = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const m = e.currentTarget.getScreenCTM();
+    if (!m) return;
+    const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+    setCursor(pos.x >= 62 && pos.x <= 452 ? start + (pos.x - 62) / w * (end - start) : null);
+  };
   return (
     <div className="host-trend">
       <svg
@@ -101,14 +107,10 @@ function Trend({ points, field, view, mini = false }: { points: MonitorPoint[]; 
         viewBox="0 0 461 145"
         tabIndex={0}
         role="img"
-        aria-label={seriesNames[field] + "历史折线图，可用左右键查看采样"}
-        onPointerMove={e => {
-          const m = e.currentTarget.getScreenCTM();
-          if (!m) return;
-          const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
-          setCursor(pos.x >= 62 && pos.x <= 452 ? start + (pos.x - 62) / w * (end - start) : null);
-        }}
-        onPointerLeave={() => setCursor(null)}
+        aria-label={seriesNames[field] + "历史折线图，可点击或用左右键查看采样"}
+        onPointerMove={e => { if (e.pointerType === "mouse") updateCursorFromPointer(e); }}
+        onPointerDown={updateCursorFromPointer}
+        onPointerLeave={e => { if (e.pointerType === "mouse") setCursor(null); }}
         onBlur={() => setCursor(null)}
         onFocus={() => setCursor(points.at(-1)?.t ?? null)}
         onKeyDown={e => {
@@ -170,6 +172,12 @@ function NetworkTrend({ points, view, mini = false }: { points: MonitorPoint[]; 
   const timeLabel = (t: number) => new Date(t * 1000).toLocaleString("zh-CN", { ...(ranges[view.range][1] >= 86400 ? { day: "2-digit" as const } : {}), hour: "2-digit", minute: "2-digit", hour12: false });
   const ticks = [0, 0.5, 1];
   const hasAny = points.some(p => valid(p.rx) || valid(p.tx));
+  const updateCursorFromPointer = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const m = e.currentTarget.getScreenCTM();
+    if (!m) return;
+    const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+    setCursor(pos.x >= 62 && pos.x <= 452 ? start + (pos.x - 62) / w * (end - start) : null);
+  };
   return (
     <div className="host-trend">
       <svg
@@ -177,14 +185,10 @@ function NetworkTrend({ points, view, mini = false }: { points: MonitorPoint[]; 
         viewBox="0 0 461 145"
         tabIndex={0}
         role="img"
-        aria-label="网络流量历史折线图，可用左右键查看采样"
-        onPointerMove={e => {
-          const m = e.currentTarget.getScreenCTM();
-          if (!m) return;
-          const pos = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
-          setCursor(pos.x >= 62 && pos.x <= 452 ? start + (pos.x - 62) / w * (end - start) : null);
-        }}
-        onPointerLeave={() => setCursor(null)}
+        aria-label="网络流量历史折线图，可点击或用左右键查看采样"
+        onPointerMove={e => { if (e.pointerType === "mouse") updateCursorFromPointer(e); }}
+        onPointerDown={updateCursorFromPointer}
+        onPointerLeave={e => { if (e.pointerType === "mouse") setCursor(null); }}
         onBlur={() => setCursor(null)}
         onFocus={() => setCursor(points.at(-1)?.t ?? null)}
         onKeyDown={e => {

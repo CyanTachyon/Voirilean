@@ -73,6 +73,7 @@ export function ProjectDocsDrive({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewRef = useRef<HTMLDivElement | null>(null);
   const blobUrlRef = useRef<string | null>(null);
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedPath;
@@ -214,6 +215,11 @@ export function ProjectDocsDrive({
     const controller = new AbortController();
     openAbortRef.current = controller;
     setSelectedPath(entry.path);
+    if (!skipDirtyCheck && typeof window !== "undefined" && window.matchMedia("(max-width: 768px)").matches) {
+      window.requestAnimationFrame(() => {
+        previewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
     setError("");
     if (!preserveNotice) setNotice("");
     setLoadingFile(true);
@@ -585,7 +591,7 @@ export function ProjectDocsDrive({
           </div>
         </div>
 
-        <div className="vl-drive-preview">
+        <div className="vl-drive-preview" ref={previewRef}>
           {!selectedPath ? (
             <div className="vl-drive-empty">
               <FileText size={26} />

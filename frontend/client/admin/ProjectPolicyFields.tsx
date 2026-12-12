@@ -54,7 +54,7 @@ export function ProjectPolicyFields({
         </label>
       </div>
       {compact ? (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 8 }}>
+        <div className="vl-policy-checks">
           {checkboxes}
         </div>
       ) : checkboxes}

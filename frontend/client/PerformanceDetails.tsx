@@ -106,25 +106,43 @@ function NodeTable({ nodes, format }: { nodes: NodeThroughputStats[]; format: Fo
         <small>按 PostgreSQL 记录的实际执行节点聚合</small>
       </div>
       {nodes.length ? (
-        <div className="table-scroll">
-          <table className="queue-table">
-            <thead>
-              <tr><th>执行节点</th><th>总作业</th><th>通过</th><th>失败</th><th>平均耗时</th><th>P90 耗时</th></tr>
-            </thead>
-            <tbody>
-              {nodes.map(n => (
-                <tr key={n.nodeId || n.nodeName}>
-                  <th>{n.nodeName}</th>
-                  <td>{n.total}</td>
-                  <td>{n.passed}</td>
-                  <td>{n.failed}</td>
-                  <td>{format(n.avgDurationSec)}</td>
-                  <td>{format(n.p90DurationSec)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="table-scroll perf-desktop-table">
+            <table className="queue-table">
+              <thead>
+                <tr><th>执行节点</th><th>总作业</th><th>通过</th><th>失败</th><th>平均耗时</th><th>P90 耗时</th></tr>
+              </thead>
+              <tbody>
+                {nodes.map(n => (
+                  <tr key={n.nodeId || n.nodeName}>
+                    <th>{n.nodeName}</th>
+                    <td>{n.total}</td>
+                    <td>{n.passed}</td>
+                    <td>{n.failed}</td>
+                    <td>{format(n.avgDurationSec)}</td>
+                    <td>{format(n.p90DurationSec)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="perf-node-cards">
+            {nodes.map(n => (
+              <article key={n.nodeId || n.nodeName} className="perf-node-card">
+                <header>
+                  <strong>{n.nodeName}</strong>
+                  <span className="perf-node-total">共 {n.total} 作业</span>
+                </header>
+                <div className="perf-node-metrics">
+                  <span><small>通过</small><strong>{n.passed}</strong></span>
+                  <span><small>失败</small><strong>{n.failed}</strong></span>
+                  <span><small>平均耗时</small><strong>{format(n.avgDurationSec)}</strong></span>
+                  <span><small>P90 耗时</small><strong>{format(n.p90DurationSec)}</strong></span>
+                </div>
+              </article>
+            ))}
+          </div>
+        </>
       ) : (
         <p className="measure-time">这个窗口还没有结束的作业记录。</p>
       )}
@@ -174,48 +192,79 @@ export function PerformanceDetails({
         </div>
         <p className="perf-note">按执行时长降序展示窗口内最慢的 12 条已完成作业{at ? ` · 更新于 ${shortClockTime(at)}` : ""}。</p>
         {jobs.length ? (
-          <div className="table-scroll">
-            <table className="queue-table perf-ranking">
-              <thead>
-                <tr>
-                  <th>任务 / 详情</th>
-                  <th>处理耗时</th>
-                  <th>排队 / 端到端</th>
-                  <th>{lane === "formal" ? "结果" : "执行节点"}</th>
-                  <th>结束时间</th>
-                </tr>
-              </thead>
-              <tbody>
-                {jobs.map(job => {
-                  const open = opened === job.id;
-                  return (
-                    <Fragment key={job.id}>
-                      <tr>
-                        <th>
-                          <button
-                            className="perf-task"
-                            aria-expanded={open}
-                            onClick={() => setOpened(open ? null : job.id)}
-                          >
-                            {open ? "▾" : "▸"} {job.projectId}:{job.cardCode}
-                          </button>
-                        </th>
-                        <td className="rank-time">{format(job.runSec)}</td>
-                        <td>{format(job.waitSec)} / {format(job.totalSec)}</td>
-                        <td>{lane === "formal" ? (JOB_STATE_LABELS[job.state] || job.state) : (job.workerNodeName || "未记录")}</td>
-                        <td>{shortClockTime(job.finishedAt)}</td>
-                      </tr>
-                      {open && (
+          <>
+            <div className="table-scroll perf-desktop-table">
+              <table className="queue-table perf-ranking">
+                <thead>
+                  <tr>
+                    <th>任务 / 详情</th>
+                    <th>处理耗时</th>
+                    <th>排队 / 端到端</th>
+                    <th>{lane === "formal" ? "结果" : "执行节点"}</th>
+                    <th>结束时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map(job => {
+                    const open = opened === job.id;
+                    return (
+                      <Fragment key={job.id}>
                         <tr>
-                          <td colSpan={5}><JobDetails job={job} formal={lane === "formal"} format={format} onSelect={onSelect} /></td>
+                          <th>
+                            <button
+                              type="button"
+                              className="perf-task"
+                              aria-expanded={open}
+                              onClick={() => setOpened(open ? null : job.id)}
+                            >
+                              {open ? "▾" : "▸"} {job.projectId}:{job.cardCode}
+                            </button>
+                          </th>
+                          <td className="rank-time">{format(job.runSec)}</td>
+                          <td>{format(job.waitSec)} / {format(job.totalSec)}</td>
+                          <td>{lane === "formal" ? (JOB_STATE_LABELS[job.state] || job.state) : (job.workerNodeName || "未记录")}</td>
+                          <td>{shortClockTime(job.finishedAt)}</td>
                         </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        {open && (
+                          <tr>
+                            <td colSpan={5}><JobDetails job={job} formal={lane === "formal"} format={format} onSelect={onSelect} /></td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div className="perf-mobile-list">
+              {jobs.map(job => {
+                const open = opened === job.id;
+                const statusOrNode = lane === "formal"
+                  ? (JOB_STATE_LABELS[job.state] || job.state)
+                  : (job.workerNodeName || "未记录");
+                return (
+                  <article key={job.id} className={`perf-mobile-card${open ? " is-open" : ""}`}>
+                    <button
+                      type="button"
+                      className="perf-mobile-card-toggle"
+                      aria-expanded={open}
+                      onClick={() => setOpened(open ? null : job.id)}
+                    >
+                      <div className="perf-mobile-card-head">
+                        <strong>{open ? "▾" : "▸"} {job.projectId}:{job.cardCode}</strong>
+                        <span className="rank-time">{format(job.runSec)}</span>
+                      </div>
+                      <div className="perf-mobile-card-meta">
+                        <span>排队 {format(job.waitSec)} · 总计 {format(job.totalSec)}</span>
+                        <span>{statusOrNode} · {shortClockTime(job.finishedAt)}</span>
+                      </div>
+                    </button>
+                    {open && <JobDetails job={job} formal={lane === "formal"} format={format} onSelect={onSelect} />}
+                  </article>
+                );
+              })}
+            </div>
+          </>
         ) : (
           <p className="measure-time">当前窗口与队列暂无已结束作业。</p>
         )}

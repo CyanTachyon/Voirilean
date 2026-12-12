@@ -87,6 +87,40 @@ export function CardsTab({
           </tbody>
         </table>
       </div>
+      <div className="vl-mobile-card-list">
+        {(cards || []).map(n => {
+          const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
+          const canCreateRepair = !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
+          return (
+            <article key={n.code} className="vl-mobile-item-card">
+              <div className="vl-mobile-item-head">
+                <div className="vl-mobile-item-badges">
+                  <code>{n.code}</code>
+                  <span className="vl-badge">{n.cardKind || "PROOF"}</span>
+                </div>
+                <span className={`status-pill status-${n.status}`}><i />{CARD_STATUS_NAMES[n.status] || n.status}</span>
+              </div>
+              <strong className="vl-mobile-item-title">{n.title}</strong>
+              <div className="vl-mobile-item-meta">
+                <span>前置依赖：{n.dependsOn.length ? n.dependsOn.join(", ") : "无"}</span>
+                {targetViewPath && (
+                  <button type="button" className="vl-link-btn vl-mobile-target-link" onClick={() => onOpenProjectFile(targetViewPath)}>
+                    目标：<code>{targetViewPath}</code>
+                  </button>
+                )}
+              </div>
+              {canCreateRepair && (
+                <div className="vl-mobile-item-actions">
+                  <button type="button" className="vl-btn" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                    <Wrench size={13} /> 修复 Target
+                  </button>
+                </div>
+              )}
+            </article>
+          );
+        })}
+        {(!cards || cards.length === 0) && <p className="muted">暂无卡片。</p>}
+      </div>
     </div>
   );
 }
