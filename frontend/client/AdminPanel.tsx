@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, FileText, FolderKanban, Layers, Plus, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { ArrowLeft, FileText, FolderKanban, Layers, Lock, Plus, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
-import { hasAnyAdminAccess, isProjectAdmin } from "./domain";
+import { isProjectAdmin } from "./domain";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import type { ProjectCardItem, ProjectSummary, UserProfile } from "./schema";
 import { CardsTab } from "./admin/CardsTab";
@@ -51,11 +51,10 @@ export function AdminPanel({
   const [error, setError] = useState("");
 
   const isGlobalAdmin = user?.permission === "ADMIN";
-  const managedProjects = useMemo(
-    () => (isGlobalAdmin ? projects : projects.filter(p => isProjectAdmin(user, p.id))),
-    [isGlobalAdmin, projects, user],
-  );
-  const activeProject = editingProjectId ? managedProjects.find(p => p.id === editingProjectId) || null : null;
+  const canCreateProject = isGlobalAdmin || Boolean(user?.canCreateProject);
+  const activeProject = editingProjectId ? projects.find(p => p.id === editingProjectId) || null : null;
+  const canManageActive = activeProject ? isProjectAdmin(user, activeProject.id) : false;
+  const readOnlyActive = !canManageActive;
 
   useEffect(() => {
     if (!isGlobalAdmin && section === "users") {
@@ -64,20 +63,20 @@ export function AdminPanel({
   }, [isGlobalAdmin, section]);
 
   useEffect(() => {
-    if (editingProjectId && !managedProjects.some(p => p.id === editingProjectId)) {
+    if (editingProjectId && !projects.some(p => p.id === editingProjectId)) {
       setEditingProjectId(null);
     }
-  }, [editingProjectId, managedProjects]);
+  }, [editingProjectId, projects]);
 
   useEffect(() => {
     if (!initialProjectId) return;
-    if (managedProjects.some(p => p.id === initialProjectId)) {
+    if (projects.some(p => p.id === initialProjectId)) {
       setSection("projects");
       setEditingProjectId(initialProjectId);
       setProjectTab("docs");
       onConsumeInitialProject?.();
     }
-  }, [initialProjectId, managedProjects, onConsumeInitialProject]);
+  }, [initialProjectId, projects, onConsumeInitialProject]);
 
   const loadProjectCards = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
@@ -126,15 +125,6 @@ export function AdminPanel({
     return () => ac.abort();
   }, [editingProjectId, projectTab, overviewLoadedFor, loadProjectOverview]);
 
-  if (!user || !hasAnyAdminAccess(user)) {
-    return (
-      <section className="vl-panel">
-        <h2>系统与项目管理</h2>
-        <p className="muted">仅全局管理员或对应项目的项目管理员可以管理项目文件、任务卡、配置与项目成员。</p>
-      </section>
-    );
-  }
-
   const openProjectConfig = (p: ProjectSummary) => {
     setError("");
     setMessage("");
@@ -173,7 +163,7 @@ export function AdminPanel({
               className={section === "projects" ? "active" : ""}
               onClick={() => setSection("projects")}
             >
-              <FolderKanban size={14} /> {isGlobalAdmin ? "项目管理" : "我管理的项目"} ({managedProjects.length})
+              <FolderKanban size={14} /> 项目管理 ({projects.length})
             </button>
             {isGlobalAdmin && (
               <button
@@ -185,7 +175,7 @@ export function AdminPanel({
               </button>
             )}
           </div>
-          {isGlobalAdmin && section === "projects" && !activeProject && (
+          {canCreateProject && section === "projects" && !activeProject && (
             <button type="button" className="vl-btn primary" onClick={() => setCreateProjectOpen(true)}>
               <Plus size={15} /> 新建项目
             </button>
@@ -197,7 +187,7 @@ export function AdminPanel({
       {message && <p className="vl-success" role="status">{message}</p>}
 
       {section === "projects" && !activeProject && (
-        <ProjectListView projects={managedProjects} canCreateProject={isGlobalAdmin} onOpenProject={openProjectConfig} />
+        <ProjectListView projects={projects} user={user} canCreateProject={canCreateProject} onOpenProject={openProjectConfig} />
       )}
 
       {section === "projects" && activeProject && (
@@ -214,9 +204,15 @@ export function AdminPanel({
               </span>
             </div>
             <div className="vl-drive-actions">
-              <button type="button" className="vl-btn primary" onClick={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}>
-                <Plus size={14} /> 创建任务卡
-              </button>
+              {canManageActive ? (
+                <button type="button" className="vl-btn primary" onClick={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}>
+                  <Plus size={14} /> 创建任务卡
+                </button>
+              ) : (
+                <span className="vl-readonly-badge">
+                  <Lock size={12} /> 只读浏览（非本项目管理员）
+                </span>
+              )}
             </div>
           </div>
 
@@ -244,6 +240,7 @@ export function AdminPanel({
               projectId={activeProject.id}
               projectSlug={activeProject.slug}
               initialPath={jumpFilePath}
+              readOnly={readOnlyActive}
               onChanged={() => {
                 onRefreshSnapshot();
                 setOverviewLoadedFor(null);
@@ -255,6 +252,7 @@ export function AdminPanel({
             <CardsTab
               projectId={activeProject.id}
               cards={projectCards}
+              readOnly={readOnlyActive}
               onOpenCreateCard={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}
               onOpenRepairCard={card => { setRepairTargetCard(card); setCreateCardOpen(true); }}
               onOpenProjectFile={openProjectFile}
@@ -271,6 +269,7 @@ export function AdminPanel({
             <OverviewTab
               project={activeProject}
               initialContent={overviewContent}
+              readOnly={readOnlyActive}
               onSaved={(next, msg) => {
                 setOverviewContent(next);
                 setMessage(msg);
@@ -284,6 +283,7 @@ export function AdminPanel({
             <ProjectAdminsTab
               project={activeProject}
               currentUser={user}
+              readOnly={readOnlyActive}
               onChanged={msg => {
                 setMessage(msg);
                 onRefreshUser?.();
@@ -295,6 +295,7 @@ export function AdminPanel({
           {projectTab === "settings" && (
             <ProjectSettingsTab
               project={activeProject}
+              readOnly={readOnlyActive}
               onSaved={msg => {
                 setMessage(msg);
                 onRefreshSnapshot();
@@ -309,36 +310,41 @@ export function AdminPanel({
         <UsersTab onTotalChange={setUsersCount} onError={setError} />
       )}
 
-      <CreateProjectModal
-        open={createProjectOpen}
-        onClose={() => setCreateProjectOpen(false)}
-        onCreated={created => {
-          setMessage(`已创建项目 ${created.slug}，并自动生成 GENESIS 初始卡片`);
-          setError("");
-          setCreateProjectOpen(false);
-          onProjectCreated(created);
-          setEditingProjectId(created.id);
-          setProjectTab("docs");
-          onRefreshSnapshot();
-        }}
-      />
+      {canCreateProject && (
+        <CreateProjectModal
+          open={createProjectOpen}
+          onClose={() => setCreateProjectOpen(false)}
+          onCreated={created => {
+            setMessage(`已创建项目 ${created.slug}，并自动生成 GENESIS 初始卡片`);
+            setError("");
+            setCreateProjectOpen(false);
+            onProjectCreated(created);
+            setEditingProjectId(created.id);
+            setProjectTab("docs");
+            onRefreshSnapshot();
+            onRefreshUser?.();
+          }}
+        />
+      )}
 
-      <CreateCardModal
-        open={createCardOpen}
-        project={activeProject}
-        existingCards={projectCards || []}
-        prefillTargetCard={repairTargetCard}
-        onClose={() => { setCreateCardOpen(false); setRepairTargetCard(null); }}
-        onCreated={async code => {
-          if (!activeProject) return;
-          setMessage(`已在 ${activeProject.slug} 创建任务卡 ${code}`);
-          setError("");
-          setCreateCardOpen(false);
-          setRepairTargetCard(null);
-          onRefreshSnapshot();
-          await loadProjectCards(activeProject.id);
-        }}
-      />
+      {canManageActive && (
+        <CreateCardModal
+          open={createCardOpen}
+          project={activeProject}
+          existingCards={projectCards || []}
+          prefillTargetCard={repairTargetCard}
+          onClose={() => { setCreateCardOpen(false); setRepairTargetCard(null); }}
+          onCreated={async code => {
+            if (!activeProject) return;
+            setMessage(`已在 ${activeProject.slug} 创建任务卡 ${code}`);
+            setError("");
+            setCreateCardOpen(false);
+            setRepairTargetCard(null);
+            onRefreshSnapshot();
+            await loadProjectCards(activeProject.id);
+          }}
+        />
+      )}
     </section>
   );
 }

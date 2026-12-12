@@ -3,7 +3,7 @@ import { ArrowUpRight, BookOpen, Check, Download, LogIn, LogOut, MoreHorizontal,
 import { ApiError, apiFetch, getToken, setToken } from "./api";
 import { AuthModal } from "./AuthModal";
 import { acquireBodyScrollLock } from "./browser";
-import { hasAnyAdminAccess, isProjectAdmin } from "./domain";
+import { isProjectAdmin } from "./domain";
 import { formatTime } from "./format";
 import { InspectorPanel, ViewBoundary, type DocumentTarget } from "./InspectorPanel";
 import { currentPage, MOBILE_PRIMARY_PAGE_IDS, pages, pageURL, parseInitialLocation, replaceQueryParams, type Page } from "./navigation";
@@ -126,7 +126,7 @@ export default function App() {
     setAuthVersion(v => v + 1);
     void loadProjects();
     setPage(prev => {
-      if (prev === "admin" || prev === "workers") {
+      if (prev === "workers") {
         const targetUrl = pageURL("project");
         if (usePush) history.pushState(null, "", targetUrl);
         else history.replaceState(null, "", targetUrl);
@@ -156,16 +156,8 @@ export default function App() {
 
   const visiblePages = useMemo(() => pages.filter(item => {
     if (item.id === "workers") return !!user;
-    if (item.id === "admin") return hasAnyAdminAccess(user);
     return true;
   }), [user]);
-
-  useEffect(() => {
-    if (page === "admin" && user && !hasAnyAdminAccess(user)) {
-      history.replaceState(null, "", pageURL("project"));
-      setPage("project");
-    }
-  }, [page, user]);
 
   const activePageMeta = useMemo(() => pages.find(item => item.id === page) || pages[0], [page]);
   const mobilePrimaryPages = useMemo(
@@ -234,6 +226,12 @@ export default function App() {
   const handleProjectCreated = useCallback((created: ProjectSummary) => {
     setProjects(prev => (prev.some(p => p.id === created.id) ? prev.map(p => (p.id === created.id ? created : p)) : [created, ...prev]));
     setSelectedProjectId(prev => prev || created.id);
+    setUser(prev => {
+      if (!prev || prev.permission === "ADMIN") return prev;
+      const existing = prev.adminProjectIds || [];
+      if (existing.includes(created.id)) return prev;
+      return { ...prev, adminProjectIds: [...existing, created.id] };
+    });
   }, []);
 
   const handleAuthSuccess = () => {

@@ -1,12 +1,15 @@
-import { BookOpen, Code2, Settings } from "lucide-react";
-import type { ProjectSummary } from "../schema";
+import { BookOpen, Code2, Eye, Settings } from "lucide-react";
+import { isProjectAdmin } from "../domain";
+import type { ProjectSummary, UserProfile } from "../schema";
 
 export function ProjectListView({
   projects,
-  canCreateProject = true,
+  user = null,
+  canCreateProject = false,
   onOpenProject,
 }: {
   projects: ProjectSummary[];
+  user?: UserProfile | null;
   canCreateProject?: boolean;
   onOpenProject: (project: ProjectSummary) => void;
 }) {
@@ -29,7 +32,7 @@ export function ProjectListView({
       {projects.length > 0 && (
         <div className="vl-platform-stats-strip" aria-label="项目规模汇总">
           <div className="vl-platform-stat">
-            <span>管理项目</span>
+            <span>全部项目</span>
             <strong>{projects.length}</strong>
           </div>
           <div className="vl-platform-stat">
@@ -54,13 +57,14 @@ export function ProjectListView({
             <p className="muted">
               {canCreateProject
                 ? "暂无形式化项目，请点击右上角「新建项目」创建一个项目。"
-                : "当前账号尚未被分配任何项目的管理权限。"}
+                : "暂无形式化项目。"}
             </p>
           </div>
         ) : (
           projects.map(p => {
             const pct = p.totalCards > 0 ? Math.round((p.completedCards / p.totalCards) * 100) : 0;
             const cs = p.codeStats;
+            const canManage = isProjectAdmin(user, p.id);
             return (
               <article
                 key={p.id}
@@ -72,7 +76,14 @@ export function ProjectListView({
                     <strong>{p.title}</strong>
                     <code style={{ marginLeft: 8 }}>{p.slug}</code>
                   </div>
-                  <span className="vl-badge">{p.status}</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {canManage ? (
+                      <span className="vl-badge vl-badge-project-admin">可管理</span>
+                    ) : (
+                      <span className="vl-badge">只读</span>
+                    )}
+                    <span className="vl-badge">{p.status}</span>
+                  </div>
                 </div>
                 <p>{p.goal}</p>
                 <div className="vl-progress-track" aria-hidden="true">
@@ -95,8 +106,8 @@ export function ProjectListView({
                   </div>
                 )}
                 <div className="vl-project-item-actions" onClick={e => e.stopPropagation()}>
-                  <button type="button" className="vl-btn primary" onClick={() => onOpenProject(p)}>
-                    <Settings size={13} /> 进入项目配置
+                  <button type="button" className={canManage ? "vl-btn primary" : "vl-btn"} onClick={() => onOpenProject(p)}>
+                    {canManage ? <Settings size={13} /> : <Eye size={13} />} 进入项目配置
                   </button>
                 </div>
               </article>

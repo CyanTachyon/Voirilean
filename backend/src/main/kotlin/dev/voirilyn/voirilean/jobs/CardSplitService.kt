@@ -135,9 +135,6 @@ class CardSplitService(
         session: SessionRecord,
         req: SplitCardRequest,
     ): SplitCardResponse {
-        if (!user.permission.isAdmin() && !user.canSplitCard && !projectAdmins.isProjectAdmin(session.projectId, user.id)) {
-            finishCall(HttpStatus.Forbidden.subStatus("当前用户未获授权拆卡 (canSplitCard=false)"))
-        }
         if (!session.state.isEditable()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许拆卡"))
         }

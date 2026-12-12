@@ -193,7 +193,7 @@ export async function fetchProjectAdmins(
   signal?: AbortSignal,
 ): Promise<ProjectAdminListResponse> {
   return apiFetch<ProjectAdminListResponse>(
-    `/api/admin/projects/${encodeURIComponent(projectId)}/admins`,
+    `/api/projects/${encodeURIComponent(projectId)}/admins`,
     { signal },
   );
 }

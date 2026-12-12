@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, FileCode } from "lucide-react";
+import { ExternalLink, FileCode, Lock } from "lucide-react";
 import { apiFetch, approveTerminalCard } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { CARD_STATUS_NAMES } from "../domain";
@@ -8,12 +8,14 @@ import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from ".
 export function ApprovalReviewPanel({
   projectId,
   targets,
+  readOnly = false,
   onOpenProjectFile,
   onActionDone,
   onError,
 }: {
   projectId: string;
   targets: ProjectCardItem[];
+  readOnly?: boolean;
   onOpenProjectFile: (path: string) => void;
   onActionDone: (message: string) => Promise<void>;
   onError: (error: string) => void;
@@ -76,6 +78,7 @@ export function ApprovalReviewPanel({
   }, [projectId, targetCodesKey]);
 
   const approveTerminal = async (cardCode: string, approved: boolean) => {
+    if (readOnly) return;
     const key = cacheKey(cardCode);
     if (actionBusy[key]) return;
     setActionBusy(prev => ({ ...prev, [key]: true }));
@@ -97,6 +100,7 @@ export function ApprovalReviewPanel({
   };
 
   const rollbackAction = async (cardCode: string, action: string) => {
+    if (readOnly) return;
     const key = cacheKey(cardCode);
     if (actionBusy[key]) return;
     setActionBusy(prev => ({ ...prev, [key]: true }));
@@ -222,29 +226,37 @@ export function ApprovalReviewPanel({
                 </div>
               )}
 
-              <div className="vl-review-reason-row">
-                <input
-                  type="text"
-                  placeholder={isApproval ? "填写审批意见 / 拒绝退回原因（可选）" : "填写人工处理备注（可选）"}
-                  value={reasons[key] || ""}
-                  onChange={e => setReasons(prev => ({ ...prev, [key]: e.target.value }))}
-                />
-                <div className="vl-project-item-actions">
-                  {isApproval ? (
-                    <>
-                      <button type="button" className="primary" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
-                      <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
-                    </>
-                  ) : (
-                    <>
-                      <button type="button" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
-                      {c.cardKind === "TERMINAL" && (
-                        <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
-                      )}
-                    </>
-                  )}
+              {readOnly ? (
+                <div className="vl-review-reason-row">
+                  <span className="vl-readonly-badge">
+                    <Lock size={12} /> 仅全局管理员或本项目管理员可执行审批或干预操作
+                  </span>
                 </div>
-              </div>
+              ) : (
+                <div className="vl-review-reason-row">
+                  <input
+                    type="text"
+                    placeholder={isApproval ? "填写审批意见 / 拒绝退回原因（可选）" : "填写人工处理备注（可选）"}
+                    value={reasons[key] || ""}
+                    onChange={e => setReasons(prev => ({ ...prev, [key]: e.target.value }))}
+                  />
+                  <div className="vl-project-item-actions">
+                    {isApproval ? (
+                      <>
+                        <button type="button" className="primary" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
+                        <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
+                        {c.cardKind === "TERMINAL" && (
+                          <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             </article>
           );
         })}

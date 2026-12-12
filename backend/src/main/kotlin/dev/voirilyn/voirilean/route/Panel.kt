@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
 import dev.voirilyn.voirilean.jobs.JobService
@@ -40,15 +41,10 @@ fun Route.panelRoutes() {
     val projectDocsService = getKoin().get<ProjectDocsService>()
     val jobService = getKoin().get<JobService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
+    val projectAdmins = getKoin().get<ProjectAdmins>()
 
     authenticate("auth-jwt") {
         route("api/cards") {
-            get("/{id}/approval-context") {
-                val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
-                val projectId = call.request.queryParameters["projectId"]
-                finishCall(HttpStatus.OK, cardService.getApprovalContext(call.loginUser, rawId, projectId))
-            }
-
             post("/{id}/approve") {
                 val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
                 val projectId = call.request.queryParameters["projectId"]
@@ -83,6 +79,33 @@ fun Route.panelRoutes() {
                 val project = snapshotService.resolveProject(pid.value)
                     ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 finishCall(HttpStatus.OK, snapshotService.listProjectCards(project.id))
+            }
+
+            get("/projects/{id}/files") {
+                call.requireDashboardRead()
+                val pid = call.parameters["id"]?.toProjectIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId"))
+                val project = snapshotService.resolveProject(pid.value)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+                val viewer = call.getLoginUser()
+                val canManage = viewer != null && projectAdmins.canManageProject(viewer, project.id)
+                finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(project.id, editableDocs = canManage))
+            }
+
+            get("/projects/{id}/admins") {
+                call.requireDashboardRead()
+                val pid = call.parameters["id"]?.toProjectIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId"))
+                val project = snapshotService.resolveProject(pid.value)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+                finishCall(HttpStatus.OK, projectService.listProjectAdmins(project.id))
+            }
+
+            get("/cards/{id}/approval-context") {
+                call.requireDashboardRead()
+                val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
+                val projectId = call.request.queryParameters["projectId"]
+                finishCall(HttpStatus.OK, cardService.getApprovalContext(rawId, projectId))
             }
 
             get("/cards/{id}/detail") {

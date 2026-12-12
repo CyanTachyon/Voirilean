@@ -23,9 +23,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         val email = varchar("email", 255).nullable().uniqueIndex()
         val passwordHash = text("password_hash")
         val permission = enumerationByName<Permission>("permission", 16).default(Permission.USER)
-        val canCreateCard = bool("can_create_card").default(false)
-        val canSplitCard = bool("can_split_card").default(true)
-        val canApproveTerminal = bool("can_approve_terminal").default(false)
+        val canCreateProject = bool("can_create_project").default(false)
         val workUuid = uuid("work_uuid").uniqueIndex()
         val disabled = bool("disabled").default(false)
         val lastPasswordChange = timestamp("last_password_change").defaultExpression(CurrentTimestamp)
@@ -40,9 +38,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         email = row[UserTable.email],
         passwordHash = row[UserTable.passwordHash],
         permission = row[UserTable.permission],
-        canCreateCard = row[UserTable.canCreateCard],
-        canSplitCard = row[UserTable.canSplitCard],
-        canApproveTerminal = row[UserTable.canApproveTerminal],
+        canCreateProject = row[UserTable.canCreateProject],
         workUuid = row[UserTable.workUuid].toString(),
         disabled = row[UserTable.disabled],
         lastPasswordChange = row[UserTable.lastPasswordChange],
@@ -55,9 +51,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         email: String?,
         password: String,
         permission: Permission = Permission.USER,
-        canCreateCard: Boolean = permission == Permission.ADMIN,
-        canSplitCard: Boolean = true,
-        canApproveTerminal: Boolean = permission == Permission.ADMIN,
+        canCreateProject: Boolean = permission == Permission.ADMIN,
     ): UserRecord {
         val hashed = withContext(Dispatchers.Default) { JwtAuth.encryptPassword(password) }
         return query {
@@ -69,9 +63,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
                 it[table.email] = email
                 it[table.passwordHash] = hashed
                 it[table.permission] = permission
-                it[table.canCreateCard] = canCreateCard
-                it[table.canSplitCard] = canSplitCard
-                it[table.canApproveTerminal] = canApproveTerminal
+                it[table.canCreateProject] = canCreateProject
                 it[table.workUuid] = uuid
                 it[table.disabled] = false
                 it[table.lastPasswordChange] = now
@@ -84,9 +76,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
                 email = email,
                 passwordHash = hashed,
                 permission = permission,
-                canCreateCard = canCreateCard,
-                canSplitCard = canSplitCard,
-                canApproveTerminal = canApproveTerminal,
+                canCreateProject = canCreateProject,
                 workUuid = uuid.toString(),
                 disabled = false,
                 lastPasswordChange = now,
@@ -153,22 +143,16 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         userId: UserId,
         permission: Permission?,
         disabled: Boolean?,
-        canCreateCard: Boolean? = null,
-        canSplitCard: Boolean? = null,
-        canApproveTerminal: Boolean? = null,
+        canCreateProject: Boolean? = null,
     ): UserRecord? = query {
         val hasChange = permission != null ||
             disabled != null ||
-            canCreateCard != null ||
-            canSplitCard != null ||
-            canApproveTerminal != null
+            canCreateProject != null
         if (hasChange) {
             update({ table.id eq userId }) {
                 if (permission != null) it[table.permission] = permission
                 if (disabled != null) it[table.disabled] = disabled
-                if (canCreateCard != null) it[table.canCreateCard] = canCreateCard
-                if (canSplitCard != null) it[table.canSplitCard] = canSplitCard
-                if (canApproveTerminal != null) it[table.canApproveTerminal] = canApproveTerminal
+                if (canCreateProject != null) it[table.canCreateProject] = canCreateProject
             }
         }
         selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)

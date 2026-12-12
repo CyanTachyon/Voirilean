@@ -1,6 +1,6 @@
 ---
 name: card-splitting-dag
-description: 持有标准卡、GENESIS 或 TERMINAL 且具备 canSplitCard 时使用：将大卡拆解为单汇点前置子卡 DAG，保证路径互斥，通过 SPLIT_TYPECHECK 后立刻停止。
+description: 持有标准卡、GENESIS 或 TERMINAL 时使用：将大卡拆解为单汇点前置子卡 DAG，保证路径互斥，通过 SPLIT_TYPECHECK 后立刻停止。
 ---
 
 # 单汇点 DAG 主动拆卡指南
@@ -8,7 +8,7 @@ description: 持有标准卡、GENESIS 或 TERMINAL 且具备 canSplitCard 时�
 **主动把复杂大卡拆为 2–8 张清晰可并发的小引理卡并通过 `SPLIT_TYPECHECK`，本身就是高质量任务完成！** 遇到 `TERMINAL`、多引理或跨子模块证明时优先拆卡，不要硬扛巨型单文件。
 
 ## 1. 拆卡前检查
-1. `vl.sh doctor` 确认 `canSplitCard: true`（`GENESIS` 只能拆 `SPEC`；`SPEC` 可拆 `SPEC`/`PROOF`；普通卡只能拆 `PROOF`）。
+1. 明确当前卡片允许拆出的子卡类型（所有协作者均可拆卡：`GENESIS` 只能拆 `SPEC`；`SPEC` 可拆 `SPEC`/`PROOF`；普通卡只能拆 `PROOF`）。
 2. 查看 `vl.sh card <CODE>` / `vl.sh status` 的 `feedbacks`（特别是 `ROLLBACK_NOTICE`）以及 `dependsOn` 中标记为 `ERROR` / `CANCELED` 的历史失败子卡——可用 `vl.sh card <子卡CODE>` 或 `vl.sh doc src/Targets/<子卡CODE>.lean` 查阅其完整目标契约与 `INVALID_STATEMENT` 反例，避免重复拆出已证伪的不可实现子卡。
 3. 用 `vl.sh ls --session <SID> src --recursive` 复用主线已有 `Specs/` 与已完成兄弟卡的 `Impl/` 模块。
 

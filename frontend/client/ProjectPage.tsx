@@ -376,9 +376,9 @@ export function ProjectPage({
             <h2>{snapshot?.project.goal || "请在管理控制台创建一个形式化项目"}</h2>
           </div>
           <div className="project-panel-head-actions">
-            {canManageProject && currentProjectId && onManageProject && (
+            {currentProjectId && onManageProject && (
               <button type="button" className="project-document project-manage-btn" onClick={() => onManageProject(currentProjectId)}>
-                <Settings size={13} /> 管理此项目
+                <Settings size={13} /> {canManageProject ? "管理此项目" : "项目配置"}
               </button>
             )}
             {snapshot?.project.id && <button className="project-document" data-inspector-trigger="true" onClick={() => onOpenDoc({ path: "OVERVIEW.md" })}>全项目计划<ArrowUpRight size={14} /></button>}

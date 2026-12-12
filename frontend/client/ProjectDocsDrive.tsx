@@ -52,11 +52,13 @@ export function ProjectDocsDrive({
   projectId,
   projectSlug,
   initialPath,
+  readOnly = false,
   onChanged,
 }: {
   projectId: string;
   projectSlug: string;
   initialPath?: string | null;
+  readOnly?: boolean;
   onChanged: () => void;
 }) {
   const [entries, setEntries] = useState<DocsFileEntry[]>([]);
@@ -104,7 +106,7 @@ export function ProjectDocsDrive({
     setError("");
     try {
       const list = await apiFetch<DocsFileEntry[]>(
-        `/api/admin/projects/${encodeURIComponent(projectId)}/files`,
+        `/api/projects/${encodeURIComponent(projectId)}/files`,
         { signal: controller.signal },
       );
       if (controller.signal.aborted) return;
@@ -133,6 +135,7 @@ export function ProjectDocsDrive({
 
   const dirPrefix = cwd ? `${cwd}/` : "";
   const inDocs = isDocsPath(cwd);
+  const canEditDocs = !readOnly && inDocs;
 
   const visibleItems = useMemo(() => {
     const dirSet = new Map<string, DocsFileEntry>();
@@ -169,7 +172,7 @@ export function ProjectDocsDrive({
   const quickDirs = useMemo(() => {
     const candidates = [
       { path: "", label: "项目根目录" },
-      { path: "docs", label: "docs/ (可编辑)" },
+      { path: "docs", label: readOnly ? "docs/" : "docs/ (可编辑)" },
       { path: "src/Specs", label: "src/Specs/" },
       { path: "src/Targets", label: "src/Targets/" },
       { path: "src/Impl", label: "src/Impl/" },
@@ -180,13 +183,13 @@ export function ProjectDocsDrive({
       c.path === "docs" ||
       entries.some(e => e.path === c.path || e.path.startsWith(`${c.path}/`))
     );
-  }, [entries]);
+  }, [entries, readOnly]);
 
   const selectedExt = selectedPath ? extOf(selectedPath) : "";
   const isSelectedPdf = selectedExt === "pdf";
   const isSelectedImage = IMAGE_EXTS.has(selectedExt);
   const isSelectedText = Boolean(selectedPath) && !isSelectedPdf && !isSelectedImage && !BINARY_EXTS.has(selectedExt);
-  const isSelectedEditable = Boolean(selectedPath && selectedPath.startsWith("docs/"));
+  const isSelectedEditable = !readOnly && Boolean(selectedPath && selectedPath.startsWith("docs/"));
   const isDirty = isSelectedText && isSelectedEditable && textContent !== savedContent;
   dirtyRef.current = isDirty;
 
@@ -284,6 +287,7 @@ export function ProjectDocsDrive({
   };
 
   const uploadFileList = async (fileList: FileList | File[]) => {
+    if (readOnly) return;
     if (!inDocs) { setError("仅允许上传文件到 docs/ 目录"); return; }
     const arr = Array.from(fileList);
     if (arr.length === 0) return;
@@ -300,12 +304,13 @@ export function ProjectDocsDrive({
     e.preventDefault();
     e.stopPropagation();
     setDragging(false);
+    if (readOnly) return;
     if (!inDocs) { setError("当前位于只读目录，仅允许上传文件到 docs/ 下"); return; }
     if (e.dataTransfer?.files?.length) void uploadFileList(e.dataTransfer.files);
   };
 
   const createFolder = async () => {
-    if (!inDocs) return;
+    if (readOnly || !inDocs) return;
     const raw = window.prompt(`请输入新文件夹名称（将创建在 ${cwd}/ 下）:`);
     const name = raw?.trim().replace(/^\/+|\/+$/g, "");
     if (!name || name.includes("/") || name.includes("..") || name.includes("\\")) {
@@ -320,7 +325,7 @@ export function ProjectDocsDrive({
   };
 
   const createEmptyFile = async () => {
-    if (!inDocs) return;
+    if (readOnly || !inDocs) return;
     if (!confirmDiscardIfDirty()) return;
     const raw = window.prompt(`请输入新建文档文件名（位于 ${cwd}/ 下，如 theorem_notes.md 或 refs.bib）:`);
     const name = raw?.trim().replace(/^\/+|\/+$/g, "");
@@ -346,7 +351,7 @@ export function ProjectDocsDrive({
   };
 
   const renameEntry = async (entry: DocsFileEntry) => {
-    if (!entry.path.startsWith("docs/")) return;
+    if (readOnly || !entry.path.startsWith("docs/")) return;
     const rel = entry.path.slice("docs/".length);
     const nextRel = window.prompt(`重命名/移动 (${entry.path})，请输入 docs/ 下的新相对路径:`, rel)?.trim().replace(/^\/+/, "");
     if (!nextRel || nextRel === rel) return;
@@ -371,7 +376,7 @@ export function ProjectDocsDrive({
   };
 
   const deleteEntry = async (entry: DocsFileEntry) => {
-    if (!entry.path.startsWith("docs/")) return;
+    if (readOnly || !entry.path.startsWith("docs/")) return;
     const isDir = entry.type === "DIRECTORY";
     if (!window.confirm(isDir ? `确定删除文件夹 "${entry.path}" 及其内部所有文档吗？此操作将写入主线新版本。` : `确定删除文件 "${entry.path}" 吗？`)) return;
     await runAction(async () => {
@@ -395,7 +400,7 @@ export function ProjectDocsDrive({
   };
 
   const saveTextFile = async () => {
-    if (!selectedPath || !selectedPath.startsWith("docs/")) return;
+    if (readOnly || !selectedPath || !selectedPath.startsWith("docs/")) return;
     await runAction(async () => {
       await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: selectedPath, content: textContent }) });
       setSavedContent(textContent);
@@ -424,19 +429,25 @@ export function ProjectDocsDrive({
         </div>
 
         <div className="vl-drive-actions">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            style={{ display: "none" }}
-            onChange={e => {
-              if (e.target.files?.length) {
-                void uploadFileList(e.target.files);
-                e.target.value = "";
-              }
-            }}
-          />
-          {inDocs ? (
+          {!readOnly && (
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              style={{ display: "none" }}
+              onChange={e => {
+                if (e.target.files?.length) {
+                  void uploadFileList(e.target.files);
+                  e.target.value = "";
+                }
+              }}
+            />
+          )}
+          {readOnly ? (
+            <span className="vl-readonly-badge">
+              <Lock size={12} /> 只读浏览模式
+            </span>
+          ) : canEditDocs ? (
             <>
               <button type="button" className="vl-btn primary" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
                 <UploadCloud size={14} />
@@ -485,9 +496,9 @@ export function ProjectDocsDrive({
 
       <div className="vl-drive-split">
         <div
-          className={`vl-drive-dropzone ${dragging && inDocs ? "dragging" : ""}`}
+          className={`vl-drive-dropzone ${dragging && canEditDocs ? "dragging" : ""}`}
           onDragOver={e => {
-            if (!inDocs) return;
+            if (!canEditDocs) return;
             e.preventDefault();
             setDragging(true);
           }}
@@ -498,7 +509,12 @@ export function ProjectDocsDrive({
           onDrop={handleDrop}
         >
           <div className="vl-drive-drop-hint">
-            {inDocs ? (
+            {readOnly ? (
+              <>
+                <Lock size={14} />
+                <span>当前为只读浏览模式（可自由预览与下载 docs / Specs / Targets / Impl / notes；仅全局管理员或本项目管理员可编辑 docs/）</span>
+              </>
+            ) : canEditDocs ? (
               <>
                 <UploadCloud size={15} />
                 <span>拖拽任意文件（<code>.md</code> / <code>.tex</code> / <code>.pdf</code> / 图片，上限 32 MiB）到此上传至 {dirPrefix || "docs/"}</span>
@@ -523,7 +539,7 @@ export function ProjectDocsDrive({
             )}
 
             {visibleItems.dirs.map(dir => {
-              const canEditDir = dir.path.startsWith("docs/");
+              const canEditDir = !readOnly && dir.path.startsWith("docs/");
               return (
                 <div
                   key={dir.path}
@@ -533,7 +549,7 @@ export function ProjectDocsDrive({
                   {renderEntryIcon(dir)}
                   <span className="vl-drive-name">{dir.name}/</span>
                   <span className="vl-drive-size">
-                    {isDocsPath(dir.path) ? "可编辑目录" : "只读目录"}
+                    {!readOnly && isDocsPath(dir.path) ? "可编辑目录" : "只读目录"}
                   </span>
                   {canEditDir && (
                     <span className="vl-drive-row-btns" onClick={e => e.stopPropagation()}>
@@ -550,7 +566,7 @@ export function ProjectDocsDrive({
             })}
 
             {visibleItems.files.map(file => {
-              const canEditFile = file.path.startsWith("docs/");
+              const canEditFile = !readOnly && file.path.startsWith("docs/");
               return (
                 <div
                   key={file.path}
@@ -583,7 +599,7 @@ export function ProjectDocsDrive({
               <p className="muted" style={{ padding: "18px 12px", margin: 0 }}>
                 {loading
                   ? "正在加载项目文件树…"
-                  : inDocs
+                  : canEditDocs
                     ? "当前 docs/ 目录为空，可直接拖拽论文 PDF 或 Markdown 文件到此处上传。"
                     : "该目录下暂无文件。"}
               </p>
@@ -595,10 +611,10 @@ export function ProjectDocsDrive({
           {!selectedPath ? (
             <div className="vl-drive-empty">
               <FileText size={26} />
-              <p>点击左侧文件进行预览 / 下载{inDocs ? " / 在线编辑" : ""}。</p>
+              <p>点击左侧文件进行预览 / 下载{canEditDocs ? " / 在线编辑" : ""}。</p>
               <small className="muted">
-                可自由查看 <code>docs/</code>、<code>src/Specs/</code>、<code>src/Targets/</code>、<code>src/Impl/</code>、<code>notes/</code> 与 <code>OVERVIEW.md</code>；
-                仅 <code>docs/</code> 允许上传、编辑与删除，Lean 代码与锁定契约严格保持只读。
+                可自由查看 <code>docs/</code>、<code>src/Specs/</code>、<code>src/Targets/</code>、<code>src/Impl/</code>、<code>notes/</code> 与 <code>OVERVIEW.md</code>
+                {readOnly ? "（当前账号为只读浏览模式）。" : "；仅 docs/ 允许上传、编辑与删除，Lean 代码与锁定契约严格保持只读。"}
               </small>
             </div>
           ) : (

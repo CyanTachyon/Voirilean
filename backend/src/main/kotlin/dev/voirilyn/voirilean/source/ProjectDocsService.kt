@@ -77,7 +77,10 @@ class ProjectDocsService(
         ).entries
     }
 
-    suspend fun listAllProjectFilesWithTargets(projectId: ProjectId): List<WorkspaceFileEntry> {
+    suspend fun listAllProjectFilesWithTargets(
+        projectId: ProjectId,
+        editableDocs: Boolean = true,
+    ): List<WorkspaceFileEntry> {
         val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return emptyList()
         for ((tp, size) in cards.listTargetSizesByProject(projectId)) {
             files[tp] = FileEntry(sha256 = "", size = size)
@@ -87,7 +90,7 @@ class ProjectDocsService(
             rawDir = "",
             recursive = true,
             maxDepth = Int.MAX_VALUE,
-            isOwned = { path -> path == "docs" || path.startsWith("docs/") },
+            isOwned = { path -> editableDocs && (path == "docs" || path.startsWith("docs/")) },
             maxEntries = Int.MAX_VALUE,
         ).entries
     }

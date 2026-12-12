@@ -7,7 +7,7 @@ description: 实现标准卡、SPEC 卡或 TERMINAL 卡时使用：读取锁定�
 
 ## 1. 先查契约，再决定直证或拆卡
 领卡后用 `--session <SID>` 查看 `status`、`read src/Targets/<CODE>.lean`、`ls src --recursive`：
-- 若证明庞大且具备 `canSplitCard`，优先转用 [`../card-splitting-dag/SKILL.md`](../card-splitting-dag/SKILL.md) 拆卡；
+- 若证明庞大，优先转用 [`../card-splitting-dag/SKILL.md`](../card-splitting-dag/SKILL.md) 拆卡；
 - `src/Targets/<CODE>.lean` 只读锁定（写即 `403`），编译通过且全项目公理审计通过是唯一验收标准；若当前领取的是管理员创建的 **`MAINTENANCE`（维护/修复卡）**，则可按 `ownedPaths` 授权编辑指定的 `src/Targets/<OtherCode>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`（且不强制写 `notes/<CODE>.tex`）；修复尚未完成卡片的 `src/Targets/<OtherCode>.lean` 时，若其依赖的 `src/Impl/*.lean` 尚未入主线，可在 `check` 与 `finish` 时附带 `--stubs-file <stubs.json>`（JSON 映射 `{"src/Impl/...lean": "..."}`，仅用于第二阶段 Lean 类型预检，**绝不写入主线**，且目标文件本身严禁 `sorry`/`axiom`）。
 - 可写区域：`ownedPaths`（可以是单个或多个 `src/Impl/*.lean` 文件，也可以是 `src/Impl/<Dir>` 目录前缀——目录前缀下可自由新建/拆分多个 `.lean` 子模块；`SPEC` 卡还含独占的 `src/Specs/*.lean`）、`notes/<CODE>.tex`（服务端自动附带）与不入主线的 `scratch/`。
 

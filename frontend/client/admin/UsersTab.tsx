@@ -87,7 +87,7 @@ export function UsersTab({
 
   return (
     <div className="vl-card-box">
-      <h3>用户列表与 Agent 自主权限 ({total})</h3>
+      <h3>用户列表与权限管理 ({total})</h3>
       <div className="vl-user-table-wrap">
         <table className="vl-user-table">
           <thead>
@@ -111,9 +111,13 @@ export function UsersTab({
                           项目管理员: {u.adminProjectIds.join(", ")}
                         </span>
                       )}
-                      <VlCheckbox checked={u.canCreateCard} disabled={rowBusy} onChange={v => void patchUser(u, { canCreateCard: v })} label="允许建卡 (canCreateCard)" />
-                      <VlCheckbox checked={u.canSplitCard} disabled={rowBusy} onChange={v => void patchUser(u, { canSplitCard: v })} label="允许拆卡 (canSplitCard)" />
-                      <VlCheckbox checked={u.canApproveTerminal} disabled={rowBusy} onChange={v => void patchUser(u, { canApproveTerminal: v })} label="允许审批 TERMINAL" />
+                      <VlCheckbox
+                        checked={u.permission === "ADMIN" || u.canCreateProject}
+                        disabled={rowBusy || u.permission === "ADMIN"}
+                        onChange={v => void patchUser(u, { canCreateProject: v })}
+                        title={u.permission === "ADMIN" ? "全局管理员默认允许新建项目" : "允许该用户新建项目并自动成为新建项目的项目管理员"}
+                        label="允许新建项目 (canCreateProject)"
+                      />
                     </div>
                   </td>
                   <td>
@@ -153,9 +157,13 @@ export function UsersTab({
                 </div>
               )}
               <div className="vl-mobile-user-toggles">
-                <VlCheckbox checked={u.canCreateCard} disabled={rowBusy} onChange={v => void patchUser(u, { canCreateCard: v })} label="允许建卡 (canCreateCard)" />
-                <VlCheckbox checked={u.canSplitCard} disabled={rowBusy} onChange={v => void patchUser(u, { canSplitCard: v })} label="允许拆卡 (canSplitCard)" />
-                <VlCheckbox checked={u.canApproveTerminal} disabled={rowBusy} onChange={v => void patchUser(u, { canApproveTerminal: v })} label="允许审批 TERMINAL" />
+                <VlCheckbox
+                  checked={u.permission === "ADMIN" || u.canCreateProject}
+                  disabled={rowBusy || u.permission === "ADMIN"}
+                  onChange={v => void patchUser(u, { canCreateProject: v })}
+                  title={u.permission === "ADMIN" ? "全局管理员默认允许新建项目" : "允许该用户新建项目并自动成为新建项目的项目管理员"}
+                  label="允许新建项目 (canCreateProject)"
+                />
               </div>
               <div className="vl-mobile-item-actions">
                 <button type="button" className="vl-btn" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>

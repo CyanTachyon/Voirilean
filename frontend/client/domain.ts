@@ -91,10 +91,3 @@ export function isProjectAdmin(
   if (user.permission === "ADMIN") return true;
   return Boolean(projectId && user.adminProjectIds?.includes(projectId));
 }
-
-export function hasAnyAdminAccess(
-  user: { permission: string; adminProjectIds?: string[] } | null | undefined,
-): boolean {
-  if (!user) return false;
-  return user.permission === "ADMIN" || (user.adminProjectIds?.length ?? 0) > 0;
-}

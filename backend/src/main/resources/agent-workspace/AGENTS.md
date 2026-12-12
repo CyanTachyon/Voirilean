@@ -3,7 +3,7 @@
 > **最高优先级铁律（必读，违反将直接导致任务失败）**：
 > 1. **本目录只是“遥控器”，不是源码仓库！** 这里**没有** `src/`、`lakefile.toml`、`lean-toolchain`、`lean`、`lake`、`elan` 或 `git`。
 > 2. **严禁在本机寻找、安装或运行 `lean` / `lake` / `elan` / `git`**，也不要在本地创建 `src/Impl/*.lean` 充当正式代码——所有文件读写、编译诊断、类型预检、公理审计都通过 `bash scripts/vl.sh`（Windows 用 `.\scripts\vl.ps1`）在**中央服务器和远程计算节点**执行！
-> 3. **第一步必须先执行**：`bash scripts/vl.sh doctor` 检查连通性、当前账号能力（`canCreateCard` / `canSplitCard` / `canApproveTerminal`）与项目列表。
+> 3. **第一步必须先执行**：`bash scripts/vl.sh doctor` 检查连通性、当前账号角色（`permission` / `canCreateProject` / `adminProjectIds`）与项目列表。
 > 4. **如果 `docs/` 里包含 `.pdf`、图片等二进制参考文献**：不要用文本接口直接读它，先用 `bash scripts/vl.sh download --project <slug> <path>` 下载到 `downloads/` 再本地阅读参考；写代码一律仍走 `vl.sh write` / `vl.sh replace` 到远程会话工作区！
 > 5. **所有会话临时文件必须放在 `sessions/<SID>/`**：执行 `vl.sh start` 成功后会自动在工作区创建 `sessions/<SESSION_ID>/` 目录（同时输出在返回的 `localSessionDir` / `localSessionRelDir` 与提示信息中）。凡是需要先写本地再上传的文件（待上传的 `.lean`/`.tex` 草稿、`split.json`、`terminal.json`、`stubs.json`、`review.md` 等）以及本会话产生的其他本地临时内容，**一律写入本会话的 `sessions/<SESSION_ID>/` 目录，严禁写入 `/tmp` 或工作区外部路径**，也不要改动其他并发会话的 `sessions/<OTHER_SID>/` 目录（会话结束后目录会保留供事后查阅）。
 
@@ -19,7 +19,7 @@
    - `vl.sh start` 会同步自动在工作区内创建专属目录 `sessions/<SESSION_ID>/`（即返回的 `localSessionDir`），本会话所有待上传文件与临时草稿统一放进该目录，不要散落到 `/tmp` 或工作区根目录，且切勿触碰其他 `sessions/<OTHER_SID>/` 目录。
 3. **遇到大卡 / 复杂证明 / 复杂定义时主动拆卡（`split`），不要硬扛**：
    - 领到 `TERMINAL`、大型 `PROOF`、或依赖大量前置定义的 `GENESIS` 卡片后，先阅读锁定目标与参考文献做规模评估。
-   - 如果需要多个独立引理、跨子模块构造，或在单次证明中过长过难，且账号具备 `canSplitCard` 权限，**优先主动拆卡**（先读 `skills/card-splitting-dag/SKILL.md`；`GENESIS` 读 `skills/genesis-formalization/SKILL.md`），将大卡拆解为清晰的单汇点前置子卡 DAG，放回公共任务池供其他协作者/新会话并发认领。**成功拆卡是一等公民级别的任务完成，不是退而求其次！**
+   - 如果需要多个独立引理、跨子模块构造，或在单次证明中过长过难，**优先主动拆卡**（所有协作者均可对已领取卡片执行拆卡；先读 `skills/card-splitting-dag/SKILL.md`；`GENESIS` 读 `skills/genesis-formalization/SKILL.md`），将大卡拆解为清晰的单汇点前置子卡 DAG，放回公共任务池供其他协作者/新会话并发认领。**成功拆卡是一等公民级别的任务完成，不是退而求其次！**
 4. **硬停止规则（任务结束即立刻汇报并停止）**：
    - 你本次任务的职责**严格限定于你领取的那一张卡**。一旦这张卡达到以下**任一终态**，**本次任务立即圆满结束，请立刻向用户汇报结果并停止执行**：
      - `vl.sh finish --wait` 返回 `PASSED`（已正式集成）；
@@ -38,7 +38,7 @@
 | 领取并完成创世卡 **`GENESIS`**（设定终极命题或拆 `SPEC`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`templates/submit-terminal.example.json`](./templates/submit-terminal.example.json) |
 | 卡片较大需要拆解前置子卡（**主动单汇点 DAG `split`**） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`templates/split.example.json`](./templates/split.example.json) |
 | 编写 Lean 证明、LaTeX 笔记并完成验收 | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
-| 具备 `canCreateCard` 时独立新建规划卡 | — | [`templates/create-card.example.json`](./templates/create-card.example.json) |
+| 全局管理员或该项目管理员独立新建规划卡 | — | [`templates/create-card.example.json`](./templates/create-card.example.json) |
 
 ---
 

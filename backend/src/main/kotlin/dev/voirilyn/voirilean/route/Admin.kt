@@ -34,11 +34,15 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val jobDispatcher = getKoin().get<JobDispatcher>()
 
     route("api/admin") {
-        // Global-only: creating a brand new project requires global ADMIN.
+        // Global ADMIN or users with `canCreateProject` may create a new project;
+        // non-global-admin creators are automatically registered as Project Admin of the created project.
         post("/projects") {
-            call.requireAdmin()
+            val actor = call.loginUser
+            if (!actor.permission.isAdmin() && !actor.canCreateProject) {
+                finishCall(HttpStatus.AdminRequired.subStatus("需要全局管理员或「允许新建项目」权限"))
+            }
             val req = call.receive<CreateProjectRequest>()
-            finishCall(HttpStatus.Created, projectService.createProject(req))
+            finishCall(HttpStatus.Created, projectService.createProject(actor, req))
         }
 
         // Project-scoped: allowed for global ADMIN or Project Admin of {id}.
@@ -178,9 +182,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                     userId = targetId,
                     permission = req.permission,
                     disabled = req.disabled,
-                    canCreateCard = req.canCreateCard,
-                    canSplitCard = req.canSplitCard,
-                    canApproveTerminal = req.canApproveTerminal,
+                    canCreateProject = req.canCreateProject,
                 ) ?: finishCall(HttpStatus.NotFound)
             }
             if (updated.disabled) {

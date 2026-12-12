@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
+import { Lock } from "lucide-react";
 import { apiFetch } from "../api";
-import { FileImportButton } from "../CodeViewer";
+import { CodeViewer, CopyButton, FileImportButton } from "../CodeViewer";
 import type { ProjectSummary } from "../schema";
 
 export function OverviewTab({
   project,
   initialContent,
+  readOnly = false,
   onSaved,
   onError,
 }: {
   project: ProjectSummary;
   initialContent: string;
+  readOnly?: boolean;
   onSaved: (content: string, message: string) => void;
   onError: (error: string) => void;
 }) {
@@ -24,6 +27,7 @@ export function OverviewTab({
   }, [project.id, initialContent]);
 
   const handleSave = async () => {
+    if (readOnly) return;
     setSaving(true);
     onError("");
     try {
@@ -48,24 +52,37 @@ export function OverviewTab({
           <small className="muted">Agent 通过 <code>vl.sh doc --project {project.slug} OVERVIEW.md</code> 与看板「全项目计划」直接阅读此文档。</small>
         </div>
         <div className="vl-drive-actions">
-          <FileImportButton accept=".md,.markdown,.txt" label="导入本地 .md" onText={setContent} />
-          <button
-            type="button"
-            className="vl-btn primary"
-            disabled={saving || content === saved}
-            onClick={() => void handleSave()}
-          >
-            {saving ? "保存中…" : "保存总纲"}
-          </button>
+          {readOnly ? (
+            <>
+              <span className="vl-readonly-badge"><Lock size={12} /> 只读</span>
+              <CopyButton text={content} onError={onError} />
+            </>
+          ) : (
+            <>
+              <FileImportButton accept=".md,.markdown,.txt" label="导入本地 .md" onText={setContent} />
+              <button
+                type="button"
+                className="vl-btn primary"
+                disabled={saving || content === saved}
+                onClick={() => void handleSave()}
+              >
+                {saving ? "保存中…" : "保存总纲"}
+              </button>
+            </>
+          )}
         </div>
       </div>
-      <textarea
-        className="vl-drive-editor"
-        style={{ minHeight: 380 }}
-        value={content}
-        onChange={e => setContent(e.target.value)}
-        spellCheck={false}
-      />
+      {readOnly ? (
+        <CodeViewer content={content} ariaLabel={`项目总纲 ${project.slug} OVERVIEW.md`} />
+      ) : (
+        <textarea
+          className="vl-drive-editor"
+          style={{ minHeight: 380 }}
+          value={content}
+          onChange={e => setContent(e.target.value)}
+          spellCheck={false}
+        />
+      )}
     </div>
   );
 }

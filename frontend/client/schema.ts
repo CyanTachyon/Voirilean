@@ -7,9 +7,7 @@ export interface UserDto {
   displayName: string;
   email: string | null;
   permission: "USER" | "ADMIN";
-  canCreateCard: boolean;
-  canSplitCard: boolean;
-  canApproveTerminal: boolean;
+  canCreateProject: boolean;
   workUuid: string;
   adminProjectIds?: string[];
 }

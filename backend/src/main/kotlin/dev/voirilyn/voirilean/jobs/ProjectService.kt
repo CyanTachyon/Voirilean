@@ -158,7 +158,7 @@ class ProjectService(
         return listProjectAdmins(projectId)
     }
 
-    suspend fun createProject(req: CreateProjectRequest): ProjectSummary {
+    suspend fun createProject(actor: AuthUser, req: CreateProjectRequest): ProjectSummary {
         val pid = req.slug.trim().toProjectIdOrNull()
             ?: finishCall(HttpStatus.BadRequest.subStatus("无效项目 slug (需匹配 ^[a-z0-9][a-z0-9_-]{1,47}$)"))
         if (req.title.isBlank()) finishCall(HttpStatus.BadRequest.subStatus("项目标题不能为空"))
@@ -235,6 +235,13 @@ class ProjectService(
                 runtimeEnvHash = runtimeEnvHash,
                 config = cfg,
             )
+            if (!actor.permission.isAdmin()) {
+                projectAdmins.addProjectAdmin(
+                    projectId = pid,
+                    userId = actor.id,
+                    grantedByUserId = actor.id,
+                )
+            }
             sourceStore.insertInitialManifest(
                 projectId = pid,
                 files = initialFiles,

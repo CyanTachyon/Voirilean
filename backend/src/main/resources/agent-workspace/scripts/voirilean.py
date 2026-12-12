@@ -546,7 +546,7 @@ def build_parser():
     p.add_argument("card_id")
     p.set_defaults(func=cmd_card)
 
-    p = sub.add_parser("create-card", parents=[project_p], help="Create a standalone card (requires canCreateCard)")
+    p = sub.add_parser("create-card", parents=[project_p], help="Create a standalone card (requires global or project admin)")
     p.add_argument("--file", required=True)
     p.set_defaults(func=cmd_create_card)
 

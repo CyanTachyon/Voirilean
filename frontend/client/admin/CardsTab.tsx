@@ -6,6 +6,7 @@ import { ApprovalReviewPanel } from "./ApprovalReviewPanel";
 export function CardsTab({
   projectId,
   cards,
+  readOnly = false,
   onOpenCreateCard,
   onOpenRepairCard,
   onOpenProjectFile,
@@ -14,6 +15,7 @@ export function CardsTab({
 }: {
   projectId: string;
   cards: ProjectCardItem[] | null;
+  readOnly?: boolean;
   onOpenCreateCard: () => void;
   onOpenRepairCard: (card: ProjectCardItem) => void;
   onOpenProjectFile: (path: string) => void;
@@ -29,6 +31,7 @@ export function CardsTab({
       <ApprovalReviewPanel
         projectId={projectId}
         targets={reviewTargets}
+        readOnly={readOnly}
         onOpenProjectFile={onOpenProjectFile}
         onActionDone={onActionDone}
         onError={onError}
@@ -36,9 +39,11 @@ export function CardsTab({
 
       <div className="vl-drive-toolbar">
         <h3>项目任务卡 ({cards?.length ?? 0})</h3>
-        <button type="button" className="vl-btn primary" onClick={onOpenCreateCard}>
-          <Plus size={14} /> 创建独立卡片
-        </button>
+        {!readOnly && (
+          <button type="button" className="vl-btn primary" onClick={onOpenCreateCard}>
+            <Plus size={14} /> 创建独立卡片
+          </button>
+        )}
       </div>
       <div className="vl-user-table-wrap">
         <table className="vl-user-table">
@@ -50,13 +55,13 @@ export function CardsTab({
               <th>状态</th>
               <th>前置依赖</th>
               <th>目标契约</th>
-              <th>操作</th>
+              {!readOnly && <th>操作</th>}
             </tr>
           </thead>
           <tbody>
             {(cards || []).map(n => {
               const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
-              const canCreateRepair = !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
+              const canCreateRepair = !readOnly && !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
               return (
                 <tr key={n.code}>
                   <td><code>{n.code}</code></td>
@@ -71,18 +76,20 @@ export function CardsTab({
                       </button>
                     ) : "—"}
                   </td>
-                  <td>
-                    {canCreateRepair ? (
-                      <button type="button" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
-                        <Wrench size={12} /> 修复 Target
-                      </button>
-                    ) : "—"}
-                  </td>
+                  {!readOnly && (
+                    <td>
+                      {canCreateRepair ? (
+                        <button type="button" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                          <Wrench size={12} /> 修复 Target
+                        </button>
+                      ) : "—"}
+                    </td>
+                  )}
                 </tr>
               );
             })}
             {(!cards || cards.length === 0) && (
-              <tr><td colSpan={7} className="muted">暂无卡片。</td></tr>
+              <tr><td colSpan={readOnly ? 6 : 7} className="muted">暂无卡片。</td></tr>
             )}
           </tbody>
         </table>
@@ -90,7 +97,7 @@ export function CardsTab({
       <div className="vl-mobile-card-list">
         {(cards || []).map(n => {
           const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
-          const canCreateRepair = !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
+          const canCreateRepair = !readOnly && !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
           return (
             <article key={n.code} className="vl-mobile-item-card">
               <div className="vl-mobile-item-head">

@@ -17,11 +17,13 @@ import type {
 export function ProjectAdminsTab({
   project,
   currentUser,
+  readOnly = false,
   onChanged,
   onError,
 }: {
   project: ProjectSummary;
-  currentUser: UserProfile;
+  currentUser: UserProfile | null;
+  readOnly?: boolean;
   onChanged: (message: string) => void;
   onError: (error: string) => void;
 }) {
@@ -67,6 +69,11 @@ export function ProjectAdminsTab({
   }, [loadAdmins]);
 
   useEffect(() => {
+    if (readOnly) {
+      setCandidates([]);
+      setSearching(false);
+      return;
+    }
     const ac = new AbortController();
     const timer = setTimeout(() => {
       void loadCandidates(query, ac.signal);
@@ -75,9 +82,10 @@ export function ProjectAdminsTab({
       clearTimeout(timer);
       ac.abort();
     };
-  }, [query, loadCandidates, data?.admins.length]);
+  }, [readOnly, query, loadCandidates, data?.admins.length]);
 
   const handleGrant = async (payload: { userId?: number; username?: string }, label: string) => {
+    if (readOnly) return;
     const key = payload.userId != null ? `add:${payload.userId}` : `add:${payload.username}`;
     setBusyKey(key);
     onError("");
@@ -95,13 +103,15 @@ export function ProjectAdminsTab({
 
   const handleDirectSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const uname = query.trim();
     if (!uname) return;
     void handleGrant({ username: uname }, uname);
   };
 
   const handleRevoke = async (userId: number, username: string) => {
-    const isSelf = userId === currentUser.id && currentUser.permission !== "ADMIN";
+    if (readOnly) return;
+    const isSelf = currentUser != null && userId === currentUser.id && currentUser.permission !== "ADMIN";
     if (isSelf && !window.confirm(`确定移除你自己在项目 ${project.slug} 的项目管理员权限吗？移除后你将无法再管理该项目。`)) {
       return;
     }
@@ -132,52 +142,56 @@ export function ProjectAdminsTab({
         </div>
       </div>
 
-      <form className="vl-project-admin-add-form" onSubmit={handleDirectSubmit}>
-        <div className="vl-project-admin-search">
-          <Search size={14} aria-hidden="true" />
-          <input
-            type="text"
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            placeholder="搜索用户名或显示名，或直接输入完整用户名添加…"
-          />
-        </div>
-        <button
-          type="submit"
-          className="vl-btn primary"
-          disabled={!query.trim() || busyKey !== null}
-        >
-          <UserPlus size={14} /> 按用户名添加
-        </button>
-      </form>
+      {!readOnly && (
+        <>
+          <form className="vl-project-admin-add-form" onSubmit={handleDirectSubmit}>
+            <div className="vl-project-admin-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="text"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="搜索用户名或显示名，或直接输入完整用户名添加…"
+              />
+            </div>
+            <button
+              type="submit"
+              className="vl-btn primary"
+              disabled={!query.trim() || busyKey !== null}
+            >
+              <UserPlus size={14} /> 按用户名添加
+            </button>
+          </form>
 
-      <div className="vl-project-admin-candidates">
-        <span className="vl-project-admin-cand-label">
-          {searching ? "正在查找可授权用户…" : query.trim() ? `匹配用户 (${candidates.length})` : `可授权用户 (${candidates.length})`}
-        </span>
-        {candidates.length > 0 ? (
-          <div className="vl-project-admin-cand-list">
-            {candidates.map(c => (
-              <div className="vl-project-admin-cand-chip" key={c.userId}>
-                <div>
-                  <strong>{c.username}</strong>
-                  {c.displayName && c.displayName !== c.username && <small className="muted"> ({c.displayName})</small>}
-                </div>
-                <button
-                  type="button"
-                  className="vl-btn"
-                  disabled={busyKey !== null}
-                  onClick={() => void handleGrant({ userId: c.userId }, c.username)}
-                >
-                  <UserPlus size={12} /> 设为项目管理员
-                </button>
+          <div className="vl-project-admin-candidates">
+            <span className="vl-project-admin-cand-label">
+              {searching ? "正在查找可授权用户…" : query.trim() ? `匹配用户 (${candidates.length})` : `可授权用户 (${candidates.length})`}
+            </span>
+            {candidates.length > 0 ? (
+              <div className="vl-project-admin-cand-list">
+                {candidates.map(c => (
+                  <div className="vl-project-admin-cand-chip" key={c.userId}>
+                    <div>
+                      <strong>{c.username}</strong>
+                      {c.displayName && c.displayName !== c.username && <small className="muted"> ({c.displayName})</small>}
+                    </div>
+                    <button
+                      type="button"
+                      className="vl-btn"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleGrant({ userId: c.userId }, c.username)}
+                    >
+                      <UserPlus size={12} /> 设为项目管理员
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            ) : (
+              !searching && <p className="muted" style={{ margin: 0, fontSize: 12 }}>暂无匹配的可添加普通用户。</p>
+            )}
           </div>
-        ) : (
-          !searching && <p className="muted" style={{ margin: 0, fontSize: 12 }}>暂无匹配的可添加普通用户。</p>
-        )}
-      </div>
+        </>
+      )}
 
       <div className="vl-user-table-wrap">
         <table className="vl-user-table">
@@ -186,7 +200,7 @@ export function ProjectAdminsTab({
               <th>项目管理员</th>
               <th>授权人</th>
               <th>授权时间</th>
-              <th>操作</th>
+              {!readOnly && <th>操作</th>}
             </tr>
           </thead>
           <tbody>
@@ -197,25 +211,27 @@ export function ProjectAdminsTab({
                   {a.displayName && a.displayName !== a.username && (
                     <span className="muted"> · {a.displayName}</span>
                   )}
-                  {a.userId === currentUser.id && <span className="vl-badge" style={{ marginLeft: 8 }}>当前账号</span>}
+                  {currentUser != null && a.userId === currentUser.id && <span className="vl-badge" style={{ marginLeft: 8 }}>当前账号</span>}
                 </td>
                 <td>{a.grantedByUsername || "—"}</td>
                 <td>{formatDateTime(a.createdAt)}</td>
-                <td>
-                  <button
-                    type="button"
-                    className="vl-btn danger-inline"
-                    disabled={busyKey !== null}
-                    onClick={() => void handleRevoke(a.userId, a.username)}
-                  >
-                    <Trash2 size={12} /> 移除权限
-                  </button>
-                </td>
+                {!readOnly && (
+                  <td>
+                    <button
+                      type="button"
+                      className="vl-btn danger-inline"
+                      disabled={busyKey !== null}
+                      onClick={() => void handleRevoke(a.userId, a.username)}
+                    >
+                      <Trash2 size={12} /> 移除权限
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
             {admins.length === 0 && (
               <tr>
-                <td colSpan={4} className="muted">
+                <td colSpan={readOnly ? 3 : 4} className="muted">
                   {loading ? "正在加载项目管理员列表…" : "当前尚未单独指定项目管理员（仅全局管理员可管理此项目）。"}
                 </td>
               </tr>
@@ -232,22 +248,24 @@ export function ProjectAdminsTab({
                 <strong>{a.username}</strong>
                 {a.displayName && a.displayName !== a.username && <small className="muted"> · {a.displayName}</small>}
               </div>
-              {a.userId === currentUser.id && <span className="vl-badge">当前账号</span>}
+              {currentUser != null && a.userId === currentUser.id && <span className="vl-badge">当前账号</span>}
             </div>
             <div className="vl-mobile-item-meta">
               <span>授权人：{a.grantedByUsername || "—"}</span>
               <span>授权时间：{formatDateTime(a.createdAt)}</span>
             </div>
-            <div className="vl-mobile-item-actions">
-              <button
-                type="button"
-                className="vl-btn danger"
-                disabled={busyKey !== null}
-                onClick={() => void handleRevoke(a.userId, a.username)}
-              >
-                <Trash2 size={13} /> 移除权限
-              </button>
-            </div>
+            {!readOnly && (
+              <div className="vl-mobile-item-actions">
+                <button
+                  type="button"
+                  className="vl-btn danger"
+                  disabled={busyKey !== null}
+                  onClick={() => void handleRevoke(a.userId, a.username)}
+                >
+                  <Trash2 size={13} /> 移除权限
+                </button>
+              </div>
+            )}
           </article>
         ))}
         {admins.length === 0 && (

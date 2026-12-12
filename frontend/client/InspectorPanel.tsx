@@ -314,7 +314,7 @@ function NodeDetails({
   const [adminIsError, setAdminIsError] = useState(false);
 
   const canManageProject = isProjectAdmin(user, projectId);
-  const canApprove = node.status === "pending_approval" && !!projectId && (canManageProject || user?.canApproveTerminal);
+  const canApprove = node.status === "pending_approval" && !!projectId && canManageProject;
   const isUncompletedMutable = !["completed", "error", "canceled"].includes(node.status);
   const canAdminMarkStatus = canManageProject && !!projectId && isUncompletedMutable && node.cardKind !== "GENESIS" && node.cardKind !== "TERMINAL";
   const canAdminTerminalAction = canManageProject && !!projectId && isUncompletedMutable && node.cardKind === "TERMINAL" && node.status !== "pending_approval";
