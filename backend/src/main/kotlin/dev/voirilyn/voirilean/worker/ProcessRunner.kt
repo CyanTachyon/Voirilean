@@ -20,6 +20,38 @@ data class ProcessResult(
  * cooperative cancellation, and full process-tree + optional systemd unit cleanup.
  */
 object ProcessRunner {
+    private val isWindows: Boolean
+        get() = (System.getProperty("os.name") ?: "").lowercase().contains("win")
+
+    /**
+     * Merges [env] into [target] and removes [removeEnv]. On Windows, OpenJDK's
+     * `ProcessBuilder.environment()` is a case-sensitive `HashMap<String, String>` (typically
+     * containing mixed-case `Path`/`Temp`/`Tmp`), while Windows `CreateProcess` and Lean's
+     * `process.cpp` break when both `Path` and `PATH` coexist. Deduplicating keys
+     * case-insensitively before `putAll` ensures a single canonical key (e.g. `PATH`).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun mergeEnvironment(
+        target: MutableMap<String, String>,
+        env: Map<String, String>,
+        removeEnv: Collection<String> = emptyList(),
+        caseInsensitiveKeys: Boolean = isWindows,
+    ) {
+        if (caseInsensitiveKeys) {
+            if (removeEnv.isNotEmpty() || env.isNotEmpty()) {
+                val keysToRemove = target.keys.filter { existing ->
+                    removeEnv.any { it.equals(existing, ignoreCase = true) } ||
+                        env.keys.any { it.equals(existing, ignoreCase = true) }
+                }
+                for (k in keysToRemove) target.remove(k)
+            }
+        } else {
+            for (k in removeEnv) target.remove(k)
+        }
+        target.putAll(env)
+    }
+
     fun killProcessTree(proc: Process, systemdUnit: String? = null) {
         if (proc.isAlive) {
             runCatching { proc.descendants().forEach { runCatching { it.destroyForcibly() } } }
@@ -50,8 +82,7 @@ object ProcessRunner {
     ): ProcessResult {
         val pb = ProcessBuilder(command).redirectErrorStream(true)
         if (workDir != null) pb.directory(workDir)
-        for (k in removeEnv) pb.environment().remove(k)
-        pb.environment().putAll(env)
+        mergeEnvironment(pb.environment(), env, removeEnv)
 
         val startMs = System.currentTimeMillis()
         val proc = pb.start()
