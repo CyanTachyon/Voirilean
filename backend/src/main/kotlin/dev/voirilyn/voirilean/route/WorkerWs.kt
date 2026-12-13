@@ -139,6 +139,11 @@ fun Route.workerWsRoutes() {
 
         try {
             for (frame in incoming) {
+                if (workerRegistry.getLive(record.id) !== live) {
+                    logger.warning("Closing unregistered/replaced WebSocket session for worker ${live.record.nodeName} (${record.id})")
+                    runCatching { close(CloseReason(4002.toShort(), "Session no longer registered")) }
+                    break
+                }
                 if (frame !is Frame.Text) continue
                 val msg = runCatching { wsJson.decodeFromString(WorkerFrame.serializer(), frame.readText()) }.getOrNull()
                 if (msg == null) {

@@ -11,6 +11,7 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.storage.JobLogStore
+import io.ktor.websocket.CloseReason
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.datetime.Clock
@@ -445,11 +446,14 @@ class JobDispatcher(
         for (live in workerRegistry.listLive()) {
             if (live.isBuiltinCentral) continue
             if (!WorkerRegistry.isOnline(live.record, live, nowSec)) {
-                logger.warning("Worker ${live.record.nodeName} heartbeat timed out")
-                workerRegistry.unregister(live.record.id, live)
-                runCatching { workerNodes.markDisconnected(live.record.id, live.lastHeartbeatAt) }
-                handleWorkerDisconnected(live.record.id, "Worker heartbeat timeout")
-                snapshotService.notifyWorkersChanged()
+                val removed = workerRegistry.unregister(live.record.id, live)
+                runCatching { live.transport.close(CloseReason(4002.toShort(), "Heartbeat timeout")) }
+                if (removed) {
+                    logger.warning("Worker ${live.record.nodeName} heartbeat timed out; closed WebSocket")
+                    runCatching { workerNodes.markDisconnected(live.record.id, live.lastHeartbeatAt) }
+                    handleWorkerDisconnected(live.record.id, "Worker heartbeat timeout")
+                    snapshotService.notifyWorkersChanged()
+                }
             }
         }
         val ackTimeout = 30.seconds

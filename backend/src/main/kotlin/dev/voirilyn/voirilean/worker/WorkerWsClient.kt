@@ -60,12 +60,17 @@ class WorkerWsClient(
         while (scope.isActive) {
             val startedAtMs = System.currentTimeMillis()
             try {
-                runConnection(scope)
+                val closeReason = runConnection(scope)
                 if (System.currentTimeMillis() - startedAtMs >= 10_000L) {
                     backoff = workerConfig.reconnectInitialMs.coerceAtLeast(500)
                 }
+                if (scope.isActive) {
+                    val reasonDesc = closeReason?.let { "${it.code} ${it.message}".trim() } ?: "EOF / connection closed"
+                    logger.warning("WebSocket connection to central closed ($reasonDesc); reconnecting in ${backoff}ms")
+                }
             } catch (e: CancellationException) {
-                throw e
+                if (!scope.isActive) throw e
+                logger.warning("WebSocket session cancelled (${e.message ?: e.javaClass.simpleName}); retrying in ${backoff}ms")
             } catch (e: Throwable) {
                 logger.warning("WebSocket connection to central failed: ${e.message}; retrying in ${backoff}ms")
             }
@@ -74,9 +79,10 @@ class WorkerWsClient(
         }
     }
 
-    private suspend fun runConnection(scope: CoroutineScope) {
+    private suspend fun runConnection(scope: CoroutineScope): CloseReason? {
         val (url, _) = WorkerServerUrls.resolveEndpoints(workerConfig.serverUrl)
         logger.info("Connecting worker WebSocket to $url (node=${workerConfig.nodeName})")
+        var closedReason: CloseReason? = null
 
         client.webSocket(
             urlString = url,
@@ -118,7 +124,11 @@ class WorkerWsClient(
             val hbJob = launch {
                 while (isActive) {
                     delay(heartbeatIntervalSec.coerceAtLeast(5) * 1000L)
-                    sendControlFrame(engine.buildHeartbeat())
+                    if (!sendControlFrame(engine.buildHeartbeat())) {
+                        logger.warning("Failed sending heartbeat to central; closing stale WebSocket session")
+                        runCatching { this@webSocket.cancel() }
+                        break
+                    }
                 }
             }
 
@@ -137,11 +147,13 @@ class WorkerWsClient(
                         logger.warning("Failed decoding/handling control frame from central: ${err.message}")
                     }
                 }
+                closedReason = runCatching { withTimeoutOrNull(500L) { closeReason.await() } }.getOrNull()
             } finally {
                 hbJob.cancel()
                 if (currentSession === this) currentSession = null
             }
         }
+        return closedReason
     }
 
     private suspend fun sendControlFrame(frame: WorkerFrame): Boolean {

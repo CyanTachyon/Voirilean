@@ -5,8 +5,10 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import io.ktor.websocket.*
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -92,7 +94,12 @@ class WorkerRegistry {
         }.getOrDefault(false)
 
         override suspend fun close(reason: CloseReason) {
-            runCatching { session.close(reason) }
+            val closedGracefully = withTimeoutOrNull(3_000L) {
+                runCatching { session.close(reason) }.isSuccess
+            } == true
+            if (!closedGracefully) {
+                runCatching { session.cancel() }
+            }
         }
     }
 
