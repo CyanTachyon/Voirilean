@@ -120,7 +120,7 @@ frontend/dist/
 | **包名与坐标** | `cn.org.subit` / `moe.tachyon.quiz` | **统一改为 `dev.voirilyn.voirilean`**（企划要求） |
 | **API 文档** | `ktor-swagger-ui` + `schema-kenerator` + `plugin/ApiDocs.kt` | **完全移除 Swagger/OpenAPI 相关依赖、插件、配置与路由 DSL**，使用原生 Ktor `Routing`（企划要求） |
 | **技术栈版本** | Kotlin `2.3.10`、Ktor `3.4.0`、JDK `17`、Exposed `0.61.0`、HikariCP `5.1.0`、PostgreSQL `42.7.8`、Koin `3.5.6`、`kaml 0.80.0`、`bcrypt 0.10.2`、Logback `1.5.13`、JLine `3.30.3`、Jansi `2.4.1`、`BluestarAPI-kotlin 4.3.7` | 完全沿用；移除邮件/腾讯 COS/PDFBox/Selenium/POI/MCP 等无关依赖，新增 `ktor-client-websockets` 与 `ktor-server-compression-jvm` |
-| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件直读启动**：中央模式直接由 `ConfigLoader.initCentral` 解析 `central.yaml` 并以 Ktor `embeddedServer(Netty, serverConfig { ... })` 启动（彻底移除 `application.yaml`、`EngineMain`、`/tmp/voirilean-resConfig*.yaml` 临时文件与三重 YAML 序列化）；从属模式仅读写 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载 |
+| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件直读启动 + 结构版本自动升级**：中央模式直接由 `ConfigLoader.initCentral` 解析 `central.yaml` 并以 Ktor `embeddedServer(Netty, serverConfig { ... })` 启动（彻底移除 `application.yaml`、`EngineMain`、`/tmp/voirilean-resConfig*.yaml` 临时文件与三重 YAML 序列化）；从属模式仅读写 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载；两者顶层均内置 `configVersion`（代码常量 `ConfigLoader.CURRENT_CONFIG_VERSION = 1`），读取时若文件中版本号低于当前代码常量，则在保留用户全部配置值的前提下仅更新 `configVersion` 并重新原子序列化写回磁盘，从而自动同步新增/删除的配置项 |
 | **数据库访问** | `SqlDao<T : Table>` 基类 + `newSuspendedTransaction(Dispatchers.IO, database)` + `SqlDatabase` 自动 Koin 注册与 `SchemaUtils.createMissingTablesAndColumns` + `WrapColumnType` + `Query.asSlice(begin, count)` | 升级为 `TRANSACTION_READ_COMMITTED` 与可组合多 DAO 事务 `SqlDatabase.tx { ... }`（通过协程上下文 `ActiveTxElement` 自动复用外层活跃事务）；所有主键/外键封装为 `@JvmInline value class`（`UserId`、`CardId`、`SessionId`、`JobId` 等） |
 | **统一响应格式** | `HttpStatus(code, message, subStatus)` + `Response<T>(code, subStatus, message, data)` + `finishCall(...)` 抛 `CallFinish` 由 `StatusPages` 捕获写出 | 所有 JSON HTTP 接口（`/api/**`、`/work/**`）统一使用 `camelCase` 字段与 `Response<T>`；分页接口统一使用 `Slice<T>(totalSize, begin, count, list)` |
 | **认证与密码** | `JwtAuth`（HMAC512 + BCrypt 2B cost=12 + `lastPasswordChange` 失效校验）+ `plugin/Authentication.kt` | 保留 JWT Bearer（面板 `/api/**`），新增 `auth-agent`（`X-User-UUID` 请求头，用于 `/work/**`） |
@@ -163,10 +163,11 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 
 ### 3.2 中央模式单文件配置：`central.yaml`
 
-首次运行自动在 `<workDir>/central.yaml` 生成完整配置模板：
+首次运行自动在 `<workDir>/central.yaml` 生成完整配置模板；每次启动或 `config reload` 读取时，若 `configVersion < ConfigLoader.CURRENT_CONFIG_VERSION`（旧版文件未包含 `configVersion` 时反序列化默认为 `0`），则利用 `kaml`（`strictMode = false`）反序列化保留现有字段、补齐新增字段默认值、自动剔除已删除字段，并将 `configVersion` 置为 `CURRENT_CONFIG_VERSION` 后通过 `FileUtils.atomicWriteText` 重新序列化写回：
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
+| `configVersion` | `CentralYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `1`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
 | `ktor` / `serverHost` / `jwt` / `database` | `CentralYamlConfig`（直接由 `Voirilean.kt`、`CORS.kt`、`JwtAuth.kt`、`SqlDatabase.kt` 读取，无 `/tmp` 临时配置） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警；缓存线程安全 `JWTVerifier`）、`database.sql.{url, user, password, driver, poolSize}` |
 | `system` | `SystemConfig` | `frontendDir: "../frontend/dist"`、`workspaceTemplateDir: null`、`minAgentProtocol: 1`、`publicBaseUrl: "http://127.0.0.1:8080"`、`workerBundle: WorkerBundleConfig(enabled=true, autoDownloadJreOnStartup=true, platforms=["linux-x64","linux-arm64","macos-arm64","macos-x64","windows-x64"], jreCacheDir="./data/worker-jres", workerJarPath=null, jreDownloadUrls=[Adoptium OpenJDK 17 LTS JRE], localJreOverrides={}, downloadTimeoutSeconds=600)`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
 | `auth` | `AuthConfig` | `inviteCodeEnabled: true`、`inviteCode: "CHANGE_ME_INVITE"`、`inviteCodes: []`、`tokenValidityDays: 30`、`publicDashboardRead: true`、`allowSelfRegister: true` |
@@ -180,10 +181,11 @@ VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
 
 ### 3.3 从属模式单文件配置：`worker.yaml`
 
-从属模式 **不读取** 数据库配置，首次运行自动生成单个 `<workDir>/worker.yaml`，包含 4 个配置节：
+从属模式 **不读取** 数据库配置，首次运行自动生成单个 `<workDir>/worker.yaml`（由 `WorkerBundleService` 打包分发的 `worker.yaml` 同样写入当前 `configVersion`），加载时执行与 `central.yaml` 一致的 `configVersion < CURRENT_CONFIG_VERSION` 自动重新序列化升级，包含 `configVersion` 及 4 个配置节：
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
+| `configVersion` | `WorkerYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `1`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
 | `worker` | `WorkerConfig` | `serverUrl: "ws://127.0.0.1:8080/ws/worker"`（单一接入 URL，支持 `ws://`/`wss://` 亦可宽容转换 `http://`/`https://` 并保留反向代理子路径前缀、自动推导 HTTP Blob 拉取基址）、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`（心跳周期由中央在 `central.welcome` 下发） |
 | `runtime` | `RuntimeConfig` | `toolchainsDir: "./runtime/toolchains"`、`packagesDir: "./runtime/packages"`、`autoProvision: true`、`toolchainDownloadMirrors: ["https://releases.lean-lang.org/lean4", "https://github.com/leanprover/lean4/releases/download"]`、`packageDownloadTimeoutSeconds: 1800`、`offlineLocalToolchains: {}`、`minFreeDiskBytesForProvision: 2 GiB`、`isolationMode: "AUTO"`（默认 `AUTO`：Linux 上自动优先使用 `BUBBLEWRAP` 并在支持时叠加 `systemd-run --user` cgroup 硬限制，缺少 `bwrap` 时自动回退 `SYSTEMD_CGROUP`，两者皆不可用则 fail-closed 报错拒绝无隔离执行；Windows / macOS 上自动使用 `SUBPROCESS`。同时保留显式 `SUBPROCESS` / `SYSTEMD_CGROUP` / `BUBBLEWRAP` 选项，显式 Linux 隔离模式同样 fail-closed）、`bwrapPath: "/usr/bin/bwrap"` |
 | `capacity` | `CapacityConfig` | `defaultSlots: 0`（`0` 按硬件自动推荐 $\max(1, \min(\lfloor\text{availMem}/3\text{GiB}\rfloor, \lfloor\text{cpus}/2\rfloor, 8))$）、`hardwareMaxSlots: 8`、`memoryFraction: 0.90`、`hostMemoryFloorBytes: 536870912`、`maxCpuCores: 0`、`maxJobSeconds: 7200`、`diagnosticCacheEntries: 3`、`diagnosticCacheMaxBytes: 4294967296`、`verifiedSeedEntries: 2`、`verifiedSeedMaxBytes: 4294967296`、`blobCacheMaxBytes: 2147483648`、`remoteCacheSyncMinGapModules: 5`（落后模块数 $\ge 5$ 时编译前增量拉取中央已验收产物） |

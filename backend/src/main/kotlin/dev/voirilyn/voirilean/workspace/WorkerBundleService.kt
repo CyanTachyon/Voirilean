@@ -704,6 +704,7 @@ class WorkerBundleService {
         ) {
             val workerYaml = ConfigLoader.configSerializer.encodeToString(
                 WorkerYamlConfig(
+                    configVersion = ConfigLoader.CURRENT_CONFIG_VERSION,
                     worker = WorkerConfig(
                         serverUrl = serverUrl,
                         userUuid = userUuid,

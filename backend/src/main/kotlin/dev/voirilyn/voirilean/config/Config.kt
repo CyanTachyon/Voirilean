@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.console.Console
 import dev.voirilyn.voirilean.console.EffectDisplayMode
 import dev.voirilyn.voirilean.logger.ToFileHandler
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -51,6 +52,8 @@ data class DatabaseRootConfig(
 
 @Serializable
 data class CentralYamlConfig(
+    @YamlComment("配置文件结构版本号（请勿手动修改；低于当前程序内置版本时，启动或重载会自动补齐增删的配置项并更新此版本号）")
+    val configVersion: Int = 0,
     @YamlComment("HTTP 服务监听配置")
     val ktor: KtorConfig = KtorConfig(),
     @YamlComment("CORS 允许的前端域名（支持通配符例如 *.example.com；debug=true 时自动放行全部）")
@@ -81,6 +84,8 @@ data class CentralYamlConfig(
 
 @Serializable
 data class WorkerYamlConfig(
+    @YamlComment("配置文件结构版本号（请勿手动修改；低于当前程序内置版本时，启动或重载会自动补齐增删的配置项并更新此版本号）")
+    val configVersion: Int = 0,
     @YamlComment("从属算力节点连接中央服务器的配置")
     val worker: WorkerConfig = WorkerConfig(),
     @YamlComment("多版本 Lean 工具链自动供给与隔离模式配置")
@@ -92,6 +97,8 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
+    const val CURRENT_CONFIG_VERSION: Int = 1
+
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 
     val configSerializer = Yaml(
@@ -103,11 +110,11 @@ object ConfigLoader {
     )
 
     @Volatile
-    var central: CentralYamlConfig = CentralYamlConfig()
+    var central: CentralYamlConfig = CentralYamlConfig(configVersion = CURRENT_CONFIG_VERSION)
         private set
 
     @Volatile
-    var worker: WorkerYamlConfig = WorkerYamlConfig()
+    var worker: WorkerYamlConfig = WorkerYamlConfig(configVersion = CURRENT_CONFIG_VERSION)
         private set
 
     @Volatile
@@ -137,12 +144,12 @@ object ConfigLoader {
 
     /** Initializes central config from a single YAML file. Returns true if the file was newly generated. */
     fun initCentral(file: File): Boolean {
+        val targetFile = file.absoluteFile
         activeMode = ServerMode.CENTRAL
-        activeConfigFile = file
-        if (!file.exists()) {
-            val defaults = CentralYamlConfig()
-            file.parentFile?.mkdirs()
-            file.writeText(configSerializer.encodeToString(defaults))
+        activeConfigFile = targetFile
+        if (!targetFile.exists()) {
+            val defaults = CentralYamlConfig(configVersion = CURRENT_CONFIG_VERSION)
+            FileUtils.atomicWriteText(targetFile, configSerializer.encodeToString(defaults) + "\n")
             central = defaults
             applyLoggerConfig(defaults.logger)
             return true
@@ -153,12 +160,12 @@ object ConfigLoader {
 
     /** Initializes worker config from a single YAML file. Returns true if the file was newly generated. */
     fun initWorker(file: File): Boolean {
+        val targetFile = file.absoluteFile
         activeMode = ServerMode.WORKER
-        activeConfigFile = file
-        if (!file.exists()) {
-            val defaults = WorkerYamlConfig()
-            file.parentFile?.mkdirs()
-            file.writeText(configSerializer.encodeToString(defaults))
+        activeConfigFile = targetFile
+        if (!targetFile.exists()) {
+            val defaults = WorkerYamlConfig(configVersion = CURRENT_CONFIG_VERSION)
+            FileUtils.atomicWriteText(targetFile, configSerializer.encodeToString(defaults) + "\n")
             worker = defaults
             applyLoggerConfig(defaults.logger)
             return true
@@ -168,16 +175,34 @@ object ConfigLoader {
     }
 
     fun reloadAll() {
-        val file = activeConfigFile ?: return
+        val file = activeConfigFile?.absoluteFile ?: return
         val text = file.readText()
         if (activeMode == ServerMode.WORKER) {
             val parsed = configSerializer.decodeFromString<WorkerYamlConfig>(text)
-            worker = parsed
-            applyLoggerConfig(parsed.logger)
+            if (parsed.configVersion < CURRENT_CONFIG_VERSION) {
+                val oldVersion = parsed.configVersion
+                val upgraded = parsed.copy(configVersion = CURRENT_CONFIG_VERSION)
+                FileUtils.atomicWriteText(file, configSerializer.encodeToString(upgraded) + "\n")
+                worker = upgraded
+                applyLoggerConfig(upgraded.logger)
+                logger.info("Auto-upgraded worker config ${file.absolutePath} from configVersion=$oldVersion to $CURRENT_CONFIG_VERSION")
+            } else {
+                worker = parsed
+                applyLoggerConfig(parsed.logger)
+            }
         } else {
             val parsed = configSerializer.decodeFromString<CentralYamlConfig>(text)
-            central = parsed
-            applyLoggerConfig(parsed.logger)
+            if (parsed.configVersion < CURRENT_CONFIG_VERSION) {
+                val oldVersion = parsed.configVersion
+                val upgraded = parsed.copy(configVersion = CURRENT_CONFIG_VERSION)
+                FileUtils.atomicWriteText(file, configSerializer.encodeToString(upgraded) + "\n")
+                central = upgraded
+                applyLoggerConfig(upgraded.logger)
+                logger.info("Auto-upgraded central config ${file.absolutePath} from configVersion=$oldVersion to $CURRENT_CONFIG_VERSION")
+            } else {
+                central = parsed
+                applyLoggerConfig(parsed.logger)
+            }
         }
         logger.config("Reloaded config from ${file.absolutePath}")
     }
