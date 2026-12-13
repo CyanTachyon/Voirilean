@@ -14,6 +14,7 @@ import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -40,6 +41,7 @@ class JobService(
     private val jobLogStore: JobLogStore,
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
+    private val buildArtifactStore: BuildArtifactStore,
 ) {
     private val logger = VoirileanLogger.getLogger<JobService>()
 
@@ -912,6 +914,7 @@ class JobService(
             return
         }
         if (stateUpper == "CANCELLED") {
+            buildArtifactStore.discardStagedArtifacts(job.id)
             val handled = SqlDatabase.tx {
                 projects.lockForUpdate(job.projectId)
                 val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
@@ -946,25 +949,25 @@ class JobService(
             return
         }
 
-        val (handled, notifyProject) = SqlDatabase.tx {
-            val lockedProject = projects.lockForUpdate(job.projectId) ?: return@tx (false to null)
-            val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to null)
-            if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
+        val (handled, notifyProject, promotedLeanRevSeq) = SqlDatabase.tx {
+            val lockedProject = projects.lockForUpdate(job.projectId) ?: return@tx Triple(false, null, null)
+            val freshJob = jobs.lockForUpdate(job.id) ?: return@tx Triple(false, null, null)
+            if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx Triple(false, null, null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 jobs.markFinished(freshJob.id, JobState.FAILED, result.exitCode, "节点工具链环境与项目 ${lockedProject.slug} 不一致", logExcerpt = excerpt, durationMs = result.durationMs)
                 revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, "节点工具链环境不一致")
-                return@tx (true to freshJob.projectId)
+                return@tx Triple(true, freshJob.projectId, null)
             }
             val freshSession = sessions.lockForUpdate(freshJob.sessionId)
             if (freshSession == null || freshSession.state != SessionState.REVIEW) {
                 jobs.markFinished(freshJob.id, JobState.CANCELLED, result.exitCode, "会话已不在验收状态 (${freshSession?.state})", logExcerpt = excerpt, durationMs = result.durationMs)
-                return@tx (true to freshJob.projectId)
+                return@tx Triple(true, freshJob.projectId, null)
             }
             if (lockedProject.status == ProjectStatus.ARCHIVED) {
                 val archivedReason = "项目已归档，无法合并验收结果"
                 jobs.markFinished(freshJob.id, JobState.CANCELLED, result.exitCode, archivedReason, logExcerpt = excerpt, durationMs = result.durationMs)
                 revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, archivedReason, lockedSession = freshSession)
-                return@tx (true to freshJob.projectId)
+                return@tx Triple(true, freshJob.projectId, null)
             }
 
             val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: 0L
@@ -985,13 +988,13 @@ class JobService(
                         val goneReason = "目标卡片 $tc 在验收期间被删除或作废，请重新检查并提交 finish"
                         jobs.markFinished(freshJob.id, JobState.FAILED, result.exitCode, goneReason, durationMs = result.durationMs, logExcerpt = excerpt)
                         revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, goneReason, lockedSession = freshSession)
-                        return@tx (true to freshJob.projectId)
+                        return@tx Triple(true, freshJob.projectId, null)
                     }
                     if (tCard.status == CardStatus.ACTIVE || activeSessList.any { it.cardId == tCard.id }) {
                         val busyReason = "目标卡片 $tc 当前正在活跃会话中，无法写入修复后的 targetCode"
                         jobs.markFinished(freshJob.id, JobState.FAILED, result.exitCode, busyReason, durationMs = result.durationMs, logExcerpt = excerpt)
                         revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, busyReason, lockedSession = freshSession)
-                        return@tx (true to freshJob.projectId)
+                        return@tx Triple(true, freshJob.projectId, null)
                     }
                 }
             }
@@ -1021,7 +1024,7 @@ class JobService(
                         logExcerpt = excerpt,
                     )
                     revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebaseReason, lockedSession = freshSession)
-                    return@tx (true to freshJob.projectId)
+                    return@tx Triple(true, freshJob.projectId, null)
                 }
                 val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, maintPayload)
                 if (rebuilt.errorReason != null) {
@@ -1034,7 +1037,7 @@ class JobService(
                         logExcerpt = excerpt,
                     )
                     revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebuilt.errorReason, lockedSession = freshSession)
-                    return@tx (true to freshJob.projectId)
+                    return@tx Triple(true, freshJob.projectId, null)
                 }
                 jobs.requeueForRebase(
                     id = freshJob.id,
@@ -1044,7 +1047,7 @@ class JobService(
                     updatePayload = card.kind == CardKind.MAINTENANCE,
                 )
                 logger.info("Acceptance job ${freshJob.id.value} rebased onto Lean mainline #${lockedProject.headRevisionSeq} (targetChanged=$targetCodeChanged, editedTargetBaseChanged=$editedTargetBaseChanged, attempt ${freshJob.rebaseAttempt + 1})")
-                return@tx (true to null)
+                return@tx Triple(true, null, null)
             }
 
             val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
@@ -1070,7 +1073,7 @@ class JobService(
                     logExcerpt = excerpt,
                 )
                 revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, mismatchReason, lockedSession = freshSession)
-                return@tx (true to freshJob.projectId)
+                return@tx Triple(true, freshJob.projectId, null)
             }
 
             val publishedSeq = if (part.mainlineOverlay.isNotEmpty() || (!currentTargetPath.isNullOrBlank() && card.targetCode != null)) {
@@ -1087,6 +1090,7 @@ class JobService(
                 projects.bumpStateVersion(freshJob.projectId)
                 lockedProject.headRevisionSeq
             }
+            val finalLeanRevSeq = projects.findById(freshJob.projectId)?.headLeanRevisionSeq ?: publishedSeq
 
             if (card.kind == CardKind.MAINTENANCE && part.editedTargetCodes.isNotEmpty()) {
                 val allProjectCardsByCode = cards.listByProject(freshJob.projectId).associateBy { it.code }
@@ -1148,9 +1152,18 @@ class JobService(
                 logExcerpt = excerpt,
             )
             logger.info("Integrated card ${card.code} (project=${freshJob.projectId}, session=${freshJob.sessionId}, rev=#$publishedSeq, decls=${result.auditedDeclarations})")
-            true to freshJob.projectId
+            Triple(true, freshJob.projectId, finalLeanRevSeq)
         }
         if (!handled) return
+        if (promotedLeanRevSeq != null) {
+            runCatching {
+                buildArtifactStore.promoteStagedArtifacts(job.id, result.attempt, promotedLeanRevSeq)
+            }.onFailure { err ->
+                logger.warning("Failed promoting verified build artifacts for job ${job.id.value}: ${err.message}")
+            }
+        } else {
+            buildArtifactStore.discardStagedArtifacts(job.id)
+        }
         if (notifyProject != null) {
             snapshotService.notifyChanged(notifyProject)
         }
@@ -1212,6 +1225,7 @@ class JobService(
         excerpt: String,
         result: WorkerFrame.WorkerJobResult,
     ) {
+        buildArtifactStore.discardStagedArtifacts(job.id)
         val handled = SqlDatabase.tx {
             projects.lockForUpdate(job.projectId)
             val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
@@ -1312,6 +1326,7 @@ class JobService(
             }
         }
 
+        buildArtifactStore.discardStagedArtifacts(cancelledJob.id)
         val workerId = cancelledJob.workerNodeId
         if (workerId != null) {
             runCatching { workerRegistry.cancelJob(workerId, cancelledJob.id.value) }

@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.worker
 
+import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -10,10 +11,11 @@ import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.*
 import java.io.File
 
-class LeanExecutor(
+class LeanExecutor @JvmOverloads constructor(
     private val blobCache: BlobCache,
     private val buildSeedCache: BuildSeedCache,
     private val toolchainManager: ToolchainManager,
+    private val artifactBlobCache: BlobCache = BlobCache(File(dataDir, "artifact-blobs")),
 ) {
     private val logger = VoirileanLogger.getLogger<LeanExecutor>()
     private val auditRegex = Regex("""Axiom audit passed:\s*(\d+)\s*declarations""")
@@ -46,6 +48,8 @@ class LeanExecutor(
         onPhaseAndLog: suspend (JobPhase, String) -> Unit,
         isCancelled: () -> Boolean,
         threadsProvider: () -> Int = { budget.threads },
+        artifactTransport: WorkerTransport? = null,
+        canPublishVerifiedArtifacts: Boolean = false,
     ): ExecutionOutcome {
         val startMs = System.currentTimeMillis()
         val jobDir = File(dataDir, "executor-jobs/${assign.jobId}").apply { mkdirs() }
@@ -111,25 +115,51 @@ class LeanExecutor(
                 )
             }
 
-            // 4. Restore warm build seed
+            // 4. Restore warm build seed + lazy incremental pull from central verified cache when gap >= K
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Checking warm build seed...\n")
             val compatKey = buildSeedCache.compatibilityKey(assign.manifest, assign.runtimeEnvHash)
+            val portableCompatKey = BuildArtifactLayout.portableCompatibilityKey(assign.manifest, assign.runtimeEnvHash)
             val inputs = assign.manifest
                 .filterKeys(SourceStore::isLeanBuildPath)
                 .mapValues { it.value.sha256 }
+            val srcModuleShas = inputs.filterKeys(BuildArtifactLayout::isCompilableSrcModule)
             val seedRes = buildSeedCache.restoreSeed(
                 workDir = workDir,
                 verifiedOnly = assign.kind == JobKind.ACCEPTANCE,
                 compatKey = compatKey,
                 inputs = inputs,
             )
-            val seeded = seedRes.restored
+            var seeded = seedRes.restored
             val seedDetail = if (seedRes.restored) {
                 "true (pool=${seedRes.pool}, matched=${seedRes.matchedModules}/${seedRes.seedModules} modules)"
             } else {
                 "false"
             }
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seedDetail\n")
+
+            val localMatched = if (seedRes.restored) seedRes.matchedModules else 0
+            val gapModules = (srcModuleShas.size - localMatched).coerceAtLeast(0)
+            val minGap = capacityConfig.remoteCacheSyncMinGapModules
+            var cachedRemoteManifest: VerifiedArtifactManifestDto? = null
+            if (artifactTransport != null &&
+                minGap > 0 &&
+                gapModules >= minGap &&
+                assign.artifactCacheCompatibilityKey == portableCompatKey
+            ) {
+                val (synced, fetchedManifest) = pullRemoteVerifiedArtifacts(
+                    assign = assign,
+                    workDir = workDir,
+                    portableCompatKey = portableCompatKey,
+                    srcModuleShas = srcModuleShas,
+                    gapModules = gapModules,
+                    minGap = minGap,
+                    artifactTransport = artifactTransport,
+                    onPhaseAndLog = onPhaseAndLog,
+                    isCancelled = isCancelled,
+                )
+                cachedRemoteManifest = fetchedManifest
+                if (synced) seeded = true
+            }
 
             // 5. Resolve runtime executables from ToolchainManager
             val leanToolchain = toolchainManager.envVersion(assign.runtimeEnvHash)
@@ -368,6 +398,7 @@ class LeanExecutor(
 
             val phase1Passed = lastExit == 0 && auditOk
             val hasPreSeedStubs = assign.kind == JobKind.LEAN && assign.stagedStubs.isNotEmpty()
+            var phase1BundleHashes: Map<String, String>? = null
             if (phase1Passed && !assign.kind.isTypecheck() && !hasPreSeedStubs) {
                 // Save build seed strictly from clean Phase 1 BEFORE any Phase 2 temporary stubs are materialized.
                 buildSeedCache.saveSeed(
@@ -376,6 +407,10 @@ class LeanExecutor(
                     compatKey = compatKey,
                     inputs = inputs,
                 )
+                if (canPublishVerifiedArtifacts && artifactTransport != null && assign.stagedStubs.isNotEmpty()) {
+                    phase1BundleHashes = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
+                        .mapValues { it.value.bundle.bundleHash }
+                }
             }
 
             if (phase1Passed && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) && assign.stagedTargets.isNotEmpty()) {
@@ -516,6 +551,19 @@ class LeanExecutor(
             }
 
             val finalPassed = phase1Passed && lastExit == 0
+            if (finalPassed && canPublishVerifiedArtifacts && artifactTransport != null) {
+                publishVerifiedArtifacts(
+                    assign = assign,
+                    workDir = workDir,
+                    portableCompatKey = portableCompatKey,
+                    srcModuleShas = srcModuleShas,
+                    phase1BundleHashes = phase1BundleHashes,
+                    cachedRemoteManifest = cachedRemoteManifest,
+                    artifactTransport = artifactTransport,
+                    onPhaseAndLog = onPhaseAndLog,
+                    isCancelled = isCancelled,
+                )
+            }
             return ExecutionOutcome(
                 state = if (finalPassed) "PASSED" else "FAILED",
                 exitCode = lastExit,
@@ -544,6 +592,166 @@ class LeanExecutor(
             )
         } finally {
             runCatching { FileUtils.deleteRecursivelySafe(jobDir) }
+        }
+    }
+
+    private suspend fun pullRemoteVerifiedArtifacts(
+        assign: WorkerFrame.CentralJobAssign,
+        workDir: File,
+        portableCompatKey: String,
+        srcModuleShas: Map<String, String>,
+        gapModules: Int,
+        minGap: Int,
+        artifactTransport: WorkerTransport,
+        onPhaseAndLog: suspend (JobPhase, String) -> Unit,
+        isCancelled: () -> Boolean,
+    ): Pair<Boolean, VerifiedArtifactManifestDto?> {
+        return try {
+            val remoteManifest = artifactTransport.fetchArtifactManifest(assign.jobId)
+                ?: return false to null
+            if (remoteManifest.portableCompatKey != portableCompatKey) return false to null
+
+            val buildDir = File(workDir, ".lake/build").apply { mkdirs() }
+            val bundlesToApply = mutableListOf<ModuleArtifactBundle>()
+            for ((srcPath, expectedSrcSha) in srcModuleShas) {
+                val bundle = remoteManifest.modules[srcPath] ?: continue
+                if (!bundle.sourceSha256.equals(expectedSrcSha, ignoreCase = true)) continue
+                if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
+                if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
+                if (BuildArtifactLayout.isBundleAlreadyMaterialized(buildDir, bundle)) continue
+                bundlesToApply.add(bundle)
+            }
+            if (bundlesToApply.isEmpty()) return false to remoteManifest
+
+            val missingMap = linkedMapOf<String, Long>()
+            for (bundle in bundlesToApply) {
+                for (ref in bundle.files) {
+                    val sha = ref.sha256.lowercase()
+                    if (!artifactBlobCache.hasBlob(sha)) {
+                        missingMap[sha] = ref.size
+                    }
+                }
+            }
+            var fetchedBytes = 0L
+            val batches = ArtifactBatchCodec.chunkHashesBySize(
+                missingMap.entries.map { it.key to it.value }
+            )
+            for (batchShas in batches) {
+                if (isCancelled()) throw CancellationException("Cancelled")
+                val fetched = artifactTransport.fetchArtifactBlobs(assign.jobId, batchShas)
+                    ?: error("Central rejected artifact blob batch")
+                val fetchedShas = hashSetOf<String>()
+                for ((sha, bytes) in fetched) {
+                    artifactBlobCache.putVerified(sha, bytes)
+                    fetchedShas.add(sha.lowercase())
+                    fetchedBytes += bytes.size.toLong()
+                }
+                require(fetchedShas == batchShas.toSet()) {
+                    "Incomplete artifact blob batch from central (expected=${batchShas.size}, got=${fetchedShas.size})"
+                }
+            }
+            for (bundle in bundlesToApply) {
+                if (isCancelled()) throw CancellationException("Cancelled")
+                try {
+                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
+                    for (ref in bundle.files) {
+                        val dst = FileUtils.resolveSafePath(buildDir, ref.relBuildPath)
+                        dst.parentFile?.mkdirs()
+                        dst.writeBytes(artifactBlobCache.readBlob(ref.sha256))
+                    }
+                } catch (e: Throwable) {
+                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
+                    throw e
+                }
+            }
+            onPhaseAndLog(
+                JobPhase.SEEDING,
+                "[Voirilean] Incremental artifact sync: applied ${bundlesToApply.size} module(s) from central verified cache " +
+                    "(downloaded ${missingMap.size} blob(s), $fetchedBytes B; gap=$gapModules >= $minGap)\n"
+            )
+            runCatching { artifactBlobCache.pruneIfNeeded() }
+            true to remoteManifest
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.warning("Remote artifact cache sync skipped for job ${assign.jobId}: ${t.message}")
+            onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Remote artifact cache sync skipped: ${t.message}\n")
+            false to null
+        }
+    }
+
+    private suspend fun publishVerifiedArtifacts(
+        assign: WorkerFrame.CentralJobAssign,
+        workDir: File,
+        portableCompatKey: String,
+        srcModuleShas: Map<String, String>,
+        phase1BundleHashes: Map<String, String>?,
+        cachedRemoteManifest: VerifiedArtifactManifestDto?,
+        artifactTransport: WorkerTransport,
+        onPhaseAndLog: suspend (JobPhase, String) -> Unit,
+        isCancelled: () -> Boolean,
+    ) {
+        try {
+            val scannedAll = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
+            val scanned = if (phase1BundleHashes != null) {
+                scannedAll.filter { (srcPath, scan) -> phase1BundleHashes[srcPath] == scan.bundle.bundleHash }
+            } else {
+                scannedAll
+            }
+            if (scanned.isEmpty()) return
+
+            val remoteExisting = cachedRemoteManifest
+                ?: if (assign.artifactCacheCompatibilityKey == portableCompatKey) {
+                    runCatching { artifactTransport.fetchArtifactManifest(assign.jobId) }
+                        .getOrNull()
+                        ?.takeIf { it.portableCompatKey == portableCompatKey }
+                } else null
+            val knownRemoteBlobs = remoteExisting?.modules?.values
+                ?.flatMap { m -> m.files.map { it.sha256.lowercase() } }
+                ?.toHashSet()
+                .orEmpty()
+            val changedModules = scanned.values.filter {
+                remoteExisting?.modules?.get(it.bundle.srcPath)?.bundleHash != it.bundle.bundleHash
+            }
+            val filesToUpload = linkedMapOf<String, Pair<Long, File>>()
+            for (modScan in changedModules) {
+                for (ref in modScan.bundle.files) {
+                    val sha = ref.sha256.lowercase()
+                    if (sha !in knownRemoteBlobs && sha !in filesToUpload) {
+                        val diskFile = modScan.filesByRelPath[ref.relBuildPath] ?: continue
+                        filesToUpload[sha] = ref.size to diskFile
+                    }
+                }
+            }
+            val uploadBatches = ArtifactBatchCodec.chunkHashesBySize(
+                filesToUpload.entries.map { it.key to it.value.first }
+            )
+            for (batchShas in uploadBatches) {
+                if (isCancelled()) throw CancellationException("Cancelled")
+                val batchPairs = batchShas.map { sha -> sha to filesToUpload.getValue(sha).second.readBytes() }
+                if (!artifactTransport.uploadArtifactBlobs(assign.jobId, batchPairs)) {
+                    error("Central rejected artifact blob upload batch (${batchPairs.size} blob(s))")
+                }
+            }
+            val stageReq = VerifiedArtifactStageRequest(
+                attempt = assign.attempt,
+                portableCompatKey = portableCompatKey,
+                modules = scanned.mapValues { it.value.bundle },
+            )
+            if (!artifactTransport.stageVerifiedArtifacts(assign.jobId, stageReq)) {
+                error("Central rejected staged artifact manifest")
+            }
+            onPhaseAndLog(
+                JobPhase.FINISHED,
+                "[Voirilean] Published verified build cache delta: ${changedModules.size}/${scanned.size} changed module(s), ${filesToUpload.size} new blob(s) staged\n"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.warning("Failed publishing verified build artifacts for job ${assign.jobId}: ${t.message}")
+            runCatching {
+                onPhaseAndLog(JobPhase.FINISHED, "[Voirilean] Warning: skipped verified artifact upload (${t.message})\n")
+            }
         }
     }
 

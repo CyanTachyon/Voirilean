@@ -20,6 +20,7 @@ class StorageJanitor(
     private val jobs: Jobs,
     private val sourceStore: SourceStore,
     private val jobLogStore: JobLogStore,
+    private val buildArtifactStore: BuildArtifactStore,
 ) {
     private val logger = VoirileanLogger.getLogger<StorageJanitor>()
     private var job: Job? = null
@@ -34,6 +35,9 @@ class StorageJanitor(
                 }
                 runCatching { gcExpiredJobLogs() }.onFailure {
                     logger.warning("Storage janitor job log GC failed", it)
+                }
+                runCatching { gcBuildArtifacts() }.onFailure {
+                    logger.warning("Storage janitor build artifact GC failed", it)
                 }
                 delay(1.hours)
             }
@@ -73,6 +77,13 @@ class StorageJanitor(
         val removed = jobLogStore.gcExpiredLogs(activeJobIds)
         if (removed > 0) {
             logger.info("Storage janitor removed $removed expired job log files")
+        }
+    }
+
+    private fun gcBuildArtifacts() {
+        val removed = buildArtifactStore.gcUnreferencedAndEnforceCap()
+        if (removed > 0) {
+            logger.info("Storage janitor removed $removed unreferenced build artifact blobs")
         }
     }
 }

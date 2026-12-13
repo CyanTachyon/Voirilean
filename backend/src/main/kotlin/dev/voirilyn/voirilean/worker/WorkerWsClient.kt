@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.config.WorkerServerUrls
 import dev.voirilyn.voirilean.config.workerConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import dev.voirilyn.voirilean.utils.createWorkerHttpClient
 import io.ktor.client.plugins.websocket.*
@@ -14,6 +15,7 @@ import io.ktor.websocket.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
 
 class WorkerWsClient(
     private val systemSampler: SystemSampler,
@@ -46,6 +48,57 @@ class WorkerWsClient(
                 error("HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
             }
             return resp.readRawBytes()
+        }
+
+        override suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? {
+            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/manifest"
+            val resp = client.get(url) {
+                header("X-User-UUID", workerConfig.userUuid)
+                header("X-Node-Name", workerConfig.nodeName)
+            }
+            if (resp.status == HttpStatusCode.NotFound) return null
+            if (!resp.status.isSuccess()) {
+                error("HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
+            }
+            return dataJson.decodeFromString(resp.bodyAsText())
+        }
+
+        override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
+            if (sha256s.isEmpty()) return emptyList()
+            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs/batch"
+            val resp = client.post(url) {
+                header("X-User-UUID", workerConfig.userUuid)
+                header("X-Node-Name", workerConfig.nodeName)
+                contentType(ContentType.Application.Json)
+                setBody(dataJson.encodeToString(ArtifactBlobBatchRequest(sha256s)))
+            }
+            if (!resp.status.isSuccess()) {
+                error("HTTP ${resp.status.value} fetching artifact blob batch (${sha256s.size}) for job $jobId")
+            }
+            return ArtifactBatchCodec.decode(resp.readRawBytes())
+        }
+
+        override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean {
+            if (blobs.isEmpty()) return true
+            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs"
+            val resp = client.post(url) {
+                header("X-User-UUID", workerConfig.userUuid)
+                header("X-Node-Name", workerConfig.nodeName)
+                contentType(ContentType.Application.OctetStream)
+                setBody(ArtifactBatchCodec.encode(blobs))
+            }
+            return resp.status.isSuccess()
+        }
+
+        override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean {
+            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/stage"
+            val resp = client.post(url) {
+                header("X-User-UUID", workerConfig.userUuid)
+                header("X-Node-Name", workerConfig.nodeName)
+                contentType(ContentType.Application.Json)
+                setBody(dataJson.encodeToString(req))
+            }
+            return resp.status.isSuccess()
         }
     }
 

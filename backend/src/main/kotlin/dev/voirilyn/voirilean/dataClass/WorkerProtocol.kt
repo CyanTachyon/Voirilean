@@ -142,6 +142,7 @@ sealed interface WorkerFrame {
         val manifest: Map<String, FileEntry>,
         val stagedTargets: Map<String, FileEntry> = emptyMap(),
         val stagedStubs: Map<String, FileEntry> = emptyMap(),
+        val artifactCacheCompatibilityKey: String? = null,
     ) : WorkerFrame
 
     @Serializable

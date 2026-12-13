@@ -11,15 +11,22 @@ import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.getKoin
+import dev.voirilyn.voirilean.worker.ArtifactBatchCodec
+import dev.voirilyn.voirilean.worker.ArtifactBlobBatchRequest
+import dev.voirilyn.voirilean.worker.VerifiedArtifactStageRequest
 import io.ktor.http.*
+import io.ktor.server.application.*
 import io.ktor.server.plugins.origin
+import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import io.ktor.websocket.*
+import kotlinx.serialization.encodeToString
 
 private val nodeNameRegex = Regex("^[A-Za-z0-9_.-]{1,64}$")
 
@@ -34,23 +41,36 @@ fun Route.workerWsRoutes() {
     val sourceStore = getKoin().get<SourceStore>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
 
-    /** Authorized HTTP Blob Pull for remote workers (replaces WS binary chunk streaming). */
-    get("/api/worker/jobs/{jobId}/blobs/{sha256}") {
+    suspend fun authenticateOnlineWorker(call: ApplicationCall): WorkerRegistry.LiveWorker? {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
         val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
-        val jobId = call.parameters["jobId"]?.trim()
-        val sha = call.parameters["sha256"]?.trim()?.lowercase()
-        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || jobId.isNullOrBlank() || sha.isNullOrBlank()) {
+        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank()) {
             call.respond(HttpStatusCode.BadRequest)
-            return@get
+            return null
         }
         val owner = users.findByWorkUuid(uuidHeader)
         if (owner == null || owner.disabled) {
             call.respond(HttpStatusCode.Unauthorized)
-            return@get
+            return null
         }
         val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeNameHeader)
-        if (live == null || !jobDispatcher.isBlobAllowedForWorker(jobId, live.record.id, sha)) {
+        if (live == null) {
+            call.respond(HttpStatusCode.Forbidden)
+            return null
+        }
+        return live
+    }
+
+    /** Authorized HTTP Blob Pull for remote workers (replaces WS binary chunk streaming). */
+    get("/api/worker/jobs/{jobId}/blobs/{sha256}") {
+        val jobId = call.parameters["jobId"]?.trim()
+        val sha = call.parameters["sha256"]?.trim()?.lowercase()
+        if (jobId.isNullOrBlank() || sha.isNullOrBlank()) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@get
+        }
+        val live = authenticateOnlineWorker(call) ?: return@get
+        if (!jobDispatcher.isBlobAllowedForWorker(jobId, live.record.id, sha)) {
             call.respond(HttpStatusCode.Forbidden)
             return@get
         }
@@ -60,6 +80,104 @@ fun Route.workerWsRoutes() {
             return@get
         }
         call.respondBytes(bytes, ContentType.Application.OctetStream)
+    }
+
+    /** Authorized verified build artifact manifest pull for incremental pre-build cache sync. */
+    get("/api/worker/jobs/{jobId}/artifacts/manifest") {
+        val jobId = call.parameters["jobId"]?.trim()
+        if (jobId.isNullOrBlank()) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@get
+        }
+        val live = authenticateOnlineWorker(call) ?: return@get
+        val manifest = jobDispatcher.getAuthorizedArtifactManifest(live.record.id, jobId)
+        if (manifest == null) {
+            call.respond(HttpStatusCode.NotFound)
+            return@get
+        }
+        call.respondText(dataJson.encodeToString(manifest), ContentType.Application.Json)
+    }
+
+    /** Authorized batched download of verified build artifact blobs (binary `VLAB` framing). */
+    post("/api/worker/jobs/{jobId}/artifacts/blobs/batch") {
+        val jobId = call.parameters["jobId"]?.trim()
+        if (jobId.isNullOrBlank()) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val live = authenticateOnlineWorker(call) ?: return@post
+        val req = runCatching {
+            dataJson.decodeFromString<ArtifactBlobBatchRequest>(call.receiveText())
+        }.getOrNull()
+        if (req == null) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val blobs = jobDispatcher.readAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s)
+        if (blobs == null) {
+            call.respond(HttpStatusCode.Forbidden)
+            return@post
+        }
+        call.respondBytes(ArtifactBatchCodec.encode(blobs), ContentType.Application.OctetStream)
+    }
+
+    /** Trusted-worker-only batched upload of changed ACCEPTANCE artifact blobs (`VLAB` framing). */
+    post("/api/worker/jobs/{jobId}/artifacts/blobs") {
+        val jobId = call.parameters["jobId"]?.trim()
+        if (jobId.isNullOrBlank()) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val live = authenticateOnlineWorker(call) ?: return@post
+        if (!live.allowAcceptance) {
+            call.respond(HttpStatusCode.Forbidden)
+            return@post
+        }
+        val contentLen = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
+        if (contentLen != null && contentLen > 70L * 1024 * 1024) {
+            call.respond(HttpStatusCode.PayloadTooLarge)
+            return@post
+        }
+        val raw = runCatching { call.receive<ByteArray>() }.getOrNull()
+        if (raw == null || raw.size.toLong() > 70L * 1024 * 1024) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val res = jobDispatcher.uploadAuthorizedArtifactBlobs(live.record.id, jobId, raw)
+        if (res.isSuccess) {
+            call.respond(HttpStatusCode.OK)
+        } else {
+            logger.warning("Rejected artifact blob upload for job $jobId from ${live.record.nodeName}: ${res.exceptionOrNull()?.message}")
+            call.respond(HttpStatusCode.Forbidden)
+        }
+    }
+
+    /** Trusted-worker-only staging of a verified ACCEPTANCE artifact manifest (promoted only on PASSED). */
+    post("/api/worker/jobs/{jobId}/artifacts/stage") {
+        val jobId = call.parameters["jobId"]?.trim()
+        if (jobId.isNullOrBlank()) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val live = authenticateOnlineWorker(call) ?: return@post
+        if (!live.allowAcceptance) {
+            call.respond(HttpStatusCode.Forbidden)
+            return@post
+        }
+        val req = runCatching {
+            dataJson.decodeFromString<VerifiedArtifactStageRequest>(call.receiveText())
+        }.getOrNull()
+        if (req == null) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val res = jobDispatcher.stageAuthorizedJobArtifacts(live.record.id, jobId, req)
+        if (res.isSuccess) {
+            call.respond(HttpStatusCode.OK)
+        } else {
+            logger.warning("Rejected artifact manifest stage for job $jobId from ${live.record.nodeName}: ${res.exceptionOrNull()?.message}")
+            call.respond(HttpStatusCode.BadRequest)
+        }
     }
 
     webSocket("/ws/worker") {

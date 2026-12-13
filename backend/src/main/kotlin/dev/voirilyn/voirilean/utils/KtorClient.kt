@@ -9,7 +9,7 @@ import kotlin.time.Duration.Companion.seconds
 fun createWorkerHttpClient(): HttpClient = HttpClient(CIO) {
     engine {
         dispatcher = Dispatchers.IO
-        requestTimeout = 30_000
+        requestTimeout = 120_000
     }
     install(WebSockets) {
         pingInterval = 15.seconds

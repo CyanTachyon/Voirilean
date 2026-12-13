@@ -5,9 +5,10 @@ import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.source.ContentAddressedStore
 import java.io.File
 
-class BlobCache(
+class BlobCache @JvmOverloads constructor(
     private val customBlobsDir: File? = null,
     private val fallbackReader: ((String) -> ByteArray?)? = null,
+    private val fallbackHas: ((String) -> Boolean)? = null,
 ) {
     val blobsDir: File get() = (customBlobsDir ?: File(dataDir, "blobs")).apply { mkdirs() }
     private val cas = ContentAddressedStore { blobsDir }
@@ -17,7 +18,7 @@ class BlobCache(
         name.length == 64 && name.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
     fun hasBlob(sha256: String): Boolean {
-        if (fallbackReader != null) return true
+        if (fallbackReader != null) return fallbackHas?.invoke(sha256) ?: true
         return cas.touchIfExists(sha256)
     }
 

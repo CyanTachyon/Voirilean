@@ -45,6 +45,26 @@ class CentralLocalExecutor(
             if (nodeId == null) return false
             return outboundFrames?.trySend(frame)?.isSuccess == true
         }
+
+        override suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? {
+            val id = nodeId ?: return null
+            return jobDispatcher.getAuthorizedArtifactManifest(id, jobId)
+        }
+
+        override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
+            val id = nodeId ?: return null
+            return jobDispatcher.readAuthorizedArtifactBlobs(id, jobId, sha256s)
+        }
+
+        override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean {
+            val id = nodeId ?: return false
+            return jobDispatcher.uploadAuthorizedArtifactBlobPairs(id, jobId, blobs).isSuccess
+        }
+
+        override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean {
+            val id = nodeId ?: return false
+            return jobDispatcher.stageAuthorizedJobArtifacts(id, jobId, req).isSuccess
+        }
     }
 
     suspend fun start() {

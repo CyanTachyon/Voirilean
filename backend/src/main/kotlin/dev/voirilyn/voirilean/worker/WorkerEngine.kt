@@ -13,6 +13,10 @@ import java.util.concurrent.ConcurrentLinkedQueue
 interface WorkerTransport {
     suspend fun send(frame: WorkerFrame): Boolean
     suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? = null
+    suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? = null
+    suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? = null
+    suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean = false
+    suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean = false
 }
 
 /**
@@ -238,6 +242,8 @@ class WorkerEngine(
                             activeBusySlots = currentBusySlotCount(),
                         ).threads
                     },
+                    artifactTransport = transport,
+                    canPublishVerifiedArtifacts = allowAcceptance && assign.kind == JobKind.ACCEPTANCE,
                 )
                 if (outcome.state != "CANCELLED") {
                     if (!toolchainManager.isReady(assign.runtimeEnvHash)) {

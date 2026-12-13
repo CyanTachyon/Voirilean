@@ -20,6 +20,7 @@ import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.storage.StorageJanitor
 import dev.voirilyn.voirilean.worker.BlobCache
@@ -45,6 +46,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { this@installCentralKoin } bind Application::class
         single { SourceStore(get(), get()) }
         single { JobLogStore() }
+        single { BuildArtifactStore() }
         single { WorkspaceManager(get(), get(), get(), get()) }
         single { WorkerRegistry() }
         single { TelemetryStore() }
@@ -57,21 +59,32 @@ fun Application.installCentralKoin() = install(Koin) {
         single { LeaderboardService(get(), get(), get()) }
         single { ProjectService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }
         single { CgroupGuard() }
         single { SystemSampler() }
         single { ToolchainManager() }
-        single { LeanExecutor(get(), get(), get()) }
+        single {
+            val artifactStore = get<BuildArtifactStore>()
+            LeanExecutor(
+                blobCache = get(),
+                buildSeedCache = get(),
+                toolchainManager = get(),
+                artifactBlobCache = BlobCache(
+                    fallbackReader = { sha -> artifactStore.readBlobOrNull(sha) },
+                    fallbackHas = { sha -> artifactStore.hasBlob(sha) },
+                ),
+            )
+        }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
         single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
         single { WorkerBundleService() }
-        single { StorageJanitor(get(), get(), get(), get(), get()) }
+        single { StorageJanitor(get(), get(), get(), get(), get(), get()) }
     })
 }
 

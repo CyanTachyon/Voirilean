@@ -10,7 +10,12 @@ import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.storage.JobLogStore
+import dev.voirilyn.voirilean.worker.ArtifactBatchCodec
+import dev.voirilyn.voirilean.worker.BuildArtifactLayout
+import dev.voirilyn.voirilean.worker.VerifiedArtifactManifestDto
+import dev.voirilyn.voirilean.worker.VerifiedArtifactStageRequest
 import io.ktor.websocket.CloseReason
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -29,6 +34,7 @@ class JobDispatcher(
     private val jobService: JobService,
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
+    private val buildArtifactStore: BuildArtifactStore,
 ) {
     companion object {
         data class WorkerLoadSnapshot @JvmOverloads constructor(
@@ -126,6 +132,97 @@ class JobDispatcher(
     fun isBlobAllowedForWorker(jobId: String, nodeId: WorkerNodeId, sha256: String): Boolean {
         val (owner, shas) = activeJobBlobs[jobId] ?: return false
         return owner == nodeId && sha256.lowercase() in shas
+    }
+
+    private suspend fun resolveActiveJobProjectForWorker(nodeId: WorkerNodeId, jobId: String): ProjectId? {
+        val jid = jobId.toJobIdOrNull() ?: return null
+        val summary = jobs.findSummaryById(jid, includeLog = false) ?: return null
+        if (summary.state.isTerminal() || summary.workerNodeId != nodeId) return null
+        return summary.projectId
+    }
+
+    suspend fun getAuthorizedArtifactManifest(nodeId: WorkerNodeId, jobId: String): VerifiedArtifactManifestDto? {
+        val projectId = resolveActiveJobProjectForWorker(nodeId, jobId) ?: return null
+        return buildArtifactStore.getActiveManifest(projectId)
+    }
+
+    suspend fun readAuthorizedArtifactBlobs(
+        nodeId: WorkerNodeId,
+        jobId: String,
+        sha256s: List<String>,
+    ): List<Pair<String, ByteArray>>? {
+        if (sha256s.isEmpty()) return emptyList()
+        if (sha256s.size > 512) return null
+        val projectId = resolveActiveJobProjectForWorker(nodeId, jobId) ?: return null
+        val distinctShas = sha256s.map { it.lowercase() }.distinct()
+        for (sha in distinctShas) {
+            if (!BuildArtifactLayout.isHexSha256(sha)) return null
+            if (!buildArtifactStore.isBlobReferencedByProject(projectId, sha)) return null
+        }
+        val out = ArrayList<Pair<String, ByteArray>>(distinctShas.size)
+        var totalBytes = 0L
+        for (sha in distinctShas) {
+            val bytes = buildArtifactStore.readBlobOrNull(sha) ?: return null
+            totalBytes += bytes.size.toLong()
+            if (totalBytes > 64L * 1024 * 1024) return null
+            out.add(sha to bytes)
+        }
+        return out
+    }
+
+    suspend fun uploadAuthorizedArtifactBlobPairs(
+        nodeId: WorkerNodeId,
+        jobId: String,
+        blobs: List<Pair<String, ByteArray>>,
+    ): Result<Int> = runCatching {
+        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
+        val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
+        require(live.allowAcceptance) { "Worker is not authorized to upload verified build artifacts" }
+        val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
+        val summary = jobs.findSummaryById(jid, includeLog = false) ?: error("Job not found")
+        require(!summary.state.isTerminal() && summary.workerNodeId == nodeId && summary.kind == JobKind.ACCEPTANCE) {
+            "Unauthorized job state or kind for verified artifact upload"
+        }
+        buildArtifactStore.putVerifiedBlobs(blobs)
+    }
+
+    suspend fun uploadAuthorizedArtifactBlobs(
+        nodeId: WorkerNodeId,
+        jobId: String,
+        rawBatch: ByteArray,
+    ): Result<Int> = runCatching {
+        val decoded = ArtifactBatchCodec.decode(rawBatch)
+        uploadAuthorizedArtifactBlobPairs(nodeId, jobId, decoded).getOrThrow()
+    }
+
+    suspend fun stageAuthorizedJobArtifacts(
+        nodeId: WorkerNodeId,
+        jobId: String,
+        req: VerifiedArtifactStageRequest,
+    ): Result<Unit> = runCatching {
+        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
+        val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
+        require(live.allowAcceptance) { "Worker is not authorized to stage verified build artifacts" }
+        val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
+        val job = jobs.findById(jid) ?: error("Job not found")
+        require(
+            !job.state.isTerminal() &&
+                job.workerNodeId == nodeId &&
+                job.kind == JobKind.ACCEPTANCE &&
+                job.attempt == req.attempt
+        ) {
+            "Unauthorized job state, kind, or attempt for staging verified artifacts"
+        }
+        val project = projects.findById(job.projectId) ?: error("Project not found")
+        val expectedPortableKey = BuildArtifactLayout.portableCompatibilityKey(job.manifestFiles, project.runtimeEnvHash)
+        buildArtifactStore.stageJobArtifacts(
+            jobId = jobId,
+            attempt = job.attempt,
+            projectId = job.projectId,
+            expectedManifestFiles = job.manifestFiles,
+            expectedPortableCompatKey = expectedPortableKey,
+            req = req,
+        )
     }
 
     // --- Runtime provisioning ---
@@ -272,11 +369,13 @@ class JobDispatcher(
         for (jid in removedJobs) {
             activeJobBlobs.remove(jid)
             lastProgressFlushByJob.remove(jid)
+            buildArtifactStore.discardStagedArtifacts(jid)
         }
         var changed = false
         for (job in jobs.listInFlightSummariesByWorker(nodeId)) {
             if (job.id.value in keepRunningJobIds) continue
             lastProgressFlushByJob.remove(job.id.value)
+            buildArtifactStore.discardStagedArtifacts(job.id)
             val (jobChanged, projectChanged) = SqlDatabase.tx {
                 projects.lockForUpdate(job.projectId)
                 val fresh = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
@@ -390,6 +489,10 @@ class JobDispatcher(
                 emptyList()
             }
 
+            val jobPortableKey = BuildArtifactLayout.portableCompatibilityKey(job.manifestFiles, project.runtimeEnvHash)
+            val remoteArtifactCompat = buildArtifactStore.activePortableCompatKey(project.id)
+                ?.takeIf { it == jobPortableKey }
+
             val sent = workerRegistry.sendFrame(
                 worker.record.id,
                 WorkerFrame.CentralJobAssign(
@@ -405,11 +508,13 @@ class JobDispatcher(
                     manifest = job.manifestFiles,
                     stagedTargets = stagedTargets,
                     stagedStubs = stagedStubs,
+                    artifactCacheCompatibilityKey = remoteArtifactCompat,
                 )
             )
             if (!sent) {
                 pendingAckByJob.remove(job.id.value)
                 activeJobBlobs.remove(job.id.value)
+                buildArtifactStore.discardStagedArtifacts(job.id)
                 workerRegistry.markJobFinished(worker.record.id, job.id.value)
                 jobs.requeue(job.id, "Failed to transmit job assignment over WebSocket")
                 if (job.kind == JobKind.ACCEPTANCE) {
@@ -460,6 +565,7 @@ class JobDispatcher(
         for ((jid, pending) in pendingAckByJob.entries.toList()) {
             if (now - pending.dispatchedAt > ackTimeout && pendingAckByJob.remove(jid, pending)) {
                 activeJobBlobs.computeIfPresent(jid) { _, entry -> if (entry.first == pending.nodeId) null else entry }
+                buildArtifactStore.discardStagedArtifacts(jid)
                 workerRegistry.markJobFinished(pending.nodeId, jid)
                 val job = jobs.findSummaryById(JobId(jid))
                 if (job != null && job.state == JobState.DISPATCHING && job.workerNodeId == pending.nodeId) {
@@ -528,6 +634,7 @@ class JobDispatcher(
                 pendingAckByJob.computeIfPresent(job.id.value) { _, p -> if (p.nodeId == wid) null else p }
                 activeJobBlobs.computeIfPresent(job.id.value) { _, entry -> if (entry.first == wid) null else entry }
                 lastProgressFlushByJob.remove(job.id.value)
+                buildArtifactStore.discardStagedArtifacts(job.id)
                 live?.pendingResultDeadlines?.remove(job.id.value)
                 if (cancelOnWorker) {
                     runCatching { workerRegistry.cancelJob(wid, job.id.value) }
@@ -593,6 +700,7 @@ class JobDispatcher(
                 }
                 if (!pendingAckByJob.remove(frame.jobId, pending)) return
                 activeJobBlobs.remove(frame.jobId)
+                buildArtifactStore.discardStagedArtifacts(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 jobs.requeue(jobId, frame.reason)
                 snapshotService.notifyJobsChanged()
@@ -644,6 +752,7 @@ class JobDispatcher(
                 if (ownsPending) pendingAckByJob.remove(frame.jobId)
                 if (activeJobBlobs[frame.jobId]?.first == node.id) activeJobBlobs.remove(frame.jobId)
                 lastProgressFlushByJob.remove(frame.jobId)
+                buildArtifactStore.discardStagedArtifacts(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 wake()
             }

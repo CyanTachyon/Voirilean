@@ -319,7 +319,8 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
     private fun pruneStaleBuildArtifacts(buildDir: File, inputs: Map<String, String>) {
         val libDir = File(buildDir, "lib")
-        if (!libDir.isDirectory) return
+        val roots = listOf(libDir, File(libDir, "lean"), File(buildDir, "ir")).filter { it.isDirectory }
+        if (roots.isEmpty()) return
         val expectedBases = inputs.keys
             .filter {
                 (it.startsWith("src/Impl/") || it.startsWith("src/Targets/") || it.startsWith("src/Specs/")) &&
@@ -327,8 +328,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             }
             .map { it.removePrefix("src/").removeSuffix(".lean") }
             .toSet()
-        val libRoots = listOf(libDir, File(libDir, "lean")).filter { it.isDirectory }
-        for (root in libRoots) {
+        for (root in roots) {
             val basePath = root.toPath()
             for (subName in listOf("Impl", "Targets", "Specs")) {
                 val subDir = File(root, subName)
