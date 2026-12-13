@@ -44,16 +44,25 @@ class CgroupGuard {
         val maxSeconds: Long,
     )
 
-    fun computeBudget(activeSlots: Int, totalMemoryBytes: Long, cpuCores: Int, maxSeconds: Long): SlotBudget {
-        val slots = activeSlots.coerceAtLeast(1)
+    @JvmOverloads
+    fun computeBudget(
+        configuredSlots: Int,
+        totalMemoryBytes: Long,
+        cpuCores: Int,
+        maxSeconds: Long,
+        activeBusySlots: Int = configuredSlots,
+    ): SlotBudget {
+        val slots = configuredSlots.coerceAtLeast(1)
+        val busy = activeBusySlots.coerceAtLeast(1)
         val usable = minOf(
             (totalMemoryBytes * capacityConfig.memoryFraction).toLong(),
             (totalMemoryBytes - capacityConfig.hostMemoryFloorBytes).coerceAtLeast(512L * 1024 * 1024)
         )
         val perSlotMem = (usable / slots).coerceAtLeast(512L * 1024 * 1024)
         val memThreads = ((perSlotMem - 1024L * 1024 * 1024) / (512L * 1024 * 1024)).toInt().coerceAtLeast(1)
-        val maxCpu = if (capacityConfig.maxCpuCores > 0) minOf(cpuCores, capacityConfig.maxCpuCores) else cpuCores
-        val threads = minOf(maxCpu.coerceAtLeast(1), memThreads, 16).coerceAtLeast(1)
+        val maxCpu = (if (capacityConfig.maxCpuCores > 0) minOf(cpuCores, capacityConfig.maxCpuCores) else cpuCores).coerceAtLeast(1)
+        val cpuShare = ((maxCpu + busy - 1) / busy).coerceAtLeast(1)
+        val threads = minOf(cpuShare, memThreads, 16).coerceAtLeast(1)
         return SlotBudget(
             memoryBytes = perSlotMem,
             threads = threads,

@@ -45,6 +45,7 @@ class LeanExecutor(
         cgroupGuard: CgroupGuard,
         onPhaseAndLog: suspend (JobPhase, String) -> Unit,
         isCancelled: () -> Boolean,
+        threadsProvider: () -> Int = { budget.threads },
     ): ExecutionOutcome {
         val startMs = System.currentTimeMillis()
         val jobDir = File(dataDir, "executor-jobs/${assign.jobId}").apply { mkdirs() }
@@ -137,7 +138,7 @@ class LeanExecutor(
             val lakeExe = execs.lakeExe
             val leanExe = execs.leanExe
 
-            val commands = mutableListOf<Pair<JobPhase, List<String>>>()
+            val commands = mutableListOf<Pair<JobPhase, (Int) -> List<String>>>()
             val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
             val auditEntry = assign.manifest[auditPath]
             val freshAuditFile = File(tmpDir, "VoirileanAxiomAudit.lean")
@@ -155,28 +156,29 @@ class LeanExecutor(
                         }
                         val stubMods = assign.stagedStubs.keys.sorted()
                             .map { LeanImportsGenerator.toLeanModuleName("Impl", it, "src/Impl/") }
-                        commands.add(JobPhase.COMPILING to (listOf(lakeExe, "build", "Main") + stubMods))
-                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", target))
+                        commands.add(JobPhase.COMPILING to { _ -> listOf(lakeExe, "build", "Main") + stubMods })
+                        commands.add(JobPhase.COMPILING to { t -> listOf(lakeExe, "env", "lean", "-j$t", target) })
                     } else {
-                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "lean", target, "--", "-j${budget.threads}"))
+                        commands.add(JobPhase.COMPILING to { t -> listOf(lakeExe, "lean", target, "--", "-j$t") })
                     }
                 }
                 JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK -> {
-                    commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
+                    commands.add(JobPhase.FULL_BUILD to { _ -> listOf(lakeExe, "build", "Main") })
                     for (tp in assign.targetPaths) {
-                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", tp))
+                        commands.add(JobPhase.COMPILING to { t -> listOf(lakeExe, "env", "lean", "-j$t", tp) })
                     }
                 }
                 JobKind.CHECK, JobKind.ACCEPTANCE -> {
-                    commands.add(JobPhase.FULL_BUILD to listOf(lakeExe, "build", "Main"))
+                    commands.add(JobPhase.FULL_BUILD to { _ -> listOf(lakeExe, "build", "Main") })
                     val targetFiles = assign.manifest.keys
                         .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") && File(workDir, it).isFile }
                         .sorted()
                     val targetMods = targetFiles.map { LeanImportsGenerator.toLeanModuleName("Targets", it, "src/Targets/") }
                     if (targetMods.isNotEmpty()) {
-                        commands.add(JobPhase.COMPILING to (listOf(lakeExe, "build") + targetMods))
+                        commands.add(JobPhase.COMPILING to { _ -> listOf(lakeExe, "build") + targetMods })
                     } else if (assign.targetPaths.isNotEmpty() && File(workDir, assign.targetPaths.first()).isFile) {
-                        commands.add(JobPhase.COMPILING to listOf(lakeExe, "env", "lean", "-j${budget.threads}", assign.targetPaths.first()))
+                        val firstTarget = assign.targetPaths.first()
+                        commands.add(JobPhase.COMPILING to { t -> listOf(lakeExe, "env", "lean", "-j$t", firstTarget) })
                     }
                     if (auditEntry == null || !File(workDir, auditPath).isFile) {
                         return ExecutionOutcome(
@@ -190,7 +192,7 @@ class LeanExecutor(
                             prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
                         )
                     }
-                    commands.add(JobPhase.AXIOM_AUDIT to listOf(lakeExe, "env", "lean", "-j${budget.threads}", freshAuditFile.canonicalPath))
+                    commands.add(JobPhase.AXIOM_AUDIT to { t -> listOf(lakeExe, "env", "lean", "-j$t", freshAuditFile.canonicalPath) })
                 }
             }
 
@@ -211,7 +213,7 @@ class LeanExecutor(
 
             val auditOutput = StringBuilder()
             var lastExit = 0
-            for ((phase, rawCmd) in commands) {
+            for ((phase, cmdBuilder) in commands) {
                 if (isCancelled()) {
                     return ExecutionOutcome(
                         "CANCELLED", 143, 0, seeded, false,
@@ -226,8 +228,10 @@ class LeanExecutor(
                     // preventing any compile-time macro/metaprogram from tampering with the audit driver.
                     freshAuditFile.writeBytes(blobCache.readBlob(auditEntry.sha256))
                 }
+                val stepThreads = threadsProvider().coerceAtLeast(1)
+                val rawCmd = cmdBuilder(stepThreads)
                 val cmdStartMs = System.currentTimeMillis()
-                onPhaseAndLog(phase, "\n+ ${rawCmd.joinToString(" ")}\n")
+                onPhaseAndLog(phase, "\n+ ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$stepThreads]\n")
                 val extraBins = buildList {
                     execs.toolchainDir?.let { add(File(it, "bin")) }
                     File(lakeExe).parentFile?.let { add(it) }
@@ -244,7 +248,7 @@ class LeanExecutor(
                     "TMPDIR" to tmpDir.absolutePath,
                     "TEMP" to tmpDir.absolutePath,
                     "TMP" to tmpDir.absolutePath,
-                    "LEAN_NUM_THREADS" to budget.threads.toString(),
+                    "LEAN_NUM_THREADS" to stepThreads.toString(),
                     "PATH" to effectivePath,
                 ).also { ToolchainManager.applyPlatformLeanEnv(it) }
                 val (cmd, unitName) = cgroupGuard.wrapCommand(

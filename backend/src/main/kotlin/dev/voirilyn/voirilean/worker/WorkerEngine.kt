@@ -146,6 +146,10 @@ class WorkerEngine(
         }
     }
 
+    private fun currentBusySlotCount(): Int = synchronized(slotLock) {
+        busySlots.size.coerceAtLeast(1)
+    }
+
     private suspend fun sendReject(transport: WorkerTransport, jobId: String, reason: String) {
         transport.send(WorkerFrame.WorkerJobRejected(jobId, reason))
     }
@@ -180,7 +184,13 @@ class WorkerEngine(
         }
 
         val hw = systemSampler.hardwareInfo()
-        val budget = cgroupGuard.computeBudget(configuredSlots, hw.memoryTotalBytes, hw.cpuCores, assign.maxSeconds)
+        val budget = cgroupGuard.computeBudget(
+            configuredSlots = configuredSlots,
+            totalMemoryBytes = hw.memoryTotalBytes,
+            cpuCores = hw.cpuCores,
+            maxSeconds = assign.maxSeconds,
+            activeBusySlots = currentBusySlotCount(),
+        )
         val missing = (assign.manifest.values + assign.stagedTargets.values + assign.stagedStubs.values)
             .map { it.sha256 }
             .distinct()
@@ -219,6 +229,15 @@ class WorkerEngine(
                         transport.send(WorkerFrame.WorkerJobProgress(assign.jobId, phase, chunk))
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
+                    threadsProvider = {
+                        cgroupGuard.computeBudget(
+                            configuredSlots = configuredSlots,
+                            totalMemoryBytes = hw.memoryTotalBytes,
+                            cpuCores = hw.cpuCores,
+                            maxSeconds = assign.maxSeconds,
+                            activeBusySlots = currentBusySlotCount(),
+                        ).threads
+                    },
                 )
                 if (outcome.state != "CANCELLED") {
                     if (!toolchainManager.isReady(assign.runtimeEnvHash)) {

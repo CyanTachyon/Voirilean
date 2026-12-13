@@ -52,6 +52,7 @@ class WorkerRegistry {
         val trackedJobs: ConcurrentHashMap<String, TrackedJob> = ConcurrentHashMap(),
         val pendingResultDeadlines: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
         @Volatile var lastMetrics: WorkerFrame.TelemetryMetrics? = null,
+        @Volatile var lastAssignedAtMs: Long = 0L,
     ) {
         val isBuiltinCentral: Boolean get() = record.isBuiltinCentral
         val configuredSlots: Int get() = record.configuredSlots
@@ -66,6 +67,8 @@ class WorkerRegistry {
             get() = maxOf(reportedBusySlotsCount, trackedJobs.size)
         val freeSlotsCount: Int
             get() = (configuredSlots - occupiedSlotsCount).coerceAtLeast(0)
+        val slotLoadRatio: Double
+            get() = occupiedSlotsCount.toDouble() / configuredSlots.coerceAtLeast(1).toDouble()
         fun hasReadyEnv(envHash: String): Boolean = envHash in readyEnvs
         fun runtimeSnapshot(): RuntimeEnvSnapshot =
             RuntimeEnvSnapshot(readyEnvs.toList(), preparingEnvs.toList(), failedEnvs.toMap(), envVersions.toMap())
@@ -290,7 +293,9 @@ class WorkerRegistry {
 
     fun markJobDispatched(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId] ?: return
-        live.trackedJobs.putIfAbsent(jobId, TrackedJob(System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        live.trackedJobs.putIfAbsent(jobId, TrackedJob(now))
+        live.lastAssignedAtMs = now
     }
 
     fun markJobAccepted(nodeId: WorkerNodeId, jobId: String) {

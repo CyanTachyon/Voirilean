@@ -29,6 +29,55 @@ class JobDispatcher(
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
 ) {
+    companion object {
+        data class WorkerLoadSnapshot @JvmOverloads constructor(
+            val id: String,
+            val configuredSlots: Int,
+            val occupiedSlots: Int,
+            val lastAssignedAtMs: Long = 0L,
+        ) {
+            val freeSlots: Int
+                get() = (configuredSlots - occupiedSlots).coerceAtLeast(0)
+            val slotLoadRatio: Double
+                get() = occupiedSlots.toDouble() / configuredSlots.coerceAtLeast(1).toDouble()
+        }
+
+        /**
+         * Selects the least-loaded eligible worker proportionally by active slot utilization:
+         *   1. Lowest `slotLoadRatio = occupiedSlots / configuredSlots` (proportional active-slot balancing,
+         *      so smaller workers are never starved while larger workers stay partially busy and every worker
+         *      keeps its project build seed warm);
+         *   2. Largest `freeSlots` when utilization ratios tie (e.g. both at 0% -> higher-capacity node first);
+         *   3. Least-recently-assigned (`lastAssignedAtMs` ascending) for fair round-robin among identical idle peers;
+         *   4. Deterministic tie-break by worker node ID.
+         */
+        @JvmStatic
+        fun pickLeastLoadedWorkerId(candidates: Collection<WorkerLoadSnapshot>): String? =
+            candidates
+                .filter { it.freeSlots > 0 }
+                .minWithOrNull(
+                    compareBy<WorkerLoadSnapshot> { it.slotLoadRatio }
+                        .thenByDescending { it.freeSlots }
+                        .thenBy { it.lastAssignedAtMs }
+                        .thenBy { it.id }
+                )?.id
+
+        fun pickLeastLoadedWorker(candidates: Collection<WorkerRegistry.LiveWorker>): WorkerRegistry.LiveWorker? {
+            if (candidates.isEmpty()) return null
+            val chosenId = pickLeastLoadedWorkerId(
+                candidates.map {
+                    WorkerLoadSnapshot(
+                        id = it.record.id.value,
+                        configuredSlots = it.configuredSlots,
+                        occupiedSlots = it.occupiedSlotsCount,
+                        lastAssignedAtMs = it.lastAssignedAtMs,
+                    )
+                }
+            ) ?: return null
+            return candidates.firstOrNull { it.record.id.value == chosenId }
+        }
+    }
+
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
 
     private data class PendingAck(
@@ -384,10 +433,10 @@ class JobDispatcher(
         if (!requireTrusted) {
             val central = eligible.firstOrNull { it.isBuiltinCentral }
             if (central != null && central.preferRemoteForDiagnostic) {
-                eligible.filterNot { it.isBuiltinCentral }.maxByOrNull { it.freeSlotsCount }?.let { return it }
+                pickLeastLoadedWorker(eligible.filterNot { it.isBuiltinCentral })?.let { return it }
             }
         }
-        return eligible.maxByOrNull { it.freeSlotsCount }
+        return pickLeastLoadedWorker(eligible)
     }
 
     private suspend fun checkStaleWorkers() {
