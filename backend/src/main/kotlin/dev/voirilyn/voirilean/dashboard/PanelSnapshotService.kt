@@ -121,7 +121,7 @@ class PanelSnapshotService(
                 cardKind = c.kind,
                 status = c.status.name.lowercase(),
                 description = c.description,
-                dependsOn = c.dependsOn.map { CardId(it).cardCode() },
+                dependsOn = c.dependsOn,
                 ownedPaths = c.ownedPaths,
                 targetPath = c.targetPath,
             )
@@ -216,10 +216,9 @@ class PanelSnapshotService(
             title = card.title,
             cardKind = card.kind,
             status = mappedStatus,
-            dependsOn = card.dependsOn.map { CardId(it).cardCode() },
+            dependsOn = card.dependsOn,
             notes = existingNotes,
             review = card.reviewSummary,
-            validation = if (card.status.isTerminalComplete()) ValidationSummary((card.completedAt ?: card.updatedAt).toString()) else null,
             description = card.description,
             modules = ownedModIds,
             sessionIds = cardSessions.map { it.id.value },
@@ -330,8 +329,7 @@ class PanelSnapshotService(
 
         val activeCardCodes = allCards.map { it.code }.toSet()
         val edges = allCards.flatMap { card ->
-            card.dependsOn.mapNotNull { dep ->
-                val srcCode = CardId(dep).cardCode()
+            card.dependsOn.mapNotNull { srcCode ->
                 if (srcCode in activeCardCodes) SnapshotEdge(source = srcCode, target = card.code) else null
             }
         }

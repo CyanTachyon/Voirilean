@@ -84,10 +84,10 @@ export const GIVE_UP_REASON_LABELS: Record<string, string> = {
 };
 
 export function isProjectAdmin(
-  user: { permission: string; adminProjectIds?: string[] } | null | undefined,
+  user: { permission: string; adminProjectIds: string[] } | null | undefined,
   projectId: string | null | undefined,
 ): boolean {
   if (!user) return false;
   if (user.permission === "ADMIN") return true;
-  return Boolean(projectId && user.adminProjectIds?.includes(projectId));
+  return Boolean(projectId && user.adminProjectIds.includes(projectId));
 }

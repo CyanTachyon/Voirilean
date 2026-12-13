@@ -33,7 +33,7 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0)
         return;
       }
       const data = res.data!;
-      etag.current = res.headers.get("ETag") || `"v${data.stateVersion}"`;
+      etag.current = res.headers.get("ETag") || undefined;
       setSnapshot(data);
       setError("");
     } catch (cause) {
@@ -70,7 +70,7 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: ProgressN
   const key = [
     projectId,
     snapshot?.stateVersion ?? 0,
-    ...targets.map(module => `${module.id}:${module.blobHash || snapshot?.stateVersion}`),
+    ...targets.map(module => `${module.id}:${module.blobHash}`),
   ].join("|");
 
   useEffect(() => {
@@ -84,15 +84,15 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: ProgressN
     const load = async () => {
       try {
         const modules = await Promise.all(targets.map(async module => {
-          const cacheKey = `${projectId}:${module.id}:${module.blobHash || snapshot?.stateVersion}`;
+          const cacheKey = `${projectId}:${module.id}:${module.blobHash}`;
           const cached = cache.current.get(cacheKey);
           if (cached) return cached;
-          if (!module.declarationIndex || (module.declarationCount ?? 0) === 0) return module;
+          if (module.declarationCount === 0) return module;
           const qs = new URLSearchParams({ id: module.id });
           if (projectId) qs.set("projectId", projectId);
           const value = await apiFetch<LeanModule>(`/api/module?${qs}`, { signal: controller.signal });
           if (value.id !== module.id || !Array.isArray(value.declarations)) throw new Error("声明接口返回无效数据");
-          if (module.blobHash && value.blobHash !== module.blobHash) throw new Error("源码正在更新，稍后重新选择节点");
+          if (value.blobHash !== module.blobHash) throw new Error("源码正在更新，稍后重新选择节点");
           if (cache.current.size >= 32) cache.current.delete(cache.current.keys().next().value!);
           cache.current.set(cacheKey, value);
           return value;
@@ -110,7 +110,7 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: ProgressN
     const byId = new Map(loaded.map(m => [m.id, m]));
     return (snapshot?.modules || []).map(module => {
       const cached = byId.get(module.id);
-      return cached && (!module.blobHash || cached.blobHash === module.blobHash)
+      return cached && cached.blobHash === module.blobHash
         ? { ...module, declarations: cached.declarations }
         : module;
     });
@@ -120,7 +120,7 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: ProgressN
     if (error) return false;
     const byId = new Map(modules.map(m => [m.id, m]));
     return targets.some(
-      module => module.declarationIndex && !byId.get(module.id)?.declarations.length && (module.declarationCount || 0) > 0,
+      module => module.declarationCount > 0 && !byId.get(module.id)?.declarations.length,
     );
   }, [error, targets, modules]);
 

@@ -9,7 +9,7 @@ export interface UserDto {
   permission: "USER" | "ADMIN";
   canCreateProject: boolean;
   workUuid: string;
-  adminProjectIds?: string[];
+  adminProjectIds: string[];
 }
 
 export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
@@ -78,7 +78,7 @@ export interface ProjectSummary extends SnapshotProject {
   totalCards: number;
   activeSessions: number;
   readyWorkers: number;
-  codeStats?: ProjectCodeStats;
+  codeStats: ProjectCodeStats;
 }
 
 export interface ProjectAdminMemberView {
@@ -134,9 +134,9 @@ export interface LeanModule {
   imports: string[];
   declarations: LeanDeclaration[];
   taskIds: string[];
-  blobHash?: string;
-  declarationCount?: number;
-  declarationIndex?: { name: string; line: number }[];
+  blobHash: string;
+  declarationCount: number;
+  declarationIndex: { name: string; line: number }[];
 }
 
 export interface CardFeedbackView {
@@ -238,7 +238,7 @@ export interface WorkerNodeView {
   ownerUsername: string;
   nodeName: string;
   label: string;
-  isBuiltinCentral?: boolean;
+  isBuiltinCentral: boolean;
   online: boolean;
   enabled: boolean;
   configuredSlots: number;
@@ -246,12 +246,12 @@ export interface WorkerNodeView {
   busySlots: number;
   allowDiagnostic: boolean;
   allowAcceptance: boolean;
-  preferRemoteForDiagnostic?: boolean;
+  preferRemoteForDiagnostic: boolean;
   runtimeMatched: boolean;
-  readyEnvs?: string[];
-  preparingEnvs?: string[];
-  failedEnvs?: Record<string, string>;
-  envVersions?: Record<string, string>;
+  readyEnvs: string[];
+  preparingEnvs: string[];
+  failedEnvs: Record<string, string>;
+  envVersions: Record<string, string>;
   cpuCores?: number | null;
   memoryTotalBytes?: number | null;
   diskTotalBytes?: number | null;
@@ -267,7 +267,6 @@ export interface ProgressNode {
   dependsOn: string[];
   notes: string[];
   review?: string | null;
-  validation?: { checkedAt?: string | null } | null;
   description: string;
   modules: string[];
   sessionIds: string[];
@@ -318,7 +317,7 @@ export interface Snapshot {
   modules: LeanModule[];
   sessions: SessionSummary[];
   warnings: string[];
-  codeStats?: ProjectCodeStats;
+  codeStats: ProjectCodeStats;
 }
 
 export interface ProjectDocument {
@@ -496,7 +495,6 @@ export interface LeaderboardResponse {
   projectTitle?: string | null;
   generatedAt: string;
   totalCompleted: number;
-  unattributedCount: number;
   entries: LeaderboardEntry[];
 }
 export interface LeaderboardTaskItem {

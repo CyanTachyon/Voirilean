@@ -34,19 +34,13 @@ class LeaderboardService(
                 projectTitle = null,
                 generatedAt = now,
                 totalCompleted = 0,
-                unattributedCount = 0,
                 entries = emptyList(),
             )
         }
-        val (aggregates, rawUnattributed) = cards.queryLeaderboardStats(if (isAll) null else project?.id)
+        val aggregates = cards.queryLeaderboardStats(if (isAll) null else project?.id)
         val userMap = users.findByIds(aggregates.map { it.userId })
-        var unattributed = rawUnattributed
         val sorted = aggregates.mapNotNull { agg ->
-            val u = userMap[agg.userId]
-            if (u == null) {
-                unattributed += agg.completedCount
-                return@mapNotNull null
-            }
+            val u = userMap[agg.userId] ?: return@mapNotNull null
             LeaderboardEntry(
                 rank = 0,
                 userId = u.id.value,
@@ -79,8 +73,7 @@ class LeaderboardService(
             projectId = if (isAll) null else project?.id?.value,
             projectTitle = if (isAll) null else project?.title,
             generatedAt = now,
-            totalCompleted = entries.sumOf { it.completedCount } + unattributed,
-            unattributedCount = unattributed,
+            totalCompleted = entries.sumOf { it.completedCount },
             entries = entries,
         )
     }

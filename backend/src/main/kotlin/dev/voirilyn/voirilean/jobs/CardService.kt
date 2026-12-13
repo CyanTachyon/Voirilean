@@ -78,8 +78,7 @@ class CardService(
         val userMap = users.findByIds((liveSessions.map { it.userId } + rawFeedbacks.mapNotNull { it.byUserId }).distinct())
         val act = liveSessions.firstOrNull { it.cardId == card.id }
 
-        val depsView = card.dependsOn.map { dep ->
-            val code = CardId(dep).cardCode()
+        val depsView = card.dependsOn.map { code ->
             val dc = allByCode[code]
             CardDependencyView(dc?.id ?: CardId.of(project.id, code), code, dc?.title ?: code, dc?.status ?: CardStatus.BLOCKED)
         }
@@ -238,9 +237,9 @@ class CardService(
                 .filter { it.createdBySplitId == freshCard.createdBySplitId && it.id != freshCard.id }
                 .map { it.toRef() }
         } else emptyList()
-        val dependsOn = freshCard.dependsOn.mapNotNull { dep -> allByCode[CardId(dep).cardCode()]?.toRef() }
+        val dependsOn = freshCard.dependsOn.mapNotNull { dep -> allByCode[dep]?.toRef() }
         val dependents = data.allCards
-            .filter { other -> other.id != freshCard.id && other.dependsOn.any { CardId(it).cardCode() == freshCard.code } }
+            .filter { other -> other.id != freshCard.id && freshCard.code in other.dependsOn }
             .map { it.toRef() }
 
         val activeSessions = data.cardSessions.count { it.state.isActive() }
@@ -578,7 +577,7 @@ class CardService(
                     }
                     cardFeedbacks.markResolvedForCard(fresh.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
-                    val depsDone = fresh.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isDependencySatisfied() == true }
+                    val depsDone = fresh.dependsOn.all { projectCards[it]?.status?.isDependencySatisfied() == true }
                     val targetStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                     cards.updateStatus(
                         id = fresh.id,
@@ -686,7 +685,7 @@ class CardService(
             if (req.approved) {
                 val allCardsList = cards.listByProject(lockedProject.id)
                 val projectCards = allCardsList.associateBy { it.code }
-                val depsDone = freshCard.dependsOn.all { projectCards[CardId(it).cardCode()]?.status?.isDependencySatisfied() == true }
+                val depsDone = freshCard.dependsOn.all { projectCards[it]?.status?.isDependencySatisfied() == true }
                 val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
                 cards.updateStatus(freshCard.id, nextStatus)
                 if (!req.reason.isNullOrBlank()) {

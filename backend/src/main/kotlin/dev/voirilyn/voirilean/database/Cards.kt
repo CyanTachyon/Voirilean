@@ -338,13 +338,12 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
     }
 
     /** Pure Exposed DSL single-table aggregation for contributor leaderboard (no LATERAL/revision join). */
-    suspend fun queryLeaderboardStats(projectId: ProjectId?): Pair<List<UserLeaderboardAggregate>, Int> = query {
+    suspend fun queryLeaderboardStats(projectId: ProjectId?): List<UserLeaderboardAggregate> = query {
         val cntExpr = table.id.count()
         val timedExpr = table.completionDurationMs.count()
         val sumDurExpr = table.completionDurationMs.sum()
         val maxAtExpr = table.completedAt.max()
 
-        var unattributed = 0
         data class Acc(
             var completed: Int = 0,
             var timed: Int = 0,
@@ -356,17 +355,13 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
 
         select(table.completedByUserId, table.kind, cntExpr, timedExpr, sumDurExpr, maxAtExpr)
             .where {
-                val base = table.status eq CardStatus.COMPLETED
+                val base = (table.status eq CardStatus.COMPLETED) and table.completedByUserId.isNotNull()
                 if (projectId != null) base and (table.projectId eq projectId) else base
             }
             .groupBy(table.completedByUserId, table.kind)
             .forEach { row ->
-                val uid = row[table.completedByUserId]
+                val uid = row[table.completedByUserId] ?: return@forEach
                 val count = row[cntExpr].toInt()
-                if (uid == null) {
-                    unattributed += count
-                    return@forEach
-                }
                 val acc = byUser.getOrPut(uid) { Acc() }
                 acc.completed += count
                 acc.timed += row[timedExpr].toInt()
@@ -381,7 +376,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                 }
             }
 
-        val aggregates = byUser.map { (uid, acc) ->
+        byUser.map { (uid, acc) ->
             UserLeaderboardAggregate(
                 userId = uid,
                 completedCount = acc.completed,
@@ -392,7 +387,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                 kindCounts = acc.kinds,
             )
         }
-        aggregates to unattributed
     }
 
     /** Pure Exposed DSL paginated query for a contributor's completed cards. */

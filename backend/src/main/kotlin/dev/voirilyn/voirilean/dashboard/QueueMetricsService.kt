@@ -31,11 +31,7 @@ class QueueMetricsService(
         val startMs = j.startedAt?.toEpochMilliseconds()
         val endMs = j.finishedAt?.toEpochMilliseconds() ?: enterMs
         val waitSec = if (startMs != null && startMs >= enterMs) (startMs - enterMs) / 1000.0 else null
-        val runSec = when {
-            j.durationMs != null -> j.durationMs / 1000.0
-            startMs != null && endMs >= startMs -> (endMs - startMs) / 1000.0
-            else -> null
-        }
+        val runSec = j.durationMs?.let { it / 1000.0 }
         val totalSec = if (endMs >= enterMs) (endMs - enterMs) / 1000.0 else runSec
         return SlowJobEntry(
             id = j.id.value,

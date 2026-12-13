@@ -141,7 +141,6 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
         <>
           <div className="leaderboard-meta">
             已完成卡片 <strong>{data.totalCompleted}</strong> 项
-            {data.unattributedCount > 0 ? ` · 未归属用户 ${data.unattributedCount} 项` : ""}
             {" · "}上榜协作者 <strong>{data.entries.length}</strong> 人
             {" · "}实时查询于 <time dateTime={data.generatedAt}>{formatDateTime(data.generatedAt)}</time>
           </div>

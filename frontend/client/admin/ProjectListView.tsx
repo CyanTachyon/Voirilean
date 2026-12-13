@@ -17,11 +17,11 @@ export function ProjectListView({
     (acc, p) => {
       acc.completed += p.completedCards;
       acc.totalCards += p.totalCards;
-      acc.leanTotalLines += p.codeStats?.leanTotalLines ?? 0;
-      acc.leanCodeLines += p.codeStats?.leanCodeLines ?? 0;
-      acc.theorems += p.codeStats?.theorems ?? 0;
-      acc.declarations += p.codeStats?.declarations ?? 0;
-      acc.noteFiles += p.codeStats?.noteFiles ?? 0;
+      acc.leanTotalLines += p.codeStats.leanTotalLines;
+      acc.leanCodeLines += p.codeStats.leanCodeLines;
+      acc.theorems += p.codeStats.theorems;
+      acc.declarations += p.codeStats.declarations;
+      acc.noteFiles += p.codeStats.noteFiles;
       return acc;
     },
     { completed: 0, totalCards: 0, leanTotalLines: 0, leanCodeLines: 0, theorems: 0, declarations: 0, noteFiles: 0 },
@@ -96,15 +96,13 @@ export function ProjectListView({
                   <span>就绪节点: {p.readyWorkers}</span>
                   <span>Revision #{p.headRevisionSeq}</span>
                 </div>
-                {cs && (
-                  <div className="vl-project-code-meta">
-                    <span>
-                      <Code2 size={12} /> Lean {cs.leanTotalLines.toLocaleString()} 行（净 {cs.leanCodeLines.toLocaleString()} · {cs.leanFiles} 模块）
-                    </span>
-                    <span>定理 {cs.theorems} / 声明 {cs.declarations}</span>
-                    <span><BookOpen size={12} /> TeX {cs.noteFiles} 篇（{cs.noteLines.toLocaleString()} 行）</span>
-                  </div>
-                )}
+                <div className="vl-project-code-meta">
+                  <span>
+                    <Code2 size={12} /> Lean {cs.leanTotalLines.toLocaleString()} 行（净 {cs.leanCodeLines.toLocaleString()} · {cs.leanFiles} 模块）
+                  </span>
+                  <span>定理 {cs.theorems} / 声明 {cs.declarations}</span>
+                  <span><BookOpen size={12} /> TeX {cs.noteFiles} 篇（{cs.noteLines.toLocaleString()} 行）</span>
+                </div>
                 <div className="vl-project-item-actions" onClick={e => e.stopPropagation()}>
                   <button type="button" className={canManage ? "vl-btn primary" : "vl-btn"} onClick={() => onOpenProject(p)}>
                     {canManage ? <Settings size={13} /> : <Eye size={13} />} 进入项目配置

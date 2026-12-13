@@ -1,60 +1,67 @@
 # Voirilean
 
-Voirilean 是 Lean 项目的协作服务。用户在面板领取个人工作区工具包，agent 通过 HTTP 在中央服务器的会话中读写源码。中央管理文件、任务和队列，从属节点通过 WebSocket 领取诊断或正式验收。
+Voirilean 是面向 Lean 4 的多项目自主协作形式化验证平台。协作者在面板下载个人工作区工具包，AI Agent 通过 HTTP 在中央服务器的虚拟叠加会话中读写源码；中央服务器统一维护 PostgreSQL 状态、内容寻址源码对象库与作业队列，内置执行器及远程从属节点通过共享 `WorkerEngine` 执行诊断、拆卡预检与正式验收。
 
-## 源码和任务在哪里
+## 架构概览
 
-中央首次启动时，从 `dataDir/mainline/` 读取普通文件，建立第一个主线版本。要接入已有项目，在首次启动前把需要参与协作的源码和项目配置放入此目录。此后，当前版本由 `dataDir/source-store/current.json` 指向。中央为每次发布分配一个 UUID，并按 SHA-256 存放文件内容，相邻版本可共用内容相同的文件。重新启动会打开已有版本。
+- **中央服务器（Central Mode）**：以 PostgreSQL ACID 事务（11 张表）为唯一状态权威，维护用户与分项目管理员权限、多项目定义、任务卡 DAG、活跃会话、虚拟叠加文件（`session_files`）、统一作业队列（`jobs`）、从属节点配置及每项目单行主线清单（`project_manifests`）。中央磁盘仅在 `dataDir/source-store/objects/` 下保存 SHA-256 去重内容对象、在 `dataDir/jobs/` 下保存作业流式日志，不落盘物理工作区副本。
+- **固定项目布局**：每个项目统一采用 `OVERVIEW.md`、`docs/`、`notes/<CardCode>.tex`、`src/{Specs,Targets,Impl,Main.lean}`、`test/Test/AxiomAudit.lean` 结构；支持通过 `lakefile.toml` 与 `lake-manifest.json` 接入 Mathlib 等外部依赖，并按 `runtimeEnvHash` 跨项目复用预编译环境。
+- **从属计算节点（Worker Mode）**：无数据库依赖，通过单文件 `worker.yaml` 以 WebSocket 接入中央 `/ws/worker`，按需通过授权 HTTP Blob Pull 拉取 Lean 编译所需文件，利用 `ToolchainManager` 隔离准备多版本 Lean/Lake 工具链与 Mathlib 缓存，利用 `BuildSeedCache` 复用真实 `.olean` 暖构建种子，并在 Linux 上默认通过 `bubblewrap` / `systemd-run --user` cgroup v2 实施资源与网络隔离。
+- **面板与工作区工具包**：React + Bun 前端提供多项目依赖图谱、任务与计算、协作者榜单、服务器与性能监控、算力节点管理与系统管理；登录用户可在「参与协作」弹窗一键下载预配置个人 `workUuid` 的工作区 ZIP（含 `AGENTS.md`、`skills/*/SKILL.md` 与零依赖 `scripts/voirilean.py`）以及分平台免装 Java 的算力节点 ZIP。
 
-任务卡的正文、依赖、允许修改的路径和交付要求保存在 PostgreSQL。领取任务后，中央从当时的主线版本创建独立工作区，并在会话记录中保存基线版本。面板下载的个人 ZIP 内含访问中央的脚本、agent 说明、服务器地址和已填好的用户 UUID。项目源码留在中央，agent 可按需读取和写入。
+## 工作接口与作业流程
 
-普通诊断冻结会话中的源码。正式验收则比较会话的基线与作者的改动，再把允许提交的改动放到最新主线上。例如，从同一版本领取的甲、乙分别改动两个文件，甲先通过验收后，乙的候选会包含甲的更新。若主线和会话对同一路径作了不相容的改动，中央会报告冲突。正式节点构建并返回日志和回执，中央核对候选后发布，通过会话状态接口返回已发布的版本 UUID。
+Agent 在请求头携带 `X-User-UUID` 与 `X-Voirilean-Protocol: 1`，通过 `scripts/vl.sh`（或 `scripts/vl.ps1`）调用 `/work/**` 接口：
 
-## 提交与查询
-
-agent 在请求头携带 `X-User-UUID`，用领取任务时取得的会话 ID 调用以下接口。当前下载的工作区还会发送 `X-Voirilean-Protocol: 2`。手工调用可以省略版本头，遇到 426 时可从面板重新下载工作区。
-
-| 请求 | 业务记录和结果 |
-|---|---|
-| `POST /work/session/{id}/check` | 在 `diagnostics` 登记本次普通诊断，返回作业 ID。诊断完成后可查看冻结源码的检查结果和日志。 |
-| `POST /work/session/{id}/finish` | 在 `acceptances` 登记本次正式验收，返回作业 ID。验收通过且中央发布成功后，记录含发布版本。 |
-| `GET /work/session/{id}/status` | 返回该 `sessions` 记录及其两组作业历史 `diagnostics` 和 `acceptances`。提交时若未收到答复，可先在这里查本会话已登记的作业。 |
+| 请求 | 说明 |
+| --- | --- |
+| `POST /work/session` | 领取 `READY` 任务卡并创建虚拟叠加会话 |
+| `POST /work/session/{id}/check` | 执行 `SOURCE`（同步词法预检）或异步 `LEAN` / `CHECK` 诊断作业 |
+| `POST /work/session/{id}/split` | 提交单汇 DAG 子卡与 `src/Specs/` 变更，经 `SPLIT_TYPECHECK` 预检后入库 |
+| `POST /work/session/{id}/submit_terminal` | `GENESIS` 卡提交终极目标卡并执行 `TERMINAL_TYPECHECK` |
+| `POST /work/session/{id}/finish` | 提交正式验收（同项目严格串行、派发前自动刷新最新主线、完整 `lake build` 与显式全项目公理审计） |
+| `GET /work/session/{id}/status` | 查询会话状态、变更文件与统一 `jobs` 历史（兼作会话续期） |
 
 ## 代码入口
 
-| 要了解的行为 | 源码 |
+| 模块 | 源码 |
 | --- | --- |
-| 中央与节点的启动、配置和后台服务 | [Voirilean.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/Voirilean.kt)、[配置模型](backend/src/main/kotlin/dev/voirilyn/voirilean/config/)、[CentralApplication.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/CentralApplication.kt) |
-| API 分组、鉴权和响应 | [路由装配](backend/src/main/kotlin/dev/voirilyn/voirilean/route/Router.kt)、[各业务路由](backend/src/main/kotlin/dev/voirilyn/voirilean/route/)、[Ktor 插件](backend/src/main/kotlin/dev/voirilyn/voirilean/plugin/) |
-| 数据库模块注册、按表访问数据、两条队列的共用操作 | [SqlDatabase.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/database/SqlDatabase.kt)、[各表的 DAO](backend/src/main/kotlin/dev/voirilyn/voirilean/database/)、[Jobs.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/database/Jobs.kt) |
-| 发布版本、文件复用与初次建库 | [SourceStore.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/source/SourceStore.kt) |
-| 发卡、领取、会话内读写及基线刷新 | [work](backend/src/main/kotlin/dev/voirilyn/voirilean/work/) |
-| 冻结、正式验收及失败恢复 | [jobs](backend/src/main/kotlin/dev/voirilyn/voirilean/jobs/) |
-| 调度、节点执行和终态文件回收 | [dispatch](backend/src/main/kotlin/dev/voirilyn/voirilean/dispatch/)、[worker](backend/src/main/kotlin/dev/voirilyn/voirilean/worker/)、[storage](backend/src/main/kotlin/dev/voirilyn/voirilean/storage/) |
-| 登录、个人 ZIP 和节点管理 | [auth](backend/src/main/kotlin/dev/voirilyn/voirilean/auth/)、[工作区模板及命令行](backend/src/main/resources/agent-workspace/) |
-| 面板页面与只读投影 | [前端](frontend/client/)、[面板服务](backend/src/main/kotlin/dev/voirilyn/voirilean/dashboard/)、[DAO 返回的面板数据类型](backend/src/main/kotlin/dev/voirilyn/voirilean/dataClass/Panel.kt) |
+| 双模式入口、配置模型与鉴权 | [Voirilean.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/Voirilean.kt)、[config/](backend/src/main/kotlin/dev/voirilyn/voirilean/config/)、[JwtAuth.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/JwtAuth.kt) |
+| HTTP / WebSocket 路由与 Ktor 插件 | [Router.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/route/Router.kt)、[route/](backend/src/main/kotlin/dev/voirilyn/voirilean/route/)、[plugin/](backend/src/main/kotlin/dev/voirilyn/voirilean/plugin/) |
+| PostgreSQL 11 表模型与 DAO | [SqlDatabase.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/database/SqlDatabase.kt)、[database/](backend/src/main/kotlin/dev/voirilyn/voirilean/database/) |
+| 内容寻址源码库、词法检查与自动导入 | [source/](backend/src/main/kotlin/dev/voirilyn/voirilean/source/) |
+| 任务卡、拆卡回滚、会话与作业编排 | [jobs/](backend/src/main/kotlin/dev/voirilyn/voirilean/jobs/) |
+| 作业调度、内置与远程执行引擎、日志与回收 | [dispatch/](backend/src/main/kotlin/dev/voirilyn/voirilean/dispatch/)、[worker/](backend/src/main/kotlin/dev/voirilyn/voirilean/worker/)、[storage/](backend/src/main/kotlin/dev/voirilyn/voirilean/storage/) |
+| 工作区与算力节点一键打包 | [workspace/](backend/src/main/kotlin/dev/voirilyn/voirilean/workspace/)、[agent-workspace/](backend/src/main/resources/agent-workspace/) |
+| 面板只读投影与前端源码 | [dashboard/](backend/src/main/kotlin/dev/voirilyn/voirilean/dashboard/)、[Panel.kt](backend/src/main/kotlin/dev/voirilyn/voirilean/dataClass/Panel.kt)、[frontend/client/](frontend/client/) |
 
-[PLAN.md](PLAN.md) 记录 HTTP 接口、节点消息和状态转换。[Agent.md](Agent.md) 记录开发约定。
+完整架构、数据库 Schema、HTTP/WS 协议与测试矩阵见 [PLAN.md](PLAN.md)；开发与隔离测试约定见 [AGENT.md](AGENT.md)。
 
-## 配置与启动
+## 构建与启动
 
-后端使用 JDK 17。在 `backend/` 执行 `./gradlew buildFatJar`，产物位于 `build/libs/voirilean.jar`。前端在 `frontend/` 执行 `bun install --frozen-lockfile` 和 `bun run build`，将生成的 `dist/` 设为中央的 `frontendDir`。
+后端严格要求 **Java 17**；前端使用 **Bun** 构建：
 
-在中央机器和每台执行节点分别指定持久工作目录，并**显式指定首位置启动模式 `center` 或 `worker`**（未填写或填写无效模式会打印用法提示并退出 `exit 1`）。下列命令首次运行时，会从包内模板生成工作目录下的 `config.yaml`，在 `configs/` 下写出相应模式的分类文件，然后退出供填写。请按部署位置替换 JAR 和目录。[首启模板](backend/src/main/resources/default_config.yaml)
+```sh
+cd frontend && bun install --frozen-lockfile && bun run typecheck && bun run build
+cd ../backend && ./gradlew buildFatJar -x test
+```
+
+后端产物位于 `backend/build/libs/voirilean.jar`，前端静态产物位于 `frontend/dist/`。启动时必须在首位置参数显式指定 `center` 或 `worker`；首次运行会在工作目录生成单文件 `central.yaml` 或 `worker.yaml` 后退出供配置填写：
 
 ```sh
 java -jar voirilean.jar center --work-dir ./central
 java -jar voirilean.jar worker --work-dir ./worker
 ```
 
-- **中央**的 `config.yaml` 配置 Ktor 监听地址和端口，以及 `database.sql` 下的 `url`、`user`、`password`、`driver`、`lazyInit` 和 `poolSize`。`configs/system.yml` 配置数据目录、静态目录和写入个人 ZIP 的公共 HTTPS 地址。`configs/auth.yml` 配置邀请码、JWT 密钥、工作凭据摘要密钥和 AES-256 密钥组。会话、排队、文件读写限额分别在 `configs/sessions.yml`、`configs/jobs.yml`、`configs/files.yml`。
-- **节点**的 `configs/node.yml` 配置中央地址、节点名、所属用户的工作 UUID 和数据目录。`configs/runtime.yml` 指向固定 Lake 与运行时清单。`configs/capacity.yml` 配置槽位、内存与磁盘预留、每次执行的资源限额及缓存大小。节点执行依赖 Linux 用户级 systemd、cgroup v2 和 bubblewrap。
-- **配置位置**可用 `--config FILE` 指定。省略 `--work-dir` 时，外部配置文件的父目录充当工作目录。分类文件和其中的相对路径都以该目录为基准。包内 `application.yaml` 声明 Ktor 应用和入口模块。节点只读取自己的分类配置，部署时无需提供 PostgreSQL 凭据。具体变量名、默认值和密钥格式见[配置说明](PLAN.md#3-配置磁盘和版本)。
+- **中央配置（`central.yaml`）**：配置 Ktor 监听地址/端口、`jwt.secret`、`database.sql`（PostgreSQL 连接）、`system`（`frontendDir`、`publicBaseUrl`、`workerBundle`、默认项目策略）、`auth`、`sessions`、`jobs`、`files`、`localExecutor`、`runtime`、`capacity` 与 `logger`。
+- **节点配置（`worker.yaml`）**：仅配置 `worker`（`serverUrl`、`userUuid`、`nodeName`）、`runtime`（隔离工具链/依赖目录与 `isolationMode: AUTO`）、`capacity` 与 `logger`，无需 PostgreSQL 凭据。
 
-填好配置并准备好 PostgreSQL 数据库后，再次运行中央命令。中央会在恢复作业与开放 API 前，通过 Exposed 初始化八张表。若要先单独建表，可在中央命令追加 `--migrate`。首次创建管理员时设置环境变量 `VOIRILEAN_ADMIN_PASSWORD`，在停服窗口运行下列命令。中央服务和这两项维护命令使用同一数据目录的实例锁。节点填好自己的配置后再次运行节点命令即可连接中央。
+配置完成并准备好 PostgreSQL 后，可执行单独建表检查或引导初始全局管理员，再正式启动：
 
 ```sh
-java -jar voirilean.jar center --work-dir ./central --bootstrap-admin USERNAME
+java -jar voirilean.jar center --work-dir ./central --migrate
+VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' java -jar voirilean.jar center --work-dir ./central --bootstrap-admin admin
+java -jar voirilean.jar center --work-dir ./central
 ```
 
-节点部署时会与中央自动协同准备所需版本的 Lean 工具链与只读依赖缓存（无需手工生成 `runtime.lock`）。节点物主可在面板调整本节点的槽数，管理员分配诊断或正式验收角色。正式验收只复用与本次完整输入树相符的已验证构建种子，并对本次构建产生的全部项目模块进行独立审计。
+从属节点启动后会自动与中央协同准备活跃项目所需的 Lean 工具链与预编译依赖缓存；管理员可在面板分配各节点的诊断/正式验收角色，节点所有者可按硬件上限调整并发槽位数。

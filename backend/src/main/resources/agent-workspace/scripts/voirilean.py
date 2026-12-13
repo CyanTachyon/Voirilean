@@ -36,9 +36,10 @@ def load_credentials():
     data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
     server_url = str(data.get("serverUrl", "")).rstrip("/")
     user_uuid = str(data.get("userUuid", "")).strip()
-    protocol = int(data.get("protocolVersion", 1))
-    if not server_url or not user_uuid:
-        raise RuntimeError("Invalid credentials.json: missing serverUrl or userUuid")
+    raw_protocol = data.get("protocolVersion")
+    if not server_url or not user_uuid or raw_protocol is None:
+        raise RuntimeError("Invalid credentials.json: missing serverUrl, userUuid, or protocolVersion")
+    protocol = int(raw_protocol)
     _CACHED_CREDENTIALS = (server_url, user_uuid, protocol)
     return _CACHED_CREDENTIALS
 
@@ -252,14 +253,6 @@ def cmd_doctor(_args):
     server_url, user_uuid, protocol = load_credentials()
     me = api_request("GET", "/work/me")
     local_sess = load_session_data()
-    local_sess_dir = None
-    if local_sess:
-        local_sess_dir = local_sess.get("sessionDir")
-        if not local_sess_dir and local_sess.get("sessionId"):
-            try:
-                local_sess_dir = str(session_temp_dir(local_sess["sessionId"]))
-            except RuntimeError:
-                local_sess_dir = None
     print(json.dumps({
         "ok": True,
         "workspaceRoot": str(WORKSPACE_ROOT),
@@ -270,8 +263,8 @@ def cmd_doctor(_args):
         "localSession": {
             "sessionId": local_sess.get("sessionId"),
             "projectId": local_sess.get("projectId"),
-            "cardCode": local_sess.get("cardCode") or local_sess.get("cardId"),
-            "sessionDir": local_sess_dir,
+            "cardCode": local_sess.get("cardCode"),
+            "sessionDir": local_sess.get("sessionDir"),
         } if local_sess else None,
         "account": me.get("data") if isinstance(me, dict) else {},
     }, ensure_ascii=False, indent=2))
@@ -400,8 +393,6 @@ def load_stubs_file(stubs_file):
     if not stubs_file:
         return None
     raw = json.loads(Path(stubs_file).read_text(encoding="utf-8"))
-    if isinstance(raw, dict) and isinstance(raw.get("stubFiles"), dict) and len(raw) == 1:
-        raw = raw["stubFiles"]
     if not isinstance(raw, dict):
         raise RuntimeError("--stubs-file must contain a JSON object mapping 'src/Impl/*.lean' -> source text")
     return {str(k): str(v) for k, v in raw.items()}
@@ -512,13 +503,13 @@ def build_parser():
     wait_p.add_argument("--interval", type=float, default=2.0)
 
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("doctor", aliases=["whoami"], help="Check connectivity, permissions, sessions, and projects").set_defaults(func=cmd_doctor)
+    sub.add_parser("doctor", help="Check connectivity, permissions, sessions, and projects").set_defaults(func=cmd_doctor)
     sub.add_parser("projects", help="List available formalization projects").set_defaults(func=cmd_projects)
 
     p = sub.add_parser("docs", parents=[project_p], help="List project mainline files/docs")
     p.add_argument("dir", nargs="?", default="docs")
     p.add_argument("--recursive", dest="recursive", action="store_true", default=True)
-    p.add_argument("--non-recursive", "--no-recursive", dest="recursive", action="store_false")
+    p.add_argument("--non-recursive", dest="recursive", action="store_false")
     p.set_defaults(func=cmd_docs)
 
     p = sub.add_parser("doc", parents=[project_p], help="Read UTF-8 text file on project mainline")

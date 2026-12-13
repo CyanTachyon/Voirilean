@@ -89,10 +89,10 @@ export async function apiFetchWithHeaders<T>(
   const text = await response.text();
   const parsed = parseEnvelope<T>(text);
   if (!response.ok) handleErrorResponse(response, parsed);
-  if (parsed && typeof parsed === "object" && "data" in parsed && "code" in parsed) {
-    return { status: response.status, headers: response.headers, data: parsed.data };
+  if (!parsed || typeof parsed !== "object" || !("data" in parsed) || !("code" in parsed)) {
+    throw new ApiError("Invalid API response envelope", response.status);
   }
-  return { status: response.status, headers: response.headers, data: (text ? JSON.parse(text) : undefined) as T };
+  return { status: response.status, headers: response.headers, data: parsed.data };
 }
 
 export async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {

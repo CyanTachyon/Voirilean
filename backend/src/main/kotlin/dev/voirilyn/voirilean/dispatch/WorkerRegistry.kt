@@ -143,7 +143,7 @@ class WorkerRegistry {
         session: WebSocketSession,
         env: RuntimeEnvSnapshot,
         runningJobs: List<WorkerFrame.RunningJobBrief>,
-        pendingResultJobIds: List<String> = emptyList(),
+        pendingResultJobIds: List<String>,
     ): LiveWorker {
         val live = LiveWorker(
             record = record,

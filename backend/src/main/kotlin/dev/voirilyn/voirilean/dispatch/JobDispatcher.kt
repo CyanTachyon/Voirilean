@@ -78,7 +78,7 @@ class JobDispatcher(
         return owner == nodeId && sha256.lowercase() in shas
     }
 
-    // --- Runtime provisioning (formerly RuntimeProvisionManager) ---
+    // --- Runtime provisioning ---
 
     suspend fun collectActiveRuntimeSpecs(): List<RuntimeSourceSpec> =
         projects.listAll()

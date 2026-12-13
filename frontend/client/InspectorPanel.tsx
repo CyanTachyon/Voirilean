@@ -769,7 +769,7 @@ function NodeDetails({
               )}
             </section>
 
-            {(node.validation || detail?.completedAt || node.review) && (
+            {(detail?.completedAt || detail?.reviewSummary || node.review) && (
               <section className="inspector-section">
                 <div className="inspector-section-head">
                   <h3><CheckCircle2 size={14} /> 集成验收与审查</h3>
@@ -790,10 +790,10 @@ function NodeDetails({
                       <strong>{durationMs(detail.completionDurationMs)}</strong>
                     </div>
                   )}
-                  {(detail?.completedAt || node.validation?.checkedAt) && (
+                  {detail?.completedAt && (
                     <div className="inspector-kv-row">
                       <span>集成时间</span>
-                      <span>{formatDateTime(detail?.completedAt || node.validation?.checkedAt)}</span>
+                      <span>{formatDateTime(detail.completedAt)}</span>
                     </div>
                   )}
                   {(detail?.reviewSummary || node.review) && (
@@ -913,7 +913,7 @@ function ModuleDetails({
   onSelect: (id: string) => void;
   onCloseAll: () => void;
 }) {
-  const declCount = module.declarationCount ?? module.declarations.length;
+  const declCount = module.declarationCount;
   return (
     <>
       <div className="inspector-header inspector-header-card">

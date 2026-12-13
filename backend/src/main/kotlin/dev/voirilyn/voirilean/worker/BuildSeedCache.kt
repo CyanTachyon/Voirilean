@@ -16,7 +16,7 @@ data class SeedMetadata(
     val compatibilityKey: String,
     val inputs: Map<String, String>,
     val bytes: Long,
-    val savedAtOrder: Long = 0L,
+    val savedAtOrder: Long,
 )
 
 data class SeedRestoreResult(
@@ -36,7 +36,6 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
     private data class CachedEntry(
         val metaMtime: Long,
         val meta: SeedMetadata,
-        val effectiveOrder: Long,
     )
 
     private data class AcquiredSeed(
@@ -96,16 +95,13 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                     metaCache.remove(dir.name)
                     return null
                 }
-            val verifiedInputs = filterBuiltInputs(buildDir, raw.inputs)
-            val effectiveOrder = if (raw.savedAtOrder > 0L) {
-                raw.savedAtOrder
-            } else {
-                dir.lastModified().coerceAtLeast(1L) * 1000L
+            if (raw.savedAtOrder <= 0L || raw.inputs.isEmpty() || !raw.inputs.keys.all { hasCompiledOlean(buildDir, it) }) {
+                metaCache.remove(dir.name)
+                return null
             }
             val entry = CachedEntry(
                 metaMtime = metaMtime,
-                meta = raw.copy(inputs = verifiedInputs),
-                effectiveOrder = effectiveOrder,
+                meta = raw,
             )
             metaCache[dir.name] = entry
             return entry
@@ -131,7 +127,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                         buildDir = File(dir, "build"),
                         score = score,
                         seedModules = entry.meta.inputs.size,
-                        order = entry.effectiveOrder,
+                        order = entry.meta.savedAtOrder,
                     )
                 }.sortedWith(
                     compareByDescending<Candidate> { it.score }
@@ -182,15 +178,18 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                     }
                 }.maxWithOrNull(
                     compareBy<Pair<File, CachedEntry>> { it.second.meta.inputs.size }
-                        .thenBy { it.second.effectiveOrder }
+                        .thenBy { it.second.meta.savedAtOrder }
                 )
                 if (superset != null) {
                     val (dir, entry) = superset
                     val bumpedOrder = nextOrder()
+                    val updatedMeta = entry.meta.copy(savedAtOrder = bumpedOrder)
+                    val metaFile = File(dir, "meta.json")
+                    FileUtils.atomicWriteText(metaFile, dataJson.encodeToString(updatedMeta))
                     dir.setLastModified(System.currentTimeMillis())
-                    metaCache[dir.name] = entry.copy(
-                        meta = entry.meta.copy(savedAtOrder = bumpedOrder),
-                        effectiveOrder = bumpedOrder,
+                    metaCache[dir.name] = CachedEntry(
+                        metaMtime = metaFile.lastModified(),
+                        meta = updatedMeta,
                     )
                     true
                 } else {
@@ -216,7 +215,6 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                         metaCache[target.name] = CachedEntry(
                             metaMtime = metaMtime,
                             meta = meta,
-                            effectiveOrder = savedOrder,
                         )
                         toDelete.addAll(selectPruneCandidatesLocked(root, maxEntries(), maxB))
                     }
@@ -245,14 +243,14 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                 }
             }
 
-            val newestDirName = valid.maxByOrNull { it.second.effectiveOrder }?.first?.name
+            val newestDirName = valid.maxByOrNull { it.second.meta.savedAtOrder }?.first?.name
             val richestPerCompat = valid
                 .groupBy { it.second.meta.compatibilityKey }
                 .values
                 .mapNotNull { group ->
                     group.maxWithOrNull(
                         compareBy<Pair<File, CachedEntry>> { it.second.meta.inputs.size }
-                            .thenBy { it.second.effectiveOrder }
+                            .thenBy { it.second.meta.savedAtOrder }
                     )?.first?.name
                 }
                 .toSet()
@@ -264,7 +262,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                         dir.name in richestPerCompat -> 1
                         else -> 2
                     }
-                }.thenByDescending { it.second.effectiveOrder }
+                }.thenByDescending { it.second.meta.savedAtOrder }
             )
 
             var kept = 0
@@ -315,7 +313,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         val osName = System.getProperty("os.name") ?: "unknown"
         val tc = manifest["lean-toolchain"]?.sha256 ?: ""
         val lm = manifest["lake-manifest.json"]?.sha256 ?: ""
-        val lf = manifest["lakefile.toml"]?.sha256 ?: manifest["lakefile.lean"]?.sha256 ?: ""
+        val lf = manifest["lakefile.toml"]?.sha256 ?: ""
         return FileUtils.sha256Hex("$osName:$arch:${runtimeEnvHash ?: ""}:$tc:$lm:$lf")
     }
 
@@ -389,7 +387,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         }
     }
 
-    fun restoreSeedDetailed(
+    fun restoreSeed(
         workDir: File,
         verifiedOnly: Boolean,
         compatKey: String,
@@ -428,9 +426,6 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             candidates.forEach { it.close() }
         }
     }
-
-    fun restoreSeed(workDir: File, verifiedOnly: Boolean, compatKey: String, inputs: Map<String, String>): Boolean =
-        restoreSeedDetailed(workDir, verifiedOnly, compatKey, inputs).restored
 
     fun saveSeed(workDir: File, verified: Boolean, compatKey: String, inputs: Map<String, String>) {
         val built = File(workDir, ".lake/build")

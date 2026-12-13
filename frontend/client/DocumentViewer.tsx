@@ -61,7 +61,7 @@ export function DocumentViewer({ projectId, path, line, embedded = false, onClos
         if (!next || typeof next.content !== "string" || typeof next.path !== "string" || !["lean", "tex", "markdown", "json"].includes(next.kind)) {
           throw new Error("文档接口返回了无效数据。");
         }
-        etagRef.current = res.headers.get("ETag") || `"${next.contentHash}"`;
+        etagRef.current = res.headers.get("ETag") || undefined;
         setDocument((current) => current?.contentHash === next.contentHash && current.path === next.path ? current : next);
         setError(null);
       } catch (problem) {

@@ -40,12 +40,7 @@ export function parseInitialLocation(): { projectId: string; task?: string } {
   const qs = new URLSearchParams(location.search);
   const rawProject = qs.get("projectId")?.trim() || "";
   const rawTask = qs.get("task")?.trim() || "";
-  if (!rawTask) return { projectId: rawProject };
-  const colon = rawTask.indexOf(":");
-  if (colon > 0) {
-    return { projectId: rawProject || rawTask.slice(0, colon), task: rawTask.slice(colon + 1) };
-  }
-  return { projectId: rawProject, task: rawTask };
+  return rawTask ? { projectId: rawProject, task: rawTask } : { projectId: rawProject };
 }
 
 export function replaceQueryParams(updates: Record<string, string | null | undefined>) {

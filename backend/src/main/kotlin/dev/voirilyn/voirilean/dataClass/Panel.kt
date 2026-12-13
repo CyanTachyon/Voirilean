@@ -25,14 +25,9 @@ data class LeanModule(
     val imports: List<String>,
     val declarations: List<LeanDeclaration>,
     val taskIds: List<String>,
-    val blobHash: String? = null,
-    val declarationCount: Int? = null,
-    val declarationIndex: List<DeclarationIndexEntry>? = null,
-)
-
-@Serializable
-data class ValidationSummary(
-    val checkedAt: String? = null,
+    val blobHash: String = "",
+    val declarationCount: Int,
+    val declarationIndex: List<DeclarationIndexEntry>,
 )
 
 @Serializable
@@ -44,7 +39,6 @@ data class ProgressNode(
     val dependsOn: List<String>,
     val notes: List<String>,
     val review: String? = null,
-    val validation: ValidationSummary? = null,
     val description: String,
     val modules: List<String>,
     val sessionIds: List<String>,
@@ -344,7 +338,6 @@ data class LeaderboardResponse(
     val projectTitle: String? = null,
     val generatedAt: String,
     val totalCompleted: Int,
-    val unattributedCount: Int,
     val entries: List<LeaderboardEntry>,
 )
 

@@ -106,7 +106,7 @@ export function UsersTab({
                   <td>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center" }}>
                       <span className="vl-badge">{u.permission}</span>
-                      {u.permission !== "ADMIN" && u.adminProjectIds && u.adminProjectIds.length > 0 && (
+                      {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
                         <span className="vl-badge vl-badge-project-admin" title={`项目管理员：${u.adminProjectIds.join(", ")}`}>
                           项目管理员: {u.adminProjectIds.join(", ")}
                         </span>
@@ -149,7 +149,7 @@ export function UsersTab({
                 </div>
                 <span className="vl-badge">{u.permission}</span>
               </div>
-              {u.permission !== "ADMIN" && u.adminProjectIds && u.adminProjectIds.length > 0 && (
+              {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
                 <div style={{ marginBottom: 6 }}>
                   <span className="vl-badge vl-badge-project-admin">
                     项目管理员: {u.adminProjectIds.join(", ")}

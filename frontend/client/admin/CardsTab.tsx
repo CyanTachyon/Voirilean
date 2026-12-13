@@ -60,13 +60,13 @@ export function CardsTab({
           </thead>
           <tbody>
             {(cards || []).map(n => {
-              const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
+              const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths[0] || null);
               const canCreateRepair = !readOnly && !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
               return (
                 <tr key={n.code}>
                   <td><code>{n.code}</code></td>
                   <td>{n.title}</td>
-                  <td><span className="vl-badge">{n.cardKind || "PROOF"}</span></td>
+                  <td><span className="vl-badge">{n.cardKind}</span></td>
                   <td>{CARD_STATUS_NAMES[n.status] || n.status}</td>
                   <td>{n.dependsOn.length ? n.dependsOn.join(", ") : "—"}</td>
                   <td>
@@ -96,14 +96,14 @@ export function CardsTab({
       </div>
       <div className="vl-mobile-card-list">
         {(cards || []).map(n => {
-          const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths?.[0] || null);
+          const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths[0] || null);
           const canCreateRepair = !readOnly && !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
           return (
             <article key={n.code} className="vl-mobile-item-card">
               <div className="vl-mobile-item-head">
                 <div className="vl-mobile-item-badges">
                   <code>{n.code}</code>
-                  <span className="vl-badge">{n.cardKind || "PROOF"}</span>
+                  <span className="vl-badge">{n.cardKind}</span>
                 </div>
                 <span className={`status-pill status-${n.status}`}><i />{CARD_STATUS_NAMES[n.status] || n.status}</span>
               </div>

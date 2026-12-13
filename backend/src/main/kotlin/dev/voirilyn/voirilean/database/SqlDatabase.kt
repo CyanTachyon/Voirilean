@@ -205,16 +205,6 @@ object SqlDatabase : KoinComponent {
         databases.forEach { dao ->
             koin.get<SqlDao<*>>(dao).table
         }
-        transaction(db) {
-            exec(
-                """
-                ALTER TABLE users
-                    DROP COLUMN IF EXISTS can_create_card,
-                    DROP COLUMN IF EXISTS can_split_card,
-                    DROP COLUMN IF EXISTS can_approve_terminal
-                """.trimIndent()
-            )
-        }
     }
 }
 

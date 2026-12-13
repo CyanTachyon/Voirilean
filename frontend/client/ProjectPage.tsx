@@ -142,12 +142,10 @@ export function ProjectPage({
           id: item.id,
           title: leanName,
           status,
-          searchText: item.declarationIndex
-            ? item.declarationIndex.map(d => d.name).join(" ")
-            : item.declarations.map(d => `${d.name} ${d.signature}`).join(" "),
+          searchText: item.declarationIndex.map(d => d.name).join(" "),
           kind: "module",
           group: leanName.split(".")[0],
-          subtitle: `${item.declarationCount ?? item.declarations.length} 个声明`,
+          subtitle: `${item.declarationCount} 个声明`,
         };
       });
       const byImportName = new Map<string, string>();
@@ -176,10 +174,7 @@ export function ProjectPage({
         title: item.title,
         searchText: item.modules.flatMap(id => {
           const m = moduleById.get(id);
-          if (!m) return [];
-          return m.declarationIndex
-            ? m.declarationIndex.map(d => d.name)
-            : m.declarations.map(d => `${d.name} ${d.signature}`);
+          return m ? m.declarationIndex.map(d => d.name) : [];
         }).join(" "),
         status: item.status,
         kind: item.cardKind,
@@ -226,13 +221,13 @@ export function ProjectPage({
       (acc, p) => {
         acc.completed += p.completedCards;
         acc.totalCards += p.totalCards;
-        acc.leanFiles += p.codeStats?.leanFiles ?? 0;
-        acc.leanTotalLines += p.codeStats?.leanTotalLines ?? 0;
-        acc.leanCodeLines += p.codeStats?.leanCodeLines ?? 0;
-        acc.theorems += p.codeStats?.theorems ?? 0;
-        acc.declarations += p.codeStats?.declarations ?? 0;
-        acc.noteFiles += p.codeStats?.noteFiles ?? 0;
-        acc.noteLines += p.codeStats?.noteLines ?? 0;
+        acc.leanFiles += p.codeStats.leanFiles;
+        acc.leanTotalLines += p.codeStats.leanTotalLines;
+        acc.leanCodeLines += p.codeStats.leanCodeLines;
+        acc.theorems += p.codeStats.theorems;
+        acc.declarations += p.codeStats.declarations;
+        acc.noteFiles += p.codeStats.noteFiles;
+        acc.noteLines += p.codeStats.noteLines;
         return acc;
       },
       { completed: 0, totalCards: 0, leanFiles: 0, leanTotalLines: 0, leanCodeLines: 0, theorems: 0, declarations: 0, noteFiles: 0, noteLines: 0 },
@@ -342,18 +337,18 @@ export function ProjectPage({
                       <td><span className="vl-badge">{p.status}</span></td>
                       <td>{p.completedCards}/{p.totalCards} ({pct}%)</td>
                       <td>
-                        <strong>{(cs?.leanTotalLines ?? 0).toLocaleString()}</strong>
-                        <span className="muted"> / {(cs?.leanCodeLines ?? 0).toLocaleString()} 行</span>
+                        <strong>{cs.leanTotalLines.toLocaleString()}</strong>
+                        <span className="muted"> / {cs.leanCodeLines.toLocaleString()} 行</span>
                       </td>
                       <td className="muted">
-                        {(cs?.implLines ?? 0).toLocaleString()} / {(cs?.specLines ?? 0).toLocaleString()} / {(cs?.targetLines ?? 0).toLocaleString()}
+                        {cs.implLines.toLocaleString()} / {cs.specLines.toLocaleString()} / {cs.targetLines.toLocaleString()}
                       </td>
                       <td>
-                        <strong>{(cs?.theorems ?? 0).toLocaleString()}</strong>
-                        <span className="muted"> / {(cs?.declarations ?? 0).toLocaleString()}</span>
+                        <strong>{cs.theorems.toLocaleString()}</strong>
+                        <span className="muted"> / {cs.declarations.toLocaleString()}</span>
                       </td>
                       <td className="muted">
-                        {cs?.noteFiles ?? 0} 篇 ({(cs?.noteLines ?? 0).toLocaleString()} 行)
+                        {cs.noteFiles} 篇 ({cs.noteLines.toLocaleString()} 行)
                       </td>
                     </tr>
                   );

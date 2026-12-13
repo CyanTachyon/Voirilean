@@ -136,7 +136,7 @@ object CardGraphValidator {
             val msg = if (ownerDesc != null) "已被用户 $ownerDesc 领取" else "任务已被其他会话领取"
             return ClaimCheckResult(false, msg, ClaimBlockKind.UNAVAILABLE)
         }
-        val missingDeps = card.dependsOn.map { CardId(it).cardCode() }.filter { code ->
+        val missingDeps = card.dependsOn.filter { code ->
             allByCode[code]?.status?.isDependencySatisfied() != true
         }
         if (missingDeps.isNotEmpty()) {
@@ -498,7 +498,6 @@ object CardGraphValidator {
 
         val newCodeSet = seenNewCodes.toSet()
         val existingParentDeps = parentCard.dependsOn
-            .map { CardId(it.trim()).cardCode() }
             .filter { it.isNotEmpty() && it != parentCard.code }
             .distinct()
         val existingParentDepSet = existingParentDeps.toSet()
@@ -535,7 +534,7 @@ object CardGraphValidator {
             if (c.code == parentCard.code) {
                 edges[c.code] = mergedParentDeps.toSet()
             } else {
-                edges[c.code] = c.dependsOn.map { CardId(it).cardCode() }.toSet()
+                edges[c.code] = c.dependsOn.toSet()
             }
         }
         for (child in normalizedChildren) {

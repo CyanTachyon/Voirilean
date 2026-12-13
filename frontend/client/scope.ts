@@ -27,6 +27,6 @@ export function projectScope(snapshot: Snapshot | null) {
     blocked,
     attention,
     integrated,
-    declarations: modules.reduce((sum, module) => sum + (module.declarationCount ?? module.declarations.length), 0),
+    declarations: modules.reduce((sum, module) => sum + module.declarationCount, 0),
   };
 }

@@ -30,8 +30,8 @@ object JwtAuth : KoinComponent {
 
     fun initJwtAuth() {
         val key = ConfigLoader.central.jwt.secret
-        if (key.isBlank() || key == "CHANGE_ME_TO_A_LONG_RANDOM_SECRET") {
-            logger.warning("jwt.secret is missing or default, generating ephemeral secret for this run")
+        if (key.isBlank()) {
+            logger.warning("jwt.secret is blank, generating ephemeral secret for this run")
             val bytes = ByteArray(32)
             SecureRandom().nextBytes(bytes)
             secretKey = FileUtils.toHex(bytes)
@@ -63,7 +63,7 @@ object JwtAuth : KoinComponent {
         val userId = decoded.getClaim("id").asInt()?.let(::UserId) ?: return null
         val user = users.findById(userId) ?: return null
         if (user.disabled) return null
-        val issuedAtMs = decoded.getClaim("iatMs").asLong() ?: decoded.issuedAt?.time ?: return null
+        val issuedAtMs = decoded.getClaim("iatMs").asLong() ?: return null
         if (issuedAtMs < user.lastPasswordChange.toEpochMilliseconds()) return null
         return user.toAuthUser()
     }

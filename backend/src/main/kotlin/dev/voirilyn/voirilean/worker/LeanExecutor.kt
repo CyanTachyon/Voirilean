@@ -116,7 +116,7 @@ class LeanExecutor(
             val inputs = assign.manifest
                 .filterKeys(SourceStore::isLeanBuildPath)
                 .mapValues { it.value.sha256 }
-            val seedRes = buildSeedCache.restoreSeedDetailed(
+            val seedRes = buildSeedCache.restoreSeed(
                 workDir = workDir,
                 verifiedOnly = assign.kind == JobKind.ACCEPTANCE,
                 compatKey = compatKey,

@@ -173,7 +173,7 @@ export default function App() {
   const declarationLinks = useMemo(() => {
     if (!document || !snapshot) return [];
     return snapshot.modules.flatMap(module =>
-      (module.declarationIndex || module.declarations).map(d => ({ name: d.name, path: module.path, line: d.line }))
+      module.declarationIndex.map(d => ({ name: d.name, path: module.path, line: d.line }))
     );
   }, [document, snapshot]);
 
@@ -228,9 +228,8 @@ export default function App() {
     setSelectedProjectId(prev => prev || created.id);
     setUser(prev => {
       if (!prev || prev.permission === "ADMIN") return prev;
-      const existing = prev.adminProjectIds || [];
-      if (existing.includes(created.id)) return prev;
-      return { ...prev, adminProjectIds: [...existing, created.id] };
+      if (prev.adminProjectIds.includes(created.id)) return prev;
+      return { ...prev, adminProjectIds: [...prev.adminProjectIds, created.id] };
     });
   }, []);
 

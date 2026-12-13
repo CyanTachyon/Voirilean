@@ -193,8 +193,8 @@ export function WorkerManager({
         <div className="vl-worker-grid">
           {workers.map(w => {
             const groupedMap = new Map<string, string[]>();
-            for (const envHash of w.readyEnvs || []) {
-              const ver = w.envVersions?.[envHash] || envHash.slice(0, 10);
+            for (const envHash of w.readyEnvs) {
+              const ver = w.envVersions[envHash] || envHash.slice(0, 10);
               const arr = groupedMap.get(ver) || [];
               arr.push(envHash);
               groupedMap.set(ver, arr);
@@ -226,11 +226,11 @@ export function WorkerManager({
                   <span><Cpu size={13} /> {w.cpuCores ?? "—"} 核</span>
                   <span>内存 {formatBytes(w.memoryTotalBytes)}</span>
                   <span>磁盘 {formatBytes(w.diskTotalBytes)}</span>
-                  <span>就绪环境: {(w.readyEnvs || []).length}</span>
-                  {(w.preparingEnvs?.length ?? 0) > 0 && <span>预热中: {w.preparingEnvs?.length}</span>}
+                  <span>就绪环境: {w.readyEnvs.length}</span>
+                  {w.preparingEnvs.length > 0 && <span>预热中: {w.preparingEnvs.length}</span>}
                 </div>
 
-                {(readyToolchains.length || (w.failedEnvs && Object.keys(w.failedEnvs).length)) ? (
+                {(readyToolchains.length > 0 || Object.keys(w.failedEnvs).length > 0) ? (
                   <div className="vl-project-meta">
                     {readyToolchains.map(({ version, envs }) => (
                       <span
@@ -241,9 +241,9 @@ export function WorkerManager({
                         ✓ {version}{envs.length > 1 ? ` · ${envs.length} 套环境` : ""}
                       </span>
                     ))}
-                    {w.failedEnvs && Object.entries(w.failedEnvs).map(([envHash, reason]) => (
+                    {Object.entries(w.failedEnvs).map(([envHash, reason]) => (
                       <span className="vl-error" key={envHash} title={reason}>
-                        ✗ {w.envVersions?.[envHash] || envHash.slice(0, 8)}: {reason.slice(0, 48)}
+                        ✗ {w.envVersions[envHash] || envHash.slice(0, 8)}: {reason.slice(0, 48)}
                       </span>
                     ))}
                   </div>
@@ -290,7 +290,7 @@ export function WorkerManager({
                     />
                     {w.isBuiltinCentral && (
                       <VlCheckbox
-                        checked={w.preferRemoteForDiagnostic ?? true}
+                        checked={w.preferRemoteForDiagnostic}
                         disabled={!w.canEditRoles || busyId === w.id}
                         onChange={v => void updateRoles(w, { preferRemoteForDiagnostic: v })}
                         title="当存在空闲远程诊断节点时优先把普通诊断派给远程节点，保留中央算力用于正式验收或兜底"

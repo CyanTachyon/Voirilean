@@ -516,12 +516,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 finished_at,
                 CASE WHEN started_at IS NOT NULL AND started_at >= created_at
                      THEN EXTRACT(EPOCH FROM (started_at - created_at)) ELSE NULL END AS wait_s,
-                CASE
-                  WHEN duration_ms IS NOT NULL THEN duration_ms / 1000.0
-                  WHEN finished_at IS NOT NULL AND started_at IS NOT NULL AND finished_at >= started_at
-                       THEN EXTRACT(EPOCH FROM (finished_at - started_at))
-                  ELSE NULL
-                END AS run_s,
+                duration_ms / 1000.0 AS run_s,
                 prepare_ms / 1000.0 AS prepare_s,
                 build_ms / 1000.0 AS build_s,
                 audit_ms / 1000.0 AS audit_s
@@ -592,9 +587,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 worker_node_id,
                 state,
                 finished_at,
-                COALESCE(duration_ms / 1000.0,
-                  CASE WHEN finished_at >= started_at THEN EXTRACT(EPOCH FROM (finished_at - started_at)) ELSE NULL END
-                ) AS eff_s
+                duration_ms / 1000.0 AS eff_s
               FROM jobs
               WHERE finished_at IS NOT NULL
                 AND finished_at >= ?

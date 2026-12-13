@@ -624,8 +624,7 @@ class CardSplitService(
         val cardByCode = allCards.associateBy { it.code }
         val dependentsByCode = hashMapOf<String, MutableList<String>>()
         for (c in allCards) {
-            for (dep in c.dependsOn) {
-                val depCode = CardId(dep).cardCode()
+            for (depCode in c.dependsOn) {
                 if (depCode in cardByCode && depCode != c.code) {
                     dependentsByCode.getOrPut(depCode) { mutableListOf() }.add(c.code)
                 }

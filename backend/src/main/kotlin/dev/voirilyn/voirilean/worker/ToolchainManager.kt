@@ -554,13 +554,7 @@ class ToolchainManager {
         val tag = spec.leanToolchain.substringAfter(':', spec.leanToolchain).trim()
         val platformSuffix = detectLeanReleasePlatform()
         val normalizedMirrors = (runtimeConfig.toolchainDownloadMirrors.map { mirror ->
-            val trimmed = mirror.trim().trimEnd('/')
-            if (trimmed == "https://releases.lean-lang.org/lean") {
-                logger.warning("Rewriting legacy mirror 'https://releases.lean-lang.org/lean' -> 'https://releases.lean-lang.org/lean4'")
-                "https://releases.lean-lang.org/lean4"
-            } else {
-                trimmed
-            }
+            mirror.trim().trimEnd('/')
         } + listOf(
             "https://releases.lean-lang.org/lean4",
             "https://github.com/leanprover/lean4/releases/download",
