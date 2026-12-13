@@ -593,7 +593,7 @@ export function ProjectPage({
               <span key={status}><i className={`legend-${status}`} />{CARD_STATUS_NAMES[status]}</span>
             ))}
           </div>
-          {displayMode === "graph" && <span>拖动平移 · 滚轮缩放 · 点击查看 Targets / Notes / Feedback</span>}
+          {displayMode === "graph" && <span>点击节点查看契约、笔记与会话详情</span>}
         </div>
       </section>
       <section className="activity-strip">

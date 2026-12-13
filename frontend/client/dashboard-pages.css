@@ -1,14 +1,14 @@
 .workspace .sidebar nav{display:grid;align-content:start;gap:4px}
 .workspace .sidebar .nav-item{font-size:14px;min-height:45px}
 .main-panel[data-page] {scrollbar-gutter:stable}
-.page-heading,.project-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:0 0 20px}
+.page-heading,.project-heading{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin:0 0 20px}
 .page-heading h1,.project-heading h1{font-size:clamp(23px,2vw,31px);font-weight:550;margin:0;color:var(--text)}
 .segment{display:inline-flex;gap:2px;background:#0c1720;border:1px solid var(--line);border-radius:8px;padding:3px}
 .segment button,.more-rows,.queue-policy button{background:transparent;color:#bccbd0;border-radius:5px;padding:7px 13px;font-size:13px}
 .segment button[aria-pressed=true]{background:#274039;color:#c3efd8}.segment button:hover{color:white}
 .project-heading{justify-content:flex-start;gap:24px}
 .graph-controls{display:flex;flex-wrap:wrap;align-items:center;gap:20px;padding:12px 16px;color:#b3c4ca;border-bottom:1px solid var(--line);font-size:12px}
-.graph-expanded .project-heading,.graph-expanded .project-panel,.graph-expanded .claim-notice{display:none}
+.graph-expanded .project-heading,.graph-expanded .project-panel,.graph-expanded .project-stats-overview,.graph-expanded .claim-notice{display:none}
 .page-sheet{width:100%;max-width:1370px;margin:0 auto;color:var(--text)}
 .page-sheet h2{font-size:19px;font-weight:550;margin:22px 0 12px}.page-sheet h3{font-size:16px;font-weight:550}
 .measure-time,.queue-section header>span,.method p,.queue-policy,.sample-count{font-size:12px;color:#a4b7bf}
