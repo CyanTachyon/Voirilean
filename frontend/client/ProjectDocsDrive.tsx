@@ -20,6 +20,7 @@ import { apiFetch, apiFetchRaw } from "./api";
 import { triggerBlobDownload } from "./browser";
 import { CodeViewer, CopyButton } from "./CodeViewer";
 import { formatBytes } from "./format";
+import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "./RenderedMathView";
 import type { DocsFileEntry } from "./schema";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
@@ -67,6 +68,7 @@ export function ProjectDocsDrive({
   const [dragging, setDragging] = useState(false);
   const [cwd, setCwd] = useState("docs"); // "" means project root
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"preview" | "source" | "edit">("source");
   const [textContent, setTextContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
   const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
@@ -190,6 +192,20 @@ export function ProjectDocsDrive({
   const isSelectedImage = IMAGE_EXTS.has(selectedExt);
   const isSelectedText = Boolean(selectedPath) && !isSelectedPdf && !isSelectedImage && !BINARY_EXTS.has(selectedExt);
   const isSelectedEditable = !readOnly && Boolean(selectedPath && selectedPath.startsWith("docs/"));
+  const renderKind = useMemo(
+    () => (isSelectedText && selectedPath ? detectRenderableDocKind(selectedPath) : null),
+    [isSelectedText, selectedPath],
+  );
+  const effectiveViewMode: "preview" | "source" | "edit" =
+    viewMode === "edit" && isSelectedEditable
+      ? "edit"
+      : viewMode === "preview" && renderKind
+        ? "preview"
+        : "source";
+  const renderedDoc = useRenderedMath(
+    isSelectedText && effectiveViewMode === "preview" ? textContent : null,
+    renderKind,
+  );
   const isDirty = isSelectedText && isSelectedEditable && textContent !== savedContent;
   dirtyRef.current = isDirty;
 
@@ -211,13 +227,25 @@ export function ProjectDocsDrive({
     setCwd(nextDir);
   }, [cwd, confirmDiscardIfDirty]);
 
-  const openFile = useCallback(async (entry: DocsFileEntry, skipDirtyCheck = false, preserveNotice = false) => {
+  const openFile = useCallback(async (
+    entry: DocsFileEntry,
+    skipDirtyCheck = false,
+    preserveNotice = false,
+    openMode: "auto" | "edit" = "auto",
+  ) => {
     if (!skipDirtyCheck && !confirmDiscardIfDirty(entry.path)) return;
     const reqId = ++openReqRef.current;
     openAbortRef.current?.abort();
     const controller = new AbortController();
     openAbortRef.current = controller;
     setSelectedPath(entry.path);
+    setViewMode(
+      openMode === "edit"
+        ? "edit"
+        : detectRenderableDocKind(entry.path)
+          ? "preview"
+          : "source",
+    );
     if (!skipDirtyCheck && typeof window !== "undefined" && window.matchMedia("(max-width: 768px)").matches) {
       window.requestAnimationFrame(() => {
         previewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -337,7 +365,7 @@ export function ProjectDocsDrive({
     const initialBody = `# ${name}\n\n`;
     await runAction(async () => {
       await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: targetPath, content: initialBody }) });
-      await openFile({ path: targetPath, name: name.split("/").pop() || name, type: "FILE", size: initialBody.length }, true, true);
+      await openFile({ path: targetPath, name: name.split("/").pop() || name, type: "FILE", size: initialBody.length }, true, true, "edit");
       return `已创建文件 ${targetPath}`;
     });
   };
@@ -363,7 +391,7 @@ export function ProjectDocsDrive({
       );
       const finalTo = resp.toPath || requestedTo;
       if (selectedPath === entry.path) {
-        if (previewCategory(entry.path) !== previewCategory(finalTo)) {
+        if (previewCategory(entry.path) !== previewCategory(finalTo) || detectRenderableDocKind(entry.path) !== detectRenderableDocKind(finalTo)) {
           await openFile({ ...entry, path: finalTo, name: finalTo.split("/").pop() || finalTo }, true, true);
         } else {
           setSelectedPath(finalTo);
@@ -630,7 +658,42 @@ export function ProjectDocsDrive({
                   {isDirty && <span className="vl-badge">未保存</span>}
                 </div>
                 <div className="vl-drive-actions">
-                  {isSelectedText && !isSelectedEditable && (
+                  {isSelectedText && (renderKind !== null || isSelectedEditable) && (
+                    <div className="vl-preview-tabs" role="tablist" aria-label="查看模式">
+                      {renderKind !== null && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveViewMode === "preview"}
+                          className={effectiveViewMode === "preview" ? "active" : ""}
+                          onClick={() => setViewMode("preview")}
+                        >
+                          阅读预览
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveViewMode === "source"}
+                        className={effectiveViewMode === "source" ? "active" : ""}
+                        onClick={() => setViewMode("source")}
+                      >
+                        源码
+                      </button>
+                      {isSelectedEditable && (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={effectiveViewMode === "edit"}
+                          className={effectiveViewMode === "edit" ? "active" : ""}
+                          onClick={() => setViewMode("edit")}
+                        >
+                          编辑
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {isSelectedText && (
                     <CopyButton text={textContent} onError={setError} />
                   )}
                   <button type="button" className="vl-btn" onClick={() => void downloadFile(selectedPath)}>
@@ -663,15 +726,29 @@ export function ProjectDocsDrive({
                     <img className="vl-drive-img-preview" src={previewBlobUrl} alt={selectedPath} />
                   </div>
                 ) : null
-              ) : isSelectedText && isSelectedEditable ? (
+              ) : isSelectedText && effectiveViewMode === "edit" ? (
                 <textarea
                   className="vl-drive-editor"
                   value={textContent}
                   onChange={e => setTextContent(e.target.value)}
                   spellCheck={false}
                 />
+              ) : isSelectedText && effectiveViewMode === "preview" && renderedDoc && renderKind ? (
+                <RenderedMathView
+                  rendered={renderedDoc}
+                  renderKind={renderKind}
+                  currentPath={selectedPath}
+                  className="vl-drive-rendered"
+                  onNavigate={(nextPath) => {
+                    if (!confirmDiscardIfDirty(nextPath)) return;
+                    const parent = nextPath.includes("/") ? nextPath.slice(0, nextPath.lastIndexOf("/")) : "";
+                    setCwd(parent);
+                    const name = nextPath.split("/").pop() || nextPath;
+                    void openFile({ path: nextPath, name, type: "FILE", size: 0 }, true);
+                  }}
+                />
               ) : isSelectedText ? (
-                <CodeViewer content={textContent} ariaLabel={`只读文件 ${selectedPath}`} />
+                <CodeViewer content={textContent} path={selectedPath} ariaLabel={`文件源码 ${selectedPath}`} />
               ) : (
                 <div className="vl-drive-empty">
                   <FileIcon size={24} />

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Lock } from "lucide-react";
 import { apiFetch } from "../api";
 import { CodeViewer, CopyButton, FileImportButton } from "../CodeViewer";
+import { RenderedMathView, useRenderedMath } from "../RenderedMathView";
 import type { ProjectSummary } from "../schema";
 
 export function OverviewTab({
@@ -20,11 +21,20 @@ export function OverviewTab({
   const [content, setContent] = useState(initialContent);
   const [saved, setSaved] = useState(initialContent);
   const [saving, setSaving] = useState(false);
+  const [mode, setMode] = useState<"preview" | "source" | "edit">(readOnly ? "preview" : "edit");
 
   useEffect(() => {
     setContent(initialContent);
     setSaved(initialContent);
   }, [project.id, initialContent]);
+
+  useEffect(() => {
+    setMode(readOnly ? "preview" : "edit");
+  }, [readOnly, project.id]);
+
+  const effectiveMode: "preview" | "source" | "edit" =
+    mode === "edit" && readOnly ? "preview" : mode;
+  const rendered = useRenderedMath(effectiveMode === "preview" ? content : null, "markdown");
 
   const handleSave = async () => {
     if (readOnly) return;
@@ -52,11 +62,40 @@ export function OverviewTab({
           <small className="muted">Agent 通过 <code>vl.sh doc --project {project.slug} OVERVIEW.md</code> 与看板「全项目计划」直接阅读此文档。</small>
         </div>
         <div className="vl-drive-actions">
+          <div className="vl-preview-tabs" role="tablist" aria-label="总纲查看模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveMode === "preview"}
+              className={effectiveMode === "preview" ? "active" : ""}
+              onClick={() => setMode("preview")}
+            >
+              阅读预览
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveMode === "source"}
+              className={effectiveMode === "source" ? "active" : ""}
+              onClick={() => setMode("source")}
+            >
+              源码
+            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveMode === "edit"}
+                className={effectiveMode === "edit" ? "active" : ""}
+                onClick={() => setMode("edit")}
+              >
+                编辑
+              </button>
+            )}
+          </div>
+          <CopyButton text={content} onError={onError} />
           {readOnly ? (
-            <>
-              <span className="vl-readonly-badge"><Lock size={12} /> 只读</span>
-              <CopyButton text={content} onError={onError} />
-            </>
+            <span className="vl-readonly-badge"><Lock size={12} /> 只读</span>
           ) : (
             <>
               <FileImportButton accept=".md,.markdown,.txt" label="导入本地 .md" onText={setContent} />
@@ -72,9 +111,7 @@ export function OverviewTab({
           )}
         </div>
       </div>
-      {readOnly ? (
-        <CodeViewer content={content} ariaLabel={`项目总纲 ${project.slug} OVERVIEW.md`} />
-      ) : (
+      {effectiveMode === "edit" && !readOnly ? (
         <textarea
           className="vl-drive-editor"
           style={{ minHeight: 380 }}
@@ -82,6 +119,16 @@ export function OverviewTab({
           onChange={e => setContent(e.target.value)}
           spellCheck={false}
         />
+      ) : effectiveMode === "preview" && rendered ? (
+        <RenderedMathView
+          rendered={rendered}
+          renderKind="markdown"
+          currentPath="OVERVIEW.md"
+          className="vl-drive-rendered"
+          showTexNote={false}
+        />
+      ) : (
+        <CodeViewer content={content} path="OVERVIEW.md" ariaLabel={`项目总纲 ${project.slug} OVERVIEW.md`} />
       )}
     </div>
   );

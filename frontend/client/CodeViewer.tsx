@@ -1,22 +1,46 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { copyTextToClipboard } from "./browser";
+import { detectCodeLanguage, tokenizeCodeLines, type CodeLanguage } from "./highlight";
 
 export function CodeViewer({
   content,
+  path,
+  language,
   ariaLabel,
   className = "",
 }: {
   content: string;
+  path?: string;
+  language?: CodeLanguage;
   ariaLabel?: string;
   className?: string;
 }) {
+  const resolvedLanguage = language ?? detectCodeLanguage(path);
+  const tokenizedLines = useMemo(
+    () => tokenizeCodeLines(content, resolvedLanguage),
+    [content, resolvedLanguage],
+  );
+
   return (
-    <div className={`vl-code-viewer${className ? ` ${className}` : ""}`} role="region" aria-label={ariaLabel}>
-      {content.split("\n").map((lineText, idx) => (
+    <div
+      className={`vl-code-viewer${className ? ` ${className}` : ""}`}
+      role="region"
+      aria-label={ariaLabel}
+      data-lang={resolvedLanguage}
+    >
+      {tokenizedLines.map((tokens, idx) => (
         <div className="vl-code-line" key={idx}>
           <span className="vl-code-ln">{idx + 1}</span>
-          <span className="vl-code-text">{lineText || " "}</span>
+          <span className="vl-code-text">
+            {tokens.length === 0
+              ? " "
+              : tokens.map((tok, ti) =>
+                tok.kind === "plain"
+                  ? <span key={ti}>{tok.text}</span>
+                  : <span key={ti} className={`hl-${tok.kind}`}>{tok.text}</span>,
+              )}
+          </span>
         </div>
       ))}
     </div>

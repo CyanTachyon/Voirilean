@@ -202,7 +202,7 @@ export function ApprovalReviewPanel({
                           </button>
                         </div>
                       </div>
-                      <CodeViewer content={activeItem.file.content} className="vl-review-viewer" />
+                      <CodeViewer content={activeItem.file.content} path={activeItem.file.path} className="vl-review-viewer" />
                     </>
                   )}
                 </div>

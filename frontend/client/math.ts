@@ -1,8 +1,9 @@
 import katex from "katex";
 import { Marked } from "marked";
 import type { DOMPurify } from "dompurify";
+import { highlightCodeBlockHtml } from "./highlight";
 
-interface RenderedMathDocument {
+export interface RenderedMathDocument {
   /** The browser must still pass this HTML through DOMPurify before insertion. */
   html: string;
   warnings: string[];
@@ -221,10 +222,17 @@ function splitItems(source: string): Array<{ label?: string; text: string }> {
   return items;
 }
 
-const mathEnvironments = new Set(["equation", "equation*", "align", "align*", "gather", "gather*", "multline", "multline*", "displaymath"]);
+const mathEnvironments = new Set([
+  "equation", "equation*", "align", "align*", "gather", "gather*",
+  "multline", "multline*", "displaymath",
+  "eqnarray", "eqnarray*", "flalign", "flalign*", "alignat", "alignat*",
+]);
 const defaultTheorems: Record<string, string> = {
   theorem: "Theorem", proposition: "Proposition", lemma: "Lemma", corollary: "Corollary",
   definition: "Definition", remark: "Remark", example: "Example", claim: "Claim",
+  notation: "Notation", assumption: "Assumption", hypothesis: "Hypothesis",
+  conjecture: "Conjecture", fact: "Fact", observation: "Observation",
+  construction: "Construction", exercise: "Exercise",
 };
 
 const BLANK_LINE_RE = /\n\s*\n/y;
@@ -269,12 +277,23 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
     const end = index + command[0].length;
     const argument = group(source, end);
     const optional = group(source, end, "[", "]");
-    if (["section", "subsection", "subsubsection", "paragraph", "subparagraph"].includes(name.replace(/\*$/, "")) && argument) {
+    if (["chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"].includes(name.replace(/\*$/, "")) && argument) {
       flush();
-      const level: Record<string, number> = { section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5 };
+      const level: Record<string, number> = { chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5 };
       const headingLevel = level[name.replace(/\*$/, "")]!;
       outputParts.push(`<h${headingLevel} class="tex-heading">${renderTexFragment(argument.text, context, true)}</h${headingLevel}>`);
       index = argument.end; continue;
+    }
+    if (name === "verb" || name === "verb*") {
+      const delim = source[end];
+      if (delim && delim !== "\n") {
+        const verbEnd = source.indexOf(delim, end + 1);
+        if (verbEnd >= 0) {
+          textParts.push(`<code>${escapeHtml(source.slice(end + 1, verbEnd))}</code>`);
+          index = verbEnd + 1;
+          continue;
+        }
+      }
     }
     if (name === "maketitle") {
       flush();
@@ -291,20 +310,41 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
         flush();
         if (mathEnvironments.has(environment)) {
           const normalized = environment.replace(/\*$/, "");
-          const equation = normalized === "align" ? `\\begin{aligned}${content.text}\\end{aligned}`
+          const equation = normalized === "align" || normalized === "eqnarray" || normalized === "flalign" || normalized === "alignat"
+            ? `\\begin{aligned}${content.text}\\end{aligned}`
             : normalized === "gather" || normalized === "multline" ? `\\begin{gathered}${content.text}\\end{gathered}` : content.text;
           outputParts.push(mathHtml(equation, true, context));
         } else if (["itemize", "enumerate", "description"].includes(environment)) {
           const tag = environment === "enumerate" ? "ol" : "ul";
           outputParts.push(`<${tag}>${splitItems(content.text).map((item) => `<li>${item.label ? `<strong>${renderTexFragment(item.label, context, true)}</strong> ` : ""}${renderTexFragment(item.text, context)}</li>`).join("")}</${tag}>`);
-        } else if (environment === "proof" || context.theoremNames[environment]) {
+        } else if (environment === "proof" || context.theoremNames[environment] || context.theoremNames[environment.replace(/\*$/, "")]) {
           const subtitle = group(content.text, 0, "[", "]");
-          const title = environment === "proof" ? "Proof" : context.theoremNames[environment]!;
+          const title = environment === "proof"
+            ? "Proof"
+            : (context.theoremNames[environment] ?? context.theoremNames[environment.replace(/\*$/, "")]!);
           outputParts.push(`<section class="${environment === "proof" ? "tex-proof" : "tex-theorem"}"><h4>${escapeHtml(title)}${subtitle ? ` · ${renderTexFragment(subtitle.text, context, true)}` : ""}</h4>${renderTexFragment(subtitle ? content.text.slice(subtitle.end) : content.text, context)}${environment === "proof" ? '<span class="tex-qed" aria-label="end of proof">□</span>' : ""}</section>`);
         } else if (["abstract", "quote", "quotation", "center"].includes(environment)) {
           outputParts.push(`<section class="tex-${escapeHtml(environment)}">${environment === "abstract" ? "<h2>Abstract</h2>" : ""}${renderTexFragment(content.text, context)}</section>`);
         } else if (["verbatim", "lstlisting", "minted"].includes(environment)) {
-          outputParts.push(`<pre><code>${escapeHtml(content.text)}</code></pre>`);
+          let codeBody = content.text;
+          let codeLang = "";
+          if (environment === "minted") {
+            const langOpt = group(codeBody, 0, "[", "]");
+            const langArg = group(codeBody, langOpt?.end ?? 0);
+            if (langArg) {
+              codeLang = langArg.text.trim();
+              codeBody = codeBody.slice(langArg.end);
+            }
+          } else if (environment === "lstlisting") {
+            const optArg = group(codeBody, 0, "[", "]");
+            if (optArg) {
+              const lm = /language\s*=\s*([A-Za-z0-9_+-]+)/i.exec(optArg.text);
+              if (lm) codeLang = lm[1]!;
+              codeBody = codeBody.slice(optArg.end);
+            }
+          }
+          codeBody = codeBody.replace(/^\r?\n/, "");
+          outputParts.push(highlightCodeBlockHtml(codeBody, codeLang));
         } else {
           context.warnings.add(`环境 ${environment} 使用原文展示。`);
           outputParts.push(`<details class="tex-fallback"><summary>未支持的 TeX 环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
@@ -312,7 +352,7 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
         index = content.end; continue;
       }
     }
-    const formats: Record<string, string> = { texttt: "code", emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", underline: "u" };
+    const formats: Record<string, string> = { texttt: "code", emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", textsc: "span", underline: "u" };
     if (formats[name] && argument) {
       textParts.push(`<${formats[name]}>${name === "texttt" ? escapeHtml(argument.text.replace(/\\([_{}%&#$])/g, "$1")) : renderTexFragment(argument.text, context, true)}</${formats[name]}>`);
       index = argument.end; continue;
@@ -385,6 +425,7 @@ export function renderTex(source: string): RenderedMathDocument {
 /** Raw Markdown HTML is displayed literally; generated HTML is sanitized in the browser. */
 const markdown = new Marked({ gfm: true, breaks: false, renderer: {
   html({ text }) { return escapeHtml(text); },
+  code({ text, lang }) { return highlightCodeBlockHtml(text, lang); },
 } });
 
 export function renderMarkdownMath(source: string): RenderedMathDocument {
@@ -434,7 +475,7 @@ export function resolveDocumentLink(href: string, currentPath: string): { path: 
     else segments.push(part);
   }
   const path = segments.join("/");
-  if (!/\.(lean|tex|md|json)$/i.test(path)) return null;
+  if (!/\.(lean|tex|latex|md|markdown|json|toml|yaml|yml|bib|txt|py|sh)$/i.test(path)) return null;
   const line = fragment && /^(?:L|line-)?\d+$/.test(fragment) ? Number(fragment.replace(/^(L|line-)/, "")) : undefined;
   return { path, ...(line && line > 0 ? { line } : {}) };
 }
