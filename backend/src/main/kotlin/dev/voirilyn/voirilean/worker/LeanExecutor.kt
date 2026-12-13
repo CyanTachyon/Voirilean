@@ -116,13 +116,19 @@ class LeanExecutor(
             val inputs = assign.manifest
                 .filterKeys(SourceStore::isLeanBuildPath)
                 .mapValues { it.value.sha256 }
-            val seeded = buildSeedCache.restoreSeed(
+            val seedRes = buildSeedCache.restoreSeedDetailed(
                 workDir = workDir,
                 verifiedOnly = assign.kind == JobKind.ACCEPTANCE,
                 compatKey = compatKey,
                 inputs = inputs,
             )
-            onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seeded\n")
+            val seeded = seedRes.restored
+            val seedDetail = if (seedRes.restored) {
+                "true (pool=${seedRes.pool}, matched=${seedRes.matchedModules}/${seedRes.seedModules} modules)"
+            } else {
+                "false"
+            }
+            onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seedDetail\n")
 
             // 5. Resolve runtime executables from ToolchainManager
             val leanToolchain = toolchainManager.envVersion(assign.runtimeEnvHash)
