@@ -57,6 +57,7 @@ sealed interface WorkerFrame {
         val hardware: HardwareProfile,
         val runningJobs: List<RunningJobBrief> = emptyList(),
         val pendingResultJobIds: List<String> = emptyList(),
+        val jarSha256: String? = null,
     ) : WorkerFrame {
         fun runtimeSnapshot() = RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
     }
@@ -71,6 +72,13 @@ sealed interface WorkerFrame {
         val allowDiagnostic: Boolean,
         val allowAcceptance: Boolean,
         val heartbeatIntervalSeconds: Long,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("central.update_required")
+    data class CentralUpdateRequired(
+        val expectedJarSha256: String,
+        val jarSizeBytes: Long,
     ) : WorkerFrame
 
     @Serializable

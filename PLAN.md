@@ -140,8 +140,9 @@ frontend/dist/
 # 中央服务器模式
 java -jar voirilean.jar center -workDir=./central -dataDir=./central/data -debug=false
 
-# 从属服务器模式
-java -jar voirilean.jar worker -workDir=./worker -dataDir=./worker/data
+# 从属服务器模式（必须经由启动脚本运行，注入 VOIRILEAN_WORKER_LAUNCHER=1 并托管 exit 75 自动更新循环）
+./start.sh                 # Linux / macOS
+start.cmd  # 或 .\start.ps1 # Windows
 
 # 仅执行建表/迁移检查后退出（中央模式）
 java -jar voirilean.jar center -workDir=./central -migrate=true
@@ -149,11 +150,15 @@ java -jar voirilean.jar center -workDir=./central -migrate=true
 # 首次引导创建管理员账号（密码从环境变量 VOIRILEAN_ADMIN_PASSWORD 读取）
 VOIRILEAN_ADMIN_PASSWORD='StrongPassword!' \
   java -jar voirilean.jar center -workDir=./central -bootstrapAdmin=admin
+
+# 内部预检自测（Worker 自动更新下载新 JAR 后由子进程调用，不碰锁与配置，验证通过打印 VOIRILEAN_JAR_OK 并 exit 0）
+java -jar voirilean.jar.new -verifyJar
 ```
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| 位置参数 `<center\|worker>` | **必填** | 运行模式：`center`（中央）或 `worker`（从属）；缺失或非法则报错退出 `exit 1` |
+| 位置参数 `<center\|worker>` | **必填** | 运行模式：`center`（中央）或 `worker`（从属）；缺失或非法则报错退出 `exit 1`。**`worker` 模式强制校验环境变量 `VOIRILEAN_WORKER_LAUNCHER=1`**（由 `start.sh` / `start.cmd` / `start.ps1` 自动注入），未设置时拒绝裸跑并立刻退出 `exit 1` |
+| `-verifyJar` / `--verify-jar` | `false` | 内部预检模式：在 Java 17 校验后验证序列化与核心类可正常加载，打印 `VOIRILEAN_JAR_OK` 后立刻 `exit 0`（不触碰 `.worker.lock` 与配置文件），供 Worker 自动更新停机前防变砖自检 |
 | `-workDir` / `--work-dir` | `.` | 工作目录，存放 `central.yaml`（或 `worker.yaml`）与 `logs/` |
 | `-dataDir` / `--data-dir` | `<workDir>/data` | 数据目录（中央仅存内容寻址对象库与作业日志，从属存 Blob 缓存、工具链/依赖、暖构建种子与临时作业目录） |
 | `-config` / `--config` | `<workDir>/central.yaml` 或 `<workDir>/worker.yaml` | 单文件完整配置文件（可通过此参数覆盖默认路径） |
@@ -400,7 +405,8 @@ backend/
     │       │   ├── WorkerEngine.kt             # 中央内置执行器与远程 Worker 共享的传输无关槽位、HTTP Blob 拉取、取消、供给、执行核心引擎
     │       │   ├── ProcessRunner.kt            # 共享子进程流式执行、超时、Windows 环境变量大小写不敏感去重合并（规避 `Path`/`PATH` 双键遮蔽）与进程树强杀工具（LeanExecutor/ToolchainManager/CgroupGuard 复用）
     │       │   ├── ToolchainManager.kt         # 隔离多版本 toolchains/ + packages/<runtimeEnvHash>/ 下载/镜像解压/离线绑定
-    │       │   ├── WorkerWsClient.kt           # 轻量化 Ktor Client WebSocket 控制面 + 授权 HTTP Blob 拉取（委托 WorkerEngine）与断线指数退避重连
+    │       │   ├── WorkerWsClient.kt           # 轻量化 Ktor Client WebSocket 控制面 + 授权 HTTP Blob 拉取（委托 WorkerEngine）、握手 SHA-256 自更新触发与断线指数退避重连
+    │       │   ├── WorkerSelfUpdate.kt         # 强制脚本启动门禁（VOIRILEAN_WORKER_LAUNCHER=1）、JAR SHA-256 流式下载校验、-verifyJar 子进程防变砖预检、60 秒防死循环熔断与 exit 75 重启约定
     │       │   ├── BlobCache.kt                # 基于 ContentAddressedStore 的从属本地内容寻址缓存与 SHA-256 校验落盘（putVerified）
     │       │   ├── BuildSeedCache.kt           # 基于 manifest 哈希直算 compatibilityKey、真实 `.olean` 记账与跨池择优恢复、防劣化驱逐及引用计数防删除竞态的暖种子缓存
     │       │   ├── LeanExecutor.kt             # 注入选中版本 bin PATH 与只读 packages 软链、执行 Lean/Lake 编译、解析公理审计输出
@@ -430,7 +436,7 @@ backend/
     │       │   ├── Work.kt                     # /work/**（薄路由层：委托 Project/ProjectDocs/Card/Session/Job/Workspace 服务）
     │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/cards/{id}/{detail,approval-context,approve}、/api/snapshot、module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
     │       │   ├── Worker.kt                   # /api/workers/**（节点列表、槽位、角色、预热、删除）
-    │       │   ├── WorkerWs.kt                 # /ws/worker（控制面 WebSocket）与 GET /api/worker/jobs/{jobId}/blobs/{sha256}（授权 HTTP Blob Pull）
+    │       │   ├── WorkerWs.kt                 # /ws/worker（控制面 WebSocket，含握手 JAR SHA-256 比对与 central.update_required）、GET /api/worker/jar（认证流式 JAR 下载）与授权 HTTP Blob/产物同步接口
     │       │   ├── Admin.kt                    # /api/admin/**（按全局操作 requireAdmin 与项目级操作 requireProjectAdmin 细粒度鉴权，委托 Project/ProjectDocs/Card/Session/CardSplit 服务与事务化用户管理）
     │       │   ├── Monitor.kt                  # /api/monitor（节点硬件遥测与单节点作业视图）
     │       │   ├── Static.kt                   # 托管 frontend/dist 静态文件与 SPA index.html 回退
@@ -835,7 +841,7 @@ stateDiagram-v2
 - **`POST /api/user/worker-bundle/prepare?platform=<id>`**：对失败或待准备的平台立即触发后台 OpenJDK 17 JRE 预缓存并返回 `202 Accepted` 及最新状态。
 - **`GET /api/user/worker-bundle.zip?platform=<id>&nodeName=<name>`**：流式返回统一 `.zip` 归档（`Compression` 插件已排除 `application/zip` 二次压缩；`voirilean.jar` 以 `STORED` 零重压写入；标准化 JRE 通过 `commons-compress` `addRawArchiveEntry` 零重压原样拷贝并保留 POSIX `+x` 权限与符号链接）：
   - **必含**：当前正在运行的服务端 `voirilean.jar`、预填好 `worker.serverUrl`（由 `system.publicBaseUrl` 自动 `https→wss` / `http→ws` 转换并补全 `/ws/worker`）、`worker.userUuid`、`worker.nodeName` 的 `worker.yaml`，以及对应平台的 `README.txt`；
-  - **分平台启动脚本与内置 OpenJDK 17 JRE**：Windows 平台包仅含 `start.ps1`（UTF-8 BOM，`-workDir (Join-Path $ScriptDir ".")` 兼容盘符根目录）与 `start.cmd`（`chcp 65001`，`-workDir "%SCRIPT_DIR%."` 规避 `%~dp0` 末尾反斜杠转义双引号）及 `jre/`；Linux / macOS 平台包仅含 `start.sh`（POSIX `0755` 权限，同时探测 `jre/bin/java` 与 macOS `jre/Contents/Home/bin/java` 并自动兜底 `chmod +x`）及 `jre/`；`jar-only` 通用精简版不含 `jre/` 并同时打包三套启动脚本。若所选平台 JRE 仍在下载中，返回 `409 Conflict` 并自动续传准备。
+  - **分平台启动脚本（含 `exit 75` 自动更新循环）与内置 OpenJDK 17 JRE**：Windows 平台包仅含 `start.ps1`（UTF-8 BOM，`-workDir (Join-Path $ScriptDir ".")` 兼容盘符根目录）与 `start.cmd`（`chcp 65001`，`-workDir "%SCRIPT_DIR%."` 规避 `%~dp0` 末尾反斜杠转义双引号）及 `jre/`；Linux / macOS 平台包仅含 `start.sh`（POSIX `0755` 权限，同时探测 `jre/bin/java` 与 macOS `jre/Contents/Home/bin/java` 并自动兜底 `chmod +x`）及 `jre/`；`jar-only` 通用精简版不含 `jre/` 并同时打包三套启动脚本。三套脚本统一注入 `VOIRILEAN_WORKER_LAUNCHER=1` 与 `VOIRILEAN_WORKER_JAR`，并在启动循环中监听退出码 `75`：当 Worker 校验并暂存好 `voirilean.jar.new` 后以 `exit 75` 优雅退出，脚本在旧 JVM 彻底释放文件锁与 `.worker.lock` 后备份旧包为 `voirilean.jar.bak`、原子覆盖 `voirilean.jar.new -> voirilean.jar`（Windows 内置防杀软占用重试）并自动重新拉起新版 Worker（非 `75` 退出码则原样退出）。若所选平台 JRE 仍在下载中，返回 `409 Conflict` 并自动续传准备。
 
 ---
 
@@ -1220,7 +1226,10 @@ stateDiagram-v2
 ##### A. 注册与配置同步
 
 **`worker.hello`（Worker -> Central，连接建立后必发）**：
-上报 `protocolVersion`、`nodeName`、`hostname`、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, 可选 `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）、`runningJobs` 与 `pendingResultJobIds`（断线期间已完工待回传结果 ID）。重连时中央先将 DB 中归属该节点的在途作业与 `runningJobs ∪ pendingResultJobIds` 对账（未在跑且无待回传结果的立即加锁重新入队或终止），再下发 `central.welcome`，发送成功后才唤醒 `JobDispatcher` 派单。
+上报 `protocolVersion`、`nodeName`、`hostname`、当前运行 JAR 摘要 `jarSha256`（由 `WorkerSelfUpdate` 基于 `VOIRILEAN_WORKER_JAR` 或 `codeSource` 流式计算）、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, 可选 `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）、`runningJobs` 与 `pendingResultJobIds`（断线期间已完工待回传结果 ID）。中央在正式注册前先以 `WorkerBundleService.resolveWorkerJarInfo()` 缓存的当前服务端 JAR SHA-256 比对 `hello.jarSha256`：若不一致，则**不注册进在线调度池**（同时即时对账清理该节点在 DB 中的残留 `DISPATCHING`/`RUNNING` 作业），立即下发 `central.update_required` 并正常关闭 WebSocket；一致时才继续对账 `runningJobs ∪ pendingResultJobIds` 并下发 `central.welcome` 唤醒 `JobDispatcher` 派单。
+
+**`central.update_required`（Central -> Worker，握手发现 JAR 哈希不一致时下发）**：
+携带 `expectedJarSha256` 与 `jarSizeBytes`。Worker 收到后关闭当前 WebSocket 会话，先经 `dataDir/.last-self-update.txt` 核验 60 秒内是否已对同一哈希退出过（防外层脚本异常导致的死循环重启），随后流式请求 `GET /api/worker/jar`（仅校验有效未禁用用户的 `X-User-UUID` 与合法 `X-Node-Name`，不要求节点已在线注册）写入同目录临时文件、逐字节核验体积与 `SHA-256`，再用当前 Java 17 运行时拉起子进程执行 `java -jar <tmp> -verifyJar` 防变砖预检（必须 `exit 0` 且输出 `VOIRILEAN_JAR_OK`）；全部通过后原子重命名为 `voirilean.jar.new`、取消残留本地子进程，由主循环返回退出码 `75` 交由 `Power.shutdown(75)` 释放 `.worker.lock` 并通知外层启动脚本完成替换重启（任一校验失败则删除临时文件、保持旧 JAR 存活并按退避重试）。
 
 **`central.welcome`（Central -> Worker）**：
 下发 `nodeId`、`requiredEnvs: List<RuntimeSourceSpec>`（按 `hardware.diskFreeBytes` 磁盘余量过滤后的各活跃项目 `runtimeEnvHash` + `leanToolchain` + `lakefileToml` + `lakeManifestJson`；若发送失败立即回滚 `preparingEnvs`）、`enabled`、`configuredSlots`、`allowDiagnostic`、`allowAcceptance`、`heartbeatIntervalSeconds`；Worker 对 `requiredEnvs` 中缺失条目自动触发本地工具链检查/准备。
@@ -1511,7 +1520,7 @@ Voirilean/test/
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
-| **UnitChecks** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ConfigLoader`、`BuildSeedCache`、`BuildArtifactLayout`、`ArtifactBatchCodec`、`BuildArtifactStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`ProjectCodeStatsService`、`TelemetryStore`、`JobLogStore`、`JobDispatcher`、`WorkerRegistry`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`OVERVIEW.md`/`notes/*.tex`；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成与回环加载；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、Lean `<= 4.16` 及 `4.17+` `.lake/build/lib/lean/` 与 `ir/` 过期产物清理、真实 `.olean` 记账与损坏/失配 `meta.json` 严格拒用、`diagPool ∪ verifiedPool` 跨池择优恢复、子集去重与骨干种子防劣化驱逐及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`BuildArtifactLayout` 跨平台 `portableCompatibilityKey`、便携白名单与防原生 `.c.o`/前缀碰撞校验、`ArtifactBatchCodec` `VLAB` 二进制分批编解码、`BuildArtifactStore` 受信任暂存/伪造摘要拦截/单调版本晋升/重启重载与 GC 限额回收，以及真实 Lean 4.16 跨工作区增量回放与变化模块增量回传；`LeanImportsGenerator` Mathlib 模板与 4 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别、`lake-manifest.json` 兜底复制、Lean `<= 4.16` 与 `4.17+` 预编译 Mathlib 缓存完整性校验（拦截半编译残缺目录）及 `cleanPartialMathlibArtifacts` 精准清理保留 `Cache*`/`proofwidgets/js`；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`ProjectCodeStatsService.countLeanLines` 对空行、`--` 行注释、嵌套 `/- ... -/` 块注释及字符串内 `--` 的精准总行数/净代码行统计；`TelemetryStore.downsampleHistory` 5 指标（CPU/内存/磁盘/入站/出站网络）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`JobDispatcher.pickLeastLoadedWorkerId` 按活跃槽利用率比例调度与 `freeSlots`/`lastAssignedAtMs` 打破平局；`WorkerRegistry.isOnline` 心跳超时判定与 `unregister(id, live)` 原子 CAS 防重入语义；`CgroupGuard.computeBudget` 按实时活跃槽数动态分摊线程同时保持静态单槽内存上限、`CgroupGuard.resolveEffectiveMode` 的 `AUTO`/显式模式矩阵、`CardStatus` 两规则依赖满足/作废语义，以及 `MAINTENANCE` 卡路径校验、禁拆与双向目标锁。 |
+| **UnitChecks** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ConfigLoader`、`BuildSeedCache`、`BuildArtifactLayout`、`ArtifactBatchCodec`、`BuildArtifactStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`ProjectCodeStatsService`、`TelemetryStore`、`JobLogStore`、`JobDispatcher`、`WorkerRegistry`、`WorkerSelfUpdate`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`OVERVIEW.md`/`notes/*.tex`；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成、回环加载与 `configVersion < CURRENT_CONFIG_VERSION` 自动补齐/剔除/保留值回写；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、Lean `<= 4.16` 及 `4.17+` `.lake/build/lib/lean/` 与 `ir/` 过期产物清理、真实 `.olean` 记账与损坏/失配 `meta.json` 严格拒用、`diagPool ∪ verifiedPool` 跨池择优恢复、子集去重与骨干种子防劣化驱逐及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`BuildArtifactLayout` 跨平台 `portableCompatibilityKey`、便携白名单与防原生 `.c.o`/前缀碰撞校验、`ArtifactBatchCodec` `VLAB` 二进制分批编解码、`BuildArtifactStore` 受信任暂存/伪造摘要拦截/单调版本晋升/重启重载与 GC 限额回收，以及真实 Lean 4.16 跨工作区增量回放与变化模块增量回传；`LeanImportsGenerator` Mathlib 模板与 4 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别、`lake-manifest.json` 兜底复制、Lean `<= 4.16` 与 `4.17+` 预编译 Mathlib 缓存完整性校验（拦截半编译残缺目录）及 `cleanPartialMathlibArtifacts` 精准清理保留 `Cache*`/`proofwidgets/js`；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`ProjectCodeStatsService.countLeanLines` 对空行、`--` 行注释、嵌套 `/- ... -/` 块注释及字符串内 `--` 的精准总行数/净代码行统计；`TelemetryStore.downsampleHistory` 5 指标（CPU/内存/磁盘/入站/出站网络）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`JobDispatcher.pickLeastLoadedWorkerId` 按活跃槽利用率比例调度与 `freeSlots`/`lastAssignedAtMs` 打破平局；`WorkerRegistry.isOnline` 心跳超时判定与 `unregister(id, live)` 原子 CAS 防重入语义；`WorkerSelfUpdate` 强制脚本启动门禁（缺 `VOIRILEAN_WORKER_LAUNCHER=1` 真实子进程 `exit 1` 拒启）、真实 JAR `-verifyJar` 预检通过与损坏 JAR 拦截、60 秒防死循环熔断及真实 `start.sh` `exit 75` 替换重启闭环；`CgroupGuard.computeBudget` 按实时活跃槽数动态分摊线程同时保持静态单槽内存上限、`CgroupGuard.resolveEffectiveMode` 的 `AUTO`/显式模式矩阵、`CardStatus` 两规则依赖满足/作废语义，以及 `MAINTENANCE` 卡路径校验、禁拆与双向目标锁。 |
 | **T1** | 双模式启动、单文件配置、11 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`（验证生成单文件 `central.yaml`）、`first_run_worker_config_generation`（验证生成单文件 `worker.yaml`）、`migrate_creates_11_tables_and_partial_index`（精确核对全部 11 张表：`users`, `projects`, `project_admins`, `cards`, `card_splits`, `card_feedbacks`, `worker_nodes`, `sessions`, `session_files`, `jobs`, `project_manifests` 与 `ux_sessions_active_card`）、`central_startup_and_empty_projects`。 |
 | **T2** | 用户注册、邀请码、JWT/UUID 失效、能力字段与 ZIP 工作区 | `auth_register_login_and_capabilities`（校验 `canCreateProject` 默认值、改密 JWT 失效、重置 UUID 拦截）、`workspace_zip_extracted_and_usable`（验证 `workspace.zip` 含 `skills/*/SKILL.md` 与 `templates/*.example.json`，并运行 `vl.sh doctor` 检验 `GET /work/me`）。 |
 | **T3** | 多项目固定布局创建、依赖校验、项目文件与 `docs/` 非 Lean 变更边界、自主建卡 | `multiproject_creation_and_fixed_layout`（创建 `demo`/`proj2` 并自动生成 `GENESIS` 与固定 4 库目录；校验非法自定义 `lakefileToml` 缺库或损坏 `lakeManifestJson` 返回 `400`；验证 `GET /api/admin/projects/demo/files` 全目录只读/可写边界仅 `docs/` 标记 `owned=true`、`docs/` multipart 上传 PDF 二进制且不推进 `projects.head_lean_revision_seq`、`docs/rename`、`DELETE /docs`、`vl.sh doc` 对二进制返回 `400` 及 `vl.sh download` 字节一致下载）、`agent_create_card_rbac_and_locked_targets`（开关用户权限、`POST /work/cards` 自主建卡、`403`/`400` 边界检查与管理员 `force_close`）。 |

@@ -48,6 +48,11 @@ class WorkerEngine(
         leanExecutor.cleanupStaleJobDirs()
     }
 
+    fun cancelAllActiveJobs() {
+        cancelledJobs.addAll(activeJobs.keys)
+        activeJobs.values.forEach { runCatching { it.cancel() } }
+    }
+
     fun initConfig(slots: Int, enabled: Boolean, allowDiagnostic: Boolean, allowAcceptance: Boolean) {
         this.configuredSlots = slots
         this.enabled = enabled

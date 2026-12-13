@@ -12,6 +12,7 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.workDir
+import dev.voirilyn.voirilean.worker.WorkerSelfUpdate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +42,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.CRC32
@@ -89,11 +91,19 @@ class WorkerBundleService {
         val error: String? = null,
     )
 
-    private data class JarCrcCache(
+    data class WorkerJarInfo(
+        val file: File,
+        val sizeBytes: Long,
+        val sha256: String,
+        val crc32: Long,
+    )
+
+    private data class JarMetaCache(
         val canonicalPath: String,
         val length: Long,
         val lastModified: Long,
         val crc32: Long,
+        val sha256: String,
     )
 
     private val platformStates = ConcurrentHashMap<String, PlatformState>()
@@ -103,7 +113,7 @@ class WorkerBundleService {
     private var preloadJob: Job? = null
 
     @Volatile
-    private var cachedJarCrc: JarCrcCache? = null
+    private var cachedJarMeta: JarMetaCache? = null
 
     private val sharedHttpClient: HttpClient by lazy {
         HttpClient.newBuilder()
@@ -385,28 +395,43 @@ class WorkerBundleService {
         error("Failed to download OpenJDK 17 JRE for ${platform.id}: ${lastErr ?: "no download URLs configured"}")
     }
 
+    fun resolveWorkerJarInfo(): WorkerJarInfo? {
+        val jarFile = resolveWorkerJar() ?: return null
+        val meta = computeOrGetJarMeta(jarFile)
+        return WorkerJarInfo(
+            file = jarFile,
+            sizeBytes = meta.length,
+            sha256 = meta.sha256,
+            crc32 = meta.crc32,
+        )
+    }
+
     @Synchronized
-    private fun jarCrcFor(jarFile: File): Long {
+    private fun computeOrGetJarMeta(jarFile: File): JarMetaCache {
         val path = jarFile.canonicalPath
         val len = jarFile.length()
         val mtime = jarFile.lastModified()
-        val existing = cachedJarCrc
+        val existing = cachedJarMeta
         if (existing != null && existing.canonicalPath == path && existing.length == len && existing.lastModified == mtime) {
-            return existing.crc32
+            return existing
         }
         val crc = CRC32()
+        val sha = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(64 * 1024)
         jarFile.inputStream().use { ins ->
             while (true) {
                 val n = ins.read(buf)
                 if (n <= 0) break
                 crc.update(buf, 0, n)
+                sha.update(buf, 0, n)
             }
         }
-        val value = crc.value
-        cachedJarCrc = JarCrcCache(path, len, mtime, value)
-        return value
+        val meta = JarMetaCache(path, len, mtime, crc.value, FileUtils.toHex(sha.digest()))
+        cachedJarMeta = meta
+        return meta
     }
+
+    private fun jarCrcFor(jarFile: File): Long = computeOrGetJarMeta(jarFile).crc32
 
     fun streamWorkerBundleZip(
         user: AuthUser,
@@ -809,7 +834,37 @@ class WorkerBundleService {
                 "if [ \"\$(uname -s 2>/dev/null)\" = \"Darwin\" ] && [ -z \"\${MACOSX_DEPLOYMENT_TARGET:-}\" ]; then\n" +
                 "  export MACOSX_DEPLOYMENT_TARGET=\"14.0\"\n" +
                 "fi\n\n" +
-                "exec \"\$JAVA_BIN\" -jar \"\$SCRIPT_DIR/voirilean.jar\" worker -config \"\$SCRIPT_DIR/worker.yaml\" -workDir \"\$SCRIPT_DIR\" \"\$@\"\n"
+                "JAR_FILE=\"\$SCRIPT_DIR/voirilean.jar\"\n" +
+                "NEW_JAR_FILE=\"\$SCRIPT_DIR/${WorkerSelfUpdate.STAGED_JAR_NAME}\"\n" +
+                "BAK_JAR_FILE=\"\$SCRIPT_DIR/${WorkerSelfUpdate.BACKUP_JAR_NAME}\"\n" +
+                "export ${WorkerSelfUpdate.WORKER_LAUNCHER_ENV}=\"1\"\n" +
+                "export ${WorkerSelfUpdate.WORKER_JAR_ENV}=\"\$JAR_FILE\"\n\n" +
+                "apply_staged_jar() {\n" +
+                "  if [ -f \"\$JAR_FILE\" ]; then\n" +
+                "    cp -f \"\$JAR_FILE\" \"\$BAK_JAR_FILE\" 2>/dev/null || true\n" +
+                "  fi\n" +
+                "  mv -f \"\$NEW_JAR_FILE\" \"\$JAR_FILE\"\n" +
+                "}\n\n" +
+                "while true; do\n" +
+                "  if [ -f \"\$NEW_JAR_FILE\" ]; then\n" +
+                "    echo \"[Voirilean] Applying staged worker update (${WorkerSelfUpdate.STAGED_JAR_NAME} -> voirilean.jar)...\"\n" +
+                "    apply_staged_jar\n" +
+                "  fi\n\n" +
+                "  set +e\n" +
+                "  \"\$JAVA_BIN\" -jar \"\$JAR_FILE\" worker -config \"\$SCRIPT_DIR/worker.yaml\" -workDir \"\$SCRIPT_DIR\" \"\$@\"\n" +
+                "  EXIT_CODE=\$?\n" +
+                "  set -e\n\n" +
+                "  if [ \"\$EXIT_CODE\" -eq ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE} ]; then\n" +
+                "    if [ ! -f \"\$NEW_JAR_FILE\" ]; then\n" +
+                "      echo \"[Voirilean] 节点请求自动更新重启 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，但未找到 ${WorkerSelfUpdate.STAGED_JAR_NAME}，已停止。\" >&2\n" +
+                "      exit 1\n" +
+                "    fi\n" +
+                "    echo \"[Voirilean] 检测到节点自动更新 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，正在替换 voirilean.jar 并重启...\"\n" +
+                "    apply_staged_jar\n" +
+                "    continue\n" +
+                "  fi\n\n" +
+                "  exit \"\$EXIT_CODE\"\n" +
+                "done\n"
             ).toByteArray(Charsets.UTF_8)
 
         private fun buildStartPs1Bytes(): ByteArray {
@@ -830,8 +885,54 @@ class WorkerBundleService {
                     "    }\r\n" +
                     "    \$JavaBin = \$cmd.Source\r\n" +
                     "}\r\n" +
-                    "& \$JavaBin -jar (Join-Path \$ScriptDir \"voirilean.jar\") worker -config (Join-Path \$ScriptDir \"worker.yaml\") -workDir (Join-Path \$ScriptDir \".\") @args\r\n" +
-                    "exit \$LASTEXITCODE\r\n"
+                    "\$JarFile = Join-Path \$ScriptDir \"voirilean.jar\"\r\n" +
+                    "\$NewJarFile = Join-Path \$ScriptDir \"${WorkerSelfUpdate.STAGED_JAR_NAME}\"\r\n" +
+                    "\$BakJarFile = Join-Path \$ScriptDir \"${WorkerSelfUpdate.BACKUP_JAR_NAME}\"\r\n" +
+                    "\$env:${WorkerSelfUpdate.WORKER_LAUNCHER_ENV} = \"1\"\r\n" +
+                    "\$env:${WorkerSelfUpdate.WORKER_JAR_ENV} = \$JarFile\r\n" +
+                    "\r\n" +
+                    "function Apply-StagedJar {\r\n" +
+                    "    if (Test-Path \$JarFile) {\r\n" +
+                    "        Copy-Item -Path \$JarFile -Destination \$BakJarFile -Force -ErrorAction SilentlyContinue\r\n" +
+                    "    }\r\n" +
+                    "    for (\$i = 0; \$i -lt 20; \$i++) {\r\n" +
+                    "        try {\r\n" +
+                    "            Move-Item -Path \$NewJarFile -Destination \$JarFile -Force -ErrorAction Stop\r\n" +
+                    "            return\r\n" +
+                    "        } catch {\r\n" +
+                    "            if (\$i -eq 19) { throw }\r\n" +
+                    "            Start-Sleep -Milliseconds 300\r\n" +
+                    "        }\r\n" +
+                    "    }\r\n" +
+                    "}\r\n" +
+                    "\r\n" +
+                    "while (\$true) {\r\n" +
+                    "    if (Test-Path \$NewJarFile) {\r\n" +
+                    "        Write-Host \"[Voirilean] Applying staged worker update (${WorkerSelfUpdate.STAGED_JAR_NAME} -> voirilean.jar)...\"\r\n" +
+                    "        Apply-StagedJar\r\n" +
+                    "    }\r\n" +
+                    "\r\n" +
+                    "    \$prevNativePref = \$PSNativeCommandUseErrorActionPreference\r\n" +
+                    "    \$PSNativeCommandUseErrorActionPreference = \$false\r\n" +
+                    "    try {\r\n" +
+                    "        & \$JavaBin -jar \$JarFile worker -config (Join-Path \$ScriptDir \"worker.yaml\") -workDir (Join-Path \$ScriptDir \".\") @args\r\n" +
+                    "        \$ExitCode = \$LASTEXITCODE\r\n" +
+                    "    } finally {\r\n" +
+                    "        \$PSNativeCommandUseErrorActionPreference = \$prevNativePref\r\n" +
+                    "    }\r\n" +
+                    "\r\n" +
+                    "    if (\$ExitCode -eq ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}) {\r\n" +
+                    "        if (-not (Test-Path \$NewJarFile)) {\r\n" +
+                    "            Write-Error \"[Voirilean] 节点请求自动更新重启 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，但未找到 ${WorkerSelfUpdate.STAGED_JAR_NAME}，已停止。\"\r\n" +
+                    "            exit 1\r\n" +
+                    "        }\r\n" +
+                    "        Write-Host \"[Voirilean] 检测到节点自动更新 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，正在替换 voirilean.jar 并重启...\"\r\n" +
+                    "        Apply-StagedJar\r\n" +
+                    "        continue\r\n" +
+                    "    }\r\n" +
+                    "\r\n" +
+                    "    exit \$ExitCode\r\n" +
+                    "}\r\n"
                 )
             // Prepend UTF-8 BOM so Windows PowerShell 5.1 renders Chinese output cleanly.
             val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
@@ -856,8 +957,44 @@ class WorkerBundleService {
                 "    )\r\n" +
                 "    set \"JAVA_BIN=java\"\r\n" +
                 ")\r\n" +
-                "\"%JAVA_BIN%\" -jar \"%SCRIPT_DIR%voirilean.jar\" worker -config \"%SCRIPT_DIR%worker.yaml\" -workDir \"%SCRIPT_DIR%.\" %*\r\n" +
-                "exit /b %ERRORLEVEL%\r\n"
+                "set \"JAR_FILE=%SCRIPT_DIR%voirilean.jar\"\r\n" +
+                "set \"NEW_JAR_FILE=%SCRIPT_DIR%${WorkerSelfUpdate.STAGED_JAR_NAME}\"\r\n" +
+                "set \"BAK_JAR_FILE=%SCRIPT_DIR%${WorkerSelfUpdate.BACKUP_JAR_NAME}\"\r\n" +
+                "set \"${WorkerSelfUpdate.WORKER_LAUNCHER_ENV}=1\"\r\n" +
+                "set \"${WorkerSelfUpdate.WORKER_JAR_ENV}=%JAR_FILE%\"\r\n" +
+                "\r\n" +
+                ":run_loop\r\n" +
+                "if exist \"%NEW_JAR_FILE%\" (\r\n" +
+                "    echo [Voirilean] Applying staged worker update ^(${WorkerSelfUpdate.STAGED_JAR_NAME} -^> voirilean.jar^)...\r\n" +
+                "    call :apply_update\r\n" +
+                "    if errorlevel 1 exit /b 1\r\n" +
+                ")\r\n" +
+                "\r\n" +
+                "\"%JAVA_BIN%\" -jar \"%JAR_FILE%\" worker -config \"%SCRIPT_DIR%worker.yaml\" -workDir \"%SCRIPT_DIR%.\" %*\r\n" +
+                "set \"EXIT_CODE=%ERRORLEVEL%\"\r\n" +
+                "\r\n" +
+                "if \"%EXIT_CODE%\"==\"${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}\" (\r\n" +
+                "    if not exist \"%NEW_JAR_FILE%\" (\r\n" +
+                "        echo [Voirilean] 节点请求自动更新重启 ^(exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}^)，但未找到 ${WorkerSelfUpdate.STAGED_JAR_NAME}，已停止。\r\n" +
+                "        exit /b 1\r\n" +
+                "    )\r\n" +
+                "    echo [Voirilean] 检测到节点自动更新 ^(exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}^)，正在替换 voirilean.jar 并重启...\r\n" +
+                "    call :apply_update\r\n" +
+                "    if errorlevel 1 exit /b 1\r\n" +
+                "    goto :run_loop\r\n" +
+                ")\r\n" +
+                "\r\n" +
+                "exit /b %EXIT_CODE%\r\n" +
+                "\r\n" +
+                ":apply_update\r\n" +
+                "if exist \"%JAR_FILE%\" copy /Y \"%JAR_FILE%\" \"%BAK_JAR_FILE%\" >nul 2>&1\r\n" +
+                "for /L %%I in (1,1,10) do (\r\n" +
+                "    move /Y \"%NEW_JAR_FILE%\" \"%JAR_FILE%\" >nul 2>&1\r\n" +
+                "    if not exist \"%NEW_JAR_FILE%\" exit /b 0\r\n" +
+                "    ping -n 2 127.0.0.1 >nul 2>&1\r\n" +
+                ")\r\n" +
+                "echo [Voirilean] 无法覆盖 voirilean.jar（文件可能仍被占用），自动更新失败。\r\n" +
+                "exit /b 1\r\n"
             ).toByteArray(Charsets.UTF_8)
 
         private fun buildReadmeText(platform: WorkerBundlePlatform, serverUrl: String, nodeName: String): String = buildString {
@@ -889,6 +1026,7 @@ class WorkerBundleService {
             }
             appendLine()
             appendLine("提示:")
+            appendLine("  - 必须通过上述启动脚本运行算力节点（直接裸跑 java -jar voirilean.jar worker 会被拒绝）；当中央服务端 JAR 更新时，节点会自动下载校验新包、退出（code 75）并由脚本完成替换与自动重启。")
             appendLine("  - 请勿在多台机器共用同一个 worker.nodeName，否则后连接节点会顶替前者。")
             appendLine("  - 首次接入后，中央服务器将按需自动向本节点下发对应项目的 Lean 4 工具链与依赖缓存。")
         }

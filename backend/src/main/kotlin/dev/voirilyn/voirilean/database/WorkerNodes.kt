@@ -215,6 +215,13 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
+    suspend fun findByOwnerAndName(ownerUserId: UserId, nodeName: String): WorkerNodeRecord? = query {
+        selectAll()
+            .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) }
+            .singleOrNull()
+            ?.let(::deserialize)
+    }
+
     suspend fun findByIds(ids: Collection<WorkerNodeId>): Map<WorkerNodeId, WorkerNodeRecord> {
         val uniq = ids.distinct()
         if (uniq.isEmpty()) return emptyMap()

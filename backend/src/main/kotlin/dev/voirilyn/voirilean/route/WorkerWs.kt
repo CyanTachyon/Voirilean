@@ -18,6 +18,7 @@ import dev.voirilyn.voirilean.utils.getKoin
 import dev.voirilyn.voirilean.worker.ArtifactBatchCodec
 import dev.voirilyn.voirilean.worker.ArtifactBlobBatchRequest
 import dev.voirilyn.voirilean.worker.VerifiedArtifactStageRequest
+import dev.voirilyn.voirilean.workspace.WorkerBundleService
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.plugins.origin
@@ -40,6 +41,7 @@ fun Route.workerWsRoutes() {
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val sourceStore = getKoin().get<SourceStore>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
+    val workerBundleService = getKoin().get<WorkerBundleService>()
 
     suspend fun authenticateOnlineWorker(call: ApplicationCall): WorkerRegistry.LiveWorker? {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
@@ -59,6 +61,33 @@ fun Route.workerWsRoutes() {
             return null
         }
         return live
+    }
+
+    /**
+     * Authenticated worker JAR download for automatic self-update.
+     * Deliberately authenticates by active user `X-User-UUID` + valid `X-Node-Name` without
+     * requiring the node to be registered online, since outdated workers are sent
+     * `CentralUpdateRequired` before online registration.
+     */
+    get("/api/worker/jar") {
+        val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
+        val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
+        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || !nodeNameRegex.matches(nodeNameHeader)) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@get
+        }
+        val owner = users.findByWorkUuid(uuidHeader)
+        if (owner == null || owner.disabled) {
+            call.respond(HttpStatusCode.Unauthorized)
+            return@get
+        }
+        val jarInfo = workerBundleService.resolveWorkerJarInfo()
+        if (jarInfo == null || !jarInfo.file.isFile) {
+            call.respond(HttpStatusCode.ServiceUnavailable)
+            return@get
+        }
+        call.response.header("X-Voirilean-Jar-Sha256", jarInfo.sha256)
+        call.respondFile(jarInfo.file)
     }
 
     /** Authorized HTTP Blob Pull for remote workers (replaces WS binary chunk streaming). */
@@ -203,6 +232,30 @@ fun Route.workerWsRoutes() {
         }.getOrNull()
         if (hello == null || hello.nodeName != nodeNameHeader || hello.protocolVersion < 1) {
             close(CloseReason(CloseReason.Codes.PROTOCOL_ERROR, "Invalid worker.hello frame or unsupported protocolVersion"))
+            return@webSocket
+        }
+
+        val centralJar = workerBundleService.resolveWorkerJarInfo()
+        if (centralJar != null && !hello.jarSha256.equals(centralJar.sha256, ignoreCase = true)) {
+            workerNodes.findByOwnerAndName(owner.id, nodeNameHeader)?.let { existing ->
+                jobDispatcher.reconcileReconnectedWorker(existing.id, emptySet())
+            }
+            logger.info(
+                "Worker $nodeNameHeader jarSha256=${hello.jarSha256?.take(12) ?: "missing"} differs from central " +
+                    "${centralJar.sha256.take(12)}; requesting self-update before registration"
+            )
+            send(
+                Frame.Text(
+                    wsJson.encodeToString(
+                        WorkerFrame.serializer(),
+                        WorkerFrame.CentralUpdateRequired(
+                            expectedJarSha256 = centralJar.sha256,
+                            jarSizeBytes = centralJar.sizeBytes,
+                        ),
+                    )
+                )
+            )
+            close(CloseReason(CloseReason.Codes.NORMAL, "Worker JAR update required"))
             return@webSocket
         }
 

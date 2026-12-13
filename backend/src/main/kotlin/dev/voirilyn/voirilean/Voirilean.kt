@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.console.AnsiEffect
 import dev.voirilyn.voirilean.console.Console
 import dev.voirilyn.voirilean.console.SimpleAnsiColor
 import dev.voirilyn.voirilean.dataClass.Permission
+import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.dispatch.CentralLocalExecutor
@@ -15,6 +16,7 @@ import dev.voirilyn.voirilean.plugin.authentication.installAuthentication
 import dev.voirilyn.voirilean.plugin.autoHead.installAutoHead
 import dev.voirilyn.voirilean.plugin.compression.installCompression
 import dev.voirilyn.voirilean.plugin.contentNegotiation.installContentNegotiation
+import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import dev.voirilyn.voirilean.plugin.cors.installCORS
 import dev.voirilyn.voirilean.plugin.koin.installCentralKoin
 import dev.voirilyn.voirilean.plugin.koin.startWorkerKoin
@@ -27,6 +29,8 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.storage.StorageJanitor
 import dev.voirilyn.voirilean.utils.Power
 import dev.voirilyn.voirilean.worker.BlobCache
+import dev.voirilyn.voirilean.worker.WorkerEngine
+import dev.voirilyn.voirilean.worker.WorkerSelfUpdate
 import dev.voirilyn.voirilean.worker.WorkerWsClient
 import dev.voirilyn.voirilean.workspace.WorkerBundleService
 import io.ktor.server.application.*
@@ -35,8 +39,8 @@ import io.ktor.server.netty.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.ktor.ext.inject
@@ -68,7 +72,7 @@ private data class CliOptions(
 private const val CLI_USAGE =
     "Usage:\n" +
         "  java -jar voirilean.jar center [options...]\n" +
-        "  java -jar voirilean.jar worker [options...]"
+        "  ./start.sh | start.cmd | .\\start.ps1 [options...]  (worker mode must be started via launcher script)"
 
 private fun parseCommandLineArgs(args: Array<String>): CliOptions {
     val argsMap = linkedMapOf<String, String>()
@@ -149,8 +153,23 @@ fun main(args: Array<String>) {
         exitProcess(1)
     }
 
+    if (args.any { it == WorkerSelfUpdate.VERIFY_JAR_FLAG || it == "--verify-jar" }) {
+        val probe = wsJson.encodeToString(WorkerFrame.serializer(), WorkerFrame.CentralJobCancel("probe"))
+        check(probe.isNotEmpty()) { "Serializer self-check failed" }
+        println("${WorkerSelfUpdate.VERIFY_JAR_OK_TOKEN} configVersion=${ConfigLoader.CURRENT_CONFIG_VERSION}")
+        exitProcess(0)
+    }
+
     val options = runCatching { parseCommandLineArgs(args) }.getOrElse {
         System.err.println(it.message)
+        exitProcess(1)
+    }
+
+    if (mode == ServerMode.WORKER && !WorkerSelfUpdate.isLaunchedByWrapperScript()) {
+        System.err.println(
+            "[Voirilean] 错误：算力节点（worker 模式）必须通过启动脚本（start.sh / start.cmd / start.ps1）启动以支持自动更新" +
+                "（未检测到环境变量 ${WorkerSelfUpdate.WORKER_LAUNCHER_ENV}=1），拒绝直接通过 java -jar 启动。"
+        )
         exitProcess(1)
     }
 
@@ -173,19 +192,26 @@ fun main(args: Array<String>) {
         }
         val koinApp = startWorkerKoin()
         val wsClient = koinApp.koin.get<WorkerWsClient>()
+        val workerEngine = koinApp.koin.get<WorkerEngine>()
         val blobCache = koinApp.koin.get<BlobCache>()
         val workerSupervisor = SupervisorJob()
         val workerScope = CoroutineScope(workerSupervisor + Dispatchers.IO)
-        val workerJob = workerScope.launch { wsClient.connectLoop(workerScope) }
+        val workerJob = workerScope.async { wsClient.connectLoop(workerScope) }
         Power.registerShutdownCallback {
+            workerEngine.cancelAllActiveJobs()
             workerScope.cancel()
             runCatching { runBlocking { withTimeoutOrNull(2000L) { workerSupervisor.join() } } }
             wsClient.close()
         }
         Console.startConsoleCommandHandler()
         blobCache.pruneIfNeeded()
-        runBlocking { workerJob.join() }
-        Power.shutdown(0, "Worker exited")
+        val exitCode = runCatching { runBlocking { workerJob.await() } }.getOrDefault(0)
+        val reason = if (exitCode == WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE) {
+            "Worker self-update restart (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})"
+        } else {
+            "Worker exited"
+        }
+        Power.shutdown(exitCode, reason)
     }
 
     Power.acquireInstanceLock(File(dataDir, ".central.lock"))
