@@ -1103,8 +1103,10 @@ class JobService(
                     val noteMsg = "目标文件 $tPath 已由维护卡 ${card.code} 修复更新" +
                         (freshJob.reviewText?.trim()?.take(240)?.takeIf { it.isNotEmpty() }?.let { "：$it" } ?: "")
                     cardFeedbacks.create(tCard.id, freshJob.userId, FeedbackKind.HUMAN_NOTE, "TARGET_REPAIRED", noteMsg)
-                    if (tCard.status == CardStatus.NEEDS_HUMAN_REVIEW) {
+                    if (!tCard.status.isVoided()) {
                         cardFeedbacks.markResolvedForCard(tCard.id)
+                    }
+                    if (tCard.status == CardStatus.NEEDS_HUMAN_REVIEW) {
                         val depsDone = tCard.dependsOn.all { dep ->
                             allProjectCardsByCode[dep]?.status?.isDependencySatisfied() == true
                         }
@@ -1131,6 +1133,7 @@ class JobService(
                 completedAt = now,
                 completionDurationMs = completionDurationMs,
             )
+            cardFeedbacks.markResolvedForCard(card.id)
             cards.refreshBlockedToReady(freshJob.projectId)
 
             if (card.kind == CardKind.TERMINAL) {

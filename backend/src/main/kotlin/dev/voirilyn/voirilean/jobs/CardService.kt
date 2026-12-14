@@ -377,7 +377,6 @@ class CardService(
                         cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked ERROR: $reasonText", cancelEffects)
                     }
                     cards.updateStatus(fresh.id, CardStatus.ERROR, clearCompletion = true)
-                    cardFeedbacks.markResolvedForCard(fresh.id)
                     cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_ERROR", reasonText)
                     val propagated = cardSplitService.propagateDeadOutgoingEdgesInTx(lockedProject, reasonText, cancelEffects)
                     cards.refreshBlockedToReady(lockedProject.id)
@@ -388,7 +387,6 @@ class CardService(
                     cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked CANCELED: $reasonText", cancelEffects)
                 }
                 cards.updateStatus(fresh.id, CardStatus.CANCELED, clearCompletion = true)
-                cardFeedbacks.markResolvedForCard(fresh.id)
                 cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_CANCELED", reasonText)
                 val propagated = cardSplitService.propagateDeadOutgoingEdgesInTx(lockedProject, reasonText, cancelEffects)
                 cards.refreshBlockedToReady(lockedProject.id)

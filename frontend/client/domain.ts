@@ -58,7 +58,7 @@ export const SESSION_STATE_LABELS: Record<string, string> = {
   completed: "已完成",
   given_up: "已放弃",
   timed_out: "已超时",
-  rolled_back: "已回退关闭",
+  rolled_back: "已回滚",
 };
 
 export const FEEDBACK_KIND_LABELS: Record<string, string> = {

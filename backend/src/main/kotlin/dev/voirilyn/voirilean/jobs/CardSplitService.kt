@@ -327,6 +327,7 @@ class CardSplitService(
                 cardSplits.create(
                     id = splitId,
                     parentCardId = parentCard.id,
+                    sessionId = job.sessionId,
                     status = SplitStatus.APPLIED,
                 )
 
@@ -568,7 +569,6 @@ class CardSplitService(
         }
         sessions.findActiveByCard(terminalCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
         cards.updateStatus(terminalCard.id, CardStatus.CANCELED, clearCompletion = true)
-        cardFeedbacks.markResolvedForCard(terminalCard.id)
         val terminalTargetPath = terminalCard.targetPath
         if (!terminalTargetPath.isNullOrBlank()) {
             sourceStore.commitDirectFiles(
@@ -646,7 +646,6 @@ class CardSplitService(
                         cancelAndCloseSessionInTx(it, "All outgoing dependents voided: $reason", cancelEffects)
                     }
                     cards.updateStatus(c.id, CardStatus.CANCELED, clearCompletion = true)
-                    cardFeedbacks.markResolvedForCard(c.id)
                     cardFeedbacks.create(
                         cardId = c.id,
                         byUserId = null,
@@ -686,10 +685,12 @@ class CardSplitService(
             for (child in childrenBySplit[cur.id].orEmpty()) {
                 val cid = child.id.value
                 allAffectedCardIds.add(cid)
-                for (sub in allProjectSplits) {
-                    if (sub.parentCardId.value == cid && sub.id !in splitsToRollback) {
-                        splitsToRollback[sub.id] = sub
-                        queue.addLast(sub)
+                if (!child.status.isTerminalComplete()) {
+                    for (sub in allProjectSplits) {
+                        if (sub.parentCardId.value == cid && sub.id !in splitsToRollback) {
+                            splitsToRollback[sub.id] = sub
+                            queue.addLast(sub)
+                        }
                     }
                 }
             }
@@ -721,11 +722,23 @@ class CardSplitService(
                 for (fb in cardFeedbacks.listUnresolvedInvalidForCard(c.id)) {
                     evidenceSummary.append("- [${c.code} / ${c.title}] ${fb.message.take(1000)}\n")
                 }
-                cardFeedbacks.markResolvedForCard(c.id)
             }
         }
 
-        for (sp in splitsToRollback.values) cardSplits.markRolledBack(sp.id)
+        for (sp in splitsToRollback.values) {
+            cardSplits.markRolledBack(sp.id)
+            sp.sessionId?.let { splitSessionId ->
+                sessions.lockForUpdate(splitSessionId)?.let { splitSess ->
+                    if (splitSess.state == SessionState.COMPLETED) {
+                        sessions.updateState(
+                            id = splitSessionId,
+                            state = SessionState.ROLLED_BACK,
+                            failureReason = "拆卡 ${sp.id} 已回滚：$reason",
+                        )
+                    }
+                }
+            }
+        }
 
         val parentCard = allProjectCards[rootSplit.parentCardId.value] ?: cards.findById(rootSplit.parentCardId)
         if (parentCard != null) {

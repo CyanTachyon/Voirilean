@@ -540,7 +540,7 @@
 .inspector-session-state.state-completed { background: #16332c; color: #9de2c2; border: 1px solid #2e5d4d; }
 .inspector-session-state.state-given_up { background: #341d22; color: #f4a4ac; border: 1px solid #72363f; }
 .inspector-session-state.state-timed_out { background: #2c2419; color: #e2bd7c; border: 1px solid #5e4b28; }
-.inspector-session-state.state-rolled_back { background: #232730; color: #a7b2c0; border: 1px solid #424b59; }
+.inspector-session-state.state-rolled_back { background: #2c2030; color: #d6b2ec; border: 1px solid #5f4273; }
 .inspector-session-meta {
   display: flex;
   flex-wrap: wrap;

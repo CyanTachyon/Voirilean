@@ -92,6 +92,7 @@ data class CardRecord(
 data class CardSplitRecord(
     val id: SplitId,
     val parentCardId: CardId,
+    val sessionId: SessionId? = null,
     val status: SplitStatus,
 ) {
     val projectId: ProjectId get() = ProjectId(parentCardId.value.substringBefore(':'))

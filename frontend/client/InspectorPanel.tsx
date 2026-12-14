@@ -181,12 +181,17 @@ function DeclarationList({
 
 function GiveUpBreakdownBar({ detail }: { detail: PanelCardDetailResponse }) {
   const s = detail.giveUpStats;
+  const invalidExtra = s.invalidStatementTotal > s.invalidStatementUnresolved
+    ? (s.invalidStatementUnresolved > 0
+        ? `当前 ${s.invalidStatementUnresolved}/${s.invalidStatementThreshold}`
+        : "已清零")
+    : undefined;
   const items = [
-    { key: "invalid", label: "命题错误", count: s.invalidStatementTotal, extra: s.invalidStatementUnresolved > 0 ? `未消化 ${s.invalidStatementUnresolved}/${s.invalidStatementThreshold}` : undefined, tone: s.invalidStatementUnresolved > 0 ? "danger" : "neutral" },
+    { key: "invalid", label: "命题错误", count: s.invalidStatementTotal, extra: invalidExtra, tone: s.invalidStatementUnresolved > 0 ? "danger" : "neutral" },
     { key: "too_hard", label: "难度过高", count: s.tooHardCount, tone: s.tooHardCount > 0 ? "warn" : "neutral" },
     { key: "other", label: "其他放弃", count: s.otherGiveUpCount, tone: "neutral" },
     { key: "timeout", label: "超时", count: s.timedOutSessions, tone: s.timedOutSessions > 0 ? "warn" : "neutral" },
-    { key: "rolled_back", label: "回退关闭", count: s.rolledBackSessions, tone: "neutral" },
+    { key: "rolled_back", label: "已回滚", count: s.rolledBackSessions, tone: s.rolledBackSessions > 0 ? "warn" : "neutral" },
     { key: "completed", label: "完成会话", count: s.completedSessions, tone: s.completedSessions > 0 ? "ok" : "neutral" },
   ];
   const visible = items.filter(it => it.count > 0);
@@ -258,7 +263,7 @@ function FeedbackRow({ fb }: { fb: CardFeedbackView }) {
         </span>
         <span className="inspector-feedback-author">
           {fb.byUsername || "system"}
-          {fb.resolvedByRollback ? " · 已消化" : ""}
+          {fb.resolvedByRollback ? " · 已清零" : ""}
         </span>
         <span className="inspector-feedback-time">{formatDateTime(fb.createdAt)}</span>
       </div>
@@ -821,7 +826,11 @@ function NodeDetails({
                     <span>命题错误 (INVALID_STATEMENT)</span>
                     <strong>
                       {detail.giveUpStats.invalidStatementTotal} 次
-                      <small>未消化 {detail.giveUpStats.invalidStatementUnresolved}/{detail.giveUpStats.invalidStatementThreshold}</small>
+                      <small>
+                        {detail.giveUpStats.invalidStatementTotal > 0 && detail.giveUpStats.invalidStatementUnresolved === 0
+                          ? `已清零 0/${detail.giveUpStats.invalidStatementThreshold}`
+                          : `当前计数 ${detail.giveUpStats.invalidStatementUnresolved}/${detail.giveUpStats.invalidStatementThreshold}`}
+                      </small>
                     </strong>
                   </div>
                   <div className={detail.giveUpStats.tooHardCount > 0 ? "tone-warn" : ""}>
@@ -837,7 +846,7 @@ function NodeDetails({
                     <strong>{detail.giveUpStats.timedOutSessions} 次</strong>
                   </div>
                   <div>
-                    <span>拆卡/回退关闭 (ROLLED_BACK)</span>
+                    <span>拆卡/会话已回滚 (ROLLED_BACK)</span>
                     <strong>{detail.giveUpStats.rolledBackSessions} 次</strong>
                   </div>
                   <div className={detail.giveUpStats.completedSessions > 0 ? "tone-ok" : ""}>
