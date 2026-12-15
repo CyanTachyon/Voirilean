@@ -433,6 +433,18 @@ class WorkerBundleService {
 
     private fun jarCrcFor(jarFile: File): Long = computeOrGetJarMeta(jarFile).crc32
 
+    fun estimateBundleBytes(platform: WorkerBundlePlatform): Long? {
+        val jarFile = resolveWorkerJar() ?: return null
+        val jarSize = jarFile.length()
+        val jreSize = if (platform.includesJre) {
+            cachedJreZip(platform)?.length() ?: return null
+        } else {
+            0L
+        }
+        // Account for STORED voirilean.jar + raw-copied JRE entries + small compressed config/scripts & ZIP directory
+        return jarSize + jreSize + 8192L
+    }
+
     fun streamWorkerBundleZip(
         user: AuthUser,
         platform: WorkerBundlePlatform,

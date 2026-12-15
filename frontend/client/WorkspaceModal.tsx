@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Cpu, Download, FolderArchive, RefreshCw } from "lucide-react";
-import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip } from "./api";
+import { CheckCircle2, Cpu, Download, FolderArchive, RefreshCw, X } from "lucide-react";
+import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
-import { formatBytes } from "./format";
+import { duration, formatBytes } from "./format";
 import { Modal } from "./Modal";
 import type { UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
 
@@ -62,6 +62,92 @@ function platformStatusLabel(p: WorkerBundlePlatformView): string {
   return p.error ? `准备失败：${p.error}` : "准备失败";
 }
 
+interface ActiveDownloadState {
+  kind: CollaborateTab;
+  filename: string;
+  progress: DownloadProgress;
+  done: boolean;
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (err instanceof DOMException && err.name === "AbortError") return true;
+  if (err instanceof Error && err.name === "AbortError") return true;
+  return false;
+}
+
+function DownloadProgressCard({
+  state,
+  onCancel,
+}: {
+  state: ActiveDownloadState;
+  onCancel: () => void;
+}) {
+  const { progress, done, filename } = state;
+  const isIndeterminate = !done && (progress.phase === "connecting" || progress.percent == null);
+  const pct = done ? 100 : progress.percent;
+  const pctLabel = done
+    ? "100%"
+    : pct != null
+      ? `${progress.totalIsExact ? "" : "约 "}${pct}%`
+      : "计算中…";
+
+  const titleText = done
+    ? `下载完成，已开始保存 ${filename}`
+    : progress.phase === "connecting"
+      ? `正在连接服务端并准备 ${filename}…`
+      : progress.phase === "saving"
+        ? `正在生成本地文件 ${filename}…`
+        : `正在下载 ${filename}`;
+
+  const loadedText = formatBytes(progress.loadedBytes, true);
+  const totalText = progress.totalBytes != null
+    ? `${progress.totalIsExact ? "" : "约 "}${formatBytes(progress.totalBytes, true)}`
+    : null;
+  const speedText = !done && progress.bytesPerSecond != null && progress.bytesPerSecond > 0
+    ? `${formatBytes(progress.bytesPerSecond, true)}/s`
+    : null;
+  const etaText = !done && progress.etaSeconds != null && progress.etaSeconds > 0.5
+    ? `剩余约 ${duration(progress.etaSeconds)}`
+    : null;
+
+  return (
+    <div className={`vl-download-progress${done ? " is-done" : ""}`} role="status" aria-live="polite">
+      <div className="vl-download-head">
+        <span className="vl-download-title" title={filename}>
+          {done && <CheckCircle2 size={14} />}
+          <span>{titleText}</span>
+        </span>
+        <div className="vl-download-right">
+          <span className="vl-download-pct">{pctLabel}</span>
+          {!done && (
+            <button type="button" className="vl-download-cancel" onClick={onCancel} title="取消下载">
+              <X size={12} /> 取消
+            </button>
+          )}
+        </div>
+      </div>
+      <div
+        className="vl-download-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct ?? undefined}
+      >
+        <div
+          className={`vl-download-fill${isIndeterminate ? " indeterminate" : ""}${done ? " is-done" : ""}`}
+          style={isIndeterminate ? undefined : { width: `${Math.max(0, Math.min(100, pct ?? 0))}%` }}
+        />
+      </div>
+      <div className="vl-download-meta">
+        <span>{totalText ? `${loadedText} / ${totalText}` : `已接收 ${loadedText}`}</span>
+        {speedText && <span>{speedText}</span>}
+        {etaText && <span>{etaText}</span>}
+      </div>
+    </div>
+  );
+}
+
 export function WorkspaceModal({
   open,
   user,
@@ -76,7 +162,18 @@ export function WorkspaceModal({
   const [bundleLoading, setBundleLoading] = useState(false);
   const [nodeName, setNodeName] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState("");
+  const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
   const userEditedNodeName = useRef(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const cancelActiveDownload = useCallback(() => {
+    const ctrl = abortControllerRef.current;
+    if (ctrl) {
+      abortControllerRef.current = null;
+      ctrl.abort();
+    }
+    setDownloadState(null);
+  }, []);
 
   const loadBundleStatus = useCallback(async (silent = false) => {
     if (!silent) setBundleLoading(true);
@@ -96,10 +193,16 @@ export function WorkspaceModal({
     if (open) {
       setTab(initialTab);
       setError("");
+      setDownloadState(null);
       userEditedNodeName.current = false;
       void loadBundleStatus(false);
+    } else {
+      cancelActiveDownload();
     }
-  }, [open, initialTab, loadBundleStatus]);
+    return () => {
+      cancelActiveDownload();
+    };
+  }, [open, initialTab, loadBundleStatus, cancelActiveDownload]);
 
   const hasPreparingPlatform = useMemo(
     () => Boolean(bundleStatus?.platforms.some(p => p.status === "DOWNLOADING" || p.status === "PENDING")),
@@ -143,13 +246,47 @@ export function WorkspaceModal({
   };
 
   const downloadWorkspace = async () => {
+    const filename = `voirilean-workspace-${user.username}.zip`;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setBusy(true);
     setError("");
     try {
-      await downloadWorkspaceZip(user.username);
+      const totalBytes = await downloadWorkspaceZip(user.username, {
+        signal: controller.signal,
+        onProgress: progress => {
+          if (abortControllerRef.current === controller) {
+            setDownloadState({ kind: "workspace", filename, progress, done: false });
+          }
+        },
+      });
+      if (abortControllerRef.current === controller) {
+        setDownloadState({
+          kind: "workspace",
+          filename,
+          done: true,
+          progress: {
+            phase: "saving",
+            loadedBytes: totalBytes,
+            totalBytes,
+            totalIsExact: true,
+            percent: 100,
+            bytesPerSecond: null,
+            etaSeconds: 0,
+          },
+        });
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isAbortError(err, controller.signal)) {
+        if (abortControllerRef.current === controller) setDownloadState(null);
+      } else {
+        setDownloadState(null);
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setBusy(false);
     }
   };
@@ -174,13 +311,48 @@ export function WorkspaceModal({
       setError("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符。");
       return;
     }
+    const filename = `voirilean-worker-${trimmedNodeName}-${activePlatform.id}.zip`;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setBusy(true);
     setError("");
     try {
-      await downloadWorkerBundleZip(activePlatform.id, trimmedNodeName);
+      const totalBytes = await downloadWorkerBundleZip(activePlatform.id, trimmedNodeName, {
+        signal: controller.signal,
+        estimatedTotalBytes: activePlatform.estimatedBundleBytes ?? null,
+        onProgress: progress => {
+          if (abortControllerRef.current === controller) {
+            setDownloadState({ kind: "worker", filename, progress, done: false });
+          }
+        },
+      });
+      if (abortControllerRef.current === controller) {
+        setDownloadState({
+          kind: "worker",
+          filename,
+          done: true,
+          progress: {
+            phase: "saving",
+            loadedBytes: totalBytes,
+            totalBytes,
+            totalIsExact: true,
+            percent: 100,
+            bytesPerSecond: null,
+            etaSeconds: 0,
+          },
+        });
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isAbortError(err, controller.signal)) {
+        if (abortControllerRef.current === controller) setDownloadState(null);
+      } else {
+        setDownloadState(null);
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setBusy(false);
     }
   };
@@ -231,10 +403,16 @@ export function WorkspaceModal({
             <p className="muted">
               下载的工作区 ZIP 包内置 <code>AGENTS.md</code>、<code>scripts/vl.sh</code>、<code>scripts/vl.ps1</code> 以及您的专属凭据文件 <code>.voirilean/credentials.json</code>，解压即可让 Agent 连接到中央服务器开始探索与证明。
             </p>
+            {downloadState?.kind === "workspace" && (
+              <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
+            )}
             {error && <p className="vl-error" role="alert">{error}</p>}
             <div className="vl-form-actions">
               <button type="button" className="primary" disabled={busy} onClick={() => void downloadWorkspace()}>
-                <Download size={14} /> {busy ? "打包下载中…" : "下载工作区 ZIP"}
+                <Download size={14} />{" "}
+                {busy && downloadState?.kind === "workspace" && !downloadState.done
+                  ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
+                  : "下载工作区 ZIP"}
               </button>
             </div>
           </>
@@ -317,13 +495,19 @@ export function WorkspaceModal({
               </>
             ) : null}
 
+            {downloadState?.kind === "worker" && (
+              <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
+            )}
             {error && <p className="vl-error" role="alert">{error}</p>}
             <div className="vl-form-actions">
               <button type="button" disabled={busy || bundleLoading} onClick={() => void loadBundleStatus(false)}>
                 <RefreshCw size={14} /> 刷新状态
               </button>
               <button type="button" className="primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
-                <Download size={14} /> {busy ? "正在流式打包下载…" : "下载算力节点 ZIP"}
+                <Download size={14} />{" "}
+                {busy && downloadState?.kind === "worker" && !downloadState.done
+                  ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "正在流式打包下载…")
+                  : "下载算力节点 ZIP"}
               </button>
             </div>
           </div>

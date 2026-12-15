@@ -160,6 +160,9 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                 ).toString()
             )
             call.response.header(HttpHeaders.CacheControl, "no-store")
+            workerBundleService.estimateBundleBytes(platform)?.takeIf { it > 0L }?.let { est ->
+                call.response.header("X-Estimated-Content-Length", est.toString())
+            }
             call.respondOutputStream(ContentType.Application.Zip, HttpStatusCode.OK) {
                 withContext(Dispatchers.IO) {
                     workerBundleService.streamWorkerBundleZip(u, platform, nodeName, this@respondOutputStream)

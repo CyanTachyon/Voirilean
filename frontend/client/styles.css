@@ -712,6 +712,22 @@
 .vl-platform-status.ready{color:#8adab7}
 .vl-platform-status.downloading{color:#8ac4e8}
 .vl-platform-status.failed{color:#ef9a9a}
+.vl-download-progress{display:flex;flex-direction:column;gap:8px;padding:11px 12px;background:#0d1721;border:1px solid #2b4754;border-radius:9px}
+.vl-download-progress.is-done{border-color:#2f6c5a;background:#10221e}
+.vl-download-head{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.vl-download-title{display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:12px;font-weight:500;color:#d6e7ef}
+.vl-download-title>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vl-download-progress.is-done .vl-download-title{color:#a8ebd0}
+.vl-download-right{display:inline-flex;align-items:center;gap:8px;flex-shrink:0}
+.vl-download-pct{font-size:12px;font-weight:600;color:#8adab7;font-variant-numeric:tabular-nums}
+.vl-download-cancel{display:inline-flex;align-items:center;gap:3px;padding:3px 8px;border-radius:6px;background:#1d2b35;border:1px solid #354c5b;color:#bfd3dd;font-size:11px;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.vl-download-cancel:hover{background:#472227;border-color:#72353d;color:#f7cfd3}
+.vl-download-track{position:relative;height:7px;width:100%;border-radius:999px;background:#172733;overflow:hidden}
+.vl-download-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#2c8a71,#63dca5);transition:width .12s linear}
+.vl-download-fill.is-done{background:linear-gradient(90deg,#32967b,#6ce4ae)}
+.vl-download-fill.indeterminate{position:absolute;top:0;left:0;width:38%;animation:vl-progress-indeterminate 1.25s ease-in-out infinite}
+@keyframes vl-progress-indeterminate{0%{transform:translateX(-110%)}100%{transform:translateX(300%)}}
+.vl-download-meta{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;font-size:11.5px;color:#8ea7b5;font-variant-numeric:tabular-nums}
 .vl-maint-picker{display:flex;flex-direction:column;gap:8px;padding:10px 12px;background:#0d1721;border:1px solid #263b48;border-radius:9px}
 .vl-maint-picker>span{font-size:11.5px;color:var(--muted)}
 .vl-maint-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:112px;overflow-y:auto}

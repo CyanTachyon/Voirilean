@@ -122,17 +122,169 @@ export async function apiFetchRaw(url: string, init: RequestInit = {}): Promise<
   return response;
 }
 
-export async function downloadWorkspaceZip(username: string): Promise<void> {
-  if (!getToken()) throw new Error("请先登录");
-  const response = await apiFetchRaw("/api/user/workspace.zip");
-  triggerBlobDownload(await response.blob(), `voirilean-workspace-${username}.zip`);
+export interface DownloadProgress {
+  phase: "connecting" | "downloading" | "saving";
+  loadedBytes: number;
+  totalBytes: number | null;
+  totalIsExact: boolean;
+  percent: number | null;
+  bytesPerSecond: number | null;
+  etaSeconds: number | null;
 }
 
-export async function downloadWorkerBundleZip(platform: string, nodeName: string): Promise<void> {
+export interface DownloadOptions {
+  signal?: AbortSignal;
+  estimatedTotalBytes?: number | null;
+  onProgress?: (progress: DownloadProgress) => void;
+}
+
+function parsePositiveIntHeader(headers: Headers, name: string): number | null {
+  const raw = headers.get(name);
+  if (!raw) return null;
+  const n = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+async function downloadZipWithProgress(
+  url: string,
+  filename: string,
+  options: DownloadOptions = {},
+): Promise<number> {
   if (!getToken()) throw new Error("请先登录");
+  const { signal, estimatedTotalBytes, onProgress } = options;
+  const fallbackEst = estimatedTotalBytes && estimatedTotalBytes > 0 ? estimatedTotalBytes : null;
+
+  onProgress?.({
+    phase: "connecting",
+    loadedBytes: 0,
+    totalBytes: fallbackEst,
+    totalIsExact: false,
+    percent: null,
+    bytesPerSecond: null,
+    etaSeconds: null,
+  });
+
+  const response = await apiFetchRaw(url, { signal });
+  const exactTotal = parsePositiveIntHeader(response.headers, "Content-Length");
+  const headerEst = parsePositiveIntHeader(response.headers, "X-Estimated-Content-Length");
+  const totalBytes = exactTotal ?? headerEst ?? fallbackEst;
+  const totalIsExact = exactTotal != null;
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const blob = await response.blob();
+    const finalSize = blob.size;
+    onProgress?.({
+      phase: "saving",
+      loadedBytes: finalSize,
+      totalBytes: finalSize,
+      totalIsExact: true,
+      percent: 100,
+      bytesPerSecond: null,
+      etaSeconds: 0,
+    });
+    triggerBlobDownload(blob, filename);
+    return finalSize;
+  }
+
+  const chunks: BlobPart[] = [];
+  let loadedBytes = 0;
+  const startedAt = performance.now();
+  let lastEmitAt = 0;
+  let lastSampleAt = startedAt;
+  let lastSampleBytes = 0;
+  let smoothedBps: number | null = null;
+
+  const computePercent = (loaded: number): number | null => {
+    if (!totalBytes || totalBytes <= 0) return null;
+    const raw = Math.round((loaded / totalBytes) * 100);
+    return totalIsExact ? Math.min(100, raw) : Math.min(99, raw);
+  };
+
+  const emitProgress = (now: number, force = false) => {
+    if (!onProgress) return;
+    if (!force && now - lastEmitAt < 80) return;
+    lastEmitAt = now;
+
+    const dtSample = (now - lastSampleAt) / 1000;
+    if (dtSample >= 0.25) {
+      const instBps = (loadedBytes - lastSampleBytes) / dtSample;
+      smoothedBps = smoothedBps == null ? instBps : smoothedBps * 0.65 + instBps * 0.35;
+      lastSampleAt = now;
+      lastSampleBytes = loadedBytes;
+    } else if (smoothedBps == null) {
+      const elapsed = (now - startedAt) / 1000;
+      if (elapsed >= 0.15 && loadedBytes > 0) {
+        smoothedBps = loadedBytes / elapsed;
+      }
+    }
+
+    const bps = smoothedBps != null && Number.isFinite(smoothedBps) && smoothedBps > 0 ? smoothedBps : null;
+    const eta = totalBytes != null && totalBytes > loadedBytes && bps != null
+      ? (totalBytes - loadedBytes) / bps
+      : null;
+
+    onProgress({
+      phase: "downloading",
+      loadedBytes,
+      totalBytes,
+      totalIsExact,
+      percent: computePercent(loadedBytes),
+      bytesPerSecond: bps,
+      etaSeconds: eta,
+    });
+  };
+
+  try {
+    emitProgress(performance.now(), true);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value as unknown as BlobPart);
+        loadedBytes += value.byteLength;
+        emitProgress(performance.now(), false);
+      }
+    }
+  } catch (err) {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore reader cancel errors
+    }
+    throw err;
+  }
+
+  onProgress?.({
+    phase: "saving",
+    loadedBytes,
+    totalBytes: loadedBytes,
+    totalIsExact: true,
+    percent: 100,
+    bytesPerSecond: smoothedBps,
+    etaSeconds: 0,
+  });
+
+  const blob = new Blob(chunks, { type: "application/zip" });
+  triggerBlobDownload(blob, filename);
+  return loadedBytes;
+}
+
+export async function downloadWorkspaceZip(username: string, options?: DownloadOptions): Promise<number> {
+  return downloadZipWithProgress("/api/user/workspace.zip", `voirilean-workspace-${username}.zip`, options);
+}
+
+export async function downloadWorkerBundleZip(
+  platform: string,
+  nodeName: string,
+  options?: DownloadOptions,
+): Promise<number> {
   const qs = new URLSearchParams({ platform, nodeName });
-  const response = await apiFetchRaw(`/api/user/worker-bundle.zip?${qs.toString()}`);
-  triggerBlobDownload(await response.blob(), `voirilean-worker-${nodeName}-${platform}.zip`);
+  return downloadZipWithProgress(
+    `/api/user/worker-bundle.zip?${qs.toString()}`,
+    `voirilean-worker-${nodeName}-${platform}.zip`,
+    options,
+  );
 }
 
 export async function approveTerminalCard(

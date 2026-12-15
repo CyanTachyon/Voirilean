@@ -16,6 +16,9 @@ fun Application.installCORS() = install(CORS) {
     HttpMethod.DefaultMethods.forEach { allowMethod(it) }
     allowCredentials = true
     allowHeaders { true }
+    exposeHeader(HttpHeaders.ContentLength)
+    exposeHeader(HttpHeaders.ContentDisposition)
+    exposeHeader("X-Estimated-Content-Length")
 
     if (debug) {
         anyHost()
