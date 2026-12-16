@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.worker
 
 import dev.voirilyn.voirilean.utils.FileUtils
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
@@ -192,8 +193,9 @@ object WorkerSelfUpdate {
                 header("X-User-UUID", userUuid)
                 header("X-Node-Name", nodeName)
                 timeout {
-                    requestTimeoutMillis = 600_000L
+                    connectTimeoutMillis = 15_000L
                     socketTimeoutMillis = 120_000L
+                    requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
                 }
             }.execute { resp ->
                 if (!resp.status.isSuccess()) {

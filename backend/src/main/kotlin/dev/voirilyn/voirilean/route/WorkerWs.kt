@@ -86,6 +86,7 @@ fun Route.workerWsRoutes() {
             call.respond(HttpStatusCode.ServiceUnavailable)
             return@get
         }
+        call.response.header(HttpHeaders.CacheControl, "no-store")
         call.response.header("X-Voirilean-Jar-Sha256", jarInfo.sha256)
         call.respondFile(jarInfo.file)
     }

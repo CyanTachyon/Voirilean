@@ -272,6 +272,8 @@ fun main(args: Array<String>) {
             host = dep.host
             port = dep.port
         }
+        responseWriteTimeoutSeconds = 0
+        tcpKeepAlive = true
     }.start(wait = true)
     Power.shutdown(0, "Central server stopped")
 }
