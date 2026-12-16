@@ -152,19 +152,37 @@ class JobDispatcher(
         sha256s: List<String>,
     ): List<Pair<String, ByteArray>>? {
         if (sha256s.isEmpty()) return emptyList()
-        if (sha256s.size > 512) return null
-        val projectId = resolveActiveJobProjectForWorker(nodeId, jobId) ?: return null
+        if (sha256s.size > 512) {
+            logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: requested ${sha256s.size} blobs (> 512)")
+            return null
+        }
+        val projectId = resolveActiveJobProjectForWorker(nodeId, jobId) ?: run {
+            logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: job inactive, missing, or owned by another worker")
+            return null
+        }
         val distinctShas = sha256s.map { it.lowercase() }.distinct()
         for (sha in distinctShas) {
-            if (!BuildArtifactLayout.isHexSha256(sha)) return null
-            if (!buildArtifactStore.isBlobReferencedByProject(projectId, sha)) return null
+            if (!BuildArtifactLayout.isHexSha256(sha)) {
+                logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: invalid sha256 '$sha'")
+                return null
+            }
+            if (!buildArtifactStore.isBlobReferencedByProject(projectId, sha)) {
+                logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: blob ${sha.take(12)} not referenced by project ${projectId.value}")
+                return null
+            }
         }
         val out = ArrayList<Pair<String, ByteArray>>(distinctShas.size)
         var totalBytes = 0L
         for (sha in distinctShas) {
-            val bytes = buildArtifactStore.readBlobOrNull(sha) ?: return null
+            val bytes = buildArtifactStore.readBlobOrNull(sha) ?: run {
+                logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: blob ${sha.take(12)} missing on disk")
+                return null
+            }
             totalBytes += bytes.size.toLong()
-            if (totalBytes > 64L * 1024 * 1024) return null
+            if (totalBytes > 64L * 1024 * 1024) {
+                logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: response exceeded 64 MiB limit")
+                return null
+            }
             out.add(sha to bytes)
         }
         return out

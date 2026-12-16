@@ -14,7 +14,7 @@ fun createWorkerHttpClient(): HttpClient = HttpClient(CIO) {
         endpoint {
             connectTimeout = 15_000
             socketTimeout = 120_000
-            keepAliveTime = 30_000
+            keepAliveTime = 5_000
         }
     }
     install(HttpTimeout) {

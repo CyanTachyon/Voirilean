@@ -7,16 +7,20 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import dev.voirilyn.voirilean.utils.createWorkerHttpClient
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.websocket.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.io.IOException
 
 class WorkerWsClient(
     private val systemSampler: SystemSampler,
@@ -42,70 +46,169 @@ class WorkerWsClient(
     private val httpBaseUrl: String
         get() = WorkerServerUrls.resolveEndpoints(workerConfig.serverUrl).second
 
+    companion object {
+        private const val HTTP_MAX_ATTEMPTS = 3
+        private val HTTP_RETRY_DELAYS_MS = longArrayOf(250L, 750L)
+
+        @JvmStatic
+        fun isTransientHttpStatus(statusCode: Int): Boolean =
+            statusCode == 502 || statusCode == 503 || statusCode == 504
+
+        @JvmStatic
+        fun isTransientHttpFailure(e: Throwable): Boolean {
+            if (e is CancellationException) return false
+            var cur: Throwable? = e
+            val seen = HashSet<Throwable>()
+            while (cur != null && seen.add(cur)) {
+                if (cur is CancellationException) return false
+                if (cur is IOException ||
+                    cur is HttpRequestTimeoutException ||
+                    cur is ClosedReceiveChannelException ||
+                    cur is ClosedSendChannelException
+                ) {
+                    return true
+                }
+                if (cur is IllegalStateException) {
+                    val msg = cur.message.orEmpty()
+                    if (msg.contains("Content-Length mismatch", ignoreCase = true) ||
+                        msg.contains("prematurely closed", ignoreCase = true) ||
+                        msg.contains("Not enough data available", ignoreCase = true)
+                    ) {
+                        return true
+                    }
+                }
+                cur = cur.cause
+            }
+            return false
+        }
+    }
+
+    private class TransientHttpStatusException(val statusCode: Int, message: String) : IOException(message)
+
+    private suspend fun <T> retryTransientHttp(
+        opName: String,
+        block: suspend () -> T,
+    ): T {
+        var attempt = 1
+        while (true) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (attempt >= HTTP_MAX_ATTEMPTS || !isTransientHttpFailure(e)) {
+                    throw e
+                }
+                val delayMs = HTTP_RETRY_DELAYS_MS[(attempt - 1).coerceAtMost(HTTP_RETRY_DELAYS_MS.lastIndex)]
+                logger.warning(
+                    "Transient HTTP failure during $opName (attempt $attempt/$HTTP_MAX_ATTEMPTS): " +
+                        "${e.message ?: e.javaClass.simpleName}; retrying in ${delayMs}ms"
+                )
+                delay(delayMs)
+                attempt++
+            }
+        }
+    }
+
     private val transport = object : WorkerTransport {
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
 
-        override suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? {
-            val url = "$httpBaseUrl/api/worker/jobs/$jobId/blobs/$sha256"
-            val resp = client.get(url) {
-                header("X-User-UUID", workerConfig.userUuid)
-                header("X-Node-Name", workerConfig.nodeName)
+        override suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? =
+            retryTransientHttp("fetchBlob(${sha256.take(12)}, job=$jobId)") {
+                val url = "$httpBaseUrl/api/worker/jobs/$jobId/blobs/$sha256"
+                val resp = client.get(url) {
+                    header("X-User-UUID", workerConfig.userUuid)
+                    header("X-Node-Name", workerConfig.nodeName)
+                }
+                if (isTransientHttpStatus(resp.status.value)) {
+                    throw TransientHttpStatusException(resp.status.value, "HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
+                }
+                if (!resp.status.isSuccess()) {
+                    error("HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
+                }
+                resp.readRawBytes()
             }
-            if (!resp.status.isSuccess()) {
-                error("HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
-            }
-            return resp.readRawBytes()
-        }
 
-        override suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? {
-            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/manifest"
-            val resp = client.get(url) {
-                header("X-User-UUID", workerConfig.userUuid)
-                header("X-Node-Name", workerConfig.nodeName)
+        override suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? =
+            retryTransientHttp("fetchArtifactManifest(job=$jobId)") {
+                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/manifest"
+                val resp = client.get(url) {
+                    header("X-User-UUID", workerConfig.userUuid)
+                    header("X-Node-Name", workerConfig.nodeName)
+                }
+                if (resp.status == HttpStatusCode.NotFound) return@retryTransientHttp null
+                if (isTransientHttpStatus(resp.status.value)) {
+                    throw TransientHttpStatusException(resp.status.value, "HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
+                }
+                if (!resp.status.isSuccess()) {
+                    error("HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
+                }
+                dataJson.decodeFromString(resp.bodyAsText())
             }
-            if (resp.status == HttpStatusCode.NotFound) return null
-            if (!resp.status.isSuccess()) {
-                error("HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
-            }
-            return dataJson.decodeFromString(resp.bodyAsText())
-        }
 
         override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
             if (sha256s.isEmpty()) return emptyList()
-            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs/batch"
-            val resp = client.post(url) {
-                header("X-User-UUID", workerConfig.userUuid)
-                header("X-Node-Name", workerConfig.nodeName)
-                contentType(ContentType.Application.Json)
-                setBody(dataJson.encodeToString(ArtifactBlobBatchRequest(sha256s)))
+            val reqBody = dataJson.encodeToString(ArtifactBlobBatchRequest(sha256s))
+            return retryTransientHttp("fetchArtifactBlobs(${sha256s.size}, job=$jobId)") {
+                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs/batch"
+                val resp = client.post(url) {
+                    header("X-User-UUID", workerConfig.userUuid)
+                    header("X-Node-Name", workerConfig.nodeName)
+                    contentType(ContentType.Application.Json)
+                    setBody(reqBody)
+                }
+                if (isTransientHttpStatus(resp.status.value)) {
+                    throw TransientHttpStatusException(
+                        resp.status.value,
+                        "HTTP ${resp.status.value} fetching artifact blob batch (${sha256s.size}) for job $jobId"
+                    )
+                }
+                if (!resp.status.isSuccess()) {
+                    error("HTTP ${resp.status.value} fetching artifact blob batch (${sha256s.size}) for job $jobId")
+                }
+                ArtifactBatchCodec.decode(resp.readRawBytes())
             }
-            if (!resp.status.isSuccess()) {
-                error("HTTP ${resp.status.value} fetching artifact blob batch (${sha256s.size}) for job $jobId")
-            }
-            return ArtifactBatchCodec.decode(resp.readRawBytes())
         }
 
         override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean {
             if (blobs.isEmpty()) return true
-            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs"
-            val resp = client.post(url) {
-                header("X-User-UUID", workerConfig.userUuid)
-                header("X-Node-Name", workerConfig.nodeName)
-                contentType(ContentType.Application.OctetStream)
-                setBody(ArtifactBatchCodec.encode(blobs))
+            val payload = ArtifactBatchCodec.encode(blobs)
+            return retryTransientHttp("uploadArtifactBlobs(${blobs.size}, job=$jobId)") {
+                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs"
+                val resp = client.post(url) {
+                    header("X-User-UUID", workerConfig.userUuid)
+                    header("X-Node-Name", workerConfig.nodeName)
+                    contentType(ContentType.Application.OctetStream)
+                    setBody(payload)
+                }
+                if (isTransientHttpStatus(resp.status.value)) {
+                    throw TransientHttpStatusException(
+                        resp.status.value,
+                        "HTTP ${resp.status.value} uploading artifact blobs (${blobs.size}) for job $jobId"
+                    )
+                }
+                resp.status.isSuccess()
             }
-            return resp.status.isSuccess()
         }
 
         override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean {
-            val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/stage"
-            val resp = client.post(url) {
-                header("X-User-UUID", workerConfig.userUuid)
-                header("X-Node-Name", workerConfig.nodeName)
-                contentType(ContentType.Application.Json)
-                setBody(dataJson.encodeToString(req))
+            val payload = dataJson.encodeToString(req)
+            return retryTransientHttp("stageVerifiedArtifacts(job=$jobId)") {
+                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/stage"
+                val resp = client.post(url) {
+                    header("X-User-UUID", workerConfig.userUuid)
+                    header("X-Node-Name", workerConfig.nodeName)
+                    contentType(ContentType.Application.Json)
+                    setBody(payload)
+                }
+                if (isTransientHttpStatus(resp.status.value)) {
+                    throw TransientHttpStatusException(
+                        resp.status.value,
+                        "HTTP ${resp.status.value} staging verified artifacts for job $jobId"
+                    )
+                }
+                resp.status.isSuccess()
             }
-            return resp.status.isSuccess()
         }
     }
 

@@ -53,8 +53,13 @@ class BuildArtifactStore @JvmOverloads constructor(
         val stagedAtMs: Long,
     )
 
+    companion object {
+        const val RETIRED_BLOB_GRACE_MS: Long = 15L * 60 * 1000L
+    }
+
     private val storeLock = Any()
     private val activeByProject = ConcurrentHashMap<ProjectId, ActiveProjectCache>()
+    private val retiredBlobsByProject = ConcurrentHashMap<ProjectId, ConcurrentHashMap<String, Long>>()
     private val stagedByJob = ConcurrentHashMap<String, StagedEntry>()
 
     @Volatile
@@ -139,11 +144,27 @@ class BuildArtifactStore @JvmOverloads constructor(
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
     ): VerifiedArtifactManifestDto? = getActiveManifest(ProjectId(projectId), maxCacheBytes)
 
-    fun isBlobReferencedByProject(projectId: ProjectId, sha256: String): Boolean {
+    @JvmOverloads
+    fun isBlobReferencedByProject(
+        projectId: ProjectId,
+        sha256: String,
+        nowMs: Long = System.currentTimeMillis(),
+        graceMs: Long = RETIRED_BLOB_GRACE_MS,
+    ): Boolean {
         ensureLoaded()
         val lower = sha256.lowercase()
-        return activeByProject[projectId]?.referencedBlobs?.contains(lower) == true
+        if (activeByProject[projectId]?.referencedBlobs?.contains(lower) == true) return true
+        val retiredAt = retiredBlobsByProject[projectId]?.get(lower) ?: return false
+        return graceMs > 0L && (nowMs - retiredAt) <= graceMs
     }
+
+    @JvmOverloads
+    fun isBlobReferencedByProjectId(
+        projectId: String,
+        sha256: String,
+        nowMs: Long = System.currentTimeMillis(),
+        graceMs: Long = RETIRED_BLOB_GRACE_MS,
+    ): Boolean = isBlobReferencedByProject(ProjectId(projectId), sha256, nowMs, graceMs)
 
     fun hasBlob(sha256: String): Boolean {
         ensureLoaded()
@@ -263,7 +284,8 @@ class BuildArtifactStore @JvmOverloads constructor(
         val entry = stagedByJob.remove(jobId) ?: return false
         if (entry.attempt != attempt) return false
         synchronized(storeLock) {
-            val current = activeByProject[entry.projectId]?.manifest
+            val previous = activeByProject[entry.projectId]
+            val current = previous?.manifest
             if (current != null &&
                 current.portableCompatKey == entry.portableCompatKey &&
                 current.leanRevisionSeq > leanRevisionSeq
@@ -276,10 +298,32 @@ class BuildArtifactStore @JvmOverloads constructor(
                 leanRevisionSeq = leanRevisionSeq,
                 modules = entry.modules.toSortedMap(),
             )
+            val nextCache = buildActiveCache(promoted)
             projectsDir.mkdirs()
             val targetFile = File(projectsDir, "${entry.projectId.value}.json")
             FileUtils.atomicWriteText(targetFile, dataJson.encodeToString(promoted))
-            activeByProject[entry.projectId] = buildActiveCache(promoted)
+            val nowMs = System.currentTimeMillis()
+            val retiredMap = if (previous != null) {
+                retiredBlobsByProject.computeIfAbsent(entry.projectId) { ConcurrentHashMap() }.also { map ->
+                    for (oldSha in previous.referencedBlobs) {
+                        if (oldSha !in nextCache.referencedBlobs) {
+                            map[oldSha] = nowMs
+                        }
+                    }
+                }
+            } else {
+                retiredBlobsByProject[entry.projectId]
+            }
+            activeByProject[entry.projectId] = nextCache
+            if (retiredMap != null) {
+                for (activeSha in nextCache.referencedBlobs) {
+                    retiredMap.remove(activeSha)
+                }
+                retiredMap.entries.removeIf { (_, retiredAt) -> nowMs - retiredAt > RETIRED_BLOB_GRACE_MS }
+                if (retiredMap.isEmpty()) {
+                    retiredBlobsByProject.remove(entry.projectId, retiredMap)
+                }
+            }
             logger.info(
                 "Promoted verified build artifact cache for project=${entry.projectId.value} " +
                     "(leanRev=#$leanRevisionSeq, modules=${promoted.modules.size}, compat=${promoted.portableCompatKey.take(12)})"
@@ -299,7 +343,7 @@ class BuildArtifactStore @JvmOverloads constructor(
     @JvmOverloads
     fun gcUnreferencedAndEnforceCap(
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
-        graceMs: Long = 15L * 60 * 1000L,
+        graceMs: Long = RETIRED_BLOB_GRACE_MS,
     ): Int {
         ensureLoaded()
         val nowMs = System.currentTimeMillis()
@@ -310,10 +354,19 @@ class BuildArtifactStore @JvmOverloads constructor(
         synchronized(storeLock) {
             if (maxCacheBytes <= 0L) {
                 activeByProject.clear()
+                retiredBlobsByProject.clear()
                 projectsDir.listFiles()?.forEach { f ->
                     if (f.isFile && f.name.endsWith(".json")) f.delete()
                 }
             } else {
+                if (graceMs <= 0L) {
+                    retiredBlobsByProject.clear()
+                } else {
+                    retiredBlobsByProject.entries.removeIf { (_, map) ->
+                        map.entries.removeIf { (_, retiredAt) -> nowMs - retiredAt > graceMs }
+                        map.isEmpty()
+                    }
+                }
                 // Enforce global cap by evicting least-recently-updated project indices first.
                 while (activeByProject.isNotEmpty()) {
                     val globalBlobs = hashMapOf<String, Long>()
@@ -330,11 +383,15 @@ class BuildArtifactStore @JvmOverloads constructor(
                         File(projectsDir, "${pid.value}.json").lastModified()
                     } ?: break
                     activeByProject.remove(oldestPid)
+                    retiredBlobsByProject.remove(oldestPid)
                     File(projectsDir, "${oldestPid.value}.json").delete()
                     logger.info("Evicted build artifact cache index for project=${oldestPid.value} to enforce cap ($maxCacheBytes bytes)")
                 }
                 for (cache in activeByProject.values) {
                     referenced.addAll(cache.referencedBlobs)
+                }
+                for (retiredMap in retiredBlobsByProject.values) {
+                    referenced.addAll(retiredMap.keys)
                 }
             }
             for (staged in stagedByJob.values) {
