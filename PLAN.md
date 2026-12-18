@@ -120,7 +120,7 @@ frontend/dist/
 | **包名与坐标** | `cn.org.subit` / `moe.tachyon.quiz` | **统一改为 `dev.voirilyn.voirilean`**（企划要求） |
 | **API 文档** | `ktor-swagger-ui` + `schema-kenerator` + `plugin/ApiDocs.kt` | **完全移除 Swagger/OpenAPI 相关依赖、插件、配置与路由 DSL**，使用原生 Ktor `Routing`（企划要求） |
 | **技术栈版本** | Kotlin `2.3.10`、Ktor `3.4.0`、JDK `17`、Exposed `0.61.0`、HikariCP `5.1.0`、PostgreSQL `42.7.8`、Koin `3.5.6`、`kaml 0.80.0`、`bcrypt 0.10.2`、Logback `1.5.13`、JLine `3.30.3`、Jansi `2.4.1`、`BluestarAPI-kotlin 4.3.7` | 完全沿用；移除邮件/腾讯 COS/PDFBox/Selenium/POI/MCP 等无关依赖，新增 `ktor-client-websockets` 与 `ktor-server-compression-jvm` |
-| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件直读启动 + 结构版本自动升级**：中央模式直接由 `ConfigLoader.initCentral` 解析 `central.yaml` 并以 Ktor `embeddedServer(Netty, serverConfig { ... })` 启动（彻底移除 `application.yaml`、`EngineMain`、`/tmp/voirilean-resConfig*.yaml` 临时文件与三重 YAML 序列化）；从属模式仅读写 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载；两者顶层均内置 `configVersion`（代码常量 `ConfigLoader.CURRENT_CONFIG_VERSION = 1`），读取时若文件中版本号低于当前代码常量，则在保留用户全部配置值的前提下仅更新 `configVersion` 并重新原子序列化写回磁盘，从而自动同步新增/删除的配置项 |
+| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件直读启动 + 结构版本自动升级**：中央模式直接由 `ConfigLoader.initCentral` 解析 `central.yaml` 并以 Ktor `embeddedServer(Netty, serverConfig { ... })` 启动（彻底移除 `application.yaml`、`EngineMain`、`/tmp/voirilean-resConfig*.yaml` 临时文件与三重 YAML 序列化）；从属模式仅读写 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载；两者顶层均内置 `configVersion`（代码常量 `ConfigLoader.CURRENT_CONFIG_VERSION = 2`），读取时若文件中版本号低于当前代码常量，则在保留用户全部配置值的前提下仅更新 `configVersion` 并重新原子序列化写回磁盘，从而自动同步新增/删除的配置项 |
 | **数据库访问** | `SqlDao<T : Table>` 基类 + `newSuspendedTransaction(Dispatchers.IO, database)` + `SqlDatabase` 自动 Koin 注册与 `SchemaUtils.createMissingTablesAndColumns` + `WrapColumnType` + `Query.asSlice(begin, count)` | 升级为 `TRANSACTION_READ_COMMITTED` 与可组合多 DAO 事务 `SqlDatabase.tx { ... }`（通过协程上下文 `ActiveTxElement` 自动复用外层活跃事务）；所有主键/外键封装为 `@JvmInline value class`（`UserId`、`CardId`、`SessionId`、`JobId` 等） |
 | **统一响应格式** | `HttpStatus(code, message, subStatus)` + `Response<T>(code, subStatus, message, data)` + `finishCall(...)` 抛 `CallFinish` 由 `StatusPages` 捕获写出 | 所有 JSON HTTP 接口（`/api/**`、`/work/**`）统一使用 `camelCase` 字段与 `Response<T>`；分页接口统一使用 `Slice<T>(totalSize, begin, count, list)` |
 | **认证与密码** | `JwtAuth`（HMAC512 + BCrypt 2B cost=12 + `lastPasswordChange` 失效校验）+ `plugin/Authentication.kt` | 保留 JWT Bearer（面板 `/api/**`），新增 `auth-agent`（`X-User-UUID` 请求头，用于 `/work/**`） |
@@ -172,9 +172,9 @@ java -jar voirilean.jar.new -verifyJar
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `configVersion` | `CentralYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `1`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
+| `configVersion` | `CentralYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `2`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
 | `ktor` / `serverHost` / `jwt` / `database` | `CentralYamlConfig`（直接由 `Voirilean.kt`、`CORS.kt`、`JwtAuth.kt`、`SqlDatabase.kt` 读取，无 `/tmp` 临时配置） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警；缓存线程安全 `JWTVerifier`）、`database.sql.{url, user, password, driver, poolSize}` |
-| `system` | `SystemConfig` | `frontendDir: "../frontend/dist"`、`workspaceTemplateDir: null`、`minAgentProtocol: 1`、`publicBaseUrl: "http://127.0.0.1:8080"`、`workerBundle: WorkerBundleConfig(enabled=true, autoDownloadJreOnStartup=true, platforms=["linux-x64","linux-arm64","macos-arm64","macos-x64","windows-x64"], jreCacheDir="./data/worker-jres", workerJarPath=null, jreDownloadUrls=[Adoptium OpenJDK 17 LTS JRE], localJreOverrides={}, downloadTimeoutSeconds=600)`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
+| `system` | `SystemConfig` | `frontendDir: "../frontend/dist"`、`workspaceTemplateDir: "data/workspaceTemplate"`（非空，相对 `workDir` 或绝对路径；不存在或为空时自动释放 JAR 内置默认工作区模板，打包始终从此目录读取）、`workspaceVersion: 1`（当前 Agent 工作区版本号；下载新工作区时原样写入 `.voirilean/credentials.json`，与该值不一致的工作区请求 `/work/**` 无论高于或低于均返回 `426` 提示重新下载）、`publicBaseUrl: "http://127.0.0.1:8080"`、`workerBundle: WorkerBundleConfig(enabled=true, autoDownloadJreOnStartup=true, platforms=["linux-x64","linux-arm64","macos-arm64","macos-x64","windows-x64"], jreCacheDir="./data/worker-jres", workerJarPath=null, jreDownloadUrls=[Adoptium OpenJDK 17 LTS JRE], localJreOverrides={}, downloadTimeoutSeconds=600)`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
 | `auth` | `AuthConfig` | `inviteCodeEnabled: true`、`inviteCode: "CHANGE_ME_INVITE"`、`inviteCodes: []`、`tokenValidityDays: 30`、`publicDashboardRead: true`、`allowSelfRegister: true` |
 | `sessions` | `SessionConfig` | `inactivityTimeoutSeconds: 7200`、`sweepIntervalSeconds: 30`、`maxActiveSessionsGlobal: 32`、`maxActiveSessionsPerUser: 4`、`allowConcurrentJobsPerSession: false` |
 | `jobs` | `JobConfig` | `diagnosticTimeoutSeconds: 3600`、`splitTypecheckTimeoutSeconds: 600`、`acceptanceTimeoutSeconds: 7200`、`maxRebaseAttempts: 3`、`maxDiagnosticRetries: 2`、`workerHeartbeatTimeoutSeconds: 45`、`artifactCacheMaxBytes: 8589934592`（8 GiB，中央跨节点已验收编译产物缓存上限）、`allowedAxioms: ["propext", "Classical.choice", "Quot.sound"]`、`forbiddenTokens: ["sorry", "sorryAx", "admit", "axiom", "native_decide", "implemented_by", "unsafe", "extern", "Lean.ofReduceBool", "Lean.trustCompiler"]` |
@@ -190,7 +190,7 @@ java -jar voirilean.jar.new -verifyJar
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `configVersion` | `WorkerYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `1`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
+| `configVersion` | `WorkerYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `2`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
 | `worker` | `WorkerConfig` | `serverUrl: "ws://127.0.0.1:8080/ws/worker"`（单一接入 URL，支持 `ws://`/`wss://` 亦可宽容转换 `http://`/`https://` 并保留反向代理子路径前缀、自动推导 HTTP Blob 拉取基址）、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`（心跳周期由中央在 `central.welcome` 下发） |
 | `runtime` | `RuntimeConfig` | `toolchainsDir: "./runtime/toolchains"`、`packagesDir: "./runtime/packages"`、`autoProvision: true`、`toolchainDownloadMirrors: ["https://releases.lean-lang.org/lean4", "https://github.com/leanprover/lean4/releases/download"]`、`packageDownloadTimeoutSeconds: 1800`、`offlineLocalToolchains: {}`、`minFreeDiskBytesForProvision: 2 GiB`、`isolationMode: "AUTO"`（默认 `AUTO`：Linux 上自动优先使用 `BUBBLEWRAP` 并在支持时叠加 `systemd-run --user` cgroup 硬限制，缺少 `bwrap` 时自动回退 `SYSTEMD_CGROUP`，两者皆不可用则 fail-closed 报错拒绝无隔离执行；Windows / macOS 上自动使用 `SUBPROCESS`。同时保留显式 `SUBPROCESS` / `SYSTEMD_CGROUP` / `BUBBLEWRAP` 选项，显式 Linux 隔离模式同样 fail-closed）、`bwrapPath: "/usr/bin/bwrap"` |
 | `capacity` | `CapacityConfig` | `defaultSlots: 0`（`0` 按硬件自动推荐 $\max(1, \min(\lfloor\text{availMem}/3\text{GiB}\rfloor, \lfloor\text{cpus}/2\rfloor, 8))$）、`hardwareMaxSlots: 8`、`memoryFraction: 0.90`、`hostMemoryFloorBytes: 536870912`、`maxCpuCores: 0`、`maxJobSeconds: 7200`、`diagnosticCacheEntries: 3`、`diagnosticCacheMaxBytes: 4294967296`、`verifiedSeedEntries: 2`、`verifiedSeedMaxBytes: 4294967296`、`blobCacheMaxBytes: 2147483648`、`remoteCacheSyncMinGapModules: 5`（落后模块数 $\ge 5$ 时编译前增量拉取中央已验收产物） |
@@ -214,13 +214,15 @@ central/
     ├── build-artifacts/{objects,projects}/ # [BuildArtifactStore] 跨节点增量同步的已验收便携 Lean 编译产物缓存（物理隔离于 source-store）
     ├── jobs/<jobId>.log                    # 统一作业流式构建/审计日志（StorageJanitor 定期清理过期日志）
     ├── worker-jres/<platform>.{zip,ready.json} # [WorkerBundleService] 中央启动自动预下载并标准化缓存的各平台 OpenJDK 17 JRE
+    ├── workspaceTemplate/                  # [WorkspaceZipBuilder] Agent 工作区模板目录（默认 data/workspaceTemplate；缺失/为空时自动释放 JAR 内置模板，管理员可直接修改并实时生效）
     ├── cache/{diagnostic,verified}/        # 内置本地执行器暖构建缓存与 Verified Seed
     └── executor-jobs/<jobId>/              # 内置本地执行器临时构建目录（作业结束 finally 自动删除）
 
 # 逻辑多项目固定布局（存储于 project_manifests.manifest_json + objects/，Worker 仅物化 Lean 编译必需子集）
 <virtual-project-tree>/
 ├── OVERVIEW.md                             # [受保护] 项目总纲 Markdown（直连“全项目计划”，修改不触发 Lean 重验）
-├── docs/                                   # [受保护] 参考 PDF 与辅助文档（绝不随作业下发至 Worker）
+├── docs/                                   # [受保护] 管理员参考 PDF 与辅助文档（绝不随作业下发至 Worker，修改不推进 head_lean_revision_seq）
+│   └── shared/                             # [Agent 共享资料区] 允许所有认证 Agent 经 /work/project/{id}/shared-docs* 读写/上传论文与共享笔记（非 Lean 变更）
 ├── notes/<CardCode>.tex                    # [卡所有区] 每张卡独立 LaTeX 数学笔记
 ├── lean-toolchain                          # [受保护 · Lean 编译集] 例如 leanprover/lean4:v4.16.0
 ├── lakefile.toml                           # [受保护 · Lean 编译集] 固定 4 库：Specs / Targets / Impl / Main
@@ -283,10 +285,11 @@ backend/
     │   │       ├── README.md                   # 用户快速上手与目录说明
     │   │       ├── gitignore.template          # ZIP 中输出为 .gitignore（忽略 .voirilean/、downloads/ 与 sessions/；.voirilean/credentials.json 下载时动态生成）
     │   │       ├── skills/
-    │   │       │   ├── voirilean-workflow/SKILL.md       # 通用远程工作流、PDF 下载、超时 124 恢复
-    │   │       │   ├── genesis-formalization/SKILL.md    # GENESIS 创世形式化与 submit-terminal 规范
-    │   │       │   ├── card-splitting-dag/SKILL.md       # 单汇 DAG split、路径互斥与 stubFiles 指南
-    │   │       │   └── lean-proof-and-notes/SKILL.md     # 远程证明迭代、notes/<Code>.tex 与验收/纠错
+    │   │       │   ├── voirilean-workflow/SKILL.md          # 通用远程工作流、PDF 下载与共享上传、超时 124 恢复
+    │   │       │   ├── literature-aligned-planning/SKILL.md # 文献对齐铁律（严禁自创冲突路线/过强引理）与 docs/shared/ 搜集上传规程
+    │   │       │   ├── genesis-formalization/SKILL.md       # GENESIS 创世形式化与 submit-terminal 规范
+    │   │       │   ├── card-splitting-dag/SKILL.md          # 单汇 DAG split、路径互斥与 stubFiles 指南
+    │   │       │   └── lean-proof-and-notes/SKILL.md        # 远程证明迭代、notes/<Code>.tex 与验收/纠错
     │   │       ├── templates/
     │   │       │   ├── submit-terminal.example.json      # submit-terminal 标准 JSON 模板
     │   │       │   ├── genesis-split-spec.example.json   # GENESIS -> SPEC 拆卡 JSON 模板
@@ -414,7 +417,7 @@ backend/
     │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘/网络指标（Linux 读 `/proc/meminfo` `MemAvailable` 并兼容容器 cgroup v2/v1 扣减 `inactive_file`、读 `/proc/net/dev` 计算入站/出站字节速率与增量；macOS 通过 `vm_stat` 按 `btop` 口径计算 `(Pages active + Pages wired down) * pageSize` 内存占用并通过 `netstat -ibn` 采集网络；其余回退 `OperatingSystemMXBean`）供心跳上报与硬件槽位推算
     │       │
     │       ├── workspace/
-    │       │   ├── WorkspaceZipBuilder.kt      # 打包 agent-workspace 模板并动态替换 .voirilean/credentials.json
+    │       │   ├── WorkspaceZipBuilder.kt      # 初始化默认 workspaceTemplateDir（缺失/为空时释放 JAR 模板）并始终从该目录打包 ZIP + 动态写入 .voirilean/credentials.json
     │       │   └── WorkerBundleService.kt      # 启动后台自动下载并标准化缓存各平台 OpenJDK 17 JRE（保留 POSIX 权限/符号链接并校检 Java 17），按需流式组装算力节点 ZIP（当前运行 voirilean.jar + worker.yaml + 分系统启动脚本 + 零重压 raw-copy JRE）
     │       │
     │       ├── dashboard/
@@ -714,7 +717,7 @@ stateDiagram-v2
 | 公开/认证入口 | `/api/auth/**` | 无需认证 | 获取配置、注册、登录 |
 | 面板与管理接口 | `/api/user/**`, `/api/workers/**`, `/api/admin/**` | `Authorization: Bearer <jwt>` | 登录用户的 JWT（`/api/user/me` 与 `/api/auth/login` 返回 `canCreateProject` 与 `adminProjectIds`）；`/api/admin/**` 按**全局管理员（`ADMIN`）**、**新建项目权（`ADMIN` 或 `canCreateProject`）**与**项目管理员（`ADMIN` 或对应项目的 `project_admins`）**分权：全局用户管理/计算节点角色仅限全局 `ADMIN`，新建项目允许全局 `ADMIN` 或 `canCreateProject`（非全局管理员建项目自动成为该项目管理员），凡与具体项目相关的配置、文件、卡片、会话强关、作业取消及该项目管理员委派均严格校验全局 `ADMIN` 或本项目管理员；`POST /api/cards/{id}/approve` 仅限全局 `ADMIN` 或本项目管理员审批 |
 | 面板观测接口 | `/api/projects`, `/api/projects/{id}/{cards,files,admins}`, `/api/cards/{id}/{detail,approval-context}`, `/api/snapshot`, `/api/module`, `/api/module-search`, `/api/document`, `/api/project/doc/raw`, `/api/operations`, `/api/events`, `/api/monitor`, `/api/leaderboard`, `/api/queue-metrics` | 可选 JWT（当 `auth.publicDashboardRead=false` 时强制 JWT；`?token=<jwt>` 仅限 `/api/events` SSE 端点；SSE 在升级前通过 route-scoped 插件拒绝未授权请求返回 `401`；未登录视图自动屏蔽用户 `email` 与节点 `ip`/`hostname`） | 多项目观测与只读项目配置接口（全 `camelCase` DTO；`/api/snapshot` 与 `/api/document` 支持轻量 ETag 预检；`/api/projects/{id}/{cards,files,admins}` 与 `/api/cards/{id}/approval-context` 支持所有观测用户只读浏览项目配置、文件树与待审代码，其中 `files` 仅向当前项目管理员标记 `docs/` `owned=true`，候选用户检索 `admin-candidates` 仍严格限管理员；`/api/cards/{id}/detail` 按需聚合单卡完整会话历史、按原因分类的放弃统计、拆卡血缘与反向下游依赖；`/api/document` 与 `/api/project/doc/raw` 优先解析 `cards.target_code` 权威目标） |
-| Agent 工作接口 | `/work/**` | 请求头 `X-User-UUID: <uuid>`（可选 `X-Voirilean-Protocol: 1`） | 校验用户存在且未禁用；`/work/session/{id}/**` 额外校验 `session.userId == 当前用户` 并自动刷新会话活动时间 |
+| Agent 工作接口 | `/work/**` | 请求头 `X-User-UUID: <uuid>`（可选 `X-Voirilean-Workspace-Version: <version>`） | 校验用户存在且未禁用、工作区版本与 `system.workspaceVersion` 精确一致；`/work/session/{id}/**` 额外校验 `session.userId == 当前用户` 并自动刷新会话活动时间 |
 | 从属节点信道 | `/ws/worker` | 握手请求头 `X-User-UUID: <uuid>` + `X-Node-Name: <name>` | 校验所属用户存在且未禁用，首帧 `worker.hello` 完成注册 |
 
 #### 4) 标准错误码与 `subStatus` 约定
@@ -730,7 +733,7 @@ stateDiagram-v2
 | `404` | `0` | 资源不存在 | 任务卡/会话/文件/节点/作业不存在 |
 | `409` | `3001`..`3006`, `3008` | 状态或并发冲突 | 用户名重复（3001）、任务卡已被占用或已完成（3002）、前置依赖未完成或文件路径与活跃会话重叠（3003）、会话已进入终态或非预期状态（3004）、同一会话存在未结束的活跃作业（3005）、`replace_file` 匹配次数不符或 `expectedSha256` 过期（3006）、达到并发会话上限（3008） |
 | `413` | `0` | 请求体或文件过大 | 超过 `files.maxWriteBytes` |
-| `426` | `0` | 协议版本过旧 | `X-Voirilean-Protocol < system.minAgentProtocol`，提示重新下载工作区 ZIP |
+| `426` | `0` | 工作区版本不一致 | `X-Voirilean-Workspace-Version != system.workspaceVersion`（无论高于或低于），提示重新下载工作区 ZIP |
 | `429` | `0` | 请求过于频繁 | 触发 `RateLimit` |
 
 ---
@@ -834,7 +837,7 @@ stateDiagram-v2
 #### 7) `GET /api/user/workspace.zip` — 下载个人工作区 ZIP 包
 - **认证**：JWT Bearer
 - **响应格式**：二进制流 `Content-Type: application/zip`、`Content-Disposition: attachment; filename="voirilean-workspace-<username>.zip"`、`Cache-Control: no-store`。
-- **内容**：静态模板文件（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`README.md`、`.gitignore`、`skills/*/SKILL.md`、`templates/*.example.json`、`scripts/{voirilean.py,vl.sh,vl.ps1}`）+ 动态实时生成的 `.voirilean/credentials.json`（含当前用户 `workUuid` 与中央 `publicBaseUrl`）。
+- **内容**：始终从 `system.workspaceTemplateDir`（非空，默认 `data/workspaceTemplate`，相对 `workDir` 或绝对路径）读取并打包全部文件，动态实时覆盖写入 `.voirilean/credentials.json`（含当前用户 `workUuid`、中央 `publicBaseUrl` 与跟随 `system.workspaceVersion` 写入的 `workspaceVersion`）。中央启动及每次打包前，若目标模板目录不存在或为空，会自动将 JAR 内置的默认模板（`AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`README.md`、`.gitignore`、`skills/*/SKILL.md`、`templates/*.example.json`、`scripts/{voirilean.py,vl.sh,vl.ps1}`）原子写入该目录；目录非空时绝不覆盖，管理员可直接在该目录下修改或增删模板文件并立即生效（配合调高 `system.workspaceVersion` 即可强制旧工作区刷新）。
 
 #### 8) `GET /api/user/worker-bundle/status` / `POST /api/user/worker-bundle/prepare` / `GET /api/user/worker-bundle.zip` — 算力节点一键打包下载
 - **认证**：JWT Bearer（面板右上角「参与协作」弹窗与「从属计算节点」页快捷入口调用）
@@ -848,15 +851,16 @@ stateDiagram-v2
 
 ### 6.3 Agent 工作接口（`/work/**`）
 
-> 所有 `/work/**` 接口必须在请求头携带 `X-User-UUID: <uuid>`；推荐携带 `X-Voirilean-Protocol: 1`。
+> 所有 `/work/**` 接口必须在请求头携带 `X-User-UUID: <uuid>`；推荐携带 `X-Voirilean-Workspace-Version: <version>`（由下载的工作区 `credentials.json` 自动随 `system.workspaceVersion` 写入）。
 > 所有 `/work/session/{id}/**` 活跃写/查询操作（不含 `GET /job/{jobId}/log`）及异步作业结束时，自动刷新 `sessions.expires_at = NOW() + inactivityTimeout`。
 
 #### 0) 环境自检、无会话项目探索/下载与自主建卡接口
 - `GET /work/me` — 返回当前登录身份、角色权限（`permission`, `canCreateProject`, `adminProjectIds`）、当前活跃会话摘要与平台项目列表（供 `vl.sh doctor` 使用）。
 - `GET /work/projects` — 列出全部项目摘要（`ProjectSummary`：`id`, `slug`, `title`, `goal`, `status`, `leanToolchain`, `config`, `headRevisionSeq`, `completedCards`, `totalCards`, `activeSessions`, `readyWorkers`）。
-- `GET /work/project/{projectId}/docs?dir=&recursive=true` — 无会话只读列出项目主线目录/文档（如 `OVERVIEW.md`、`docs/`、`src/Specs/`、`src/Targets/`）。
+- `GET /work/project/{projectId}/docs?dir=&recursive=true` — 无会话只读列出项目主线目录/文档（如 `OVERVIEW.md`、`docs/`、`docs/shared/`、`src/Specs/`、`src/Targets/`；其中 `docs/shared/` 及内部条目返回 `owned=true`，管理员独占 `docs/` 条目返回 `owned=false`）。
 - `GET /work/project/{projectId}/doc?path=OVERVIEW.md&startLine=1&endLine=200` — 无会话只读读取项目 UTF-8 文本文件（返回 `projectId`, `path`, `content`, `startLine`, `endLine`, `totalLines`, `truncated`, `sha256`, `size`；对 `src/Targets/<Code>.lean` 优先解析 `cards.target_code` 权威内容，未完成卡亦可直接读取；遇到 `.pdf`/图片等二进制文件拒绝并返回 `400` 指引下载接口）。
 - `GET /work/project/{projectId}/doc/download?path=docs/paper.pdf` — 无会话只读下载项目原始二进制或大文档（上限 `maxDocUploadBytes`，供 `vl.sh download` 下载到本地阅读）。
+- `POST /work/project/{projectId}/shared-docs`、`POST /work/project/{projectId}/shared-docs/upload`、`POST /work/project/{projectId}/shared-docs/rename`、`DELETE /work/project/{projectId}/shared-docs?path=...&recursive=false` — **Agent 共享资料目录 `docs/shared/` 专用写接口**（受 `RateLimit.WorkWrite` 保护，任意已认证 Agent 可无需领卡随时写入/更新 UTF-8 文本、经 `multipart/form-data` 上传上限 `32 MiB` 的 PDF/二进制文献、重命名或删除 `docs/shared/` 下的文件与子目录；路径严格由 `ProjectDocsService` 锁定在 `docs/shared/` 内，越权操作管理员 `docs/` 返回 `403`，禁止删改 `docs/.keep`、`docs/shared/.keep` 与 `docs/shared` 根目录本身，`ARCHIVED` 项目返回 `409`；所有改动即时提交到项目主线并触发 SSE 刷新，**不推进 `head_lean_revision_seq`** 也不干扰 Lean 构建缓存）。
 - `POST /work/cards` — 需全局 `ADMIN` 或目标项目的项目管理员：提交 `AdminCreateCardRequest`（`projectId`, `code`, `title`, `kind`, `dependsOn`, `ownedPaths` 须在 `src/Impl/` 内且自动附加 `notes/<Code>.tex`, `targetCode`），经 `SourceChecks` 校验后原子建卡。
 
 #### 1) `GET /work/card/list` — 分页获取任务列表（摘要）
@@ -1407,15 +1411,19 @@ stateDiagram-v2
 ### 7.4 「参与协作」弹窗（个人工作区 ZIP & 算力节点一键 ZIP）与 `voirilean.py` 限时设计
 
 - **统一「参与协作」入口**：面板右上角按钮统一为「参与协作」（同时在「从属计算节点」页提供快捷入口），弹窗顶部展示共用 `Work UUID`（复制/重置），下方分为 **「下载工作区 ZIP」** 与 **「下载算力节点 ZIP」** 两个页签。算力节点页签支持自动探测目标系统、填写节点名、实时查看中央 OpenJDK 17 JRE 缓存就绪状态并一键流式下载免装 Java 的 `.zip` 部署包（`Voirilean.kt` 继续严格强制 Java `== 17`）。
-- **工作区模板与 CLI**：`AGENTS.md` 及 `skills/{card-splitting-dag,genesis-formalization,lean-proof-and-notes}/SKILL.md` 完整写明 `card.ownedPaths` 规则（支持单文件、多文件与 `src/Impl/` 目录前缀、`SPEC` 卡 `src/Specs/*.lean` 精确文件约束、并发无依赖兄弟卡路径/目录重叠判定、`notes/<CODE>.tex` 自动附带）及 `scratch/*.lean` 单文件 `LEAN` 诊断支持；内置 `scripts/voirilean.py`（零依赖 Python 3 标准库，附 `scripts/vl.sh` 与 `scripts/vl.ps1`）自动加载 `.voirilean/credentials.json` 与 `.voirilean/session.json`：
+- **工作区模板与 CLI**：`AGENTS.md` 及五大技能 `skills/{voirilean-workflow,literature-aligned-planning,card-splitting-dag,genesis-formalization,lean-proof-and-notes}/SKILL.md` 完整写明：**文献对齐铁律**（定义、拆卡与证明路线必须优先严格对齐 `docs/` 与 `docs/shared/` 中的论文原文，严禁凭空规划冲突路线或拆出比论文更强/缺前提的子引理；缺论文时先联网检索权威文献并上传至 `docs/shared/`，仅在穷尽检索无参考时才允许自研路线）、`docs/shared/` 共享资料目录规范、`card.ownedPaths` 规则（支持单文件、多文件与 `src/Impl/` 目录前缀、`SPEC` 卡 `src/Specs/*.lean` 精确文件约束、并发无依赖兄弟卡路径/目录重叠判定、`notes/<CODE>.tex` 自动附带）及 `scratch/*.lean` 单文件 `LEAN` 诊断支持；内置 `scripts/voirilean.py`（零依赖 Python 3 标准库，含纯标准库 `multipart/form-data` 编码器，附 `scripts/vl.sh` 与 `scripts/vl.ps1`）自动加载 `.voirilean/credentials.json` 与 `.voirilean/session.json`：
 
 | CLI 命令（`bash scripts/vl.sh ...`） | 调用接口与说明 |
 | --- | --- |
 | `doctor` | `GET /work/me` —— 启动必跑自检：校验连接与凭据、账号能力、工作区 `sessionsDir`/当前会话 `sessionDir`、可续接活跃会话及项目列表 |
 | `projects` | `GET /work/projects` —— 列出可用项目 |
-| `docs [dir] [--project SLUG] [--non-recursive]` | `GET /work/project/{id}/docs` —— 无会话浏览 `OVERVIEW.md`、`docs/`、`Specs/`、`Targets/` |
+| `docs [dir] [--project SLUG] [--non-recursive]` | `GET /work/project/{id}/docs` —— 无会话浏览 `OVERVIEW.md`、`docs/`、`docs/shared/`、`Specs/`、`Targets/` |
 | `doc <path> [--project SLUG] [--start 1] [--end 200]` | `GET /work/project/{id}/doc` —— 无会话行切片读取文本文件（二进制文件会提示改用 `download`） |
 | `download <path> [--project SLUG] [--out LOCAL]` | `GET /work/project/{id}/doc/download` —— 下载项目主线二进制/PDF 论文至 `downloads/` 本地阅读 |
+| `doc-write <path> [--project SLUG] (--from FILE \| --stdin \| --content TEXT)` | `POST /work/project/{id}/shared-docs` —— 向 Agent 共享目录 `docs/shared/` 写入或更新 UTF-8 文献索引/笔记 |
+| `doc-upload <files...> [--project SLUG] [--dir DIR] [--path PATH]` | `POST /work/project/{id}/shared-docs/upload` —— 通过 `multipart/form-data` 上传论文 PDF/图片等二进制或文本文件至 `docs/shared/`（单文件上限 32 MiB） |
+| `doc-rename <from> <to> [--project SLUG]` | `POST /work/project/{id}/shared-docs/rename` —— 在 `docs/shared/` 内重命名或移动文件/子目录 |
+| `doc-delete <path> [--project SLUG] [--recursive]` | `DELETE /work/project/{id}/shared-docs` —— 删除 `docs/shared/` 内文件或子目录（禁止删改 `docs/shared` 根目录或 `.keep`） |
 | `cards [--project SLUG] [--status ...] [--ready] [--q KEY]` | `GET /work/card/list` —— 筛选项目任务卡 |
 | `card <cardIdOrCode> [--project SLUG]` | `GET /work/card/{id}` —— 读取详情、锁定目标、笔记与 `feedbacks` |
 | `create-card --file <card.json> [--project SLUG]` | `POST /work/cards` —— 全局管理员或该项目管理员自主建卡 |
@@ -1430,7 +1438,7 @@ stateDiagram-v2
 | `log --job <id> [--follow] [--timeout S]` | 统一按字节偏移分页/跟踪任意作业日志 |
 | `cancel [--job <id>] [--reason "..."]` | `POST /work/session/{id}/job/{jobId}/cancel` —— 取消会话内进行中作业（省略 `--job` 时自动定位当前唯一活跃作业；验收作业取消后会话退回 `ACTIVE`） |
 
-- **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与四大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。同时，`vl.sh start` 会对 `sessionId` 做路径安全校验并在工作区自动创建专属临时目录 `sessions/<sessionId>/`（已加入工作区 `.gitignore`，会话结束后保留不自动删除），并在返回 JSON（`localSessionDir`/`localSessionRelDir`/`localSessionHint`）及 `stderr` 中明确提示 Agent 将该会话待上传草稿（`.lean`/`.tex`）、`review.md`、`split.json`、`terminal.json`、`stubs.json` 等全部临时内容统一放入 `sessions/<sessionId>/`（禁止写入 `/tmp` 或工作区外部路径，且严禁触碰并发会话的 `sessions/<OTHER_SID>/`）。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，路径中的 `sessionId`/`jobId` 统一 URL 编码，`session.json` 写入与 `download` 64 KiB 分块下载均采用临时文件 + `os.replace` 原子落盘；`docs --non-recursive`、`create-card` 读取 JSON 内 `projectId`、同步 `check --kind SOURCE` 失败非零退出，以及 `stream_job_log` 瞬断退避重试与自适应轮询间隔均已内置。
+- **单卡任务边界（One Session = One Card）与多会话并发隔离**：`AGENTS.md` / `CLAUDE.md` / `GEMINI.md` 与五大 `SKILL.md` 明确约定：**每次接到“领取并完成一个任务”指令时，始终领取一张新的 `READY` 卡片，严禁擅自接管同账号下的其他 `activeSessions`（除非用户明确给出 `--session <ID>`）**；遇到大型/多引理卡或复杂定义 `GENESIS` 时鼓励主动调用 `vl.sh split` 拆为单汇点子卡 DAG；一旦所领卡片达成任一终态（`finish` PASSED / `split` PASSED / `submit-terminal` PASSED / `giveup`），立即向用户汇报并硬停止，严禁自己认领拆出的子卡或第二张卡。同时，`vl.sh start` 会对 `sessionId` 做路径安全校验并在工作区自动创建专属临时目录 `sessions/<sessionId>/`（已加入工作区 `.gitignore`，会话结束后保留不自动删除），并在返回 JSON（`localSessionDir`/`localSessionRelDir`/`localSessionHint`）及 `stderr` 中明确提示 Agent 将该会话待上传草稿（`.lean`/`.tex`）、`review.md`、`split.json`、`terminal.json`、`stubs.json` 等全部临时内容统一放入 `sessions/<sessionId>/`（禁止写入 `/tmp` 或工作区外部路径，且严禁触碰并发会话的 `sessions/<OTHER_SID>/`）。`voirilean.py` 所有会话子命令均支持 `--session <ID>` 与 `VOIRILEAN_SESSION` 环境变量，路径中的 `sessionId`/`jobId` 统一 URL 编码，`session.json` 写入与 `download` 64 KiB 分块下载均采用临时文件 + `os.replace` 原子落盘；`docs --non-recursive`、`create-card` 读取 JSON 内 `projectId`、同步 `check --kind SOURCE` 失败非零退出，以及 `stream_job_log` 瞬断退避重试与自适应轮询间隔均已内置。
 - **限时等待约定**：`check --wait` 与 `log --job --follow` 默认 `--timeout 600`（`check` 硬上限 `1800s`，`log --follow` 硬上限 `3600s`）；`finish --wait`、`split --wait`、`submit-terminal --wait` 默认 `--timeout 1200`（硬上限 `3600s`）。超时（`<=0` 报错，超过硬上限自动截断并在 `stderr` 提示）到达时 **不取消服务端后台作业**，打印 `jobId` 与恢复命令并以退出码 **`124`** 退出。
 
 ---
@@ -1522,7 +1530,7 @@ Voirilean/test/
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
-| **UnitChecks** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ConfigLoader`、`BuildSeedCache`、`BuildArtifactLayout`、`ArtifactBatchCodec`、`BuildArtifactStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`ProjectCodeStatsService`、`TelemetryStore`、`JobLogStore`、`JobDispatcher`、`WorkerRegistry`、`WorkerSelfUpdate`、`WorkerWsClient`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`OVERVIEW.md`/`notes/*.tex`；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成、回环加载与 `configVersion < CURRENT_CONFIG_VERSION` 自动补齐/剔除/保留值回写；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、Lean `<= 4.16` 及 `4.17+` `.lake/build/lib/lean/` 与 `ir/` 过期产物清理、真实 `.olean` 记账与损坏/失配 `meta.json` 严格拒用、`diagPool ∪ verifiedPool` 跨池择优恢复、子集去重与骨干种子防劣化驱逐及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`BuildArtifactLayout` 跨平台 `portableCompatibilityKey`、便携白名单与防原生 `.c.o`/前缀碰撞校验、`ArtifactBatchCodec` `VLAB` 二进制分批编解码、`BuildArtifactStore` 受信任暂存/伪造摘要拦截/单调版本晋升/重启重载、晋升退役 Blob 的 15 分钟同项目宽限鉴权与跨项目隔离及 GC 保护/限额回收，以及真实 Lean 4.16 跨工作区增量回放与变化模块增量回传；`WorkerWsClient` 瞬态 HTTP 异常与 `502`/`503`/`504` 分类（匹配 `EOFException`/`Content-Length mismatch`、拒绝重试 `4xx`/`CancellationException`）；`LeanImportsGenerator` Mathlib 模板与 4 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别、`lake-manifest.json` 兜底复制、Lean `<= 4.16` 与 `4.17+` 预编译 Mathlib 缓存完整性校验（拦截半编译残缺目录）及 `cleanPartialMathlibArtifacts` 精准清理保留 `Cache*`/`proofwidgets/js`；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`ProjectCodeStatsService.countLeanLines` 对空行、`--` 行注释、嵌套 `/- ... -/` 块注释及字符串内 `--` 的精准总行数/净代码行统计；`TelemetryStore.downsampleHistory` 5 指标（CPU/内存/磁盘/入站/出站网络）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`JobDispatcher.pickLeastLoadedWorkerId` 按活跃槽利用率比例调度与 `freeSlots`/`lastAssignedAtMs` 打破平局；`WorkerRegistry.isOnline` 心跳超时判定与 `unregister(id, live)` 原子 CAS 防重入语义；`WorkerSelfUpdate` 强制脚本启动门禁（缺 `VOIRILEAN_WORKER_LAUNCHER=1` 真实子进程 `exit 1` 拒启）、真实 JAR `-verifyJar` 预检通过与损坏 JAR 拦截、60 秒防死循环熔断及真实 `start.sh` `exit 75` 替换重启闭环；`CgroupGuard.computeBudget` 按实时活跃槽数动态分摊线程同时保持静态单槽内存上限、`CgroupGuard.resolveEffectiveMode` 的 `AUTO`/显式模式矩阵、`CardStatus` 两规则依赖满足/作废语义，以及 `MAINTENANCE` 卡路径校验、禁拆与双向目标锁。 |
+| **UnitChecks** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ProjectDocsService`、`WorkspaceZipBuilder`、`ConfigLoader`、`BuildSeedCache`、`BuildArtifactLayout`、`ArtifactBatchCodec`、`BuildArtifactStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`ProjectCodeStatsService`、`TelemetryStore`、`JobLogStore`、`JobDispatcher`、`WorkerRegistry`、`WorkerSelfUpdate`、`WorkerWsClient`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`docs/shared/**`/`OVERVIEW.md`/`notes/*.tex`；`ProjectDocsService` 对 `docs/shared/` 作用域的路径规范化、越权写管理员 `docs/` 返回 `403` 与 `docs/shared` 根目录/`.keep` 防误删保护；`WorkspaceZipBuilder` 在模板目录缺失/为空时自动释放 JAR 内置默认模板（含 `skills/literature-aligned-planning/SKILL.md`、更新后的协议/技能与 `voirilean.py` 共享文档命令）、始终从磁盘模板目录打包并保留管理员自定义修改且强覆盖 `.voirilean/credentials.json`；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成、回环加载与 `configVersion < CURRENT_CONFIG_VERSION` 自动补齐/剔除/保留值回写；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、Lean `<= 4.16` 及 `4.17+` `.lake/build/lib/lean/` 与 `ir/` 过期产物清理、真实 `.olean` 记账与损坏/失配 `meta.json` 严格拒用、`diagPool ∪ verifiedPool` 跨池择优恢复、子集去重与骨干种子防劣化驱逐及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`BuildArtifactLayout` 跨平台 `portableCompatibilityKey`、便携白名单与防原生 `.c.o`/前缀碰撞校验、`ArtifactBatchCodec` `VLAB` 二进制分批编解码、`BuildArtifactStore` 受信任暂存/伪造摘要拦截/单调版本晋升/重启重载、晋升退役 Blob 的 15 分钟同项目宽限鉴权与跨项目隔离及 GC 保护/限额回收，以及真实 Lean 4.16 跨工作区增量回放与变化模块增量回传；`WorkerWsClient` 瞬态 HTTP 异常与 `502`/`503`/`504` 分类（匹配 `EOFException`/`Content-Length mismatch`、拒绝重试 `4xx`/`CancellationException`）；`LeanImportsGenerator` Mathlib 模板与 4 库 `[[lean_lib]]` 校验；`ToolchainManager` 外部依赖 / Mathlib 缓存识别、`lake-manifest.json` 兜底复制、Lean `<= 4.16` 与 `4.17+` 预编译 Mathlib 缓存完整性校验（拦截半编译残缺目录）及 `cleanPartialMathlibArtifacts` 精准清理保留 `Cache*`/`proofwidgets/js`；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`ProjectCodeStatsService.countLeanLines` 对空行、`--` 行注释、嵌套 `/- ... -/` 块注释及字符串内 `--` 的精准总行数/净代码行统计；`TelemetryStore.downsampleHistory` 5 指标（CPU/内存/磁盘/入站/出站网络）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`JobDispatcher.pickLeastLoadedWorkerId` 按活跃槽利用率比例调度与 `freeSlots`/`lastAssignedAtMs` 打破平局；`WorkerRegistry.isOnline` 心跳超时判定与 `unregister(id, live)` 原子 CAS 防重入语义；`WorkerSelfUpdate` 强制脚本启动门禁（缺 `VOIRILEAN_WORKER_LAUNCHER=1` 真实子进程 `exit 1` 拒启）、真实 JAR `-verifyJar` 预检通过与损坏 JAR 拦截、60 秒防死循环熔断及真实 `start.sh` `exit 75` 替换重启闭环；`CgroupGuard.computeBudget` 按实时活跃槽数动态分摊线程同时保持静态单槽内存上限、`CgroupGuard.resolveEffectiveMode` 的 `AUTO`/显式模式矩阵、`CardStatus` 两规则依赖满足/作废语义，以及 `MAINTENANCE` 卡路径校验、禁拆与双向目标锁。 |
 | **T1** | 双模式启动、单文件配置、11 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`（验证生成单文件 `central.yaml`）、`first_run_worker_config_generation`（验证生成单文件 `worker.yaml`）、`migrate_creates_11_tables_and_partial_index`（精确核对全部 11 张表：`users`, `projects`, `project_admins`, `cards`, `card_splits`, `card_feedbacks`, `worker_nodes`, `sessions`, `session_files`, `jobs`, `project_manifests` 与 `ux_sessions_active_card`）、`central_startup_and_empty_projects`。 |
 | **T2** | 用户注册、邀请码、JWT/UUID 失效、能力字段与 ZIP 工作区 | `auth_register_login_and_capabilities`（校验 `canCreateProject` 默认值、改密 JWT 失效、重置 UUID 拦截）、`workspace_zip_extracted_and_usable`（验证 `workspace.zip` 含 `skills/*/SKILL.md` 与 `templates/*.example.json`，并运行 `vl.sh doctor` 检验 `GET /work/me`）。 |
 | **T3** | 多项目固定布局创建、依赖校验、项目文件与 `docs/` 非 Lean 变更边界、自主建卡 | `multiproject_creation_and_fixed_layout`（创建 `demo`/`proj2` 并自动生成 `GENESIS` 与固定 4 库目录；校验非法自定义 `lakefileToml` 缺库或损坏 `lakeManifestJson` 返回 `400`；验证 `GET /api/admin/projects/demo/files` 全目录只读/可写边界仅 `docs/` 标记 `owned=true`、`docs/` multipart 上传 PDF 二进制且不推进 `projects.head_lean_revision_seq`、`docs/rename`、`DELETE /docs`、`vl.sh doc` 对二进制返回 `400` 及 `vl.sh download` 字节一致下载）、`agent_create_card_rbac_and_locked_targets`（开关用户权限、`POST /work/cards` 自主建卡、`403`/`400` 边界检查与管理员 `force_close`）。 |

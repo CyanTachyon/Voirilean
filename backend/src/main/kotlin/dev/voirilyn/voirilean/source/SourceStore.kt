@@ -229,6 +229,7 @@ class SourceStore(
         )
         putText("notes/.keep", "")
         putText("docs/.keep", "")
+        putText("docs/shared/.keep", "")
         putText("src/Specs/.keep", "")
         putText("src/Impl/.keep", "")
 

@@ -97,7 +97,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 1
+    const val CURRENT_CONFIG_VERSION: Int = 2
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

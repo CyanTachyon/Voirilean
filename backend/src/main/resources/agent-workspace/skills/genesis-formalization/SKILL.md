@@ -9,8 +9,8 @@ description: 领取 GENESIS 创世卡时使用：无弱化形式化公共定义 
 - **路径 A（直接提交）**：定义适中时直接写 `specFiles` + `targetCode` 并调用 `submit-terminal`。
 - **路径 B（拆 `SPEC` 前置卡）**：当公共定义庞大或需要良定义性证明时，先用 `vl.sh split` 拆出 `kind = "SPEC"` 前置子卡 DAG（模板 [`../../templates/genesis-split-spec.example.json`](../../templates/genesis-split-spec.example.json)），待他人完成后由后续新会话再领 `GENESIS` 提交 `TERMINAL`。
 
-## 1. 核对完整数学命题（严禁弱化）
-读 `OVERVIEW.md` 并用 `vl.sh docs` / `vl.sh download` 核对 `docs/` 原文，确认：未遗漏前提假设、未把存在量词/结构等式替换为平凡命题、核心数学结构放入 `src/Specs/*.lean` 锁定契约。
+## 1. 核对完整数学命题并严格对齐论文（严禁弱化或另起炉灶）
+先读 [`../literature-aligned-planning/SKILL.md`](../literature-aligned-planning/SKILL.md)：读 `OVERVIEW.md` 并用 `vl.sh docs` / `vl.sh download` 核对 `docs/` 与 `docs/shared/` 中的论文原文（若尚未收录相关论文，先上网检索并用 `vl.sh doc-upload` 上传至 `docs/shared/`），确保 `src/Specs/*.lean` 中的核心定义、归一化因子、参数范围与论文严格一致，未遗漏前提假设、未把存在量词/结构等式替换为平凡命题、也不要另造与论文路线脱节的替代定义。
 
 ## 2. 路径 A：`submit-terminal`
 参考 [`../../templates/submit-terminal.example.json`](../../templates/submit-terminal.example.json)：

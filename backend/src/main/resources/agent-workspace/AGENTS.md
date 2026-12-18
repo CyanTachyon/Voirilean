@@ -4,8 +4,9 @@
 > 1. **本目录只是“遥控器”，不是源码仓库！** 这里**没有** `src/`、`lakefile.toml`、`lean-toolchain`、`lean`、`lake`、`elan` 或 `git`。
 > 2. **严禁在本机寻找、安装或运行 `lean` / `lake` / `elan` / `git`**，也不要在本地创建 `src/Impl/*.lean` 充当正式代码——所有文件读写、编译诊断、类型预检、公理审计都通过 `bash scripts/vl.sh`（Windows 用 `.\scripts\vl.ps1`）在**中央服务器和远程计算节点**执行！
 > 3. **第一步必须先执行**：`bash scripts/vl.sh doctor` 检查连通性、当前账号角色（`permission` / `canCreateProject` / `adminProjectIds`）与项目列表。
-> 4. **如果 `docs/` 里包含 `.pdf`、图片等二进制参考文献**：不要用文本接口直接读它，先用 `bash scripts/vl.sh download --project <slug> <path>` 下载到 `downloads/` 再本地阅读参考；写代码一律仍走 `vl.sh write` / `vl.sh replace` 到远程会话工作区！
-> 5. **所有会话临时文件必须放在 `sessions/<SID>/`**：执行 `vl.sh start` 成功后会自动在工作区创建 `sessions/<SESSION_ID>/` 目录（同时输出在返回的 `localSessionDir` / `localSessionRelDir` 与提示信息中）。凡是需要先写本地再上传的文件（待上传的 `.lean`/`.tex` 草稿、`split.json`、`terminal.json`、`stubs.json`、`review.md` 等）以及本会话产生的其他本地临时内容，**一律写入本会话的 `sessions/<SESSION_ID>/` 目录，严禁写入 `/tmp` 或工作区外部路径**，也不要改动其他并发会话的 `sessions/<OTHER_SID>/` 目录（会话结束后目录会保留供事后查阅）。
+> 4. **如果 `docs/` 里包含 `.pdf`、图片等二进制参考文献**：不要用文本接口直接读它，先用 `bash scripts/vl.sh download --project <slug> <path>` 下载到 `downloads/` 再本地阅读参考；如需上传搜集到的论文或共享资料，使用 `vl.sh doc-upload` / `vl.sh doc-write` 写入 Agent 可编辑的 **`docs/shared/`** 目录；写 Lean 代码一律仍走 `vl.sh write` / `vl.sh replace` 到远程会话工作区！
+> 5. **所有会话临时文件必须放在 `sessions/<SID>/`**：执行 `vl.sh start` 成功后会自动在工作区创建 `sessions/<SESSION_ID>/` 目录（同时输出在返回的 `localSessionDir` / `localSessionRelDir` 与提示信息中）。凡是需要先写本地再上传的文件（待上传的 `.lean`/`.tex` 草稿、`split.json`、`terminal.json`、`stubs.json`、`review.md`、待上传至 `docs/shared/` 的论文 PDF 等）以及本会话产生的其他本地临时内容，**一律写入本会话的 `sessions/<SESSION_ID>/` 目录，严禁写入 `/tmp` 或工作区外部路径**，也不要改动其他并发会话的 `sessions/<OTHER_SID>/` 目录（会话结束后目录会保留供事后查阅）。
+> 6. **严格论文对齐铁律（拆卡/定义/证明前必读 [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md)）**：规划证明路线、设计 `Specs/` 定义尤其是**拆卡（`split`）**时，**必须尽可能与论文严格对齐，不要自行规划证明方式**——若 `docs/`（含 `docs/shared/`）已有相关论文，严格按论文定义与引理结构拆解（严禁拆出比论文更强或缺失前提的引理）；若 `docs/` 尚无相关论文，先上网搜索权威论文并经 `vl.sh doc-upload` 上传到 `docs/shared/` 后再按论文走；只有确实找不到任何现有参考时，才允许自行设计证明路线！
 
 ---
 
@@ -35,6 +36,7 @@
 | 场景 | 先读哪个文件 | 配套 JSON 模板 |
 | --- | --- | --- |
 | 初次上手 / 单卡决策树 / 排队超时 `124` / 下载 PDF | [`skills/voirilean-workflow/SKILL.md`](./skills/voirilean-workflow/SKILL.md) | — |
+| **定义、拆卡或证明前对齐论文 & 检索上传文献至 `docs/shared/`（必读）** | [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md) | — |
 | 领取并完成创世卡 **`GENESIS`**（设定终极命题或拆 `SPEC`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`templates/submit-terminal.example.json`](./templates/submit-terminal.example.json) |
 | 卡片较大需要拆解前置子卡（**主动单汇点 DAG `split`**） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`templates/split.example.json`](./templates/split.example.json) |
 | 编写 Lean 证明、LaTeX 笔记并完成验收 | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
@@ -46,7 +48,7 @@
 
 每个项目的中央主线均按固定结构组织：
 - `OVERVIEW.md`（只读）：项目总纲与全局数学计划；
-- `docs/`（只读）：论文与参考文献（支持文本 `vl.sh doc` 与二进制下载 `vl.sh download`）；
+- `docs/`（管理员维护，只读）与 `docs/shared/`（**Agent 可读写共享资料区**）：`docs/` 存放管理员提供的权威论文与参考文献（支持文本 `vl.sh doc` 与二进制下载 `vl.sh download`）；**`docs/shared/` 允许所有认证 Agent 通过 `vl.sh doc-upload` / `doc-write` / `doc-rename` / `doc-delete` 存放和共享搜集来的论文 PDF、文献索引与公共参考笔记**（即时提交到主线对全项目可见，不推进 Lean 版本也不触发重编译；单文件上限 `32 MiB`；会话工作区 `vl.sh write` 仍不可写 `docs/**`）；
 - `src/Specs/`（契约锁定）：公共数学结构体与公设定义（`submit-terminal` / `split` 的 `specFiles` 写入，或由 `GENESIS`/`SPEC` 拆出的 `SPEC` 定义卡在独占且精确到 `.lean` 文件的 `src/Specs/*.lean` 内实现并经正式验收后锁定，`src/Specs/` 不支持目录通配）；
 - `src/Targets/<Code>.lean`（**只读锁定**）：每张卡的正式验收目标签名，普通证明会话禁止修改（写即 `403`，验收核对 SHA-256）；**唯一例外**是管理员显式创建的 `MAINTENANCE`（维护/修复卡），仅允许修改其 `ownedPaths` 中明确授权的既有 `src/Targets/<OtherCode>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`（若修复尚未完成卡片的 target 且其 `Impl` 尚未入主线，可在 `check`/`finish` 传 `--stubs-file <stubs.json>` 做临时 Lean 类型预检，桩绝不入主线，target 本身仍严禁 `sorry`/`axiom`）。
 - `src/Impl/<语义化路径>`（可写所有区）：人类可读的数学实现模块；`ownedPaths` 支持**单个 `.lean` 文件、多个 `.lean` 文件，或 `src/Impl/<目录>` 目录前缀**（目录前缀下可自由新建多个 `.lean` 子模块；并发无依赖兄弟卡路径/目录不可重叠）；
@@ -67,11 +69,15 @@
 # 0. 自检环境、账号权限与项目列表（每次开始必跑；不要擅自接手同账号下其他 activeSessions）
 bash scripts/vl.sh doctor
 
-# 1. 浏览项目与文档（无需领卡）
+# 1. 浏览项目文档 & 读写 Agent 共享资料目录 docs/shared/（无需领卡）
 bash scripts/vl.sh projects
 bash scripts/vl.sh docs --project <slug> .
 bash scripts/vl.sh doc --project <slug> OVERVIEW.md --start 1 --end 200
 bash scripts/vl.sh download --project <slug> docs/paper.pdf
+bash scripts/vl.sh doc-upload --project <slug> sessions/<SID>/paper.pdf --dir docs/shared/papers
+bash scripts/vl.sh doc-write --project <slug> docs/shared/notes/refs.md --from sessions/<SID>/refs.md
+bash scripts/vl.sh doc-rename --project <slug> docs/shared/old.md docs/shared/notes/new.md
+bash scripts/vl.sh doc-delete --project <slug> docs/shared/notes/old.md
 
 # 2. 查看 READY 卡片并领取一张新卡（记住返回的 sessionId，自动创建本地临时目录 sessions/<SID>/，后续命令均带 --session <SID>）
 bash scripts/vl.sh cards --project <slug> --ready

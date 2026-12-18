@@ -33,6 +33,7 @@ import dev.voirilyn.voirilean.worker.WorkerEngine
 import dev.voirilyn.voirilean.worker.WorkerSelfUpdate
 import dev.voirilyn.voirilean.worker.WorkerWsClient
 import dev.voirilyn.voirilean.workspace.WorkerBundleService
+import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.netty.*
@@ -304,8 +305,10 @@ fun Application.init() {
     val centralLocalExecutor by inject<CentralLocalExecutor>()
     val storageJanitor by inject<StorageJanitor>()
     val workerBundleService by inject<WorkerBundleService>()
+    val workspaceZipBuilder by inject<WorkspaceZipBuilder>()
 
     sourceStore.ensureBaseDirs()
+    workspaceZipBuilder.ensureDefaultTemplateInitialized()
     runBlocking { jobDispatcher.recoverOrphanedJobsOnStartup() }
     sessionLifecycle.start(this)
     jobDispatcher.start(this)

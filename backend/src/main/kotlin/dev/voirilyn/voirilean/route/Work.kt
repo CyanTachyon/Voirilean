@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
@@ -38,16 +39,16 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val cardSplitService = getKoin().get<CardSplitService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
 
-    install(createRouteScopedPlugin("CheckAgentProtocol") {
+    install(createRouteScopedPlugin("CheckWorkspaceVersion") {
         onCall { call ->
-            val rawHeader = call.request.header("X-Voirilean-Protocol")?.trim()
-            val proto = if (rawHeader.isNullOrEmpty()) {
+            val rawHeader = call.request.header("X-Voirilean-Workspace-Version")?.trim()
+            val wsVersion = if (rawHeader.isNullOrEmpty()) {
                 1
             } else {
                 rawHeader.toIntOrNull()
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Protocol 请求头"))
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Workspace-Version 请求头"))
             }
-            if (proto < systemConfig.minAgentProtocol) {
+            if (wsVersion != systemConfig.workspaceVersion) {
                 finishCall(HttpStatus.VersionTooOld)
             }
         }
@@ -115,6 +116,76 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             val fileName = norm.substringAfterLast('/')
             call.response.header(HttpHeaders.ContentDisposition, """attachment; filename="${fileName.replace("\"", "_")}"""")
             call.respondBytes(bytes, ContentType.Application.OctetStream)
+        }
+
+        rateLimit(RateLimit.WorkWrite.rateLimitName) {
+            post("/project/{projectId}/shared-docs") {
+                call.agentUser
+                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+                if (project.status == ProjectStatus.ARCHIVED) {
+                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+                }
+                val req = call.receive<ProjectDocUploadRequest>()
+                val (docPath, rev) = projectDocsService.uploadTextDoc(
+                    projectId = project.id,
+                    rawPath = req.path,
+                    content = req.content,
+                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
+                )
+                finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
+            }
+
+            post("/project/{projectId}/shared-docs/upload") {
+                call.agentUser
+                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+                if (project.status == ProjectStatus.ARCHIVED) {
+                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+                }
+                val multipart = call.receiveMultipart(formFieldLimit = fileConfig.maxDocUploadBytes)
+                val (paths, rev) = projectDocsService.uploadMultipartDocs(
+                    projectId = project.id,
+                    defaultDir = call.request.queryParameters["dir"],
+                    multipart = multipart,
+                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
+                )
+                finishCall(
+                    HttpStatus.Created,
+                    DocsBatchUploadResponse(count = paths.size, paths = paths, revisionSeq = rev.seq)
+                )
+            }
+
+            post("/project/{projectId}/shared-docs/rename") {
+                call.agentUser
+                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+                if (project.status == ProjectStatus.ARCHIVED) {
+                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+                }
+                val req = call.receive<ProjectDocRenameRequest>()
+                val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(
+                    projectId = project.id,
+                    fromPath = req.fromPath,
+                    toPath = req.toPath,
+                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
+                )
+                finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
+            }
+
+            delete("/project/{projectId}/shared-docs") {
+                call.agentUser
+                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+                if (project.status == ProjectStatus.ARCHIVED) {
+                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+                }
+                val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
+                val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
+                val (deletedCount, rev) = projectDocsService.deleteDocs(
+                    projectId = project.id,
+                    rawPath = rawPath,
+                    recursive = recursive,
+                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
+                )
+                finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
+            }
         }
 
         post("/cards") {

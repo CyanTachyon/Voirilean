@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import mimetypes
 import os
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
@@ -36,11 +38,11 @@ def load_credentials():
     data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
     server_url = str(data.get("serverUrl", "")).rstrip("/")
     user_uuid = str(data.get("userUuid", "")).strip()
-    raw_protocol = data.get("protocolVersion")
-    if not server_url or not user_uuid or raw_protocol is None:
-        raise RuntimeError("Invalid credentials.json: missing serverUrl, userUuid, or protocolVersion")
-    protocol = int(raw_protocol)
-    _CACHED_CREDENTIALS = (server_url, user_uuid, protocol)
+    raw_ws_version = data.get("workspaceVersion")
+    if not server_url or not user_uuid or raw_ws_version is None:
+        raise RuntimeError("Invalid credentials.json: missing serverUrl, userUuid, or workspaceVersion")
+    workspace_version = int(raw_ws_version)
+    _CACHED_CREDENTIALS = (server_url, user_uuid, workspace_version)
     return _CACHED_CREDENTIALS
 
 
@@ -138,18 +140,55 @@ def print_http_error(exc):
         print(f"HTTP {exc.code}: {err_body}", file=sys.stderr)
 
 
-def open_request(method, path, *, query=None, body=None, accept="application/json", timeout=60):
-    server_url, user_uuid, protocol = load_credentials()
+def encode_multipart_form_data(fields, files):
+    """Build RFC 7578 multipart/form-data payload using only Python standard library."""
+    while True:
+        boundary = f"----VoirileanFormBoundary{uuid.uuid4().hex}"
+        boundary_bytes = boundary.encode("ascii")
+        if all(boundary_bytes not in content for _, _, content, _ in files):
+            break
+
+    chunks = []
+    for name, value in fields:
+        if value is None:
+            continue
+        safe_name = str(name).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(f'Content-Disposition: form-data; name="{safe_name}"\r\n\r\n'.encode("utf-8"))
+        chunks.append(str(value).encode("utf-8"))
+        chunks.append(b"\r\n")
+
+    for field_name, filename, content, content_type in files:
+        safe_field = str(field_name).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+        safe_filename = str(filename).replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "")
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{safe_field}"; filename="{safe_filename}"\r\n'.encode("utf-8")
+        )
+        chunks.append(f"Content-Type: {content_type}\r\n\r\n".encode("ascii"))
+        chunks.append(content)
+        chunks.append(b"\r\n")
+
+    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+def open_request(method, path, *, query=None, body=None, raw_body=None, content_type=None, accept="application/json", timeout=60):
+    server_url, user_uuid, workspace_version = load_credentials()
     url = server_url + path
     if query:
         filtered = compact(query)
         if filtered:
             url += "?" + urllib.parse.urlencode(filtered)
-    headers = {"X-User-UUID": user_uuid, "X-Voirilean-Protocol": str(protocol)}
+    headers = {"X-User-UUID": user_uuid, "X-Voirilean-Workspace-Version": str(workspace_version)}
     if accept:
         headers["Accept"] = accept
     raw = None
-    if body is not None:
+    if raw_body is not None:
+        if content_type:
+            headers["Content-Type"] = content_type
+        raw = raw_body
+    elif body is not None:
         headers["Content-Type"] = "application/json; charset=utf-8"
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=raw, headers=headers, method=method)
@@ -160,8 +199,8 @@ def open_request(method, path, *, query=None, body=None, accept="application/jso
         raise SystemExit(1)
 
 
-def api_request(method, path, *, query=None, body=None, timeout=60):
-    with open_request(method, path, query=query, body=body, timeout=timeout) as resp:
+def api_request(method, path, *, query=None, body=None, raw_body=None, content_type=None, timeout=60):
+    with open_request(method, path, query=query, body=body, raw_body=raw_body, content_type=content_type, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -250,7 +289,7 @@ def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200
 
 
 def cmd_doctor(_args):
-    server_url, user_uuid, protocol = load_credentials()
+    server_url, user_uuid, workspace_version = load_credentials()
     me = api_request("GET", "/work/me")
     local_sess = load_session_data()
     print(json.dumps({
@@ -258,7 +297,7 @@ def cmd_doctor(_args):
         "workspaceRoot": str(WORKSPACE_ROOT),
         "sessionsDir": str(SESSIONS_DIR),
         "serverUrl": server_url,
-        "protocolVersion": protocol,
+        "workspaceVersion": workspace_version,
         "userUuidPrefix": user_uuid[:8] + "...",
         "localSession": {
             "sessionId": local_sess.get("sessionId"),
@@ -308,6 +347,65 @@ def cmd_download(args):
         total_bytes = atomic_write(out_path, write_stream, mode="wb", prefix=".dl.")
     print(json.dumps({"ok": True, "projectId": pid, "remotePath": remote_path,
                       "localPath": str(out_path), "bytes": total_bytes}, ensure_ascii=False, indent=2))
+
+
+def cmd_doc_write(args):
+    pid = resolve_project_id(args.project, required=True)
+    content = read_text_arg(
+        args.from_file,
+        args.content,
+        use_stdin=args.stdin,
+        err_msg="Provide --from <file>, --stdin, or --content <text>",
+    )
+    print_json(api_request(
+        "POST",
+        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs",
+        body={"path": args.path, "content": content},
+    ))
+
+
+def cmd_doc_upload(args):
+    pid = resolve_project_id(args.project, required=True)
+    local_files = [Path(f) for f in args.files]
+    if args.path and len(local_files) > 1:
+        raise RuntimeError("--path can only be used when uploading a single file; use --dir for multiple files")
+    file_parts = []
+    for lp in local_files:
+        if not lp.is_file():
+            raise RuntimeError(f"File not found: {lp}")
+        ctype = mimetypes.guess_type(lp.name)[0] or "application/octet-stream"
+        file_parts.append(("file", lp.name, lp.read_bytes(), ctype))
+    fields = []
+    if args.dir:
+        fields.append(("dir", args.dir))
+    if args.path:
+        fields.append(("path", args.path))
+    content_type, payload = encode_multipart_form_data(fields, file_parts)
+    print_json(api_request(
+        "POST",
+        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs/upload",
+        raw_body=payload,
+        content_type=content_type,
+        timeout=180,
+    ))
+
+
+def cmd_doc_rename(args):
+    pid = resolve_project_id(args.project, required=True)
+    print_json(api_request(
+        "POST",
+        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs/rename",
+        body={"fromPath": args.from_path, "toPath": args.to_path},
+    ))
+
+
+def cmd_doc_delete(args):
+    pid = resolve_project_id(args.project, required=True)
+    print_json(api_request(
+        "DELETE",
+        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs",
+        query={"path": args.path, "recursive": "true" if args.recursive else "false"},
+    ))
 
 
 def cmd_cards(args):
@@ -522,6 +620,29 @@ def build_parser():
     p.add_argument("path")
     p.add_argument("--out", required=False)
     p.set_defaults(func=cmd_download)
+
+    p = sub.add_parser("doc-write", parents=[project_p], help="Write/update UTF-8 text doc inside Agent-writable docs/shared/")
+    p.add_argument("path", help="Destination path under docs/shared/ (relative paths default under docs/shared/)")
+    p.add_argument("--from", dest="from_file", help="Read UTF-8 text content from local file")
+    p.add_argument("--stdin", action="store_true", help="Read UTF-8 text content from stdin")
+    p.add_argument("--content", help="Inline UTF-8 text content")
+    p.set_defaults(func=cmd_doc_write)
+
+    p = sub.add_parser("doc-upload", parents=[project_p], help="Upload binary/text file(s) (e.g. paper PDFs) into docs/shared/")
+    p.add_argument("files", nargs="+", help="Local file path(s) to upload (max 32 MiB per file)")
+    p.add_argument("--dir", help="Target directory under docs/shared/ (default: docs/shared)")
+    p.add_argument("--path", help="Explicit destination path under docs/shared/ (single file upload only)")
+    p.set_defaults(func=cmd_doc_upload)
+
+    p = sub.add_parser("doc-rename", parents=[project_p], help="Rename/move file or directory inside docs/shared/")
+    p.add_argument("from_path")
+    p.add_argument("to_path")
+    p.set_defaults(func=cmd_doc_rename)
+
+    p = sub.add_parser("doc-delete", parents=[project_p], help="Delete file or directory inside docs/shared/")
+    p.add_argument("path")
+    p.add_argument("--recursive", action="store_true", help="Recursively delete a subdirectory inside docs/shared/")
+    p.set_defaults(func=cmd_doc_delete)
 
     p = sub.add_parser("cards", parents=[project_p], help="List cards in a project")
     p.add_argument("--status")

@@ -90,7 +90,7 @@ object LeanImportsGenerator {
         |## Project Layout
         |
         |- `OVERVIEW.md`: High-level project overview and roadmap.
-        |- `docs/`: Reference papers and mathematical notes.
+        |- `docs/`: Reference papers and mathematical notes (`docs/shared/` is writable by agents for sharing papers and reference notes).
         |- `src/Specs/`: Shared formal definitions and interface specifications (immutable once published).
         |- `src/Targets/<CardCode>.lean`: Locked verification targets bound to each card.
         |- `src/Impl/`: Implementation and proof modules owned by cards.

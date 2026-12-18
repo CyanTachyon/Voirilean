@@ -34,10 +34,10 @@ data class WorkerBundleConfig(
 data class SystemConfig(
     @YamlComment("前端构建静态资源目录（留空则不托管前端静态文件，仅提供 API）")
     val frontendDir: String = "../frontend/dist",
-    @YamlComment("Agent 工作区模板目录（为空则从 classpath:/agent-workspace 读取）")
-    val workspaceTemplateDir: String? = null,
-    @YamlComment("最低允许的 Agent 协议版本")
-    val minAgentProtocol: Int = 1,
+    @YamlComment("Agent 工作区模板目录（相对 workDir 或绝对路径，默认 data/workspaceTemplate；目录不存在或为空时自动将 JAR 内置默认模板写入该目录，打包始终从此目录读取）")
+    val workspaceTemplateDir: String = "data/workspaceTemplate",
+    @YamlComment("当前 Agent 工作区版本号（默认 1；下载新工作区时原样写入 credentials.json，与该值不一致的工作区请求 /work/** 无论高于或低于均返回 426 提示重新下载；修改工作区模板后调整该值即可强制全体刷新）")
+    val workspaceVersion: Int = 1,
     @YamlComment("对外公开基础 URL（写入下载工作区 credentials.json，并自动转换为算力节点 worker.yaml 的 ws/wss 地址，末尾不带 /）")
     val publicBaseUrl: String = "http://127.0.0.1:8080",
     @YamlComment("算力节点一键打包与 OpenJDK 17 JRE 预缓存配置")

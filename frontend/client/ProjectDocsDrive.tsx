@@ -34,6 +34,10 @@ function isDocsPath(path: string): boolean {
   return path === "docs" || path.startsWith("docs/");
 }
 
+function isSharedDocsPath(path: string): boolean {
+  return path === "docs/shared" || path.startsWith("docs/shared/");
+}
+
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
@@ -137,6 +141,7 @@ export function ProjectDocsDrive({
 
   const dirPrefix = cwd ? `${cwd}/` : "";
   const inDocs = isDocsPath(cwd);
+  const inSharedDocs = isSharedDocsPath(cwd);
   const canEditDocs = !readOnly && inDocs;
 
   const visibleItems = useMemo(() => {
@@ -175,6 +180,7 @@ export function ProjectDocsDrive({
     const candidates = [
       { path: "", label: "项目根目录" },
       { path: "docs", label: readOnly ? "docs/" : "docs/ (可编辑)" },
+      { path: "docs/shared", label: "docs/shared/ (Agent 共享)" },
       { path: "src/Specs", label: "src/Specs/" },
       { path: "src/Targets", label: "src/Targets/" },
       { path: "src/Impl", label: "src/Impl/" },
@@ -183,6 +189,7 @@ export function ProjectDocsDrive({
     return candidates.filter(c =>
       c.path === "" ||
       c.path === "docs" ||
+      c.path === "docs/shared" ||
       entries.some(e => e.path === c.path || e.path.startsWith(`${c.path}/`))
     );
   }, [entries, readOnly]);
@@ -540,12 +547,20 @@ export function ProjectDocsDrive({
             {readOnly ? (
               <>
                 <Lock size={14} />
-                <span>当前为只读浏览模式（可自由预览与下载 docs / Specs / Targets / Impl / notes；仅全局管理员或本项目管理员可编辑 docs/）</span>
+                <span>
+                  {inSharedDocs
+                    ? "当前位于 docs/shared/（Agent 共享资料区：Agent 可经 CLI vl.sh doc-upload / doc-write 读写上传论文与笔记；网页端仅全局管理员或本项目管理员可直接编辑）"
+                    : "当前为只读浏览模式（可自由预览与下载 docs / Specs / Targets / Impl / notes；网页端仅全局管理员或本项目管理员可编辑 docs/，Agent 可通过 CLI 编辑 docs/shared/）"}
+                </span>
               </>
             ) : canEditDocs ? (
               <>
                 <UploadCloud size={15} />
-                <span>拖拽任意文件（<code>.md</code> / <code>.tex</code> / <code>.pdf</code> / 图片，上限 32 MiB）到此上传至 {dirPrefix || "docs/"}</span>
+                <span>
+                  {inSharedDocs
+                    ? `Agent 共享资料区（Agent 可经 CLI vl.sh doc-upload / doc-write 读写；管理员亦可在此拖拽上传任意文件至 ${dirPrefix}，上限 32 MiB）`
+                    : `拖拽任意文件（.md / .tex / .pdf / 图片，上限 32 MiB）到此上传至 ${dirPrefix || "docs/"}`}
+                </span>
               </>
             ) : (
               <>
@@ -567,7 +582,13 @@ export function ProjectDocsDrive({
             )}
 
             {visibleItems.dirs.map(dir => {
-              const canEditDir = !readOnly && dir.path.startsWith("docs/");
+              const isSharedRoot = dir.path === "docs/shared";
+              const canEditDir = !readOnly && dir.path.startsWith("docs/") && !isSharedRoot;
+              const dirLabel = isSharedRoot
+                ? (!readOnly ? "Agent 共享 · 可编辑" : "Agent 共享目录")
+                : !readOnly && isDocsPath(dir.path)
+                  ? "可编辑目录"
+                  : "只读目录";
               return (
                 <div
                   key={dir.path}
@@ -576,9 +597,7 @@ export function ProjectDocsDrive({
                 >
                   {renderEntryIcon(dir)}
                   <span className="vl-drive-name">{dir.name}/</span>
-                  <span className="vl-drive-size">
-                    {!readOnly && isDocsPath(dir.path) ? "可编辑目录" : "只读目录"}
-                  </span>
+                  <span className="vl-drive-size">{dirLabel}</span>
                   {canEditDir && (
                     <span className="vl-drive-row-btns" onClick={e => e.stopPropagation()}>
                       <button type="button" className="icon-button" title="重命名/移动" onClick={() => void renameEntry(dir)}>
@@ -651,7 +670,11 @@ export function ProjectDocsDrive({
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <code>{selectedPath}</code>
                   {isSelectedEditable ? (
-                    <span className="vl-badge">可编辑 (docs/)</span>
+                    <span className="vl-badge">
+                      {isSharedDocsPath(selectedPath) ? "Agent 共享 (可编辑)" : "可编辑 (docs/)"}
+                    </span>
+                  ) : isSharedDocsPath(selectedPath) ? (
+                    <span className="vl-readonly-badge"><Lock size={11} /> Agent 共享 (只读浏览)</span>
                   ) : (
                     <span className="vl-readonly-badge"><Lock size={11} /> 只读</span>
                   )}

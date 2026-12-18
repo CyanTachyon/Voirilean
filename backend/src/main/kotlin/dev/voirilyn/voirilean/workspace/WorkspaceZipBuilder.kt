@@ -2,18 +2,22 @@ package dev.voirilyn.voirilean.workspace
 
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.AuthUser
+import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.workDir
 import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @Serializable
 private data class WorkspaceCredentials(
-    val protocolVersion: Int,
+    val workspaceVersion: Int,
     val serverUrl: String,
     val userUuid: String,
     val username: String,
@@ -21,7 +25,9 @@ private data class WorkspaceCredentials(
 )
 
 class WorkspaceZipBuilder {
+    private val logger = VoirileanLogger.getLogger<WorkspaceZipBuilder>()
     private val json = Json { prettyPrint = true; encodeDefaults = true }
+    private val templateInitLock = Any()
 
     private val embeddedFiles = listOf(
         "AGENTS.md" to "AGENTS.md",
@@ -33,6 +39,7 @@ class WorkspaceZipBuilder {
         "scripts/vl.sh" to "scripts/vl.sh",
         "scripts/vl.ps1" to "scripts/vl.ps1",
         "skills/voirilean-workflow/SKILL.md" to "skills/voirilean-workflow/SKILL.md",
+        "skills/literature-aligned-planning/SKILL.md" to "skills/literature-aligned-planning/SKILL.md",
         "skills/genesis-formalization/SKILL.md" to "skills/genesis-formalization/SKILL.md",
         "skills/card-splitting-dag/SKILL.md" to "skills/card-splitting-dag/SKILL.md",
         "skills/lean-proof-and-notes/SKILL.md" to "skills/lean-proof-and-notes/SKILL.md",
@@ -42,33 +49,98 @@ class WorkspaceZipBuilder {
         "templates/create-card.example.json" to "templates/create-card.example.json",
     )
 
+    fun resolveTemplateDir(rawDir: String, baseWorkDir: File = workDir): File {
+        val trimmed = rawDir.trim()
+        require(trimmed.isNotEmpty()) { "system.workspaceTemplateDir must not be blank" }
+        val f = File(trimmed)
+        return (if (f.isAbsolute) f else File(baseWorkDir, trimmed)).canonicalFile
+    }
+
+    /**
+     * Ensures [templateDir] exists and is non-empty by populating it with the embedded JAR defaults
+     * when missing or empty. Never overwrites an already populated directory.
+     */
+    fun ensureTemplateDirPopulated(templateDir: File): Boolean = synchronized(templateInitLock) {
+        if (templateDir.exists()) {
+            check(templateDir.isDirectory) {
+                "workspaceTemplateDir exists but is not a directory: ${templateDir.absolutePath}"
+            }
+            val existing = templateDir.listFiles()
+                ?: error("Failed to list workspaceTemplateDir: ${templateDir.absolutePath}")
+            if (existing.isNotEmpty()) return@synchronized false
+        } else {
+            templateDir.mkdirs()
+        }
+
+        for ((srcRel, outRel) in embeddedFiles) {
+            val bytes = javaClass.getResourceAsStream("/agent-workspace/$srcRel")?.readAllBytes()
+                ?: error("Missing embedded agent-workspace resource: $srcRel")
+            val outFile = File(templateDir, outRel)
+            outFile.parentFile?.mkdirs()
+            val tmpFile = File(outFile.parentFile, ".tmp-${outFile.name}-${System.nanoTime()}")
+            try {
+                tmpFile.writeBytes(bytes)
+                Files.move(tmpFile.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (t: Throwable) {
+                runCatching { tmpFile.delete() }
+                throw t
+            }
+            if (outRel == "scripts/vl.sh" || outRel == "scripts/voirilean.py") {
+                runCatching { outFile.setExecutable(true, false) }
+            }
+        }
+        logger.info("Initialized default agent workspace template at ${templateDir.absolutePath} (${embeddedFiles.size} files)")
+        true
+    }
+
+    fun ensureDefaultTemplateInitialized(): File {
+        val dir = resolveTemplateDir(systemConfig.workspaceTemplateDir, workDir)
+        ensureTemplateDirPopulated(dir)
+        return dir
+    }
+
     fun buildZip(user: AuthUser): ByteArray {
+        val templateDir = resolveTemplateDir(systemConfig.workspaceTemplateDir, workDir)
+        return buildZipForCredentials(
+            username = user.username,
+            workUuid = user.workUuid,
+            publicBaseUrl = systemConfig.publicBaseUrl,
+            templateDir = templateDir,
+            workspaceVersion = systemConfig.workspaceVersion,
+        )
+    }
+
+    @JvmOverloads
+    fun buildZipForCredentials(
+        username: String,
+        workUuid: String,
+        publicBaseUrl: String,
+        templateDir: File,
+        workspaceVersion: Int = 1,
+    ): ByteArray {
+        ensureTemplateDirPopulated(templateDir)
+
         val baos = ByteArrayOutputStream()
         val creds = WorkspaceCredentials(
-            protocolVersion = 1,
-            serverUrl = systemConfig.publicBaseUrl.trimEnd('/'),
-            userUuid = user.workUuid,
-            username = user.username,
+            workspaceVersion = workspaceVersion,
+            serverUrl = publicBaseUrl.trimEnd('/'),
+            userUuid = workUuid,
+            username = username,
             generatedAt = Clock.System.now().toString(),
         )
         val credsBytes = (json.encodeToString(creds) + "\n").toByteArray(Charsets.UTF_8)
 
+        val base = templateDir.toPath()
+        val files = templateDir.walkTopDown()
+            .filter { it.isFile && !it.name.startsWith(".tmp-") }
+            .map { file -> base.relativize(file.toPath()).toString().replace('\\', '/') to file }
+            .filter { (rel, _) -> rel != ".voirilean/credentials.json" }
+            .sortedBy { (rel, _) -> rel }
+            .toList()
+
         ZipOutputStream(baos).use { zos ->
-            val overrideDir = systemConfig.workspaceTemplateDir?.let { File(it) }?.takeIf { it.isDirectory }
-            if (overrideDir != null) {
-                val base = overrideDir.toPath()
-                overrideDir.walkTopDown().filter { it.isFile }.forEach { file ->
-                    val rel = base.relativize(file.toPath()).toString().replace('\\', '/')
-                    if (rel == ".voirilean/credentials.json") return@forEach
-                    val outRel = if (rel == "gitignore.template") ".gitignore" else rel
-                    writeEntry(zos, outRel, file.readBytes())
-                }
-            } else {
-                for ((srcRel, zipRel) in embeddedFiles) {
-                    val bytes = javaClass.getResourceAsStream("/agent-workspace/$srcRel")?.readAllBytes()
-                        ?: error("Missing embedded agent-workspace resource: $srcRel")
-                    writeEntry(zos, zipRel, bytes)
-                }
+            for ((rel, file) in files) {
+                writeEntry(zos, rel, file.readBytes())
             }
             writeEntry(zos, ".voirilean/credentials.json", credsBytes)
         }

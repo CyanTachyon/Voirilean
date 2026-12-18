@@ -23,28 +23,6 @@ class ProjectDocsService(
     private val cards: Cards,
     private val snapshotService: PanelSnapshotService,
 ) {
-    fun normalizeDocsPath(raw: String): String {
-        val cleaned = raw.trim().trimStart('/')
-        if (cleaned.isEmpty() || cleaned == "docs") {
-            finishCall(HttpStatus.BadRequest.subStatus("无效的 docs 文档路径: $raw"))
-        }
-        val norm = FileUtils.normalizeRelativePath(if (cleaned.startsWith("docs/")) cleaned else "docs/$cleaned")
-        if (!norm.startsWith("docs/") || norm == "docs/") {
-            finishCall(HttpStatus.BadRequest.subStatus("文档路径必须位于 docs/ 下: $norm"))
-        }
-        return norm
-    }
-
-    fun normalizeDocsDir(raw: String?): String {
-        val cleaned = (raw ?: "").trim().trim('/')
-        if (cleaned.isEmpty() || cleaned == "docs") return "docs"
-        val norm = FileUtils.normalizeRelativePath(if (cleaned.startsWith("docs/")) cleaned else "docs/$cleaned")
-        if (!norm.startsWith("docs/")) {
-            finishCall(HttpStatus.BadRequest.subStatus("目录路径必须位于 docs/ 下: $norm"))
-        }
-        return norm
-    }
-
     private fun ensureNoPathCollision(files: Map<String, FileEntry>, targetPath: String, ignorePrefix: String? = null) {
         if (targetPath in files && (ignorePrefix == null || !targetPath.startsWith(ignorePrefix))) {
             finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $targetPath"))
@@ -73,7 +51,7 @@ class ProjectDocsService(
             rawDir = relDir,
             recursive = recursive,
             maxDepth = if (recursive) Int.MAX_VALUE else 1,
-            isOwned = { false },
+            isOwned = { path -> path == AGENT_SHARED_DOCS_ROOT || path.startsWith("$AGENT_SHARED_DOCS_ROOT/") },
         ).entries
     }
 
@@ -199,15 +177,20 @@ class ProjectDocsService(
         projectId: ProjectId,
         rawPath: String,
         content: String,
+        requiredRoot: String = DOCS_ROOT,
     ): Pair<String, MainlineCommit> {
         val bytes = content.toByteArray(Charsets.UTF_8)
         if (bytes.size.toLong() > fileConfig.maxDocUploadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超出上限"))
         }
-        val docPath = normalizeDocsPath(rawPath)
+        val docPath = normalizeDocsPath(rawPath, requiredRoot)
+        ensureMutableDocsTarget(docPath, "覆写")
         val preEntry = sourceStore.putObjectBytes(bytes)
         val rev = SqlDatabase.tx {
             val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+            }
             val files = sourceStore.currentManifest(projectId)
             // Overwriting an existing file is allowed, but cannot collide with an existing directory or ancestor file.
             if (files.keys.any { it.startsWith("$docPath/") }) {
@@ -244,10 +227,14 @@ class ProjectDocsService(
         projectId: ProjectId,
         defaultDir: String?,
         multipart: MultiPartData,
+        requiredRoot: String = DOCS_ROOT,
     ): Pair<List<String>, MainlineCommit> {
-        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val project = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        if (requiredRoot == AGENT_SHARED_DOCS_ROOT && project.status == ProjectStatus.ARCHIVED) {
+            finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+        }
 
-        var targetDir = defaultDir ?: "docs"
+        var targetDir = defaultDir?.takeIf { it.isNotBlank() } ?: requiredRoot
         var pendingPath: String? = null
         val collected = mutableListOf<PendingUploadFile>()
         var totalUploadedBytes = 0L
@@ -258,7 +245,7 @@ class ProjectDocsService(
                 when (part) {
                     is PartData.FormItem -> {
                         when (part.name) {
-                            "dir" -> targetDir = part.value
+                            "dir" -> if (part.value.isNotBlank()) targetDir = part.value
                             "path" -> pendingPath = part.value
                         }
                     }
@@ -293,24 +280,28 @@ class ProjectDocsService(
         }
 
         // Resolve destination paths AFTER all FormItems have been read, so trailing `dir`/`path` fields work reliably.
-        val normDir = normalizeDocsDir(targetDir)
+        val normDir = normalizeDocsDir(targetDir, requiredRoot)
         val trailingPath = pendingPath?.takeIf { it.isNotBlank() }
         val uploaded = linkedMapOf<String, ByteArray>()
         collected.forEachIndexed { idx, item ->
             val effectiveExplicit = item.explicitPath ?: if (collected.size == 1) trailingPath else null
             val rawName = effectiveExplicit ?: item.originalFileName ?: "uploaded-${idx + 1}"
             val relName = rawName.replace('\\', '/').trimStart('/')
-            val destPath = if (effectiveExplicit != null && (relName.startsWith("docs/") || relName.contains('/'))) {
-                normalizeDocsPath(relName)
+            val destPath = if (effectiveExplicit != null && (relName.startsWith("$DOCS_ROOT/") || relName.contains('/'))) {
+                normalizeDocsPath(relName, requiredRoot)
             } else {
-                normalizeDocsPath("$normDir/$relName")
+                normalizeDocsPath("$normDir/$relName", requiredRoot)
             }
+            ensureMutableDocsTarget(destPath, "覆写")
             uploaded[destPath] = item.bytes
         }
 
         val preEntries = uploaded.mapValues { (_, bytes) -> sourceStore.putObjectBytes(bytes) }
         val rev = SqlDatabase.tx {
             val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+            }
             val files = sourceStore.currentManifest(projectId)
             val batchPaths = preEntries.keys
             for (destPath in batchPaths) {
@@ -343,15 +334,20 @@ class ProjectDocsService(
         projectId: ProjectId,
         fromPath: String,
         toPath: String,
+        requiredRoot: String = DOCS_ROOT,
     ): Triple<String, String, MainlineCommit> {
-        val fromNorm = normalizeDocsPath(fromPath).trimEnd('/')
-        val toNorm = normalizeDocsPath(toPath).trimEnd('/')
-        if (fromNorm == "docs/.keep") finishCall(HttpStatus.BadRequest.subStatus("不能重命名 docs/.keep 根占位文件"))
+        val fromNorm = normalizeDocsPath(fromPath, requiredRoot).trimEnd('/')
+        val toNorm = normalizeDocsPath(toPath, requiredRoot).trimEnd('/')
+        ensureMutableDocsTarget(fromNorm, "重命名")
+        ensureMutableDocsTarget(toNorm, "覆盖")
         if (fromNorm == toNorm) finishCall(HttpStatus.BadRequest.subStatus("源路径与目标路径相同"))
         if (toNorm.startsWith("$fromNorm/")) finishCall(HttpStatus.BadRequest.subStatus("不能移动到自身子目录"))
 
         val rev = SqlDatabase.tx {
             val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+            }
             val files = sourceStore.currentManifest(projectId)
             val copied = linkedMapOf<String, FileEntry>()
             val deleted = linkedSetOf<String>()
@@ -404,12 +400,16 @@ class ProjectDocsService(
         projectId: ProjectId,
         rawPath: String,
         recursive: Boolean,
+        requiredRoot: String = DOCS_ROOT,
     ): Pair<Int, MainlineCommit> {
-        val norm = normalizeDocsPath(rawPath).trimEnd('/')
-        if (norm == "docs/.keep") finishCall(HttpStatus.BadRequest.subStatus("不能删除 docs/.keep 根占位文件"))
+        val norm = normalizeDocsPath(rawPath, requiredRoot).trimEnd('/')
+        ensureMutableDocsTarget(norm, "删除")
 
         val (deletedCount, rev) = SqlDatabase.tx {
             val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+            }
             val files = sourceStore.currentManifest(projectId)
             val toDelete = linkedSetOf<String>()
             if (norm in files) {
@@ -436,6 +436,80 @@ class ProjectDocsService(
     }
 
     companion object {
+        const val DOCS_ROOT = "docs"
+        const val AGENT_SHARED_DOCS_ROOT = "docs/shared"
+        const val DOCS_KEEP_FILE = "docs/.keep"
+        const val AGENT_SHARED_DOCS_KEEP_FILE = "docs/shared/.keep"
+
+        @JvmStatic
+        @JvmOverloads
+        fun normalizeDocsPath(raw: String, requiredRoot: String = DOCS_ROOT): String {
+            val cleaned = raw.replace('\\', '/').trim().trimStart('/').trimEnd('/')
+            if (cleaned.isEmpty()) {
+                finishCall(HttpStatus.BadRequest.subStatus("无效的文档路径: $raw"))
+            }
+            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && cleaned == DOCS_ROOT) {
+                finishCall(HttpStatus.Forbidden.subStatus("仅允许编辑 $AGENT_SHARED_DOCS_ROOT/ 目录下的共享文档: $raw"))
+            }
+            if (cleaned == DOCS_ROOT || cleaned == requiredRoot) {
+                finishCall(HttpStatus.BadRequest.subStatus("无效的文档路径: $raw"))
+            }
+            val candidate = if (requiredRoot == DOCS_ROOT) {
+                if (cleaned.startsWith("$DOCS_ROOT/")) cleaned else "$DOCS_ROOT/$cleaned"
+            } else {
+                if (cleaned.startsWith("$DOCS_ROOT/")) {
+                    val norm = FileUtils.normalizeRelativePath(cleaned)
+                    if (!norm.startsWith("$AGENT_SHARED_DOCS_ROOT/") || norm == "$AGENT_SHARED_DOCS_ROOT/") {
+                        finishCall(HttpStatus.Forbidden.subStatus("仅允许编辑 $AGENT_SHARED_DOCS_ROOT/ 目录下的共享文档: $norm"))
+                    }
+                    return norm
+                }
+                "$AGENT_SHARED_DOCS_ROOT/$cleaned"
+            }
+            val norm = FileUtils.normalizeRelativePath(candidate)
+            if (!norm.startsWith("$requiredRoot/") || norm == "$requiredRoot/") {
+                if (requiredRoot == AGENT_SHARED_DOCS_ROOT) {
+                    finishCall(HttpStatus.Forbidden.subStatus("仅允许编辑 $AGENT_SHARED_DOCS_ROOT/ 目录下的共享文档: $norm"))
+                }
+                finishCall(HttpStatus.BadRequest.subStatus("文档路径必须位于 $requiredRoot/ 下: $norm"))
+            }
+            return norm
+        }
+
+        @JvmStatic
+        @JvmOverloads
+        fun normalizeDocsDir(raw: String?, requiredRoot: String = DOCS_ROOT): String {
+            val cleaned = (raw ?: "").replace('\\', '/').trim().trim('/')
+            if (cleaned.isEmpty() || cleaned == "." || cleaned == requiredRoot) return requiredRoot
+            if (requiredRoot == AGENT_SHARED_DOCS_ROOT &&
+                (cleaned == DOCS_ROOT ||
+                    (cleaned.startsWith("$DOCS_ROOT/") &&
+                        cleaned != AGENT_SHARED_DOCS_ROOT &&
+                        !cleaned.startsWith("$AGENT_SHARED_DOCS_ROOT/")))
+            ) {
+                finishCall(HttpStatus.Forbidden.subStatus("仅允许操作 $AGENT_SHARED_DOCS_ROOT/ 目录: $cleaned"))
+            }
+            val candidate = if (cleaned.startsWith("$requiredRoot/")) cleaned else "$requiredRoot/$cleaned"
+            val norm = FileUtils.normalizeRelativePath(candidate)
+            if (norm != requiredRoot && !norm.startsWith("$requiredRoot/")) {
+                if (requiredRoot == AGENT_SHARED_DOCS_ROOT) {
+                    finishCall(HttpStatus.Forbidden.subStatus("目录路径必须位于 $AGENT_SHARED_DOCS_ROOT/ 下: $norm"))
+                }
+                finishCall(HttpStatus.BadRequest.subStatus("目录路径必须位于 $requiredRoot/ 下: $norm"))
+            }
+            return norm
+        }
+
+        @JvmStatic
+        fun ensureMutableDocsTarget(norm: String, action: String) {
+            if (norm == DOCS_KEEP_FILE || norm == AGENT_SHARED_DOCS_KEEP_FILE) {
+                finishCall(HttpStatus.BadRequest.subStatus("不能${action}根占位文件: $norm"))
+            }
+            if (norm == AGENT_SHARED_DOCS_ROOT) {
+                finishCall(HttpStatus.BadRequest.subStatus("不能${action} Agent 共享根目录 $AGENT_SHARED_DOCS_ROOT"))
+            }
+        }
+
         private val BINARY_EXTENSIONS = setOf(
             ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
             ".zip", ".tar", ".gz", ".zst", ".7z", ".xz", ".bin", ".exe", ".so",
