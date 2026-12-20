@@ -29,8 +29,8 @@ interface LeanAtlasViewProps {
 type ModuleLayer = "specs" | "impl" | "targets";
 
 function classifyModuleLayer(mod: LeanModule): ModuleLayer {
-  if (mod.path.startsWith("src/Specs/")) return "specs";
-  if (mod.path.startsWith("src/Targets/") || mod.path === "src/Main.lean" || mod.path.startsWith("test/")) {
+  if (/^src\/[^/]+\/Specs\//.test(mod.path)) return "specs";
+  if (mod.path.startsWith("src/Targets/") || /^src\/[^/]+\.lean$/.test(mod.path) || mod.path.startsWith("test/")) {
     return "targets";
   }
   return "impl";
@@ -115,7 +115,7 @@ export function LeanAtlasView({
   // Default select first interesting module when entering reader
   useEffect(() => {
     if (mode === "reader" && !selectedModId && modules.length > 0) {
-      const firstImpl = modules.find(m => m.path.startsWith("src/Impl/")) || modules[0];
+      const firstImpl = modules.find(m => /^src\/[^/]+\/Impl\//.test(m.path)) || modules[0];
       setSelectedModId(firstImpl.id);
     }
   }, [mode, selectedModId, modules]);

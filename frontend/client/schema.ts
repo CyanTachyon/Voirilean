@@ -46,14 +46,83 @@ export interface ProjectPolicyConfig {
   requireCardNotes: boolean;
 }
 
+export interface ProjectDependencyBrief {
+  dependsOnProjectId: string;
+  dependsOnModuleRoot: string;
+  pinnedLeanRevisionSeq: number;
+}
+
+export interface ProjectDependencyView {
+  dependsOnProjectId: string;
+  dependsOnTitle: string;
+  dependsOnModuleRoot: string;
+  dependsOnStatus: "ACTIVE" | "COMPLETED" | "ARCHIVED";
+  pinnedLeanRevisionSeq: number;
+  latestLeanRevisionSeq: number;
+  updateAvailable: boolean;
+  direct: boolean;
+  viaProjectIds: string[];
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface ProjectDependentBrief {
+  projectId: string;
+  title: string;
+  moduleRoot: string;
+  status: "ACTIVE" | "COMPLETED" | "ARCHIVED";
+  pinnedLeanRevisionSeq: number;
+}
+
+export type DependencyRequestAction = "ADD" | "UPGRADE" | "REMOVE";
+export type DependencyRequestStatus = "PENDING" | "APPROVED" | "REJECTED" | "CANCELED";
+
+export interface ProjectDependencyRequestView {
+  id: string;
+  projectId: string;
+  dependsOnProjectId: string;
+  dependsOnTitle: string;
+  dependsOnModuleRoot: string;
+  action: DependencyRequestAction;
+  requestedLeanRevisionSeq?: number | null;
+  appliedLeanRevisionSeq?: number | null;
+  status: DependencyRequestStatus;
+  reason: string;
+  requestedByUserId?: number | null;
+  requestedByUsername?: string | null;
+  requestedByDisplayName?: string | null;
+  sessionId?: string | null;
+  cardCode?: string | null;
+  reviewedByUserId?: number | null;
+  reviewedByUsername?: string | null;
+  reviewNote?: string | null;
+  createdAt: string;
+  reviewedAt?: string | null;
+}
+
+export interface ProjectDependenciesResponse {
+  projectId: string;
+  moduleRoot: string;
+  runtimeEnvHash: string;
+  headLeanRevisionSeq: number;
+  dependencies: ProjectDependencyView[];
+  transitiveDependencies: ProjectDependencyView[];
+  dependents: ProjectDependentBrief[];
+  requests: ProjectDependencyRequestView[];
+}
+
 export interface SnapshotProject {
   id: string;
   slug: string;
+  moduleRoot?: string;
   title: string;
   goal: string;
   status: "ACTIVE" | "COMPLETED" | "ARCHIVED";
   leanToolchain: string;
   headRevisionSeq: number;
+  dependencyCount?: number;
+  pendingDependencyRequests?: number;
+  dependencies?: ProjectDependencyBrief[];
 }
 
 export interface ProjectCodeStats {
@@ -72,13 +141,46 @@ export interface ProjectCodeStats {
   docBytes: number;
 }
 
+export interface ProjectBuildCacheStatus {
+  cached: boolean;
+  cachedLeanRevisionSeq?: number | null;
+  cachedModules: number;
+  upToDate: boolean;
+  activeRebuildJobId?: string | null;
+  activeRebuildState?: string | null;
+  activeRebuildPhase?: string | null;
+  lastRebuildJobId?: string | null;
+  lastRebuildState?: string | null;
+  lastRebuildFinishedAt?: number | null;
+  lastRebuildDurationMs?: number | null;
+  lastRebuildFailureReason?: string | null;
+}
+
+export interface RebuildProjectResponse {
+  jobId: string;
+  projectId: string;
+  moduleRoot: string;
+  targetLeanRevisionSeq: number;
+  clean: boolean;
+  state: string;
+  warning?: string | null;
+  createdAt: string;
+}
+
 export interface ProjectSummary extends SnapshotProject {
+  moduleRoot: string;
+  runtimeEnvHash?: string;
+  headLeanRevisionSeq?: number;
   config: ProjectPolicyConfig;
   completedCards: number;
   totalCards: number;
   activeSessions: number;
   readyWorkers: number;
+  dependencyCount?: number;
+  pendingDependencyRequests?: number;
+  dependencies?: ProjectDependencyBrief[];
   codeStats: ProjectCodeStats;
+  buildCache?: ProjectBuildCacheStatus;
   createdAt?: string;
 }
 
@@ -118,7 +220,7 @@ export type NodeStatus =
   | "pending_approval" | "needs_human_review" | "error" | "canceled";
 
 export type CardKind = "GENESIS" | "TERMINAL" | "SPEC" | "PROOF" | "MAINTENANCE";
-export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK";
+export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "REBUILD" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK";
 
 export interface LeanDeclaration {
   name: string;
@@ -242,6 +344,77 @@ export interface PanelSessionDetailResponse {
   endedAt?: string | null;
   durationMs?: number | null;
   jobs: PanelSessionJobItem[];
+}
+
+export interface JobStepRecord {
+  key: string;
+  label: string;
+  status: "pending" | "running" | "passed" | "failed" | "skipped" | "cancelled" | string;
+  detail?: string | null;
+  progressCurrent?: number | null;
+  progressTotal?: number | null;
+  progressUnit?: string | null;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  durationMs?: number | null;
+}
+
+export interface JobAttemptRecord {
+  attempt: number;
+  rebaseAttempt: number;
+  state: string;
+  phase: string;
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
+  slotIndex?: number | null;
+  buildSeedUsed: boolean;
+  exitCode?: number | null;
+  failureReason?: string | null;
+  logStartOffset: number;
+  logEndOffset?: number | null;
+  createdAt: number;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  durationMs?: number | null;
+  prepareMs?: number | null;
+  buildMs?: number | null;
+  auditMs?: number | null;
+  steps: JobStepRecord[];
+}
+
+export interface PanelJobDetailResponse {
+  id: string;
+  projectId: string;
+  projectSlug: string;
+  projectTitle: string;
+  cardCode: string;
+  cardTitle: string;
+  sessionId?: string | null;
+  kind: JobKind;
+  state: string;
+  phase: string;
+  ownerUsername?: string | null;
+  ownerDisplayName?: string | null;
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
+  slotIndex?: number | null;
+  targetPaths: string[];
+  targetMainlineRevisionSeq?: number | null;
+  publishedRevisionSeq?: number | null;
+  buildSeedUsed: boolean;
+  attempt: number;
+  rebaseAttempt: number;
+  exitCode?: number | null;
+  failureReason?: string | null;
+  waitMs?: number | null;
+  prepareMs?: number | null;
+  buildMs?: number | null;
+  auditMs?: number | null;
+  durationMs?: number | null;
+  createdAt: number;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  attempts: JobAttemptRecord[];
 }
 
 export interface JobLogSlice {
@@ -401,7 +574,7 @@ export interface OpsJobRow {
   projectId: string;
   cardCode: string;
   cardTitle: string;
-  sessionId: string;
+  sessionId?: string | null;
   kind: JobKind;
   state: string;
   phase: string;
@@ -426,6 +599,10 @@ export interface OpsJobRow {
   createdAt: number;
   startedAt?: number | null;
   finishedAt?: number | null;
+  activeStepLabel?: string | null;
+  activeStepProgressCurrent?: number | null;
+  activeStepProgressTotal?: number | null;
+  activeStepProgressUnit?: string | null;
 }
 
 export interface OperationsSnapshot {

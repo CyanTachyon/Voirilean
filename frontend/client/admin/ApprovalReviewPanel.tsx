@@ -163,7 +163,7 @@ export function ApprovalReviewPanel({
                     <span>前置 SPEC 定义卡：</span>
                     {ctx.specCards.map(sc => (
                       <span className="vl-badge" key={sc.code}>
-                        {sc.code} ({CARD_STATUS_NAMES[sc.status.toLowerCase()] || sc.status}) · {sc.ownedPaths.filter(p => p.startsWith("src/Specs/")).join(", ")}
+                        {sc.code} ({CARD_STATUS_NAMES[sc.status.toLowerCase()] || sc.status}) · {sc.ownedPaths.filter(p => /^src\/[^/]+\/Specs\//.test(p)).join(", ")}
                       </span>
                     ))}
                   </div>

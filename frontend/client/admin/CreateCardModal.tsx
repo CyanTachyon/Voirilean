@@ -30,12 +30,16 @@ export function CreateCardModal({
   onClose: () => void;
   onCreated: (cardCode: string) => Promise<void>;
 }) {
+  const modRoot = project?.moduleRoot || "Project";
+  const defaultImplPath = `src/${modRoot}/Impl/CustomLemma.lean`;
+  const defaultSpecPath = `src/${modRoot}/Specs/CustomDefs.lean`;
+
   const [cardCode, setCardCode] = useState("");
   const [cardTitle, setCardTitle] = useState("");
   const [cardKind, setCardKind] = useState<CreateCardKind>("PROOF");
   const [cardPriority, setCardPriority] = useState("100");
   const [cardDeps, setCardDeps] = useState("");
-  const [cardPaths, setCardPaths] = useState("src/Impl/CustomLemma.lean");
+  const [cardPaths, setCardPaths] = useState(defaultImplPath);
   const [cardTargetCode, setCardTargetCode] = useState("");
   const [cardDesc, setCardDesc] = useState("");
   const [creating, setCreating] = useState(false);
@@ -65,11 +69,11 @@ export function CreateCardModal({
       setCardTitle("");
       setCardPriority("100");
       setCardDeps("");
-      setCardPaths("src/Impl/CustomLemma.lean");
+      setCardPaths(defaultImplPath);
       setCardTargetCode("");
       setCardDesc("");
     }
-  }, [open, prefillTargetCard, existingCodeSet]);
+  }, [open, prefillTargetCard, existingCodeSet, defaultImplPath]);
 
   if (!project) return null;
 
@@ -140,13 +144,13 @@ export function CreateCardModal({
               onChange={v => {
                 const nextKind = v as CreateCardKind;
                 setCardKind(nextKind);
-                if (nextKind === "SPEC" && (cardPaths === "src/Impl/CustomLemma.lean" || !cardPaths.trim())) {
-                  setCardPaths("src/Specs/CustomDefs.lean");
-                } else if (nextKind === "PROOF" && (cardPaths === "src/Specs/CustomDefs.lean" || !cardPaths.trim())) {
-                  setCardPaths("src/Impl/CustomLemma.lean");
+                if (nextKind === "SPEC" && (cardPaths === defaultImplPath || !cardPaths.trim())) {
+                  setCardPaths(defaultSpecPath);
+                } else if (nextKind === "PROOF" && (cardPaths === defaultSpecPath || !cardPaths.trim())) {
+                  setCardPaths(defaultImplPath);
                 } else if (nextKind === "MAINTENANCE") {
                   setCardPriority("200");
-                  if (cardPaths === "src/Impl/CustomLemma.lean" || cardPaths === "src/Specs/CustomDefs.lean") {
+                  if (cardPaths === defaultImplPath || cardPaths === defaultSpecPath) {
                     setCardPaths("");
                   }
                 }
@@ -182,7 +186,7 @@ export function CreateCardModal({
                 })}
               </div>
             ) : (
-              <p className="muted">当前项目暂无带锁定目标文件的已有卡片，可直接填写 <code>src/Specs/</code>、<code>src/Impl/</code> 或 <code>OVERVIEW.md</code>。</p>
+              <p className="muted">当前项目暂无带锁定目标文件的已有卡片，可直接填写 <code>src/{modRoot}/Specs/</code>、<code>src/{modRoot}/Impl/</code> 或 <code>OVERVIEW.md</code>。</p>
             )}
           </div>
         )}
@@ -190,17 +194,17 @@ export function CreateCardModal({
         <label>
           <span>
             {cardKind === "MAINTENANCE"
-              ? "ownedPaths（可自由组合已有卡 src/Targets/<Code>.lean、src/Specs/、src/Impl/、OVERVIEW.md，每行或逗号分隔）"
+              ? `ownedPaths（可自由组合已有卡 src/Targets/<Code>.lean、src/${modRoot}/Specs/、src/${modRoot}/Impl/、OVERVIEW.md，每行或逗号分隔）`
               : cardKind === "SPEC"
-                ? "ownedPaths（SPEC 卡须含至少一个 src/Specs/*.lean，可选辅助 src/Impl/ 文件或目录）"
-                : "ownedPaths（位于 src/Impl/ 下，支持单文件、多文件或目录前缀）"}
+                ? `ownedPaths（SPEC 卡须含至少一个 src/${modRoot}/Specs/*.lean，可选辅助 src/${modRoot}/Impl/ 文件或目录）`
+                : `ownedPaths（位于 src/${modRoot}/Impl/ 下，支持单文件、多文件或目录前缀）`}
           </span>
           <textarea
             required
             rows={3}
             value={cardPaths}
             onChange={e => setCardPaths(e.target.value)}
-            placeholder={cardKind === "MAINTENANCE" ? "src/Targets/C03.lean\nsrc/Specs/Shared.lean" : "src/Impl/CustomLemma.lean"}
+            placeholder={cardKind === "MAINTENANCE" ? `src/Targets/C03.lean\nsrc/${modRoot}/Specs/Shared.lean` : defaultImplPath}
           />
         </label>
 
@@ -218,7 +222,7 @@ export function CreateCardModal({
             placeholder={
               cardKind === "MAINTENANCE"
                 ? "可留空。修复未完成卡的 src/Targets/<Code>.lean 时，Agent 可在 check/finish 附带 --stubs-file 进行类型预检，通过后自动写回目标卡 targetCode。"
-                : "import Impl.CustomLemma\n\ntheorem verify_l01 : ..."
+                : `import ${modRoot}.Impl.CustomLemma\n\ntheorem verify_l01 : ...`
             }
           />
         </label>

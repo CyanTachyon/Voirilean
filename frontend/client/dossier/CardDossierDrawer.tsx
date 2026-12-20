@@ -943,7 +943,7 @@ export function CardDossierDrawer({
                   <CodeViewer content={implDoc.content} path={implDoc.path} language="lean" />
                 ) : (
                   <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                    尚未集成 <code>src/Impl/</code> 或 <code>src/Specs/</code> 主线模块。所有权路径：{detail.ownedPaths.join(", ") || "无"}
+                    尚未集成主线 <code>Impl/</code> 或 <code>Specs/</code> 模块。所有权路径：{detail.ownedPaths.join(", ") || "无"}
                   </p>
                 )}
               </div>
