@@ -26,7 +26,7 @@ import { DialogHost } from "./DialogHost";
 import type { CosmosCameraCommand } from "./cosmos/CosmosCanvas";
 import { SYNTHETIC_TERMINAL_ID } from "./cosmos/cosmosLayout";
 import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
-import { isProjectAdmin } from "./domain";
+import { compareProjects, isProjectAdmin } from "./domain";
 import { SlidingTabs } from "./FormControls";
 import {
   currentDomain,
@@ -153,7 +153,7 @@ export default function App() {
   const loadProjects = useCallback(async () => {
     try {
       const res = await apiFetch<ProjectListResponse>("/api/projects");
-      const list = res.projects || [];
+      const list = [...(res.projects || [])].sort(compareProjects);
       setProjects(list);
       if (list.length) {
         setSelectedProjectId(prev => (prev && list.some(p => p.id === prev) ? prev : list[0].id));

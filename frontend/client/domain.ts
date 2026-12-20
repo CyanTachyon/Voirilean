@@ -1,4 +1,26 @@
-import type { CardFeedbackView, NodeStatus, PanelCardSessionItem } from "./schema";
+import type { CardFeedbackView, NodeStatus, PanelCardSessionItem, ProjectSummary } from "./schema";
+
+export const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = {
+  ACTIVE: 0,
+  COMPLETED: 1,
+  ARCHIVED: 2,
+};
+
+export function compareProjects(
+  a: Pick<ProjectSummary, "status" | "createdAt" | "id" | "slug">,
+  b: Pick<ProjectSummary, "status" | "createdAt" | "id" | "slug">,
+): number {
+  const sa = PROJECT_STATUS_ORDER[a.status] ?? 99;
+  const sb = PROJECT_STATUS_ORDER[b.status] ?? 99;
+  if (sa !== sb) return sa - sb;
+  const ta = a.createdAt ? Date.parse(a.createdAt) : Number.NaN;
+  const tb = b.createdAt ? Date.parse(b.createdAt) : Number.NaN;
+  const aValid = Number.isFinite(ta);
+  const bValid = Number.isFinite(tb);
+  if (aValid && bValid && ta !== tb) return ta - tb;
+  if (aValid !== bValid) return aValid ? -1 : 1;
+  return (a.slug || a.id).localeCompare(b.slug || b.id);
+}
 
 export const CARD_STATUS_META: Record<NodeStatus, { label: string; graphLabel: string; color: string }> = {
   completed: { label: "已完成", graphLabel: "已完成", color: "#10B981" },

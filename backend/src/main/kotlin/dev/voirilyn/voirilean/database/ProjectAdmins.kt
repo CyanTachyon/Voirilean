@@ -55,23 +55,29 @@ class ProjectAdmins : SqlDao<ProjectAdmins.ProjectAdminTable>(ProjectAdminTable)
     }
 
     suspend fun listProjectIdsByUser(userId: UserId): List<ProjectId> = query {
-        select(table.projectId)
+        innerJoin(Projects.ProjectTable, { table.projectId }, { Projects.ProjectTable.id })
+            .select(table.projectId, Projects.ProjectTable.status, Projects.ProjectTable.createdAt)
             .where { table.userId eq userId }
-            .orderBy(table.projectId to SortOrder.ASC)
-            .map { it[table.projectId] }
+            .map { Triple(it[table.projectId], it[Projects.ProjectTable.status], it[Projects.ProjectTable.createdAt]) }
+            .sortedWith(compareBy({ it.second.displayOrder() }, { it.third }, { it.first.value }))
+            .map { it.first }
     }
 
     suspend fun listProjectIdsByUsers(userIds: Collection<UserId>): Map<UserId, List<ProjectId>> {
         if (userIds.isEmpty()) return emptyMap()
         return query {
-            val out = hashMapOf<UserId, MutableList<ProjectId>>()
-            select(table.userId, table.projectId)
+            val grouped = hashMapOf<UserId, MutableList<Triple<ProjectId, dev.voirilyn.voirilean.dataClass.ProjectStatus, Instant>>>()
+            innerJoin(Projects.ProjectTable, { table.projectId }, { Projects.ProjectTable.id })
+                .select(table.userId, table.projectId, Projects.ProjectTable.status, Projects.ProjectTable.createdAt)
                 .where { table.userId inList userIds }
-                .orderBy(table.projectId to SortOrder.ASC)
                 .forEach { row ->
-                    out.getOrPut(row[table.userId]) { mutableListOf() }.add(row[table.projectId])
+                    grouped.getOrPut(row[table.userId]) { mutableListOf() }
+                        .add(Triple(row[table.projectId], row[Projects.ProjectTable.status], row[Projects.ProjectTable.createdAt]))
                 }
-            out
+            grouped.mapValues { (_, list) ->
+                list.sortedWith(compareBy({ it.second.displayOrder() }, { it.third }, { it.first.value }))
+                    .map { it.first }
+            }
         }
     }
 

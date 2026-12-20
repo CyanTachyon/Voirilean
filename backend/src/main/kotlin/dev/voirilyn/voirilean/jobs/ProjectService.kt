@@ -70,6 +70,7 @@ class ProjectService(
         activeSessions = activeSessions,
         readyWorkers = onlineLiveWorkers.count { p.runtimeEnvHash in it.readyEnvs },
         codeStats = codeStats,
+        createdAt = p.createdAt.toString(),
     )
 
     private fun onlineEnabledWorkers(): List<WorkerRegistry.LiveWorker> =

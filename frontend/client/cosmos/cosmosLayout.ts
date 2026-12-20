@@ -1,3 +1,4 @@
+import { compareProjects } from "../domain";
 import type { ProgressNode, ProjectSummary } from "../schema";
 
 export type Vec3 = [number, number, number];
@@ -119,9 +120,7 @@ export function statusPointRgb(
 
 export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalaxy[] {
   if (!projects.length) return [];
-  const ordered = [...projects].sort(
-    (a, b) => b.totalCards - a.totalCards || a.slug.localeCompare(b.slug),
-  );
+  const ordered = [...projects].sort(compareProjects);
   const goldenAngle = 2.399963229728653;
   const raw = ordered.map((project, i) => {
     const h = hashStr(project.slug || project.id);

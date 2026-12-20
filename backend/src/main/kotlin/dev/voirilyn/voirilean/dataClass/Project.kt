@@ -1,12 +1,19 @@
 package dev.voirilyn.voirilean.dataClass
 
+import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
 
 @Serializable
 enum class ProjectStatus {
     ACTIVE,
     COMPLETED,
-    ARCHIVED,
+    ARCHIVED;
+
+    fun displayOrder(): Int = when (this) {
+        ACTIVE -> 0
+        COMPLETED -> 1
+        ARCHIVED -> 2
+    }
 }
 
 @Serializable
@@ -31,6 +38,7 @@ data class ProjectRecord(
     val headRevisionSeq: Long,
     val headLeanRevisionSeq: Long,
     val stateVersion: Long,
+    val createdAt: Instant = Instant.fromEpochMilliseconds(0L),
 ) {
     val slug: String get() = id.value
     val genesisCardId: CardId get() = CardId.of(id, "GENESIS")
@@ -68,6 +76,7 @@ data class ProjectSummary(
     val activeSessions: Int = 0,
     val readyWorkers: Int = 0,
     val codeStats: ProjectCodeStats = ProjectCodeStats(),
+    val createdAt: String = "",
 )
 
 @Serializable

@@ -4,12 +4,58 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
 import org.jetbrains.exposed.sql.json.jsonb
+import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
+import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
 class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
+    companion object {
+        val DISPLAY_COMPARATOR: Comparator<ProjectRecord> =
+            compareBy<ProjectRecord>({ it.status.displayOrder() }, { it.createdAt }, { it.id.value })
+
+        @JvmStatic
+        fun compareProjectDisplayKey(
+            aStatus: ProjectStatus,
+            aCreatedAtIso: String,
+            aSlug: String,
+            bStatus: ProjectStatus,
+            bCreatedAtIso: String,
+            bSlug: String,
+        ): Int = DISPLAY_COMPARATOR.compare(
+            ProjectRecord(
+                id = ProjectId(aSlug),
+                title = "",
+                goal = "",
+                status = aStatus,
+                leanToolchain = "",
+                runtimeEnvHash = "",
+                config = ProjectPolicyConfig(),
+                headRevisionSeq = 0L,
+                headLeanRevisionSeq = 0L,
+                stateVersion = 1L,
+                createdAt = Instant.parse(aCreatedAtIso),
+            ),
+            ProjectRecord(
+                id = ProjectId(bSlug),
+                title = "",
+                goal = "",
+                status = bStatus,
+                leanToolchain = "",
+                runtimeEnvHash = "",
+                config = ProjectPolicyConfig(),
+                headRevisionSeq = 0L,
+                headLeanRevisionSeq = 0L,
+                stateVersion = 1L,
+                createdAt = Instant.parse(bCreatedAtIso),
+            ),
+        )
+    }
+
     object ProjectTable : IdTable<ProjectId>("projects") {
         override val id = projectId("id").entityId()
         val title = varchar("title", 256)
@@ -21,6 +67,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val headRevisionSeq = long("head_revision_seq").default(0L)
         val headLeanRevisionSeq = long("head_lean_revision_seq").default(0L)
         val stateVersion = long("state_version").default(1L)
+        val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(id)
     }
 
@@ -35,6 +82,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         headRevisionSeq = row[ProjectTable.headRevisionSeq],
         headLeanRevisionSeq = row[ProjectTable.headLeanRevisionSeq],
         stateVersion = row[ProjectTable.stateVersion],
+        createdAt = row[ProjectTable.createdAt],
     )
 
     suspend fun lockForUpdate(id: ProjectId): ProjectRecord? = query {
@@ -62,6 +110,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.runtimeEnvHash] = runtimeEnvHash
             it[table.config] = config
             it[table.stateVersion] = 1L
+            it[table.createdAt] = Clock.System.now()
         }
     }
 
@@ -70,7 +119,10 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     }
 
     suspend fun listAll(): List<ProjectRecord> = query {
-        selectAll().orderBy(table.id to SortOrder.ASC).map(::deserialize)
+        selectAll()
+            .orderBy(table.createdAt to SortOrder.ASC, table.id to SortOrder.ASC)
+            .map(::deserialize)
+            .sortedWith(DISPLAY_COMPARATOR)
     }
 
     suspend fun resolve(requestedProjectId: String?, allowDefaultFallback: Boolean = true): ProjectRecord? {

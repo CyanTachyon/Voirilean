@@ -79,6 +79,7 @@ export interface ProjectSummary extends SnapshotProject {
   activeSessions: number;
   readyWorkers: number;
   codeStats: ProjectCodeStats;
+  createdAt?: string;
 }
 
 export interface ProjectAdminMemberView {
