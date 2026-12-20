@@ -370,12 +370,14 @@ export function WorkspaceModal({
       <div className="vl-modal-body">
         <div className="vl-uuid-box">
           <span>个人 Work UUID（同时用于 Agent 工作区与名下算力节点接入）</span>
-          <div>
+          <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
             <code>{user.workUuid}</code>
-            <CopyButton text={user.workUuid} className="" iconSize={14} onError={setError} />
-            <button type="button" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
-              <RefreshCw size={13} /> 重置
-            </button>
+            <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={setError} />
+              <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
+                <RefreshCw size={13} /> 重置
+              </button>
+            </div>
           </div>
         </div>
 
@@ -406,7 +408,7 @@ export function WorkspaceModal({
             )}
             {error && <p className="vl-error" role="alert">{error}</p>}
             <div className="vl-form-actions">
-              <button type="button" className="primary" disabled={busy} onClick={() => void downloadWorkspace()}>
+              <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void downloadWorkspace()}>
                 <Download size={14} />{" "}
                 {busy && downloadState?.kind === "workspace" && !downloadState.done
                   ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "打包下载中…")
@@ -427,6 +429,7 @@ export function WorkspaceModal({
                     <span>节点名称（同账号下唯一，写入 <code>worker.yaml</code>）</span>
                     <input
                       type="text"
+                      className="vl-input"
                       value={nodeName}
                       placeholder="worker-1"
                       maxLength={64}
@@ -498,10 +501,10 @@ export function WorkspaceModal({
             )}
             {error && <p className="vl-error" role="alert">{error}</p>}
             <div className="vl-form-actions">
-              <button type="button" disabled={busy || bundleLoading} onClick={() => void loadBundleStatus(false)}>
+              <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void loadBundleStatus(false)}>
                 <RefreshCw size={14} /> 刷新状态
               </button>
-              <button type="button" className="primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
+              <button type="button" className="vl-btn primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>
                 <Download size={14} />{" "}
                 {busy && downloadState?.kind === "worker" && !downloadState.done
                   ? (downloadState.progress.percent != null ? `下载中 ${downloadState.progress.percent}%` : "正在流式打包下载…")

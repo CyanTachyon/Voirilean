@@ -14,6 +14,7 @@ import {
   PinOff,
   Search,
   Terminal,
+  X,
   XCircle,
 } from "lucide-react";
 import { apiFetch, fetchPanelJobLog, fetchPanelSessionDetail } from "../api";
@@ -558,6 +559,112 @@ export function MissionControlView({
     "queued"
   ).toLowerCase();
   const activeTerminalPhase = (selectedJob?.phase || logPhase || "").toLowerCase();
+  const slowJobsList = win
+    ? slowLane === "formal"
+      ? win.formalSlowJobs
+      : win.ordinarySlowJobs
+    : [];
+
+  const renderSlowJobDetail = (sj: SlowJobEntry) => {
+    const bottleneck = dominantSlowStage(sj);
+    return (
+      <div className="vl-slow-detail-box">
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>
+              作业四段耗时瓶颈拆解 · <code>{sj.id.slice(0, 12)}</code>
+            </strong>
+            {bottleneck && (
+              <span className="vl-badge">
+                主要耗时阶段：{bottleneck.label} ({bottleneck.pct}%)
+              </span>
+            )}
+            {sj.retried && <span className="vl-badge">已触发断连重排</span>}
+          </div>
+          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+            完成于 {clockTime(sj.finishedAt, true)}
+          </span>
+        </div>
+
+        <TimingGanttBar
+          waitMs={sj.waitSec != null ? sj.waitSec * 1000 : null}
+          prepareMs={sj.prepareSec != null ? sj.prepareSec * 1000 : null}
+          buildMs={sj.buildSec != null ? sj.buildSec * 1000 : null}
+          auditMs={sj.auditSec != null ? sj.auditSec * 1000 : null}
+          totalMs={
+            (sj.totalSec ?? sj.runSec) != null
+              ? (sj.totalSec ?? sj.runSec)! * 1000
+              : null
+          }
+        />
+
+        <div className="vl-slow-metrics-grid">
+          <div className="dossier-kpi">
+            <span>端到端总耗时</span>
+            <strong className="mono">{duration(sj.totalSec ?? sj.runSec)}</strong>
+          </div>
+          <div className="dossier-kpi">
+            <span>排队等待</span>
+            <strong className="mono">{duration(sj.waitSec)}</strong>
+          </div>
+          <div className="dossier-kpi">
+            <span>节点处理总耗时</span>
+            <strong className="mono">{duration(sj.runSec)}</strong>
+          </div>
+          <div className="dossier-kpi">
+            <span>编译前准备</span>
+            <strong className="mono">{duration(sj.prepareSec)}</strong>
+          </div>
+          <div className="dossier-kpi">
+            <span>Lake 构建耗时</span>
+            <strong className="mono">{duration(sj.buildSec)}</strong>
+          </div>
+          <div className="dossier-kpi">
+            <span>显式公理审计</span>
+            <strong className="mono">{duration(sj.auditSec)}</strong>
+          </div>
+        </div>
+
+        <div className="vl-slow-meta-grid">
+          <span>持有者：<strong>{sj.ownerUsername || "—"}</strong></span>
+          <span>执行节点：<code className="mono">{sj.workerNodeName || "—"}</code></span>
+          <span>目标路径：<code className="mono">{sj.targetPath || "(整库构建与公理审计)"}</code></span>
+          <span>调度重试：{sj.retried ? "曾触发断连自动重排" : "无重试"}</span>
+          <span>作业 UUID：<code className="mono">{sj.id}</code></span>
+        </div>
+
+        <div className="vl-slow-actions">
+          <button
+            type="button"
+            className="vl-btn primary sm"
+            onClick={e => {
+              e.stopPropagation();
+              userPickedRef.current = true;
+              setSelectedClaimSessionId(null);
+              setSelectedSlowJobFallback({ entry: sj, lane: slowLane });
+              setSelectedJobId(sj.id);
+              setTab("live");
+            }}
+          >
+            <Terminal size={12} /> 在全宽终端查看完整日志 ↗
+          </button>
+          <button
+            type="button"
+            className="vl-btn sm"
+            onClick={e => {
+              e.stopPropagation();
+              onOpenCardDossier(sj.cardCode, sj.projectId, {
+                tab: "sessions",
+                highlightJobId: sj.id,
+              });
+            }}
+          >
+            <ExternalLink size={12} /> 打开卡片档案并定位此作业 ↗
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section className="vl-main-workspace full-bleed" aria-label="运行台">
@@ -569,31 +676,16 @@ export function MissionControlView({
           <h1>运行台</h1>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-          {tab === "live" && projects.length > 0 && (
-            <VlSelect
-              size="sm"
-              ariaLabel="按项目筛选运行台作业"
-              value={projectFilter}
-              options={[
-                { value: "", label: "全部项目" },
-                ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
-              ]}
-              onChange={setProjectFilter}
-            />
-          )}
-
-          <SlidingTabs<MissionTab>
-            variant="seg"
-            ariaLabel="运行台视图切换"
-            value={tab}
-            onChange={setTab}
-            items={[
-              { value: "live", label: <><Terminal size={13} /> 实时作业与终端</> },
-              { value: "analytics", label: <><BarChart3 size={13} /> 耗时与吞吐分析</> },
-            ]}
-          />
-        </div>
+        <SlidingTabs<MissionTab>
+          variant="seg"
+          ariaLabel="运行台视图切换"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: "live", label: <><Terminal size={13} /> 实时作业与终端</> },
+            { value: "analytics", label: <><BarChart3 size={13} /> 耗时与吞吐分析</> },
+          ]}
+        />
       </div>
 
       {opsError && <p className="vl-error" style={{ marginBottom: 12 }}>{opsError}</p>}
@@ -617,11 +709,26 @@ export function MissionControlView({
                     { value: "live_focus", label: `进行中 (${filteredActiveJobs.length + filteredClaims.length})` },
                     { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
                     { value: "claims", label: `领取中 (${filteredClaims.length})` },
-                    { value: "running", label: `运行作业 (${filteredActiveJobs.length})` },
+                    { value: "running", label: `运行 (${filteredActiveJobs.length})` },
                     { value: "history", label: `历史 (${recentJobsAll.filter(j => !projectFilter || j.projectId === projectFilter).length})` },
                   ]}
                 />
               </div>
+
+              {projects.length > 0 && (
+                <div style={{ padding: "6px 10px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 8 }}>
+                  <VlSelect
+                    size="sm"
+                    ariaLabel="按项目筛选运行台作业"
+                    value={projectFilter}
+                    options={[
+                      { value: "", label: "全部项目" },
+                      ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
+                    ]}
+                    onChange={setProjectFilter}
+                  />
+                </div>
+              )}
 
               {listFilter === "history" && (
                 <div style={{ padding: "6px 10px", borderBottom: "1px solid var(--border)", background: "var(--surface-2)" }}>
@@ -947,19 +1054,21 @@ export function MissionControlView({
           {/* Full-Width Un-Truncated Streaming Log Console */}
           <div className="mission-terminal">
             <div className="mission-terminal-head">
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                  <span className={`vl-dot lg dot-${selectedJob || activeSlowFallback ? activeTerminalState : selectedClaim ? selectedClaim.state.toLowerCase() : "idle"}`} />
+              <div className="mission-term-head-row">
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
                   {selectedJob ? (
                     <>
-                      <button
-                        type="button"
-                        className="vl-link-btn mono"
-                        style={{ fontSize: 14, fontWeight: 600 }}
-                        onClick={() => onOpenCardDossier(selectedJob.cardCode, selectedJob.projectId, { tab: "sessions", highlightJobId: selectedJob.id })}
-                      >
-                        {selectedJob.projectId}:{selectedJob.cardCode} <ExternalLink size={12} />
-                      </button>
+                      <span className="mission-term-title-group">
+                        <span className={`vl-dot lg dot-${activeTerminalState}`} />
+                        <button
+                          type="button"
+                          className="vl-link-btn mono"
+                          style={{ fontSize: 14, fontWeight: 600, minWidth: 0, overflowWrap: "anywhere", textAlign: "left" }}
+                          onClick={() => onOpenCardDossier(selectedJob.cardCode, selectedJob.projectId, { tab: "sessions", highlightJobId: selectedJob.id })}
+                        >
+                          {selectedJob.projectId}:{selectedJob.cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
+                        </button>
+                      </span>
                       <span className="vl-badge">{selectedJob.kind}</span>
                       <span className="vl-badge">
                         {activeTerminalState === "running"
@@ -983,19 +1092,22 @@ export function MissionControlView({
                     </>
                   ) : activeSlowFallback ? (
                     <>
-                      <button
-                        type="button"
-                        className="vl-link-btn mono"
-                        style={{ fontSize: 14, fontWeight: 600 }}
-                        onClick={() =>
-                          onOpenCardDossier(activeSlowFallback.entry.cardCode, activeSlowFallback.entry.projectId, {
-                            tab: "sessions",
-                            highlightJobId: activeSlowFallback.entry.id,
-                          })
-                        }
-                      >
-                        {activeSlowFallback.entry.projectId}:{activeSlowFallback.entry.cardCode} <ExternalLink size={12} />
-                      </button>
+                      <span className="mission-term-title-group">
+                        <span className={`vl-dot lg dot-${activeTerminalState}`} />
+                        <button
+                          type="button"
+                          className="vl-link-btn mono"
+                          style={{ fontSize: 14, fontWeight: 600, minWidth: 0, overflowWrap: "anywhere", textAlign: "left" }}
+                          onClick={() =>
+                            onOpenCardDossier(activeSlowFallback.entry.cardCode, activeSlowFallback.entry.projectId, {
+                              tab: "sessions",
+                              highlightJobId: activeSlowFallback.entry.id,
+                            })
+                          }
+                        >
+                          {activeSlowFallback.entry.projectId}:{activeSlowFallback.entry.cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
+                        </button>
+                      </span>
                       <span className="vl-badge">
                         {activeSlowFallback.lane === "formal" ? "ACCEPTANCE" : "DIAGNOSTIC"}
                       </span>
@@ -1010,14 +1122,17 @@ export function MissionControlView({
                     </>
                   ) : selectedClaim ? (
                     <>
-                      <button
-                        type="button"
-                        className="vl-link-btn mono"
-                        style={{ fontSize: 14, fontWeight: 600 }}
-                        onClick={() => onOpenCardDossier(selectedClaim.cardCode, selectedClaim.projectId, { tab: "sessions" })}
-                      >
-                        {selectedClaim.projectId}:{selectedClaim.cardCode} <ExternalLink size={12} />
-                      </button>
+                      <span className="mission-term-title-group">
+                        <span className={`vl-dot lg dot-${selectedClaim.state.toLowerCase()}`} />
+                        <button
+                          type="button"
+                          className="vl-link-btn mono"
+                          style={{ fontSize: 14, fontWeight: 600, minWidth: 0, overflowWrap: "anywhere", textAlign: "left" }}
+                          onClick={() => onOpenCardDossier(selectedClaim.cardCode, selectedClaim.projectId, { tab: "sessions" })}
+                        >
+                          {selectedClaim.projectId}:{selectedClaim.cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
+                        </button>
+                      </span>
                       <span className="vl-badge">
                         {SESSION_STATE_LABELS[selectedClaim.state.toLowerCase()] || selectedClaim.state}
                       </span>
@@ -1035,13 +1150,19 @@ export function MissionControlView({
                       </span>
                     </>
                   ) : selectedJobId ? (
-                    <code style={{ fontSize: 13.5 }}>作业 {selectedJobId}</code>
+                    <span className="mission-term-title-group">
+                      <span className="vl-dot lg dot-idle" />
+                      <code style={{ fontSize: 13.5 }}>作业 {selectedJobId}</code>
+                    </span>
                   ) : (
-                    <span className="muted">选择左侧进行中的作业或领取中会话查看实时日志</span>
+                    <span className="mission-term-title-group">
+                      <span className="vl-dot lg dot-idle" />
+                      <span className="muted">选择左侧进行中的作业或领取中会话查看实时日志</span>
+                    </span>
                   )}
                 </div>
 
-                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
                   {selectedJob && canCancelJob(selectedJob) && (
                     <button
                       type="button"
@@ -1054,9 +1175,10 @@ export function MissionControlView({
                   )}
                   <button
                     type="button"
-                    className="icon-button"
+                    className="icon-button mission-term-max-btn"
                     onClick={() => setTerminalFull(v => !v)}
                     title={terminalFull ? "退出全宽终端" : "全宽最大化终端"}
+                    aria-label={terminalFull ? "退出全宽终端" : "全宽最大化终端"}
                   >
                     {terminalFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                   </button>
@@ -1096,16 +1218,28 @@ export function MissionControlView({
             </div>
 
             <div className="mission-terminal-toolbar">
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flex: 1, minWidth: 200 }}>
-                <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 320 }}>
-                  <Search size={13} style={{ position: "absolute", left: 10, top: 8, color: "var(--text-3)" }} />
+              <div className="mission-terminal-toolbar-left">
+                <div className="vl-search-wrap mission-log-search">
+                  <Search size={13} className="vl-search-icon" aria-hidden="true" />
                   <input
-                    className="vl-input"
-                    style={{ width: "100%", height: 28, fontSize: 12, paddingLeft: 28 }}
+                    className="vl-input sm"
                     value={logSearch}
                     onChange={e => setLogSearch(e.target.value)}
                     placeholder="过滤日志关键词…"
+                    aria-label="过滤日志关键词"
                   />
+                  {logSearch && (
+                    <button
+                      type="button"
+                      className="icon-button"
+                      style={{ position: "absolute", right: 2, top: "50%", transform: "translateY(-50%)", width: 24, height: 24 }}
+                      onClick={() => setLogSearch("")}
+                      aria-label="清空日志搜索"
+                      title="清空搜索"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -1116,8 +1250,8 @@ export function MissionControlView({
                 </button>
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span className="mono" style={{ fontSize: 11, color: "var(--text-3)" }}>
+              <div className="mission-terminal-toolbar-right">
+                <span className="mono mission-log-status">
                   {logEof ? "EOF" : selectedJobId ? "流式追尾中" : ""}
                   {logPhase ? ` · ${JOB_PHASE_LABELS[logPhase] || logPhase}` : ""}
                 </span>
@@ -1220,7 +1354,7 @@ export function MissionControlView({
 
           {metricsError && <p className="vl-error">{metricsError}</p>}
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 14 }}>
+          <div className="mission-analytics-grid" style={{ display: "grid", gap: 14 }}>
             {([["formal", "正式验收队列 (ACCEPTANCE)", win?.formal], ["ordinary", "普通诊断与预检", win?.ordinary]] as const).map(([key, title, stats]) => (
               <div key={key} className="vl-card" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -1289,6 +1423,33 @@ export function MissionControlView({
                 </tbody>
               </table>
             </div>
+            <div className="vl-mobile-card-list">
+              {(win?.nodeStats || []).map(ns => (
+                <article key={ns.nodeId || ns.nodeName} className="vl-mobile-item-card">
+                  <div className="vl-mobile-item-head">
+                    <code style={{ fontWeight: 600, fontSize: 13.5, overflowWrap: "anywhere" }}>{ns.nodeName}</code>
+                    <span className="vl-badge mono">总作业 {ns.total}</span>
+                  </div>
+                  <div className="dossier-kpis" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
+                    <div className="dossier-kpi">
+                      <span>通过 / 失败</span>
+                      <strong className="mono">
+                        <span style={{ color: "var(--ok-text)" }}>{ns.passed}</span>
+                        {" / "}
+                        <span style={{ color: ns.failed > 0 ? "var(--danger-text)" : "var(--text-3)" }}>{ns.failed}</span>
+                      </strong>
+                    </div>
+                    <div className="dossier-kpi">
+                      <span>平均 / P90 耗时</span>
+                      <strong className="mono">{duration(ns.avgDurationSec)} / {duration(ns.p90DurationSec)}</strong>
+                    </div>
+                  </div>
+                </article>
+              ))}
+              {(!win || win.nodeStats.length === 0) && (
+                <p className="muted" style={{ margin: 0, fontSize: 13 }}>该时间窗暂无节点吞吐记录。</p>
+              )}
+            </div>
           </div>
 
           {/* Slowest Jobs Bottleneck Diagnostics Table (Inline Expandable!) */}
@@ -1296,9 +1457,9 @@ export function MissionControlView({
             <div className="vl-card" style={{ padding: 18 }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 12 }}>
                 <div>
-                  <strong style={{ display: "block", fontSize: 15 }}>最慢作业瓶颈诊断榜</strong>
+                  <strong style={{ display: "block", fontSize: 15 }}>最慢作业瓶颈诊断榜 · Top 12</strong>
                   <span style={{ fontSize: 12, color: "var(--text-3)" }}>
-                    点击任意一行原地展开四段耗时拆解、目标路径与瓶颈定位，无需离开当前分析表
+                    点击任意一项原地展开四段耗时拆解、目标路径与瓶颈定位
                   </span>
                 </div>
                 <SlidingTabs<"formal" | "ordinary">
@@ -1307,8 +1468,8 @@ export function MissionControlView({
                   value={slowLane}
                   onChange={setSlowLane}
                   items={[
-                    { value: "formal", label: `正式验收 Top 12 (${win.formalSlowJobs.length})` },
-                    { value: "ordinary", label: `普通诊断与预检 Top 12 (${win.ordinarySlowJobs.length})` },
+                    { value: "formal", label: `正式验收 (${win.formalSlowJobs.length})` },
+                    { value: "ordinary", label: `诊断预检 (${win.ordinarySlowJobs.length})` },
                   ]}
                 />
               </div>
@@ -1328,10 +1489,9 @@ export function MissionControlView({
                     </tr>
                   </thead>
                   <tbody>
-                    {(slowLane === "formal" ? win.formalSlowJobs : win.ordinarySlowJobs).map(sj => {
+                    {slowJobsList.map(sj => {
                       const st = sj.state.toLowerCase();
                       const isExpanded = expandedSlowJobId === sj.id;
-                      const bottleneck = dominantSlowStage(sj);
                       return (
                         <Fragment key={sj.id}>
                           <tr
@@ -1369,114 +1529,65 @@ export function MissionControlView({
                           {isExpanded && (
                             <tr className="vl-slow-detail-row">
                               <td colSpan={8}>
-                                <div className="vl-slow-detail-box">
-                                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-                                      <strong style={{ fontSize: 13 }}>
-                                        作业四段耗时瓶颈拆解 · <code>{sj.id.slice(0, 12)}</code>
-                                      </strong>
-                                      {bottleneck && (
-                                        <span className="vl-badge">
-                                          主要耗时阶段：{bottleneck.label} ({bottleneck.pct}%)
-                                        </span>
-                                      )}
-                                      {sj.retried && <span className="vl-badge">已触发断连重排</span>}
-                                    </div>
-                                    <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                                      完成于 {clockTime(sj.finishedAt, true)}
-                                    </span>
-                                  </div>
-
-                                  <TimingGanttBar
-                                    waitMs={sj.waitSec != null ? sj.waitSec * 1000 : null}
-                                    prepareMs={sj.prepareSec != null ? sj.prepareSec * 1000 : null}
-                                    buildMs={sj.buildSec != null ? sj.buildSec * 1000 : null}
-                                    auditMs={sj.auditSec != null ? sj.auditSec * 1000 : null}
-                                    totalMs={
-                                      (sj.totalSec ?? sj.runSec) != null
-                                        ? (sj.totalSec ?? sj.runSec)! * 1000
-                                        : null
-                                    }
-                                  />
-
-                                  <div className="vl-slow-metrics-grid">
-                                    <div className="dossier-kpi">
-                                      <span>端到端总耗时</span>
-                                      <strong className="mono">{duration(sj.totalSec ?? sj.runSec)}</strong>
-                                    </div>
-                                    <div className="dossier-kpi">
-                                      <span>排队等待</span>
-                                      <strong className="mono">{duration(sj.waitSec)}</strong>
-                                    </div>
-                                    <div className="dossier-kpi">
-                                      <span>节点处理总耗时</span>
-                                      <strong className="mono">{duration(sj.runSec)}</strong>
-                                    </div>
-                                    <div className="dossier-kpi">
-                                      <span>编译前准备</span>
-                                      <strong className="mono">{duration(sj.prepareSec)}</strong>
-                                    </div>
-                                    <div className="dossier-kpi">
-                                      <span>Lake 构建耗时</span>
-                                      <strong className="mono">{duration(sj.buildSec)}</strong>
-                                    </div>
-                                    <div className="dossier-kpi">
-                                      <span>显式公理审计</span>
-                                      <strong className="mono">{duration(sj.auditSec)}</strong>
-                                    </div>
-                                  </div>
-
-                                  <div className="vl-slow-meta-grid">
-                                    <span>持有者：<strong>{sj.ownerUsername || "—"}</strong></span>
-                                    <span>执行节点：<code className="mono">{sj.workerNodeName || "—"}</code></span>
-                                    <span>目标路径：<code className="mono">{sj.targetPath || "(整库构建与公理审计)"}</code></span>
-                                    <span>调度重试：{sj.retried ? "曾触发断连自动重排" : "无重试"}</span>
-                                    <span>作业 UUID：<code className="mono">{sj.id}</code></span>
-                                  </div>
-
-                                  <div className="vl-slow-actions">
-                                    <button
-                                      type="button"
-                                      className="vl-btn primary sm"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        userPickedRef.current = true;
-                                        setSelectedClaimSessionId(null);
-                                        setSelectedSlowJobFallback({ entry: sj, lane: slowLane });
-                                        setSelectedJobId(sj.id);
-                                        setTab("live");
-                                      }}
-                                    >
-                                      <Terminal size={12} /> 在全宽终端查看完整日志 ↗
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="vl-btn sm"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        onOpenCardDossier(sj.cardCode, sj.projectId, {
-                                          tab: "sessions",
-                                          highlightJobId: sj.id,
-                                        });
-                                      }}
-                                    >
-                                      <ExternalLink size={12} /> 打开卡片档案并定位此作业 ↗
-                                    </button>
-                                  </div>
-                                </div>
+                                {renderSlowJobDetail(sj)}
                               </td>
                             </tr>
                           )}
                         </Fragment>
                       );
                     })}
-                    {(slowLane === "formal" ? win.formalSlowJobs : win.ordinarySlowJobs).length === 0 && (
+                    {slowJobsList.length === 0 && (
                       <tr>
                         <td colSpan={8} className="muted">该通道在所选时间窗内暂无已完成慢作业记录。</td>
                       </tr>
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              <div className="vl-mobile-card-list">
+                {slowJobsList.map(sj => {
+                  const st = sj.state.toLowerCase();
+                  const isExpanded = expandedSlowJobId === sj.id;
+                  return (
+                    <article key={sj.id} className="vl-mobile-item-card" style={{ padding: 0, overflow: "hidden" }}>
+                      <button
+                        type="button"
+                        className="session-card-head"
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpandedSlowJobId(isExpanded ? null : sj.id)}
+                      >
+                        <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                              {isExpanded ? <ChevronDown size={14} style={{ flexShrink: 0 }} /> : <ChevronRight size={14} style={{ flexShrink: 0 }} />}
+                              <code style={{ fontWeight: 600, fontSize: 13, overflowWrap: "anywhere" }}>
+                                {sj.projectId}:{sj.cardCode}
+                              </code>
+                            </span>
+                            <strong className="mono" style={{ fontSize: 13, flexShrink: 0 }}>
+                              {duration(sj.totalSec ?? sj.runSec)}
+                            </strong>
+                          </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--text-2)" }}>
+                            <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
+                              <span className={`vl-dot dot-${st}`} />
+                              {JOB_STATE_LABELS[st] || sj.state}
+                            </span>
+                            <span className="mono">{sj.workerNodeName || "—"}</span>
+                            <span className="mono" style={{ color: "var(--text-3)" }}>
+                              等 {duration(sj.waitSec)} · 构 {duration(sj.buildSec)}
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                      {isExpanded && renderSlowJobDetail(sj)}
+                    </article>
+                  );
+                })}
+                {slowJobsList.length === 0 && (
+                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>该通道在所选时间窗内暂无已完成慢作业记录。</p>
+                )}
               </div>
             </div>
           )}

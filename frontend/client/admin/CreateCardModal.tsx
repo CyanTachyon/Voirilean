@@ -226,8 +226,8 @@ export function CreateCardModal({
         <label><span>目标与范围描述</span><textarea rows={3} value={cardDesc} onChange={e => setCardDesc(e.target.value)} /></label>
         {error && <p className="vl-error" role="alert">{error}</p>}
         <div className="vl-form-actions">
-          <button type="button" onClick={onClose} disabled={creating}>取消</button>
-          <button type="submit" className="primary" disabled={creating}>{creating ? "创建中…" : "创建任务卡"}</button>
+          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
+          <button type="submit" className="vl-btn primary" disabled={creating}>{creating ? "创建中…" : "创建任务卡"}</button>
         </div>
       </form>
     </Modal>

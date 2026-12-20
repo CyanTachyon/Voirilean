@@ -37,7 +37,6 @@ export function AdminPanel({
   const [section, setSection] = useState<AdminSection>("projects");
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [projectTab, setProjectTab] = useState<ProjectConfigTab>("docs");
-  const [usersCount, setUsersCount] = useState<number | null>(null);
 
   const [projectCards, setProjectCards] = useState<ProjectCardItem[] | null>(null);
   const [overviewContent, setOverviewContent] = useState("");
@@ -145,7 +144,7 @@ export function AdminPanel({
 
   return (
     <section className="vl-panel" aria-label="管理员控制台">
-      <div className="vl-panel-head">
+      <div className={`vl-panel-head${section === "projects" && activeProject ? " is-project-open" : ""}`}>
         <div>
           <div className="eyebrow">{isGlobalAdmin ? "ADMINISTRATION · MULTI-PROJECT" : "PROJECT ADMINISTRATION"}</div>
           <h1>
@@ -157,32 +156,33 @@ export function AdminPanel({
             </span>
           </h1>
         </div>
-        <div className="vl-panel-actions">
-          {canCreateProject && section === "projects" && !activeProject && (
-            <button type="button" className="vl-btn primary" onClick={() => setCreateProjectOpen(true)}>
-              <Plus size={15} /> 新建项目
-            </button>
-          )}
-          <SlidingTabs<AdminSection>
-            variant="tabs"
-            ariaLabel="治理模块切换"
-            value={section}
-            onChange={setSection}
-            items={[
-              { value: "projects", label: <><FolderKanban size={14} /> 项目管理 ({projects.length})</> },
-              ...(isGlobalAdmin
-                ? [{ value: "users" as const, label: <><UsersIcon size={14} /> 用户与权限{usersCount != null ? ` (${usersCount})` : ""}</> }]
-                : []),
-            ]}
-          />
-        </div>
+        {isGlobalAdmin && (
+          <div className="vl-panel-actions">
+            <SlidingTabs<AdminSection>
+              variant="tabs"
+              ariaLabel="治理模块切换"
+              value={section}
+              onChange={setSection}
+              items={[
+                { value: "projects", label: <><FolderKanban size={14} /> 项目管理</> },
+                { value: "users", label: <><UsersIcon size={14} /> 用户与权限</> },
+              ]}
+            />
+          </div>
+        )}
       </div>
 
       {error && <p className="vl-error" role="alert">{error}</p>}
       {message && <p className="vl-success" role="status">{message}</p>}
 
       {section === "projects" && !activeProject && (
-        <ProjectListView projects={projects} user={user} canCreateProject={canCreateProject} onOpenProject={openProjectConfig} />
+        <ProjectListView
+          projects={projects}
+          user={user}
+          canCreateProject={canCreateProject}
+          onCreateProject={canCreateProject ? () => setCreateProjectOpen(true) : undefined}
+          onOpenProject={openProjectConfig}
+        />
       )}
 
       {section === "projects" && activeProject && (
@@ -213,6 +213,7 @@ export function AdminPanel({
 
           <SlidingTabs<ProjectConfigTab>
             variant="tabs"
+            className="vl-panel-tabs"
             ariaLabel="项目配置页签"
             value={projectTab}
             onChange={next => {
@@ -220,19 +221,20 @@ export function AdminPanel({
               setProjectTab(next);
             }}
             items={[
-              { value: "docs", label: <><FileText size={14} /> 项目文件</> },
+              { value: "docs", title: "项目文件", label: <><FileText size={14} /> 文件</> },
               {
                 value: "cards",
+                title: "任务卡与审批",
                 label: (
                   <>
-                    <Layers size={14} /> 任务卡与审批 ({projectCards?.length ?? activeProject.totalCards})
+                    <Layers size={14} /> 任务卡
                     {attentionCount > 0 && <span className="vl-pill-alert">{attentionCount}</span>}
                   </>
                 ),
               },
-              { value: "overview", label: <><FileText size={14} /> 项目总纲 (OVERVIEW.md)</> },
-              { value: "admins", label: <><UserCheck size={14} /> 项目管理员</> },
-              { value: "settings", label: <><Settings size={14} /> 基本信息与自治策略</> },
+              { value: "overview", title: "项目总纲 (OVERVIEW.md)", label: <><FileText size={14} /> 总纲</> },
+              { value: "admins", title: "项目管理员", label: <><UserCheck size={14} /> 管理员</> },
+              { value: "settings", title: "基本信息与自治策略", label: <><Settings size={14} /> 设置</> },
             ]}
           />
 
@@ -308,7 +310,7 @@ export function AdminPanel({
       )}
 
       {isGlobalAdmin && section === "users" && (
-        <UsersTab onTotalChange={setUsersCount} onError={setError} />
+        <UsersTab onError={setError} />
       )}
 
       {canCreateProject && (

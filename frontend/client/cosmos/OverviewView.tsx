@@ -144,14 +144,13 @@ export function OverviewView({
       {error && <p className="vl-error" style={{ marginBottom: 14 }}>{error}</p>}
       {notice && <p className="vl-success" style={{ marginBottom: 14 }}>{notice}</p>}
 
-      <div className="vl-card" style={{ padding: "26px 32px" }}>
+      <div className="vl-card overview-doc-card">
         {loading ? (
           <div className="vl-loading">正在加载 OVERVIEW.md…</div>
         ) : editing ? (
           <textarea
-            className="vl-code-textarea"
+            className="vl-drive-editor vl-code-textarea"
             rows={24}
-            style={{ width: "100%", padding: 14, borderRadius: 14, border: "1px solid var(--border-strong)", background: "var(--surface-2)" }}
             value={draft}
             onChange={e => setDraft(e.target.value)}
           />

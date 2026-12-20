@@ -97,9 +97,12 @@ export function CreateProjectModal({
 
         <div className="vl-dep-box">
           <div className="vl-dep-head">
-            <strong>Lean 依赖配置</strong>
-            <button type="button" className="vl-btn" onClick={() => setShowAdvancedDeps(v => !v)}>
-              {showAdvancedDeps ? "收起高级依赖配置" : "高级依赖配置（自定义 lakefile.toml / lake-manifest.json）"}
+            <div>
+              <strong>Lean 依赖配置</strong>
+              <p className="vl-dep-hint">可选自定义 <code>lakefile.toml</code> / <code>lake-manifest.json</code></p>
+            </div>
+            <button type="button" className="vl-btn sm" onClick={() => setShowAdvancedDeps(v => !v)}>
+              {showAdvancedDeps ? "收起高级依赖" : "高级依赖配置"}
             </button>
           </div>
           <VlCheckbox
@@ -150,8 +153,8 @@ export function CreateProjectModal({
         <ProjectPolicyFields compact policy={policy} onChange={patch => setPolicy(p => ({ ...p, ...patch }))} />
         {error && <p className="vl-error" role="alert">{error}</p>}
         <div className="vl-form-actions">
-          <button type="button" onClick={onClose} disabled={creating}>取消</button>
-          <button type="submit" className="primary" disabled={creating}>{creating ? "创建中…" : "创建项目"}</button>
+          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
+          <button type="submit" className="vl-btn primary" disabled={creating}>{creating ? "创建中…" : "创建项目"}</button>
         </div>
       </form>
     </Modal>

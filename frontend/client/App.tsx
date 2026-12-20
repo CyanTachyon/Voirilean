@@ -425,11 +425,12 @@ export default function App() {
             className="vl-brand-btn"
             onClick={goToUniverseCluster}
             title="返回 Voirilean 形式化宇宙星系群全景"
+            aria-label="Voirilean 返回星系群全景"
           >
             <span className="vl-brand-mark">
               <Orbit size={14} strokeWidth={2.2} />
             </span>
-            <span>Voirilean</span>
+            <span className="vl-brand-text">Voirilean</span>
           </button>
 
           {domain === "cosmos" ? (
@@ -440,8 +441,8 @@ export default function App() {
               </>
             ) : (
               <>
-                <span className="vl-crumb-sep">/</span>
-                <button type="button" className="vl-crumb-btn" onClick={goToUniverseCluster}>
+                <span className="vl-crumb-sep vl-crumb-mid">/</span>
+                <button type="button" className="vl-crumb-btn vl-crumb-mid" onClick={goToUniverseCluster}>
                   星系群
                 </button>
                 {activeProject && (
@@ -449,13 +450,14 @@ export default function App() {
                     <span className="vl-crumb-sep">/</span>
                     <button
                       type="button"
-                      className={`vl-crumb-btn ${
+                      className={`vl-crumb-btn vl-crumb-project ${
                         subview === "cards" && cardMode === "cosmos" && !cosmosFocusedBodyId ? "active" : ""
                       }`}
                       onClick={() => goToGalaxyOverview(activeProject.id)}
                       title={activeProject.title}
                     >
-                      {activeProject.slug}
+                      <ArrowLeft size={12} className="vl-crumb-mobile-arrow" />
+                      <span className="vl-crumb-label">{activeProject.slug}</span>
                     </button>
                   </>
                 )}
@@ -464,10 +466,10 @@ export default function App() {
                 cosmosFocusedBodyId &&
                 cosmosFocusedBodyId !== SYNTHETIC_TERMINAL_ID ? (
                   <>
-                    <span className="vl-crumb-sep">/</span>
+                    <span className="vl-crumb-sep vl-crumb-sub">/</span>
                     <button
                       type="button"
-                      className="vl-crumb-btn active mono"
+                      className="vl-crumb-btn vl-crumb-sub active mono"
                       onClick={() => openCardDossier(cosmosFocusedBodyId)}
                       title="打开当前聚焦卡片的完整档案"
                     >
@@ -476,8 +478,8 @@ export default function App() {
                   </>
                 ) : subviewCrumbLabel ? (
                   <>
-                    <span className="vl-crumb-sep">/</span>
-                    <span className="vl-crumb-btn active">{subviewCrumbLabel}</span>
+                    <span className="vl-crumb-sep vl-crumb-sub">/</span>
+                    <span className="vl-crumb-btn vl-crumb-sub active">{subviewCrumbLabel}</span>
                   </>
                 ) : null}
                 <span
@@ -497,7 +499,7 @@ export default function App() {
           )}
         </div>
 
-        {/* Center Capsule: ALL 5 Top-Level Domains Locked at Viewport Center (50vw) */}
+        {/* Center Capsule: ALL 5 Top-Level Domains Centered via 3-Column Grid */}
         <nav className="vl-capsule vl-glass vl-domain-nav-capsule" aria-label="主领域导航">
           <SlidingTabs
             variant="domain"
@@ -549,8 +551,7 @@ export default function App() {
               <>
                 <button
                   type="button"
-                  className="vl-btn primary sm"
-                  style={{ height: 32, marginLeft: 2 }}
+                  className="vl-btn primary sm vl-topbar-cta"
                   onClick={() => {
                     setWorkspaceTab("workspace");
                     setWorkspaceOpen(true);
@@ -561,8 +562,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="vl-btn ghost sm"
-                  style={{ height: 32 }}
+                  className="vl-btn ghost sm vl-topbar-user"
                   onClick={() => setAuthOpen(true)}
                   title={`${user.username} (${user.permission})`}
                 >
@@ -582,12 +582,12 @@ export default function App() {
             ) : (
               <button
                 type="button"
-                className="vl-btn primary sm"
-                style={{ height: 32, marginLeft: 2 }}
+                className="vl-btn primary sm vl-topbar-cta vl-login-cta"
                 onClick={() => setAuthOpen(true)}
               >
                 <LogIn size={13} />
-                <span>登录 / 参与</span>
+                <span className="vl-login-full">登录 / 参与</span>
+                <span className="vl-login-short">登录</span>
               </button>
             )}
           </div>
@@ -762,11 +762,13 @@ export default function App() {
             <div className="vl-dock vl-glass" role="toolbar" aria-label="项目主视角切换">
               <button
                 type="button"
-                className="vl-dock-btn"
+                className="vl-dock-btn vl-dock-back-btn"
                 onClick={goToUniverseCluster}
                 title="退回多项目星系群全景"
+                aria-label="退回多项目星系群全景"
               >
-                <ArrowLeft size={13} /> 星系群
+                <ArrowLeft size={13} />
+                <span className="vl-dock-back-label">星系群</span>
               </button>
               <span className="vl-dock-sep" />
               <SlidingTabs<ProjectSubview>
@@ -779,7 +781,7 @@ export default function App() {
                 }}
                 items={[
                   { value: "cards", label: <><Layers size={13} /> 任务卡</> },
-                  { value: "lean", label: <><Code2 size={13} /> Lean 代码</> },
+                  { value: "lean", label: <><Code2 size={13} /> Lean<span className="vl-dock-lean-suffix"> 代码</span></> },
                   { value: "files", label: <><FolderOpen size={13} /> 文件</> },
                   { value: "overview", label: <><BookOpen size={13} /> 总纲</> },
                 ]}
@@ -790,7 +792,7 @@ export default function App() {
       </main>
 
       {/* Mobile Bottom 5-Domain Tab Bar */}
-      <nav className="vl-mobile-nav" aria-label="移动端主导航">
+      <nav className={`vl-mobile-nav ${isImmersive3D ? "cosmos-hud-dark" : ""}`} aria-label="移动端主导航">
         {domains.map(d => (
           <button
             key={d.id}

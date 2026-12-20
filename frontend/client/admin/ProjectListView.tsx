@@ -1,4 +1,4 @@
-import { BookOpen, Code2, Eye, Settings } from "lucide-react";
+import { BookOpen, Code2, Eye, Plus, Settings } from "lucide-react";
 import { isProjectAdmin } from "../domain";
 import type { ProjectSummary, UserProfile } from "../schema";
 
@@ -6,11 +6,13 @@ export function ProjectListView({
   projects,
   user = null,
   canCreateProject = false,
+  onCreateProject,
   onOpenProject,
 }: {
   projects: ProjectSummary[];
   user?: UserProfile | null;
   canCreateProject?: boolean;
+  onCreateProject?: () => void;
   onOpenProject: (project: ProjectSummary) => void;
 }) {
   const totals = projects.reduce(
@@ -51,12 +53,20 @@ export function ProjectListView({
           </div>
         </div>
       )}
+      {canCreateProject && onCreateProject && (
+        <div className="vl-drive-toolbar">
+          <span className="muted" style={{ fontSize: 13 }}>项目列表 ({projects.length})</span>
+          <button type="button" className="vl-btn primary" onClick={onCreateProject}>
+            <Plus size={15} /> 新建项目
+          </button>
+        </div>
+      )}
       <div className="vl-project-grid">
         {projects.length === 0 ? (
           <div className="vl-card-box">
             <p className="muted">
               {canCreateProject
-                ? "暂无形式化项目，请点击右上角「新建项目」创建一个项目。"
+                ? "暂无形式化项目，请点击上方「新建项目」创建一个项目。"
                 : "暂无形式化项目。"}
             </p>
           </div>
@@ -69,7 +79,17 @@ export function ProjectListView({
               <article
                 key={p.id}
                 className="vl-project-card"
+                role="button"
+                tabIndex={0}
+                style={{ cursor: "pointer" }}
                 onClick={() => onOpenProject(p)}
+                onKeyDown={e => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onOpenProject(p);
+                  }
+                }}
               >
                 <div className="vl-project-item-head">
                   <div>

@@ -153,9 +153,10 @@ export function ProjectAdminsTab({
         <>
           <form className="vl-project-admin-add-form" onSubmit={handleDirectSubmit}>
             <div className="vl-project-admin-search">
-              <Search size={14} aria-hidden="true" />
+              <Search size={14} aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-3)" }} />
               <input
                 type="text"
+                aria-label="搜索用户名或显示名"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
                 placeholder="搜索用户名或显示名，或直接输入完整用户名添加…"

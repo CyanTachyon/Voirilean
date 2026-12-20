@@ -124,7 +124,7 @@ export function ApprovalReviewPanel({
   return (
     <div>
       <h4>待人工审批 / 异常干预（含完整 TCB 代码核验）</h4>
-      <div className="vl-project-list">
+      <div className="vl-review-stack">
         {targets.map(c => {
           const key = cacheKey(c.code);
           const isApproval = c.status === "pending_approval";
@@ -194,7 +194,7 @@ export function ApprovalReviewPanel({
                   {activeItem && (
                     <>
                       <div className="vl-drive-preview-head" style={{ padding: "8px 12px" }}>
-                        <code>{activeItem.file.path}</code>
+                        <code style={{ overflowWrap: "anywhere", minWidth: 0 }}>{activeItem.file.path}</code>
                         <div className="vl-drive-actions">
                           <CopyButton text={activeItem.file.content} label="复制代码" iconSize={12} onError={onError} />
                           <button type="button" className="vl-btn" onClick={() => onOpenProjectFile(activeItem.file.path)}>
@@ -236,6 +236,7 @@ export function ApprovalReviewPanel({
                 <div className="vl-review-reason-row">
                   <input
                     type="text"
+                    className="vl-input"
                     placeholder={isApproval ? "填写审批意见 / 拒绝退回原因（可选）" : "填写人工处理备注（可选）"}
                     value={reasons[key] || ""}
                     onChange={e => setReasons(prev => ({ ...prev, [key]: e.target.value }))}
@@ -243,14 +244,14 @@ export function ApprovalReviewPanel({
                   <div className="vl-project-item-actions">
                     {isApproval ? (
                       <>
-                        <button type="button" className="primary" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
-                        <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
+                        <button type="button" className="vl-btn primary" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, true)}>审批通过 TERMINAL</button>
+                        <button type="button" className="vl-btn danger" disabled={!!actionBusy[key]} onClick={() => void approveTerminal(c.code, false)}>拒绝并退回 GENESIS</button>
                       </>
                     ) : (
                       <>
-                        <button type="button" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
+                        <button type="button" className="vl-btn" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "reopen")}>清零计数并重新开放</button>
                         {c.cardKind === "TERMINAL" && (
-                          <button type="button" className="danger" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
+                          <button type="button" className="vl-btn danger" disabled={!!actionBusy[key]} onClick={() => void rollbackAction(c.code, "rollback_to_genesis")}>回退到 GENESIS</button>
                         )}
                       </>
                     )}

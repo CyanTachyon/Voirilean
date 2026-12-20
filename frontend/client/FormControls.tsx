@@ -501,7 +501,8 @@ export function SlidingTabs<T extends string = string>({
     right: number;
     bottom: number;
     left: number;
-  }>({ ready: false, top: 0, right: 0, bottom: 0, left: 0 });
+    overlayWidth: number | null;
+  }>({ ready: false, top: 0, right: 0, bottom: 0, left: 0, overlayWidth: null });
 
   const itemsSig = items.map(i => i.value).join("|");
 
@@ -512,30 +513,49 @@ export function SlidingTabs<T extends string = string>({
       setInset(prev => (prev.ready ? { ...prev, ready: false } : prev));
       return;
     }
-    const tw = track.clientWidth;
-    const th = track.clientHeight;
+    const cw = track.clientWidth;
+    const sw = track.scrollWidth;
+    const tw = Math.max(cw, sw);
+    const th = Math.max(track.clientHeight, track.scrollHeight);
     if (tw <= 0 || th <= 0) return;
     const left = btn.offsetLeft;
     const top = btn.offsetTop;
     const right = Math.max(0, tw - (left + btn.offsetWidth));
     const bottom = Math.max(0, th - (top + btn.offsetHeight));
+    const overlayWidth = sw > cw + 1 ? sw : null;
     setInset(prev => {
       if (
         prev.ready &&
         Math.abs(prev.top - top) < 0.25 &&
         Math.abs(prev.right - right) < 0.25 &&
         Math.abs(prev.bottom - bottom) < 0.25 &&
-        Math.abs(prev.left - left) < 0.25
+        Math.abs(prev.left - left) < 0.25 &&
+        prev.overlayWidth === overlayWidth
       ) {
         return prev;
       }
-      return { ready: true, top, right, bottom, left };
+      return { ready: true, top, right, bottom, left, overlayWidth };
     });
   }, [value]);
 
   useLayoutEffect(() => {
     measure();
   }, [measure, items]);
+
+  // Keep active tab visible when track overflows horizontally without scrolling the window
+  useEffect(() => {
+    const track = trackRef.current;
+    const btn = btnMapRef.current.get(value);
+    if (!track || !btn || track.scrollWidth <= track.clientWidth + 1) return;
+    const btnLeft = btn.offsetLeft;
+    const btnRight = btnLeft + btn.offsetWidth;
+    const pad = 6;
+    if (btnLeft - pad < track.scrollLeft) {
+      track.scrollTo({ left: Math.max(0, btnLeft - pad), behavior: "smooth" });
+    } else if (btnRight + pad > track.scrollLeft + track.clientWidth) {
+      track.scrollTo({ left: Math.max(0, btnRight + pad - track.clientWidth), behavior: "smooth" });
+    }
+  }, [value, itemsSig]);
 
   useEffect(() => {
     if (!inset.ready) {
@@ -554,10 +574,16 @@ export function SlidingTabs<T extends string = string>({
 
   useEffect(() => {
     const track = trackRef.current;
-    if (!track || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(track);
-    btnMapRef.current.forEach(el => ro.observe(el));
+    if (!track) return;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => measure()) : null;
+    if (ro) {
+      ro.observe(track);
+      btnMapRef.current.forEach(el => ro.observe(el));
+    }
+    const onResize = () => measure();
+    const onScroll = () => measure();
+    window.addEventListener("resize", onResize);
+    track.addEventListener("scroll", onScroll, { passive: true });
     let cancelled = false;
     if (typeof document !== "undefined" && "fonts" in document) {
       void document.fonts.ready.then(() => {
@@ -566,7 +592,9 @@ export function SlidingTabs<T extends string = string>({
     }
     return () => {
       cancelled = true;
-      ro.disconnect();
+      ro?.disconnect();
+      window.removeEventListener("resize", onResize);
+      track.removeEventListener("scroll", onScroll);
     };
   }, [measure, itemsSig]);
 
@@ -608,6 +636,7 @@ export function SlidingTabs<T extends string = string>({
           clipPath,
           WebkitClipPath: clipPath,
           opacity: inset.ready ? 1 : 0,
+          width: inset.overlayWidth != null ? `${inset.overlayWidth}px` : undefined,
         }}
       >
         {items.map(item => (
@@ -644,16 +673,16 @@ export function PaginationBar({
     <div className="leaderboard-pagination" style={style}>
       <button
         type="button"
-        className="vl-btn"
+        className="vl-btn sm"
         disabled={disabled || page <= 1}
         onClick={() => onPageChange(Math.max(1, page - 1))}
       >上一页</button>
       <span className="leaderboard-page-info">
-        第 {page} / {totalPages} 页（共 {total} {unit}）
+        {page} / {totalPages} 页 · {total} {unit}
       </span>
       <button
         type="button"
-        className="vl-btn"
+        className="vl-btn sm"
         disabled={disabled || page >= totalPages}
         onClick={() => onPageChange(Math.min(totalPages, page + 1))}
       >下一页</button>

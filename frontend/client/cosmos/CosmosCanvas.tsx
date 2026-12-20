@@ -257,6 +257,20 @@ export function CosmosCanvas({
   const [highlightedGalaxyId, setHighlightedGalaxyId] = useState<string | null>(null);
   const [lodCounts, setLodCounts] = useState({ d3: 0, d2: 0, pts: 0 });
   const [focusedBodyId, setFocusedBodyId] = useState<string | null>(null);
+  const [isCoarsePointer, setIsCoarsePointer] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(pointer: coarse)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(pointer: coarse)");
+    const sync = () => setIsCoarsePointer(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   const galaxies = useMemo(() => buildUniverseGalaxies(projects), [projects]);
 
@@ -1314,30 +1328,89 @@ export function CosmosCanvas({
       const svg = labelSvgRef.current;
       if (svg) {
         let html = "";
-        const galaxyHits = hits.filter(h => h.kind === "galaxy" && h.labelAlpha > 0.05);
+        const galaxyHits = hits
+          .filter(h => h.kind === "galaxy" && h.labelAlpha > 0.05)
+          .sort((a, b) => a.y - b.y || a.x - b.x);
+        const compactCallout = cssW < 520;
+        const calloutW = compactCallout ? 148 : 196;
+        const placedGalaxyBoxes: { x: number; y: number; w: number; h: number }[] = [];
         for (const h of galaxyHits) {
           const g = h.galaxy!;
           const p = g.project;
           const isHot = h.id === st.hoveredId || h.id === st.highlightedGalaxyId;
           const retR = Math.max(22, Math.min(58, h.hitR * 0.56));
-          const x0 = h.x + retR * 0.72;
+          const preferLeft = h.x + retR + 22 + calloutW > cssW - 10;
+          const flipLeft = preferLeft && h.x - retR - 22 - calloutW >= 10;
+          const x0 = flipLeft ? h.x - retR * 0.72 : h.x + retR * 0.72;
           const y0 = h.y - retR * 0.72;
-          const x1 = h.x + retR + 22;
-          const y1 = h.y - retR - 14;
-          const x2 = x1 + 196;
+          let x1: number;
+          let x2: number;
+          let boxLeft: number;
+          let textAnchor: "start" | "end";
+          let textX: number;
+          if (flipLeft) {
+            x1 = Math.max(calloutW + 10, Math.min(cssW - 10, h.x - retR - 20));
+            x2 = x1 - calloutW;
+            boxLeft = x2;
+            textAnchor = "end";
+            textX = x1 - 6;
+          } else if (preferLeft) {
+            // Very narrow viewport where neither side has full room: clamp right-aligned box inside viewport
+            x2 = cssW - 10;
+            x1 = Math.max(10, x2 - calloutW);
+            boxLeft = x1;
+            textAnchor = "start";
+            textX = x1 + 6;
+          } else {
+            x1 = Math.max(10, Math.min(cssW - calloutW - 10, h.x + retR + 20));
+            x2 = x1 + calloutW;
+            boxLeft = x1;
+            textAnchor = "start";
+            textX = x1 + 6;
+          }
+
+          const boxH = isHot ? 54 : 40;
+          const minY = compactCallout ? 150 : 86;
+          const maxY = Math.max(minY, cssH - (compactCallout ? 110 : 84));
+          let y1 = Math.max(minY, Math.min(maxY, h.y - retR - 14));
+          const overlapsGalaxyBox = (cy: number) =>
+            placedGalaxyBoxes.some(
+              b =>
+                boxLeft < b.x + b.w + 6 &&
+                boxLeft + calloutW + 6 > b.x &&
+                cy - 20 < b.y + b.h &&
+                cy - 20 + boxH > b.y,
+            );
+          if (overlapsGalaxyBox(y1)) {
+            const offsets = [44, -44, 88, -88, 132, -132];
+            for (const off of offsets) {
+              const cand = Math.max(minY, Math.min(maxY, y1 + off));
+              if (!overlapsGalaxyBox(cand)) {
+                y1 = cand;
+                break;
+              }
+            }
+          }
+          placedGalaxyBoxes.push({ x: boxLeft, y: y1 - 20, w: calloutW, h: boxH });
+
           const strokeCol = isHot ? "rgba(250,250,250,0.85)" : "rgba(250,250,250,0.34)";
-          const titleEsc = escapeSvgText(p.title.length > 20 ? `${p.title.slice(0, 19)}…` : p.title);
+          const maxTitleLen = compactCallout ? 15 : 20;
+          const titleEsc = escapeSvgText(
+            p.title.length > maxTitleLen ? `${p.title.slice(0, maxTitleLen - 1)}…` : p.title,
+          );
           const subText = escapeSvgText(
-            `${p.slug} · ${p.completedCards}/${p.totalCards} 卡 · ${formatCompactLines(p.codeStats.leanCodeLines)} · ${p.codeStats.theorems} 定理`,
+            compactCallout
+              ? `${p.completedCards}/${p.totalCards} 卡 · ${p.codeStats.theorems} 定理`
+              : `${p.slug} · ${p.completedCards}/${p.totalCards} 卡 · ${formatCompactLines(p.codeStats.leanCodeLines)} · ${p.codeStats.theorems} 定理`,
           );
           html += `<g opacity="${h.labelAlpha.toFixed(2)}">`;
           html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${retR.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="${isHot ? 1.3 : 0.9}" stroke-dasharray="${isHot ? "none" : "3 4"}" />`;
           html += `<polyline points="${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y1.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="0.9" />`;
           html += `<circle cx="${x0.toFixed(1)}" cy="${y0.toFixed(1)}" r="2.2" fill="${h.statusColor}" />`;
-          html += `<text x="${(x1 + 6).toFixed(1)}" y="${(y1 - 7).toFixed(1)}" fill="#FAFAFA" font-size="13" font-weight="600" style="text-shadow:0 2px 10px rgba(0,0,0,0.95)">${titleEsc}</text>`;
-          html += `<text x="${(x1 + 6).toFixed(1)}" y="${(y1 + 13).toFixed(1)}" fill="rgba(250,250,250,0.72)" font-size="10.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="text-shadow:0 1px 8px rgba(0,0,0,0.95)">${subText}</text>`;
+          html += `<text x="${textX.toFixed(1)}" y="${(y1 - 7).toFixed(1)}" text-anchor="${textAnchor}" fill="#FAFAFA" font-size="${compactCallout ? 12 : 13}" font-weight="600" style="text-shadow:0 2px 10px rgba(0,0,0,0.95)">${titleEsc}</text>`;
+          html += `<text x="${textX.toFixed(1)}" y="${(y1 + 13).toFixed(1)}" text-anchor="${textAnchor}" fill="rgba(250,250,250,0.72)" font-size="${compactCallout ? 10 : 10.5}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="text-shadow:0 1px 8px rgba(0,0,0,0.95)">${subText}</text>`;
           if (isHot) {
-            html += `<text x="${(x1 + 6).toFixed(1)}" y="${(y1 + 28).toFixed(1)}" fill="rgba(250,250,250,0.92)" font-size="10.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">双击飞入星系 ↗</text>`;
+            html += `<text x="${textX.toFixed(1)}" y="${(y1 + 28).toFixed(1)}" text-anchor="${textAnchor}" fill="rgba(250,250,250,0.92)" font-size="10.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">双击飞入星系 ↗</text>`;
           }
           html += `</g>`;
         }
@@ -1393,6 +1466,7 @@ export function CosmosCanvas({
     rafId = requestAnimationFrame(renderFrame);
 
     let dragMode: "none" | "rotate" | "pan" = "none";
+    let hadMultiTouch = false;
     let movedDist = 0;
     let lastX = 0;
     let lastY = 0;
@@ -1400,6 +1474,48 @@ export function CosmosCanvas({
     let lastTouchTapId: string | null = null;
     const pointers = new Map<number, { x: number; y: number }>();
     let pinchPrevDist = 0;
+    let pinchPrevMidX = 0;
+    let pinchPrevMidY = 0;
+
+    const resetPinchAnchor = () => {
+      if (pointers.size < 2) {
+        pinchPrevDist = 0;
+        return;
+      }
+      const pts = [...pointers.values()];
+      pinchPrevDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      pinchPrevMidX = (pts[0].x + pts[1].x) * 0.5;
+      pinchPrevMidY = (pts[0].y + pts[1].y) * 0.5;
+    };
+
+    const applyCameraPan = (dx: number, dy: number) => {
+      const cam = camRef.current;
+      cam.fly = null;
+      const cosP = Math.cos(cam.pitch), sinP = Math.sin(cam.pitch);
+      const cosY = Math.cos(cam.yaw), sinY = Math.sin(cam.yaw);
+      const rightX = cosY, rightZ = -sinY;
+      const upX = -sinP * sinY, upY = cosP, upZ = -sinP * cosY;
+      const worldPerPx =
+        (2 * cam.distance * TAN_HALF_FOV) / Math.max(1, canvas.clientHeight || 800);
+      const shiftX = (-dx * rightX + dy * upX) * worldPerPx;
+      const shiftY = dy * upY * worldPerPx;
+      const shiftZ = (-dx * rightZ + dy * upZ) * worldPerPx;
+      if (cam.focusProjectId && cam.focusBodyId) {
+        cam.panOffset[0] += shiftX;
+        cam.panOffset[1] += shiftY;
+        cam.panOffset[2] += shiftZ;
+      }
+      cam.target[0] += shiftX;
+      cam.target[1] += shiftY;
+      cam.target[2] += shiftZ;
+    };
+
+    const clearAllPointers = () => {
+      pointers.clear();
+      dragMode = "none";
+      hadMultiTouch = false;
+      pinchPrevDist = 0;
+    };
 
     const pickHit = (clientX: number, clientY: number): ScreenHit | null => {
       const rect = canvas.getBoundingClientRect();
@@ -1445,16 +1561,25 @@ export function CosmosCanvas({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button === 2 || e.button === 1) {
+      if (e.pointerType === "touch") {
+        e.preventDefault();
+      } else if (e.button === 2 || e.button === 1) {
         e.preventDefault();
         e.stopPropagation();
       }
-      canvas.setPointerCapture(e.pointerId);
+      if (e.pointerType !== "touch") {
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore synthetic or non-active pointer capture errors
+        }
+      }
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pointers.size === 1) {
+        hadMultiTouch = false;
         if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.shiftKey || e.altKey))) {
           dragMode = "pan";
-        } else if (e.button === 0) {
+        } else if (e.button === 0 || e.pointerType === "touch") {
           dragMode = "rotate";
         } else {
           dragMode = "none";
@@ -1462,26 +1587,46 @@ export function CosmosCanvas({
         movedDist = 0;
         lastX = e.clientX;
         lastY = e.clientY;
-      } else if (pointers.size === 2) {
+      } else {
+        hadMultiTouch = true;
         dragMode = "none";
-        const pts = [...pointers.values()];
-        pinchPrevDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        movedDist = 999;
+        resetPinchAnchor();
       }
     };
 
     const onPointerMove = (e: PointerEvent) => {
       if (pointers.has(e.pointerId)) {
+        if (e.pointerType === "touch" && e.cancelable) e.preventDefault();
         pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
-      if (pointers.size === 2) {
+      if (pointers.size >= 2) {
         const pts = [...pointers.values()];
         const curDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        if (pinchPrevDist > 1 && curDist > 1) {
+        const curMidX = (pts[0].x + pts[1].x) * 0.5;
+        const curMidY = (pts[0].y + pts[1].y) * 0.5;
+        if (pinchPrevDist >= 10 && curDist >= 10) {
           const cam = camRef.current;
           cam.fly = null;
-          cam.distance = Math.max(0.015, Math.min(48000, cam.distance * (pinchPrevDist / curDist)));
+          const ratio = Math.max(0.85, Math.min(1.18, pinchPrevDist / curDist));
+          cam.distance = Math.max(0.015, Math.min(48000, cam.distance * ratio));
+        }
+        if (pinchPrevDist > 0) {
+          const mdx = curMidX - pinchPrevMidX;
+          const mdy = curMidY - pinchPrevMidY;
+          const mSpan = Math.hypot(mdx, mdy);
+          if (mSpan > 0.25 && mSpan < 180) {
+            applyCameraPan(mdx, mdy);
+          }
         }
         pinchPrevDist = curDist;
+        pinchPrevMidX = curMidX;
+        pinchPrevMidY = curMidY;
+        return;
+      }
+      if (pointers.size === 1 && hadMultiTouch) {
+        lastX = e.clientX;
+        lastY = e.clientY;
         return;
       }
       if (dragMode !== "none") {
@@ -1498,23 +1643,7 @@ export function CosmosCanvas({
             cam.pitch = Math.max(-1.42, Math.min(1.42, cam.pitch + dy * 0.0052));
             canvas.style.cursor = "grabbing";
           } else {
-            const cosP = Math.cos(cam.pitch), sinP = Math.sin(cam.pitch);
-            const cosY = Math.cos(cam.yaw), sinY = Math.sin(cam.yaw);
-            const rightX = cosY, rightZ = -sinY;
-            const upX = -sinP * sinY, upY = cosP, upZ = -sinP * cosY;
-            const worldPerPx =
-              (2 * cam.distance * TAN_HALF_FOV) / Math.max(1, canvas.clientHeight || 800);
-            const shiftX = (-dx * rightX + dy * upX) * worldPerPx;
-            const shiftY = dy * upY * worldPerPx;
-            const shiftZ = (-dx * rightZ + dy * upZ) * worldPerPx;
-            if (cam.focusProjectId && cam.focusBodyId) {
-              cam.panOffset[0] += shiftX;
-              cam.panOffset[1] += shiftY;
-              cam.panOffset[2] += shiftZ;
-            }
-            cam.target[0] += shiftX;
-            cam.target[1] += shiftY;
-            cam.target[2] += shiftZ;
+            applyCameraPan(dx, dy);
             canvas.style.cursor = "move";
           }
         }
@@ -1526,46 +1655,71 @@ export function CosmosCanvas({
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      pointers.delete(e.pointerId);
-      if (pointers.size === 0) {
-        const wasClick = dragMode === "rotate" && movedDist < 6;
+      if (!pointers.delete(e.pointerId)) return;
+      if (pointers.size >= 2) {
+        resetPinchAnchor();
+        return;
+      }
+      if (pointers.size === 1) {
+        const rem = [...pointers.values()][0]!;
+        lastX = rem.x;
+        lastY = rem.y;
         dragMode = "none";
-        const curHit = pickHit(e.clientX, e.clientY);
-        canvas.style.cursor = curHit ? "pointer" : "grab";
-        if (wasClick) {
-          const hit = pickHit(e.clientX, e.clientY);
-          if (e.pointerType === "touch") {
-            const nowTs = performance.now();
-            const isTouchDbl = Boolean(hit && lastTouchTapId === hit.id && nowTs - lastTouchTapAt < 340);
-            lastTouchTapAt = nowTs;
-            lastTouchTapId = hit?.id || null;
-            if (isTouchDbl && hit) {
-              diveIntoHit(hit);
-              return;
-            }
+        pinchPrevDist = 0;
+        return;
+      }
+      const wasClick = !hadMultiTouch && dragMode === "rotate" && movedDist < 6 && e.type === "pointerup";
+      dragMode = "none";
+      hadMultiTouch = false;
+      pinchPrevDist = 0;
+      const curHit = pickHit(e.clientX, e.clientY);
+      canvas.style.cursor = curHit ? "pointer" : "grab";
+      if (wasClick) {
+        const hit = curHit;
+        if (e.pointerType === "touch") {
+          const nowTs = performance.now();
+          const isTouchDbl = Boolean(hit && lastTouchTapId === hit.id && nowTs - lastTouchTapAt < 340);
+          lastTouchTapAt = nowTs;
+          lastTouchTapId = hit?.id || null;
+          if (isTouchDbl && hit) {
+            diveIntoHit(hit);
+            return;
           }
+        }
 
-          if (!hit) {
-            setPreviewBodyId(null);
+        if (!hit) {
+          setPreviewBodyId(null);
+          setHighlightedGalaxyId(null);
+        } else if (hit.kind === "galaxy") {
+          setHighlightedGalaxyId(hit.id);
+          setPreviewBodyId(null);
+        } else {
+          const sys = stateRef.current.systemByProjectId.get(hit.projectId);
+          const b = sys?.bodyById.get(hit.id);
+          if (b?.node) {
+            setPreviewBodyId(b.id);
             setHighlightedGalaxyId(null);
-          } else if (hit.kind === "galaxy") {
-            setHighlightedGalaxyId(hit.id);
-            setPreviewBodyId(null);
-          } else {
-            const sys = stateRef.current.systemByProjectId.get(hit.projectId);
-            const b = sys?.bodyById.get(hit.id);
-            if (b?.node) {
-              setPreviewBodyId(b.id);
-              setHighlightedGalaxyId(null);
-            }
           }
         }
       }
     };
 
     const onDblClick = (e: MouseEvent) => {
+      e.preventDefault();
       const hit = pickHit(e.clientX, e.clientY);
       if (hit) diveIntoHit(hit);
+    };
+
+    const onTouchMoveBlock = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
+
+    const onGestureBlock = (e: Event) => {
+      e.preventDefault();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) clearAllPointers();
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -1589,9 +1743,17 @@ export function CosmosCanvas({
     };
 
     canvas.addEventListener("pointerdown", onPointerDown, { passive: false });
-    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointermove", onPointerMove, { passive: false });
     canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("lostpointercapture", onPointerUp);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("blur", clearAllPointers);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    canvas.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
+    canvas.addEventListener("gesturestart", onGestureBlock, { passive: false });
+    canvas.addEventListener("gesturechange", onGestureBlock, { passive: false });
     canvas.addEventListener("dblclick", onDblClick);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("mousedown", onMouseBlock, { passive: false, capture: true });
@@ -1604,6 +1766,14 @@ export function CosmosCanvas({
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
       canvas.removeEventListener("pointercancel", onPointerUp);
+      canvas.removeEventListener("lostpointercapture", onPointerUp);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", clearAllPointers);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      canvas.removeEventListener("touchmove", onTouchMoveBlock);
+      canvas.removeEventListener("gesturestart", onGestureBlock);
+      canvas.removeEventListener("gesturechange", onGestureBlock);
       canvas.removeEventListener("dblclick", onDblClick);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("mousedown", onMouseBlock, { capture: true });
@@ -1642,7 +1812,7 @@ export function CosmosCanvas({
   return (
     <div className="cosmos-stage">
       {webglError ? (
-        <div className="vl-loading" style={{ height: "100%", flexDirection: "column", gap: 12 }}>
+        <div className="vl-loading cosmos-hud-dark" style={{ height: "100%", flexDirection: "column", gap: 12 }}>
           <p className="vl-error">{webglError}</p>
           <button type="button" className="vl-btn primary" onClick={onSwitchTo2D}>
             切换到 2D 卡片拓扑图
@@ -1672,7 +1842,11 @@ export function CosmosCanvas({
           </div>
           <div className="cosmos-telemetry-row mono">
             {cosmosScope === "universe" ? (
-              <span>左键旋转 · 右键平移 · 滚轮缩放 · 双击任意星系飞入</span>
+              <span>
+                {isCoarsePointer
+                  ? "单指旋转 · 双指缩放与平移 · 双击星系飞入"
+                  : "左键旋转 · 右键平移 · 滚轮缩放 · 双击任意星系飞入"}
+              </span>
             ) : (
               <>
                 {snapshotMatches && snapshot?.codeStats ? (

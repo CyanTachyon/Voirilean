@@ -107,9 +107,13 @@ export function UsersTab({
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center" }}>
                       <span className="vl-badge">{u.permission}</span>
                       {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
-                        <span className="vl-badge vl-badge-project-admin" title={`项目管理员：${u.adminProjectIds.join(", ")}`}>
-                          项目管理员: {u.adminProjectIds.join(", ")}
-                        </span>
+                        <div className="vl-admin-proj-badges" title={`项目管理员：${u.adminProjectIds.join(", ")}`}>
+                          {u.adminProjectIds.map(pid => (
+                            <span key={pid} className="vl-badge vl-badge-project-admin">
+                              项目管理员: {pid}
+                            </span>
+                          ))}
+                        </div>
                       )}
                       <VlCheckbox
                         checked={u.permission === "ADMIN" || u.canCreateProject}
@@ -152,10 +156,12 @@ export function UsersTab({
                 <span className="vl-badge">{u.permission}</span>
               </div>
               {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
-                <div style={{ marginBottom: 6 }}>
-                  <span className="vl-badge vl-badge-project-admin">
-                    项目管理员: {u.adminProjectIds.join(", ")}
-                  </span>
+                <div className="vl-admin-proj-badges" style={{ marginBottom: 6 }}>
+                  {u.adminProjectIds.map(pid => (
+                    <span key={pid} className="vl-badge vl-badge-project-admin">
+                      项目管理员: {pid}
+                    </span>
+                  ))}
                 </div>
               )}
               <div className="vl-mobile-user-toggles">

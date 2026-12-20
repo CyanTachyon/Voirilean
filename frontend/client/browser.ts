@@ -40,13 +40,31 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 let bodyScrollLockCount = 0;
+let prevHtmlOverflow = "";
 let prevBodyOverflow = "";
+let prevHtmlPaddingRight = "";
 
 export function acquireBodyScrollLock(): () => void {
   if (typeof document === "undefined") return () => {};
   if (bodyScrollLockCount === 0) {
+    const docEl = document.documentElement;
+    const sbWidth =
+      typeof window !== "undefined"
+        ? Math.max(0, window.innerWidth - docEl.clientWidth)
+        : 0;
+    prevHtmlOverflow = docEl.style.overflow;
     prevBodyOverflow = document.body.style.overflow;
+    prevHtmlPaddingRight = docEl.style.paddingRight;
+    docEl.style.overflow = "hidden";
     document.body.style.overflow = "hidden";
+    if (sbWidth > 0) {
+      docEl.style.paddingRight = prevHtmlPaddingRight
+        ? `calc(${prevHtmlPaddingRight} + ${sbWidth}px)`
+        : `${sbWidth}px`;
+      docEl.style.setProperty("--vl-scroll-lock-pad", `${sbWidth}px`);
+    } else {
+      docEl.style.setProperty("--vl-scroll-lock-pad", "0px");
+    }
   }
   bodyScrollLockCount += 1;
   let released = false;
@@ -55,7 +73,11 @@ export function acquireBodyScrollLock(): () => void {
     released = true;
     bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1);
     if (bodyScrollLockCount === 0) {
+      const docEl = document.documentElement;
+      docEl.style.overflow = prevHtmlOverflow;
       document.body.style.overflow = prevBodyOverflow;
+      docEl.style.paddingRight = prevHtmlPaddingRight;
+      docEl.style.removeProperty("--vl-scroll-lock-pad");
     }
   };
 }

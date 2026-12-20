@@ -539,7 +539,14 @@ export function ProjectDocsDrive({
               </button>
             </>
           )}
-          <button type="button" className="vl-btn" disabled={loading} onClick={() => void loadEntries()}>
+          <button
+            type="button"
+            className="vl-btn"
+            disabled={loading}
+            aria-label="刷新文件列表"
+            title="刷新文件列表"
+            onClick={() => void loadEntries()}
+          >
             <RefreshCw size={14} />
           </button>
         </div>
@@ -745,52 +752,54 @@ export function ProjectDocsDrive({
                 </div>
               </div>
 
-              {loadingFile ? (
-                <p className="muted" style={{ padding: 16 }}>正在读取文件内容…</p>
-              ) : isSelectedPdf ? (
-                previewBlobUrl ? (
-                  <iframe className="vl-drive-pdf-frame" src={previewBlobUrl} title={selectedPath} />
+              <div className="vl-drive-preview-body">
+                {loadingFile ? (
+                  <p className="muted" style={{ padding: 16 }}>正在读取文件内容…</p>
+                ) : isSelectedPdf ? (
+                  previewBlobUrl ? (
+                    <iframe className="vl-drive-pdf-frame" src={previewBlobUrl} title={selectedPath} />
+                  ) : (
+                    <p className="muted" style={{ padding: 16 }}>PDF 预览加载失败，请点击右上角「下载」。</p>
+                  )
+                ) : isSelectedImage ? (
+                  previewBlobUrl ? (
+                    <div className="vl-drive-img-wrap">
+                      <img className="vl-drive-img-preview" src={previewBlobUrl} alt={selectedPath} />
+                    </div>
+                  ) : null
+                ) : isSelectedText && effectiveViewMode === "edit" ? (
+                  <textarea
+                    className="vl-drive-editor"
+                    value={textContent}
+                    onChange={e => setTextContent(e.target.value)}
+                    spellCheck={false}
+                  />
+                ) : isSelectedText && effectiveViewMode === "preview" && renderedDoc && renderKind ? (
+                  <RenderedMathView
+                    rendered={renderedDoc}
+                    renderKind={renderKind}
+                    currentPath={selectedPath}
+                    className="vl-drive-rendered"
+                    onNavigate={async (nextPath) => {
+                      if (!(await confirmDiscardIfDirty(nextPath))) return;
+                      const parent = nextPath.includes("/") ? nextPath.slice(0, nextPath.lastIndexOf("/")) : "";
+                      setCwd(parent);
+                      const name = nextPath.split("/").pop() || nextPath;
+                      void openFile({ path: nextPath, name, type: "FILE", size: 0 }, true);
+                    }}
+                  />
+                ) : isSelectedText ? (
+                  <CodeViewer content={textContent} path={selectedPath} ariaLabel={`文件源码 ${selectedPath}`} />
                 ) : (
-                  <p className="muted" style={{ padding: 16 }}>PDF 预览加载失败，请点击右上角「下载」。</p>
-                )
-              ) : isSelectedImage ? (
-                previewBlobUrl ? (
-                  <div className="vl-drive-img-wrap">
-                    <img className="vl-drive-img-preview" src={previewBlobUrl} alt={selectedPath} />
+                  <div className="vl-drive-empty">
+                    <FileIcon size={24} />
+                    <p>该文件为二进制格式，暂不支持网页内联预览。</p>
+                    <button type="button" className="vl-btn primary" onClick={() => void downloadFile(selectedPath)}>
+                      <Download size={14} /> 下载文件到本地
+                    </button>
                   </div>
-                ) : null
-              ) : isSelectedText && effectiveViewMode === "edit" ? (
-                <textarea
-                  className="vl-drive-editor"
-                  value={textContent}
-                  onChange={e => setTextContent(e.target.value)}
-                  spellCheck={false}
-                />
-              ) : isSelectedText && effectiveViewMode === "preview" && renderedDoc && renderKind ? (
-                <RenderedMathView
-                  rendered={renderedDoc}
-                  renderKind={renderKind}
-                  currentPath={selectedPath}
-                  className="vl-drive-rendered"
-                  onNavigate={(nextPath) => {
-                    if (!confirmDiscardIfDirty(nextPath)) return;
-                    const parent = nextPath.includes("/") ? nextPath.slice(0, nextPath.lastIndexOf("/")) : "";
-                    setCwd(parent);
-                    const name = nextPath.split("/").pop() || nextPath;
-                    void openFile({ path: nextPath, name, type: "FILE", size: 0 }, true);
-                  }}
-                />
-              ) : isSelectedText ? (
-                <CodeViewer content={textContent} path={selectedPath} ariaLabel={`文件源码 ${selectedPath}`} />
-              ) : (
-                <div className="vl-drive-empty">
-                  <FileIcon size={24} />
-                  <p>该文件为二进制格式，暂不支持网页内联预览。</p>
-                  <button type="button" className="vl-btn primary" onClick={() => void downloadFile(selectedPath)}>
-                    <Download size={14} /> 下载文件到本地
-                  </button>
-                </div>
-              )}
+                )}
+              </div>
             </>
           )}
         </div>

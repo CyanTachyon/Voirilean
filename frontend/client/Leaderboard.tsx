@@ -108,8 +108,13 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
   return (
     <section className="leaderboard" aria-label="协作者榜单">
       <div className="leaderboard-heading">
-        <div>
-          <div className="eyebrow">CONTRIBUTORS · {scopeLabel}</div>
+        <div style={{ minWidth: 0, maxWidth: "100%" }}>
+          <div
+            className="eyebrow"
+            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
+          >
+            CONTRIBUTORS · {scopeLabel}
+          </div>
           <h1>协作者榜单</h1>
           <p>实时查询数据库已完成卡片（COMPLETED）统计排名，点击任意行查看分页任务明细。</p>
         </div>
@@ -126,22 +131,29 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
           />
           <button
             type="button"
-            className="leaderboard-refresh-btn"
+            className="vl-btn sm"
             onClick={() => void refresh(true)}
             disabled={loading}
           >{loading ? "查询中…" : "刷新榜单"}</button>
         </div>
       </div>
 
-      <div className="leaderboard-note">
-        统计口径：每次访问实时向 PostgreSQL 汇总处于已完成状态（COMPLETED）的卡片，归属于验收完成会话的用户；历时自领取会话创建起算至卡片完成时间。仅在点击具体协作者后才分页加载对应任务清单。
-      </div>
+      <details className="leaderboard-note-disclosure" style={{ fontSize: 12.5, color: "var(--text-2)" }}>
+        <summary style={{ cursor: "pointer", userSelect: "none" }}>统计口径说明（实时汇总已完成卡片与领取历时）</summary>
+        <p className="leaderboard-note" style={{ margin: "6px 0 0", lineHeight: 1.6 }}>
+          统计口径：每次访问实时向 PostgreSQL 汇总处于已完成状态（COMPLETED）的卡片，归属于验收完成会话的用户；历时自领取会话创建起算至卡片完成时间。仅在点击具体协作者后才分页加载对应任务清单。
+        </p>
+      </details>
 
       {error && (
-        <p className="notice error-notice" role="alert">
-          {error}。{data ? "当前保留上次查询结果。" : "榜单暂不可用。"}
-          <button type="button" onClick={() => void refresh(true)}>重试</button>
-        </p>
+        <div
+          className="notice error-notice"
+          role="alert"
+          style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}
+        >
+          <span>{error}。{data ? "当前保留上次查询结果。" : "榜单暂不可用。"}</span>
+          <button type="button" className="vl-btn sm" onClick={() => void refresh(true)}>重试</button>
+        </div>
       )}
 
       {!data ? (!error && <p className="leaderboard-empty" role="status">正在从数据库实时统计排行榜…</p>) : (
@@ -208,7 +220,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                           <td>
                             <button
                               type="button"
-                              className="leaderboard-detail-btn"
+                              className="vl-btn sm"
                               onClick={e => { e.stopPropagation(); openUserTasks(row); }}
                             >查看任务</button>
                           </td>

@@ -189,7 +189,7 @@ function MetricCurveCard({
           <path
             d={p2.line}
             fill="none"
-            stroke={secondaryColor || "#A1A1AA"}
+            stroke={secondaryColor || "var(--chart-tx)"}
             strokeWidth={1.5}
             strokeDasharray="4 3"
             vectorEffect="non-scaling-stroke"
@@ -241,13 +241,15 @@ export function ComputeGridView({
     return `/api/workers?${qs}`;
   }, [onlyMine, projectFilter]);
 
-  const { data: workerViews, refresh: refreshWorkers } = useSseResource<WorkerNodeView[]>({
+  const { data: rawWorkerViews, dataUrl: workersDataUrl, refresh: refreshWorkers } = useSseResource<WorkerNodeView[]>({
     url: workersUrl,
     events: GRID_EVENTS,
     enabled: Boolean(user),
     authVersion,
     pollMs: 0,
   });
+  const workersSynced = !user || workersDataUrl === workersUrl;
+  const workerViews = workersSynced ? rawWorkerViews : undefined;
 
   useEffect(() => {
     if (!workerViews) return;
@@ -264,18 +266,27 @@ export function ComputeGridView({
   }, [workerViews]);
 
   const workerById = useMemo(
-    () => new Map((workerViews || []).map(w => [w.id, w])),
-    [workerViews],
+    () => new Map((workerViews || rawWorkerViews || []).map(w => [w.id, w])),
+    [workerViews, rawWorkerViews],
   );
 
   const displayNodes = useMemo(() => {
     const monNodes = monitor?.nodes || [];
-    if (onlyMine && user && workerViews) {
-      const mineIds = new Set(workerViews.map(w => w.id));
-      return monNodes.filter(n => mineIds.has(n.id));
+    if (onlyMine && user) {
+      if (workerViews) {
+        const mineIds = new Set(workerViews.map(w => w.id));
+        return monNodes.filter(n => mineIds.has(n.id));
+      }
+      if (rawWorkerViews) {
+        const mineIds = new Set(
+          rawWorkerViews.filter(w => w.ownerUsername === user.username).map(w => w.id),
+        );
+        return monNodes.filter(n => mineIds.has(n.id));
+      }
+      return [];
     }
     return monNodes;
-  }, [monitor?.nodes, onlyMine, user, workerViews]);
+  }, [monitor?.nodes, onlyMine, user, workerViews, rawWorkerViews]);
 
   const updateSlots = async (w: WorkerNodeView, nextSlots: number) => {
     setBusyId(w.id);
@@ -363,11 +374,14 @@ export function ComputeGridView({
   return (
     <section className="vl-main-workspace" aria-label="算力网监控与节点控制">
       <div className="vl-subview-header">
-        <div className="vl-subview-title">
-          <div className="eyebrow">
-            COMPUTE GRID · 在线 {onlineCount}/{displayNodes.length} · 活跃槽 {busySlotsTotal}/{monitor?.totalSlots ?? 0}
+        <div className="vl-subview-title" style={{ minWidth: 0 }}>
+          <div
+            className="eyebrow"
+            style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
+          >
+            COMPUTE GRID · 在线 {onlineCount}/{displayNodes.length} · 槽位 {busySlotsTotal}/{monitor?.totalSlots ?? 0}
             {monitor && (monitor.queuedAcceptanceCount > 0 || monitor.queuedDiagnosticCount > 0)
-              ? ` · 排队 验收 ${monitor.queuedAcceptanceCount} / 诊断 ${monitor.queuedDiagnosticCount}`
+              ? ` · 排队 ${monitor.queuedAcceptanceCount}/${monitor.queuedDiagnosticCount}`
               : ""}
           </div>
           <h1>算力网</h1>
@@ -425,10 +439,10 @@ export function ComputeGridView({
       {actionError && <p className="vl-error" style={{ marginBottom: 14 }}>{actionError}</p>}
       {notice && <p className="vl-success" style={{ marginBottom: 14 }}>{notice}</p>}
 
-      {!monitor ? (
+      {!monitor || (onlyMine && user && !workersSynced && !rawWorkerViews) ? (
         <div className="vl-loading">正在连接算力集群遥测…</div>
       ) : displayNodes.length === 0 ? (
-        <div className="vl-loading">暂无已注册算力节点。</div>
+        <div className="vl-loading">{onlyMine ? "暂无归属于您的算力节点。" : "暂无已注册算力节点。"}</div>
       ) : (
         <div className="grid-node-list">
           {displayNodes.map((node: MonitorNode) => {
@@ -479,7 +493,9 @@ export function ComputeGridView({
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
                     <span className={`vl-dot lg ${statusDot}`} />
                     <strong style={{ fontSize: 15.5, letterSpacing: "-0.015em" }}>{node.label || node.nodeName}</strong>
-                    <code style={{ fontSize: 12, color: "var(--text-3)" }}>{node.nodeName}</code>
+                    {node.label && node.label !== node.nodeName && (
+                      <code style={{ fontSize: 12, color: "var(--text-3)" }}>{node.nodeName}</code>
+                    )}
                     {node.isBuiltinCentral && <span className="vl-badge">中央内置</span>}
                     {node.allowAcceptance && <span className="vl-badge">正式验收</span>}
                     {node.allowDiagnostic && <span className="vl-badge">诊断</span>}
@@ -573,8 +589,7 @@ export function ComputeGridView({
                       <span className="muted">并发槽位 (1–{wView.hardwareMaxSlots})</span>
                       <input
                         type="number"
-                        className="vl-input mono"
-                        style={{ width: 72, height: 30 }}
+                        className="vl-input sm grid-slot-input mono"
                         min={1}
                         max={wView.hardwareMaxSlots}
                         disabled={!wView.canEditSlots || busyId === wView.id}
@@ -704,7 +719,7 @@ export function ComputeGridView({
                     primaryKey="rx"
                     secondaryKey="tx"
                     primaryColor="#3B82F6"
-                    secondaryColor="#A1A1AA"
+                    secondaryColor="var(--chart-tx)"
                     ymax={netMax}
                     start={startSec}
                     end={nowSec}

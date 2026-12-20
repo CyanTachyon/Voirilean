@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Code2,
   Columns2,
@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { apiFetch } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
+import { VlSelect, type VlSelectOption } from "../FormControls";
 import { RenderedMathView, useRenderedMath } from "../RenderedMathView";
 import type { LeanViewMode } from "../navigation";
 import type { LeanModule, ModuleSearchResponse, ProjectDocument, Snapshot } from "../schema";
@@ -84,6 +85,22 @@ export function LeanAtlasView({
   const spectralWrapRef = useRef<HTMLDivElement | null>(null);
   const [pan, setPan] = useState({ x: 36, y: 24, scale: 0.9 });
   const drag2DRef = useRef({ active: false, captured: false, pointerId: -1, sx: 0, sy: 0, px: 0, py: 0, moved: false });
+  const pointers2DRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinch2DRef = useRef({ hadMultiTouch: false, prevDist: 0, prevMidX: 0, prevMidY: 0 });
+  const [isCoarsePointer, setIsCoarsePointer] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(pointer: coarse)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(pointer: coarse)");
+    const sync = () => setIsCoarsePointer(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   // Sync initialDocPath (e.g. jump from 3D Preview, Card Dossier, or ⌘K)
   useEffect(() => {
@@ -321,11 +338,44 @@ export function LeanAtlasView({
 
     let rafId = 0;
     let dragMode: "none" | "rotate" | "pan" = "none";
+    let hadMultiTouch = false;
     let moved = 0;
     let lastX = 0;
     let lastY = 0;
     let lastTapAt = 0;
     let lastTapId: string | null = null;
+    const pointers = new Map<number, { x: number; y: number }>();
+    let pinchPrevDist = 0;
+    let pinchPrevMidX = 0;
+    let pinchPrevMidY = 0;
+
+    const resetPinchAnchor = () => {
+      if (pointers.size < 2) {
+        pinchPrevDist = 0;
+        return;
+      }
+      const pts = [...pointers.values()];
+      pinchPrevDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      pinchPrevMidX = (pts[0].x + pts[1].x) * 0.5;
+      pinchPrevMidY = (pts[0].y + pts[1].y) * 0.5;
+    };
+
+    const apply3DPan = (dx: number, dy: number) => {
+      const st = constellationStateRef.current;
+      const cy = Math.cos(st.yaw), sy = Math.sin(st.yaw);
+      const cp = Math.cos(st.pitch), sp = Math.sin(st.pitch);
+      const worldPerPx = 1 / Math.max(0.1, 0.82 * st.zoom);
+      st.tx += (-dx * cy - dy * sy * sp) * worldPerPx;
+      st.ty += dy * cp * worldPerPx;
+      st.tz += (dx * sy - dy * cy * sp) * worldPerPx;
+    };
+
+    const clearAllPointers = () => {
+      pointers.clear();
+      dragMode = "none";
+      hadMultiTouch = false;
+      pinchPrevDist = 0;
+    };
 
     const project = (
       x: number,
@@ -492,23 +542,72 @@ export function LeanAtlasView({
     rafId = requestAnimationFrame(draw);
 
     const onDown = (e: PointerEvent) => {
-      if (e.button === 2 || e.button === 1) {
+      if (e.pointerType === "touch") {
+        e.preventDefault();
+      } else if (e.button === 2 || e.button === 1) {
         e.preventDefault();
         e.stopPropagation();
       }
-      canvas.setPointerCapture(e.pointerId);
-      if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.shiftKey || e.altKey))) {
-        dragMode = "pan";
-      } else if (e.button === 0) {
-        dragMode = "rotate";
-      } else {
-        dragMode = "none";
+      if (e.pointerType !== "touch") {
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore synthetic pointer capture failure
+        }
       }
-      moved = 0;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) {
+        hadMultiTouch = false;
+        if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.shiftKey || e.altKey))) {
+          dragMode = "pan";
+        } else if (e.button === 0 || e.pointerType === "touch") {
+          dragMode = "rotate";
+        } else {
+          dragMode = "none";
+        }
+        moved = 0;
+        lastX = e.clientX;
+        lastY = e.clientY;
+      } else {
+        hadMultiTouch = true;
+        dragMode = "none";
+        moved = 999;
+        resetPinchAnchor();
+      }
     };
     const onMove = (e: PointerEvent) => {
+      if (pointers.has(e.pointerId)) {
+        if (e.pointerType === "touch" && e.cancelable) e.preventDefault();
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      if (pointers.size >= 2) {
+        const pts = [...pointers.values()];
+        const curDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        const curMidX = (pts[0].x + pts[1].x) * 0.5;
+        const curMidY = (pts[0].y + pts[1].y) * 0.5;
+        const st = constellationStateRef.current;
+        if (pinchPrevDist >= 10 && curDist >= 10) {
+          const ratio = Math.max(0.85, Math.min(1.18, curDist / pinchPrevDist));
+          st.zoom = Math.max(0.35, Math.min(3.2, st.zoom * ratio));
+        }
+        if (pinchPrevDist > 0) {
+          const mdx = curMidX - pinchPrevMidX;
+          const mdy = curMidY - pinchPrevMidY;
+          const mSpan = Math.hypot(mdx, mdy);
+          if (mSpan > 0.25 && mSpan < 180) {
+            apply3DPan(mdx, mdy);
+          }
+        }
+        pinchPrevDist = curDist;
+        pinchPrevMidX = curMidX;
+        pinchPrevMidY = curMidY;
+        return;
+      }
+      if (pointers.size === 1 && hadMultiTouch) {
+        lastX = e.clientX;
+        lastY = e.clientY;
+        return;
+      }
       if (dragMode === "none") return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
@@ -521,18 +620,28 @@ export function LeanAtlasView({
         st.pitch = Math.max(-1.1, Math.min(1.1, st.pitch + dy * 0.005));
         canvas.style.cursor = "grabbing";
       } else {
-        const cy = Math.cos(st.yaw), sy = Math.sin(st.yaw);
-        const cp = Math.cos(st.pitch), sp = Math.sin(st.pitch);
-        const worldPerPx = 1 / Math.max(0.1, 0.82 * st.zoom);
-        st.tx += (-dx * cy - dy * sy * sp) * worldPerPx;
-        st.ty += dy * cp * worldPerPx;
-        st.tz += (dx * sy - dy * cy * sp) * worldPerPx;
+        apply3DPan(dx, dy);
         canvas.style.cursor = "move";
       }
     };
     const onUp = (e: PointerEvent) => {
-      const wasClick = dragMode === "rotate" && moved < 6;
+      if (!pointers.delete(e.pointerId)) return;
+      if (pointers.size >= 2) {
+        resetPinchAnchor();
+        return;
+      }
+      if (pointers.size === 1) {
+        const rem = [...pointers.values()][0]!;
+        lastX = rem.x;
+        lastY = rem.y;
+        dragMode = "none";
+        pinchPrevDist = 0;
+        return;
+      }
+      const wasClick = !hadMultiTouch && dragMode === "rotate" && moved < 6 && e.type === "pointerup";
       dragMode = "none";
+      hadMultiTouch = false;
+      pinchPrevDist = 0;
       canvas.style.cursor = "grab";
       if (!wasClick) return;
       const rect = canvas.getBoundingClientRect();
@@ -559,6 +668,18 @@ export function LeanAtlasView({
       const f = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
       constellationStateRef.current.zoom = Math.max(0.35, Math.min(3.2, constellationStateRef.current.zoom * f));
     };
+    const onTouchMoveBlock = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
+    const onGestureBlock = (e: Event) => {
+      e.preventDefault();
+    };
+    const onDblClickBlock = (e: MouseEvent) => {
+      e.preventDefault();
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) clearAllPointers();
+    };
     const onMouseBlock = (e: MouseEvent) => {
       if (e.button === 1 || e.button === 2) {
         e.preventDefault();
@@ -571,9 +692,18 @@ export function LeanAtlasView({
     };
 
     canvas.addEventListener("pointerdown", onDown, { passive: false });
-    canvas.addEventListener("pointermove", onMove);
+    canvas.addEventListener("pointermove", onMove, { passive: false });
     canvas.addEventListener("pointerup", onUp);
     canvas.addEventListener("pointercancel", onUp);
+    canvas.addEventListener("lostpointercapture", onUp);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", clearAllPointers);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    canvas.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
+    canvas.addEventListener("gesturestart", onGestureBlock, { passive: false });
+    canvas.addEventListener("gesturechange", onGestureBlock, { passive: false });
+    canvas.addEventListener("dblclick", onDblClickBlock);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("mousedown", onMouseBlock, { passive: false, capture: true });
     canvas.addEventListener("auxclick", onMouseBlock, { passive: false, capture: true });
@@ -584,6 +714,15 @@ export function LeanAtlasView({
       canvas.removeEventListener("pointermove", onMove);
       canvas.removeEventListener("pointerup", onUp);
       canvas.removeEventListener("pointercancel", onUp);
+      canvas.removeEventListener("lostpointercapture", onUp);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", clearAllPointers);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      canvas.removeEventListener("touchmove", onTouchMoveBlock);
+      canvas.removeEventListener("gesturestart", onGestureBlock);
+      canvas.removeEventListener("gesturechange", onGestureBlock);
+      canvas.removeEventListener("dblclick", onDblClickBlock);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("mousedown", onMouseBlock, { capture: true });
       canvas.removeEventListener("auxclick", onMouseBlock, { capture: true });
@@ -696,8 +835,104 @@ export function LeanAtlasView({
     [onChangeMode],
   );
 
+  const resetPinch2DAnchor = () => {
+    const pts = [...pointers2DRef.current.values()];
+    if (pts.length < 2) {
+      pinch2DRef.current.prevDist = 0;
+      return;
+    }
+    pinch2DRef.current.prevDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    pinch2DRef.current.prevMidX = (pts[0].x + pts[1].x) * 0.5;
+    pinch2DRef.current.prevMidY = (pts[0].y + pts[1].y) * 0.5;
+  };
+
+  // Native non-passive wheel (cursor-anchored zoom) + touch/gesture/pointer cleanup on 2D spectral graph
+  useEffect(() => {
+    if (mode !== "spectral") return;
+    const el = spectralWrapRef.current;
+    if (!el) return;
+
+    const onNative2DWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const f = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
+      setPan(p => {
+        const nextScale = Math.max(0.12, Math.min(2.4, p.scale * f));
+        const ratio = nextScale / p.scale;
+        return {
+          scale: nextScale,
+          x: mx - (mx - p.x) * ratio,
+          y: my - (my - p.y) * ratio,
+        };
+      });
+    };
+    const onTouchMoveBlock = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
+    const onGestureBlock = (e: Event) => {
+      e.preventDefault();
+    };
+    const onWindowPointerEnd = (e: PointerEvent) => {
+      if (!pointers2DRef.current.delete(e.pointerId)) return;
+      if (pointers2DRef.current.size >= 2) {
+        resetPinch2DAnchor();
+        return;
+      }
+      if (pointers2DRef.current.size === 0) {
+        drag2DRef.current.active = false;
+        drag2DRef.current.captured = false;
+        pinch2DRef.current.hadMultiTouch = false;
+        pinch2DRef.current.prevDist = 0;
+      }
+    };
+    const clearPointers = () => {
+      pointers2DRef.current.clear();
+      drag2DRef.current.active = false;
+      drag2DRef.current.captured = false;
+      pinch2DRef.current.hadMultiTouch = false;
+      pinch2DRef.current.prevDist = 0;
+    };
+    const onVisChange = () => {
+      if (document.hidden) clearPointers();
+    };
+
+    el.addEventListener("wheel", onNative2DWheel, { passive: false });
+    el.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
+    el.addEventListener("gesturestart", onGestureBlock, { passive: false });
+    el.addEventListener("gesturechange", onGestureBlock, { passive: false });
+    window.addEventListener("pointerup", onWindowPointerEnd);
+    window.addEventListener("pointercancel", onWindowPointerEnd);
+    window.addEventListener("blur", clearPointers);
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      el.removeEventListener("wheel", onNative2DWheel);
+      el.removeEventListener("touchmove", onTouchMoveBlock);
+      el.removeEventListener("gesturestart", onGestureBlock);
+      el.removeEventListener("gesturechange", onGestureBlock);
+      window.removeEventListener("pointerup", onWindowPointerEnd);
+      window.removeEventListener("pointercancel", onWindowPointerEnd);
+      window.removeEventListener("blur", clearPointers);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }, [mode]);
+
   const on2DDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
+    if (e.pointerType === "touch") {
+      e.preventDefault();
+    }
+    pointers2DRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers2DRef.current.size >= 2) {
+      pinch2DRef.current.hadMultiTouch = true;
+      drag2DRef.current.active = false;
+      drag2DRef.current.moved = true;
+      resetPinch2DAnchor();
+      return;
+    }
+    pinch2DRef.current.hadMultiTouch = false;
     drag2DRef.current = {
       active: true,
       captured: false,
@@ -710,31 +945,92 @@ export function LeanAtlasView({
     };
   };
   const on2DMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!drag2DRef.current.active) return;
+    if (pointers2DRef.current.has(e.pointerId)) {
+      pointers2DRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (pointers2DRef.current.size >= 2) {
+      const pts = [...pointers2DRef.current.values()];
+      const curDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      const curMidX = (pts[0].x + pts[1].x) * 0.5;
+      const curMidY = (pts[0].y + pts[1].y) * 0.5;
+      const prevDist = pinch2DRef.current.prevDist;
+      const prevMidX = pinch2DRef.current.prevMidX;
+      const prevMidY = pinch2DRef.current.prevMidY;
+      if (prevDist >= 10 && curDist >= 10) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const mx = curMidX - rect.left;
+        const my = curMidY - rect.top;
+        const mdx = curMidX - prevMidX;
+        const mdy = curMidY - prevMidY;
+        const rawRatio = Math.max(0.85, Math.min(1.18, curDist / prevDist));
+        setPan(p => {
+          const nextScale = Math.max(0.12, Math.min(2.4, p.scale * rawRatio));
+          const ratio = nextScale / p.scale;
+          return {
+            scale: nextScale,
+            x: mx - (mx - (p.x + mdx)) * ratio,
+            y: my - (my - (p.y + mdy)) * ratio,
+          };
+        });
+      }
+      pinch2DRef.current.prevDist = curDist;
+      pinch2DRef.current.prevMidX = curMidX;
+      pinch2DRef.current.prevMidY = curMidY;
+      return;
+    }
+    if (pinch2DRef.current.hadMultiTouch || !drag2DRef.current.active || drag2DRef.current.pointerId !== e.pointerId) {
+      return;
+    }
     const dx = e.clientX - drag2DRef.current.sx;
     const dy = e.clientY - drag2DRef.current.sy;
     if (!drag2DRef.current.moved && Math.hypot(dx, dy) <= 4) return;
-    if (!drag2DRef.current.captured) {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      drag2DRef.current.captured = true;
+    if (!drag2DRef.current.captured && e.pointerType !== "touch") {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag2DRef.current.captured = true;
+      } catch {
+        // ignore
+      }
     }
     drag2DRef.current.moved = true;
     setPan(p => ({ ...p, x: drag2DRef.current.px + dx, y: drag2DRef.current.py + dy }));
   };
   const on2DUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    pointers2DRef.current.delete(e.pointerId);
     if (drag2DRef.current.captured && e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    if (pointers2DRef.current.size >= 2) {
+      resetPinch2DAnchor();
+      return;
+    }
+    if (pointers2DRef.current.size === 1) {
+      drag2DRef.current.active = false;
+      drag2DRef.current.captured = false;
+      pinch2DRef.current.prevDist = 0;
+      return;
     }
     drag2DRef.current.active = false;
     drag2DRef.current.captured = false;
-  };
-  const on2DWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const f = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
-    setPan(p => ({ ...p, scale: Math.max(0.12, Math.min(2.4, p.scale * f)) }));
+    pinch2DRef.current.hadMultiTouch = false;
+    pinch2DRef.current.prevDist = 0;
   };
 
   const totalDecls = useMemo(() => modules.reduce((s, m) => s + m.declarationCount, 0), [modules]);
+
+  const readerModuleOptions = useMemo<VlSelectOption<string>[]>(() => {
+    const list = searchMatchedIds ? modules.filter(m => searchMatchedIds.has(m.id)) : modules;
+    const source = list.length > 0 ? list : modules;
+    return source.map(m => ({
+      value: m.id,
+      label: `${m.id} (${m.declarationCount} 声明)`,
+      dotColor: layerColor(classifyModuleLayer(m)),
+    }));
+  }, [modules, searchMatchedIds]);
 
   // MODE 1: Full-Viewport 100dvh 3D Proof Constellation (Symmetric with ✦ 3D 星系!)
   if (mode === "constellation") {
@@ -783,13 +1079,15 @@ export function LeanAtlasView({
               <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
                 <span className="vl-dot" style={{ background: "#10B981" }} /> Targets
               </span>
-              <span style={{ color: "var(--text-3)" }}>左键旋转 · 右键平移 · 双击读码</span>
+              <span style={{ color: "var(--text-3)" }}>
+                {isCoarsePointer ? "单指旋转 · 双指缩放/平移 · 双击读码" : "左键旋转 · 右键平移 · 双击读码"}
+              </span>
             </div>
-            <div style={{ position: "relative", marginTop: 4 }}>
-              <Search size={13} style={{ position: "absolute", left: 10, top: 9, color: "var(--text-3)" }} />
+            <div className="vl-search-wrap" style={{ marginTop: 4 }}>
+              <Search size={13} className="vl-search-icon" aria-hidden="true" />
               <input
-                className="vl-input"
-                style={{ width: "100%", height: 30, fontSize: 12, paddingLeft: 28 }}
+                className="vl-input sm"
+                style={{ width: "100%", paddingLeft: 28 }}
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 placeholder="检索模块或 Lean 声明…"
@@ -800,33 +1098,35 @@ export function LeanAtlasView({
 
         {detailedSelected && (
           <aside className="lean-3d-hud vl-glass cosmos-hud-dark" aria-label="模块声明大纲">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <span className="vl-badge">{layerLabel(classifyModuleLayer(detailedSelected))}</span>
-              <button type="button" className="icon-button" onClick={() => setSelectedModId(null)} aria-label="关闭">
-                <X size={14} />
+            <div className="lean-panel-head">
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span className="vl-badge">{layerLabel(classifyModuleLayer(detailedSelected))}</span>
+                <button type="button" className="icon-button" onClick={() => setSelectedModId(null)} aria-label="关闭">
+                  <X size={14} />
+                </button>
+              </div>
+              <code style={{ fontSize: 13, fontWeight: 600, wordBreak: "break-all" }}>{detailedSelected.id}</code>
+              <div className="mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
+                {detailedSelected.path} · {detailedSelected.declarationCount} 条声明 · {detailedSelected.imports.length} 个 import
+              </div>
+              {detailedSelected.taskIds.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {detailedSelected.taskIds.map(tid => (
+                    <button key={tid} type="button" className="vl-btn sm" onClick={() => onOpenCardDossier(tid)}>
+                      卡片 {tid} ↗
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                className="vl-btn primary sm"
+                onClick={() => openModuleReader(detailedSelected.id)}
+              >
+                <Code2 size={13} /> 打开双栏对照阅读
               </button>
             </div>
-            <code style={{ fontSize: 13, fontWeight: 600, wordBreak: "break-all" }}>{detailedSelected.id}</code>
-            <div className="mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
-              {detailedSelected.path} · {detailedSelected.declarationCount} 条声明 · {detailedSelected.imports.length} 个 import
-            </div>
-            {detailedSelected.taskIds.length > 0 && (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {detailedSelected.taskIds.map(tid => (
-                  <button key={tid} type="button" className="vl-btn sm" onClick={() => onOpenCardDossier(tid)}>
-                    卡片 {tid} ↗
-                  </button>
-                ))}
-              </div>
-            )}
-            <button
-              type="button"
-              className="vl-btn primary sm"
-              onClick={() => openModuleReader(detailedSelected.id)}
-            >
-              <Code2 size={13} /> 打开双栏对照阅读
-            </button>
-            <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10, display: "flex", flexDirection: "column", gap: 5 }}>
+            <div className="lean-panel-body">
               <span className="eyebrow">声明大纲</span>
               {loadingDecls ? (
                 <span className="muted" style={{ fontSize: 12 }}>正在索引声明…</span>
@@ -868,23 +1168,21 @@ export function LeanAtlasView({
           </h1>
         </div>
 
-        {mode !== "reader" && (
-          <div style={{ position: "relative", minWidth: 220 }}>
-            <Search size={14} style={{ position: "absolute", left: 11, top: 10, color: "var(--text-3)" }} />
-            <input
-              className="vl-input"
-              style={{ width: "100%", paddingLeft: 32 }}
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              placeholder="检索模块或 Lean 声明…"
-            />
-          </div>
-        )}
+        <div className="vl-search-wrap" style={{ minWidth: 210, maxWidth: "100%" }}>
+          <Search size={14} className="vl-search-icon" aria-hidden="true" />
+          <input
+            className="vl-input sm"
+            style={{ width: "100%", paddingLeft: 32 }}
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="检索模块或 Lean 声明…"
+          />
+        </div>
       </div>
 
       {/* MODE 2: 2D Spectral Module Graph */}
       {mode === "spectral" && (
-        <div style={{ display: "grid", gridTemplateColumns: detailedSelected ? "minmax(0, 1fr) 340px" : "1fr", gap: 14 }}>
+        <div className={`lean-spectral-grid${detailedSelected ? " has-detail" : ""}`}>
           <div className="vl-dag-shell">
             <div className="vl-dag-toolbar" style={{ justifyContent: "space-between" }}>
               <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
@@ -904,7 +1202,7 @@ export function LeanAtlasView({
               onPointerMove={on2DMove}
               onPointerUp={on2DUp}
               onPointerCancel={on2DUp}
-              onWheel={on2DWheel}
+              onLostPointerCapture={on2DUp}
               onContextMenu={e => e.preventDefault()}
             >
               {modules.length === 0 && loading && (
@@ -928,9 +1226,9 @@ export function LeanAtlasView({
                         key={`${e.from}->${e.to}`}
                         d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`}
                         fill="none"
-                        stroke={hot ? "var(--text-1)" : "var(--border-strong)"}
-                        strokeWidth={hot ? 1.8 : 1}
-                        opacity={dim ? 0.12 : hot ? 0.9 : 0.45}
+                        stroke={hot ? "var(--text-1)" : "var(--graph-edge)"}
+                        strokeWidth={hot ? 1.8 : 1.1}
+                        opacity={dim ? 0.14 : hot ? 0.92 : 0.8}
                       />
                     );
                   })}
@@ -981,25 +1279,29 @@ export function LeanAtlasView({
           </div>
 
           {detailedSelected && (
-            <aside className="vl-card" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12, maxHeight: "calc(100dvh - 210px)", overflowY: "auto" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span className="vl-badge">{layerLabel(classifyModuleLayer(detailedSelected))}</span>
-                <button type="button" className="icon-button" onClick={() => setSelectedModId(null)}><X size={14} /></button>
-              </div>
-              <code style={{ fontSize: 13, fontWeight: 600, wordBreak: "break-all" }}>{detailedSelected.id}</code>
-              <button type="button" className="vl-btn primary sm" onClick={() => openModuleReader(detailedSelected.id)}>
-                <Code2 size={13} /> 进入双栏对照阅读
-              </button>
-              {detailedSelected.taskIds.length > 0 && (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {detailedSelected.taskIds.map(tid => (
-                    <button key={tid} type="button" className="vl-btn sm" onClick={() => onOpenCardDossier(tid)}>
-                      关联卡片 {tid} ↗
-                    </button>
-                  ))}
+            <aside className="vl-card lean-spectral-aside" aria-label="模块声明详情">
+              <div className="lean-panel-head">
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span className="vl-badge">{layerLabel(classifyModuleLayer(detailedSelected))}</span>
+                  <button type="button" className="icon-button" onClick={() => setSelectedModId(null)} aria-label="关闭">
+                    <X size={14} />
+                  </button>
                 </div>
-              )}
-              <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                <code style={{ fontSize: 13, fontWeight: 600, wordBreak: "break-all" }}>{detailedSelected.id}</code>
+                <button type="button" className="vl-btn primary sm" onClick={() => openModuleReader(detailedSelected.id)}>
+                  <Code2 size={13} /> 进入双栏对照阅读
+                </button>
+                {detailedSelected.taskIds.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {detailedSelected.taskIds.map(tid => (
+                      <button key={tid} type="button" className="vl-btn sm" onClick={() => onOpenCardDossier(tid)}>
+                        关联卡片 {tid} ↗
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="lean-panel-body">
                 <span className="eyebrow">声明列表 ({detailedSelected.declarationCount})</span>
                 {loadingDecls ? (
                   <span className="muted" style={{ fontSize: 12 }}>加载声明中…</span>
@@ -1046,8 +1348,7 @@ export function LeanAtlasView({
                       <button
                         key={mod.id}
                         type="button"
-                        className="lean-treemap-tile"
-                        style={span2 ? { gridColumn: "span 2" } : undefined}
+                        className={`lean-treemap-tile${span2 ? " is-wide" : ""}`}
                         onClick={() => openModuleReader(mod.id)}
                       >
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -1057,12 +1358,12 @@ export function LeanAtlasView({
                           </span>
                         </div>
                         <code style={{ fontSize: 12.5, fontWeight: 600, wordBreak: "break-all" }}>{mod.id}</code>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 5, minWidth: 0 }}>
                           {mod.taskIds.slice(0, 3).map(tid => (
                             <span key={tid} className="vl-badge">{tid}</span>
                           ))}
                           {mod.taskIds.length === 0 && (
-                            <span style={{ fontSize: 11, color: "var(--text-3)" }}>{mod.path}</span>
+                            <span style={{ fontSize: 11, color: "var(--text-3)", overflowWrap: "anywhere" }}>{mod.path}</span>
                           )}
                         </div>
                       </button>
@@ -1079,18 +1380,21 @@ export function LeanAtlasView({
       {mode === "reader" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, overflowX: "auto", maxWidth: "100%" }}>
-              {modules.slice(0, 24).map(m => (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`vl-btn sm ${selectedMod?.id === m.id ? "primary" : ""}`}
-                  onClick={() => { setSelectedModId(m.id); setTargetLine(undefined); }}
-                >
-                  <span className="vl-dot" style={{ background: layerColor(classifyModuleLayer(m)) }} />
-                  {m.id.split(".").slice(-1)[0]}
-                </button>
-              ))}
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "1 1 260px", minWidth: 0 }}>
+              <VlSelect
+                size="sm"
+                ariaLabel="选择 Lean 模块"
+                placeholder="选择 Lean 模块…"
+                value={selectedMod?.id || ""}
+                options={readerModuleOptions}
+                onChange={nextId => {
+                  setSelectedModId(nextId);
+                  setTargetLine(undefined);
+                }}
+              />
+              <span className="mono muted" style={{ fontSize: 11.5, whiteSpace: "nowrap" }}>
+                {readerModuleOptions.length}/{modules.length} 模块
+              </span>
             </div>
             <button type="button" className="vl-btn sm" onClick={() => setSplitReader(v => !v)}>
               <Columns2 size={13} /> {splitReader ? "单栏专注源码" : "双栏对照阅读"}

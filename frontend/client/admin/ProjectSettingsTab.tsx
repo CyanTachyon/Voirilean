@@ -106,7 +106,7 @@ export function ProjectSettingsTab({
               <Lock size={12} /> 只读模式（仅全局管理员或本项目管理员可修改配置）
             </span>
           ) : (
-            <button type="submit" className="primary" disabled={saving}>{saving ? "保存中…" : "保存配置"}</button>
+            <button type="submit" className="vl-btn primary" disabled={saving}>{saving ? "保存中…" : "保存配置"}</button>
           )}
         </div>
       </form>

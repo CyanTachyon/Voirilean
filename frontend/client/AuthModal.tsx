@@ -171,8 +171,8 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
           {notice && <p className="vl-success" role="status">{notice}</p>}
 
           <div className="vl-form-actions">
-            <button type="button" onClick={onClose}>取消</button>
-            <button type="submit" className="primary" disabled={busy}>
+            <button type="button" className="vl-btn" onClick={onClose}>取消</button>
+            <button type="submit" className="vl-btn primary" disabled={busy}>
               {busy ? "提交中…" : tab === "login" ? "登录" : tab === "register" ? "注册" : "修改密码"}
             </button>
           </div>

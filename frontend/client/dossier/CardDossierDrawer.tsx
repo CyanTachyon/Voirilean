@@ -469,7 +469,7 @@ export function CardDossierDrawer({
               </button>
               <button
                 type="button"
-                className="icon-button"
+                className="icon-button dossier-max-btn"
                 onClick={() => setMaximized(v => !v)}
                 title={maximized ? "还原 760px 抽屉" : "全屏展开档案"}
                 aria-label={maximized ? "还原" : "全屏"}
@@ -661,7 +661,7 @@ export function CardDossierDrawer({
                 <div className="vl-card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                     <span className="eyebrow">锁定目标契约 · <code>{detail.targetPath}</code></span>
-                    {targetDoc && <CopyButton text={targetDoc.content} />}
+                    {targetDoc && <CopyButton text={targetDoc.content} className="vl-btn sm" />}
                   </div>
                   {targetDoc ? (
                     <CodeViewer content={targetDoc.content} path={detail.targetPath} language="lean" />
@@ -753,64 +753,65 @@ export function CardDossierDrawer({
 
                 return (
                   <div key={s.id} className={`session-card${cardTone}`}>
-                    <button
-                      type="button"
-                      className="session-card-head"
-                      onClick={() => void toggleSession(s.id)}
-                      aria-expanded={isOpen}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                        {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                        <span className={`vl-dot lg ${dotClass}`} />
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                            <strong style={{ fontSize: 13.5 }}>{s.displayName || s.username || "未知用户"}</strong>
-                            <code style={{ fontSize: 11.5, color: "var(--text-3)" }}>{s.id.slice(0, 12)}</code>
-                            {isInvalidStatement ? (
-                              <>
-                                <span className="vl-badge tone-danger">命题错误</span>
-                                <span className="vl-badge tone-muted">已放弃</span>
-                                {matchedFb?.resolvedByRollback && (
-                                  <span className="vl-badge tone-muted">已消解</span>
-                                )}
-                              </>
-                            ) : isTooHard ? (
-                              <>
-                                <span className="vl-badge tone-warn">难度过高</span>
-                                <span className="vl-badge tone-muted">已放弃</span>
-                              </>
-                            ) : (
-                              <span className={badgeToneClass(sessionStateTone(sessState))}>
-                                {SESSION_STATE_LABELS[sessState] || s.state}
-                              </span>
-                            )}
-                            {isLastJobFailed && (
-                              <span className="vl-badge tone-danger">
-                                {lastJobSt === "resource_failed" ? "最近作业资源失败" : "最近作业失败"}
-                              </span>
-                            )}
-                          </div>
-                          <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 3 }}>
-                            创建 {formatDateTime(s.createdAt)} · 耗时 {durationMs(s.durationMs)} · 作业 {s.jobCount}
-                            {s.lastJobKind ? ` · 最近 ${s.lastJobKind} (${JOB_STATE_LABELS[lastJobSt] || s.lastJobState})` : ""}
+                    <div className="session-card-head-row">
+                      <button
+                        type="button"
+                        className="session-card-head"
+                        style={{ flex: 1, minWidth: 0 }}
+                        onClick={() => void toggleSession(s.id)}
+                        aria-expanded={isOpen}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                          {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                          <span className={`vl-dot lg ${dotClass}`} />
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                              <strong style={{ fontSize: 13.5 }}>{s.displayName || s.username || "未知用户"}</strong>
+                              <code style={{ fontSize: 11.5, color: "var(--text-3)" }}>{s.id.slice(0, 12)}</code>
+                              {isInvalidStatement ? (
+                                <>
+                                  <span className="vl-badge tone-danger">命题错误</span>
+                                  <span className="vl-badge tone-muted">已放弃</span>
+                                  {matchedFb?.resolvedByRollback && (
+                                    <span className="vl-badge tone-muted">已消解</span>
+                                  )}
+                                </>
+                              ) : isTooHard ? (
+                                <>
+                                  <span className="vl-badge tone-warn">难度过高</span>
+                                  <span className="vl-badge tone-muted">已放弃</span>
+                                </>
+                              ) : (
+                                <span className={badgeToneClass(sessionStateTone(sessState))}>
+                                  {SESSION_STATE_LABELS[sessState] || s.state}
+                                </span>
+                              )}
+                              {isLastJobFailed && (
+                                <span className="vl-badge tone-danger">
+                                  {lastJobSt === "resource_failed" ? "最近作业资源失败" : "最近作业失败"}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 3 }}>
+                              创建 {formatDateTime(s.createdAt)} · 耗时 {durationMs(s.durationMs)} · 作业 {s.jobCount}
+                              {s.lastJobKind ? ` · 最近 ${s.lastJobKind} (${JOB_STATE_LABELS[lastJobSt] || s.lastJobState})` : ""}
+                            </div>
                           </div>
                         </div>
-                      </div>
+                      </button>
 
                       {isActive && canManage && (
-                        <span
-                          role="button"
-                          tabIndex={0}
+                        <button
+                          type="button"
                           className="vl-btn sm danger"
-                          onClick={e => {
-                            e.stopPropagation();
-                            void handleForceCloseSession(s.id);
-                          }}
+                          disabled={actionBusy}
+                          style={{ flexShrink: 0, marginRight: 12 }}
+                          onClick={() => void handleForceCloseSession(s.id)}
                         >
                           <XCircle size={12} /> 强制释放
-                        </span>
+                        </button>
                       )}
-                    </button>
+                    </div>
 
                     {s.failureReason && (
                       <div className={`session-reason-box${reasonTone}`}>
@@ -934,7 +935,7 @@ export function CardDossierDrawer({
                       >
                         <ExternalLink size={12} /> 在双栏阅读器打开
                       </button>
-                      <CopyButton text={implDoc.content} />
+                      <CopyButton text={implDoc.content} className="vl-btn sm" />
                     </div>
                   )}
                 </div>

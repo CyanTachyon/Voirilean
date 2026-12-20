@@ -45,7 +45,9 @@ export function Modal({
           <h3>{title}</h3>
           <button type="button" className="icon-button" onClick={onClose} aria-label="关闭"><X size={16} /></button>
         </div>
-        {children}
+        <div className="vl-modal-scroll">
+          {children}
+        </div>
       </div>
     </div>
   );

@@ -10,6 +10,7 @@ import {
   Shield,
   Sun,
   Users,
+  X,
 } from "lucide-react";
 import { apiFetch } from "./api";
 import { acquireBodyScrollLock } from "./browser";
@@ -286,9 +287,21 @@ export function CommandPalette({
             onChange={e => setQuery(e.target.value)}
             placeholder="搜索项目星系、卡片代号、Lean 声明或快捷操作…"
           />
-          <kbd style={{ fontSize: 11, padding: "2px 6px", borderRadius: 6, border: "1px solid var(--border-strong)", color: "var(--text-3)" }}>
+          <kbd
+            className="cmdk-esc-kbd"
+            style={{ fontSize: 11, padding: "2px 6px", borderRadius: 6, border: "1px solid var(--border-strong)", color: "var(--text-3)", flexShrink: 0 }}
+          >
             ESC
           </kbd>
+          <button
+            type="button"
+            className="icon-button cmdk-close-btn"
+            onClick={onClose}
+            aria-label="关闭检索面板"
+            title="关闭 (ESC)"
+          >
+            <X size={15} />
+          </button>
         </div>
 
         <div className="cmdk-list">
