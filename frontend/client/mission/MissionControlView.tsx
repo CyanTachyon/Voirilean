@@ -22,7 +22,7 @@ import {
   jobStateTone,
   SESSION_STATE_LABELS,
 } from "../domain";
-import { clockTime, duration, durationMs, liveDuration } from "../format";
+import { clockTime, computeProgressPercent, duration, durationMs, formatProgressPercent, liveDuration } from "../format";
 import { SlidingTabs, VlSelect } from "../FormControls";
 import type {
   ActiveClaimRow,
@@ -108,14 +108,11 @@ function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number |
     j.activeStepProgressCurrent != null;
   if (j.activeStepLabel) {
     if (hasCounts) {
-      const pct = Math.max(
-        0,
-        Math.min(100, Math.round((j.activeStepProgressCurrent! / j.activeStepProgressTotal!) * 1000) / 10),
-      );
+      const pct = computeProgressPercent(j.activeStepProgressCurrent!, j.activeStepProgressTotal!);
       return {
         label: j.activeStepLabel,
         pct,
-        countText: `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()} (${pct.toFixed(pct === 100 || pct === 0 ? 0 : 1)}%)`,
+        countText: `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()} (${formatProgressPercent(pct)})`,
       };
     }
     return { label: j.activeStepLabel, pct: null };

@@ -31,7 +31,7 @@ import {
   JOB_STATE_LABELS,
   jobStateTone,
 } from "../domain";
-import { clockTime, durationMs, liveDuration } from "../format";
+import { clockTime, computeProgressPercent, durationMs, formatProgressPercent, liveDuration } from "../format";
 import type {
   JobAttemptRecord,
   JobStepRecord,
@@ -768,13 +768,7 @@ export function JobDetailDrawer({
                                   step.progressTotal > 0 &&
                                   step.progressCurrent != null;
                                 const pct = hasDeterminate
-                                  ? Math.max(
-                                      0,
-                                      Math.min(
-                                        100,
-                                        Math.round((step.progressCurrent! / step.progressTotal!) * 1000) / 10,
-                                      ),
-                                    )
+                                  ? computeProgressPercent(step.progressCurrent!, step.progressTotal!)
                                   : null;
                                 const showIndeterminate = !hasDeterminate && step.status === "running";
                                 const unitLabel = formatProgressUnit(step.progressUnit);
@@ -802,7 +796,7 @@ export function JobDetailDrawer({
                                             <span className="job-step-count">
                                               {step.progressCurrent!.toLocaleString()} / {step.progressTotal!.toLocaleString()}
                                               {unitLabel ? ` ${unitLabel}` : ""}
-                                              {pct != null ? ` · ${pct.toFixed(pct === 100 || pct === 0 ? 0 : 1)}%` : ""}
+                                              {pct != null ? ` · ${formatProgressPercent(pct)}` : ""}
                                             </span>
                                           )}
                                           {stepDur && <span className="job-step-dur">{stepDur}</span>}

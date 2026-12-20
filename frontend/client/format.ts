@@ -63,3 +63,15 @@ export function formatBytes(v?: number | null, allowZero = false): string {
 }
 
 export const shortPath = (path: string): string => path.split("/").at(-1) || path;
+
+export function computeProgressPercent(current: number, total: number): number {
+  if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return 0;
+  if (current <= 0) return 0;
+  if (current >= total) return 100;
+  const rounded = Math.round((current / total) * 1000) / 10;
+  return Math.max(0, Math.min(99.9, rounded));
+}
+
+export function formatProgressPercent(pct: number): string {
+  return `${pct.toFixed(Number.isInteger(pct) ? 0 : 1)}%`;
+}
