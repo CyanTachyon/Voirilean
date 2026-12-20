@@ -3,10 +3,12 @@ package dev.voirilyn.voirilean.source
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Cards
+import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.SessionFiles
 import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.jobs.CardGraphValidator
+import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -19,12 +21,18 @@ import dev.voirilyn.voirilean.utils.HttpStatus
  */
 class WorkspaceManager(
     private val sourceStore: SourceStore,
+    private val projects: Projects,
+    private val projectDependencyService: ProjectDependencyService,
     private val sessions: Sessions,
     private val sessionFiles: SessionFiles,
     private val cards: Cards,
 ) {
     suspend fun deleteWorkspace(sessionId: SessionId): Boolean =
         sessionFiles.deleteBySession(sessionId) > 0
+
+    private suspend fun moduleRootOf(projectId: ProjectId): String =
+        projects.findById(projectId)?.moduleRoot
+            ?: LeanImportsGenerator.defaultModuleRootFromSlug(projectId.value)
 
     fun ownsPath(ownedPaths: List<String>, relPath: String): Boolean {
         return ownedPaths.any { pattern ->
@@ -35,13 +43,21 @@ class WorkspaceManager(
         }
     }
 
-    fun isWritablePath(ownedPaths: List<String>, relPath: String, cardKind: CardKind = CardKind.PROOF): Boolean {
-        if (relPath in fileConfig.protectedPaths) return false
+    fun isWritablePath(
+        ownedPaths: List<String>,
+        relPath: String,
+        cardKind: CardKind = CardKind.PROOF,
+        moduleRoot: String,
+    ): Boolean {
+        val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
+        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
+        val umbrella = LeanImportsGenerator.umbrellaPath(moduleRoot)
+        if (relPath in fileConfig.protectedPaths || relPath == umbrella) return false
         if (relPath.startsWith(".")) return false
         if (relPath.startsWith("docs/")) return false
         if (relPath.startsWith(fileConfig.scratchPrefix)) return true
         if (cardKind == CardKind.MAINTENANCE) {
-            if (relPath.startsWith("src/Impl/") || relPath.startsWith("src/Specs/") || relPath.startsWith("src/Targets/")) {
+            if (relPath.startsWith(implPfx) || relPath.startsWith(specsPfx) || relPath.startsWith("src/Targets/")) {
                 if (!relPath.endsWith(".lean") || !LeanImportsGenerator.isSafeLeanModulePath(relPath)) {
                     return false
                 }
@@ -49,9 +65,9 @@ class WorkspaceManager(
             return ownsPath(ownedPaths, relPath)
         }
         if (relPath.startsWith("src/Targets/")) return false
-        if (relPath.startsWith("src/Specs/") && cardKind != CardKind.SPEC) return false
+        if (relPath.startsWith(specsPfx) && cardKind != CardKind.SPEC) return false
         if (relPath == "OVERVIEW.md") return false
-        if (relPath.startsWith("src/Impl/") || relPath.startsWith("src/Specs/")) {
+        if (relPath.startsWith(implPfx) || relPath.startsWith(specsPfx)) {
             if (!relPath.endsWith(".lean") || !LeanImportsGenerator.isSafeLeanModulePath(relPath)) {
                 return false
             }
@@ -215,13 +231,18 @@ class WorkspaceManager(
         card: CardRecord,
         req: ListFilesRequest,
     ): ListFilesResponse {
+        val modRoot = moduleRootOf(session.projectId)
         val files = effectiveSessionFiles(session, card)
+        // Virtual read-only mount of pinned upstream dependencies under `.deps/<upstream-slug>/...`
+        for ((depPath, depEntry) in projectDependencyService.buildVirtualDepFiles(session.projectId)) {
+            files.putIfAbsent(depPath, depEntry)
+        }
         return listFilesFromMap(
             files = files,
             rawDir = req.path,
             recursive = req.recursive,
             maxDepth = (req.maxDepth ?: if (req.recursive) 8 else 1).coerceIn(1, 8),
-            isOwned = { path -> isWritablePath(card.ownedPaths, path, card.kind) },
+            isOwned = { path -> isWritablePath(card.ownedPaths, path, card.kind, modRoot) },
         )
     }
 
@@ -231,7 +252,19 @@ class WorkspaceManager(
         req: ReadFileRequest,
     ): ReadFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        val (text, entry) = if (norm == card.targetPath && card.targetCode != null) {
+        val modRoot = moduleRootOf(session.projectId)
+        val (text, entry) = if (norm.startsWith(".deps/")) {
+            val resolved = projectDependencyService.resolveVirtualDepFile(session.projectId, norm)
+                ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖文件不存在: $norm"))
+            if (resolved.size > fileConfig.maxReadBytes) {
+                finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
+            }
+            val bytes = sourceStore.readObjectBytes(resolved.sha256)
+            if (ProjectDocsService.isLikelyBinary(norm, bytes)) {
+                finishCall(HttpStatus.BadRequest.subStatus("该文件 ($norm) 为二进制文件，无法以文本方式读取"))
+            }
+            bytes.toString(Charsets.UTF_8) to resolved
+        } else if (norm == card.targetPath && card.targetCode != null) {
             val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
             card.targetCode to FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
         } else {
@@ -258,7 +291,7 @@ class WorkspaceManager(
             truncated = slice.truncated,
             size = entry.size,
             sha256 = entry.sha256,
-            owned = isWritablePath(card.ownedPaths, norm, card.kind),
+            owned = isWritablePath(card.ownedPaths, norm, card.kind, modRoot),
         )
     }
 
@@ -268,7 +301,8 @@ class WorkspaceManager(
         req: WriteFileRequest,
     ): WriteFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
+        val modRoot = moduleRootOf(session.projectId)
+        if (!isWritablePath(card.ownedPaths, norm, card.kind, modRoot)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许修改范围内"))
         }
         val bytes = req.content.toByteArray(Charsets.UTF_8)
@@ -325,7 +359,8 @@ class WorkspaceManager(
         req: DeleteFileRequest,
     ): DeleteFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
+        val modRoot = moduleRootOf(session.projectId)
+        if (!isWritablePath(card.ownedPaths, norm, card.kind, modRoot)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许删除范围内"))
         }
         if (norm.startsWith("src/Targets/")) {
@@ -358,7 +393,8 @@ class WorkspaceManager(
         req: ReplaceFileRequest,
     ): ReplaceFileResponse {
         val norm = FileUtils.normalizeRelativePath(req.path)
-        if (!isWritablePath(card.ownedPaths, norm, card.kind)) {
+        val modRoot = moduleRootOf(session.projectId)
+        if (!isWritablePath(card.ownedPaths, norm, card.kind, modRoot)) {
             finishCall(HttpStatus.PathNotOwned.subStatus("路径 '$norm' 不在当前任务允许修改范围内"))
         }
         if (req.oldText.isEmpty()) {

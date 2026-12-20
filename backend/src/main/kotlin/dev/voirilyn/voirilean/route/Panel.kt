@@ -9,6 +9,7 @@ import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
 import dev.voirilyn.voirilean.jobs.JobService
+import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -35,6 +36,7 @@ import kotlinx.coroutines.sync.withLock
 fun Route.panelRoutes() {
     val snapshotService = getKoin().get<PanelSnapshotService>()
     val projectService = getKoin().get<ProjectService>()
+    val projectDependencyService = getKoin().get<ProjectDependencyService>()
     val cardService = getKoin().get<CardService>()
     val operationsQueryService = getKoin().get<OperationsQueryService>()
     val queueMetricsService = getKoin().get<QueueMetricsService>()
@@ -103,6 +105,15 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, projectService.listProjectAdmins(project.id))
             }
 
+            get("/projects/{id}/dependencies") {
+                call.requireDashboardRead()
+                val pid = call.parameters["id"]?.toProjectIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId"))
+                val project = snapshotService.resolveProject(pid.value)
+                    ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+                finishCall(HttpStatus.OK, projectDependencyService.listProjectDependencies(project.id))
+            }
+
             get("/cards/{id}/approval-context") {
                 call.requireDashboardRead()
                 val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
@@ -124,6 +135,13 @@ fun Route.panelRoutes() {
                     ?: finishCall(HttpStatus.BadRequest.subStatus("无效会话 UUID"))
                 val includePrivate = call.getLoginUser() != null
                 finishCall(HttpStatus.OK, sessionLifecycle.getPanelSessionDetail(sid, includePrivate))
+            }
+
+            get("/jobs/{id}/detail") {
+                call.requireDashboardRead()
+                val jobId = call.parameters["id"]?.toJobIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效作业 UUID"))
+                finishCall(HttpStatus.OK, operationsQueryService.getPanelJobDetail(jobId))
             }
 
             get("/jobs/{id}/log") {

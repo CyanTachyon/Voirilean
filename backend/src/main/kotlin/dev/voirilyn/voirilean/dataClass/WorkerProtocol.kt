@@ -142,6 +142,7 @@ sealed interface WorkerFrame {
         val attempt: Int,
         val kind: JobKind,
         val projectId: ProjectId,
+        val moduleRoot: String,
         val targetPaths: List<String> = emptyList(),
         val allowSorryPaths: List<String> = emptyList(),
         val runtimeEnvHash: String,
@@ -151,6 +152,9 @@ sealed interface WorkerFrame {
         val stagedTargets: Map<String, FileEntry> = emptyMap(),
         val stagedStubs: Map<String, FileEntry> = emptyMap(),
         val artifactCacheCompatibilityKey: String? = null,
+        val dependencies: List<AssignedProjectDependency> = emptyList(),
+        val depsFingerprint: String = "",
+        val forceClean: Boolean = false,
     ) : WorkerFrame
 
     @Serializable
@@ -205,6 +209,19 @@ sealed interface WorkerFrame {
         val jobId: String,
     ) : WorkerFrame
 }
+
+@Serializable
+data class AssignedProjectDependency(
+    val projectId: ProjectId,
+    val moduleRoot: String,
+    val lakePackageName: String,
+    val leanRevisionSeq: Long,
+    val directDepSlugs: List<String> = emptyList(),
+    val depCacheKey: String,
+    val portableCompatKey: String,
+    val artifactCacheCompatibilityKey: String? = null,
+    val manifest: Map<String, FileEntry>,
+)
 
 @Serializable
 data class RuntimeSourceSpec(

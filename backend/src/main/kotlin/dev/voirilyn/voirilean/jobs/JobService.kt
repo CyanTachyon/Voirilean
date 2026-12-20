@@ -24,7 +24,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Unified job submission and worker completion service for
- * LEAN, CHECK, ACCEPTANCE, SPLIT_TYPECHECK, and TERMINAL_TYPECHECK jobs.
+ * LEAN, CHECK, ACCEPTANCE, REBUILD, SPLIT_TYPECHECK, and TERMINAL_TYPECHECK jobs.
  * Synchronous `SOURCE` checks run in-process without persisting a job row or log file.
  */
 class JobService(
@@ -40,8 +40,10 @@ class JobService(
     private val workspaceManager: WorkspaceManager,
     private val jobLogStore: JobLogStore,
     private val cardSplitService: CardSplitService,
+    private val projectDependencyService: ProjectDependencyService,
     private val snapshotService: PanelSnapshotService,
     private val buildArtifactStore: BuildArtifactStore,
+    private val progressTracker: JobAttemptProgressTracker,
 ) {
     private val logger = VoirileanLogger.getLogger<JobService>()
 
@@ -72,6 +74,7 @@ class JobService(
     )
 
     private fun validateMaintenanceStubs(
+        moduleRoot: String,
         card: CardRecord,
         rawStubs: Map<String, String>,
         mainlineFiles: Map<String, FileEntry>,
@@ -81,18 +84,24 @@ class JobService(
         if (card.kind != CardKind.MAINTENANCE) {
             finishCall(HttpStatus.BadRequest.subStatus("仅 MAINTENANCE 维护卡支持附带临时 stubFiles"))
         }
+        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
         val out = linkedMapOf<String, FileEntry>()
         for ((rawPath, content) in rawStubs) {
             val norm = runCatching { FileUtils.normalizeRelativePath(rawPath) }
                 .getOrElse { finishCall(HttpStatus.BadRequest.subStatus("非法 stub 路径 '$rawPath': ${it.message}")) }
-            if (!norm.startsWith("src/Impl/") || !norm.endsWith(".lean") || !LeanImportsGenerator.isSafeLeanModulePath(norm)) {
-                finishCall(HttpStatus.BadRequest.subStatus("临时 stubFiles 必须位于 src/Impl/*.lean 且路径合法: $norm"))
+            if (!norm.startsWith(implPfx) || !norm.endsWith(".lean") || !LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                finishCall(HttpStatus.BadRequest.subStatus("临时 stubFiles 必须位于 ${implPfx}*.lean 且路径合法: $norm"))
             }
             if (norm in mainlineFiles) {
                 finishCall(HttpStatus.BadRequest.subStatus("临时 stub 文件不能覆盖已存在于主线的模块: $norm"))
             }
             if (norm in overlayKeys) {
                 finishCall(HttpStatus.BadRequest.subStatus("临时 stub 文件不能与当前会话修改的正式文件重叠: $norm"))
+            }
+            val reverseScan = SourceChecks.scanTexts(mapOf(norm to content), emptyList())
+            if (!reverseScan.passed) {
+                val v = reverseScan.violations.first()
+                finishCall(HttpStatus.BadRequest.subStatus("临时 stub 文件 '$norm' 禁止包含 '${v.token}' (line ${v.line})"))
             }
             out[norm] = sourceStore.putObjectBytes(content.toByteArray(Charsets.UTF_8))
         }
@@ -167,7 +176,7 @@ class JobService(
         headFiles: Map<String, FileEntry>,
         maintPayload: PendingMaintenancePayload?,
     ): RebuiltAcceptanceCandidate {
-        val overlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
+        val overlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.generatedPaths(project.moduleRoot), headFiles, card)
         val changed = if (card.kind == CardKind.MAINTENANCE) {
             overlay.keys.sorted()
         } else {
@@ -214,7 +223,7 @@ class JobService(
                 )
             )
         } else null
-        val nextCandidate = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, card)
+        val nextCandidate = buildLeanCandidateFiles(project.moduleRoot, headFiles, part.mainlineOverlay, card)
         val filesToScan = LinkedHashMap<String, FileEntry>(nextCandidate.size + part.stagedTargets.size).apply {
             putAll(nextCandidate)
             putAll(part.stagedTargets)
@@ -240,6 +249,7 @@ class JobService(
     }
 
     private fun buildLeanCandidateFiles(
+        moduleRoot: String,
         mainlineFiles: Map<String, FileEntry>,
         overlayChanges: Map<String, FileEntry?>,
         card: CardRecord,
@@ -253,7 +263,7 @@ class JobService(
         if (!targetPath.isNullOrBlank() && card.targetCode != null) {
             leanFiles[targetPath] = sourceStore.putObjectBytes(card.targetCode.toByteArray(Charsets.UTF_8))
         }
-        LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+        LeanImportsGenerator.regenerateImports(moduleRoot, leanFiles, jobConfig.allowedAxioms, sourceStore)
         return leanFiles.toSortedMap()
     }
 
@@ -328,19 +338,20 @@ class JobService(
         }
         val includeScratch = targetScratchPath != null
         val preHeadFiles = sourceStore.currentManifest(project.id)
-        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, preHeadFiles, card)
-        val validatedStubs = validateMaintenanceStubs(card, req.stubFiles, preHeadFiles, preOverlay.keys)
+        val generatedPaths = LeanImportsGenerator.generatedPaths(project.moduleRoot)
+        val preOverlay = workspaceManager.sessionOverlayChanges(session, generatedPaths, preHeadFiles, card)
+        val validatedStubs = validateMaintenanceStubs(project.moduleRoot, card, req.stubFiles, preHeadFiles, preOverlay.keys)
 
         suspend fun buildCheckManifestAndPayload(
             liveSess: SessionRecord,
             liveCard: CardRecord,
         ): Pair<MutableMap<String, FileEntry>, String?> {
             val headFiles = sourceStore.currentManifest(liveSess.projectId)
-            val overlay = workspaceManager.sessionOverlayChanges(liveSess, LeanImportsGenerator.GENERATED_PATHS, headFiles, liveCard)
-            val stubs = validateMaintenanceStubs(liveCard, req.stubFiles, headFiles, overlay.keys)
+            val overlay = workspaceManager.sessionOverlayChanges(liveSess, generatedPaths, headFiles, liveCard)
+            val stubs = validateMaintenanceStubs(project.moduleRoot, liveCard, req.stubFiles, headFiles, overlay.keys)
             if (kind == JobKind.CHECK && liveCard.kind == CardKind.MAINTENANCE) {
                 val part = partitionMaintenanceTargets(liveSess.projectId, headFiles, overlay, liveCard)
-                val leanFiles = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, liveCard).toMutableMap()
+                val leanFiles = buildLeanCandidateFiles(project.moduleRoot, headFiles, part.mainlineOverlay, liveCard).toMutableMap()
                 val payloadJson = if (part.stagedTargets.isNotEmpty() || stubs.isNotEmpty() || part.editedTargetCodes.isNotEmpty()) {
                     dataJson.encodeToString(
                         PendingMaintenancePayload(
@@ -359,7 +370,7 @@ class JobService(
                 finishCall(HttpStatus.NotFound.subStatus("目标文件不存在于工作区: $targetPath"))
             }
             if (kind == JobKind.CHECK) {
-                LeanImportsGenerator.regenerateImports(leanFiles, jobConfig.allowedAxioms, sourceStore)
+                LeanImportsGenerator.regenerateImports(project.moduleRoot, leanFiles, jobConfig.allowedAxioms, sourceStore)
             }
             val payloadJson = if (stubs.isNotEmpty()) {
                 dataJson.encodeToString(PendingMaintenancePayload(stagedStubs = stubs))
@@ -391,7 +402,7 @@ class JobService(
                     computeTargetSha = true,
                 )
                 val liveLean = buildDiagnosticLeanFiles(liveFull, targetScratchPath)
-                val ignoreGenerated = if (kind == JobKind.CHECK) LeanImportsGenerator.GENERATED_PATHS else emptySet()
+                val ignoreGenerated = if (kind == JobKind.CHECK) generatedPaths else emptySet()
                 val unchanged = liveLean.entries.filterNot { it.key in ignoreGenerated }.all { (k, v) -> preLeanFiles[k]?.sha256 == v.sha256 } &&
                     preLeanFiles.keys.filterNot { it in ignoreGenerated }.all { it in liveLean }
                 if (unchanged) preLeanFiles to prePayloadJson else buildCheckManifestAndPayload(freshSess, freshCard)
@@ -400,7 +411,9 @@ class JobService(
             }
             jobs.create(
                 id = jobId,
+                projectId = lockedProject.id,
                 sessionId = freshSess.id,
+                userId = freshSess.userId,
                 kind = kind,
                 targetPaths = targetPath?.let(::listOf) ?: emptyList(),
                 manifestFiles = leanFiles,
@@ -464,8 +477,8 @@ class JobService(
             }
         }
         val part = partitionMaintenanceTargets(project.id, headFiles, overlay, card)
-        val stubs = validateMaintenanceStubs(card, rawStubs, headFiles, overlay.keys)
-        val candidateFiles = buildLeanCandidateFiles(headFiles, part.mainlineOverlay, card)
+        val stubs = validateMaintenanceStubs(project.moduleRoot, card, rawStubs, headFiles, overlay.keys)
+        val candidateFiles = buildLeanCandidateFiles(project.moduleRoot, headFiles, part.mainlineOverlay, card)
         val filesToScan = LinkedHashMap<String, FileEntry>(candidateFiles.size + part.stagedTargets.size).apply {
             putAll(candidateFiles)
             putAll(part.stagedTargets)
@@ -517,7 +530,7 @@ class JobService(
             finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
         }
         val preHeadFiles = sourceStore.currentManifest(preProject.id)
-        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.GENERATED_PATHS, preHeadFiles, preCard)
+        val preOverlay = workspaceManager.sessionOverlayChanges(session, LeanImportsGenerator.generatedPaths(preProject.moduleRoot), preHeadFiles, preCard)
         val preCandidate = validateAndBuildAcceptanceCandidate(preProject, preCard, preHeadFiles, preOverlay, req.stubFiles)
 
         val jobId = JobId.random()
@@ -546,7 +559,7 @@ class JobService(
             }
 
             val headFiles = sourceStore.currentManifest(project.id)
-            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
+            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.generatedPaths(project.moduleRoot), headFiles, card)
             val fastPathValid = project.headRevisionSeq == preProject.headRevisionSeq &&
                 overlay == preOverlay &&
                 card.targetCode == preCard.targetCode &&
@@ -573,7 +586,9 @@ class JobService(
             sessions.updateState(freshSess.id, SessionState.REVIEW, failureReason = null)
             val rec = jobs.create(
                 id = jobId,
+                projectId = project.id,
                 sessionId = freshSess.id,
+                userId = freshSess.userId,
                 kind = JobKind.ACCEPTANCE,
                 targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
                 targetMainlineRevisionSeq = project.headRevisionSeq,
@@ -612,6 +627,7 @@ class JobService(
     suspend fun prepareAndClaimAcceptanceForDispatch(
         jobId: JobId,
         workerNodeId: WorkerNodeId,
+        workerNodeName: String? = null,
     ): AcceptanceDispatchClaim {
         val preSummary = jobs.findSummaryById(jobId, includeLog = false) ?: return AcceptanceDispatchClaim.Skipped
         if (preSummary.state != JobState.QUEUED || preSummary.kind != JobKind.ACCEPTANCE) {
@@ -628,7 +644,8 @@ class JobService(
             if (jobs.hasInFlightAcceptanceForProject(lockedProject.id, excludeJobId = freshJob.id)) {
                 return@tx AcceptanceDispatchClaim.Deferred
             }
-            val freshSession = sessions.lockForUpdate(freshJob.sessionId)
+            val freshSessId = freshJob.sessionId
+            val freshSession = freshSessId?.let { sessions.lockForUpdate(it) }
             if (freshSession == null || freshSession.state != SessionState.REVIEW) {
                 val reason = "会话已不在验收状态 (${freshSession?.state})"
                 jobs.markFinished(
@@ -652,7 +669,7 @@ class JobService(
                 revertAcceptanceSessionInTx(freshSession.id, lockedProject.id, reason, lockedSession = freshSession)
                 return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
             }
-            val card = cards.findById(freshJob.cardId)
+            val card = freshJob.cardId?.let { cards.findById(it) }
             if (card == null || card.status.isVoided() || card.status.isTerminalComplete()) {
                 val reason = "任务卡已不存在或已处于终态 (${card?.status})"
                 jobs.markFinished(
@@ -756,10 +773,11 @@ class JobService(
                 refreshedFromSeq = targetRevSeq
             } else {
                 val mutable = nextManifest.toMutableMap()
-                val prevMain = mutable["src/Main.lean"]?.sha256
+                val umbrellaPath = LeanImportsGenerator.umbrellaPath(lockedProject.moduleRoot)
+                val prevUmbrella = mutable[umbrellaPath]?.sha256
                 val prevAudit = mutable["test/Test/AxiomAudit.lean"]?.sha256
-                LeanImportsGenerator.regenerateImports(mutable, jobConfig.allowedAxioms, sourceStore)
-                if (mutable["src/Main.lean"]?.sha256 != prevMain || mutable["test/Test/AxiomAudit.lean"]?.sha256 != prevAudit) {
+                LeanImportsGenerator.regenerateImports(lockedProject.moduleRoot, mutable, jobConfig.allowedAxioms, sourceStore)
+                if (mutable[umbrellaPath]?.sha256 != prevUmbrella || mutable["test/Test/AxiomAudit.lean"]?.sha256 != prevAudit) {
                     nextManifest = mutable.toSortedMap()
                     manifestUpdated = true
                 }
@@ -772,6 +790,7 @@ class JobService(
                 newManifestFiles = if (manifestUpdated) nextManifest else null,
                 newPayloadJson = nextPayloadJson,
                 updatePayload = needsRefresh && card.kind == CardKind.MAINTENANCE,
+                workerNodeName = workerNodeName,
             )
             if (!claimed) {
                 return@tx AcceptanceDispatchClaim.Skipped
@@ -825,14 +844,26 @@ class JobService(
                 val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
                 if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx false
                 if ((freshJob.attempt - freshJob.rebaseAttempt) > jobConfig.maxDiagnosticRetries) return@tx false
-                jobs.requeue(job.id, result.reason)
+                jobs.requeue(
+                    id = job.id,
+                    reason = result.reason,
+                    logEndOffset = jobLogStore.currentSize(job.id),
+                    attemptSteps = progressTracker.getLiveSteps(job.id.value, result.attempt),
+                )
             }
-            if (requeued) snapshotService.notifyJobsChanged()
+            if (requeued) {
+                progressTracker.clear(job.id.value)
+                snapshotService.notifyJobsChanged()
+            }
             return
         }
 
         if (job.kind == JobKind.ACCEPTANCE) {
             handleAcceptanceResult(job, node, result, excerpt, stateUpper)
+            return
+        }
+        if (job.kind == JobKind.REBUILD) {
+            handleRebuildResult(job, node, result, excerpt, stateUpper)
             return
         }
 
@@ -887,15 +918,18 @@ class JobService(
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
+                logEndOffset = jobLogStore.currentSize(job.id),
+                attemptSteps = progressTracker.getLiveSteps(job.id.value, result.attempt),
             )
             if (!finished) return@tx (false to null)
-            val liveSess = sessions.findById(freshJob.sessionId)
+            val liveSess = freshJob.sessionId?.let { sessions.findById(it) }
             if (liveSess != null && liveSess.state.isActive()) {
                 sessions.touchActivity(liveSess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
             }
             true to changedProject
         }
         if (!applied) return
+        progressTracker.clear(job.id.value)
         if (notifyProject != null) {
             snapshotService.notifyChanged(notifyProject)
         }
@@ -929,9 +963,11 @@ class JobService(
                     buildMs = result.buildMs,
                     auditMs = result.auditMs,
                     logExcerpt = excerpt,
+                    logEndOffset = jobLogStore.currentSize(freshJob.id),
+                    attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
                 )
                 if (!marked) return@tx false
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, result.reason)
+                freshJob.sessionId?.let { revertAcceptanceSessionInTx(it, freshJob.projectId, result.reason) }
                 true
             }
             if (handled) {
@@ -955,10 +991,11 @@ class JobService(
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx Triple(false, null, null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 jobs.markFinished(freshJob.id, JobState.FAILED, result.exitCode, "节点工具链环境与项目 ${lockedProject.slug} 不一致", logExcerpt = excerpt, durationMs = result.durationMs)
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, "节点工具链环境不一致")
+                freshJob.sessionId?.let { revertAcceptanceSessionInTx(it, freshJob.projectId, "节点工具链环境不一致") }
                 return@tx Triple(true, freshJob.projectId, null)
             }
-            val freshSession = sessions.lockForUpdate(freshJob.sessionId)
+            val freshSessId = freshJob.sessionId
+            val freshSession = freshSessId?.let { sessions.lockForUpdate(it) }
             if (freshSession == null || freshSession.state != SessionState.REVIEW) {
                 jobs.markFinished(freshJob.id, JobState.CANCELLED, result.exitCode, "会话已不在验收状态 (${freshSession?.state})", logExcerpt = excerpt, durationMs = result.durationMs)
                 return@tx Triple(true, freshJob.projectId, null)
@@ -966,13 +1003,13 @@ class JobService(
             if (lockedProject.status == ProjectStatus.ARCHIVED) {
                 val archivedReason = "项目已归档，无法合并验收结果"
                 jobs.markFinished(freshJob.id, JobState.CANCELLED, result.exitCode, archivedReason, logExcerpt = excerpt, durationMs = result.durationMs)
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, archivedReason, lockedSession = freshSession)
+                revertAcceptanceSessionInTx(freshSession.id, freshJob.projectId, archivedReason, lockedSession = freshSession)
                 return@tx Triple(true, freshJob.projectId, null)
             }
 
             val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: 0L
             val headFiles = sourceStore.currentManifest(freshJob.projectId)
-            val card = cards.findById(freshJob.cardId)!!
+            val card = freshJob.cardId?.let { cards.findById(it) }!!
             val maintPayload = if (card.kind == CardKind.MAINTENANCE) parseMaintenancePayload(freshJob.payloadJson) else null
             val currentTargetPath = card.targetPath
             val targetCodeChanged = if (!currentTargetPath.isNullOrBlank() && card.targetCode != null) {
@@ -1023,7 +1060,7 @@ class JobService(
                         durationMs = result.durationMs,
                         logExcerpt = excerpt,
                     )
-                    revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebaseReason, lockedSession = freshSession)
+                    revertAcceptanceSessionInTx(freshSession.id, freshJob.projectId, rebaseReason, lockedSession = freshSession)
                     return@tx Triple(true, freshJob.projectId, null)
                 }
                 val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, maintPayload)
@@ -1036,7 +1073,7 @@ class JobService(
                         durationMs = result.durationMs,
                         logExcerpt = excerpt,
                     )
-                    revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, rebuilt.errorReason, lockedSession = freshSession)
+                    revertAcceptanceSessionInTx(freshSession.id, freshJob.projectId, rebuilt.errorReason, lockedSession = freshSession)
                     return@tx Triple(true, freshJob.projectId, null)
                 }
                 jobs.requeueForRebase(
@@ -1045,12 +1082,14 @@ class JobService(
                     newManifestFiles = rebuilt.candidateFiles!!,
                     newPayloadJson = rebuilt.payloadJson,
                     updatePayload = card.kind == CardKind.MAINTENANCE,
+                    logEndOffset = jobLogStore.currentSize(freshJob.id),
+                    attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
                 )
                 logger.info("Acceptance job ${freshJob.id.value} rebased onto Lean mainline #${lockedProject.headRevisionSeq} (targetChanged=$targetCodeChanged, editedTargetBaseChanged=$editedTargetBaseChanged, attempt ${freshJob.rebaseAttempt + 1})")
                 return@tx Triple(true, null, null)
             }
 
-            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.GENERATED_PATHS, headFiles, card)
+            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.generatedPaths(lockedProject.moduleRoot), headFiles, card)
             val part = partitionMaintenanceTargets(freshJob.projectId, headFiles, overlay, card)
             val stagedMap = maintPayload?.stagedTargets.orEmpty()
             // Defense-in-depth soundness check: every Lean build file in the overlay MUST match the worker-verified manifest or stagedTargets.
@@ -1072,7 +1111,7 @@ class JobService(
                     durationMs = result.durationMs,
                     logExcerpt = excerpt,
                 )
-                revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, mismatchReason, lockedSession = freshSession)
+                revertAcceptanceSessionInTx(freshSession.id, freshJob.projectId, mismatchReason, lockedSession = freshSession)
                 return@tx Triple(true, freshJob.projectId, null)
             }
 
@@ -1120,9 +1159,9 @@ class JobService(
 
             val now = Clock.System.now()
             val completionDurationMs = (now - freshSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
-            workspaceManager.deleteWorkspace(freshJob.sessionId)
+            workspaceManager.deleteWorkspace(freshSession.id)
             sessions.updateState(
-                id = freshJob.sessionId,
+                id = freshSession.id,
                 state = SessionState.COMPLETED,
             )
             cards.updateStatus(
@@ -1153,14 +1192,18 @@ class JobService(
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
+                logEndOffset = jobLogStore.currentSize(freshJob.id),
+                attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
             )
             logger.info("Integrated card ${card.code} (project=${freshJob.projectId}, session=${freshJob.sessionId}, rev=#$publishedSeq, decls=${result.auditedDeclarations})")
             Triple(true, freshJob.projectId, finalLeanRevSeq)
         }
         if (!handled) return
+        progressTracker.clear(job.id.value)
         if (promotedLeanRevSeq != null) {
             runCatching {
                 buildArtifactStore.promoteStagedArtifacts(job.id, result.attempt, promotedLeanRevSeq)
+                projectDependencyService.pinSnapshotArtifactsForRevisionIfExists(job.projectId, promotedLeanRevSeq)
             }.onFailure { err ->
                 logger.warning("Failed promoting verified build artifacts for job ${job.id.value}: ${err.message}")
             }
@@ -1170,6 +1213,224 @@ class JobService(
         if (notifyProject != null) {
             snapshotService.notifyChanged(notifyProject)
         }
+        snapshotService.notifyJobsChanged()
+    }
+
+    /**
+     * Enqueues a read-only project-level `REBUILD` verification & central build-artifact cache pre-warm job.
+     * Works on projects in ANY status (`ACTIVE`, `COMPLETED`, `ARCHIVED`) without mutating mainline or status.
+     */
+    suspend fun submitProjectRebuild(
+        actor: AuthUser?,
+        projectId: ProjectId,
+        clean: Boolean = false,
+    ): RebuildProjectResponse {
+        val jobId = JobId.random()
+        val (project, created) = SqlDatabase.tx {
+            val lockedProject = projects.lockForUpdate(projectId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
+            if (lockedProject.headRevisionSeq <= 0L) {
+                finishCall(HttpStatus.BadRequest.subStatus("项目 '${lockedProject.slug}' 尚未初始化源码，无法执行重编译"))
+            }
+            val activeRebuild = jobs.findActiveRebuildForProject(lockedProject.id)
+            if (activeRebuild != null) {
+                finishCall(
+                    HttpStatus.Conflict.subStatus(
+                        "项目 '${lockedProject.slug}' 已有进行中的重编译校验作业 (${activeRebuild.id.value.take(8)}，状态 ${activeRebuild.state})"
+                    )
+                )
+            }
+            val headFiles = sourceStore.currentManifest(lockedProject.id)
+            val leanFiles = SourceStore.filterLeanBuildFiles(headFiles)
+            if ("lakefile.toml" !in leanFiles || "lean-toolchain" !in leanFiles) {
+                finishCall(HttpStatus.BadRequest.subStatus("项目 '${lockedProject.slug}' 缺少 lakefile.toml 或 lean-toolchain"))
+            }
+            val payloadJson = if (clean) dataJson.encodeToString(PendingRebuildPayload(clean = true)) else null
+            val rec = jobs.create(
+                id = jobId,
+                projectId = lockedProject.id,
+                sessionId = null,
+                userId = actor?.id,
+                kind = JobKind.REBUILD,
+                targetPaths = emptyList(),
+                targetMainlineRevisionSeq = lockedProject.headLeanRevisionSeq,
+                manifestFiles = leanFiles,
+                payloadJson = payloadJson,
+            )
+            lockedProject to rec
+        }
+
+        jobLogStore.ensureLogFile(jobId)
+        snapshotService.notifyChanged(project.id)
+        snapshotService.notifyJobsChanged()
+
+        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
+            "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，重编译预热作业已进入队列等待。"
+        } else null
+
+        logger.info(
+            "Queued REBUILD job ${created.id.value} for project=${project.slug} " +
+                "(leanRev=#${project.headLeanRevisionSeq}, clean=$clean, by=${actor?.username ?: "console"})"
+        )
+        return RebuildProjectResponse(
+            jobId = created.id,
+            projectId = project.id,
+            moduleRoot = project.moduleRoot,
+            targetLeanRevisionSeq = project.headLeanRevisionSeq,
+            clean = clean,
+            state = created.state,
+            warning = warning,
+            createdAt = created.createdAt,
+        )
+    }
+
+    private suspend fun handleRebuildResult(
+        job: JobSummary,
+        node: WorkerNodeRecord,
+        result: WorkerFrame.WorkerJobResult,
+        excerpt: String,
+        stateUpper: String,
+    ) {
+        if (!node.allowAcceptance) {
+            buildArtifactStore.discardStagedArtifacts(job.id)
+            val handled = SqlDatabase.tx {
+                projects.lockForUpdate(job.projectId)
+                val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
+                if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx false
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.FAILED,
+                    exitCode = result.exitCode,
+                    failureReason = "节点 ${node.nodeName} 未获得管理员验收授权，拒绝接收重编译缓存产物",
+                    buildSeedUsed = result.buildSeedUsed,
+                    durationMs = result.durationMs,
+                    prepareMs = result.prepareMs,
+                    buildMs = result.buildMs,
+                    auditMs = result.auditMs,
+                    logExcerpt = excerpt,
+                )
+            }
+            if (handled) {
+                snapshotService.notifyChanged(job.projectId)
+                snapshotService.notifyJobsChanged()
+            }
+            return
+        }
+
+        if (stateUpper == "CANCELLED") {
+            buildArtifactStore.discardStagedArtifacts(job.id)
+            val handled = SqlDatabase.tx {
+                projects.lockForUpdate(job.projectId)
+                val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
+                if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx false
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.CANCELLED,
+                    exitCode = result.exitCode,
+                    failureReason = result.reason,
+                    buildSeedUsed = result.buildSeedUsed,
+                    durationMs = result.durationMs,
+                    prepareMs = result.prepareMs,
+                    buildMs = result.buildMs,
+                    auditMs = result.auditMs,
+                    logExcerpt = excerpt,
+                )
+            }
+            if (handled) {
+                snapshotService.notifyChanged(job.projectId)
+                snapshotService.notifyJobsChanged()
+            }
+            return
+        }
+
+        if (stateUpper != "PASSED" || result.exitCode != 0 || result.auditedDeclarations <= 0) {
+            buildArtifactStore.discardStagedArtifacts(job.id)
+            val reason = result.reason ?: when {
+                result.exitCode == 0 && result.auditedDeclarations <= 0 -> "显式公理审计未通过或未检测到有效项目声明"
+                else -> "项目全量重编译校验失败 (exitCode=${result.exitCode})"
+            }
+            val handled = SqlDatabase.tx {
+                projects.lockForUpdate(job.projectId)
+                val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
+                if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx false
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.FAILED,
+                    exitCode = result.exitCode,
+                    failureReason = reason,
+                    buildSeedUsed = result.buildSeedUsed,
+                    durationMs = result.durationMs,
+                    prepareMs = result.prepareMs,
+                    buildMs = result.buildMs,
+                    auditMs = result.auditMs,
+                    logExcerpt = excerpt,
+                )
+            }
+            if (handled) {
+                snapshotService.notifyChanged(job.projectId)
+                snapshotService.notifyJobsChanged()
+            }
+            return
+        }
+
+        val (handled, promotedRevSeq) = SqlDatabase.tx {
+            val lockedProject = projects.lockForUpdate(job.projectId) ?: return@tx (false to null)
+            val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to null)
+            if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
+            if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
+                jobs.markFinished(
+                    id = freshJob.id,
+                    state = JobState.FAILED,
+                    exitCode = result.exitCode,
+                    failureReason = "节点工具链环境与项目 ${lockedProject.slug} 不一致",
+                    buildSeedUsed = result.buildSeedUsed,
+                    durationMs = result.durationMs,
+                    prepareMs = result.prepareMs,
+                    buildMs = result.buildMs,
+                    auditMs = result.auditMs,
+                    logExcerpt = excerpt,
+                )
+                return@tx (true to null)
+            }
+            val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: lockedProject.headLeanRevisionSeq
+            val shouldPromote = lockedProject.headLeanRevisionSeq == targetRevSeq
+            val marked = jobs.markFinished(
+                id = freshJob.id,
+                state = JobState.PASSED,
+                exitCode = 0,
+                failureReason = null,
+                publishedRevisionSeq = targetRevSeq,
+                buildSeedUsed = result.buildSeedUsed,
+                durationMs = result.durationMs,
+                prepareMs = result.prepareMs,
+                buildMs = result.buildMs,
+                auditMs = result.auditMs,
+                logExcerpt = excerpt,
+                logEndOffset = jobLogStore.currentSize(freshJob.id),
+                attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
+            )
+            if (!marked) return@tx (false to null)
+            logger.info(
+                "Completed REBUILD job ${freshJob.id.value} for project=${lockedProject.slug} " +
+                    "(targetLeanRev=#$targetRevSeq, headLeanRev=#${lockedProject.headLeanRevisionSeq}, " +
+                    "promoteCache=$shouldPromote, decls=${result.auditedDeclarations})"
+            )
+            true to (if (shouldPromote) targetRevSeq else null)
+        }
+        if (!handled) return
+        progressTracker.clear(job.id.value)
+
+        if (promotedRevSeq != null) {
+            runCatching {
+                buildArtifactStore.promoteStagedArtifacts(job.id, result.attempt, promotedRevSeq)
+                projectDependencyService.pinSnapshotArtifactsForRevisionIfExists(job.projectId, promotedRevSeq)
+            }.onFailure { err ->
+                logger.warning("Failed promoting verified build artifacts for REBUILD job ${job.id.value}: ${err.message}")
+            }
+        } else {
+            buildArtifactStore.discardStagedArtifacts(job.id)
+        }
+        snapshotService.notifyChanged(job.projectId)
         snapshotService.notifyJobsChanged()
     }
 
@@ -1206,13 +1467,18 @@ class JobService(
             failureReason = reason,
             buildSeedUsed = job.buildSeedUsed,
             logExcerpt = jobLogStore.readLogTail(job.id),
+            logEndOffset = jobLogStore.currentSize(job.id),
+            attemptSteps = progressTracker.getLiveSteps(job.id.value, job.attempt),
         )
         if (!marked) return false to false
+        progressTracker.clear(job.id.value)
         var projectChanged = false
         if (job.kind == JobKind.ACCEPTANCE) {
-            projectChanged = revertAcceptanceSessionInTx(job.sessionId, job.projectId, reason)
+            projectChanged = job.sessionId?.let { revertAcceptanceSessionInTx(it, job.projectId, reason) } ?: false
+        } else if (job.kind == JobKind.REBUILD) {
+            projectChanged = true
         } else {
-            val liveSess = sessions.findById(job.sessionId)
+            val liveSess = job.sessionId?.let { sessions.findById(it) }
             if (liveSess != null && liveSess.state.isActive()) {
                 sessions.touchActivity(liveSess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
             }
@@ -1244,14 +1510,18 @@ class JobService(
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
                 logExcerpt = excerpt,
+                logEndOffset = jobLogStore.currentSize(freshJob.id),
+                attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
             )
             if (!marked) return@tx false
-            if (!revertAcceptanceSessionInTx(freshJob.sessionId, freshJob.projectId, reason)) {
+            val reverted = freshJob.sessionId?.let { revertAcceptanceSessionInTx(it, freshJob.projectId, reason) } ?: false
+            if (!reverted) {
                 projects.bumpStateVersion(freshJob.projectId)
             }
             true
         }
         if (handled) {
+            progressTracker.clear(job.id.value)
             snapshotService.notifyChanged(job.projectId)
             snapshotService.notifyJobsChanged()
         }
@@ -1306,30 +1576,35 @@ class JobService(
                 exitCode = if (freshJob.workerNodeId != null) 143 else null,
                 failureReason = cancelReason,
                 logExcerpt = excerpt,
+                logEndOffset = jobLogStore.currentSize(freshJob.id),
+                attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, freshJob.attempt),
             )
             if (!marked) {
                 finishCall(HttpStatus.Conflict.subStatus("作业已结束，无法取消"))
             }
 
-            val freshSess = sessions.lockForUpdate(freshJob.sessionId)
-            if (freshJob.kind == JobKind.ACCEPTANCE) {
+            val freshSess = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
+            if (freshJob.kind == JobKind.ACCEPTANCE && freshSess != null) {
                 val reverted = revertAcceptanceSessionInTx(
-                    sessionId = freshJob.sessionId,
+                    sessionId = freshSess.id,
                     projectId = freshJob.projectId,
                     reason = cancelReason,
                     lockedSession = freshSess,
                 )
-                val sessState = if (reverted) SessionState.ACTIVE else (freshSess?.state ?: SessionState.ACTIVE)
+                val sessState = if (reverted) SessionState.ACTIVE else freshSess.state
                 Triple(freshJob, sessState, reverted)
+            } else if (freshJob.kind == JobKind.REBUILD) {
+                Triple(freshJob, null, true)
             } else {
                 if (freshSess != null && freshSess.state.isActive()) {
                     sessions.touchActivity(freshSess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
                 }
-                Triple(freshJob, freshSess?.state ?: SessionState.ACTIVE, false)
+                Triple(freshJob, freshSess?.state, false)
             }
         }
 
         buildArtifactStore.discardStagedArtifacts(cancelledJob.id)
+        progressTracker.clear(cancelledJob.id.value)
         val workerId = cancelledJob.workerNodeId
         if (workerId != null) {
             runCatching { workerRegistry.cancelJob(workerId, cancelledJob.id.value) }

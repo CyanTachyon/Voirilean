@@ -16,6 +16,7 @@ class LeanExecutor @JvmOverloads constructor(
     private val buildSeedCache: BuildSeedCache,
     private val toolchainManager: ToolchainManager,
     private val artifactBlobCache: BlobCache = BlobCache(File(dataDir, "artifact-blobs")),
+    private val projectDependencyCache: ProjectDependencyCache = ProjectDependencyCache(),
 ) {
     private val logger = VoirileanLogger.getLogger<LeanExecutor>()
     private val auditRegex = Regex("""Axiom audit passed:\s*(\d+)\s*declarations""")
@@ -55,6 +56,7 @@ class LeanExecutor @JvmOverloads constructor(
         val jobDir = File(dataDir, "executor-jobs/${assign.jobId}").apply { mkdirs() }
         val workDir = File(jobDir, "work")
         val tmpDir = File(jobDir, "tmp").apply { mkdirs() }
+        val acquiredDeps = mutableListOf<ProjectDependencyCache.AcquiredDependency>()
 
         try {
             // 1. Materialize work tree from BlobCache
@@ -115,33 +117,89 @@ class LeanExecutor @JvmOverloads constructor(
                 )
             }
 
-            // 4. Restore warm build seed + lazy incremental pull from central verified cache when gap >= K
+            // 4. Resolve runtime executables & hydrate upstream project dependencies (topological order)
+            val leanToolchain = toolchainManager.envVersion(assign.runtimeEnvHash)
+                ?: error("Unknown leanToolchain for ready env ${assign.runtimeEnvHash.take(12)}")
+            val execs = toolchainManager.resolveExecutables(assign.runtimeEnvHash, leanToolchain)
+            val lakeExe = execs.lakeExe
+            val leanExe = execs.leanExe
+
+            if (assign.dependencies.isNotEmpty()) {
+                onPhaseAndLog(
+                    JobPhase.SEEDING,
+                    "[Voirilean] Preparing ${assign.dependencies.size} upstream project dependency snapshot(s)...\n",
+                )
+                val acquiredBySlug = linkedMapOf<String, ProjectDependencyCache.AcquiredDependency>()
+                for (dep in assign.dependencies) {
+                    if (isCancelled()) throw CancellationException("Cancelled")
+                    val acq = projectDependencyCache.acquireOrHydrate(
+                        dep = dep,
+                        priorAcquired = acquiredBySlug,
+                        jobId = assign.jobId,
+                        runtimeEnvHash = assign.runtimeEnvHash,
+                        execs = execs,
+                        blobCache = blobCache,
+                        artifactBlobCache = artifactBlobCache,
+                        toolchainManager = toolchainManager,
+                        budget = budget,
+                        cgroupGuard = cgroupGuard,
+                        artifactTransport = artifactTransport,
+                        threadsProvider = threadsProvider,
+                        onPhaseAndLog = onPhaseAndLog,
+                        isCancelled = isCancelled,
+                    )
+                    acquiredDeps.add(acq)
+                    acquiredBySlug[dep.projectId.value] = acq
+                }
+                ProjectDependencyCache.linkDependenciesIntoWorkDir(workDir, acquiredDeps)
+                val directSlugs = extractDirectDepSlugsFromLakefile(wsLakefile)
+                ProjectDependencyCache.mergeLocalPathPackagesIntoLakeManifest(
+                    workDir = workDir,
+                    packageName = LeanImportsGenerator.lakePackageName(assign.projectId),
+                    deps = assign.dependencies,
+                    directDepSlugs = directSlugs,
+                )
+            }
+            val expectedLakeManifestSha = File(workDir, "lake-manifest.json")
+                .takeIf { it.isFile }
+                ?.let { FileUtils.sha256Hex(it.readBytes()) }
+
+            // 5. Restore warm build seed + lazy incremental pull from central verified cache when gap >= K
             onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Checking warm build seed...\n")
-            val compatKey = buildSeedCache.compatibilityKey(assign.manifest, assign.runtimeEnvHash)
-            val portableCompatKey = BuildArtifactLayout.portableCompatibilityKey(assign.manifest, assign.runtimeEnvHash)
+            val compatKey = buildSeedCache.compatibilityKey(assign.manifest, assign.runtimeEnvHash, assign.depsFingerprint)
+            val portableCompatKey = BuildArtifactLayout.portableCompatibilityKey(assign.manifest, assign.runtimeEnvHash, assign.depsFingerprint)
             val inputs = assign.manifest
                 .filterKeys(SourceStore::isLeanBuildPath)
                 .mapValues { it.value.sha256 }
             val srcModuleShas = inputs.filterKeys(BuildArtifactLayout::isCompilableSrcModule)
-            val seedRes = buildSeedCache.restoreSeed(
-                workDir = workDir,
-                verifiedOnly = assign.kind == JobKind.ACCEPTANCE,
-                compatKey = compatKey,
-                inputs = inputs,
-            )
-            var seeded = seedRes.restored
-            val seedDetail = if (seedRes.restored) {
-                "true (pool=${seedRes.pool}, matched=${seedRes.matchedModules}/${seedRes.seedModules} modules)"
+            val seedRes = if (assign.forceClean) {
+                onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Clean rebuild requested: skipping warm build seed & remote artifact pull\n")
+                SeedRestoreResult(restored = false, pool = null, matchedModules = 0, seedModules = 0)
             } else {
-                "false"
+                buildSeedCache.restoreSeed(
+                    workDir = workDir,
+                    verifiedOnly = assign.kind.canPublishArtifacts(),
+                    compatKey = compatKey,
+                    inputs = inputs,
+                    moduleRoot = assign.moduleRoot,
+                )
             }
-            onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seedDetail\n")
+            var seeded = seedRes.restored
+            if (!assign.forceClean) {
+                val seedDetail = if (seedRes.restored) {
+                    "true (pool=${seedRes.pool}, matched=${seedRes.matchedModules}/${seedRes.seedModules} modules)"
+                } else {
+                    "false"
+                }
+                onPhaseAndLog(JobPhase.SEEDING, "[Voirilean] Build seed restored: $seedDetail\n")
+            }
 
             val localMatched = if (seedRes.restored) seedRes.matchedModules else 0
             val gapModules = (srcModuleShas.size - localMatched).coerceAtLeast(0)
             val minGap = capacityConfig.remoteCacheSyncMinGapModules
             var cachedRemoteManifest: VerifiedArtifactManifestDto? = null
-            if (artifactTransport != null &&
+            if (!assign.forceClean &&
+                artifactTransport != null &&
                 minGap > 0 &&
                 gapModules >= minGap &&
                 assign.artifactCacheCompatibilityKey == portableCompatKey
@@ -161,13 +219,8 @@ class LeanExecutor @JvmOverloads constructor(
                 if (synced) seeded = true
             }
 
-            // 5. Resolve runtime executables from ToolchainManager
-            val leanToolchain = toolchainManager.envVersion(assign.runtimeEnvHash)
-                ?: error("Unknown leanToolchain for ready env ${assign.runtimeEnvHash.take(12)}")
-            val execs = toolchainManager.resolveExecutables(assign.runtimeEnvHash, leanToolchain)
-            val lakeExe = execs.lakeExe
-            val leanExe = execs.leanExe
-
+            val moduleRoot = assign.moduleRoot
+            val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
             val commands = mutableListOf<Pair<JobPhase, (Int) -> List<String>>>()
             val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
             val auditEntry = assign.manifest[auditPath]
@@ -177,7 +230,7 @@ class LeanExecutor @JvmOverloads constructor(
                     val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
                     if (assign.stagedStubs.isNotEmpty()) {
                         for ((stubPath, stubEntry) in assign.stagedStubs) {
-                            require(stubPath.startsWith("src/Impl/") && stubPath.endsWith(".lean") && stubPath !in assign.manifest) {
+                            require(stubPath.startsWith(implPfx) && stubPath.endsWith(".lean") && stubPath !in assign.manifest) {
                                 "Unsafe or conflicting stub path: $stubPath"
                             }
                             val dst = FileUtils.resolveSafePath(workDir, stubPath)
@@ -185,21 +238,21 @@ class LeanExecutor @JvmOverloads constructor(
                             dst.writeBytes(blobCache.readBlob(stubEntry.sha256))
                         }
                         val stubMods = assign.stagedStubs.keys.sorted()
-                            .map { LeanImportsGenerator.toLeanModuleName("Impl", it, "src/Impl/") }
-                        commands.add(JobPhase.COMPILING to { _ -> listOf(lakeExe, "build", "Main") + stubMods })
+                            .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
+                        commands.add(JobPhase.COMPILING to { _ -> listOf(lakeExe, "build", moduleRoot) + stubMods })
                         commands.add(JobPhase.COMPILING to { t -> listOf(lakeExe, "env", "lean", "-j$t", target) })
                     } else {
                         commands.add(JobPhase.COMPILING to { t -> listOf(lakeExe, "lean", target, "--", "-j$t") })
                     }
                 }
                 JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK -> {
-                    commands.add(JobPhase.FULL_BUILD to { _ -> listOf(lakeExe, "build", "Main") })
+                    commands.add(JobPhase.FULL_BUILD to { _ -> listOf(lakeExe, "build", moduleRoot) })
                     for (tp in assign.targetPaths) {
                         commands.add(JobPhase.COMPILING to { t -> listOf(lakeExe, "env", "lean", "-j$t", tp) })
                     }
                 }
-                JobKind.CHECK, JobKind.ACCEPTANCE -> {
-                    commands.add(JobPhase.FULL_BUILD to { _ -> listOf(lakeExe, "build", "Main") })
+                JobKind.CHECK, JobKind.ACCEPTANCE, JobKind.REBUILD -> {
+                    commands.add(JobPhase.FULL_BUILD to { _ -> listOf(lakeExe, "build", moduleRoot) })
                     val targetFiles = assign.manifest.keys
                         .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") && File(workDir, it).isFile }
                         .sorted()
@@ -232,6 +285,7 @@ class LeanExecutor @JvmOverloads constructor(
                 File(leanExe).parentFile?.let { add(it) }
                 val pkgEnvDir = toolchainManager.packagesEnvDir(assign.runtimeEnvHash)
                 if (pkgEnvDir.isDirectory) add(pkgEnvDir)
+                for (acq in acquiredDeps) add(acq.dir)
             }
 
             val commandsStartMs = System.currentTimeMillis()
@@ -351,7 +405,7 @@ class LeanExecutor @JvmOverloads constructor(
                 lastExit = procResult.exitCode
                 if (lastExit != 0) break
                 if (phase == JobPhase.FULL_BUILD || phase == JobPhase.COMPILING) {
-                    val tamperErr = verifyProtectedFilesIntact(workDir, assign.manifest)
+                    val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha)
                     if (tamperErr != null) {
                         onPhaseAndLog(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
                         return ExecutionOutcome(
@@ -388,7 +442,7 @@ class LeanExecutor @JvmOverloads constructor(
 
             var auditOk = assign.kind == JobKind.LEAN || assign.kind.isTypecheck()
             var declCount = 0
-            if (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) {
+            if (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD) {
                 val match = auditRegex.find(auditOutput.toString())
                 if (match != null) {
                     declCount = match.groupValues[1].toIntOrNull() ?: 0
@@ -403,7 +457,7 @@ class LeanExecutor @JvmOverloads constructor(
                 // Save build seed strictly from clean Phase 1 BEFORE any Phase 2 temporary stubs are materialized.
                 buildSeedCache.saveSeed(
                     workDir = workDir,
-                    verified = assign.kind == JobKind.ACCEPTANCE,
+                    verified = assign.kind.canPublishArtifacts(),
                     compatKey = compatKey,
                     inputs = inputs,
                 )
@@ -416,7 +470,7 @@ class LeanExecutor @JvmOverloads constructor(
             if (phase1Passed && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) && assign.stagedTargets.isNotEmpty()) {
                 onPhaseAndLog(JobPhase.COMPILING, "\n[Voirilean] Phase 2: Typechecking ${assign.stagedTargets.size} staged target(s) (${assign.stagedStubs.size} temporary stub(s))...\n")
                 for ((stubPath, stubEntry) in assign.stagedStubs) {
-                    if (!stubPath.startsWith("src/Impl/") || !stubPath.endsWith(".lean") || stubPath in assign.manifest) {
+                    if (!stubPath.startsWith(implPfx) || !stubPath.endsWith(".lean") || stubPath in assign.manifest) {
                         val err = "Unsafe or conflicting temporary stub path in Phase 2: $stubPath"
                         onPhaseAndLog(JobPhase.FINISHED, "\n[Security Error] $err\n")
                         return ExecutionOutcome(
@@ -443,7 +497,7 @@ class LeanExecutor @JvmOverloads constructor(
                 }
                 val phase2Commands = mutableListOf<List<String>>()
                 val stubMods = assign.stagedStubs.keys.sorted()
-                    .map { LeanImportsGenerator.toLeanModuleName("Impl", it, "src/Impl/") }
+                    .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
                 if (stubMods.isNotEmpty()) {
                     phase2Commands.add(listOf(lakeExe, "build") + stubMods)
                 }
@@ -591,6 +645,9 @@ class LeanExecutor @JvmOverloads constructor(
                 reason = t.message,
             )
         } finally {
+            for (acq in acquiredDeps) {
+                runCatching { acq.close() }
+            }
             runCatching { FileUtils.deleteRecursivelySafe(jobDir) }
         }
     }
@@ -633,10 +690,12 @@ class LeanExecutor @JvmOverloads constructor(
                 }
             }
             var fetchedBytes = 0L
+            var downloadedBlobs = 0
+            var lastSyncProgressMs = System.currentTimeMillis()
             val batches = ArtifactBatchCodec.chunkHashesBySize(
                 missingMap.entries.map { it.key to it.value }
             )
-            for (batchShas in batches) {
+            for ((idx, batchShas) in batches.withIndex()) {
                 if (isCancelled()) throw CancellationException("Cancelled")
                 val fetched = artifactTransport.fetchArtifactBlobs(assign.jobId, batchShas)
                     ?: error("Central rejected artifact blob batch")
@@ -648,6 +707,16 @@ class LeanExecutor @JvmOverloads constructor(
                 }
                 require(fetchedShas == batchShas.toSet()) {
                     "Incomplete artifact blob batch from central (expected=${batchShas.size}, got=${fetchedShas.size})"
+                }
+                downloadedBlobs += fetched.size
+                val nowMs = System.currentTimeMillis()
+                if (batches.isNotEmpty() && (idx == batches.lastIndex || nowMs - lastSyncProgressMs >= 2000L)) {
+                    lastSyncProgressMs = nowMs
+                    onPhaseAndLog(
+                        JobPhase.SEEDING,
+                        "[Voirilean] Artifact cache sync progress: batch ${idx + 1}/${batches.size} " +
+                            "($downloadedBlobs/${missingMap.size} blobs, ${"%.1f".format(fetchedBytes / 1_048_576.0)} MiB)\n",
+                    )
                 }
             }
             for (bundle in bundlesToApply) {
@@ -723,14 +792,57 @@ class LeanExecutor @JvmOverloads constructor(
                     }
                 }
             }
+            val candidateCount = filesToUpload.size
+            val missingFilesToUpload = if (filesToUpload.isNotEmpty()) {
+                val missingList = artifactTransport.filterMissingArtifactBlobs(
+                    assign.jobId,
+                    filesToUpload.keys.toList(),
+                ) ?: error("Central rejected artifact blob preflight check")
+                val missingSet = missingList.mapTo(hashSetOf()) { it.lowercase() }
+                filesToUpload.filterKeys { it in missingSet }
+            } else {
+                emptyMap()
+            }
+            val skippedExisting = candidateCount - missingFilesToUpload.size
             val uploadBatches = ArtifactBatchCodec.chunkHashesBySize(
-                filesToUpload.entries.map { it.key to it.value.first }
+                missingFilesToUpload.entries.map { it.key to it.value.first }
             )
-            for (batchShas in uploadBatches) {
+            val totalRawBytes = missingFilesToUpload.values.sumOf { it.first }
+            if (candidateCount > 0) {
+                if (uploadBatches.isNotEmpty()) {
+                    onPhaseAndLog(
+                        JobPhase.AXIOM_AUDIT,
+                        "[Voirilean] Uploading verified build cache: ${missingFilesToUpload.size} new blob(s) " +
+                            "(${"%.1f".format(totalRawBytes / 1_048_576.0)} MiB raw, $skippedExisting already cached on central) " +
+                            "in ${uploadBatches.size} gzip batch(es)...\n"
+                    )
+                } else if (skippedExisting > 0) {
+                    onPhaseAndLog(
+                        JobPhase.AXIOM_AUDIT,
+                        "[Voirilean] All $skippedExisting changed artifact blob(s) already cached on central; staging manifest...\n"
+                    )
+                }
+            }
+            var uploadedBlobs = 0
+            var uploadedRawBytes = 0L
+            var lastProgressLogMs = System.currentTimeMillis()
+            for ((idx, batchShas) in uploadBatches.withIndex()) {
                 if (isCancelled()) throw CancellationException("Cancelled")
-                val batchPairs = batchShas.map { sha -> sha to filesToUpload.getValue(sha).second.readBytes() }
+                val batchPairs = batchShas.map { sha -> sha to missingFilesToUpload.getValue(sha).second.readBytes() }
                 if (!artifactTransport.uploadArtifactBlobs(assign.jobId, batchPairs)) {
                     error("Central rejected artifact blob upload batch (${batchPairs.size} blob(s))")
+                }
+                uploadedBlobs += batchPairs.size
+                uploadedRawBytes += batchPairs.sumOf { it.second.size.toLong() }
+                val nowMs = System.currentTimeMillis()
+                if (idx == uploadBatches.lastIndex || (nowMs - lastProgressLogMs) >= 5_000L) {
+                    lastProgressLogMs = nowMs
+                    onPhaseAndLog(
+                        JobPhase.AXIOM_AUDIT,
+                        "[Voirilean] Artifact upload progress: batch ${idx + 1}/${uploadBatches.size} " +
+                            "($uploadedBlobs/${missingFilesToUpload.size} blobs, " +
+                            "${"%.1f".format(uploadedRawBytes / 1_048_576.0)}/${"%.1f".format(totalRawBytes / 1_048_576.0)} MiB raw)\n"
+                    )
                 }
             }
             val stageReq = VerifiedArtifactStageRequest(
@@ -743,7 +855,8 @@ class LeanExecutor @JvmOverloads constructor(
             }
             onPhaseAndLog(
                 JobPhase.FINISHED,
-                "[Voirilean] Published verified build cache delta: ${changedModules.size}/${scanned.size} changed module(s), ${filesToUpload.size} new blob(s) staged\n"
+                "[Voirilean] Published verified build cache delta: ${changedModules.size}/${scanned.size} changed module(s), " +
+                    "${missingFilesToUpload.size} new blob(s) uploaded ($skippedExisting reused)\n"
             )
         } catch (e: CancellationException) {
             throw e
@@ -755,19 +868,41 @@ class LeanExecutor @JvmOverloads constructor(
         }
     }
 
-    private fun isProtectedBuildPath(relPath: String): Boolean =
+    private fun extractDirectDepSlugsFromLakefile(lakefileToml: String): Set<String> {
+        val pathRegex = Regex("""^path\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
+        val out = linkedSetOf<String>()
+        for ((header, lines) in SourceStore.parseTomlTables(lakefileToml)) {
+            if (header != "[[require]]" && header != "[require]") continue
+            for (line in lines) {
+                val m = pathRegex.matchEntire(line) ?: continue
+                val p = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim().removePrefix("./")
+                val prefix = "${LeanImportsGenerator.INTERNAL_DEPS_DIR}/"
+                if (p.startsWith(prefix)) {
+                    val slug = p.removePrefix(prefix).trimEnd('/')
+                    if (slug.isNotEmpty() && '/' !in slug) out.add(slug)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun isProtectedBuildPath(relPath: String, moduleRoot: String): Boolean =
         relPath == "lean-toolchain" ||
             relPath == "lakefile.toml" ||
             relPath == "lakefile.lean" ||
-            relPath == "lake-manifest.json" ||
-            relPath == "src/Main.lean" ||
+            relPath == LeanImportsGenerator.umbrellaPath(moduleRoot) ||
             relPath == "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}" ||
-            relPath.startsWith("src/Specs/") ||
+            relPath.startsWith(LeanImportsGenerator.specsPrefix(moduleRoot)) ||
             relPath.startsWith("src/Targets/")
 
-    private fun verifyProtectedFilesIntact(workDir: File, manifest: Map<String, FileEntry>): String? {
+    private fun verifyProtectedFilesIntact(
+        workDir: File,
+        moduleRoot: String,
+        manifest: Map<String, FileEntry>,
+        expectedLakeManifestSha: String?,
+    ): String? {
         for ((relPath, entry) in manifest) {
-            if (!isProtectedBuildPath(relPath)) continue
+            if (!isProtectedBuildPath(relPath, moduleRoot)) continue
             val file = runCatching { FileUtils.resolveSafePath(workDir, relPath) }.getOrElse {
                 return "Protected build file path compromised after compilation: $relPath (${it.message})"
             }
@@ -779,8 +914,19 @@ class LeanExecutor @JvmOverloads constructor(
                 return "Protected build file modified during compilation: $relPath"
             }
         }
-        val expectedSpecsAndTargets = manifest.keys.filter { it.startsWith("src/Specs/") || it.startsWith("src/Targets/") }.toSet()
-        for (dirRel in listOf("src/Specs", "src/Targets")) {
+        if (expectedLakeManifestSha != null) {
+            val lmFile = File(workDir, "lake-manifest.json")
+            if (!lmFile.isFile) {
+                return "Protected build file missing after compilation: lake-manifest.json"
+            }
+            val actualLmSha = FileUtils.sha256Hex(lmFile.readBytes())
+            if (!actualLmSha.equals(expectedLakeManifestSha, ignoreCase = true)) {
+                return "Protected build file modified during compilation: lake-manifest.json"
+            }
+        }
+        val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
+        val expectedSpecsAndTargets = manifest.keys.filter { it.startsWith(specsPfx) || it.startsWith("src/Targets/") }.toSet()
+        for (dirRel in listOf("src/$moduleRoot/Specs", "src/Targets")) {
             val dir = File(workDir, dirRel)
             if (!dir.isDirectory) continue
             val basePath = workDir.toPath().toAbsolutePath().normalize()
@@ -797,10 +943,11 @@ class LeanExecutor @JvmOverloads constructor(
     }
 
     private fun checkWorkspaceSources(workDir: File, assign: WorkerFrame.CentralJobAssign): List<String> {
+        val generated = LeanImportsGenerator.generatedPaths(assign.moduleRoot)
         val leanTexts = linkedMapOf<String, String>()
         for ((relPath, _) in assign.manifest) {
             if (!relPath.endsWith(".lean")) continue
-            if (relPath in LeanImportsGenerator.GENERATED_PATHS) continue
+            if (relPath in generated) continue
             val file = File(workDir, relPath)
             if (file.isFile) {
                 leanTexts[relPath] = file.readText()
@@ -810,7 +957,12 @@ class LeanExecutor @JvmOverloads constructor(
             if (!relPath.endsWith(".lean")) continue
             leanTexts[relPath] = blobCache.readBlob(entry.sha256).toString(Charsets.UTF_8)
         }
-        val scan = SourceChecks.scanTexts(leanTexts, assign.forbiddenTokens, assign.allowSorryPaths.toSet())
+        for ((relPath, entry) in assign.stagedStubs) {
+            if (!relPath.endsWith(".lean")) continue
+            leanTexts[relPath] = blobCache.readBlob(entry.sha256).toString(Charsets.UTF_8)
+        }
+        val exemptPaths = assign.allowSorryPaths.toSet() + assign.stagedStubs.keys
+        val scan = SourceChecks.scanTexts(leanTexts, assign.forbiddenTokens, exemptPaths)
         return scan.violations.map { v -> "${v.path}:${v.line}: forbidden '${v.token}'" }
     }
 }

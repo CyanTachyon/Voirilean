@@ -68,11 +68,16 @@ class ProjectCodeStatsService(
 
     fun computeFromManifest(
         projectId: ProjectId,
+        moduleRoot: String,
         headRevisionSeq: Long,
         files: Map<String, FileEntry>,
     ): ProjectCodeStats {
         if (headRevisionSeq <= 0L || files.isEmpty()) return ProjectCodeStats()
         projectCache[projectId]?.takeIf { it.first == headRevisionSeq }?.second?.let { return it }
+
+        val generatedPaths = LeanImportsGenerator.generatedPaths(moduleRoot)
+        val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
+        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
 
         var leanFiles = 0
         var leanTotalLines = 0
@@ -89,7 +94,7 @@ class ProjectCodeStatsService(
         var docBytes = 0L
 
         for ((path, entry) in files) {
-            if (path in LeanImportsGenerator.GENERATED_PATHS) continue
+            if (path in generatedPaths) continue
             when {
                 path.endsWith(".lean") -> {
                     leanFiles++
@@ -100,8 +105,8 @@ class ProjectCodeStatsService(
                     theorems += m.theorems
                     definitions += m.definitions
                     when {
-                        path.startsWith("src/Specs/") -> specLines += m.totalLines
-                        path.startsWith("src/Impl/") -> implLines += m.totalLines
+                        path.startsWith(specsPfx) -> specLines += m.totalLines
+                        path.startsWith(implPfx) -> implLines += m.totalLines
                         path.startsWith("src/Targets/") -> targetLines += m.totalLines
                     }
                 }
@@ -139,7 +144,7 @@ class ProjectCodeStatsService(
         if (project.headRevisionSeq <= 0L) return ProjectCodeStats()
         projectCache[project.id]?.takeIf { it.first == project.headRevisionSeq }?.second?.let { return it }
         val files = sourceStore.currentManifestOrNull(project.id) ?: return ProjectCodeStats()
-        return computeFromManifest(project.id, project.headRevisionSeq, files)
+        return computeFromManifest(project.id, project.moduleRoot, project.headRevisionSeq, files)
     }
 
     companion object {

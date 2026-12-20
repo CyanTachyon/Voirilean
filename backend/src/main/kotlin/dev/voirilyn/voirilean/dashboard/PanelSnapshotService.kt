@@ -23,6 +23,8 @@ data class RevisionEvent(
 
 class PanelSnapshotService(
     private val projects: Projects,
+    private val projectDependencies: ProjectDependencies,
+    private val projectDependencyRequests: ProjectDependencyRequests,
     private val cards: Cards,
     private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
@@ -287,6 +289,8 @@ class PanelSnapshotService(
             val activeSessions: List<SessionRecord>,
             val allFeedbacks: List<CardFeedbackRecord>,
             val fbUsers: Map<UserId, UserRecord>,
+            val depBriefs: List<ProjectDependencyBrief>,
+            val pendingDepRequestCount: Int,
         )
         val readSet = SqlDatabase.txRepeatableReadOnly {
             val freshProject = projects.findById(project.id) ?: project
@@ -295,15 +299,37 @@ class PanelSnapshotService(
             val allSplits = cardSplits.listByProject(project.id)
             val activeSessions = sessions.listActiveByProject(project.id)
             val allFeedbacks = cardFeedbacks.listByProject(project.id)
+            val depRows = projectDependencies.listByProject(project.id)
+            val depProjMap = projects.findByIds(depRows.map { it.dependsOnProjectId })
+            val depBriefs = depRows.map { r ->
+                ProjectDependencyBrief(
+                    dependsOnProjectId = r.dependsOnProjectId,
+                    dependsOnModuleRoot = depProjMap[r.dependsOnProjectId]?.moduleRoot
+                        ?: dev.voirilyn.voirilean.source.LeanImportsGenerator.defaultModuleRootFromSlug(r.dependsOnProjectId.value),
+                    pinnedLeanRevisionSeq = r.pinnedLeanRevisionSeq,
+                )
+            }
+            val pendingDepRequestCount = projectDependencyRequests
+                .listByProject(project.id, DependencyRequestStatus.PENDING).size
             val userIds = (
                 activeSessions.map { it.userId } +
                     allFeedbacks.mapNotNull { it.byUserId } +
                     allCards.mapNotNull { it.completedByUserId }
                 ).distinct()
             val fbUsers = users.findByIds(userIds)
-            SnapshotReadSet(freshProject, headFiles, allCards, allSplits, activeSessions, allFeedbacks, fbUsers)
+            SnapshotReadSet(
+                freshProject,
+                headFiles,
+                allCards,
+                allSplits,
+                activeSessions,
+                allFeedbacks,
+                fbUsers,
+                depBriefs,
+                pendingDepRequestCount,
+            )
         }
-        val (freshProject, headFiles, allCards, allSplits, activeSessions, allFeedbacks, fbUsers) = readSet
+        val (freshProject, headFiles, allCards, allSplits, activeSessions, allFeedbacks, fbUsers, depBriefs, pendingDepRequestCount) = readSet
         val fbByCard = allFeedbacks.groupBy { it.cardId.value }
         val activeByCard = activeSessions.groupBy { it.cardId.value }
         val splitById = allSplits.associateBy { it.id }
@@ -394,8 +420,16 @@ class PanelSnapshotService(
         if (nonVoidCards.any { it.status == CardStatus.NEEDS_HUMAN_REVIEW }) {
             warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
         }
+        if (pendingDepRequestCount > 0) {
+            warnings.add("有 $pendingDepRequestCount 条 Agent 项目依赖变更申请待管理员审批")
+        }
 
-        val codeStats = codeStatsService.computeFromManifest(freshProject.id, freshProject.headRevisionSeq, headFiles)
+        val codeStats = codeStatsService.computeFromManifest(
+            freshProject.id,
+            freshProject.moduleRoot,
+            freshProject.headRevisionSeq,
+            headFiles,
+        )
 
         return Snapshot(
             stateVersion = freshProject.stateVersion,
@@ -403,11 +437,15 @@ class PanelSnapshotService(
             project = SnapshotProject(
                 id = freshProject.id.value,
                 slug = freshProject.slug,
+                moduleRoot = freshProject.moduleRoot,
                 title = freshProject.title,
                 goal = freshProject.goal,
                 status = freshProject.status,
                 leanToolchain = freshProject.leanToolchain,
                 headRevisionSeq = freshProject.headRevisionSeq,
+                dependencyCount = depBriefs.size,
+                pendingDependencyRequests = pendingDepRequestCount,
+                dependencies = depBriefs,
             ),
             nodes = nodes,
             edges = edges,

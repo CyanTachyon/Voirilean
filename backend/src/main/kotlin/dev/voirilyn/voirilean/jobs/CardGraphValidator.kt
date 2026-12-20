@@ -23,9 +23,11 @@ object CardGraphValidator {
         val blockKind: ClaimBlockKind? = null,
     )
 
+    private val ownedModuleCodeRegex = Regex("""^src/[^/]+/(?:Impl|Specs)(?:/.*)?$""")
+
     @JvmStatic
     fun ownedCodePaths(ownedPaths: List<String>): List<String> =
-        ownedPaths.filter { it.startsWith("src/Impl/") || it.startsWith("src/Specs/") || it.startsWith("src/Targets/") }
+        ownedPaths.filter { ownedModuleCodeRegex.matches(it) || it.startsWith("src/Targets/") }
 
     @JvmStatic
     fun ownedTargetCodes(ownedPaths: List<String>): List<String> =
@@ -36,15 +38,18 @@ object CardGraphValidator {
         }.distinct()
 
     fun validateSpecAndStubFiles(
+        moduleRoot: String,
         existingMainlinePaths: Set<String>,
         specFiles: Map<String, String>,
         stubFiles: Map<String, String>,
     ): Pair<Map<String, String>, Map<String, String>> {
+        val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
+        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
         val normSpecs = linkedMapOf<String, String>()
         for ((rawPath, content) in specFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            require(norm.startsWith("src/Specs/") && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
-                "Spec 文件必须位于 src/Specs/*.lean 且不含非法字符: $norm"
+            require(norm.startsWith(specsPfx) && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                "Spec 文件必须位于 ${specsPfx}*.lean 且不含非法字符: $norm"
             }
             require(norm !in existingMainlinePaths) {
                 "Spec 文件已存在于主线且不可覆盖: $norm"
@@ -59,8 +64,13 @@ object CardGraphValidator {
         val normStubs = linkedMapOf<String, String>()
         for ((rawPath, content) in stubFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            require(norm.startsWith("src/Impl/") && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
-                "Stub 文件必须位于 src/Impl/*.lean 且不含非法字符: $norm"
+            require(norm.startsWith(implPfx) && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                "Stub 文件必须位于 ${implPfx}*.lean 且不含非法字符: $norm"
+            }
+            val reverseScan = SourceChecks.scanTexts(mapOf(norm to content), emptyList())
+            if (!reverseScan.passed) {
+                val v = reverseScan.violations.first()
+                throw IllegalArgumentException("Stub '$norm' 禁止包含 '${v.token}' (line ${v.line})")
             }
             normStubs[norm] = content
         }
@@ -176,13 +186,23 @@ object CardGraphValidator {
         return ClaimCheckResult(true)
     }
 
-    fun validateOwnedPaths(paths: List<String>, cardCode: String, kind: CardKind): List<String> {
+    fun validateOwnedPaths(
+        paths: List<String>,
+        cardCode: String,
+        kind: CardKind,
+        moduleRoot: String,
+    ): List<String> {
+        val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
+        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
+        val umbrella = LeanImportsGenerator.umbrellaPath(moduleRoot)
         if (kind == CardKind.MAINTENANCE) {
             require(paths.isNotEmpty()) { "$cardCode (MAINTENANCE) must declare at least one owned path" }
             val normalized = mutableListOf<String>()
             for (raw in paths) {
                 val norm = FileUtils.normalizeRelativePath(raw)
-                require(norm !in fileConfig.protectedPaths) { "$cardCode ownedPath cannot be a protected path: $norm" }
+                require(norm !in fileConfig.protectedPaths && norm != umbrella) {
+                    "$cardCode ownedPath cannot be a protected path: $norm"
+                }
                 require(!norm.startsWith(".")) { "$cardCode ownedPath cannot be a hidden path: $norm" }
                 require(!norm.startsWith("docs/")) { "$cardCode ownedPath cannot be under docs/: $norm" }
                 require(!norm.startsWith(fileConfig.scratchPrefix)) { "$cardCode ownedPath cannot be under scratch/: $norm" }
@@ -190,13 +210,13 @@ object CardGraphValidator {
                     norm == "OVERVIEW.md" || norm == "notes/$cardCode.tex" -> {
                         normalized.add(norm)
                     }
-                    norm.startsWith("src/Impl/") && norm != "src/Impl/" -> {
+                    norm.startsWith(implPfx) && norm != implPfx -> {
                         require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
                             "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
                         }
                         normalized.add(norm)
                     }
-                    norm.startsWith("src/Specs/") && norm != "src/Specs/" -> {
+                    norm.startsWith(specsPfx) && norm != specsPfx -> {
                         require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
                             "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
                         }
@@ -219,7 +239,7 @@ object CardGraphValidator {
                         normalized.add(norm)
                     }
                     else -> throw IllegalArgumentException(
-                        "$cardCode (MAINTENANCE) ownedPath '$norm' must be src/Targets/<Code>.lean, src/Specs/..., src/Impl/..., OVERVIEW.md, or notes/$cardCode.tex"
+                        "$cardCode (MAINTENANCE) ownedPath '$norm' must be src/Targets/<Code>.lean, ${specsPfx}..., ${implPfx}..., OVERVIEW.md, or notes/$cardCode.tex"
                     )
                 }
             }
@@ -231,55 +251,61 @@ object CardGraphValidator {
             return normalized.distinct()
         }
         if (kind == CardKind.SPEC) {
-            require(paths.isNotEmpty()) { "$cardCode must declare at least one owned path under src/Specs/*.lean" }
+            require(paths.isNotEmpty()) { "$cardCode must declare at least one owned path under ${specsPfx}*.lean" }
             val normalized = mutableListOf<String>()
             for (raw in paths) {
                 val norm = FileUtils.normalizeRelativePath(raw)
-                require(norm !in fileConfig.protectedPaths) { "$cardCode ownedPath cannot be a protected path: $norm" }
+                require(norm !in fileConfig.protectedPaths && norm != umbrella) {
+                    "$cardCode ownedPath cannot be a protected path: $norm"
+                }
                 if (norm == "notes/$cardCode.tex") {
                     normalized.add(norm)
                     continue
                 }
-                val isSpec = norm.startsWith("src/Specs/") && norm != "src/Specs/" && norm.endsWith(".lean")
-                val isImpl = norm.startsWith("src/Impl/") && norm != "src/Impl/"
+                val isSpec = norm.startsWith(specsPfx) && norm != specsPfx && norm.endsWith(".lean")
+                val isImpl = norm.startsWith(implPfx) && norm != implPfx
                 require(isSpec || isImpl) {
-                    "$cardCode (SPEC) ownedPath '$norm' must be under src/Specs/*.lean or src/Impl/"
+                    "$cardCode (SPEC) ownedPath '$norm' must be under ${specsPfx}*.lean or $implPfx"
                 }
                 require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
                     "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
                 }
                 normalized.add(norm)
             }
-            require(normalized.any { it.startsWith("src/Specs/") }) {
-                "$cardCode (SPEC) must declare at least one owned path under src/Specs/*.lean"
+            require(normalized.any { it.startsWith(specsPfx) }) {
+                "$cardCode (SPEC) must declare at least one owned path under ${specsPfx}*.lean"
             }
             val notePath = "notes/$cardCode.tex"
             if (notePath !in normalized) normalized.add(notePath)
             return normalized.distinct()
         }
-        return validateOwnedImplPaths(paths, cardCode)
+        return validateOwnedImplPaths(paths, cardCode, moduleRoot)
     }
 
-    fun validateOwnedImplPaths(paths: List<String>, cardCode: String): List<String> {
-        require(paths.isNotEmpty()) { "$cardCode must declare at least one owned path under src/Impl/" }
+    fun validateOwnedImplPaths(paths: List<String>, cardCode: String, moduleRoot: String): List<String> {
+        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
+        val umbrella = LeanImportsGenerator.umbrellaPath(moduleRoot)
+        require(paths.isNotEmpty()) { "$cardCode must declare at least one owned path under $implPfx" }
         val normalized = mutableListOf<String>()
         for (raw in paths) {
             val norm = FileUtils.normalizeRelativePath(raw)
-            require(norm !in fileConfig.protectedPaths) { "$cardCode ownedPath cannot be a protected path: $norm" }
+            require(norm !in fileConfig.protectedPaths && norm != umbrella) {
+                "$cardCode ownedPath cannot be a protected path: $norm"
+            }
             if (norm == "notes/$cardCode.tex") {
                 normalized.add(norm)
                 continue
             }
-            require(norm.startsWith("src/Impl/") && norm != "src/Impl/") {
-                "$cardCode ownedPath '$norm' must be under src/Impl/ (not Targets/Specs/docs)"
+            require(norm.startsWith(implPfx) && norm != implPfx) {
+                "$cardCode ownedPath '$norm' must be under $implPfx (not Targets/Specs/docs)"
             }
             require(LeanImportsGenerator.isSafeLeanModulePath(norm)) {
                 "$cardCode ownedPath '$norm' contains illegal characters for Lean module path"
             }
             normalized.add(norm)
         }
-        require(normalized.any { it.startsWith("src/Impl/") }) {
-            "$cardCode must declare at least one owned path under src/Impl/"
+        require(normalized.any { it.startsWith(implPfx) }) {
+            "$cardCode must declare at least one owned path under $implPfx"
         }
         val notePath = "notes/$cardCode.tex"
         if (notePath !in normalized) normalized.add(notePath)
@@ -327,8 +353,9 @@ object CardGraphValidator {
         val now = kotlinx.datetime.Clock.System.now()
         val cfg = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth)
         val pid = ProjectId(projectSlug)
+        val modRoot = LeanImportsGenerator.defaultModuleRootFromSlug(projectSlug)
         val project = ProjectRecord(
-            id = pid, title = projectSlug, goal = "Goal",
+            id = pid, moduleRoot = modRoot, title = projectSlug, goal = "Goal",
             status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = cfg,
@@ -340,7 +367,7 @@ object CardGraphValidator {
             title = "Parent", kind = parentKind,
             status = CardStatus.READY, priority = 100, description = "",
             dependsOn = emptyList(),
-            ownedPaths = if (parentKind == CardKind.SPEC) listOf("src/Specs/Parent.lean", "notes/$parentCode.tex") else listOf("src/Impl/Main.lean", "notes/$parentCode.tex"),
+            ownedPaths = if (parentKind == CardKind.SPEC) listOf("src/$modRoot/Specs/Parent.lean", "notes/$parentCode.tex") else listOf("src/$modRoot/Impl/Main.lean", "notes/$parentCode.tex"),
             targetCode = if (parentKind == CardKind.GENESIS) null else "example : True := trivial",
             splitDepth = 0, createdBySplitId = null,
             reviewSummary = null, completedAt = null,
@@ -352,8 +379,9 @@ object CardGraphValidator {
     fun validateReSplitRetainsHistoryForTest(req: SplitCardRequest): ValidatedSplit {
         val now = kotlinx.datetime.Clock.System.now()
         val pid = ProjectId("demo")
+        val modRoot = "Demo"
         val project = ProjectRecord(
-            id = pid, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
+            id = pid, moduleRoot = modRoot, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = ProjectPolicyConfig(),
             headRevisionSeq = 1L, headLeanRevisionSeq = 1L, stateVersion = 1L,
@@ -361,28 +389,28 @@ object CardGraphValidator {
         val a1 = CardRecord(
             id = CardId.of(pid, "A1"), projectId = pid, code = "A1", title = "Completed Child",
             kind = CardKind.PROOF, status = CardStatus.COMPLETED, priority = 10, description = "",
-            dependsOn = emptyList(), ownedPaths = listOf("src/Impl/A1.lean", "notes/A1.tex"),
+            dependsOn = emptyList(), ownedPaths = listOf("src/$modRoot/Impl/A1.lean", "notes/A1.tex"),
             targetCode = "example : True := trivial", splitDepth = 1, createdBySplitId = null,
             reviewSummary = null, completedAt = now, updatedAt = now,
         )
         val a2 = CardRecord(
             id = CardId.of(pid, "A2"), projectId = pid, code = "A2", title = "Errored Child",
             kind = CardKind.PROOF, status = CardStatus.ERROR, priority = 10, description = "",
-            dependsOn = emptyList(), ownedPaths = listOf("src/Impl/A2.lean", "notes/A2.tex"),
+            dependsOn = emptyList(), ownedPaths = listOf("src/$modRoot/Impl/A2.lean", "notes/A2.tex"),
             targetCode = "example : True := trivial", splitDepth = 1, createdBySplitId = null,
             reviewSummary = null, completedAt = null, updatedAt = now,
         )
         val otherErr = CardRecord(
             id = CardId.of(pid, "OTHER_ERR"), projectId = pid, code = "OTHER_ERR", title = "Unrelated Errored Card",
             kind = CardKind.PROOF, status = CardStatus.ERROR, priority = 10, description = "",
-            dependsOn = emptyList(), ownedPaths = listOf("src/Impl/OtherErr.lean", "notes/OTHER_ERR.tex"),
+            dependsOn = emptyList(), ownedPaths = listOf("src/$modRoot/Impl/OtherErr.lean", "notes/OTHER_ERR.tex"),
             targetCode = "example : True := trivial", splitDepth = 0, createdBySplitId = null,
             reviewSummary = null, completedAt = null, updatedAt = now,
         )
         val parent = CardRecord(
             id = CardId.of(pid, "A"), projectId = pid, code = "A", title = "Parent A",
             kind = CardKind.PROOF, status = CardStatus.READY, priority = 100, description = "",
-            dependsOn = listOf("A1", "A2"), ownedPaths = listOf("src/Impl/A.lean", "notes/A.tex"),
+            dependsOn = listOf("A1", "A2"), ownedPaths = listOf("src/$modRoot/Impl/A.lean", "notes/A.tex"),
             targetCode = "example : True := trivial", splitDepth = 0, createdBySplitId = null,
             reviewSummary = null, completedAt = null, updatedAt = now,
         )
@@ -392,8 +420,9 @@ object CardGraphValidator {
     fun checkMaintenanceTargetLockForTest(activeCode: String, candidateCode: String): ClaimCheckResult {
         val now = kotlinx.datetime.Clock.System.now()
         val pid = ProjectId("demo")
+        val modRoot = "Demo"
         val proj = ProjectRecord(
-            id = pid, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
+            id = pid, moduleRoot = modRoot, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
             leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
             config = ProjectPolicyConfig(),
             headRevisionSeq = 1L, headLeanRevisionSeq = 1L, stateVersion = 1L,
@@ -402,7 +431,7 @@ object CardGraphValidator {
             id = CardId.of(pid, "C03"), projectId = pid, code = "C03", title = "Target Card",
             kind = CardKind.PROOF, status = CardStatus.READY, priority = 10, description = "",
             dependsOn = emptyList(),
-            ownedPaths = listOf("src/Impl/C03.lean", "notes/C03.tex"),
+            ownedPaths = listOf("src/$modRoot/Impl/C03.lean", "notes/C03.tex"),
             targetCode = "example : True := trivial",
             splitDepth = 0, createdBySplitId = null, reviewSummary = null, completedAt = null,
             updatedAt = now, hasTargetCode = true,
@@ -486,7 +515,7 @@ object CardGraphValidator {
                 val first = targetCheck.violations.first()
                 "Child targetCode for $code contains forbidden token '${first.token}' at line ${first.line}"
             }
-            val cleanOwned = validateOwnedPaths(child.ownedPaths, code, child.kind)
+            val cleanOwned = validateOwnedPaths(child.ownedPaths, code, child.kind, project.moduleRoot)
             normalizedChildren.add(
                 child.copy(
                     code = code,
@@ -589,14 +618,16 @@ object CardGraphValidator {
             b in ancestorsOf(a) || a in ancestorsOf(b)
 
         // Check new children pairwise & vs other concurrent unfinished cards
+        val specsPfx = LeanImportsGenerator.specsPrefix(project.moduleRoot)
+        val implPfx = LeanImportsGenerator.implPrefix(project.moduleRoot)
         val allNewSpecOwnedPaths = linkedSetOf<String>()
         val allExistingSpecOwnedPaths = activeExistingByCode.values
             .filter { it.code != parentCard.code }
-            .flatMap { it.ownedPaths.filter { p -> p.startsWith("src/Specs/") } }
+            .flatMap { it.ownedPaths.filter { p -> p.startsWith(specsPfx) } }
 
         for (i in normalizedChildren.indices) {
             val a = normalizedChildren[i]
-            val aSpec = a.ownedPaths.filter { it.startsWith("src/Specs/") }
+            val aSpec = a.ownedPaths.filter { it.startsWith(specsPfx) }
             findSpecPathConflict(aSpec, existingMainlinePaths, allExistingSpecOwnedPaths)?.let { err ->
                 throw IllegalArgumentException("SPEC child '${a.code}': $err")
             }
@@ -607,17 +638,17 @@ object CardGraphValidator {
             }
             for (j in i + 1 until normalizedChildren.size) {
                 val b = normalizedChildren[j]
-                val bSpec = b.ownedPaths.filter { it.startsWith("src/Specs/") }
+                val bSpec = b.ownedPaths.filter { it.startsWith(specsPfx) }
                 require(!pathsOverlap(aSpec, bSpec)) {
-                    "Split children '${a.code}' and '${b.code}' have overlapping src/Specs/ ownedPaths"
+                    "Split children '${a.code}' and '${b.code}' have overlapping $specsPfx ownedPaths"
                 }
             }
 
-            val aImpl = a.ownedPaths.filter { it.startsWith("src/Impl/") }
+            val aImpl = a.ownedPaths.filter { it.startsWith(implPfx) }
             for (j in i + 1 until normalizedChildren.size) {
                 val b = normalizedChildren[j]
                 if (!comparable(a.code, b.code)) {
-                    val bImpl = b.ownedPaths.filter { it.startsWith("src/Impl/") }
+                    val bImpl = b.ownedPaths.filter { it.startsWith(implPfx) }
                     require(!pathsOverlap(aImpl, bImpl)) {
                         "Concurrent split children '${a.code}' and '${b.code}' have overlapping ownedPaths"
                     }
@@ -625,7 +656,7 @@ object CardGraphValidator {
             }
             for (other in unfinishedExisting) {
                 if (!comparable(a.code, other.code)) {
-                    val otherImpl = other.ownedPaths.filter { it.startsWith("src/Impl/") }
+                    val otherImpl = other.ownedPaths.filter { it.startsWith(implPfx) }
                     require(!pathsOverlap(aImpl, otherImpl)) {
                         "Child '${a.code}' ownedPaths overlap concurrent unfinished card '${other.code}'"
                     }
@@ -636,8 +667,8 @@ object CardGraphValidator {
         val normSpecs = linkedMapOf<String, String>()
         for ((rawPath, content) in req.specFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            require(norm.startsWith("src/Specs/") && norm.endsWith(".lean")) {
-                "Spec file '$norm' must be under src/Specs/*.lean"
+            require(norm.startsWith(specsPfx) && norm.endsWith(".lean")) {
+                "Spec file '$norm' must be under ${specsPfx}*.lean"
             }
             require(norm !in existingMainlinePaths) {
                 "Spec file '$norm' already exists in mainline and cannot be overwritten"
@@ -656,14 +687,19 @@ object CardGraphValidator {
         val normStubs = linkedMapOf<String, String>()
         for ((rawPath, content) in req.stubFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
-            val validImplStub = norm.startsWith("src/Impl/") && norm.endsWith(".lean")
-            val validSpecStub = norm.startsWith("src/Specs/") &&
+            val validImplStub = norm.startsWith(implPfx) && norm.endsWith(".lean")
+            val validSpecStub = norm.startsWith(specsPfx) &&
                 norm.endsWith(".lean") &&
                 norm in allNewSpecOwnedPaths &&
                 norm !in existingMainlinePaths &&
                 norm !in normSpecs
             require(validImplStub || validSpecStub) {
-                "Stub file '$norm' must be under src/Impl/*.lean, or under src/Specs/*.lean matching a new SPEC child's ownedPaths"
+                "Stub file '$norm' must be under ${implPfx}*.lean, or under ${specsPfx}*.lean matching a new SPEC child's ownedPaths"
+            }
+            val reverseScan = SourceChecks.scanTexts(mapOf(norm to content), emptyList())
+            require(reverseScan.passed) {
+                val v = reverseScan.violations.first()
+                "Stub file '$norm' contains forbidden '${v.token}' at line ${v.line}"
             }
             normStubs[norm] = content
         }

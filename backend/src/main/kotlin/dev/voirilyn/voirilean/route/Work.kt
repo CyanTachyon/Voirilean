@@ -33,6 +33,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val jobs = getKoin().get<Jobs>()
     val workspaceManager = getKoin().get<WorkspaceManager>()
     val projectService = getKoin().get<ProjectService>()
+    val projectDependencyService = getKoin().get<ProjectDependencyService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
     val cardService = getKoin().get<CardService>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
@@ -139,6 +140,35 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             call.respondBytes(bytes, ContentType.Application.OctetStream)
         }
 
+        get("/project/{projectId}/dependencies") {
+            call.agentUser
+            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+            finishCall(HttpStatus.OK, projectDependencyService.listProjectDependencies(project.id))
+        }
+
+        get("/project/{projectId}/dependency-requests") {
+            call.agentUser
+            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+            val status = call.request.queryParameters["status"]?.toEnumOrNull<DependencyRequestStatus>()
+            finishCall(HttpStatus.OK, projectDependencyService.listDependencyRequests(project.id, status))
+        }
+
+        get("/project/{projectId}/search") {
+            call.agentUser
+            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+            val q = call.request.queryParameters["q"] ?: ""
+            val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 60
+            finishCall(HttpStatus.OK, projectDependencyService.searchDeclarations(project.id, q, limit))
+        }
+
+        delete("/project/{projectId}/dependency-requests/{reqId}") {
+            val user = call.agentUser
+            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+            val reqId = call.parameters["reqId"]?.toDependencyRequestIdOrNull()
+                ?: finishCall(HttpStatus.BadRequest.subStatus("无效依赖申请 UUID"))
+            finishCall(HttpStatus.OK, projectDependencyService.cancelDependencyRequest(user, project.id, reqId))
+        }
+
         rateLimit(RateLimit.WorkWrite.rateLimitName) {
             post("/project/{projectId}/shared-docs") {
                 call.agentUser
@@ -206,6 +236,13 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                     requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
                 )
                 finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
+            }
+
+            post("/project/{projectId}/dependency-requests") {
+                val user = call.agentUser
+                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+                val req = call.receive<SubmitDependencyRequestBody>()
+                finishCall(HttpStatus.Created, projectDependencyService.submitDependencyRequest(user, project.id, req))
             }
         }
 

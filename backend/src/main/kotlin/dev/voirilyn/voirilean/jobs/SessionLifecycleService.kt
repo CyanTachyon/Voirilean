@@ -15,6 +15,7 @@ import kotlin.time.Duration.Companion.seconds
 class SessionLifecycleService(
     private val projects: Projects,
     private val projectAdmins: ProjectAdmins,
+    private val projectDependencyService: ProjectDependencyService,
     private val cards: Cards,
     private val cardFeedbacks: CardFeedbacks,
     private val users: Users,
@@ -127,9 +128,12 @@ class SessionLifecycleService(
         val (project, sess, card) = created
         snapshotService.notifyChanged(projectId)
         val feedbackViews = loadFeedbackViews(card.id)
+        val depBriefs = projectDependencyService.listDirectDependencyBriefs(project.id)
         return CreateSessionResponse(
             sessionId = sess.id,
             projectId = project.id,
+            moduleRoot = project.moduleRoot,
+            dependencies = depBriefs,
             cardId = card.id,
             cardCode = card.code,
             cardTitle = card.title,
@@ -183,6 +187,8 @@ class SessionLifecycleService(
             touchSession(sessionId)
         } else sess.expiresAt
         val card = cards.findById(sess.cardId)
+        val project = projects.findById(sess.projectId)
+        val depBriefs = projectDependencyService.listDirectDependencyBriefs(sess.projectId)
         val owner = users.findById(sess.userId)
         val changed = if (sess.state.isActive()) {
             workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet(), card)
@@ -193,6 +199,8 @@ class SessionLifecycleService(
         return SessionStatusView(
             sessionId = sess.id,
             projectId = sess.projectId,
+            moduleRoot = project?.moduleRoot.orEmpty(),
+            dependencies = depBriefs,
             cardId = sess.cardId,
             cardCode = card?.code ?: sess.cardId.cardCode(),
             cardTitle = card?.title ?: sess.cardId.value,

@@ -94,11 +94,15 @@ data class ActiveClaimRow(
 data class SnapshotProject(
     val id: String,
     val slug: String,
+    val moduleRoot: String = "",
     val title: String,
     val goal: String,
     val status: ProjectStatus,
     val leanToolchain: String,
     val headRevisionSeq: Long,
+    val dependencyCount: Int = 0,
+    val pendingDependencyRequests: Int = 0,
+    val dependencies: List<ProjectDependencyBrief> = emptyList(),
 )
 
 @Serializable
@@ -140,7 +144,7 @@ data class OpsJobRow(
     val projectId: String,
     val cardCode: String,
     val cardTitle: String,
-    val sessionId: String,
+    val sessionId: String? = null,
     val kind: JobKind,
     val state: String,
     val phase: String,
@@ -165,6 +169,46 @@ data class OpsJobRow(
     val createdAt: Long,
     val startedAt: Long? = null,
     val finishedAt: Long? = null,
+    val activeStepLabel: String? = null,
+    val activeStepProgressCurrent: Long? = null,
+    val activeStepProgressTotal: Long? = null,
+    val activeStepProgressUnit: String? = null,
+)
+
+@Serializable
+data class PanelJobDetailResponse(
+    val id: String,
+    val projectId: String,
+    val projectSlug: String,
+    val projectTitle: String,
+    val cardCode: String,
+    val cardTitle: String,
+    val sessionId: String? = null,
+    val kind: JobKind,
+    val state: String,
+    val phase: String,
+    val ownerUsername: String? = null,
+    val ownerDisplayName: String? = null,
+    val workerNodeId: String? = null,
+    val workerNodeName: String? = null,
+    val slotIndex: Int? = null,
+    val targetPaths: List<String> = emptyList(),
+    val targetMainlineRevisionSeq: Long? = null,
+    val publishedRevisionSeq: Long? = null,
+    val buildSeedUsed: Boolean = false,
+    val attempt: Int = 1,
+    val rebaseAttempt: Int = 0,
+    val exitCode: Int? = null,
+    val failureReason: String? = null,
+    val waitMs: Long? = null,
+    val prepareMs: Long? = null,
+    val buildMs: Long? = null,
+    val auditMs: Long? = null,
+    val durationMs: Long? = null,
+    val createdAt: Long,
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
+    val attempts: List<JobAttemptRecord> = emptyList(),
 )
 
 @Serializable

@@ -35,6 +35,7 @@ class BuildArtifactStore @JvmOverloads constructor(
     val rootDir: File get() = customRootDir ?: File(dataDir, "build-artifacts")
     val objectsDir: File get() = File(rootDir, "objects")
     val projectsDir: File get() = File(rootDir, "projects")
+    val pinnedDir: File get() = File(rootDir, "pinned")
     private val cas = ContentAddressedStore { objectsDir }
 
     private data class ActiveProjectCache(
@@ -53,17 +54,54 @@ class BuildArtifactStore @JvmOverloads constructor(
         val stagedAtMs: Long,
     )
 
+    private data class InFlightUploadEntry(
+        val blobs: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        @Volatile var lastActivityAtMs: Long = System.currentTimeMillis(),
+    )
+
     companion object {
         const val RETIRED_BLOB_GRACE_MS: Long = 15L * 60 * 1000L
+        const val IN_FLIGHT_UPLOAD_EXPIRE_MS: Long = 2L * 60 * 60 * 1000L
     }
 
     private val storeLock = Any()
     private val activeByProject = ConcurrentHashMap<ProjectId, ActiveProjectCache>()
+    private val pinnedByKey = ConcurrentHashMap<Pair<ProjectId, Long>, ActiveProjectCache>()
     private val retiredBlobsByProject = ConcurrentHashMap<ProjectId, ConcurrentHashMap<String, Long>>()
     private val stagedByJob = ConcurrentHashMap<String, StagedEntry>()
+    private val inFlightUploadsByJob = ConcurrentHashMap<String, InFlightUploadEntry>()
 
     @Volatile
     private var loadedFromDisk = false
+
+    private fun loadManifestFileLocked(file: File): VerifiedArtifactManifestDto? {
+        val parsed = runCatching {
+            dataJson.decodeFromString<VerifiedArtifactManifestDto>(file.readText())
+        }.getOrNull() ?: run {
+            file.delete()
+            return null
+        }
+        val validModules = sortedMapOf<String, ModuleArtifactBundle>()
+        for ((srcPath, bundle) in parsed.modules) {
+            if (bundle.srcPath != srcPath) continue
+            if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
+            if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
+            val allPresent = bundle.files.all { ref ->
+                val blob = cas.openFileOrNull(ref.sha256)
+                blob != null && blob.length() == ref.size
+            }
+            if (allPresent) validModules[srcPath] = bundle
+        }
+        if (validModules.isEmpty()) {
+            file.delete()
+            return null
+        }
+        val clean = parsed.copy(modules = validModules)
+        if (validModules.size != parsed.modules.size) {
+            runCatching { FileUtils.atomicWriteText(file, dataJson.encodeToString(clean)) }
+        }
+        return clean
+    }
 
     private fun ensureLoaded() {
         if (loadedFromDisk) return
@@ -72,34 +110,16 @@ class BuildArtifactStore @JvmOverloads constructor(
             loadedFromDisk = true
             objectsDir.mkdirs()
             projectsDir.mkdirs()
+            pinnedDir.mkdirs()
             projectsDir.listFiles()?.forEach { file ->
                 if (!file.isFile || !file.name.endsWith(".json") || file.name.startsWith(".")) return@forEach
-                val parsed = runCatching {
-                    dataJson.decodeFromString<VerifiedArtifactManifestDto>(file.readText())
-                }.getOrNull() ?: run {
-                    file.delete()
-                    return@forEach
-                }
-                val validModules = sortedMapOf<String, ModuleArtifactBundle>()
-                for ((srcPath, bundle) in parsed.modules) {
-                    if (bundle.srcPath != srcPath) continue
-                    if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
-                    if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
-                    val allPresent = bundle.files.all { ref ->
-                        val blob = cas.openFileOrNull(ref.sha256)
-                        blob != null && blob.length() == ref.size
-                    }
-                    if (allPresent) validModules[srcPath] = bundle
-                }
-                if (validModules.isEmpty()) {
-                    file.delete()
-                } else {
-                    val clean = parsed.copy(modules = validModules)
-                    activeByProject[clean.projectId] = buildActiveCache(clean)
-                    if (validModules.size != parsed.modules.size) {
-                        runCatching { FileUtils.atomicWriteText(file, dataJson.encodeToString(clean)) }
-                    }
-                }
+                val clean = loadManifestFileLocked(file) ?: return@forEach
+                activeByProject[clean.projectId] = buildActiveCache(clean)
+            }
+            pinnedDir.listFiles()?.forEach { file ->
+                if (!file.isFile || !file.name.endsWith(".json") || file.name.startsWith(".")) return@forEach
+                val clean = loadManifestFileLocked(file) ?: return@forEach
+                pinnedByKey[clean.projectId to clean.leanRevisionSeq] = buildActiveCache(clean)
             }
         }
     }
@@ -144,6 +164,93 @@ class BuildArtifactStore @JvmOverloads constructor(
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
     ): VerifiedArtifactManifestDto? = getActiveManifest(ProjectId(projectId), maxCacheBytes)
 
+    /**
+     * Pins the currently active verified artifact manifest for `(projectId, leanRevisionSeq)` into
+     * `pinned/<projectId>@<leanRevisionSeq>.json` so downstream projects pinning this snapshot can
+     * continue pulling precompiled artifacts even after the upstream project advances.
+     *
+     * When [allowedSrcPaths] is provided, only exported modules in that set are kept (stripping
+     * private `src/Targets/` modules); when [overridePortableCompatKey] is provided, the pinned
+     * manifest is stamped with the exported 1-lib compatibility key so downstream workers match it.
+     */
+    @JvmOverloads
+    fun pinRevisionArtifactsIfMatching(
+        projectId: ProjectId,
+        leanRevisionSeq: Long,
+        overridePortableCompatKey: String? = null,
+        allowedSrcPaths: Set<String>? = null,
+    ): Boolean {
+        if (jobConfig.artifactCacheMaxBytes <= 0L) return false
+        ensureLoaded()
+        val key = projectId to leanRevisionSeq
+        synchronized(storeLock) {
+            val active = activeByProject[projectId] ?: return false
+            if (active.manifest.leanRevisionSeq != leanRevisionSeq) return false
+            val filteredModules = if (allowedSrcPaths != null) {
+                active.manifest.modules.filterKeys { it in allowedSrcPaths }.toSortedMap()
+            } else {
+                active.manifest.modules.toSortedMap()
+            }
+            if (filteredModules.isEmpty()) return false
+            val targetCompatKey = overridePortableCompatKey ?: active.manifest.portableCompatKey
+            val existingPinned = pinnedByKey[key]
+            if (existingPinned != null &&
+                existingPinned.manifest.portableCompatKey == targetCompatKey &&
+                existingPinned.manifest.modules.keys == filteredModules.keys
+            ) {
+                return true
+            }
+            val pinnedManifest = active.manifest.copy(
+                portableCompatKey = targetCompatKey,
+                modules = filteredModules,
+            )
+            val pinnedCache = buildActiveCache(pinnedManifest)
+            pinnedDir.mkdirs()
+            val targetFile = File(pinnedDir, "${projectId.value}@$leanRevisionSeq.json")
+            FileUtils.atomicWriteText(targetFile, dataJson.encodeToString(pinnedManifest))
+            pinnedByKey[key] = pinnedCache
+            logger.info("Pinned verified build artifacts for ${projectId.value}@#$leanRevisionSeq (${pinnedManifest.modules.size} modules)")
+            return true
+        }
+    }
+
+    @JvmOverloads
+    fun pinRevisionArtifactsIfMatchingById(
+        projectId: String,
+        leanRevisionSeq: Long,
+        overridePortableCompatKey: String? = null,
+        allowedSrcPaths: Set<String>? = null,
+    ): Boolean = pinRevisionArtifactsIfMatching(
+        projectId = ProjectId(projectId),
+        leanRevisionSeq = leanRevisionSeq,
+        overridePortableCompatKey = overridePortableCompatKey,
+        allowedSrcPaths = allowedSrcPaths,
+    )
+
+    @JvmOverloads
+    fun getManifestForRevision(
+        projectId: ProjectId,
+        leanRevisionSeq: Long,
+        maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
+    ): VerifiedArtifactManifestDto? {
+        if (maxCacheBytes <= 0L) return null
+        ensureLoaded()
+        pinnedByKey[projectId to leanRevisionSeq]?.manifest?.let { return it }
+        return activeByProject[projectId]?.manifest?.takeIf { it.leanRevisionSeq == leanRevisionSeq }
+    }
+
+    fun isBlobReferencedByRevision(
+        projectId: ProjectId,
+        leanRevisionSeq: Long,
+        sha256: String,
+    ): Boolean {
+        ensureLoaded()
+        val lower = sha256.lowercase()
+        if (pinnedByKey[projectId to leanRevisionSeq]?.referencedBlobs?.contains(lower) == true) return true
+        val active = activeByProject[projectId]
+        return active != null && active.manifest.leanRevisionSeq == leanRevisionSeq && lower in active.referencedBlobs
+    }
+
     @JvmOverloads
     fun isBlobReferencedByProject(
         projectId: ProjectId,
@@ -180,18 +287,60 @@ class BuildArtifactStore @JvmOverloads constructor(
     fun putVerifiedBlobs(
         blobs: List<Pair<String, ByteArray>>,
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
+        jobId: String? = null,
     ): Int {
         require(maxCacheBytes > 0L) { "Central build artifact cache is disabled" }
         ensureLoaded()
+        val entry = jobId?.let { jid ->
+            inFlightUploadsByJob.computeIfAbsent(jid) { InFlightUploadEntry() }
+        }
         var written = 0
         for ((sha, bytes) in blobs) {
             require(bytes.size.toLong() <= BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES) {
                 "Artifact blob exceeds max single size: ${bytes.size}"
             }
-            cas.putVerified(sha, bytes)
+            val lower = sha.lowercase()
+            val added = if (entry != null) {
+                entry.lastActivityAtMs = System.currentTimeMillis()
+                entry.blobs.add(lower)
+            } else {
+                false
+            }
+            try {
+                cas.putVerified(lower, bytes)
+            } catch (t: Throwable) {
+                if (added) entry?.blobs?.remove(lower)
+                throw t
+            }
             written++
         }
         return written
+    }
+
+    @JvmOverloads
+    fun filterMissingBlobsForJob(
+        jobId: String,
+        sha256s: List<String>,
+        maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
+    ): List<String> {
+        require(maxCacheBytes > 0L) { "Central build artifact cache is disabled" }
+        require(sha256s.size <= 4096) { "Preflight blob batch too large: ${sha256s.size} (max 4096)" }
+        ensureLoaded()
+        val entry = inFlightUploadsByJob.computeIfAbsent(jobId) { InFlightUploadEntry() }
+        entry.lastActivityAtMs = System.currentTimeMillis()
+        val missing = ArrayList<String>()
+        val seen = HashSet<String>(sha256s.size)
+        for (rawSha in sha256s) {
+            val lower = rawSha.lowercase()
+            require(BuildArtifactLayout.isHexSha256(lower)) { "Invalid sha256 in preflight check: $rawSha" }
+            if (!seen.add(lower)) continue
+            val added = entry.blobs.add(lower)
+            if (!cas.touchIfExists(lower)) {
+                if (added) entry.blobs.remove(lower)
+                missing.add(lower)
+            }
+        }
+        return missing
     }
 
     @JvmOverloads
@@ -255,6 +404,7 @@ class BuildArtifactStore @JvmOverloads constructor(
             referencedBlobs = referenced,
             stagedAtMs = System.currentTimeMillis(),
         )
+        inFlightUploadsByJob.remove(jobId)
     }
 
     @JvmOverloads
@@ -281,6 +431,7 @@ class BuildArtifactStore @JvmOverloads constructor(
 
     fun promoteStagedArtifactsById(jobId: String, attempt: Int, leanRevisionSeq: Long): Boolean {
         ensureLoaded()
+        inFlightUploadsByJob.remove(jobId)
         val entry = stagedByJob.remove(jobId) ?: return false
         if (entry.attempt != attempt) return false
         synchronized(storeLock) {
@@ -334,31 +485,47 @@ class BuildArtifactStore @JvmOverloads constructor(
 
     fun discardStagedArtifacts(jobId: JobId) {
         stagedByJob.remove(jobId.value)
+        inFlightUploadsByJob.remove(jobId.value)
     }
 
     fun discardStagedArtifacts(jobId: String) {
         stagedByJob.remove(jobId)
+        inFlightUploadsByJob.remove(jobId)
     }
 
     @JvmOverloads
     fun gcUnreferencedAndEnforceCap(
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
         graceMs: Long = RETIRED_BLOB_GRACE_MS,
+        protectedPinnedKeys: Set<Pair<ProjectId, Long>> = emptySet(),
     ): Int {
         ensureLoaded()
         val nowMs = System.currentTimeMillis()
         val stagedExpireMs = nowMs - 2L * 60 * 60 * 1000L
         stagedByJob.entries.removeIf { (_, entry) -> entry.stagedAtMs < stagedExpireMs }
+        val inFlightExpireMs = nowMs - IN_FLIGHT_UPLOAD_EXPIRE_MS
+        inFlightUploadsByJob.entries.removeIf { (_, entry) -> entry.lastActivityAtMs < inFlightExpireMs }
 
         val referenced = hashSetOf<String>()
         synchronized(storeLock) {
             if (maxCacheBytes <= 0L) {
                 activeByProject.clear()
+                pinnedByKey.clear()
                 retiredBlobsByProject.clear()
                 projectsDir.listFiles()?.forEach { f ->
                     if (f.isFile && f.name.endsWith(".json")) f.delete()
                 }
+                pinnedDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.name.endsWith(".json")) f.delete()
+                }
             } else {
+                // Prune obsolete pinned indices that are no longer referenced by any dependency snapshot.
+                val obsoletePinned = pinnedByKey.keys.filter { it !in protectedPinnedKeys }
+                for (key in obsoletePinned) {
+                    pinnedByKey.remove(key)
+                    File(pinnedDir, "${key.first.value}@${key.second}.json").delete()
+                }
+
                 if (graceMs <= 0L) {
                     retiredBlobsByProject.clear()
                 } else {
@@ -367,9 +534,17 @@ class BuildArtifactStore @JvmOverloads constructor(
                         map.isEmpty()
                     }
                 }
-                // Enforce global cap by evicting least-recently-updated project indices first.
+                // Enforce global cap by evicting least-recently-updated active project indices first,
+                // while keeping all actively pinned dependency snapshot artifacts intact.
                 while (activeByProject.isNotEmpty()) {
                     val globalBlobs = hashMapOf<String, Long>()
+                    for (cache in pinnedByKey.values) {
+                        for (bundle in cache.manifest.modules.values) {
+                            for (ref in bundle.files) {
+                                globalBlobs[ref.sha256.lowercase()] = ref.size
+                            }
+                        }
+                    }
                     for (cache in activeByProject.values) {
                         for (bundle in cache.manifest.modules.values) {
                             for (ref in bundle.files) {
@@ -387,6 +562,9 @@ class BuildArtifactStore @JvmOverloads constructor(
                     File(projectsDir, "${oldestPid.value}.json").delete()
                     logger.info("Evicted build artifact cache index for project=${oldestPid.value} to enforce cap ($maxCacheBytes bytes)")
                 }
+                for (cache in pinnedByKey.values) {
+                    referenced.addAll(cache.referencedBlobs)
+                }
                 for (cache in activeByProject.values) {
                     referenced.addAll(cache.referencedBlobs)
                 }
@@ -396,6 +574,9 @@ class BuildArtifactStore @JvmOverloads constructor(
             }
             for (staged in stagedByJob.values) {
                 referenced.addAll(staged.referencedBlobs)
+            }
+            for (inFlight in inFlightUploadsByJob.values) {
+                referenced.addAll(inFlight.blobs)
             }
         }
 

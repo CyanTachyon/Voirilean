@@ -21,7 +21,6 @@ data class FileConfig(
         "lakefile.toml",
         "lakefile.lean",
         "lake-manifest.json",
-        "src/Main.lean",
         "test/Test/AxiomAudit.lean",
     ),
     @YamlComment("允许自由读写的实验目录前缀")

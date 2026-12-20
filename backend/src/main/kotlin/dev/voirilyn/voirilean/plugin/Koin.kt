@@ -14,7 +14,9 @@ import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.jobs.CardService
 import dev.voirilyn.voirilean.jobs.CardSplitService
+import dev.voirilyn.voirilean.jobs.JobAttemptProgressTracker
 import dev.voirilyn.voirilean.jobs.JobService
+import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.source.ProjectDocsService
@@ -27,6 +29,7 @@ import dev.voirilyn.voirilean.worker.BlobCache
 import dev.voirilyn.voirilean.worker.BuildSeedCache
 import dev.voirilyn.voirilean.worker.CgroupGuard
 import dev.voirilyn.voirilean.worker.LeanExecutor
+import dev.voirilyn.voirilean.worker.ProjectDependencyCache
 import dev.voirilyn.voirilean.worker.SystemSampler
 import dev.voirilyn.voirilean.worker.ToolchainManager
 import dev.voirilyn.voirilean.worker.WorkerEngine
@@ -47,24 +50,27 @@ fun Application.installCentralKoin() = install(Koin) {
         single { SourceStore(get(), get()) }
         single { JobLogStore() }
         single { BuildArtifactStore() }
-        single { WorkspaceManager(get(), get(), get(), get()) }
+        single { JobAttemptProgressTracker() }
         single { WorkerRegistry() }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
         single { ProjectCodeStatsService(get(), get()) }
-        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { ProjectDocsService(get(), get(), get(), get()) }
-        single { OperationsQueryService(get(), get(), get(), get(), get(), get()) }
+        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { ProjectDependencyService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { WorkspaceManager(get(), get(), get(), get(), get(), get()) }
+        single { ProjectDocsService(get(), get(), get(), get(), get()) }
+        single { OperationsQueryService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { QueueMetricsService(get(), get(), get()) }
         single { LeaderboardService(get(), get(), get()) }
-        single { ProjectService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { ProjectService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }
+        single { ProjectDependencyCache() }
         single { CgroupGuard() }
         single { SystemSampler() }
         single { ToolchainManager() }
@@ -78,13 +84,14 @@ fun Application.installCentralKoin() = install(Koin) {
                     fallbackReader = { sha -> artifactStore.readBlobOrNull(sha) },
                     fallbackHas = { sha -> artifactStore.hasBlob(sha) },
                 ),
+                projectDependencyCache = get(),
             )
         }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
         single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
         single { WorkerBundleService() }
-        single { StorageJanitor(get(), get(), get(), get(), get(), get()) }
+        single { StorageJanitor(get(), get(), get(), get(), get(), get(), get()) }
     })
 }
 
@@ -92,10 +99,11 @@ fun startWorkerKoin() = startKoin {
     modules(module {
         single { BlobCache() }
         single { BuildSeedCache() }
+        single { ProjectDependencyCache() }
         single { CgroupGuard() }
         single { SystemSampler() }
         single { ToolchainManager() }
-        single { LeanExecutor(get(), get(), get()) }
+        single { LeanExecutor(get(), get(), get(), projectDependencyCache = get()) }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
         single { WorkerWsClient(get(), get(), get()) }
     })

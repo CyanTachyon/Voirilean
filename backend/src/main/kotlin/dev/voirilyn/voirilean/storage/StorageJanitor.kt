@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.storage
 
 import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.ProjectManifests
+import dev.voirilyn.voirilean.database.ProjectRevisionSnapshots
 import dev.voirilyn.voirilean.database.SessionFiles
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -16,6 +17,7 @@ import kotlin.time.Duration.Companion.minutes
  */
 class StorageJanitor(
     private val projectManifests: ProjectManifests,
+    private val projectRevisionSnapshots: ProjectRevisionSnapshots,
     private val sessionFiles: SessionFiles,
     private val jobs: Jobs,
     private val sourceStore: SourceStore,
@@ -52,11 +54,18 @@ class StorageJanitor(
     private suspend fun gcUnreferencedBlobs() {
         val objectsDir = sourceStore.objectsDir
         if (!objectsDir.isDirectory) return
-        // Capture grace cutoff BEFORE opening the MVCC snapshot so no concurrent publish/move can evade all 3 tables.
+        // Prune snapshots no longer transitively referenced by any project dependency or pending request.
+        val activeSnapshotKeys = projectRevisionSnapshots.listActiveReferencedKeys()
+        val prunedSnapshots = projectRevisionSnapshots.deleteUnreferencedSnapshots(activeSnapshotKeys)
+        if (prunedSnapshots > 0) {
+            logger.info("Storage janitor pruned $prunedSnapshots unreferenced project revision snapshot(s)")
+        }
+        // Capture grace cutoff BEFORE opening the MVCC snapshot so no concurrent publish/move can evade all tables.
         val cutoffMs = System.currentTimeMillis() - 60 * 60 * 1000L
         val referenced = SqlDatabase.txRepeatableReadOnly {
             val refs = hashSetOf<String>()
             refs.addAll(projectManifests.listAllReferencedBlobs())
+            refs.addAll(projectRevisionSnapshots.listAllReferencedBlobs())
             refs.addAll(sessionFiles.listAllReferencedBlobs())
             refs.addAll(jobs.listReferencedBlobsForActive())
             refs
@@ -80,8 +89,9 @@ class StorageJanitor(
         }
     }
 
-    private fun gcBuildArtifacts() {
-        val removed = buildArtifactStore.gcUnreferencedAndEnforceCap()
+    private suspend fun gcBuildArtifacts() {
+        val protectedKeys = projectRevisionSnapshots.listActiveReferencedKeys()
+        val removed = buildArtifactStore.gcUnreferencedAndEnforceCap(protectedPinnedKeys = protectedKeys)
         if (removed > 0) {
             logger.info("Storage janitor removed $removed unreferenced build artifact blobs")
         }

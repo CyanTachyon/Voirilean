@@ -85,7 +85,7 @@ class CardSplitService(
             putAll(preSpecEntries)
             putAll(preStubEntries)
             putAll(preTargetEntries)
-            LeanImportsGenerator.regenerateImports(this, jobConfig.allowedAxioms, sourceStore)
+            LeanImportsGenerator.regenerateImports(project.moduleRoot, this, jobConfig.allowedAxioms, sourceStore)
         }
 
         SqlDatabase.tx {
@@ -109,12 +109,14 @@ class CardSplitService(
                     putAll(preSpecEntries)
                     putAll(preStubEntries)
                     putAll(preTargetEntries)
-                    LeanImportsGenerator.regenerateImports(this, jobConfig.allowedAxioms, sourceStore)
+                    LeanImportsGenerator.regenerateImports(lockedProject.moduleRoot, this, jobConfig.allowedAxioms, sourceStore)
                 }
             }
             jobs.create(
                 id = jobId,
+                projectId = lockedProject.id,
                 sessionId = freshSess.id,
+                userId = freshSess.userId,
                 kind = kind,
                 targetPaths = targetFiles.keys.toList(),
                 targetMainlineRevisionSeq = lockedProject.headLeanRevisionSeq,
@@ -220,12 +222,15 @@ class CardSplitService(
             val v = targetScan.violations.first()
             finishCall(HttpStatus.BadRequest.subStatus("TERMINAL targetCode 禁止包含 '${v.token}' (line ${v.line})"))
         }
-        val cleanOwned = runCatching { CardGraphValidator.validateOwnedImplPaths(req.ownedPaths, plannedTermCode) }
+        val requestedOwned = req.ownedPaths.ifEmpty {
+            listOf("${LeanImportsGenerator.implPrefix(project.moduleRoot)}MainTheorem.lean")
+        }
+        val cleanOwned = runCatching { CardGraphValidator.validateOwnedImplPaths(requestedOwned, plannedTermCode, project.moduleRoot) }
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
 
         val mainline = sourceStore.currentManifest(project.id)
         val (normSpecs, normStubs) = runCatching {
-            CardGraphValidator.validateSpecAndStubFiles(mainline.keys, req.specFiles, req.stubFiles)
+            CardGraphValidator.validateSpecAndStubFiles(project.moduleRoot, mainline.keys, req.specFiles, req.stubFiles)
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "specFiles / stubFiles 不合法")) }
 
         val jobId = JobId.random()
@@ -289,11 +294,13 @@ class CardSplitService(
                 if (expectedLeanSeq != null && project.headLeanRevisionSeq > expectedLeanSeq) {
                     return@tx "Mainline Lean code advanced during SPLIT_TYPECHECK (#$expectedLeanSeq -> #${project.headLeanRevisionSeq}); please resubmit split"
                 }
-                val liveSession = sessions.lockForUpdate(job.sessionId)
+                val jobSessionId = job.sessionId ?: return@tx "Missing session for SPLIT_TYPECHECK"
+                val jobCardId = job.cardId ?: return@tx "Missing card for SPLIT_TYPECHECK"
+                val liveSession = sessions.lockForUpdate(jobSessionId)
                 if (liveSession == null || !liveSession.state.isEditable()) {
                     return@tx "Splitting session is no longer editable (${liveSession?.state})"
                 }
-                val parentCard = cards.findById(job.cardId) ?: return@tx "Parent card no longer exists"
+                val parentCard = cards.findById(jobCardId) ?: return@tx "Parent card no longer exists"
                 val allCards = cards.listByProject(project.id)
                 val mainlineFiles = sourceStore.currentManifest(project.id)
                 val revalidateReq = SplitCardRequest(
@@ -327,7 +334,7 @@ class CardSplitService(
                 cardSplits.create(
                     id = splitId,
                     parentCardId = parentCard.id,
-                    sessionId = job.sessionId,
+                    sessionId = jobSessionId,
                     status = SplitStatus.APPLIED,
                 )
 
@@ -350,8 +357,8 @@ class CardSplitService(
                     )
                 }
 
-                workspaceManager.deleteWorkspace(job.sessionId)
-                sessions.updateState(job.sessionId, SessionState.COMPLETED)
+                workspaceManager.deleteWorkspace(jobSessionId)
+                sessions.updateState(jobSessionId, SessionState.COMPLETED)
                 cardFeedbacks.markResolvedForCard(parentCard.id)
                 cards.updateAfterSplit(parentCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
                 cards.refreshBlockedToReady(project.id)
@@ -375,9 +382,11 @@ class CardSplitService(
                 if (expectedLeanSeq != null && project.headLeanRevisionSeq > expectedLeanSeq) {
                     return@tx "Mainline Lean code advanced during TERMINAL_TYPECHECK (#$expectedLeanSeq -> #${project.headLeanRevisionSeq}); please resubmit terminal"
                 }
-                val liveSession = sessions.lockForUpdate(job.sessionId)
+                val jobSessionId = job.sessionId ?: return@tx "Missing session for TERMINAL_TYPECHECK"
+                val jobCardId = job.cardId ?: return@tx "Missing card for TERMINAL_TYPECHECK"
+                val liveSession = sessions.lockForUpdate(jobSessionId)
                 if (liveSession == null || !liveSession.state.isEditable()) return@tx "GENESIS session is no longer editable (${liveSession?.state})"
-                val genesisCard = cards.findById(job.cardId) ?: return@tx "GENESIS card no longer exists"
+                val genesisCard = cards.findById(jobCardId) ?: return@tx "GENESIS card no longer exists"
                 if (genesisCard.status.isTerminalComplete()) return@tx "GENESIS card is already completed"
                 val curTerm = cards.findActiveTerminal(project.id)
                 if (curTerm != null) {
@@ -395,7 +404,7 @@ class CardSplitService(
                 }
                 val termCode = allocateTerminalCode(project.id)
                 val strippedOwned = payload.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
-                val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode)
+                val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode, project.moduleRoot)
 
                 if (specEntries.isNotEmpty()) {
                     sourceStore.commitDirectFiles(
@@ -424,8 +433,8 @@ class CardSplitService(
 
                 val now = kotlinx.datetime.Clock.System.now()
                 val completionDurationMs = (now - liveSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
-                workspaceManager.deleteWorkspace(job.sessionId)
-                sessions.updateState(job.sessionId, SessionState.COMPLETED)
+                workspaceManager.deleteWorkspace(jobSessionId)
+                sessions.updateState(jobSessionId, SessionState.COMPLETED)
                 cards.updateStatus(
                     id = genesisCard.id,
                     status = CardStatus.COMPLETED,

@@ -13,8 +13,13 @@ import java.util.concurrent.ConcurrentLinkedQueue
 interface WorkerTransport {
     suspend fun send(frame: WorkerFrame): Boolean
     suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? = null
-    suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? = null
+    suspend fun fetchArtifactManifest(
+        jobId: String,
+        depProjectId: String? = null,
+        depLeanRev: Long? = null,
+    ): VerifiedArtifactManifestDto? = null
     suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? = null
+    suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? = sha256s
     suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean = false
     suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean = false
 }
@@ -200,7 +205,12 @@ class WorkerEngine(
             maxSeconds = assign.maxSeconds,
             activeBusySlots = currentBusySlotCount(),
         )
-        val missing = (assign.manifest.values + assign.stagedTargets.values + assign.stagedStubs.values)
+        val missing = (
+            assign.manifest.values +
+                assign.stagedTargets.values +
+                assign.stagedStubs.values +
+                assign.dependencies.flatMap { it.manifest.values }
+            )
             .map { it.sha256 }
             .distinct()
             .filterNot { blobCache.hasBlob(it) }
@@ -220,14 +230,29 @@ class WorkerEngine(
                             logChunk = "[Voirilean] Fetching ${missing.size} missing blob(s) over HTTP...\n",
                         )
                     )
+                    var fetched = 0
+                    var lastReportMs = System.currentTimeMillis()
                     for (sha in missing) {
                         if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
-                        if (blobCache.hasBlob(sha)) continue
-                        val bytes = transport.fetchBlob(assign.jobId, sha) ?: run {
-                            if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
-                            error("Failed to fetch blob $sha for job ${assign.jobId}")
+                        if (!blobCache.hasBlob(sha)) {
+                            val bytes = transport.fetchBlob(assign.jobId, sha) ?: run {
+                                if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
+                                error("Failed to fetch blob $sha for job ${assign.jobId}")
+                            }
+                            blobCache.putVerified(sha, bytes)
                         }
-                        blobCache.putVerified(sha, bytes)
+                        fetched++
+                        val nowMs = System.currentTimeMillis()
+                        if (missing.size > 1 && (fetched == missing.size || nowMs - lastReportMs >= 1500L)) {
+                            lastReportMs = nowMs
+                            transport.send(
+                                WorkerFrame.WorkerJobProgress(
+                                    jobId = assign.jobId,
+                                    phase = JobPhase.SYNCING,
+                                    logChunk = "[Voirilean] Source blob sync: $fetched/${missing.size} blob(s)\n",
+                                )
+                            )
+                        }
                     }
                 }
                 val outcome = leanExecutor.execute(
@@ -248,7 +273,7 @@ class WorkerEngine(
                         ).threads
                     },
                     artifactTransport = transport,
-                    canPublishVerifiedArtifacts = allowAcceptance && assign.kind == JobKind.ACCEPTANCE,
+                    canPublishVerifiedArtifacts = allowAcceptance && assign.kind.canPublishArtifacts(),
                 )
                 if (outcome.state != "CANCELLED") {
                     if (!toolchainManager.isReady(assign.runtimeEnvHash)) {
