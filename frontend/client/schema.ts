@@ -135,6 +135,7 @@ export interface LeanModule {
   imports: string[];
   declarations: LeanDeclaration[];
   taskIds: string[];
+  notePaths: string[];
   blobHash: string;
   declarationCount: number;
   declarationIndex: { name: string; line: number }[];
@@ -321,22 +322,10 @@ export interface ProgressNode {
   title: string;
   cardKind: CardKind;
   status: NodeStatus;
-  dependsOn: string[];
-  notes: string[];
-  review?: string | null;
-  description: string;
-  modules: string[];
-  sessionIds: string[];
   priority: number;
-  targetPath?: string | null;
   splitDepth: number;
-  invalidStatementStreak: number;
-  feedbacks: CardFeedbackView[];
   parentCardCode?: string | null;
-  createdBySplitId?: string | null;
   splitRolledBack?: boolean;
-  completedByUsername?: string | null;
-  completionDurationMs?: number | null;
 }
 
 export interface ProjectCardItem {
@@ -344,21 +333,10 @@ export interface ProjectCardItem {
   title: string;
   cardKind: CardKind;
   status: NodeStatus;
-  description: string;
   dependsOn: string[];
   ownedPaths: string[];
   targetPath?: string | null;
   updatedAt: number;
-}
-
-export interface SessionSummary {
-  id: string;
-  task: string;
-  state: string;
-  username?: string | null;
-  displayName?: string | null;
-  email?: string | null;
-  expiresAt?: string | null;
 }
 
 export interface ActiveClaimRow {
@@ -379,7 +357,6 @@ export interface Snapshot {
   nodes: ProgressNode[];
   edges: { source: string; target: string }[];
   modules: LeanModule[];
-  sessions: SessionSummary[];
   warnings: string[];
   codeStats: ProjectCodeStats;
 }

@@ -203,7 +203,7 @@ export function MissionControlView({
         if (signal.aborted) return;
         try {
           const cards = await apiFetch<ProjectCardItem[]>(
-            `/api/projects/${encodeURIComponent(proj.id)}/cards`,
+            `/api/projects/${encodeURIComponent(proj.id)}/cards?status=READY`,
             { cache: "no-store", signal },
           );
           if (signal.aborted) return;

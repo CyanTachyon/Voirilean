@@ -223,6 +223,81 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             .map(::deserializeLight)
     }
 
+    suspend fun listGraphNodesByProject(projectId: ProjectId): List<CardGraphRow> = query {
+        select(
+            table.id,
+            table.code,
+            table.title,
+            table.kind,
+            table.status,
+            table.priority,
+            table.splitDepth,
+            table.dependsOn,
+            table.createdBySplitId,
+        )
+            .where { table.projectId eq projectId }
+            .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
+            .map { row ->
+                CardGraphRow(
+                    id = row[table.id].value,
+                    code = row[table.code],
+                    title = row[table.title],
+                    kind = row[table.kind],
+                    status = row[table.status],
+                    priority = row[table.priority],
+                    splitDepth = row[table.splitDepth],
+                    dependsOn = row[table.dependsOn],
+                    createdBySplitId = row[table.createdBySplitId],
+                )
+            }
+    }
+
+    suspend fun listOwnedPathsByProject(projectId: ProjectId): List<CardOwnedPathsRow> = query {
+        select(table.code, table.kind, table.ownedPaths)
+            .where { table.projectId eq projectId }
+            .map { row ->
+                CardOwnedPathsRow(
+                    code = row[table.code],
+                    kind = row[table.kind],
+                    ownedPaths = row[table.ownedPaths],
+                )
+            }
+    }
+
+    suspend fun listProjectCardItems(
+        projectId: ProjectId,
+        statusFilter: CardStatus? = null,
+    ): List<ProjectCardItem> = query {
+        select(
+            table.code,
+            table.title,
+            table.kind,
+            table.status,
+            table.dependsOn,
+            table.ownedPaths,
+            table.updatedAt,
+            hasTargetCodeExpr,
+        )
+            .where {
+                val base = table.projectId eq projectId
+                if (statusFilter != null) base and (table.status eq statusFilter) else base
+            }
+            .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
+            .map { row ->
+                val code = row[table.code]
+                ProjectCardItem(
+                    code = code,
+                    title = row[table.title],
+                    cardKind = row[table.kind],
+                    status = row[table.status].name.lowercase(),
+                    dependsOn = row[table.dependsOn],
+                    ownedPaths = row[table.ownedPaths],
+                    targetPath = if (row[hasTargetCodeExpr]) "src/Targets/$code.lean" else null,
+                    updatedAt = row[table.updatedAt].epochSeconds,
+                )
+            }
+    }
+
     suspend fun listTargetSizesByProject(projectId: ProjectId): Map<String, Long> = transactionQuery {
         val out = linkedMapOf<String, Long>()
         val sql = """

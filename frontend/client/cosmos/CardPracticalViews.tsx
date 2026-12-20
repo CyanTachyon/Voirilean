@@ -8,7 +8,6 @@ import {
 } from "react";
 import { Maximize2, Minus, Plus, Search } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
-import { durationMs } from "../format";
 import { SlidingTabs } from "../FormControls";
 import type { CardViewMode } from "../navigation";
 import type { NodeStatus, ProgressNode, Snapshot } from "../schema";
@@ -75,6 +74,16 @@ export function CardPracticalViews({
 
   const nodes = snapshot?.nodes || [];
   const edges = snapshot?.edges || [];
+
+  const { upstreamCountById, downstreamCountById } = useMemo(() => {
+    const up = new Map<string, number>();
+    const down = new Map<string, number>();
+    for (const e of edges) {
+      up.set(e.target, (up.get(e.target) || 0) + 1);
+      down.set(e.source, (down.get(e.source) || 0) + 1);
+    }
+    return { upstreamCountById: up, downstreamCountById: down };
+  }, [edges]);
 
   const layout = useMemo(
     () => buildCardDagLayout(nodes, edges, showDebris || statusFilter === "error" || statusFilter === "canceled"),
@@ -565,9 +574,8 @@ export function CardPracticalViews({
                   <th>状态</th>
                   <th>标题与父卡血缘</th>
                   <th>深度</th>
-                  <th>依赖</th>
-                  <th>报错</th>
-                  <th>耗时</th>
+                  <th>前置依赖</th>
+                  <th>下游依赖</th>
                   <th>操作</th>
                 </tr>
               </thead>
@@ -587,16 +595,12 @@ export function CardPracticalViews({
                       {n.parentCardCode && (
                         <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
                           拆自 <code>{n.parentCardCode}</code>
-                          {n.completedByUsername ? ` · 完成者 @${n.completedByUsername}` : ""}
                         </div>
                       )}
                     </td>
                     <td className="mono">D{n.splitDepth}</td>
-                    <td className="mono">{n.dependsOn.length}</td>
-                    <td className="mono" style={{ color: n.invalidStatementStreak > 0 ? "var(--danger-text)" : "var(--text-3)" }}>
-                      {n.invalidStatementStreak}
-                    </td>
-                    <td className="mono">{durationMs(n.completionDurationMs)}</td>
+                    <td className="mono">{upstreamCountById.get(n.id) ?? 0}</td>
+                    <td className="mono">{downstreamCountById.get(n.id) ?? 0}</td>
                     <td>
                       <button
                         type="button"
@@ -613,7 +617,7 @@ export function CardPracticalViews({
                 ))}
                 {filteredTableNodes.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="muted" style={{ textAlign: "center", padding: 32 }}>
+                    <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 32 }}>
                       没有匹配当前筛选条件的卡片。
                     </td>
                   </tr>
@@ -651,15 +655,11 @@ export function CardPracticalViews({
                 <div className="vl-mobile-item-title">{n.title}</div>
                 <div className="vl-mobile-item-meta">
                   <div className="mono">
-                    深度 D{n.splitDepth} · 依赖 {n.dependsOn.length} · 耗时 {durationMs(n.completionDurationMs)}
-                    {n.invalidStatementStreak > 0 ? (
-                      <span style={{ color: "var(--danger-text)" }}> · 报错 {n.invalidStatementStreak}</span>
-                    ) : null}
+                    深度 D{n.splitDepth} · 前置依赖 {upstreamCountById.get(n.id) ?? 0} · 下游依赖 {downstreamCountById.get(n.id) ?? 0}
                   </div>
                   {n.parentCardCode && (
                     <div>
                       拆自 <code>{n.parentCardCode}</code>
-                      {n.completedByUsername ? ` · @${n.completedByUsername}` : ""}
                     </div>
                   )}
                 </div>

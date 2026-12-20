@@ -30,9 +30,13 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
   }, [projectId, authVersion]);
 
   const onRefresh = useCallback(async (signal: AbortSignal) => {
-    const qs = new URLSearchParams({ view: "overview" });
+    const qs = new URLSearchParams();
     if (projectId) qs.set("projectId", projectId);
-    if (omitModules) qs.set("omitModules", "1");
+    if (omitModules) {
+      qs.set("omitModules", "1");
+    } else {
+      qs.set("view", "overview");
+    }
     const sendEtag = etagOmitRef.current === omitModules ? etag.current : undefined;
     setLoading(true);
     try {
@@ -189,35 +193,41 @@ export function useUniverseCardGraphs(
     async (signal: AbortSignal) => {
       const ids = projectIdsKey ? projectIdsKey.split(",").filter(Boolean) : [];
       if (!ids.length) return;
-      for (const pid of ids) {
+      const targets = ids.filter(pid => !skipActiveRef.current || pid !== skipActiveRef.current);
+      const BATCH_SIZE = 3;
+      for (let i = 0; i < targets.length; i += BATCH_SIZE) {
         if (signal.aborted) return;
-        // Skip the active project when useSnapshot is already fetching it (avoids competing snapshot serializations)
-        if (skipActiveRef.current && pid === skipActiveRef.current) continue;
-        try {
-          const qs = new URLSearchParams({
-            view: "overview",
-            omitModules: "1",
-            projectId: pid,
-          });
-          const prevEtag = etagsRef.current[pid];
-          const res = await apiFetchWithHeaders<Snapshot>(`/api/snapshot?${qs}`, {
-            cache: "no-store",
-            signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
-            headers: prevEtag ? { "If-None-Match": prevEtag } : {},
-          });
-          if (signal.aborted || res.status === 304 || !res.data) continue;
-          const nextEtag = res.headers.get("ETag");
-          if (nextEtag) etagsRef.current[pid] = nextEtag;
-          const nextGraph: UniverseCardGraph = {
-            projectId: pid,
-            stateVersion: res.data.stateVersion,
-            nodes: res.data.nodes,
-            edges: res.data.edges,
-          };
-          setGraphs(prev => ({ ...prev, [pid]: nextGraph }));
-        } catch {
-          // ignore individual background galaxy failure so other galaxies still populate
-        }
+        const batch = targets.slice(i, i + BATCH_SIZE);
+        await Promise.all(
+          batch.map(async pid => {
+            if (signal.aborted) return;
+            if (skipActiveRef.current && pid === skipActiveRef.current) return;
+            try {
+              const qs = new URLSearchParams({
+                omitModules: "1",
+                projectId: pid,
+              });
+              const prevEtag = etagsRef.current[pid];
+              const res = await apiFetchWithHeaders<Snapshot>(`/api/snapshot?${qs}`, {
+                cache: "no-store",
+                signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+                headers: prevEtag ? { "If-None-Match": prevEtag } : {},
+              });
+              if (signal.aborted || res.status === 304 || !res.data) return;
+              const nextEtag = res.headers.get("ETag");
+              if (nextEtag) etagsRef.current[pid] = nextEtag;
+              const nextGraph: UniverseCardGraph = {
+                projectId: pid,
+                stateVersion: res.data.stateVersion,
+                nodes: res.data.nodes,
+                edges: res.data.edges,
+              };
+              setGraphs(prev => ({ ...prev, [pid]: nextGraph }));
+            } catch {
+              // ignore individual background galaxy failure so other galaxies still populate
+            }
+          }),
+        );
       }
     },
     [projectIdsKey],
@@ -236,12 +246,12 @@ export function useUniverseCardGraphs(
   return graphs;
 }
 
-export function useModuleDetails(snapshot: Snapshot | null, selected?: ProgressNode | LeanModule) {
+export function useModuleDetails(snapshot: Snapshot | null, selected?: LeanModule) {
   const cache = useRef(new Map<string, LeanModule>());
   const [loaded, setLoaded] = useState<LeanModule[]>([]);
   const [error, setError] = useState("");
   const projectId = snapshot?.project.id || "";
-  const ids = selected ? ("declarations" in selected ? [selected.id] : selected.modules) : [];
+  const ids = selected ? [selected.id] : [];
   const targets = (snapshot?.modules || []).filter(module => ids.includes(module.id));
   const key = [
     projectId,

@@ -25,9 +25,6 @@ class PanelSnapshotService(
     private val projects: Projects,
     private val cards: Cards,
     private val cardSplits: CardSplits,
-    private val cardFeedbacks: CardFeedbacks,
-    private val sessions: Sessions,
-    private val users: Users,
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
     private val indexer: LeanSourceIndexer,
@@ -40,14 +37,23 @@ class PanelSnapshotService(
     )
     val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
 
-    // Bounded in-memory LRU cache keyed by (projectId, stateVersion, workerReadinessKey)
-    private val snapshotCache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
+    // Lightweight card-graph LRU cache (omitModules = true): keyed by (projectId, stateVersion, workerReadinessKey)
+    private val cardGraphCache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Snapshot>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean = size > 24
+        }
+    )
+    private val cardGraphFillLocks = ConcurrentHashMap<ProjectId, Mutex>()
+    private val latestCachedGraphVersion = ConcurrentHashMap<ProjectId, Long>()
+
+    // Full snapshot LRU cache (with indexed Lean modules): keyed by (projectId, stateVersion, workerReadinessKey)
+    private val fullSnapshotCache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
         object : LinkedHashMap<String, Snapshot>(24, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean = size > 16
         }
     )
-    private val snapshotFillLocks = ConcurrentHashMap<ProjectId, Mutex>()
-    private val latestCachedVersionByProject = ConcurrentHashMap<ProjectId, Long>()
+    private val fullSnapshotFillLocks = ConcurrentHashMap<ProjectId, Mutex>()
+    private val latestCachedFullVersion = ConcurrentHashMap<ProjectId, Long>()
 
     fun currentRevisionSeq(): String = revisionSeq.get().toString()
 
@@ -87,13 +93,15 @@ class PanelSnapshotService(
         stateVersion: Long,
         workerReadinessKey: String,
         overview: Boolean,
-        includePrivateUserInfo: Boolean,
         omitModules: Boolean = false,
     ): String {
-        val vis = if (includePrivateUserInfo) "auth" else "pub"
-        val modPrefix = if (omitModules) "nm-" else ""
-        if (projectId.isNullOrEmpty()) return "\"$modPrefix${if (overview) "ov-" else ""}$vis-empty\""
-        return "\"$modPrefix${if (overview) "ov-" else ""}$vis-$projectId-v$stateVersion-$workerReadinessKey\""
+        if (omitModules) {
+            if (projectId.isNullOrEmpty()) return "\"g-empty\""
+            return "\"g-$projectId-v$stateVersion-$workerReadinessKey\""
+        }
+        val prefix = if (overview) "ov-" else "full-"
+        if (projectId.isNullOrEmpty()) return "\"${prefix}empty\""
+        return "\"$prefix$projectId-v$stateVersion-$workerReadinessKey\""
     }
 
     /**
@@ -103,35 +111,21 @@ class PanelSnapshotService(
     suspend fun resolveSnapshotContext(
         projectIdParam: String?,
         overview: Boolean,
-        includePrivateUserInfo: Boolean = false,
         omitModules: Boolean = false,
     ): SnapshotContext {
         val project = resolveProject(projectIdParam)
         if (project == null || project.headRevisionSeq <= 0L) {
-            val emptyTag = formatEtag(null, 0L, "empty", overview, includePrivateUserInfo, omitModules)
+            val emptyTag = formatEtag(null, 0L, "empty", overview, omitModules)
             return SnapshotContext(null, "empty", 0, 0, emptyTag)
         }
         val (wKey, ready, prep) = workerReadiness(project.runtimeEnvHash)
-        val tag = formatEtag(project.id.value, project.stateVersion, wKey, overview, includePrivateUserInfo, omitModules)
+        val tag = formatEtag(project.id.value, project.stateVersion, wKey, overview, omitModules)
         return SnapshotContext(project, wKey, ready, prep, tag)
     }
 
-    /** Lightweight card list for AdminPanel (skips Lean module indexing, sessions, and graph layout data). */
-    suspend fun listProjectCards(projectId: ProjectId): List<ProjectCardItem> {
-        return cards.listByProject(projectId).map { c ->
-            ProjectCardItem(
-                code = c.code,
-                title = c.title,
-                cardKind = c.kind,
-                status = c.status.name.lowercase(),
-                description = c.description,
-                dependsOn = c.dependsOn,
-                ownedPaths = c.ownedPaths,
-                targetPath = c.targetPath,
-                updatedAt = c.updatedAt.epochSeconds,
-            )
-        }
-    }
+    /** Lightweight card list for AdminPanel and MissionControl ready-cards view (skips descriptions and Lean indexing). */
+    suspend fun listProjectCards(projectId: ProjectId, statusFilter: CardStatus? = null): List<ProjectCardItem> =
+        cards.listProjectCardItems(projectId, statusFilter)
 
     suspend fun resolveProject(requestedProjectId: String?): ProjectRecord? =
         projects.resolve(requestedProjectId, allowDefaultFallback = true)
@@ -139,43 +133,68 @@ class PanelSnapshotService(
     suspend fun getSnapshot(
         ctx: SnapshotContext,
         overview: Boolean = false,
-        includePrivateUserInfo: Boolean = false,
         omitModules: Boolean = false,
     ): Snapshot {
-        val full = buildOrCacheSnapshot(ctx)
-        val sanitized = if (includePrivateUserInfo || full.sessions.isEmpty()) {
-            full
-        } else {
-            full.copy(sessions = full.sessions.map { it.copy(email = null) })
-        }
         if (omitModules) {
-            return sanitized.copy(modules = emptyList(), sessions = emptyList())
+            return buildOrCacheCardGraph(ctx)
         }
-        if (!overview) return sanitized
-        return sanitized.copy(
-            modules = sanitized.modules.map { m -> m.copy(declarations = emptyList()) },
+        val full = buildOrCacheFullSnapshot(ctx)
+        if (!overview) return full
+        return full.copy(
+            modules = full.modules.map { m -> m.copy(declarations = emptyList()) },
         )
     }
 
-    private suspend fun buildOrCacheSnapshot(ctx: SnapshotContext): Snapshot {
+    private fun storeInCache(
+        cache: MutableMap<String, Snapshot>,
+        latestMap: ConcurrentHashMap<ProjectId, Long>,
+        projectId: ProjectId,
+        workerReadinessKey: String,
+        snapshot: Snapshot,
+    ) {
+        val actualKey = "${projectId.value}:${snapshot.stateVersion}:$workerReadinessKey"
+        val prefix = "${projectId.value}:"
+        synchronized(cache) {
+            val prevVer = latestMap[projectId] ?: 0L
+            if (snapshot.stateVersion >= prevVer) {
+                latestMap[projectId] = snapshot.stateVersion
+                cache.keys.removeIf { it.startsWith(prefix) && it != actualKey }
+                cache[actualKey] = snapshot
+            }
+        }
+    }
+
+    private suspend fun buildOrCacheCardGraph(ctx: SnapshotContext): Snapshot {
         val project = ctx.project ?: return emptySnapshot()
         if (project.headRevisionSeq <= 0L) return emptySnapshot()
         val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
-        snapshotCache[cacheKey]?.let { return it }
-        val lock = snapshotFillLocks.computeIfAbsent(project.id) { Mutex() }
+        cardGraphCache[cacheKey]?.let { return it }
+        val lock = cardGraphFillLocks.computeIfAbsent(project.id) { Mutex() }
         return lock.withLock {
-            snapshotCache[cacheKey]?.let { return@withLock it }
-            val built = buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
-            val actualCacheKey = "${project.id.value}:${built.stateVersion}:${ctx.workerReadinessKey}"
-            val prefix = "${project.id.value}:"
-            synchronized(snapshotCache) {
-                val prevVer = latestCachedVersionByProject[project.id] ?: 0L
-                if (built.stateVersion >= prevVer) {
-                    latestCachedVersionByProject[project.id] = built.stateVersion
-                    snapshotCache.keys.removeIf { it.startsWith(prefix) && it != actualCacheKey }
-                    snapshotCache[actualCacheKey] = built
-                }
-            }
+            cardGraphCache[cacheKey]?.let { return@withLock it }
+            val built = buildCardGraphSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
+            storeInCache(cardGraphCache, latestCachedGraphVersion, project.id, ctx.workerReadinessKey, built)
+            built
+        }
+    }
+
+    private suspend fun buildOrCacheFullSnapshot(ctx: SnapshotContext): Snapshot {
+        val project = ctx.project ?: return emptySnapshot()
+        if (project.headRevisionSeq <= 0L) return emptySnapshot()
+        val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
+        fullSnapshotCache[cacheKey]?.let { return it }
+        val lock = fullSnapshotFillLocks.computeIfAbsent(project.id) { Mutex() }
+        return lock.withLock {
+            fullSnapshotCache[cacheKey]?.let { return@withLock it }
+            val built = buildFullSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
+            storeInCache(fullSnapshotCache, latestCachedFullVersion, project.id, ctx.workerReadinessKey, built)
+            storeInCache(
+                cardGraphCache,
+                latestCachedGraphVersion,
+                project.id,
+                ctx.workerReadinessKey,
+                built.copy(modules = emptyList()),
+            )
             built
         }
     }
@@ -197,53 +216,7 @@ class PanelSnapshotService(
             nodes = emptyList(),
             edges = emptyList(),
             modules = emptyList(),
-            sessions = emptyList(),
             warnings = listOf("当前平台尚无项目，请先创建项目"),
-        )
-    }
-
-    private fun toProgressNode(
-        card: CardRecord,
-        headFiles: Map<String, FileEntry>,
-        ownedModIds: List<String>,
-        cardSessions: List<SessionRecord>,
-        cardFbs: List<CardFeedbackRecord>,
-        fbUsers: Map<UserId, UserRecord>,
-        deduplicateInvalidBySameUser: Boolean,
-        parentCardCode: String?,
-        splitRolledBack: Boolean,
-    ): ProgressNode {
-        val mappedStatus = card.status.name.lowercase()
-        val existingNotes = card.notesPaths.filter { headFiles.containsKey(it) }
-        val unresolvedInvalid = cardFbs.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
-        val invalidStreak = if (deduplicateInvalidBySameUser) {
-            unresolvedInvalid.mapNotNull { it.byUserId }.distinct().size
-        } else {
-            unresolvedInvalid.size
-        }
-        val fbViews = cardFbs.map { it.toView(fbUsers) }
-        val completedByUser = card.completedByUserId?.let { fbUsers[it] }
-        return ProgressNode(
-            id = card.code,
-            title = card.title,
-            cardKind = card.kind,
-            status = mappedStatus,
-            dependsOn = card.dependsOn,
-            notes = existingNotes,
-            review = card.reviewSummary,
-            description = card.description,
-            modules = ownedModIds,
-            sessionIds = cardSessions.map { it.id.value },
-            priority = card.priority,
-            targetPath = card.targetPath,
-            splitDepth = card.splitDepth,
-            invalidStatementStreak = invalidStreak,
-            feedbacks = fbViews,
-            parentCardCode = parentCardCode,
-            createdBySplitId = card.createdBySplitId?.value,
-            splitRolledBack = splitRolledBack,
-            completedByUsername = completedByUser?.username,
-            completionDurationMs = card.completionDurationMs,
         )
     }
 
@@ -278,41 +251,142 @@ class PanelSnapshotService(
         return ModuleSearchResponse(ids = ids)
     }
 
-    private suspend fun buildSnapshot(project: ProjectRecord, readyWorkers: Int, preparingWorkers: Int): Snapshot {
-        data class SnapshotReadSet(
+    private data class GraphParts(
+        val nodes: List<ProgressNode>,
+        val edges: List<SnapshotEdge>,
+        val warnings: List<String>,
+    )
+
+    private fun buildGraphParts(
+        graphRows: List<CardGraphRow>,
+        allSplits: List<CardSplitRecord>,
+        readyWorkers: Int,
+        preparingWorkers: Int,
+        leanToolchain: String,
+    ): GraphParts {
+        val splitById = allSplits.associateBy { it.id }
+        val cardById = graphRows.associateBy { it.id }
+
+        val nodes = graphRows.map { row ->
+            val split = row.createdBySplitId?.let { splitById[it] }
+            val parentCardCode = split?.parentCardId?.let { cardById[it]?.code }
+            val splitRolledBack = split?.status == SplitStatus.ROLLED_BACK
+            ProgressNode(
+                id = row.code,
+                title = row.title,
+                cardKind = row.kind,
+                status = row.status.name.lowercase(),
+                priority = row.priority,
+                splitDepth = row.splitDepth,
+                parentCardCode = parentCardCode,
+                splitRolledBack = splitRolledBack,
+            )
+        }
+
+        val cardCodes = graphRows.mapTo(HashSet(graphRows.size * 2)) { it.code }
+        val edges = ArrayList<SnapshotEdge>(graphRows.size)
+        for (row in graphRows) {
+            for (srcCode in row.dependsOn) {
+                if (srcCode in cardCodes) {
+                    edges.add(SnapshotEdge(source = srcCode, target = row.code))
+                }
+            }
+        }
+
+        val warnings = mutableListOf<String>()
+        if (readyWorkers == 0) {
+            if (preparingWorkers > 0) {
+                warnings.add("有 $preparingWorkers 个 Worker 正在下载/编译项目工具链 ($leanToolchain)")
+            } else {
+                warnings.add("当前无匹配项目工具链 ($leanToolchain) 的在线 Worker")
+            }
+        }
+        var hasPendingApproval = false
+        var hasNeedsHumanReview = false
+        for (row in graphRows) {
+            if (row.status.isVoided()) continue
+            if (row.status == CardStatus.PENDING_APPROVAL) hasPendingApproval = true
+            if (row.status == CardStatus.NEEDS_HUMAN_REVIEW) hasNeedsHumanReview = true
+        }
+        if (hasPendingApproval) {
+            warnings.add("TERMINAL 卡片正在等待管理员人工审批 (PENDING_APPROVAL)")
+        }
+        if (hasNeedsHumanReview) {
+            warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
+        }
+
+        return GraphParts(nodes = nodes, edges = edges, warnings = warnings)
+    }
+
+    private fun toSnapshotProject(freshProject: ProjectRecord): SnapshotProject = SnapshotProject(
+        id = freshProject.id.value,
+        slug = freshProject.slug,
+        title = freshProject.title,
+        goal = freshProject.goal,
+        status = freshProject.status,
+        leanToolchain = freshProject.leanToolchain,
+        headRevisionSeq = freshProject.headRevisionSeq,
+    )
+
+    private suspend fun buildCardGraphSnapshot(
+        project: ProjectRecord,
+        readyWorkers: Int,
+        preparingWorkers: Int,
+    ): Snapshot {
+        data class GraphReadSet(
             val freshProject: ProjectRecord,
-            val headFiles: Map<String, FileEntry>,
-            val allCards: List<CardRecord>,
+            val graphRows: List<CardGraphRow>,
             val allSplits: List<CardSplitRecord>,
-            val activeSessions: List<SessionRecord>,
-            val allFeedbacks: List<CardFeedbackRecord>,
-            val fbUsers: Map<UserId, UserRecord>,
         )
         val readSet = SqlDatabase.txRepeatableReadOnly {
             val freshProject = projects.findById(project.id) ?: project
-            val headFiles = sourceStore.currentManifest(project.id)
-            val allCards = cards.listByProject(project.id)
+            val graphRows = cards.listGraphNodesByProject(project.id)
             val allSplits = cardSplits.listByProject(project.id)
-            val activeSessions = sessions.listActiveByProject(project.id)
-            val allFeedbacks = cardFeedbacks.listByProject(project.id)
-            val userIds = (
-                activeSessions.map { it.userId } +
-                    allFeedbacks.mapNotNull { it.byUserId } +
-                    allCards.mapNotNull { it.completedByUserId }
-                ).distinct()
-            val fbUsers = users.findByIds(userIds)
-            SnapshotReadSet(freshProject, headFiles, allCards, allSplits, activeSessions, allFeedbacks, fbUsers)
+            GraphReadSet(freshProject, graphRows, allSplits)
         }
-        val (freshProject, headFiles, allCards, allSplits, activeSessions, allFeedbacks, fbUsers) = readSet
-        val fbByCard = allFeedbacks.groupBy { it.cardId.value }
-        val activeByCard = activeSessions.groupBy { it.cardId.value }
-        val splitById = allSplits.associateBy { it.id }
-        val cardById = allCards.associateBy { it.id }
+        val (freshProject, graphRows, allSplits) = readSet
+        val parts = buildGraphParts(graphRows, allSplits, readyWorkers, preparingWorkers, freshProject.leanToolchain)
+        val codeStats = codeStatsService.getProjectStats(freshProject)
 
-        // Pre-index card ownedPaths into exact-file map and directory-prefix map for O(F + C) module owner lookup
+        return Snapshot(
+            stateVersion = freshProject.stateVersion,
+            generatedAt = Clock.System.now().toString(),
+            project = toSnapshotProject(freshProject),
+            nodes = parts.nodes,
+            edges = parts.edges,
+            modules = emptyList(),
+            warnings = parts.warnings,
+            codeStats = codeStats,
+        )
+    }
+
+    private suspend fun buildFullSnapshot(
+        project: ProjectRecord,
+        readyWorkers: Int,
+        preparingWorkers: Int,
+    ): Snapshot {
+        data class FullReadSet(
+            val freshProject: ProjectRecord,
+            val graphRows: List<CardGraphRow>,
+            val allSplits: List<CardSplitRecord>,
+            val ownedRows: List<CardOwnedPathsRow>,
+            val headFiles: Map<String, FileEntry>,
+        )
+        val readSet = SqlDatabase.txRepeatableReadOnly {
+            val freshProject = projects.findById(project.id) ?: project
+            val graphRows = cards.listGraphNodesByProject(project.id)
+            val allSplits = cardSplits.listByProject(project.id)
+            val ownedRows = cards.listOwnedPathsByProject(project.id)
+            val headFiles = sourceStore.currentManifest(project.id)
+            FullReadSet(freshProject, graphRows, allSplits, ownedRows, headFiles)
+        }
+        val (freshProject, graphRows, allSplits, ownedRows, headFiles) = readSet
+        val parts = buildGraphParts(graphRows, allSplits, readyWorkers, preparingWorkers, freshProject.leanToolchain)
+
+        val cardKindByCode = ownedRows.associate { it.code to it.kind }
         val exactOwners = hashMapOf<String, MutableList<String>>()
         val dirPrefixOwners = mutableListOf<Pair<String, String>>()
-        for (c in allCards) {
+        for (c in ownedRows) {
             for (rawOwn in c.ownedPaths) {
                 val normO = rawOwn.trimEnd('/')
                 if (normO.endsWith(".lean")) {
@@ -324,7 +398,6 @@ class PanelSnapshotService(
         }
 
         val modulesList = mutableListOf<LeanModule>()
-        val moduleIdsByCardCode = hashMapOf<String, MutableList<String>>()
         for ((path, entry) in headFiles) {
             if (!path.endsWith(".lean")) continue
             val parsed = indexer.indexLeanCached(path, entry.sha256) {
@@ -335,64 +408,11 @@ class PanelSnapshotService(
             for ((prefix, code) in dirPrefixOwners) {
                 if (path.startsWith(prefix)) owners.add(code)
             }
-            for (code in owners) {
-                moduleIdsByCardCode.getOrPut(code) { mutableListOf() }.add(parsed.id)
-            }
-            modulesList.add(parsed.copy(taskIds = owners.toList()))
-        }
-
-        val nodes = allCards.map { card ->
-            val split = card.createdBySplitId?.let { splitById[it] }
-            val parentCardCode = split?.parentCardId?.let { cardById[it]?.code }
-            val splitRolledBack = split?.status == SplitStatus.ROLLED_BACK
-            toProgressNode(
-                card = card,
-                headFiles = headFiles,
-                ownedModIds = moduleIdsByCardCode[card.code].orEmpty(),
-                cardSessions = activeByCard[card.id.value].orEmpty(),
-                cardFbs = fbByCard[card.id.value].orEmpty(),
-                fbUsers = fbUsers,
-                deduplicateInvalidBySameUser = freshProject.config.deduplicateInvalidBySameUser,
-                parentCardCode = parentCardCode,
-                splitRolledBack = splitRolledBack,
-            )
-        }
-
-        val activeCardCodes = allCards.map { it.code }.toSet()
-        val edges = allCards.flatMap { card ->
-            card.dependsOn.mapNotNull { srcCode ->
-                if (srcCode in activeCardCodes) SnapshotEdge(source = srcCode, target = card.code) else null
-            }
-        }
-
-        val sessionSummaries = activeSessions.map { s ->
-            val u = fbUsers[s.userId]
-            val c = cardById[s.cardId]
-            SessionSummary(
-                id = s.id.value,
-                task = c?.code ?: s.cardId.value,
-                state = s.state.name.lowercase(),
-                username = u?.username,
-                displayName = u?.displayName,
-                email = u?.email,
-                expiresAt = s.expiresAt.toString(),
-            )
-        }
-
-        val nonVoidCards = allCards.filter { !it.status.isVoided() }
-        val warnings = mutableListOf<String>()
-        if (readyWorkers == 0) {
-            if (preparingWorkers > 0) {
-                warnings.add("有 $preparingWorkers 个 Worker 正在下载/编译项目工具链 (${freshProject.leanToolchain})")
-            } else {
-                warnings.add("当前无匹配项目工具链 (${freshProject.leanToolchain}) 的在线 Worker")
-            }
-        }
-        if (nonVoidCards.any { it.status == CardStatus.PENDING_APPROVAL }) {
-            warnings.add("TERMINAL 卡片正在等待管理员人工审批 (PENDING_APPROVAL)")
-        }
-        if (nonVoidCards.any { it.status == CardStatus.NEEDS_HUMAN_REVIEW }) {
-            warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
+            val notePaths = owners.mapNotNull { code ->
+                if (cardKindByCode[code] == CardKind.GENESIS) null
+                else "notes/$code.tex".takeIf { headFiles.containsKey(it) }
+            }.distinct()
+            modulesList.add(parsed.copy(taskIds = owners.toList(), notePaths = notePaths))
         }
 
         val codeStats = codeStatsService.computeFromManifest(freshProject.id, freshProject.headRevisionSeq, headFiles)
@@ -400,20 +420,11 @@ class PanelSnapshotService(
         return Snapshot(
             stateVersion = freshProject.stateVersion,
             generatedAt = Clock.System.now().toString(),
-            project = SnapshotProject(
-                id = freshProject.id.value,
-                slug = freshProject.slug,
-                title = freshProject.title,
-                goal = freshProject.goal,
-                status = freshProject.status,
-                leanToolchain = freshProject.leanToolchain,
-                headRevisionSeq = freshProject.headRevisionSeq,
-            ),
-            nodes = nodes,
-            edges = edges,
+            project = toSnapshotProject(freshProject),
+            nodes = parts.nodes,
+            edges = parts.edges,
             modules = modulesList,
-            sessions = sessionSummaries,
-            warnings = warnings,
+            warnings = parts.warnings,
             codeStats = codeStats,
         )
     }

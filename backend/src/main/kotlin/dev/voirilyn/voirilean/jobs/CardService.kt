@@ -197,7 +197,7 @@ class CardService(
         data class DetailReadSet(
             val freshCard: CardRecord,
             val freshProject: ProjectRecord,
-            val allCards: List<CardRecord>,
+            val allCards: List<CardGraphRow>,
             val cardSessions: List<SessionRecord>,
             val jobRollups: Map<SessionId, Jobs.SessionJobRollup>,
             val rawFeedbacks: List<CardFeedbackRecord>,
@@ -207,7 +207,7 @@ class CardService(
         val data = SqlDatabase.txRepeatableReadOnly {
             val freshCard = cards.findById(card.id) ?: card
             val freshProject = projects.findById(project.id) ?: project
-            val allCards = cards.listByProject(project.id)
+            val allCards = cards.listGraphNodesByProject(project.id)
             val cardSessions = sessions.listByCard(freshCard.id, limit = 100)
             val jobRollups = jobs.summarizeBySessions(cardSessions.map { it.id })
             val rawFeedbacks = cardFeedbacks.listByCard(freshCard.id, limit = 100)
@@ -225,7 +225,7 @@ class CardService(
         val allByCode = data.allCards.associateBy { it.code }
         val allById = data.allCards.associateBy { it.id }
 
-        fun CardRecord.toRef(): PanelCardRef = PanelCardRef(
+        fun CardGraphRow.toRef(): PanelCardRef = PanelCardRef(
             code = code,
             title = title,
             kind = kind,

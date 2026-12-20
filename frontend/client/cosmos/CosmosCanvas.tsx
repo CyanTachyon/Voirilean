@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Code2, Focus, X } from "lucide-react";
+import { fetchPanelCardDetail } from "../api";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { durationMs } from "../format";
-import type { ProgressNode, ProjectSummary, Snapshot } from "../schema";
+import type { PanelCardDetailResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
 import {
   buildGalaxyBodies,
@@ -42,8 +43,8 @@ interface CosmosCanvasProps {
   cameraCmd: CosmosCameraCommand | null;
   onScopeChange: (scope: "universe" | "galaxy", focusedBodyId: string | null) => void;
   onSelectProject: (projectId: string) => void;
-  onOpenDossier: (cardCode: string) => void;
-  onOpenCodeForCard: (cardCode: string) => void;
+  onOpenDossier: (cardCode: string, prefetchedDetail?: PanelCardDetailResponse | null) => void;
+  onOpenCodeForCard: (cardCode: string, leanPath?: string | null) => void;
   onSwitchTo2D: () => void;
 }
 
@@ -1799,6 +1800,65 @@ export function CosmosCanvas({
     [projects],
   );
   const snapshotMatches = Boolean(activeProjectId && snapshot && snapshot.project.id === activeProjectId);
+  const previewStateVersion = snapshotMatches
+    ? snapshot!.stateVersion
+    : universeGraphs[activeProjectId]?.stateVersion ?? 0;
+
+  // On-demand detail loader for the single selected celestial body
+  const previewDetailCacheRef = useRef<Map<string, PanelCardDetailResponse>>(new Map());
+  const [previewDetail, setPreviewDetail] = useState<PanelCardDetailResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  const previewUpstreamCount = useMemo(() => {
+    if (!previewBodyId || !activeSystem) return 0;
+    let count = 0;
+    for (const e of activeSystem.edges) {
+      if (e.target === previewBodyId) count++;
+    }
+    return count;
+  }, [previewBodyId, activeSystem]);
+
+  useEffect(() => {
+    if (cosmosScope !== "galaxy" || !activeProjectId || !previewBodyId || !previewNode) {
+      setPreviewDetail(null);
+      setPreviewLoading(false);
+      return;
+    }
+    const cacheKey = `${activeProjectId}:${previewStateVersion}:${previewBodyId}`;
+    const cached = previewDetailCacheRef.current.get(cacheKey);
+    if (cached) {
+      setPreviewDetail(cached);
+      setPreviewLoading(false);
+      return;
+    }
+    const ac = new AbortController();
+    setPreviewDetail(prev => (prev && prev.projectId === activeProjectId && prev.code === previewBodyId ? prev : null));
+    setPreviewLoading(true);
+    void fetchPanelCardDetail(activeProjectId, previewBodyId, ac.signal)
+      .then(detail => {
+        if (ac.signal.aborted) return;
+        const cache = previewDetailCacheRef.current;
+        if (cache.size >= 64) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(cacheKey, detail);
+        setPreviewDetail(detail);
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) setPreviewDetail(null);
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setPreviewLoading(false);
+      });
+    return () => ac.abort();
+  }, [cosmosScope, activeProjectId, previewBodyId, previewStateVersion, Boolean(previewNode)]);
+
+  const previewLeanPaths = useMemo(
+    () => (previewDetail ? previewDetail.ownedPaths.filter(p => p.endsWith(".lean")) : []),
+    [previewDetail],
+  );
+  const primaryLeanPath = previewLeanPaths[0] || previewDetail?.targetPath || null;
   const completedCount =
     snapshotMatches && snapshot
       ? snapshot.nodes.filter(n => n.status === "completed").length
@@ -1899,15 +1959,21 @@ export function CosmosCanvas({
           <div className="cosmos-preview-stats">
             <div className="cosmos-preview-stat">
               <span>完成耗时</span>
-              <strong className="mono">{durationMs(previewNode.completionDurationMs)}</strong>
+              <strong className="mono">
+                {previewDetail ? durationMs(previewDetail.completionDurationMs) : previewLoading ? "…" : "—"}
+              </strong>
             </div>
             <div className="cosmos-preview-stat">
               <span>前置依赖</span>
-              <strong className="mono">{previewNode.dependsOn.length}</strong>
+              <strong className="mono">
+                {previewDetail ? previewDetail.dependsOn.length : previewUpstreamCount}
+              </strong>
             </div>
             <div className="cosmos-preview-stat">
-              <span>关联模块</span>
-              <strong className="mono">{previewNode.modules.length}</strong>
+              <span>源码文件</span>
+              <strong className="mono">
+                {previewDetail ? previewLeanPaths.length : previewLoading ? "…" : "—"}
+              </strong>
             </div>
           </div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
@@ -1915,7 +1981,7 @@ export function CosmosCanvas({
               type="button"
               className="vl-btn primary"
               style={{ flex: 1 }}
-              onClick={() => onOpenDossier(previewNode.id)}
+              onClick={() => onOpenDossier(previewNode.id, previewDetail)}
             >
               查看完整档案
             </button>
@@ -1927,11 +1993,11 @@ export function CosmosCanvas({
             >
               <Focus size={14} /> 飞入近轨
             </button>
-            {(previewNode.modules.length > 0 || previewNode.notes.length > 0) && (
+            {primaryLeanPath && (
               <button
                 type="button"
                 className="vl-btn"
-                onClick={() => onOpenCodeForCard(previewNode.id)}
+                onClick={() => onOpenCodeForCard(previewNode.id, primaryLeanPath)}
                 title="对照阅读数学笔记与 Lean 源码"
               >
                 <Code2 size={14} /> 读码

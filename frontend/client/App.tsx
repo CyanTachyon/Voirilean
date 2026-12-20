@@ -39,7 +39,13 @@ import {
   type LeanViewMode,
   type ProjectSubview,
 } from "./navigation";
-import type { ProjectCardItem, ProjectListResponse, ProjectSummary, UserProfile } from "./schema";
+import type {
+  PanelCardDetailResponse,
+  ProjectCardItem,
+  ProjectListResponse,
+  ProjectSummary,
+  UserProfile,
+} from "./schema";
 import { useSnapshot, useUniverseCardGraphs } from "./useSnapshot";
 import { WorkspaceModal, type CollaborateTab } from "./WorkspaceModal";
 
@@ -70,6 +76,7 @@ interface DossierTarget {
   cardCode: string;
   initialTab?: "overview" | "sessions" | "code";
   highlightJobId?: string | null;
+  initialDetail?: PanelCardDetailResponse | null;
 }
 
 export default function App() {
@@ -288,7 +295,11 @@ export default function App() {
     (
       cardCode: string,
       projectId?: string,
-      opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string },
+      opts?: {
+        tab?: "overview" | "sessions" | "code";
+        highlightJobId?: string;
+        initialDetail?: PanelCardDetailResponse | null;
+      },
     ) => {
       const pid = projectId || selectedProjectId || projects[0]?.id || "";
       if (!pid) return;
@@ -298,6 +309,7 @@ export default function App() {
         cardCode,
         initialTab: opts?.tab,
         highlightJobId: opts?.highlightJobId || null,
+        initialDetail: opts?.initialDetail || null,
       });
     },
     [projects, selectedProjectId],
@@ -330,10 +342,12 @@ export default function App() {
   }, []);
 
   const openCodeForCard = useCallback(
-    (cardCode: string) => {
-      const node = snapshot?.nodes.find(n => n.id === cardCode);
-      const modId = node?.modules[0];
-      const mod = modId ? snapshot?.modules.find(m => m.id === modId) : null;
+    (cardCode: string, leanPath?: string | null) => {
+      if (leanPath) {
+        openLeanPath(leanPath);
+        return;
+      }
+      const mod = snapshot?.modules.find(m => m.taskIds.includes(cardCode)) || null;
       if (mod) {
         openLeanPath(mod.path);
       } else {
@@ -343,7 +357,7 @@ export default function App() {
         setLeanMode("reader");
       }
     },
-    [snapshot, openLeanPath],
+    [snapshot?.modules, openLeanPath],
   );
 
   const handleLogout = () => {
@@ -607,7 +621,7 @@ export default function App() {
               cameraCmd={cameraCmd}
               onScopeChange={handleCosmosScopeChange}
               onSelectProject={pid => setSelectedProjectId(pid)}
-              onOpenDossier={code => openCardDossier(code)}
+              onOpenDossier={(code, detail) => openCardDossier(code, undefined, { initialDetail: detail })}
               onOpenCodeForCard={openCodeForCard}
               onSwitchTo2D={() => {
                 setCosmosScope("galaxy");
@@ -812,6 +826,7 @@ export default function App() {
         cardCode={dossierCard?.cardCode || null}
         initialTab={dossierCard?.initialTab}
         highlightJobId={dossierCard?.highlightJobId}
+        initialDetail={dossierCard?.initialDetail || null}
         snapshot={snapshot}
         user={user}
         onClose={() => setDossierCard(null)}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -59,6 +59,7 @@ interface CardDossierDrawerProps {
   cardCode: string | null;
   initialTab?: "overview" | "sessions" | "code";
   highlightJobId?: string | null;
+  initialDetail?: PanelCardDetailResponse | null;
   snapshot: Snapshot | null;
   user: UserProfile | null;
   onClose: () => void;
@@ -117,6 +118,7 @@ export function CardDossierDrawer({
   cardCode,
   initialTab,
   highlightJobId,
+  initialDetail = null,
   snapshot,
   user,
   onClose,
@@ -127,6 +129,8 @@ export function CardDossierDrawer({
   onRequestRepairCard,
   onChanged,
 }: CardDossierDrawerProps) {
+  const initialDetailRef = useRef<PanelCardDetailResponse | null>(initialDetail);
+  initialDetailRef.current = initialDetail;
   const [maximized, setMaximized] = useState(false);
   const [tab, setTab] = useState<DossierTab>("overview");
   const [detail, setDetail] = useState<PanelCardDetailResponse | null>(null);
@@ -189,6 +193,13 @@ export function CardDossierDrawer({
     setTargetDoc(null);
     setNoteDoc(null);
     setImplDoc(null);
+    const prefetched = initialDetailRef.current;
+    if (prefetched && prefetched.projectId === projectId && prefetched.code === cardCode) {
+      setDetail(prefetched);
+      setLoading(false);
+      setError("");
+      return;
+    }
     const ac = new AbortController();
     void loadDetail(ac.signal);
     return () => ac.abort();
@@ -409,7 +420,6 @@ export function CardDossierDrawer({
           title: detail.title,
           cardKind: detail.kind,
           status: detail.status,
-          description: detail.description,
           dependsOn: detail.dependsOn.map(d => d.code),
           ownedPaths: detail.ownedPaths,
           targetPath: detail.targetPath,
@@ -547,7 +557,6 @@ export function CardDossierDrawer({
                             title: detail.title,
                             cardKind: detail.kind,
                             status: detail.status,
-                            description: detail.description,
                             dependsOn: detail.dependsOn.map(d => d.code),
                             ownedPaths: detail.ownedPaths,
                             targetPath: detail.targetPath,

@@ -78,9 +78,14 @@ fun Route.panelRoutes() {
                 call.requireDashboardRead()
                 val pid = call.parameters["id"]?.toProjectIdOrNull()
                     ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId"))
+                val rawStatus = call.request.queryParameters["status"]?.trim()?.takeIf { it.isNotEmpty() }
+                val statusFilter = if (rawStatus != null) {
+                    CardStatus.entries.firstOrNull { it.name.equals(rawStatus, ignoreCase = true) }
+                        ?: finishCall(HttpStatus.BadRequest.subStatus("无效 status 参数: $rawStatus"))
+                } else null
                 val project = snapshotService.resolveProject(pid.value)
                     ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                finishCall(HttpStatus.OK, snapshotService.listProjectCards(project.id))
+                finishCall(HttpStatus.OK, snapshotService.listProjectCards(project.id, statusFilter))
             }
 
             get("/projects/{id}/files") {
@@ -137,24 +142,22 @@ fun Route.panelRoutes() {
 
             get("/snapshot") {
                 call.requireDashboardRead()
-                val includePrivate = call.getLoginUser() != null
                 val overview = call.request.queryParameters["view"] == "overview"
                 val omitModules = call.request.queryParameters["omitModules"]?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
                 val projectId = call.request.queryParameters["projectId"]
-                val ctx = snapshotService.resolveSnapshotContext(projectId, overview, includePrivate, omitModules)
+                val ctx = snapshotService.resolveSnapshotContext(projectId, overview, omitModules)
                 if (call.request.header(HttpHeaders.IfNoneMatch) == ctx.etag) {
                     call.response.header(HttpHeaders.ETag, ctx.etag)
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respond(HttpStatusCode.NotModified)
                     return@get
                 }
-                val snap = snapshotService.getSnapshot(ctx, overview, includePrivate, omitModules)
+                val snap = snapshotService.getSnapshot(ctx, overview, omitModules)
                 val responseEtag = snapshotService.formatEtag(
                     projectId = ctx.project?.id?.value,
                     stateVersion = snap.stateVersion,
                     workerReadinessKey = ctx.workerReadinessKey,
                     overview = overview,
-                    includePrivateUserInfo = includePrivate,
                     omitModules = omitModules,
                 )
                 call.response.header(HttpHeaders.ETag, responseEtag)

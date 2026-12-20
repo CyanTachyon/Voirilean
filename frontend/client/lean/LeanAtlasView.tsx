@@ -176,10 +176,7 @@ export function LeanAtlasView({
     setNoteDoc(null);
     setNotePath(null);
 
-    const matchingCard = (snapshot?.nodes || []).find(
-      n => selectedMod.taskIds.includes(n.id) || n.modules.includes(selectedMod.id),
-    );
-    const candidateNote = matchingCard?.notes?.[0] || null;
+    const candidateNote = selectedMod.notePaths?.[0] || null;
 
     void (async () => {
       try {
@@ -211,7 +208,7 @@ export function LeanAtlasView({
     })();
 
     return () => ac.abort();
-  }, [mode, selectedMod, projectId, snapshot?.nodes]);
+  }, [mode, selectedMod, projectId]);
 
   const declarationLinks = useMemo(
     () =>

@@ -25,6 +25,7 @@ data class LeanModule(
     val imports: List<String>,
     val declarations: List<LeanDeclaration>,
     val taskIds: List<String>,
+    val notePaths: List<String> = emptyList(),
     val blobHash: String = "",
     val declarationCount: Int,
     val declarationIndex: List<DeclarationIndexEntry>,
@@ -36,22 +37,10 @@ data class ProgressNode(
     val title: String,
     val cardKind: CardKind,
     val status: String,
-    val dependsOn: List<String>,
-    val notes: List<String>,
-    val review: String? = null,
-    val description: String,
-    val modules: List<String>,
-    val sessionIds: List<String>,
     val priority: Int = 0,
-    val targetPath: String? = null,
     val splitDepth: Int = 0,
-    val invalidStatementStreak: Int = 0,
-    val feedbacks: List<CardFeedbackView> = emptyList(),
     val parentCardCode: String? = null,
-    val createdBySplitId: String? = null,
     val splitRolledBack: Boolean = false,
-    val completedByUsername: String? = null,
-    val completionDurationMs: Long? = null,
 )
 
 @Serializable
@@ -60,22 +49,10 @@ data class ProjectCardItem(
     val title: String,
     val cardKind: CardKind,
     val status: String,
-    val description: String,
     val dependsOn: List<String>,
     val ownedPaths: List<String>,
     val targetPath: String? = null,
     val updatedAt: Long,
-)
-
-@Serializable
-data class SessionSummary(
-    val id: String,
-    val task: String,
-    val state: String,
-    val username: String? = null,
-    val displayName: String? = null,
-    val email: String? = null,
-    val expiresAt: String? = null,
 )
 
 @Serializable
@@ -115,7 +92,6 @@ data class Snapshot(
     val nodes: List<ProgressNode>,
     val edges: List<SnapshotEdge>,
     val modules: List<LeanModule>,
-    val sessions: List<SessionSummary>,
     val warnings: List<String>,
     val codeStats: ProjectCodeStats = ProjectCodeStats(),
 )

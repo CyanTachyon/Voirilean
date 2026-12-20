@@ -53,6 +53,24 @@ data class CardBrief(
     val title: String,
 )
 
+data class CardGraphRow(
+    val id: CardId,
+    val code: String,
+    val title: String,
+    val kind: CardKind,
+    val status: CardStatus,
+    val priority: Int,
+    val splitDepth: Int,
+    val dependsOn: List<String>,
+    val createdBySplitId: SplitId?,
+)
+
+data class CardOwnedPathsRow(
+    val code: String,
+    val kind: CardKind,
+    val ownedPaths: List<String>,
+)
+
 data class CardRecord(
     val id: CardId,
     val projectId: ProjectId,
