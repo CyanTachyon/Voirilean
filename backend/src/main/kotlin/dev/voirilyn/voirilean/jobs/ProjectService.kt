@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.serialization.json.Json
@@ -21,11 +22,16 @@ import kotlinx.serialization.json.Json
 class ProjectService(
     private val projects: Projects,
     private val projectAdmins: ProjectAdmins,
+    private val projectDependencies: ProjectDependencies,
+    private val projectDependencyRequests: ProjectDependencyRequests,
+    private val projectDependencyService: ProjectDependencyService,
     private val users: Users,
     private val cards: Cards,
     private val sessions: Sessions,
+    private val jobs: Jobs,
     private val workerRegistry: WorkerRegistry,
     private val sourceStore: SourceStore,
+    private val buildArtifactStore: BuildArtifactStore,
     private val jobDispatcher: JobDispatcher,
     private val snapshotService: PanelSnapshotService,
     private val codeStatsService: ProjectCodeStatsService,
@@ -49,6 +55,33 @@ class ProjectService(
             ?: finishCall(HttpStatus.NotFound.subStatus("平台中尚无项目，请先由管理员创建项目"))
     }
 
+    private fun buildCacheStatusFor(
+        p: ProjectRecord,
+        rebuildPair: Pair<JobSummary?, JobSummary?>?,
+    ): ProjectBuildCacheStatus {
+        val manifest = buildArtifactStore.getActiveManifest(p.id)
+        val cachedRev = manifest?.leanRevisionSeq
+        val cachedModules = manifest?.modules?.size ?: 0
+        val cached = manifest != null && cachedModules > 0
+        val upToDate = cached && cachedRev == p.headLeanRevisionSeq
+        val activeRebuild = rebuildPair?.first
+        val lastRebuild = rebuildPair?.second
+        return ProjectBuildCacheStatus(
+            cached = cached,
+            cachedLeanRevisionSeq = cachedRev,
+            cachedModules = cachedModules,
+            upToDate = upToDate,
+            activeRebuildJobId = activeRebuild?.id?.value,
+            activeRebuildState = activeRebuild?.state?.name,
+            activeRebuildPhase = activeRebuild?.phase?.name,
+            lastRebuildJobId = lastRebuild?.id?.value,
+            lastRebuildState = lastRebuild?.state?.name,
+            lastRebuildFinishedAt = lastRebuild?.finishedAt?.epochSeconds,
+            lastRebuildDurationMs = lastRebuild?.durationMs,
+            lastRebuildFailureReason = lastRebuild?.failureReason,
+        )
+    }
+
     private fun buildProjectSummary(
         p: ProjectRecord,
         totalCards: Int,
@@ -56,20 +89,30 @@ class ProjectService(
         activeSessions: Int,
         onlineLiveWorkers: List<WorkerRegistry.LiveWorker>,
         codeStats: ProjectCodeStats,
+        dependencies: List<ProjectDependencyBrief>,
+        pendingDependencyRequests: Int,
+        buildCache: ProjectBuildCacheStatus,
     ): ProjectSummary = ProjectSummary(
         id = p.id,
         slug = p.slug,
+        moduleRoot = p.moduleRoot,
         title = p.title,
         goal = p.goal,
         status = p.status,
         leanToolchain = p.leanToolchain,
+        runtimeEnvHash = p.runtimeEnvHash,
         config = p.config,
         headRevisionSeq = p.headRevisionSeq,
+        headLeanRevisionSeq = p.headLeanRevisionSeq,
         completedCards = completedCards,
         totalCards = totalCards,
         activeSessions = activeSessions,
         readyWorkers = onlineLiveWorkers.count { p.runtimeEnvHash in it.readyEnvs },
+        dependencyCount = dependencies.size,
+        pendingDependencyRequests = pendingDependencyRequests,
+        dependencies = dependencies,
         codeStats = codeStats,
+        buildCache = buildCache,
         createdAt = p.createdAt.toString(),
     )
 
@@ -81,18 +124,53 @@ class ProjectService(
         val (totalCnt, completedCnt) = cards.countSummaryByProject(projectId)[projectId] ?: (0 to 0)
         val activeCnt = sessions.countActiveByProject(projectId)
         val stats = codeStatsService.getProjectStats(p)
-        return buildProjectSummary(p, totalCnt, completedCnt, activeCnt, onlineEnabledWorkers(), stats)
+        val depBriefs = projectDependencyService.listDirectDependencyBriefs(projectId)
+        val pendingReqs = projectDependencyRequests.listByProject(projectId, DependencyRequestStatus.PENDING).size
+        val rebuildStatus = jobs.findRebuildStatusByProjectMap(projectId)[projectId]
+        return buildProjectSummary(
+            p = p,
+            totalCards = totalCnt,
+            completedCards = completedCnt,
+            activeSessions = activeCnt,
+            onlineLiveWorkers = onlineEnabledWorkers(),
+            codeStats = stats,
+            dependencies = depBriefs,
+            pendingDependencyRequests = pendingReqs,
+            buildCache = buildCacheStatusFor(p, rebuildStatus),
+        )
     }
 
     suspend fun listProjectSummaries(): List<ProjectSummary> {
         val allProjects = projects.listAll()
+        val projectById = allProjects.associateBy { it.id }
         val cardCounts = cards.countSummaryByProject()
         val activeSessionCounts = sessions.countActiveByProject()
+        val depsByProject = projectDependencies.listByProjectMap()
+        val pendingReqCounts = projectDependencyRequests.countPendingByProjectMap()
+        val rebuildStatusByProject = jobs.findRebuildStatusByProjectMap()
         val liveWorkers = onlineEnabledWorkers()
         return allProjects.map { p ->
             val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
             val stats = codeStatsService.getProjectStats(p)
-            buildProjectSummary(p, totalCnt, completedCnt, activeSessionCounts[p.id] ?: 0, liveWorkers, stats)
+            val depBriefs = depsByProject[p.id].orEmpty().map { row ->
+                ProjectDependencyBrief(
+                    dependsOnProjectId = row.dependsOnProjectId,
+                    dependsOnModuleRoot = projectById[row.dependsOnProjectId]?.moduleRoot
+                        ?: LeanImportsGenerator.defaultModuleRootFromSlug(row.dependsOnProjectId.value),
+                    pinnedLeanRevisionSeq = row.pinnedLeanRevisionSeq,
+                )
+            }
+            buildProjectSummary(
+                p = p,
+                totalCards = totalCnt,
+                completedCards = completedCnt,
+                activeSessions = activeSessionCounts[p.id] ?: 0,
+                onlineLiveWorkers = liveWorkers,
+                codeStats = stats,
+                dependencies = depBriefs,
+                pendingDependencyRequests = pendingReqCounts[p.id] ?: 0,
+                buildCache = buildCacheStatusFor(p, rebuildStatusByProject[p.id]),
+            )
         }
     }
 
@@ -164,13 +242,45 @@ class ProjectService(
             ?: finishCall(HttpStatus.BadRequest.subStatus("无效项目 slug (需匹配 ^[a-z0-9][a-z0-9_-]{1,47}$)"))
         if (req.title.isBlank()) finishCall(HttpStatus.BadRequest.subStatus("项目标题不能为空"))
         if (req.goal.isBlank()) finishCall(HttpStatus.BadRequest.subStatus("项目总目标 goal 不能为空"))
-        if (projects.findById(pid) != null) {
+
+        val moduleRoot = req.moduleRoot?.trim()?.takeIf { it.isNotEmpty() }
+            ?: LeanImportsGenerator.defaultModuleRootFromSlug(pid.value)
+        LeanImportsGenerator.validateModuleRoot(moduleRoot)?.let { err ->
+            finishCall(HttpStatus.BadRequest.subStatus(err))
+        }
+        val lakePkgName = LeanImportsGenerator.lakePackageName(pid)
+        if (lakePkgName in LeanImportsGenerator.RESERVED_LAKE_PACKAGE_NAMES) {
+            finishCall(HttpStatus.BadRequest.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 为保留名称，请更换 slug"))
+        }
+
+        val existingProjects = projects.listAll()
+        if (existingProjects.any { it.id == pid }) {
             finishCall(HttpStatus.Conflict.subStatus("项目 '${pid.value}' 已存在"))
+        }
+        existingProjects.firstOrNull { it.moduleRoot == moduleRoot }?.let { conflict ->
+            finishCall(HttpStatus.Conflict.subStatus("moduleRoot '$moduleRoot' 已被项目 '${conflict.slug}' 使用"))
+        }
+        existingProjects.firstOrNull { LeanImportsGenerator.lakePackageName(it.id) == lakePkgName }?.let { conflict ->
+            finishCall(HttpStatus.Conflict.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 与已有项目 '${conflict.slug}' 冲突"))
+        }
+
+        val inheritFrom = req.inheritEnvFromProjectId?.let { srcId ->
+            projects.findById(srcId)
+                ?: finishCall(HttpStatus.NotFound.subStatus("inheritEnvFromProjectId 指定的参考项目不存在: ${srcId.value}"))
+        }
+        val inheritedManifestFiles = inheritFrom?.let { sourceStore.currentManifestOrNull(it.id) }
+        val inheritedExternalEnvSnippet = inheritedManifestFiles?.get("lakefile.toml")?.let { entry ->
+            val raw = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+            SourceStore.extractExternalEnvFromLakefile(raw)
+        }
+        val inheritedLakeManifestJson = inheritedManifestFiles?.get("lake-manifest.json")?.let { entry ->
+            sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
         }
 
         val cfg = req.config ?: systemConfig.defaultProjectPolicy
-        val effectiveToolchain = req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
-        val trimmedManifest = req.lakeManifestJson?.takeIf { it.isNotBlank() }
+        val effectiveToolchain = inheritFrom?.leanToolchain?.trim()?.takeIf { it.isNotBlank() }
+            ?: req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
+        val trimmedManifest = req.lakeManifestJson?.takeIf { it.isNotBlank() } ?: inheritedLakeManifestJson?.takeIf { it.isNotBlank() }
         if (trimmedManifest != null) {
             runCatching { Json.parseToJsonElement(trimmedManifest) }.getOrElse {
                 finishCall(HttpStatus.BadRequest.subStatus("lake-manifest.json 不是合法的 JSON"))
@@ -178,21 +288,27 @@ class ProjectService(
         }
         val customLakefile = req.lakefileToml?.takeIf { it.isNotBlank() }
         val effectiveLakefile = if (customLakefile != null) {
-            val missingLibs = LeanImportsGenerator.validateCustomLakefileToml(customLakefile)
-            if (missingLibs.isNotEmpty()) {
+            val errors = LeanImportsGenerator.validateCustomLakefileToml(customLakefile, moduleRoot)
+            if (errors.isNotEmpty()) {
                 finishCall(
                     HttpStatus.BadRequest.subStatus(
-                        "自定义 lakefile.toml 缺少必需的 [[lean_lib]] 定义: ${missingLibs.joinToString(", ")}"
+                        "自定义 lakefile.toml 校验失败: ${errors.joinToString("; ")}"
                     )
                 )
             }
             customLakefile
+        } else if (inheritFrom != null) {
+            LeanImportsGenerator.defaultLakefileToml(
+                projectId = pid,
+                moduleRoot = moduleRoot,
+                externalEnvSnippet = inheritedExternalEnvSnippet,
+            )
         } else if (req.useMathlib) {
             val rev = req.mathlibRev?.trim()?.takeIf { it.isNotBlank() }
                 ?: effectiveToolchain.substringAfter(':', effectiveToolchain).trim()
-            LeanImportsGenerator.defaultLakefileToml(pid, useMathlib = true, mathlibRev = rev)
+            LeanImportsGenerator.defaultLakefileToml(pid, moduleRoot = moduleRoot, useMathlib = true, mathlibRev = rev)
         } else {
-            LeanImportsGenerator.defaultLakefileToml(pid)
+            LeanImportsGenerator.defaultLakefileToml(pid, moduleRoot = moduleRoot)
         }
 
         for (rawPath in req.seedFiles.keys) {
@@ -207,6 +323,7 @@ class ProjectService(
         // Write initial content-addressed blobs to disk BEFORE starting the DB transaction.
         val (initialFiles, runtimeEnvHash) = sourceStore.prepareInitialProjectFiles(
             projectId = pid,
+            moduleRoot = moduleRoot,
             title = req.title.trim(),
             goal = req.goal.trim(),
             leanToolchain = effectiveToolchain,
@@ -220,22 +337,33 @@ class ProjectService(
         val genesisCode = "GENESIS"
         val genesisDesc = buildString {
             appendLine("项目 ${req.title} 的初始元卡片 (GENESIS)。")
-            appendLine("请阅读 OVERVIEW.md 与 docs/ 下的参考文档，将项目总目标形式化，并通过 submit_terminal 提交 TERMINAL 卡片及公共 Specs/。")
+            appendLine("项目模块根: $moduleRoot（公共定义位于 src/$moduleRoot/Specs/，证明实现位于 src/$moduleRoot/Impl/，私有验证目标位于 src/Targets/）。")
+            appendLine("请阅读 OVERVIEW.md、docs/ 下的参考文档以及 .deps/（若有上游依赖），将项目总目标形式化，并通过 submit_terminal 提交 TERMINAL 卡片及公共 Specs/。")
             appendLine("总目标: ${req.goal.trim()}")
         }
 
         SqlDatabase.tx {
-            if (projects.findById(pid) != null) {
+            projects.lockDependencyGraph()
+            val txExisting = projects.listAll()
+            if (txExisting.any { it.id == pid }) {
                 finishCall(HttpStatus.Conflict.subStatus("项目 '${pid.value}' 已存在"))
+            }
+            if (txExisting.any { it.moduleRoot == moduleRoot }) {
+                finishCall(HttpStatus.Conflict.subStatus("moduleRoot '$moduleRoot' 已被其他项目使用"))
+            }
+            if (txExisting.any { LeanImportsGenerator.lakePackageName(it.id) == lakePkgName }) {
+                finishCall(HttpStatus.Conflict.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 与已有项目冲突"))
             }
             projects.create(
                 id = pid,
+                moduleRoot = moduleRoot,
                 title = req.title.trim(),
                 goal = req.goal.trim(),
                 leanToolchain = effectiveToolchain,
                 runtimeEnvHash = runtimeEnvHash,
                 config = cfg,
             )
+            val createdProject = projects.findById(pid)!!
             if (!actor.permission.isAdmin()) {
                 projectAdmins.addProjectAdmin(
                     projectId = pid,
@@ -243,9 +371,19 @@ class ProjectService(
                     grantedByUserId = actor.id,
                 )
             }
+            val finalInitialFiles = if (req.dependencies.isNotEmpty()) {
+                projectDependencyService.applyInitialDependenciesInTx(
+                    actor = actor,
+                    project = createdProject,
+                    rawInputs = req.dependencies,
+                    baseFiles = initialFiles,
+                )
+            } else {
+                initialFiles
+            }
             sourceStore.insertInitialManifest(
                 projectId = pid,
-                files = initialFiles,
+                files = finalInitialFiles,
                 runtimeSha = runtimeEnvHash,
             )
             cards.insertCard(
@@ -267,11 +405,14 @@ class ProjectService(
         val spec = RuntimeSourceSpec(
             runtimeEnvHash = runtimeEnvHash,
             leanToolchain = effectiveToolchain,
-            lakefileToml = effectiveLakefile,
+            lakefileToml = LeanImportsGenerator.stripInternalRequires(effectiveLakefile),
             lakeManifestJson = trimmedManifest,
         )
         jobDispatcher.broadcastSpec(spec)
         snapshotService.notifyChanged(pid)
+        for (dep in req.dependencies) {
+            snapshotService.notifyChanged(dep.dependsOnProjectId)
+        }
         return getProjectSummary(pid)
             ?: finishCall(HttpStatus.InternalServerError.subStatus("项目创建后读取摘要失败"))
     }
@@ -285,6 +426,9 @@ class ProjectService(
             tc to sourceStore.putObjectBytes("$tc\n".toByteArray(Charsets.UTF_8))
         }
         val broadcastSpec = SqlDatabase.tx {
+            if (preWrittenToolchain != null) {
+                projects.lockDependencyGraph()
+            }
             val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val nextConfig = locked.config.copy(
                 maxChildrenPerSplit = req.maxChildrenPerSplit ?: locked.config.maxChildrenPerSplit,
@@ -299,11 +443,21 @@ class ProjectService(
             val nextToolchain = preWrittenToolchain?.first ?: locked.leanToolchain
             var newSpec: RuntimeSourceSpec? = null
             if (preWrittenToolchain != null && nextToolchain != locked.leanToolchain) {
+                val hasDeps = projectDependencies.listByProject(projectId).isNotEmpty()
+                val hasDependents = projectDependencies.listByUpstream(projectId).isNotEmpty()
+                if (hasDeps || hasDependents) {
+                    finishCall(
+                        HttpStatus.Conflict.subStatus(
+                            "项目 '${locked.slug}' 当前存在上游依赖或被下游项目依赖，禁止修改 leanToolchain（请先解除相关项目间依赖）"
+                        )
+                    )
+                }
                 val files = sourceStore.currentManifest(projectId)
                 val lf = files["lakefile.toml"]?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-                    ?: LeanImportsGenerator.defaultLakefileToml(projectId)
+                    ?: LeanImportsGenerator.defaultLakefileToml(projectId, locked.moduleRoot)
+                val cleanLf = LeanImportsGenerator.stripInternalRequires(lf)
                 val lm = files["lake-manifest.json"]?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-                nextRuntimeEnvHash = sourceStore.computeRuntimeEnvHash(nextToolchain, lf, lm)
+                nextRuntimeEnvHash = sourceStore.computeRuntimeEnvHash(nextToolchain, cleanLf, lm)
                 sourceStore.commitDirectFiles(
                     projectId = projectId,
                     updatedTextFiles = emptyMap(),
@@ -312,7 +466,7 @@ class ProjectService(
                     lockedProject = locked,
                     currentFiles = files,
                 )
-                newSpec = RuntimeSourceSpec(nextRuntimeEnvHash, nextToolchain, lf, lm)
+                newSpec = RuntimeSourceSpec(nextRuntimeEnvHash, nextToolchain, cleanLf, lm)
             }
             projects.updateProject(
                 id = projectId,

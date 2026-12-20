@@ -36,9 +36,9 @@ class QueueMetricsService(
         return SlowJobEntry(
             id = j.id.value,
             projectId = j.projectId.value,
-            cardCode = j.cardId.cardCode(),
+            cardCode = j.cardId?.cardCode() ?: if (j.kind.isRebuild()) "REBUILD" else "",
             state = OperationsQueryService.mapJobState(j),
-            ownerUsername = userMap[j.userId]?.username,
+            ownerUsername = j.userId?.let { userMap[it]?.username } ?: if (j.kind.isRebuild()) "console" else null,
             workerNodeName = j.workerNodeId?.let { nodes[it]?.nodeName },
             targetPath = j.targetPaths.firstOrNull(),
             retried = j.attempt > 1,
@@ -54,7 +54,7 @@ class QueueMetricsService(
 
     private fun toActiveBrief(j: JobSummary) = ActiveJobBrief(
         projectId = j.projectId.value,
-        cardCode = j.cardId.cardCode(),
+        cardCode = j.cardId?.cardCode() ?: if (j.kind.isRebuild()) "REBUILD" else "",
         state = OperationsQueryService.mapJobState(j),
         phase = j.phase.name.lowercase(),
         createdAt = j.createdAt.epochSeconds,
@@ -86,8 +86,8 @@ class QueueMetricsService(
                 val so = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = false, limit = 12, now = now)
                 slowFormalByH[h] = sf
                 slowOrdByH[h] = so
-                sf.forEach { userIds += it.userId }
-                so.forEach { userIds += it.userId }
+                sf.forEach { j -> j.userId?.let { userIds += it } }
+                so.forEach { j -> j.userId?.let { userIds += it } }
             }
             val metricsByWindow = jobs.queryWindowMetricsAll(windowHours, now)
             val throughputByWindow = jobs.queryNodeThroughputAll(windowHours, now)

@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataClass.toJobIdOrNull
+import dev.voirilyn.voirilean.dataClass.toProjectIdOrNull
 import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
@@ -112,7 +113,7 @@ fun Route.workerWsRoutes() {
         call.respondBytes(bytes, ContentType.Application.OctetStream)
     }
 
-    /** Authorized verified build artifact manifest pull for incremental pre-build cache sync. */
+    /** Authorized verified build artifact manifest pull for incremental pre-build cache sync (project or pinned upstream dep). */
     get("/api/worker/jobs/{jobId}/artifacts/manifest") {
         val jobId = call.parameters["jobId"]?.trim()
         if (jobId.isNullOrBlank()) {
@@ -120,7 +121,16 @@ fun Route.workerWsRoutes() {
             return@get
         }
         val live = authenticateOnlineWorker(call) ?: return@get
-        val manifest = jobDispatcher.getAuthorizedArtifactManifest(live.record.id, jobId)
+        val rawDepProjectId = call.request.queryParameters["depProjectId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val depProjectId = if (rawDepProjectId != null) {
+            rawDepProjectId.toProjectIdOrNull()
+                ?: run {
+                    call.respond(HttpStatusCode.BadRequest)
+                    return@get
+                }
+        } else null
+        val depLeanRev = call.request.queryParameters["depLeanRev"]?.trim()?.toLongOrNull()
+        val manifest = jobDispatcher.getAuthorizedArtifactManifest(live.record.id, jobId, depProjectId, depLeanRev)
         if (manifest == null) {
             call.respond(HttpStatusCode.NotFound)
             return@get
@@ -128,7 +138,7 @@ fun Route.workerWsRoutes() {
         call.respondText(dataJson.encodeToString(manifest), ContentType.Application.Json)
     }
 
-    /** Authorized batched download of verified build artifact blobs (binary `VLAB` framing). */
+    /** Authorized batched download of verified build artifact blobs (gzip-compressed binary `VLAG` framing). */
     post("/api/worker/jobs/{jobId}/artifacts/blobs/batch") {
         val jobId = call.parameters["jobId"]?.trim()
         if (jobId.isNullOrBlank()) {
@@ -151,7 +161,38 @@ fun Route.workerWsRoutes() {
         call.respondBytes(ArtifactBatchCodec.encode(blobs), ContentType.Application.OctetStream)
     }
 
-    /** Trusted-worker-only batched upload of changed ACCEPTANCE artifact blobs (`VLAB` framing). */
+    /** Trusted-worker-only preflight check returning missing artifact blob SHA-256s while pinning existing blobs in-flight. */
+    post("/api/worker/jobs/{jobId}/artifacts/blobs/missing") {
+        val jobId = call.parameters["jobId"]?.trim()
+        if (jobId.isNullOrBlank()) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val live = authenticateOnlineWorker(call) ?: return@post
+        if (!live.allowAcceptance) {
+            call.respond(HttpStatusCode.Forbidden)
+            return@post
+        }
+        val req = runCatching {
+            dataJson.decodeFromString<ArtifactBlobBatchRequest>(call.receiveText())
+        }.getOrNull()
+        if (req == null || req.sha256s.size > 4096) {
+            call.respond(HttpStatusCode.BadRequest)
+            return@post
+        }
+        val res = jobDispatcher.filterMissingAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s)
+        if (res.isSuccess) {
+            call.respondText(
+                dataJson.encodeToString(ArtifactBlobBatchRequest(res.getOrThrow())),
+                ContentType.Application.Json,
+            )
+        } else {
+            logger.warning("Rejected artifact blob preflight for job $jobId from ${live.record.nodeName}: ${res.exceptionOrNull()?.message}")
+            call.respond(HttpStatusCode.Forbidden)
+        }
+    }
+
+    /** Trusted-worker-only batched upload of changed ACCEPTANCE/REBUILD artifact blobs (gzip `VLAG` framing). */
     post("/api/worker/jobs/{jobId}/artifacts/blobs") {
         val jobId = call.parameters["jobId"]?.trim()
         if (jobId.isNullOrBlank()) {
@@ -182,7 +223,7 @@ fun Route.workerWsRoutes() {
         }
     }
 
-    /** Trusted-worker-only staging of a verified ACCEPTANCE artifact manifest (promoted only on PASSED). */
+    /** Trusted-worker-only staging of a verified ACCEPTANCE/REBUILD artifact manifest (promoted only on PASSED). */
     post("/api/worker/jobs/{jobId}/artifacts/stage") {
         val jobId = call.parameters["jobId"]?.trim()
         if (jobId.isNullOrBlank()) {

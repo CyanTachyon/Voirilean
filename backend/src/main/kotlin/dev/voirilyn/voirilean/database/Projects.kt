@@ -29,6 +29,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         ): Int = DISPLAY_COMPARATOR.compare(
             ProjectRecord(
                 id = ProjectId(aSlug),
+                moduleRoot = "DummyA",
                 title = "",
                 goal = "",
                 status = aStatus,
@@ -42,6 +43,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             ),
             ProjectRecord(
                 id = ProjectId(bSlug),
+                moduleRoot = "DummyB",
                 title = "",
                 goal = "",
                 status = bStatus,
@@ -58,6 +60,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
 
     object ProjectTable : IdTable<ProjectId>("projects") {
         override val id = projectId("id").entityId()
+        val moduleRoot = varchar("module_root", 64).uniqueIndex("ux_projects_module_root")
         val title = varchar("title", 256)
         val goal = text("goal")
         val status = enumerationByName<ProjectStatus>("status", 24).default(ProjectStatus.ACTIVE)
@@ -73,6 +76,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
 
     private fun deserialize(row: ResultRow) = ProjectRecord(
         id = row[ProjectTable.id].value,
+        moduleRoot = row[ProjectTable.moduleRoot],
         title = row[ProjectTable.title],
         goal = row[ProjectTable.goal],
         status = row[ProjectTable.status],
@@ -93,8 +97,13 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         exec("SELECT pg_advisory_xact_lock(701234567)")
     }
 
+    suspend fun lockDependencyGraph() = transactionQuery {
+        exec("SELECT pg_advisory_xact_lock(701234569)")
+    }
+
     suspend fun create(
         id: ProjectId,
+        moduleRoot: String,
         title: String,
         goal: String,
         leanToolchain: String,
@@ -103,6 +112,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     ) = query {
         insert {
             it[table.id] = id
+            it[table.moduleRoot] = moduleRoot
             it[table.title] = title
             it[table.goal] = goal
             it[table.status] = ProjectStatus.ACTIVE
@@ -116,6 +126,20 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
 
     suspend fun findById(id: ProjectId): ProjectRecord? = query {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findByModuleRoot(moduleRoot: String): ProjectRecord? = query {
+        selectAll().where { table.moduleRoot eq moduleRoot }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findByIds(ids: Collection<ProjectId>): Map<ProjectId, ProjectRecord> {
+        val distinct = ids.distinct()
+        if (distinct.isEmpty()) return emptyMap()
+        return query {
+            selectAll().where { table.id inList distinct }
+                .map(::deserialize)
+                .associateBy { it.id }
+        }
     }
 
     suspend fun listAll(): List<ProjectRecord> = query {

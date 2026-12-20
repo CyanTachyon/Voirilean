@@ -29,6 +29,7 @@ data class ProjectPolicyConfig(
 
 data class ProjectRecord(
     val id: ProjectId,
+    val moduleRoot: String,
     val title: String,
     val goal: String,
     val status: ProjectStatus,
@@ -62,20 +63,43 @@ data class ProjectCodeStats(
 )
 
 @Serializable
+data class ProjectBuildCacheStatus(
+    val cached: Boolean = false,
+    val cachedLeanRevisionSeq: Long? = null,
+    val cachedModules: Int = 0,
+    val upToDate: Boolean = false,
+    val activeRebuildJobId: String? = null,
+    val activeRebuildState: String? = null,
+    val activeRebuildPhase: String? = null,
+    val lastRebuildJobId: String? = null,
+    val lastRebuildState: String? = null,
+    val lastRebuildFinishedAt: Long? = null,
+    val lastRebuildDurationMs: Long? = null,
+    val lastRebuildFailureReason: String? = null,
+)
+
+@Serializable
 data class ProjectSummary(
     val id: ProjectId,
     val slug: String,
+    val moduleRoot: String,
     val title: String,
     val goal: String,
     val status: ProjectStatus,
     val leanToolchain: String,
+    val runtimeEnvHash: String = "",
     val config: ProjectPolicyConfig,
     val headRevisionSeq: Long = 0,
+    val headLeanRevisionSeq: Long = 0,
     val completedCards: Int = 0,
     val totalCards: Int = 0,
     val activeSessions: Int = 0,
     val readyWorkers: Int = 0,
+    val dependencyCount: Int = 0,
+    val pendingDependencyRequests: Int = 0,
+    val dependencies: List<ProjectDependencyBrief> = emptyList(),
     val codeStats: ProjectCodeStats = ProjectCodeStats(),
+    val buildCache: ProjectBuildCacheStatus = ProjectBuildCacheStatus(),
     val createdAt: String = "",
 )
 
@@ -143,6 +167,7 @@ data class ProjectDocRenameRequest(
 @Serializable
 data class CreateProjectRequest(
     val slug: String,
+    val moduleRoot: String? = null,
     val title: String,
     val goal: String,
     val leanToolchain: String = "leanprover/lean4:v4.16.0",
@@ -151,6 +176,8 @@ data class CreateProjectRequest(
     val mathlibRev: String? = null,
     val lakefileToml: String? = null,
     val lakeManifestJson: String? = null,
+    val inheritEnvFromProjectId: ProjectId? = null,
+    val dependencies: List<CreateProjectDependencyInput> = emptyList(),
     val seedFiles: Map<String, String> = emptyMap(),
     val docs: Map<String, String> = emptyMap(),
     val config: ProjectPolicyConfig? = null,
@@ -210,4 +237,180 @@ data class DocRenameResponse(
 data class DocDeleteResponse(
     val deletedCount: Int,
     val revisionSeq: Long,
+)
+
+@Serializable
+enum class DependencyRequestAction {
+    ADD,
+    UPGRADE,
+    REMOVE,
+}
+
+@Serializable
+enum class DependencyRequestStatus {
+    PENDING,
+    APPROVED,
+    REJECTED,
+    CANCELED,
+}
+
+@Serializable
+data class PinnedDependencyRef(
+    val projectId: ProjectId,
+    val leanRevisionSeq: Long,
+)
+
+data class ProjectRevisionSnapshotRecord(
+    val projectId: ProjectId,
+    val leanRevisionSeq: Long,
+    val moduleRoot: String,
+    val runtimeEnvHash: String,
+    val exportedManifest: Map<String, FileEntry>,
+    val overviewEntry: FileEntry? = null,
+    val directDependencies: List<PinnedDependencyRef> = emptyList(),
+    val createdAt: Instant = Instant.fromEpochMilliseconds(0L),
+)
+
+data class ProjectDependencyRecord(
+    val projectId: ProjectId,
+    val dependsOnProjectId: ProjectId,
+    val pinnedLeanRevisionSeq: Long,
+    val addedByUserId: UserId? = null,
+    val createdAt: Instant = Instant.fromEpochMilliseconds(0L),
+    val updatedAt: Instant = Instant.fromEpochMilliseconds(0L),
+)
+
+data class ProjectDependencyRequestRecord(
+    val id: DependencyRequestId,
+    val projectId: ProjectId,
+    val dependsOnProjectId: ProjectId,
+    val action: DependencyRequestAction,
+    val requestedLeanRevisionSeq: Long? = null,
+    val appliedLeanRevisionSeq: Long? = null,
+    val status: DependencyRequestStatus,
+    val reason: String,
+    val requestedByUserId: UserId? = null,
+    val sessionId: SessionId? = null,
+    val cardCode: String? = null,
+    val reviewedByUserId: UserId? = null,
+    val reviewNote: String? = null,
+    val createdAt: Instant = Instant.fromEpochMilliseconds(0L),
+    val reviewedAt: Instant? = null,
+)
+
+@Serializable
+data class ProjectDependencyBrief(
+    val dependsOnProjectId: ProjectId,
+    val dependsOnModuleRoot: String,
+    val pinnedLeanRevisionSeq: Long,
+)
+
+@Serializable
+data class ProjectDependencyView(
+    val dependsOnProjectId: ProjectId,
+    val dependsOnTitle: String,
+    val dependsOnModuleRoot: String,
+    val dependsOnStatus: ProjectStatus,
+    val pinnedLeanRevisionSeq: Long,
+    val latestLeanRevisionSeq: Long,
+    val updateAvailable: Boolean,
+    val direct: Boolean,
+    val viaProjectIds: List<ProjectId> = emptyList(),
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+@Serializable
+data class ProjectDependentBrief(
+    val projectId: ProjectId,
+    val title: String,
+    val moduleRoot: String,
+    val status: ProjectStatus,
+    val pinnedLeanRevisionSeq: Long,
+)
+
+@Serializable
+data class ProjectDependencyRequestView(
+    val id: DependencyRequestId,
+    val projectId: ProjectId,
+    val dependsOnProjectId: ProjectId,
+    val dependsOnTitle: String,
+    val dependsOnModuleRoot: String,
+    val action: DependencyRequestAction,
+    val requestedLeanRevisionSeq: Long? = null,
+    val appliedLeanRevisionSeq: Long? = null,
+    val status: DependencyRequestStatus,
+    val reason: String,
+    val requestedByUserId: UserId? = null,
+    val requestedByUsername: String? = null,
+    val requestedByDisplayName: String? = null,
+    val sessionId: SessionId? = null,
+    val cardCode: String? = null,
+    val reviewedByUserId: UserId? = null,
+    val reviewedByUsername: String? = null,
+    val reviewNote: String? = null,
+    val createdAt: String,
+    val reviewedAt: String? = null,
+)
+
+@Serializable
+data class ProjectDependenciesResponse(
+    val projectId: ProjectId,
+    val moduleRoot: String,
+    val runtimeEnvHash: String,
+    val headLeanRevisionSeq: Long,
+    val dependencies: List<ProjectDependencyView>,
+    val transitiveDependencies: List<ProjectDependencyView>,
+    val dependents: List<ProjectDependentBrief>,
+    val requests: List<ProjectDependencyRequestView>,
+)
+
+@Serializable
+data class CreateProjectDependencyInput(
+    val dependsOnProjectId: ProjectId,
+    val pinnedLeanRevisionSeq: Long? = null,
+)
+
+@Serializable
+data class AdminUpsertDependencyRequest(
+    val dependsOnProjectId: ProjectId,
+    val pinnedLeanRevisionSeq: Long? = null,
+)
+
+@Serializable
+data class SubmitDependencyRequestBody(
+    val action: DependencyRequestAction,
+    val dependsOnProjectId: ProjectId,
+    val targetLeanRevisionSeq: Long? = null,
+    val reason: String,
+    val sessionId: SessionId? = null,
+    val cardCode: String? = null,
+)
+
+@Serializable
+data class ReviewDependencyRequestBody(
+    val approved: Boolean,
+    val reviewNote: String? = null,
+    val overrideLeanRevisionSeq: Long? = null,
+    val force: Boolean = false,
+)
+
+@Serializable
+data class DeclarationSearchHit(
+    val projectId: ProjectId,
+    val moduleRoot: String,
+    val moduleId: String,
+    val path: String,
+    val declarationName: String,
+    val shortName: String,
+    val kind: String,
+    val signature: String,
+    val line: Int,
+    val isDependency: Boolean,
+)
+
+@Serializable
+data class ProjectDeclarationSearchResponse(
+    val query: String,
+    val hits: List<DeclarationSearchHit>,
 )

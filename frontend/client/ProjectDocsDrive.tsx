@@ -58,12 +58,14 @@ function renderEntryIcon(entry: { type: "FILE" | "DIRECTORY"; name: string }) {
 export function ProjectDocsDrive({
   projectId,
   projectSlug,
+  moduleRoot,
   initialPath,
   readOnly = false,
   onChanged,
 }: {
   projectId: string;
   projectSlug: string;
+  moduleRoot?: string;
   initialPath?: string | null;
   readOnly?: boolean;
   onChanged: () => void;
@@ -179,13 +181,15 @@ export function ProjectDocsDrive({
   const breadcrumbs = useMemo(() => (cwd ? cwd.split("/").filter(Boolean) : []), [cwd]);
 
   const quickDirs = useMemo(() => {
+    const modRoot = moduleRoot || entries.find(e => /^src\/[^/]+\/(?:Specs|Impl)\//.test(e.path))?.path.split("/")[1] || "";
     const candidates = [
       { path: "", label: "项目根目录" },
       { path: "docs", label: readOnly ? "docs/" : "docs/ (可编辑)" },
       { path: "docs/shared", label: "docs/shared/ (Agent 共享)" },
-      { path: "src/Specs", label: "src/Specs/" },
+      ...(modRoot ? [{ path: `src/${modRoot}/Specs`, label: `src/${modRoot}/Specs/` }] : []),
+      ...(modRoot ? [{ path: `src/${modRoot}/Impl`, label: `src/${modRoot}/Impl/` }] : []),
       { path: "src/Targets", label: "src/Targets/" },
-      { path: "src/Impl", label: "src/Impl/" },
+      { path: ".deps", label: ".deps/ (上游依赖)" },
       { path: "notes", label: "notes/" },
     ];
     return candidates.filter(c =>
@@ -194,7 +198,7 @@ export function ProjectDocsDrive({
       c.path === "docs/shared" ||
       entries.some(e => e.path === c.path || e.path.startsWith(`${c.path}/`))
     );
-  }, [entries, readOnly]);
+  }, [entries, readOnly, moduleRoot]);
 
   const selectedExt = selectedPath ? extOf(selectedPath) : "";
   const isSelectedPdf = selectedExt === "pdf";
@@ -699,8 +703,8 @@ export function ProjectDocsDrive({
               <FileText size={26} />
               <p>点击左侧文件进行预览 / 下载{canEditDocs ? " / 在线编辑" : ""}。</p>
               <small className="muted">
-                可自由查看 <code>docs/</code>、<code>src/Specs/</code>、<code>src/Targets/</code>、<code>src/Impl/</code>、<code>notes/</code> 与 <code>OVERVIEW.md</code>
-                {readOnly ? "（当前账号为只读浏览模式）。" : "；仅 docs/ 允许上传、编辑与删除，Lean 代码与锁定契约严格保持只读。"}
+                可自由查看 <code>docs/</code>、<code>{moduleRoot ? `src/${moduleRoot}/Specs/` : "src/<ModuleRoot>/Specs/"}</code>、<code>{moduleRoot ? `src/${moduleRoot}/Impl/` : "src/<ModuleRoot>/Impl/"}</code>、<code>src/Targets/</code>、<code>.deps/</code>、<code>notes/</code> 与 <code>OVERVIEW.md</code>
+                {readOnly ? "（当前账号为只读浏览模式）。" : "；仅 docs/ 允许上传、编辑与删除，Lean 代码、上游依赖与锁定契约严格保持只读。"}
               </small>
             </div>
           ) : (

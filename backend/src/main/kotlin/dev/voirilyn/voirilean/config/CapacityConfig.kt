@@ -27,6 +27,8 @@ data class CapacityConfig(
     val verifiedSeedMaxBytes: Long = 4L * 1024 * 1024 * 1024,
     @YamlComment("本地内容寻址 Blob 缓存最大总字节数")
     val blobCacheMaxBytes: Long = 2L * 1024 * 1024 * 1024,
+    @YamlComment("本地项目间依赖水合产物缓存最大总字节数（默认 8 GiB）")
+    val dependencyCacheMaxBytes: Long = 8L * 1024 * 1024 * 1024,
     @YamlComment("本地暖缓存缺失或变更模块数达到该阈值（K）时，执行前从中央增量拉取已验收编译产物（0 表示关闭远程增量拉取）")
     val remoteCacheSyncMinGapModules: Int = 5,
 )

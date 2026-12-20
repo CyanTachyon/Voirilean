@@ -58,6 +58,8 @@ data class CreateSessionRequest(
 data class CreateSessionResponse(
     val sessionId: SessionId,
     val projectId: ProjectId,
+    val moduleRoot: String = "",
+    val dependencies: List<ProjectDependencyBrief> = emptyList(),
     val cardId: CardId,
     val cardCode: String,
     val cardTitle: String,
@@ -103,6 +105,8 @@ data class GiveUpResponse(
 data class SessionStatusView(
     val sessionId: SessionId,
     val projectId: ProjectId,
+    val moduleRoot: String = "",
+    val dependencies: List<ProjectDependencyBrief> = emptyList(),
     val cardId: CardId,
     val cardCode: String,
     val cardTitle: String,

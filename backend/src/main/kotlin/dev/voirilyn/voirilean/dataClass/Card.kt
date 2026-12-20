@@ -258,7 +258,7 @@ data class SubmitTerminalRequest(
     val title: String = "Ultimate Formalization Target",
     val description: String,
     val targetCode: String,
-    val ownedPaths: List<String> = listOf("src/Impl/MainTheorem.lean"),
+    val ownedPaths: List<String> = emptyList(),
     val specFiles: Map<String, String> = emptyMap(),
     val stubFiles: Map<String, String> = emptyMap(),
     val review: String = "Submit terminal target specification",

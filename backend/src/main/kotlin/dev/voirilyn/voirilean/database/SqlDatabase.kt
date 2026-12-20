@@ -52,10 +52,13 @@ abstract class SqlDao<T : Table>(table: T) : KoinComponent {
 
     protected val database: Database by inject()
 
+    protected open fun onTableInitialized(tx: Transaction) {}
+
     val table: T by lazy {
         transaction(database) {
             @Suppress("DEPRECATION")
             SchemaUtils.createMissingTablesAndColumns(table)
+            onTableInitialized(this)
         }
         table
     }
@@ -128,6 +131,9 @@ object SqlDatabase : KoinComponent {
         SessionFiles::class,
         Jobs::class,
         ProjectManifests::class,
+        ProjectRevisionSnapshots::class,
+        ProjectDependencies::class,
+        ProjectDependencyRequests::class,
     )
 
     private fun createHikariDataSource(
@@ -238,3 +244,6 @@ fun Table.jobId(name: String) = registerColumn(name, JobIdColumnType())
 
 class WorkerNodeIdColumnType : WrapColumnType<UUID, WorkerNodeId>(UUIDColumnType(), { WorkerNodeId(it.toString()) }, { UUID.fromString(it.value) })
 fun Table.workerNodeId(name: String) = registerColumn(name, WorkerNodeIdColumnType())
+
+class DependencyRequestIdColumnType : WrapColumnType<UUID, DependencyRequestId>(UUIDColumnType(), { DependencyRequestId(it.toString()) }, { UUID.fromString(it.value) })
+fun Table.dependencyRequestId(name: String) = registerColumn(name, DependencyRequestIdColumnType())

@@ -56,6 +56,28 @@ class SourceStore(
         fun filterLeanBuildFiles(files: Map<String, FileEntry>): Map<String, FileEntry> =
             files.filterKeys(::isLeanBuildPath).toSortedMap()
 
+        fun filterExportedUpstreamLeanFiles(
+            moduleRoot: String,
+            files: Map<String, FileEntry>,
+            cleanExportedLakefileEntry: FileEntry,
+        ): Map<String, FileEntry> {
+            val umbrella = LeanImportsGenerator.umbrellaPath(moduleRoot)
+            val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
+            val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
+            val out = sortedMapOf<String, FileEntry>()
+            for ((path, entry) in files) {
+                when {
+                    path == "lean-toolchain" -> out[path] = entry
+                    path == "lake-manifest.json" -> out[path] = entry
+                    path == umbrella -> out[path] = entry
+                    path.startsWith(specsPfx) -> out[path] = entry
+                    path.startsWith(implPfx) -> out[path] = entry
+                }
+            }
+            out["lakefile.toml"] = cleanExportedLakefileEntry
+            return out
+        }
+
         fun stripTomlLineComment(line: String): String {
             var inDouble = false
             var inSingle = false
@@ -106,12 +128,45 @@ class SourceStore(
             return sections
         }
 
+        private val tomlPathLineRegex = Regex("""^path\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
+
+        private fun isInternalRequireTable(lines: List<String>): Boolean =
+            lines.any { line ->
+                val m = tomlPathLineRegex.matchEntire(line) ?: return@any false
+                val p = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
+                LeanImportsGenerator.isInternalDepPath(p)
+            }
+
         fun extractCanonicalLakeRequires(lakefileToml: String): String =
             parseTomlTables(lakefileToml)
-                .filter { (header, lines) -> (header == "[[require]]" || header == "[require]") && lines.isNotEmpty() }
+                .filter { (header, lines) ->
+                    (header == "[[require]]" || header == "[require]") &&
+                        lines.isNotEmpty() &&
+                        !isInternalRequireTable(lines)
+                }
                 .map { (_, lines) -> lines.joinToString("\n") }
                 .sorted()
                 .joinToString("\n---\n")
+
+        /**
+         * Extracts `[leanOptions]` and external `[[require]]` tables from a `lakefile.toml`,
+         * stripping any platform-managed `.voirilean-deps/` requires.
+         */
+        fun extractExternalEnvFromLakefile(lakefileToml: String): String {
+            val clean = LeanImportsGenerator.stripInternalRequires(lakefileToml)
+            val tables = parseTomlTables(clean)
+            val sections = mutableListOf<String>()
+            for ((header, lines) in tables) {
+                if (lines.isEmpty()) continue
+                when (header) {
+                    "[leanOptions]", "[[require]]", "[require]" -> {
+                        if ((header == "[[require]]" || header == "[require]") && isInternalRequireTable(lines)) continue
+                        sections.add("$header\n${lines.joinToString("\n")}")
+                    }
+                }
+            }
+            return sections.joinToString("\n\n")
+        }
 
         private fun canonicalizeJson(el: JsonElement): String = when (el) {
             is JsonObject -> el.entries
@@ -123,12 +178,21 @@ class SourceStore(
             is JsonPrimitive -> el.toString()
         }
 
+        private fun isInternalManifestPathPackage(el: JsonElement): Boolean {
+            val obj = el as? JsonObject ?: return false
+            val type = (obj["type"] as? JsonPrimitive)?.content ?: return false
+            if (type != "path") return false
+            val dir = (obj["dir"] as? JsonPrimitive)?.content ?: return false
+            return LeanImportsGenerator.isInternalDepPath(dir)
+        }
+
         fun extractCanonicalManifestPackages(lakeManifestJson: String?): String {
             if (lakeManifestJson.isNullOrBlank()) return ""
             return runCatching {
                 val root = Json.parseToJsonElement(lakeManifestJson)
                 if (root is JsonObject) {
-                    val pkgs = root["packages"] as? JsonArray ?: return@runCatching ""
+                    val pkgs = (root["packages"] as? JsonArray ?: return@runCatching "")
+                        .filterNot(::isInternalManifestPathPackage)
                     if (pkgs.isEmpty()) "" else pkgs.map { canonicalizeJson(it) }.sorted().joinToString("\n")
                 } else {
                     lakeManifestJson.trim()
@@ -176,14 +240,17 @@ class SourceStore(
         projectManifests.findFileEntry(projectId, path)
 
     suspend fun buildRuntimeSourceSpec(projectId: ProjectId): RuntimeSourceSpec {
+        val project = projects.findById(projectId)
+        val moduleRoot = project?.moduleRoot ?: LeanImportsGenerator.defaultModuleRootFromSlug(projectId.value)
         val files = projectManifests.findFileEntries(
             projectId,
             listOf("lean-toolchain", "lakefile.toml", "lake-manifest.json"),
         )
         val tc = files["lean-toolchain"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8).trim() }
             ?: "leanprover/lean4:v4.16.0"
-        val lf = files["lakefile.toml"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-            ?: LeanImportsGenerator.defaultLakefileToml(projectId)
+        val rawLf = files["lakefile.toml"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
+            ?: LeanImportsGenerator.defaultLakefileToml(projectId, moduleRoot)
+        val lf = LeanImportsGenerator.stripInternalRequires(rawLf)
         val lm = files["lake-manifest.json"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
         val sha = computeRuntimeEnvHash(tc, lf, lm)
         return RuntimeSourceSpec(sha, tc, lf, lm)
@@ -198,6 +265,7 @@ class SourceStore(
 
     fun prepareInitialProjectFiles(
         projectId: ProjectId,
+        moduleRoot: String,
         title: String,
         goal: String,
         leanToolchain: String,
@@ -208,7 +276,8 @@ class SourceStore(
         docs: Map<String, String> = emptyMap(),
     ): Pair<Map<String, FileEntry>, String> {
         ensureBaseDirs()
-        val effectiveLakefile = lakefileToml?.takeIf { it.isNotBlank() } ?: LeanImportsGenerator.defaultLakefileToml(projectId)
+        val effectiveLakefile = lakefileToml?.takeIf { it.isNotBlank() }
+            ?: LeanImportsGenerator.defaultLakefileToml(projectId, moduleRoot)
         val effectiveToolchain = leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
         val runtimeSha = computeRuntimeEnvHash(effectiveToolchain, effectiveLakefile, lakeManifestJson)
 
@@ -225,13 +294,14 @@ class SourceStore(
         }
         putText(
             "OVERVIEW.md",
-            overviewMarkdown?.takeIf { it.isNotBlank() } ?: LeanImportsGenerator.defaultOverviewMarkdown(title, goal)
+            overviewMarkdown?.takeIf { it.isNotBlank() }
+                ?: LeanImportsGenerator.defaultOverviewMarkdown(title, goal, moduleRoot)
         )
         putText("notes/.keep", "")
         putText("docs/.keep", "")
         putText("docs/shared/.keep", "")
-        putText("src/Specs/.keep", "")
-        putText("src/Impl/.keep", "")
+        putText("${LeanImportsGenerator.specsPrefix(moduleRoot)}.keep", "")
+        putText("${LeanImportsGenerator.implPrefix(moduleRoot)}.keep", "")
 
         for ((rawPath, content) in docs) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
@@ -244,7 +314,7 @@ class SourceStore(
             putText(norm, content)
         }
 
-        LeanImportsGenerator.regenerateImports(files, jobConfig.allowedAxioms, this)
+        LeanImportsGenerator.regenerateImports(moduleRoot, files, jobConfig.allowedAxioms, this)
         return files to runtimeSha
     }
 
@@ -302,7 +372,7 @@ class SourceStore(
             }
             val leanChanged = allChanged.any(::isLeanBuildPath)
             if (regenerateImports && leanChanged) {
-                LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
+                LeanImportsGenerator.regenerateImports(project.moduleRoot, merged, jobConfig.allowedAxioms, this@SourceStore)
             }
             projectManifests.upsertManifest(projectId, merged)
             val seq = projects.advanceRevision(projectId, leanChanged = leanChanged)
@@ -340,7 +410,7 @@ class SourceStore(
         }
         val leanChanged = overlayChanges.keys.any(::isLeanBuildPath) || hasOwnTarget
         if (leanChanged) {
-            LeanImportsGenerator.regenerateImports(merged, jobConfig.allowedAxioms, this@SourceStore)
+            LeanImportsGenerator.regenerateImports(project.moduleRoot, merged, jobConfig.allowedAxioms, this@SourceStore)
         }
 
         projectManifests.upsertManifest(projectId, merged)

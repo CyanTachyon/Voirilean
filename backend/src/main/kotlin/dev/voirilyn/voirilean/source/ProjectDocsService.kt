@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Cards
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.SqlDatabase
+import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -21,6 +22,7 @@ class ProjectDocsService(
     private val sourceStore: SourceStore,
     private val projects: Projects,
     private val cards: Cards,
+    private val projectDependencyService: ProjectDependencyService,
     private val snapshotService: PanelSnapshotService,
 ) {
     private fun ensureNoPathCollision(files: Map<String, FileEntry>, targetPath: String, ignorePrefix: String? = null) {
@@ -45,7 +47,10 @@ class ProjectDocsService(
         relDir: String = "",
         recursive: Boolean = false,
     ): List<WorkspaceFileEntry> {
-        val files = sourceStore.currentManifestOrNull(projectId) ?: return emptyList()
+        val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return emptyList()
+        for ((depPath, depEntry) in projectDependencyService.buildVirtualDepFiles(projectId)) {
+            files.putIfAbsent(depPath, depEntry)
+        }
         return WorkspaceManager.listFilesFromMap(
             files = files,
             rawDir = relDir,
@@ -62,6 +67,9 @@ class ProjectDocsService(
         val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return emptyList()
         for ((tp, size) in cards.listTargetSizesByProject(projectId)) {
             files[tp] = FileEntry(sha256 = "", size = size)
+        }
+        for ((depPath, depEntry) in projectDependencyService.buildVirtualDepFiles(projectId)) {
+            files.putIfAbsent(depPath, depEntry)
         }
         return WorkspaceManager.listFilesFromMap(
             files = files,
@@ -80,6 +88,10 @@ class ProjectDocsService(
         rawPath: String,
     ): ResolvedBlob? {
         val norm = FileUtils.normalizeRelativePath(rawPath)
+        if (norm.startsWith(".deps/")) {
+            val entry = projectDependencyService.resolveVirtualDepFile(projectId, norm) ?: return null
+            return ResolvedBlob(norm, entry.sha256, entry.size) { sourceStore.readObjectBytes(entry.sha256) }
+        }
         if (norm.startsWith("src/Targets/") && norm.endsWith(".lean")) {
             val code = norm.removePrefix("src/Targets/").removeSuffix(".lean")
             val card = cards.findByProjectAndCode(projectId, code)

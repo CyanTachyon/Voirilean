@@ -20,7 +20,7 @@ bash scripts/vl.sh docs --project <slug> docs
 - 二进制论文（`.pdf` / 图片）：用 `bash scripts/vl.sh download --project <slug> <path>` 下载到 `downloads/` 本地阅读。
 
 ### 当 `docs/`（或 `docs/shared/`）中**已有**相关论文时：
-1. **严格对齐定义**：`src/Specs/*.lean` 中的数学结构、归一化因子、符号约定、参数范围（开/闭区间、光滑性阶数、常数依赖、边界条件）必须忠实匹配论文原文，**不要擅自换一套等价性难证的替代定义**。
+1. **严格对齐定义**：`src/<ModuleRoot>/Specs/*.lean` 中的数学结构、归一化因子、符号约定、参数范围（开/闭区间、光滑性阶数、常数依赖、边界条件）必须忠实匹配论文原文，**不要擅自换一套等价性难证的替代定义**。若上游依赖项目已在 `.deps/<upstream-slug>/` 中提供了相同数学对象的标准定义，优先复用上游定义而非重复造轮子。
 2. **严格对齐证明路线与引理拆解**：
    - `split` 拆出的子卡与依赖 DAG 必须直接对应论文中的引理 / 命题 / 推论结构（例如 `Lemma 3.2`、`Proposition 4.1`），并在每张子卡的 `title`、`description` 与 `notes/<CODE>.tex` 中明确标注论文出处与定理/引理编号。
    - **严防“引理过强 / 缺失前提 / 路线错配”红线**：

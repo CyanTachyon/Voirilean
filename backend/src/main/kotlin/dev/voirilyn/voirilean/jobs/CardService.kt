@@ -443,10 +443,6 @@ class CardService(
             }
         }
 
-        val cleanOwned = runCatching {
-            CardGraphValidator.validateOwnedPaths(req.ownedPaths, req.code, req.kind)
-        }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
-
         val normalizedTargetCode = req.targetCode?.takeIf { it.isNotBlank() }
         if (normalizedTargetCode != null) {
             validateTargetCode(req.code, normalizedTargetCode)
@@ -455,14 +451,18 @@ class CardService(
         val result = SqlDatabase.tx {
             val project = projects.lockForUpdate(req.projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${req.projectId}"))
+            val cleanOwned = runCatching {
+                CardGraphValidator.validateOwnedPaths(req.ownedPaths, req.code, req.kind, project.moduleRoot)
+            }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
             if (cards.findByProjectAndCode(project.id, req.code) != null) {
                 finishCall(HttpStatus.Conflict.subStatus("项目 ${project.slug} 中卡片代号 '${req.code}' 已存在"))
             }
             val allCardsList = cards.listByProject(project.id)
             if (req.kind == CardKind.SPEC) {
+                val specsPfx = dev.voirilyn.voirilean.source.LeanImportsGenerator.specsPrefix(project.moduleRoot)
                 val mainlineFiles = sourceStore.currentManifest(project.id).keys
-                val specOwned = cleanOwned.filter { it.startsWith("src/Specs/") }
-                val existingSpecs = allCardsList.filter { !it.status.isVoided() }.flatMap { it.ownedPaths.filter { p -> p.startsWith("src/Specs/") } }
+                val specOwned = cleanOwned.filter { it.startsWith(specsPfx) }
+                val existingSpecs = allCardsList.filter { !it.status.isVoided() }.flatMap { it.ownedPaths.filter { p -> p.startsWith(specsPfx) } }
                 CardGraphValidator.findSpecPathConflict(specOwned, mainlineFiles, existingSpecs)?.let { err ->
                     finishCall(HttpStatus.Conflict.subStatus(err))
                 }
@@ -629,8 +629,9 @@ class CardService(
             )
         } else null
 
+        val specsPfx = dev.voirilyn.voirilean.source.LeanImportsGenerator.specsPrefix(project.moduleRoot)
         val specFiles = manifest.entries
-            .filter { (p, _) -> p.startsWith("src/Specs/") && p.endsWith(".lean") }
+            .filter { (p, _) -> p.startsWith(specsPfx) && p.endsWith(".lean") }
             .sortedBy { it.key }
             .map { (p, entry) ->
                 val bytes = sourceStore.readObjectBytes(entry.sha256)

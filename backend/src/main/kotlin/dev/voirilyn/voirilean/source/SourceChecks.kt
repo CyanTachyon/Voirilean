@@ -254,6 +254,59 @@ object SourceChecks {
         return scanTexts(leanTexts, forbiddenTokens, exemptPaths)
     }
 
+    private val moduleSpecsOrImplRegex = Regex("""^src/[^/]+/(?:Specs|Impl)/.*\.lean$""")
+    private val leanImportLineRegex = Regex("""^\s*(?:public\s+)?import\s+(.+)$""")
+
+    fun findForbiddenTargetImports(
+        normPath: String,
+        rawLines: List<String>,
+        strippedLines: List<String>,
+    ): List<SourceViolation> {
+        if (!moduleSpecsOrImplRegex.matches(normPath)) return emptyList()
+        val out = mutableListOf<SourceViolation>()
+        for (idx in strippedLines.indices) {
+            val match = leanImportLineRegex.matchEntire(strippedLines[idx]) ?: continue
+            val importedModules = match.groupValues[1].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            for (mod in importedModules) {
+                if (mod == "Targets" || mod.startsWith("Targets.")) {
+                    out.add(
+                        SourceViolation(
+                            path = normPath,
+                            line = idx + 1,
+                            token = "import Targets",
+                            excerpt = rawLines.getOrElse(idx) { "" }.trim().take(160),
+                        )
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Scans Lean source texts for any `import <moduleRoot>` or `import <moduleRoot>.*` statement
+     * (after stripping Lean comments and string literals).
+     */
+    fun findImportsOfModuleRoot(
+        leanTexts: Map<String, String>,
+        moduleRoot: String,
+    ): List<Pair<String, Int>> {
+        val prefix = "$moduleRoot."
+        val hits = mutableListOf<Pair<String, Int>>()
+        for ((relPath, raw) in leanTexts.toSortedMap()) {
+            val norm = FileUtils.normalizeRelativePath(relPath)
+            val strippedLines = stripLeanCommentsAndStrings(raw).split('\n')
+            for (idx in strippedLines.indices) {
+                val match = leanImportLineRegex.matchEntire(strippedLines[idx]) ?: continue
+                val importedModules = match.groupValues[1].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                if (importedModules.any { it == moduleRoot || it.startsWith(prefix) }) {
+                    hits.add(norm to (idx + 1))
+                }
+            }
+        }
+        return hits
+    }
+
     fun scanTexts(
         leanTexts: Map<String, String>,
         forbiddenTokens: List<String>,
@@ -268,14 +321,24 @@ object SourceChecks {
         var checkedFiles = 0
         for ((relPath, raw) in leanTexts.toSortedMap()) {
             val norm = FileUtils.normalizeRelativePath(relPath)
-            // Target files are NEVER exempt from sorry/axiom checks
-            val isTarget = norm.startsWith("src/Targets/")
-            if (!isTarget && norm in normalizedExempt) continue
-            checkedFiles++
-
             val stripped = stripLeanCommentsAndStrings(raw)
             val rawLines = raw.split('\n')
             val strippedLines = stripped.split('\n')
+
+            // Reverse-import ban (Specs/Impl importing Targets) is ALWAYS enforced, even on exemptPaths (stubs)!
+            val targetImportViolations = findForbiddenTargetImports(norm, rawLines, strippedLines)
+            if (targetImportViolations.isNotEmpty()) {
+                violations.addAll(targetImportViolations)
+            }
+
+            // Target files are NEVER exempt from sorry/axiom checks
+            val isTarget = norm.startsWith("src/Targets/")
+            if (!isTarget && norm in normalizedExempt) {
+                if (targetImportViolations.isNotEmpty()) checkedFiles++
+                continue
+            }
+            checkedFiles++
+
             for (idx in strippedLines.indices) {
                 val cleanLine = strippedLines[idx]
                 for ((token, regex) in tokenRegexes) {

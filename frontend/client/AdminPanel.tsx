@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, FileText, FolderKanban, Layers, Lock, Plus, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, FileText, FolderKanban, GitBranch, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { isProjectAdmin } from "./domain";
 import { SlidingTabs } from "./FormControls";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
-import type { ProjectCardItem, ProjectSummary, UserProfile } from "./schema";
+import type { ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
 import { CardsTab } from "./admin/CardsTab";
 import { CreateCardModal } from "./admin/CreateCardModal";
 import { CreateProjectModal } from "./admin/CreateProjectModal";
 import { OverviewTab } from "./admin/OverviewTab";
 import { ProjectAdminsTab } from "./admin/ProjectAdminsTab";
+import { ProjectDependenciesTab } from "./admin/ProjectDependenciesTab";
 import { ProjectListView } from "./admin/ProjectListView";
 import { ProjectSettingsTab } from "./admin/ProjectSettingsTab";
 import { UsersTab } from "./admin/UsersTab";
 
 type AdminSection = "projects" | "users";
-type ProjectConfigTab = "docs" | "cards" | "overview" | "admins" | "settings";
+type ProjectConfigTab = "docs" | "cards" | "dependencies" | "overview" | "admins" | "settings";
 
 export function AdminPanel({
   user,
@@ -49,6 +50,7 @@ export function AdminPanel({
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [rebuildingProjectId, setRebuildingProjectId] = useState<string | null>(null);
 
   const isGlobalAdmin = user?.permission === "ADMIN";
   const canCreateProject = isGlobalAdmin || Boolean(user?.canCreateProject);
@@ -138,6 +140,31 @@ export function AdminPanel({
     setProjectTab("docs");
   };
 
+  const handleRebuildProject = useCallback(async (project: ProjectSummary, clean = false) => {
+    setRebuildingProjectId(project.id);
+    setError("");
+    setMessage("");
+    try {
+      const res = await apiFetch<RebuildProjectResponse>(
+        `/api/admin/projects/${encodeURIComponent(project.id)}/rebuild`,
+        {
+          method: "POST",
+          body: JSON.stringify({ clean }),
+        },
+      );
+      const modeLabel = clean ? "强制全量重编" : "重编译校验与缓存预热";
+      const warnSuffix = res.warning ? `（提示：${res.warning}）` : "";
+      setMessage(
+        `已为 ${project.slug} 提交${modeLabel}作业 ${res.jobId.slice(0, 8)}（Lean Rev #${res.targetLeanRevisionSeq}）${warnSuffix}`,
+      );
+      onRefreshSnapshot();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRebuildingProjectId(null);
+    }
+  }, [onRefreshSnapshot]);
+
   const attentionCount = (projectCards || []).filter(
     n => n.status === "pending_approval" || n.status === "needs_human_review",
   ).length;
@@ -180,8 +207,10 @@ export function AdminPanel({
           projects={projects}
           user={user}
           canCreateProject={canCreateProject}
+          rebuildingProjectId={rebuildingProjectId}
           onCreateProject={canCreateProject ? () => setCreateProjectOpen(true) : undefined}
           onOpenProject={openProjectConfig}
+          onRebuildProject={p => { void handleRebuildProject(p, false); }}
         />
       )}
 
@@ -193,6 +222,7 @@ export function AdminPanel({
                 <ArrowLeft size={14} /> 返回项目列表
               </button>
               <code>{activeProject.slug}</code>
+              {activeProject.moduleRoot && <span className="vl-badge">{activeProject.moduleRoot}</span>}
               <span className="vl-badge">{activeProject.status}</span>
               <span className="muted" style={{ fontSize: 12 }}>
                 {activeProject.leanToolchain} · Rev #{activeProject.headRevisionSeq}
@@ -200,9 +230,25 @@ export function AdminPanel({
             </div>
             <div className="vl-drive-actions">
               {canManageActive ? (
-                <button type="button" className="vl-btn primary" onClick={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}>
-                  <Plus size={14} /> 创建任务卡
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="vl-btn"
+                    disabled={rebuildingProjectId === activeProject.id || Boolean(activeProject.buildCache?.activeRebuildJobId)}
+                    title="触发全量 Lean 编译校验、公理审计并预热中央共享产物缓存"
+                    onClick={() => { void handleRebuildProject(activeProject, false); }}
+                  >
+                    <RefreshCw size={14} />{" "}
+                    {activeProject.buildCache?.activeRebuildJobId
+                      ? `重编译中 (${(activeProject.buildCache.activeRebuildPhase || activeProject.buildCache.activeRebuildState || "QUEUED").toLowerCase()})`
+                      : rebuildingProjectId === activeProject.id
+                        ? "提交中…"
+                        : "重编译预热"}
+                  </button>
+                  <button type="button" className="vl-btn primary" onClick={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}>
+                    <Plus size={14} /> 创建任务卡
+                  </button>
+                </>
               ) : (
                 <span className="vl-readonly-badge">
                   <Lock size={12} /> 只读浏览（非本项目管理员）
@@ -232,6 +278,18 @@ export function AdminPanel({
                   </>
                 ),
               },
+              {
+                value: "dependencies",
+                title: "项目间依赖与申请审批",
+                label: (
+                  <>
+                    <GitBranch size={14} /> 依赖
+                    {(activeProject.pendingDependencyRequests ?? 0) > 0 && (
+                      <span className="vl-pill-alert">{activeProject.pendingDependencyRequests}</span>
+                    )}
+                  </>
+                ),
+              },
               { value: "overview", title: "项目总纲 (OVERVIEW.md)", label: <><FileText size={14} /> 总纲</> },
               { value: "admins", title: "项目管理员", label: <><UserCheck size={14} /> 管理员</> },
               { value: "settings", title: "基本信息与自治策略", label: <><Settings size={14} /> 设置</> },
@@ -242,6 +300,7 @@ export function AdminPanel({
             <ProjectDocsDrive
               projectId={activeProject.id}
               projectSlug={activeProject.slug}
+              moduleRoot={activeProject.moduleRoot}
               initialPath={jumpFilePath}
               readOnly={readOnlyActive}
               onChanged={() => {
@@ -263,6 +322,19 @@ export function AdminPanel({
                 setMessage(msg);
                 onRefreshSnapshot();
                 await loadProjectCards(activeProject.id);
+              }}
+              onError={setError}
+            />
+          )}
+
+          {projectTab === "dependencies" && (
+            <ProjectDependenciesTab
+              project={activeProject}
+              allProjects={projects}
+              readOnly={readOnlyActive}
+              onChanged={msg => {
+                setMessage(msg);
+                onRefreshSnapshot();
               }}
               onError={setError}
             />
@@ -299,10 +371,13 @@ export function AdminPanel({
             <ProjectSettingsTab
               project={activeProject}
               readOnly={readOnlyActive}
+              rebuilding={rebuildingProjectId === activeProject.id}
+              onRebuild={clean => handleRebuildProject(activeProject, clean)}
               onSaved={msg => {
                 setMessage(msg);
                 onRefreshSnapshot();
               }}
+              onRefreshSnapshot={onRefreshSnapshot}
               onError={setError}
             />
           )}
@@ -316,6 +391,7 @@ export function AdminPanel({
       {canCreateProject && (
         <CreateProjectModal
           open={createProjectOpen}
+          existingProjects={projects}
           onClose={() => setCreateProjectOpen(false)}
           onCreated={created => {
             setMessage(`已创建项目 ${created.slug}，并自动生成 GENESIS 初始卡片`);

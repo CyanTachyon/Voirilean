@@ -23,6 +23,8 @@ data class RevisionEvent(
 
 class PanelSnapshotService(
     private val projects: Projects,
+    private val projectDependencies: ProjectDependencies,
+    private val projectDependencyRequests: ProjectDependencyRequests,
     private val cards: Cards,
     private val cardSplits: CardSplits,
     private val workerRegistry: WorkerRegistry,
@@ -263,6 +265,7 @@ class PanelSnapshotService(
         readyWorkers: Int,
         preparingWorkers: Int,
         leanToolchain: String,
+        pendingDepRequestCount: Int = 0,
     ): GraphParts {
         val splitById = allSplits.associateBy { it.id }
         val cardById = graphRows.associateBy { it.id }
@@ -314,19 +317,46 @@ class PanelSnapshotService(
         if (hasNeedsHumanReview) {
             warnings.add("存在需要人工介入复核的卡片 (NEEDS_HUMAN_REVIEW)")
         }
+        if (pendingDepRequestCount > 0) {
+            warnings.add("有 $pendingDepRequestCount 条 Agent 项目依赖变更申请待管理员审批")
+        }
 
         return GraphParts(nodes = nodes, edges = edges, warnings = warnings)
     }
 
-    private fun toSnapshotProject(freshProject: ProjectRecord): SnapshotProject = SnapshotProject(
+    private fun toSnapshotProject(
+        freshProject: ProjectRecord,
+        depBriefs: List<ProjectDependencyBrief>,
+        pendingDepRequestCount: Int,
+    ): SnapshotProject = SnapshotProject(
         id = freshProject.id.value,
         slug = freshProject.slug,
+        moduleRoot = freshProject.moduleRoot,
         title = freshProject.title,
         goal = freshProject.goal,
         status = freshProject.status,
         leanToolchain = freshProject.leanToolchain,
         headRevisionSeq = freshProject.headRevisionSeq,
+        dependencyCount = depBriefs.size,
+        pendingDependencyRequests = pendingDepRequestCount,
+        dependencies = depBriefs,
     )
+
+    private suspend fun loadProjectDepsInTx(projectId: ProjectId): Pair<List<ProjectDependencyBrief>, Int> {
+        val depRows = projectDependencies.listByProject(projectId)
+        val depProjMap = projects.findByIds(depRows.map { it.dependsOnProjectId })
+        val depBriefs = depRows.map { r ->
+            ProjectDependencyBrief(
+                dependsOnProjectId = r.dependsOnProjectId,
+                dependsOnModuleRoot = depProjMap[r.dependsOnProjectId]?.moduleRoot
+                    ?: dev.voirilyn.voirilean.source.LeanImportsGenerator.defaultModuleRootFromSlug(r.dependsOnProjectId.value),
+                pinnedLeanRevisionSeq = r.pinnedLeanRevisionSeq,
+            )
+        }
+        val pendingDepRequestCount = projectDependencyRequests
+            .listByProject(projectId, DependencyRequestStatus.PENDING).size
+        return depBriefs to pendingDepRequestCount
+    }
 
     private suspend fun buildCardGraphSnapshot(
         project: ProjectRecord,
@@ -337,21 +367,31 @@ class PanelSnapshotService(
             val freshProject: ProjectRecord,
             val graphRows: List<CardGraphRow>,
             val allSplits: List<CardSplitRecord>,
+            val depBriefs: List<ProjectDependencyBrief>,
+            val pendingDepRequestCount: Int,
         )
         val readSet = SqlDatabase.txRepeatableReadOnly {
             val freshProject = projects.findById(project.id) ?: project
             val graphRows = cards.listGraphNodesByProject(project.id)
             val allSplits = cardSplits.listByProject(project.id)
-            GraphReadSet(freshProject, graphRows, allSplits)
+            val (depBriefs, pendingDepRequestCount) = loadProjectDepsInTx(project.id)
+            GraphReadSet(freshProject, graphRows, allSplits, depBriefs, pendingDepRequestCount)
         }
-        val (freshProject, graphRows, allSplits) = readSet
-        val parts = buildGraphParts(graphRows, allSplits, readyWorkers, preparingWorkers, freshProject.leanToolchain)
+        val (freshProject, graphRows, allSplits, depBriefs, pendingDepRequestCount) = readSet
+        val parts = buildGraphParts(
+            graphRows,
+            allSplits,
+            readyWorkers,
+            preparingWorkers,
+            freshProject.leanToolchain,
+            pendingDepRequestCount,
+        )
         val codeStats = codeStatsService.getProjectStats(freshProject)
 
         return Snapshot(
             stateVersion = freshProject.stateVersion,
             generatedAt = Clock.System.now().toString(),
-            project = toSnapshotProject(freshProject),
+            project = toSnapshotProject(freshProject, depBriefs, pendingDepRequestCount),
             nodes = parts.nodes,
             edges = parts.edges,
             modules = emptyList(),
@@ -371,6 +411,8 @@ class PanelSnapshotService(
             val allSplits: List<CardSplitRecord>,
             val ownedRows: List<CardOwnedPathsRow>,
             val headFiles: Map<String, FileEntry>,
+            val depBriefs: List<ProjectDependencyBrief>,
+            val pendingDepRequestCount: Int,
         )
         val readSet = SqlDatabase.txRepeatableReadOnly {
             val freshProject = projects.findById(project.id) ?: project
@@ -378,10 +420,18 @@ class PanelSnapshotService(
             val allSplits = cardSplits.listByProject(project.id)
             val ownedRows = cards.listOwnedPathsByProject(project.id)
             val headFiles = sourceStore.currentManifest(project.id)
-            FullReadSet(freshProject, graphRows, allSplits, ownedRows, headFiles)
+            val (depBriefs, pendingDepRequestCount) = loadProjectDepsInTx(project.id)
+            FullReadSet(freshProject, graphRows, allSplits, ownedRows, headFiles, depBriefs, pendingDepRequestCount)
         }
-        val (freshProject, graphRows, allSplits, ownedRows, headFiles) = readSet
-        val parts = buildGraphParts(graphRows, allSplits, readyWorkers, preparingWorkers, freshProject.leanToolchain)
+        val (freshProject, graphRows, allSplits, ownedRows, headFiles, depBriefs, pendingDepRequestCount) = readSet
+        val parts = buildGraphParts(
+            graphRows,
+            allSplits,
+            readyWorkers,
+            preparingWorkers,
+            freshProject.leanToolchain,
+            pendingDepRequestCount,
+        )
 
         val cardKindByCode = ownedRows.associate { it.code to it.kind }
         val exactOwners = hashMapOf<String, MutableList<String>>()
@@ -415,12 +465,17 @@ class PanelSnapshotService(
             modulesList.add(parsed.copy(taskIds = owners.toList(), notePaths = notePaths))
         }
 
-        val codeStats = codeStatsService.computeFromManifest(freshProject.id, freshProject.headRevisionSeq, headFiles)
+        val codeStats = codeStatsService.computeFromManifest(
+            freshProject.id,
+            freshProject.moduleRoot,
+            freshProject.headRevisionSeq,
+            headFiles,
+        )
 
         return Snapshot(
             stateVersion = freshProject.stateVersion,
             generatedAt = Clock.System.now().toString(),
-            project = toSnapshotProject(freshProject),
+            project = toSnapshotProject(freshProject, depBriefs, pendingDepRequestCount),
             nodes = parts.nodes,
             edges = parts.edges,
             modules = modulesList,

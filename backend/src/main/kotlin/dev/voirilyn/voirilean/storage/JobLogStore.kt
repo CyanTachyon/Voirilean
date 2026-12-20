@@ -21,6 +21,8 @@ class JobLogStore(
 
     fun logFile(jobId: JobId): File = File(jobsDir, "${jobId.value}.log")
 
+    fun currentSize(jobId: JobId): Long = logFile(jobId).takeIf { it.isFile }?.length() ?: 0L
+
     fun ensureLogFile(jobId: JobId): File {
         val file = logFile(jobId)
         file.parentFile?.mkdirs()

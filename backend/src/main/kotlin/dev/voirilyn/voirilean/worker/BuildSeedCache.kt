@@ -308,34 +308,47 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
     )
 
     /** Computes build-seed compatibility key directly from manifest blob hashes (no redundant disk hashing). */
-    fun compatibilityKey(manifest: Map<String, FileEntry>, runtimeEnvHash: String?): String {
+    @JvmOverloads
+    fun compatibilityKey(
+        manifest: Map<String, FileEntry>,
+        runtimeEnvHash: String?,
+        depsFingerprint: String = "",
+    ): String {
         val arch = System.getProperty("os.arch") ?: "unknown"
         val osName = System.getProperty("os.name") ?: "unknown"
         val tc = manifest["lean-toolchain"]?.sha256 ?: ""
         val lm = manifest["lake-manifest.json"]?.sha256 ?: ""
         val lf = manifest["lakefile.toml"]?.sha256 ?: ""
-        return FileUtils.sha256Hex("$osName:$arch:${runtimeEnvHash ?: ""}:$tc:$lm:$lf")
+        return FileUtils.sha256Hex("seed-v2:$osName:$arch:${runtimeEnvHash ?: ""}:$tc:$lm:$lf:$depsFingerprint")
     }
 
-    private fun pruneStaleBuildArtifacts(buildDir: File, inputs: Map<String, String>) {
+    private fun pruneStaleBuildArtifacts(buildDir: File, moduleRoot: String, inputs: Map<String, String>) {
         val libDir = File(buildDir, "lib")
         val roots = listOf(libDir, File(libDir, "lean"), File(buildDir, "ir")).filter { it.isDirectory }
         if (roots.isEmpty()) return
         val expectedBases = inputs.keys
-            .filter {
-                (it.startsWith("src/Impl/") || it.startsWith("src/Targets/") || it.startsWith("src/Specs/")) &&
-                    it.endsWith(".lean")
-            }
+            .filter { it.startsWith("src/") && it.endsWith(".lean") }
             .map { it.removePrefix("src/").removeSuffix(".lean") }
             .toSet()
+        val subDirsToPrune = buildList {
+            if (moduleRoot.isNotBlank()) add(moduleRoot)
+            add("Targets")
+        }
         for (root in roots) {
             val basePath = root.toPath()
-            for (subName in listOf("Impl", "Targets", "Specs")) {
+            for (subName in subDirsToPrune) {
                 val subDir = File(root, subName)
                 if (!subDir.isDirectory) continue
                 subDir.walkTopDown().filter { it.isFile }.forEach { f ->
                     val rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
                     if (stripArtifactExtensions(rel) !in expectedBases) f.delete()
+                }
+            }
+            if (moduleRoot.isNotBlank() && moduleRoot !in expectedBases) {
+                root.listFiles()?.forEach { f ->
+                    if (f.isFile && stripArtifactExtensions(f.name) == moduleRoot) {
+                        f.delete()
+                    }
                 }
             }
         }
@@ -372,11 +385,17 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             inputs.filter { (path, _) -> hasCompiledOlean(buildDir, path) }
     }
 
-    private fun materializeSeed(workDir: File, targetBuild: File, sourceBuild: File, inputs: Map<String, String>): Boolean {
+    private fun materializeSeed(
+        workDir: File,
+        targetBuild: File,
+        sourceBuild: File,
+        moduleRoot: String,
+        inputs: Map<String, String>,
+    ): Boolean {
         val staged = File(workDir, ".lake/build.seed-${UUID.randomUUID()}")
         return try {
             FileUtils.copyDirectory(sourceBuild, staged)
-            pruneStaleBuildArtifacts(staged, inputs)
+            pruneStaleBuildArtifacts(staged, moduleRoot, inputs)
             targetBuild.parentFile?.mkdirs()
             val ok = staged.renameTo(targetBuild)
             if (!ok) FileUtils.deleteRecursivelySafe(staged)
@@ -387,11 +406,13 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         }
     }
 
+    @JvmOverloads
     fun restoreSeed(
         workDir: File,
         verifiedOnly: Boolean,
         compatKey: String,
         inputs: Map<String, String>,
+        moduleRoot: String = "",
     ): SeedRestoreResult {
         val targetBuild = File(workDir, ".lake/build")
         if (targetBuild.exists()) return SeedRestoreResult(false)
@@ -412,7 +433,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
         return try {
             for (cand in candidates) {
-                if (materializeSeed(workDir, targetBuild, cand.buildDir, inputs)) {
+                if (materializeSeed(workDir, targetBuild, cand.buildDir, moduleRoot, inputs)) {
                     return SeedRestoreResult(
                         restored = true,
                         pool = cand.poolName,

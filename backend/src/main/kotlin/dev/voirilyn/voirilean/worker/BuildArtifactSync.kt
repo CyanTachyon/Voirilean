@@ -4,11 +4,16 @@ import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.dataClass.ProjectId
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.serialization.Serializable
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
-import java.nio.ByteBuffer
+import java.io.IOException
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 @Serializable
 data class ArtifactFileRef(
@@ -93,11 +98,16 @@ object BuildArtifactLayout {
      * across 64-bit little-endian workers (`linux-x64`, `macos-arm64`, `windows-x64`).
      */
     @JvmStatic
-    fun portableCompatibilityKey(manifest: Map<String, FileEntry>, runtimeEnvHash: String?): String {
+    @JvmOverloads
+    fun portableCompatibilityKey(
+        manifest: Map<String, FileEntry>,
+        runtimeEnvHash: String?,
+        depsFingerprint: String = "",
+    ): String {
         val tc = manifest["lean-toolchain"]?.sha256.orEmpty()
         val lm = manifest["lake-manifest.json"]?.sha256.orEmpty()
         val lf = manifest["lakefile.toml"]?.sha256.orEmpty()
-        return FileUtils.sha256Hex("portable-v1:${runtimeEnvHash.orEmpty()}:$tc:$lm:$lf")
+        return FileUtils.sha256Hex("portable-v2:${runtimeEnvHash.orEmpty()}:$tc:$lm:$lf:$depsFingerprint")
     }
 
     @JvmStatic
@@ -257,32 +267,66 @@ object BuildArtifactLayout {
 }
 
 /**
- * Compact binary framing for batched artifact blob uploads/downloads (`application/octet-stream`):
- * `magic ("VLAB", 4B) | count (int32 BE) | count * [sha256 (64 ASCII hex bytes) | length (int32 BE) | raw bytes]`
+ * Gzip-compressed binary framing for batched artifact blob uploads/downloads (`application/octet-stream`):
+ * `magic ("VLAG", 4B) | gzip(count (int32 BE) | count * [sha256 (64 ASCII hex bytes) | length (int32 BE) | raw bytes])`
  */
 object ArtifactBatchCodec {
-    private val MAGIC = byteArrayOf('V'.code.toByte(), 'L'.code.toByte(), 'A'.code.toByte(), 'B'.code.toByte())
+    private val MAGIC = byteArrayOf('V'.code.toByte(), 'L'.code.toByte(), 'A'.code.toByte(), 'G'.code.toByte())
     const val DEFAULT_MAX_BATCH_BLOBS: Int = 256
     const val DEFAULT_MAX_BATCH_BYTES: Long = 8L * 1024 * 1024
 
+    private class BoundedInputStream(
+        private val delegate: InputStream,
+        private val maxBytes: Long,
+    ) : InputStream() {
+        private var totalRead: Long = 0L
+
+        private fun account(n: Int): Int {
+            if (n > 0) {
+                totalRead += n.toLong()
+                if (totalRead > maxBytes) {
+                    throw IllegalArgumentException("Decompressed artifact batch exceeds limit ($maxBytes bytes)")
+                }
+            }
+            return n
+        }
+
+        override fun read(): Int {
+            val b = delegate.read()
+            if (b != -1) account(1)
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            val remaining = maxBytes - totalRead
+            val allowed = minOf(len.toLong(), remaining + 1L).toInt().coerceAtLeast(1)
+            return account(delegate.read(b, off, allowed))
+        }
+
+        override fun close() {
+            delegate.close()
+        }
+    }
+
     @JvmStatic
     fun encode(blobs: List<Pair<String, ByteArray>>): ByteArray {
-        val estimated = 8 + blobs.sumOf { 68 + it.second.size }
-        val baos = ByteArrayOutputStream(estimated.coerceAtLeast(8))
-        val out = DataOutputStream(baos)
-        out.write(MAGIC)
-        out.writeInt(blobs.size)
-        for ((rawSha, bytes) in blobs) {
-            val sha = rawSha.lowercase()
-            require(BuildArtifactLayout.isHexSha256(sha)) { "Invalid sha256 in artifact batch: $rawSha" }
-            require(bytes.size.toLong() <= BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES) {
-                "Artifact blob exceeds max single size: ${bytes.size}"
+        val baos = ByteArrayOutputStream(4096)
+        baos.write(MAGIC)
+        DataOutputStream(GZIPOutputStream(baos)).use { out ->
+            out.writeInt(blobs.size)
+            for ((rawSha, bytes) in blobs) {
+                val sha = rawSha.lowercase()
+                require(BuildArtifactLayout.isHexSha256(sha)) { "Invalid sha256 in artifact batch: $rawSha" }
+                require(bytes.size.toLong() <= BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES) {
+                    "Artifact blob exceeds max single size: ${bytes.size}"
+                }
+                out.write(sha.toByteArray(StandardCharsets.US_ASCII))
+                out.writeInt(bytes.size)
+                out.write(bytes)
             }
-            out.write(sha.toByteArray(StandardCharsets.US_ASCII))
-            out.writeInt(bytes.size)
-            out.write(bytes)
+            out.flush()
         }
-        out.flush()
         return baos.toByteArray()
     }
 
@@ -293,36 +337,44 @@ object ArtifactBatchCodec {
         maxBlobs: Int = 512,
         maxTotalPayloadBytes: Long = 64L * 1024 * 1024,
     ): List<Pair<String, ByteArray>> {
-        require(raw.size >= 8) { "Artifact batch too short (${raw.size} bytes)" }
-        val buf = ByteBuffer.wrap(raw)
+        require(raw.size >= 4) { "Artifact batch too short (${raw.size} bytes)" }
         for (i in 0 until 4) {
-            require(buf.get() == MAGIC[i]) { "Invalid artifact batch magic header" }
+            require(raw[i] == MAGIC[i]) { "Invalid artifact batch magic header" }
         }
-        val count = buf.int
-        require(count in 0..maxBlobs) { "Invalid artifact batch count: $count (max $maxBlobs)" }
-        val result = ArrayList<Pair<String, ByteArray>>(count)
-        var totalPayload = 0L
-        val shaBuf = ByteArray(64)
-        for (i in 0 until count) {
-            require(buf.remaining() >= 68) { "Truncated artifact batch entry header at index $i" }
-            buf.get(shaBuf)
-            val sha = String(shaBuf, StandardCharsets.US_ASCII).lowercase()
-            require(BuildArtifactLayout.isHexSha256(sha)) { "Invalid sha256 at entry $i: $sha" }
-            val len = buf.int
-            require(len >= 0 && len.toLong() <= BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES) {
-                "Invalid blob length $len at entry $i"
+        val maxDecompressedBytes = maxTotalPayloadBytes + 8L + maxBlobs.toLong() * 68L + 64L
+        try {
+            GZIPInputStream(ByteArrayInputStream(raw, 4, raw.size - 4)).use { gzipIn ->
+                val limitedIn = BoundedInputStream(gzipIn, maxDecompressedBytes)
+                val dis = DataInputStream(limitedIn)
+                val count = dis.readInt()
+                require(count in 0..maxBlobs) { "Invalid artifact batch count: $count (max $maxBlobs)" }
+                val result = ArrayList<Pair<String, ByteArray>>(count)
+                var totalPayload = 0L
+                val shaBuf = ByteArray(64)
+                for (i in 0 until count) {
+                    dis.readFully(shaBuf)
+                    val sha = String(shaBuf, StandardCharsets.US_ASCII).lowercase()
+                    require(BuildArtifactLayout.isHexSha256(sha)) { "Invalid sha256 at entry $i: $sha" }
+                    val len = dis.readInt()
+                    require(len >= 0 && len.toLong() <= BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES) {
+                        "Invalid blob length $len at entry $i"
+                    }
+                    totalPayload += len.toLong()
+                    require(totalPayload <= maxTotalPayloadBytes) {
+                        "Artifact batch payload exceeds limit ($maxTotalPayloadBytes bytes)"
+                    }
+                    val bytes = ByteArray(len)
+                    dis.readFully(bytes)
+                    result.add(sha to bytes)
+                }
+                require(limitedIn.read() == -1) { "Trailing unexpected bytes in artifact batch" }
+                return result
             }
-            totalPayload += len.toLong()
-            require(totalPayload <= maxTotalPayloadBytes) {
-                "Artifact batch payload exceeds limit ($maxTotalPayloadBytes bytes)"
-            }
-            require(buf.remaining() >= len) { "Truncated artifact batch payload at entry $i" }
-            val bytes = ByteArray(len)
-            buf.get(bytes)
-            result.add(sha to bytes)
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: IOException) {
+            throw IllegalArgumentException("Invalid or truncated gzip artifact batch: ${e.message}", e)
         }
-        require(!buf.hasRemaining()) { "Trailing ${buf.remaining()} unexpected bytes in artifact batch" }
-        return result
     }
 
     @JvmStatic

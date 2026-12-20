@@ -8,14 +8,18 @@ enum class JobKind {
     LEAN,
     CHECK,
     ACCEPTANCE,
+    REBUILD,
     SPLIT_TYPECHECK,
     TERMINAL_TYPECHECK;
 
     fun isFormalAcceptance(): Boolean = this == ACCEPTANCE
+    fun isRebuild(): Boolean = this == REBUILD
+    fun canPublishArtifacts(): Boolean = this == ACCEPTANCE || this == REBUILD
     fun isTypecheck(): Boolean = this == SPLIT_TYPECHECK || this == TERMINAL_TYPECHECK
-    fun requiresTrustedWorker(): Boolean = this == ACCEPTANCE || isTypecheck()
+    fun requiresTrustedWorker(): Boolean = this == ACCEPTANCE || this == REBUILD || isTypecheck()
     fun defaultPriority(): Int = when (this) {
         ACCEPTANCE -> 100
+        REBUILD -> 60
         SPLIT_TYPECHECK, TERMINAL_TYPECHECK -> 50
         CHECK, LEAN -> 10
     }
@@ -50,9 +54,9 @@ enum class JobPhase {
 data class JobSummary(
     val id: JobId,
     val projectId: ProjectId,
-    val sessionId: SessionId,
-    val cardId: CardId,
-    val userId: UserId,
+    val sessionId: SessionId?,
+    val cardId: CardId?,
+    val userId: UserId?,
     val kind: JobKind,
     val state: JobState,
     val phase: JobPhase,
@@ -79,9 +83,9 @@ data class JobSummary(
 data class JobRecord(
     val id: JobId,
     val projectId: ProjectId,
-    val sessionId: SessionId,
-    val cardId: CardId,
-    val userId: UserId,
+    val sessionId: SessionId?,
+    val cardId: CardId?,
+    val userId: UserId?,
     val kind: JobKind,
     val state: JobState,
     val workerNodeId: WorkerNodeId?,
@@ -175,12 +179,34 @@ data class JobLogSlice(
 data class CancelJobResponse(
     val jobId: JobId,
     val projectId: ProjectId,
-    val sessionId: SessionId,
+    val sessionId: SessionId? = null,
     val kind: JobKind,
     val state: JobState,
-    val sessionState: SessionState,
+    val sessionState: SessionState? = null,
     val workerNotified: Boolean,
     val reason: String,
+)
+
+@Serializable
+data class PendingRebuildPayload(
+    val clean: Boolean = false,
+)
+
+@Serializable
+data class RebuildProjectRequest(
+    val clean: Boolean = false,
+)
+
+@Serializable
+data class RebuildProjectResponse(
+    val jobId: JobId,
+    val projectId: ProjectId,
+    val moduleRoot: String,
+    val targetLeanRevisionSeq: Long,
+    val clean: Boolean = false,
+    val state: JobState,
+    val warning: String? = null,
+    val createdAt: Instant,
 )
 
 data class JobWindowStatsRow(
@@ -203,4 +229,42 @@ data class NodeJobThroughputRow(
     val passed: Int,
     val avgDurationSec: Double?,
     val p90DurationSec: Double?,
+)
+
+@Serializable
+data class JobStepRecord(
+    val key: String,
+    val label: String,
+    val status: String, // "pending" | "running" | "passed" | "failed" | "skipped" | "cancelled"
+    val detail: String? = null,
+    val progressCurrent: Long? = null,
+    val progressTotal: Long? = null,
+    val progressUnit: String? = null, // "blobs" | "modules" | "batches" | "files"
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class JobAttemptRecord(
+    val attempt: Int,
+    val rebaseAttempt: Int = 0,
+    val state: String, // "queued" | "dispatching" | "running" | "passed" | "integrated" | "failed" | "resource_failed" | "cancelled" | "requeued"
+    val phase: String,
+    val workerNodeId: String? = null,
+    val workerNodeName: String? = null,
+    val slotIndex: Int? = null,
+    val buildSeedUsed: Boolean = false,
+    val exitCode: Int? = null,
+    val failureReason: String? = null,
+    val logStartOffset: Long = 0L,
+    val logEndOffset: Long? = null,
+    val createdAt: Long,
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
+    val durationMs: Long? = null,
+    val prepareMs: Long? = null,
+    val buildMs: Long? = null,
+    val auditMs: Long? = null,
+    val steps: List<JobStepRecord> = emptyList(),
 )

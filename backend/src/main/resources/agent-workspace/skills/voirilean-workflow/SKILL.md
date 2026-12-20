@@ -13,6 +13,7 @@ description: Voirilean 远程工作区通用操作规程：单卡决策树、PDF
 - **大型/多引理卡**：读 [`../card-splitting-dag/SKILL.md`](../card-splitting-dag/SKILL.md)，主动 `split` 拆成单汇点 DAG。
 - **聚焦单卡**：读 [`../lean-proof-and-notes/SKILL.md`](../lean-proof-and-notes/SKILL.md)，写证明 + `notes/<CODE>.tex` + `finish`。
 - **目标命题有误**：`giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字反例或缺失前提"`。
+- **需要上游项目依赖**：随时可用 `vl.sh deps --project <slug>` 查看当前项目依赖与待审申请，用 `vl.sh search --project <slug> <query>` 检索本项目及上游声明，如需新增/升级/移除上游项目依赖则用 `vl.sh request-dep --project <slug> --action ADD|UPGRADE|REMOVE --upstream <upstream-slug> --reason ">=10字理由"` 提交申请由项目管理员审批。
 - **独立创建 `MAINTENANCE` 维护卡（受控操作）**：`vl.sh create-card` 支持创建 `PROOF` 与 `MAINTENANCE` 卡（均严格校验全局或目标项目管理员权限），但 **Agent 如需创建 `MAINTENANCE` 维护卡，必须先行向用户说明原因与待改文件并取得明确同意**，严禁私自建卡修改锁定目标。
 
 达成上述任一终态即立刻向用户汇报并停止（严禁再领子卡或第二张卡）。

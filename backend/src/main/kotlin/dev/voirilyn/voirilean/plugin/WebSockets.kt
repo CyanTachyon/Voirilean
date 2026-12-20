@@ -9,6 +9,6 @@ import kotlin.time.Duration.Companion.seconds
 fun Application.installWebSockets() = install(WebSockets) {
     pingPeriod = 15.seconds
     timeout = 60.seconds
-    maxFrameSize = 8L * 1024 * 1024
+    maxFrameSize = 32L * 1024 * 1024
     masking = false
 }

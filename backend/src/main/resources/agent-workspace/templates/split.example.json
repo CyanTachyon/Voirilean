@@ -5,26 +5,26 @@
       "title": "Auxiliary Lemma L01",
       "kind": "PROOF",
       "priority": 100,
-      "description": "Implement Impl.Algebra.LemmaOne to satisfy Targets.L01.verify_l01.",
+      "description": "Implement MyProject.Impl.Algebra.LemmaOne to satisfy Targets.L01.verify_l01 (replace MyProject with your project's moduleRoot).",
       "dependsOn": [],
       "ownedPaths": [
-        "src/Impl/Algebra/LemmaOne.lean"
+        "src/MyProject/Impl/Algebra/LemmaOne.lean"
       ],
-      "targetCode": "import Specs.MainStatement\nimport Impl.Algebra.LemmaOne\n\ntheorem verify_l01 : Impl.Algebra.LemmaOne.Statement :=\n  Impl.Algebra.LemmaOne.lemma_one\n"
+      "targetCode": "import MyProject.Specs.MainStatement\nimport MyProject.Impl.Algebra.LemmaOne\n\ntheorem verify_l01 : MyProject.Impl.Algebra.LemmaOne.Statement :=\n  MyProject.Impl.Algebra.LemmaOne.lemma_one\n"
     },
     {
       "code": "L02",
       "title": "Combining Step L02",
       "kind": "PROOF",
       "priority": 90,
-      "description": "Implement Impl.Algebra.StepTwo using LemmaOne.",
+      "description": "Implement MyProject.Impl.Algebra.StepTwo using MyProject.Impl.Algebra.LemmaOne (NEVER import Targets.* from Specs or Impl).",
       "dependsOn": [
         "L01"
       ],
       "ownedPaths": [
-        "src/Impl/Algebra/StepTwo.lean"
+        "src/MyProject/Impl/Algebra/StepTwo.lean"
       ],
-      "targetCode": "import Targets.L01\nimport Impl.Algebra.StepTwo\n\ntheorem verify_l02 : Impl.Algebra.StepTwo.Goal :=\n  Impl.Algebra.StepTwo.step_two\n"
+      "targetCode": "import MyProject.Impl.Algebra.LemmaOne\nimport MyProject.Impl.Algebra.StepTwo\n\ntheorem verify_l02 : MyProject.Impl.Algebra.StepTwo.Goal :=\n  MyProject.Impl.Algebra.StepTwo.step_two\n"
     }
   ],
   "rewireParentDependsOn": [
@@ -32,7 +32,7 @@
   ],
   "specFiles": {},
   "stubFiles": {
-    "src/Impl/Algebra/LemmaOne.lean": "import Specs.MainStatement\n\nnamespace Impl.Algebra.LemmaOne\ndef Statement : Prop := True\ntheorem lemma_one : Statement := by sorry\nend Impl.Algebra.LemmaOne\n",
-    "src/Impl/Algebra/StepTwo.lean": "import Targets.L01\n\nnamespace Impl.Algebra.StepTwo\ndef Goal : Prop := True\ntheorem step_two : Goal := by sorry\nend Impl.Algebra.StepTwo\n"
+    "src/MyProject/Impl/Algebra/LemmaOne.lean": "import MyProject.Specs.MainStatement\n\nnamespace MyProject.Impl.Algebra.LemmaOne\ndef Statement : Prop := True\ntheorem lemma_one : Statement := by sorry\nend MyProject.Impl.Algebra.LemmaOne\n",
+    "src/MyProject/Impl/Algebra/StepTwo.lean": "import MyProject.Impl.Algebra.LemmaOne\n\nnamespace MyProject.Impl.Algebra.StepTwo\ndef Goal : Prop := True\ntheorem step_two : Goal := by sorry\nend MyProject.Impl.Algebra.StepTwo\n"
   }
 }

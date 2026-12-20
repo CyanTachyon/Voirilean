@@ -328,6 +328,7 @@ export default function App() {
   );
 
   const openJobLog = useCallback((jobId: string) => {
+    setDossierCard(null);
     setMissionJobId(jobId);
     setDomain("mission");
     history.pushState(null, "", domainURL("mission", { job: jobId }));
@@ -406,8 +407,10 @@ export default function App() {
     () =>
       (snapshot?.nodes || []).some(
         n => n.status === "pending_approval" || n.status === "needs_human_review",
-      ),
-    [snapshot?.nodes],
+      ) ||
+      (snapshot?.project.pendingDependencyRequests ?? 0) > 0 ||
+      projects.some(p => (p.pendingDependencyRequests ?? 0) > 0),
+    [snapshot?.nodes, snapshot?.project.pendingDependencyRequests, projects],
   );
 
   const subviewCrumbLabel = useMemo(() => {
@@ -666,6 +669,7 @@ export default function App() {
               <ProjectDocsDrive
                 projectId={activeProject.id}
                 projectSlug={activeProject.slug}
+                moduleRoot={activeProject.moduleRoot}
                 readOnly={!isProjectAdmin(user, activeProject.id)}
                 onChanged={() => void refreshSnapshot(true)}
               />

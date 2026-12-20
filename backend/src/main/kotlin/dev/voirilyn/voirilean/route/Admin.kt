@@ -8,6 +8,8 @@ import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
+import dev.voirilyn.voirilean.jobs.JobService
+import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.route.utils.finishCall
@@ -28,8 +30,10 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val projectAdmins = getKoin().get<ProjectAdmins>()
     val users = getKoin().get<Users>()
     val projectService = getKoin().get<ProjectService>()
+    val projectDependencyService = getKoin().get<ProjectDependencyService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
     val cardService = getKoin().get<CardService>()
+    val jobService = getKoin().get<JobService>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
 
@@ -129,6 +133,36 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 val pid = requireManagedProjectId()
                 val targetUserId = call.parameters["userId"]?.toUserIdOrNull() ?: finishCall(HttpStatus.BadRequest)
                 finishCall(HttpStatus.OK, projectService.removeProjectAdmin(pid, targetUserId))
+            }
+
+            post("/dependencies") {
+                val pid = requireManagedProjectId()
+                val req = call.receive<AdminUpsertDependencyRequest>()
+                finishCall(HttpStatus.OK, projectDependencyService.adminUpsertDependency(call.loginUser, pid, req))
+            }
+
+            delete("/dependencies/{depProjectId}") {
+                val pid = requireManagedProjectId()
+                val depPid = call.parameters["depProjectId"]?.toProjectIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效 depProjectId"))
+                val force = call.request.queryParameters["force"]?.toBooleanStrictOrNull() ?: false
+                finishCall(HttpStatus.OK, projectDependencyService.adminRemoveDependency(call.loginUser, pid, depPid, force))
+            }
+
+            post("/dependency-requests/{reqId}/review") {
+                val pid = requireManagedProjectId()
+                val reqId = call.parameters["reqId"]?.toDependencyRequestIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效依赖申请 UUID"))
+                val req = call.receive<ReviewDependencyRequestBody>()
+                finishCall(HttpStatus.OK, projectDependencyService.reviewDependencyRequest(call.loginUser, pid, reqId, req))
+            }
+
+            post("/rebuild") {
+                val pid = requireManagedProjectId()
+                val req = runCatching { call.receive<RebuildProjectRequest>() }.getOrElse { RebuildProjectRequest() }
+                val res = jobService.submitProjectRebuild(call.loginUser, pid, clean = req.clean)
+                jobDispatcher.wake()
+                finishCall(HttpStatus.Created, res)
             }
         }
 

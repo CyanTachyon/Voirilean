@@ -4,28 +4,22 @@ import {
   BarChart3,
   ChevronDown,
   ChevronRight,
-  Copy,
-  Download,
   ExternalLink,
-  Filter,
-  Maximize2,
-  Minimize2,
-  Pin,
-  PinOff,
   Search,
   Terminal,
   X,
-  XCircle,
 } from "lucide-react";
-import { apiFetch, fetchPanelJobLog, fetchPanelSessionDetail } from "../api";
-import { copyTextToClipboard, triggerBlobDownload } from "../browser";
+import { apiFetch } from "../api";
 import { promptDialog } from "../DialogHost";
 import { TimingGanttBar } from "../dossier/CardDossierDrawer";
 import {
+  badgeToneClass,
   CARD_KIND_LABELS,
   isProjectAdmin,
   JOB_PHASE_LABELS,
+  JOB_PHASE_PROGRESS,
   JOB_STATE_LABELS,
+  jobStateTone,
   SESSION_STATE_LABELS,
 } from "../domain";
 import { clockTime, duration, durationMs, liveDuration } from "../format";
@@ -41,6 +35,7 @@ import type {
   UserProfile,
 } from "../schema";
 import { useSseEvents, useSseResource } from "../useSseEvents";
+import { JobDetailDrawer, type JobDrawerView } from "./JobDetailDrawer";
 
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed"] as const;
 const READY_EVENTS = ["project_changed"] as const;
@@ -60,7 +55,7 @@ interface MissionControlViewProps {
 }
 
 type MissionTab = "live" | "analytics";
-type ListFilter = "live_focus" | "ready" | "claims" | "running" | "history";
+type ListFilter = "live_focus" | "running" | "claims" | "ready" | "history";
 type HistorySubFilter = "all" | "formal" | "ordinary";
 
 interface ReadyCardEntry {
@@ -105,14 +100,31 @@ function dominantSlowStage(sj: SlowJobEntry): { label: string; pct: number } | n
   return { label: parts[0].label, pct: Math.min(100, Math.round((parts[0].val / denom) * 100)) };
 }
 
-function classifyLogLine(line: string): "err" | "warn" | "ok" | "normal" {
-  const low = line.toLowerCase();
-  if (low.includes("error:") || low.includes("uncaught") || low.includes("failed") || low.includes("violation")) {
-    return "err";
+function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number | null; countText?: string } {
+  const ph = (j.phase || "").toLowerCase();
+  const hasCounts =
+    j.activeStepProgressTotal != null &&
+    j.activeStepProgressTotal > 0 &&
+    j.activeStepProgressCurrent != null;
+  if (j.activeStepLabel) {
+    if (hasCounts) {
+      const pct = Math.max(
+        0,
+        Math.min(100, Math.round((j.activeStepProgressCurrent! / j.activeStepProgressTotal!) * 1000) / 10),
+      );
+      return {
+        label: j.activeStepLabel,
+        pct,
+        countText: `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()} (${pct.toFixed(pct === 100 || pct === 0 ? 0 : 1)}%)`,
+      };
+    }
+    return { label: j.activeStepLabel, pct: null };
   }
-  if (low.includes("warning:") || low.includes("[warn]")) return "warn";
-  if (low.includes("✔") || low.includes("build completed") || low.includes("audit passed")) return "ok";
-  return "normal";
+  const fallback = JOB_PHASE_PROGRESS[ph];
+  if (fallback) {
+    return { label: fallback[1], pct: fallback[0] };
+  }
+  return { label: JOB_STATE_LABELS[j.state.toLowerCase()] || j.state, pct: null };
 }
 
 export function MissionControlView({
@@ -127,23 +139,11 @@ export function MissionControlView({
   const [listFilter, setListFilter] = useState<ListFilter>("live_focus");
   const [historySub, setHistorySub] = useState<HistorySubFilter>("all");
   const [projectFilter, setProjectFilter] = useState("");
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(initialJobId || null);
-  const [selectedClaimSessionId, setSelectedClaimSessionId] = useState<string | null>(null);
-  const [claimLookupLoading, setClaimLookupLoading] = useState(false);
-  const [terminalFull, setTerminalFull] = useState(false);
-  const userPickedRef = useRef(Boolean(initialJobId));
+  const [searchQuery, setSearchQuery] = useState("");
 
-  // Full-width streaming log state
-  const [logText, setLogText] = useState("");
-  const [logEof, setLogEof] = useState(false);
-  const [logState, setLogState] = useState("");
-  const [logPhase, setLogPhase] = useState("");
-  const [logLoading, setLogLoading] = useState(false);
-  const [logError, setLogError] = useState("");
-  const [logSearch, setLogSearch] = useState("");
-  const [onlyErrors, setOnlyErrors] = useState(false);
-  const [autoFollow, setAutoFollow] = useState(true);
-  const [copiedLog, setCopiedLog] = useState(false);
+  // Right-side JobDetailDrawer state
+  const [inspectedJobId, setInspectedJobId] = useState<string | null>(initialJobId || null);
+  const [inspectedJobView, setInspectedJobView] = useState<JobDrawerView>(initialJobId ? "log" : "overview");
 
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
@@ -153,13 +153,6 @@ export function MissionControlView({
   const [analyticsHours, setAnalyticsHours] = useState<"1" | "24" | "168">("24");
   const [slowLane, setSlowLane] = useState<"formal" | "ordinary">("formal");
   const [expandedSlowJobId, setExpandedSlowJobId] = useState<string | null>(null);
-  const [selectedSlowJobFallback, setSelectedSlowJobFallback] = useState<{
-    entry: SlowJobEntry;
-    lane: "formal" | "ordinary";
-  } | null>(null);
-
-  const logPreRef = useRef<HTMLPreElement | null>(null);
-  const nextOffsetRef = useRef(0);
 
   const { data: ops, error: opsError, setError: setOpsError, refresh: refreshOps } =
     useSseResource<OperationsSnapshot>({
@@ -247,15 +240,32 @@ export function MissionControlView({
     }
   }, [readyProjectsKey, tab, activeProjectsForReady.length, refreshReadyCards]);
 
+  // Open JobDetailDrawer directly on log view when navigated via openJobLog(jobId) / ?job=...
   useEffect(() => {
     if (initialJobId) {
-      userPickedRef.current = true;
       setTab("live");
-      setSelectedClaimSessionId(null);
-      setSelectedJobId(initialJobId);
+      setInspectedJobView("log");
+      setInspectedJobId(initialJobId);
       onConsumeInitialJob?.();
     }
   }, [initialJobId, onConsumeInitialJob]);
+
+  const openJobDrawer = useCallback((jobId: string, view: JobDrawerView = "overview") => {
+    setInspectedJobView(view);
+    setInspectedJobId(jobId);
+  }, []);
+
+  const handleOpenCardFromMission = useCallback(
+    (
+      cardCode: string,
+      projectId?: string,
+      opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string },
+    ) => {
+      setInspectedJobId(null);
+      onOpenCardDossier(cardCode, projectId, opts);
+    },
+    [onOpenCardDossier],
+  );
 
   const activeJobsAll = useMemo<OpsJobRow[]>(() => {
     if (!ops) return [];
@@ -293,36 +303,16 @@ export function MissionControlView({
     [activeJobsAll, recentJobsAll],
   );
 
-  // Smart auto-selection: always prefer active in-flight jobs first; promote newly started active jobs unless user manually pinned a job/claim
-  useEffect(() => {
-    if (selectedClaimSessionId) return;
-    if (!selectedJobId) {
-      const first = activeJobsAll[0] || recentJobsAll[0];
-      if (first) setSelectedJobId(first.id);
-      return;
-    }
-    if (!userPickedRef.current && activeJobsAll.length > 0) {
-      const cur = allJobs.find(j => j.id === selectedJobId);
-      if (!cur || !isActiveJob(cur.state)) {
-        setSelectedJobId(activeJobsAll[0].id);
-      }
-    }
-  }, [selectedJobId, selectedClaimSessionId, activeJobsAll, recentJobsAll, allJobs]);
-
-  const selectedJob = useMemo(
-    () => allJobs.find(j => j.id === selectedJobId) || null,
-    [allJobs, selectedJobId],
+  const inspectedFallbackJob = useMemo(
+    () => (inspectedJobId ? allJobs.find(j => j.id === inspectedJobId) || null : null),
+    [allJobs, inspectedJobId],
   );
 
-  const selectedClaim = useMemo(
-    () => (ops?.claims || []).find(c => c.sessionId === selectedClaimSessionId) || null,
-    [ops?.claims, selectedClaimSessionId],
-  );
-
-  // Latest known job per session (for enriching claimed task cards and 1-click claim inspection)
+  // Latest known job per session (for enriching claimed task cards and 1-click job inspection)
   const latestJobBySession = useMemo(() => {
     const map = new Map<string, OpsJobRow>();
     for (const j of allJobs) {
+      if (!j.sessionId) continue;
       const prev = map.get(j.sessionId);
       if (!prev || (isActiveJob(j.state) && !isActiveJob(prev.state)) || j.createdAt > prev.createdAt) {
         map.set(j.sessionId, j);
@@ -330,90 +320,6 @@ export function MissionControlView({
     }
     return map;
   }, [allJobs]);
-
-  const handleSelectClaim = useCallback(
-    async (claim: ActiveClaimRow) => {
-      userPickedRef.current = true;
-      setSelectedClaimSessionId(claim.sessionId);
-      const known = latestJobBySession.get(claim.sessionId);
-      if (known) {
-        setSelectedJobId(known.id);
-        return;
-      }
-      setClaimLookupLoading(true);
-      try {
-        const detail = await fetchPanelSessionDetail(claim.sessionId);
-        const latest = detail.jobs[detail.jobs.length - 1];
-        if (latest) {
-          setSelectedJobId(latest.id);
-        } else {
-          setSelectedJobId(null);
-        }
-      } catch {
-        setSelectedJobId(null);
-      } finally {
-        setClaimLookupLoading(false);
-      }
-    },
-    [latestJobBySession],
-  );
-
-  // Incremental un-truncated streaming log tailing via GET /api/jobs/{id}/log?offset=&limit=65536
-  useEffect(() => {
-    if (tab !== "live" || !selectedJobId) return;
-    let cancelled = false;
-    let timer: number | undefined;
-    nextOffsetRef.current = 0;
-    setLogText("");
-    setLogEof(false);
-    setLogError("");
-    setLogLoading(true);
-    setLogState("");
-    setLogPhase("");
-
-    const pump = async (initial: boolean) => {
-      try {
-        let safety = 0;
-        while (!cancelled && safety < 24) {
-          safety++;
-          const slice = await fetchPanelJobLog(selectedJobId, nextOffsetRef.current, 65536);
-          if (cancelled) return;
-          setLogState(slice.state.toLowerCase());
-          setLogPhase((slice.phase || "").toLowerCase());
-          if (slice.content) {
-            setLogText(prev => (nextOffsetRef.current === 0 ? slice.content : prev + slice.content));
-          }
-          const advanced = slice.nextOffset > nextOffsetRef.current;
-          nextOffsetRef.current = slice.nextOffset;
-          setLogEof(slice.eof);
-          if (initial) setLogLoading(false);
-          if (slice.eof || !advanced) break;
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setLogLoading(false);
-          setLogError(err instanceof Error ? err.message : String(err));
-        }
-        return;
-      }
-      if (!cancelled) {
-        setLogLoading(false);
-        timer = window.setTimeout(() => void pump(false), 1600);
-      }
-    };
-
-    void pump(true);
-    return () => {
-      cancelled = true;
-      if (timer != null) window.clearTimeout(timer);
-    };
-  }, [tab, selectedJobId]);
-
-  useEffect(() => {
-    if (autoFollow && logPreRef.current) {
-      logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
-    }
-  }, [logText, autoFollow]);
 
   const canCancelJob = useCallback(
     (row: OpsJobRow) =>
@@ -475,42 +381,67 @@ export function MissionControlView({
     }
   };
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const matchesJobSearch = useCallback(
+    (j: OpsJobRow) => {
+      if (!normalizedQuery) return true;
+      return (
+        j.id.toLowerCase().includes(normalizedQuery) ||
+        j.projectId.toLowerCase().includes(normalizedQuery) ||
+        j.cardCode.toLowerCase().includes(normalizedQuery) ||
+        j.cardTitle.toLowerCase().includes(normalizedQuery) ||
+        j.kind.toLowerCase().includes(normalizedQuery) ||
+        (j.targetPath || "").toLowerCase().includes(normalizedQuery) ||
+        (j.workerNodeName || "").toLowerCase().includes(normalizedQuery) ||
+        (j.ownerUsername || "").toLowerCase().includes(normalizedQuery) ||
+        (j.ownerDisplayName || "").toLowerCase().includes(normalizedQuery)
+      );
+    },
+    [normalizedQuery],
+  );
+
   const filteredActiveJobs = useMemo(
-    () => activeJobsAll.filter(j => !projectFilter || j.projectId === projectFilter),
-    [activeJobsAll, projectFilter],
+    () => activeJobsAll.filter(j => (!projectFilter || j.projectId === projectFilter) && matchesJobSearch(j)),
+    [activeJobsAll, projectFilter, matchesJobSearch],
   );
 
   const filteredRecentJobs = useMemo(() => {
     return recentJobsAll.filter(j => {
       if (projectFilter && j.projectId !== projectFilter) return false;
-      if (historySub === "formal") return j.kind === "ACCEPTANCE";
-      if (historySub === "ordinary") return j.kind !== "ACCEPTANCE";
-      return true;
+      if (historySub === "formal" && j.kind !== "ACCEPTANCE") return false;
+      if (historySub === "ordinary" && j.kind === "ACCEPTANCE") return false;
+      return matchesJobSearch(j);
     });
-  }, [recentJobsAll, projectFilter, historySub]);
+  }, [recentJobsAll, projectFilter, historySub, matchesJobSearch]);
 
   const filteredClaims = useMemo(() => {
-    return (ops?.claims || []).filter(c => !projectFilter || c.projectId === projectFilter);
-  }, [ops?.claims, projectFilter]);
+    return (ops?.claims || []).filter(c => {
+      if (projectFilter && c.projectId !== projectFilter) return false;
+      if (!normalizedQuery) return true;
+      return (
+        c.projectId.toLowerCase().includes(normalizedQuery) ||
+        c.cardCode.toLowerCase().includes(normalizedQuery) ||
+        c.cardTitle.toLowerCase().includes(normalizedQuery) ||
+        c.ownerUsername.toLowerCase().includes(normalizedQuery) ||
+        c.ownerDisplayName.toLowerCase().includes(normalizedQuery) ||
+        c.sessionId.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [ops?.claims, projectFilter, normalizedQuery]);
 
   const filteredReadyCards = useMemo(() => {
-    return readyCards.filter(item => !projectFilter || item.projectId === projectFilter);
-  }, [readyCards, projectFilter]);
-
-  const renderedLogLines = useMemo(() => {
-    if (!logText) return [];
-    const q = logSearch.trim().toLowerCase();
-    const lines = logText.split("\n");
-    const out: { idx: number; text: string; kind: "err" | "warn" | "ok" | "normal" }[] = [];
-    for (let i = 0; i < lines.length; i++) {
-      const text = lines[i];
-      const kind = classifyLogLine(text);
-      if (onlyErrors && kind !== "err" && kind !== "warn") continue;
-      if (q && !text.toLowerCase().includes(q)) continue;
-      out.push({ idx: i, text, kind });
-    }
-    return out;
-  }, [logText, logSearch, onlyErrors]);
+    return readyCards.filter(item => {
+      if (projectFilter && item.projectId !== projectFilter) return false;
+      if (!normalizedQuery) return true;
+      return (
+        item.projectSlug.toLowerCase().includes(normalizedQuery) ||
+        item.card.code.toLowerCase().includes(normalizedQuery) ||
+        item.card.title.toLowerCase().includes(normalizedQuery) ||
+        (item.card.targetPath || "").toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [readyCards, projectFilter, normalizedQuery]);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const serverOffsetMsRef = useRef(0);
@@ -548,22 +479,275 @@ export function MissionControlView({
     }
   }, [win, slowLane]);
 
-  const activeSlowFallback =
-    !selectedJob && selectedSlowJobFallback && selectedSlowJobFallback.entry.id === selectedJobId
-      ? selectedSlowJobFallback
-      : null;
-  const activeTerminalState = (
-    selectedJob?.state ||
-    activeSlowFallback?.entry.state ||
-    logState ||
-    "queued"
-  ).toLowerCase();
-  const activeTerminalPhase = (selectedJob?.phase || logPhase || "").toLowerCase();
   const slowJobsList = win
     ? slowLane === "formal"
       ? win.formalSlowJobs
       : win.ordinarySlowJobs
     : [];
+
+  const renderJobCard = (j: OpsJobRow) => {
+    const st = j.state.toLowerCase();
+    const ph = (j.phase || "").toLowerCase();
+    const active = isActiveJob(st);
+    const activeElapsedSec = Math.max(0, liveNowSec - j.createdAt);
+    const activeWaitSec = j.startedAt != null ? Math.max(0, j.startedAt - j.createdAt) : activeElapsedSec;
+    const activeRunSec = j.startedAt != null ? Math.max(0, liveNowSec - j.startedAt) : null;
+    const totalDurMs = active ? null : finishedJobDurationMs(j);
+    const stageBreakdown = active ? undefined : formatJobStageBreakdown(j);
+    const stateText =
+      st === "running"
+        ? JOB_PHASE_LABELS[ph] || j.phase
+        : JOB_STATE_LABELS[st] || j.state;
+    const progress = active ? computeActiveCardProgress(j) : null;
+    const selected = inspectedJobId === j.id;
+
+    return (
+      <article
+        key={j.id}
+        role="button"
+        tabIndex={0}
+        className={`mission-card mission-card-job ${active ? "is-active" : ""} ${selected ? "selected" : ""}`}
+        onClick={() => openJobDrawer(j.id, "overview")}
+        onKeyDown={e => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openJobDrawer(j.id, "overview");
+          }
+        }}
+      >
+        <div className="mission-card-head">
+          <div className="mission-card-id-group">
+            <span className={`vl-dot dot-${st}`} />
+            <code className="mission-card-code">{j.projectId}:{j.cardCode}</code>
+            <span className="vl-badge">{j.kind}</span>
+            {j.attempt > 1 && (
+              <span className="vl-badge tone-warn mono" title={`已执行第 ${j.attempt} 次尝试`}>
+                ×{j.attempt}
+              </span>
+            )}
+          </div>
+          <span className={badgeToneClass(jobStateTone(st))} style={{ flexShrink: 0 }}>
+            {stateText}
+          </span>
+        </div>
+
+        <div className="mission-card-title" title={j.targetPath || j.cardTitle}>
+          {j.targetPath || j.cardTitle}
+        </div>
+
+        {active && progress ? (
+          <div className="mission-card-progress">
+            <div className="mission-card-progress-meta mono">
+              <span>{progress.label}</span>
+              {progress.countText && <span>{progress.countText}</span>}
+            </div>
+            <div className="job-step-progress-track">
+              <div
+                className={`job-step-progress-fill is-running ${progress.pct == null ? "is-indeterminate" : ""}`}
+                style={progress.pct != null ? { width: `${progress.pct}%` } : undefined}
+              />
+            </div>
+          </div>
+        ) : !active && j.failureReason ? (
+          <div className="mission-card-reason mono" title={j.failureReason}>
+            {j.failureReason}
+          </div>
+        ) : !active && (j.waitMs != null || j.buildMs != null) ? (
+          <div className="mission-card-gantt">
+            <TimingGanttBar
+              waitMs={j.waitMs}
+              prepareMs={j.prepareMs}
+              buildMs={j.buildMs}
+              auditMs={j.auditMs}
+              totalMs={totalDurMs}
+            />
+          </div>
+        ) : null}
+
+        <div className="mission-card-foot mono">
+          <span className="mission-card-owner">
+            {j.ownerDisplayName || j.ownerUsername || "—"}
+            {j.workerNodeName ? ` · ${j.workerNodeName}${j.slotIndex != null ? ` #${j.slotIndex + 1}` : ""}` : ""}
+          </span>
+          <div className="mission-card-actions">
+            {active ? (
+              <span
+                className="mission-elapsed is-live"
+                title={
+                  activeRunSec != null
+                    ? `总耗时 ${liveDuration(activeElapsedSec)}（排队 ${liveDuration(activeWaitSec)} · 执行 ${liveDuration(activeRunSec)}）`
+                    : `已排队 ${liveDuration(activeWaitSec)}`
+                }
+              >
+                {liveDuration(activeElapsedSec)}
+              </span>
+            ) : (
+              <>
+                <span className="mission-elapsed" title={stageBreakdown}>
+                  {durationMs(totalDurMs)}
+                </span>
+                {j.finishedAt != null && <span>· {clockTime(j.finishedAt, false)}</span>}
+              </>
+            )}
+            {active && canCancelJob(j) && (
+              <button
+                type="button"
+                className="vl-btn sm danger"
+                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                disabled={busyJobId === j.id}
+                onClick={e => {
+                  e.stopPropagation();
+                  void handleCancelJob(j);
+                }}
+              >
+                取消
+              </button>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const renderClaimCard = (c: ActiveClaimRow) => {
+    const cState = c.state.toLowerCase();
+    const sessJob = latestJobBySession.get(c.sessionId);
+    const claimElapsedSec =
+      typeof c.createdAt === "number" && Number.isFinite(c.createdAt) && c.createdAt > 0
+        ? Math.max(0, liveNowSec - c.createdAt)
+        : null;
+    return (
+      <article
+        key={c.sessionId}
+        role="button"
+        tabIndex={0}
+        className="mission-card mission-card-claim"
+        onClick={() => handleOpenCardFromMission(c.cardCode, c.projectId)}
+        onKeyDown={e => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleOpenCardFromMission(c.cardCode, c.projectId);
+          }
+        }}
+      >
+        <div className="mission-card-head">
+          <div className="mission-card-id-group">
+            <span className={`vl-dot dot-${cState}`} />
+            <code className="mission-card-code">{c.projectId}:{c.cardCode}</code>
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <span
+              className="mono mission-elapsed is-live"
+              title={c.createdAt ? `领取于 ${clockTime(c.createdAt, true)}` : undefined}
+            >
+              {liveDuration(claimElapsedSec)}
+            </span>
+            <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
+              {SESSION_STATE_LABELS[cState] || c.state}
+            </span>
+          </div>
+        </div>
+
+        <div className="mission-card-title" title={c.cardTitle}>
+          {c.cardTitle}
+        </div>
+
+        <div className="mission-card-foot mono">
+          <span className="mission-card-owner">
+            {c.ownerDisplayName || c.ownerUsername}
+            {sessJob
+              ? ` · ${isActiveJob(sessJob.state) ? "编译中" : "最近"} ${sessJob.kind}`
+              : ` · ${c.sessionId.slice(0, 8)}`}
+          </span>
+          <div className="mission-card-actions">
+            {sessJob && (
+              <button
+                type="button"
+                className="vl-btn sm"
+                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                onClick={e => {
+                  e.stopPropagation();
+                  openJobDrawer(sessJob.id, "overview");
+                }}
+              >
+                <Terminal size={11} /> 作业
+              </button>
+            )}
+            {isProjectAdmin(user, c.projectId) && (
+              <button
+                type="button"
+                className="vl-btn sm danger"
+                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                disabled={busySessionId === c.sessionId}
+                onClick={e => {
+                  e.stopPropagation();
+                  void handleForceCloseClaim(c);
+                }}
+              >
+                释放
+              </button>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
+  const renderReadyCard = (item: ReadyCardEntry) => {
+    const readyWaitSec =
+      typeof item.card.updatedAt === "number" &&
+      Number.isFinite(item.card.updatedAt) &&
+      item.card.updatedAt > 0
+        ? Math.max(0, liveNowSec - item.card.updatedAt)
+        : null;
+    return (
+      <article
+        key={`${item.projectId}:${item.card.code}`}
+        role="button"
+        tabIndex={0}
+        className="mission-card mission-card-ready"
+        onClick={() => handleOpenCardFromMission(item.card.code, item.projectId)}
+        onKeyDown={e => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleOpenCardFromMission(item.card.code, item.projectId);
+          }
+        }}
+      >
+        <div className="mission-card-head">
+          <div className="mission-card-id-group">
+            <span className="vl-dot dot-ready" />
+            <code className="mission-card-code">{item.projectSlug}:{item.card.code}</code>
+            <span className="vl-badge">{CARD_KIND_LABELS[item.card.cardKind] || item.card.cardKind}</span>
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <span
+              className="mono mission-elapsed is-live"
+              title={item.card.updatedAt ? `就绪于 ${clockTime(item.card.updatedAt, true)}` : undefined}
+            >
+              等 {liveDuration(readyWaitSec)}
+            </span>
+            <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
+              可领取
+            </span>
+          </div>
+        </div>
+
+        <div className="mission-card-title" title={item.card.title}>
+          {item.card.title}
+        </div>
+
+        <div className="mission-card-foot mono">
+          <span className="mission-card-owner">
+            {item.card.targetPath || item.card.ownedPaths[0] || `前置依赖 ${item.card.dependsOn.length} 项`}
+          </span>
+          <span style={{ fontSize: 11, color: "var(--text-3)", flexShrink: 0 }}>
+            点击查看档案 →
+          </span>
+        </div>
+      </article>
+    );
+  };
 
   const renderSlowJobDetail = (sj: SlowJobEntry) => {
     const bottleneck = dominantSlowStage(sj);
@@ -639,21 +823,17 @@ export function MissionControlView({
             className="vl-btn primary sm"
             onClick={e => {
               e.stopPropagation();
-              userPickedRef.current = true;
-              setSelectedClaimSessionId(null);
-              setSelectedSlowJobFallback({ entry: sj, lane: slowLane });
-              setSelectedJobId(sj.id);
-              setTab("live");
+              openJobDrawer(sj.id, "overview");
             }}
           >
-            <Terminal size={12} /> 在全宽终端查看完整日志 ↗
+            <Terminal size={12} /> 查看作业步骤与日志 ↗
           </button>
           <button
             type="button"
             className="vl-btn sm"
             onClick={e => {
               e.stopPropagation();
-              onOpenCardDossier(sj.cardCode, sj.projectId, {
+              handleOpenCardFromMission(sj.cardCode, sj.projectId, {
                 tab: "sessions",
                 highlightJobId: sj.id,
               });
@@ -665,6 +845,10 @@ export function MissionControlView({
       </div>
     );
   };
+
+  const totalHistoryFiltered = recentJobsAll.filter(
+    j => (!projectFilter || j.projectId === projectFilter) && matchesJobSearch(j),
+  ).length;
 
   return (
     <section className="vl-main-workspace full-bleed" aria-label="运行台">
@@ -694,641 +878,146 @@ export function MissionControlView({
         <div className="vl-notice" style={{ marginBottom: 12 }}>{ops.warnings.join("；")}</div>
       ) : null}
 
-      {/* SUB-TAB 1: Master-Detail Full-Width Streaming Terminal (Live-First Design!) */}
+      {/* SUB-TAB 1: Full-Width Card Board + Slide-over Drawers */}
       {tab === "live" && (
-        <div className={`mission-split ${terminalFull ? "terminal-full" : ""}`}>
-          {!terminalFull && (
-            <div className="mission-list-pane">
-              <div style={{ padding: "8px 10px", borderBottom: "1px solid var(--border)" }}>
-                <SlidingTabs<ListFilter>
-                  variant="sm"
-                  ariaLabel="作业与任务列表筛选"
-                  value={listFilter}
-                  onChange={setListFilter}
-                  items={[
-                    { value: "live_focus", label: `进行中 (${filteredActiveJobs.length + filteredClaims.length})` },
-                    { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
-                    { value: "claims", label: `领取中 (${filteredClaims.length})` },
-                    { value: "running", label: `运行 (${filteredActiveJobs.length})` },
-                    { value: "history", label: `历史 (${recentJobsAll.filter(j => !projectFilter || j.projectId === projectFilter).length})` },
-                  ]}
-                />
-              </div>
-
-              {projects.length > 0 && (
-                <div style={{ padding: "6px 10px", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", gap: 8 }}>
-                  <VlSelect
-                    size="sm"
-                    ariaLabel="按项目筛选运行台作业"
-                    value={projectFilter}
-                    options={[
-                      { value: "", label: "全部项目" },
-                      ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
-                    ]}
-                    onChange={setProjectFilter}
-                  />
-                </div>
-              )}
+        <div className="mission-board">
+          <div className="mission-board-toolbar">
+            <div className="mission-board-toolbar-left">
+              <SlidingTabs<ListFilter>
+                variant="sm"
+                ariaLabel="作业与任务列表筛选"
+                value={listFilter}
+                onChange={setListFilter}
+                items={[
+                  { value: "live_focus", label: `进行中 (${filteredActiveJobs.length + filteredClaims.length})` },
+                  { value: "running", label: `运行 (${filteredActiveJobs.length})` },
+                  { value: "claims", label: `领取中 (${filteredClaims.length})` },
+                  { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
+                  { value: "history", label: `历史 (${totalHistoryFiltered})` },
+                ]}
+              />
 
               {listFilter === "history" && (
-                <div style={{ padding: "6px 10px", borderBottom: "1px solid var(--border)", background: "var(--surface-2)" }}>
-                  <SlidingTabs<HistorySubFilter>
-                    variant="sm"
-                    ariaLabel="历史作业分类"
-                    value={historySub}
-                    onChange={setHistorySub}
-                    items={[
-                      { value: "all", label: "全部历史" },
-                      { value: "formal", label: "正式验收" },
-                      { value: "ordinary", label: "诊断与预检" },
-                    ]}
-                  />
-                </div>
+                <SlidingTabs<HistorySubFilter>
+                  variant="sm"
+                  ariaLabel="历史作业分类"
+                  value={historySub}
+                  onChange={setHistorySub}
+                  items={[
+                    { value: "all", label: "全部" },
+                    { value: "formal", label: "正式验收" },
+                    { value: "ordinary", label: "诊断预检" },
+                  ]}
+                />
               )}
+            </div>
 
-              <div className="mission-list-scroll">
-                {(() => {
-                  const renderJobRow = (j: OpsJobRow) => {
-                    const st = j.state.toLowerCase();
-                    const ph = (j.phase || "").toLowerCase();
-                    const active = isActiveJob(st);
-                    const activeElapsedSec = Math.max(0, liveNowSec - j.createdAt);
-                    const activeWaitSec = j.startedAt != null ? Math.max(0, j.startedAt - j.createdAt) : activeElapsedSec;
-                    const activeRunSec = j.startedAt != null ? Math.max(0, liveNowSec - j.startedAt) : null;
-                    const totalDurMs = active ? null : finishedJobDurationMs(j);
-                    const stageBreakdown = active ? undefined : formatJobStageBreakdown(j);
-                    const stateText =
-                      st === "running"
-                        ? JOB_PHASE_LABELS[ph] || j.phase
-                        : JOB_STATE_LABELS[st] || j.state;
-                    return (
-                      <div
-                        key={j.id}
-                        role="button"
-                        tabIndex={0}
-                        className={`mission-row ${selectedJobId === j.id ? "selected" : ""}`}
-                        onClick={() => {
-                          userPickedRef.current = true;
-                          setSelectedClaimSessionId(null);
-                          setSelectedJobId(j.id);
-                        }}
-                        onKeyDown={e => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            userPickedRef.current = true;
-                            setSelectedClaimSessionId(null);
-                            setSelectedJobId(j.id);
-                          }
-                        }}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                            <span className={`vl-dot dot-${st}`} />
-                            <code style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {j.projectId}:{j.cardCode}
-                            </code>
-                            <span className="vl-badge">{j.kind}</span>
-                          </div>
-                          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-2)", flexShrink: 0 }}>
-                            {stateText}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: 12, color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {j.targetPath || j.cardTitle}
-                        </div>
-                        <div className="mono" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11, color: "var(--text-3)" }}>
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {j.ownerDisplayName || j.ownerUsername || "—"}
-                            {j.workerNodeName ? ` · ${j.workerNodeName}${j.slotIndex != null ? ` #${j.slotIndex + 1}` : ""}` : ""}
-                          </span>
-                          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                            {active ? (
-                              <span
-                                className="mission-elapsed is-live"
-                                title={
-                                  activeRunSec != null
-                                    ? `总耗时 ${liveDuration(activeElapsedSec)}（排队 ${liveDuration(activeWaitSec)} · 执行 ${liveDuration(activeRunSec)}）`
-                                    : `已排队 ${liveDuration(activeWaitSec)}`
-                                }
-                              >
-                                已耗时 {liveDuration(activeElapsedSec)}
-                              </span>
-                            ) : (
-                              <>
-                                <span className="mission-elapsed" title={stageBreakdown}>
-                                  耗时 {durationMs(totalDurMs)}
-                                </span>
-                                {j.finishedAt != null && <span>· {clockTime(j.finishedAt, false)}</span>}
-                              </>
-                            )}
-                            {active && canCancelJob(j) && (
-                              <button
-                                type="button"
-                                className="vl-btn sm danger"
-                                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                                disabled={busyJobId === j.id}
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  void handleCancelJob(j);
-                                }}
-                              >
-                                取消
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  };
-
-                  const renderClaimRow = (c: ActiveClaimRow) => {
-                    const cState = c.state.toLowerCase();
-                    const sessJob = latestJobBySession.get(c.sessionId);
-                    const isSelected = selectedClaimSessionId === c.sessionId;
-                    const claimElapsedSec =
-                      typeof c.createdAt === "number" && Number.isFinite(c.createdAt) && c.createdAt > 0
-                        ? Math.max(0, liveNowSec - c.createdAt)
-                        : null;
-                    return (
-                      <div
-                        key={c.sessionId}
-                        role="button"
-                        tabIndex={0}
-                        className={`mission-row ${isSelected ? "selected" : ""}`}
-                        onClick={() => void handleSelectClaim(c)}
-                        onKeyDown={e => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            void handleSelectClaim(c);
-                          }
-                        }}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                          <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                            <span className={`vl-dot dot-${cState}`} />
-                            <code style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {c.projectId}:{c.cardCode}
-                            </code>
-                          </div>
-                          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                            <span
-                              className="mono mission-elapsed is-live"
-                              title={c.createdAt ? `领取于 ${clockTime(c.createdAt, true)}` : undefined}
-                            >
-                              已耗时 {liveDuration(claimElapsedSec)}
-                            </span>
-                            <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
-                              {SESSION_STATE_LABELS[cState] || c.state}
-                            </span>
-                          </div>
-                        </div>
-                        <div style={{ fontSize: 12, color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {c.cardTitle}
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--text-3)" }}>
-                          <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {c.ownerDisplayName || c.ownerUsername}
-                            {sessJob
-                              ? ` · ${isActiveJob(sessJob.state) ? "编译中" : "最近"} ${sessJob.kind}`
-                              : ` · ${c.sessionId.slice(0, 8)}`}
-                          </span>
-                          <div style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
-                            <button
-                              type="button"
-                              className="vl-btn sm"
-                              style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                              onClick={e => {
-                                e.stopPropagation();
-                                onOpenCardDossier(c.cardCode, c.projectId, { tab: "sessions" });
-                              }}
-                            >
-                              档案 ↗
-                            </button>
-                            {isProjectAdmin(user, c.projectId) && (
-                              <button
-                                type="button"
-                                className="vl-btn sm danger"
-                                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                                disabled={busySessionId === c.sessionId}
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  void handleForceCloseClaim(c);
-                                }}
-                              >
-                                释放
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  };
-
-                  if (listFilter === "live_focus") {
-                    return (
-                      <>
-                        <div className="mission-group-title">
-                          <span className={`vl-dot ${filteredActiveJobs.length > 0 ? "dot-running" : "dot-idle"}`} />
-                          <span>运行与排队中诊断 / 验收</span>
-                          <span className="mono">{filteredActiveJobs.length}</span>
-                        </div>
-                        {filteredActiveJobs.length === 0 ? (
-                          <div className="mission-empty-inline">当前无排队或运行中的编译 / 验收作业</div>
-                        ) : (
-                          filteredActiveJobs.map(renderJobRow)
-                        )}
-
-                        <div className="mission-group-title" style={{ marginTop: 6 }}>
-                          <span className={`vl-dot ${filteredClaims.length > 0 ? "dot-active" : "dot-idle"}`} />
-                          <span>领取中任务会话</span>
-                          <span className="mono">{filteredClaims.length}</span>
-                        </div>
-                        {filteredClaims.length === 0 ? (
-                          <div className="mission-empty-inline">当前无 Agent 领取中的活跃卡片</div>
-                        ) : (
-                          filteredClaims.map(renderClaimRow)
-                        )}
-                      </>
-                    );
-                  }
-
-                  if (listFilter === "ready") {
-                    if (readyLoading && filteredReadyCards.length === 0) {
-                      return <div className="vl-loading">正在加载可领取卡片…</div>;
-                    }
-                    return filteredReadyCards.length === 0 ? (
-                      <div className="vl-loading">当前没有可领取（READY）的任务卡。</div>
-                    ) : (
-                      filteredReadyCards.map(item => {
-                        const readyWaitSec =
-                          typeof item.card.updatedAt === "number" &&
-                          Number.isFinite(item.card.updatedAt) &&
-                          item.card.updatedAt > 0
-                            ? Math.max(0, liveNowSec - item.card.updatedAt)
-                            : null;
-                        return (
-                          <div
-                            key={`${item.projectId}:${item.card.code}`}
-                            role="button"
-                            tabIndex={0}
-                            className="mission-row"
-                            onClick={() => onOpenCardDossier(item.card.code, item.projectId)}
-                            onKeyDown={e => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onOpenCardDossier(item.card.code, item.projectId);
-                              }
-                            }}
-                          >
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                              <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                                <span className="vl-dot dot-ready" />
-                                <code style={{ fontSize: 12.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>
-                                  {item.projectSlug}:{item.card.code}
-                                </code>
-                                <span className="vl-badge">{CARD_KIND_LABELS[item.card.cardKind] || item.card.cardKind}</span>
-                              </div>
-                              <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                                <span
-                                  className="mono mission-elapsed is-live"
-                                  title={item.card.updatedAt ? `就绪于 ${clockTime(item.card.updatedAt, true)}` : undefined}
-                                >
-                                  已等待 {liveDuration(readyWaitSec)}
-                                </span>
-                                <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
-                                  可领取
-                                </span>
-                              </div>
-                            </div>
-                            <div style={{ fontSize: 12, color: "var(--text-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {item.card.title}
-                            </div>
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5, color: "var(--text-3)" }}>
-                              <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                {item.card.targetPath || item.card.ownedPaths[0] || `前置依赖 ${item.card.dependsOn.length} 项`}
-                              </span>
-                              <button
-                                type="button"
-                                className="vl-btn sm"
-                                style={{ height: 22, padding: "0 7px", fontSize: 11, flexShrink: 0 }}
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  onOpenCardDossier(item.card.code, item.projectId);
-                                }}
-                              >
-                                档案 ↗
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    );
-                  }
-
-                  if (listFilter === "claims") {
-                    return filteredClaims.length === 0 ? (
-                      <div className="vl-loading">当前没有活跃领取会话。</div>
-                    ) : (
-                      filteredClaims.map(renderClaimRow)
-                    );
-                  }
-
-                  if (listFilter === "running") {
-                    return filteredActiveJobs.length === 0 ? (
-                      <div className="vl-loading">当前没有运行或排队中的诊断 / 验收作业。</div>
-                    ) : (
-                      filteredActiveJobs.map(renderJobRow)
-                    );
-                  }
-
-                  return filteredRecentJobs.length === 0 ? (
-                    <div className="vl-loading">当前筛选条件下暂无历史作业记录。</div>
-                  ) : (
-                    filteredRecentJobs.map(renderJobRow)
-                  );
-                })()}
+            <div className="mission-board-toolbar-right">
+              {projects.length > 0 && (
+                <VlSelect
+                  size="sm"
+                  ariaLabel="按项目筛选运行台作业"
+                  value={projectFilter}
+                  options={[
+                    { value: "", label: "全部项目" },
+                    ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
+                  ]}
+                  onChange={setProjectFilter}
+                />
+              )}
+              <div className="vl-search-wrap mission-board-search">
+                <Search size={13} className="vl-search-icon" aria-hidden="true" />
+                <input
+                  className="vl-input sm"
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  placeholder="搜索卡号、节点、持有者…"
+                  aria-label="搜索运行台卡片与作业"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    className="icon-button"
+                    style={{ position: "absolute", right: 2, top: "50%", transform: "translateY(-50%)", width: 24, height: 24 }}
+                    onClick={() => setSearchQuery("")}
+                    aria-label="清空搜索"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
               </div>
+            </div>
+          </div>
+
+          {listFilter === "live_focus" && (
+            <div className="mission-board-sections">
+              <section className="mission-board-section">
+                <div className="mission-section-head">
+                  <span className={`vl-dot ${filteredActiveJobs.length > 0 ? "dot-running" : "dot-idle"}`} />
+                  <h2>运行与排队中作业</h2>
+                  <span className="vl-badge mono">{filteredActiveJobs.length}</span>
+                  <span className="mission-section-hint">点击任意作业卡片在右侧查看多步骤尝试进度与实时日志</span>
+                </div>
+                {filteredActiveJobs.length === 0 ? (
+                  <div className="mission-empty-inline">当前无排队或运行中的编译 / 验收 / 重编译作业</div>
+                ) : (
+                  <div className="mission-card-grid">
+                    {filteredActiveJobs.map(renderJobCard)}
+                  </div>
+                )}
+              </section>
+
+              <section className="mission-board-section">
+                <div className="mission-section-head">
+                  <span className={`vl-dot ${filteredClaims.length > 0 ? "dot-active" : "dot-idle"}`} />
+                  <h2>领取中任务卡片</h2>
+                  <span className="vl-badge mono">{filteredClaims.length}</span>
+                  <span className="mission-section-hint">点击任意卡片在右侧打开卡片档案</span>
+                </div>
+                {filteredClaims.length === 0 ? (
+                  <div className="mission-empty-inline">当前无 Agent 领取中的活跃卡片</div>
+                ) : (
+                  <div className="mission-card-grid">
+                    {filteredClaims.map(renderClaimCard)}
+                  </div>
+                )}
+              </section>
             </div>
           )}
 
-          {/* Full-Width Un-Truncated Streaming Log Console */}
-          <div className="mission-terminal">
-            <div className="mission-terminal-head">
-              <div className="mission-term-head-row">
-                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-                  {selectedJob ? (
-                    <>
-                      <span className="mission-term-title-group">
-                        <span className={`vl-dot lg dot-${activeTerminalState}`} />
-                        <button
-                          type="button"
-                          className="vl-link-btn mono"
-                          style={{ fontSize: 14, fontWeight: 600, minWidth: 0, overflowWrap: "anywhere", textAlign: "left" }}
-                          onClick={() => onOpenCardDossier(selectedJob.cardCode, selectedJob.projectId, { tab: "sessions", highlightJobId: selectedJob.id })}
-                        >
-                          {selectedJob.projectId}:{selectedJob.cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
-                        </button>
-                      </span>
-                      <span className="vl-badge">{selectedJob.kind}</span>
-                      <span className="vl-badge">
-                        {activeTerminalState === "running"
-                          ? JOB_PHASE_LABELS[activeTerminalPhase] || selectedJob.phase
-                          : JOB_STATE_LABELS[activeTerminalState] || selectedJob.state}
-                      </span>
-                      {!isActiveJob(selectedJob.state) && activeJobsAll.length === 0 && (
-                        <span className="vl-badge">历史作业回放</span>
-                      )}
-                      {isActiveJob(selectedJob.state) && (
-                        <span className="mono mission-elapsed is-live">
-                          已耗时 {liveDuration(Math.max(0, liveNowSec - selectedJob.createdAt))}
-                        </span>
-                      )}
-                      {selectedJob.workerNodeName && (
-                        <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-                          {selectedJob.workerNodeName}
-                          {selectedJob.slotIndex != null ? ` · slot #${selectedJob.slotIndex + 1}` : ""}
-                        </span>
-                      )}
-                    </>
-                  ) : activeSlowFallback ? (
-                    <>
-                      <span className="mission-term-title-group">
-                        <span className={`vl-dot lg dot-${activeTerminalState}`} />
-                        <button
-                          type="button"
-                          className="vl-link-btn mono"
-                          style={{ fontSize: 14, fontWeight: 600, minWidth: 0, overflowWrap: "anywhere", textAlign: "left" }}
-                          onClick={() =>
-                            onOpenCardDossier(activeSlowFallback.entry.cardCode, activeSlowFallback.entry.projectId, {
-                              tab: "sessions",
-                              highlightJobId: activeSlowFallback.entry.id,
-                            })
-                          }
-                        >
-                          {activeSlowFallback.entry.projectId}:{activeSlowFallback.entry.cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
-                        </button>
-                      </span>
-                      <span className="vl-badge">
-                        {activeSlowFallback.lane === "formal" ? "ACCEPTANCE" : "DIAGNOSTIC"}
-                      </span>
-                      <span className="vl-badge">
-                        {JOB_STATE_LABELS[activeTerminalState] || activeSlowFallback.entry.state}
-                      </span>
-                      {activeSlowFallback.entry.workerNodeName && (
-                        <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-                          {activeSlowFallback.entry.workerNodeName}
-                        </span>
-                      )}
-                    </>
-                  ) : selectedClaim ? (
-                    <>
-                      <span className="mission-term-title-group">
-                        <span className={`vl-dot lg dot-${selectedClaim.state.toLowerCase()}`} />
-                        <button
-                          type="button"
-                          className="vl-link-btn mono"
-                          style={{ fontSize: 14, fontWeight: 600, minWidth: 0, overflowWrap: "anywhere", textAlign: "left" }}
-                          onClick={() => onOpenCardDossier(selectedClaim.cardCode, selectedClaim.projectId, { tab: "sessions" })}
-                        >
-                          {selectedClaim.projectId}:{selectedClaim.cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
-                        </button>
-                      </span>
-                      <span className="vl-badge">
-                        {SESSION_STATE_LABELS[selectedClaim.state.toLowerCase()] || selectedClaim.state}
-                      </span>
-                      <span className="mono mission-elapsed is-live">
-                        已耗时 {liveDuration(
-                          typeof selectedClaim.createdAt === "number" &&
-                            Number.isFinite(selectedClaim.createdAt) &&
-                            selectedClaim.createdAt > 0
-                            ? Math.max(0, liveNowSec - selectedClaim.createdAt)
-                            : null,
-                        )}
-                      </span>
-                      <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-                        持有者 {selectedClaim.ownerDisplayName || selectedClaim.ownerUsername} · 会话 {selectedClaim.sessionId.slice(0, 8)}
-                      </span>
-                    </>
-                  ) : selectedJobId ? (
-                    <span className="mission-term-title-group">
-                      <span className="vl-dot lg dot-idle" />
-                      <code style={{ fontSize: 13.5 }}>作业 {selectedJobId}</code>
-                    </span>
-                  ) : (
-                    <span className="mission-term-title-group">
-                      <span className="vl-dot lg dot-idle" />
-                      <span className="muted">选择左侧进行中的作业或领取中会话查看实时日志</span>
-                    </span>
-                  )}
-                </div>
+          {listFilter === "running" && (
+            filteredActiveJobs.length === 0 ? (
+              <div className="mission-empty-inline">当前没有运行或排队中的诊断 / 验收 / 重编译作业。</div>
+            ) : (
+              <div className="mission-card-grid">{filteredActiveJobs.map(renderJobCard)}</div>
+            )
+          )}
 
-                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                  {selectedJob && canCancelJob(selectedJob) && (
-                    <button
-                      type="button"
-                      className="vl-btn sm danger"
-                      disabled={busyJobId === selectedJob.id}
-                      onClick={() => void handleCancelJob(selectedJob)}
-                    >
-                      <XCircle size={13} /> {busyJobId === selectedJob.id ? "取消中…" : "取消作业"}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="icon-button mission-term-max-btn"
-                    onClick={() => setTerminalFull(v => !v)}
-                    title={terminalFull ? "退出全宽终端" : "全宽最大化终端"}
-                    aria-label={terminalFull ? "退出全宽终端" : "全宽最大化终端"}
-                  >
-                    {terminalFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                  </button>
-                </div>
-              </div>
+          {listFilter === "claims" && (
+            filteredClaims.length === 0 ? (
+              <div className="mission-empty-inline">当前没有活跃领取会话。</div>
+            ) : (
+              <div className="mission-card-grid">{filteredClaims.map(renderClaimCard)}</div>
+            )
+          )}
 
-              {selectedJob ? (
-                <TimingGanttBar
-                  waitMs={
-                    selectedJob.waitMs ??
-                    (isActiveJob(selectedJob.state)
-                      ? Math.max(0, (selectedJob.startedAt ?? liveNowSec) - selectedJob.createdAt) * 1000
-                      : null)
-                  }
-                  prepareMs={selectedJob.prepareMs}
-                  buildMs={selectedJob.buildMs}
-                  auditMs={selectedJob.auditMs}
-                  totalMs={
-                    isActiveJob(selectedJob.state)
-                      ? Math.max(0, liveNowSec - selectedJob.createdAt) * 1000
-                      : finishedJobDurationMs(selectedJob)
-                  }
-                />
-              ) : activeSlowFallback ? (
-                <TimingGanttBar
-                  waitMs={activeSlowFallback.entry.waitSec != null ? activeSlowFallback.entry.waitSec * 1000 : null}
-                  prepareMs={activeSlowFallback.entry.prepareSec != null ? activeSlowFallback.entry.prepareSec * 1000 : null}
-                  buildMs={activeSlowFallback.entry.buildSec != null ? activeSlowFallback.entry.buildSec * 1000 : null}
-                  auditMs={activeSlowFallback.entry.auditSec != null ? activeSlowFallback.entry.auditSec * 1000 : null}
-                  totalMs={
-                    (activeSlowFallback.entry.totalSec ?? activeSlowFallback.entry.runSec) != null
-                      ? (activeSlowFallback.entry.totalSec ?? activeSlowFallback.entry.runSec)! * 1000
-                      : null
-                  }
-                />
-              ) : null}
-            </div>
+          {listFilter === "ready" && (
+            readyLoading && filteredReadyCards.length === 0 ? (
+              <div className="vl-loading">正在加载可领取卡片…</div>
+            ) : filteredReadyCards.length === 0 ? (
+              <div className="mission-empty-inline">当前没有可领取（READY）的任务卡。</div>
+            ) : (
+              <div className="mission-card-grid">{filteredReadyCards.map(renderReadyCard)}</div>
+            )
+          )}
 
-            <div className="mission-terminal-toolbar">
-              <div className="mission-terminal-toolbar-left">
-                <div className="vl-search-wrap mission-log-search">
-                  <Search size={13} className="vl-search-icon" aria-hidden="true" />
-                  <input
-                    className="vl-input sm"
-                    value={logSearch}
-                    onChange={e => setLogSearch(e.target.value)}
-                    placeholder="过滤日志关键词…"
-                    aria-label="过滤日志关键词"
-                  />
-                  {logSearch && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      style={{ position: "absolute", right: 2, top: "50%", transform: "translateY(-50%)", width: 24, height: 24 }}
-                      onClick={() => setLogSearch("")}
-                      aria-label="清空日志搜索"
-                      title="清空搜索"
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className={`vl-btn sm ${onlyErrors ? "primary" : ""}`}
-                  onClick={() => setOnlyErrors(v => !v)}
-                >
-                  <Filter size={12} /> 仅告警/错误
-                </button>
-              </div>
-
-              <div className="mission-terminal-toolbar-right">
-                <span className="mono mission-log-status">
-                  {logEof ? "EOF" : selectedJobId ? "流式追尾中" : ""}
-                  {logPhase ? ` · ${JOB_PHASE_LABELS[logPhase] || logPhase}` : ""}
-                </span>
-                <button
-                  type="button"
-                  className={`vl-btn sm ${autoFollow ? "primary" : ""}`}
-                  onClick={() => setAutoFollow(v => !v)}
-                  title="自动滚动到底部"
-                >
-                  {autoFollow ? <Pin size={12} /> : <PinOff size={12} />} 追尾
-                </button>
-                <button
-                  type="button"
-                  className="vl-btn sm"
-                  disabled={!logText}
-                  onClick={async () => {
-                    await copyTextToClipboard(logText);
-                    setCopiedLog(true);
-                    window.setTimeout(() => setCopiedLog(false), 1600);
-                  }}
-                >
-                  <Copy size={12} /> {copiedLog ? "已复制" : "复制"}
-                </button>
-                <button
-                  type="button"
-                  className="vl-btn sm"
-                  disabled={!logText || !selectedJobId}
-                  onClick={() => {
-                    triggerBlobDownload(
-                      new Blob([logText], { type: "text/plain;charset=utf-8" }),
-                      `voirilean-job-${selectedJobId!.slice(0, 8)}.log`,
-                    );
-                  }}
-                >
-                  <Download size={12} /> .log
-                </button>
-              </div>
-            </div>
-
-            <pre ref={logPreRef} className="mission-terminal-pre">
-              {claimLookupLoading ? (
-                <span className="muted">正在查询该领取会话的最近编译作业…</span>
-              ) : logError ? (
-                <span className="log-line-err">读取日志失败：{logError}</span>
-              ) : logLoading && !logText ? (
-                <span className="muted">正在从服务端流式拉取完整作业日志…</span>
-              ) : !selectedJobId ? (
-                selectedClaim ? (
-                  <span className="muted">
-                    {`${selectedClaim.ownerDisplayName || selectedClaim.ownerUsername} 已领取 ${selectedClaim.projectId}:${selectedClaim.cardCode}（${selectedClaim.cardTitle}），会话 ${selectedClaim.sessionId.slice(0, 8)} 当前正在本地推导或拆卡，尚未提交首次编译诊断作业。`}
-                  </span>
-                ) : (
-                  <span className="muted">当前无进行中的编译作业；可点击左侧「领取中任务」或切至「历史」查看近期日志。</span>
-                )
-              ) : renderedLogLines.length === 0 ? (
-                <span className="muted">{logText ? "没有匹配当前过滤条件的日志行。" : "作业尚无输出日志，正在等待执行节点回传…"}</span>
-              ) : (
-                renderedLogLines.map(item => (
-                  <span
-                    key={item.idx}
-                    className={
-                      item.kind === "err"
-                        ? "log-line-err"
-                        : item.kind === "warn"
-                          ? "log-line-warn"
-                          : item.kind === "ok"
-                            ? "log-line-ok"
-                            : undefined
-                    }
-                  >
-                    {item.text}
-                    {"\n"}
-                  </span>
-                ))
-              )}
-            </pre>
-          </div>
+          {listFilter === "history" && (
+            filteredRecentJobs.length === 0 ? (
+              <div className="mission-empty-inline">当前筛选条件下暂无历史作业记录。</div>
+            ) : (
+              <div className="mission-card-grid">{filteredRecentJobs.map(renderJobCard)}</div>
+            )
+          )}
         </div>
       )}
 
@@ -1452,7 +1141,7 @@ export function MissionControlView({
             </div>
           </div>
 
-          {/* Slowest Jobs Bottleneck Diagnostics Table (Inline Expandable!) */}
+          {/* Slowest Jobs Bottleneck Diagnostics Table */}
           {win && (win.formalSlowJobs.length > 0 || win.ordinarySlowJobs.length > 0) && (
             <div className="vl-card" style={{ padding: 18 }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 12 }}>
@@ -1593,6 +1282,18 @@ export function MissionControlView({
           )}
         </div>
       )}
+
+      {/* Right-Side Job Detail & Streaming Log Drawer */}
+      <JobDetailDrawer
+        jobId={inspectedJobId}
+        initialView={inspectedJobView}
+        fallbackJob={inspectedFallbackJob}
+        user={user}
+        authVersion={authVersion}
+        onClose={() => setInspectedJobId(null)}
+        onOpenCardDossier={(code, pid, opts) => handleOpenCardFromMission(code, pid, opts)}
+        onJobMutated={() => void refreshOps(true)}
+      />
     </section>
   );
 }

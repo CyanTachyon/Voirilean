@@ -129,9 +129,16 @@ class WorkerWsClient(
                 resp.readRawBytes()
             }
 
-        override suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? =
-            retryTransientHttp("fetchArtifactManifest(job=$jobId)") {
-                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/manifest"
+        override suspend fun fetchArtifactManifest(
+            jobId: String,
+            depProjectId: String?,
+            depLeanRev: Long?,
+        ): VerifiedArtifactManifestDto? =
+            retryTransientHttp("fetchArtifactManifest(job=$jobId, dep=${depProjectId ?: "self"})") {
+                val query = if (depProjectId != null && depLeanRev != null) {
+                    "?depProjectId=${depProjectId.encodeURLParameter()}&depLeanRev=$depLeanRev"
+                } else ""
+                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/manifest$query"
                 val resp = client.get(url) {
                     header("X-User-UUID", workerConfig.userUuid)
                     header("X-Node-Name", workerConfig.nodeName)
@@ -168,6 +175,34 @@ class WorkerWsClient(
                 }
                 ArtifactBatchCodec.decode(resp.readRawBytes())
             }
+        }
+
+        override suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? {
+            if (sha256s.isEmpty()) return emptyList()
+            val distinct = sha256s.map { it.lowercase() }.distinct()
+            val missing = ArrayList<String>()
+            for (chunk in distinct.chunked(2000)) {
+                val reqBody = dataJson.encodeToString(ArtifactBlobBatchRequest(chunk))
+                val chunkMissing = retryTransientHttp("filterMissingArtifactBlobs(${chunk.size}, job=$jobId)") {
+                    val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs/missing"
+                    val resp = client.post(url) {
+                        header("X-User-UUID", workerConfig.userUuid)
+                        header("X-Node-Name", workerConfig.nodeName)
+                        contentType(ContentType.Application.Json)
+                        setBody(reqBody)
+                    }
+                    if (isTransientHttpStatus(resp.status.value)) {
+                        throw TransientHttpStatusException(
+                            resp.status.value,
+                            "HTTP ${resp.status.value} checking missing artifact blobs (${chunk.size}) for job $jobId"
+                        )
+                    }
+                    if (!resp.status.isSuccess()) return@retryTransientHttp null
+                    dataJson.decodeFromString<ArtifactBlobBatchRequest>(resp.bodyAsText()).sha256s
+                } ?: return null
+                missing.addAll(chunkMissing)
+            }
+            return missing
         }
 
         override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean {

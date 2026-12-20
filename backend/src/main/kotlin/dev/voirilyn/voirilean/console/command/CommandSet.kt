@@ -12,6 +12,7 @@ object CommandSet : TreeCommand(
     Color,
     UserCommand,
     WorkerCommand,
+    ProjectCommand,
     CardCommand,
 ), CommandHandler {
     private val logger = VoirileanLogger.getLogger()

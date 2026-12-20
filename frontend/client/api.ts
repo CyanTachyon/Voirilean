@@ -4,6 +4,7 @@ import type {
   ApiResponse,
   JobLogSlice,
   PanelCardDetailResponse,
+  PanelJobDetailResponse,
   PanelSessionDetailResponse,
   ProjectAdminCandidateView,
   ProjectAdminListResponse,
@@ -352,6 +353,16 @@ export async function fetchPanelSessionDetail(
   return apiFetch<PanelSessionDetailResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}`,
     { signal },
+  );
+}
+
+export async function fetchPanelJobDetail(
+  jobId: string,
+  signal?: AbortSignal,
+): Promise<PanelJobDetailResponse> {
+  return apiFetch<PanelJobDetailResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/detail`,
+    { cache: "no-store", signal },
   );
 }
 

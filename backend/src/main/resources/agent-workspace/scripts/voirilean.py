@@ -697,6 +697,47 @@ def cmd_doc_delete(args):
     ))
 
 
+def cmd_deps(args):
+    pid = resolve_project_id(args.project, required=True)
+    print_json(api_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/dependencies"))
+
+
+def cmd_request_dep(args):
+    pid = resolve_project_id(args.project, required=True)
+    sid = args.session or load_session_data().get("sessionId")
+    body = compact({
+        "action": str(args.action).upper(),
+        "dependsOnProjectId": args.upstream,
+        "targetLeanRevisionSeq": args.rev,
+        "reason": args.reason,
+        "sessionId": sid if args.session else None,
+        "cardCode": args.card,
+    })
+    print_json(api_request(
+        "POST",
+        f"/work/project/{urllib.parse.quote(pid, safe='')}/dependency-requests",
+        body=body,
+    ))
+
+
+def cmd_cancel_dep_request(args):
+    pid = resolve_project_id(args.project, required=True)
+    req_id = urllib.parse.quote(str(args.request_id), safe="")
+    print_json(api_request(
+        "DELETE",
+        f"/work/project/{urllib.parse.quote(pid, safe='')}/dependency-requests/{req_id}",
+    ))
+
+
+def cmd_search(args):
+    pid = resolve_project_id(args.project, required=True)
+    print_json(api_request(
+        "GET",
+        f"/work/project/{urllib.parse.quote(pid, safe='')}/search",
+        query={"q": args.query, "limit": args.limit},
+    ))
+
+
 def cmd_cards(args):
     print_json(api_request("GET", "/work/card/list", query={
         "projectId": resolve_project_id(args.project), "status": args.status, "kind": args.kind,
@@ -786,7 +827,7 @@ def load_stubs_file(stubs_file):
         return None
     raw = json.loads(Path(stubs_file).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
-        raise RuntimeError("--stubs-file must contain a JSON object mapping 'src/Impl/*.lean' -> source text")
+        raise RuntimeError("--stubs-file must contain a JSON object mapping 'src/<ModuleRoot>/Impl/*.lean' -> source text")
     return {str(k): str(v) for k, v in raw.items()}
 
 
@@ -944,6 +985,26 @@ def build_parser():
     p.add_argument("--recursive", action="store_true", help="Recursively delete a subdirectory inside docs/shared/")
     p.set_defaults(func=cmd_doc_delete)
 
+    p = sub.add_parser("deps", parents=[project_p], help="List project direct/transitive dependencies, dependents, and dependency requests")
+    p.set_defaults(func=cmd_deps)
+
+    p = sub.add_parser("request-dep", parents=[project_p, session_p], help="Submit an inter-project dependency change request (ADD/UPGRADE/REMOVE) for admin approval")
+    p.add_argument("--action", choices=["ADD", "UPGRADE", "REMOVE"], required=True)
+    p.add_argument("--upstream", required=True, help="Upstream project slug (dependsOnProjectId)")
+    p.add_argument("--rev", type=int, help="Optional pinned upstream Lean revision seq (defaults to latest)")
+    p.add_argument("--reason", required=True, help="Justification (>=10 chars)")
+    p.add_argument("--card", help="Optional related cardCode")
+    p.set_defaults(func=cmd_request_dep)
+
+    p = sub.add_parser("cancel-dep-request", parents=[project_p], help="Cancel a PENDING dependency request")
+    p.add_argument("request_id", help="Dependency request UUID")
+    p.set_defaults(func=cmd_cancel_dep_request)
+
+    p = sub.add_parser("search", parents=[project_p], help="Search Lean declarations across this project and all pinned upstream dependencies")
+    p.add_argument("query", help="Declaration name or signature substring")
+    p.add_argument("--limit", type=int, default=60)
+    p.set_defaults(func=cmd_search)
+
     p = sub.add_parser("cards", parents=[project_p], help="List cards in a project")
     p.add_argument("--status")
     p.add_argument("--kind")
@@ -991,13 +1052,13 @@ def build_parser():
     p = sub.add_parser("check", parents=[session_p, wait_p], help="Run diagnostic check")
     p.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
     p.add_argument("--path")
-    p.add_argument("--stubs-file", help="Optional JSON map of temporary src/Impl/*.lean stubs (MAINTENANCE cards only)")
+    p.add_argument("--stubs-file", help="Optional JSON map of temporary src/<ModuleRoot>/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("finish", parents=[session_p, wait_p], help="Submit central acceptance")
     p.add_argument("--review-file")
     p.add_argument("--review")
-    p.add_argument("--stubs-file", help="Optional JSON map of temporary src/Impl/*.lean stubs (MAINTENANCE cards only)")
+    p.add_argument("--stubs-file", help="Optional JSON map of temporary src/<ModuleRoot>/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_finish)
 
     p = sub.add_parser("ls", parents=[session_p], help="List workspace files")

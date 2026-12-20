@@ -46,14 +46,31 @@ class CentralLocalExecutor(
             return outboundFrames?.trySend(frame)?.isSuccess == true
         }
 
-        override suspend fun fetchArtifactManifest(jobId: String): VerifiedArtifactManifestDto? {
+        override suspend fun fetchArtifactManifest(
+            jobId: String,
+            depProjectId: String?,
+            depLeanRev: Long?,
+        ): VerifiedArtifactManifestDto? {
             val id = nodeId ?: return null
-            return jobDispatcher.getAuthorizedArtifactManifest(id, jobId)
+            val depPid = depProjectId?.let { dev.voirilyn.voirilean.dataClass.ProjectId(it) }
+            return jobDispatcher.getAuthorizedArtifactManifest(id, jobId, depPid, depLeanRev)
         }
 
         override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
             val id = nodeId ?: return null
             return jobDispatcher.readAuthorizedArtifactBlobs(id, jobId, sha256s)
+        }
+
+        override suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? {
+            val id = nodeId ?: return null
+            if (sha256s.isEmpty()) return emptyList()
+            val missing = ArrayList<String>()
+            for (chunk in sha256s.map { it.lowercase() }.distinct().chunked(2000)) {
+                val part = jobDispatcher.filterMissingAuthorizedArtifactBlobs(id, jobId, chunk).getOrNull()
+                    ?: return null
+                missing.addAll(part)
+            }
+            return missing
         }
 
         override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean {

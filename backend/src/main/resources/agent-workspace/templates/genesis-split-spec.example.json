@@ -5,12 +5,12 @@
       "title": "Formalize core objects in Specs",
       "kind": "SPEC",
       "priority": 1500,
-      "description": "Implement the shared definitions in src/Specs/CoreDefs.lean so TERMINAL can cleanly import them.",
+      "description": "Implement the shared definitions in src/MyProject/Specs/CoreDefs.lean so TERMINAL can cleanly import them (replace MyProject with your project's moduleRoot).",
       "dependsOn": [],
       "ownedPaths": [
-        "src/Specs/CoreDefs.lean"
+        "src/MyProject/Specs/CoreDefs.lean"
       ],
-      "targetCode": "import Specs.CoreDefs\n\ntheorem verify_d01_sanity : Specs.CoreDefs.TargetObject 0 := Specs.CoreDefs.target_zero\n"
+      "targetCode": "import MyProject.Specs.CoreDefs\n\ntheorem verify_d01_sanity : MyProject.Specs.CoreDefs.TargetObject 0 := MyProject.Specs.CoreDefs.target_zero\n"
     }
   ],
   "rewireParentDependsOn": [
@@ -18,6 +18,6 @@
   ],
   "specFiles": {},
   "stubFiles": {
-    "src/Specs/CoreDefs.lean": "namespace Specs.CoreDefs\n\ndef TargetObject (n : Nat) : Prop := n = 0\ntheorem target_zero : TargetObject 0 := sorry\n\nend Specs.CoreDefs\n"
+    "src/MyProject/Specs/CoreDefs.lean": "namespace MyProject.Specs.CoreDefs\n\ndef TargetObject (n : Nat) : Prop := n = 0\ntheorem target_zero : TargetObject 0 := sorry\n\nend MyProject.Specs.CoreDefs\n"
   }
 }

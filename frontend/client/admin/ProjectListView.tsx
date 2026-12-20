@@ -1,4 +1,4 @@
-import { BookOpen, Code2, Eye, Plus, Settings } from "lucide-react";
+import { BookOpen, Code2, Eye, Plus, RefreshCw, Settings } from "lucide-react";
 import { isProjectAdmin } from "../domain";
 import type { ProjectSummary, UserProfile } from "../schema";
 
@@ -6,14 +6,18 @@ export function ProjectListView({
   projects,
   user = null,
   canCreateProject = false,
+  rebuildingProjectId = null,
   onCreateProject,
   onOpenProject,
+  onRebuildProject,
 }: {
   projects: ProjectSummary[];
   user?: UserProfile | null;
   canCreateProject?: boolean;
+  rebuildingProjectId?: string | null;
   onCreateProject?: () => void;
   onOpenProject: (project: ProjectSummary) => void;
+  onRebuildProject?: (project: ProjectSummary) => void;
 }) {
   const totals = projects.reduce(
     (acc, p) => {
@@ -95,8 +99,27 @@ export function ProjectListView({
                   <div>
                     <strong>{p.title}</strong>
                     <code style={{ marginLeft: 8 }}>{p.slug}</code>
+                    {p.moduleRoot && <span className="vl-badge" style={{ marginLeft: 6 }}>{p.moduleRoot}</span>}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    {(p.pendingDependencyRequests ?? 0) > 0 && (
+                      <span className="vl-badge vl-badge-warn">待审依赖 {p.pendingDependencyRequests}</span>
+                    )}
+                    {p.buildCache?.activeRebuildJobId ? (
+                      <span className="vl-badge vl-badge-warn">
+                        重编译中 ({(p.buildCache.activeRebuildPhase || p.buildCache.activeRebuildState || "QUEUED").toLowerCase()})
+                      </span>
+                    ) : p.buildCache?.upToDate ? (
+                      <span className="vl-badge vl-badge-project-admin" title={`中央共享编译产物缓存已就绪：#${p.buildCache.cachedLeanRevisionSeq} (${p.buildCache.cachedModules} 模块)`}>
+                        缓存已预热 ({p.buildCache.cachedModules})
+                      </span>
+                    ) : p.buildCache?.cached ? (
+                      <span className="vl-badge vl-badge-warn" title={`中央缓存版本 #${p.buildCache.cachedLeanRevisionSeq} 落后于主线 Lean 版本 #${p.headLeanRevisionSeq ?? p.headRevisionSeq}`}>
+                        缓存过期
+                      </span>
+                    ) : p.buildCache ? (
+                      <span className="vl-badge" title="中央尚未缓存该项目的已验收 .olean 产物">未预热</span>
+                    ) : null}
                     {canManage ? (
                       <span className="vl-badge vl-badge-project-admin">可管理</span>
                     ) : (
@@ -114,6 +137,7 @@ export function ProjectListView({
                   <span>卡片进度: {p.completedCards}/{p.totalCards}</span>
                   <span>活跃会话: {p.activeSessions}</span>
                   <span>就绪节点: {p.readyWorkers}</span>
+                  {(p.dependencyCount ?? 0) > 0 && <span>上游依赖: {p.dependencyCount}</span>}
                   <span>Revision #{p.headRevisionSeq}</span>
                 </div>
                 <div className="vl-project-code-meta">
@@ -123,10 +147,21 @@ export function ProjectListView({
                   <span>定理 {cs.theorems} / 声明 {cs.declarations}</span>
                   <span><BookOpen size={12} /> TeX {cs.noteFiles} 篇（{cs.noteLines.toLocaleString()} 行）</span>
                 </div>
-                <div className="vl-project-item-actions" onClick={e => e.stopPropagation()}>
+                <div className="vl-project-item-actions" onClick={e => e.stopPropagation()} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button type="button" className={canManage ? "vl-btn primary" : "vl-btn"} onClick={() => onOpenProject(p)}>
                     {canManage ? <Settings size={13} /> : <Eye size={13} />} 进入项目配置
                   </button>
+                  {canManage && onRebuildProject && (
+                    <button
+                      type="button"
+                      className="vl-btn"
+                      disabled={rebuildingProjectId === p.id || Boolean(p.buildCache?.activeRebuildJobId)}
+                      title="在不修改项目状态与主线的前提下，触发可信节点全量 Lean 编译校验、显式公理审计并预热中央 .olean 缓存"
+                      onClick={() => onRebuildProject(p)}
+                    >
+                      <RefreshCw size={13} /> {p.buildCache?.activeRebuildJobId ? "重编译中…" : rebuildingProjectId === p.id ? "提交中…" : "重编译预热"}
+                    </button>
+                  )}
                 </div>
               </article>
             );
