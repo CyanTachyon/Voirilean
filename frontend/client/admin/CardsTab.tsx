@@ -79,7 +79,7 @@ export function CardsTab({
                   {!readOnly && (
                     <td>
                       {canCreateRepair ? (
-                        <button type="button" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                        <button type="button" className="vl-btn sm" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
                           <Wrench size={12} /> 修复 Target
                         </button>
                       ) : "—"}

@@ -8,6 +8,7 @@ import kotlinx.datetime.Instant
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
+import org.jetbrains.exposed.sql.kotlin.datetime.KotlinInstantColumnType
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
 class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
@@ -20,6 +21,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val expiresAt = timestamp("expires_at")
         val failureReason = text("failure_reason").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
+        val endedAt = timestamp("ended_at").nullable()
         override val primaryKey = PrimaryKey(id)
 
         init {
@@ -48,6 +50,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
         createdAt = row[SessionTable.createdAt],
+        endedAt = row[SessionTable.endedAt],
     )
 
     private val activeStates = listOf(
@@ -136,9 +139,17 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         state: SessionState,
         failureReason: String? = null,
     ): Boolean = query {
+        val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.state] = state
             it[table.failureReason] = failureReason
+            if (state.isActive()) {
+                it[table.endedAt] = null
+            } else {
+                it[table.endedAt] = Case()
+                    .When(with(SqlExpressionBuilder) { table.endedAt.isNotNull() }, table.endedAt)
+                    .Else(LiteralOp(KotlinInstantColumnType(), now))
+            }
         } > 0
     }
 
@@ -168,6 +179,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
                 Cards.CardTable.code,
                 Cards.CardTable.title,
                 SessionTable.state,
+                SessionTable.createdAt,
                 Users.UserTable.username,
                 Users.UserTable.displayName,
             )
@@ -182,6 +194,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
                     state = row[SessionTable.state].name.lowercase(),
                     ownerUsername = row[Users.UserTable.username],
                     ownerDisplayName = row[Users.UserTable.displayName],
+                    createdAt = row[SessionTable.createdAt].epochSeconds,
                 )
             }
     }

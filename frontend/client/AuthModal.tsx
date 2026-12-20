@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { apiFetch, setToken } from "./api";
+import { SlidingTabs } from "./FormControls";
 import { Modal } from "./Modal";
 import type { AuthResponse, AuthSiteConfig, UserProfile } from "./schema";
 
@@ -97,12 +98,16 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
   return (
     <Modal open={open} title={user ? `账号设置 · ${user.username}` : tab === "login" ? "登录 Voirilean" : "注册新账号"} ariaLabel="账号认证" onClose={onClose}>
         {!user && (
-          <div className="vl-modal-tabs">
-            <button type="button" className={tab === "login" ? "active" : ""} onClick={() => { setTab("login"); setError(""); }}>登录</button>
-            {siteConfig?.allowSelfRegister !== false && (
-              <button type="button" className={tab === "register" ? "active" : ""} onClick={() => { setTab("register"); setError(""); }}>注册</button>
-            )}
-          </div>
+          <SlidingTabs<"login" | "register">
+            variant="tabs"
+            ariaLabel="登录或注册"
+            value={tab === "register" ? "register" : "login"}
+            onChange={next => { setTab(next); setError(""); }}
+            items={[
+              { value: "login", label: "登录" },
+              ...(siteConfig?.allowSelfRegister !== false ? [{ value: "register" as const, label: "注册" }] : []),
+            ]}
+          />
         )}
 
         <form className="vl-form" onSubmit={handleSubmit}>

@@ -436,7 +436,7 @@ export function VlCheckbox({
   className?: string;
 }) {
   return (
-    <label className={`vl-chk${disabled ? " disabled" : ""}${className ? ` ${className}` : ""}`} title={title}>
+    <label className={`vl-chk${disabled ? " is-disabled" : ""}${className ? ` ${className}` : ""}`} title={title}>
       <input
         type="checkbox"
         className="vl-chk-input"
@@ -444,8 +444,182 @@ export function VlCheckbox({
         disabled={disabled}
         onChange={e => onChange(e.target.checked)}
       />
+      <span className="vl-chk-box" aria-hidden="true">
+        {checked && <Check size={12} strokeWidth={2.8} />}
+      </span>
       {label != null && <span className="vl-chk-label">{label}</span>}
     </label>
+  );
+}
+
+export interface SlidingTabItem<T extends string = string> {
+  value: T;
+  label: ReactNode;
+  title?: string;
+  disabled?: boolean;
+}
+
+export type SlidingTabsVariant = "domain" | "dock" | "dock-inline" | "seg" | "tabs" | "sm";
+
+const VARIANT_CLASSES: Record<SlidingTabsVariant, string> = {
+  domain: "vl-slide-domain",
+  dock: "vl-slide-dock",
+  "dock-inline": "vl-slide-dock-inline",
+  seg: "vl-slide-seg",
+  tabs: "vl-slide-tabs",
+  sm: "vl-slide-sm",
+};
+
+/**
+ * Dual-layer clip-path sliding segmented switcher (DeepSeek-style live color-inverting pill).
+ * Layer 1 renders interactive base buttons; Layer 2 renders an exact inverted clone clipped by
+ * `clip-path: inset(top right bottom left round 9999px)` so characters split cleanly mid-slide.
+ */
+export function SlidingTabs<T extends string = string>({
+  value,
+  items,
+  onChange,
+  variant = "seg",
+  ariaLabel,
+  role = "tablist",
+  className = "",
+}: {
+  value: T;
+  items: readonly SlidingTabItem<T>[];
+  onChange: (value: T) => void;
+  variant?: SlidingTabsVariant;
+  ariaLabel?: string;
+  role?: "tablist" | "group" | "navigation";
+  className?: string;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const btnMapRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const [animated, setAnimated] = useState(false);
+  const [inset, setInset] = useState<{
+    ready: boolean;
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+  }>({ ready: false, top: 0, right: 0, bottom: 0, left: 0 });
+
+  const itemsSig = items.map(i => i.value).join("|");
+
+  const measure = useCallback(() => {
+    const track = trackRef.current;
+    const btn = btnMapRef.current.get(value);
+    if (!track || !btn) {
+      setInset(prev => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+    const tw = track.clientWidth;
+    const th = track.clientHeight;
+    if (tw <= 0 || th <= 0) return;
+    const left = btn.offsetLeft;
+    const top = btn.offsetTop;
+    const right = Math.max(0, tw - (left + btn.offsetWidth));
+    const bottom = Math.max(0, th - (top + btn.offsetHeight));
+    setInset(prev => {
+      if (
+        prev.ready &&
+        Math.abs(prev.top - top) < 0.25 &&
+        Math.abs(prev.right - right) < 0.25 &&
+        Math.abs(prev.bottom - bottom) < 0.25 &&
+        Math.abs(prev.left - left) < 0.25
+      ) {
+        return prev;
+      }
+      return { ready: true, top, right, bottom, left };
+    });
+  }, [value]);
+
+  useLayoutEffect(() => {
+    measure();
+  }, [measure, items]);
+
+  useEffect(() => {
+    if (!inset.ready) {
+      setAnimated(false);
+      return;
+    }
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => setAnimated(true));
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [inset.ready]);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(track);
+    btnMapRef.current.forEach(el => ro.observe(el));
+    let cancelled = false;
+    if (typeof document !== "undefined" && "fonts" in document) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) measure();
+      });
+    }
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+    };
+  }, [measure, itemsSig]);
+
+  const clipPath = `inset(${inset.top.toFixed(2)}px ${inset.right.toFixed(2)}px ${inset.bottom.toFixed(2)}px ${inset.left.toFixed(2)}px round 9999px)`;
+
+  return (
+    <div
+      ref={trackRef}
+      className={`vl-slide-track ${VARIANT_CLASSES[variant]}${className ? ` ${className}` : ""}`}
+      role={role}
+      aria-label={ariaLabel}
+    >
+      {items.map(item => {
+        const isActive = item.value === value;
+        return (
+          <button
+            key={item.value}
+            ref={el => {
+              if (el) btnMapRef.current.set(item.value, el);
+              else btnMapRef.current.delete(item.value);
+            }}
+            type="button"
+            role={role === "tablist" ? "tab" : undefined}
+            aria-selected={role === "tablist" ? isActive : undefined}
+            title={item.title}
+            disabled={item.disabled}
+            className={`vl-slide-btn${isActive ? " is-active" : ""}`}
+            onClick={() => onChange(item.value)}
+          >
+            {item.label}
+          </button>
+        );
+      })}
+
+      <div
+        className={`vl-slide-overlay${animated ? " is-animated" : ""}`}
+        aria-hidden="true"
+        style={{
+          clipPath,
+          WebkitClipPath: clipPath,
+          opacity: inset.ready ? 1 : 0,
+        }}
+      >
+        {items.map(item => (
+          <span
+            key={item.value}
+            className={`vl-slide-btn vl-slide-btn-inv${item.disabled ? " is-disabled" : ""}`}
+          >
+            {item.label}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 

@@ -121,12 +121,14 @@ export function UsersTab({
                     </div>
                   </td>
                   <td>
-                    <button type="button" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
-                      {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
-                    </button>
-                    <button type="button" disabled={rowBusy} onClick={() => void patchUser(u, { disabled: !u.disabled })}>
-                      {u.disabled ? "启用" : "禁用"}
-                    </button>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      <button type="button" className="vl-btn sm" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
+                        {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
+                      </button>
+                      <button type="button" className={u.disabled ? "vl-btn sm primary" : "vl-btn sm danger"} disabled={rowBusy} onClick={() => void patchUser(u, { disabled: !u.disabled })}>
+                        {u.disabled ? "启用" : "禁用"}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               );

@@ -213,6 +213,87 @@ class SessionLifecycleService(
         )
     }
 
+    suspend fun getPanelSessionDetail(
+        sessionId: SessionId,
+        includePrivateUserInfo: Boolean,
+    ): PanelSessionDetailResponse {
+        val sess = sessions.findById(sessionId)
+            ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+        val card = cards.findById(sess.cardId)
+        val owner = users.findById(sess.userId)
+        val now = Clock.System.now()
+        val jobViews = jobService.listViewsForSession(sessionId, limit = 200)
+            .sortedBy { it.createdAt }
+        val durationMs = if (sess.state.isActive()) {
+            (now - sess.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
+        } else {
+            sess.endedAt?.let { (it - sess.createdAt).inWholeMilliseconds.coerceAtLeast(0L) }
+        }
+        val items = jobViews.map { j ->
+            val mappedState = when (j.state) {
+                JobState.QUEUED -> "queued"
+                JobState.DISPATCHING -> "dispatching"
+                JobState.RUNNING -> "running"
+                JobState.PASSED -> if (j.kind.isFormalAcceptance()) "integrated" else "passed"
+                JobState.FAILED -> "failed"
+                JobState.RESOURCE_FAILED -> "resource_failed"
+                JobState.CANCELLED -> "cancelled"
+            }
+            val waitMs = when {
+                j.startedAt != null -> (j.startedAt - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
+                !j.state.isTerminal() -> (now - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
+                else -> null
+            }
+            val totalMs = when {
+                j.finishedAt != null -> (j.finishedAt - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
+                !j.state.isTerminal() -> (now - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
+                else -> j.durationMs
+            }
+            PanelSessionJobItem(
+                id = j.id.value,
+                kind = j.kind,
+                state = mappedState,
+                phase = j.phase.name.lowercase(),
+                targetPaths = j.targetPaths,
+                workerNodeId = j.workerNodeId?.value,
+                workerNodeName = j.workerNodeName,
+                slotIndex = j.slotIndex,
+                buildSeedUsed = j.buildSeedUsed,
+                publishedRevisionSeq = j.publishedRevisionSeq,
+                attempt = j.attempt,
+                rebaseAttempt = j.rebaseAttempt,
+                exitCode = j.exitCode,
+                failureReason = j.failureReason,
+                waitMs = waitMs,
+                prepareMs = j.prepareMs,
+                buildMs = j.buildMs,
+                auditMs = j.auditMs,
+                durationMs = j.durationMs,
+                totalMs = totalMs,
+                createdAt = j.createdAt.toString(),
+                startedAt = j.startedAt?.toString(),
+                finishedAt = j.finishedAt?.toString(),
+            )
+        }
+        return PanelSessionDetailResponse(
+            id = sess.id.value,
+            projectId = sess.projectId.value,
+            cardCode = card?.code ?: sess.cardId.cardCode(),
+            cardTitle = card?.title ?: sess.cardId.cardCode(),
+            cardKind = card?.kind ?: CardKind.PROOF,
+            state = sess.state.name.lowercase(),
+            username = owner?.username,
+            displayName = owner?.displayName ?: owner?.username,
+            email = if (includePrivateUserInfo) owner?.email else null,
+            failureReason = sess.failureReason,
+            createdAt = sess.createdAt.toString(),
+            expiresAt = sess.expiresAt.toString(),
+            endedAt = sess.endedAt?.toString(),
+            durationMs = durationMs,
+            jobs = items,
+        )
+    }
+
     suspend fun giveUp(
         user: AuthUser,
         sessionId: SessionId,

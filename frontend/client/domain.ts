@@ -1,14 +1,14 @@
-import type { NodeStatus } from "./schema";
+import type { CardFeedbackView, NodeStatus, PanelCardSessionItem } from "./schema";
 
 export const CARD_STATUS_META: Record<NodeStatus, { label: string; graphLabel: string; color: string }> = {
-  completed: { label: "已集成", graphLabel: "已完成", color: "#62dca1" },
-  active: { label: "已领取", graphLabel: "已领取", color: "#efbd63" },
-  ready: { label: "依赖就绪", graphLabel: "依赖就绪", color: "#8cabdf" },
-  blocked: { label: "等待依赖", graphLabel: "待依赖", color: "#728395" },
-  pending_approval: { label: "待审批", graphLabel: "待审批", color: "#f3b758" },
-  needs_human_review: { label: "需人工复核", graphLabel: "需人工复核", color: "#ee7b87" },
-  error: { label: "命题错误", graphLabel: "错误", color: "#e56b73" },
-  canceled: { label: "已取消", graphLabel: "已取消", color: "#7f8490" },
+  completed: { label: "已完成", graphLabel: "已完成", color: "#10B981" },
+  active: { label: "进行中", graphLabel: "进行中", color: "#3B82F6" },
+  ready: { label: "依赖就绪", graphLabel: "就绪", color: "#D4D4D8" },
+  blocked: { label: "等待依赖", graphLabel: "待依赖", color: "#71717A" },
+  pending_approval: { label: "待审批", graphLabel: "待审批", color: "#F59E0B" },
+  needs_human_review: { label: "需复核", graphLabel: "需复核", color: "#F59E0B" },
+  error: { label: "命题错误", graphLabel: "错误", color: "#EF4444" },
+  canceled: { label: "已取消", graphLabel: "已取消", color: "#52525B" },
 };
 
 export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(
@@ -82,6 +82,148 @@ export const GIVE_UP_REASON_LABELS: Record<string, string> = {
   TARGET_REPAIRED: "目标契约已修复",
   OUTGOING_ALL_VOIDED: "下游出边全作废",
 };
+
+export type BadgeTone = "danger" | "warn" | "ok" | "info" | "muted" | "neutral";
+
+export function badgeToneClass(tone: BadgeTone): string {
+  return tone === "neutral" ? "vl-badge" : `vl-badge tone-${tone}`;
+}
+
+const DANGER_REASONS = new Set([
+  "INVALID_STATEMENT",
+  "ADMIN_MARK_ERROR",
+  "SPLIT_ROLLED_BACK",
+  "TERMINAL_ROLLED_BACK",
+  "TERMINAL_INVALID_THRESHOLD",
+  "OUTGOING_ALL_VOIDED",
+]);
+
+export function feedbackReasonTone(reason: string): BadgeTone {
+  const key = reason.toUpperCase();
+  if (DANGER_REASONS.has(key)) return "danger";
+  if (key === "TOO_HARD") return "warn";
+  if (key === "APPROVED" || key === "TARGET_REPAIRED") return "ok";
+  if (key === "ADMIN_REOPEN") return "info";
+  if (key === "ADMIN_MARK_CANCELED" || key === "OTHER") return "muted";
+  return "neutral";
+}
+
+export function feedbackKindTone(kind: string, reason?: string | null): BadgeTone {
+  const k = kind.toUpperCase();
+  const r = reason ? reason.toUpperCase() : "";
+  if (k === "INVALID_STATEMENT") return "danger";
+  if (k === "ROLLBACK_NOTICE") {
+    return r && feedbackReasonTone(r) === "danger" ? "danger" : "warn";
+  }
+  if (k === "GIVE_UP") {
+    if (r === "INVALID_STATEMENT") return "danger";
+    if (r === "TOO_HARD") return "warn";
+    return "muted";
+  }
+  if (k === "HUMAN_NOTE") {
+    if (r === "APPROVED" || r === "TARGET_REPAIRED") return "ok";
+    return "info";
+  }
+  return "neutral";
+}
+
+export function sessionStateTone(state: string): BadgeTone {
+  switch (state.toLowerCase()) {
+    case "completed":
+      return "ok";
+    case "active":
+    case "review":
+      return "info";
+    case "rolled_back":
+      return "danger";
+    case "timed_out":
+      return "warn";
+    case "given_up":
+      return "muted";
+    default:
+      return "neutral";
+  }
+}
+
+export function jobStateTone(state: string): BadgeTone {
+  switch (state.toLowerCase()) {
+    case "passed":
+    case "integrated":
+      return "ok";
+    case "failed":
+    case "resource_failed":
+      return "danger";
+    case "running":
+    case "dispatching":
+      return "info";
+    case "queued":
+      return "warn";
+    case "cancelled":
+      return "muted";
+    default:
+      return "neutral";
+  }
+}
+
+/**
+ * Deterministic 1-to-1 matcher linking each `given_up` session to its originating
+ * `INVALID_STATEMENT` or `GIVE_UP` feedback entry so session rows can explicitly
+ * surface error causes (e.g. 命题错误 / 难度过高) instead of only "已放弃".
+ */
+export function matchSessionsToFeedbacks(
+  sessions: readonly PanelCardSessionItem[],
+  feedbacks: readonly CardFeedbackView[],
+): Map<string, CardFeedbackView> {
+  const out = new Map<string, CardFeedbackView>();
+  const candidates = feedbacks.filter(
+    fb => fb.kind === "INVALID_STATEMENT" || fb.kind === "GIVE_UP",
+  );
+  if (candidates.length === 0) return out;
+
+  const usedIds = new Set<string>();
+  for (const s of sessions) {
+    if (s.state.toLowerCase() !== "given_up") continue;
+    const reason = (s.failureReason || "").trim();
+    if (!reason) continue;
+
+    const sessTs = Date.parse(s.endedAt || s.createdAt);
+    let best: CardFeedbackView | null = null;
+    let bestScore = -1;
+    let bestDt = Number.POSITIVE_INFINITY;
+
+    for (const fb of candidates) {
+      if (usedIds.has(fb.id)) continue;
+      const msg = fb.message.trim();
+      let score = -1;
+      if (msg === reason) score = 1000;
+      else if (msg.startsWith(`${reason}\nEvidence:`)) score = 800;
+      else if (msg.startsWith(reason)) score = 500;
+      if (score < 0) continue;
+
+      if (fb.byUsername && s.username && fb.byUsername === s.username) {
+        score += 200;
+      }
+      const fbTs = Date.parse(fb.createdAt);
+      const dt =
+        Number.isFinite(sessTs) && Number.isFinite(fbTs)
+          ? Math.abs(fbTs - sessTs)
+          : Number.POSITIVE_INFINITY;
+      if (dt <= 120_000) score += 100;
+
+      if (score > bestScore || (score === bestScore && dt < bestDt)) {
+        best = fb;
+        bestScore = score;
+        bestDt = dt;
+      }
+    }
+
+    if (best) {
+      usedIds.add(best.id);
+      out.set(s.id, best);
+    }
+  }
+  return out;
+}
 
 export function isProjectAdmin(
   user: { permission: string; adminProjectIds: string[] } | null | undefined,

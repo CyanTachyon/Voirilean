@@ -7,6 +7,7 @@ import {
   searchProjectAdminCandidates,
 } from "../api";
 import { formatDateTime } from "../format";
+import { confirmDialog } from "../DialogHost";
 import type {
   ProjectAdminCandidateView,
   ProjectAdminListResponse,
@@ -112,8 +113,14 @@ export function ProjectAdminsTab({
   const handleRevoke = async (userId: number, username: string) => {
     if (readOnly) return;
     const isSelf = currentUser != null && userId === currentUser.id && currentUser.permission !== "ADMIN";
-    if (isSelf && !window.confirm(`确定移除你自己在项目 ${project.slug} 的项目管理员权限吗？移除后你将无法再管理该项目。`)) {
-      return;
+    if (isSelf) {
+      const ok = await confirmDialog({
+        title: "移除项目管理员权限",
+        message: `确定移除你自己在项目 ${project.slug} 的项目管理员权限吗？移除后你将无法再管理该项目。`,
+        confirmLabel: "确认移除",
+        danger: true,
+      });
+      if (!ok) return;
     }
     setBusyKey(`del:${userId}`);
     onError("");

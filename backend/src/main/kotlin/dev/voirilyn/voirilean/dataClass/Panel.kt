@@ -47,6 +47,11 @@ data class ProgressNode(
     val splitDepth: Int = 0,
     val invalidStatementStreak: Int = 0,
     val feedbacks: List<CardFeedbackView> = emptyList(),
+    val parentCardCode: String? = null,
+    val createdBySplitId: String? = null,
+    val splitRolledBack: Boolean = false,
+    val completedByUsername: String? = null,
+    val completionDurationMs: Long? = null,
 )
 
 @Serializable
@@ -59,6 +64,7 @@ data class ProjectCardItem(
     val dependsOn: List<String>,
     val ownedPaths: List<String>,
     val targetPath: String? = null,
+    val updatedAt: Long,
 )
 
 @Serializable
@@ -81,6 +87,7 @@ data class ActiveClaimRow(
     val state: String,
     val ownerUsername: String,
     val ownerDisplayName: String,
+    val createdAt: Long,
 )
 
 @Serializable
@@ -150,6 +157,11 @@ data class OpsJobRow(
     val buildSeedUsed: Boolean = false,
     val publishedRevisionSeq: Long? = null,
     val logExcerpt: String? = null,
+    val waitMs: Long? = null,
+    val prepareMs: Long? = null,
+    val buildMs: Long? = null,
+    val auditMs: Long? = null,
+    val durationMs: Long? = null,
     val createdAt: Long,
     val startedAt: Long? = null,
     val finishedAt: Long? = null,
@@ -284,6 +296,54 @@ data class PanelCardSessionItem(
     val lastJobState: String? = null,
     val createdAt: String,
     val expiresAt: String,
+    val endedAt: String? = null,
+    val durationMs: Long? = null,
+)
+
+@Serializable
+data class PanelSessionJobItem(
+    val id: String,
+    val kind: JobKind,
+    val state: String,
+    val phase: String,
+    val targetPaths: List<String> = emptyList(),
+    val workerNodeId: String? = null,
+    val workerNodeName: String? = null,
+    val slotIndex: Int? = null,
+    val buildSeedUsed: Boolean = false,
+    val publishedRevisionSeq: Long? = null,
+    val attempt: Int = 1,
+    val rebaseAttempt: Int = 0,
+    val exitCode: Int? = null,
+    val failureReason: String? = null,
+    val waitMs: Long? = null,
+    val prepareMs: Long? = null,
+    val buildMs: Long? = null,
+    val auditMs: Long? = null,
+    val durationMs: Long? = null,
+    val totalMs: Long? = null,
+    val createdAt: String,
+    val startedAt: String? = null,
+    val finishedAt: String? = null,
+)
+
+@Serializable
+data class PanelSessionDetailResponse(
+    val id: String,
+    val projectId: String,
+    val cardCode: String,
+    val cardTitle: String,
+    val cardKind: CardKind,
+    val state: String,
+    val username: String? = null,
+    val displayName: String? = null,
+    val email: String? = null,
+    val failureReason: String? = null,
+    val createdAt: String,
+    val expiresAt: String,
+    val endedAt: String? = null,
+    val durationMs: Long? = null,
+    val jobs: List<PanelSessionJobItem> = emptyList(),
 )
 
 @Serializable

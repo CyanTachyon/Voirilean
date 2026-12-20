@@ -37,6 +37,7 @@ data class SessionRecord(
     val expiresAt: Instant,
     val failureReason: String?,
     val createdAt: Instant,
+    val endedAt: Instant? = null,
 )
 
 data class SessionFileRecord(

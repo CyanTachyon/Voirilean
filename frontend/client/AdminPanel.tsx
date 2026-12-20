@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, FileText, FolderKanban, Layers, Lock, Plus, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { isProjectAdmin } from "./domain";
+import { SlidingTabs } from "./FormControls";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import type { ProjectCardItem, ProjectSummary, UserProfile } from "./schema";
 import { CardsTab } from "./admin/CardsTab";
@@ -157,29 +158,23 @@ export function AdminPanel({
           </h1>
         </div>
         <div className="vl-panel-actions">
-          <div className="vl-nav-tabs">
-            <button
-              type="button"
-              className={section === "projects" ? "active" : ""}
-              onClick={() => setSection("projects")}
-            >
-              <FolderKanban size={14} /> 项目管理 ({projects.length})
-            </button>
-            {isGlobalAdmin && (
-              <button
-                type="button"
-                className={section === "users" ? "active" : ""}
-                onClick={() => setSection("users")}
-              >
-                <UsersIcon size={14} /> 用户与权限{usersCount != null ? ` (${usersCount})` : ""}
-              </button>
-            )}
-          </div>
           {canCreateProject && section === "projects" && !activeProject && (
             <button type="button" className="vl-btn primary" onClick={() => setCreateProjectOpen(true)}>
               <Plus size={15} /> 新建项目
             </button>
           )}
+          <SlidingTabs<AdminSection>
+            variant="tabs"
+            ariaLabel="治理模块切换"
+            value={section}
+            onChange={setSection}
+            items={[
+              { value: "projects", label: <><FolderKanban size={14} /> 项目管理 ({projects.length})</> },
+              ...(isGlobalAdmin
+                ? [{ value: "users" as const, label: <><UsersIcon size={14} /> 用户与权限{usersCount != null ? ` (${usersCount})` : ""}</> }]
+                : []),
+            ]}
+          />
         </div>
       </div>
 
@@ -216,24 +211,30 @@ export function AdminPanel({
             </div>
           </div>
 
-          <div className="vl-subtabs">
-            <button type="button" className={projectTab === "docs" ? "active" : ""} onClick={() => { setJumpFilePath(null); setProjectTab("docs"); }}>
-              <FileText size={14} /> 项目文件
-            </button>
-            <button type="button" className={projectTab === "cards" ? "active" : ""} onClick={() => setProjectTab("cards")}>
-              <Layers size={14} /> 任务卡与审批 ({projectCards?.length ?? activeProject.totalCards})
-              {attentionCount > 0 && <span className="vl-pill-alert">{attentionCount}</span>}
-            </button>
-            <button type="button" className={projectTab === "overview" ? "active" : ""} onClick={() => setProjectTab("overview")}>
-              <FileText size={14} /> 项目总纲 (OVERVIEW.md)
-            </button>
-            <button type="button" className={projectTab === "admins" ? "active" : ""} onClick={() => setProjectTab("admins")}>
-              <UserCheck size={14} /> 项目管理员
-            </button>
-            <button type="button" className={projectTab === "settings" ? "active" : ""} onClick={() => setProjectTab("settings")}>
-              <Settings size={14} /> 基本信息与自治策略
-            </button>
-          </div>
+          <SlidingTabs<ProjectConfigTab>
+            variant="tabs"
+            ariaLabel="项目配置页签"
+            value={projectTab}
+            onChange={next => {
+              if (next === "docs") setJumpFilePath(null);
+              setProjectTab(next);
+            }}
+            items={[
+              { value: "docs", label: <><FileText size={14} /> 项目文件</> },
+              {
+                value: "cards",
+                label: (
+                  <>
+                    <Layers size={14} /> 任务卡与审批 ({projectCards?.length ?? activeProject.totalCards})
+                    {attentionCount > 0 && <span className="vl-pill-alert">{attentionCount}</span>}
+                  </>
+                ),
+              },
+              { value: "overview", label: <><FileText size={14} /> 项目总纲 (OVERVIEW.md)</> },
+              { value: "admins", label: <><UserCheck size={14} /> 项目管理员</> },
+              { value: "settings", label: <><Settings size={14} /> 基本信息与自治策略</> },
+            ]}
+          />
 
           {projectTab === "docs" && (
             <ProjectDocsDrive

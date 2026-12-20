@@ -123,12 +123,12 @@ class TelemetryStore {
     ): MonitorSnapshot {
         val nowSec = Clock.System.now().epochSeconds
         val span = when (range) {
-            "5h" -> 5L * 3600
-            "1d" -> 86400L
+            "6h" -> 6L * 3600
+            "24h" -> 86400L
             "3d" -> 3L * 86400
             else -> 3600L
         }
-        val normalizedRange = if (range in setOf("1h", "5h", "1d", "3d")) range else "1h"
+        val normalizedRange = if (range in setOf("1h", "6h", "24h", "3d")) range else "1h"
         val bucket = (span / 120L).coerceAtLeast(15L)
         val fromSec = nowSec - span
 

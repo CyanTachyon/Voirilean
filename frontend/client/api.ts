@@ -2,7 +2,9 @@ import { triggerBlobDownload } from "./browser";
 import type {
   AdminMarkCardStatusResponse,
   ApiResponse,
+  JobLogSlice,
   PanelCardDetailResponse,
+  PanelSessionDetailResponse,
   ProjectAdminCandidateView,
   ProjectAdminListResponse,
 } from "./schema";
@@ -343,6 +345,29 @@ export async function adminCardRollbackAction(
 export async function fetchProjectAdmins(
   projectId: string,
   signal?: AbortSignal,
+export async function fetchPanelSessionDetail(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<PanelSessionDetailResponse> {
+  return apiFetch<PanelSessionDetailResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    { signal },
+  );
+}
+
+export async function fetchPanelJobLog(
+  jobId: string,
+  offset = 0,
+  limit = 65536,
+  signal?: AbortSignal,
+): Promise<JobLogSlice> {
+  const qs = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(limit) });
+  return apiFetch<JobLogSlice>(
+    `/api/jobs/${encodeURIComponent(jobId)}/log?${qs}`,
+    { cache: "no-store", signal },
+  );
+}
+
 ): Promise<ProjectAdminListResponse> {
   return apiFetch<ProjectAdminListResponse>(
     `/api/projects/${encodeURIComponent(projectId)}/admins`,

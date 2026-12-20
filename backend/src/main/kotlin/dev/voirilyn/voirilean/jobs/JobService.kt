@@ -1385,4 +1385,26 @@ class JobService(
             )
         }
     }
+
+    suspend fun readPanelJobLog(jobId: JobId, offset: Long, limit: Int): JobLogSlice {
+        val logFileExists = jobLogStore.logFile(jobId).isFile
+        val summary = jobs.findSummaryById(jobId, includeLog = !logFileExists)
+            ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
+        if (logFileExists) {
+            return jobLogStore.readLogSlice(summary, offset, limit)
+        }
+        if (offset <= 0L && summary.logExcerpt.isNotEmpty()) {
+            val bytes = summary.logExcerpt.toByteArray(Charsets.UTF_8)
+            return JobLogSlice(
+                jobId = summary.id.value,
+                state = summary.state.name,
+                phase = summary.phase,
+                offset = 0L,
+                nextOffset = bytes.size.toLong(),
+                eof = summary.state.isTerminal(),
+                content = summary.logExcerpt,
+            )
+        }
+        return jobLogStore.readLogSlice(summary, offset, limit)
+    }
 }

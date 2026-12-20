@@ -24,6 +24,7 @@ data class RevisionEvent(
 class PanelSnapshotService(
     private val projects: Projects,
     private val cards: Cards,
+    private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
     private val sessions: Sessions,
     private val users: Users,
@@ -87,10 +88,12 @@ class PanelSnapshotService(
         workerReadinessKey: String,
         overview: Boolean,
         includePrivateUserInfo: Boolean,
+        omitModules: Boolean = false,
     ): String {
         val vis = if (includePrivateUserInfo) "auth" else "pub"
-        if (projectId.isNullOrEmpty()) return "\"${if (overview) "ov-" else ""}$vis-empty\""
-        return "\"${if (overview) "ov-" else ""}$vis-$projectId-v$stateVersion-$workerReadinessKey\""
+        val modPrefix = if (omitModules) "nm-" else ""
+        if (projectId.isNullOrEmpty()) return "\"$modPrefix${if (overview) "ov-" else ""}$vis-empty\""
+        return "\"$modPrefix${if (overview) "ov-" else ""}$vis-$projectId-v$stateVersion-$workerReadinessKey\""
     }
 
     /**
@@ -101,14 +104,15 @@ class PanelSnapshotService(
         projectIdParam: String?,
         overview: Boolean,
         includePrivateUserInfo: Boolean = false,
+        omitModules: Boolean = false,
     ): SnapshotContext {
         val project = resolveProject(projectIdParam)
         if (project == null || project.headRevisionSeq <= 0L) {
-            val emptyTag = formatEtag(null, 0L, "empty", overview, includePrivateUserInfo)
+            val emptyTag = formatEtag(null, 0L, "empty", overview, includePrivateUserInfo, omitModules)
             return SnapshotContext(null, "empty", 0, 0, emptyTag)
         }
         val (wKey, ready, prep) = workerReadiness(project.runtimeEnvHash)
-        val tag = formatEtag(project.id.value, project.stateVersion, wKey, overview, includePrivateUserInfo)
+        val tag = formatEtag(project.id.value, project.stateVersion, wKey, overview, includePrivateUserInfo, omitModules)
         return SnapshotContext(project, wKey, ready, prep, tag)
     }
 
@@ -124,6 +128,7 @@ class PanelSnapshotService(
                 dependsOn = c.dependsOn,
                 ownedPaths = c.ownedPaths,
                 targetPath = c.targetPath,
+                updatedAt = c.updatedAt.epochSeconds,
             )
         }
     }
@@ -135,12 +140,16 @@ class PanelSnapshotService(
         ctx: SnapshotContext,
         overview: Boolean = false,
         includePrivateUserInfo: Boolean = false,
+        omitModules: Boolean = false,
     ): Snapshot {
         val full = buildOrCacheSnapshot(ctx)
         val sanitized = if (includePrivateUserInfo || full.sessions.isEmpty()) {
             full
         } else {
             full.copy(sessions = full.sessions.map { it.copy(email = null) })
+        }
+        if (omitModules) {
+            return sanitized.copy(modules = emptyList(), sessions = emptyList())
         }
         if (!overview) return sanitized
         return sanitized.copy(
@@ -201,6 +210,8 @@ class PanelSnapshotService(
         cardFbs: List<CardFeedbackRecord>,
         fbUsers: Map<UserId, UserRecord>,
         deduplicateInvalidBySameUser: Boolean,
+        parentCardCode: String?,
+        splitRolledBack: Boolean,
     ): ProgressNode {
         val mappedStatus = card.status.name.lowercase()
         val existingNotes = card.notesPaths.filter { headFiles.containsKey(it) }
@@ -211,6 +222,7 @@ class PanelSnapshotService(
             unresolvedInvalid.size
         }
         val fbViews = cardFbs.map { it.toView(fbUsers) }
+        val completedByUser = card.completedByUserId?.let { fbUsers[it] }
         return ProgressNode(
             id = card.code,
             title = card.title,
@@ -227,6 +239,11 @@ class PanelSnapshotService(
             splitDepth = card.splitDepth,
             invalidStatementStreak = invalidStreak,
             feedbacks = fbViews,
+            parentCardCode = parentCardCode,
+            createdBySplitId = card.createdBySplitId?.value,
+            splitRolledBack = splitRolledBack,
+            completedByUsername = completedByUser?.username,
+            completionDurationMs = card.completionDurationMs,
         )
     }
 
@@ -266,6 +283,7 @@ class PanelSnapshotService(
             val freshProject: ProjectRecord,
             val headFiles: Map<String, FileEntry>,
             val allCards: List<CardRecord>,
+            val allSplits: List<CardSplitRecord>,
             val activeSessions: List<SessionRecord>,
             val allFeedbacks: List<CardFeedbackRecord>,
             val fbUsers: Map<UserId, UserRecord>,
@@ -274,14 +292,22 @@ class PanelSnapshotService(
             val freshProject = projects.findById(project.id) ?: project
             val headFiles = sourceStore.currentManifest(project.id)
             val allCards = cards.listByProject(project.id)
+            val allSplits = cardSplits.listByProject(project.id)
             val activeSessions = sessions.listActiveByProject(project.id)
             val allFeedbacks = cardFeedbacks.listByProject(project.id)
-            val fbUsers = users.findByIds((activeSessions.map { it.userId } + allFeedbacks.mapNotNull { it.byUserId }).distinct())
-            SnapshotReadSet(freshProject, headFiles, allCards, activeSessions, allFeedbacks, fbUsers)
+            val userIds = (
+                activeSessions.map { it.userId } +
+                    allFeedbacks.mapNotNull { it.byUserId } +
+                    allCards.mapNotNull { it.completedByUserId }
+                ).distinct()
+            val fbUsers = users.findByIds(userIds)
+            SnapshotReadSet(freshProject, headFiles, allCards, allSplits, activeSessions, allFeedbacks, fbUsers)
         }
-        val (freshProject, headFiles, allCards, activeSessions, allFeedbacks, fbUsers) = readSet
+        val (freshProject, headFiles, allCards, allSplits, activeSessions, allFeedbacks, fbUsers) = readSet
         val fbByCard = allFeedbacks.groupBy { it.cardId.value }
         val activeByCard = activeSessions.groupBy { it.cardId.value }
+        val splitById = allSplits.associateBy { it.id }
+        val cardById = allCards.associateBy { it.id }
 
         // Pre-index card ownedPaths into exact-file map and directory-prefix map for O(F + C) module owner lookup
         val exactOwners = hashMapOf<String, MutableList<String>>()
@@ -316,6 +342,9 @@ class PanelSnapshotService(
         }
 
         val nodes = allCards.map { card ->
+            val split = card.createdBySplitId?.let { splitById[it] }
+            val parentCardCode = split?.parentCardId?.let { cardById[it]?.code }
+            val splitRolledBack = split?.status == SplitStatus.ROLLED_BACK
             toProgressNode(
                 card = card,
                 headFiles = headFiles,
@@ -324,6 +353,8 @@ class PanelSnapshotService(
                 cardFbs = fbByCard[card.id.value].orEmpty(),
                 fbUsers = fbUsers,
                 deduplicateInvalidBySameUser = freshProject.config.deduplicateInvalidBySameUser,
+                parentCardCode = parentCardCode,
+                splitRolledBack = splitRolledBack,
             )
         }
 
@@ -334,7 +365,6 @@ class PanelSnapshotService(
             }
         }
 
-        val cardById = allCards.associateBy { it.id }
         val sessionSummaries = activeSessions.map { s ->
             val u = fbUsers[s.userId]
             val c = cardById[s.cardId]

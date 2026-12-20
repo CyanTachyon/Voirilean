@@ -1,32 +1,63 @@
-import { Activity, BarChart3, Cpu, Layers3, Server, Shield, Users } from "lucide-react";
+import { Activity, Cpu, Orbit, Shield, Users } from "lucide-react";
 
-export const pages = [
-  { id: "project", title: "项目情况", shortTitle: "项目", icon: Layers3 },
-  { id: "operations", title: "任务与计算", shortTitle: "任务", icon: Activity },
-  { id: "people", title: "协作者榜单", shortTitle: "榜单", icon: Users },
-  { id: "servers", title: "服务器监控", shortTitle: "监控", icon: Server },
-  { id: "performance", title: "性能监控", shortTitle: "性能", icon: BarChart3 },
-  { id: "workers", title: "计算节点", shortTitle: "节点", icon: Cpu },
-  { id: "admin", title: "系统管理", shortTitle: "管理", icon: Shield },
+export const domains = [
+  { id: "cosmos", title: "宇宙", shortTitle: "宇宙", icon: Orbit },
+  { id: "mission", title: "运行台", shortTitle: "运行台", icon: Activity },
+  { id: "grid", title: "算力网", shortTitle: "算力网", icon: Cpu },
+  { id: "people", title: "荣誉榜", shortTitle: "荣誉榜", icon: Users },
+  { id: "governance", title: "治理", shortTitle: "治理", icon: Shield },
 ] as const;
 
-export type Page = (typeof pages)[number]["id"];
+export type DomainId = (typeof domains)[number]["id"];
+export type ProjectSubview = "cards" | "lean" | "files" | "overview";
+export type CardViewMode = "cosmos" | "dag" | "table";
+export type LeanViewMode = "constellation" | "spectral" | "treemap" | "reader";
 
-export const MOBILE_PRIMARY_PAGE_IDS: readonly Page[] = [
-  "project",
-  "operations",
-  "people",
-  "servers",
-];
-
-export function currentPage(): Page {
-  const id = new URLSearchParams(location.search).get("view");
-  return pages.find(page => page.id === id)?.id || "project";
+export interface ParsedLocation {
+  domain: DomainId;
+  projectId: string;
+  sub: ProjectSubview;
+  cardMode: CardViewMode;
+  leanMode: LeanViewMode;
+  card?: string;
+  job?: string;
+  doc?: string;
+  line?: number;
+  node?: string;
 }
 
-export function pageURL(page: Page, params?: Record<string, string | undefined>): string {
+export function currentDomain(): DomainId {
+  const raw = new URLSearchParams(location.search).get("view");
+  return domains.find(d => d.id === raw)?.id || "cosmos";
+}
+
+export function parseInitialLocation(): ParsedLocation {
+  const qs = new URLSearchParams(location.search);
+  const domain = currentDomain();
+  const projectId = qs.get("projectId")?.trim() || "";
+  const rawSub = qs.get("sub")?.trim();
+  const sub: ProjectSubview =
+    rawSub === "lean" || rawSub === "files" || rawSub === "overview" ? rawSub : "cards";
+  const rawCardMode = qs.get("cardMode")?.trim();
+  const cardMode: CardViewMode =
+    rawCardMode === "dag" || rawCardMode === "table" ? rawCardMode : "cosmos";
+  const rawLeanMode = qs.get("leanMode")?.trim();
+  const leanMode: LeanViewMode =
+    rawLeanMode === "spectral" || rawLeanMode === "treemap" || rawLeanMode === "reader"
+      ? rawLeanMode
+      : "constellation";
+  const card = qs.get("card")?.trim() || undefined;
+  const job = qs.get("job")?.trim() || undefined;
+  const doc = qs.get("doc")?.trim() || undefined;
+  const rawLine = Number.parseInt(qs.get("line") || "", 10);
+  const line = Number.isFinite(rawLine) && rawLine > 0 ? rawLine : undefined;
+  const node = qs.get("node")?.trim() || undefined;
+  return { domain, projectId, sub, cardMode, leanMode, card, job, doc, line, node };
+}
+
+export function domainURL(domain: DomainId, params?: Record<string, string | undefined>): string {
   const qs = new URLSearchParams();
-  if (page !== "project") qs.set("view", page);
+  if (domain !== "cosmos") qs.set("view", domain);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       if (v) qs.set(k, v);
@@ -34,13 +65,6 @@ export function pageURL(page: Page, params?: Record<string, string | undefined>)
   }
   const s = qs.toString();
   return s ? `/?${s}` : "/";
-}
-
-export function parseInitialLocation(): { projectId: string; task?: string } {
-  const qs = new URLSearchParams(location.search);
-  const rawProject = qs.get("projectId")?.trim() || "";
-  const rawTask = qs.get("task")?.trim() || "";
-  return rawTask ? { projectId: rawProject, task: rawTask } : { projectId: rawProject };
 }
 
 export function replaceQueryParams(updates: Record<string, string | null | undefined>) {

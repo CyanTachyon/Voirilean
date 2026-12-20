@@ -48,15 +48,15 @@ export function ProjectPolicyFields({
       <div className="vl-stat-row">
         <label>
           <span>{compact ? "单次 Split 最大子卡" : "单次 Split 最大子卡数"}</span>
-          <input type="number" min={1} max={100} disabled={disabled} value={policy.maxChildrenPerSplit} onChange={e => onChange({ maxChildrenPerSplit: Number(e.target.value) })} />
+          <input type="number" min={1} disabled={disabled} value={policy.maxChildrenPerSplit} onChange={e => onChange({ maxChildrenPerSplit: Number(e.target.value) })} />
         </label>
         <label>
           <span>最大拆卡深度</span>
-          <input type="number" min={1} max={32} disabled={disabled} value={policy.maxSplitDepth} onChange={e => onChange({ maxSplitDepth: Number(e.target.value) })} />
+          <input type="number" min={1} disabled={disabled} value={policy.maxSplitDepth} onChange={e => onChange({ maxSplitDepth: Number(e.target.value) })} />
         </label>
         <label>
           <span>{compact ? "报错回退阈值" : "连续命题错误回滚阈值"}</span>
-          <input type="number" min={1} max={20} disabled={disabled} value={policy.invalidStatementThreshold} onChange={e => onChange({ invalidStatementThreshold: Number(e.target.value) })} />
+          <input type="number" min={1} disabled={disabled} value={policy.invalidStatementThreshold} onChange={e => onChange({ invalidStatementThreshold: Number(e.target.value) })} />
         </label>
       </div>
       {compact ? (

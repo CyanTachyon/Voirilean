@@ -1,39 +1,154 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, BookOpen, Check, Download, LogIn, LogOut, MoreHorizontal, Network, RefreshCw, ShieldCheck, User as UserIcon, X } from "lucide-react";
+import {
+  ArrowLeft,
+  BookOpen,
+  Code2,
+  Download,
+  FolderOpen,
+  Grid2x2,
+  Layers,
+  LogIn,
+  LogOut,
+  Moon,
+  Network,
+  Orbit,
+  Search,
+  Sparkles,
+  Sun,
+  Table2,
+  User as UserIcon,
+} from "lucide-react";
+import { CreateCardModal } from "./admin/CreateCardModal";
 import { ApiError, apiFetch, getToken, setToken } from "./api";
 import { AuthModal } from "./AuthModal";
-import { acquireBodyScrollLock } from "./browser";
+import { CommandPalette } from "./CommandPalette";
+import { DialogHost } from "./DialogHost";
+import type { CosmosCameraCommand } from "./cosmos/CosmosCanvas";
+import { SYNTHETIC_TERMINAL_ID } from "./cosmos/cosmosLayout";
+import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
 import { isProjectAdmin } from "./domain";
-import { formatTime } from "./format";
-import { InspectorPanel, ViewBoundary, type DocumentTarget } from "./InspectorPanel";
-import { currentPage, MOBILE_PRIMARY_PAGE_IDS, pages, pageURL, parseInitialLocation, replaceQueryParams, type Page } from "./navigation";
-import type { ProjectListResponse, ProjectSummary, UserProfile } from "./schema";
-import { useModuleDetails, useSnapshot } from "./useSnapshot";
+import { SlidingTabs } from "./FormControls";
+import {
+  currentDomain,
+  domains,
+  domainURL,
+  parseInitialLocation,
+  replaceQueryParams,
+  type CardViewMode,
+  type DomainId,
+  type LeanViewMode,
+  type ProjectSubview,
+} from "./navigation";
+import type { ProjectCardItem, ProjectListResponse, ProjectSummary, UserProfile } from "./schema";
+import { useSnapshot, useUniverseCardGraphs } from "./useSnapshot";
 import { WorkspaceModal, type CollaborateTab } from "./WorkspaceModal";
-import "./dashboard-pages.css";
 
-const ProjectPage = lazy(() => import("./ProjectPage").then(m => ({ default: m.ProjectPage })));
-const OperationsPanel = lazy(() => import("./OperationsPanel").then(m => ({ default: m.OperationsPanel })));
+const CosmosCanvas = lazy(() => import("./cosmos/CosmosCanvas").then(m => ({ default: m.CosmosCanvas })));
+const CardPracticalViews = lazy(() => import("./cosmos/CardPracticalViews").then(m => ({ default: m.CardPracticalViews })));
+const OverviewView = lazy(() => import("./cosmos/OverviewView").then(m => ({ default: m.OverviewView })));
+const LeanAtlasView = lazy(() => import("./lean/LeanAtlasView").then(m => ({ default: m.LeanAtlasView })));
+const ProjectDocsDrive = lazy(() => import("./ProjectDocsDrive").then(m => ({ default: m.ProjectDocsDrive })));
+const MissionControlView = lazy(() => import("./mission/MissionControlView").then(m => ({ default: m.MissionControlView })));
+const ComputeGridView = lazy(() => import("./grid/ComputeGridView").then(m => ({ default: m.ComputeGridView })));
 const Leaderboard = lazy(() => import("./Leaderboard").then(m => ({ default: m.Leaderboard })));
-const ServerMonitor = lazy(() => import("./DashboardPages").then(m => ({ default: m.ServerMonitor })));
-const QueueMetrics = lazy(() => import("./QueueMetrics").then(m => ({ default: m.QueueMetrics })));
-const WorkerManager = lazy(() => import("./WorkerManager").then(m => ({ default: m.WorkerManager })));
 const AdminPanel = lazy(() => import("./AdminPanel").then(m => ({ default: m.AdminPanel })));
 
+const THEME_KEY = "voirilean_theme";
+
+function readInitialTheme(): "dark" | "light" {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    if (v === "light" || v === "dark") return v;
+  } catch {
+    // ignore storage access issues
+  }
+  return "dark";
+}
+
+interface DossierTarget {
+  projectId: string;
+  cardCode: string;
+  initialTab?: "overview" | "sessions" | "code";
+  highlightJobId?: string | null;
+}
+
 export default function App() {
-  const [page, setPage] = useState<Page>(currentPage);
+  const initial = useMemo(() => parseInitialLocation(), []);
+  const initialInGalaxy = Boolean(
+    initial.projectId ||
+      initial.card ||
+      initial.doc ||
+      initial.sub !== "cards" ||
+      initial.cardMode !== "cosmos",
+  );
+
+  const [theme, setTheme] = useState<"dark" | "light">(readInitialTheme);
+  const [domain, setDomain] = useState<DomainId>(initial.domain);
+  const [subview, setSubview] = useState<ProjectSubview>(initial.sub);
+  const [cardMode, setCardMode] = useState<CardViewMode>(initial.cardMode);
+  const [leanMode, setLeanMode] = useState<LeanViewMode>(initial.leanMode);
+
+  // Cosmos camera state shared cleanly between Topbar, CosmosCanvas, and unified ProjectDock
+  const [cosmosScope, setCosmosScope] = useState<"universe" | "galaxy">(
+    initialInGalaxy ? "galaxy" : "universe",
+  );
+  const [cosmosFocusedBodyId, setCosmosFocusedBodyId] = useState<string | null>(null);
+  const cmdSeqRef = useRef(0);
+  const [cameraCmd, setCameraCmd] = useState<CosmosCameraCommand | null>(null);
+
+  const dispatchCamera = useCallback(
+    (kind: CosmosCameraCommand["kind"], cardCode?: string) => {
+      cmdSeqRef.current += 1;
+      setCameraCmd({ seq: cmdSeqRef.current, kind, cardCode });
+    },
+    [],
+  );
+
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(initial.projectId);
+
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authVersion, setAuthVersion] = useState(0);
   const [authOpen, setAuthOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [workspaceTab, setWorkspaceTab] = useState<CollaborateTab>("workspace");
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [cmdkOpen, setCmdkOpen] = useState(false);
 
-  const initialLoc = useMemo(() => parseInitialLocation(), []);
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
-  const [projectsLoaded, setProjectsLoaded] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<string>(initialLoc.projectId);
-  const [adminTargetProjectId, setAdminTargetProjectId] = useState<string | null>(null);
+  // Cross-view deep links
+  const [dossierCard, setDossierCard] = useState<DossierTarget | null>(
+    initial.card && initial.projectId ? { projectId: initial.projectId, cardCode: initial.card } : null,
+  );
+  const [missionJobId, setMissionJobId] = useState<string | null>(initial.job || null);
+  const [leanDocTarget, setLeanDocTarget] = useState<{ path: string; line?: number } | null>(
+    initial.doc ? { path: initial.doc, line: initial.line } : null,
+  );
+  const [repairModalCard, setRepairModalCard] = useState<ProjectCardItem | null>(null);
+  const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
+
+  // Apply theme attribute to document root
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", theme === "dark" ? "#09090B" : "#FAFAFA");
+  }, [theme]);
+
+  // Global ⌘K / Ctrl+K shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdkOpen(v => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -44,14 +159,11 @@ export default function App() {
         setSelectedProjectId(prev => (prev && list.some(p => p.id === prev) ? prev : list[0].id));
       } else {
         setSelectedProjectId("");
-        setSelection(undefined);
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setProjects([]);
         setSelectedProjectId("");
-        setSelection(undefined);
-        setDocument(undefined);
       }
     } finally {
       setProjectsLoaded(true);
@@ -59,7 +171,10 @@ export default function App() {
   }, []);
 
   const loadUser = useCallback(async () => {
-    if (!getToken()) { setUser(null); return; }
+    if (!getToken()) {
+      setUser(null);
+      return;
+    }
     try {
       const me = await apiFetch<UserProfile>("/api/user/me");
       setUser(me);
@@ -73,165 +188,170 @@ export default function App() {
     void loadProjects();
   }, [loadUser, loadProjects]);
 
-  const mainRef = useRef<HTMLElement>(null);
-  const [filterResetKey, setFilterResetKey] = useState(0);
-  const [selection, setSelection] = useState<string | undefined>(initialLoc.task);
-  const [document, setDocument] = useState<DocumentTarget>();
-  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    const onAuthExpired = () => {
+      setUser(null);
+      setAuthVersion(v => v + 1);
+      void loadProjects();
+    };
+    window.addEventListener("voirilean:auth-expired", onAuthExpired);
+    return () => window.removeEventListener("voirilean:auth-expired", onAuthExpired);
+  }, [loadProjects]);
 
-  const resetPage = useCallback((next: Page) => {
-    setPage(next);
-    setSelection(undefined);
-    setDocument(undefined);
-    setExpanded(false);
-    setMoreOpen(false);
-    mainRef.current?.scrollTo?.(0, 0);
+  const inProjectView =
+    domain === "cosmos" &&
+    (cosmosScope === "galaxy" || subview !== "cards" || cardMode !== "cosmos");
+
+  const needsSnapshot =
+    (inProjectView || cmdkOpen || Boolean(dossierCard)) &&
+    (projectsLoaded || Boolean(selectedProjectId));
+  const { snapshot, loading: snapshotLoading, connection, refresh: refreshSnapshot } = useSnapshot(
+    needsSnapshot,
+    selectedProjectId || undefined,
+    authVersion,
+    subview !== "lean",
+  );
+  const universeGraphs = useUniverseCardGraphs(
+    domain === "cosmos" && projectsLoaded,
+    projects,
+    snapshot,
+    authVersion,
+    needsSnapshot ? selectedProjectId || undefined : undefined,
+  );
+
+  const activeProject = useMemo(
+    () => projects.find(p => p.id === selectedProjectId) || null,
+    [projects, selectedProjectId],
+  );
+
+  // Sync URL query params (keep `/` completely clean while at Universe Galaxy Cluster!)
+  useEffect(() => {
+    replaceQueryParams({
+      view: domain === "cosmos" ? null : domain,
+      projectId: inProjectView ? selectedProjectId || null : null,
+      sub: inProjectView && subview !== "cards" ? subview : null,
+      cardMode: inProjectView && subview === "cards" && cardMode !== "cosmos" ? cardMode : null,
+      leanMode: inProjectView && subview === "lean" && leanMode !== "constellation" ? leanMode : null,
+      card: dossierCard?.cardCode || null,
+    });
+  }, [domain, inProjectView, selectedProjectId, subview, cardMode, leanMode, dossierCard?.cardCode]);
+
+  useEffect(() => {
+    const onPop = () => {
+      const next = parseInitialLocation();
+      setDomain(currentDomain());
+      if (next.projectId) {
+        setSelectedProjectId(next.projectId);
+        setCosmosScope("galaxy");
+      } else if (next.sub === "cards" && next.cardMode === "cosmos") {
+        setCosmosScope("universe");
+      }
+      setSubview(next.sub);
+      setCardMode(next.cardMode);
+      setLeanMode(next.leanMode);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const navigateDomain = useCallback((next: DomainId) => {
+    history.pushState(null, "", domainURL(next));
+    setDomain(next);
     window.scrollTo?.(0, 0);
   }, []);
 
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(min-width: 769px)");
-    const syncDesktopScroll = () => {
-      if (mq.matches && (window.scrollY !== 0 || window.scrollX !== 0)) {
-        window.scrollTo(0, 0);
-      }
-    };
-    syncDesktopScroll();
-    mq.addEventListener("change", syncDesktopScroll);
-    return () => mq.removeEventListener("change", syncDesktopScroll);
+  const goToUniverseCluster = useCallback(() => {
+    setDomain("cosmos");
+    setSubview("cards");
+    setCardMode("cosmos");
+    setCosmosScope("universe");
+    setCosmosFocusedBodyId(null);
+    setDossierCard(null);
+    dispatchCamera("universe");
+  }, [dispatchCamera]);
+
+  const goToGalaxyOverview = useCallback(
+    (pid?: string) => {
+      const targetId = pid || selectedProjectId || projects[0]?.id || "";
+      if (targetId && targetId !== selectedProjectId) setSelectedProjectId(targetId);
+      setDomain("cosmos");
+      setSubview("cards");
+      setCardMode("cosmos");
+      setCosmosScope("galaxy");
+      setCosmosFocusedBodyId(null);
+      dispatchCamera("galaxy");
+    },
+    [dispatchCamera, projects, selectedProjectId],
+  );
+
+  const openCardDossier = useCallback(
+    (
+      cardCode: string,
+      projectId?: string,
+      opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string },
+    ) => {
+      const pid = projectId || selectedProjectId || projects[0]?.id || "";
+      if (!pid) return;
+      if (projectId && projectId !== selectedProjectId) setSelectedProjectId(projectId);
+      setDossierCard({
+        projectId: pid,
+        cardCode,
+        initialTab: opts?.tab,
+        highlightJobId: opts?.highlightJobId || null,
+      });
+    },
+    [projects, selectedProjectId],
+  );
+
+  const locateIn3D = useCallback(
+    (cardCode: string, projectId?: string) => {
+      if (projectId && projectId !== selectedProjectId) setSelectedProjectId(projectId);
+      setDomain("cosmos");
+      setSubview("cards");
+      setCardMode("cosmos");
+      setCosmosScope("galaxy");
+      dispatchCamera("card", cardCode);
+    },
+    [dispatchCamera, selectedProjectId],
+  );
+
+  const openJobLog = useCallback((jobId: string) => {
+    setMissionJobId(jobId);
+    setDomain("mission");
+    history.pushState(null, "", domainURL("mission", { job: jobId }));
   }, []);
 
-  useEffect(() => {
-    if (!moreOpen) return;
-    const releaseScroll = acquireBodyScrollLock();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMoreOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      releaseScroll();
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [moreOpen]);
+  const openLeanPath = useCallback((path: string, line?: number) => {
+    setDomain("cosmos");
+    setCosmosScope("galaxy");
+    setSubview("lean");
+    setLeanMode("reader");
+    setLeanDocTarget({ path, line });
+  }, []);
 
-  const navigate = useCallback((next: Page, params?: Record<string, string>) => {
-    history.pushState(null, "", pageURL(next, params));
-    resetPage(next);
-  }, [resetPage]);
-
-  const handleAuthCleared = useCallback((usePush: boolean) => {
-    setUser(null);
-    setDocument(undefined);
-    setAuthVersion(v => v + 1);
-    void loadProjects();
-    setPage(prev => {
-      if (prev === "workers") {
-        const targetUrl = pageURL("project");
-        if (usePush) history.pushState(null, "", targetUrl);
-        else history.replaceState(null, "", targetUrl);
-        return "project";
+  const openCodeForCard = useCallback(
+    (cardCode: string) => {
+      const node = snapshot?.nodes.find(n => n.id === cardCode);
+      const modId = node?.modules[0];
+      const mod = modId ? snapshot?.modules.find(m => m.id === modId) : null;
+      if (mod) {
+        openLeanPath(mod.path);
+      } else {
+        setDomain("cosmos");
+        setCosmosScope("galaxy");
+        setSubview("lean");
+        setLeanMode("reader");
       }
-      return prev;
-    });
-  }, [loadProjects]);
-
-  useEffect(() => {
-    const onAuthExpired = () => handleAuthCleared(false);
-    window.addEventListener("voirilean:auth-expired", onAuthExpired);
-    return () => window.removeEventListener("voirilean:auth-expired", onAuthExpired);
-  }, [handleAuthCleared]);
-
-  // Wait for projectsLoaded on cold start when no ?projectId= is in URL to avoid double snapshot fetch.
-  const needsProject = page === "project" && (projectsLoaded || Boolean(selectedProjectId));
-  const { snapshot, connection, error, refresh } = useSnapshot(needsProject, selectedProjectId || undefined, authVersion);
-  const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
-
-  const refreshPage = useCallback(() => {
-    if (page === "people") setLeaderboardRefresh(n => n + 1);
-    if (page === "project") void refresh(true);
-    void loadProjects();
-    if (page !== "admin") void loadUser();
-  }, [page, refresh, loadProjects, loadUser]);
-
-  const visiblePages = useMemo(() => pages.filter(item => {
-    if (item.id === "workers") return !!user;
-    return true;
-  }), [user]);
-
-  const activePageMeta = useMemo(() => pages.find(item => item.id === page) || pages[0], [page]);
-  const mobilePrimaryPages = useMemo(
-    () => visiblePages.filter(item => MOBILE_PRIMARY_PAGE_IDS.includes(item.id)),
-    [visiblePages],
+    },
+    [snapshot, openLeanPath],
   );
-  const mobileSecondaryPages = useMemo(
-    () => visiblePages.filter(item => !MOBILE_PRIMARY_PAGE_IDS.includes(item.id)),
-    [visiblePages],
-  );
-  const isSecondaryPage = mobileSecondaryPages.some(item => item.id === page);
-
-  const declarationLinks = useMemo(() => {
-    if (!document || !snapshot) return [];
-    return snapshot.modules.flatMap(module =>
-      module.declarationIndex.map(d => ({ name: d.name, path: module.path, line: d.line }))
-    );
-  }, [document, snapshot]);
-
-  const node = snapshot?.nodes.find(item => item.id === selection);
-  const module = snapshot?.modules.find(item => item.id === selection);
-  const details = useModuleDetails(snapshot, node || module);
-
-  // Sync URL query params on the project view when selectedProjectId or selection changes.
-  useEffect(() => {
-    if (page !== "project") return;
-    replaceQueryParams({
-      view: null,
-      projectId: selectedProjectId || null,
-      task: selection || null,
-    });
-  }, [page, selectedProjectId, selection]);
-
-  useEffect(() => {
-    const back = () => {
-      const nextPage = currentPage();
-      resetPage(nextPage);
-      if (nextPage === "project") {
-        const parsed = parseInitialLocation();
-        if (parsed.projectId) setSelectedProjectId(parsed.projectId);
-        if (parsed.task) setSelection(parsed.task);
-      }
-    };
-    window.addEventListener("popstate", back);
-    return () => window.removeEventListener("popstate", back);
-  }, [resetPage]);
-
-  const selectNode = useCallback((id: string, targetProjectId?: string) => {
-    const nextProjectId = targetProjectId || selectedProjectId;
-    if (targetProjectId && targetProjectId !== selectedProjectId) setSelectedProjectId(targetProjectId);
-    if (page !== "project") {
-      history.pushState(null, "", pageURL("project", { projectId: nextProjectId || undefined, task: id }));
-      resetPage("project");
-    }
-    setFilterResetKey(k => k + 1);
-    setSelection(id);
-    setDocument(undefined);
-  }, [page, resetPage, selectedProjectId]);
 
   const handleLogout = () => {
-    setMoreOpen(false);
     setToken(null);
-    handleAuthCleared(true);
+    setUser(null);
+    setAuthVersion(v => v + 1);
+    void loadProjects();
   };
-
-  const handleProjectCreated = useCallback((created: ProjectSummary) => {
-    setProjects(prev => (prev.some(p => p.id === created.id) ? prev.map(p => (p.id === created.id ? created : p)) : [created, ...prev]));
-    setSelectedProjectId(prev => prev || created.id);
-    setUser(prev => {
-      if (!prev || prev.permission === "ADMIN") return prev;
-      if (prev.adminProjectIds.includes(created.id)) return prev;
-      return { ...prev, adminProjectIds: [...prev.adminProjectIds, created.id] };
-    });
-  }, []);
 
   const handleAuthSuccess = () => {
     setAuthVersion(v => v + 1);
@@ -239,346 +359,517 @@ export default function App() {
     void loadProjects();
   };
 
-  const pageFallback = <div className="loading-state" role="status">正在载入页面…</div>;
+  const handleProjectCreated = (created: ProjectSummary) => {
+    setProjects(prev =>
+      prev.some(p => p.id === created.id)
+        ? prev.map(p => (p.id === created.id ? created : p))
+        : [created, ...prev],
+    );
+    setSelectedProjectId(prev => prev || created.id);
+    setUser(prev => {
+      if (!prev || prev.permission === "ADMIN" || prev.adminProjectIds.includes(created.id)) return prev;
+      return { ...prev, adminProjectIds: [...prev.adminProjectIds, created.id] };
+    });
+  };
 
-  const connectionLabel = connection === "live" ? "实时连接" : connection === "offline" ? "重新连接中" : "正在连接";
+  const handleCosmosScopeChange = useCallback(
+    (scope: "universe" | "galaxy", focusedId: string | null) => {
+      setCosmosScope(scope);
+      setCosmosFocusedBodyId(focusedId);
+    },
+    [],
+  );
+
+  const isImmersive3D =
+    domain === "cosmos" &&
+    ((subview === "cards" && cardMode === "cosmos") ||
+      (subview === "lean" && leanMode === "constellation"));
+
+  const isUniverseOverview =
+    domain === "cosmos" && subview === "cards" && cardMode === "cosmos" && cosmosScope === "universe";
+
+  const hasPendingGovernance = useMemo(
+    () =>
+      (snapshot?.nodes || []).some(
+        n => n.status === "pending_approval" || n.status === "needs_human_review",
+      ),
+    [snapshot?.nodes],
+  );
+
+  const subviewCrumbLabel = useMemo(() => {
+    if (subview === "cards") {
+      if (cardMode === "dag") return "2D 拓扑";
+      if (cardMode === "table") return "卡片清单";
+      return null;
+    }
+    if (subview === "lean") {
+      if (leanMode === "constellation") return "Lean 3D 星群";
+      if (leanMode === "spectral") return "2D 模块图";
+      if (leanMode === "treemap") return "热力图";
+      return "源码阅读";
+    }
+    if (subview === "files") return "文件与文献";
+    return "项目总纲";
+  }, [subview, cardMode, leanMode]);
+
+  const fallback = <div className="vl-loading" role="status">正在载入视图…</div>;
 
   return (
-    <>
-      <div className={`app ${expanded ? "graph-expanded" : ""}`}>
-        <header className="topbar">
-          <a
-            className="brand"
-            href="/"
-            aria-label="Voirilean 形式化协作观测台"
-            onClick={e => {
-              if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.button === 0) {
-                e.preventDefault();
-                navigate("project");
-              }
-            }}
+    <div className={`vl-shell ${isImmersive3D ? "is-cosmos" : ""}`}>
+      {/* Single-Row Floating Capsule Header */}
+      <header className={`vl-topbar ${isImmersive3D ? "cosmos-hud-dark" : ""}`}>
+        {/* Left Capsule: Brand + Live Breadcrumb (No Project Dropdown!) */}
+        <div className="vl-capsule vl-glass vl-topbar-left">
+          <button
+            type="button"
+            className="vl-brand-btn"
+            onClick={goToUniverseCluster}
+            title="返回 Voirilean 形式化宇宙星系群全景"
           >
-            <span className="brand-mark"><Network size={22} strokeWidth={1.4} /></span>
-            <div className="brand-text">
-              <span className="eyebrow">FORMALIZATION COLLABORATION PLATFORM</span>
-              <strong>Voirilean<span className="brand-project"> / {snapshot?.project.title || "协作观测台"}</span></strong>
-              <span className="brand-mobile-page">{activePageMeta.title}</span>
-            </div>
-          </a>
-          <div className="topbar-right">
-            {page === "project" && (
+            <span className="vl-brand-mark">
+              <Orbit size={14} strokeWidth={2.2} />
+            </span>
+            <span>Voirilean</span>
+          </button>
+
+          {domain === "cosmos" ? (
+            isUniverseOverview ? (
               <>
-                <span className={`live-indicator ${connection}`} title={connectionLabel} aria-label={connectionLabel}>
-                  <i />
-                  <span className="live-label">{connectionLabel}</span>
-                </span>
-                <span className="update-time">{formatTime(snapshot?.generatedAt)}</span>
-                <button type="button" className="icon-button" onClick={refreshPage} title="立即刷新" aria-label="立即刷新"><RefreshCw size={16} /></button>
+                <span className="vl-crumb-sep">/</span>
+                <span className="vl-crumb-btn active">星系群全景</span>
               </>
-            )}
-            {page === "people" && (
-              <button type="button" className="icon-button" onClick={refreshPage} title="立即刷新榜单" aria-label="立即刷新榜单"><RefreshCw size={16} /></button>
-            )}
+            ) : (
+              <>
+                <span className="vl-crumb-sep">/</span>
+                <button type="button" className="vl-crumb-btn" onClick={goToUniverseCluster}>
+                  星系群
+                </button>
+                {activeProject && (
+                  <>
+                    <span className="vl-crumb-sep">/</span>
+                    <button
+                      type="button"
+                      className={`vl-crumb-btn ${
+                        subview === "cards" && cardMode === "cosmos" && !cosmosFocusedBodyId ? "active" : ""
+                      }`}
+                      onClick={() => goToGalaxyOverview(activeProject.id)}
+                      title={activeProject.title}
+                    >
+                      {activeProject.slug}
+                    </button>
+                  </>
+                )}
+                {subview === "cards" &&
+                cardMode === "cosmos" &&
+                cosmosFocusedBodyId &&
+                cosmosFocusedBodyId !== SYNTHETIC_TERMINAL_ID ? (
+                  <>
+                    <span className="vl-crumb-sep">/</span>
+                    <button
+                      type="button"
+                      className="vl-crumb-btn active mono"
+                      onClick={() => openCardDossier(cosmosFocusedBodyId)}
+                      title="打开当前聚焦卡片的完整档案"
+                    >
+                      {cosmosFocusedBodyId}
+                    </button>
+                  </>
+                ) : subviewCrumbLabel ? (
+                  <>
+                    <span className="vl-crumb-sep">/</span>
+                    <span className="vl-crumb-btn active">{subviewCrumbLabel}</span>
+                  </>
+                ) : null}
+                <span
+                  className={`vl-dot dot-${connection}`}
+                  style={{ marginLeft: 2, marginRight: 6 }}
+                  title={connection === "live" ? "SSE 实时连接" : "重连中"}
+                />
+              </>
+            )
+          ) : (
+            <>
+              <span className="vl-crumb-sep">/</span>
+              <span className="vl-crumb-btn active">
+                {domains.find(d => d.id === domain)?.title}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* Center Capsule: ALL 5 Top-Level Domains Locked at Viewport Center (50vw) */}
+        <nav className="vl-capsule vl-glass vl-domain-nav-capsule" aria-label="主领域导航">
+          <SlidingTabs
+            variant="domain"
+            role="navigation"
+            ariaLabel="主领域切换"
+            value={domain}
+            onChange={navigateDomain}
+            items={domains.map(d => ({
+              value: d.id,
+              label: (
+                <>
+                  <d.icon size={14} />
+                  <span>{d.title}</span>
+                  {d.id === "governance" && hasPendingGovernance && (
+                    <span className="vl-dot dot-pending" />
+                  )}
+                </>
+              ),
+            }))}
+          />
+        </nav>
+
+        {/* Right Capsule: Global Utilities ONLY (⌘K · Theme · Collaborate CTA · User) */}
+        <div className="vl-topbar-right">
+          <div className="vl-capsule vl-glass">
+            <button
+              type="button"
+              className="vl-kbd-btn"
+              onClick={() => setCmdkOpen(true)}
+              title="全局检索 (⌘K)"
+              aria-label="全局检索"
+            >
+              <Search size={14} />
+              <span>检索</span>
+              <kbd>⌘K</kbd>
+            </button>
+
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setTheme(t => (t === "dark" ? "light" : "dark"))}
+              title={theme === "dark" ? "切换白昼阅读模式" : "切换黑曜石深色模式"}
+              aria-label="切换明暗主题"
+            >
+              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+
             {user ? (
               <>
                 <button
                   type="button"
-                  className="topbar-btn topbar-collab-btn"
-                  aria-label="参与协作"
-                  title="参与协作"
-                  onClick={() => { setWorkspaceTab("workspace"); setWorkspaceOpen(true); }}
+                  className="vl-btn primary sm"
+                  style={{ height: 32, marginLeft: 2 }}
+                  onClick={() => {
+                    setWorkspaceTab("workspace");
+                    setWorkspaceOpen(true);
+                  }}
                 >
-                  <Download size={14} /><span className="topbar-btn-label">参与协作</span>
+                  <Download size={13} />
+                  <span className="vl-collab-label">参与协作</span>
                 </button>
                 <button
                   type="button"
-                  className="topbar-btn topbar-user-btn"
-                  title={`${user.username} (${user.permission})`}
+                  className="vl-btn ghost sm"
+                  style={{ height: 32 }}
                   onClick={() => setAuthOpen(true)}
+                  title={`${user.username} (${user.permission})`}
                 >
-                  <UserIcon size={14} />
-                  <span className="topbar-user-name">{user.username}</span>
-                  <span className="topbar-user-role"> ({user.permission})</span>
+                  <UserIcon size={13} />
+                  <span className="vl-user-name">{user.username}</span>
                 </button>
-                <button type="button" className="icon-button topbar-logout-btn" title="退出登录" aria-label="退出登录" onClick={handleLogout}><LogOut size={15} /></button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={handleLogout}
+                  title="退出登录"
+                  aria-label="退出登录"
+                >
+                  <LogOut size={14} />
+                </button>
               </>
             ) : (
-              <button type="button" className="topbar-btn primary" onClick={() => setAuthOpen(true)}><LogIn size={14} /><span>登录 / 注册</span></button>
+              <button
+                type="button"
+                className="vl-btn primary sm"
+                style={{ height: 32, marginLeft: 2 }}
+                onClick={() => setAuthOpen(true)}
+              >
+                <LogIn size={13} />
+                <span>登录 / 参与</span>
+              </button>
             )}
           </div>
-        </header>
-        <div className="workspace">
-          <aside className="sidebar">
-            <nav aria-label="主导航">
-              {visiblePages.map(item => (
-                <a
-                  key={item.id}
-                  href={pageURL(item.id)}
-                  aria-label={item.title}
-                  title={item.title}
-                  aria-current={page === item.id ? "page" : undefined}
-                  className={"nav-item " + (page === item.id ? "selected" : "")}
-                  onClick={e => {
-                    if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.button === 0) {
-                      e.preventDefault();
-                      navigate(item.id);
-                    }
-                  }}
-                >
-                  <item.icon size={18} /><span>{item.title}</span>
-                </a>
-              ))}
-            </nav>
-            <div className="sidebar-bottom">
-              <div className="proof-boundary"><ShieldCheck size={17} /><span>每一步，都有证明边界</span></div>
-              {snapshot?.project.id && (
-                <button type="button" className="project-document" data-inspector-trigger="true" onClick={() => setDocument({ path: "OVERVIEW.md" })}>全项目计划 <ArrowUpRight size={13} /></button>
-              )}
-              <a href="https://github.com/CyanTachyon/Voirilean" target="_blank" rel="noreferrer">项目说明<ArrowUpRight size={13} /></a>
-              <span className="toolchain">{snapshot?.project.leanToolchain || "自动管理 Lean 工具链"}</span>
-            </div>
-          </aside>
-          <main className="main-panel" ref={mainRef} data-page={page}>
-            <ViewBoundary label="页面视图" resetKey={page}>
-              <Suspense fallback={pageFallback}>
-                {page === "workers" ? (
-                  <WorkerManager
-                    user={user}
-                    projects={projects}
-                    authVersion={authVersion}
-                    onOpenWorkerBundle={() => { setWorkspaceTab("worker"); setWorkspaceOpen(true); }}
-                  />
-                ) : page === "admin" ? (
-                  <AdminPanel
-                    user={user}
-                    projects={projects}
-                    initialProjectId={adminTargetProjectId}
-                    onConsumeInitialProject={() => setAdminTargetProjectId(null)}
-                    onProjectCreated={handleProjectCreated}
-                    onRefreshSnapshot={refreshPage}
-                    onRefreshUser={() => void loadUser()}
-                  />
-                ) : page === "servers" ? (
-                  <ServerMonitor user={user} authVersion={authVersion} onSelect={selectNode} onNavigate={navigate} />
-                ) : page === "performance" ? (
-                  <QueueMetrics authVersion={authVersion} onSelect={selectNode} onNavigate={navigate} />
-                ) : page === "operations" ? (
-                  <OperationsPanel
-                    projects={projects}
-                    user={user}
-                    authVersion={authVersion}
-                    onSelect={selectNode}
-                    onNavigate={navigate}
-                  />
-                ) : page === "people" ? (
-                  <Leaderboard
-                    projects={projects}
-                    refreshKey={leaderboardRefresh}
-                    authVersion={authVersion}
-                    onSelect={selectNode}
-                  />
-                ) : (
-                  <ProjectPage
-                    projects={projects}
-                    selectedProjectId={selectedProjectId}
-                    snapshot={snapshot}
-                    error={error}
-                    selection={selection}
-                    filterResetKey={filterResetKey}
-                    expanded={expanded}
-                    canManageProject={isProjectAdmin(user, snapshot?.project.id || selectedProjectId)}
-                    onManageProject={pid => {
-                      setAdminTargetProjectId(pid);
-                      navigate("admin");
-                    }}
-                    onSelectProject={nextId => {
-                      setSelectedProjectId(nextId);
-                      setSelection(undefined);
-                      setDocument(undefined);
-                    }}
-                    onClearSelection={() => { setSelection(undefined); setDocument(undefined); }}
-                    onToggleExpanded={() => setExpanded(v => !v)}
-                    onSelectNode={id => { setSelection(id); setDocument(undefined); }}
-                    onOpenDoc={setDocument}
-                    onRetry={() => void refresh(true)}
-                  />
-                )}
-              </Suspense>
-            </ViewBoundary>
-          </main>
-          <InspectorPanel
-            projectId={snapshot?.project.id || selectedProjectId || undefined}
-            snapshotVersion={snapshot?.stateVersion ?? 0}
-            node={node}
-            module={module}
-            document={document}
-            details={details}
-            sessions={snapshot?.sessions || []}
-            user={user}
-            declarationLinks={declarationLinks}
-            onOpenDoc={setDocument}
-            onCloseDoc={() => setDocument(undefined)}
-            onCloseAll={() => { setDocument(undefined); setSelection(undefined); }}
-            onSelectNode={selectNode}
-            onApproved={() => void refresh(true)}
-          />
         </div>
-        <nav className="mobile-bottom-nav" aria-label="移动端主导航">
-          {mobilePrimaryPages.map(item => (
-            <a
-              key={item.id}
-              href={pageURL(item.id)}
-              aria-label={item.title}
-              aria-current={page === item.id ? "page" : undefined}
-              className={"mobile-nav-item " + (page === item.id && !moreOpen ? "selected" : "")}
-              onClick={e => {
-                if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.button === 0) {
-                  e.preventDefault();
-                  navigate(item.id);
-                }
+      </header>
+
+      {/* Main Content Area */}
+      <main>
+        <Suspense fallback={fallback}>
+          {domain === "cosmos" && subview === "cards" && cardMode === "cosmos" && (
+            <CosmosCanvas
+              projects={projects}
+              activeProjectId={selectedProjectId}
+              snapshot={snapshot}
+              universeGraphs={universeGraphs}
+              cosmosScope={cosmosScope}
+              cameraCmd={cameraCmd}
+              onScopeChange={handleCosmosScopeChange}
+              onSelectProject={pid => setSelectedProjectId(pid)}
+              onOpenDossier={code => openCardDossier(code)}
+              onOpenCodeForCard={openCodeForCard}
+              onSwitchTo2D={() => {
+                setCosmosScope("galaxy");
+                setSubview("cards");
+                setCardMode("dag");
               }}
-            >
-              <item.icon size={19} />
-              <span>{item.shortTitle}</span>
-            </a>
-          ))}
-          <button
-            type="button"
-            className={"mobile-nav-item " + (moreOpen || isSecondaryPage ? "selected" : "")}
-            aria-label="更多页面与功能"
-            aria-expanded={moreOpen}
-            onClick={() => setMoreOpen(v => !v)}
-          >
-            <span className="mobile-nav-icon-wrap">
-              <MoreHorizontal size={19} />
-              {isSecondaryPage && !moreOpen && <i className="mobile-nav-dot" aria-hidden="true" />}
-            </span>
-            <span>更多</span>
-          </button>
-        </nav>
-      </div>
-      {moreOpen && (
-        <div
-          className="mobile-sheet-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="更多页面与快捷操作"
-          onClick={e => { if (e.target === e.currentTarget) setMoreOpen(false); }}
-        >
-          <div className="mobile-sheet">
-            <div className="mobile-sheet-handle" aria-hidden="true" />
-            <div className="mobile-sheet-head">
-              <h3>更多页面与快捷操作</h3>
-              <button type="button" className="icon-button" aria-label="关闭菜单" onClick={() => setMoreOpen(false)}>
-                <X size={18} />
+            />
+          )}
+
+          {domain === "cosmos" && subview === "cards" && cardMode !== "cosmos" && (
+            <CardPracticalViews
+              snapshot={snapshot}
+              mode={cardMode}
+              onOpenDossier={code => openCardDossier(code)}
+              onLocateIn3D={code => locateIn3D(code)}
+            />
+          )}
+
+          {domain === "cosmos" && subview === "lean" && (
+            <LeanAtlasView
+              snapshot={snapshot}
+              loading={snapshotLoading}
+              mode={leanMode}
+              initialDocPath={leanDocTarget?.path}
+              initialLine={leanDocTarget?.line}
+              onChangeMode={setLeanMode}
+              onOpenCardDossier={code => openCardDossier(code)}
+            />
+          )}
+
+          {domain === "cosmos" && subview === "files" && activeProject && (
+            <section className="vl-main-workspace full-bleed has-project-dock" aria-label="项目文件与文献">
+              <div className="vl-subview-header">
+                <div className="vl-subview-title">
+                  <div className="eyebrow">PROJECT FILES & LITERATURE · {activeProject.slug}</div>
+                  <h1>文件与文献</h1>
+                </div>
+                <span className="muted" style={{ fontSize: 12.5 }}>
+                  <code>docs/</code> 管理员文献区 · <code>docs/shared/</code> Agent 共享资料区
+                </span>
+              </div>
+              <ProjectDocsDrive
+                projectId={activeProject.id}
+                projectSlug={activeProject.slug}
+                readOnly={!isProjectAdmin(user, activeProject.id)}
+                onChanged={() => void refreshSnapshot(true)}
+              />
+            </section>
+          )}
+
+          {domain === "cosmos" && subview === "overview" && (
+            <OverviewView
+              project={activeProject}
+              snapshot={snapshot}
+              user={user}
+              onOpenLeanPath={path => openLeanPath(path)}
+              onSaved={() => void refreshSnapshot(true)}
+            />
+          )}
+
+          {domain === "mission" && (
+            <MissionControlView
+              projects={projects}
+              user={user}
+              authVersion={authVersion}
+              initialJobId={missionJobId}
+              onConsumeInitialJob={() => setMissionJobId(null)}
+              onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
+            />
+          )}
+
+          {domain === "grid" && (
+            <ComputeGridView
+              projects={projects}
+              user={user}
+              authVersion={authVersion}
+              onOpenJobLog={openJobLog}
+              onOpenWorkerBundle={() => {
+                setWorkspaceTab("worker");
+                setWorkspaceOpen(true);
+              }}
+            />
+          )}
+
+          {domain === "people" && (
+            <div className="vl-main-workspace">
+              <Leaderboard
+                projects={projects}
+                refreshKey={leaderboardRefresh}
+                authVersion={authVersion}
+                onSelect={(code, pid) => openCardDossier(code, pid)}
+              />
+            </div>
+          )}
+
+          {domain === "governance" && (
+            <div className="vl-main-workspace">
+              <AdminPanel
+                user={user}
+                projects={projects}
+                onProjectCreated={handleProjectCreated}
+                onRefreshSnapshot={() => {
+                  void loadProjects();
+                  void refreshSnapshot(true);
+                  setLeaderboardRefresh(n => n + 1);
+                }}
+                onRefreshUser={() => void loadUser()}
+              />
+            </div>
+          )}
+        </Suspense>
+
+        {/* Single Unified Bottom-Center ProjectDock (OUTSIDE Suspense so lazy route loads NEVER hide/remount it!) */}
+        {domain === "cosmos" && !isUniverseOverview && (
+          <div className={`vl-dock-wrap ${isImmersive3D ? "cosmos-hud-dark" : ""}`}>
+            {subview === "cards" && (
+              <SlidingTabs<CardViewMode>
+                key="dock-cards"
+                variant="dock"
+                className="vl-dock-sub vl-glass"
+                ariaLabel="任务卡展示模式"
+                value={cardMode}
+                onChange={next => {
+                  setCardMode(next);
+                  if (next === "cosmos") setCosmosScope("galaxy");
+                }}
+                items={[
+                  { value: "cosmos", label: <><Sparkles size={13} /> 3D 星系</> },
+                  { value: "dag", label: <><Network size={13} /> 2D 拓扑</> },
+                  { value: "table", label: <><Table2 size={13} /> 卡片清单</> },
+                ]}
+              />
+            )}
+
+            {subview === "lean" && (
+              <SlidingTabs<LeanViewMode>
+                key="dock-lean"
+                variant="dock"
+                className="vl-dock-sub vl-glass"
+                ariaLabel="Lean 代码展示模式"
+                value={leanMode}
+                onChange={setLeanMode}
+                items={[
+                  { value: "constellation", label: <><Sparkles size={13} /> 3D 星群</> },
+                  { value: "spectral", label: <><Network size={13} /> 2D 模块图</> },
+                  { value: "treemap", label: <><Grid2x2 size={13} /> 热力图</> },
+                  { value: "reader", label: <><BookOpen size={13} /> 源码阅读</> },
+                ]}
+              />
+            )}
+
+            <div className="vl-dock vl-glass" role="toolbar" aria-label="项目主视角切换">
+              <button
+                type="button"
+                className="vl-dock-btn"
+                onClick={goToUniverseCluster}
+                title="退回多项目星系群全景"
+              >
+                <ArrowLeft size={13} /> 星系群
               </button>
-            </div>
-            <div className="mobile-sheet-section">
-              <div className="mobile-sheet-label">更多视图</div>
-              <div className="mobile-sheet-list">
-                {mobileSecondaryPages.map(item => (
-                  <a
-                    key={item.id}
-                    href={pageURL(item.id)}
-                    aria-current={page === item.id ? "page" : undefined}
-                    className={"mobile-sheet-item " + (page === item.id ? "selected" : "")}
-                    onClick={e => {
-                      if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.button === 0) {
-                        e.preventDefault();
-                        navigate(item.id);
-                      }
-                    }}
-                  >
-                    <item.icon size={18} />
-                    <span>{item.title}</span>
-                    {page === item.id && <Check size={16} className="mobile-sheet-check" />}
-                  </a>
-                ))}
-              </div>
-            </div>
-            <div className="mobile-sheet-section">
-              <div className="mobile-sheet-label">快捷操作</div>
-              <div className="mobile-sheet-list">
-                {snapshot?.project.id && (
-                  <button
-                    type="button"
-                    className="mobile-sheet-item"
-                    data-inspector-trigger="true"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      setDocument({ path: "OVERVIEW.md" });
-                    }}
-                  >
-                    <BookOpen size={18} />
-                    <span>全项目计划 (OVERVIEW.md)</span>
-                    <ArrowUpRight size={15} className="mobile-sheet-trail" />
-                  </button>
-                )}
-                {user ? (
-                  <>
-                    <button
-                      type="button"
-                      className="mobile-sheet-item"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setWorkspaceTab("workspace");
-                        setWorkspaceOpen(true);
-                      }}
-                    >
-                      <Download size={18} />
-                      <span>参与协作（工作区 / 算力节点 ZIP）</span>
-                      <ArrowUpRight size={15} className="mobile-sheet-trail" />
-                    </button>
-                    <button
-                      type="button"
-                      className="mobile-sheet-item"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setAuthOpen(true);
-                      }}
-                    >
-                      <UserIcon size={18} />
-                      <span>账号设置（{user.username} · {user.permission}）</span>
-                    </button>
-                    <button type="button" className="mobile-sheet-item danger" onClick={handleLogout}>
-                      <LogOut size={18} />
-                      <span>退出登录</span>
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="mobile-sheet-item primary"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      setAuthOpen(true);
-                    }}
-                  >
-                    <LogIn size={18} />
-                    <span>登录 / 注册</span>
-                  </button>
-                )}
-                <a
-                  className="mobile-sheet-item"
-                  href="https://github.com/CyanTachyon/Voirilean"
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => setMoreOpen(false)}
-                >
-                  <Network size={18} />
-                  <span>GitHub 项目说明</span>
-                  <ArrowUpRight size={15} className="mobile-sheet-trail" />
-                </a>
-              </div>
-            </div>
-            <div className="mobile-sheet-foot">
-              <div className="proof-boundary"><ShieldCheck size={15} /><span>每一步，都有证明边界</span></div>
-              <span className="toolchain">{snapshot?.project.leanToolchain || "自动管理 Lean 工具链"}</span>
+              <span className="vl-dock-sep" />
+              <SlidingTabs<ProjectSubview>
+                variant="dock-inline"
+                ariaLabel="项目主视角"
+                value={subview}
+                onChange={next => {
+                  setCosmosScope("galaxy");
+                  setSubview(next);
+                }}
+                items={[
+                  { value: "cards", label: <><Layers size={13} /> 任务卡</> },
+                  { value: "lean", label: <><Code2 size={13} /> Lean 代码</> },
+                  { value: "files", label: <><FolderOpen size={13} /> 文件</> },
+                  { value: "overview", label: <><BookOpen size={13} /> 总纲</> },
+                ]}
+              />
             </div>
           </div>
-        </div>
-      )}
-      <AuthModal open={authOpen} user={user} onClose={() => setAuthOpen(false)} onSuccess={handleAuthSuccess} />
+        )}
+      </main>
+
+      {/* Mobile Bottom 5-Domain Tab Bar */}
+      <nav className="vl-mobile-nav" aria-label="移动端主导航">
+        {domains.map(d => (
+          <button
+            key={d.id}
+            type="button"
+            className={domain === d.id ? "active" : ""}
+            onClick={() => navigateDomain(d.id)}
+          >
+            <d.icon size={17} />
+            <span>{d.shortTitle}</span>
+          </button>
+        ))}
+      </nav>
+
+      {/* Wide 760px / Fullscreen Card Dossier Drawer */}
+      <CardDossierDrawer
+        projectId={dossierCard?.projectId || selectedProjectId}
+        cardCode={dossierCard?.cardCode || null}
+        initialTab={dossierCard?.initialTab}
+        highlightJobId={dossierCard?.highlightJobId}
+        snapshot={snapshot}
+        user={user}
+        onClose={() => setDossierCard(null)}
+        onSelectCard={code =>
+          setDossierCard(prev => ({
+            projectId: prev?.projectId || selectedProjectId,
+            cardCode: code,
+          }))
+        }
+        onLocateIn3D={code => locateIn3D(code, dossierCard?.projectId || selectedProjectId)}
+        onOpenJobLog={openJobLog}
+        onOpenLeanPath={path => openLeanPath(path)}
+        onRequestRepairCard={card => setRepairModalCard(card)}
+        onChanged={() => {
+          void loadProjects();
+          void refreshSnapshot(true);
+        }}
+      />
+
+      {/* Repair Target Maintenance Card Modal triggered directly from Card Dossier */}
+      <CreateCardModal
+        open={Boolean(repairModalCard)}
+        project={projects.find(p => p.id === (dossierCard?.projectId || selectedProjectId)) || activeProject}
+        prefillTargetCard={repairModalCard}
+        onClose={() => setRepairModalCard(null)}
+        onCreated={async () => {
+          setRepairModalCard(null);
+          await refreshSnapshot(true);
+        }}
+      />
+
+      {/* Global ⌘K Command Palette */}
+      <CommandPalette
+        open={cmdkOpen}
+        theme={theme}
+        projects={projects}
+        snapshot={snapshot}
+        onClose={() => setCmdkOpen(false)}
+        onToggleTheme={() => setTheme(t => (t === "dark" ? "light" : "dark"))}
+        onNavigateDomain={navigateDomain}
+        onSelectProject={pid => goToGalaxyOverview(pid)}
+        onOpenCard={code => openCardDossier(code)}
+        onOpenLeanModule={path => openLeanPath(path)}
+        onOpenCollaborate={() => {
+          if (user) {
+            setWorkspaceTab("workspace");
+            setWorkspaceOpen(true);
+          } else {
+            setAuthOpen(true);
+          }
+        }}
+      />
+
+      {/* Auth & Collaborate Modals */}
+      <AuthModal
+        open={authOpen}
+        user={user}
+        onClose={() => setAuthOpen(false)}
+        onSuccess={handleAuthSuccess}
+      />
       <WorkspaceModal
         open={workspaceOpen}
         user={user}
@@ -586,6 +877,8 @@ export default function App() {
         onClose={() => setWorkspaceOpen(false)}
         onUserUpdated={() => void loadUser()}
       />
-    </>
+
+      <DialogHost />
+    </div>
   );
 }

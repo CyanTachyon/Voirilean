@@ -10,6 +10,13 @@ import { useSseResource } from "./useSseEvents";
 const PAGE_SIZE = 20;
 const LEADERBOARD_EVENTS = ["project_changed"] as const;
 
+function rankTierClass(rank: number): string {
+  if (rank === 1) return " rank-1";
+  if (rank === 2) return " rank-2";
+  if (rank === 3) return " rank-3";
+  return "";
+}
+
 export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }: {
   projects: ProjectSummary[];
   refreshKey: number;
@@ -172,7 +179,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                           onClick={() => openUserTasks(row)}
                         >
                           <td>
-                            <span className={`leaderboard-rank ${row.rank <= 3 ? "top" : ""}`}>
+                            <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>
                               {String(row.rank).padStart(2, "0")}
                             </span>
                           </td>
@@ -224,7 +231,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                       onClick={() => openUserTasks(row)}
                     >
                       <div className="leaderboard-mobile-head">
-                        <span className={`leaderboard-rank ${row.rank <= 3 ? "top" : ""}`}>
+                        <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>
                           #{String(row.rank).padStart(2, "0")}
                         </span>
                         <div className="leaderboard-mobile-user">

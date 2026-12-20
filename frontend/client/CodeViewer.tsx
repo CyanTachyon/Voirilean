@@ -7,12 +7,14 @@ export function CodeViewer({
   content,
   path,
   language,
+  targetLine,
   ariaLabel,
   className = "",
 }: {
   content: string;
   path?: string;
   language?: CodeLanguage;
+  targetLine?: number;
   ariaLabel?: string;
   className?: string;
 }) {
@@ -21,6 +23,13 @@ export function CodeViewer({
     () => tokenizeCodeLines(content, resolvedLanguage),
     [content, resolvedLanguage],
   );
+  const highlightRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (targetLine && highlightRef.current) {
+      highlightRef.current.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [targetLine, content]);
 
   return (
     <div
@@ -29,20 +38,28 @@ export function CodeViewer({
       aria-label={ariaLabel}
       data-lang={resolvedLanguage}
     >
-      {tokenizedLines.map((tokens, idx) => (
-        <div className="vl-code-line" key={idx}>
-          <span className="vl-code-ln">{idx + 1}</span>
-          <span className="vl-code-text">
-            {tokens.length === 0
-              ? " "
-              : tokens.map((tok, ti) =>
-                tok.kind === "plain"
-                  ? <span key={ti}>{tok.text}</span>
-                  : <span key={ti} className={`hl-${tok.kind}`}>{tok.text}</span>,
-              )}
-          </span>
-        </div>
-      ))}
+      {tokenizedLines.map((tokens, idx) => {
+        const lineNo = idx + 1;
+        const isTarget = targetLine === lineNo;
+        return (
+          <div
+            className={`vl-code-line${isTarget ? " highlight" : ""}`}
+            key={idx}
+            ref={isTarget ? highlightRef : undefined}
+          >
+            <span className="vl-code-ln">{lineNo}</span>
+            <span className="vl-code-text">
+              {tokens.length === 0
+                ? " "
+                : tokens.map((tok, ti) =>
+                  tok.kind === "plain"
+                    ? <span key={ti}>{tok.text}</span>
+                    : <span key={ti} className={`hl-${tok.kind}`}>{tok.text}</span>,
+                )}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }

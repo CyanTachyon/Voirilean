@@ -52,7 +52,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
         single { ProjectCodeStatsService(get(), get()) }
-        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { ProjectDocsService(get(), get(), get(), get()) }
         single { OperationsQueryService(get(), get(), get(), get(), get(), get()) }
         single { QueueMetricsService(get(), get(), get()) }

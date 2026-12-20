@@ -195,6 +195,62 @@ export interface PanelCardSessionItem {
   lastJobState?: string | null;
   createdAt: string;
   expiresAt: string;
+  endedAt?: string | null;
+  durationMs?: number | null;
+}
+
+export interface PanelSessionJobItem {
+  id: string;
+  kind: JobKind;
+  state: string;
+  phase: string;
+  targetPaths: string[];
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
+  slotIndex?: number | null;
+  buildSeedUsed: boolean;
+  publishedRevisionSeq?: number | null;
+  attempt: number;
+  rebaseAttempt: number;
+  exitCode?: number | null;
+  failureReason?: string | null;
+  waitMs?: number | null;
+  prepareMs?: number | null;
+  buildMs?: number | null;
+  auditMs?: number | null;
+  durationMs?: number | null;
+  totalMs?: number | null;
+  createdAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface PanelSessionDetailResponse {
+  id: string;
+  projectId: string;
+  cardCode: string;
+  cardTitle: string;
+  cardKind: CardKind;
+  state: string;
+  username?: string | null;
+  displayName?: string | null;
+  email?: string | null;
+  failureReason?: string | null;
+  createdAt: string;
+  expiresAt: string;
+  endedAt?: string | null;
+  durationMs?: number | null;
+  jobs: PanelSessionJobItem[];
+}
+
+export interface JobLogSlice {
+  jobId: string;
+  state: string;
+  phase?: string | null;
+  offset: number;
+  nextOffset: number;
+  eof: boolean;
+  content: string;
 }
 
 export interface PanelCardDetailResponse {
@@ -275,6 +331,11 @@ export interface ProgressNode {
   splitDepth: number;
   invalidStatementStreak: number;
   feedbacks: CardFeedbackView[];
+  parentCardCode?: string | null;
+  createdBySplitId?: string | null;
+  splitRolledBack?: boolean;
+  completedByUsername?: string | null;
+  completionDurationMs?: number | null;
 }
 
 export interface ProjectCardItem {
@@ -286,6 +347,7 @@ export interface ProjectCardItem {
   dependsOn: string[];
   ownedPaths: string[];
   targetPath?: string | null;
+  updatedAt: number;
 }
 
 export interface SessionSummary {
@@ -306,6 +368,7 @@ export interface ActiveClaimRow {
   state: string;
   ownerUsername: string;
   ownerDisplayName: string;
+  createdAt: number;
 }
 
 export interface Snapshot {
@@ -326,6 +389,10 @@ export interface ProjectDocument {
   content: string;
   totalLines: number;
   contentHash: string;
+}
+
+export interface ModuleSearchResponse {
+  ids: string[];
 }
 
 export interface OpsJobRow {
@@ -350,6 +417,11 @@ export interface OpsJobRow {
   buildSeedUsed: boolean;
   publishedRevisionSeq?: number | null;
   logExcerpt?: string | null;
+  waitMs?: number | null;
+  prepareMs?: number | null;
+  buildMs?: number | null;
+  auditMs?: number | null;
+  durationMs?: number | null;
   createdAt: number;
   startedAt?: number | null;
   finishedAt?: number | null;
@@ -408,7 +480,7 @@ export interface MonitorNode {
 
 export interface MonitorSnapshot {
   now: number;
-  range: "1h" | "5h" | "1d" | "3d";
+  range: "1h" | "6h" | "24h" | "3d";
   bucket: number;
   totalSlots: number;
   queuedAcceptanceCount: number;

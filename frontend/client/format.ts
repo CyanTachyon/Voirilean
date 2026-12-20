@@ -14,6 +14,20 @@ export function durationMs(ms: number | null | undefined): string {
   return duration(ms < 1000 && ms > 0 ? 1 : ms / 1000);
 }
 
+export function liveDuration(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
+  const n = Math.floor(seconds);
+  if (n < 60) return `${n} 秒`;
+  const minutes = Math.floor(n / 60);
+  const secs = n % 60;
+  if (minutes < 60) return `${minutes} 分 ${secs} 秒`;
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours < 24) return `${hours} 小时 ${mins} 分 ${secs} 秒`;
+  const days = Math.floor(hours / 24);
+  return `${days} 天 ${hours % 24} 小时 ${mins} 分 ${secs} 秒`;
+}
+
 export function clockTime(epochSec: number | null | undefined, withSeconds = true): string {
   if (epochSec == null || !Number.isFinite(epochSec)) return "—";
   return new Date(epochSec * 1000).toLocaleString("zh-CN", {

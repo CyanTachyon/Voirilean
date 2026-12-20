@@ -1,7 +1,6 @@
 import { useMemo, useRef, type MouseEvent } from "react";
 import DOMPurify from "dompurify";
 import "katex/dist/katex.min.css";
-import "./reader.css";
 import {
   linkDeclarationCodes,
   renderMarkdownMath,

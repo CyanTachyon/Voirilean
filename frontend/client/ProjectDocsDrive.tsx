@@ -19,6 +19,8 @@ import {
 import { apiFetch, apiFetchRaw } from "./api";
 import { triggerBlobDownload } from "./browser";
 import { CodeViewer, CopyButton } from "./CodeViewer";
+import { confirmDialog, promptDialog } from "./DialogHost";
+import { SlidingTabs } from "./FormControls";
 import { formatBytes } from "./format";
 import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "./RenderedMathView";
 import type { DocsFileEntry } from "./schema";
@@ -70,7 +72,7 @@ export function ProjectDocsDrive({
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [cwd, setCwd] = useState("docs"); // "" means project root
+  const [cwd, setCwd] = useState(""); // "" means project root
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"preview" | "source" | "edit">("source");
   const [textContent, setTextContent] = useState("");
@@ -131,7 +133,7 @@ export function ProjectDocsDrive({
     openAbortRef.current = null;
     setLoadingFile(false);
     lastInitialPathRef.current = null;
-    setCwd(initialPath ? (initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "") : "docs");
+    setCwd(initialPath ? (initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "") : "");
     setSelectedPath(null);
     setTextContent("");
     setSavedContent("");
@@ -222,15 +224,20 @@ export function ProjectDocsDrive({
     };
   }, []);
 
-  const confirmDiscardIfDirty = useCallback((nextPath?: string) => {
+  const confirmDiscardIfDirty = useCallback(async (nextPath?: string) => {
     if (!dirtyRef.current) return true;
     if (nextPath && nextPath === selectedPathRef.current) return true;
-    return window.confirm("当前文档有未保存的修改，确定放弃修改并继续吗？");
+    return confirmDialog({
+      title: "放弃未保存修改",
+      message: "当前文档有未保存的修改，确定放弃修改并继续吗？",
+      confirmLabel: "放弃修改",
+      danger: true,
+    });
   }, []);
 
-  const changeDir = useCallback((nextDir: string) => {
+  const changeDir = useCallback(async (nextDir: string) => {
     if (nextDir === cwd) return;
-    if (!confirmDiscardIfDirty()) return;
+    if (!(await confirmDiscardIfDirty())) return;
     setCwd(nextDir);
   }, [cwd, confirmDiscardIfDirty]);
 
@@ -240,7 +247,7 @@ export function ProjectDocsDrive({
     preserveNotice = false,
     openMode: "auto" | "edit" = "auto",
   ) => {
-    if (!skipDirtyCheck && !confirmDiscardIfDirty(entry.path)) return;
+    if (!skipDirtyCheck && !(await confirmDiscardIfDirty(entry.path))) return;
     const reqId = ++openReqRef.current;
     openAbortRef.current?.abort();
     const controller = new AbortController();
@@ -346,7 +353,12 @@ export function ProjectDocsDrive({
 
   const createFolder = async () => {
     if (readOnly || !inDocs) return;
-    const raw = window.prompt(`请输入新文件夹名称（将创建在 ${cwd}/ 下）:`);
+    const raw = await promptDialog({
+      title: "新建文件夹",
+      message: `请输入新文件夹名称（将创建在 ${cwd}/ 下）：`,
+      placeholder: "例如 papers 或 references",
+      confirmLabel: "创建文件夹",
+    });
     const name = raw?.trim().replace(/^\/+|\/+$/g, "");
     if (!name || name.includes("/") || name.includes("..") || name.includes("\\")) {
       if (raw !== null && raw.trim()) setError("文件夹名称不能包含斜杠或 ..");
@@ -361,8 +373,13 @@ export function ProjectDocsDrive({
 
   const createEmptyFile = async () => {
     if (readOnly || !inDocs) return;
-    if (!confirmDiscardIfDirty()) return;
-    const raw = window.prompt(`请输入新建文档文件名（位于 ${cwd}/ 下，如 theorem_notes.md 或 refs.bib）:`);
+    if (!(await confirmDiscardIfDirty())) return;
+    const raw = await promptDialog({
+      title: "新建文档",
+      message: `请输入新建文档文件名（位于 ${cwd}/ 下，如 theorem_notes.md 或 refs.bib）：`,
+      placeholder: "theorem_notes.md",
+      confirmLabel: "创建文档",
+    });
     const name = raw?.trim().replace(/^\/+|\/+$/g, "");
     if (!name || name.includes("..")) {
       if (raw !== null && raw.trim()) setError("文件名不合法");
@@ -388,7 +405,14 @@ export function ProjectDocsDrive({
   const renameEntry = async (entry: DocsFileEntry) => {
     if (readOnly || !entry.path.startsWith("docs/")) return;
     const rel = entry.path.slice("docs/".length);
-    const nextRel = window.prompt(`重命名/移动 (${entry.path})，请输入 docs/ 下的新相对路径:`, rel)?.trim().replace(/^\/+/, "");
+    const rawNext = await promptDialog({
+      title: "重命名 / 移动",
+      message: `当前路径：${entry.path}\n请输入 docs/ 下的新相对路径：`,
+      defaultValue: rel,
+      placeholder: rel,
+      confirmLabel: "确认移动",
+    });
+    const nextRel = rawNext?.trim().replace(/^\/+/, "");
     if (!nextRel || nextRel === rel) return;
     const requestedTo = nextRel.startsWith("docs/") ? nextRel : `docs/${nextRel}`;
     await runAction(async () => {
@@ -413,7 +437,15 @@ export function ProjectDocsDrive({
   const deleteEntry = async (entry: DocsFileEntry) => {
     if (readOnly || !entry.path.startsWith("docs/")) return;
     const isDir = entry.type === "DIRECTORY";
-    if (!window.confirm(isDir ? `确定删除文件夹 "${entry.path}" 及其内部所有文档吗？此操作将写入主线新版本。` : `确定删除文件 "${entry.path}" 吗？`)) return;
+    const ok = await confirmDialog({
+      title: isDir ? "删除文件夹" : "删除文件",
+      message: isDir
+        ? `确定删除文件夹 "${entry.path}" 及其内部所有文档吗？此操作将写入主线新版本。`
+        : `确定删除文件 "${entry.path}" 吗？`,
+      confirmLabel: "确认删除",
+      danger: true,
+    });
+    if (!ok) return;
     await runAction(async () => {
       await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs?path=${encodeURIComponent(entry.path)}&recursive=${isDir ? "true" : "false"}`, { method: "DELETE" });
       if (selectedPath === entry.path || (isDir && selectedPath?.startsWith(`${entry.path}/`))) {
@@ -682,39 +714,17 @@ export function ProjectDocsDrive({
                 </div>
                 <div className="vl-drive-actions">
                   {isSelectedText && (renderKind !== null || isSelectedEditable) && (
-                    <div className="vl-preview-tabs" role="tablist" aria-label="查看模式">
-                      {renderKind !== null && (
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={effectiveViewMode === "preview"}
-                          className={effectiveViewMode === "preview" ? "active" : ""}
-                          onClick={() => setViewMode("preview")}
-                        >
-                          阅读预览
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={effectiveViewMode === "source"}
-                        className={effectiveViewMode === "source" ? "active" : ""}
-                        onClick={() => setViewMode("source")}
-                      >
-                        源码
-                      </button>
-                      {isSelectedEditable && (
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={effectiveViewMode === "edit"}
-                          className={effectiveViewMode === "edit" ? "active" : ""}
-                          onClick={() => setViewMode("edit")}
-                        >
-                          编辑
-                        </button>
-                      )}
-                    </div>
+                    <SlidingTabs<"preview" | "source" | "edit">
+                      variant="sm"
+                      ariaLabel="查看模式"
+                      value={effectiveViewMode}
+                      onChange={setViewMode}
+                      items={[
+                        ...(renderKind !== null ? [{ value: "preview" as const, label: "阅读预览" }] : []),
+                        { value: "source", label: "源码" },
+                        ...(isSelectedEditable ? [{ value: "edit" as const, label: "编辑" }] : []),
+                      ]}
+                    />
                   )}
                   {isSelectedText && (
                     <CopyButton text={textContent} onError={setError} />

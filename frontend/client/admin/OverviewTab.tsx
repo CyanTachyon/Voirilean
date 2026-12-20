@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Lock } from "lucide-react";
 import { apiFetch } from "../api";
 import { CodeViewer, CopyButton, FileImportButton } from "../CodeViewer";
+import { SlidingTabs } from "../FormControls";
 import { RenderedMathView, useRenderedMath } from "../RenderedMathView";
 import type { ProjectSummary } from "../schema";
 
@@ -62,37 +63,17 @@ export function OverviewTab({
           <small className="muted">Agent 通过 <code>vl.sh doc --project {project.slug} OVERVIEW.md</code> 与看板「全项目计划」直接阅读此文档。</small>
         </div>
         <div className="vl-drive-actions">
-          <div className="vl-preview-tabs" role="tablist" aria-label="总纲查看模式">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === "preview"}
-              className={effectiveMode === "preview" ? "active" : ""}
-              onClick={() => setMode("preview")}
-            >
-              阅读预览
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === "source"}
-              className={effectiveMode === "source" ? "active" : ""}
-              onClick={() => setMode("source")}
-            >
-              源码
-            </button>
-            {!readOnly && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={effectiveMode === "edit"}
-                className={effectiveMode === "edit" ? "active" : ""}
-                onClick={() => setMode("edit")}
-              >
-                编辑
-              </button>
-            )}
-          </div>
+          <SlidingTabs<"preview" | "source" | "edit">
+            variant="sm"
+            ariaLabel="总纲查看模式"
+            value={effectiveMode}
+            onChange={setMode}
+            items={[
+              { value: "preview", label: "阅读预览" },
+              { value: "source", label: "源码" },
+              ...(!readOnly ? [{ value: "edit" as const, label: "编辑" }] : []),
+            ]}
+          />
           <CopyButton text={content} onError={onError} />
           {readOnly ? (
             <span className="vl-readonly-badge"><Lock size={12} /> 只读</span>

@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.HttpStatus
+import kotlinx.datetime.Clock
 
 /**
  * Unified domain service for card queries, claimability evaluation, creation, editing (with full DAG
@@ -263,9 +264,15 @@ class CardService(
         }
         val otherGiveUpCount = maxOf(explicitOtherCount, (givenUpSessions - invalidStatementTotal - tooHardCount).coerceAtLeast(0))
 
+        val now = Clock.System.now()
         val sessionItems = data.cardSessions.map { s ->
             val u = data.userMap[s.userId]
             val rollup = data.jobRollups[s.id]
+            val durMs = if (s.state.isActive()) {
+                (now - s.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
+            } else {
+                s.endedAt?.let { (it - s.createdAt).inWholeMilliseconds.coerceAtLeast(0L) }
+            }
             PanelCardSessionItem(
                 id = s.id.value,
                 state = s.state.name.lowercase(),
@@ -278,6 +285,8 @@ class CardService(
                 lastJobState = rollup?.lastState?.name?.lowercase(),
                 createdAt = s.createdAt.toString(),
                 expiresAt = s.expiresAt.toString(),
+                endedAt = s.endedAt?.toString(),
+                durationMs = durMs,
             )
         }
 

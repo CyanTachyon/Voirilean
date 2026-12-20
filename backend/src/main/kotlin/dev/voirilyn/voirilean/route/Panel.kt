@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
 import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectService
+import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getLoginUser
 import dev.voirilyn.voirilean.route.utils.loginUser
@@ -40,6 +41,7 @@ fun Route.panelRoutes() {
     val leaderboardService = getKoin().get<LeaderboardService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
     val jobService = getKoin().get<JobService>()
+    val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val projectAdmins = getKoin().get<ProjectAdmins>()
 
@@ -116,25 +118,44 @@ fun Route.panelRoutes() {
                 finishCall(HttpStatus.OK, cardService.getPanelCardDetail(rawId, projectId, includePrivate))
             }
 
+            get("/sessions/{id}") {
+                call.requireDashboardRead()
+                val sid = call.parameters["id"]?.toSessionIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效会话 UUID"))
+                val includePrivate = call.getLoginUser() != null
+                finishCall(HttpStatus.OK, sessionLifecycle.getPanelSessionDetail(sid, includePrivate))
+            }
+
+            get("/jobs/{id}/log") {
+                call.requireDashboardRead()
+                val jobId = call.parameters["id"]?.toJobIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效作业 UUID"))
+                val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L
+                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536
+                finishCall(HttpStatus.OK, jobService.readPanelJobLog(jobId, offset, limit))
+            }
+
             get("/snapshot") {
                 call.requireDashboardRead()
                 val includePrivate = call.getLoginUser() != null
                 val overview = call.request.queryParameters["view"] == "overview"
+                val omitModules = call.request.queryParameters["omitModules"]?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
                 val projectId = call.request.queryParameters["projectId"]
-                val ctx = snapshotService.resolveSnapshotContext(projectId, overview, includePrivate)
+                val ctx = snapshotService.resolveSnapshotContext(projectId, overview, includePrivate, omitModules)
                 if (call.request.header(HttpHeaders.IfNoneMatch) == ctx.etag) {
                     call.response.header(HttpHeaders.ETag, ctx.etag)
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respond(HttpStatusCode.NotModified)
                     return@get
                 }
-                val snap = snapshotService.getSnapshot(ctx, overview, includePrivate)
+                val snap = snapshotService.getSnapshot(ctx, overview, includePrivate, omitModules)
                 val responseEtag = snapshotService.formatEtag(
                     projectId = ctx.project?.id?.value,
                     stateVersion = snap.stateVersion,
                     workerReadinessKey = ctx.workerReadinessKey,
                     overview = overview,
                     includePrivateUserInfo = includePrivate,
+                    omitModules = omitModules,
                 )
                 call.response.header(HttpHeaders.ETag, responseEtag)
                 call.response.header(HttpHeaders.CacheControl, "no-store")

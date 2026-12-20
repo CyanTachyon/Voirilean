@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Cpu, Download, FolderArchive, RefreshCw, X } from "lucide-react";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
+import { confirmDialog } from "./DialogHost";
 import { duration, formatBytes } from "./format";
+import { SlidingTabs } from "./FormControls";
 import { Modal } from "./Modal";
 import type { UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
 
@@ -232,7 +234,13 @@ export function WorkspaceModal({
   );
 
   const resetUuid = async () => {
-    if (!window.confirm("确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与 Worker 节点都需要更换新 UUID。")) return;
+    const ok = await confirmDialog({
+      title: "重置工作区 UUID",
+      message: "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与 Worker 节点都需要更换新 UUID。",
+      confirmLabel: "确认重置",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     setError("");
     try {
@@ -377,26 +385,16 @@ export function WorkspaceModal({
           <span>名下节点：<strong>{user.workerNodesCount}</strong></span>
         </div>
 
-        <div className="vl-modal-tabs" role="tablist" aria-label="参与协作方式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "workspace"}
-            className={tab === "workspace" ? "active" : ""}
-            onClick={() => { setTab("workspace"); setError(""); }}
-          >
-            <FolderArchive size={14} /> 下载工作区 ZIP
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "worker"}
-            className={tab === "worker" ? "active" : ""}
-            onClick={() => { setTab("worker"); setError(""); }}
-          >
-            <Cpu size={14} /> 下载算力节点 ZIP
-          </button>
-        </div>
+        <SlidingTabs<CollaborateTab>
+          variant="tabs"
+          ariaLabel="参与协作方式"
+          value={tab}
+          onChange={next => { setTab(next); setError(""); }}
+          items={[
+            { value: "workspace", label: <><FolderArchive size={14} /> 下载工作区 ZIP</> },
+            { value: "worker", label: <><Cpu size={14} /> 下载算力节点 ZIP</> },
+          ]}
+        />
 
         {tab === "workspace" ? (
           <>
