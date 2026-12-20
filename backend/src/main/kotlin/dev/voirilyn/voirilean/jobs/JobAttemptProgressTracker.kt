@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import kotlinx.datetime.Clock
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -27,6 +28,8 @@ class JobAttemptProgressTracker {
         var phase2Started: Boolean = false,
         var targetCheckCount: Long = 0L,
         var activeBuildKey: String? = null,
+        val lakeBuiltCounts: MutableMap<String, Long> = mutableMapOf(),
+        val lakeBuildCommandKeys: MutableSet<String> = mutableSetOf(),
     )
 
     private val activeByJob = ConcurrentHashMap<String, ActiveAttemptState>()
@@ -110,7 +113,10 @@ class JobAttemptProgressTracker {
         private val LAKE_CMD_AXIOM_RE = Regex("""^\+\s+\S*lake\s+env\s+lean\b.*VoirileanAxiomAudit\.lean""")
         private val LAKE_CMD_ENV_LEAN_RE = Regex("""^\+\s+\S*lake\s+env\s+lean\b""")
         private val LAKE_CMD_LEAN_RE = Regex("""^\+\s+\S*lake\s+lean\b""")
-        private val LAKE_PROGRESS_RE = Regex("""(?:^|\s)\[(\d+)/(\d+)\]\s+(?:Built|Running|Replayed)\s+(\S+)""")
+        private val LAKE_PROGRESS_RE = Regex("""(?:^|\s)\[(\d+)/(\d+)\]\s+(Built|Running|Replayed|Fetched|Building)\s+(\S+)""")
+        private val LAKE_BUILD_STEP_KEYS = setOf("build_lib", "build_targets", "build_lean")
+        private val LAKE_BUILD_DEFAULT_DETAILS = setOf("lake build 主库", "lake build Targets", "lake build")
+        private const val ALL_CACHED_DETAIL = "全部命中缓存（无需重新编译）"
         private val AXIOM_PASSED_RE = Regex("""Axiom audit passed:\s*(\d+)\s*declarations?\.?""")
         private val PHASE2_START_RE = Regex("""\[Voirilean\] Phase 2: Typechecking (\d+) staged target""")
         private val UPLOAD_START_RE = Regex("""\[Voirilean\] Uploading verified build cache:\s*(\d+)\s*new blob\(s\)\s*\(([^,]+),\s*(\d+)\s*already cached on central\)\s*in\s*(\d+)\s*gzip batch""")
@@ -169,12 +175,70 @@ class JobAttemptProgressTracker {
         private fun stepIdx(steps: List<JobStepRecord>, key: String): Int =
             steps.indexOfFirst { it.key == key }
 
-        private fun completeStepAt(steps: MutableList<JobStepRecord>, idx: Int, nowSec: Long, defaultDetail: String? = null) {
+        private fun formatLakeBuildDetail(moduleName: String, skippedCached: Long): String =
+            if (skippedCached > 0L) {
+                "$moduleName · 已跳过 ${String.format(Locale.US, "%,d", skippedCached)} 个缓存"
+            } else {
+                moduleName
+            }
+
+        private fun resolveLakeBuildStepKey(state: ActiveAttemptState, steps: List<JobStepRecord>): String? {
+            if (state.phase2Started) return "phase2_targets"
+            state.activeBuildKey?.let { return it }
+            val targetsIdx = stepIdx(steps, "build_targets")
+            if (targetsIdx >= 0 && steps[targetsIdx].status == "running") return "build_targets"
+            val libIdx = stepIdx(steps, "build_lib")
+            if (libIdx >= 0 && steps[libIdx].status != "passed" && steps[libIdx].status != "skipped") return "build_lib"
+            if (targetsIdx >= 0 && steps[targetsIdx].status != "passed" && steps[targetsIdx].status != "skipped") return "build_targets"
+            val leanIdx = stepIdx(steps, "build_lean")
+            if (leanIdx >= 0 && steps[leanIdx].status != "passed" && steps[leanIdx].status != "skipped") return "build_lean"
+            return null
+        }
+
+        private fun completeStepAt(
+            state: ActiveAttemptState,
+            idx: Int,
+            nowSec: Long,
+            defaultDetail: String? = null,
+            forceLakeBuild: Boolean = false,
+        ) {
+            val steps = state.steps
             if (idx !in steps.indices) return
             val cur = steps[idx]
             if (cur.status == "passed" || cur.status == "skipped" || cur.status == "failed" || cur.status == "cancelled") return
             val started = cur.startedAt ?: nowSec
             val dur = cur.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L)
+            if (cur.key in LAKE_BUILD_STEP_KEYS && (cur.status == "running" || forceLakeBuild)) {
+                val builtCount = state.lakeBuiltCounts[cur.key]
+                    ?: if (cur.progressUnit == "modules") (cur.progressCurrent ?: 0L) else 0L
+                val ranLakeBuild = forceLakeBuild ||
+                    cur.key in state.lakeBuildCommandKeys ||
+                    cur.detail in LAKE_BUILD_DEFAULT_DETAILS
+                if (builtCount > 0L) {
+                    steps[idx] = cur.copy(
+                        status = "passed",
+                        detail = cur.detail ?: defaultDetail,
+                        progressCurrent = builtCount,
+                        progressTotal = builtCount,
+                        progressUnit = "modules",
+                        startedAt = started,
+                        finishedAt = nowSec,
+                        durationMs = dur,
+                    )
+                } else {
+                    steps[idx] = cur.copy(
+                        status = "passed",
+                        detail = if (ranLakeBuild) ALL_CACHED_DETAIL else (cur.detail ?: defaultDetail),
+                        progressCurrent = null,
+                        progressTotal = null,
+                        progressUnit = null,
+                        startedAt = started,
+                        finishedAt = nowSec,
+                        durationMs = dur,
+                    )
+                }
+                return
+            }
             val finalCur = if (cur.progressTotal != null && cur.progressTotal > 0L) cur.progressTotal else cur.progressCurrent
             steps[idx] = cur.copy(
                 status = "passed",
@@ -186,7 +250,8 @@ class JobAttemptProgressTracker {
             )
         }
 
-        private fun completeStepsBefore(steps: MutableList<JobStepRecord>, targetIdx: Int, nowSec: Long) {
+        private fun completeStepsBefore(state: ActiveAttemptState, targetIdx: Int, nowSec: Long) {
+            val steps = state.steps
             for (i in 0 until targetIdx.coerceAtMost(steps.size)) {
                 val cur = steps[i]
                 if (cur.status == "pending" || cur.status == "running") {
@@ -194,13 +259,13 @@ class JobAttemptProgressTracker {
                         cur.key == "sync_source" && cur.detail == null -> "已命中本地源码缓存"
                         else -> null
                     }
-                    completeStepAt(steps, i, nowSec, defaultDetail)
+                    completeStepAt(state, i, nowSec, defaultDetail)
                 }
             }
         }
 
         private fun activateStep(
-            steps: MutableList<JobStepRecord>,
+            state: ActiveAttemptState,
             key: String,
             nowSec: Long,
             detail: String? = null,
@@ -209,9 +274,10 @@ class JobAttemptProgressTracker {
             progressUnit: String? = null,
             keepSkipped: Boolean = false,
         ) {
+            val steps = state.steps
             val idx = stepIdx(steps, key)
             if (idx < 0) return
-            completeStepsBefore(steps, idx, nowSec)
+            completeStepsBefore(state, idx, nowSec)
             val cur = steps[idx]
             if (keepSkipped && cur.status == "skipped") return
             steps[idx] = cur.copy(
@@ -264,7 +330,7 @@ class JobAttemptProgressTracker {
             FETCH_START_RE.find(line)?.let { m ->
                 val total = m.groupValues[1].toLongOrNull()
                 activateStep(
-                    steps, "sync_source", nowSec,
+                    state, "sync_source", nowSec,
                     detail = "拉取缺失源码 Blob",
                     progressCurrent = 0L,
                     progressTotal = total,
@@ -276,7 +342,7 @@ class JobAttemptProgressTracker {
                 val cur = m.groupValues[1].toLongOrNull()
                 val tot = m.groupValues[2].toLongOrNull()
                 activateStep(
-                    steps, "sync_source", nowSec,
+                    state, "sync_source", nowSec,
                     detail = "拉取缺失源码 Blob",
                     progressCurrent = cur,
                     progressTotal = tot,
@@ -285,21 +351,21 @@ class JobAttemptProgressTracker {
                 return
             }
             if (line.contains("[Voirilean] Running source checks")) {
-                activateStep(steps, "source_check", nowSec, detail = "词法与安全白名单检查")
+                activateStep(state, "source_check", nowSec, detail = "词法与安全白名单检查")
                 return
             }
             PREPARE_DEPS_RE.find(line)?.let { m ->
-                activateStep(steps, "sync_cache", nowSec, detail = "准备 ${m.groupValues[1]} 个上游项目依赖")
+                activateStep(state, "sync_cache", nowSec, detail = "准备 ${m.groupValues[1]} 个上游项目依赖")
                 return
             }
             if (line.contains("[Voirilean] Checking warm build seed")) {
-                activateStep(steps, "sync_cache", nowSec, detail = "检查本地构建种子", keepSkipped = true)
+                activateStep(state, "sync_cache", nowSec, detail = "检查本地构建种子", keepSkipped = true)
                 return
             }
             if (line.contains("[Voirilean] Clean rebuild requested")) {
                 val idx = stepIdx(steps, "sync_cache")
                 if (idx >= 0) {
-                    completeStepsBefore(steps, idx, nowSec)
+                    completeStepsBefore(state, idx, nowSec)
                     steps[idx] = steps[idx].copy(
                         status = "skipped",
                         detail = "强制全量重编，跳过缓存",
@@ -316,7 +382,7 @@ class JobAttemptProgressTracker {
                 val cur = matchNums?.groupValues?.get(1)?.toLongOrNull()
                 val tot = matchNums?.groupValues?.get(2)?.toLongOrNull()
                 activateStep(
-                    steps, "sync_cache", nowSec,
+                    state, "sync_cache", nowSec,
                     detail = "本地种子命中 ($rawInfo)",
                     progressCurrent = cur,
                     progressTotal = tot,
@@ -325,14 +391,14 @@ class JobAttemptProgressTracker {
                 return
             }
             if (line.contains("[Voirilean] Build seed restored: false")) {
-                activateStep(steps, "sync_cache", nowSec, detail = "未命中本地种子", keepSkipped = true)
+                activateStep(state, "sync_cache", nowSec, detail = "未命中本地种子", keepSkipped = true)
                 return
             }
             CACHE_PULL_PROGRESS_RE.find(line)?.let { m ->
                 val cur = m.groupValues[3].toLongOrNull()
                 val tot = m.groupValues[4].toLongOrNull()
                 activateStep(
-                    steps, "sync_cache", nowSec,
+                    state, "sync_cache", nowSec,
                     detail = "拉取中央缓存第 ${m.groupValues[1]}/${m.groupValues[2]} 批 · ${m.groupValues[5]}",
                     progressCurrent = cur,
                     progressTotal = tot,
@@ -343,7 +409,7 @@ class JobAttemptProgressTracker {
             CACHE_PULL_DONE_RE.find(line)?.let { m ->
                 val idx = stepIdx(steps, "sync_cache")
                 if (idx >= 0) {
-                    completeStepsBefore(steps, idx, nowSec)
+                    completeStepsBefore(state, idx, nowSec)
                     val cur = steps[idx]
                     val started = cur.startedAt ?: nowSec
                     steps[idx] = cur.copy(
@@ -360,10 +426,11 @@ class JobAttemptProgressTracker {
             PHASE2_START_RE.find(line)?.let { m ->
                 state.phase2Started = true
                 state.targetCheckCount = 0L
+                state.activeBuildKey = "phase2_targets"
                 val total = m.groupValues[1].toLongOrNull()
                 ensurePhase2Step(steps)
                 activateStep(
-                    steps, "phase2_targets", nowSec,
+                    state, "phase2_targets", nowSec,
                     detail = "校验 ${m.groupValues[1]} 个暂存目标",
                     progressCurrent = 0L,
                     progressTotal = total,
@@ -373,24 +440,30 @@ class JobAttemptProgressTracker {
             }
             if (LAKE_CMD_AXIOM_RE.containsMatchIn(line)) {
                 state.activeBuildKey = null
-                activateStep(steps, "axiom_audit", nowSec, detail = "运行 VoirileanAxiomAudit.lean")
+                activateStep(state, "axiom_audit", nowSec, detail = "运行 VoirileanAxiomAudit.lean")
                 return
             }
-            if (LAKE_CMD_BUILD_TARGETS_RE.containsMatchIn(line)) {
+            if (!state.phase2Started && LAKE_CMD_BUILD_TARGETS_RE.containsMatchIn(line)) {
                 state.activeBuildKey = "build_targets"
-                activateStep(steps, "build_targets", nowSec, detail = "lake build Targets")
+                state.lakeBuiltCounts["build_targets"] = 0L
+                state.lakeBuildCommandKeys.add("build_targets")
+                activateStep(state, "build_targets", nowSec, detail = "lake build Targets")
                 return
             }
             if (LAKE_CMD_BUILD_RE.containsMatchIn(line)) {
                 if (state.phase2Started) {
                     state.activeBuildKey = "phase2_targets"
-                    activateStep(steps, "phase2_targets", nowSec)
+                    activateStep(state, "phase2_targets", nowSec)
                 } else if (state.kind == JobKind.LEAN) {
                     state.activeBuildKey = "build_lean"
-                    activateStep(steps, "build_lean", nowSec, detail = "lake build")
+                    state.lakeBuiltCounts["build_lean"] = 0L
+                    state.lakeBuildCommandKeys.add("build_lean")
+                    activateStep(state, "build_lean", nowSec, detail = "lake build")
                 } else {
                     state.activeBuildKey = "build_lib"
-                    activateStep(steps, "build_lib", nowSec, detail = "lake build 主库")
+                    state.lakeBuiltCounts["build_lib"] = 0L
+                    state.lakeBuildCommandKeys.add("build_lib")
+                    activateStep(state, "build_lib", nowSec, detail = "lake build 主库")
                 }
                 return
             }
@@ -401,7 +474,7 @@ class JobAttemptProgressTracker {
                         state.targetCheckCount++
                         state.activeBuildKey = "phase2_targets"
                         activateStep(
-                            steps, "phase2_targets", nowSec,
+                            state, "phase2_targets", nowSec,
                             detail = targetFile,
                             progressCurrent = state.targetCheckCount,
                         )
@@ -410,7 +483,7 @@ class JobAttemptProgressTracker {
                         state.targetCheckCount++
                         state.activeBuildKey = "typecheck_targets"
                         activateStep(
-                            steps, "typecheck_targets", nowSec,
+                            state, "typecheck_targets", nowSec,
                             detail = targetFile,
                             progressCurrent = state.targetCheckCount,
                             progressUnit = "files",
@@ -418,52 +491,65 @@ class JobAttemptProgressTracker {
                     }
                     state.kind == JobKind.LEAN -> {
                         state.activeBuildKey = "build_lean"
-                        activateStep(steps, "build_lean", nowSec, detail = targetFile)
+                        activateStep(state, "build_lean", nowSec, detail = targetFile)
                     }
                     else -> {
                         state.activeBuildKey = "build_targets"
-                        activateStep(steps, "build_targets", nowSec, detail = targetFile)
+                        activateStep(state, "build_targets", nowSec, detail = targetFile)
                     }
                 }
                 return
             }
             if (LAKE_CMD_LEAN_RE.containsMatchIn(line)) {
                 state.activeBuildKey = "build_lean"
-                activateStep(steps, "build_lean", nowSec, detail = "lake lean")
+                state.lakeBuiltCounts["build_lean"] = 0L
+                activateStep(state, "build_lean", nowSec, detail = "lake lean")
                 return
             }
             LAKE_PROGRESS_RE.find(line)?.let { m ->
-                val cur = m.groupValues[1].toLongOrNull()
-                val tot = m.groupValues[2].toLongOrNull()
-                val mod = m.groupValues[3]
-                val key = state.activeBuildKey ?: when {
-                    stepIdx(steps, "build_targets") >= 0 && steps[stepIdx(steps, "build_targets")].status == "running" -> "build_targets"
-                    stepIdx(steps, "build_lib") >= 0 -> "build_lib"
-                    stepIdx(steps, "build_lean") >= 0 -> "build_lean"
-                    else -> null
-                }
-                if (key != null) {
+                if (state.phase2Started) return
+                val cur = m.groupValues[1].toLongOrNull() ?: return
+                val tot = m.groupValues[2].toLongOrNull() ?: return
+                if (tot <= 0L) return
+                val action = m.groupValues[3]
+                val mod = m.groupValues[4]
+                val key = resolveLakeBuildStepKey(state, steps) ?: return
+                if (key !in LAKE_BUILD_STEP_KEYS) return
+                if (action == "Built") {
+                    val built = (state.lakeBuiltCounts[key] ?: 0L) + 1L
+                    state.lakeBuiltCounts[key] = built
+                    val remaining = (tot - cur).coerceAtLeast(0L)
+                    val realTotal = built + remaining
+                    val skippedCached = (cur - built).coerceAtLeast(0L)
                     activateStep(
-                        steps, key, nowSec,
-                        detail = mod,
-                        progressCurrent = cur,
-                        progressTotal = tot,
+                        state, key, nowSec,
+                        detail = formatLakeBuildDetail(mod, skippedCached),
+                        progressCurrent = built,
+                        progressTotal = realTotal,
                         progressUnit = "modules",
                     )
+                } else {
+                    // Replayed / Fetched / Building / Running do NOT increment builtCount
+                    // and never expose cached raw cur/tot progress bars.
+                    val idx = stepIdx(steps, key)
+                    if (idx >= 0 && steps[idx].status == "pending") {
+                        activateStep(state, key, nowSec)
+                    }
                 }
                 return
             }
             if (line == "Build completed successfully.") {
+                if (state.phase2Started) return
                 val key = state.activeBuildKey ?: steps.lastOrNull { it.status == "running" }?.key
-                if (key != null) {
-                    completeStepAt(steps, stepIdx(steps, key), nowSec)
+                if (key != null && key in LAKE_BUILD_STEP_KEYS) {
+                    completeStepAt(state, stepIdx(steps, key), nowSec, forceLakeBuild = true)
                 }
                 return
             }
             AXIOM_PASSED_RE.find(line)?.let { m ->
                 val idx = stepIdx(steps, "axiom_audit")
                 if (idx >= 0) {
-                    completeStepsBefore(steps, idx, nowSec)
+                    completeStepsBefore(state, idx, nowSec)
                     val cur = steps[idx]
                     val started = cur.startedAt ?: nowSec
                     steps[idx] = cur.copy(
@@ -477,12 +563,13 @@ class JobAttemptProgressTracker {
                 return
             }
             UPLOAD_START_RE.find(line)?.let { m ->
+                state.activeBuildKey = null
                 val totalBlobs = m.groupValues[1].toLongOrNull()
                 val rawSize = m.groupValues[2]
                 val reused = m.groupValues[3]
                 val batches = m.groupValues[4]
                 activateStep(
-                    steps, "publish_cache", nowSec,
+                    state, "publish_cache", nowSec,
                     detail = "$rawSize · 复用中枢 $reused 个 Blob · 共 $batches 批",
                     progressCurrent = 0L,
                     progressTotal = totalBlobs,
@@ -491,9 +578,10 @@ class JobAttemptProgressTracker {
                 return
             }
             UPLOAD_ALL_CACHED_RE.find(line)?.let { m ->
+                state.activeBuildKey = null
                 val idx = stepIdx(steps, "publish_cache")
                 if (idx >= 0) {
-                    completeStepsBefore(steps, idx, nowSec)
+                    completeStepsBefore(state, idx, nowSec)
                     val cur = steps[idx]
                     val started = cur.startedAt ?: nowSec
                     steps[idx] = cur.copy(
@@ -507,10 +595,11 @@ class JobAttemptProgressTracker {
                 return
             }
             UPLOAD_PROGRESS_RE.find(line)?.let { m ->
+                state.activeBuildKey = null
                 val cur = m.groupValues[3].toLongOrNull()
                 val tot = m.groupValues[4].toLongOrNull()
                 activateStep(
-                    steps, "publish_cache", nowSec,
+                    state, "publish_cache", nowSec,
                     detail = "第 ${m.groupValues[1]}/${m.groupValues[2]} 批 · ${m.groupValues[5]}",
                     progressCurrent = cur,
                     progressTotal = tot,
@@ -519,9 +608,10 @@ class JobAttemptProgressTracker {
                 return
             }
             UPLOAD_DONE_RE.find(line)?.let { m ->
+                state.activeBuildKey = null
                 val idx = stepIdx(steps, "publish_cache")
                 if (idx >= 0) {
-                    completeStepsBefore(steps, idx, nowSec)
+                    completeStepsBefore(state, idx, nowSec)
                     val cur = steps[idx]
                     val started = cur.startedAt ?: nowSec
                     steps[idx] = cur.copy(
@@ -536,9 +626,10 @@ class JobAttemptProgressTracker {
                 return
             }
             UPLOAD_SKIPPED_RE.find(line)?.let { m ->
+                state.activeBuildKey = null
                 val idx = stepIdx(steps, "publish_cache")
                 if (idx >= 0) {
-                    completeStepsBefore(steps, idx, nowSec)
+                    completeStepsBefore(state, idx, nowSec)
                     steps[idx] = steps[idx].copy(
                         status = "skipped",
                         detail = "跳过上传: ${m.groupValues[1]}",
@@ -585,7 +676,7 @@ class JobAttemptProgressTracker {
             val hasLaterActive = steps.drop(idx + 1).any { it.status != "pending" }
             if (hasLaterActive) return
             if (steps[idx].status == "pending") {
-                activateStep(steps, fallbackKey, nowSec, keepSkipped = true)
+                activateStep(state, fallbackKey, nowSec, keepSkipped = true)
             }
         }
 
@@ -621,13 +712,41 @@ class JobAttemptProgressTracker {
                         when (s.status) {
                             "running" -> {
                                 val started = s.startedAt ?: nowSec
-                                out[i] = s.copy(
-                                    status = "passed",
-                                    progressCurrent = s.progressTotal ?: s.progressCurrent,
-                                    startedAt = started,
-                                    finishedAt = nowSec,
-                                    durationMs = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                                )
+                                val dur = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L)
+                                if (s.key in LAKE_BUILD_STEP_KEYS) {
+                                    val builtCount = if (s.progressUnit == "modules") (s.progressCurrent ?: 0L) else 0L
+                                    if (builtCount > 0L) {
+                                        out[i] = s.copy(
+                                            status = "passed",
+                                            progressCurrent = builtCount,
+                                            progressTotal = builtCount,
+                                            progressUnit = "modules",
+                                            startedAt = started,
+                                            finishedAt = nowSec,
+                                            durationMs = dur,
+                                        )
+                                    } else {
+                                        val wasLakeBuild = s.detail == null || s.detail in LAKE_BUILD_DEFAULT_DETAILS
+                                        out[i] = s.copy(
+                                            status = "passed",
+                                            detail = if (wasLakeBuild) ALL_CACHED_DETAIL else s.detail,
+                                            progressCurrent = null,
+                                            progressTotal = null,
+                                            progressUnit = null,
+                                            startedAt = started,
+                                            finishedAt = nowSec,
+                                            durationMs = dur,
+                                        )
+                                    }
+                                } else {
+                                    out[i] = s.copy(
+                                        status = "passed",
+                                        progressCurrent = s.progressTotal ?: s.progressCurrent,
+                                        startedAt = started,
+                                        finishedAt = nowSec,
+                                        durationMs = dur,
+                                    )
+                                }
                             }
                             "pending" -> {
                                 out[i] = s.copy(status = "skipped")
