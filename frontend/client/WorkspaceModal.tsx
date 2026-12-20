@@ -260,7 +260,7 @@ export function WorkspaceModal({
     setBusy(true);
     setError("");
     try {
-      const totalBytes = await downloadWorkspaceZip(user.username, {
+      const totalBytes = await downloadWorkspaceZip(user.username, user.workUuid, {
         signal: controller.signal,
         onProgress: progress => {
           if (abortControllerRef.current === controller) {
@@ -399,7 +399,7 @@ export function WorkspaceModal({
         {tab === "workspace" ? (
           <>
             <p className="muted">
-              下载的工作区 ZIP 包内置 <code>AGENTS.md</code>、<code>scripts/vl.sh</code>、<code>scripts/vl.ps1</code> 以及您的专属凭据文件 <code>.voirilean/credentials.json</code>，解压即可让 Agent 连接到中央服务器开始探索与证明。
+              下载的工作区 ZIP 包内置 <code>AGENTS.md</code>、<code>scripts/vl.sh</code>、<code>scripts/vl.ps1</code> 以及您的专属凭据文件 <code>.voirilean/credentials.json</code>，解压即可让 Agent 连接到中央服务器开始探索与证明。已下载的工作区后续可直接运行 <code>bash scripts/vl.sh update</code>（Windows：<code>.\scripts\vl.ps1 update</code>）原地自更新（保留本地 <code>sessions/</code>、<code>downloads/</code> 与当前会话）。
             </p>
             {downloadState?.kind === "workspace" && (
               <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />

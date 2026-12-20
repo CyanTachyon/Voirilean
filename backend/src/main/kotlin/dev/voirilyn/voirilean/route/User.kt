@@ -14,7 +14,6 @@ import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import dev.voirilyn.voirilean.workspace.WorkerBundlePlatform
 import dev.voirilyn.voirilean.workspace.WorkerBundleService
-import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
 import io.ktor.http.*
 import io.ktor.server.auth.*
 import io.ktor.server.request.*
@@ -29,7 +28,6 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
     val sessions = getKoin().get<Sessions>()
     val workerNodes = getKoin().get<WorkerNodes>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
-    val zipBuilder = getKoin().get<WorkspaceZipBuilder>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
     val nodeNameRegex = Regex("^[A-Za-z0-9_.-]{1,64}$")
 
@@ -86,20 +84,6 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             val newUuid = users.resetWorkUuid(u.id)
             jobDispatcher.disconnectOwnerWorkers(u.id, "Work UUID rotated")
             finishCall(HttpStatus.OK, ResetUuidResponse(newUuid))
-        }
-
-        get("/workspace.zip") {
-            val u = call.loginUser
-            val bytes = zipBuilder.buildZip(u)
-            call.response.header(
-                HttpHeaders.ContentDisposition,
-                ContentDisposition.Attachment.withParameter(
-                    ContentDisposition.Parameters.FileName,
-                    "voirilean-workspace-${u.username}.zip"
-                ).toString()
-            )
-            call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respondBytes(bytes, ContentType.Application.Zip, HttpStatusCode.OK)
         }
 
         get("/worker-bundle/status") {

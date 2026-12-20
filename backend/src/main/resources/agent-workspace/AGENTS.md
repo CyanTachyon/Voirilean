@@ -67,8 +67,9 @@
 ## 3. 核心 CLI 速查（`bash scripts/vl.sh ...`，Windows 换为 `.\scripts\vl.ps1`）
 
 ```sh
-# 0. 自检环境、账号权限与项目列表（每次开始必跑；不要擅自接手同账号下其他 activeSessions）
+# 0. 自检环境、账号权限与项目列表（每次开始必跑；不要擅自接手同账号下其他 activeSessions；遇 426 版本不一致或需同步最新脚本/技能时运行 update 原地自更新，保留 sessions/、downloads/ 与当前会话）
 bash scripts/vl.sh doctor
+bash scripts/vl.sh update
 
 # 1. 浏览项目文档 & 读写 Agent 共享资料目录 docs/shared/（无需领卡）
 bash scripts/vl.sh projects
@@ -107,7 +108,7 @@ bash scripts/vl.sh cancel --session <SID> [--job <JOB_ID>] [--reason "..."]    #
 # 6. 放弃任务（完成后即结束并停止！）
 bash scripts/vl.sh giveup --session <SID> --reason-type TOO_HARD --reason "..."
 bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字符具体反例或缺失条件说明"
-```
 
 # 7. 独立建卡（需全局或该项目管理员权限；创建 MAINTENANCE 维护卡前必须先行取得用户明确同意！）
 bash scripts/vl.sh create-card --project <slug> --file sessions/<SID>/create-card.json
+```

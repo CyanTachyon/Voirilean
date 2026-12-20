@@ -47,17 +47,22 @@ export class ApiError extends Error {
   }
 }
 
-async function rawRequest(url: string, init: RequestInit = {}): Promise<Response> {
-  const token = getToken();
-  const headers = new Headers(init.headers);
+interface RawRequestOptions extends RequestInit {
+  skipJwtAuth?: boolean;
+}
+
+async function rawRequest(url: string, init: RawRequestOptions = {}): Promise<Response> {
+  const { skipJwtAuth = false, ...fetchInit } = init;
+  const token = skipJwtAuth ? null : getToken();
+  const headers = new Headers(fetchInit.headers);
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
-  if (init.body && !isFormData && !headers.has("Content-Type")) {
+  const isFormData = typeof FormData !== "undefined" && fetchInit.body instanceof FormData;
+  if (fetchInit.body && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  return fetch(url, { ...init, headers });
+  return fetch(url, { ...fetchInit, headers });
 }
 
 function parseEnvelope<T>(text: string): ApiResponse<T> | undefined {
@@ -69,8 +74,12 @@ function parseEnvelope<T>(text: string): ApiResponse<T> | undefined {
   }
 }
 
-function handleErrorResponse<T>(response: Response, parsed?: ApiResponse<T>): never {
-  if (response.status === 401 && parsed?.subStatus !== 1003) {
+function handleErrorResponse<T>(
+  response: Response,
+  parsed?: ApiResponse<T>,
+  skipAuthExpiry = false,
+): never {
+  if (!skipAuthExpiry && response.status === 401 && parsed?.subStatus !== 1002 && parsed?.subStatus !== 1003) {
     notifyAuthExpired();
   }
   throw new ApiError(
@@ -110,7 +119,7 @@ export function sseEventsUrl(path: string): string {
   return `${path}${sep}token=${encodeURIComponent(token)}`;
 }
 
-export async function apiFetchRaw(url: string, init: RequestInit = {}): Promise<Response> {
+export async function apiFetchRaw(url: string, init: RawRequestOptions = {}): Promise<Response> {
   const response = await rawRequest(url, init);
   if (!response.ok) {
     let parsed: ApiResponse<unknown> | undefined;
@@ -119,7 +128,7 @@ export async function apiFetchRaw(url: string, init: RequestInit = {}): Promise<
     } catch {
       // ignore body read error
     }
-    handleErrorResponse(response, parsed);
+    handleErrorResponse(response, parsed, Boolean(init.skipJwtAuth));
   }
   return response;
 }
@@ -147,13 +156,28 @@ function parsePositiveIntHeader(headers: Headers, name: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+type DownloadAuth = { type: "jwt" } | { type: "uuid"; userUuid: string };
+
 async function downloadZipWithProgress(
   url: string,
   filename: string,
   options: DownloadOptions = {},
+  auth: DownloadAuth = { type: "jwt" },
 ): Promise<number> {
-  if (!getToken()) throw new Error("请先登录");
-  const { signal, estimatedTotalBytes, onProgress } = options;
+  let reqInit: RawRequestOptions;
+  if (auth.type === "uuid") {
+    const uuid = auth.userUuid.trim();
+    if (!uuid) throw new Error("缺少个人 Work UUID，请刷新后重试");
+    reqInit = {
+      signal: options.signal,
+      headers: { "X-User-UUID": uuid },
+      skipJwtAuth: true,
+    };
+  } else {
+    if (!getToken()) throw new Error("请先登录");
+    reqInit = { signal: options.signal };
+  }
+  const { estimatedTotalBytes, onProgress } = options;
   const fallbackEst = estimatedTotalBytes && estimatedTotalBytes > 0 ? estimatedTotalBytes : null;
 
   onProgress?.({
@@ -166,7 +190,7 @@ async function downloadZipWithProgress(
     etaSeconds: null,
   });
 
-  const response = await apiFetchRaw(url, { signal });
+  const response = await apiFetchRaw(url, reqInit);
   const exactTotal = parsePositiveIntHeader(response.headers, "Content-Length");
   const headerEst = parsePositiveIntHeader(response.headers, "X-Estimated-Content-Length");
   const totalBytes = exactTotal ?? headerEst ?? fallbackEst;
@@ -272,8 +296,17 @@ async function downloadZipWithProgress(
   return loadedBytes;
 }
 
-export async function downloadWorkspaceZip(username: string, options?: DownloadOptions): Promise<number> {
-  return downloadZipWithProgress("/api/user/workspace.zip", `voirilean-workspace-${username}.zip`, options);
+export async function downloadWorkspaceZip(
+  username: string,
+  userUuid: string,
+  options?: DownloadOptions,
+): Promise<number> {
+  return downloadZipWithProgress(
+    "/work/workspace.zip",
+    `voirilean-workspace-${username}.zip`,
+    options,
+    { type: "uuid", userUuid },
+  );
 }
 
 export async function downloadWorkerBundleZip(
@@ -312,6 +345,29 @@ export async function fetchPanelCardDetail(
   );
 }
 
+export async function fetchPanelSessionDetail(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<PanelSessionDetailResponse> {
+  return apiFetch<PanelSessionDetailResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    { signal },
+  );
+}
+
+export async function fetchPanelJobLog(
+  jobId: string,
+  offset = 0,
+  limit = 65536,
+  signal?: AbortSignal,
+): Promise<JobLogSlice> {
+  const qs = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(limit) });
+  return apiFetch<JobLogSlice>(
+    `/api/jobs/${encodeURIComponent(jobId)}/log?${qs}`,
+    { cache: "no-store", signal },
+  );
+}
+
 export async function markAdminCardStatus(
   projectId: string,
   cardCode: string,
@@ -345,29 +401,6 @@ export async function adminCardRollbackAction(
 export async function fetchProjectAdmins(
   projectId: string,
   signal?: AbortSignal,
-export async function fetchPanelSessionDetail(
-  sessionId: string,
-  signal?: AbortSignal,
-): Promise<PanelSessionDetailResponse> {
-  return apiFetch<PanelSessionDetailResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}`,
-    { signal },
-  );
-}
-
-export async function fetchPanelJobLog(
-  jobId: string,
-  offset = 0,
-  limit = 65536,
-  signal?: AbortSignal,
-): Promise<JobLogSlice> {
-  const qs = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(limit) });
-  return apiFetch<JobLogSlice>(
-    `/api/jobs/${encodeURIComponent(jobId)}/log?${qs}`,
-    { cache: "no-store", signal },
-  );
-}
-
 ): Promise<ProjectAdminListResponse> {
   return apiFetch<ProjectAdminListResponse>(
     `/api/projects/${encodeURIComponent(projectId)}/admins`,

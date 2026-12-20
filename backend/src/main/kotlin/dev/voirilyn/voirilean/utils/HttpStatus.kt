@@ -35,7 +35,10 @@ data class HttpStatus(val code: HttpStatusCode, val message: String, val subStat
 
         val PayloadTooLarge = HttpStatus(HttpStatusCode.PayloadTooLarge, "请求体或文件过大")
         val UnsupportedMediaType = HttpStatus(HttpStatusCode.UnsupportedMediaType, "不支持的媒体类型")
-        val VersionTooOld = HttpStatus(HttpStatusCode.UpgradeRequired, "工作区版本与服务端不一致，请重新下载工作区")
+        val VersionTooOld = HttpStatus(
+            HttpStatusCode.UpgradeRequired,
+            "工作区版本与服务端不一致，请运行 bash scripts/vl.sh update（Windows：.\\scripts\\vl.ps1 update）自动更新工作区，或重新下载工作区"
+        )
         val TooManyRequests = HttpStatus(HttpStatusCode.TooManyRequests, "请求过于频繁")
         val InternalServerError = HttpStatus(HttpStatusCode.InternalServerError, "服务器内部错误")
         val ServiceUnavailable = HttpStatus(HttpStatusCode.ServiceUnavailable, "服务暂不可用")

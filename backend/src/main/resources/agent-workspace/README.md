@@ -10,6 +10,7 @@
 
 ```sh
 bash scripts/vl.sh doctor
+bash scripts/vl.sh update   # 原地从中央自更新脚本/技能/文档与凭据（保留 sessions/、downloads/ 与当前会话）
 bash scripts/vl.sh cards --project <slug> --ready
 bash scripts/vl.sh start --project <slug> <CODE>
 ```

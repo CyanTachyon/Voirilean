@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
@@ -16,6 +17,7 @@ import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import dev.voirilyn.voirilean.utils.toEnumOrNull
+import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
@@ -38,9 +40,14 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val jobLogStore = getKoin().get<JobLogStore>()
     val cardSplitService = getKoin().get<CardSplitService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
+    val zipBuilder = getKoin().get<WorkspaceZipBuilder>()
 
     install(createRouteScopedPlugin("CheckWorkspaceVersion") {
         onCall { call ->
+            val workspaceZipPath = ConfigLoader.central.ktor.deployment.rootPath.trimEnd('/') + "/work/workspace.zip"
+            if (call.request.path() == workspaceZipPath || call.request.path() == "/work/workspace.zip") {
+                return@onCall
+            }
             val rawHeader = call.request.header("X-Voirilean-Workspace-Version")?.trim()
             val wsVersion = if (rawHeader.isNullOrEmpty()) {
                 1
@@ -55,6 +62,20 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     })
 
     route("work") {
+        get("/workspace.zip") {
+            val u = call.agentUser
+            val bytes = zipBuilder.buildZip(u)
+            call.response.header(
+                HttpHeaders.ContentDisposition,
+                ContentDisposition.Attachment.withParameter(
+                    ContentDisposition.Parameters.FileName,
+                    "voirilean-workspace-${u.username}.zip"
+                ).toString()
+            )
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respondBytes(bytes, ContentType.Application.Zip, HttpStatusCode.OK)
+        }
+
         get("/me") {
             val user = call.agentUser
             val projectList = projectService.listProjectSummaries()

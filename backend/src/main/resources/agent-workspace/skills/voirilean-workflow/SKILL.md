@@ -40,3 +40,10 @@ bash scripts/vl.sh doc-write --project <slug> docs/shared/notes/refs.md --from s
   bash scripts/vl.sh log --session <SID> --job <jobId> --follow --timeout 600
   ```
 - 虚拟工作区直接实时叠加在最新主线之上，无需手动刷新即可自动看见他人已集成的主线文件。
+
+## 4. 工作区原地自更新（HTTP `426` 版本不一致或刷新模板）
+- 当任意命令返回 `426`（工作区版本与服务端不一致），或需要同步最新的 `AGENTS.md` / `skills/` / `templates/` / `scripts/` 时，无需重新下载解压，直接执行：
+```sh
+bash scripts/vl.sh update          # Windows: .\scripts\vl.ps1 update
+```
+- 自更新通过 `.voirilean/credentials.json` 中的 `X-User-UUID` 从 `/work/workspace.zip` 拉取最新模板包，先做完整性校验与 `voirilean.py` 语法预检再原子替换变更文件，**自动清理服务端已删除的旧模板文件，并严格保留本地 `sessions/`、`downloads/` 与 `.voirilean/session.json`**。

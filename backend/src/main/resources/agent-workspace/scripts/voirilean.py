@@ -5,6 +5,7 @@ import argparse
 import json
 import mimetypes
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -12,12 +13,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from pathlib import Path
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 CREDENTIALS_FILE = WORKSPACE_ROOT / ".voirilean" / "credentials.json"
+MANAGED_FILES_PATH = WORKSPACE_ROOT / ".voirilean" / "managed-files.json"
 SESSION_FILE = WORKSPACE_ROOT / ".voirilean" / "session.json"
 SESSIONS_DIR = WORKSPACE_ROOT / "sessions"
+PROTECTED_ROOT_NAMES = {"sessions", "downloads"}
+PROTECTED_EXACT_PATHS = {".voirilean/session.json"}
 TERMINAL_JOB_STATES = {"PASSED", "FAILED", "RESOURCE_FAILED", "CANCELLED"}
 TERMINAL_SESSION_STATES = {"COMPLETED", "GIVEN_UP", "TIMED_OUT", "ROLLED_BACK"}
 
@@ -138,6 +143,11 @@ def print_http_error(exc):
         print(json.dumps(json.loads(err_body), ensure_ascii=False, indent=2), file=sys.stderr)
     except Exception:
         print(f"HTTP {exc.code}: {err_body}", file=sys.stderr)
+    if exc.code == 426:
+        print(
+            "[HINT] 工作区版本与服务端不一致，请运行 bash scripts/vl.sh update（Windows：.\\scripts\\vl.ps1 update）自动更新工作区。",
+            file=sys.stderr,
+        )
 
 
 def encode_multipart_form_data(fields, files):
@@ -288,6 +298,285 @@ def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200
     return resp
 
 
+def load_update_credentials():
+    if not CREDENTIALS_FILE.is_file():
+        raise RuntimeError(f"Credentials file not found: {CREDENTIALS_FILE}")
+    data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError("Invalid credentials.json: expected JSON object")
+    server_url = str(data.get("serverUrl", "")).rstrip("/")
+    user_uuid = str(data.get("userUuid", "")).strip()
+    if not server_url or not user_uuid:
+        raise RuntimeError("Invalid credentials.json: missing serverUrl or userUuid")
+    raw_ws_version = data.get("workspaceVersion")
+    old_version = None
+    if raw_ws_version is not None and not isinstance(raw_ws_version, bool):
+        try:
+            old_version = int(raw_ws_version)
+        except (TypeError, ValueError):
+            old_version = None
+    return server_url, user_uuid, old_version
+
+
+def validate_zip_rel_path(raw_name: str) -> str:
+    if not raw_name or "\x00" in raw_name or "\\" in raw_name or raw_name.startswith("/"):
+        raise RuntimeError(f"Unsafe path in workspace ZIP: {raw_name!r}")
+    parts = raw_name.split("/")
+    if any(p in ("", ".", "..") or ":" in p for p in parts):
+        raise RuntimeError(f"Unsafe path segment in workspace ZIP: {raw_name!r}")
+    rel = "/".join(parts)
+    ws_root = WORKSPACE_ROOT.resolve()
+    cur = ws_root
+    for part in parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            raise RuntimeError(f"Refusing to traverse symlink directory in workspace: {cur}")
+    target = (ws_root / rel).resolve()
+    try:
+        target.relative_to(ws_root)
+    except ValueError as exc:
+        raise RuntimeError(f"Workspace ZIP entry escapes workspace root: {raw_name!r}") from exc
+    return rel
+
+
+def is_protected_workspace_path(rel: str) -> bool:
+    if rel in PROTECTED_EXACT_PATHS:
+        return True
+    first = rel.split("/", 1)[0]
+    return first in PROTECTED_ROOT_NAMES
+
+
+def desired_posix_mode(rel: str) -> int:
+    if rel in ("scripts/vl.sh", "scripts/voirilean.py") or (rel.startswith("scripts/") and rel.endswith(".sh")):
+        return 0o755
+    if rel.startswith(".voirilean/"):
+        return 0o600
+    return 0o644
+
+
+def atomic_write_bytes(target: Path, data: bytes, *, posix_mode=None, prefix=".tmp."):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if os.name != "nt" and posix_mode is not None:
+            os.chmod(tmp_name, posix_mode)
+        last_err = None
+        for attempt in range(10):
+            try:
+                os.replace(tmp_name, target)
+                return
+            except PermissionError as exc:
+                last_err = exc
+                if os.name != "nt" or attempt == 9:
+                    raise
+                time.sleep(0.05)
+        if last_err is not None:
+            raise last_err
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def load_old_managed_files():
+    if not MANAGED_FILES_PATH.is_file():
+        return set()
+    try:
+        raw = json.loads(MANAGED_FILES_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return set()
+    if not isinstance(raw, list):
+        return set()
+    out = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        try:
+            rel = validate_zip_rel_path(item)
+        except RuntimeError:
+            continue
+        if rel.startswith(".voirilean/") or is_protected_workspace_path(rel):
+            continue
+        out.add(rel)
+    return out
+
+
+def prune_empty_parents(file_path: Path):
+    ws_root = WORKSPACE_ROOT.resolve()
+    protected_dirs = {ws_root, (ws_root / ".voirilean").resolve(), (ws_root / "sessions").resolve(), (ws_root / "downloads").resolve()}
+    cur = file_path.parent.resolve()
+    while cur not in protected_dirs:
+        try:
+            cur.relative_to(ws_root)
+        except ValueError:
+            break
+        try:
+            cur.rmdir()
+        except OSError:
+            break
+        cur = cur.parent.resolve()
+
+
+def cmd_update(args):
+    global _CACHED_CREDENTIALS
+    server_url, user_uuid, old_version = load_update_credentials()
+    timeout = bounded_timeout(args.timeout, 120, 600)
+    url = server_url + "/work/workspace.zip"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "X-User-UUID": user_uuid,
+            "Accept": "application/zip, application/json",
+        },
+        method="GET",
+    )
+
+    CREDENTIALS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_zip_name = tempfile.mkstemp(prefix=".workspace-update-", suffix=".zip", dir=str(CREDENTIALS_FILE.parent))
+    tmp_zip = Path(tmp_zip_name)
+    try:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                expected_len_raw = resp.headers.get("Content-Length")
+                expected_len = None
+                if expected_len_raw and expected_len_raw.strip().isdigit():
+                    expected_len = int(expected_len_raw.strip())
+                downloaded = 0
+                with os.fdopen(fd, "wb") as fh:
+                    fd = -1
+                    while chunk := resp.read(65536):
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if expected_len is not None and downloaded != expected_len:
+                    raise RuntimeError(
+                        f"Downloaded workspace ZIP size mismatch: expected {expected_len} bytes, got {downloaded} bytes"
+                    )
+        except urllib.error.HTTPError as exc:
+            print_http_error(exc)
+            raise SystemExit(1)
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+        entries = {}
+        with zipfile.ZipFile(tmp_zip, "r") as zf:
+            bad_member = zf.testzip()
+            if bad_member is not None:
+                raise RuntimeError(f"Corrupt workspace ZIP entry: {bad_member}")
+            for info in zf.infolist():
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    raise RuntimeError(f"Refusing symlink entry in workspace ZIP: {info.filename!r}")
+                if info.is_dir():
+                    continue
+                rel = validate_zip_rel_path(info.filename)
+                if rel in entries:
+                    raise RuntimeError(f"Duplicate entry in workspace ZIP: {rel}")
+                if is_protected_workspace_path(rel):
+                    raise RuntimeError(f"Workspace ZIP attempted to overwrite protected path: {rel}")
+                entries[rel] = zf.read(info.filename)
+
+        for required in (".voirilean/credentials.json", "scripts/voirilean.py", "scripts/vl.sh", "scripts/vl.ps1"):
+            if required not in entries or not entries[required]:
+                raise RuntimeError(f"Incomplete workspace ZIP: missing required file {required}")
+
+        try:
+            new_creds_data = json.loads(entries[".voirilean/credentials.json"].decode("utf-8"))
+        except Exception as exc:
+            raise RuntimeError(f"Invalid .voirilean/credentials.json in workspace ZIP: {exc}") from exc
+        if not isinstance(new_creds_data, dict):
+            raise RuntimeError("Invalid .voirilean/credentials.json in workspace ZIP: expected JSON object")
+        new_server_url = str(new_creds_data.get("serverUrl", "")).rstrip("/")
+        new_user_uuid = str(new_creds_data.get("userUuid", "")).strip()
+        raw_new_ver = new_creds_data.get("workspaceVersion")
+        if not new_server_url or not new_user_uuid or raw_new_ver is None or isinstance(raw_new_ver, bool):
+            raise RuntimeError("Invalid .voirilean/credentials.json in workspace ZIP: missing serverUrl, userUuid, or workspaceVersion")
+        try:
+            new_version = int(raw_new_ver)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid workspaceVersion in workspace ZIP: {raw_new_ver!r}") from exc
+
+        try:
+            new_cli_src = entries["scripts/voirilean.py"].decode("utf-8")
+            compile(new_cli_src, "scripts/voirilean.py", "exec")
+        except Exception as exc:
+            raise RuntimeError(f"Pre-flight syntax check failed for incoming scripts/voirilean.py: {exc}") from exc
+
+        old_managed = load_old_managed_files()
+        template_entries = {k: v for k, v in entries.items() if not k.startswith(".voirilean/")}
+        new_managed = set(template_entries.keys())
+
+        updated_files = []
+        unchanged_count = 0
+        for rel in sorted(template_entries.keys()):
+            payload = template_entries[rel]
+            dest = WORKSPACE_ROOT / rel
+            if dest.is_symlink():
+                raise RuntimeError(f"Refusing to overwrite symlink file in workspace: {dest}")
+            mode = desired_posix_mode(rel)
+            if dest.is_file() and dest.read_bytes() == payload:
+                if os.name != "nt":
+                    try:
+                        if stat.S_IMODE(dest.stat().st_mode) != mode:
+                            os.chmod(dest, mode)
+                    except OSError:
+                        pass
+                unchanged_count += 1
+            else:
+                atomic_write_bytes(dest, payload, posix_mode=mode, prefix=".upd.")
+                updated_files.append(rel)
+
+        removed_files = []
+        for rel in sorted(old_managed - new_managed):
+            if rel.startswith(".voirilean/") or is_protected_workspace_path(rel):
+                continue
+            dest = WORKSPACE_ROOT / rel
+            if dest.is_file() and not dest.is_symlink():
+                dest.unlink()
+                removed_files.append(rel)
+                prune_empty_parents(dest)
+
+        managed_bytes = (json.dumps(sorted(new_managed), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        atomic_write_bytes(MANAGED_FILES_PATH, managed_bytes, posix_mode=0o600, prefix=".managed.")
+        atomic_write_bytes(CREDENTIALS_FILE, entries[".voirilean/credentials.json"], posix_mode=0o600, prefix=".creds.")
+        _CACHED_CREDENTIALS = None
+
+        changed = bool(updated_files or removed_files or old_version != new_version)
+        print(json.dumps({
+            "ok": True,
+            "serverUrl": new_server_url,
+            "oldWorkspaceVersion": old_version,
+            "newWorkspaceVersion": new_version,
+            "changed": changed,
+            "updatedFiles": updated_files,
+            "removedFiles": removed_files,
+            "unchangedCount": unchanged_count,
+            "preserved": ["sessions/", "downloads/", ".voirilean/session.json"],
+        }, ensure_ascii=False, indent=2))
+        ver_label = f"v{old_version} -> v{new_version}" if old_version != new_version else f"v{new_version}"
+        print(
+            f"[INFO] Workspace {'updated' if changed else 'already up to date'} ({ver_label}): "
+            f"{len(updated_files)} updated, {len(removed_files)} removed, {unchanged_count} unchanged; "
+            f"local sessions/, downloads/, .voirilean/session.json preserved.",
+            file=sys.stderr,
+        )
+    finally:
+        try:
+            tmp_zip.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def cmd_doctor(_args):
     server_url, user_uuid, workspace_version = load_credentials()
     me = api_request("GET", "/work/me")
@@ -427,6 +716,11 @@ def cmd_create_card(args):
     if not pid:
         raise RuntimeError("Specify --project <slug> or include projectId in the JSON file")
     payload["projectId"] = pid
+    if str(payload.get("kind", "")).strip().upper() == "MAINTENANCE":
+        print(
+            "[NOTICE] 正在通过 /work/cards 创建 MAINTENANCE 维护卡（需全局管理员或目标项目管理员权限；请确保已先行取得用户明确同意）。",
+            file=sys.stderr,
+        )
     print_json(api_request("POST", "/work/cards", body=payload))
 
 
@@ -602,6 +896,12 @@ def build_parser():
 
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor", help="Check connectivity, permissions, sessions, and projects").set_defaults(func=cmd_doctor)
+    p = sub.add_parser(
+        "update",
+        help="Self-update workspace scripts/skills/docs/credentials from central server (preserves sessions/, downloads/, and active session.json)",
+    )
+    p.add_argument("--timeout", type=int, help="Download timeout in seconds (default: 120, max: 600)")
+    p.set_defaults(func=cmd_update)
     sub.add_parser("projects", help="List available formalization projects").set_defaults(func=cmd_projects)
 
     p = sub.add_parser("docs", parents=[project_p], help="List project mainline files/docs")
@@ -720,11 +1020,6 @@ def build_parser():
     p.add_argument("--expected-sha256")
     p.set_defaults(func=cmd_write)
 
-    if str(payload.get("kind", "")).strip().upper() == "MAINTENANCE":
-        print(
-            "[NOTICE] 正在通过 /work/cards 创建 MAINTENANCE 维护卡（需全局管理员或目标项目管理员权限；请确保已先行取得用户明确同意）。",
-            file=sys.stderr,
-        )
     p = sub.add_parser("delete", parents=[session_p], help="Delete workspace file")
     p.add_argument("path")
     p.add_argument("--expected-sha256")
@@ -761,7 +1056,7 @@ def main():
     args = build_parser().parse_args()
     try:
         args.func(args)
-    except (RuntimeError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+    except (RuntimeError, urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, zipfile.BadZipFile) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(2)
 

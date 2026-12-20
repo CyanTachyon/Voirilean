@@ -135,14 +135,25 @@ class WorkspaceZipBuilder {
         val files = templateDir.walkTopDown()
             .filter { it.isFile && !it.name.startsWith(".tmp-") }
             .map { file -> base.relativize(file.toPath()).toString().replace('\\', '/') to file }
-            .filter { (rel, _) -> rel != ".voirilean/credentials.json" }
+            .filter { (rel, _) ->
+                rel != ".voirilean/credentials.json" &&
+                    rel != ".voirilean/managed-files.json" &&
+                    rel != ".voirilean/session.json" &&
+                    rel != "sessions" &&
+                    !rel.startsWith("sessions/") &&
+                    rel != "downloads" &&
+                    !rel.startsWith("downloads/")
+            }
             .sortedBy { (rel, _) -> rel }
             .toList()
+        val managedPaths = files.map { (rel, _) -> rel }
+        val managedFilesBytes = (json.encodeToString(managedPaths) + "\n").toByteArray(Charsets.UTF_8)
 
         ZipOutputStream(baos).use { zos ->
             for ((rel, file) in files) {
                 writeEntry(zos, rel, file.readBytes())
             }
+            writeEntry(zos, ".voirilean/managed-files.json", managedFilesBytes)
             writeEntry(zos, ".voirilean/credentials.json", credsBytes)
         }
         return baos.toByteArray()
