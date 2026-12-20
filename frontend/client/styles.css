@@ -1737,85 +1737,226 @@ pre {
 }
 
 /* ==========================================================================
-   Mission Control (运行台): Master-Detail + Full-Width Streaming Terminal
+   Mission Control (运行台): Full-Width Card Board + Job Detail & Log Drawer
    ========================================================================== */
 
-.mission-split {
-  display: grid;
-  grid-template-columns: minmax(310px, 34%) minmax(0, 1fr);
-  gap: 16px;
-  height: calc(100dvh - 178px);
-  min-height: 520px;
-}
-
-.mission-split.terminal-full {
-  grid-template-columns: 1fr;
-}
-
-.mission-list-pane {
+.mission-board {
   display: flex;
   flex-direction: column;
-  border-radius: 20px;
+  gap: 18px;
+}
+
+.mission-board-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: 18px;
   border: 1px solid var(--border);
   background: var(--surface);
-  overflow: hidden;
 }
 
-.mission-list-scroll {
-  flex: 1;
-  overflow-y: auto;
-  padding: 10px;
+.mission-board-toolbar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mission-board-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mission-board-search {
+  width: 220px;
+  max-width: 100%;
+}
+
+.mission-board-sections {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 24px;
 }
 
-.mission-group-title {
+.mission-board-section {
   display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mission-section-head {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
-  padding: 4px 6px 2px;
-  font-size: 11px;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.mission-section-head h2 {
+  margin: 0;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: -0.01em;
+}
+
+.mission-section-hint {
+  margin-left: auto;
+  font-size: 12px;
   color: var(--text-3);
 }
 
-.mission-group-title > .mono {
-  margin-left: auto;
-  color: var(--text-2);
+.mission-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+  gap: 14px;
 }
 
 .mission-empty-inline {
-  padding: 11px 12px;
-  border-radius: 12px;
+  padding: 20px 16px;
+  border-radius: 16px;
   border: 1px dashed var(--border);
+  background: var(--surface);
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: center;
 }
 
-.mission-row {
+.mission-card {
   width: 100%;
   text-align: left;
-  padding: 12px 14px;
-  border-radius: 14px;
+  padding: 15px 16px;
+  border-radius: 18px;
   border: 1px solid var(--border);
-  background: var(--surface-2);
+  background: var(--surface);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   cursor: pointer;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 
-.mission-row:hover {
+.mission-card:hover {
   border-color: var(--border-strong);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
 }
 
-.mission-row.selected {
+.mission-card.is-active {
+  border-color: rgba(59, 130, 246, 0.34);
+}
+
+.mission-card.selected {
   border-color: var(--text-1);
-  background: var(--surface-3);
+  background: var(--surface-2);
+}
+
+.mission-card-job,
+.mission-card-claim,
+.mission-card-ready {
+  position: relative;
+}
+
+.mission-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mission-card-id-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.mission-card-code {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.mission-card-title {
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 19px;
+}
+
+.mission-card-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.mission-card-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.mission-card-reason {
+  font-size: 11.5px;
+  color: var(--danger-text);
+  background: var(--danger-bg);
+  border-radius: 10px;
+  padding: 6px 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mission-card-gantt {
+  padding-top: 2px;
+}
+
+.mission-card-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.mission-card-owner {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mission-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .mission-elapsed {
@@ -1830,60 +1971,395 @@ pre {
   font-weight: 500;
 }
 
-.mission-terminal {
-  display: flex;
-  flex-direction: column;
-  border-radius: 20px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  overflow: hidden;
-}
-
-.mission-terminal-head {
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.mission-term-head-row {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.mission-term-head-row > :first-child {
-  flex: 1;
-  min-width: 0;
-}
-
-.mission-term-title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-  flex-wrap: nowrap;
-}
-
-.mission-term-title-group a,
-.mission-term-title-group button,
-.mission-term-title-group span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.mission-term-max-btn {
-  flex-shrink: 0;
-}
-
 .mission-analytics-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
   gap: 16px;
+}
+
+/* ==========================================================================
+   Job Detail Drawer: Attempts, Vertical Stepper & Progress Bars
+   ========================================================================== */
+
+.job-detail-panel {
+  min-width: 0;
+}
+
+.job-meta-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.job-meta-timestamps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.job-failure-banner {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  font-size: 12.5px;
+}
+
+.job-attempts-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.job-attempts-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+}
+
+.job-attempt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.job-attempt-card {
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  overflow: hidden;
+  transition: border-color 150ms ease;
+}
+
+.job-attempt-card.is-active {
+  border-color: rgba(59, 130, 246, 0.42);
+}
+
+.job-attempt-head {
+  padding: 13px 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms ease;
+}
+
+.job-attempt-head:hover {
+  background: var(--surface-3);
+}
+
+.job-attempt-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.job-attempt-head-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.job-attempt-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-3);
+}
+
+.job-attempt-worker {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.job-attempt-head-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding-left: 22px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.job-attempt-reason-preview {
+  color: var(--danger-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
+.job-attempt-body {
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.job-stepper {
+  display: flex;
+  flex-direction: column;
+}
+
+.job-step-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.job-step-rail-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.job-step-node {
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-3);
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.job-step-node.is-passed {
+  border-color: #10B981;
+  background: rgba(16, 185, 129, 0.14);
+  color: #10B981;
+}
+
+.job-step-node.is-running {
+  border-color: #3B82F6;
+  background: rgba(59, 130, 246, 0.16);
+  color: #60A5FA;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
+}
+
+.job-step-node.is-failed {
+  border-color: #EF4444;
+  background: rgba(239, 68, 68, 0.14);
+  color: #F87171;
+}
+
+.job-step-node.is-cancelled,
+.job-step-node.is-skipped {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--text-3);
+}
+
+.job-step-dot-pending {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--text-3);
+  opacity: 0.55;
+}
+
+.job-step-rail {
+  width: 2px;
+  flex: 1;
+  min-height: 16px;
+  margin: 3px 0;
+  border-radius: 9999px;
+  background: var(--border);
+}
+
+.job-step-rail.is-passed {
+  background: rgba(16, 185, 129, 0.42);
+}
+
+.job-step-rail.is-running {
+  background: rgba(59, 130, 246, 0.48);
+}
+
+.job-step-rail.is-failed {
+  background: rgba(239, 68, 68, 0.35);
+}
+
+.job-step-content {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 1px 0 16px;
+  min-width: 0;
+}
+
+.job-step-row:last-child .job-step-content {
+  padding-bottom: 2px;
+}
+
+.job-step-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.job-step-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.job-step-row.is-pending .job-step-label,
+.job-step-row.is-skipped .job-step-label {
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.job-step-index {
+  font-size: 11px;
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.job-step-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.job-step-count {
+  color: var(--text-1);
+  font-weight: 500;
+}
+
+.job-step-dur {
+  color: var(--text-3);
+}
+
+.job-step-detail {
+  font-size: 11.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-step-row.is-failed .job-step-detail {
+  color: var(--danger-text);
+  white-space: normal;
+  word-break: break-word;
+}
+
+.job-step-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.job-step-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: #3B82F6;
+}
+
+.job-step-progress-fill.is-passed {
+  background: #10B981;
+}
+
+.job-step-progress-fill.is-failed {
+  background: #EF4444;
+}
+
+.job-step-progress-fill.is-cancelled,
+.job-step-progress-fill.is-skipped {
+  background: #71717A;
+}
+
+.job-step-progress-fill.is-indeterminate {
+  position: absolute;
+  width: 38%;
+  left: -38%;
+  animation: vl-progress-indeterminate 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes vl-progress-indeterminate {
+  0% {
+    left: -38%;
+    width: 38%;
+  }
+  55% {
+    left: 35%;
+    width: 48%;
+  }
+  100% {
+    left: 100%;
+    width: 28%;
+  }
+}
+
+.vl-spin {
+  animation: vl-spin 1s linear infinite;
+}
+
+@keyframes vl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.job-attempt-failure {
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.job-drawer-terminal {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.job-log-attempt-bar {
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .mission-terminal-toolbar {
@@ -4624,16 +5100,16 @@ pre {
    ========================================================================== */
 
 @media (max-width: 1280px) {
-  .mission-list-pane .vl-slide-sm {
+  .mission-board-toolbar .vl-slide-sm {
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
     max-width: 100%;
   }
-  .mission-list-pane .vl-slide-sm::-webkit-scrollbar {
+  .mission-board-toolbar .vl-slide-sm::-webkit-scrollbar {
     display: none;
   }
-  .mission-list-pane .vl-slide-sm > .vl-slide-overlay {
+  .mission-board-toolbar .vl-slide-sm > .vl-slide-overlay {
     right: auto;
     min-width: 100%;
     width: max-content;
@@ -4668,22 +5144,11 @@ pre {
   .lean-reader-grid {
     grid-template-columns: 1fr;
   }
-  .mission-split {
-    grid-template-columns: 1fr;
-    height: auto;
-  }
-  .mission-list-pane {
-    max-height: 360px;
-  }
-  .mission-terminal {
-    min-height: 0;
-    height: clamp(380px, 58dvh, 540px);
+  .mission-section-hint {
+    display: none;
   }
   .mission-terminal-pre {
     min-height: 0;
-  }
-  .mission-term-max-btn {
-    display: none;
   }
   .vl-drive-split {
     grid-template-columns: 1fr;
@@ -5016,6 +5481,16 @@ pre {
   .vl-dialog-modal > .vl-modal-body {
     padding: 0 18px 18px;
   }
+  .mission-board-toolbar {
+    padding: 10px 12px;
+  }
+  .mission-board-toolbar-right {
+    width: 100%;
+  }
+  .mission-board-search {
+    flex: 1 1 180px;
+    width: auto;
+  }
   .mission-terminal-toolbar {
     padding: 8px 12px;
     gap: 8px;
@@ -5133,4 +5608,147 @@ pre {
   .vl-dock-back-btn {
     padding: 0;
   }
+}
+
+/* Inter-project Dependencies Tab & CreateProject Picker */
+.vl-dep-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.vl-deps-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.vl-deps-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.vl-deps-section-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 15px;
+}
+
+.vl-deps-add-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.vl-deps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.vl-deps-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.vl-deps-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.vl-deps-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.vl-deps-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.vl-deps-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vl-deps-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.vl-deps-two-col h4,
+.vl-deps-history h4 {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  color: var(--text-1);
+}
+
+.vl-deps-req-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.vl-deps-req-reason {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-1);
+  white-space: pre-wrap;
+}
+
+.vl-deps-review-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.vl-deps-review-bar input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.vl-deps-history {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.vl-badge-warn {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #f59e0b;
 }
