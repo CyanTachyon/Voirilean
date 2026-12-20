@@ -3,10 +3,10 @@
   "title": "Standalone Helper Card",
   "kind": "PROOF",
   "priority": 50,
-  "description": "Create helper proof and write mathematical notes in notes/C01.tex.",
+  "description": "Create helper proof in src/MyProject/Impl/Helper.lean and write mathematical notes in notes/C01.tex (replace MyProject with your project's moduleRoot).",
   "dependsOn": [],
   "ownedPaths": [
-    "src/Impl/Helper.lean"
+    "src/MyProject/Impl/Helper.lean"
   ],
-  "targetCode": "import Specs.Basic\nimport Impl.Helper\n\ntheorem verify_c01 (n : Nat) : n + 0 = n :=\n  Impl.Helper.add_zero_right n\n"
+  "targetCode": "import MyProject.Specs.Basic\nimport MyProject.Impl.Helper\n\ntheorem verify_c01 (n : Nat) : n + 0 = n :=\n  MyProject.Impl.Helper.add_zero_right n\n"
 }

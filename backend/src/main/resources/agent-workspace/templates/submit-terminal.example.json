@@ -1,15 +1,15 @@
 {
   "title": "Ultimate Theorem Formalization",
-  "description": "Formalize the main theorem stated in OVERVIEW.md and docs/paper.pdf into Specs.MainTheorem and src/Targets/TERMINAL.lean.",
+  "description": "Formalize the main theorem stated in OVERVIEW.md and docs/paper.pdf into MyProject.Specs.MainStatement and src/Targets/TERMINAL.lean (replace MyProject with your project's moduleRoot).",
   "ownedPaths": [
-    "src/Impl/MainTheorem.lean"
+    "src/MyProject/Impl/MainTheorem.lean"
   ],
   "specFiles": {
-    "src/Specs/MainStatement.lean": "namespace Specs.MainStatement\n\ndef mainGoalProp : Prop := 2 + 2 = 4\n\nend Specs.MainStatement\n"
+    "src/MyProject/Specs/MainStatement.lean": "namespace MyProject.Specs.MainStatement\n\ndef mainGoalProp : Prop := 2 + 2 = 4\n\nend MyProject.Specs.MainStatement\n"
   },
   "stubFiles": {
-    "src/Impl/MainTheorem.lean": "import Specs.MainStatement\n\nnamespace Impl.MainTheorem\ntheorem main_theorem : Specs.MainStatement.mainGoalProp := by\n  sorry\nend Impl.MainTheorem\n"
+    "src/MyProject/Impl/MainTheorem.lean": "import MyProject.Specs.MainStatement\n\nnamespace MyProject.Impl.MainTheorem\ntheorem main_theorem : MyProject.Specs.MainStatement.mainGoalProp := by\n  sorry\nend MyProject.Impl.MainTheorem\n"
   },
-  "targetCode": "import Specs.MainStatement\nimport Impl.MainTheorem\n\ntheorem verify_terminal : Specs.MainStatement.mainGoalProp :=\n  Impl.MainTheorem.main_theorem\n",
-  "review": "Formalized the project goal faithfully into Specs.MainStatement.mainGoalProp with no hidden hypotheses."
+  "targetCode": "import MyProject.Specs.MainStatement\nimport MyProject.Impl.MainTheorem\n\ntheorem verify_terminal : MyProject.Specs.MainStatement.mainGoalProp :=\n  MyProject.Impl.MainTheorem.main_theorem\n",
+  "review": "Formalized the project goal faithfully into MyProject.Specs.MainStatement.mainGoalProp with no hidden hypotheses."
 }
