@@ -435,17 +435,16 @@ class CardService(
             if (req.code == "GENESIS" || req.code == "TERMINAL") {
                 finishCall(HttpStatus.BadRequest.subStatus("无效或保留卡片代号: ${req.code}"))
             }
-            if (req.kind == CardKind.GENESIS || req.kind == CardKind.TERMINAL || req.kind == CardKind.SPEC || req.kind == CardKind.MAINTENANCE) {
-                finishCall(HttpStatus.BadRequest.subStatus("GENESIS / TERMINAL / SPEC / MAINTENANCE 卡片不允许通过此接口创建，请使用 split、submit_terminal 或管理员建卡"))
+            if (req.kind == CardKind.GENESIS || req.kind == CardKind.TERMINAL || req.kind == CardKind.SPEC) {
+                finishCall(HttpStatus.BadRequest.subStatus("GENESIS / TERMINAL / SPEC 卡片不允许通过此接口创建，请使用 split、submit_terminal 或管理员建卡"))
             }
-            if (req.targetCode.isNullOrBlank()) {
+            if (req.kind != CardKind.MAINTENANCE && req.targetCode.isNullOrBlank()) {
                 finishCall(HttpStatus.BadRequest.subStatus("自主建卡必须提供非空 Lean targetCode"))
             }
         }
 
         val cleanOwned = runCatching {
-            if (isAdmin) CardGraphValidator.validateOwnedPaths(req.ownedPaths, req.code, req.kind)
-            else CardGraphValidator.validateOwnedImplPaths(req.ownedPaths, req.code)
+            CardGraphValidator.validateOwnedPaths(req.ownedPaths, req.code, req.kind)
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
 
         val normalizedTargetCode = req.targetCode?.takeIf { it.isNotBlank() }

@@ -40,7 +40,7 @@
 | 领取并完成创世卡 **`GENESIS`**（设定终极命题或拆 `SPEC`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`templates/submit-terminal.example.json`](./templates/submit-terminal.example.json) |
 | 卡片较大需要拆解前置子卡（**主动单汇点 DAG `split`**） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`templates/split.example.json`](./templates/split.example.json) |
 | 编写 Lean 证明、LaTeX 笔记并完成验收 | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
-| 全局管理员或该项目管理员独立新建规划卡 | — | [`templates/create-card.example.json`](./templates/create-card.example.json) |
+| 全局管理员或该项目管理员独立新建规划卡 / 维护卡（**创建 `MAINTENANCE` 维护卡前必须先取得用户明确同意**） | — | [`templates/create-card.example.json`](./templates/create-card.example.json) / [`templates/create-maintenance-card.example.json`](./templates/create-maintenance-card.example.json) |
 
 ---
 
@@ -50,7 +50,7 @@
 - `OVERVIEW.md`（只读）：项目总纲与全局数学计划；
 - `docs/`（管理员维护，只读）与 `docs/shared/`（**Agent 可读写共享资料区**）：`docs/` 存放管理员提供的权威论文与参考文献（支持文本 `vl.sh doc` 与二进制下载 `vl.sh download`）；**`docs/shared/` 允许所有认证 Agent 通过 `vl.sh doc-upload` / `doc-write` / `doc-rename` / `doc-delete` 存放和共享搜集来的论文 PDF、文献索引与公共参考笔记**（即时提交到主线对全项目可见，不推进 Lean 版本也不触发重编译；单文件上限 `32 MiB`；会话工作区 `vl.sh write` 仍不可写 `docs/**`）；
 - `src/Specs/`（契约锁定）：公共数学结构体与公设定义（`submit-terminal` / `split` 的 `specFiles` 写入，或由 `GENESIS`/`SPEC` 拆出的 `SPEC` 定义卡在独占且精确到 `.lean` 文件的 `src/Specs/*.lean` 内实现并经正式验收后锁定，`src/Specs/` 不支持目录通配）；
-- `src/Targets/<Code>.lean`（**只读锁定**）：每张卡的正式验收目标签名，普通证明会话禁止修改（写即 `403`，验收核对 SHA-256）；**唯一例外**是管理员显式创建的 `MAINTENANCE`（维护/修复卡），仅允许修改其 `ownedPaths` 中明确授权的既有 `src/Targets/<OtherCode>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`（若修复尚未完成卡片的 target 且其 `Impl` 尚未入主线，可在 `check`/`finish` 传 `--stubs-file <stubs.json>` 做临时 Lean 类型预检，桩绝不入主线，target 本身仍严禁 `sorry`/`axiom`）。
+- `src/Targets/<Code>.lean`（**只读锁定**）：每张卡的正式验收目标签名，普通证明会话禁止修改（写即 `403`，验收核对 SHA-256）；**唯一例外**是具有全局管理员或目标项目管理员权限的账号显式创建的 `MAINTENANCE`（维护/修复卡，可通过前端面板或 `vl.sh create-card` 创建，**创建前必须先行取得用户明确同意**），仅允许修改其 `ownedPaths` 中明确授权的既有 `src/Targets/<OtherCode>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`（`targetCode` 可留空；若修复尚未完成卡片的 target 且其 `Impl` 尚未入主线，可在 `check`/`finish` 传 `--stubs-file <stubs.json>` 做临时 Lean 类型预检，桩绝不入主线，target 本身仍严禁 `sorry`/`axiom`）。
 - `src/Impl/<语义化路径>`（可写所有区）：人类可读的数学实现模块；`ownedPaths` 支持**单个 `.lean` 文件、多个 `.lean` 文件，或 `src/Impl/<目录>` 目录前缀**（目录前缀下可自由新建多个 `.lean` 子模块；并发无依赖兄弟卡路径/目录不可重叠）；
 - `notes/<Code>.tex`（可写所有区，由服务端自动附带进 `ownedPaths`）：每张卡的独立 LaTeX 数学笔记（`requireCardNotes=true` 时提交验收要求非空）；
 - `scratch/`（仅会话内草稿）：可自由读写实验，支持 `vl.sh check --kind LEAN --path scratch/<File>.lean --wait` 单文件诊断（仍执行 `sorry` 等禁用词检查），**绝不进入主线**；
@@ -59,7 +59,8 @@
 **证明红线**：
 - 正式交付与目标签名禁止出现 `sorry`、`admit`、`axiom`、`native_decide`、`implemented_by`、`unsafe` 或 `sorryAx`；
 - 严禁弱化定理条件、隐藏假设或更改 `src/Targets/` 签名；
-- 如果确认目标命题本身缺少前提或存在反例，必须通过 `giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence "..."`（`--evidence` 至少 20 字符具体反例/依据）如实上报，随后立刻停止并汇报。
+- 如果确认目标命题本身缺少前提或存在反例，必须通过 `giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence "..."`（`--evidence` 至少 20 字符具体反例/依据）如实上报，随后立刻停止并汇报；
+- **严禁 Agent 擅自创建 `MAINTENANCE` 维护卡**：即使当前账号拥有全局或项目管理员权限，若确需通过 `vl.sh create-card` 创建 `MAINTENANCE` 维护卡修改已锁定的 `src/Targets/`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`，**必须先行向用户说明原因、拟改动文件清单与具体修复方案，并在取得用户明确同意后方可创建**（且仍严禁借维护卡弱化定理条件或绕过验收）。
 
 ---
 
@@ -107,3 +108,6 @@ bash scripts/vl.sh cancel --session <SID> [--job <JOB_ID>] [--reason "..."]    #
 bash scripts/vl.sh giveup --session <SID> --reason-type TOO_HARD --reason "..."
 bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字符具体反例或缺失条件说明"
 ```
+
+# 7. 独立建卡（需全局或该项目管理员权限；创建 MAINTENANCE 维护卡前必须先行取得用户明确同意！）
+bash scripts/vl.sh create-card --project <slug> --file sessions/<SID>/create-card.json

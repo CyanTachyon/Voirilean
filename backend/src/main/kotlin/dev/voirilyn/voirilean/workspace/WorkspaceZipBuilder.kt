@@ -47,6 +47,7 @@ class WorkspaceZipBuilder {
         "templates/genesis-split-spec.example.json" to "templates/genesis-split-spec.example.json",
         "templates/split.example.json" to "templates/split.example.json",
         "templates/create-card.example.json" to "templates/create-card.example.json",
+        "templates/create-maintenance-card.example.json" to "templates/create-maintenance-card.example.json",
     )
 
     fun resolveTemplateDir(rawDir: String, baseWorkDir: File = workDir): File {

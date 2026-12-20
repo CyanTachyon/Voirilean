@@ -1,0 +1,12 @@
+{
+  "code": "FIX_C03",
+  "title": "修复 C03 目标契约",
+  "kind": "MAINTENANCE",
+  "priority": 200,
+  "description": "（注意：创建 MAINTENANCE 维护卡前必须先行取得用户明确同意，且需全局管理员或目标项目管理员权限）修复 src/Targets/C03.lean 中缺失的前提条件。",
+  "dependsOn": [],
+  "ownedPaths": [
+    "src/Targets/C03.lean"
+  ],
+  "targetCode": null
+}

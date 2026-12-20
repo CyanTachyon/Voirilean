@@ -8,7 +8,7 @@ description: 实现标准卡、SPEC 卡或 TERMINAL 卡时使用：读取锁定�
 ## 1. 先查契约与论文路线，再决定直证或拆卡
 领卡后先按 [`../literature-aligned-planning/SKILL.md`](../literature-aligned-planning/SKILL.md) 核对 `docs/` 与 `docs/shared/` 中的对应论文（若缺文献先上网检索并上传至 `docs/shared/`），再用 `--session <SID>` 查看 `status`、`read src/Targets/<CODE>.lean`、`ls src --recursive`：
 - 严格遵循论文给出的证明路径与引理假设；若证明庞大，优先转用 [`../card-splitting-dag/SKILL.md`](../card-splitting-dag/SKILL.md) 按论文结构拆卡，严禁自行发明冲突路线或拆出比论文更强的子引理；
-- `src/Targets/<CODE>.lean` 只读锁定（写即 `403`），编译通过且全项目公理审计通过是唯一验收标准；若当前领取的是管理员创建的 **`MAINTENANCE`（维护/修复卡）**，则可按 `ownedPaths` 授权编辑指定的 `src/Targets/<OtherCode>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`（且不强制写 `notes/<CODE>.tex`）；修复尚未完成卡片的 `src/Targets/<OtherCode>.lean` 时，若其依赖的 `src/Impl/*.lean` 尚未入主线，可在 `check` 与 `finish` 时附带 `--stubs-file <stubs.json>`（JSON 映射 `{"src/Impl/...lean": "..."}`，仅用于第二阶段 Lean 类型预检，**绝不写入主线**，且目标文件本身严禁 `sorry`/`axiom`）。
+- `src/Targets/<CODE>.lean` 只读锁定（写即 `403`），编译通过且全项目公理审计通过是唯一验收标准；若当前领取的是 **`MAINTENANCE`（维护/修复卡）**（仅全局或项目管理员可创建；**Agent 如需通过 `vl.sh create-card` 创建维护卡，必须先行取得用户明确同意**），则可按 `ownedPaths` 授权编辑指定的 `src/Targets/<OtherCode>.lean`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`（且不强制写 `notes/<CODE>.tex`）；修复尚未完成卡片的 `src/Targets/<OtherCode>.lean` 时，若其依赖的 `src/Impl/*.lean` 尚未入主线，可在 `check` 与 `finish` 时附带 `--stubs-file <stubs.json>`（JSON 映射 `{"src/Impl/...lean": "..."}`，仅用于第二阶段 Lean 类型预检，**绝不写入主线**，且目标文件本身严禁 `sorry`/`axiom`）。
 - 可写区域：`ownedPaths`（可以是单个或多个 `src/Impl/*.lean` 文件，也可以是 `src/Impl/<Dir>` 目录前缀——目录前缀下可自由新建/拆分多个 `.lean` 子模块；`SPEC` 卡还含独占的 `src/Specs/*.lean`）、`notes/<CODE>.tex`（服务端自动附带）与不入主线的 `scratch/`。
 
 ## 2. 远程编辑与渐进式诊断
@@ -38,3 +38,4 @@ bash scripts/vl.sh check --session <SID> --kind CHECK --wait
 bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字反例或类型矛盾依据"
 ```
 同一卡达阈值（默认 3 次）自动将该卡标记为 `ERROR`、同次拆卡其他未完成子卡标记为 `CANCELED`（保留已完成兄弟卡），原父卡自动恢复可领取。**`giveup` 成功后立刻汇报并停止。**
+> 若当前账号具备全局或项目管理员权限且确实需要通过 `vl.sh create-card` 创建 `MAINTENANCE` 维护卡修复已锁定的 `src/Targets/`、`src/Specs/`、`src/Impl/` 或 `OVERVIEW.md`，**必须先行向用户说明问题与方案并取得用户明确同意**，严禁私自创建维护卡篡改目标。

@@ -658,7 +658,11 @@ def build_parser():
     p.add_argument("card_id")
     p.set_defaults(func=cmd_card)
 
-    p = sub.add_parser("create-card", parents=[project_p], help="Create a standalone card (requires global or project admin)")
+    p = sub.add_parser(
+        "create-card",
+        parents=[project_p],
+        help="Create a standalone PROOF or MAINTENANCE card (requires global or project admin; MUST obtain explicit user consent before creating a MAINTENANCE card)",
+    )
     p.add_argument("--file", required=True)
     p.set_defaults(func=cmd_create_card)
 
@@ -716,6 +720,11 @@ def build_parser():
     p.add_argument("--expected-sha256")
     p.set_defaults(func=cmd_write)
 
+    if str(payload.get("kind", "")).strip().upper() == "MAINTENANCE":
+        print(
+            "[NOTICE] 正在通过 /work/cards 创建 MAINTENANCE 维护卡（需全局管理员或目标项目管理员权限；请确保已先行取得用户明确同意）。",
+            file=sys.stderr,
+        )
     p = sub.add_parser("delete", parents=[session_p], help="Delete workspace file")
     p.add_argument("path")
     p.add_argument("--expected-sha256")
