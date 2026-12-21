@@ -288,7 +288,6 @@ export function CosmosCanvas({
       let tier1StarCount = 0;
       let maxStarR = 140;
       for (const b of bodies) {
-        if (b.isDebris) continue;
         if (b.parentId) {
           const list = childrenByParent.get(b.parentId) || [];
           list.push(b);
@@ -696,7 +695,6 @@ export function CosmosCanvas({
     const uLod = {
       vp: gl.getUniformLocation(progs.lodPoint, "uViewProj"),
       dpr: gl.getUniformLocation(progs.lodPoint, "uDpr"),
-      alpha: gl.getUniformLocation(progs.lodPoint, "uAlpha"),
     };
     const uBh = {
       vp: gl.getUniformLocation(progs.blackHole, "uViewProj"),
@@ -707,7 +705,6 @@ export function CosmosCanvas({
       camPos: gl.getUniformLocation(progs.blackHole, "uCamPos"),
       radius: gl.getUniformLocation(progs.blackHole, "uRadius"),
       time: gl.getUniformLocation(progs.blackHole, "uTime"),
-      alpha: gl.getUniformLocation(progs.blackHole, "uAlpha"),
     };
     const uPl = {
       vp: gl.getUniformLocation(progs.planet, "uViewProj"),
@@ -724,7 +721,6 @@ export function CosmosCanvas({
       archetype: gl.getUniformLocation(progs.planet, "uArchetype"),
       status: gl.getUniformLocation(progs.planet, "uStatus"),
       quality: gl.getUniformLocation(progs.planet, "uQuality"),
-      alpha: gl.getUniformLocation(progs.planet, "uAlpha"),
     };
     const uLine = {
       vp: gl.getUniformLocation(progs.line, "uViewProj"),
@@ -918,7 +914,7 @@ export function CosmosCanvas({
         const focusStarId = focusedBody ? focusedBody.starId : null;
 
         for (const b of activeSys.bodies) {
-          if (b.isDebris || b.orbitR <= 0 || !b.parentId) continue;
+          if (b.orbitR <= 0 || !b.parentId) continue;
           const showThisOrbit =
             (cam.distance <= 440 && Boolean(focusStarId) && b.tier === 2 && b.parentId === focusStarId) ||
             (cam.distance <= 85 &&
@@ -1066,7 +1062,6 @@ export function CosmosCanvas({
         const sysBhBoost = isActiveGalaxy ? activeBhOverviewBoost : 1.0;
 
         for (const b of sys.bodies) {
-          if (b.isDebris) continue;
           const wp = wpMap.get(b.id);
           if (!wp) continue;
           const relPos: Vec3 = [wp[0] - origin[0], wp[1] - origin[1], wp[2] - origin[2]];
@@ -1251,7 +1246,6 @@ export function CosmosCanvas({
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(farPointData), gl.DYNAMIC_DRAW);
         gl.uniformMatrix4fv(uLod.vp, false, vp);
         gl.uniform1f(uLod.dpr, dpr);
-        gl.uniform1f(uLod.alpha, 1.0);
         gl.drawArrays(gl.POINTS, 0, farPointData.length / 7);
       }
 
@@ -1273,7 +1267,6 @@ export function CosmosCanvas({
           gl.uniform3fv(uBh.camPos, relCamPos);
           gl.uniform1f(uBh.radius, effBhR);
           gl.uniform1f(uBh.time, timeSec);
-          gl.uniform1f(uBh.alpha, 1.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         } else {
           const starWp = (body.starId && worldMap.get(body.starId)) || galaxyCenter;
@@ -1322,7 +1315,6 @@ export function CosmosCanvas({
           gl.uniform1i(uPl.archetype, body.archetype);
           gl.uniform1i(uPl.status, body.statusCode);
           gl.uniform1i(uPl.quality, quality);
-          gl.uniform1f(uPl.alpha, 1.0);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         }
       }

@@ -113,7 +113,6 @@ precision highp float;
 in vec3 vCol;
 in float vHalfCss;
 in float vBeacon;
-uniform float uAlpha;
 out vec4 fragColor;
 void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
@@ -144,8 +143,8 @@ void main() {
 
   float whiteHot = core * mix(0.38, 0.68, isStar) + spikes * 0.45;
   vec3 col = vCol * (core * 1.48 + gleam + veil + spikes * 0.85) + vec3(1.0, 0.99, 0.97) * whiteHot;
-  float a = clamp(core + gleam + veil + spikes, 0.0, 1.0) * uAlpha;
-  fragColor = vec4(col * uAlpha, a);
+  float a = clamp(core + gleam + veil + spikes, 0.0, 1.0);
+  fragColor = vec4(col, a);
 }`;
 
 export const BILLBOARD_VS = `#version 300 es
@@ -173,7 +172,6 @@ uniform vec3 uCamPos;
 uniform vec3 uWorldPos;
 uniform float uRadius;
 uniform float uTime;
-uniform float uAlpha;
 out vec4 fragColor;
 ${GLSL_NOISE}
 ${GLSL_SKY}
@@ -285,7 +283,7 @@ void main() {
   vec3 composite = acesToneMap(diskCol + T * bgCol);
 
   float lensBlend = smoothstep(8.5, 3.2, bDist);
-  float outA = max(hitHorizon ? 1.0 : lensBlend, clamp(diskAlpha * 1.15 + coronaAccum * 1.5, 0.0, 1.0)) * uAlpha;
+  float outA = max(hitHorizon ? 1.0 : lensBlend, clamp(diskAlpha * 1.15 + coronaAccum * 1.5, 0.0, 1.0));
   if (outA < 0.004) discard;
   fragColor = vec4(composite * outA, outA);
 }`;
@@ -304,7 +302,6 @@ uniform int uKind;
 uniform int uArchetype;
 uniform int uStatus;
 uniform int uQuality;
-uniform float uAlpha;
 out vec4 fragColor;
 ${GLSL_NOISE}
 
@@ -314,10 +311,6 @@ vec3 acesMap(vec3 x) {
 vec3 rotY(vec3 v, float a) {
   float c = cos(a), s = sin(a);
   return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
-}
-vec3 rotX(vec3 v, float a) {
-  float c = cos(a), s = sin(a);
-  return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z);
 }
 float planetRingShadow(vec3 pr, vec3 lDir, float R) {
   float sb = dot(pr, lDir);
@@ -344,11 +337,11 @@ void main() {
              + vec3(0.84, 0.90, 1.0) * innerHalo
              + vec3(0.98, 0.84, 0.62) * softCloud;
     col = acesMap(col);
-    fragColor = vec4(col * uAlpha, clamp(core * 0.90, 0.0, 1.0) * uAlpha);
+    fragColor = vec4(col, clamp(core * 0.90, 0.0, 1.0));
     return;
   }
 
-  if (uQuality == 1 && uKind != 2) {
+  if (uQuality == 1) {
     float bQ = dot(ro, rd);
     vec3 clQ = ro + rd * max(0.0, -bQ);
     float dR = length(clQ) / R;
@@ -356,12 +349,12 @@ void main() {
       float cQ3 = dot(ro, ro) - R * R;
       float discQ3 = bQ * bQ - cQ3;
       vec3 baseSpec = (uStatus == 4) ? vec3(0.46, 0.16, 0.14)
-        : (uStatus == 3 || uStatus == 5) ? vec3(0.30, 0.32, 0.36)
+        : (uStatus == 3) ? vec3(0.30, 0.32, 0.36)
         : (uStatus == 1) ? vec3(0.50, 0.64, 0.78)
         : (uStatus == 2) ? vec3(0.76, 0.78, 0.82)
         : vec3(0.84, 0.79, 0.68);
       vec3 goldSpec = (uStatus == 4) ? vec3(1.0, 0.34, 0.16)
-        : (uStatus == 3 || uStatus == 5) ? vec3(0.50, 0.46, 0.40)
+        : (uStatus == 3) ? vec3(0.50, 0.46, 0.40)
         : (uStatus == 1) ? vec3(0.56, 0.88, 1.0)
         : (uStatus == 2) ? vec3(0.95, 0.88, 0.68)
         : vec3(1.0, 0.86, 0.52);
@@ -383,13 +376,13 @@ void main() {
         float limb3 = pow(ndv3, 0.52);
         float fres3 = pow(1.0 - ndv3, 3.0) * smoothstep(-0.20, 0.45, ndl3);
         float eqBand3 = exp(-abs(N3.y) * 14.0);
-        float activeGlow = (uStatus == 3 || uStatus == 5) ? 0.14 : 1.0;
+        float activeGlow = (uStatus == 3) ? 0.14 : 1.0;
         outC3 = acesMap(
           baseSpec * (0.04 + 1.06 * day3 * (0.50 + 0.50 * limb3)) +
           goldSpec * (fres3 * 0.52 + eqBand3 * (0.16 * day3 + 0.34 * night3) * activeGlow)
         );
-        outA3 = (uStatus == 5) ? 0.36 : 1.0;
-      } else if (uStatus != 5) {
+        outA3 = 1.0;
+      } else {
         float atmo3 = exp(-max(0.0, dR - 0.98) * 12.0) * (uStatus == 3 ? 0.18 : 0.38);
         outC3 = goldSpec * atmo3;
         outA3 = atmo3 * 0.45;
@@ -404,7 +397,7 @@ void main() {
         }
       }
       if (max(max(outC3.r, outC3.g), max(outC3.b, outA3)) < 0.004) discard;
-      fragColor = vec4(outC3 * uAlpha, clamp(outA3, 0.0, 1.0) * uAlpha);
+      fragColor = vec4(outC3, clamp(outA3, 0.0, 1.0));
       return;
     }
     float cQ = dot(ro, ro) - R * R;
@@ -428,7 +421,7 @@ void main() {
       }
     } else {
       vec3 baseTone = (uStatus == 4) ? vec3(0.85, 0.32, 0.16)
-        : (uStatus == 3 || uStatus == 5) ? vec3(0.32, 0.34, 0.38)
+        : (uStatus == 3) ? vec3(0.32, 0.34, 0.38)
         : (uArchetype == 2) ? vec3(0.24, 0.50, 0.78)
         : (uArchetype == 3) ? vec3(0.68, 0.78, 0.88)
         : vec3(0.78, 0.72, 0.60);
@@ -446,10 +439,9 @@ void main() {
         float day = smoothstep(-0.14, 0.42, ndl);
         float limb = pow(ndv, 0.54);
         float fres = pow(1.0 - ndv, 3.0) * smoothstep(-0.20, 0.45, ndl);
-        float spA = (uStatus == 5) ? 0.36 : 1.0;
         outC = acesMap(baseTone * (0.03 + 1.08 * day * (0.52 + 0.48 * limb)) + baseTone * fres * 0.42);
-        outA = spA;
-      } else if (uArchetype == 1 && uStatus != 3 && uStatus != 5 && dR > 1.38 && dR < 2.25) {
+        outA = 1.0;
+      } else if (uArchetype == 1 && uStatus != 3 && dR > 1.38 && dR < 2.25) {
         float tiltN = abs(vQuad.y * 1.9 + vQuad.x * 0.4);
         float rHint = smoothstep(0.62, 0.30, tiltN) * smoothstep(2.25, 1.85, dR) * 0.35;
         outC = vec3(0.76, 0.74, 0.68) * rHint;
@@ -457,7 +449,7 @@ void main() {
       }
     }
     if (max(max(outC.r, outC.g), max(outC.b, outA)) < 0.004) discard;
-    fragColor = vec4(outC * uAlpha, clamp(outA, 0.0, 1.0) * uAlpha);
+    fragColor = vec4(outC, clamp(outA, 0.0, 1.0));
     return;
   }
 
@@ -477,12 +469,12 @@ void main() {
     vec3 pNorth = cross(pUp, pEast);
 
     vec3 goldAccent = (uStatus == 4) ? vec3(1.0, 0.32, 0.14)
-      : (uStatus == 3 || uStatus == 5) ? vec3(0.56, 0.52, 0.44)
+      : (uStatus == 3) ? vec3(0.56, 0.52, 0.44)
       : (uStatus == 1) ? vec3(0.48, 0.84, 1.0)
       : (uStatus == 2) ? vec3(0.94, 0.88, 0.70)
       : vec3(1.0, 0.84, 0.46);
     vec3 atmoTint = (uStatus == 4) ? vec3(0.96, 0.30, 0.14)
-      : (uStatus == 3 || uStatus == 5) ? vec3(0.46, 0.48, 0.54)
+      : (uStatus == 3) ? vec3(0.46, 0.48, 0.54)
       : (uStatus == 1) ? vec3(0.36, 0.76, 1.0)
       : (uStatus == 2) ? vec3(0.76, 0.84, 0.96)
       : vec3(0.96, 0.82, 0.54);
@@ -517,9 +509,6 @@ void main() {
               float broken = step(0.14, sin(theta * 3.0 + uSeed * 5.0));
               r1Col = acesMap(vec3(0.95, 0.28, 0.16) * (0.55 + 0.55 * ringlets + trackDens * 0.8) * (0.30 + 0.70 * sh));
               r1Alpha = clamp(dustDens + trackDens * 0.65, 0.0, 0.82) * broken;
-            } else if (uStatus == 5) {
-              r1Col = vec3(0.50, 0.52, 0.56) * (0.45 + 0.35 * ringlets) * sh;
-              r1Alpha = clamp(dustDens + trackDens * 0.35, 0.0, 0.6) * 0.24;
             } else {
               float dimF = (uStatus == 3) ? 0.42 : 1.0;
               float selfGlow = (uStatus == 3) ? 0.06 : (uStatus == 1 ? 0.42 : 0.26);
@@ -542,7 +531,7 @@ void main() {
     vec3 r2Col = vec3(0.0);
     float r2Alpha = 0.0;
     float tR2 = 1e9;
-    if (uStatus != 5) {
+    {
       float precAng = uSeed * 4.1 + uTime * (uStatus == 1 ? 0.09 : 0.032);
       float inc2 = 0.92;
       vec3 ringN2 = normalize(
@@ -579,10 +568,10 @@ void main() {
     float camD3 = max(0.001, length(ro));
     float angR3 = R / camD3;
     float pxAng3 = length(closestPt3) / camD3;
-    float farGlint3 = exp(-pow(pxAng3 / 0.0022, 2.0)) * smoothstep(0.014, 0.003, angR3) * (uStatus == 3 || uStatus == 5 ? 0.36 : 0.95);
+    float farGlint3 = exp(-pow(pxAng3 / 0.0022, 2.0)) * smoothstep(0.014, 0.003, angR3) * (uStatus == 3 ? 0.36 : 0.95);
     vec3 outCol3 = mix(goldAccent, vec3(1.0, 0.96, 0.88), 0.35) * farGlint3;
     float outAlp3 = 0.0;
-    if (uStatus != 3 && uStatus != 5) {
+    if (uStatus != 3) {
       float sunLimb3 = smoothstep(-0.18, 0.42, dot(normalize(closestPt3 + 1e-5), uLightDir));
       float thinHalo3 = exp(-max(0.0, distToRay3 - 0.98) * 13.5) * 0.52 * sunLimb3;
       outCol3 += atmoTint * thinHalo3;
@@ -642,7 +631,7 @@ void main() {
             float g1 = smoothstep(0.025, 0.055, abs(rrSh - 1.68));
             float g2 = smoothstep(0.020, 0.048, abs(rrSh - 2.02));
             float eSh = smoothstep(1.38, 1.47, rrSh) * smoothstep(2.28, 2.16, rrSh);
-            ringSurfShadow = 1.0 - eSh * g1 * g2 * (uStatus == 3 || uStatus == 5 ? 0.25 : 0.52);
+            ringSurfShadow = 1.0 - eSh * g1 * g2 * (uStatus == 3 ? 0.25 : 0.52);
           }
         }
       }
@@ -680,7 +669,7 @@ void main() {
         surfCol = mix(vec3(0.11, 0.10, 0.11), vec3(0.24, 0.18, 0.17), plateau) * (amb + 0.98 * day);
         emitCol = vec3(1.0, 0.26, 0.08) * max(lava * 1.45, filigree * 0.65);
         specAmt = 0.16;
-      } else if (uStatus == 3 || uStatus == 5) {
+      } else if (uStatus == 3) {
         vec3 darkRock = mix(vec3(0.14, 0.15, 0.18), vec3(0.32, 0.33, 0.36), plateau * (0.55 + 0.45 * strata));
         darkRock = mix(darkRock, vec3(0.46, 0.48, 0.52), polarCap * 0.55);
         darkRock = mix(darkRock, goldAccent * 0.65, filigree * 0.35);
@@ -718,10 +707,8 @@ void main() {
       float spec = pow(max(dot(bumpN, H), 0.0), 42.0) * specAmt * day;
       vec3 atmoScatter = atmoTint * fresnel * sunMask * 0.90;
       vec3 lit3 = acesMap(surfCol + vec3(1.0, 0.96, 0.88) * spec + atmoScatter + emitCol);
-      float spAlpha3 = (uStatus == 5) ? 0.34 : 1.0;
-
-      outCol3 = lit3 * spAlpha3 + outCol3 * (1.0 - spAlpha3);
-      outAlp3 = spAlpha3 + outAlp3 * (1.0 - spAlpha3);
+      outCol3 = lit3;
+      outAlp3 = 1.0;
     }
 
     // Front rings (in front of planet sphere, depth-sorted farther-first)
@@ -748,7 +735,7 @@ void main() {
     }
 
     if (max(max(outCol3.r, outCol3.g), max(outCol3.b, outAlp3)) < 0.004) discard;
-    fragColor = vec4(outCol3 * uAlpha, clamp(outAlp3, 0.0, 1.0) * uAlpha);
+    fragColor = vec4(outCol3, clamp(outAlp3, 0.0, 1.0));
     return;
   }
 
@@ -759,7 +746,7 @@ void main() {
   float tSphere = hitSphere ? (-b - sqrt(max(0.0, disc))) : 1e9;
   if (tSphere < 0.0) { hitSphere = false; tSphere = 1e9; }
 
-  bool hasRing = (uArchetype == 1 || uStatus == 4) && uKind == 0 && uStatus != 3 && uStatus != 5;
+  bool hasRing = (uArchetype == 1 || uStatus == 4) && uKind == 0 && uStatus != 3;
   vec3 ringCol = vec3(0.0);
   float ringAlpha = 0.0;
   float tRing = 1e9;
@@ -822,12 +809,12 @@ void main() {
     vec3 glintCol = (uStatus == 4) ? vec3(1.0, 0.42, 0.24)
       : (uArchetype == 2) ? vec3(0.68, 0.84, 1.0)
       : (uArchetype == 3) ? vec3(0.84, 0.92, 1.0)
-      : (uStatus == 3 || uStatus == 5) ? vec3(0.55, 0.58, 0.64)
+      : (uStatus == 3) ? vec3(0.55, 0.58, 0.64)
       : vec3(0.95, 0.90, 0.80);
-    float farGlint = exp(-pow(pxAng / 0.0022, 2.0)) * smoothstep(0.014, 0.003, angR) * (uStatus == 3 || uStatus == 5 ? 0.34 : 0.95);
+    float farGlint = exp(-pow(pxAng / 0.0022, 2.0)) * smoothstep(0.014, 0.003, angR) * (uStatus == 3 ? 0.34 : 0.95);
     finalCol = glintCol * farGlint;
 
-    if (uStatus != 3 && uStatus != 5) {
+    if (uStatus != 3) {
       float sunLimb = smoothstep(-0.18, 0.42, dot(normalize(closestPt + 1e-5), uLightDir));
       vec3 atmoCol = (uStatus == 4) ? vec3(0.95, 0.30, 0.16)
         : (uArchetype == 2 || uArchetype == 3) ? vec3(0.36, 0.68, 1.0)
@@ -852,14 +839,13 @@ void main() {
     vec3 V_loc = rotY(V, rotAng);
 
     vec3 lit = vec3(0.5);
-    float sphereAlpha = 1.0;
 
     if (uKind == 1) {
       float gran = fbm(pLocal * 6.2 + vec3(uTime * 0.05, -uTime * 0.04, uSeed));
       float flareN = fbm(pLocal * 12.0 - vec3(uTime * 0.07));
       float ndv = max(dot(N, V), 0.0);
       float limb = pow(ndv, 0.48);
-      if (uStatus == 3 || uStatus == 5) {
+      if (uStatus == 3) {
         lit = mix(vec3(0.10, 0.08, 0.09), vec3(0.34, 0.24, 0.20), gran) * (0.35 + 0.65 * limb);
       } else {
         vec3 sEdge = (uStatus == 1) ? vec3(0.32, 0.62, 1.0)
@@ -900,7 +886,7 @@ void main() {
         surfCol = vec3(0.16, 0.13, 0.13) * (amb + 0.98 * day);
         emitCol = vec3(1.0, 0.28, 0.10) * lava * 1.55;
         rimCol = vec3(0.96, 0.34, 0.16);
-      } else if (uStatus == 3 || uStatus == 5) {
+      } else if (uStatus == 3) {
         surfCol = vec3(0.28, 0.29, 0.32) * (0.45 + 0.60 * h0) * (amb + 0.95 * day);
         rimCol = vec3(0.42, 0.45, 0.52);
         specAmt = 0.05;
@@ -944,11 +930,10 @@ void main() {
       float spec = pow(max(dot(bumpN, H), 0.0), 38.0) * specAmt * day;
       vec3 atmoScatter = rimCol * fresnel * sunMask * 0.85;
       lit = acesMap(surfCol + vec3(1.0, 0.97, 0.92) * spec + atmoScatter + emitCol);
-      sphereAlpha = (uStatus == 5) ? 0.34 : 1.0;
     }
 
-    finalCol = lit * sphereAlpha + finalCol * (1.0 - sphereAlpha);
-    finalAlpha = sphereAlpha + finalAlpha * (1.0 - sphereAlpha);
+    finalCol = lit;
+    finalAlpha = 1.0;
   }
 
   if (ringAlpha > 0.01 && tRing < tSphere) {
@@ -957,7 +942,7 @@ void main() {
   }
 
   if (max(max(finalCol.r, finalCol.g), max(finalCol.b, finalAlpha)) < 0.004) discard;
-  fragColor = vec4(finalCol * uAlpha, clamp(finalAlpha, 0.0, 1.0) * uAlpha);
+  fragColor = vec4(finalCol, clamp(finalAlpha, 0.0, 1.0));
 }`;
 
 export const LINE_VS = `#version 300 es

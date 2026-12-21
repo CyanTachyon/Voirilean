@@ -30,11 +30,10 @@ export interface CosmosBody {
   archetype: number; // 0=gas, 1=ringed, 2=terran, 3=glacial, 4=volcanic
   hasRing: boolean;
   seed: number;
-  isDebris: boolean;
   subtreeSize?: number;
   isSupergiant?: boolean;
   fixedPos?: Vec3;
-  statusCode: number; // 0=completed, 1=active, 2=ready, 3=blocked, 4=error, 5=canceled
+  statusCode: number; // 0=completed, 1=active, 2=ready, 3=blocked, 4=error
 }
 
 export interface CosmosSpread {
@@ -168,7 +167,6 @@ export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalax
 }
 
 export const SYNTHETIC_TERMINAL_ID = "__NASCENT_TERMINAL__";
-export const GENESIS_FIXED_POS: Vec3 = [-920, 250, -460];
 
 function isDebrisNode(n: ProgressNode): boolean {
   return n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack));
@@ -214,7 +212,6 @@ export function buildGalaxyBodies(
     archetype: 0,
     hasRing: false,
     seed: 0.13,
-    isDebris: false,
     fixedPos: [0, 0, 0],
     statusCode: activeTerminal ? statusToShaderCode(activeTerminal.status) : 3,
   };
@@ -244,42 +241,26 @@ export function buildGalaxyBodies(
 
   const rawParent = new Map<string, string>();
   for (const n of nodes) {
-    if (n.id === centerId || (genesis && n.id === genesis.id)) continue;
-    const selfDebris = isDebrisNode(n);
-    if (!selfDebris) {
-      const liveAnc = findLiveAncestor(n.parentCardCode, n.id);
-      if (liveAnc) {
-        rawParent.set(n.id, liveAnc);
-      } else if (n.cardKind === "SPEC" && genesis) {
-        rawParent.set(n.id, genesis.id);
-      } else if (n.cardKind === "TERMINAL") {
-        rawParent.set(n.id, centerId);
-      } else {
-        const liveDeps = (dependentsOf.get(n.id) || [])
-          .map(id => byId.get(id))
-          .filter((x): x is ProgressNode => x !== undefined && x.id !== n.id && !isDebrisNode(x));
-        rawParent.set(n.id, liveDeps[0] ? liveDeps[0].id : centerId);
-      }
-    } else if (n.parentCardCode && byId.has(n.parentCardCode) && n.parentCardCode !== n.id) {
-      rawParent.set(n.id, n.parentCardCode);
+    if (n.id === centerId || (genesis && n.id === genesis.id) || isDebrisNode(n)) continue;
+    const liveAnc = findLiveAncestor(n.parentCardCode, n.id);
+    if (liveAnc) {
+      rawParent.set(n.id, liveAnc);
     } else if (n.cardKind === "SPEC" && genesis) {
       rawParent.set(n.id, genesis.id);
     } else if (n.cardKind === "TERMINAL") {
       rawParent.set(n.id, centerId);
     } else {
-      const deps = (dependentsOf.get(n.id) || [])
+      const liveDeps = (dependentsOf.get(n.id) || [])
         .map(id => byId.get(id))
-        .filter((x): x is ProgressNode => x !== undefined && x.id !== n.id);
-      const preferred =
-        deps.find(d => d.status !== "canceled" && d.status !== "error") || deps[0];
-      rawParent.set(n.id, preferred ? preferred.id : centerId);
+        .filter((x): x is ProgressNode => x !== undefined && x.id !== n.id && !isDebrisNode(x));
+      rawParent.set(n.id, liveDeps[0] ? liveDeps[0].id : centerId);
     }
   }
 
   // Break any accidental cycles cleanly so tree walk always terminates at centerId or genesis.id
   const childrenByParent = new Map<string, ProgressNode[]>();
   for (const n of nodes) {
-    if (n.id === centerId || (genesis && n.id === genesis.id)) continue;
+    if (n.id === centerId || (genesis && n.id === genesis.id) || isDebrisNode(n)) continue;
     let p = rawParent.get(n.id) || centerId;
     const seen = new Set<string>([n.id]);
     let cur: string | undefined = p;
@@ -302,9 +283,9 @@ export function buildGalaxyBodies(
     arr.sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
 
   const getLiveNonSpecKids = (id: string): ProgressNode[] =>
-    (childrenByParent.get(id) || []).filter(k => !isDebrisNode(k) && k.cardKind !== "SPEC");
+    (childrenByParent.get(id) || []).filter(k => k.cardKind !== "SPEC");
 
-  // Memoized non-debris subtree height & total non-debris subtree card count over the acyclic parent tree
+  // Memoized subtree height & total subtree card count over the acyclic live parent tree
   const heightMemo = new Map<string, number>();
   const liveSubtreeHeight = (id: string): number => {
     const cached = heightMemo.get(id);
@@ -324,7 +305,7 @@ export function buildGalaxyBodies(
     if (cached !== undefined) return cached;
     let total = 1;
     for (const k of childrenByParent.get(id) || []) {
-      if (!isDebrisNode(k)) total += subtreeCount(k.id);
+      total += subtreeCount(k.id);
     }
     countMemo.set(id, total);
     return total;
@@ -332,24 +313,16 @@ export function buildGalaxyBodies(
 
   interface StarEntry {
     node: ProgressNode;
-    isDebris: boolean;
     armIdx: number;
     hop: number;
     isCrystal: boolean;
     subtreeSize: number;
-    planetKids: { k: ProgressNode; isDebris: boolean }[];
+    planetKids: ProgressNode[];
   }
 
   // Expand deep / wide split hubs under centerId into Primary & Companion Sector Stars (strictly max 3 tiers)
-  const centerAllKids = childrenByParent.get(centerId) || [];
-  const centerMainline: ProgressNode[] = [];
-  const centerDebris: ProgressNode[] = [];
-  for (const k of centerAllKids) {
-    if (isDebrisNode(k)) centerDebris.push(k);
-    else centerMainline.push(k);
-  }
+  const centerMainline = [...(childrenByParent.get(centerId) || [])];
   sortKids(centerMainline);
-  sortKids(centerDebris);
 
   const armCount = Math.max(1, centerMainline.length);
   const starQueue: StarEntry[] = [];
@@ -358,7 +331,6 @@ export function buildGalaxyBodies(
   centerMainline.forEach((k, idx) => {
     const entry: StarEntry = {
       node: k,
-      isDebris: false,
       armIdx: idx,
       hop: 0,
       isCrystal: k.cardKind === "SPEC",
@@ -368,37 +340,16 @@ export function buildGalaxyBodies(
     starQueue.push(entry);
     starEntries.push(entry);
   });
-  centerDebris.forEach((k, idx) => {
-    const entry: StarEntry = {
-      node: k,
-      isDebris: true,
-      armIdx: centerMainline.length + idx,
-      hop: 0,
-      isCrystal: k.cardKind === "SPEC",
-      subtreeSize: 1,
-      planetKids: [],
-    };
-    starQueue.push(entry);
-    starEntries.push(entry);
-  });
 
   while (starQueue.length > 0) {
     const cur = starQueue.shift()!;
-    const allKids = childrenByParent.get(cur.node.id) || [];
-    if (!allKids.length) continue;
-
-    const mainlineKids: ProgressNode[] = [];
-    const debrisKids: ProgressNode[] = [];
-    for (const k of allKids) {
-      if (isDebrisNode(k)) debrisKids.push(k);
-      else mainlineKids.push(k);
-    }
+    const mainlineKids = [...(childrenByParent.get(cur.node.id) || [])];
+    if (!mainlineKids.length) continue;
     sortKids(mainlineKids);
-    sortKids(debrisKids);
 
     let promotedIdx = 0;
     for (const v of mainlineKids) {
-      if (!cur.isDebris && !cur.isCrystal && v.cardKind !== "SPEC") {
+      if (!cur.isCrystal && v.cardKind !== "SPEC") {
         const hVal = liveSubtreeHeight(v.id);
         const vLiveKidsCount = getLiveNonSpecKids(v.id).length;
         if (hVal >= 2 || (hVal === 1 && (vLiveKidsCount >= 3 || mainlineKids.length >= 5))) {
@@ -406,7 +357,6 @@ export function buildGalaxyBodies(
             cur.hop <= 1 ? (cur.armIdx + promotedIdx++) % Math.max(1, armCount) : cur.armIdx;
           const promoted: StarEntry = {
             node: v,
-            isDebris: false,
             armIdx: nextArmIdx,
             hop: cur.hop + 1,
             isCrystal: false,
@@ -418,10 +368,7 @@ export function buildGalaxyBodies(
           continue;
         }
       }
-      cur.planetKids.push({ k: v, isDebris: isDebrisNode(v) });
-    }
-    for (const d of debrisKids) {
-      cur.planetKids.push({ k: d, isDebris: true });
+      cur.planetKids.push(v);
     }
   }
 
@@ -429,12 +376,9 @@ export function buildGalaxyBodies(
   const GALAXY_PATTERN_SPEED = 0.0052;
   const goldenAngle = 2.399963229728653;
 
-  const liveStars = starEntries
-    .filter(s => !s.isDebris)
-    .sort((a, b) => a.hop - b.hop || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id));
-  const debrisStars = starEntries
-    .filter(s => s.isDebris)
-    .sort((a, b) => a.hop - b.hop || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id));
+  const liveStars = [...starEntries].sort(
+    (a, b) => a.hop - b.hop || b.node.priority - a.node.priority || a.node.id.localeCompare(b.node.id),
+  );
 
   // Identify Supergiant Beacon Stars (top primary chapters + top major deep hubs, capped at 12)
   const supergiantSet = new Set<string>();
@@ -684,9 +628,8 @@ export function buildGalaxyBodies(
       phase: Math.atan2(p.z, p.x),
       baseR,
       archetype: s.node.status === "error" ? 4 : 0,
-      hasRing: s.isCrystal && s.node.status !== "canceled",
+      hasRing: s.isCrystal,
       seed,
-      isDebris: false,
       subtreeSize: s.subtreeSize,
       isSupergiant,
       statusCode: statusToShaderCode(s.node.status),
@@ -696,37 +639,6 @@ export function buildGalaxyBodies(
   }
 
   const maxLiveR = maxStarOrbitR;
-  debrisStars.forEach((s, idx) => {
-    const h = hashStr(s.node.id);
-    const seed = ((h % 9973) + 1) / 9973;
-    const orbitR = maxLiveR + 95 + idx * 18;
-    const body: CosmosBody = {
-      id: s.node.id,
-      node: s.node,
-      label: s.node.id,
-      title: s.node.title,
-      visualKind: s.isCrystal ? "crystal" : "star",
-      parentId: centerId,
-      starId: s.isCrystal ? centerId : s.node.id,
-      tier: 1,
-      orbitR,
-      orbitY: 0,
-      hillR: 26,
-      orbitSpeed: GALAXY_PATTERN_SPEED,
-      inc: 0,
-      phase: idx * goldenAngle,
-      baseR: s.isCrystal ? 0.78 + (h % 9) * 0.04 : 2.1 + (h % 7) * 0.07,
-      archetype: s.node.status === "error" ? 4 : 0,
-      hasRing: s.isCrystal && s.node.status !== "canceled",
-      seed,
-      isDebris: true,
-      subtreeSize: 1,
-      isSupergiant: false,
-      statusCode: statusToShaderCode(s.node.status),
-    };
-    starBodies.push(body);
-    starEntryByBodyId.set(body.id, s);
-  });
 
   // 2. Co-Rotating Spiral-Tip White Hole Fountainhead (GENESIS) with 3D SPEC crystal dust cloud
   const genesisChildBodies: CosmosBody[] = [];
@@ -764,25 +676,13 @@ export function buildGalaxyBodies(
       archetype: 0,
       hasRing: false,
       seed: 0.77,
-      isDebris: false,
       statusCode: statusToShaderCode(genesis.status),
     });
 
     // Tier-1 SPEC crystals arranged in a 3D golden-angle spherical crystal cloud around GENESIS
-    const genAll = childrenByParent.get(genesis.id) || [];
-    const genMain: ProgressNode[] = [];
-    const genDebris: ProgressNode[] = [];
-    for (const k of genAll) {
-      if (isDebrisNode(k)) genDebris.push(k);
-      else genMain.push(k);
-    }
+    const genMain = [...(childrenByParent.get(genesis.id) || [])];
     sortKids(genMain);
-    sortKids(genDebris);
-    const genOrdered = [
-      ...genMain.map(k => ({ k, isDebris: false })),
-      ...genDebris.map(k => ({ k, isDebris: true })),
-    ];
-    genOrdered.forEach(({ k, isDebris }, idx) => {
+    genMain.forEach((k, idx) => {
       const h = hashStr(k.id);
       const seed = ((h % 9973) + 1) / 9973;
       const body: CosmosBody = {
@@ -794,16 +694,15 @@ export function buildGalaxyBodies(
         parentId: genesis.id,
         starId: genesis.id,
         tier: 1,
-        orbitR: 13 + Math.sqrt(idx + 1) * 8.5 + (isDebris ? 12 : 0),
+        orbitR: 13 + Math.sqrt(idx + 1) * 8.5,
         hillR: 8.5,
         orbitSpeed: 0.024 / Math.pow(1 + idx * 0.25, 0.7),
         inc: (((h >>> 5) % 200) / 100 - 1.0) * 0.52,
         phase: idx * goldenAngle + ((h >>> 11) % 100) * 0.02,
         baseR: 0.68 + (h % 7) * 0.045,
         archetype: k.status === "error" ? 4 : 0,
-        hasRing: k.status !== "canceled",
+        hasRing: true,
         seed,
-        isDebris,
         statusCode: statusToShaderCode(k.status),
       };
       genesisChildBodies.push(body);
@@ -819,7 +718,7 @@ export function buildGalaxyBodies(
 
   const emitPlanetsForParent = (
     parent: CosmosBody,
-    orderedKids: { k: ProgressNode; isDebris: boolean }[],
+    orderedKids: ProgressNode[],
     isCrystalParent: boolean,
   ) => {
     const totalSlots = Math.max(1, orderedKids.length);
@@ -828,21 +727,20 @@ export function buildGalaxyBodies(
     const maxR = isCrystalParent ? Math.max(minR + 3.5, parent.hillR * 0.88) : isSg ? 33.0 : 23.0;
     const slotStep = totalSlots <= 1 ? (isCrystalParent ? 3.2 : 15) : (maxR - minR) / (totalSlots - 1);
 
-    orderedKids.forEach(({ k, isDebris }, idx) => {
+    orderedKids.forEach((k, idx) => {
       const h = hashStr(k.id);
       const seed = ((h % 9973) + 1) / 9973;
       const archetype = k.status === "error" ? 4 : [2, 1, 0, 3, 2, 1][h % 6];
       const visualKind: BodyVisualKind = k.cardKind === "SPEC" ? "crystal" : "planet";
       const hasRing =
-        (visualKind === "crystal" && k.status !== "canceled") ||
+        visualKind === "crystal" ||
         (visualKind === "planet" &&
           (archetype === 1 || k.status === "error") &&
-          k.status !== "blocked" &&
-          k.status !== "canceled");
+          k.status !== "blocked");
       const baseR = isCrystalParent
         ? Math.max(0.08, parent.baseR * 0.42)
         : parent.baseR * (0.072 + (h % 8) * 0.005);
-      let orbitR =
+      const orbitR =
         totalSlots === 1
           ? isCrystalParent
             ? (minR + maxR) * 0.5
@@ -850,11 +748,6 @@ export function buildGalaxyBodies(
               ? 22.5
               : 16.5
           : minR + (idx / (totalSlots - 1)) * (maxR - minR);
-      if (isDebris) {
-        orbitR = isCrystalParent
-          ? Math.min(parent.hillR * 0.95, orbitR + 1.2)
-          : Math.min(maxR + 3.0, orbitR + 2.5);
-      }
       const hillR = isCrystalParent
         ? Math.max(baseR * 5.2, Math.min(3.5, slotStep * 0.44))
         : Math.max(baseR * 5.8, Math.min(6.4, slotStep * 0.44));
@@ -877,7 +770,6 @@ export function buildGalaxyBodies(
         archetype,
         hasRing,
         seed,
-        isDebris,
         statusCode: statusToShaderCode(k.status),
       };
       bodies.push(body);
@@ -891,83 +783,52 @@ export function buildGalaxyBodies(
     emitPlanetsForParent(star, entry.planetKids, entry.isCrystal);
   }
   for (const crystal of genesisChildBodies) {
-    const cKids = childrenByParent.get(crystal.id) || [];
-    if (!cKids.length) continue;
-    const cMain: ProgressNode[] = [];
-    const cDebris: ProgressNode[] = [];
-    for (const k of cKids) {
-      if (isDebrisNode(k)) cDebris.push(k);
-      else cMain.push(k);
-    }
+    const cMain = [...(childrenByParent.get(crystal.id) || [])];
+    if (!cMain.length) continue;
     sortKids(cMain);
-    sortKids(cDebris);
-    emitPlanetsForParent(
-      crystal,
-      [...cMain.map(k => ({ k, isDebris: false })), ...cDebris.map(k => ({ k, isDebris: true }))],
-      true,
-    );
+    emitPlanetsForParent(crystal, cMain, true);
   }
 
-  // 4. Tier-3 Moons (orbiting each Tier-2 Planet; flatten any deeper debris chains directly to Tier-3)
+  // 4. Tier-3 Moons (orbiting each Tier-2 Planet; flatten any deeper chains directly to Tier-3)
   for (const planet of planetBodies) {
-    const directKids = childrenByParent.get(planet.id) || [];
+    const directKids = [...(childrenByParent.get(planet.id) || [])];
     if (!directKids.length) continue;
 
+    sortKids(directKids);
     const mainMoons: ProgressNode[] = [];
-    const debrisMoons: ProgressNode[] = [];
-    const walkQueue: { n: ProgressNode; forceDebris: boolean }[] = [];
-
-    const firstMain: ProgressNode[] = [];
-    const firstDebris: ProgressNode[] = [];
-    for (const k of directKids) {
-      if (isDebrisNode(k)) firstDebris.push(k);
-      else firstMain.push(k);
-    }
-    sortKids(firstMain);
-    sortKids(firstDebris);
-    for (const k of firstMain) walkQueue.push({ n: k, forceDebris: false });
-    for (const k of firstDebris) walkQueue.push({ n: k, forceDebris: true });
+    const walkQueue: ProgressNode[] = [...directKids];
 
     while (walkQueue.length > 0) {
-      const item = walkQueue.shift()!;
-      if (item.forceDebris) debrisMoons.push(item.n);
-      else mainMoons.push(item.n);
-      const deeper = childrenByParent.get(item.n.id) || [];
+      const n = walkQueue.shift()!;
+      mainMoons.push(n);
+      const deeper = childrenByParent.get(n.id) || [];
       if (deeper.length > 0) {
         const sortedDeeper = [...deeper];
         sortKids(sortedDeeper);
-        for (const d of sortedDeeper) {
-          walkQueue.push({ n: d, forceDebris: isDebrisNode(d) });
-        }
+        for (const d of sortedDeeper) walkQueue.push(d);
       }
     }
 
-    const orderedMoons = [
-      ...mainMoons.map(k => ({ k, isDebris: false })),
-      ...debrisMoons.map(k => ({ k, isDebris: true })),
-    ];
-    const totalSlots = Math.max(1, orderedMoons.length);
+    const totalSlots = Math.max(1, mainMoons.length);
 
-    orderedMoons.forEach(({ k, isDebris }, idx) => {
+    mainMoons.forEach((k, idx) => {
       const h = hashStr(k.id);
       const seed = ((h % 9973) + 1) / 9973;
       const archetype = k.status === "error" ? 4 : [3, 0, 2, 3][h % 4];
       const visualKind: BodyVisualKind = k.cardKind === "SPEC" ? "crystal" : "planet";
       const hasRing =
-        (visualKind === "crystal" && k.status !== "canceled") ||
+        visualKind === "crystal" ||
         (visualKind === "planet" &&
           (archetype === 1 || k.status === "error") &&
-          k.status !== "blocked" &&
-          k.status !== "canceled");
+          k.status !== "blocked");
       const baseR = Math.max(0.02, planet.baseR * (0.22 + (h % 5) * 0.015));
       const ringClear = (planet.hasRing ? 2.85 : 2.55) * planet.baseR + 3.2 * baseR;
       const minR = Math.max(ringClear, planet.hillR * 0.28);
       const maxR = Math.max(minR + planet.baseR * 1.8, planet.hillR * 0.86);
-      let orbitR =
+      const orbitR =
         totalSlots === 1
           ? (minR + maxR) * 0.5
           : minR + (idx / (totalSlots - 1)) * (maxR - minR);
-      if (isDebris) orbitR = Math.min(planet.hillR * 0.95, orbitR + planet.baseR * 0.85);
 
       bodies.push({
         id: k.id,
@@ -987,7 +848,6 @@ export function buildGalaxyBodies(
         archetype,
         hasRing,
         seed,
-        isDebris,
         statusCode: statusToShaderCode(k.status),
       });
     });
