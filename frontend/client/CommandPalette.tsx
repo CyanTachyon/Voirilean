@@ -72,10 +72,12 @@ export function CommandPalette({
     };
   }, [open]);
 
+  const hasModules = (snapshot?.modules?.length ?? 0) > 0;
+
   useEffect(() => {
     const q = query.trim();
     const pid = snapshot?.project.id;
-    if (!open || q.length < 2 || !pid) {
+    if (!open || q.length < 2 || !pid || !hasModules) {
       setServerModuleIds([]);
       return;
     }
@@ -90,7 +92,7 @@ export function CommandPalette({
       }
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [open, query, snapshot?.project.id]);
+  }, [open, query, snapshot?.project.id, hasModules]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();

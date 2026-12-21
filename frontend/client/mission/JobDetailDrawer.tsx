@@ -170,6 +170,8 @@ export function JobDetailDrawer({
 
   const logPreRef = useRef<HTMLPreElement | null>(null);
   const nextOffsetRef = useRef(0);
+  const loadedJobIdRef = useRef<string | null>(null);
+  const prevJobIdRef = useRef<string | null>(null);
 
   const [nowMs, setNowMs] = useState(() => Date.now());
   const liveNowSec = Math.floor(nowMs / 1000);
@@ -226,36 +228,36 @@ export function JobDetailDrawer({
     [jobId],
   );
 
-  useEffect(() => {
-    if (!jobId) return;
-    const ac = new AbortController();
-    void loadDetail(ac.signal, false);
-    return () => ac.abort();
-  }, [jobId, loadDetail]);
-
   const effectiveState = (detail?.state || fallbackJob?.state || "queued").toLowerCase();
   const effectivePhase = (detail?.phase || fallbackJob?.phase || logPhase || "").toLowerCase();
   const jobIsActive = isActiveState(effectiveState);
+  const jobIsActiveRef = useRef(jobIsActive);
+  jobIsActiveRef.current = jobIsActive;
 
-  // Live 2s polling of structured detail while active + SSE refresh
-  useEffect(() => {
-    if (!jobId || !jobIsActive) return;
-    const timer = window.setInterval(() => {
-      void loadDetail(undefined, true);
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [jobId, jobIsActive, loadDetail]);
-
-  useSseEvents({
+  const { refresh: refreshDetail } = useSseEvents({
     enabled: Boolean(jobId),
     path: "/api/events",
     events: JOB_EVENTS,
     authVersion,
-    pollMs: 0,
+    pollMs: jobIsActive ? 2000 : 0,
     onRefresh: async signal => {
-      await loadDetail(signal, true);
+      const isFirstForJob = loadedJobIdRef.current !== jobId;
+      await loadDetail(signal, !isFirstForJob);
+      if (!signal.aborted) loadedJobIdRef.current = jobId;
     },
   });
+
+  useEffect(() => {
+    if (!jobId) {
+      loadedJobIdRef.current = null;
+      prevJobIdRef.current = null;
+      return;
+    }
+    if (prevJobIdRef.current != null && prevJobIdRef.current !== jobId) {
+      void refreshDetail(true);
+    }
+    prevJobIdRef.current = jobId;
+  }, [jobId, refreshDetail]);
 
   // Live 1s ticking clock when job is active
   useEffect(() => {
@@ -299,6 +301,7 @@ export function JobDetailDrawer({
     setLogLoading(true);
 
     const pump = async (initial: boolean) => {
+      let hitEof = false;
       try {
         let safety = 0;
         while (!cancelled && safety < 24) {
@@ -307,6 +310,7 @@ export function JobDetailDrawer({
             logEndOffsetCap != null ? Math.max(0, logEndOffsetCap - nextOffsetRef.current) : 65536;
           if (logEndOffsetCap != null && remainingCap <= 0) {
             setLogEof(true);
+            hitEof = true;
             break;
           }
           const fetchLim = Math.min(65536, remainingCap);
@@ -319,6 +323,7 @@ export function JobDetailDrawer({
           const advanced = slice.nextOffset > nextOffsetRef.current;
           nextOffsetRef.current = slice.nextOffset;
           const reachedCap = logEndOffsetCap != null && nextOffsetRef.current >= logEndOffsetCap;
+          hitEof = slice.eof;
           setLogEof(slice.eof || reachedCap);
           if (initial) setLogLoading(false);
           if (slice.eof || reachedCap || !advanced) break;
@@ -333,7 +338,7 @@ export function JobDetailDrawer({
       if (!cancelled) {
         setLogLoading(false);
         const reachedCap = logEndOffsetCap != null && nextOffsetRef.current >= logEndOffsetCap;
-        if (!reachedCap) {
+        if (!reachedCap && (jobIsActiveRef.current || !hitEof)) {
           timer = window.setTimeout(() => void pump(false), 1600);
         }
       }
