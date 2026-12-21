@@ -61,6 +61,7 @@ interface JobDetailDrawerProps {
 }
 
 const JOB_EVENTS = ["jobs_changed"] as const;
+const LAKE_COMPILE_STEP_KEYS = new Set(["build_lib", "build_targets", "build_lean"]);
 
 function attemptStateLabel(state: string): string {
   const s = state.toLowerCase();
@@ -760,10 +761,17 @@ export function JobDetailDrawer({
                                   step.progressTotal != null &&
                                   step.progressTotal > 0 &&
                                   step.progressCurrent != null;
+                                const isLakeCompileZero =
+                                  !hasDeterminate &&
+                                  step.status === "running" &&
+                                  LAKE_COMPILE_STEP_KEYS.has(step.key);
                                 const pct = hasDeterminate
                                   ? computeProgressPercent(step.progressCurrent!, step.progressTotal!)
-                                  : null;
-                                const showIndeterminate = !hasDeterminate && step.status === "running";
+                                  : isLakeCompileZero
+                                    ? 0
+                                    : null;
+                                const showIndeterminate =
+                                  !hasDeterminate && !isLakeCompileZero && step.status === "running";
                                 const unitLabel = formatProgressUnit(step.progressUnit);
 
                                 return (
@@ -785,13 +793,15 @@ export function JobDetailDrawer({
                                           {step.label}
                                         </span>
                                         <div className="job-step-right mono">
-                                          {hasDeterminate && (
+                                          {hasDeterminate ? (
                                             <span className="job-step-count">
                                               {step.progressCurrent!.toLocaleString()} / {step.progressTotal!.toLocaleString()}
                                               {unitLabel ? ` ${unitLabel}` : ""}
                                               {pct != null ? ` · ${formatProgressPercent(pct)}` : ""}
                                             </span>
-                                          )}
+                                          ) : isLakeCompileZero ? (
+                                            <span className="job-step-count">0%</span>
+                                          ) : null}
                                           {stepDur && <span className="job-step-dur">{stepDur}</span>}
                                         </div>
                                       </div>
@@ -802,7 +812,7 @@ export function JobDetailDrawer({
                                         </div>
                                       )}
 
-                                      {(hasDeterminate || showIndeterminate) && (
+                                      {(hasDeterminate || isLakeCompileZero || showIndeterminate) && (
                                         <div
                                           className="job-step-progress-track"
                                           role="progressbar"

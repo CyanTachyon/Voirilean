@@ -73,6 +73,8 @@ function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
+const LAKE_COMPILE_STEP_LABELS = new Set(["编译主库", "编译目标契约", "目标文件编译"]);
+
 function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number | null; countText?: string } {
   const ph = (j.phase || "").toLowerCase();
   const hasCounts =
@@ -87,6 +89,9 @@ function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number |
         pct,
         countText: `${j.activeStepProgressCurrent!.toLocaleString()} / ${j.activeStepProgressTotal!.toLocaleString()} (${formatProgressPercent(pct)})`,
       };
+    }
+    if (LAKE_COMPILE_STEP_LABELS.has(j.activeStepLabel)) {
+      return { label: j.activeStepLabel, pct: 0, countText: "0%" };
     }
     return { label: j.activeStepLabel, pct: null };
   }
