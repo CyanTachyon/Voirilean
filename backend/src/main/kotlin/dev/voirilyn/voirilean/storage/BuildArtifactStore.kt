@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
  * - Any authorized worker holding an active job on a project may pull the project's active verified
  *   manifest and referenced blobs to hydrate `.lake/build/` when its local seed gap reaches `>= K`.
  */
-class BuildArtifactStore @JvmOverloads constructor(
+class BuildArtifactStore(
     private val customRootDir: File? = null,
 ) {
     private val logger = VoirileanLogger.getLogger<BuildArtifactStore>()
@@ -85,7 +85,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         for ((srcPath, bundle) in parsed.modules) {
             if (bundle.srcPath != srcPath) continue
             if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
-            if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
             val allPresent = bundle.files.all { ref ->
                 val blob = cas.openFileOrNull(ref.sha256)
                 blob != null && blob.length() == ref.size
@@ -138,7 +137,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         )
     }
 
-    @JvmOverloads
     fun activePortableCompatKey(
         projectId: ProjectId,
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
@@ -148,7 +146,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         return activeByProject[projectId]?.manifest?.portableCompatKey
     }
 
-    @JvmOverloads
     fun getActiveManifest(
         projectId: ProjectId,
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
@@ -157,12 +154,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         ensureLoaded()
         return activeByProject[projectId]?.manifest
     }
-
-    @JvmOverloads
-    fun getActiveManifestByProjectId(
-        projectId: String,
-        maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
-    ): VerifiedArtifactManifestDto? = getActiveManifest(ProjectId(projectId), maxCacheBytes)
 
     /**
      * Pins the currently active verified artifact manifest for `(projectId, leanRevisionSeq)` into
@@ -173,7 +164,6 @@ class BuildArtifactStore @JvmOverloads constructor(
      * private `src/Targets/` modules); when [overridePortableCompatKey] is provided, the pinned
      * manifest is stamped with the exported 1-lib compatibility key so downstream workers match it.
      */
-    @JvmOverloads
     fun pinRevisionArtifactsIfMatching(
         projectId: ProjectId,
         leanRevisionSeq: Long,
@@ -214,20 +204,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         }
     }
 
-    @JvmOverloads
-    fun pinRevisionArtifactsIfMatchingById(
-        projectId: String,
-        leanRevisionSeq: Long,
-        overridePortableCompatKey: String? = null,
-        allowedSrcPaths: Set<String>? = null,
-    ): Boolean = pinRevisionArtifactsIfMatching(
-        projectId = ProjectId(projectId),
-        leanRevisionSeq = leanRevisionSeq,
-        overridePortableCompatKey = overridePortableCompatKey,
-        allowedSrcPaths = allowedSrcPaths,
-    )
-
-    @JvmOverloads
     fun getManifestForRevision(
         projectId: ProjectId,
         leanRevisionSeq: Long,
@@ -251,7 +227,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         return active != null && active.manifest.leanRevisionSeq == leanRevisionSeq && lower in active.referencedBlobs
     }
 
-    @JvmOverloads
     fun isBlobReferencedByProject(
         projectId: ProjectId,
         sha256: String,
@@ -265,14 +240,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         return graceMs > 0L && (nowMs - retiredAt) <= graceMs
     }
 
-    @JvmOverloads
-    fun isBlobReferencedByProjectId(
-        projectId: String,
-        sha256: String,
-        nowMs: Long = System.currentTimeMillis(),
-        graceMs: Long = RETIRED_BLOB_GRACE_MS,
-    ): Boolean = isBlobReferencedByProject(ProjectId(projectId), sha256, nowMs, graceMs)
-
     fun hasBlob(sha256: String): Boolean {
         ensureLoaded()
         return cas.touchIfExists(sha256)
@@ -283,7 +250,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         return runCatching { cas.readBytesAndTouch(sha256) }.getOrNull()
     }
 
-    @JvmOverloads
     fun putVerifiedBlobs(
         blobs: List<Pair<String, ByteArray>>,
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
@@ -317,7 +283,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         return written
     }
 
-    @JvmOverloads
     fun filterMissingBlobsForJob(
         jobId: String,
         sha256s: List<String>,
@@ -343,7 +308,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         return missing
     }
 
-    @JvmOverloads
     fun stageJobArtifacts(
         jobId: String,
         attempt: Int,
@@ -378,10 +342,6 @@ class BuildArtifactStore @JvmOverloads constructor(
             require(BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) {
                 "Incomplete or invalid artifact bundle for $srcPath"
             }
-            val expectedBundleHash = BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files)
-            require(expectedBundleHash == bundle.bundleHash) {
-                "Forged or mismatched bundleHash for $srcPath"
-            }
             for (ref in bundle.files) {
                 val lowerSha = ref.sha256.lowercase()
                 val f = cas.openFileOrNull(lowerSha)
@@ -407,32 +367,11 @@ class BuildArtifactStore @JvmOverloads constructor(
         inFlightUploadsByJob.remove(jobId)
     }
 
-    @JvmOverloads
-    fun stageJobArtifactsByProjectId(
-        jobId: String,
-        attempt: Int,
-        projectId: String,
-        expectedManifestFiles: Map<String, FileEntry>,
-        expectedPortableCompatKey: String,
-        req: VerifiedArtifactStageRequest,
-        maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
-    ) = stageJobArtifacts(
-        jobId = jobId,
-        attempt = attempt,
-        projectId = ProjectId(projectId),
-        expectedManifestFiles = expectedManifestFiles,
-        expectedPortableCompatKey = expectedPortableCompatKey,
-        req = req,
-        maxCacheBytes = maxCacheBytes,
-    )
-
-    fun promoteStagedArtifacts(jobId: JobId, attempt: Int, leanRevisionSeq: Long): Boolean =
-        promoteStagedArtifactsById(jobId.value, attempt, leanRevisionSeq)
-
-    fun promoteStagedArtifactsById(jobId: String, attempt: Int, leanRevisionSeq: Long): Boolean {
+    fun promoteStagedArtifacts(jobId: JobId, attempt: Int, leanRevisionSeq: Long): Boolean {
+        val jid = jobId.value
         ensureLoaded()
-        inFlightUploadsByJob.remove(jobId)
-        val entry = stagedByJob.remove(jobId) ?: return false
+        inFlightUploadsByJob.remove(jid)
+        val entry = stagedByJob.remove(jid) ?: return false
         if (entry.attempt != attempt) return false
         synchronized(storeLock) {
             val previous = activeByProject[entry.projectId]
@@ -493,7 +432,6 @@ class BuildArtifactStore @JvmOverloads constructor(
         inFlightUploadsByJob.remove(jobId)
     }
 
-    @JvmOverloads
     fun gcUnreferencedAndEnforceCap(
         maxCacheBytes: Long = jobConfig.artifactCacheMaxBytes,
         graceMs: Long = RETIRED_BLOB_GRACE_MS,

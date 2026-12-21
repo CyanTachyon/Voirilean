@@ -146,14 +146,11 @@ class WorkspaceZipBuilder {
             }
             .sortedBy { (rel, _) -> rel }
             .toList()
-        val managedPaths = files.map { (rel, _) -> rel }
-        val managedFilesBytes = (json.encodeToString(managedPaths) + "\n").toByteArray(Charsets.UTF_8)
 
         ZipOutputStream(baos).use { zos ->
             for ((rel, file) in files) {
                 writeEntry(zos, rel, file.readBytes())
             }
-            writeEntry(zos, ".voirilean/managed-files.json", managedFilesBytes)
             writeEntry(zos, ".voirilean/credentials.json", credsBytes)
         }
         return baos.toByteArray()

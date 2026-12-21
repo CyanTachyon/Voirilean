@@ -8,14 +8,12 @@ import kotlinx.serialization.Serializable
 import org.apache.commons.io.input.BoundedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
-import java.nio.charset.StandardCharsets
 import java.util.UUID
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 @Serializable
 data class ArtifactFileRef(
@@ -306,89 +304,99 @@ object BuildArtifactLayout {
 }
 
 /**
- * Gzip-compressed binary framing for batched artifact blob uploads/downloads (`application/octet-stream`):
- * `magic ("VLAG", 4B) | gzip(count (int32 BE) | count * [sha256 (64 ASCII hex bytes) | length (int32 BE) | raw bytes])`
+ * Standard ZIP archive framing for batched artifact blob uploads/downloads (`application/octet-stream`),
+ * with one entry per blob named by its lowercase 64-char SHA-256 hex digest.
  */
 object ArtifactBatchCodec {
-    private val MAGIC = byteArrayOf('V'.code.toByte(), 'L'.code.toByte(), 'A'.code.toByte(), 'G'.code.toByte())
     const val DEFAULT_MAX_BATCH_BLOBS: Int = 256
     const val DEFAULT_MAX_BATCH_BYTES: Long = 8L * 1024 * 1024
 
-    @JvmStatic
     fun encode(blobs: List<Pair<String, ByteArray>>): ByteArray {
         val baos = ByteArrayOutputStream(4096)
-        baos.write(MAGIC)
-        DataOutputStream(GZIPOutputStream(baos)).use { out ->
-            out.writeInt(blobs.size)
+        val seen = hashSetOf<String>()
+        ZipOutputStream(baos).use { zos ->
             for ((rawSha, bytes) in blobs) {
                 val sha = rawSha.lowercase()
                 require(BuildArtifactLayout.isHexSha256(sha)) { "Invalid sha256 in artifact batch: $rawSha" }
+                require(seen.add(sha)) { "Duplicate sha256 in artifact batch: $sha" }
                 require(bytes.size.toLong() <= BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES) {
                     "Artifact blob exceeds max single size: ${bytes.size}"
                 }
-                out.write(sha.toByteArray(StandardCharsets.US_ASCII))
-                out.writeInt(bytes.size)
-                out.write(bytes)
+                val entry = ZipEntry(sha)
+                entry.size = bytes.size.toLong()
+                zos.putNextEntry(entry)
+                zos.write(bytes)
+                zos.closeEntry()
             }
-            out.flush()
         }
         return baos.toByteArray()
     }
 
-    @JvmStatic
-    @JvmOverloads
+    private fun hasValidZipHeaderAndEocd(raw: ByteArray): Boolean {
+        if (raw.size < 22) return false
+        val isLocal = raw[0] == 0x50.toByte() && raw[1] == 0x4B.toByte() &&
+            ((raw[2] == 0x03.toByte() && raw[3] == 0x04.toByte()) ||
+                (raw[2] == 0x05.toByte() && raw[3] == 0x06.toByte()))
+        if (!isLocal) return false
+        val minOffset = (raw.size - 22 - 65535).coerceAtLeast(0)
+        for (i in raw.size - 22 downTo minOffset) {
+            if (raw[i] == 0x50.toByte() && raw[i + 1] == 0x4B.toByte() &&
+                raw[i + 2] == 0x05.toByte() && raw[i + 3] == 0x06.toByte()
+            ) {
+                val commentLen = (raw[i + 20].toInt() and 0xFF) or ((raw[i + 21].toInt() and 0xFF) shl 8)
+                if (i + 22 + commentLen == raw.size) return true
+            }
+        }
+        return false
+    }
+
     fun decode(
         raw: ByteArray,
         maxBlobs: Int = 512,
         maxTotalPayloadBytes: Long = 64L * 1024 * 1024,
     ): List<Pair<String, ByteArray>> {
-        require(raw.size >= 4) { "Artifact batch too short (${raw.size} bytes)" }
-        for (i in 0 until 4) {
-            require(raw[i] == MAGIC[i]) { "Invalid artifact batch magic header" }
+        require(hasValidZipHeaderAndEocd(raw)) {
+            "Invalid or truncated ZIP artifact batch (${raw.size} bytes)"
         }
-        val maxDecompressedBytes = maxTotalPayloadBytes + 8L + maxBlobs.toLong() * 68L + 64L
         try {
-            GZIPInputStream(ByteArrayInputStream(raw, 4, raw.size - 4)).use { gzipIn ->
-                val limitedIn = BoundedInputStream.builder()
-                    .setInputStream(gzipIn)
-                    .setMaxCount(maxDecompressedBytes + 1L)
-                    .get()
-                val dis = DataInputStream(limitedIn)
-                val count = dis.readInt()
-                require(count in 0..maxBlobs) { "Invalid artifact batch count: $count (max $maxBlobs)" }
-                val result = ArrayList<Pair<String, ByteArray>>(count)
-                var totalPayload = 0L
-                val shaBuf = ByteArray(64)
-                for (i in 0 until count) {
-                    dis.readFully(shaBuf)
-                    val sha = String(shaBuf, StandardCharsets.US_ASCII).lowercase()
-                    require(BuildArtifactLayout.isHexSha256(sha)) { "Invalid sha256 at entry $i: $sha" }
-                    val len = dis.readInt()
-                    require(len >= 0 && len.toLong() <= BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES) {
-                        "Invalid blob length $len at entry $i"
+            val result = ArrayList<Pair<String, ByteArray>>()
+            val seen = hashSetOf<String>()
+            var totalPayload = 0L
+            ZipInputStream(ByteArrayInputStream(raw)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    require(!entry.isDirectory) { "Directory entry not allowed in artifact batch: ${entry.name}" }
+                    val name = entry.name
+                    require('/' !in name && '\\' !in name && BuildArtifactLayout.isHexSha256(name) && name == name.lowercase()) {
+                        "Invalid sha256 entry name in artifact batch: $name"
                     }
-                    totalPayload += len.toLong()
-                    require(totalPayload <= maxTotalPayloadBytes) {
-                        "Artifact batch payload exceeds limit ($maxTotalPayloadBytes bytes)"
+                    require(seen.add(name)) { "Duplicate sha256 entry in artifact batch: $name" }
+                    require(result.size < maxBlobs) { "Artifact batch count exceeds max ($maxBlobs)" }
+
+                    val remainingBudget = (maxTotalPayloadBytes - totalPayload).coerceAtLeast(0L)
+                    val entryMax = minOf(BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES, remainingBudget)
+                    val limited = BoundedInputStream.builder()
+                        .setInputStream(zis)
+                        .setMaxCount(entryMax + 1L)
+                        .setPropagateClose(false)
+                        .get()
+                    val bytes = limited.readBytes()
+                    require(bytes.size.toLong() <= entryMax) {
+                        "Artifact batch payload exceeds limit (maxSingle=${BuildArtifactLayout.MAX_SINGLE_ARTIFACT_BYTES}, maxTotal=$maxTotalPayloadBytes)"
                     }
-                    val bytes = ByteArray(len)
-                    dis.readFully(bytes)
-                    result.add(sha to bytes)
+                    totalPayload += bytes.size.toLong()
+                    result.add(name to bytes)
+                    zis.closeEntry()
                 }
-                require(limitedIn.read() == -1 && limitedIn.remaining > 0L) {
-                    "Trailing unexpected bytes or decompressed limit exceeded in artifact batch"
-                }
-                return result
             }
+            return result
         } catch (e: IllegalArgumentException) {
             throw e
         } catch (e: IOException) {
-            throw IllegalArgumentException("Invalid or truncated gzip artifact batch: ${e.message}", e)
+            throw IllegalArgumentException("Invalid or truncated ZIP artifact batch: ${e.message}", e)
         }
     }
 
-    @JvmStatic
-    @JvmOverloads
     fun chunkHashesBySize(
         shasWithSizes: List<Pair<String, Long>>,
         maxBatchBlobs: Int = DEFAULT_MAX_BATCH_BLOBS,
@@ -456,7 +464,6 @@ object BuildArtifactSync {
             val bundle = remoteManifest.modules[srcPath] ?: continue
             if (!bundle.sourceSha256.equals(expectedSrcSha, ignoreCase = true)) continue
             if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
-            if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
             if (skipAlreadyMaterialized && BuildArtifactLayout.isBundleAlreadyMaterialized(buildDir, bundle)) continue
             bundlesToApply.add(bundle)
         }

@@ -757,198 +757,34 @@ class WorkerBundleService {
             zos.closeArchiveEntry()
         }
 
-        private fun buildStartShBytes(): ByteArray = (
-            "#!/usr/bin/env bash\n" +
-                "set -euo pipefail\n" +
-                "SCRIPT_DIR=\"\$(cd \"\$(dirname \"\${BASH_SOURCE[0]}\")\" && pwd)\"\n" +
-                "cd \"\$SCRIPT_DIR\"\n\n" +
-                "JAVA_BIN=\"\"\n" +
-                "if [ -f \"\$SCRIPT_DIR/jre/bin/java\" ]; then\n" +
-                "  JAVA_BIN=\"\$SCRIPT_DIR/jre/bin/java\"\n" +
-                "elif [ -f \"\$SCRIPT_DIR/jre/Contents/Home/bin/java\" ]; then\n" +
-                "  JAVA_BIN=\"\$SCRIPT_DIR/jre/Contents/Home/bin/java\"\n" +
-                "elif [ -n \"\${JAVA_HOME:-}\" ] && [ -x \"\$JAVA_HOME/bin/java\" ]; then\n" +
-                "  JAVA_BIN=\"\$JAVA_HOME/bin/java\"\n" +
-                "elif command -v java >/dev/null 2>&1; then\n" +
-                "  JAVA_BIN=\"\$(command -v java)\"\n" +
-                "fi\n\n" +
-                "if [ -z \"\$JAVA_BIN\" ]; then\n" +
-                "  echo \"[Voirilean] 未找到 Java 17 运行时。请使用内置 OpenJDK 17 JRE 的完整包，或先安装 OpenJDK 17。\" >&2\n" +
-                "  exit 1\n" +
-                "fi\n\n" +
-                "if [ ! -x \"\$JAVA_BIN\" ]; then\n" +
-                "  chmod +x \"\$JAVA_BIN\" 2>/dev/null || true\n" +
-                "fi\n" +
-                "for helper in \"\$SCRIPT_DIR/jre/lib/jspawnhelper\" \"\$SCRIPT_DIR/jre/Contents/Home/lib/jspawnhelper\"; do\n" +
-                "  if [ -f \"\$helper\" ] && [ ! -x \"\$helper\" ]; then\n" +
-                "    chmod +x \"\$helper\" 2>/dev/null || true\n" +
-                "  fi\n" +
-                "done\n\n" +
-                "if [ \"\$(uname -s 2>/dev/null)\" = \"Darwin\" ] && [ -z \"\${MACOSX_DEPLOYMENT_TARGET:-}\" ]; then\n" +
-                "  export MACOSX_DEPLOYMENT_TARGET=\"14.0\"\n" +
-                "fi\n\n" +
-                "JAR_FILE=\"\$SCRIPT_DIR/voirilean.jar\"\n" +
-                "NEW_JAR_FILE=\"\$SCRIPT_DIR/${WorkerSelfUpdate.STAGED_JAR_NAME}\"\n" +
-                "BAK_JAR_FILE=\"\$SCRIPT_DIR/${WorkerSelfUpdate.BACKUP_JAR_NAME}\"\n" +
-                "export ${WorkerSelfUpdate.WORKER_LAUNCHER_ENV}=\"1\"\n" +
-                "export ${WorkerSelfUpdate.WORKER_JAR_ENV}=\"\$JAR_FILE\"\n\n" +
-                "apply_staged_jar() {\n" +
-                "  if [ -f \"\$JAR_FILE\" ]; then\n" +
-                "    cp -f \"\$JAR_FILE\" \"\$BAK_JAR_FILE\" 2>/dev/null || true\n" +
-                "  fi\n" +
-                "  mv -f \"\$NEW_JAR_FILE\" \"\$JAR_FILE\"\n" +
-                "}\n\n" +
-                "while true; do\n" +
-                "  if [ -f \"\$NEW_JAR_FILE\" ]; then\n" +
-                "    echo \"[Voirilean] Applying staged worker update (${WorkerSelfUpdate.STAGED_JAR_NAME} -> voirilean.jar)...\"\n" +
-                "    apply_staged_jar\n" +
-                "  fi\n\n" +
-                "  set +e\n" +
-                "  \"\$JAVA_BIN\" -jar \"\$JAR_FILE\" worker -config \"\$SCRIPT_DIR/worker.yaml\" -workDir \"\$SCRIPT_DIR\" \"\$@\"\n" +
-                "  EXIT_CODE=\$?\n" +
-                "  set -e\n\n" +
-                "  if [ \"\$EXIT_CODE\" -eq ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE} ]; then\n" +
-                "    if [ ! -f \"\$NEW_JAR_FILE\" ]; then\n" +
-                "      echo \"[Voirilean] 节点请求自动更新重启 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，但未找到 ${WorkerSelfUpdate.STAGED_JAR_NAME}，已停止。\" >&2\n" +
-                "      exit 1\n" +
-                "    fi\n" +
-                "    echo \"[Voirilean] 检测到节点自动更新 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，正在替换 voirilean.jar 并重启...\"\n" +
-                "    apply_staged_jar\n" +
-                "    continue\n" +
-                "  fi\n\n" +
-                "  exit \"\$EXIT_CODE\"\n" +
-                "done\n"
-            ).toByteArray(Charsets.UTF_8)
-
-        private fun buildStartPs1Bytes(): ByteArray {
-            val content = (
-                "\$ErrorActionPreference = \"Stop\"\r\n" +
-                    "\$ScriptDir = Split-Path -Parent \$MyInvocation.MyCommand.Path\r\n" +
-                    "Set-Location \$ScriptDir\r\n" +
-                    "\$BundledJava = Join-Path \$ScriptDir \"jre\\bin\\java.exe\"\r\n" +
-                    "if (Test-Path \$BundledJava) {\r\n" +
-                    "    \$JavaBin = \$BundledJava\r\n" +
-                    "} elseif (\$env:JAVA_HOME -and (Test-Path (Join-Path \$env:JAVA_HOME \"bin\\java.exe\"))) {\r\n" +
-                    "    \$JavaBin = Join-Path \$env:JAVA_HOME \"bin\\java.exe\"\r\n" +
-                    "} else {\r\n" +
-                    "    \$cmd = Get-Command java -ErrorAction SilentlyContinue\r\n" +
-                    "    if (-not \$cmd) {\r\n" +
-                    "        Write-Error \"[Voirilean] 未找到 Java 17 运行时。请使用内置 OpenJDK 17 JRE 的完整包，或安装 OpenJDK 17。\"\r\n" +
-                    "        exit 1\r\n" +
-                    "    }\r\n" +
-                    "    \$JavaBin = \$cmd.Source\r\n" +
-                    "}\r\n" +
-                    "\$JarFile = Join-Path \$ScriptDir \"voirilean.jar\"\r\n" +
-                    "\$NewJarFile = Join-Path \$ScriptDir \"${WorkerSelfUpdate.STAGED_JAR_NAME}\"\r\n" +
-                    "\$BakJarFile = Join-Path \$ScriptDir \"${WorkerSelfUpdate.BACKUP_JAR_NAME}\"\r\n" +
-                    "\$env:${WorkerSelfUpdate.WORKER_LAUNCHER_ENV} = \"1\"\r\n" +
-                    "\$env:${WorkerSelfUpdate.WORKER_JAR_ENV} = \$JarFile\r\n" +
-                    "\r\n" +
-                    "function Apply-StagedJar {\r\n" +
-                    "    if (Test-Path \$JarFile) {\r\n" +
-                    "        Copy-Item -Path \$JarFile -Destination \$BakJarFile -Force -ErrorAction SilentlyContinue\r\n" +
-                    "    }\r\n" +
-                    "    for (\$i = 0; \$i -lt 20; \$i++) {\r\n" +
-                    "        try {\r\n" +
-                    "            Move-Item -Path \$NewJarFile -Destination \$JarFile -Force -ErrorAction Stop\r\n" +
-                    "            return\r\n" +
-                    "        } catch {\r\n" +
-                    "            if (\$i -eq 19) { throw }\r\n" +
-                    "            Start-Sleep -Milliseconds 300\r\n" +
-                    "        }\r\n" +
-                    "    }\r\n" +
-                    "}\r\n" +
-                    "\r\n" +
-                    "while (\$true) {\r\n" +
-                    "    if (Test-Path \$NewJarFile) {\r\n" +
-                    "        Write-Host \"[Voirilean] Applying staged worker update (${WorkerSelfUpdate.STAGED_JAR_NAME} -> voirilean.jar)...\"\r\n" +
-                    "        Apply-StagedJar\r\n" +
-                    "    }\r\n" +
-                    "\r\n" +
-                    "    \$prevNativePref = \$PSNativeCommandUseErrorActionPreference\r\n" +
-                    "    \$PSNativeCommandUseErrorActionPreference = \$false\r\n" +
-                    "    try {\r\n" +
-                    "        & \$JavaBin -jar \$JarFile worker -config (Join-Path \$ScriptDir \"worker.yaml\") -workDir (Join-Path \$ScriptDir \".\") @args\r\n" +
-                    "        \$ExitCode = \$LASTEXITCODE\r\n" +
-                    "    } finally {\r\n" +
-                    "        \$PSNativeCommandUseErrorActionPreference = \$prevNativePref\r\n" +
-                    "    }\r\n" +
-                    "\r\n" +
-                    "    if (\$ExitCode -eq ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}) {\r\n" +
-                    "        if (-not (Test-Path \$NewJarFile)) {\r\n" +
-                    "            Write-Error \"[Voirilean] 节点请求自动更新重启 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，但未找到 ${WorkerSelfUpdate.STAGED_JAR_NAME}，已停止。\"\r\n" +
-                    "            exit 1\r\n" +
-                    "        }\r\n" +
-                    "        Write-Host \"[Voirilean] 检测到节点自动更新 (exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE})，正在替换 voirilean.jar 并重启...\"\r\n" +
-                    "        Apply-StagedJar\r\n" +
-                    "        continue\r\n" +
-                    "    }\r\n" +
-                    "\r\n" +
-                    "    exit \$ExitCode\r\n" +
-                    "}\r\n"
-                )
-            // Prepend UTF-8 BOM so Windows PowerShell 5.1 renders Chinese output cleanly.
-            val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
-            return bom + content.toByteArray(Charsets.UTF_8)
+        private fun renderLauncherScript(
+            resourceName: String,
+            crlf: Boolean,
+            utf8Bom: Boolean = false,
+        ): ByteArray {
+            val template = WorkerBundleService::class.java
+                .getResourceAsStream("/worker-bundle/$resourceName")
+                ?.readBytes()
+                ?.toString(Charsets.UTF_8)
+                ?: error("Missing embedded worker-bundle resource: $resourceName")
+            val rendered = template
+                .replace("{{STAGED_JAR_NAME}}", WorkerSelfUpdate.STAGED_JAR_NAME)
+                .replace("{{BACKUP_JAR_NAME}}", WorkerSelfUpdate.BACKUP_JAR_NAME)
+                .replace("{{WORKER_LAUNCHER_ENV}}", WorkerSelfUpdate.WORKER_LAUNCHER_ENV)
+                .replace("{{WORKER_JAR_ENV}}", WorkerSelfUpdate.WORKER_JAR_ENV)
+                .replace("{{SELF_UPDATE_EXIT_CODE}}", WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE.toString())
+                .replace("\r\n", "\n")
+                .let { if (crlf) it.replace("\n", "\r\n") else it }
+            val bytes = rendered.toByteArray(Charsets.UTF_8)
+            return if (utf8Bom) byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + bytes else bytes
         }
 
-        private fun buildStartCmdBytes(): ByteArray = (
-            "@echo off\r\n" +
-                "setlocal\r\n" +
-                "chcp 65001 >nul\r\n" +
-                "set \"SCRIPT_DIR=%~dp0\"\r\n" +
-                "cd /d \"%SCRIPT_DIR%\"\r\n" +
-                "if exist \"%SCRIPT_DIR%jre\\bin\\java.exe\" (\r\n" +
-                "    set \"JAVA_BIN=%SCRIPT_DIR%jre\\bin\\java.exe\"\r\n" +
-                ") else if defined JAVA_HOME if exist \"%JAVA_HOME%\\bin\\java.exe\" (\r\n" +
-                "    set \"JAVA_BIN=%JAVA_HOME%\\bin\\java.exe\"\r\n" +
-                ") else (\r\n" +
-                "    where java >nul 2>&1\r\n" +
-                "    if errorlevel 1 (\r\n" +
-                "        echo [Voirilean] 未找到 Java 17 运行时。请使用内置 OpenJDK 17 JRE 的完整包，或安装 OpenJDK 17。\r\n" +
-                "        exit /b 1\r\n" +
-                "    )\r\n" +
-                "    set \"JAVA_BIN=java\"\r\n" +
-                ")\r\n" +
-                "set \"JAR_FILE=%SCRIPT_DIR%voirilean.jar\"\r\n" +
-                "set \"NEW_JAR_FILE=%SCRIPT_DIR%${WorkerSelfUpdate.STAGED_JAR_NAME}\"\r\n" +
-                "set \"BAK_JAR_FILE=%SCRIPT_DIR%${WorkerSelfUpdate.BACKUP_JAR_NAME}\"\r\n" +
-                "set \"${WorkerSelfUpdate.WORKER_LAUNCHER_ENV}=1\"\r\n" +
-                "set \"${WorkerSelfUpdate.WORKER_JAR_ENV}=%JAR_FILE%\"\r\n" +
-                "\r\n" +
-                ":run_loop\r\n" +
-                "if exist \"%NEW_JAR_FILE%\" (\r\n" +
-                "    echo [Voirilean] Applying staged worker update ^(${WorkerSelfUpdate.STAGED_JAR_NAME} -^> voirilean.jar^)...\r\n" +
-                "    call :apply_update\r\n" +
-                "    if errorlevel 1 exit /b 1\r\n" +
-                ")\r\n" +
-                "\r\n" +
-                "\"%JAVA_BIN%\" -jar \"%JAR_FILE%\" worker -config \"%SCRIPT_DIR%worker.yaml\" -workDir \"%SCRIPT_DIR%.\" %*\r\n" +
-                "set \"EXIT_CODE=%ERRORLEVEL%\"\r\n" +
-                "\r\n" +
-                "if \"%EXIT_CODE%\"==\"${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}\" (\r\n" +
-                "    if not exist \"%NEW_JAR_FILE%\" (\r\n" +
-                "        echo [Voirilean] 节点请求自动更新重启 ^(exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}^)，但未找到 ${WorkerSelfUpdate.STAGED_JAR_NAME}，已停止。\r\n" +
-                "        exit /b 1\r\n" +
-                "    )\r\n" +
-                "    echo [Voirilean] 检测到节点自动更新 ^(exit ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE}^)，正在替换 voirilean.jar 并重启...\r\n" +
-                "    call :apply_update\r\n" +
-                "    if errorlevel 1 exit /b 1\r\n" +
-                "    goto :run_loop\r\n" +
-                ")\r\n" +
-                "\r\n" +
-                "exit /b %EXIT_CODE%\r\n" +
-                "\r\n" +
-                ":apply_update\r\n" +
-                "if exist \"%JAR_FILE%\" copy /Y \"%JAR_FILE%\" \"%BAK_JAR_FILE%\" >nul 2>&1\r\n" +
-                "for /L %%I in (1,1,10) do (\r\n" +
-                "    move /Y \"%NEW_JAR_FILE%\" \"%JAR_FILE%\" >nul 2>&1\r\n" +
-                "    if not exist \"%NEW_JAR_FILE%\" exit /b 0\r\n" +
-                "    ping -n 2 127.0.0.1 >nul 2>&1\r\n" +
-                ")\r\n" +
-                "echo [Voirilean] 无法覆盖 voirilean.jar（文件可能仍被占用），自动更新失败。\r\n" +
-                "exit /b 1\r\n"
-            ).toByteArray(Charsets.UTF_8)
+        private fun buildStartShBytes(): ByteArray = renderLauncherScript("start.sh", crlf = false)
+
+        // Prepend UTF-8 BOM so Windows PowerShell 5.1 renders Chinese output cleanly.
+        private fun buildStartPs1Bytes(): ByteArray = renderLauncherScript("start.ps1", crlf = true, utf8Bom = true)
+
+        private fun buildStartCmdBytes(): ByteArray = renderLauncherScript("start.cmd", crlf = true)
 
         private fun buildReadmeText(platform: WorkerBundlePlatform, serverUrl: String, nodeName: String): String = buildString {
             appendLine("Voirilean 算力节点部署包 (${platform.label})")

@@ -9,14 +9,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
 data class SeedMetadata(
     val compatibilityKey: String,
     val inputs: Map<String, String>,
     val bytes: Long,
-    val savedAtOrder: Long,
+    val savedAtMs: Long,
 )
 
 data class SeedRestoreResult(
@@ -28,15 +27,6 @@ data class SeedRestoreResult(
 
 class BuildSeedCache(private val customCacheRoot: File? = null) {
     private val cacheRoot get() = customCacheRoot ?: File(dataDir, "cache")
-    private val orderCounter = AtomicLong(System.currentTimeMillis() * 1000L)
-
-    private fun nextOrder(): Long =
-        orderCounter.updateAndGet { prev -> maxOf(System.currentTimeMillis() * 1000L, prev + 1L) }
-
-    private data class CachedEntry(
-        val metaMtime: Long,
-        val meta: SeedMetadata,
-    )
 
     private data class AcquiredSeed(
         val pool: SeedPool,
@@ -46,7 +36,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         val score: Int,
         val seedModules: Int,
         val isVerified: Boolean,
-        val order: Long,
+        val savedAtMs: Long,
     ) : AutoCloseable {
         override fun close() = pool.release(seedName)
     }
@@ -60,37 +50,19 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             rootProvider = { File(cacheRoot, subDir) },
             orphanPrefixes = listOf(".staging-", ".evict-"),
         )
-        private val metaCache = hashMapOf<String, CachedEntry>()
 
         private fun rootDir(): File = dirSupport.ensureRootDir()
 
-        private fun loadEffectiveEntryLocked(dir: File): CachedEntry? {
+        private fun loadValidMeta(dir: File): SeedMetadata? {
             val metaFile = File(dir, "meta.json")
             val buildDir = File(dir, "build")
-            if (!metaFile.isFile || !buildDir.isDirectory) {
-                metaCache.remove(dir.name)
-                return null
-            }
-            val metaMtime = metaFile.lastModified()
-            val cached = metaCache[dir.name]
-            if (cached != null && cached.metaMtime == metaMtime) {
-                return cached
-            }
+            if (!metaFile.isFile || !buildDir.isDirectory) return null
             val raw = runCatching { dataJson.decodeFromString<SeedMetadata>(metaFile.readText()) }.getOrNull()
-                ?: run {
-                    metaCache.remove(dir.name)
-                    return null
-                }
-            if (raw.savedAtOrder <= 0L || raw.inputs.isEmpty() || !raw.inputs.keys.all { hasCompiledOlean(buildDir, it) }) {
-                metaCache.remove(dir.name)
+                ?: return null
+            if (raw.savedAtMs <= 0L || raw.inputs.isEmpty() || !raw.inputs.keys.all { hasCompiledOlean(buildDir, it) }) {
                 return null
             }
-            val entry = CachedEntry(
-                metaMtime = metaMtime,
-                meta = raw,
-            )
-            metaCache[dir.name] = entry
-            return entry
+            return raw
         }
 
         fun acquireBest(compatKey: String, inputs: Map<String, String>, isVerified: Boolean): AcquiredSeed? {
@@ -102,22 +74,22 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                     val buildDir: File,
                     val score: Int,
                     val seedModules: Int,
-                    val order: Long,
+                    val savedAtMs: Long,
                 )
                 val best = dirs.mapNotNull { dir ->
-                    val entry = loadEffectiveEntryLocked(dir) ?: return@mapNotNull null
-                    if (entry.meta.compatibilityKey != compatKey || entry.meta.inputs.isEmpty()) return@mapNotNull null
-                    val score = entry.meta.inputs.count { (k, v) -> inputs[k] == v }
+                    val meta = loadValidMeta(dir) ?: return@mapNotNull null
+                    if (meta.compatibilityKey != compatKey) return@mapNotNull null
+                    val score = meta.inputs.count { (k, v) -> inputs[k] == v }
                     Candidate(
                         seedName = dir.name,
                         buildDir = File(dir, "build"),
                         score = score,
-                        seedModules = entry.meta.inputs.size,
-                        order = entry.meta.savedAtOrder,
+                        seedModules = meta.inputs.size,
+                        savedAtMs = meta.savedAtMs,
                     )
                 }.sortedWith(
                     compareByDescending<Candidate> { it.score }
-                        .thenByDescending { it.order }
+                        .thenByDescending { it.savedAtMs }
                         .thenByDescending { it.seedModules }
                 ).firstOrNull() ?: return@synchronized null
 
@@ -130,7 +102,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                     score = best.score,
                     seedModules = best.seedModules,
                     isVerified = isVerified,
-                    order = best.order,
+                    savedAtMs = best.savedAtMs,
                 )
             }
         }
@@ -143,42 +115,6 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
             val root = rootDir()
             val maxB = maxBytes()
-
-            // Skip redundant disk copies if this pool already has a superset seed for the same compatibilityKey.
-            val coveredByExisting = synchronized(dirSupport.lock) {
-                val dirs = dirSupport.listActiveDirs(root)
-                val superset = dirs.mapNotNull { dir ->
-                    val entry = loadEffectiveEntryLocked(dir) ?: return@mapNotNull null
-                    if (entry.meta.compatibilityKey != compatKey) return@mapNotNull null
-                    if (builtInputs.size <= entry.meta.inputs.size &&
-                        builtInputs.all { (k, v) -> entry.meta.inputs[k] == v }
-                    ) {
-                        dir to entry
-                    } else {
-                        null
-                    }
-                }.maxWithOrNull(
-                    compareBy<Pair<File, CachedEntry>> { it.second.meta.inputs.size }
-                        .thenBy { it.second.meta.savedAtOrder }
-                )
-                if (superset != null) {
-                    val (dir, entry) = superset
-                    val bumpedOrder = nextOrder()
-                    val updatedMeta = entry.meta.copy(savedAtOrder = bumpedOrder)
-                    val metaFile = File(dir, "meta.json")
-                    FileUtils.atomicWriteText(metaFile, dataJson.encodeToString(updatedMeta))
-                    dir.setLastModified(System.currentTimeMillis())
-                    metaCache[dir.name] = CachedEntry(
-                        metaMtime = metaFile.lastModified(),
-                        meta = updatedMeta,
-                    )
-                    true
-                } else {
-                    false
-                }
-            }
-            if (coveredByExisting) return
-
             val size = FileUtils.treeBytes(built)
             if (size > maxB) return
 
@@ -186,17 +122,16 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             val target = File(root, UUID.randomUUID().toString())
             val toDelete = mutableListOf<File>()
             try {
-                val savedOrder = nextOrder()
-                val meta = SeedMetadata(compatKey, builtInputs, size, savedAtOrder = savedOrder)
+                val meta = SeedMetadata(
+                    compatibilityKey = compatKey,
+                    inputs = builtInputs,
+                    bytes = size,
+                    savedAtMs = System.currentTimeMillis(),
+                )
                 FileUtils.copyDirectory(built, File(staging, "build"))
                 FileUtils.atomicWriteText(File(staging, "meta.json"), dataJson.encodeToString(meta))
                 synchronized(dirSupport.lock) {
                     if (staging.renameTo(target)) {
-                        val metaMtime = File(target, "meta.json").lastModified()
-                        metaCache[target.name] = CachedEntry(
-                            metaMtime = metaMtime,
-                            meta = meta,
-                        )
                         toDelete.addAll(selectPruneCandidatesLocked(root, maxEntries(), maxB))
                     }
                 }
@@ -209,53 +144,23 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         private fun selectPruneCandidatesLocked(root: File, maxE: Int, maxB: Long): List<File> {
             val dirs = dirSupport.listActiveDirs(root)
             if (dirs.isEmpty()) return emptyList()
-            val presentNames = dirs.mapTo(hashSetOf()) { it.name }
-            metaCache.keys.retainAll(presentNames)
 
-            val valid = mutableListOf<Pair<File, CachedEntry>>()
+            val valid = mutableListOf<Pair<File, SeedMetadata>>()
             val invalid = mutableListOf<File>()
             for (dir in dirs) {
-                val entry = loadEffectiveEntryLocked(dir)
-                if (entry == null || entry.meta.inputs.isEmpty()) {
-                    invalid.add(dir)
-                } else {
-                    valid.add(dir to entry)
-                }
+                val meta = loadValidMeta(dir)
+                if (meta == null) invalid.add(dir) else valid.add(dir to meta)
             }
 
-            val newestDirName = valid.maxByOrNull { it.second.meta.savedAtOrder }?.first?.name
-            val richestPerCompat = valid
-                .groupBy { it.second.meta.compatibilityKey }
-                .values
-                .mapNotNull { group ->
-                    group.maxWithOrNull(
-                        compareBy<Pair<File, CachedEntry>> { it.second.meta.inputs.size }
-                            .thenBy { it.second.meta.savedAtOrder }
-                    )?.first?.name
-                }
-                .toSet()
-
-            val orderedValid = valid.sortedWith(
-                compareBy<Pair<File, CachedEntry>> { (dir, _) ->
-                    when {
-                        dir.name == newestDirName -> 0
-                        dir.name in richestPerCompat -> 1
-                        else -> 2
-                    }
-                }.thenByDescending { it.second.meta.savedAtOrder }
-            )
-
+            val orderedValid = valid.sortedByDescending { it.second.savedAtMs }
             var kept = 0
             var used = 0L
             val evicted = mutableListOf<File>()
             fun evictDir(dir: File) {
-                dirSupport.tombstoneLocked(root, dir)?.let { tomb ->
-                    metaCache.remove(dir.name)
-                    evicted.add(tomb)
-                }
+                dirSupport.tombstoneLocked(root, dir)?.let { evicted.add(it) }
             }
-            for ((dir, entry) in orderedValid) {
-                val size = entry.meta.bytes.coerceAtLeast(0L)
+            for ((dir, meta) in orderedValid) {
+                val size = meta.bytes.coerceAtLeast(0L)
                 if (!dirSupport.isInUseLocked(dir.name) && (kept >= maxE || used + size > maxB)) {
                     evictDir(dir)
                 } else {
@@ -284,7 +189,6 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
     )
 
     /** Computes build-seed compatibility key directly from manifest blob hashes (no redundant disk hashing). */
-    @JvmOverloads
     fun compatibilityKey(
         manifest: Map<String, FileEntry>,
         runtimeEnvHash: String?,
@@ -330,11 +234,9 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
     }
 
     companion object {
-        @JvmStatic
         fun hasCompiledOlean(buildDir: File, srcPath: String): Boolean =
             BuildArtifactLayout.hasCompiledOlean(buildDir, srcPath, requireTrace = false)
 
-        @JvmStatic
         fun filterBuiltInputs(buildDir: File, inputs: Map<String, String>): Map<String, String> =
             inputs.filter { (path, _) -> hasCompiledOlean(buildDir, path) }
     }
@@ -360,7 +262,6 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         }
     }
 
-    @JvmOverloads
     fun restoreSeed(
         workDir: File,
         verifiedOnly: Boolean,
@@ -380,7 +281,8 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             ).sortedWith(
                 compareByDescending<AcquiredSeed> { it.score }
                     .thenByDescending { it.isVerified }
-                    .thenByDescending { it.order }
+                    .thenByDescending { it.savedAtMs }
+                    .thenByDescending { it.seedModules }
             )
         }
         if (candidates.isEmpty()) return SeedRestoreResult(false)
