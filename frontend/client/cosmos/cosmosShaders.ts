@@ -1,6 +1,6 @@
 // Native WebGL2 (#version 300 es) Procedural Shaders for the Voirilean 3D Cosmos Engine
 // 5 Shader Pipelines: Pure Obsidian Skybox (zero fake background stars), Far LOD Real-Card Point Sprites,
-// 84-Step Schwarzschild Geodesic Black Hole, Dual-Quality Planets/Stars/White Hole/3D SDF Crystals, Hairline Orbits.
+// 84-Step Schwarzschild Geodesic Black Hole, Dual-Quality Planets/Stars/White Hole/Gilded Astrolabe SPEC Planets, Hairline Orbits.
 
 export const GLSL_NOISE = `
 float hash31(vec3 p) {
@@ -319,19 +319,12 @@ vec3 rotX(vec3 v, float a) {
   float c = cos(a), s = sin(a);
   return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z);
 }
-float sdOctahedron(vec3 p, float s) {
-  p = abs(p);
-  return (p.x + p.y + p.z - s) * 0.57735027;
-}
-vec3 calcOctNormal(vec3 p, float s) {
-  const float e = 0.002;
-  vec2 h = vec2(1.0, -1.0);
-  return normalize(
-    h.xyy * sdOctahedron(p + h.xyy * e, s) +
-    h.yyx * sdOctahedron(p + h.yyx * e, s) +
-    h.yxy * sdOctahedron(p + h.yxy * e, s) +
-    h.xxx * sdOctahedron(p + h.xxx * e, s)
-  );
+float planetRingShadow(vec3 pr, vec3 lDir, float R) {
+  float sb = dot(pr, lDir);
+  if (sb >= 0.0) return 1.0;
+  float perp2 = max(0.0, dot(pr, pr) - sb * sb);
+  float perp = sqrt(perp2);
+  return mix(0.07, 1.0, smoothstep(R * 0.94, R * 1.06, perp));
 }
 
 void main() {
@@ -360,13 +353,58 @@ void main() {
     vec3 clQ = ro + rd * max(0.0, -bQ);
     float dR = length(clQ) / R;
     if (uKind == 3) {
-      float diam = abs(vQuad.x) + abs(vQuad.y);
-      float mask = smoothstep(0.62, 0.50, diam);
-      float rim = exp(-max(0.0, diam - 0.52) * 8.0) * 0.30;
-      vec3 c = acesMap(vec3(0.95, 0.82, 0.52) * (0.65 + 0.35 * (1.0 - vQuad.x)) * mask + vec3(1.0, 0.88, 0.62) * rim);
-      float a = clamp(mask, 0.0, 1.0) * uAlpha;
-      if (max(max(c.r, c.g), max(c.b, a)) < 0.004) discard;
-      fragColor = vec4(c * uAlpha, a);
+      float cQ3 = dot(ro, ro) - R * R;
+      float discQ3 = bQ * bQ - cQ3;
+      vec3 baseSpec = (uStatus == 4) ? vec3(0.46, 0.16, 0.14)
+        : (uStatus == 3 || uStatus == 5) ? vec3(0.30, 0.32, 0.36)
+        : (uStatus == 1) ? vec3(0.50, 0.64, 0.78)
+        : (uStatus == 2) ? vec3(0.76, 0.78, 0.82)
+        : vec3(0.84, 0.79, 0.68);
+      vec3 goldSpec = (uStatus == 4) ? vec3(1.0, 0.34, 0.16)
+        : (uStatus == 3 || uStatus == 5) ? vec3(0.50, 0.46, 0.40)
+        : (uStatus == 1) ? vec3(0.56, 0.88, 1.0)
+        : (uStatus == 2) ? vec3(0.95, 0.88, 0.68)
+        : vec3(1.0, 0.86, 0.52);
+      vec3 outC3 = vec3(0.0);
+      float outA3 = 0.0;
+      if (discQ3 > 0.0) {
+        float tS3 = -bQ - sqrt(discQ3);
+        vec3 N3 = normalize(ro + rd * tS3);
+        vec3 V3 = -rd;
+        float ndv3 = max(dot(N3, V3), 0.0);
+        vec3 sideAxis3 = normalize(cross(V3, vec3(0.18, 0.96, 0.21)) + vec3(1e-4));
+        float camAlign3 = dot(uLightDir, V3);
+        vec3 effL3 = (camAlign3 > 0.76)
+          ? normalize(mix(uLightDir, normalize(V3 * 0.58 + sideAxis3 * 0.81), smoothstep(0.76, 0.99, camAlign3)))
+          : uLightDir;
+        float ndl3 = dot(N3, effL3);
+        float day3 = smoothstep(-0.14, 0.42, ndl3);
+        float night3 = smoothstep(0.08, -0.24, ndl3);
+        float limb3 = pow(ndv3, 0.52);
+        float fres3 = pow(1.0 - ndv3, 3.0) * smoothstep(-0.20, 0.45, ndl3);
+        float eqBand3 = exp(-abs(N3.y) * 14.0);
+        float activeGlow = (uStatus == 3 || uStatus == 5) ? 0.14 : 1.0;
+        outC3 = acesMap(
+          baseSpec * (0.04 + 1.06 * day3 * (0.50 + 0.50 * limb3)) +
+          goldSpec * (fres3 * 0.52 + eqBand3 * (0.16 * day3 + 0.34 * night3) * activeGlow)
+        );
+        outA3 = (uStatus == 5) ? 0.36 : 1.0;
+      } else if (uStatus != 5) {
+        float atmo3 = exp(-max(0.0, dR - 0.98) * 12.0) * (uStatus == 3 ? 0.18 : 0.38);
+        outC3 = goldSpec * atmo3;
+        outA3 = atmo3 * 0.45;
+        if (dR > 1.32 && dR < 2.35) {
+          float tiltN1 = abs(vQuad.y * 1.95 + vQuad.x * 0.48);
+          float tiltN2 = abs(vQuad.y * 0.65 - vQuad.x * 1.75);
+          float r1 = smoothstep(0.58, 0.24, tiltN1) * smoothstep(2.35, 1.88, dR) * smoothstep(1.32, 1.46, dR) * (uStatus == 3 ? 0.22 : 0.48);
+          float r2 = smoothstep(0.24, 0.08, tiltN2) * exp(-pow((dR - 1.80) / 0.14, 2.0)) * (uStatus == 3 ? 0.12 : 0.34);
+          float rSum = clamp(r1 + r2, 0.0, 0.72);
+          outC3 += goldSpec * rSum;
+          outA3 = max(outA3, rSum);
+        }
+      }
+      if (max(max(outC3.r, outC3.g), max(outC3.b, outA3)) < 0.004) discard;
+      fragColor = vec4(outC3 * uAlpha, clamp(outA3, 0.0, 1.0) * uAlpha);
       return;
     }
     float cQ = dot(ro, ro) - R * R;
@@ -424,42 +462,293 @@ void main() {
   }
 
   if (uKind == 3) {
-    float rotA = uTime * 0.16 + uSeed * 6.28;
-    float tiltX = 0.35 + fract(uSeed * 0.31) * 0.3;
-    float b = dot(ro, rd);
-    float c = dot(ro, ro) - (R * 1.65) * (R * 1.65);
-    float disc = b * b - c;
-    if (disc < 0.0) discard;
-    float t = max(0.0, -b - sqrt(disc));
-    float tMax = -b + sqrt(disc);
-    float octS = R * 1.18;
-    bool hit = false;
-    vec3 pHit = vec3(0.0);
-    for (int i = 0; i < 28; i++) {
-      vec3 p = ro + rd * t;
-      vec3 pl = rotY(rotX(p, tiltX), rotA);
-      float d = sdOctahedron(pl, octS);
-      if (d < 0.004 * R) { hit = true; pHit = pl; break; }
-      t += d;
-      if (t > tMax) break;
+    float b3 = dot(ro, rd);
+    float c3 = dot(ro, ro) - R * R;
+    float disc3 = b3 * b3 - c3;
+    bool hitSp3 = disc3 > 0.0;
+    float tSp3 = hitSp3 ? (-b3 - sqrt(max(0.0, disc3))) : 1e9;
+    if (tSp3 < 0.0) { hitSp3 = false; tSp3 = 1e9; }
+
+    float tiltA3 = 0.32 + fract(uSeed * 0.23) * 0.30;
+    float az3 = uSeed * 6.283185;
+    vec3 pUp = normalize(vec3(sin(az3) * sin(tiltA3), cos(tiltA3), cos(az3) * sin(tiltA3)));
+    vec3 pRef = abs(pUp.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 pEast = normalize(cross(pRef, pUp));
+    vec3 pNorth = cross(pUp, pEast);
+
+    vec3 goldAccent = (uStatus == 4) ? vec3(1.0, 0.32, 0.14)
+      : (uStatus == 3 || uStatus == 5) ? vec3(0.56, 0.52, 0.44)
+      : (uStatus == 1) ? vec3(0.48, 0.84, 1.0)
+      : (uStatus == 2) ? vec3(0.94, 0.88, 0.70)
+      : vec3(1.0, 0.84, 0.46);
+    vec3 atmoTint = (uStatus == 4) ? vec3(0.96, 0.30, 0.14)
+      : (uStatus == 3 || uStatus == 5) ? vec3(0.46, 0.48, 0.54)
+      : (uStatus == 1) ? vec3(0.36, 0.76, 1.0)
+      : (uStatus == 2) ? vec3(0.76, 0.84, 0.96)
+      : vec3(0.96, 0.82, 0.54);
+
+    // Ring A: Primary equatorial gilded dust & graduated astrolabe ring
+    vec3 r1Col = vec3(0.0);
+    float r1Alpha = 0.0;
+    float tR1 = 1e9;
+    {
+      float den1 = dot(rd, pUp);
+      if (abs(den1) > 0.001) {
+        float tr = -dot(ro, pUp) / den1;
+        if (tr > 0.0) {
+          vec3 pr = ro + rd * tr;
+          float rr = length(pr) / R;
+          if (rr > 1.38 && rr < 2.28) {
+            float theta = atan(dot(pr, pNorth), dot(pr, pEast));
+            float sh = planetRingShadow(pr, uLightDir, R);
+            float ringlets = 0.55 + 0.45 * sin(rr * 58.0 + uSeed * 7.0) * cos(rr * 23.0);
+            float gap1 = smoothstep(0.025, 0.055, abs(rr - 1.68));
+            float gap2 = smoothstep(0.020, 0.048, abs(rr - 2.02));
+            float edge = smoothstep(1.38, 1.47, rr) * smoothstep(2.28, 2.16, rr);
+            float trackIn = exp(-pow((rr - 1.54) / 0.018, 2.0));
+            float trackOut = exp(-pow((rr - 2.12) / 0.016, 2.0));
+            float spinAng = theta - uTime * (uStatus == 1 ? 0.14 : 0.055);
+            float ticks = 0.65 + 0.35 * smoothstep(0.2, 0.92, cos(spinAng * 24.0));
+            float nodes = pow(max(0.0, cos(spinAng * 2.0)), 36.0) * trackOut;
+            float dustDens = edge * gap1 * gap2 * (0.26 + 0.32 * ringlets);
+            float trackDens = (trackIn * 0.72 + trackOut * 0.88) * ticks;
+
+            if (uStatus == 4) {
+              float broken = step(0.14, sin(theta * 3.0 + uSeed * 5.0));
+              r1Col = acesMap(vec3(0.95, 0.28, 0.16) * (0.55 + 0.55 * ringlets + trackDens * 0.8) * (0.30 + 0.70 * sh));
+              r1Alpha = clamp(dustDens + trackDens * 0.65, 0.0, 0.82) * broken;
+            } else if (uStatus == 5) {
+              r1Col = vec3(0.50, 0.52, 0.56) * (0.45 + 0.35 * ringlets) * sh;
+              r1Alpha = clamp(dustDens + trackDens * 0.35, 0.0, 0.6) * 0.24;
+            } else {
+              float dimF = (uStatus == 3) ? 0.42 : 1.0;
+              float selfGlow = (uStatus == 3) ? 0.06 : (uStatus == 1 ? 0.42 : 0.26);
+              vec3 dustTone = mix(vec3(0.70, 0.66, 0.58), vec3(0.92, 0.88, 0.80), smoothstep(1.42, 2.18, rr));
+              if (uStatus == 1) dustTone = mix(dustTone, vec3(0.58, 0.82, 0.98), 0.42);
+              if (uStatus == 3) dustTone = vec3(0.44, 0.43, 0.42);
+              vec3 cDust = dustTone * (0.48 + 0.52 * ringlets) * sh;
+              vec3 cTrack = goldAccent * (0.85 * sh + selfGlow) + vec3(1.0, 0.96, 0.88) * nodes * (uStatus == 3 ? 0.0 : 1.15);
+              float tWeight = clamp(trackDens / max(0.001, dustDens + trackDens), 0.0, 1.0);
+              r1Col = acesMap(mix(cDust, cTrack, tWeight));
+              r1Alpha = clamp(dustDens * 0.72 + trackDens * 0.82 + nodes * 0.35, 0.0, 0.88) * dimF;
+            }
+            tR1 = tr;
+          }
+        }
+      }
     }
-    if (!hit) {
-      float distToRay = length(ro - rd * max(0.0, -b)) / R;
-      float g = exp(-max(0.0, distToRay - 0.85) * 4.2) * 0.24;
-      if (g < 0.004) discard;
-      fragColor = vec4(vec3(0.98, 0.86, 0.60) * g * uAlpha, 0.0);
-      return;
+
+    // Ring B: Secondary inclined armillary meridian ring (slowly precessing)
+    vec3 r2Col = vec3(0.0);
+    float r2Alpha = 0.0;
+    float tR2 = 1e9;
+    if (uStatus != 5) {
+      float precAng = uSeed * 4.1 + uTime * (uStatus == 1 ? 0.09 : 0.032);
+      float inc2 = 0.92;
+      vec3 ringN2 = normalize(
+        pUp * cos(inc2) + (pEast * cos(precAng) + pNorth * sin(precAng)) * sin(inc2)
+      );
+      float den2 = dot(rd, ringN2);
+      if (abs(den2) > 0.001) {
+        float tr2 = -dot(ro, ringN2) / den2;
+        if (tr2 > 0.0) {
+          vec3 pr2 = ro + rd * tr2;
+          float rr2 = length(pr2) / R;
+          if (rr2 > 1.70 && rr2 < 1.90) {
+            float band2 = exp(-pow((rr2 - 1.80) / 0.022, 2.0));
+            vec3 r2Ref = abs(ringN2.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            vec3 r2U = normalize(cross(r2Ref, ringN2));
+            vec3 r2V = cross(ringN2, r2U);
+            float th2 = atan(dot(pr2, r2V), dot(pr2, r2U));
+            float sh2 = planetRingShadow(pr2, uLightDir, R);
+            float degTicks = 0.72 + 0.28 * smoothstep(0.1, 0.9, cos((th2 + uTime * 0.05) * 32.0));
+            float bead2 = pow(max(0.0, cos((th2 + uTime * 0.05) * 2.0)), 48.0);
+            float broken2 = (uStatus == 4) ? step(0.18, sin(th2 * 3.0 + uSeed * 2.0)) : 1.0;
+            float dim2 = (uStatus == 3) ? 0.32 : 0.78;
+            float glow2 = (uStatus == 3) ? 0.08 : (uStatus == 1 ? 0.45 : 0.28);
+            r2Col = acesMap(goldAccent * (0.90 * sh2 + glow2) + vec3(1.0, 0.97, 0.90) * bead2 * (uStatus == 3 ? 0.0 : 0.95));
+            r2Alpha = clamp(band2 * degTicks * dim2 + bead2 * band2 * 0.30, 0.0, 0.85) * broken2;
+            tR2 = tr2;
+          }
+        }
+      }
     }
-    vec3 N_loc = calcOctNormal(pHit, octS);
-    vec3 L_loc = rotY(rotX(uLightDir, tiltX), rotA);
-    vec3 V_loc = rotY(rotX(-rd, tiltX), rotA);
-    float ndl = max(dot(N_loc, L_loc), 0.0);
-    vec3 H = normalize(L_loc + V_loc);
-    float spec = pow(max(dot(N_loc, H), 0.0), 48.0);
-    float fres = pow(1.0 - max(dot(N_loc, V_loc), 0.0), 3.0);
-    vec3 base = mix(vec3(0.14, 0.12, 0.10), vec3(0.92, 0.80, 0.54), 0.15 + 0.85 * ndl);
-    vec3 lit = acesMap(base + vec3(1.0, 0.97, 0.90) * spec * 1.4 + vec3(1.0, 0.86, 0.56) * fres * 0.55);
-    fragColor = vec4(lit * uAlpha, uAlpha);
+
+    vec3 closestPt3 = ro + rd * max(0.0, -b3);
+    float distToRay3 = length(closestPt3) / R;
+    float camD3 = max(0.001, length(ro));
+    float angR3 = R / camD3;
+    float pxAng3 = length(closestPt3) / camD3;
+    float farGlint3 = exp(-pow(pxAng3 / 0.0022, 2.0)) * smoothstep(0.014, 0.003, angR3) * (uStatus == 3 || uStatus == 5 ? 0.36 : 0.95);
+    vec3 outCol3 = mix(goldAccent, vec3(1.0, 0.96, 0.88), 0.35) * farGlint3;
+    float outAlp3 = 0.0;
+    if (uStatus != 3 && uStatus != 5) {
+      float sunLimb3 = smoothstep(-0.18, 0.42, dot(normalize(closestPt3 + 1e-5), uLightDir));
+      float thinHalo3 = exp(-max(0.0, distToRay3 - 0.98) * 13.5) * 0.52 * sunLimb3;
+      outCol3 += atmoTint * thinHalo3;
+    }
+
+    // Back rings (behind planet sphere, depth-sorted farther-first)
+    bool r1Back = r1Alpha > 0.008 && tR1 > tSp3;
+    bool r2Back = r2Alpha > 0.008 && tR2 > tSp3;
+    if (r1Back && r2Back) {
+      if (tR1 > tR2) {
+        outCol3 = r1Col * r1Alpha + outCol3 * (1.0 - r1Alpha);
+        outAlp3 = r1Alpha + outAlp3 * (1.0 - r1Alpha);
+        outCol3 = r2Col * r2Alpha + outCol3 * (1.0 - r2Alpha);
+        outAlp3 = r2Alpha + outAlp3 * (1.0 - r2Alpha);
+      } else {
+        outCol3 = r2Col * r2Alpha + outCol3 * (1.0 - r2Alpha);
+        outAlp3 = r2Alpha + outAlp3 * (1.0 - r2Alpha);
+        outCol3 = r1Col * r1Alpha + outCol3 * (1.0 - r1Alpha);
+        outAlp3 = r1Alpha + outAlp3 * (1.0 - r1Alpha);
+      }
+    } else if (r1Back) {
+      outCol3 = r1Col * r1Alpha + outCol3 * (1.0 - r1Alpha);
+      outAlp3 = r1Alpha + outAlp3 * (1.0 - r1Alpha);
+    } else if (r2Back) {
+      outCol3 = r2Col * r2Alpha + outCol3 * (1.0 - r2Alpha);
+      outAlp3 = r2Alpha + outAlp3 * (1.0 - r2Alpha);
+    }
+
+    // Planet sphere: Gilded Obsidian & Alabaster Marble Sanctum World
+    if (hitSp3) {
+      vec3 hitP = ro + rd * tSp3;
+      vec3 N = normalize(hitP);
+      vec3 V = -rd;
+      float rotAng = uTime * 0.032 + uSeed * 6.283185;
+      vec3 nTilted = vec3(dot(N, pEast), dot(N, pUp), dot(N, pNorth));
+      vec3 lTilted = vec3(dot(uLightDir, pEast), dot(uLightDir, pUp), dot(uLightDir, pNorth));
+      vec3 vTilted = vec3(dot(V, pEast), dot(V, pUp), dot(V, pNorth));
+      vec3 pLocal = rotY(nTilted, rotAng);
+      vec3 L_loc = rotY(lTilted, rotAng);
+      vec3 V_loc = rotY(vTilted, rotAng);
+
+      float eps3 = 0.028;
+      float h0 = fbm(pLocal * 4.4 + uSeed * 3.7);
+      float hx = fbm((pLocal + vec3(eps3, 0.0, 0.0)) * 4.4 + uSeed * 3.7);
+      float hy = fbm((pLocal + vec3(0.0, eps3, 0.0)) * 4.4 + uSeed * 3.7);
+      float hz = fbm((pLocal + vec3(0.0, 0.0, eps3)) * 4.4 + uSeed * 3.7);
+      vec3 bumpN = normalize(pLocal - vec3(hx - h0, hy - h0, hz - h0) * 1.55);
+
+      // Primary ring cast shadow onto planet surface
+      float ringSurfShadow = 1.0;
+      float lDotUp = dot(uLightDir, pUp);
+      if (abs(lDotUp) > 0.002) {
+        float tSh = -dot(hitP, pUp) / lDotUp;
+        if (tSh > 0.0) {
+          float rrSh = length(hitP + uLightDir * tSh) / R;
+          if (rrSh > 1.38 && rrSh < 2.28) {
+            float g1 = smoothstep(0.025, 0.055, abs(rrSh - 1.68));
+            float g2 = smoothstep(0.020, 0.048, abs(rrSh - 2.02));
+            float eSh = smoothstep(1.38, 1.47, rrSh) * smoothstep(2.28, 2.16, rrSh);
+            ringSurfShadow = 1.0 - eSh * g1 * g2 * (uStatus == 3 || uStatus == 5 ? 0.25 : 0.52);
+          }
+        }
+      }
+
+      float ndlRaw = dot(pLocal, L_loc);
+      float ndl = dot(bumpN, L_loc);
+      float day = smoothstep(-0.08, 0.30, ndl) * ringSurfShadow;
+      float night = smoothstep(0.06, -0.22, ndlRaw);
+      float twilight = exp(-pow((ndlRaw - 0.02) / 0.14, 2.0));
+      float sunMask = smoothstep(-0.22, 0.35, ndlRaw);
+      float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
+
+      float strata = fbm(pLocal * 7.2 + vec3(h0 * 2.2) + uSeed * 5.3);
+      float plateau = smoothstep(0.45, 0.51, h0);
+      float polarCap = smoothstep(0.75 - 0.10 * h0, 0.86 - 0.08 * h0, abs(pLocal.y));
+
+      // Ultra-fine astrolabe meridian filigree & kintsugi mineral veins
+      float cosLat = sqrt(max(0.02, 1.0 - pLocal.y * pLocal.y));
+      float lon = atan(pLocal.z, pLocal.x);
+      float eqLine = exp(-abs(pLocal.y) * 95.0);
+      float crownLine = exp(-abs(abs(pLocal.y) - 0.78) * 85.0);
+      float merDist = abs(sin(lon * 3.0)) * cosLat;
+      float merLine = exp(-merDist * 75.0) * smoothstep(0.84, 0.74, abs(pLocal.y));
+      float coastVein = smoothstep(0.43, 0.48, h0) * smoothstep(0.53, 0.48, h0) * 0.75;
+      float filigree = clamp(max(max(eqLine, crownLine * 0.85), max(merLine * 0.75, coastVein)), 0.0, 1.0);
+
+      vec3 surfCol = vec3(0.0);
+      vec3 emitCol = vec3(0.0);
+      float specAmt = 0.22;
+      float amb = 0.022;
+
+      if (uStatus == 4) {
+        float rift = 1.0 - abs(fbm(pLocal * 6.8 + uSeed) * 2.0 - 1.0);
+        float lava = smoothstep(0.75, 0.94, rift);
+        surfCol = mix(vec3(0.11, 0.10, 0.11), vec3(0.24, 0.18, 0.17), plateau) * (amb + 0.98 * day);
+        emitCol = vec3(1.0, 0.26, 0.08) * max(lava * 1.45, filigree * 0.65);
+        specAmt = 0.16;
+      } else if (uStatus == 3 || uStatus == 5) {
+        vec3 darkRock = mix(vec3(0.14, 0.15, 0.18), vec3(0.32, 0.33, 0.36), plateau * (0.55 + 0.45 * strata));
+        darkRock = mix(darkRock, vec3(0.46, 0.48, 0.52), polarCap * 0.55);
+        darkRock = mix(darkRock, goldAccent * 0.65, filigree * 0.35);
+        surfCol = darkRock * (amb + 0.96 * day);
+        emitCol = goldAccent * filigree * night * 0.08;
+        specAmt = mix(0.18, 0.08, plateau);
+      } else {
+        vec3 basinCol = (uStatus == 1) ? vec3(0.04, 0.11, 0.22)
+          : (uStatus == 2) ? vec3(0.09, 0.12, 0.18)
+          : vec3(0.08, 0.09, 0.14);
+        vec3 landLo = (uStatus == 1) ? vec3(0.24, 0.36, 0.50)
+          : (uStatus == 2) ? vec3(0.56, 0.58, 0.62)
+          : vec3(0.58, 0.53, 0.46);
+        vec3 landHi = (uStatus == 1) ? vec3(0.76, 0.86, 0.96)
+          : (uStatus == 2) ? vec3(0.88, 0.89, 0.92)
+          : vec3(0.93, 0.89, 0.80);
+        vec3 landCol = mix(landLo, landHi, smoothstep(0.35, 0.78, strata));
+        vec3 baseMat = mix(basinCol, landCol, plateau);
+        baseMat = mix(baseMat, vec3(0.95, 0.95, 0.97), polarCap * 0.78);
+        baseMat = mix(baseMat, mix(goldAccent, vec3(1.0, 0.95, 0.82), 0.35), filigree * 0.68);
+
+        vec3 cloudP = rotY(pLocal, uTime * 0.011);
+        float clouds = smoothstep(0.58, 0.82, fbm(cloudP * 5.2 + 9.1 + uSeed));
+        float cloudSh = smoothstep(0.58, 0.82, fbm((cloudP + L_loc * 0.024) * 5.2 + 9.1 + uSeed));
+        baseMat *= (1.0 - cloudSh * 0.22);
+        baseMat = mix(baseMat, vec3(0.96, 0.96, 0.98), clouds * 0.38);
+
+        surfCol = baseMat * (amb + 1.10 * day) + vec3(0.52, 0.30, 0.14) * twilight * 0.16;
+        float glowStrength = (uStatus == 1) ? 0.95 : (uStatus == 2 ? 0.45 : 0.78);
+        emitCol = goldAccent * filigree * (0.06 + night * glowStrength);
+        specAmt = mix(mix(0.58, 0.14, plateau), 0.88, filigree) * (1.0 - clouds * 0.65);
+      }
+
+      vec3 H = normalize(L_loc + V_loc);
+      float spec = pow(max(dot(bumpN, H), 0.0), 42.0) * specAmt * day;
+      vec3 atmoScatter = atmoTint * fresnel * sunMask * 0.90;
+      vec3 lit3 = acesMap(surfCol + vec3(1.0, 0.96, 0.88) * spec + atmoScatter + emitCol);
+      float spAlpha3 = (uStatus == 5) ? 0.34 : 1.0;
+
+      outCol3 = lit3 * spAlpha3 + outCol3 * (1.0 - spAlpha3);
+      outAlp3 = spAlpha3 + outAlp3 * (1.0 - spAlpha3);
+    }
+
+    // Front rings (in front of planet sphere, depth-sorted farther-first)
+    bool r1Front = r1Alpha > 0.008 && tR1 < tSp3;
+    bool r2Front = r2Alpha > 0.008 && tR2 < tSp3;
+    if (r1Front && r2Front) {
+      if (tR1 > tR2) {
+        outCol3 = r1Col * r1Alpha + outCol3 * (1.0 - r1Alpha);
+        outAlp3 = r1Alpha + outAlp3 * (1.0 - r1Alpha);
+        outCol3 = r2Col * r2Alpha + outCol3 * (1.0 - r2Alpha);
+        outAlp3 = r2Alpha + outAlp3 * (1.0 - r2Alpha);
+      } else {
+        outCol3 = r2Col * r2Alpha + outCol3 * (1.0 - r2Alpha);
+        outAlp3 = r2Alpha + outAlp3 * (1.0 - r2Alpha);
+        outCol3 = r1Col * r1Alpha + outCol3 * (1.0 - r1Alpha);
+        outAlp3 = r1Alpha + outAlp3 * (1.0 - r1Alpha);
+      }
+    } else if (r1Front) {
+      outCol3 = r1Col * r1Alpha + outCol3 * (1.0 - r1Alpha);
+      outAlp3 = r1Alpha + outAlp3 * (1.0 - r1Alpha);
+    } else if (r2Front) {
+      outCol3 = r2Col * r2Alpha + outCol3 * (1.0 - r2Alpha);
+      outAlp3 = r2Alpha + outAlp3 * (1.0 - r2Alpha);
+    }
+
+    if (max(max(outCol3.r, outCol3.g), max(outCol3.b, outAlp3)) < 0.004) discard;
+    fragColor = vec4(outCol3 * uAlpha, clamp(outAlp3, 0.0, 1.0) * uAlpha);
     return;
   }
 

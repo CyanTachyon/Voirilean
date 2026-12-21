@@ -484,7 +484,11 @@ export function CosmosCanvas({
               ? kids.length > 0
                 ? Math.max(82, maxKidR * 2.35)
                 : Math.max(54, body.baseR * 17)
-              : body.tier === 2
+              : body.visualKind === "crystal"
+                ? kids.length > 0
+                  ? Math.max(body.baseR * 15, maxKidR * 2.4)
+                  : Math.max(body.baseR * 9.2, 0.45)
+                : body.tier === 2
                 ? kids.length > 0
                   ? Math.max(body.baseR * 18, maxKidR * 2.4)
                   : Math.max(body.baseR * 11.5, 0.45)
@@ -1103,7 +1107,7 @@ export function CosmosCanvas({
               ptSz = -(24.0 + 16.0 * farGlowT);
             } else if (b.visualKind === "crystal") {
               rgb = statusPointRgb(b.node?.status || "blocked", b.archetype, b.visualKind, b.seed);
-              ptSz = 5.2 + 2.6 * farGlowT;
+              ptSz = 5.6 + 2.8 * farGlowT;
             } else {
               rgb = statusPointRgb(b.node?.status || "blocked", b.archetype, b.visualKind, b.seed);
               if (b.tier === 1 && b.isSupergiant) {
@@ -1298,7 +1302,7 @@ export function CosmosCanvas({
               : uKind === 1
                 ? body.baseR * 3.0
                 : uKind === 3
-                  ? body.baseR * 2.1
+                  ? body.baseR * 2.95
                   : body.hasRing
                     ? body.baseR * 2.85
                     : body.baseR * 1.45;

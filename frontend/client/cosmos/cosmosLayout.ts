@@ -94,7 +94,16 @@ export function statusPointRgb(
   visualKind: BodyVisualKind,
   seed = 0.5,
 ): Vec3 {
-  if (visualKind === "crystal") return [0.98, 0.86, 0.58];
+  if (visualKind === "crystal") {
+    if (status === "error") return [1.0, 0.42, 0.26];
+    if (status === "canceled") return [0.50, 0.52, 0.58];
+    if (status === "blocked") return [0.68, 0.66, 0.62];
+    if (status === "active" || status === "pending_approval" || status === "needs_human_review") {
+      return [0.66, 0.88, 1.0];
+    }
+    if (status === "ready") return [0.94, 0.92, 0.82];
+    return [1.0, 0.88, 0.58];
+  }
   if (status === "error") return [1.0, 0.42, 0.26];
   if (status === "canceled") return [0.50, 0.52, 0.58];
   if (status === "blocked") return [0.62, 0.68, 0.78];
@@ -652,7 +661,7 @@ export function buildGalaxyBodies(
     if (orbitR > maxStarOrbitR) maxStarOrbitR = orbitR;
     const isSupergiant = !s.isCrystal && supergiantSet.has(s.node.id);
     const baseR = s.isCrystal
-      ? 0.42 + (h % 9) * 0.015
+      ? 0.78 + (h % 9) * 0.04
       : isSupergiant
         ? 5.4 + Math.min(2.2, Math.log10(Math.max(10, s.subtreeSize)) * 0.9)
         : s.hop <= 2 || s.subtreeSize >= 18
@@ -665,7 +674,7 @@ export function buildGalaxyBodies(
       title: s.node.title,
       visualKind: s.isCrystal ? "crystal" : "star",
       parentId: centerId,
-      starId: s.node.id,
+      starId: s.isCrystal ? centerId : s.node.id,
       tier: 1,
       orbitR,
       orbitY: p.y,
@@ -675,7 +684,7 @@ export function buildGalaxyBodies(
       phase: Math.atan2(p.z, p.x),
       baseR,
       archetype: s.node.status === "error" ? 4 : 0,
-      hasRing: false,
+      hasRing: s.isCrystal && s.node.status !== "canceled",
       seed,
       isDebris: false,
       subtreeSize: s.subtreeSize,
@@ -698,7 +707,7 @@ export function buildGalaxyBodies(
       title: s.node.title,
       visualKind: s.isCrystal ? "crystal" : "star",
       parentId: centerId,
-      starId: s.node.id,
+      starId: s.isCrystal ? centerId : s.node.id,
       tier: 1,
       orbitR,
       orbitY: 0,
@@ -706,9 +715,9 @@ export function buildGalaxyBodies(
       orbitSpeed: GALAXY_PATTERN_SPEED,
       inc: 0,
       phase: idx * goldenAngle,
-      baseR: s.isCrystal ? 0.42 + (h % 9) * 0.015 : 2.1 + (h % 7) * 0.07,
+      baseR: s.isCrystal ? 0.78 + (h % 9) * 0.04 : 2.1 + (h % 7) * 0.07,
       archetype: s.node.status === "error" ? 4 : 0,
-      hasRing: false,
+      hasRing: s.isCrystal && s.node.status !== "canceled",
       seed,
       isDebris: true,
       subtreeSize: 1,
@@ -786,13 +795,13 @@ export function buildGalaxyBodies(
         starId: genesis.id,
         tier: 1,
         orbitR: 13 + Math.sqrt(idx + 1) * 8.5 + (isDebris ? 12 : 0),
-        hillR: 6,
+        hillR: 8.5,
         orbitSpeed: 0.024 / Math.pow(1 + idx * 0.25, 0.7),
         inc: (((h >>> 5) % 200) / 100 - 1.0) * 0.52,
         phase: idx * goldenAngle + ((h >>> 11) % 100) * 0.02,
-        baseR: 0.28 + (h % 7) * 0.012,
+        baseR: 0.68 + (h % 7) * 0.045,
         archetype: k.status === "error" ? 4 : 0,
-        hasRing: false,
+        hasRing: k.status !== "canceled",
         seed,
         isDebris,
         statusCode: statusToShaderCode(k.status),
@@ -825,10 +834,11 @@ export function buildGalaxyBodies(
       const archetype = k.status === "error" ? 4 : [2, 1, 0, 3, 2, 1][h % 6];
       const visualKind: BodyVisualKind = k.cardKind === "SPEC" ? "crystal" : "planet";
       const hasRing =
-        visualKind === "planet" &&
-        (archetype === 1 || k.status === "error") &&
-        k.status !== "blocked" &&
-        k.status !== "canceled";
+        (visualKind === "crystal" && k.status !== "canceled") ||
+        (visualKind === "planet" &&
+          (archetype === 1 || k.status === "error") &&
+          k.status !== "blocked" &&
+          k.status !== "canceled");
       const baseR = isCrystalParent
         ? Math.max(0.08, parent.baseR * 0.42)
         : parent.baseR * (0.072 + (h % 8) * 0.005);
@@ -944,10 +954,11 @@ export function buildGalaxyBodies(
       const archetype = k.status === "error" ? 4 : [3, 0, 2, 3][h % 4];
       const visualKind: BodyVisualKind = k.cardKind === "SPEC" ? "crystal" : "planet";
       const hasRing =
-        visualKind === "planet" &&
-        (archetype === 1 || k.status === "error") &&
-        k.status !== "blocked" &&
-        k.status !== "canceled";
+        (visualKind === "crystal" && k.status !== "canceled") ||
+        (visualKind === "planet" &&
+          (archetype === 1 || k.status === "error") &&
+          k.status !== "blocked" &&
+          k.status !== "canceled");
       const baseR = Math.max(0.02, planet.baseR * (0.22 + (h % 5) * 0.015));
       const ringClear = (planet.hasRing ? 2.85 : 2.55) * planet.baseR + 3.2 * baseR;
       const minR = Math.max(ringClear, planet.hillR * 0.28);
