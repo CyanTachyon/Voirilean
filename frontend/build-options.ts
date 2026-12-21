@@ -5,9 +5,6 @@ const isProd = process.env.NODE_ENV !== "development";
 
 export const browserBuildOptions = {
   target: "browser",
-  // Bun 1.4 omits D3's prototype registration when interpreting its
-  // sideEffects filename list. The bundled-runtime test guards this option.
-  ignoreDCEAnnotations: true,
   minify: true,
   ...(isProd ? { define: { "process.env.NODE_ENV": '"production"' } } : {}),
 } satisfies Partial<BuildConfig>;
