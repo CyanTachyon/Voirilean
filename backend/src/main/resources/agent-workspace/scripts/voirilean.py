@@ -34,21 +34,31 @@ def compact(d):
 _CACHED_CREDENTIALS = None
 
 
-def load_credentials():
+def load_credentials(*, require_version=True):
     global _CACHED_CREDENTIALS
-    if _CACHED_CREDENTIALS is not None:
+    if require_version and _CACHED_CREDENTIALS is not None:
         return _CACHED_CREDENTIALS
     if not CREDENTIALS_FILE.is_file():
         raise RuntimeError(f"Credentials file not found: {CREDENTIALS_FILE}")
     data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError("Invalid credentials.json: expected JSON object")
     server_url = str(data.get("serverUrl", "")).rstrip("/")
     user_uuid = str(data.get("userUuid", "")).strip()
     raw_ws_version = data.get("workspaceVersion")
-    if not server_url or not user_uuid or raw_ws_version is None:
-        raise RuntimeError("Invalid credentials.json: missing serverUrl, userUuid, or workspaceVersion")
-    workspace_version = int(raw_ws_version)
-    _CACHED_CREDENTIALS = (server_url, user_uuid, workspace_version)
-    return _CACHED_CREDENTIALS
+    workspace_version = None
+    if raw_ws_version is not None and not isinstance(raw_ws_version, bool):
+        try:
+            workspace_version = int(raw_ws_version)
+        except (TypeError, ValueError):
+            workspace_version = None
+    if not server_url or not user_uuid:
+        raise RuntimeError("Invalid credentials.json: missing serverUrl or userUuid")
+    if require_version:
+        if workspace_version is None:
+            raise RuntimeError("Invalid credentials.json: missing serverUrl, userUuid, or workspaceVersion")
+        _CACHED_CREDENTIALS = (server_url, user_uuid, workspace_version)
+    return server_url, user_uuid, workspace_version
 
 
 def load_session_data():
@@ -67,6 +77,10 @@ def resolve_project_id(explicit_project, required=False):
     if required and not pid:
         raise RuntimeError("Specify --project <slug>")
     return pid
+
+
+def project_path(pid, suffix=""):
+    return f"/work/project/{urllib.parse.quote(str(pid), safe='')}{suffix}"
 
 
 def session_path(sid, suffix):
@@ -97,18 +111,25 @@ def ensure_session_dir(sid) -> Path:
     return target
 
 
-def atomic_write(target: Path, writer, *, mode="w", prefix=".tmp."):
+def atomic_write(target: Path, data_or_writer, *, mode="w", posix_mode=None, prefix=".tmp."):
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(target.parent))
     try:
         kwargs = {"encoding": "utf-8"} if "b" not in mode else {}
         with os.fdopen(fd, mode, **kwargs) as fh:
-            result = writer(fh)
+            result = data_or_writer(fh) if callable(data_or_writer) else fh.write(data_or_writer)
             fh.flush()
-            if "b" not in mode:
-                os.fsync(fh.fileno())
-        os.replace(tmp_name, target)
-        return result
+            os.fsync(fh.fileno())
+        if os.name != "nt" and posix_mode is not None:
+            os.chmod(tmp_name, posix_mode)
+        for attempt in range(10):
+            try:
+                os.replace(tmp_name, target)
+                return result
+            except PermissionError:
+                if os.name != "nt" or attempt == 9:
+                    raise
+                time.sleep(0.05)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -119,7 +140,7 @@ def atomic_write(target: Path, writer, *, mode="w", prefix=".tmp."):
 
 def save_session(payload):
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    atomic_write(SESSION_FILE, lambda fh: fh.write(text), prefix=".session.")
+    atomic_write(SESSION_FILE, text, prefix=".session.")
 
 
 def clear_session_if_matches(sid):
@@ -298,26 +319,6 @@ def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200
     return resp
 
 
-def load_update_credentials():
-    if not CREDENTIALS_FILE.is_file():
-        raise RuntimeError(f"Credentials file not found: {CREDENTIALS_FILE}")
-    data = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise RuntimeError("Invalid credentials.json: expected JSON object")
-    server_url = str(data.get("serverUrl", "")).rstrip("/")
-    user_uuid = str(data.get("userUuid", "")).strip()
-    if not server_url or not user_uuid:
-        raise RuntimeError("Invalid credentials.json: missing serverUrl or userUuid")
-    raw_ws_version = data.get("workspaceVersion")
-    old_version = None
-    if raw_ws_version is not None and not isinstance(raw_ws_version, bool):
-        try:
-            old_version = int(raw_ws_version)
-        except (TypeError, ValueError):
-            old_version = None
-    return server_url, user_uuid, old_version
-
-
 def validate_zip_rel_path(raw_name: str) -> str:
     if not raw_name or "\x00" in raw_name or "\\" in raw_name or raw_name.startswith("/"):
         raise RuntimeError(f"Unsafe path in workspace ZIP: {raw_name!r}")
@@ -352,36 +353,6 @@ def desired_posix_mode(rel: str) -> int:
     if rel.startswith(".voirilean/"):
         return 0o600
     return 0o644
-
-
-def atomic_write_bytes(target: Path, data: bytes, *, posix_mode=None, prefix=".tmp."):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(target.parent))
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        if os.name != "nt" and posix_mode is not None:
-            os.chmod(tmp_name, posix_mode)
-        last_err = None
-        for attempt in range(10):
-            try:
-                os.replace(tmp_name, target)
-                return
-            except PermissionError as exc:
-                last_err = exc
-                if os.name != "nt" or attempt == 9:
-                    raise
-                time.sleep(0.05)
-        if last_err is not None:
-            raise last_err
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
 
 
 def load_old_managed_files():
@@ -425,7 +396,7 @@ def prune_empty_parents(file_path: Path):
 
 def cmd_update(args):
     global _CACHED_CREDENTIALS
-    server_url, user_uuid, old_version = load_update_credentials()
+    server_url, user_uuid, old_version = load_credentials(require_version=False)
     timeout = bounded_timeout(args.timeout, 120, 600)
     url = server_url + "/work/workspace.zip"
     req = urllib.request.Request(
@@ -444,9 +415,7 @@ def cmd_update(args):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 expected_len_raw = resp.headers.get("Content-Length")
-                expected_len = None
-                if expected_len_raw and expected_len_raw.strip().isdigit():
-                    expected_len = int(expected_len_raw.strip())
+                expected_len = int(expected_len_raw.strip()) if expected_len_raw and expected_len_raw.strip().isdigit() else None
                 downloaded = 0
                 with os.fdopen(fd, "wb") as fh:
                     fd = -1
@@ -471,9 +440,6 @@ def cmd_update(args):
 
         entries = {}
         with zipfile.ZipFile(tmp_zip, "r") as zf:
-            bad_member = zf.testzip()
-            if bad_member is not None:
-                raise RuntimeError(f"Corrupt workspace ZIP entry: {bad_member}")
             for info in zf.infolist():
                 if stat.S_ISLNK(info.external_attr >> 16):
                     raise RuntimeError(f"Refusing symlink entry in workspace ZIP: {info.filename!r}")
@@ -507,8 +473,7 @@ def cmd_update(args):
             raise RuntimeError(f"Invalid workspaceVersion in workspace ZIP: {raw_new_ver!r}") from exc
 
         try:
-            new_cli_src = entries["scripts/voirilean.py"].decode("utf-8")
-            compile(new_cli_src, "scripts/voirilean.py", "exec")
+            compile(entries["scripts/voirilean.py"].decode("utf-8"), "scripts/voirilean.py", "exec")
         except Exception as exc:
             raise RuntimeError(f"Pre-flight syntax check failed for incoming scripts/voirilean.py: {exc}") from exc
 
@@ -533,7 +498,7 @@ def cmd_update(args):
                         pass
                 unchanged_count += 1
             else:
-                atomic_write_bytes(dest, payload, posix_mode=mode, prefix=".upd.")
+                atomic_write(dest, payload, mode="wb", posix_mode=mode, prefix=".upd.")
                 updated_files.append(rel)
 
         removed_files = []
@@ -547,8 +512,8 @@ def cmd_update(args):
                 prune_empty_parents(dest)
 
         managed_bytes = (json.dumps(sorted(new_managed), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        atomic_write_bytes(MANAGED_FILES_PATH, managed_bytes, posix_mode=0o600, prefix=".managed.")
-        atomic_write_bytes(CREDENTIALS_FILE, entries[".voirilean/credentials.json"], posix_mode=0o600, prefix=".creds.")
+        atomic_write(MANAGED_FILES_PATH, managed_bytes, mode="wb", posix_mode=0o600, prefix=".managed.")
+        atomic_write(CREDENTIALS_FILE, entries[".voirilean/credentials.json"], mode="wb", posix_mode=0o600, prefix=".creds.")
         _CACHED_CREDENTIALS = None
 
         changed = bool(updated_files or removed_files or old_version != new_version)
@@ -605,13 +570,13 @@ def cmd_projects(_args):
 def cmd_docs(args):
     pid = resolve_project_id(args.project, required=True)
     req_dir = "" if args.dir in (".", "/", None) else args.dir
-    print_json(api_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/docs",
+    print_json(api_request("GET", project_path(pid, "/docs"),
                            query={"dir": req_dir, "recursive": "true" if args.recursive else "false"}))
 
 
 def cmd_doc(args):
     pid = resolve_project_id(args.project, required=True)
-    print_json(api_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/doc",
+    print_json(api_request("GET", project_path(pid, "/doc"),
                            query={"path": args.path, "startLine": args.start, "endLine": args.end}))
 
 
@@ -624,7 +589,7 @@ def cmd_download(args):
         rel_safe = Path(*[p for p in Path(remote_path).parts if p not in ("", ".", "..")])
         out_path = (WORKSPACE_ROOT / "downloads" / pid / rel_safe).resolve()
 
-    with open_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/doc/download",
+    with open_request("GET", project_path(pid, "/doc/download"),
                       query={"path": remote_path}, accept=None, timeout=120) as resp:
         def write_stream(fh):
             total = 0
@@ -648,7 +613,7 @@ def cmd_doc_write(args):
     )
     print_json(api_request(
         "POST",
-        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs",
+        project_path(pid, "/shared-docs"),
         body={"path": args.path, "content": content},
     ))
 
@@ -672,7 +637,7 @@ def cmd_doc_upload(args):
     content_type, payload = encode_multipart_form_data(fields, file_parts)
     print_json(api_request(
         "POST",
-        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs/upload",
+        project_path(pid, "/shared-docs/upload"),
         raw_body=payload,
         content_type=content_type,
         timeout=180,
@@ -683,7 +648,7 @@ def cmd_doc_rename(args):
     pid = resolve_project_id(args.project, required=True)
     print_json(api_request(
         "POST",
-        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs/rename",
+        project_path(pid, "/shared-docs/rename"),
         body={"fromPath": args.from_path, "toPath": args.to_path},
     ))
 
@@ -692,14 +657,14 @@ def cmd_doc_delete(args):
     pid = resolve_project_id(args.project, required=True)
     print_json(api_request(
         "DELETE",
-        f"/work/project/{urllib.parse.quote(pid, safe='')}/shared-docs",
+        project_path(pid, "/shared-docs"),
         query={"path": args.path, "recursive": "true" if args.recursive else "false"},
     ))
 
 
 def cmd_deps(args):
     pid = resolve_project_id(args.project, required=True)
-    print_json(api_request("GET", f"/work/project/{urllib.parse.quote(pid, safe='')}/dependencies"))
+    print_json(api_request("GET", project_path(pid, "/dependencies")))
 
 
 def cmd_request_dep(args):
@@ -713,29 +678,18 @@ def cmd_request_dep(args):
         "sessionId": sid if args.session else None,
         "cardCode": args.card,
     })
-    print_json(api_request(
-        "POST",
-        f"/work/project/{urllib.parse.quote(pid, safe='')}/dependency-requests",
-        body=body,
-    ))
+    print_json(api_request("POST", project_path(pid, "/dependency-requests"), body=body))
 
 
 def cmd_cancel_dep_request(args):
     pid = resolve_project_id(args.project, required=True)
     req_id = urllib.parse.quote(str(args.request_id), safe="")
-    print_json(api_request(
-        "DELETE",
-        f"/work/project/{urllib.parse.quote(pid, safe='')}/dependency-requests/{req_id}",
-    ))
+    print_json(api_request("DELETE", project_path(pid, f"/dependency-requests/{req_id}")))
 
 
 def cmd_search(args):
     pid = resolve_project_id(args.project, required=True)
-    print_json(api_request(
-        "GET",
-        f"/work/project/{urllib.parse.quote(pid, safe='')}/search",
-        query={"q": args.query, "limit": args.limit},
-    ))
+    print_json(api_request("GET", project_path(pid, "/search"), query={"q": args.query, "limit": args.limit}))
 
 
 def cmd_cards(args):
