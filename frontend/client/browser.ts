@@ -1,5 +1,5 @@
 export async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+  if (navigator.clipboard && window.isSecureContext) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
@@ -45,13 +45,9 @@ let prevBodyOverflow = "";
 let prevHtmlPaddingRight = "";
 
 export function acquireBodyScrollLock(): () => void {
-  if (typeof document === "undefined") return () => {};
   if (bodyScrollLockCount === 0) {
     const docEl = document.documentElement;
-    const sbWidth =
-      typeof window !== "undefined"
-        ? Math.max(0, window.innerWidth - docEl.clientWidth)
-        : 0;
+    const sbWidth = Math.max(0, window.innerWidth - docEl.clientWidth);
     prevHtmlOverflow = docEl.style.overflow;
     prevBodyOverflow = document.body.style.overflow;
     prevHtmlPaddingRight = docEl.style.paddingRight;

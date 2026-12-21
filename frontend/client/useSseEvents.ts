@@ -84,30 +84,28 @@ export function useSseEvents({
       connected.current = false;
       setConnection("offline");
     };
-    source.addEventListener("connected", (event) => {
+    const parseRev = (event: Event): string => {
       try {
         const value = JSON.parse((event as MessageEvent).data);
-        const rev = value?.revision != null ? String(value.revision) : "";
-        const prev = lastSseRev.current;
-        if (rev) lastSseRev.current = rev;
-        if (prev !== undefined && rev && prev !== rev) {
-          void triggerRefresh(false);
-        }
+        return value?.revision != null ? String(value.revision) : "";
       } catch {
-        // ignore
+        return "";
+      }
+    };
+    source.addEventListener("connected", (event) => {
+      const rev = parseRev(event);
+      const prev = lastSseRev.current;
+      if (rev) lastSseRev.current = rev;
+      if (prev !== undefined && rev && prev !== rev) {
+        void triggerRefresh(false);
       }
     });
 
     const handleEvent = (event: Event) => {
       if (document.hidden) return;
-      try {
-        const value = JSON.parse((event as MessageEvent).data);
-        const rev = String(value?.revision || "");
-        if (rev && lastSseRev.current === rev) return;
-        if (rev) lastSseRev.current = rev;
-      } catch {
-        // fallback to refresh
-      }
+      const rev = parseRev(event);
+      if (rev && lastSseRev.current === rev) return;
+      if (rev) lastSseRev.current = rev;
       void triggerRefresh(false);
     };
 
@@ -169,14 +167,12 @@ export function useSseResource<T>({
   const [busy, setBusy] = useState(false);
   const validateRef = useRef(validate);
   validateRef.current = validate;
-  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     if (!enabled) setBusy(false);
   }, [enabled]);
 
   const onRefresh = useCallback(async (signal: AbortSignal) => {
-    const seq = ++reqSeqRef.current;
     setBusy(true);
     try {
       const next = await apiFetch<T>(url, {
@@ -184,13 +180,13 @@ export function useSseResource<T>({
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       });
       if (validateRef.current && !validateRef.current(next)) throw new Error(errorMessage);
-      if (!signal.aborted && reqSeqRef.current === seq) {
+      if (!signal.aborted) {
         setData(next);
         setDataUrl(url);
         setError("");
       }
     } catch (err) {
-      if (!signal.aborted && reqSeqRef.current === seq) {
+      if (!signal.aborted) {
         if (err instanceof ApiError && err.status === 401) {
           setData(undefined);
           setDataUrl("");
@@ -198,7 +194,7 @@ export function useSseResource<T>({
         setError(err instanceof Error && err.message ? err.message : errorMessage);
       }
     } finally {
-      if (reqSeqRef.current === seq) setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }, [url, timeoutMs, errorMessage]);
 

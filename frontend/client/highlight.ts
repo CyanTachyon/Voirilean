@@ -31,7 +31,7 @@ export interface HighlightToken {
 const MAX_HIGHLIGHT_CHARS = 250_000;
 const MAX_LINE_CHARS = 4_000;
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (ch) => ({
     "&": "&amp;",
     "<": "&lt;",

@@ -45,8 +45,8 @@ export function useRenderedMath(
     try {
       const converted = renderKind === "tex" ? renderTex(content) : renderMarkdownMath(content);
       const clean = sanitizeReadingHtml(converted.html, DOMPurify);
-      const html = declarationLinks.length > 0 && typeof globalThis.document !== "undefined"
-        ? linkDeclarationCodes(clean, declarationLinks, globalThis.document)
+      const html = declarationLinks.length > 0
+        ? linkDeclarationCodes(clean, declarationLinks, document)
         : clean;
       return { ...converted, html };
     } catch {

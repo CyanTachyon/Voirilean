@@ -1,19 +1,13 @@
 import katex from "katex";
 import { Marked } from "marked";
 import type { DOMPurify } from "dompurify";
-import { highlightCodeBlockHtml } from "./highlight";
+import { escapeHtml, highlightCodeBlockHtml } from "./highlight";
 
 export interface RenderedMathDocument {
   /** The browser must still pass this HTML through DOMPurify before insertion. */
   html: string;
   warnings: string[];
   mathCount: number;
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[character]!);
 }
 
 /** Use the same sanitizer policy for every rendered document and in security tests. */
@@ -235,6 +229,23 @@ const defaultTheorems: Record<string, string> = {
   construction: "Construction", exercise: "Exercise",
 };
 
+const HEADING_LEVELS: Record<string, number> = {
+  chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5,
+};
+const INLINE_FORMATS: Record<string, string> = {
+  texttt: "code", emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", textsc: "span", underline: "u",
+};
+const IGNORED_TEX_COMMANDS = new Set(["noindent", "centering", "small", "footnotesize", "normalfont", "qedhere"]);
+const FLUSH_TEX_COMMANDS = new Set(["par", "medskip", "bigskip", "smallskip"]);
+const SPACE_TEX_COMMANDS = new Set([",", ";", ":", " ", "!"]);
+const LIST_ENVS = new Set(["itemize", "enumerate", "description"]);
+const SECTION_ENVS = new Set(["abstract", "quote", "quotation", "center"]);
+const CODE_ENVS = new Set(["verbatim", "lstlisting", "minted"]);
+const REF_COMMANDS = new Set(["ref", "eqref", "autoref"]);
+const CITE_COMMANDS = new Set(["cite", "citep", "citet"]);
+const ALIGNED_MATH_ENVS = new Set(["align", "eqnarray", "flalign", "alignat"]);
+const GATHERED_MATH_ENVS = new Set(["gather", "multline"]);
+
 const BLANK_LINE_RE = /\n\s*\n/y;
 const TEX_COMMAND_RE = /\\([a-zA-Z]+\*?|[^a-zA-Z])/y;
 
@@ -259,48 +270,42 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
     if (ch !== "\\") {
       if (!inlineOnly && ch === "\n") {
         BLANK_LINE_RE.lastIndex = index;
-        const blank = BLANK_LINE_RE.exec(source);
-        if (blank) {
-          flush();
-          index = BLANK_LINE_RE.lastIndex;
-          continue;
-        }
+        if (BLANK_LINE_RE.exec(source)) { flush(); index = BLANK_LINE_RE.lastIndex; continue; }
       }
-      if (ch === "~") textParts.push("&nbsp;");
-      else textParts.push(escapeHtml(ch));
+      textParts.push(ch === "~" ? "&nbsp;" : escapeHtml(ch));
       index++; continue;
     }
     TEX_COMMAND_RE.lastIndex = index;
     const command = TEX_COMMAND_RE.exec(source);
     if (!command) { textParts.push("\\"); index++; continue; }
     const name = command[1]!;
+    const baseName = name.replace(/\*$/, "");
     const end = index + command[0].length;
     const argument = group(source, end);
     const optional = group(source, end, "[", "]");
-    if (["chapter", "section", "subsection", "subsubsection", "paragraph", "subparagraph"].includes(name.replace(/\*$/, "")) && argument) {
+
+    const headingLevel = HEADING_LEVELS[baseName];
+    if (headingLevel && argument) {
       flush();
-      const level: Record<string, number> = { chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5 };
-      const headingLevel = level[name.replace(/\*$/, "")]!;
       outputParts.push(`<h${headingLevel} class="tex-heading">${renderTexFragment(argument.text, context, true)}</h${headingLevel}>`);
       index = argument.end; continue;
     }
-    if (name === "verb" || name === "verb*") {
+    if (baseName === "verb") {
       const delim = source[end];
-      if (delim && delim !== "\n") {
-        const verbEnd = source.indexOf(delim, end + 1);
-        if (verbEnd >= 0) {
-          textParts.push(`<code>${escapeHtml(source.slice(end + 1, verbEnd))}</code>`);
-          index = verbEnd + 1;
-          continue;
-        }
+      const verbEnd = delim && delim !== "\n" ? source.indexOf(delim, end + 1) : -1;
+      if (verbEnd >= 0) {
+        textParts.push(`<code>${escapeHtml(source.slice(end + 1, verbEnd))}</code>`);
+        index = verbEnd + 1; continue;
       }
     }
     if (name === "maketitle") {
       flush();
-      outputParts.push(`<header class="tex-title"><h1>${renderTexFragment(context.title || "数学笔记", context, true)}</h1>`);
-      if (context.author) outputParts.push(`<p>${renderTexFragment(context.author, context, true)}</p>`);
-      if (context.date) outputParts.push(`<p>${renderTexFragment(context.date, context, true)}</p>`);
-      outputParts.push("</header>");
+      outputParts.push(
+        `<header class="tex-title"><h1>${renderTexFragment(context.title || "数学笔记", context, true)}</h1>`
+        + (context.author ? `<p>${renderTexFragment(context.author, context, true)}</p>` : "")
+        + (context.date ? `<p>${renderTexFragment(context.date, context, true)}</p>` : "")
+        + "</header>",
+      );
       index = end; continue;
     }
     if (name === "begin" && argument) {
@@ -308,43 +313,35 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
       const content = readEnvironment(source, argument.end, environment);
       if (content) {
         flush();
+        const envBase = environment.replace(/\*$/, "");
         if (mathEnvironments.has(environment)) {
-          const normalized = environment.replace(/\*$/, "");
-          const equation = normalized === "align" || normalized === "eqnarray" || normalized === "flalign" || normalized === "alignat"
+          const equation = ALIGNED_MATH_ENVS.has(envBase)
             ? `\\begin{aligned}${content.text}\\end{aligned}`
-            : normalized === "gather" || normalized === "multline" ? `\\begin{gathered}${content.text}\\end{gathered}` : content.text;
+            : GATHERED_MATH_ENVS.has(envBase) ? `\\begin{gathered}${content.text}\\end{gathered}` : content.text;
           outputParts.push(mathHtml(equation, true, context));
-        } else if (["itemize", "enumerate", "description"].includes(environment)) {
+        } else if (LIST_ENVS.has(environment)) {
           const tag = environment === "enumerate" ? "ol" : "ul";
           outputParts.push(`<${tag}>${splitItems(content.text).map((item) => `<li>${item.label ? `<strong>${renderTexFragment(item.label, context, true)}</strong> ` : ""}${renderTexFragment(item.text, context)}</li>`).join("")}</${tag}>`);
-        } else if (environment === "proof" || context.theoremNames[environment] || context.theoremNames[environment.replace(/\*$/, "")]) {
+        } else if (environment === "proof" || context.theoremNames[environment] || context.theoremNames[envBase]) {
           const subtitle = group(content.text, 0, "[", "]");
-          const title = environment === "proof"
-            ? "Proof"
-            : (context.theoremNames[environment] ?? context.theoremNames[environment.replace(/\*$/, "")]!);
+          const title = environment === "proof" ? "Proof" : (context.theoremNames[environment] ?? context.theoremNames[envBase]!);
           outputParts.push(`<section class="${environment === "proof" ? "tex-proof" : "tex-theorem"}"><h4>${escapeHtml(title)}${subtitle ? ` · ${renderTexFragment(subtitle.text, context, true)}` : ""}</h4>${renderTexFragment(subtitle ? content.text.slice(subtitle.end) : content.text, context)}${environment === "proof" ? '<span class="tex-qed" aria-label="end of proof">□</span>' : ""}</section>`);
-        } else if (["abstract", "quote", "quotation", "center"].includes(environment)) {
+        } else if (SECTION_ENVS.has(environment)) {
           outputParts.push(`<section class="tex-${escapeHtml(environment)}">${environment === "abstract" ? "<h2>Abstract</h2>" : ""}${renderTexFragment(content.text, context)}</section>`);
-        } else if (["verbatim", "lstlisting", "minted"].includes(environment)) {
+        } else if (CODE_ENVS.has(environment)) {
           let codeBody = content.text;
           let codeLang = "";
           if (environment === "minted") {
-            const langOpt = group(codeBody, 0, "[", "]");
-            const langArg = group(codeBody, langOpt?.end ?? 0);
-            if (langArg) {
-              codeLang = langArg.text.trim();
-              codeBody = codeBody.slice(langArg.end);
-            }
+            const langArg = group(codeBody, group(codeBody, 0, "[", "]")?.end ?? 0);
+            if (langArg) { codeLang = langArg.text.trim(); codeBody = codeBody.slice(langArg.end); }
           } else if (environment === "lstlisting") {
             const optArg = group(codeBody, 0, "[", "]");
             if (optArg) {
-              const lm = /language\s*=\s*([A-Za-z0-9_+-]+)/i.exec(optArg.text);
-              if (lm) codeLang = lm[1]!;
+              codeLang = /language\s*=\s*([A-Za-z0-9_+-]+)/i.exec(optArg.text)?.[1] ?? "";
               codeBody = codeBody.slice(optArg.end);
             }
           }
-          codeBody = codeBody.replace(/^\r?\n/, "");
-          outputParts.push(highlightCodeBlockHtml(codeBody, codeLang));
+          outputParts.push(highlightCodeBlockHtml(codeBody.replace(/^\r?\n/, ""), codeLang));
         } else {
           context.warnings.add(`环境 ${environment} 使用原文展示。`);
           outputParts.push(`<details class="tex-fallback"><summary>未支持的 TeX 环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
@@ -352,17 +349,18 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
         index = content.end; continue;
       }
     }
-    const formats: Record<string, string> = { texttt: "code", emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", textsc: "span", underline: "u" };
-    if (formats[name] && argument) {
-      textParts.push(`<${formats[name]}>${name === "texttt" ? escapeHtml(argument.text.replace(/\\([_{}%&#$])/g, "$1")) : renderTexFragment(argument.text, context, true)}</${formats[name]}>`);
+    const formatTag = INLINE_FORMATS[name];
+    if (formatTag && argument) {
+      const inner = name === "texttt" ? escapeHtml(argument.text.replace(/\\([_{}%&#$])/g, "$1")) : renderTexFragment(argument.text, context, true);
+      textParts.push(`<${formatTag}>${inner}</${formatTag}>`);
       index = argument.end; continue;
     }
     if (name === "label" && argument) { textParts.push(`<span id="${escapeHtml(labelId(argument.text))}"></span>`); index = argument.end; continue; }
-    if (["ref", "eqref", "autoref"].includes(name) && argument) {
-      textParts.push(`<a href="#${escapeHtml(labelId(argument.text))}">${name === "eqref" ? "(" : ""}${escapeHtml(argument.text)}${name === "eqref" ? ")" : ""}</a>`);
+    if (REF_COMMANDS.has(name) && argument) {
+      textParts.push(`<a href="#${escapeHtml(labelId(argument.text))}">${name === "eqref" ? `(${escapeHtml(argument.text)})` : escapeHtml(argument.text)}</a>`);
       index = argument.end; continue;
     }
-    if (["cite", "citep", "citet"].includes(name) && (argument || optional)) {
+    if (CITE_COMMANDS.has(name) && (argument || optional)) {
       const target = argument ?? group(source, optional!.end);
       if (target) { textParts.push(`<span class="tex-citation">[${escapeHtml(target.text)}]</span>`); index = target.end; continue; }
     }
@@ -381,11 +379,11 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
       index = argument.end; continue;
     }
     if (name === "footnote" && argument) { textParts.push(`<small class="tex-footnote"> (${renderTexFragment(argument.text, context, true)})</small>`); index = argument.end; continue; }
-    if (["noindent", "centering", "small", "footnotesize", "normalfont", "qedhere"].includes(name)) { index = end; continue; }
-    if (["par", "medskip", "bigskip", "smallskip"].includes(name)) { flush(); index = end; continue; }
+    if (IGNORED_TEX_COMMANDS.has(name)) { index = end; continue; }
+    if (FLUSH_TEX_COMMANDS.has(name)) { flush(); index = end; continue; }
     if (name === "\\" || name === "newline") { textParts.push("<br>"); index = end; continue; }
     if (/^[_{}%&#$]$/.test(name)) { textParts.push(escapeHtml(name)); index = end; continue; }
-    if ([",", ";", ":", " ", "!"].includes(name)) { textParts.push(name === "!" ? "" : " "); index = end; continue; }
+    if (SPACE_TEX_COMMANDS.has(name)) { textParts.push(name === "!" ? "" : " "); index = end; continue; }
     // Filesystem, package, and shell commands are always literal text.
     context.warnings.add("部分 TeX 命令以原文保留；本视图不进行完整 TeX 排版。");
     textParts.push(`<code class="tex-unsupported">${escapeHtml(command[0] + (argument ? `{${argument.text}}` : ""))}</code>`);

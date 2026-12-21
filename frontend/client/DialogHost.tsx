@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { createPortal } from "react-dom";
-import { X } from "lucide-react";
-import { acquireBodyScrollLock } from "./browser";
+import { Modal } from "./Modal";
 
 export interface ConfirmDialogOptions {
   title: string;
@@ -87,7 +85,6 @@ export function DialogHost() {
 
   useEffect(() => {
     if (!active) return;
-    const releaseScroll = acquireBodyScrollLock();
     const raf = window.requestAnimationFrame(() => {
       if (active.kind === "prompt" && inputRef.current) {
         inputRef.current.focus();
@@ -96,10 +93,7 @@ export function DialogHost() {
         confirmBtnRef.current?.focus();
       }
     });
-    return () => {
-      window.cancelAnimationFrame(raf);
-      releaseScroll();
-    };
+    return () => window.cancelAnimationFrame(raf);
   }, [active]);
 
   const finishActive = useCallback(
@@ -116,22 +110,9 @@ export function DialogHost() {
     [active, inputValue],
   );
 
-  // Capture-phase Escape closes ONLY this dialog (never underlying Modals or CardDossierDrawer)
-  useEffect(() => {
-    if (!active) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-        finishActive(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [active, finishActive]);
+  const handleClose = useCallback(() => finishActive(false), [finishActive]);
 
-  if (!active || typeof document === "undefined") return null;
+  if (!active) return null;
 
   const { title, message, confirmLabel, cancelLabel, danger } = active.options;
 
@@ -140,58 +121,44 @@ export function DialogHost() {
     finishActive(true);
   };
 
-  return createPortal(
-    <div
-      className="vl-modal-backdrop vl-dialog-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      onClick={e => {
-        if (e.target === e.currentTarget) finishActive(false);
-      }}
+  return (
+    <Modal
+      open
+      title={title}
+      captureEscape
+      backdropClassName="vl-dialog-backdrop"
+      modalClassName="vl-dialog-modal"
+      closeLabel="关闭对话框"
+      noScrollWrapper
+      onClose={handleClose}
     >
-      <div className="vl-modal vl-dialog-modal">
-        <div className="vl-modal-head">
-          <h3>{title}</h3>
+      <form className="vl-modal-body" onSubmit={handleSubmit}>
+        <p className="vl-dialog-message">{message}</p>
+
+        {active.kind === "prompt" && (
+          <input
+            ref={inputRef}
+            type="text"
+            className="vl-input"
+            value={inputValue}
+            placeholder={active.options.placeholder}
+            onChange={e => setInputValue(e.target.value)}
+          />
+        )}
+
+        <div className="vl-dialog-actions">
+          <button type="button" className="vl-btn" onClick={handleClose}>
+            {cancelLabel || "取消"}
+          </button>
           <button
-            type="button"
-            className="icon-button"
-            onClick={() => finishActive(false)}
-            aria-label="关闭对话框"
+            ref={confirmBtnRef}
+            type="submit"
+            className={`vl-btn ${danger ? "danger" : "primary"}`}
           >
-            <X size={16} />
+            {confirmLabel || "确定"}
           </button>
         </div>
-
-        <form className="vl-modal-body" onSubmit={handleSubmit}>
-          <p className="vl-dialog-message">{message}</p>
-
-          {active.kind === "prompt" && (
-            <input
-              ref={inputRef}
-              type="text"
-              className="vl-input"
-              value={inputValue}
-              placeholder={active.options.placeholder}
-              onChange={e => setInputValue(e.target.value)}
-            />
-          )}
-
-          <div className="vl-dialog-actions">
-            <button type="button" className="vl-btn" onClick={() => finishActive(false)}>
-              {cancelLabel || "取消"}
-            </button>
-            <button
-              ref={confirmBtnRef}
-              type="submit"
-              className={`vl-btn ${danger ? "danger" : "primary"}`}
-            >
-              {confirmLabel || "确定"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>,
-    document.body,
+      </form>
+    </Modal>
   );
 }

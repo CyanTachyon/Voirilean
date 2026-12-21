@@ -62,6 +62,11 @@ export const JOB_PHASE_LABELS: Record<string, string> = Object.fromEntries(
 );
 
 export const ACTIVE_SESSION_STATES = new Set(["active", "review"]);
+export const ACTIVE_JOB_STATES = new Set(["queued", "dispatching", "running"]);
+
+export function isActiveJobState(state: string): boolean {
+  return ACTIVE_JOB_STATES.has(state.toLowerCase());
+}
 
 export const SESSION_STATE_LABELS: Record<string, string> = {
   active: "实现中",

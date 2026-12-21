@@ -452,7 +452,7 @@ pre {
   text-decoration-color: var(--text-1);
 }
 
-/* Badges & Segmented Pills */
+/* Unified Tone Palette (Badges, Platform Status, Notices, Session Reason Boxes) */
 .vl-badge {
   display: inline-flex;
   align-items: center;
@@ -468,25 +468,35 @@ pre {
   white-space: nowrap;
 }
 
-.vl-badge.tone-danger {
+.vl-badge.tone-danger,
+.vl-platform-status.tone-danger,
+.session-reason-box.tone-danger,
+.notice.tone-danger {
   background: var(--danger-bg);
   border-color: var(--danger-border);
   color: var(--danger-text);
 }
 
-.vl-badge.tone-warn {
+.vl-badge.tone-warn,
+.vl-platform-status.tone-warn,
+.session-reason-box.tone-warn,
+.notice.tone-warn {
   background: var(--warn-bg);
   border-color: var(--warn-border);
   color: var(--warn-text);
 }
 
-.vl-badge.tone-ok {
+.vl-badge.tone-ok,
+.vl-platform-status.tone-ok,
+.notice.tone-ok {
   background: var(--ok-bg);
   border-color: var(--ok-border);
   color: var(--ok-text);
 }
 
-.vl-badge.tone-info {
+.vl-badge.tone-info,
+.vl-platform-status.tone-info,
+.notice.tone-info {
   background: var(--info-bg);
   border-color: var(--info-border);
   color: var(--info-text);
@@ -498,8 +508,7 @@ pre {
   color: var(--text-3);
 }
 
-.vl-status-pill,
-.status-pill {
+.vl-status-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -513,24 +522,6 @@ pre {
   color: var(--text-1);
   white-space: nowrap;
 }
-
-.status-pill > i {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--dot-blocked);
-  flex-shrink: 0;
-}
-
-.status-completed > i { background: var(--dot-completed); }
-.status-active > i { background: var(--dot-active); }
-.status-ready > i { background: var(--dot-ready); }
-.status-blocked > i { background: var(--dot-blocked); }
-.status-pending_approval > i,
-.status-needs_human_review > i { background: var(--dot-pending); }
-.status-error > i { background: var(--dot-error); }
-.status-canceled > i { background: var(--dot-canceled); }
 
 .vl-pill-alert {
   display: inline-flex;
@@ -1449,14 +1440,6 @@ pre {
   overflow: hidden;
 }
 
-.session-card.tone-danger {
-  border-color: var(--danger-border);
-}
-
-.session-card.tone-warn {
-  border-color: var(--warn-border);
-}
-
 .session-reason-box {
   margin: 0 16px 12px 42px;
   padding: 9px 12px;
@@ -1467,18 +1450,6 @@ pre {
   line-height: 1.6;
   color: var(--text-2);
   white-space: pre-wrap;
-}
-
-.session-reason-box.tone-danger {
-  border-color: var(--danger-border);
-  background: var(--danger-bg);
-  color: var(--danger-text);
-}
-
-.session-reason-box.tone-warn {
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
-  color: var(--warn-text);
 }
 
 .feedback-entry {
@@ -1492,21 +1463,12 @@ pre {
   gap: 6px;
 }
 
-.feedback-entry.tone-danger {
-  border-color: var(--danger-border);
-}
-
-.feedback-entry.tone-warn {
-  border-color: var(--warn-border);
-}
-
-.feedback-entry.tone-ok {
-  border-color: var(--ok-border);
-}
-
-.feedback-entry.tone-info {
-  border-color: var(--info-border);
-}
+.session-card.tone-danger,
+.feedback-entry.tone-danger { border-color: var(--danger-border); }
+.session-card.tone-warn,
+.feedback-entry.tone-warn { border-color: var(--warn-border); }
+.feedback-entry.tone-ok { border-color: var(--ok-border); }
+.feedback-entry.tone-info { border-color: var(--info-border); }
 
 .session-card-head-row {
   display: flex;
@@ -2158,7 +2120,9 @@ pre {
   word-break: break-word;
 }
 
-.job-step-progress-track {
+.job-step-progress-track,
+.vl-download-track,
+.vl-progress-track {
   position: relative;
   width: 100%;
   height: 6px;
@@ -2187,7 +2151,8 @@ pre {
   background: #71717A;
 }
 
-.job-step-progress-fill.is-indeterminate {
+.job-step-progress-fill.is-indeterminate,
+.vl-download-fill.indeterminate {
   position: absolute;
   width: 38%;
   left: -38%;
@@ -2911,7 +2876,8 @@ pre {
 }
 
 .vl-slide-seg,
-.vl-slide-tabs {
+.vl-slide-tabs,
+.vl-slide-sm {
   flex-wrap: wrap;
   gap: 3px;
   padding: 3px;
@@ -2926,12 +2892,7 @@ pre {
 }
 
 .vl-slide-sm {
-  flex-wrap: wrap;
   gap: 2px;
-  padding: 3px;
-  border-radius: 18px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
 }
 
 .vl-slide-domain {
@@ -3192,25 +3153,6 @@ pre {
   line-height: 1.35;
 }
 
-.vl-platform-status.ready {
-  color: var(--ok-text);
-  border-color: var(--ok-border);
-  background: var(--ok-bg);
-}
-
-.vl-platform-status.downloading,
-.vl-platform-status.pending {
-  color: var(--warn-text);
-  border-color: var(--warn-border);
-  background: var(--warn-bg);
-}
-
-.vl-platform-status.failed {
-  color: var(--danger-text);
-  border-color: var(--danger-border);
-  background: var(--danger-bg);
-}
-
 /* WorkspaceModal & Downloads */
 .vl-uuid-box {
   display: flex;
@@ -3317,14 +3259,6 @@ pre {
   transform: scale(0.97);
 }
 
-.vl-download-track {
-  width: 100%;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--surface-3);
-  overflow: hidden;
-}
-
 .vl-download-fill {
   height: 100%;
   background: var(--cta-bg);
@@ -3334,16 +3268,6 @@ pre {
 
 .vl-download-fill.is-done {
   background: var(--dot-completed);
-}
-
-.vl-download-fill.indeterminate {
-  width: 40%;
-  animation: vlIndeterminate 1.2s ease-in-out infinite;
-}
-
-@keyframes vlIndeterminate {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(300%); }
 }
 
 .vl-bundle-meta-grid,
@@ -3768,11 +3692,8 @@ pre {
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  transition: border-color 150ms ease;
-}
-
-.vl-project-card {
   cursor: pointer;
+  transition: border-color 150ms ease;
 }
 
 .vl-project-card:hover {
@@ -3797,14 +3718,6 @@ pre {
   gap: 6px 12px;
   font-size: 12px;
   color: var(--text-2);
-}
-
-.vl-progress-track {
-  width: 100%;
-  height: 6px;
-  border-radius: 9999px;
-  background: var(--surface-3);
-  overflow: hidden;
 }
 
 .vl-progress-fill {
@@ -3837,11 +3750,6 @@ pre {
   align-items: center;
   gap: 8px;
   margin-top: 4px;
-}
-
-.vl-badge-project-admin {
-  border-color: var(--border-strong);
-  color: var(--text-1);
 }
 
 /* ApprovalReviewPanel */
@@ -4165,59 +4073,6 @@ pre {
   font-weight: 600;
 }
 
-/* Mobile admin cards internals */
-.vl-mobile-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.vl-mobile-item-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.vl-mobile-item-title {
-  font-size: 14px;
-  line-height: 1.45;
-  color: var(--text-1);
-}
-
-.vl-mobile-item-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.vl-mobile-item-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.vl-mobile-target-link {
-  justify-content: flex-start;
-  text-align: left;
-  word-break: break-all;
-}
-
-.vl-mobile-user-ident {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.vl-mobile-user-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .vl-policy-checks {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -4446,114 +4301,6 @@ pre {
   border: 1px solid var(--border);
   color: var(--text-2);
   font-size: 13px;
-}
-
-.error-notice {
-  background: var(--danger-bg);
-  border-color: var(--danger-border);
-  color: var(--danger-text);
-}
-
-.leaderboard-mobile-list,
-.leaderboard-mobile-tasks,
-.vl-mobile-card-list {
-  display: none;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.leaderboard-mobile-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.leaderboard-mobile-user {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-
-.leaderboard-mobile-user small {
-  color: var(--text-3);
-  font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.leaderboard-mobile-count {
-  font-size: 12.5px;
-  color: var(--text-2);
-  white-space: nowrap;
-}
-
-.leaderboard-mobile-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border);
-}
-
-.leaderboard-mobile-stats span {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 12px;
-}
-
-.leaderboard-mobile-stats small {
-  color: var(--text-3);
-  font-size: 11px;
-}
-
-.leaderboard-mobile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-  color: var(--text-3);
-}
-
-.leaderboard-mobile-cta {
-  color: var(--text-1);
-  font-weight: 500;
-}
-
-.leaderboard-mobile-task-card {
-  padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.leaderboard-mobile-task-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.leaderboard-mobile-task-title {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-1);
-}
-
-.leaderboard-mobile-task-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--text-3);
 }
 
 /* ProjectDocsDrive (Vertical Stack + 2-Column Split!) */
@@ -5010,7 +4757,6 @@ pre {
   .vl-slide-dock .vl-slide-btn {
     padding: 0 7px;
     gap: 3px;
-    font-size: 11.5px;
   }
   .vl-mobile-nav {
     position: fixed;
@@ -5165,33 +4911,86 @@ pre {
   .leaderboard {
     gap: 12px;
   }
-  .vl-user-table-wrap:has(+ .vl-mobile-card-list),
-  .leaderboard-table-wrap {
+  /* Unified Responsive Table -> Mobile Card Transform */
+  .vl-resp-table-wrap {
+    border: none;
+    background: transparent;
+    border-radius: 0;
+    overflow: visible;
+  }
+  .vl-resp-table,
+  .vl-resp-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .vl-resp-table thead {
     display: none;
   }
-  .leaderboard-mobile-list,
-  .leaderboard-mobile-tasks,
-  .vl-mobile-card-list {
+  .vl-resp-table tbody tr {
     display: flex;
-  }
-  .vl-mobile-item-card,
-  .leaderboard-mobile-card {
-    padding: 14px;
+    flex-direction: column;
+    gap: 6px;
+    padding: 13px 14px;
     border-radius: 16px;
     border: 1px solid var(--border);
     background: var(--surface);
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+  .vl-resp-table tbody tr.vl-resp-empty-row {
+    padding: 16px;
+    text-align: center;
+  }
+  .vl-resp-table tbody tr.vl-slow-detail-row {
+    margin-top: -6px;
+    padding: 0;
+    border-radius: 14px;
+    overflow: hidden;
+  }
+  .vl-resp-table tbody tr.vl-slow-detail-row td {
+    display: block;
+    padding: 0;
+  }
+  .vl-resp-table tbody tr.vl-slow-detail-row td::before {
+    display: none;
+  }
+  .vl-resp-table tbody tr td {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0;
+    border: none;
+    text-align: right;
+    white-space: normal;
+  }
+  .vl-resp-table tbody tr td::before {
+    content: attr(data-label);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-3);
     text-align: left;
-    transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+    flex-shrink: 0;
   }
-  .leaderboard-mobile-card:hover {
-    border-color: var(--border-strong);
-    background: var(--surface-2);
+  .vl-resp-table tbody tr td[data-label=""]::before,
+  .vl-resp-table tbody tr td:not([data-label])::before,
+  .vl-resp-table tbody tr td.vl-resp-primary::before,
+  .vl-resp-table tbody tr td.vl-resp-actions::before {
+    display: none;
   }
-  .leaderboard-mobile-card:active {
-    transform: scale(0.99);
+  .vl-resp-table tbody tr td.vl-resp-primary {
+    align-items: center;
+    text-align: left;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .vl-resp-table tbody tr td.vl-resp-actions {
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+  .vl-resp-table tbody tr td.vl-resp-hide-mobile {
+    display: none;
   }
   .vl-modal-backdrop {
     padding: clamp(16px, 4dvh, 48px) 12px 16px;
@@ -5254,26 +5053,14 @@ pre {
   .vl-input.sm {
     min-height: 36px;
     height: 36px;
+    font-size: 16px;
   }
-  .vl-form input[type="text"],
-  .vl-form input[type="password"],
-  .vl-form input[type="email"],
-  .vl-form input[type="number"],
-  .vl-form input[type="search"],
-  .vl-form input:not([type]),
-  .vl-form textarea,
-  .vl-bundle-field input,
-  .vl-project-admin-search input,
-  .vl-review-reason-row input,
-  .vl-drive-editor,
-  .cmdk-input-row input,
-  .vl-input,
-  .vl-input.sm,
   input[type="text"],
   input[type="search"],
   input[type="password"],
   input[type="email"],
   input[type="number"],
+  input:not([type]),
   textarea {
     font-size: 16px;
   }
@@ -5469,10 +5256,4 @@ pre {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
-}
-
-.vl-badge-warn {
-  background: rgba(245, 158, 11, 0.16);
-  border-color: rgba(245, 158, 11, 0.4);
-  color: #f59e0b;
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, X } from "lucide-react";
+import { Check, ChevronDown, Search, X } from "lucide-react";
 import { acquireBodyScrollLock } from "./browser";
 
 export type VlSelectOption<T extends string = string> = {
@@ -13,7 +13,6 @@ export type VlSelectOption<T extends string = string> = {
 const MOBILE_SELECT_QUERY = "(max-width: 640px)";
 
 function readIsMobileViewport(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia(MOBILE_SELECT_QUERY).matches;
 }
 
@@ -100,7 +99,6 @@ export function VlSelect<T extends string = string>({
 
   // Track mobile breakpoint (<= 640px)
   useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia(MOBILE_SELECT_QUERY);
     const sync = () => setIsMobile(mq.matches);
     sync();
@@ -310,7 +308,7 @@ export function VlSelect<T extends string = string>({
     );
   });
 
-  const portalMenu = open && typeof document !== "undefined"
+  const portalMenu = open
     ? createPortal(
       <div className="vl-select-portal">
         {isMobile ? (
@@ -575,24 +573,22 @@ export function SlidingTabs<T extends string = string>({
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => measure()) : null;
-    if (ro) {
-      ro.observe(track);
-      btnMapRef.current.forEach(el => ro.observe(el));
-    }
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(track);
+    btnMapRef.current.forEach(el => ro.observe(el));
     const onResize = () => measure();
     const onScroll = () => measure();
     window.addEventListener("resize", onResize);
     track.addEventListener("scroll", onScroll, { passive: true });
     let cancelled = false;
-    if (typeof document !== "undefined" && "fonts" in document) {
+    if ("fonts" in document) {
       void document.fonts.ready.then(() => {
         if (!cancelled) measure();
       });
     }
     return () => {
       cancelled = true;
-      ro?.disconnect();
+      ro.disconnect();
       window.removeEventListener("resize", onResize);
       track.removeEventListener("scroll", onScroll);
     };
@@ -686,6 +682,40 @@ export function PaginationBar({
         disabled={disabled || page >= totalPages}
         onClick={() => onPageChange(Math.min(totalPages, page + 1))}
       >下一页</button>
+    </div>
+  );
+}
+
+export function SearchInput({
+  value,
+  onChange,
+  placeholder,
+  ariaLabel,
+  iconSize = 14,
+  paddingLeft = 32,
+  className = "",
+  style,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  ariaLabel?: string;
+  iconSize?: number;
+  paddingLeft?: number;
+  className?: string;
+  style?: CSSProperties;
+}) {
+  return (
+    <div className={`vl-search-wrap${className ? ` ${className}` : ""}`} style={style}>
+      <Search size={iconSize} className="vl-search-icon" aria-hidden="true" />
+      <input
+        className="vl-input sm"
+        style={{ width: "100%", paddingLeft }}
+        value={value}
+        aria-label={ariaLabel || placeholder}
+        onChange={e => onChange(e.target.value)}
+        placeholder={placeholder}
+      />
     </div>
   );
 }

@@ -9,6 +9,7 @@ import type {
   PanelSessionDetailResponse,
   ProjectAdminCandidateView,
   ProjectAdminListResponse,
+  ProjectDocument,
 } from "./schema";
 
 const TOKEN_KEY = "voirilean_jwt";
@@ -33,9 +34,12 @@ export function setToken(token: string | null) {
 function notifyAuthExpired() {
   if (!getToken()) return;
   setToken(null);
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
-  }
+  window.dispatchEvent(new CustomEvent("voirilean:auth-expired"));
+}
+
+export function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  return (err instanceof DOMException || err instanceof Error) && err.name === "AbortError";
 }
 
 export class ApiError extends Error {
@@ -60,7 +64,7 @@ async function rawRequest(url: string, init: RawRequestOptions = {}): Promise<Re
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const isFormData = typeof FormData !== "undefined" && fetchInit.body instanceof FormData;
+  const isFormData = fetchInit.body instanceof FormData;
   if (fetchInit.body && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -198,30 +202,12 @@ async function downloadZipWithProgress(
   const totalBytes = exactTotal ?? headerEst ?? fallbackEst;
   const totalIsExact = exactTotal != null;
 
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const blob = await response.blob();
-    const finalSize = blob.size;
-    onProgress?.({
-      phase: "saving",
-      loadedBytes: finalSize,
-      totalBytes: finalSize,
-      totalIsExact: true,
-      percent: 100,
-      bytesPerSecond: null,
-      etaSeconds: 0,
-    });
-    triggerBlobDownload(blob, filename);
-    return finalSize;
-  }
-
+  const reader = response.body!.getReader();
   const chunks: BlobPart[] = [];
   let loadedBytes = 0;
   const startedAt = performance.now();
   let lastEmitAt = 0;
-  let lastSampleAt = startedAt;
-  let lastSampleBytes = 0;
-  let smoothedBps: number | null = null;
+  let lastBps: number | null = null;
 
   const computePercent = (loaded: number): number | null => {
     if (!totalBytes || totalBytes <= 0) return null;
@@ -233,21 +219,9 @@ async function downloadZipWithProgress(
     if (!onProgress) return;
     if (!force && now - lastEmitAt < 80) return;
     lastEmitAt = now;
-
-    const dtSample = (now - lastSampleAt) / 1000;
-    if (dtSample >= 0.25) {
-      const instBps = (loadedBytes - lastSampleBytes) / dtSample;
-      smoothedBps = smoothedBps == null ? instBps : smoothedBps * 0.65 + instBps * 0.35;
-      lastSampleAt = now;
-      lastSampleBytes = loadedBytes;
-    } else if (smoothedBps == null) {
-      const elapsed = (now - startedAt) / 1000;
-      if (elapsed >= 0.15 && loadedBytes > 0) {
-        smoothedBps = loadedBytes / elapsed;
-      }
-    }
-
-    const bps = smoothedBps != null && Number.isFinite(smoothedBps) && smoothedBps > 0 ? smoothedBps : null;
+    const elapsed = (now - startedAt) / 1000;
+    const bps = elapsed >= 0.15 && loadedBytes > 0 ? loadedBytes / elapsed : null;
+    lastBps = bps;
     const eta = totalBytes != null && totalBytes > loadedBytes && bps != null
       ? (totalBytes - loadedBytes) / bps
       : null;
@@ -289,7 +263,7 @@ async function downloadZipWithProgress(
     totalBytes: loadedBytes,
     totalIsExact: true,
     percent: 100,
-    bytesPerSecond: smoothedBps,
+    bytesPerSecond: lastBps,
     etaSeconds: 0,
   });
 
@@ -467,4 +441,29 @@ export async function fetchOperationsPage(
   if (opts.projectId) qs.set("projectId", opts.projectId);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return apiFetch<OperationsSnapshot>(`/api/operations${suffix}`, { cache: "no-store", signal });
+}
+
+export async function fetchDocument(
+  projectId: string,
+  path: string,
+  signal?: AbortSignal,
+): Promise<ProjectDocument> {
+  return apiFetch<ProjectDocument>(
+    `/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`,
+    { signal },
+  );
+}
+
+export async function cancelJob(jobId: string, reason?: string): Promise<void> {
+  await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason?.trim() || undefined }),
+  });
+}
+
+export async function forceCloseSession(sessionId: string, reason?: string): Promise<void> {
+  await apiFetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/force_close`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason?.trim() || undefined }),
+  });
 }

@@ -53,7 +53,7 @@ export function CodeViewer({
                 ? " "
                 : tokens.map((tok, ti) =>
                   tok.kind === "plain"
-                    ? <span key={ti}>{tok.text}</span>
+                    ? tok.text
                     : <span key={ti} className={`hl-${tok.kind}`}>{tok.text}</span>,
                 )}
             </span>

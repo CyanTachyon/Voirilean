@@ -1,12 +1,19 @@
-export function duration(seconds: number | null | undefined): string {
+function formatDuration(seconds: number | null | undefined, full: boolean): string {
   if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
-  const n = Math.round(seconds);
+  const n = full ? Math.floor(seconds) : Math.round(seconds);
   if (n < 60) return `${n} 秒`;
   const minutes = Math.floor(n / 60);
-  if (minutes < 60) return `${minutes} 分 ${n % 60} 秒`;
+  const secs = n % 60;
+  if (minutes < 60) return `${minutes} 分 ${secs} 秒`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分`;
-  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时`;
+  const mins = minutes % 60;
+  if (hours < 24) return full ? `${hours} 小时 ${mins} 分 ${secs} 秒` : `${hours} 小时 ${mins} 分`;
+  const days = Math.floor(hours / 24);
+  return full ? `${days} 天 ${hours % 24} 小时 ${mins} 分 ${secs} 秒` : `${days} 天 ${hours % 24} 小时`;
+}
+
+export function duration(seconds: number | null | undefined): string {
+  return formatDuration(seconds, false);
 }
 
 export function durationMs(ms: number | null | undefined): string {
@@ -15,17 +22,7 @@ export function durationMs(ms: number | null | undefined): string {
 }
 
 export function liveDuration(seconds: number | null | undefined): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return "—";
-  const n = Math.floor(seconds);
-  if (n < 60) return `${n} 秒`;
-  const minutes = Math.floor(n / 60);
-  const secs = n % 60;
-  if (minutes < 60) return `${minutes} 分 ${secs} 秒`;
-  const hours = Math.floor(minutes / 60);
-  const mins = minutes % 60;
-  if (hours < 24) return `${hours} 小时 ${mins} 分 ${secs} 秒`;
-  const days = Math.floor(hours / 24);
-  return `${days} 天 ${hours % 24} 小时 ${mins} 分 ${secs} 秒`;
+  return formatDuration(seconds, true);
 }
 
 export function clockTime(epochSec: number | null | undefined, withSeconds = true): string {

@@ -248,67 +248,51 @@ export function useUniverseCardGraphs(
 
 export function useModuleDetails(snapshot: Snapshot | null, selected?: LeanModule) {
   const cache = useRef(new Map<string, LeanModule>());
-  const [loaded, setLoaded] = useState<LeanModule[]>([]);
+  const [loaded, setLoaded] = useState<LeanModule | null>(null);
   const [error, setError] = useState("");
   const projectId = snapshot?.project.id || "";
-  const ids = selected ? [selected.id] : [];
-  const targets = (snapshot?.modules || []).filter(module => ids.includes(module.id));
-  const key = [
-    projectId,
-    snapshot?.stateVersion ?? 0,
-    ...targets.map(module => `${module.id}:${module.blobHash}`),
-  ].join("|");
+  const target = selected ? snapshot?.modules.find(m => m.id === selected.id) : undefined;
+  const key = target ? `${projectId}:${snapshot?.stateVersion ?? 0}:${target.id}:${target.blobHash}` : "";
 
   useEffect(() => {
-    if (targets.length === 0) {
-      setLoaded([]);
+    if (!target) {
+      setLoaded(null);
+      setError("");
+      return;
+    }
+    const cacheKey = `${projectId}:${target.id}:${target.blobHash}`;
+    const cached = cache.current.get(cacheKey);
+    if (cached || target.declarationCount === 0) {
+      setLoaded(cached ?? target);
       setError("");
       return;
     }
     const controller = new AbortController();
     setError("");
-    const load = async () => {
+    void (async () => {
       try {
-        const modules = await Promise.all(targets.map(async module => {
-          const cacheKey = `${projectId}:${module.id}:${module.blobHash}`;
-          const cached = cache.current.get(cacheKey);
-          if (cached) return cached;
-          if (module.declarationCount === 0) return module;
-          const qs = new URLSearchParams({ id: module.id });
-          if (projectId) qs.set("projectId", projectId);
-          const value = await apiFetch<LeanModule>(`/api/module?${qs}`, { signal: controller.signal });
-          if (value.id !== module.id || !Array.isArray(value.declarations)) throw new Error("声明接口返回无效数据");
-          if (value.blobHash !== module.blobHash) throw new Error("源码正在更新，稍后重新选择节点");
-          if (cache.current.size >= 32) cache.current.delete(cache.current.keys().next().value!);
-          cache.current.set(cacheKey, value);
-          return value;
-        }));
-        if (!controller.signal.aborted) setLoaded(modules);
+        const qs = new URLSearchParams({ id: target.id });
+        if (projectId) qs.set("projectId", projectId);
+        const value = await apiFetch<LeanModule>(`/api/module?${qs}`, { signal: controller.signal });
+        if (value.id !== target.id || !Array.isArray(value.declarations)) throw new Error("声明接口返回无效数据");
+        if (value.blobHash !== target.blobHash) throw new Error("源码正在更新，稍后重新选择节点");
+        if (cache.current.size >= 32) cache.current.delete(cache.current.keys().next().value!);
+        cache.current.set(cacheKey, value);
+        if (!controller.signal.aborted) setLoaded(value);
       } catch (cause) {
         if (!controller.signal.aborted) setError(String(cause));
       }
-    };
-    void load();
+    })();
     return () => controller.abort();
   }, [key]);
 
   const modules = useMemo(() => {
-    const byId = new Map(loaded.map(m => [m.id, m]));
-    return (snapshot?.modules || []).map(module => {
-      const cached = byId.get(module.id);
-      return cached && cached.blobHash === module.blobHash
-        ? { ...module, declarations: cached.declarations }
-        : module;
-    });
+    const list = snapshot?.modules || [];
+    if (!loaded) return list;
+    return list.map(m => (m.id === loaded.id && m.blobHash === loaded.blobHash ? { ...m, declarations: loaded.declarations } : m));
   }, [snapshot?.modules, loaded]);
 
-  const loading = useMemo(() => {
-    if (error) return false;
-    const byId = new Map(modules.map(m => [m.id, m]));
-    return targets.some(
-      module => module.declarationCount > 0 && !byId.get(module.id)?.declarations.length,
-    );
-  }, [error, targets, modules]);
+  const loading = !error && Boolean(target && target.declarationCount > 0 && (!loaded || loaded.id !== target.id || loaded.blobHash !== target.blobHash || !loaded.declarations.length));
 
   return { modules, error, loading };
 }
