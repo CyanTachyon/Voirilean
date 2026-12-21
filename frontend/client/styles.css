@@ -1828,6 +1828,22 @@ pre {
   text-align: center;
 }
 
+.mission-history-footer {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px dashed var(--border);
+  background: var(--surface);
+  color: var(--text-3);
+  font-size: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+}
+
 .mission-card {
   width: 100%;
   text-align: left;

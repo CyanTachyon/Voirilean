@@ -3,6 +3,7 @@ import type {
   AdminMarkCardStatusResponse,
   ApiResponse,
   JobLogSlice,
+  OperationsSnapshot,
   PanelCardDetailResponse,
   PanelJobDetailResponse,
   PanelSessionDetailResponse,
@@ -454,4 +455,16 @@ export async function removeProjectAdmin(
     `/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`,
     { method: "DELETE" },
   );
+}
+
+export async function fetchOperationsPage(
+  opts: { begin?: number; count?: number; projectId?: string } = {},
+  signal?: AbortSignal,
+): Promise<OperationsSnapshot> {
+  const qs = new URLSearchParams();
+  if (opts.begin != null && opts.begin > 0) qs.set("begin", String(opts.begin));
+  if (opts.count != null && opts.count > 0) qs.set("count", String(opts.count));
+  if (opts.projectId) qs.set("projectId", opts.projectId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiFetch<OperationsSnapshot>(`/api/operations${suffix}`, { cache: "no-store", signal });
 }

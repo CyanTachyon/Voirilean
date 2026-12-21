@@ -587,10 +587,8 @@ export interface OperationsSnapshot {
   totalSlots: number;
   onlineWorkers: number;
   warnings: string[];
-  formalActive: OpsJobRow[];
-  formalRecent: OpsJobRow[];
-  ordinaryActive: OpsJobRow[];
-  ordinaryRecent: OpsJobRow[];
+  activeJobs: OpsJobRow[];
+  recentJobs: Slice<OpsJobRow>;
   claims: ActiveClaimRow[];
 }
 

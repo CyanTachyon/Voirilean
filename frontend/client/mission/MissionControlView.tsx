@@ -9,7 +9,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { apiFetch } from "../api";
+import { apiFetch, fetchOperationsPage } from "../api";
 import { promptDialog } from "../DialogHost";
 import { TimingGanttBar } from "../dossier/CardDossierDrawer";
 import {
@@ -40,6 +40,8 @@ import { JobDetailDrawer, type JobDrawerView } from "./JobDetailDrawer";
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed"] as const;
 const READY_EVENTS = ["project_changed"] as const;
 const METRICS_EVENTS = ["jobs_changed"] as const;
+const HISTORY_PAGE_SIZE = 50;
+const MAX_AUTO_FILL_PAGES = 8;
 
 interface MissionControlViewProps {
   projects: ProjectSummary[];
@@ -151,14 +153,54 @@ export function MissionControlView({
   const [slowLane, setSlowLane] = useState<"formal" | "ordinary">("formal");
   const [expandedSlowJobId, setExpandedSlowJobId] = useState<string | null>(null);
 
-  const { data: ops, error: opsError, setError: setOpsError, refresh: refreshOps } =
+  const opsUrl = useMemo(() => {
+    const qs = new URLSearchParams({ count: String(HISTORY_PAGE_SIZE) });
+    if (projectFilter) qs.set("projectId", projectFilter);
+    return `/api/operations?${qs.toString()}`;
+  }, [projectFilter]);
+
+  const { data: ops, dataUrl: opsDataUrl, error: opsError, setError: setOpsError, refresh: refreshOps } =
     useSseResource<OperationsSnapshot>({
-      url: "/api/operations",
+      url: opsUrl,
       events: OPS_EVENTS,
       authVersion,
       pollMs: 15_000,
       errorMessage: "无法读取运行台实时作业状态。",
     });
+
+  // Infinite-scroll pagination state for history pages beyond page 1 (begin >= 50)
+  const [extraHistoryJobs, setExtraHistoryJobs] = useState<OpsJobRow[]>([]);
+  const [historyNextBegin, setHistoryNextBegin] = useState<number | null>(null);
+  const [historyHasMoreOverride, setHistoryHasMoreOverride] = useState<boolean | null>(null);
+  const [historyTotalOverride, setHistoryTotalOverride] = useState<number | null>(null);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const [historyLoadError, setHistoryLoadError] = useState("");
+  const historySentinelRef = useRef<HTMLDivElement | null>(null);
+  const historyAbortRef = useRef<AbortController | null>(null);
+  const historyLoadingRef = useRef(false);
+  const autoFillStreakRef = useRef(0);
+  const historyScopeKey = `${projectFilter}:${authVersion}`;
+  const historyScopeKeyRef = useRef(historyScopeKey);
+  historyScopeKeyRef.current = historyScopeKey;
+
+  useEffect(() => {
+    historyAbortRef.current?.abort();
+    historyAbortRef.current = null;
+    historyLoadingRef.current = false;
+    autoFillStreakRef.current = 0;
+    setExtraHistoryJobs([]);
+    setHistoryNextBegin(null);
+    setHistoryHasMoreOverride(null);
+    setHistoryTotalOverride(null);
+    setHistoryLoadingMore(false);
+    setHistoryLoadError("");
+  }, [historyScopeKey]);
+
+  useEffect(() => {
+    return () => {
+      historyAbortRef.current?.abort();
+    };
+  }, []);
 
   const { data: metrics, error: metricsError } = useSseResource<QueueMetricsResponse>({
     url: "/api/queue-metrics",
@@ -264,11 +306,13 @@ export function MissionControlView({
     [onOpenCardDossier],
   );
 
+  const opsMatchesScope = Boolean(ops && opsDataUrl === opsUrl);
+
   const activeJobsAll = useMemo<OpsJobRow[]>(() => {
     if (!ops) return [];
     const seen = new Set<string>();
     const list: OpsJobRow[] = [];
-    for (const row of [...ops.formalActive, ...ops.ordinaryActive]) {
+    for (const row of ops.activeJobs) {
       if (!seen.has(row.id)) {
         seen.add(row.id);
         list.push(row);
@@ -277,11 +321,13 @@ export function MissionControlView({
     return list;
   }, [ops]);
 
+  const page1RecentSlice = ops && opsMatchesScope ? ops.recentJobs : null;
+  const page1RecentJobs = page1RecentSlice ? page1RecentSlice.list : [];
+
   const recentJobsAll = useMemo<OpsJobRow[]>(() => {
-    if (!ops) return [];
     const seen = new Set<string>(activeJobsAll.map(j => j.id));
     const list: OpsJobRow[] = [];
-    for (const row of [...ops.formalRecent, ...ops.ordinaryRecent]) {
+    for (const row of [...page1RecentJobs, ...extraHistoryJobs]) {
       if (!seen.has(row.id)) {
         seen.add(row.id);
         list.push(row);
@@ -290,10 +336,79 @@ export function MissionControlView({
     list.sort(
       (a, b) =>
         (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt) ||
-        b.createdAt - a.createdAt,
+        b.createdAt - a.createdAt ||
+        b.id.localeCompare(a.id),
     );
     return list;
-  }, [ops, activeJobsAll]);
+  }, [page1RecentJobs, extraHistoryJobs, activeJobsAll]);
+
+  const effectiveHasMore =
+    opsMatchesScope &&
+    (historyHasMoreOverride !== null
+      ? historyHasMoreOverride
+      : Boolean(page1RecentSlice && page1RecentSlice.begin + page1RecentSlice.list.length < page1RecentSlice.totalSize));
+  const effectiveNextBegin =
+    historyNextBegin !== null
+      ? historyNextBegin
+      : page1RecentSlice
+        ? page1RecentSlice.begin + page1RecentSlice.list.length
+        : 0;
+  const backendRecentTotal =
+    historyTotalOverride ?? (page1RecentSlice ? page1RecentSlice.totalSize : null);
+
+  const loadMoreHistory = useCallback(
+    async (manual = false) => {
+      if (historyLoadingRef.current || !effectiveHasMore || !opsMatchesScope) return;
+      if (manual) autoFillStreakRef.current = 0;
+      const scopeAtStart = historyScopeKeyRef.current;
+      const requestBegin = effectiveNextBegin;
+      historyAbortRef.current?.abort();
+      const ac = new AbortController();
+      historyAbortRef.current = ac;
+      historyLoadingRef.current = true;
+      setHistoryLoadingMore(true);
+      setHistoryLoadError("");
+      try {
+        const res = await fetchOperationsPage(
+          {
+            begin: requestBegin,
+            count: HISTORY_PAGE_SIZE,
+            projectId: projectFilter || undefined,
+          },
+          ac.signal,
+        );
+        if (ac.signal.aborted || historyScopeKeyRef.current !== scopeAtStart) return;
+        const slice = res.recentJobs;
+        const rows = slice.list;
+        setExtraHistoryJobs(prev => {
+          if (rows.length === 0) return prev;
+          const seen = new Set(prev.map(j => j.id));
+          const merged = [...prev];
+          for (const r of rows) {
+            if (!seen.has(r.id)) {
+              seen.add(r.id);
+              merged.push(r);
+            }
+          }
+          return merged;
+        });
+        const nextBegin = slice.begin + rows.length;
+        setHistoryNextBegin(nextBegin);
+        setHistoryHasMoreOverride(rows.length > 0 && nextBegin < slice.totalSize);
+        setHistoryTotalOverride(slice.totalSize);
+      } catch (err) {
+        if (!ac.signal.aborted && historyScopeKeyRef.current === scopeAtStart) {
+          setHistoryLoadError(err instanceof Error ? err.message : "加载更多历史作业失败");
+        }
+      } finally {
+        if (historyScopeKeyRef.current === scopeAtStart) {
+          historyLoadingRef.current = false;
+          setHistoryLoadingMore(false);
+        }
+      }
+    },
+    [effectiveHasMore, opsMatchesScope, effectiveNextBegin, projectFilter],
+  );
 
   const allJobs = useMemo<OpsJobRow[]>(
     () => [...activeJobsAll, ...recentJobsAll],
@@ -463,8 +578,69 @@ export function MissionControlView({
     return () => window.clearInterval(timer);
   }, [hasLiveTimers]);
 
+  // Reset auto-fill streak when filter/search/tab changes or on manual window scroll
+  useEffect(() => {
+    autoFillStreakRef.current = 0;
+  }, [listFilter, historySub, projectFilter, normalizedQuery]);
+
+  useEffect(() => {
+    if (tab !== "live" || listFilter !== "history") return;
+    const onScroll = () => {
+      autoFillStreakRef.current = 0;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [tab, listFilter]);
+
+  // Auto-load next history page when bottom sentinel enters viewport
+  useEffect(() => {
+    if (tab !== "live" || listFilter !== "history" || !effectiveHasMore || historyLoadError) return;
+    const el = historySentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting) && !historyLoadingRef.current) {
+          void loadMoreHistory(false);
+        }
+      },
+      { root: null, rootMargin: "280px 0px", threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [tab, listFilter, effectiveHasMore, historyLoadError, loadMoreHistory]);
+
+  // If frontend lane/keyword filtering leaves the sentinel still inside the viewport after a page loads,
+  // auto-continue up to MAX_AUTO_FILL_PAGES batches so filtered views don't stall.
+  useEffect(() => {
+    if (
+      tab !== "live" ||
+      listFilter !== "history" ||
+      !effectiveHasMore ||
+      historyLoadingMore ||
+      historyLoadError
+    ) {
+      return;
+    }
+    const el = historySentinelRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.top <= window.innerHeight + 260 && autoFillStreakRef.current < MAX_AUTO_FILL_PAGES) {
+      autoFillStreakRef.current += 1;
+      void loadMoreHistory(false);
+    }
+  }, [
+    tab,
+    listFilter,
+    effectiveHasMore,
+    historyLoadingMore,
+    historyLoadError,
+    filteredRecentJobs.length,
+    recentJobsAll.length,
+    loadMoreHistory,
+  ]);
+
   const liveNowSec = Math.floor((nowMs + serverOffsetMsRef.current) / 1000);
-  const activeCount = (ops?.formalActive.length || 0) + (ops?.ordinaryActive.length || 0);
+  const activeCount = activeJobsAll.length;
   const win = metrics?.windows[analyticsHours];
 
   useEffect(() => {
@@ -846,6 +1022,10 @@ export function MissionControlView({
   const totalHistoryFiltered = recentJobsAll.filter(
     j => (!projectFilter || j.projectId === projectFilter) && matchesJobSearch(j),
   ).length;
+  const historyTabCountText =
+    !normalizedQuery && backendRecentTotal != null
+      ? String(backendRecentTotal)
+      : `${totalHistoryFiltered}${effectiveHasMore ? "+" : ""}`;
 
   return (
     <section className="vl-main-workspace full-bleed" aria-label="运行台">
@@ -890,7 +1070,7 @@ export function MissionControlView({
                   { value: "running", label: `运行 (${filteredActiveJobs.length})` },
                   { value: "claims", label: `领取中 (${filteredClaims.length})` },
                   { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
-                  { value: "history", label: `历史 (${totalHistoryFiltered})` },
+                  { value: "history", label: `历史 (${historyTabCountText})` },
                 ]}
               />
 
@@ -1009,11 +1189,54 @@ export function MissionControlView({
           )}
 
           {listFilter === "history" && (
-            filteredRecentJobs.length === 0 ? (
-              <div className="mission-empty-inline">当前筛选条件下暂无历史作业记录。</div>
-            ) : (
-              <div className="mission-card-grid">{filteredRecentJobs.map(renderJobCard)}</div>
-            )
+            <>
+              {filteredRecentJobs.length === 0 ? (
+                <div className="mission-empty-inline">
+                  {historyLoadingMore || (ops && !opsMatchesScope)
+                    ? "正在加载历史作业记录…"
+                    : effectiveHasMore
+                      ? `已加载的 ${recentJobsAll.length} 条记录中暂无匹配项，可继续向下滚动或点击下方按钮加载更早历史。`
+                      : "当前筛选条件下暂无历史作业记录。"}
+                </div>
+              ) : (
+                <div className="mission-card-grid">{filteredRecentJobs.map(renderJobCard)}</div>
+              )}
+
+              {(effectiveHasMore || historyLoadingMore || historyLoadError || recentJobsAll.length > 0) && (
+                <div ref={historySentinelRef} className="mission-history-footer mono">
+                  {historyLoadError ? (
+                    <>
+                      <span style={{ color: "var(--danger-text)" }}>加载失败：{historyLoadError}</span>
+                      <button
+                        type="button"
+                        className="vl-btn sm"
+                        onClick={() => void loadMoreHistory(true)}
+                      >
+                        重试加载
+                      </button>
+                    </>
+                  ) : historyLoadingMore ? (
+                    <span>正在加载更多历史作业…（已加载 {recentJobsAll.length}{backendRecentTotal != null ? ` / ${backendRecentTotal}` : ""} 条）</span>
+                  ) : effectiveHasMore ? (
+                    <>
+                      <span>
+                        已加载 {recentJobsAll.length}
+                        {backendRecentTotal != null ? ` / ${backendRecentTotal}` : ""} 条 · 滚动到底部自动加载更多
+                      </span>
+                      <button
+                        type="button"
+                        className="vl-btn sm"
+                        onClick={() => void loadMoreHistory(true)}
+                      >
+                        加载更多
+                      </button>
+                    </>
+                  ) : recentJobsAll.length > 0 ? (
+                    <span>已加载全部 {backendRecentTotal ?? recentJobsAll.length} 条历史作业</span>
+                  ) : null}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
