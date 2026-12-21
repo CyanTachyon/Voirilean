@@ -1,21 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Lock, RefreshCw, Square, Terminal } from "lucide-react";
-import { apiFetch } from "../api";
+import { apiFetch, cancelJob } from "../api";
 import { clockTime, durationMs } from "../format";
 import { VlSelect } from "../FormControls";
-import type { JobLogSlice, ProjectSummary } from "../schema";
+import type { ProjectSummary } from "../schema";
 import { ProjectPolicyFields, type EditableProjectPolicy } from "./ProjectPolicyFields";
 
 function policyFromProject(project: ProjectSummary): EditableProjectPolicy {
-  return {
-    maxChildrenPerSplit: project.config.maxChildrenPerSplit,
-    maxSplitDepth: project.config.maxSplitDepth,
-    invalidStatementThreshold: project.config.invalidStatementThreshold,
-    deduplicateInvalidBySameUser: project.config.deduplicateInvalidBySameUser,
-    requireTerminalApproval: project.config.requireTerminalApproval,
-    autoRollbackGenesis: project.config.autoRollbackGenesis,
-    requireCardNotes: project.config.requireCardNotes,
-  };
+  return { ...project.config };
 }
 
 export function ProjectSettingsTab({
@@ -23,6 +15,7 @@ export function ProjectSettingsTab({
   readOnly = false,
   rebuilding = false,
   onRebuild,
+  onOpenJobLog,
   onSaved,
   onRefreshSnapshot,
   onError,
@@ -31,6 +24,7 @@ export function ProjectSettingsTab({
   readOnly?: boolean;
   rebuilding?: boolean;
   onRebuild?: (clean: boolean) => Promise<void> | void;
+  onOpenJobLog?: (jobId: string) => void;
   onSaved: (message: string) => void;
   onRefreshSnapshot?: () => void;
   onError: (error: string) => void;
@@ -42,11 +36,6 @@ export function ProjectSettingsTab({
   const [policy, setPolicy] = useState<EditableProjectPolicy>(() => policyFromProject(project));
   const [saving, setSaving] = useState(false);
   const [cancellingRebuild, setCancellingRebuild] = useState(false);
-  const [logOpen, setLogOpen] = useState(false);
-  const [logContent, setLogContent] = useState("");
-  const [logLoading, setLogLoading] = useState(false);
-  const logOffsetRef = useRef(0);
-  const logJobIdRef = useRef<string | null>(null);
 
   const bc = project.buildCache;
   const activeJobId = bc?.activeRebuildJobId || null;
@@ -74,65 +63,12 @@ export function ProjectSettingsTab({
     project.config.requireCardNotes,
   ]);
 
-  useEffect(() => {
-    setLogOpen(false);
-    setLogContent("");
-    logOffsetRef.current = 0;
-    logJobIdRef.current = null;
-  }, [project.id]);
-
-  useEffect(() => {
-    if (!logOpen || !inspectedJobId) return;
-    if (logJobIdRef.current !== inspectedJobId) {
-      logJobIdRef.current = inspectedJobId;
-      logOffsetRef.current = 0;
-      setLogContent("");
-    }
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const poll = async () => {
-      if (cancelled) return;
-      if (logOffsetRef.current === 0) setLogLoading(true);
-      try {
-        const slice = await apiFetch<JobLogSlice>(
-          `/api/jobs/${encodeURIComponent(inspectedJobId)}/log?offset=${logOffsetRef.current}&limit=65536`,
-        );
-        if (cancelled) return;
-        if (slice.content) {
-          setLogContent(prev => (logOffsetRef.current === 0 ? slice.content : prev + slice.content));
-        }
-        logOffsetRef.current = slice.nextOffset;
-        setLogLoading(false);
-        if (!slice.eof) {
-          timer = setTimeout(() => { void poll(); }, 2000);
-        } else if (activeJobId) {
-          onRefreshSnapshot?.();
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setLogLoading(false);
-          onError(err instanceof Error ? err.message : String(err));
-        }
-      }
-    };
-
-    void poll();
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [logOpen, inspectedJobId, activeJobId, onError, onRefreshSnapshot]);
-
   const handleCancelRebuild = async () => {
     if (!activeJobId || readOnly) return;
     setCancellingRebuild(true);
     onError("");
     try {
-      await apiFetch(`/api/jobs/${encodeURIComponent(activeJobId)}/cancel`, {
-        method: "POST",
-        body: JSON.stringify({ reason: "在项目设置页手动取消重编译预热" }),
-      });
+      await cancelJob(activeJobId, "在项目设置页手动取消重编译预热");
       onSaved(`已取消项目 ${project.slug} 的重编译作业 ${activeJobId.slice(0, 8)}`);
       onRefreshSnapshot?.();
     } catch (err) {
@@ -178,15 +114,15 @@ export function ProjectSettingsTab({
           </div>
           <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
             {activeJobId ? (
-              <span className="vl-badge vl-badge-warn">
+              <span className="vl-badge tone-warn">
                 重编译中 · {(bc?.activeRebuildPhase || bc?.activeRebuildState || "QUEUED").toLowerCase()}
               </span>
             ) : bc?.upToDate ? (
-              <span className="vl-badge vl-badge-project-admin">
+              <span className="vl-badge tone-info">
                 缓存已预热 · #{bc.cachedLeanRevisionSeq} ({bc.cachedModules} 模块)
               </span>
             ) : bc?.cached ? (
-              <span className="vl-badge vl-badge-warn">
+              <span className="vl-badge tone-warn">
                 缓存过期 · #{bc.cachedLeanRevisionSeq} / #{headLeanRev} ({bc.cachedModules} 模块)
               </span>
             ) : (
@@ -221,10 +157,7 @@ export function ProjectSettingsTab({
                 type="button"
                 className="vl-btn primary"
                 disabled={rebuilding || Boolean(activeJobId)}
-                onClick={() => {
-                  setLogOpen(true);
-                  void onRebuild(false);
-                }}
+                onClick={() => void onRebuild(false)}
               >
                 <RefreshCw size={14} /> {activeJobId ? "重编译进行中…" : rebuilding ? "提交中…" : "一键重编译校验 + 预热缓存"}
               </button>
@@ -233,10 +166,7 @@ export function ProjectSettingsTab({
                 className="vl-btn"
                 disabled={rebuilding || Boolean(activeJobId)}
                 title="跳过节点本地热种子与中央缓存，从零执行全量编译校验"
-                onClick={() => {
-                  setLogOpen(true);
-                  void onRebuild(true);
-                }}
+                onClick={() => void onRebuild(true)}
               >
                 <RefreshCw size={14} /> 强制全量重编（跳过缓存）
               </button>
@@ -247,46 +177,21 @@ export function ProjectSettingsTab({
               type="button"
               className="vl-btn danger"
               disabled={cancellingRebuild}
-              onClick={() => { void handleCancelRebuild(); }}
+              onClick={() => void handleCancelRebuild()}
             >
               <Square size={13} /> {cancellingRebuild ? "取消中…" : "取消重编译"}
             </button>
           )}
-          {inspectedJobId && (
+          {inspectedJobId && onOpenJobLog && (
             <button
               type="button"
               className="vl-btn"
-              onClick={() => setLogOpen(v => !v)}
+              onClick={() => onOpenJobLog(inspectedJobId)}
             >
-              <Terminal size={13} /> {logOpen ? "收起编译日志" : activeJobId ? "查看实时编译日志" : "查看最近编译日志"}
+              <Terminal size={13} /> {activeJobId ? "查看实时编译日志 ↗" : "查看最近编译日志 ↗"}
             </button>
           )}
         </div>
-
-        {logOpen && inspectedJobId && (
-          <div style={{ marginTop: 12 }}>
-            <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
-              作业 <code>{inspectedJobId}</code>{activeJobId ? "（自动轮询实时输出中…）" : "（已完成）"}
-            </div>
-            <pre
-              style={{
-                margin: 0,
-                padding: 12,
-                maxHeight: 320,
-                overflow: "auto",
-                background: "rgba(9, 13, 24, 0.85)",
-                border: "1px solid var(--border, rgba(255,255,255,0.12))",
-                borderRadius: 8,
-                fontSize: 12,
-                lineHeight: 1.5,
-                whiteSpace: "pre-wrap",
-                wordBreak: "break-word",
-              }}
-            >
-              {logContent || (logLoading ? "正在读取编译日志…" : "（暂无日志输出，作业可能仍在排队等待节点接收）")}
-            </pre>
-          </div>
-        )}
       </div>
 
       <div className="vl-card-box">

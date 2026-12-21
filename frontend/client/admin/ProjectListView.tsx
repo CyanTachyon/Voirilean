@@ -103,25 +103,25 @@ export function ProjectListView({
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
                     {(p.pendingDependencyRequests ?? 0) > 0 && (
-                      <span className="vl-badge vl-badge-warn">待审依赖 {p.pendingDependencyRequests}</span>
+                      <span className="vl-badge tone-warn">待审依赖 {p.pendingDependencyRequests}</span>
                     )}
                     {p.buildCache?.activeRebuildJobId ? (
-                      <span className="vl-badge vl-badge-warn">
+                      <span className="vl-badge tone-warn">
                         重编译中 ({(p.buildCache.activeRebuildPhase || p.buildCache.activeRebuildState || "QUEUED").toLowerCase()})
                       </span>
                     ) : p.buildCache?.upToDate ? (
-                      <span className="vl-badge vl-badge-project-admin" title={`中央共享编译产物缓存已就绪：#${p.buildCache.cachedLeanRevisionSeq} (${p.buildCache.cachedModules} 模块)`}>
+                      <span className="vl-badge tone-ok" title={`中央共享编译产物缓存已就绪：#${p.buildCache.cachedLeanRevisionSeq} (${p.buildCache.cachedModules} 模块)`}>
                         缓存已预热 ({p.buildCache.cachedModules})
                       </span>
                     ) : p.buildCache?.cached ? (
-                      <span className="vl-badge vl-badge-warn" title={`中央缓存版本 #${p.buildCache.cachedLeanRevisionSeq} 落后于主线 Lean 版本 #${p.headLeanRevisionSeq ?? p.headRevisionSeq}`}>
+                      <span className="vl-badge tone-warn" title={`中央缓存版本 #${p.buildCache.cachedLeanRevisionSeq} 落后于主线 Lean 版本 #${p.headLeanRevisionSeq ?? p.headRevisionSeq}`}>
                         缓存过期
                       </span>
                     ) : p.buildCache ? (
                       <span className="vl-badge" title="中央尚未缓存该项目的已验收 .olean 产物">未预热</span>
                     ) : null}
                     {canManage ? (
-                      <span className="vl-badge vl-badge-project-admin">可管理</span>
+                      <span className="vl-badge tone-info">可管理</span>
                     ) : (
                       <span className="vl-badge">只读</span>
                     )}

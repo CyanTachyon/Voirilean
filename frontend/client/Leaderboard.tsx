@@ -147,7 +147,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
 
       {error && (
         <div
-          className="notice error-notice"
+          className="notice tone-danger"
           role="alert"
           style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}
         >
@@ -165,41 +165,43 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
           </div>
 
           {data.entries.length ? (
-            <>
-              <div className="leaderboard-table-wrap">
-                <table className="leaderboard-table">
-                  <thead>
-                    <tr>
-                      <th>排名</th>
-                      <th>协作者</th>
-                      <th>完成卡片</th>
-                      <th>平均历时</th>
-                      <th>累计历时</th>
-                      <th>最近完成</th>
-                      <th>明细</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.entries.map(row => {
-                      const kinds = Object.entries(row.kindCounts || {})
-                        .filter(([, count]) => count > 0)
-                        .sort((a, b) => b[1] - a[1]);
-                      return (
-                        <tr
-                          key={row.userId}
-                          className="leaderboard-row-clickable"
-                          onClick={() => openUserTasks(row)}
-                        >
-                          <td>
-                            <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>
-                              {String(row.rank).padStart(2, "0")}
-                            </span>
-                          </td>
-                          <td>
+            <div className="leaderboard-table-wrap vl-resp-table-wrap">
+              <table className="leaderboard-table vl-resp-table">
+                <thead>
+                  <tr>
+                    <th>排名</th>
+                    <th>协作者</th>
+                    <th>完成卡片</th>
+                    <th>平均历时</th>
+                    <th>累计历时</th>
+                    <th>最近完成</th>
+                    <th>明细</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.entries.map(row => {
+                    const kinds = Object.entries(row.kindCounts || {})
+                      .filter(([, count]) => count > 0)
+                      .sort((a, b) => b[1] - a[1]);
+                    return (
+                      <tr
+                        key={row.userId}
+                        className="leaderboard-row-clickable"
+                        onClick={() => openUserTasks(row)}
+                      >
+                        <td data-label="排名">
+                          <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>
+                            {String(row.rank).padStart(2, "0")}
+                          </span>
+                        </td>
+                        <td className="vl-resp-primary" data-label="协作者">
+                          <div>
                             <strong>{row.displayName || row.username}</strong>
-                            <small>@{row.username}{row.email ? ` · ${row.email}` : ""}</small>
-                          </td>
-                          <td>
+                            <div><small>@{row.username}{row.email ? ` · ${row.email}` : ""}</small></div>
+                          </div>
+                        </td>
+                        <td data-label="完成卡片">
+                          <div>
                             <div><strong>{row.completedCount}</strong> 项</div>
                             {kinds.length > 0 && (
                               <div className="leaderboard-kind-badges">
@@ -210,73 +212,29 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                                 ))}
                               </div>
                             )}
-                          </td>
-                          <td>{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</td>
-                          <td>
+                          </div>
+                        </td>
+                        <td data-label="平均历时">{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</td>
+                        <td data-label="累计历时">
+                          <div>
                             <div>{row.timedCount > 0 ? durationMs(row.totalDurationMs) : "—"}</div>
                             <small>{row.timedCount} / {row.completedCount} 项计时</small>
-                          </td>
-                          <td><small className="leaderboard-time">{formatDateTime(row.lastCompletedAt)}</small></td>
-                          <td>
-                            <button
-                              type="button"
-                              className="vl-btn sm"
-                              onClick={e => { e.stopPropagation(); openUserTasks(row); }}
-                            >查看任务</button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <div className="leaderboard-mobile-list">
-                {data.entries.map(row => {
-                  const kinds = Object.entries(row.kindCounts || {})
-                    .filter(([, count]) => count > 0)
-                    .sort((a, b) => b[1] - a[1]);
-                  return (
-                    <button
-                      type="button"
-                      key={row.userId}
-                      className="leaderboard-mobile-card"
-                      onClick={() => openUserTasks(row)}
-                    >
-                      <div className="leaderboard-mobile-head">
-                        <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>
-                          #{String(row.rank).padStart(2, "0")}
-                        </span>
-                        <div className="leaderboard-mobile-user">
-                          <strong>{row.displayName || row.username}</strong>
-                          <small>@{row.username}{row.email ? ` · ${row.email}` : ""}</small>
-                        </div>
-                        <span className="leaderboard-mobile-count">
-                          <strong>{row.completedCount}</strong> 项
-                        </span>
-                      </div>
-                      {kinds.length > 0 && (
-                        <div className="leaderboard-kind-badges">
-                          {kinds.map(([kind, count]) => (
-                            <span key={kind} className="leaderboard-kind-tag">
-                              {CARD_KIND_LABELS[kind] || kind} {count}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      <div className="leaderboard-mobile-stats">
-                        <span><small>平均历时</small><strong>{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</strong></span>
-                        <span><small>累计历时</small><strong>{row.timedCount > 0 ? durationMs(row.totalDurationMs) : "—"}</strong></span>
-                        <span><small>最近完成</small><strong>{formatDateTime(row.lastCompletedAt)}</strong></span>
-                      </div>
-                      <div className="leaderboard-mobile-foot">
-                        <small>{row.timedCount} / {row.completedCount} 项计时</small>
-                        <span className="leaderboard-mobile-cta">查看任务明细 ›</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
+                          </div>
+                        </td>
+                        <td data-label="最近完成"><small className="leaderboard-time">{formatDateTime(row.lastCompletedAt)}</small></td>
+                        <td className="vl-resp-actions" data-label="">
+                          <button
+                            type="button"
+                            className="vl-btn sm"
+                            onClick={e => { e.stopPropagation(); openUserTasks(row); }}
+                          >查看任务</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           ) : (
             <p className="leaderboard-empty">当前范围暂无已归属的完成卡片。</p>
           )}
@@ -297,54 +255,30 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
               {" · "}共 {taskData?.total ?? selectedUser.completedCount} 项已完成卡片
             </p>
             {taskError && <p className="vl-error" role="alert">{taskError}</p>}
-              {taskLoading ? (
-                <p className="muted">正在分页加载第 {taskPage} 页任务明细…</p>
-              ) : taskData && taskData.items.length > 0 ? (
-                <>
-                  <div className="leaderboard-table-wrap">
-                    <table className="leaderboard-table leaderboard-modal-table">
-                      <thead>
-                        <tr>
-                          {effectiveScope === "all" && <th>项目</th>}
-                          <th>卡片</th>
-                          <th>标题</th>
-                          <th>类型</th>
-                          <th>历时</th>
-                          <th>完成时间</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {taskData.items.map(item => (
-                          <tr key={`${item.projectId}:${item.cardCode}`}>
-                            {effectiveScope === "all" && (
-                              <td>
-                                <span className="leaderboard-proj-pill">{item.projectId}</span>
-                              </td>
-                            )}
-                            <td>
-                              <button
-                                type="button"
-                                className="leaderboard-card-link"
-                                onClick={() => {
-                                  setSelectedUser(null);
-                                  onSelect(item.cardCode, item.projectId);
-                                }}
-                              ><code>{item.cardCode}</code></button>
-                            </td>
-                            <td>{item.title}</td>
-                            <td><span className="leaderboard-kind-tag">{CARD_KIND_LABELS[item.kind] || item.kind}</span></td>
-                            <td>{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
-                            <td><small className="leaderboard-time">{formatDateTime(item.completedAt)}</small></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="leaderboard-mobile-tasks">
+            {taskLoading ? (
+              <p className="muted">正在分页加载第 {taskPage} 页任务明细…</p>
+            ) : taskData && taskData.items.length > 0 ? (
+              <div className="leaderboard-table-wrap vl-resp-table-wrap">
+                <table className="leaderboard-table leaderboard-modal-table vl-resp-table">
+                  <thead>
+                    <tr>
+                      {effectiveScope === "all" && <th>项目</th>}
+                      <th>卡片</th>
+                      <th>标题</th>
+                      <th>类型</th>
+                      <th>历时</th>
+                      <th>完成时间</th>
+                    </tr>
+                  </thead>
+                  <tbody>
                     {taskData.items.map(item => (
-                      <article key={`${item.projectId}:${item.cardCode}`} className="leaderboard-mobile-task-card">
-                        <div className="leaderboard-mobile-task-top">
-                          {effectiveScope === "all" && <span className="leaderboard-proj-pill">{item.projectId}</span>}
+                      <tr key={`${item.projectId}:${item.cardCode}`}>
+                        {effectiveScope === "all" && (
+                          <td data-label="项目">
+                            <span className="leaderboard-proj-pill">{item.projectId}</span>
+                          </td>
+                        )}
+                        <td className="vl-resp-primary" data-label="卡片">
                           <button
                             type="button"
                             className="leaderboard-card-link"
@@ -353,20 +287,19 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                               onSelect(item.cardCode, item.projectId);
                             }}
                           ><code>{item.cardCode}</code></button>
-                          <span className="leaderboard-kind-tag">{CARD_KIND_LABELS[item.kind] || item.kind}</span>
-                        </div>
-                        <p className="leaderboard-mobile-task-title">{item.title}</p>
-                        <div className="leaderboard-mobile-task-meta">
-                          <span>历时 {item.durationMs != null ? durationMs(item.durationMs) : "—"}</span>
-                          <span>{formatDateTime(item.completedAt)}</span>
-                        </div>
-                      </article>
+                        </td>
+                        <td data-label="标题">{item.title}</td>
+                        <td data-label="类型"><span className="leaderboard-kind-tag">{CARD_KIND_LABELS[item.kind] || item.kind}</span></td>
+                        <td data-label="历时">{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
+                        <td data-label="完成时间"><small className="leaderboard-time">{formatDateTime(item.completedAt)}</small></td>
+                      </tr>
                     ))}
-                  </div>
-                </>
-              ) : (
-                !taskError && <p className="muted">该范围下暂无可展示的已完成卡片。</p>
-              )}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              !taskError && <p className="muted">该范围下暂无可展示的已完成卡片。</p>
+            )}
 
               {taskData && (
                 <PaginationBar

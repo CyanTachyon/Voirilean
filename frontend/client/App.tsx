@@ -51,7 +51,7 @@ import { WorkspaceModal, type CollaborateTab } from "./WorkspaceModal";
 
 const CosmosCanvas = lazy(() => import("./cosmos/CosmosCanvas").then(m => ({ default: m.CosmosCanvas })));
 const CardPracticalViews = lazy(() => import("./cosmos/CardPracticalViews").then(m => ({ default: m.CardPracticalViews })));
-const OverviewView = lazy(() => import("./cosmos/OverviewView").then(m => ({ default: m.OverviewView })));
+const ProjectOverviewEditor = lazy(() => import("./ProjectOverviewEditor").then(m => ({ default: m.ProjectOverviewEditor })));
 const LeanAtlasView = lazy(() => import("./lean/LeanAtlasView").then(m => ({ default: m.LeanAtlasView })));
 const ProjectDocsDrive = lazy(() => import("./ProjectDocsDrive").then(m => ({ default: m.ProjectDocsDrive })));
 const MissionControlView = lazy(() => import("./mission/MissionControlView").then(m => ({ default: m.MissionControlView })));
@@ -677,7 +677,8 @@ export default function App() {
           )}
 
           {domain === "cosmos" && subview === "overview" && (
-            <OverviewView
+            <ProjectOverviewEditor
+              variant="page"
               project={activeProject}
               snapshot={snapshot}
               user={user}
@@ -733,6 +734,7 @@ export default function App() {
                   setLeaderboardRefresh(n => n + 1);
                 }}
                 onRefreshUser={() => void loadUser()}
+                onOpenJobLog={openJobLog}
               />
             </div>
           )}

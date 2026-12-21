@@ -1,20 +1,10 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  BarChart3,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  Search,
-  Terminal,
-  X,
-} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BarChart3, Search, Terminal, X } from "lucide-react";
 import { apiFetch, fetchOperationsPage } from "../api";
-import { promptDialog } from "../DialogHost";
-import { TimingGanttBar } from "../dossier/CardDossierDrawer";
 import {
   badgeToneClass,
   CARD_KIND_LABELS,
+  isActiveJobState,
   isProjectAdmin,
   JOB_PHASE_LABELS,
   JOB_PHASE_PROGRESS,
@@ -22,24 +12,23 @@ import {
   jobStateTone,
   SESSION_STATE_LABELS,
 } from "../domain";
-import { clockTime, computeProgressPercent, duration, durationMs, formatProgressPercent, liveDuration } from "../format";
+import { clockTime, computeProgressPercent, durationMs, formatProgressPercent, liveDuration } from "../format";
 import { SlidingTabs, VlSelect } from "../FormControls";
+import { promptCancelJob, promptForceCloseSession, useNowSec } from "../hooks";
+import { TimingGanttBar } from "../TimingGanttBar";
 import type {
   ActiveClaimRow,
   OperationsSnapshot,
   OpsJobRow,
   ProjectCardItem,
   ProjectSummary,
-  QueueMetricsResponse,
-  SlowJobEntry,
   UserProfile,
 } from "../schema";
-import { useSseEvents, useSseResource } from "../useSseEvents";
+import { useSseResource } from "../useSseEvents";
 import { JobDetailDrawer, type JobDrawerView } from "./JobDetailDrawer";
+import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed"] as const;
-const READY_EVENTS = ["project_changed"] as const;
-const METRICS_EVENTS = ["jobs_changed"] as const;
 const HISTORY_PAGE_SIZE = 50;
 const MAX_AUTO_FILL_PAGES = 8;
 
@@ -66,11 +55,6 @@ interface ReadyCardEntry {
   card: ProjectCardItem;
 }
 
-function isActiveJob(state: string): boolean {
-  const s = state.toLowerCase();
-  return s === "queued" || s === "dispatching" || s === "running";
-}
-
 function finishedJobDurationMs(j: OpsJobRow): number | null {
   if (j.waitMs != null && j.durationMs != null) return Math.max(0, j.waitMs + j.durationMs);
   if (j.finishedAt != null) return Math.max(0, (j.finishedAt - j.createdAt) * 1000);
@@ -85,21 +69,6 @@ function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
   if (j.buildMs != null) parts.push(`构建 ${durationMs(j.buildMs)}`);
   if (j.auditMs != null) parts.push(`审计 ${durationMs(j.auditMs)}`);
   return parts.length > 0 ? parts.join(" · ") : undefined;
-}
-
-function dominantSlowStage(sj: SlowJobEntry): { label: string; pct: number } | null {
-  const parts = [
-    { label: "排队等待", val: Math.max(0, sj.waitSec || 0) },
-    { label: "编译前准备", val: Math.max(0, sj.prepareSec || 0) },
-    { label: "Lake 构建编译", val: Math.max(0, sj.buildSec || 0) },
-    { label: "显式公理审计", val: Math.max(0, sj.auditSec || 0) },
-  ];
-  const sum = parts.reduce((acc, p) => acc + p.val, 0);
-  const denom = Math.max(sum, sj.totalSec ?? sj.runSec ?? 0);
-  if (denom <= 0) return null;
-  parts.sort((a, b) => b.val - a.val);
-  if (parts[0].val <= 0) return null;
-  return { label: parts[0].label, pct: Math.min(100, Math.round((parts[0].val / denom) * 100)) };
 }
 
 function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number | null; countText?: string } {
@@ -148,10 +117,8 @@ export function MissionControlView({
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [readyCards, setReadyCards] = useState<ReadyCardEntry[]>([]);
+  const [readyLoaded, setReadyLoaded] = useState(false);
   const [readyLoading, setReadyLoading] = useState(false);
-  const [analyticsHours, setAnalyticsHours] = useState<"1" | "24" | "168">("24");
-  const [slowLane, setSlowLane] = useState<"formal" | "ordinary">("formal");
-  const [expandedSlowJobId, setExpandedSlowJobId] = useState<string | null>(null);
 
   const opsUrl = useMemo(() => {
     const qs = new URLSearchParams({ count: String(HISTORY_PAGE_SIZE) });
@@ -163,6 +130,7 @@ export function MissionControlView({
     useSseResource<OperationsSnapshot>({
       url: opsUrl,
       events: OPS_EVENTS,
+      enabled: tab === "live",
       authVersion,
       pollMs: 15_000,
       errorMessage: "无法读取运行台实时作业状态。",
@@ -202,82 +170,54 @@ export function MissionControlView({
     };
   }, []);
 
-  const { data: metrics, error: metricsError } = useSseResource<QueueMetricsResponse>({
-    url: "/api/queue-metrics",
-    events: METRICS_EVENTS,
-    enabled: tab === "analytics",
-    authVersion,
-    pollMs: 30_000,
-    errorMessage: "无法读取耗时与吞吐分析。",
-  });
-
   const activeProjectsForReady = useMemo(
     () => projects.filter(p => p.status !== "ARCHIVED"),
     [projects],
   );
-  const readyProjectsRef = useRef(activeProjectsForReady);
-  readyProjectsRef.current = activeProjectsForReady;
   const readyProjectsKey = useMemo(
     () => activeProjectsForReady.map(p => `${p.id}:${p.headRevisionSeq}`).join(","),
     [activeProjectsForReady],
   );
 
-  const loadReadyCards = useCallback(async (signal: AbortSignal) => {
-    const list = readyProjectsRef.current;
-    if (!list.length) {
+  // Fetch READY cards on-demand ONLY when listFilter === "ready" using parallel Promise.all (reuses live SSE ticks via ops?.observedAt)
+  useEffect(() => {
+    if (tab !== "live" || listFilter !== "ready") return;
+    if (!activeProjectsForReady.length) {
       setReadyCards([]);
+      setReadyLoaded(true);
       return;
     }
+    const ac = new AbortController();
     setReadyLoading(true);
-    try {
-      const collected: ReadyCardEntry[] = [];
-      for (const proj of list) {
-        if (signal.aborted) return;
-        try {
-          const cards = await apiFetch<ProjectCardItem[]>(
-            `/api/projects/${encodeURIComponent(proj.id)}/cards?status=READY`,
-            { cache: "no-store", signal },
-          );
-          if (signal.aborted) return;
-          for (const card of cards || []) {
-            if (card.status === "ready") {
-              collected.push({ projectId: proj.id, projectSlug: proj.slug || proj.id, card });
+    void (async () => {
+      try {
+        const perProject = await Promise.all(
+          activeProjectsForReady.map(async proj => {
+            try {
+              const cards = await apiFetch<ProjectCardItem[]>(
+                `/api/projects/${encodeURIComponent(proj.id)}/cards?status=READY`,
+                { cache: "no-store", signal: ac.signal },
+              );
+              return (cards || [])
+                .filter(card => card.status === "ready")
+                .map(card => ({ projectId: proj.id, projectSlug: proj.slug || proj.id, card }));
+            } catch {
+              return [] as ReadyCardEntry[];
             }
-          }
-        } catch {
-          // ignore individual project failure so other projects' ready cards still load
-        }
-      }
-      if (!signal.aborted) {
-        collected.sort(
-          (a, b) => a.projectSlug.localeCompare(b.projectSlug) || a.card.code.localeCompare(b.card.code),
+          }),
         );
+        if (ac.signal.aborted) return;
+        const collected = perProject
+          .flat()
+          .sort((a, b) => a.projectSlug.localeCompare(b.projectSlug) || a.card.code.localeCompare(b.card.code));
         setReadyCards(collected);
+        setReadyLoaded(true);
+      } finally {
+        if (!ac.signal.aborted) setReadyLoading(false);
       }
-    } finally {
-      if (!signal.aborted) setReadyLoading(false);
-    }
-  }, [readyProjectsKey]);
-
-  const { refresh: refreshReadyCards } = useSseEvents({
-    enabled: tab === "live" && activeProjectsForReady.length > 0,
-    path: "/api/events",
-    events: READY_EVENTS,
-    authVersion,
-    pollMs: 30_000,
-    pollOnlyWhenOffline: true,
-    onRefresh: loadReadyCards,
-  });
-
-  const prevReadyProjectsKeyRef = useRef(readyProjectsKey);
-  useEffect(() => {
-    if (prevReadyProjectsKeyRef.current !== readyProjectsKey) {
-      prevReadyProjectsKeyRef.current = readyProjectsKey;
-      if (tab === "live" && activeProjectsForReady.length > 0) {
-        void refreshReadyCards(true);
-      }
-    }
-  }, [readyProjectsKey, tab, activeProjectsForReady.length, refreshReadyCards]);
+    })();
+    return () => ac.abort();
+  }, [tab, listFilter, readyProjectsKey, ops?.observedAt, authVersion]);
 
   // Open JobDetailDrawer directly on log view when navigated via openJobLog(jobId) / ?job=...
   useEffect(() => {
@@ -308,18 +248,7 @@ export function MissionControlView({
 
   const opsMatchesScope = Boolean(ops && opsDataUrl === opsUrl);
 
-  const activeJobsAll = useMemo<OpsJobRow[]>(() => {
-    if (!ops) return [];
-    const seen = new Set<string>();
-    const list: OpsJobRow[] = [];
-    for (const row of ops.activeJobs) {
-      if (!seen.has(row.id)) {
-        seen.add(row.id);
-        list.push(row);
-      }
-    }
-    return list;
-  }, [ops]);
+  const activeJobsAll = ops?.activeJobs || [];
 
   const page1RecentSlice = ops && opsMatchesScope ? ops.recentJobs : null;
   const page1RecentJobs = page1RecentSlice ? page1RecentSlice.list : [];
@@ -426,7 +355,7 @@ export function MissionControlView({
     for (const j of allJobs) {
       if (!j.sessionId) continue;
       const prev = map.get(j.sessionId);
-      if (!prev || (isActiveJob(j.state) && !isActiveJob(prev.state)) || j.createdAt > prev.createdAt) {
+      if (!prev || (isActiveJobState(j.state) && !isActiveJobState(prev.state)) || j.createdAt > prev.createdAt) {
         map.set(j.sessionId, j);
       }
     }
@@ -435,29 +364,19 @@ export function MissionControlView({
 
   const canCancelJob = useCallback(
     (row: OpsJobRow) =>
-      isActiveJob(row.state) &&
+      isActiveJobState(row.state) &&
       (isProjectAdmin(user, row.projectId) ||
         (Boolean(user) && Boolean(row.ownerUsername) && row.ownerUsername === user?.username)),
     [user],
   );
 
   const handleCancelJob = async (row: OpsJobRow) => {
-    const reason = await promptDialog({
-      title: "取消进行中作业",
-      message: `确定取消进行中的作业 ${row.projectId}:${row.cardCode} (${row.kind}) 吗？\n请输入取消原因：`,
-      defaultValue: "在运行台手动取消",
-      confirmLabel: "确认取消作业",
-      danger: true,
-    });
-    if (reason === null) return;
     setBusyJobId(row.id);
     setOpsError("");
     setNotice("");
     try {
-      await apiFetch(`/api/jobs/${encodeURIComponent(row.id)}/cancel`, {
-        method: "POST",
-        body: JSON.stringify({ reason: reason.trim() || "在运行台手动取消" }),
-      });
+      const done = await promptCancelJob(row.id, `${row.projectId}:${row.cardCode} (${row.kind})`);
+      if (!done) return;
       setNotice(`已取消作业 ${row.id.slice(0, 8)} (${row.projectId}:${row.cardCode})。`);
       await refreshOps(true);
     } catch (err) {
@@ -468,22 +387,16 @@ export function MissionControlView({
   };
 
   const handleForceCloseClaim = async (claim: ActiveClaimRow) => {
-    const reason = await promptDialog({
-      title: "强制释放领取会话",
-      message: `确定强制释放会话 ${claim.projectId}:${claim.cardCode} (${claim.sessionId.slice(0, 8)}) 吗？请输入原因：`,
-      defaultValue: "管理员在运行台强制释放",
-      confirmLabel: "确认释放",
-      danger: true,
-    });
-    if (reason === null) return;
     setBusySessionId(claim.sessionId);
     setOpsError("");
     setNotice("");
     try {
-      await apiFetch(`/api/admin/sessions/${encodeURIComponent(claim.sessionId)}/force_close`, {
-        method: "POST",
-        body: JSON.stringify({ reason: reason.trim() || "管理员强制释放" }),
-      });
+      const done = await promptForceCloseSession(
+        claim.sessionId,
+        `${claim.projectId}:${claim.cardCode} (${claim.sessionId.slice(0, 8)})`,
+        "管理员在运行台强制释放",
+      );
+      if (!done) return;
       setNotice(`已强制释放会话 ${claim.sessionId.slice(0, 8)} (${claim.projectId}:${claim.cardCode})。`);
       await refreshOps(true);
     } catch (err) {
@@ -555,13 +468,10 @@ export function MissionControlView({
     });
   }, [readyCards, projectFilter, normalizedQuery]);
 
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const serverOffsetMsRef = useRef(0);
-
+  const serverOffsetSecRef = useRef(0);
   useEffect(() => {
     if (ops?.observedAt) {
-      serverOffsetMsRef.current = ops.observedAt * 1000 - Date.now();
-      setNowMs(Date.now());
+      serverOffsetSecRef.current = ops.observedAt - Math.floor(Date.now() / 1000);
     }
   }, [ops?.observedAt]);
 
@@ -570,13 +480,7 @@ export function MissionControlView({
     (activeJobsAll.length > 0 ||
       (ops?.claims.length || 0) > 0 ||
       (listFilter === "ready" && readyCards.length > 0));
-
-  useEffect(() => {
-    if (!hasLiveTimers) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [hasLiveTimers]);
+  const localNowSec = useNowSec(hasLiveTimers);
 
   // Reset auto-fill streak when filter/search/tab changes or on manual window scroll
   useEffect(() => {
@@ -639,29 +543,13 @@ export function MissionControlView({
     loadMoreHistory,
   ]);
 
-  const liveNowSec = Math.floor((nowMs + serverOffsetMsRef.current) / 1000);
+  const liveNowSec = localNowSec + serverOffsetSecRef.current;
   const activeCount = activeJobsAll.length;
-  const win = metrics?.windows[analyticsHours];
-
-  useEffect(() => {
-    if (!win) return;
-    if (slowLane === "formal" && win.formalSlowJobs.length === 0 && win.ordinarySlowJobs.length > 0) {
-      setSlowLane("ordinary");
-    } else if (slowLane === "ordinary" && win.ordinarySlowJobs.length === 0 && win.formalSlowJobs.length > 0) {
-      setSlowLane("formal");
-    }
-  }, [win, slowLane]);
-
-  const slowJobsList = win
-    ? slowLane === "formal"
-      ? win.formalSlowJobs
-      : win.ordinarySlowJobs
-    : [];
 
   const renderJobCard = (j: OpsJobRow) => {
     const st = j.state.toLowerCase();
     const ph = (j.phase || "").toLowerCase();
-    const active = isActiveJob(st);
+    const active = isActiveJobState(st);
     const activeElapsedSec = Math.max(0, liveNowSec - j.createdAt);
     const activeWaitSec = j.startedAt != null ? Math.max(0, j.startedAt - j.createdAt) : activeElapsedSec;
     const activeRunSec = j.startedAt != null ? Math.max(0, liveNowSec - j.startedAt) : null;
@@ -829,7 +717,7 @@ export function MissionControlView({
           <span className="mission-card-owner">
             {c.ownerDisplayName || c.ownerUsername}
             {sessJob
-              ? ` · ${isActiveJob(sessJob.state) ? "编译中" : "最近"} ${sessJob.kind}`
+              ? ` · ${isActiveJobState(sessJob.state) ? "编译中" : "最近"} ${sessJob.kind}`
               : ` · ${c.sessionId.slice(0, 8)}`}
           </span>
           <div className="mission-card-actions">
@@ -922,103 +810,6 @@ export function MissionControlView({
     );
   };
 
-  const renderSlowJobDetail = (sj: SlowJobEntry) => {
-    const bottleneck = dominantSlowStage(sj);
-    return (
-      <div className="vl-slow-detail-box">
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-            <strong style={{ fontSize: 13 }}>
-              作业四段耗时瓶颈拆解 · <code>{sj.id.slice(0, 12)}</code>
-            </strong>
-            {bottleneck && (
-              <span className="vl-badge">
-                主要耗时阶段：{bottleneck.label} ({bottleneck.pct}%)
-              </span>
-            )}
-            {sj.retried && <span className="vl-badge">已触发断连重排</span>}
-          </div>
-          <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-            完成于 {clockTime(sj.finishedAt, true)}
-          </span>
-        </div>
-
-        <TimingGanttBar
-          waitMs={sj.waitSec != null ? sj.waitSec * 1000 : null}
-          prepareMs={sj.prepareSec != null ? sj.prepareSec * 1000 : null}
-          buildMs={sj.buildSec != null ? sj.buildSec * 1000 : null}
-          auditMs={sj.auditSec != null ? sj.auditSec * 1000 : null}
-          totalMs={
-            (sj.totalSec ?? sj.runSec) != null
-              ? (sj.totalSec ?? sj.runSec)! * 1000
-              : null
-          }
-        />
-
-        <div className="vl-slow-metrics-grid">
-          <div className="dossier-kpi">
-            <span>端到端总耗时</span>
-            <strong className="mono">{duration(sj.totalSec ?? sj.runSec)}</strong>
-          </div>
-          <div className="dossier-kpi">
-            <span>排队等待</span>
-            <strong className="mono">{duration(sj.waitSec)}</strong>
-          </div>
-          <div className="dossier-kpi">
-            <span>节点处理总耗时</span>
-            <strong className="mono">{duration(sj.runSec)}</strong>
-          </div>
-          <div className="dossier-kpi">
-            <span>编译前准备</span>
-            <strong className="mono">{duration(sj.prepareSec)}</strong>
-          </div>
-          <div className="dossier-kpi">
-            <span>Lake 构建耗时</span>
-            <strong className="mono">{duration(sj.buildSec)}</strong>
-          </div>
-          <div className="dossier-kpi">
-            <span>显式公理审计</span>
-            <strong className="mono">{duration(sj.auditSec)}</strong>
-          </div>
-        </div>
-
-        <div className="vl-slow-meta-grid">
-          <span>持有者：<strong>{sj.ownerUsername || "—"}</strong></span>
-          <span>执行节点：<code className="mono">{sj.workerNodeName || "—"}</code></span>
-          <span>目标路径：<code className="mono">{sj.targetPath || "(整库构建与公理审计)"}</code></span>
-          <span>调度重试：{sj.retried ? "曾触发断连自动重排" : "无重试"}</span>
-          <span>作业 UUID：<code className="mono">{sj.id}</code></span>
-        </div>
-
-        <div className="vl-slow-actions">
-          <button
-            type="button"
-            className="vl-btn primary sm"
-            onClick={e => {
-              e.stopPropagation();
-              openJobDrawer(sj.id, "overview");
-            }}
-          >
-            <Terminal size={12} /> 查看作业步骤与日志 ↗
-          </button>
-          <button
-            type="button"
-            className="vl-btn sm"
-            onClick={e => {
-              e.stopPropagation();
-              handleOpenCardFromMission(sj.cardCode, sj.projectId, {
-                tab: "sessions",
-                highlightJobId: sj.id,
-              });
-            }}
-          >
-            <ExternalLink size={12} /> 打开卡片档案并定位此作业 ↗
-          </button>
-        </div>
-      </div>
-    );
-  };
-
   const totalHistoryFiltered = recentJobsAll.filter(
     j => (!projectFilter || j.projectId === projectFilter) && matchesJobSearch(j),
   ).length;
@@ -1069,7 +860,7 @@ export function MissionControlView({
                   { value: "live_focus", label: `进行中 (${filteredActiveJobs.length + filteredClaims.length})` },
                   { value: "running", label: `运行 (${filteredActiveJobs.length})` },
                   { value: "claims", label: `领取中 (${filteredClaims.length})` },
-                  { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
+                  { value: "ready", label: readyLoaded ? `可领取 (${filteredReadyCards.length})` : "可领取" },
                   { value: "history", label: `历史 (${historyTabCountText})` },
                 ]}
               />
@@ -1243,264 +1034,11 @@ export function MissionControlView({
 
       {/* SUB-TAB 2: Latency & Throughput Analytics (/api/queue-metrics) */}
       {tab === "analytics" && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }}>
-              PostgreSQL 全量 PERCENTILE_CONT(0.9) 实时聚合 · {metrics ? `更新于 ${clockTime(metrics.at)}` : "加载中…"}
-            </span>
-            <SlidingTabs<"1" | "24" | "168">
-              variant="seg"
-              ariaLabel="耗时分析时间窗口"
-              value={analyticsHours}
-              onChange={setAnalyticsHours}
-              items={[
-                { value: "1", label: "1 小时" },
-                { value: "24", label: "24 小时" },
-                { value: "168", label: "7 天" },
-              ]}
-            />
-          </div>
-
-          {metricsError && <p className="vl-error">{metricsError}</p>}
-
-          <div className="mission-analytics-grid" style={{ display: "grid", gap: 14 }}>
-            {([["formal", "正式验收队列 (ACCEPTANCE)", win?.formal], ["ordinary", "普通诊断与预检", win?.ordinary]] as const).map(([key, title, stats]) => (
-              <div key={key} className="vl-card" style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                  <strong style={{ fontSize: 15 }}>{title}</strong>
-                  <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-                    {stats ? `${stats.success} / ${stats.total} 通过` : "—"}
-                  </span>
-                </div>
-                <div className="dossier-kpis" style={{ gridTemplateColumns: "repeat(2, 1fr)" }}>
-                  <div className="dossier-kpi">
-                    <span>等待耗时 (均值 / P90)</span>
-                    <strong className="mono">{duration(stats?.wait.mean)} / {duration(stats?.wait.p90)}</strong>
-                  </div>
-                  <div className="dossier-kpi">
-                    <span>执行耗时 (均值 / P90)</span>
-                    <strong className="mono">{duration(stats?.run.mean)} / {duration(stats?.run.p90)}</strong>
-                  </div>
-                </div>
-                <TimingGanttBar
-                  waitMs={stats?.wait.mean != null ? stats.wait.mean * 1000 : null}
-                  prepareMs={stats?.prepareMean != null ? stats.prepareMean * 1000 : null}
-                  buildMs={stats?.buildMean != null ? stats.buildMean * 1000 : null}
-                  auditMs={stats?.auditMean != null ? stats.auditMean * 1000 : null}
-                  totalMs={
-                    stats?.wait.mean != null || stats?.run.mean != null
-                      ? ((stats?.wait.mean || 0) + (stats?.run.mean || 0)) * 1000
-                      : null
-                  }
-                />
-              </div>
-            ))}
-          </div>
-
-          {/* Node Throughput Table */}
-          <div className="vl-card" style={{ padding: 18 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-              <Activity size={15} />
-              <strong>执行节点吞吐统计</strong>
-            </div>
-            <div className="vl-user-table-wrap">
-              <table className="vl-user-table">
-                <thead>
-                  <tr>
-                    <th>节点名称</th>
-                    <th>总作业</th>
-                    <th>通过</th>
-                    <th>失败</th>
-                    <th>平均耗时</th>
-                    <th>P90 耗时</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(win?.nodeStats || []).map(ns => (
-                    <tr key={ns.nodeId || ns.nodeName}>
-                      <td><code style={{ fontWeight: 600 }}>{ns.nodeName}</code></td>
-                      <td className="mono">{ns.total}</td>
-                      <td className="mono" style={{ color: "var(--ok-text)" }}>{ns.passed}</td>
-                      <td className="mono" style={{ color: ns.failed > 0 ? "var(--danger-text)" : "var(--text-3)" }}>{ns.failed}</td>
-                      <td className="mono">{duration(ns.avgDurationSec)}</td>
-                      <td className="mono">{duration(ns.p90DurationSec)}</td>
-                    </tr>
-                  ))}
-                  {(!win || win.nodeStats.length === 0) && (
-                    <tr><td colSpan={6} className="muted">该时间窗暂无节点吞吐记录。</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-            <div className="vl-mobile-card-list">
-              {(win?.nodeStats || []).map(ns => (
-                <article key={ns.nodeId || ns.nodeName} className="vl-mobile-item-card">
-                  <div className="vl-mobile-item-head">
-                    <code style={{ fontWeight: 600, fontSize: 13.5, overflowWrap: "anywhere" }}>{ns.nodeName}</code>
-                    <span className="vl-badge mono">总作业 {ns.total}</span>
-                  </div>
-                  <div className="dossier-kpis" style={{ gridTemplateColumns: "repeat(2, minmax(0, 1fr))" }}>
-                    <div className="dossier-kpi">
-                      <span>通过 / 失败</span>
-                      <strong className="mono">
-                        <span style={{ color: "var(--ok-text)" }}>{ns.passed}</span>
-                        {" / "}
-                        <span style={{ color: ns.failed > 0 ? "var(--danger-text)" : "var(--text-3)" }}>{ns.failed}</span>
-                      </strong>
-                    </div>
-                    <div className="dossier-kpi">
-                      <span>平均 / P90 耗时</span>
-                      <strong className="mono">{duration(ns.avgDurationSec)} / {duration(ns.p90DurationSec)}</strong>
-                    </div>
-                  </div>
-                </article>
-              ))}
-              {(!win || win.nodeStats.length === 0) && (
-                <p className="muted" style={{ margin: 0, fontSize: 13 }}>该时间窗暂无节点吞吐记录。</p>
-              )}
-            </div>
-          </div>
-
-          {/* Slowest Jobs Bottleneck Diagnostics Table */}
-          {win && (win.formalSlowJobs.length > 0 || win.ordinarySlowJobs.length > 0) && (
-            <div className="vl-card" style={{ padding: 18 }}>
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 12 }}>
-                <div>
-                  <strong style={{ display: "block", fontSize: 15 }}>最慢作业瓶颈诊断榜 · Top 12</strong>
-                  <span style={{ fontSize: 12, color: "var(--text-3)" }}>
-                    点击任意一项原地展开四段耗时拆解、目标路径与瓶颈定位
-                  </span>
-                </div>
-                <SlidingTabs<"formal" | "ordinary">
-                  variant="seg"
-                  ariaLabel="慢作业队列通道"
-                  value={slowLane}
-                  onChange={setSlowLane}
-                  items={[
-                    { value: "formal", label: `正式验收 (${win.formalSlowJobs.length})` },
-                    { value: "ordinary", label: `诊断预检 (${win.ordinarySlowJobs.length})` },
-                  ]}
-                />
-              </div>
-
-              <div className="vl-user-table-wrap">
-                <table className="vl-user-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 32 }} aria-label="展开" />
-                      <th>任务卡</th>
-                      <th>类型</th>
-                      <th>状态</th>
-                      <th>执行节点</th>
-                      <th>排队等待</th>
-                      <th>准备 / 构建 / 审计</th>
-                      <th>端到端总耗时</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {slowJobsList.map(sj => {
-                      const st = sj.state.toLowerCase();
-                      const isExpanded = expandedSlowJobId === sj.id;
-                      return (
-                        <Fragment key={sj.id}>
-                          <tr
-                            className={`vl-slow-row ${isExpanded ? "expanded" : ""}`}
-                            onClick={() => setExpandedSlowJobId(isExpanded ? null : sj.id)}
-                          >
-                            <td style={{ color: "var(--text-3)" }}>
-                              {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                            </td>
-                            <td>
-                              <code style={{ fontWeight: 600 }}>
-                                {sj.projectId}:{sj.cardCode}
-                              </code>
-                            </td>
-                            <td>
-                              <span className="vl-badge">
-                                {slowLane === "formal" ? "正式验收" : "诊断/预检"}
-                              </span>
-                            </td>
-                            <td>
-                              <span className="vl-status-pill">
-                                <span className={`vl-dot dot-${st}`} />
-                                {JOB_STATE_LABELS[st] || sj.state}
-                              </span>
-                            </td>
-                            <td className="mono">{sj.workerNodeName || "—"}</td>
-                            <td className="mono">{duration(sj.waitSec)}</td>
-                            <td className="mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
-                              {duration(sj.prepareSec)} / {duration(sj.buildSec)} / {duration(sj.auditSec)}
-                            </td>
-                            <td className="mono" style={{ fontWeight: 600 }}>
-                              {duration(sj.totalSec ?? sj.runSec)}
-                            </td>
-                          </tr>
-                          {isExpanded && (
-                            <tr className="vl-slow-detail-row">
-                              <td colSpan={8}>
-                                {renderSlowJobDetail(sj)}
-                              </td>
-                            </tr>
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                    {slowJobsList.length === 0 && (
-                      <tr>
-                        <td colSpan={8} className="muted">该通道在所选时间窗内暂无已完成慢作业记录。</td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="vl-mobile-card-list">
-                {slowJobsList.map(sj => {
-                  const st = sj.state.toLowerCase();
-                  const isExpanded = expandedSlowJobId === sj.id;
-                  return (
-                    <article key={sj.id} className="vl-mobile-item-card" style={{ padding: 0, overflow: "hidden" }}>
-                      <button
-                        type="button"
-                        className="session-card-head"
-                        aria-expanded={isExpanded}
-                        onClick={() => setExpandedSlowJobId(isExpanded ? null : sj.id)}
-                      >
-                        <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 0 }}>
-                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                              {isExpanded ? <ChevronDown size={14} style={{ flexShrink: 0 }} /> : <ChevronRight size={14} style={{ flexShrink: 0 }} />}
-                              <code style={{ fontWeight: 600, fontSize: 13, overflowWrap: "anywhere" }}>
-                                {sj.projectId}:{sj.cardCode}
-                              </code>
-                            </span>
-                            <strong className="mono" style={{ fontSize: 13, flexShrink: 0 }}>
-                              {duration(sj.totalSec ?? sj.runSec)}
-                            </strong>
-                          </div>
-                          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, fontSize: 11.5, color: "var(--text-2)" }}>
-                            <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
-                              <span className={`vl-dot dot-${st}`} />
-                              {JOB_STATE_LABELS[st] || sj.state}
-                            </span>
-                            <span className="mono">{sj.workerNodeName || "—"}</span>
-                            <span className="mono" style={{ color: "var(--text-3)" }}>
-                              等 {duration(sj.waitSec)} · 构 {duration(sj.buildSec)}
-                            </span>
-                          </div>
-                        </div>
-                      </button>
-                      {isExpanded && renderSlowJobDetail(sj)}
-                    </article>
-                  );
-                })}
-                {slowJobsList.length === 0 && (
-                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>该通道在所选时间窗内暂无已完成慢作业记录。</p>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        <MissionAnalyticsTab
+          authVersion={authVersion}
+          onOpenJobDrawer={openJobDrawer}
+          onOpenCardDossier={handleOpenCardFromMission}
+        />
       )}
 
       {/* Right-Side Job Detail & Streaming Log Drawer */}

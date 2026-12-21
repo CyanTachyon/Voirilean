@@ -3,14 +3,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   Download,
   ExternalLink,
   Filter,
   ListChecks,
   Loader2,
-  Maximize2,
-  Minimize2,
   Pin,
   PinOff,
   Search,
@@ -20,18 +17,21 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { apiFetch, fetchPanelJobDetail, fetchPanelJobLog } from "../api";
-import { acquireBodyScrollLock, copyTextToClipboard, triggerBlobDownload } from "../browser";
-import { promptDialog } from "../DialogHost";
-import { TimingGanttBar } from "../dossier/CardDossierDrawer";
+import { fetchPanelJobDetail, fetchPanelJobLog } from "../api";
+import { triggerBlobDownload } from "../browser";
+import { CopyButton } from "../CodeViewer";
 import {
   badgeToneClass,
+  isActiveJobState,
   isProjectAdmin,
   JOB_PHASE_LABELS,
   JOB_STATE_LABELS,
   jobStateTone,
 } from "../domain";
 import { clockTime, computeProgressPercent, durationMs, formatProgressPercent, liveDuration } from "../format";
+import { promptCancelJob, useNowSec } from "../hooks";
+import { SlideOverDrawer } from "../SlideOverDrawer";
+import { TimingGanttBar } from "../TimingGanttBar";
 import type {
   JobAttemptRecord,
   JobStepRecord,
@@ -59,11 +59,6 @@ interface JobDetailDrawerProps {
 }
 
 const JOB_EVENTS = ["jobs_changed"] as const;
-
-function isActiveState(state: string): boolean {
-  const s = state.toLowerCase();
-  return s === "queued" || s === "dispatching" || s === "running";
-}
 
 function attemptStateLabel(state: string): string {
   const s = state.toLowerCase();
@@ -142,13 +137,11 @@ export function JobDetailDrawer({
   onOpenCardDossier,
   onJobMutated,
 }: JobDetailDrawerProps) {
-  const [maximized, setMaximized] = useState(false);
   const [view, setView] = useState<JobDrawerView>(initialView);
   const [detail, setDetail] = useState<PanelJobDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [busyCancel, setBusyCancel] = useState(false);
-  const [copiedId, setCopiedId] = useState(false);
 
   // Per-attempt expand state; reset when jobId changes; auto-expands active attempt
   const [expandedAttempts, setExpandedAttempts] = useState<Record<number, boolean>>({});
@@ -166,15 +159,11 @@ export function JobDetailDrawer({
   const [logSearch, setLogSearch] = useState("");
   const [onlyErrors, setOnlyErrors] = useState(false);
   const [autoFollow, setAutoFollow] = useState(true);
-  const [copiedLog, setCopiedLog] = useState(false);
 
   const logPreRef = useRef<HTMLPreElement | null>(null);
   const nextOffsetRef = useRef(0);
   const loadedJobIdRef = useRef<string | null>(null);
   const prevJobIdRef = useRef<string | null>(null);
-
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const liveNowSec = Math.floor(nowMs / 1000);
 
   // Sync view when jobId / initialView changes
   useEffect(() => {
@@ -196,20 +185,6 @@ export function JobDetailDrawer({
     initializedAttemptKeyRef.current = "";
   }, [jobId, initialView]);
 
-  // Body scroll lock & Escape to close
-  useEffect(() => {
-    if (!jobId) return;
-    const release = acquireBodyScrollLock();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      release();
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [jobId, onClose]);
-
   // Fetch job detail (GET /api/jobs/{id}/detail)
   const loadDetail = useCallback(
     async (signal?: AbortSignal, silent = false) => {
@@ -230,9 +205,11 @@ export function JobDetailDrawer({
 
   const effectiveState = (detail?.state || fallbackJob?.state || "queued").toLowerCase();
   const effectivePhase = (detail?.phase || fallbackJob?.phase || logPhase || "").toLowerCase();
-  const jobIsActive = isActiveState(effectiveState);
+  const jobIsActive = isActiveJobState(effectiveState);
   const jobIsActiveRef = useRef(jobIsActive);
   jobIsActiveRef.current = jobIsActive;
+
+  const liveNowSec = useNowSec(Boolean(jobId && jobIsActive));
 
   const { refresh: refreshDetail } = useSseEvents({
     enabled: Boolean(jobId),
@@ -259,24 +236,12 @@ export function JobDetailDrawer({
     prevJobIdRef.current = jobId;
   }, [jobId, refreshDetail]);
 
-  // Live 1s ticking clock when job is active
-  useEffect(() => {
-    if (!jobId || !jobIsActive) return;
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [jobId, jobIsActive]);
-
-  // Attempts sorted newest-first (defensive sort in addition to backend ordering)
-  const attempts = useMemo<JobAttemptRecord[]>(() => {
-    const raw = detail?.attempts || [];
-    return [...raw].sort((a, b) => b.attempt - a.attempt);
-  }, [detail?.attempts]);
+  const attempts = detail?.attempts || [];
 
   // Default expand rule: newest active attempt expanded, others collapsed; if terminal, newest attempt expanded
   useEffect(() => {
     if (!jobId || attempts.length === 0) return;
-    const activeAtt = attempts.find(a => isActiveState(a.state));
+    const activeAtt = attempts.find(a => isActiveJobState(a.state));
     const defaultTarget = activeAtt ? activeAtt.attempt : attempts[0].attempt;
     const key = `${jobId}:${activeAtt ? `active:${activeAtt.attempt}` : `term:${attempts[0].attempt}`}`;
     if (initializedAttemptKeyRef.current !== key) {
@@ -374,37 +339,32 @@ export function JobDetailDrawer({
 
   if (!jobId) return null;
 
-  const projectId = detail?.projectId || fallbackJob?.projectId || "";
+  const base = detail ?? fallbackJob;
+  const projectId = base?.projectId || "";
   const projectSlug = detail?.projectSlug || projectId;
-  const cardCode = detail?.cardCode || fallbackJob?.cardCode || "";
-  const cardTitle = detail?.cardTitle || fallbackJob?.cardTitle || "";
-  const kind = detail?.kind || fallbackJob?.kind || "CHECK";
-  const ownerDisplay =
-    detail?.ownerDisplayName ||
-    detail?.ownerUsername ||
-    fallbackJob?.ownerDisplayName ||
-    fallbackJob?.ownerUsername ||
-    "—";
-  const ownerUsername = detail?.ownerUsername || fallbackJob?.ownerUsername || null;
-  const workerNodeName = detail?.workerNodeName || fallbackJob?.workerNodeName || null;
-  const slotIndex = detail?.slotIndex ?? fallbackJob?.slotIndex ?? null;
-  const attemptCount = detail?.attempt ?? fallbackJob?.attempt ?? 1;
-  const rebaseCount = detail?.rebaseAttempt ?? fallbackJob?.rebaseAttempt ?? 0;
-  const createdAt = detail?.createdAt ?? fallbackJob?.createdAt ?? 0;
-  const startedAt = detail?.startedAt ?? fallbackJob?.startedAt ?? null;
-  const finishedAt = detail?.finishedAt ?? fallbackJob?.finishedAt ?? null;
+  const cardCode = base?.cardCode || "";
+  const cardTitle = base?.cardTitle || "";
+  const kind = base?.kind || "CHECK";
+  const ownerDisplay = base?.ownerDisplayName || base?.ownerUsername || "—";
+  const ownerUsername = base?.ownerUsername || null;
+  const workerNodeName = base?.workerNodeName || null;
+  const slotIndex = base?.slotIndex ?? null;
+  const attemptCount = base?.attempt ?? 1;
+  const rebaseCount = base?.rebaseAttempt ?? 0;
+  const createdAt = base?.createdAt ?? 0;
+  const startedAt = base?.startedAt ?? null;
+  const finishedAt = base?.finishedAt ?? null;
   const waitMs =
-    detail?.waitMs ??
-    fallbackJob?.waitMs ??
+    base?.waitMs ??
     (createdAt > 0
       ? Math.max(0, ((startedAt ?? (jobIsActive ? liveNowSec : createdAt)) - createdAt) * 1000)
       : null);
-  const prepareMs = detail?.prepareMs ?? fallbackJob?.prepareMs ?? null;
-  const buildMs = detail?.buildMs ?? fallbackJob?.buildMs ?? null;
-  const auditMs = detail?.auditMs ?? fallbackJob?.auditMs ?? null;
-  const durationValMs = detail?.durationMs ?? fallbackJob?.durationMs ?? null;
-  const failureReason = detail?.failureReason || fallbackJob?.failureReason || null;
-  const buildSeedUsed = detail?.buildSeedUsed ?? fallbackJob?.buildSeedUsed ?? false;
+  const prepareMs = base?.prepareMs ?? null;
+  const buildMs = base?.buildMs ?? null;
+  const auditMs = base?.auditMs ?? null;
+  const durationValMs = base?.durationMs ?? null;
+  const failureReason = base?.failureReason || null;
+  const buildSeedUsed = base?.buildSeedUsed ?? false;
   const targetPaths = detail?.targetPaths?.length
     ? detail.targetPaths
     : fallbackJob?.targetPath
@@ -439,27 +399,17 @@ export function JobDetailDrawer({
       setLogAttemptScope(att.attempt);
       setLogStartOffset(Math.max(0, att.logStartOffset || 0));
       setLogEndOffsetCap(att.logEndOffset != null && att.logEndOffset > (att.logStartOffset || 0) ? att.logEndOffset : null);
-      setAutoFollow(isActiveState(att.state));
+      setAutoFollow(isActiveJobState(att.state));
     }
     setView("log");
   };
 
   const handleCancel = async () => {
-    const reason = await promptDialog({
-      title: "取消进行中作业",
-      message: `确定取消进行中的作业 ${projectSlug}:${cardCode} (${kind}) 吗？\n请输入取消原因：`,
-      defaultValue: "在运行台手动取消",
-      confirmLabel: "确认取消作业",
-      danger: true,
-    });
-    if (reason === null) return;
     setBusyCancel(true);
     setError("");
     try {
-      await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
-        method: "POST",
-        body: JSON.stringify({ reason: reason.trim() || "在运行台手动取消" }),
-      });
+      const done = await promptCancelJob(jobId, `${projectSlug}:${cardCode} (${kind})`);
+      if (!done) return;
       await loadDetail(undefined, true);
       onJobMutated?.();
     } catch (err) {
@@ -475,116 +425,87 @@ export function JobDetailDrawer({
       : JOB_STATE_LABELS[effectiveState] || effectiveState;
 
   return (
-    <div
-      className="dossier-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`作业详情 ${jobId.slice(0, 8)}`}
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <SlideOverDrawer
+      open
+      ariaLabel={`作业详情 ${jobId.slice(0, 8)}`}
+      panelClassName="job-detail-panel"
+      onClose={onClose}
+      headerLeft={(
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+          <span className={`vl-dot lg dot-${effectiveState}`} />
+          {isCardBacked ? (
+            <button
+              type="button"
+              className="vl-link-btn mono"
+              style={{ fontSize: 15, fontWeight: 700, textAlign: "left" }}
+              onClick={() => {
+                onClose();
+                onOpenCardDossier(cardCode, projectId, { tab: "sessions", highlightJobId: jobId });
+              }}
+            >
+              {projectSlug}:{cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
+            </button>
+          ) : (
+            <code style={{ fontSize: 15, fontWeight: 700 }}>
+              {projectSlug}:{cardCode || "JOB"}
+            </code>
+          )}
+          <span className="vl-badge">{kind}</span>
+          <span className={badgeToneClass(jobStateTone(effectiveState))}>{stateBadgeText}</span>
+          <CopyButton
+            text={jobId}
+            label={jobId.slice(0, 8)}
+            copiedLabel="已复制 UUID"
+            className="vl-badge mono"
+            showIcon={false}
+          />
+        </div>
+      )}
+      headerActions={(
+        <>
+          {view === "overview" ? (
+            <button
+              type="button"
+              className="vl-btn primary sm"
+              onClick={() => openLogForAttempt(null)}
+            >
+              <Terminal size={13} /> 查看日志
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="vl-btn sm"
+              onClick={() => setView("overview")}
+            >
+              <ListChecks size={13} /> 返回步骤
+            </button>
+          )}
+          {canCancel && (
+            <button
+              type="button"
+              className="vl-btn sm danger"
+              disabled={busyCancel}
+              onClick={() => void handleCancel()}
+            >
+              <XCircle size={13} /> {busyCancel ? "取消中…" : "取消"}
+            </button>
+          )}
+        </>
+      )}
+      headerExtra={(
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <div style={{ fontSize: 12.5, color: "var(--text-2)", minWidth: 0, overflowWrap: "anywhere" }}>
+            {targetPaths[0] || cardTitle || "作业执行详情"}
+            {targetPaths.length > 1 ? ` 等 ${targetPaths.length} 个目标` : ""}
+          </div>
+          <div className="mono" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 11.5, color: "var(--text-3)" }}>
+            {detail?.targetMainlineRevisionSeq != null && <span>基准 Rev #{detail.targetMainlineRevisionSeq}</span>}
+            {detail?.publishedRevisionSeq != null && <span>产出 Rev #{detail.publishedRevisionSeq}</span>}
+            {buildSeedUsed && <span className="vl-badge tone-ok">命中本地构建种子</span>}
+          </div>
+        </div>
+      )}
     >
-      <aside className={`dossier-panel job-detail-panel ${maximized ? "maximized" : ""}`}>
-        {/* Sticky Drawer Header */}
-        <header className="dossier-head">
-          <div className="dossier-head-top">
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
-              <span className={`vl-dot lg dot-${effectiveState}`} />
-              {isCardBacked ? (
-                <button
-                  type="button"
-                  className="vl-link-btn mono"
-                  style={{ fontSize: 15, fontWeight: 700, textAlign: "left" }}
-                  onClick={() => {
-                    onClose();
-                    onOpenCardDossier(cardCode, projectId, { tab: "sessions", highlightJobId: jobId });
-                  }}
-                >
-                  {projectSlug}:{cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
-                </button>
-              ) : (
-                <code style={{ fontSize: 15, fontWeight: 700 }}>
-                  {projectSlug}:{cardCode || "JOB"}
-                </code>
-              )}
-              <span className="vl-badge">{kind}</span>
-              <span className={badgeToneClass(jobStateTone(effectiveState))}>{stateBadgeText}</span>
-              <button
-                type="button"
-                className="vl-badge mono"
-                style={{ cursor: "pointer" }}
-                title="点击复制完整作业 UUID"
-                onClick={async () => {
-                  await copyTextToClipboard(jobId);
-                  setCopiedId(true);
-                  window.setTimeout(() => setCopiedId(false), 1500);
-                }}
-              >
-                {copiedId ? "已复制 UUID" : jobId.slice(0, 8)}
-              </button>
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              {view === "overview" ? (
-                <button
-                  type="button"
-                  className="vl-btn primary sm"
-                  onClick={() => openLogForAttempt(null)}
-                >
-                  <Terminal size={13} /> 查看日志
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="vl-btn sm"
-                  onClick={() => setView("overview")}
-                >
-                  <ListChecks size={13} /> 返回步骤
-                </button>
-              )}
-              {canCancel && (
-                <button
-                  type="button"
-                  className="vl-btn sm danger"
-                  disabled={busyCancel}
-                  onClick={() => void handleCancel()}
-                >
-                  <XCircle size={13} /> {busyCancel ? "取消中…" : "取消"}
-                </button>
-              )}
-              <button
-                type="button"
-                className="icon-button dossier-max-btn"
-                onClick={() => setMaximized(v => !v)}
-                title={maximized ? "还原侧栏宽度" : "全屏展开"}
-                aria-label={maximized ? "还原侧栏宽度" : "全屏展开"}
-              >
-                {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={onClose}
-                title="关闭侧栏 (Esc)"
-                aria-label="关闭侧栏"
-              >
-                <X size={16} />
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ fontSize: 12.5, color: "var(--text-2)", minWidth: 0, overflowWrap: "anywhere" }}>
-              {targetPaths[0] || cardTitle || "作业执行详情"}
-              {targetPaths.length > 1 ? ` 等 ${targetPaths.length} 个目标` : ""}
-            </div>
-            <div className="mono" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 11.5, color: "var(--text-3)" }}>
-              {detail?.targetMainlineRevisionSeq != null && <span>基准 Rev #{detail.targetMainlineRevisionSeq}</span>}
-              {detail?.publishedRevisionSeq != null && <span>产出 Rev #{detail.publishedRevisionSeq}</span>}
-              {buildSeedUsed && <span className="vl-badge tone-ok">命中本地构建种子</span>}
-            </div>
-          </div>
-        </header>
 
         {/* VIEW 1: Basic Info + Newest-First Collapsible Attempts + Vertical Multi-Step Stepper */}
         {view === "overview" && (
@@ -670,7 +591,7 @@ export function JobDetailDrawer({
                 <div className="job-attempt-list">
                   {attempts.map(att => {
                     const isOpen = Boolean(expandedAttempts[att.attempt]);
-                    const attActive = isActiveState(att.state);
+                    const attActive = isActiveJobState(att.state);
                     const attElapsedSec =
                       attActive && (att.startedAt || att.createdAt)
                         ? Math.max(0, liveNowSec - (att.startedAt || att.createdAt))
@@ -926,18 +847,7 @@ export function JobDetailDrawer({
                 >
                   {autoFollow ? <Pin size={12} /> : <PinOff size={12} />} 追尾
                 </button>
-                <button
-                  type="button"
-                  className="vl-btn sm"
-                  disabled={!logText}
-                  onClick={async () => {
-                    await copyTextToClipboard(logText);
-                    setCopiedLog(true);
-                    window.setTimeout(() => setCopiedLog(false), 1600);
-                  }}
-                >
-                  <Copy size={12} /> {copiedLog ? "已复制" : "复制"}
-                </button>
+                <CopyButton text={logText} className="vl-btn sm" iconSize={12} disabled={!logText} />
                 <button
                   type="button"
                   className="vl-btn sm"
@@ -985,7 +895,6 @@ export function JobDetailDrawer({
             </pre>
           </div>
         )}
-      </aside>
-    </div>
+    </SlideOverDrawer>
   );
 }

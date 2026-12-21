@@ -3,6 +3,7 @@ import { Search, Shield, Trash2, UserPlus } from "lucide-react";
 import {
   addProjectAdmin,
   fetchProjectAdmins,
+  isAbortError,
   removeProjectAdmin,
   searchProjectAdminCandidates,
 } from "../api";
@@ -42,7 +43,7 @@ export function ProjectAdminsTab({
       if (signal?.aborted) return;
       setData(res);
     } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      if (isAbortError(err, signal)) return;
       onError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!signal?.aborted) setLoading(false);
@@ -56,7 +57,7 @@ export function ProjectAdminsTab({
       if (signal?.aborted) return;
       setCandidates(res);
     } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      if (isAbortError(err, signal)) return;
       setCandidates([]);
     } finally {
       if (!signal?.aborted) setSearching(false);
@@ -201,8 +202,8 @@ export function ProjectAdminsTab({
         </>
       )}
 
-      <div className="vl-user-table-wrap">
-        <table className="vl-user-table">
+      <div className="vl-user-table-wrap vl-resp-table-wrap">
+        <table className="vl-user-table vl-resp-table">
           <thead>
             <tr>
               <th>项目管理员</th>
@@ -214,17 +215,19 @@ export function ProjectAdminsTab({
           <tbody>
             {admins.map(a => (
               <tr key={a.userId}>
-                <td>
-                  <strong>{a.username}</strong>
-                  {a.displayName && a.displayName !== a.username && (
-                    <span className="muted"> · {a.displayName}</span>
-                  )}
-                  {currentUser != null && a.userId === currentUser.id && <span className="vl-badge" style={{ marginLeft: 8 }}>当前账号</span>}
+                <td className="vl-resp-primary" data-label="项目管理员">
+                  <div>
+                    <strong>{a.username}</strong>
+                    {a.displayName && a.displayName !== a.username && (
+                      <span className="muted"> · {a.displayName}</span>
+                    )}
+                    {currentUser != null && a.userId === currentUser.id && <span className="vl-badge" style={{ marginLeft: 8 }}>当前账号</span>}
+                  </div>
                 </td>
-                <td>{a.grantedByUsername || "—"}</td>
-                <td>{formatDateTime(a.createdAt)}</td>
+                <td data-label="授权人">{a.grantedByUsername || "—"}</td>
+                <td data-label="授权时间">{formatDateTime(a.createdAt)}</td>
                 {!readOnly && (
-                  <td>
+                  <td className="vl-resp-actions" data-label="">
                     <button
                       type="button"
                       className="vl-btn danger-inline"
@@ -238,7 +241,7 @@ export function ProjectAdminsTab({
               </tr>
             ))}
             {admins.length === 0 && (
-              <tr>
+              <tr className="vl-resp-empty-row">
                 <td colSpan={readOnly ? 3 : 4} className="muted">
                   {loading ? "正在加载项目管理员列表…" : "当前尚未单独指定项目管理员（仅全局管理员可管理此项目）。"}
                 </td>
@@ -246,39 +249,6 @@ export function ProjectAdminsTab({
             )}
           </tbody>
         </table>
-      </div>
-
-      <div className="vl-mobile-card-list">
-        {admins.map(a => (
-          <article key={a.userId} className="vl-mobile-item-card">
-            <div className="vl-mobile-item-head">
-              <div>
-                <strong>{a.username}</strong>
-                {a.displayName && a.displayName !== a.username && <small className="muted"> · {a.displayName}</small>}
-              </div>
-              {currentUser != null && a.userId === currentUser.id && <span className="vl-badge">当前账号</span>}
-            </div>
-            <div className="vl-mobile-item-meta">
-              <span>授权人：{a.grantedByUsername || "—"}</span>
-              <span>授权时间：{formatDateTime(a.createdAt)}</span>
-            </div>
-            {!readOnly && (
-              <div className="vl-mobile-item-actions">
-                <button
-                  type="button"
-                  className="vl-btn danger"
-                  disabled={busyKey !== null}
-                  onClick={() => void handleRevoke(a.userId, a.username)}
-                >
-                  <Trash2 size={13} /> 移除权限
-                </button>
-              </div>
-            )}
-          </article>
-        ))}
-        {admins.length === 0 && (
-          <p className="muted">{loading ? "正在加载项目管理员列表…" : "当前尚未单独指定项目管理员。"}</p>
-        )}
       </div>
 
       {globalAdmins.length > 0 && (

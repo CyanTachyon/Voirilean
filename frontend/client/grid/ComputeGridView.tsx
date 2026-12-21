@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Cpu,
   Download,
@@ -7,7 +7,7 @@ import {
   Settings2,
   Trash2,
 } from "lucide-react";
-import { apiFetch } from "../api";
+import { ApiError, apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
 import { JOB_PHASE_LABELS } from "../domain";
 import { clockTime, formatBytes } from "../format";
@@ -21,7 +21,7 @@ import type {
   UserProfile,
   WorkerNodeView,
 } from "../schema";
-import { useSseResource } from "../useSseEvents";
+import { useSseEvents } from "../useSseEvents";
 
 const GRID_EVENTS = ["jobs_changed", "workers_changed"] as const;
 
@@ -225,30 +225,70 @@ export function ComputeGridView({
   const [actionError, setActionError] = useState("");
   const focusedSlotRef = useRef<string | null>(null);
 
-  const monitorUrl = `/api/monitor?range=${range}`;
-  const { data: monitor, error: monitorError, refresh: refreshMonitor } =
-    useSseResource<MonitorSnapshot>({
-      url: monitorUrl,
-      events: GRID_EVENTS,
-      authVersion,
-      pollMs: 15_000,
-      errorMessage: "无法加载算力网遥测数据。",
-    });
+  const [monitor, setMonitor] = useState<MonitorSnapshot | undefined>();
+  const [monitorError, setMonitorError] = useState("");
+  const [rawWorkerViews, setRawWorkerViews] = useState<WorkerNodeView[] | undefined>();
+  const [workersDataUrl, setWorkersDataUrl] = useState("");
 
+  const monitorUrl = `/api/monitor?range=${range}`;
   const workersUrl = useMemo(() => {
     const qs = new URLSearchParams({ scope: onlyMine ? "mine" : "all" });
     if (projectFilter) qs.set("projectId", projectFilter);
     return `/api/workers?${qs}`;
   }, [onlyMine, projectFilter]);
 
-  const { data: rawWorkerViews, dataUrl: workersDataUrl, refresh: refreshWorkers } = useSseResource<WorkerNodeView[]>({
-    url: workersUrl,
+  const hasUser = Boolean(user);
+  const fetchGridData = useCallback(async (signal: AbortSignal) => {
+    const reqSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+    const [monRes, wrkRes] = await Promise.all([
+      apiFetch<MonitorSnapshot>(monitorUrl, { cache: "no-store", signal: reqSignal })
+        .then(data => ({ ok: true as const, data }))
+        .catch(err => ({ ok: false as const, err })),
+      hasUser
+        ? apiFetch<WorkerNodeView[]>(workersUrl, { cache: "no-store", signal: reqSignal })
+            .then(data => ({ ok: true as const, data }))
+            .catch(err => ({ ok: false as const, err }))
+        : Promise.resolve(null),
+    ]);
+    if (signal.aborted) return;
+    if (monRes.ok) {
+      setMonitor(monRes.data);
+      setMonitorError("");
+    } else {
+      if (monRes.err instanceof ApiError && monRes.err.status === 401) setMonitor(undefined);
+      setMonitorError(monRes.err instanceof Error && monRes.err.message ? monRes.err.message : "无法加载算力网遥测数据。");
+    }
+    if (wrkRes) {
+      if (wrkRes.ok) {
+        setRawWorkerViews(wrkRes.data);
+        setWorkersDataUrl(workersUrl);
+      } else if (wrkRes.err instanceof ApiError && wrkRes.err.status === 401) {
+        setRawWorkerViews(undefined);
+        setWorkersDataUrl("");
+      }
+    } else {
+      setRawWorkerViews(undefined);
+      setWorkersDataUrl("");
+    }
+  }, [monitorUrl, workersUrl, hasUser]);
+
+  const { refresh: refreshGrid } = useSseEvents({
     events: GRID_EVENTS,
-    enabled: Boolean(user),
     authVersion,
-    pollMs: 0,
+    pollMs: 15_000,
+    onRefresh: fetchGridData,
   });
-  const workersSynced = !user || workersDataUrl === workersUrl;
+
+  const queryKey = `${monitorUrl}|${hasUser ? workersUrl : ""}`;
+  const prevQueryKeyRef = useRef(queryKey);
+  useEffect(() => {
+    if (prevQueryKeyRef.current !== queryKey) {
+      prevQueryKeyRef.current = queryKey;
+      void refreshGrid(true);
+    }
+  }, [queryKey, refreshGrid]);
+
+  const workersSynced = !hasUser || workersDataUrl === workersUrl;
   const workerViews = workersSynced ? rawWorkerViews : undefined;
 
   useEffect(() => {
@@ -298,7 +338,7 @@ export function ComputeGridView({
         body: JSON.stringify({ configuredSlots: nextSlots }),
       });
       setNotice(`已更新 ${w.nodeName} 槽位数为 ${nextSlots}。`);
-      await Promise.all([refreshWorkers(true), refreshMonitor(true)]);
+      await refreshGrid(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
       setSlotDrafts(prev => ({ ...prev, [w.id]: String(w.configuredSlots) }));
@@ -318,7 +358,7 @@ export function ComputeGridView({
         method: "PATCH",
         body: JSON.stringify(patch),
       });
-      await Promise.all([refreshWorkers(true), refreshMonitor(true)]);
+      await refreshGrid(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -336,7 +376,7 @@ export function ComputeGridView({
         body: JSON.stringify({ projectId: projectFilter || null }),
       });
       setNotice(`已向节点 ${w.nodeName} 下发工具链预热供给指令。`);
-      await refreshWorkers(true);
+      await refreshGrid(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -357,7 +397,7 @@ export function ComputeGridView({
     try {
       await apiFetch(`/api/workers/${encodeURIComponent(w.id)}`, { method: "DELETE" });
       setNotice(`已删除节点 ${w.nodeName}。`);
-      await Promise.all([refreshWorkers(true), refreshMonitor(true)]);
+      await refreshGrid(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -426,7 +466,7 @@ export function ComputeGridView({
           <button
             type="button"
             className="icon-button"
-            onClick={() => { void refreshMonitor(true); if (user) void refreshWorkers(true); }}
+            onClick={() => void refreshGrid(true)}
             title="立即刷新"
             aria-label="立即刷新"
           >

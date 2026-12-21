@@ -3,24 +3,19 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Maximize2,
-  Minimize2,
   Orbit,
   RotateCcw,
   Terminal,
   Wrench,
-  X,
   XCircle,
 } from "lucide-react";
 import { ApprovalReviewPanel } from "../admin/ApprovalReviewPanel";
 import {
-  adminCardRollbackAction,
-  apiFetch,
+  fetchDocument,
   fetchPanelCardDetail,
   fetchPanelSessionDetail,
   markAdminCardStatus,
 } from "../api";
-import { acquireBodyScrollLock } from "../browser";
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { promptDialog } from "../DialogHost";
 import { SlidingTabs } from "../FormControls";
@@ -42,7 +37,10 @@ import {
   sessionStateTone,
 } from "../domain";
 import { durationMs, formatDateTime } from "../format";
-import { RenderedMathView, useRenderedMath } from "../RenderedMathView";
+import { promptCardRollback, promptForceCloseSession, useDeclarationLinks } from "../hooks";
+import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "../RenderedMathView";
+import { SlideOverDrawer } from "../SlideOverDrawer";
+import { TimingGanttBar } from "../TimingGanttBar";
 import type {
   PanelCardDetailResponse,
   PanelSessionDetailResponse,
@@ -72,46 +70,6 @@ interface CardDossierDrawerProps {
 
 type DossierTab = "overview" | "sessions" | "code";
 
-export function TimingGanttBar({
-  waitMs,
-  prepareMs,
-  buildMs,
-  auditMs,
-  totalMs,
-}: {
-  waitMs?: number | null;
-  prepareMs?: number | null;
-  buildMs?: number | null;
-  auditMs?: number | null;
-  totalMs?: number | null;
-}) {
-  const w = Math.max(0, waitMs || 0);
-  const p = Math.max(0, prepareMs || 0);
-  const b = Math.max(0, buildMs || 0);
-  const a = Math.max(0, auditMs || 0);
-  const sum = w + p + b + a;
-  const denom = Math.max(1, sum, totalMs || 0);
-  const pct = (v: number) => `${((v / denom) * 100).toFixed(2)}%`;
-
-  return (
-    <div className="gantt-wrap">
-      <div className="gantt-bar" aria-label="四段耗时甘特条">
-        {w > 0 && <div className="gantt-wait" style={{ width: pct(w) }} title={`排队等待 ${durationMs(w)}`} />}
-        {p > 0 && <div className="gantt-prep" style={{ width: pct(p) }} title={`编译准备 ${durationMs(p)}`} />}
-        {b > 0 && <div className="gantt-build" style={{ width: pct(b) }} title={`构建编译 ${durationMs(b)}`} />}
-        {a > 0 && <div className="gantt-audit" style={{ width: pct(a) }} title={`公理审计 ${durationMs(a)}`} />}
-      </div>
-      <div className="gantt-legend mono">
-        <span><i className="gantt-wait" />等待 {durationMs(waitMs)}</span>
-        <span><i className="gantt-prep" />准备 {durationMs(prepareMs)}</span>
-        <span><i className="gantt-build" />构建 {durationMs(buildMs)}</span>
-        <span><i className="gantt-audit" />审计 {durationMs(auditMs)}</span>
-        <strong style={{ color: "var(--text-1)" }}>总计 {durationMs(totalMs ?? (sum || null))}</strong>
-      </div>
-    </div>
-  );
-}
-
 export function CardDossierDrawer({
   projectId,
   cardCode,
@@ -130,7 +88,6 @@ export function CardDossierDrawer({
 }: CardDossierDrawerProps) {
   const initialDetailRef = useRef<PanelCardDetailResponse | null>(initialDetail);
   initialDetailRef.current = initialDetail;
-  const [maximized, setMaximized] = useState(false);
   const [tab, setTab] = useState<DossierTab>("overview");
   const [detail, setDetail] = useState<PanelCardDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -166,19 +123,6 @@ export function CardDossierDrawer({
     },
     [projectId, cardCode],
   );
-
-  useEffect(() => {
-    if (!cardCode) return;
-    const release = acquireBodyScrollLock();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      release();
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [cardCode, onClose]);
 
   useEffect(() => {
     if (!cardCode || !projectId) {
@@ -245,16 +189,11 @@ export function CardDossierDrawer({
 
   // Load locked target contract when detail loads
   useEffect(() => {
-    if (!detail || !projectId) return;
+    if (!detail?.targetPath || !projectId) return;
     const ac = new AbortController();
-    if (detail.targetPath) {
-      void apiFetch<ProjectDocument>(
-        `/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(detail.targetPath)}`,
-        { signal: ac.signal },
-      )
-        .then(d => { if (!ac.signal.aborted) setTargetDoc(d); })
-        .catch(() => { if (!ac.signal.aborted) setTargetDoc(null); });
-    }
+    void fetchDocument(projectId, detail.targetPath, ac.signal)
+      .then(d => { if (!ac.signal.aborted) setTargetDoc(d); })
+      .catch(() => { if (!ac.signal.aborted) setTargetDoc(null); });
     return () => ac.abort();
   }, [detail?.targetPath, detail?.code, projectId]);
 
@@ -264,19 +203,13 @@ export function CardDossierDrawer({
     const ac = new AbortController();
     const notePath = detail.notesPaths[0];
     if (notePath) {
-      void apiFetch<ProjectDocument>(
-        `/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(notePath)}`,
-        { signal: ac.signal },
-      )
+      void fetchDocument(projectId, notePath, ac.signal)
         .then(d => { if (!ac.signal.aborted) setNoteDoc(d); })
         .catch(() => { if (!ac.signal.aborted) setNoteDoc(null); });
     }
     const firstLean = detail.ownedPaths.find(p => p.endsWith(".lean"));
     if (firstLean) {
-      void apiFetch<ProjectDocument>(
-        `/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(firstLean)}`,
-        { signal: ac.signal },
-      )
+      void fetchDocument(projectId, firstLean, ac.signal)
         .then(d => { if (!ac.signal.aborted) setImplDoc(d); })
         .catch(() => { if (!ac.signal.aborted) setImplDoc(null); });
     }
@@ -330,24 +263,14 @@ export function CardDossierDrawer({
 
   const handleRollback = async (action: "reopen" | "rollback_split" | "rollback_to_genesis") => {
     if (!detail) return;
-    const isGenesisRollback = action === "rollback_to_genesis";
-    const reason = await promptDialog({
-      title: isGenesisRollback ? "回滚 TERMINAL 至 GENESIS" : `执行 ${action}`,
-      message: isGenesisRollback
-        ? `确定将终极卡 ${detail.code} 撤销并回滚至 GENESIS 吗？\n此操作将回滚其未完成的子拆卡（保留已完成主线子卡）、删除主线中的 TERMINAL 目标文件，并重新开放 GENESIS 供重新建构。\n请输入回滚原因：`
-        : `确定对 ${detail.code} 执行 ${action} 吗？请输入原因：`,
-      defaultValue: isGenesisRollback ? "管理员手动回滚 TERMINAL 至 GENESIS" : `管理员执行 ${action}`,
-      confirmLabel: isGenesisRollback ? "确认退回 GENESIS" : "确认执行",
-      danger: true,
-    });
-    if (reason === null) return;
     setActionBusy(true);
     setError("");
     setNotice("");
     try {
-      await adminCardRollbackAction(projectId, detail.code, action, reason);
+      const done = await promptCardRollback(projectId, detail.code, action);
+      if (!done) return;
       setNotice(
-        isGenesisRollback
+        action === "rollback_to_genesis"
           ? `已将 ${detail.code} 撤销并回滚至 GENESIS，GENESIS 已重新开放为可领取。`
           : `已对 ${detail.code} 执行 ${action}。`,
       );
@@ -361,21 +284,11 @@ export function CardDossierDrawer({
   };
 
   const handleForceCloseSession = async (sessionId: string) => {
-    const reason = await promptDialog({
-      title: "强制释放会话",
-      message: `确定强制释放会话 ${sessionId.slice(0, 8)} 吗？请输入原因：`,
-      defaultValue: "管理员在卡片档案强制释放",
-      confirmLabel: "强制释放",
-      danger: true,
-    });
-    if (reason === null) return;
     setActionBusy(true);
     setError("");
     try {
-      await apiFetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/force_close`, {
-        method: "POST",
-        body: JSON.stringify({ reason: reason.trim() || "管理员强制释放" }),
-      });
+      const done = await promptForceCloseSession(sessionId, sessionId.slice(0, 8), "管理员在卡片档案强制释放");
+      if (!done) return;
       setNotice(`已强制释放会话 ${sessionId.slice(0, 8)}。`);
       onChanged();
       await loadDetail();
@@ -386,14 +299,8 @@ export function CardDossierDrawer({
     }
   };
 
-  const declarationLinks = useMemo(
-    () =>
-      (snapshot?.modules || []).flatMap(m =>
-        m.declarationIndex.map(d => ({ name: d.name, path: m.path, line: d.line })),
-      ),
-    [snapshot?.modules],
-  );
-  const noteRenderKind = detail?.notesPaths[0]?.endsWith(".md") ? "markdown" : "tex";
+  const declarationLinks = useDeclarationLinks(snapshot?.modules);
+  const noteRenderKind = detectRenderableDocKind(detail?.notesPaths[0], noteDoc?.kind) ?? "tex";
   const renderedNote = useRenderedMath(
     noteDoc?.content || null,
     noteDoc ? noteRenderKind : null,
@@ -440,70 +347,54 @@ export function CardDossierDrawer({
       : [];
 
   return (
-    <div
-      className="dossier-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`卡片档案 ${cardCode}`}
-      onClick={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className={`dossier-panel ${maximized ? "maximized" : ""}`}>
-        <div className="dossier-head">
-          <div className="dossier-head-top">
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              {detail?.parentCard && (
-                <button
-                  type="button"
-                  className="vl-btn sm"
-                  onClick={() => onSelectCard(detail.parentCard!.code)}
-                  title="跳转到拆出本卡的父卡档案"
-                >
-                  拆自 <code>{detail.parentCard.code}</code>
-                </button>
-              )}
-              <code style={{ fontSize: 14, fontWeight: 700 }}>{cardCode}</code>
-              {detail && (
-                <>
-                  <span className="vl-badge">{CARD_KIND_LABELS[detail.kind] || detail.kind}</span>
-                  <span className="vl-status-pill">
-                    <span className={`vl-dot dot-${detail.status}`} />
-                    {CARD_STATUS_META[detail.status]?.label || detail.status}
-                  </span>
-                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                    P{detail.priority} · D{detail.splitDepth}
-                  </span>
-                </>
-              )}
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-              <button
-                type="button"
-                className="vl-btn sm"
-                onClick={() => {
-                  onClose();
-                  onLocateIn3D(cardCode);
-                }}
-              >
-                <Orbit size={13} /> 定位 3D
-              </button>
-              <button
-                type="button"
-                className="icon-button dossier-max-btn"
-                onClick={() => setMaximized(v => !v)}
-                title={maximized ? "还原 760px 抽屉" : "全屏展开档案"}
-                aria-label={maximized ? "还原" : "全屏"}
-              >
-                {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-              </button>
-              <button type="button" className="icon-button" onClick={onClose} aria-label="关闭档案">
-                <X size={16} />
-              </button>
-            </div>
-          </div>
-
+    <SlideOverDrawer
+      open
+      ariaLabel={`卡片档案 ${cardCode}`}
+      maximizeTitle="全屏展开档案"
+      restoreTitle="还原 760px 抽屉"
+      closeLabel="关闭档案"
+      onClose={onClose}
+      headerLeft={(
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          {detail?.parentCard && (
+            <button
+              type="button"
+              className="vl-btn sm"
+              onClick={() => onSelectCard(detail.parentCard!.code)}
+              title="跳转到拆出本卡的父卡档案"
+            >
+              拆自 <code>{detail.parentCard.code}</code>
+            </button>
+          )}
+          <code style={{ fontSize: 14, fontWeight: 700 }}>{cardCode}</code>
+          {detail && (
+            <>
+              <span className="vl-badge">{CARD_KIND_LABELS[detail.kind] || detail.kind}</span>
+              <span className="vl-status-pill">
+                <span className={`vl-dot dot-${detail.status}`} />
+                {CARD_STATUS_META[detail.status]?.label || detail.status}
+              </span>
+              <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
+                P{detail.priority} · D{detail.splitDepth}
+              </span>
+            </>
+          )}
+        </div>
+      )}
+      headerActions={(
+        <button
+          type="button"
+          className="vl-btn sm"
+          onClick={() => {
+            onClose();
+            onLocateIn3D(cardCode);
+          }}
+        >
+          <Orbit size={13} /> 定位 3D
+        </button>
+      )}
+      headerExtra={(
+        <>
           <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, letterSpacing: "-0.02em", lineHeight: 1.35 }}>
             {detail?.title || "正在加载卡片档案…"}
           </h2>
@@ -610,9 +501,10 @@ export function CardDossierDrawer({
               </div>
             </>
           )}
-        </div>
-
-        <div className="dossier-body">
+        </>
+      )}
+    >
+      <div className="dossier-body">
           {error && <p className="vl-error" role="alert">{error}</p>}
           {notice && <p className="vl-success" role="status">{notice}</p>}
           {loading && !detail && <div className="vl-loading">正在读取完整卡片上下文…</div>}
@@ -981,8 +873,7 @@ export function CardDossierDrawer({
               </div>
             </div>
           )}
-        </div>
       </div>
-    </div>
+    </SlideOverDrawer>
   );
 }

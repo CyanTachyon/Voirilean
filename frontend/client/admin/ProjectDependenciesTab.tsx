@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowUpCircle, Check, GitBranch, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { ApiError, apiFetch } from "../api";
+import { ApiError, apiFetch, isAbortError } from "../api";
 import { VlSelect } from "../FormControls";
 import type {
   ProjectDependenciesResponse,
@@ -52,7 +52,7 @@ export function ProjectDependenciesTab({
       if (signal?.aborted) return;
       setData(res);
     } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      if (isAbortError(err, signal)) return;
       onError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!signal?.aborted) setLoading(false);
@@ -238,7 +238,7 @@ export function ProjectDependenciesTab({
                   <div className="vl-deps-row-meta">
                     <span>锁定版本：<code>Rev #{dep.pinnedLeanRevisionSeq}</code></span>
                     <span>上游最新：<code>Rev #{dep.latestLeanRevisionSeq}</code></span>
-                    {dep.updateAvailable && <span className="vl-badge vl-badge-warn">有新版本可升级</span>}
+                    {dep.updateAvailable && <span className="vl-badge tone-warn">有新版本可升级</span>}
                   </div>
                 </div>
                 {!readOnly && project.status !== "ARCHIVED" && (
@@ -327,7 +327,7 @@ export function ProjectDependenciesTab({
             {pendingRequests.map(req => (
               <div className="vl-deps-req-card" key={req.id}>
                 <div className="vl-deps-row-title">
-                  <span className="vl-badge vl-badge-warn">{ACTION_LABELS[req.action] || req.action}</span>
+                  <span className="vl-badge tone-warn">{ACTION_LABELS[req.action] || req.action}</span>
                   <strong>{req.dependsOnTitle}</strong>
                   <code>{req.dependsOnProjectId}</code>
                   <span className="vl-badge">{req.dependsOnModuleRoot}</span>

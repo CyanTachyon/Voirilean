@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, FileCode, Lock } from "lucide-react";
-import { apiFetch, approveTerminalCard } from "../api";
+import { adminCardRollbackAction, apiFetch, approveTerminalCard } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { CARD_STATUS_NAMES } from "../domain";
 import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from "../schema";
@@ -99,7 +99,7 @@ export function ApprovalReviewPanel({
     }
   };
 
-  const rollbackAction = async (cardCode: string, action: string) => {
+  const rollbackAction = async (cardCode: string, action: "reopen" | "rollback_to_genesis" | "rollback_split") => {
     if (readOnly) return;
     const key = cacheKey(cardCode);
     if (actionBusy[key]) return;
@@ -107,10 +107,7 @@ export function ApprovalReviewPanel({
     onError("");
     const customReason = (reasons[key] || "").trim();
     try {
-      await apiFetch(`/api/admin/cards/${encodeURIComponent(cardCode)}/rollback?projectId=${encodeURIComponent(projectId)}`, {
-        method: "POST",
-        body: JSON.stringify({ action, reason: customReason || `Admin action: ${action}` }),
-      });
+      await adminCardRollbackAction(projectId, cardCode, action, customReason || `Admin action: ${action}`);
       await onActionDone(`已对 ${cardCode} 执行 ${action}`);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));

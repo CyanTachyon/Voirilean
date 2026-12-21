@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, Cpu, Download, FolderArchive, RefreshCw, X } from "lucide-react";
-import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, type DownloadProgress } from "./api";
+import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
 import { duration, formatBytes } from "./format";
@@ -21,9 +21,8 @@ interface WorkspaceModalProps {
 const NODE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
 function detectPreferredPlatformId(platforms: WorkerBundlePlatformView[]): string {
-  const nav = typeof navigator !== "undefined" ? navigator : null;
-  const ua = (nav?.userAgent || "").toLowerCase();
-  const uaPlatform = ((nav as Navigator & { userAgentData?: { platform?: string } })?.userAgentData?.platform || nav?.platform || "").toLowerCase();
+  const ua = (navigator.userAgent || "").toLowerCase();
+  const uaPlatform = ((navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || "").toLowerCase();
   const isArm = ua.includes("arm64") || ua.includes("aarch64");
   const candidates: string[] = [];
   if (uaPlatform.includes("win") || ua.includes("windows")) {
@@ -64,18 +63,18 @@ function platformStatusLabel(p: WorkerBundlePlatformView): string {
   return p.error ? `准备失败：${p.error}` : "准备失败";
 }
 
+function platformStatusTone(status: string): string {
+  if (status === "READY") return "tone-ok";
+  if (status === "DOWNLOADING" || status === "PENDING") return "tone-warn";
+  if (status === "FAILED") return "tone-danger";
+  return "";
+}
+
 interface ActiveDownloadState {
   kind: CollaborateTab;
   filename: string;
   progress: DownloadProgress;
   done: boolean;
-}
-
-function isAbortError(err: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
-  if (err instanceof DOMException && err.name === "AbortError") return true;
-  if (err instanceof Error && err.name === "AbortError") return true;
-  return false;
 }
 
 function DownloadProgressCard({
@@ -197,14 +196,20 @@ export function WorkspaceModal({
       setError("");
       setDownloadState(null);
       userEditedNodeName.current = false;
-      void loadBundleStatus(false);
     } else {
       cancelActiveDownload();
     }
     return () => {
       cancelActiveDownload();
     };
-  }, [open, initialTab, loadBundleStatus, cancelActiveDownload]);
+  }, [open, initialTab, cancelActiveDownload]);
+
+  // Only fetch worker-bundle status when the worker tab is active
+  useEffect(() => {
+    if (open && tab === "worker") {
+      void loadBundleStatus(false);
+    }
+  }, [open, tab, loadBundleStatus]);
 
   const hasPreparingPlatform = useMemo(
     () => Boolean(bundleStatus?.platforms.some(p => p.status === "DOWNLOADING" || p.status === "PENDING")),
@@ -253,24 +258,24 @@ export function WorkspaceModal({
     }
   };
 
-  const downloadWorkspace = async () => {
-    const filename = `voirilean-workspace-${user.username}.zip`;
+  const runDownload = async (
+    kind: CollaborateTab,
+    filename: string,
+    executor: (signal: AbortSignal, onProgress: (progress: DownloadProgress) => void) => Promise<number>,
+  ) => {
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setBusy(true);
     setError("");
     try {
-      const totalBytes = await downloadWorkspaceZip(user.username, user.workUuid, {
-        signal: controller.signal,
-        onProgress: progress => {
-          if (abortControllerRef.current === controller) {
-            setDownloadState({ kind: "workspace", filename, progress, done: false });
-          }
-        },
+      const totalBytes = await executor(controller.signal, progress => {
+        if (abortControllerRef.current === controller) {
+          setDownloadState({ kind, filename, progress, done: false });
+        }
       });
       if (abortControllerRef.current === controller) {
         setDownloadState({
-          kind: "workspace",
+          kind,
           filename,
           done: true,
           progress: {
@@ -298,6 +303,11 @@ export function WorkspaceModal({
       setBusy(false);
     }
   };
+
+  const downloadWorkspace = () =>
+    runDownload("workspace", `voirilean-workspace-${user.username}.zip`, (signal, onProgress) =>
+      downloadWorkspaceZip(user.username, user.workUuid, { signal, onProgress }),
+    );
 
   const triggerPrepare = async (platformId?: string) => {
     setBusy(true);
@@ -319,50 +329,13 @@ export function WorkspaceModal({
       setError("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符。");
       return;
     }
-    const filename = `voirilean-worker-${trimmedNodeName}-${activePlatform.id}.zip`;
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    setBusy(true);
-    setError("");
-    try {
-      const totalBytes = await downloadWorkerBundleZip(activePlatform.id, trimmedNodeName, {
-        signal: controller.signal,
+    await runDownload("worker", `voirilean-worker-${trimmedNodeName}-${activePlatform.id}.zip`, (signal, onProgress) =>
+      downloadWorkerBundleZip(activePlatform.id, trimmedNodeName, {
+        signal,
         estimatedTotalBytes: activePlatform.estimatedBundleBytes ?? null,
-        onProgress: progress => {
-          if (abortControllerRef.current === controller) {
-            setDownloadState({ kind: "worker", filename, progress, done: false });
-          }
-        },
-      });
-      if (abortControllerRef.current === controller) {
-        setDownloadState({
-          kind: "worker",
-          filename,
-          done: true,
-          progress: {
-            phase: "saving",
-            loadedBytes: totalBytes,
-            totalBytes,
-            totalIsExact: true,
-            percent: 100,
-            bytesPerSecond: null,
-            etaSeconds: 0,
-          },
-        });
-      }
-    } catch (err) {
-      if (isAbortError(err, controller.signal)) {
-        if (abortControllerRef.current === controller) setDownloadState(null);
-      } else {
-        setDownloadState(null);
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-      setBusy(false);
-    }
+        onProgress,
+      }),
+    );
   };
 
   return (
@@ -451,7 +424,7 @@ export function WorkspaceModal({
                 <div className="vl-bundle-platforms" role="radiogroup" aria-label="选择目标系统">
                   {bundleStatus.platforms.map(p => {
                     const selected = p.id === selectedPlatform;
-                    const statusClass = p.status.toLowerCase();
+                    const statusTone = platformStatusTone(p.status);
                     return (
                       <div
                         key={p.id}
@@ -469,7 +442,7 @@ export function WorkspaceModal({
                       >
                         <div className="vl-platform-main">
                           <strong>{p.label}</strong>
-                          <span className={`vl-platform-status ${statusClass}`}>{platformStatusLabel(p)}</span>
+                          <span className={`vl-platform-status${statusTone ? ` ${statusTone}` : ""}`}>{platformStatusLabel(p)}</span>
                         </div>
                         {(p.status === "FAILED" || p.status === "PENDING") && p.includesJre && (
                           <button

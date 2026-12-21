@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, FileText, FolderKanban, GitBranch, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
-import { ApiError, apiFetch } from "./api";
+import { apiFetch, isAbortError } from "./api";
 import { isProjectAdmin } from "./domain";
 import { SlidingTabs } from "./FormControls";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
+import { ProjectOverviewEditor } from "./ProjectOverviewEditor";
 import type { ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
 import { CardsTab } from "./admin/CardsTab";
 import { CreateCardModal } from "./admin/CreateCardModal";
 import { CreateProjectModal } from "./admin/CreateProjectModal";
-import { OverviewTab } from "./admin/OverviewTab";
 import { ProjectAdminsTab } from "./admin/ProjectAdminsTab";
 import { ProjectDependenciesTab } from "./admin/ProjectDependenciesTab";
 import { ProjectListView } from "./admin/ProjectListView";
@@ -24,20 +24,21 @@ export function AdminPanel({
   onProjectCreated,
   onRefreshSnapshot,
   onRefreshUser,
+  onOpenJobLog,
 }: {
   user: UserProfile | null;
   projects: ProjectSummary[];
   onProjectCreated: (project: ProjectSummary) => void;
   onRefreshSnapshot: () => void;
   onRefreshUser?: () => void;
+  onOpenJobLog?: (jobId: string) => void;
 }) {
   const [section, setSection] = useState<AdminSection>("projects");
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [projectTab, setProjectTab] = useState<ProjectConfigTab>("docs");
 
   const [projectCards, setProjectCards] = useState<ProjectCardItem[] | null>(null);
-  const [overviewContent, setOverviewContent] = useState("");
-  const [overviewLoadedFor, setOverviewLoadedFor] = useState<string | null>(null);
+  const [overviewRefreshKey, setOverviewRefreshKey] = useState(0);
   const [jumpFilePath, setJumpFilePath] = useState<string | null>(null);
 
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -72,24 +73,7 @@ export function AdminPanel({
       if (signal?.aborted) return;
       setProjectCards(cardsList);
     } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }, []);
-
-  const loadProjectOverview = useCallback(async (pid: string, signal?: AbortSignal) => {
-    try {
-      const ov = await apiFetch<{ content: string }>(`/api/document?projectId=${encodeURIComponent(pid)}&path=OVERVIEW.md`, { signal });
-      if (signal?.aborted) return;
-      setOverviewContent(ov.content || "");
-      setOverviewLoadedFor(pid);
-    } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
-      if (err instanceof ApiError && err.status === 404) {
-        setOverviewContent("");
-        setOverviewLoadedFor(pid);
-        return;
-      }
+      if (isAbortError(err, signal)) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
@@ -97,21 +81,12 @@ export function AdminPanel({
   useEffect(() => {
     if (!editingProjectId) {
       setProjectCards(null);
-      setOverviewContent("");
-      setOverviewLoadedFor(null);
       return;
     }
     const ac = new AbortController();
     void loadProjectCards(editingProjectId, ac.signal);
     return () => ac.abort();
   }, [editingProjectId, loadProjectCards]);
-
-  useEffect(() => {
-    if (!editingProjectId || projectTab !== "overview" || overviewLoadedFor === editingProjectId) return;
-    const ac = new AbortController();
-    void loadProjectOverview(editingProjectId, ac.signal);
-    return () => ac.abort();
-  }, [editingProjectId, projectTab, overviewLoadedFor, loadProjectOverview]);
 
   const openProjectConfig = (p: ProjectSummary) => {
     setError("");
@@ -291,7 +266,7 @@ export function AdminPanel({
               readOnly={readOnlyActive}
               onChanged={() => {
                 onRefreshSnapshot();
-                setOverviewLoadedFor(null);
+                setOverviewRefreshKey(k => k + 1);
               }}
             />
           )}
@@ -327,12 +302,12 @@ export function AdminPanel({
           )}
 
           {projectTab === "overview" && (
-            <OverviewTab
+            <ProjectOverviewEditor
+              variant="tab"
               project={activeProject}
-              initialContent={overviewContent}
               readOnly={readOnlyActive}
-              onSaved={(next, msg) => {
-                setOverviewContent(next);
+              refreshKey={overviewRefreshKey}
+              onSaved={msg => {
                 setMessage(msg);
                 onRefreshSnapshot();
               }}
@@ -359,6 +334,7 @@ export function AdminPanel({
               readOnly={readOnlyActive}
               rebuilding={rebuildingProjectId === activeProject.id}
               onRebuild={clean => handleRebuildProject(activeProject, clean)}
+              onOpenJobLog={onOpenJobLog}
               onSaved={msg => {
                 setMessage(msg);
                 onRefreshSnapshot();

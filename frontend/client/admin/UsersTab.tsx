@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch } from "../api";
+import { apiFetch, isAbortError } from "../api";
 import { PaginationBar, VlCheckbox } from "../FormControls";
 import type { AdminUserView, Slice } from "../schema";
 
@@ -26,7 +26,7 @@ export function UsersTab({
       if (signal?.aborted) return;
       setSlice(next);
     } catch (err) {
-      if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      if (isAbortError(err, signal)) return;
       onError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!signal?.aborted) setLoading(false);
@@ -80,8 +80,8 @@ export function UsersTab({
   return (
     <div className="vl-card-box">
       <h3>用户列表与权限管理 ({total})</h3>
-      <div className="vl-user-table-wrap">
-        <table className="vl-user-table">
+      <div className="vl-user-table-wrap vl-resp-table-wrap">
+        <table className="vl-user-table vl-resp-table">
           <thead>
             <tr>
               <th>用户</th>
@@ -94,14 +94,19 @@ export function UsersTab({
               const rowBusy = busyUserIds.has(u.id);
               return (
                 <tr key={u.id}>
-                  <td><strong>{u.username}</strong><br /><small className="muted">{u.displayName} · {u.disabled ? "已禁用" : "正常"}</small></td>
-                  <td>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center" }}>
+                  <td className="vl-resp-primary" data-label="用户">
+                    <div>
+                      <strong>{u.username}</strong>
+                      <div><small className="muted">{u.displayName} · {u.disabled ? "已禁用" : "正常"}</small></div>
+                    </div>
+                  </td>
+                  <td data-label="角色与能力">
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center", justifyContent: "flex-end" }}>
                       <span className="vl-badge">{u.permission}</span>
                       {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
                         <div className="vl-admin-proj-badges" title={`项目管理员：${u.adminProjectIds.join(", ")}`}>
                           {u.adminProjectIds.map(pid => (
-                            <span key={pid} className="vl-badge vl-badge-project-admin">
+                            <span key={pid} className="vl-badge tone-info">
                               项目管理员: {pid}
                             </span>
                           ))}
@@ -116,7 +121,7 @@ export function UsersTab({
                       />
                     </div>
                   </td>
-                  <td>
+                  <td className="vl-resp-actions" data-label="">
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                       <button type="button" className="vl-btn sm" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
                         {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
@@ -130,55 +135,10 @@ export function UsersTab({
               );
             })}
             {(!slice || slice.list.length === 0) && (
-              <tr><td colSpan={3} className="muted">{loading ? "正在加载用户列表…" : "暂无用户。"}</td></tr>
+              <tr className="vl-resp-empty-row"><td colSpan={3} className="muted">{loading ? "正在加载用户列表…" : "暂无用户。"}</td></tr>
             )}
           </tbody>
         </table>
-      </div>
-      <div className="vl-mobile-card-list">
-        {(slice?.list || []).map(u => {
-          const rowBusy = busyUserIds.has(u.id);
-          return (
-            <article key={u.id} className="vl-mobile-item-card">
-              <div className="vl-mobile-item-head">
-                <div className="vl-mobile-user-ident">
-                  <strong>{u.username}</strong>
-                  <small className="muted">{u.displayName} · {u.disabled ? "已禁用" : "正常"}</small>
-                </div>
-                <span className="vl-badge">{u.permission}</span>
-              </div>
-              {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
-                <div className="vl-admin-proj-badges" style={{ marginBottom: 6 }}>
-                  {u.adminProjectIds.map(pid => (
-                    <span key={pid} className="vl-badge vl-badge-project-admin">
-                      项目管理员: {pid}
-                    </span>
-                  ))}
-                </div>
-              )}
-              <div className="vl-mobile-user-toggles">
-                <VlCheckbox
-                  checked={u.permission === "ADMIN" || u.canCreateProject}
-                  disabled={rowBusy || u.permission === "ADMIN"}
-                  onChange={v => void patchUser(u, { canCreateProject: v })}
-                  title={u.permission === "ADMIN" ? "全局管理员默认允许新建项目" : "允许该用户新建项目并自动成为新建项目的项目管理员"}
-                  label="允许新建项目 (canCreateProject)"
-                />
-              </div>
-              <div className="vl-mobile-item-actions">
-                <button type="button" className="vl-btn" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
-                  {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
-                </button>
-                <button type="button" className={u.disabled ? "vl-btn primary" : "vl-btn danger"} disabled={rowBusy} onClick={() => void patchUser(u, { disabled: !u.disabled })}>
-                  {u.disabled ? "启用账号" : "禁用账号"}
-                </button>
-              </div>
-            </article>
-          );
-        })}
-        {(!slice || slice.list.length === 0) && (
-          <p className="muted">{loading ? "正在加载用户列表…" : "暂无用户。"}</p>
-        )}
       </div>
       {total > PAGE_SIZE && (
         <PaginationBar

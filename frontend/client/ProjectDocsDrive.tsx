@@ -16,7 +16,7 @@ import {
   Trash2,
   UploadCloud,
 } from "lucide-react";
-import { apiFetch, apiFetchRaw } from "./api";
+import { apiFetch, apiFetchRaw, fetchDocument, isAbortError } from "./api";
 import { triggerBlobDownload } from "./browser";
 import { CodeViewer, CopyButton } from "./CodeViewer";
 import { confirmDialog, promptDialog } from "./DialogHost";
@@ -43,6 +43,16 @@ function isSharedDocsPath(path: string): boolean {
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+
+type FilePreviewKind = "pdf" | "image" | "binary" | "text";
+
+function classifyFileKind(path: string): FilePreviewKind {
+  const ext = extOf(path);
+  if (ext === "pdf") return "pdf";
+  if (IMAGE_EXTS.has(ext)) return "image";
+  if (BINARY_EXTS.has(ext)) return "binary";
+  return "text";
 }
 
 function renderEntryIcon(entry: { type: "FILE" | "DIRECTORY"; name: string }) {
@@ -122,7 +132,7 @@ export function ProjectDocsDrive({
       if (controller.signal.aborted) return;
       setEntries(list || []);
     } catch (err) {
-      if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
+      if (isAbortError(err, controller.signal)) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
@@ -181,7 +191,7 @@ export function ProjectDocsDrive({
   const breadcrumbs = useMemo(() => (cwd ? cwd.split("/").filter(Boolean) : []), [cwd]);
 
   const quickDirs = useMemo(() => {
-    const modRoot = moduleRoot || entries.find(e => /^src\/[^/]+\/(?:Specs|Impl)\//.test(e.path))?.path.split("/")[1] || "";
+    const modRoot = moduleRoot || "";
     const candidates = [
       { path: "", label: "项目根目录" },
       { path: "docs", label: readOnly ? "docs/" : "docs/ (可编辑)" },
@@ -200,10 +210,10 @@ export function ProjectDocsDrive({
     );
   }, [entries, readOnly, moduleRoot]);
 
-  const selectedExt = selectedPath ? extOf(selectedPath) : "";
-  const isSelectedPdf = selectedExt === "pdf";
-  const isSelectedImage = IMAGE_EXTS.has(selectedExt);
-  const isSelectedText = Boolean(selectedPath) && !isSelectedPdf && !isSelectedImage && !BINARY_EXTS.has(selectedExt);
+  const selectedKind = selectedPath ? classifyFileKind(selectedPath) : null;
+  const isSelectedPdf = selectedKind === "pdf";
+  const isSelectedImage = selectedKind === "image";
+  const isSelectedText = selectedKind === "text";
   const isSelectedEditable = !readOnly && Boolean(selectedPath && selectedPath.startsWith("docs/"));
   const renderKind = useMemo(
     () => (isSelectedText && selectedPath ? detectRenderableDocKind(selectedPath) : null),
@@ -264,7 +274,7 @@ export function ProjectDocsDrive({
           ? "preview"
           : "source",
     );
-    if (!skipDirtyCheck && typeof window !== "undefined" && window.matchMedia("(max-width: 768px)").matches) {
+    if (!skipDirtyCheck && window.matchMedia("(max-width: 768px)").matches) {
       window.requestAnimationFrame(() => {
         previewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
@@ -273,10 +283,9 @@ export function ProjectDocsDrive({
     if (!preserveNotice) setNotice("");
     setLoadingFile(true);
     revokeBlob();
-    const ext = extOf(entry.name);
-    const isBin = BINARY_EXTS.has(ext);
+    const fileKind = classifyFileKind(entry.name);
     try {
-      if (ext === "pdf" || IMAGE_EXTS.has(ext)) {
+      if (fileKind === "pdf" || fileKind === "image") {
         const res = await apiFetchRaw(
           `/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(entry.path)}`,
           { signal: controller.signal }
@@ -288,8 +297,8 @@ export function ProjectDocsDrive({
         setPreviewBlobUrl(url);
         setTextContent("");
         setSavedContent("");
-      } else if (!isBin) {
-        const doc = await apiFetch<{ content: string }>(`/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(entry.path)}`, { signal: controller.signal });
+      } else if (fileKind === "text") {
+        const doc = await fetchDocument(projectId, entry.path, controller.signal);
         if (controller.signal.aborted || reqId !== openReqRef.current) return;
         setTextContent(doc.content);
         setSavedContent(doc.content);
@@ -333,7 +342,6 @@ export function ProjectDocsDrive({
   };
 
   const uploadFileList = async (fileList: FileList | File[]) => {
-    if (readOnly) return;
     if (!inDocs) { setError("仅允许上传文件到 docs/ 目录"); return; }
     const arr = Array.from(fileList);
     if (arr.length === 0) return;
@@ -356,7 +364,6 @@ export function ProjectDocsDrive({
   };
 
   const createFolder = async () => {
-    if (readOnly || !inDocs) return;
     const raw = await promptDialog({
       title: "新建文件夹",
       message: `请输入新文件夹名称（将创建在 ${cwd}/ 下）：`,
@@ -376,7 +383,6 @@ export function ProjectDocsDrive({
   };
 
   const createEmptyFile = async () => {
-    if (readOnly || !inDocs) return;
     if (!(await confirmDiscardIfDirty())) return;
     const raw = await promptDialog({
       title: "新建文档",
@@ -398,16 +404,7 @@ export function ProjectDocsDrive({
     });
   };
 
-  const previewCategory = (path: string): "pdf" | "image" | "binary" | "text" => {
-    const e = extOf(path);
-    if (e === "pdf") return "pdf";
-    if (IMAGE_EXTS.has(e)) return "image";
-    if (BINARY_EXTS.has(e)) return "binary";
-    return "text";
-  };
-
   const renameEntry = async (entry: DocsFileEntry) => {
-    if (readOnly || !entry.path.startsWith("docs/")) return;
     const rel = entry.path.slice("docs/".length);
     const rawNext = await promptDialog({
       title: "重命名 / 移动",
@@ -426,7 +423,7 @@ export function ProjectDocsDrive({
       );
       const finalTo = resp.toPath || requestedTo;
       if (selectedPath === entry.path) {
-        if (previewCategory(entry.path) !== previewCategory(finalTo) || detectRenderableDocKind(entry.path) !== detectRenderableDocKind(finalTo)) {
+        if (classifyFileKind(entry.path) !== classifyFileKind(finalTo) || detectRenderableDocKind(entry.path) !== detectRenderableDocKind(finalTo)) {
           await openFile({ ...entry, path: finalTo, name: finalTo.split("/").pop() || finalTo }, true, true);
         } else {
           setSelectedPath(finalTo);
@@ -439,7 +436,6 @@ export function ProjectDocsDrive({
   };
 
   const deleteEntry = async (entry: DocsFileEntry) => {
-    if (readOnly || !entry.path.startsWith("docs/")) return;
     const isDir = entry.type === "DIRECTORY";
     const ok = await confirmDialog({
       title: isDir ? "删除文件夹" : "删除文件",
@@ -471,7 +467,7 @@ export function ProjectDocsDrive({
   };
 
   const saveTextFile = async () => {
-    if (readOnly || !selectedPath || !selectedPath.startsWith("docs/")) return;
+    if (!selectedPath) return;
     await runAction(async () => {
       await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: selectedPath, content: textContent }) });
       setSavedContent(textContent);
