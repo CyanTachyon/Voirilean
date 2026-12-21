@@ -78,7 +78,7 @@ class JobService(
         data class Err(
             val status: HttpStatus,
             val reason: String,
-            val data: Any? = null,
+            val data: Map<String, List<String>>? = null,
         ) : CandidateBuildResult
     }
 
@@ -649,7 +649,10 @@ class JobService(
             val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.generatedPaths(project.moduleRoot), headFiles, card)
             val cand = when (val res = buildAcceptanceCandidate(project, card, headFiles, overlay, rawStubs = req.stubFiles)) {
                 is CandidateBuildResult.Ok -> res
-                is CandidateBuildResult.Err -> finishCall(res.status.subStatus(res.reason), res.data)
+                is CandidateBuildResult.Err -> {
+                    val errStatus = res.status.subStatus(res.reason)
+                    if (res.data != null) finishCall(errStatus, res.data) else finishCall(errStatus)
+                }
             }
 
             if (card.kind == CardKind.MAINTENANCE && cand.payload != null && cand.payload.editedTargetCodes.isNotEmpty()) {
