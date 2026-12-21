@@ -161,7 +161,7 @@ const LEAN_KEYWORDS = new Set([
   "by", "have", "let", "show", "from", "suffices", "calc", "match", "with",
   "if", "then", "else", "do", "return", "for", "in", "unless", "try", "catch",
   "finally", "fun", "at", "using", "nomatch", "fun_prop", "termination_by",
-  "decreasing_by", "mutual", "rec",
+  "decreasing_by", "rec",
 ]);
 
 const LEAN_DANGER = new Set([
@@ -178,8 +178,8 @@ const LEAN_TACTICS = new Set([
   "revert", "clear", "change", "unfold", "gcongr", "positivity", "polyrith",
   "abel", "group", "field_simp", "tauto", "assumption", "split", "split_ifs",
   "subst", "injection", "rename_i", "generalize", "filter_upwards", "measurability",
-  "continuity", "differentiability", "fun_prop", "linear_combination", "nontriviality",
-  "fin_cases", "interval_cases", "decide", "ac_rfl", "symm", "trans", "calc",
+  "continuity", "differentiability", "linear_combination", "nontriviality",
+  "fin_cases", "interval_cases", "ac_rfl", "symm", "trans",
 ]);
 
 const LEAN_TYPES = new Set([
@@ -396,7 +396,6 @@ function tokenizeLeanLine(line: string, state: LeanState): HighlightToken[] {
       pos++;
       while (pos < n && isLeanIdentChar(line[pos]!)) pos++;
       const word = line.slice(start, pos);
-      const rootWord = word.includes(".") ? word : word;
 
       if (LEAN_DANGER.has(word)) {
         pushToken(tokens, "danger", word);
@@ -415,7 +414,7 @@ function tokenizeLeanLine(line: string, state: LeanState): HighlightToken[] {
       } else if (LEAN_TACTICS.has(word)) {
         pushToken(tokens, "tactic", word);
         state.expectDeclName = false;
-      } else if (LEAN_TYPES.has(rootWord)) {
+      } else if (LEAN_TYPES.has(word)) {
         pushToken(tokens, "type", word);
         state.expectDeclName = false;
       } else {

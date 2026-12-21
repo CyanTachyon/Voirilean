@@ -41,17 +41,6 @@ export const CARD_KIND_LABELS: Record<string, string> = {
   PROOF: "证明", SPEC: "规格", TERMINAL: "终极", GENESIS: "创始", MAINTENANCE: "维护",
 };
 
-export const GROUP_NAMES: Record<string, string> = {
-  ROOT: "元卡片", S: "公共规格", M: "维护修复", G: "通用证明", T: "终极目标",
-};
-
-export function deriveCardGroup(cardKind: string, code: string): string {
-  if (cardKind === "GENESIS" || cardKind === "TERMINAL") return "ROOT";
-  if (cardKind === "SPEC") return "S";
-  if (cardKind === "MAINTENANCE") return "M";
-  return code.slice(0, 1).toUpperCase() || "G";
-}
-
 export const JOB_STATE_LABELS: Record<string, string> = {
   queued: "排队", dispatching: "派发中", running: "处理中", passed: "诊断通过",
   integrated: "已集成", failed: "失败", resource_failed: "资源失败", cancelled: "已取消",

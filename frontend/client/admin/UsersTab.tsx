@@ -6,10 +6,8 @@ import type { AdminUserView, Slice } from "../schema";
 const PAGE_SIZE = 50;
 
 export function UsersTab({
-  onTotalChange,
   onError,
 }: {
-  onTotalChange?: (total: number) => void;
   onError: (error: string) => void;
 }) {
   const [begin, setBegin] = useState(0);
@@ -27,14 +25,13 @@ export function UsersTab({
       );
       if (signal?.aborted) return;
       setSlice(next);
-      onTotalChange?.(next.totalSize);
     } catch (err) {
       if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) return;
       onError(err instanceof Error ? err.message : String(err));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [onError, onTotalChange]);
+  }, [onError]);
 
   useEffect(() => {
     reloadControllerRef.current?.abort();
@@ -46,11 +43,6 @@ export function UsersTab({
       if (reloadControllerRef.current === controller) reloadControllerRef.current = null;
     };
   }, [begin, loadUsers]);
-
-  useEffect(() => () => {
-    reloadControllerRef.current?.abort();
-    reloadControllerRef.current = null;
-  }, []);
 
   const patchUser = async (u: AdminUserView, patch: Record<string, unknown>) => {
     if (busyUserIds.has(u.id)) return;

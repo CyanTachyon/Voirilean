@@ -40,18 +40,10 @@ export function clockTime(epochSec: number | null | undefined, withSeconds = tru
   });
 }
 
-export const shortClockTime = (epochSec: number | null | undefined): string => clockTime(epochSec, false);
-
 export function formatDateTime(value?: string | null): string {
   if (!value) return "—";
   const ts = Date.parse(value);
   return Number.isFinite(ts) ? new Date(ts).toLocaleString("zh-CN", { hour12: false }) : "—";
-}
-
-export function formatTime(value?: string | null): string {
-  if (!value) return "—";
-  const ts = Date.parse(value);
-  return Number.isFinite(ts) ? new Date(ts).toLocaleTimeString("zh-CN", { hour12: false }) : "—";
 }
 
 export function formatBytes(v?: number | null, allowZero = false): string {
@@ -61,8 +53,6 @@ export function formatBytes(v?: number | null, allowZero = false): string {
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
-
-export const shortPath = (path: string): string => path.split("/").at(-1) || path;
 
 export function computeProgressPercent(current: number, total: number): number {
   if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return 0;

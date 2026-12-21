@@ -20,14 +20,12 @@ export interface WorkerBundlePlatformView {
   includesJre: boolean;
   status: "READY" | "DOWNLOADING" | "PENDING" | "FAILED" | string;
   jreVersion?: string | null;
-  jreSizeBytes?: number | null;
   estimatedBundleBytes?: number | null;
   error?: string | null;
 }
 export interface WorkerBundleStatusResponse {
   enabled: boolean;
   jarAvailable: boolean;
-  jarSizeBytes?: number | null;
   serverUrl: string;
   suggestedNodeName: string;
   platforms: WorkerBundlePlatformView[];
@@ -88,16 +86,13 @@ export interface ProjectDependencyRequestView {
   appliedLeanRevisionSeq?: number | null;
   status: DependencyRequestStatus;
   reason: string;
-  requestedByUserId?: number | null;
   requestedByUsername?: string | null;
   requestedByDisplayName?: string | null;
   sessionId?: string | null;
   cardCode?: string | null;
-  reviewedByUserId?: number | null;
   reviewedByUsername?: string | null;
   reviewNote?: string | null;
   createdAt: string;
-  reviewedAt?: string | null;
 }
 
 export interface ProjectDependenciesResponse {
@@ -129,9 +124,6 @@ export interface ProjectCodeStats {
   leanFiles: number;
   leanTotalLines: number;
   leanCodeLines: number;
-  specLines: number;
-  implLines: number;
-  targetLines: number;
   declarations: number;
   theorems: number;
   definitions: number;
@@ -176,9 +168,6 @@ export interface ProjectSummary extends SnapshotProject {
   totalCards: number;
   activeSessions: number;
   readyWorkers: number;
-  dependencyCount?: number;
-  pendingDependencyRequests?: number;
-  dependencies?: ProjectDependencyBrief[];
   codeStats: ProjectCodeStats;
   buildCache?: ProjectBuildCacheStatus;
   createdAt?: string;
@@ -275,16 +264,12 @@ export interface PanelCardRef {
 export interface CardGiveUpStats {
   totalSessions: number;
   activeSessions: number;
-  completedSessions: number;
   givenUpSessions: number;
   timedOutSessions: number;
   rolledBackSessions: number;
-  invalidStatementTotal: number;
   invalidStatementUnresolved: number;
   invalidStatementThreshold: number;
   deduplicateInvalidBySameUser: boolean;
-  tooHardCount: number;
-  otherGiveUpCount: number;
 }
 
 export interface PanelCardSessionItem {
@@ -298,7 +283,6 @@ export interface PanelCardSessionItem {
   lastJobKind?: string | null;
   lastJobState?: string | null;
   createdAt: string;
-  expiresAt: string;
   endedAt?: string | null;
   durationMs?: number | null;
 }
@@ -309,7 +293,6 @@ export interface PanelSessionJobItem {
   state: string;
   phase: string;
   targetPaths: string[];
-  workerNodeId?: string | null;
   workerNodeName?: string | null;
   slotIndex?: number | null;
   buildSeedUsed: boolean;
@@ -341,7 +324,6 @@ export interface PanelSessionDetailResponse {
   email?: string | null;
   failureReason?: string | null;
   createdAt: string;
-  expiresAt: string;
   endedAt?: string | null;
   durationMs?: number | null;
   jobs: PanelSessionJobItem[];
@@ -365,7 +347,6 @@ export interface JobAttemptRecord {
   rebaseAttempt: number;
   state: string;
   phase: string;
-  workerNodeId?: string | null;
   workerNodeName?: string | null;
   slotIndex?: number | null;
   buildSeedUsed: boolean;
@@ -396,7 +377,6 @@ export interface PanelJobDetailResponse {
   phase: string;
   ownerUsername?: string | null;
   ownerDisplayName?: string | null;
-  workerNodeId?: string | null;
   workerNodeName?: string | null;
   slotIndex?: number | null;
   targetPaths: string[];
@@ -441,7 +421,6 @@ export interface PanelCardDetailResponse {
   ownedPaths: string[];
   notesPaths: string[];
   targetPath?: string | null;
-  createdBySplitId?: string | null;
   parentCard?: PanelCardRef | null;
   siblings: PanelCardRef[];
   dependsOn: PanelCardRef[];
@@ -450,7 +429,6 @@ export interface PanelCardDetailResponse {
   completedByDisplayName?: string | null;
   completedAt?: string | null;
   completionDurationMs?: number | null;
-  reviewSummary?: string | null;
   updatedAt: string;
   giveUpStats: CardGiveUpStats;
   sessions: PanelCardSessionItem[];
@@ -484,8 +462,6 @@ export interface WorkerNodeView {
   failedEnvs: Record<string, string>;
   envVersions: Record<string, string>;
   cpuCores?: number | null;
-  memoryTotalBytes?: number | null;
-  diskTotalBytes?: number | null;
   canEditSlots: boolean;
   canEditRoles: boolean;
 }
@@ -538,8 +514,6 @@ export interface ProjectDocument {
   path: string;
   kind: "lean" | "tex" | "markdown" | "json";
   content: string;
-  totalLines: number;
-  contentHash: string;
 }
 
 export interface ModuleSearchResponse {
@@ -557,7 +531,6 @@ export interface OpsJobRow {
   phase: string;
   ownerUsername?: string | null;
   ownerDisplayName?: string | null;
-  workerNodeId?: string | null;
   workerNodeName?: string | null;
   slotIndex?: number | null;
   targetPath?: string | null;
@@ -567,7 +540,6 @@ export interface OpsJobRow {
   failureReason?: string | null;
   buildSeedUsed: boolean;
   publishedRevisionSeq?: number | null;
-  logExcerpt?: string | null;
   waitMs?: number | null;
   prepareMs?: number | null;
   buildMs?: number | null;
@@ -579,7 +551,6 @@ export interface OpsJobRow {
   activeStepLabel?: string | null;
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
-  activeStepProgressUnit?: string | null;
 }
 
 export interface OperationsSnapshot {
@@ -604,8 +575,6 @@ export interface MonitorNetworkTotals {
   rxBytes: number;
   txBytes: number;
   totalBytes: number;
-  coveredSeconds: number;
-  periodSeconds: number;
 }
 export interface MonitorCapacity { cpus: number; memoryTotal: number; memoryAvailable: number; diskUsed: number; diskTotal: number; }
 
@@ -615,14 +584,12 @@ export interface MonitorNode {
   label: string;
   isBuiltinCentral: boolean;
   ip?: string | null;
-  hostname?: string | null;
   online: boolean;
   enabled: boolean;
   allowDiagnostic: boolean;
   allowAcceptance: boolean;
   configuredSlots: number;
   busySlots: number;
-  lastSeenAt?: number | null;
   current: MonitorCurrent;
   capacity: MonitorCapacity;
   networkTotals?: MonitorNetworkTotals | null;
@@ -639,8 +606,6 @@ export interface MonitorSnapshot {
   queuedAcceptanceCount: number;
   queuedDiagnosticCount: number;
   nodes: MonitorNode[];
-  unassignedJobs: OpsJobRow[];
-  idleClaims: ActiveClaimRow[];
 }
 
 export interface QueueMeasure { n: number; mean?: number | null; p90?: number | null; }
@@ -679,14 +644,6 @@ export interface SlowJobEntry {
   buildSec?: number | null;
   auditSec?: number | null;
 }
-export interface ActiveJobBrief {
-  projectId: string;
-  cardCode: string;
-  state: string;
-  phase: string;
-  createdAt: number;
-  startedAt?: number | null;
-}
 export interface QueueMetricsWindow {
   formal: QueueWindowSummary;
   ordinary: QueueWindowSummary;
@@ -696,8 +653,6 @@ export interface QueueMetricsWindow {
 }
 export interface QueueMetricsResponse {
   at: number;
-  formalActive: ActiveJobBrief[];
-  ordinaryActive: ActiveJobBrief[];
   windows: Record<string, QueueMetricsWindow>;
 }
 

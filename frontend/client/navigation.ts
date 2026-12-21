@@ -23,7 +23,6 @@ export interface ParsedLocation {
   job?: string;
   doc?: string;
   line?: number;
-  node?: string;
 }
 
 export function currentDomain(): DomainId {
@@ -51,8 +50,7 @@ export function parseInitialLocation(): ParsedLocation {
   const doc = qs.get("doc")?.trim() || undefined;
   const rawLine = Number.parseInt(qs.get("line") || "", 10);
   const line = Number.isFinite(rawLine) && rawLine > 0 ? rawLine : undefined;
-  const node = qs.get("node")?.trim() || undefined;
-  return { domain, projectId, sub, cardMode, leanMode, card, job, doc, line, node };
+  return { domain, projectId, sub, cardMode, leanMode, card, job, doc, line };
 }
 
 export function domainURL(domain: DomainId, params?: Record<string, string | undefined>): string {

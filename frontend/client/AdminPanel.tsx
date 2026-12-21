@@ -21,16 +21,12 @@ type ProjectConfigTab = "docs" | "cards" | "dependencies" | "overview" | "admins
 export function AdminPanel({
   user,
   projects,
-  initialProjectId,
-  onConsumeInitialProject,
   onProjectCreated,
   onRefreshSnapshot,
   onRefreshUser,
 }: {
   user: UserProfile | null;
   projects: ProjectSummary[];
-  initialProjectId?: string | null;
-  onConsumeInitialProject?: () => void;
   onProjectCreated: (project: ProjectSummary) => void;
   onRefreshSnapshot: () => void;
   onRefreshUser?: () => void;
@@ -69,16 +65,6 @@ export function AdminPanel({
       setEditingProjectId(null);
     }
   }, [editingProjectId, projects]);
-
-  useEffect(() => {
-    if (!initialProjectId) return;
-    if (projects.some(p => p.id === initialProjectId)) {
-      setSection("projects");
-      setEditingProjectId(initialProjectId);
-      setProjectTab("docs");
-      onConsumeInitialProject?.();
-    }
-  }, [initialProjectId, projects, onConsumeInitialProject]);
 
   const loadProjectCards = useCallback(async (pid: string, signal?: AbortSignal) => {
     try {
