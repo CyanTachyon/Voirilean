@@ -116,7 +116,7 @@ export function AdminPanel({
       const modeLabel = clean ? "强制全量重编" : "重编译校验与缓存预热";
       const warnSuffix = res.warning ? `（提示：${res.warning}）` : "";
       setMessage(
-        `已为 ${project.slug} 提交${modeLabel}作业 ${res.jobId.slice(0, 8)}（Lean Rev #${res.targetLeanRevisionSeq}）${warnSuffix}`,
+        `已为 ${project.id} 提交${modeLabel}作业 ${res.jobId.slice(0, 8)}（Lean Rev #${res.targetLeanRevisionSeq}）${warnSuffix}`,
       );
       onRefreshSnapshot();
     } catch (err) {
@@ -182,7 +182,7 @@ export function AdminPanel({
               <button type="button" className="vl-btn" onClick={() => setEditingProjectId(null)}>
                 <ArrowLeft size={14} /> 返回项目列表
               </button>
-              <code>{activeProject.slug}</code>
+              <code>{activeProject.id}</code>
               {activeProject.moduleRoot && <span className="vl-badge">{activeProject.moduleRoot}</span>}
               <span className="vl-badge">{activeProject.status}</span>
               <span className="muted" style={{ fontSize: 12 }}>
@@ -260,7 +260,6 @@ export function AdminPanel({
           {projectTab === "docs" && (
             <ProjectDocsDrive
               projectId={activeProject.id}
-              projectSlug={activeProject.slug}
               moduleRoot={activeProject.moduleRoot}
               initialPath={jumpFilePath}
               readOnly={readOnlyActive}
@@ -356,7 +355,7 @@ export function AdminPanel({
           existingProjects={projects}
           onClose={() => setCreateProjectOpen(false)}
           onCreated={created => {
-            setMessage(`已创建项目 ${created.slug}，并自动生成 GENESIS 初始卡片`);
+            setMessage(`已创建项目 ${created.id}，并自动生成 GENESIS 初始卡片`);
             setError("");
             setCreateProjectOpen(false);
             onProjectCreated(created);
@@ -377,7 +376,7 @@ export function AdminPanel({
           onClose={() => { setCreateCardOpen(false); setRepairTargetCard(null); }}
           onCreated={async code => {
             if (!activeProject) return;
-            setMessage(`已在 ${activeProject.slug} 创建任务卡 ${code}`);
+            setMessage(`已在 ${activeProject.id} 创建任务卡 ${code}`);
             setError("");
             setCreateCardOpen(false);
             setRepairTargetCard(null);

@@ -126,7 +126,7 @@ export function CreateCardModal({
   };
 
   return (
-    <Modal open={open} wide title={`在项目 ${project.slug} 创建独立任务卡`} ariaLabel="创建任务卡" onClose={onClose}>
+    <Modal open={open} wide title={`在项目 ${project.id} 创建独立任务卡`} ariaLabel="创建任务卡" onClose={onClose}>
       <form className="vl-form" onSubmit={handleSubmit}>
         <div className="vl-stat-row">
           <label><span>卡片代号 Code</span><input required value={cardCode} onChange={e => setCardCode(e.target.value)} placeholder={cardKind === "MAINTENANCE" ? "如 FIX_C03" : "如 L01"} /></label>

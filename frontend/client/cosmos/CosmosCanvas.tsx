@@ -5,6 +5,7 @@ import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { durationMs } from "../format";
 import { escapeHtml } from "../highlight";
 import { useCoarsePointer } from "../hooks";
+import { bindOrbitPointerGestures, clampPinchRatio } from "../pointerGestures";
 import type { PanelCardDetailResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
 import {
@@ -1382,7 +1383,7 @@ export function CosmosCanvas({
           const subText = escapeHtml(
             compactCallout
               ? `${p.completedCards}/${p.totalCards} 卡 · ${p.codeStats.theorems} 定理`
-              : `${p.slug} · ${p.completedCards}/${p.totalCards} 卡 · ${formatCompactLines(p.codeStats.leanCodeLines)} · ${p.codeStats.theorems} 定理`,
+              : `${p.id} · ${p.completedCards}/${p.totalCards} 卡 · ${formatCompactLines(p.codeStats.leanCodeLines)} · ${p.codeStats.theorems} 定理`,
           );
           html += `<g opacity="${h.labelAlpha.toFixed(2)}">`;
           html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${retR.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="${isHot ? 1.3 : 0.9}" stroke-dasharray="${isHot ? "none" : "3 4"}" />`;
@@ -1446,28 +1447,8 @@ export function CosmosCanvas({
 
     rafId = requestAnimationFrame(renderFrame);
 
-    let dragMode: "none" | "rotate" | "pan" = "none";
-    let hadMultiTouch = false;
-    let movedDist = 0;
-    let lastX = 0;
-    let lastY = 0;
     let lastTouchTapAt = 0;
     let lastTouchTapId: string | null = null;
-    const pointers = new Map<number, { x: number; y: number }>();
-    let pinchPrevDist = 0;
-    let pinchPrevMidX = 0;
-    let pinchPrevMidY = 0;
-
-    const resetPinchAnchor = () => {
-      if (pointers.size < 2) {
-        pinchPrevDist = 0;
-        return;
-      }
-      const pts = [...pointers.values()];
-      pinchPrevDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      pinchPrevMidX = (pts[0].x + pts[1].x) * 0.5;
-      pinchPrevMidY = (pts[0].y + pts[1].y) * 0.5;
-    };
 
     const applyCameraPan = (dx: number, dy: number) => {
       const cam = camRef.current;
@@ -1489,13 +1470,6 @@ export function CosmosCanvas({
       cam.target[0] += shiftX;
       cam.target[1] += shiftY;
       cam.target[2] += shiftZ;
-    };
-
-    const clearAllPointers = () => {
-      pointers.clear();
-      dragMode = "none";
-      hadMultiTouch = false;
-      pinchPrevDist = 0;
     };
 
     const pickHit = (clientX: number, clientY: number): ScreenHit | null => {
@@ -1530,121 +1504,37 @@ export function CosmosCanvas({
       }
     };
 
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.pointerType === "touch") {
+    const unbindGestures = bindOrbitPointerGestures(canvas, {
+      moveThreshold: 2,
+      onRotate: (dx, dy) => {
+        const cam = camRef.current;
+        cam.fly = null;
+        cam.yaw -= dx * 0.0052;
+        cam.pitch = Math.max(-1.42, Math.min(1.42, cam.pitch + dy * 0.0052));
+      },
+      onPan: applyCameraPan,
+      onPinchZoom: (prevDist, curDist) => {
+        const cam = camRef.current;
+        cam.fly = null;
+        const ratio = clampPinchRatio(prevDist / curDist);
+        cam.distance = Math.max(0.015, Math.min(48000, cam.distance * ratio));
+      },
+      onWheel: (e: WheelEvent) => {
         e.preventDefault();
-      } else if (e.button === 2 || e.button === 1) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      if (e.pointerType !== "touch") {
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          // ignore synthetic or non-active pointer capture errors
-        }
-      }
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (pointers.size === 1) {
-        hadMultiTouch = false;
-        if (e.button === 2 || e.button === 1 || (e.button === 0 && (e.shiftKey || e.altKey))) {
-          dragMode = "pan";
-        } else if (e.button === 0 || e.pointerType === "touch") {
-          dragMode = "rotate";
-        } else {
-          dragMode = "none";
-        }
-        movedDist = 0;
-        lastX = e.clientX;
-        lastY = e.clientY;
-      } else {
-        hadMultiTouch = true;
-        dragMode = "none";
-        movedDist = 999;
-        resetPinchAnchor();
-      }
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (pointers.has(e.pointerId)) {
-        if (e.pointerType === "touch" && e.cancelable) e.preventDefault();
-        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      }
-      if (pointers.size >= 2) {
-        const pts = [...pointers.values()];
-        const curDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-        const curMidX = (pts[0].x + pts[1].x) * 0.5;
-        const curMidY = (pts[0].y + pts[1].y) * 0.5;
-        if (pinchPrevDist >= 10 && curDist >= 10) {
-          const cam = camRef.current;
-          cam.fly = null;
-          const ratio = Math.max(0.85, Math.min(1.18, pinchPrevDist / curDist));
-          cam.distance = Math.max(0.015, Math.min(48000, cam.distance * ratio));
-        }
-        if (pinchPrevDist > 0) {
-          const mdx = curMidX - pinchPrevMidX;
-          const mdy = curMidY - pinchPrevMidY;
-          const mSpan = Math.hypot(mdx, mdy);
-          if (mSpan > 0.25 && mSpan < 180) {
-            applyCameraPan(mdx, mdy);
-          }
-        }
-        pinchPrevDist = curDist;
-        pinchPrevMidX = curMidX;
-        pinchPrevMidY = curMidY;
-        return;
-      }
-      if (pointers.size === 1 && hadMultiTouch) {
-        lastX = e.clientX;
-        lastY = e.clientY;
-        return;
-      }
-      if (dragMode !== "none") {
-        const dx = e.clientX - lastX;
-        const dy = e.clientY - lastY;
-        lastX = e.clientX;
-        lastY = e.clientY;
-        movedDist += Math.hypot(dx, dy);
-        if (movedDist > 2) {
-          const cam = camRef.current;
-          cam.fly = null;
-          if (dragMode === "rotate") {
-            cam.yaw -= dx * 0.0052;
-            cam.pitch = Math.max(-1.42, Math.min(1.42, cam.pitch + dy * 0.0052));
-            canvas.style.cursor = "grabbing";
-          } else {
-            applyCameraPan(dx, dy);
-            canvas.style.cursor = "move";
-          }
-        }
-      } else {
+        const cam = camRef.current;
+        cam.fly = null;
+        const factor = Math.exp(Math.max(-240, Math.min(240, e.deltaY)) * 0.00115);
+        cam.distance = Math.max(0.015, Math.min(48000, cam.distance * factor));
+      },
+      onHover: (e: PointerEvent) => {
         const hit = pickHit(e.clientX, e.clientY);
         stateRef.current.hoveredId = hit?.id || null;
         canvas.style.cursor = hit ? "pointer" : "grab";
-      }
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (!pointers.delete(e.pointerId)) return;
-      if (pointers.size >= 2) {
-        resetPinchAnchor();
-        return;
-      }
-      if (pointers.size === 1) {
-        const rem = [...pointers.values()][0]!;
-        lastX = rem.x;
-        lastY = rem.y;
-        dragMode = "none";
-        pinchPrevDist = 0;
-        return;
-      }
-      const wasClick = !hadMultiTouch && dragMode === "rotate" && movedDist < 6 && e.type === "pointerup";
-      dragMode = "none";
-      hadMultiTouch = false;
-      pinchPrevDist = 0;
-      const curHit = pickHit(e.clientX, e.clientY);
-      canvas.style.cursor = curHit ? "pointer" : "grab";
-      if (wasClick) {
+      },
+      onPointerEnd: (e: PointerEvent, wasClick: boolean) => {
+        const curHit = pickHit(e.clientX, e.clientY);
+        canvas.style.cursor = curHit ? "pointer" : "grab";
+        if (!wasClick) return;
         const hit = curHit;
         if (e.pointerType === "touch") {
           const nowTs = performance.now();
@@ -1656,7 +1546,6 @@ export function CosmosCanvas({
             return;
           }
         }
-
         if (!hit) {
           setPreviewBodyId(null);
           setHighlightedGalaxyId(null);
@@ -1671,84 +1560,17 @@ export function CosmosCanvas({
             setHighlightedGalaxyId(null);
           }
         }
-      }
-    };
-
-    const onDblClick = (e: MouseEvent) => {
-      e.preventDefault();
-      const hit = pickHit(e.clientX, e.clientY);
-      if (hit) diveIntoHit(hit);
-    };
-
-    const onTouchMoveBlock = (e: TouchEvent) => {
-      if (e.cancelable) e.preventDefault();
-    };
-
-    const onGestureBlock = (e: Event) => {
-      e.preventDefault();
-    };
-
-    const onVisibilityChange = () => {
-      if (document.hidden) clearAllPointers();
-    };
-
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const cam = camRef.current;
-      cam.fly = null;
-      const factor = Math.exp(Math.max(-240, Math.min(240, e.deltaY)) * 0.00115);
-      cam.distance = Math.max(0.015, Math.min(48000, cam.distance * factor));
-    };
-
-    const onMouseBlock = (e: MouseEvent) => {
-      if (e.button === 1 || e.button === 2) {
+      },
+      onDblClick: (e: MouseEvent) => {
         e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
-    const onContextMenu = (e: MouseEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-    };
-
-    canvas.addEventListener("pointerdown", onPointerDown, { passive: false });
-    canvas.addEventListener("pointermove", onPointerMove, { passive: false });
-    canvas.addEventListener("pointerup", onPointerUp);
-    canvas.addEventListener("pointercancel", onPointerUp);
-    canvas.addEventListener("lostpointercapture", onPointerUp);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
-    window.addEventListener("blur", clearAllPointers);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    canvas.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
-    canvas.addEventListener("gesturestart", onGestureBlock, { passive: false });
-    canvas.addEventListener("gesturechange", onGestureBlock, { passive: false });
-    canvas.addEventListener("dblclick", onDblClick);
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    canvas.addEventListener("mousedown", onMouseBlock, { passive: false, capture: true });
-    canvas.addEventListener("auxclick", onMouseBlock, { passive: false, capture: true });
-    canvas.addEventListener("contextmenu", onContextMenu, { passive: false, capture: true });
+        const hit = pickHit(e.clientX, e.clientY);
+        if (hit) diveIntoHit(hit);
+      },
+    });
 
     return () => {
       cancelAnimationFrame(rafId);
-      canvas.removeEventListener("pointerdown", onPointerDown);
-      canvas.removeEventListener("pointermove", onPointerMove);
-      canvas.removeEventListener("pointerup", onPointerUp);
-      canvas.removeEventListener("pointercancel", onPointerUp);
-      canvas.removeEventListener("lostpointercapture", onPointerUp);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
-      window.removeEventListener("blur", clearAllPointers);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      canvas.removeEventListener("touchmove", onTouchMoveBlock);
-      canvas.removeEventListener("gesturestart", onGestureBlock);
-      canvas.removeEventListener("gesturechange", onGestureBlock);
-      canvas.removeEventListener("dblclick", onDblClick);
-      canvas.removeEventListener("wheel", onWheel);
-      canvas.removeEventListener("mousedown", onMouseBlock, { capture: true });
-      canvas.removeEventListener("auxclick", onMouseBlock, { capture: true });
-      canvas.removeEventListener("contextmenu", onContextMenu, { capture: true });
+      unbindGestures();
       gl.deleteBuffer(quadBuf);
       gl.deleteBuffer(lodBuf);
       gl.deleteBuffer(lineBuf);

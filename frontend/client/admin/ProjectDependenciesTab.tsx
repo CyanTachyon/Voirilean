@@ -204,7 +204,7 @@ export function ProjectDependenciesTab({
                 placeholder={addableProjects.length > 0 ? "选择相同 Lean 环境的 ACTIVE / COMPLETED 上游项目…" : "暂无可添加的兼容上游项目"}
                 options={addableProjects.map(p => ({
                   value: p.id,
-                  label: `${p.title} (${p.slug} · ${p.moduleRoot} · ${p.status})`,
+                  label: `${p.title} (${p.id} · ${p.moduleRoot} · ${p.status})`,
                 }))}
                 onChange={setSelectedUpstreamId}
               />

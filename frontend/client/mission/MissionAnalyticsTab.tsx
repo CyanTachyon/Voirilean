@@ -35,7 +35,7 @@ export function MissionAnalyticsTab({
   onOpenCardDossier: (
     cardCode: string,
     projectId?: string,
-    opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string },
+    opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
   ) => void;
 }) {
   const [analyticsHours, setAnalyticsHours] = useState<"1" | "24" | "168">("24");
@@ -127,7 +127,11 @@ export function MissionAnalyticsTab({
             className="vl-btn sm"
             onClick={e => {
               e.stopPropagation();
-              onOpenCardDossier(sj.cardCode, sj.projectId, { tab: "sessions", highlightJobId: sj.id });
+              onOpenCardDossier(sj.cardCode, sj.projectId, {
+                tab: "sessions",
+                highlightJobId: sj.id,
+                highlightSessionId: sj.sessionId ?? null,
+              });
             }}
           >
             <ExternalLink size={12} /> 打开卡片档案并定位此作业 ↗

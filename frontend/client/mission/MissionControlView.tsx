@@ -41,7 +41,7 @@ interface MissionControlViewProps {
   onOpenCardDossier: (
     cardCode: string,
     projectId?: string,
-    opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string },
+    opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
   ) => void;
 }
 
@@ -51,7 +51,6 @@ type HistorySubFilter = "all" | "formal" | "ordinary";
 
 interface ReadyCardEntry {
   projectId: string;
-  projectSlug: string;
   card: ProjectCardItem;
 }
 
@@ -200,7 +199,7 @@ export function MissionControlView({
               );
               return (cards || [])
                 .filter(card => card.status === "ready")
-                .map(card => ({ projectId: proj.id, projectSlug: proj.slug || proj.id, card }));
+                .map(card => ({ projectId: proj.id, card }));
             } catch {
               return [] as ReadyCardEntry[];
             }
@@ -209,7 +208,7 @@ export function MissionControlView({
         if (ac.signal.aborted) return;
         const collected = perProject
           .flat()
-          .sort((a, b) => a.projectSlug.localeCompare(b.projectSlug) || a.card.code.localeCompare(b.card.code));
+          .sort((a, b) => a.projectId.localeCompare(b.projectId) || a.card.code.localeCompare(b.card.code));
         setReadyCards(collected);
         setReadyLoaded(true);
       } finally {
@@ -238,7 +237,7 @@ export function MissionControlView({
     (
       cardCode: string,
       projectId?: string,
-      opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string },
+      opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
     ) => {
       setInspectedJobId(null);
       onOpenCardDossier(cardCode, projectId, opts);
@@ -460,7 +459,7 @@ export function MissionControlView({
       if (projectFilter && item.projectId !== projectFilter) return false;
       if (!normalizedQuery) return true;
       return (
-        item.projectSlug.toLowerCase().includes(normalizedQuery) ||
+        item.projectId.toLowerCase().includes(normalizedQuery) ||
         item.card.code.toLowerCase().includes(normalizedQuery) ||
         item.card.title.toLowerCase().includes(normalizedQuery) ||
         (item.card.targetPath || "").toLowerCase().includes(normalizedQuery)
@@ -778,7 +777,7 @@ export function MissionControlView({
         <div className="mission-card-head">
           <div className="mission-card-id-group">
             <span className="vl-dot dot-ready" />
-            <code className="mission-card-code">{item.projectSlug}:{item.card.code}</code>
+            <code className="mission-card-code">{item.projectId}:{item.card.code}</code>
             <span className="vl-badge">{CARD_KIND_LABELS[item.card.cardKind] || item.card.cardKind}</span>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -888,7 +887,7 @@ export function MissionControlView({
                   value={projectFilter}
                   options={[
                     { value: "", label: "全部项目" },
-                    ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
+                    ...projects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` })),
                   ]}
                   onChange={setProjectFilter}
                 />

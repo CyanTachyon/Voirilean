@@ -207,12 +207,12 @@ export function CreateProjectModal({
                     onClick={() => toggleUpstreamDep(p)}
                     title={
                       envMismatch
-                        ? `环境哈希不一致（${p.leanToolchain}），不可与 ${primaryDepProject?.slug} 同时依赖`
+                        ? `环境哈希不一致（${p.leanToolchain}），不可与 ${primaryDepProject?.id} 同时依赖`
                         : `${p.title} · moduleRoot=${p.moduleRoot} · ${p.leanToolchain}`
                     }
                   >
-                    <code>{p.moduleRoot || p.slug}</code>
-                    <span>{p.slug}</span>
+                    <code>{p.moduleRoot || p.id}</code>
+                    <span>{p.id}</span>
                     <small>{p.status}</small>
                   </button>
                 );
@@ -220,7 +220,7 @@ export function CreateProjectModal({
             </div>
             {primaryDepProject && (
               <p className="vl-dep-hint">
-                已继承 <code>{primaryDepProject.slug}</code> 的工具链（<code>{primaryDepProject.leanToolchain}</code>）与外部包配置；创建后将自动在 <code>lakefile.toml</code> 中维护内部依赖段。
+                已继承 <code>{primaryDepProject.id}</code> 的工具链（<code>{primaryDepProject.leanToolchain}</code>）与外部包配置；创建后将自动在 <code>lakefile.toml</code> 中维护内部依赖段。
               </p>
             )}
           </div>
@@ -240,7 +240,7 @@ export function CreateProjectModal({
             disabled={Boolean(primaryDepProject) || !!customLakefile.trim()}
             checked={useMathlib}
             onChange={setUseMathlib}
-            label={`启用 Mathlib 依赖${primaryDepProject ? `（已自动继承自 ${primaryDepProject.slug}）` : customLakefile.trim() ? "（当前由下方自定义 lakefile.toml 接管）" : ""}`}
+            label={`启用 Mathlib 依赖${primaryDepProject ? `（已自动继承自 ${primaryDepProject.id}）` : customLakefile.trim() ? "（当前由下方自定义 lakefile.toml 接管）" : ""}`}
           />
           {useMathlib && !primaryDepProject && !customLakefile.trim() && (
             <div className="vl-dep-sub">

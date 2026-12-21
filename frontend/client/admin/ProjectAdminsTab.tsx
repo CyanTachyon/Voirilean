@@ -10,8 +10,8 @@ import {
 import { formatDateTime } from "../format";
 import { confirmDialog } from "../DialogHost";
 import type {
-  ProjectAdminCandidateView,
   ProjectAdminListResponse,
+  ProjectAdminUserBrief,
   ProjectSummary,
   UserProfile,
 } from "../schema";
@@ -32,7 +32,7 @@ export function ProjectAdminsTab({
   const [data, setData] = useState<ProjectAdminListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
-  const [candidates, setCandidates] = useState<ProjectAdminCandidateView[]>([]);
+  const [candidates, setCandidates] = useState<ProjectAdminUserBrief[]>([]);
   const [searching, setSearching] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -95,7 +95,7 @@ export function ProjectAdminsTab({
       const updated = await addProjectAdmin(project.id, payload);
       setData(updated);
       setQuery("");
-      onChanged(`已将 ${label} 设为项目 ${project.slug} 的项目管理员`);
+      onChanged(`已将 ${label} 设为项目 ${project.id} 的项目管理员`);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -117,7 +117,7 @@ export function ProjectAdminsTab({
     if (isSelf) {
       const ok = await confirmDialog({
         title: "移除项目管理员权限",
-        message: `确定移除你自己在项目 ${project.slug} 的项目管理员权限吗？移除后你将无法再管理该项目。`,
+        message: `确定移除你自己在项目 ${project.id} 的项目管理员权限吗？移除后你将无法再管理该项目。`,
         confirmLabel: "确认移除",
         danger: true,
       });
@@ -128,7 +128,7 @@ export function ProjectAdminsTab({
     try {
       const updated = await removeProjectAdmin(project.id, userId);
       setData(updated);
-      onChanged(`已移除 ${username} 在项目 ${project.slug} 的项目管理员权限`);
+      onChanged(`已移除 ${username} 在项目 ${project.id} 的项目管理员权限`);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {

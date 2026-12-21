@@ -4,7 +4,6 @@ import {
   BookOpen,
   Code2,
   Download,
-  FolderOpen,
   Grid2x2,
   Layers,
   LogIn,
@@ -26,7 +25,7 @@ import { DialogHost } from "./DialogHost";
 import type { CosmosCameraCommand } from "./cosmos/CosmosCanvas";
 import { SYNTHETIC_TERMINAL_ID } from "./cosmos/cosmosLayout";
 import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
-import { compareProjects, isProjectAdmin } from "./domain";
+import { compareProjects } from "./domain";
 import { SlidingTabs } from "./FormControls";
 import {
   currentDomain,
@@ -53,7 +52,6 @@ const CosmosCanvas = lazy(() => import("./cosmos/CosmosCanvas").then(m => ({ def
 const CardPracticalViews = lazy(() => import("./cosmos/CardPracticalViews").then(m => ({ default: m.CardPracticalViews })));
 const ProjectOverviewEditor = lazy(() => import("./ProjectOverviewEditor").then(m => ({ default: m.ProjectOverviewEditor })));
 const LeanAtlasView = lazy(() => import("./lean/LeanAtlasView").then(m => ({ default: m.LeanAtlasView })));
-const ProjectDocsDrive = lazy(() => import("./ProjectDocsDrive").then(m => ({ default: m.ProjectDocsDrive })));
 const MissionControlView = lazy(() => import("./mission/MissionControlView").then(m => ({ default: m.MissionControlView })));
 const ComputeGridView = lazy(() => import("./grid/ComputeGridView").then(m => ({ default: m.ComputeGridView })));
 const Leaderboard = lazy(() => import("./Leaderboard").then(m => ({ default: m.Leaderboard })));
@@ -76,6 +74,7 @@ interface DossierTarget {
   cardCode: string;
   initialTab?: "overview" | "sessions" | "code";
   highlightJobId?: string | null;
+  highlightSessionId?: string | null;
   initialDetail?: PanelCardDetailResponse | null;
 }
 
@@ -298,6 +297,7 @@ export default function App() {
       opts?: {
         tab?: "overview" | "sessions" | "code";
         highlightJobId?: string;
+        highlightSessionId?: string | null;
         initialDetail?: PanelCardDetailResponse | null;
       },
     ) => {
@@ -309,6 +309,7 @@ export default function App() {
         cardCode,
         initialTab: opts?.tab,
         highlightJobId: opts?.highlightJobId || null,
+        highlightSessionId: opts?.highlightSessionId || null,
         initialDetail: opts?.initialDetail || null,
       });
     },
@@ -425,7 +426,6 @@ export default function App() {
       if (leanMode === "treemap") return "热力图";
       return "源码阅读";
     }
-    if (subview === "files") return "文件与文献";
     return "项目总纲";
   }, [subview, cardMode, leanMode]);
 
@@ -474,7 +474,7 @@ export default function App() {
                       title={activeProject.title}
                     >
                       <ArrowLeft size={12} className="vl-crumb-mobile-arrow" />
-                      <span className="vl-crumb-label">{activeProject.slug}</span>
+                      <span className="vl-crumb-label">{activeProject.id}</span>
                     </button>
                   </>
                 )}
@@ -655,27 +655,6 @@ export default function App() {
             />
           )}
 
-          {domain === "cosmos" && subview === "files" && activeProject && (
-            <section className="vl-main-workspace full-bleed has-project-dock" aria-label="项目文件与文献">
-              <div className="vl-subview-header">
-                <div className="vl-subview-title">
-                  <div className="eyebrow">PROJECT FILES & LITERATURE · {activeProject.slug}</div>
-                  <h1>文件与文献</h1>
-                </div>
-                <span className="muted" style={{ fontSize: 12.5 }}>
-                  <code>docs/</code> 管理员文献区 · <code>docs/shared/</code> Agent 共享资料区
-                </span>
-              </div>
-              <ProjectDocsDrive
-                projectId={activeProject.id}
-                projectSlug={activeProject.slug}
-                moduleRoot={activeProject.moduleRoot}
-                readOnly={!isProjectAdmin(user, activeProject.id)}
-                onChanged={() => void refreshSnapshot(true)}
-              />
-            </section>
-          )}
-
           {domain === "cosmos" && subview === "overview" && (
             <ProjectOverviewEditor
               variant="page"
@@ -802,7 +781,6 @@ export default function App() {
                 items={[
                   { value: "cards", label: <><Layers size={13} /> 任务卡</> },
                   { value: "lean", label: <><Code2 size={13} /> Lean<span className="vl-dock-lean-suffix"> 代码</span></> },
-                  { value: "files", label: <><FolderOpen size={13} /> 文件</> },
                   { value: "overview", label: <><BookOpen size={13} /> 总纲</> },
                 ]}
               />
@@ -832,6 +810,7 @@ export default function App() {
         cardCode={dossierCard?.cardCode || null}
         initialTab={dossierCard?.initialTab}
         highlightJobId={dossierCard?.highlightJobId}
+        highlightSessionId={dossierCard?.highlightSessionId}
         initialDetail={dossierCard?.initialDetail || null}
         snapshot={snapshot}
         user={user}

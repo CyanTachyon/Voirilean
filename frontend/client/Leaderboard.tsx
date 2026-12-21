@@ -4,7 +4,7 @@ import { CARD_KIND_LABELS } from "./domain";
 import { durationMs, formatDateTime } from "./format";
 import { PaginationBar, VlSelect } from "./FormControls";
 import { Modal } from "./Modal";
-import type { LeaderboardEntry, LeaderboardResponse, LeaderboardUserTasksResponse, ProjectSummary } from "./schema";
+import type { LeaderboardEntry, LeaderboardResponse, LeaderboardTaskItem, ProjectSummary, Slice } from "./schema";
 import { useSseResource } from "./useSseEvents";
 
 const PAGE_SIZE = 20;
@@ -26,7 +26,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
   const [selectedProject, setSelectedProject] = useState<string>("");
   const [selectedUser, setSelectedUser] = useState<LeaderboardEntry | null>(null);
   const [taskPage, setTaskPage] = useState(1);
-  const [taskData, setTaskData] = useState<LeaderboardUserTasksResponse | null>(null);
+  const [taskData, setTaskData] = useState<Slice<LeaderboardTaskItem> | null>(null);
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState("");
 
@@ -72,11 +72,11 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
       try {
         const qs = new URLSearchParams({
           scope: effectiveScope,
-          page: String(taskPage),
-          pageSize: String(PAGE_SIZE),
+          begin: String((taskPage - 1) * PAGE_SIZE),
+          count: String(PAGE_SIZE),
         });
         if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
-        const resp = await apiFetch<LeaderboardUserTasksResponse>(
+        const resp = await apiFetch<Slice<LeaderboardTaskItem>>(
           `/api/leaderboard/${targetUser.userId}/tasks?${qs}`,
           { cache: "no-store", signal: controller.signal },
         );
@@ -125,7 +125,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
             value={selectedProject}
             options={[
               { value: "", label: "全部项目" },
-              ...projects.map(p => ({ value: p.id, label: `${p.slug} · ${p.title}` })),
+              ...projects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` })),
             ]}
             onChange={setSelectedProject}
           />
@@ -252,12 +252,12 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
           <div className="vl-modal-body">
             <p className="leaderboard-modal-sub">
               {effectiveScope === "all" ? "全平台范围" : `项目 ${data?.projectId || selectedProject}`}
-              {" · "}共 {taskData?.total ?? selectedUser.completedCount} 项已完成卡片
+              {" · "}共 {taskData?.totalSize ?? selectedUser.completedCount} 项已完成卡片
             </p>
             {taskError && <p className="vl-error" role="alert">{taskError}</p>}
             {taskLoading ? (
               <p className="muted">正在分页加载第 {taskPage} 页任务明细…</p>
-            ) : taskData && taskData.items.length > 0 ? (
+            ) : taskData && taskData.list.length > 0 ? (
               <div className="leaderboard-table-wrap vl-resp-table-wrap">
                 <table className="leaderboard-table leaderboard-modal-table vl-resp-table">
                   <thead>
@@ -271,7 +271,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                     </tr>
                   </thead>
                   <tbody>
-                    {taskData.items.map(item => (
+                    {taskData.list.map(item => (
                       <tr key={`${item.projectId}:${item.cardCode}`}>
                         {effectiveScope === "all" && (
                           <td data-label="项目">
@@ -303,9 +303,9 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
 
               {taskData && (
                 <PaginationBar
-                  page={taskData.page}
-                  totalPages={taskData.totalPages}
-                  total={taskData.total}
+                  page={taskPage}
+                  totalPages={Math.max(1, Math.ceil(taskData.totalSize / PAGE_SIZE))}
+                  total={taskData.totalSize}
                   unit="项"
                   disabled={taskLoading}
                   onPageChange={setTaskPage}

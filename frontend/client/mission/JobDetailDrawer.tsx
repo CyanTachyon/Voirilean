@@ -53,7 +53,7 @@ interface JobDetailDrawerProps {
   onOpenCardDossier: (
     cardCode: string,
     projectId: string,
-    opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string },
+    opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
   ) => void;
   onJobMutated?: () => void;
 }
@@ -203,8 +203,8 @@ export function JobDetailDrawer({
     [jobId],
   );
 
-  const effectiveState = (detail?.state || fallbackJob?.state || "queued").toLowerCase();
-  const effectivePhase = (detail?.phase || fallbackJob?.phase || logPhase || "").toLowerCase();
+  const effectiveState = (detail?.job.state || fallbackJob?.state || "queued").toLowerCase();
+  const effectivePhase = (detail?.job.phase || fallbackJob?.phase || logPhase || "").toLowerCase();
   const jobIsActive = isActiveJobState(effectiveState);
   const jobIsActiveRef = useRef(jobIsActive);
   jobIsActiveRef.current = jobIsActive;
@@ -339,36 +339,35 @@ export function JobDetailDrawer({
 
   if (!jobId) return null;
 
-  const base = detail ?? fallbackJob;
-  const projectId = base?.projectId || "";
-  const projectSlug = detail?.projectSlug || projectId;
-  const cardCode = base?.cardCode || "";
-  const cardTitle = base?.cardTitle || "";
-  const kind = base?.kind || "CHECK";
-  const ownerDisplay = base?.ownerDisplayName || base?.ownerUsername || "—";
-  const ownerUsername = base?.ownerUsername || null;
-  const workerNodeName = base?.workerNodeName || null;
-  const slotIndex = base?.slotIndex ?? null;
-  const attemptCount = base?.attempt ?? 1;
-  const rebaseCount = base?.rebaseAttempt ?? 0;
-  const createdAt = base?.createdAt ?? 0;
-  const startedAt = base?.startedAt ?? null;
-  const finishedAt = base?.finishedAt ?? null;
+  const job = detail?.job ?? fallbackJob;
+  const projectId = job?.projectId || "";
+  const cardCode = job?.cardCode || "";
+  const cardTitle = job?.cardTitle || "";
+  const kind = job?.kind || "CHECK";
+  const ownerDisplay = job?.ownerDisplayName || job?.ownerUsername || "—";
+  const ownerUsername = job?.ownerUsername || null;
+  const workerNodeName = job?.workerNodeName || null;
+  const slotIndex = job?.slotIndex ?? null;
+  const attemptCount = job?.attempt ?? 1;
+  const rebaseCount = job?.rebaseAttempt ?? 0;
+  const createdAt = job?.createdAt ?? 0;
+  const startedAt = job?.startedAt ?? null;
+  const finishedAt = job?.finishedAt ?? null;
   const waitMs =
-    base?.waitMs ??
+    job?.waitMs ??
     (createdAt > 0
       ? Math.max(0, ((startedAt ?? (jobIsActive ? liveNowSec : createdAt)) - createdAt) * 1000)
       : null);
-  const prepareMs = base?.prepareMs ?? null;
-  const buildMs = base?.buildMs ?? null;
-  const auditMs = base?.auditMs ?? null;
-  const durationValMs = base?.durationMs ?? null;
-  const failureReason = base?.failureReason || null;
-  const buildSeedUsed = base?.buildSeedUsed ?? false;
+  const prepareMs = job?.prepareMs ?? null;
+  const buildMs = job?.buildMs ?? null;
+  const auditMs = job?.auditMs ?? null;
+  const durationValMs = job?.durationMs ?? null;
+  const failureReason = job?.failureReason || null;
+  const buildSeedUsed = job?.buildSeedUsed ?? false;
   const targetPaths = detail?.targetPaths?.length
     ? detail.targetPaths
-    : fallbackJob?.targetPath
-      ? [fallbackJob.targetPath]
+    : job?.targetPath
+      ? [job.targetPath]
       : [];
 
   const totalElapsedMs = jobIsActive
@@ -408,7 +407,7 @@ export function JobDetailDrawer({
     setBusyCancel(true);
     setError("");
     try {
-      const done = await promptCancelJob(jobId, `${projectSlug}:${cardCode} (${kind})`);
+      const done = await promptCancelJob(jobId, `${projectId}:${cardCode} (${kind})`);
       if (!done) return;
       await loadDetail(undefined, true);
       onJobMutated?.();
@@ -421,7 +420,7 @@ export function JobDetailDrawer({
 
   const stateBadgeText =
     effectiveState === "running"
-      ? JOB_PHASE_LABELS[effectivePhase] || detail?.phase || "处理中"
+      ? JOB_PHASE_LABELS[effectivePhase] || job?.phase || "处理中"
       : JOB_STATE_LABELS[effectiveState] || effectiveState;
 
   return (
@@ -440,14 +439,18 @@ export function JobDetailDrawer({
               style={{ fontSize: 15, fontWeight: 700, textAlign: "left" }}
               onClick={() => {
                 onClose();
-                onOpenCardDossier(cardCode, projectId, { tab: "sessions", highlightJobId: jobId });
+                onOpenCardDossier(cardCode, projectId, {
+                  tab: "sessions",
+                  highlightJobId: jobId,
+                  highlightSessionId: job?.sessionId ?? null,
+                });
               }}
             >
-              {projectSlug}:{cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
+              {projectId}:{cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
             </button>
           ) : (
             <code style={{ fontSize: 15, fontWeight: 700 }}>
-              {projectSlug}:{cardCode || "JOB"}
+              {projectId}:{cardCode || "JOB"}
             </code>
           )}
           <span className="vl-badge">{kind}</span>
@@ -500,7 +503,7 @@ export function JobDetailDrawer({
           </div>
           <div className="mono" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 11.5, color: "var(--text-3)" }}>
             {detail?.targetMainlineRevisionSeq != null && <span>基准 Rev #{detail.targetMainlineRevisionSeq}</span>}
-            {detail?.publishedRevisionSeq != null && <span>产出 Rev #{detail.publishedRevisionSeq}</span>}
+            {job?.publishedRevisionSeq != null && <span>产出 Rev #{job.publishedRevisionSeq}</span>}
             {buildSeedUsed && <span className="vl-badge tone-ok">命中本地构建种子</span>}
           </div>
         </div>
@@ -559,7 +562,7 @@ export function JobDetailDrawer({
                   {createdAt > 0 && <span>入队 {clockTime(createdAt, true)}</span>}
                   {startedAt != null && <span>开始 {clockTime(startedAt, true)}</span>}
                   {finishedAt != null && <span>结束 {clockTime(finishedAt, true)}</span>}
-                  {detail?.exitCode != null && <span>Exit {detail.exitCode}</span>}
+                  {job?.exitCode != null && <span>Exit {job.exitCode}</span>}
                 </div>
               </div>
             )}

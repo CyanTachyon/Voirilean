@@ -98,7 +98,7 @@ export function ProjectListView({
                 <div className="vl-project-item-head">
                   <div>
                     <strong>{p.title}</strong>
-                    <code style={{ marginLeft: 8 }}>{p.slug}</code>
+                    <code style={{ marginLeft: 8 }}>{p.id}</code>
                     {p.moduleRoot && <span className="vl-badge" style={{ marginLeft: 6 }}>{p.moduleRoot}</span>}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>

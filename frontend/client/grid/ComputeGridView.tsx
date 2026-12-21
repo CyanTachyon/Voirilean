@@ -447,7 +447,7 @@ export function ComputeGridView({
               value={projectFilter}
               options={[
                 { value: "", label: "工具链对照：全部" },
-                ...projects.map(p => ({ value: p.id, label: `工具链：${p.slug}` })),
+                ...projects.map(p => ({ value: p.id, label: `工具链：${p.id}` })),
               ]}
               onChange={setProjectFilter}
             />

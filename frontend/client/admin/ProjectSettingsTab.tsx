@@ -69,7 +69,7 @@ export function ProjectSettingsTab({
     onError("");
     try {
       await cancelJob(activeJobId, "在项目设置页手动取消重编译预热");
-      onSaved(`已取消项目 ${project.slug} 的重编译作业 ${activeJobId.slice(0, 8)}`);
+      onSaved(`已取消项目 ${project.id} 的重编译作业 ${activeJobId.slice(0, 8)}`);
       onRefreshSnapshot?.();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -94,7 +94,7 @@ export function ProjectSettingsTab({
           ...policy,
         }),
       });
-      onSaved(`已保存项目 ${project.slug} 的配置与自治策略`);
+      onSaved(`已保存项目 ${project.id} 的配置与自治策略`);
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -196,7 +196,7 @@ export function ProjectSettingsTab({
 
       <div className="vl-card-box">
         <form className="vl-form" onSubmit={handleSubmit}>
-          <h3>项目配置与自治策略 ({project.slug})</h3>
+          <h3>项目配置与自治策略 ({project.id})</h3>
           <div className="vl-stat-row">
             <label><span>项目标题</span><input required disabled={readOnly} value={title} onChange={e => setTitle(e.target.value)} /></label>
             <label>

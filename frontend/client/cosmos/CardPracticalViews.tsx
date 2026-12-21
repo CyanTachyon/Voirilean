@@ -157,7 +157,7 @@ export function CardPracticalViews({
     <section className="vl-main-workspace full-bleed has-project-dock" aria-label="卡片工程实用视图">
       <div className="vl-subview-header">
         <div className="vl-subview-title">
-          <div className="eyebrow">CARDS PRACTICAL ATLAS · {snapshot?.project.slug || "PROJECT"}</div>
+          <div className="eyebrow">CARDS PRACTICAL ATLAS · {snapshot?.project.id || "PROJECT"}</div>
           <h1>{mode === "dag" ? "2D 卡片依赖拓扑图" : "卡片结构化清单"}</h1>
         </div>
         <span className="mono muted" style={{ fontSize: 12 }}>

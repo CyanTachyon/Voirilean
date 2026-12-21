@@ -131,7 +131,7 @@ export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalax
   const ordered = [...projects].sort(compareProjects);
   const goldenAngle = 2.399963229728653;
   const raw = ordered.map((project, i) => {
-    const h = hashStr(project.slug || project.id);
+    const h = hashStr(project.id);
     let center: Vec3 = [0, 0, 0];
     if (i > 0) {
       const r = 3800 * Math.sqrt(i);

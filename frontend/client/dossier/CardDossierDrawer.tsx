@@ -32,7 +32,6 @@ import {
   JOB_PHASE_LABELS,
   JOB_STATE_LABELS,
   jobStateTone,
-  matchSessionsToFeedbacks,
   SESSION_STATE_LABELS,
   sessionStateTone,
 } from "../domain";
@@ -56,6 +55,7 @@ interface CardDossierDrawerProps {
   cardCode: string | null;
   initialTab?: "overview" | "sessions" | "code";
   highlightJobId?: string | null;
+  highlightSessionId?: string | null;
   initialDetail?: PanelCardDetailResponse | null;
   snapshot: Snapshot | null;
   user: UserProfile | null;
@@ -75,6 +75,7 @@ export function CardDossierDrawer({
   cardCode,
   initialTab,
   highlightJobId,
+  highlightSessionId,
   initialDetail = null,
   snapshot,
   user,
@@ -148,44 +149,33 @@ export function CardDossierDrawer({
     return () => ac.abort();
   }, [cardCode, projectId, initialTab, highlightJobId, loadDetail]);
 
-  // Auto-locate & expand the session containing highlightJobId when jumped from Slow-Job Diagnostics
+  // Auto-locate & expand the exact session containing highlightJobId when jumped from Diagnostics / JobDetail
   useEffect(() => {
-    if (!highlightJobId || !detail) return;
-    const candidates = detail.sessions.filter(s => s.jobCount > 0).slice(0, 12);
-    if (!candidates.length) return;
-    let cancelled = false;
-    void (async () => {
-      const results = await Promise.allSettled(
-        candidates.map(async s => ({ id: s.id, data: await fetchPanelSessionDetail(s.id) })),
-      );
-      if (cancelled) return;
-      const loadedMap: Record<string, PanelSessionDetailResponse> = {};
-      let matchedSid: string | null = null;
-      for (const r of results) {
-        if (r.status === "fulfilled") {
-          loadedMap[r.value.id] = r.value.data;
-          if (!matchedSid && r.value.data.jobs.some(j => j.id === highlightJobId)) {
-            matchedSid = r.value.id;
-          }
-        }
-      }
-      if (Object.keys(loadedMap).length > 0) {
-        setSessionDetails(prev => ({ ...prev, ...loadedMap }));
-      }
-      if (matchedSid) {
-        setExpandedSessions(prev => ({ ...prev, [matchedSid!]: true }));
+    if (!highlightJobId || !highlightSessionId || !detail) return;
+    const ac = new AbortController();
+    setSessionLoading(prev => ({ ...prev, [highlightSessionId]: true }));
+    void fetchPanelSessionDetail(highlightSessionId, ac.signal)
+      .then(data => {
+        if (ac.signal.aborted) return;
+        setSessionDetails(prev => ({ ...prev, [highlightSessionId]: data }));
+        setExpandedSessions(prev => ({ ...prev, [highlightSessionId]: true }));
         window.setTimeout(() => {
           document.getElementById(`dossier-job-${highlightJobId}`)?.scrollIntoView({
             behavior: "smooth",
             block: "center",
           });
         }, 80);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [highlightJobId, detail]);
+      })
+      .catch(() => {
+        // ignore if session detail cannot be loaded
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) {
+          setSessionLoading(prev => ({ ...prev, [highlightSessionId]: false }));
+        }
+      });
+    return () => ac.abort();
+  }, [highlightJobId, highlightSessionId, detail]);
 
   // Load locked target contract when detail loads
   useEffect(() => {
@@ -306,9 +296,9 @@ export function CardDossierDrawer({
     noteDoc ? noteRenderKind : null,
     declarationLinks,
   );
-  const sessionFeedbackMap = useMemo(
-    () => matchSessionsToFeedbacks(detail?.sessions || [], detail?.feedbacks || []),
-    [detail?.sessions, detail?.feedbacks],
+  const feedbackById = useMemo(
+    () => new Map((detail?.feedbacks || []).map(fb => [fb.id, fb])),
+    [detail?.feedbacks],
   );
 
   if (!cardCode) return null;
@@ -651,11 +641,13 @@ export function CardDossierDrawer({
                 const sessDetail = sessionDetails[s.id];
                 const isSessLoading = Boolean(sessionLoading[s.id]);
                 const isActive = ACTIVE_SESSION_STATES.has(sessState);
-                const matchedFb = sessionFeedbackMap.get(s.id) || null;
+                const matchedFb = s.feedbackId ? feedbackById.get(s.feedbackId) || null : null;
+                const fbKind = (s.feedbackKind || matchedFb?.kind || "").toUpperCase();
+                const fbReason = (s.feedbackReason || matchedFb?.reason || "").toUpperCase();
                 const isInvalidStatement =
                   sessState === "given_up" &&
-                  (matchedFb?.kind === "INVALID_STATEMENT" || matchedFb?.reason === "INVALID_STATEMENT");
-                const isTooHard = sessState === "given_up" && matchedFb?.reason === "TOO_HARD";
+                  (fbKind === "INVALID_STATEMENT" || fbReason === "INVALID_STATEMENT");
+                const isTooHard = sessState === "given_up" && fbReason === "TOO_HARD";
                 const isLastJobFailed = lastJobSt === "failed" || lastJobSt === "resource_failed";
                 const dotClass = isInvalidStatement
                   ? "dot-error"
