@@ -228,6 +228,16 @@ class WorkerEngine(
                             jobId = assign.jobId,
                             phase = JobPhase.SYNCING,
                             logChunk = "[Voirilean] Fetching ${missing.size} missing blob(s) over HTTP...\n",
+                            stepUpdates = listOf(
+                                JobStepUpdate(
+                                    key = "sync_source",
+                                    status = "running",
+                                    detail = "拉取缺失源码 Blob",
+                                    progressCurrent = 0L,
+                                    progressTotal = missing.size.toLong(),
+                                    progressUnit = "blobs",
+                                )
+                            ),
                         )
                     )
                     var fetched = 0
@@ -250,6 +260,16 @@ class WorkerEngine(
                                     jobId = assign.jobId,
                                     phase = JobPhase.SYNCING,
                                     logChunk = "[Voirilean] Source blob sync: $fetched/${missing.size} blob(s)\n",
+                                    stepUpdates = listOf(
+                                        JobStepUpdate(
+                                            key = "sync_source",
+                                            status = "running",
+                                            detail = "拉取缺失源码 Blob",
+                                            progressCurrent = fetched.toLong(),
+                                            progressTotal = missing.size.toLong(),
+                                            progressUnit = "blobs",
+                                        )
+                                    ),
                                 )
                             )
                         }
@@ -259,8 +279,8 @@ class WorkerEngine(
                     assign = assign,
                     budget = budget,
                     cgroupGuard = cgroupGuard,
-                    onPhaseAndLog = { phase, chunk ->
-                        transport.send(WorkerFrame.WorkerJobProgress(assign.jobId, phase, chunk))
+                    onProgress = { phase, chunk, stepUpdates ->
+                        transport.send(WorkerFrame.WorkerJobProgress(assign.jobId, phase, chunk, stepUpdates))
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                     threadsProvider = {

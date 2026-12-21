@@ -176,7 +176,8 @@ sealed interface WorkerFrame {
     data class WorkerJobProgress(
         val jobId: String,
         val phase: JobPhase,
-        val logChunk: String,
+        val logChunk: String = "",
+        val stepUpdates: List<JobStepUpdate> = emptyList(),
     ) : WorkerFrame
 
     @Serializable
@@ -209,6 +210,18 @@ sealed interface WorkerFrame {
         val jobId: String,
     ) : WorkerFrame
 }
+
+@Serializable
+data class JobStepUpdate(
+    val key: String,
+    val status: String, // "running" | "passed" | "skipped" | "failed"
+    val detail: String? = null,
+    val progressCurrent: Long? = null,
+    val progressTotal: Long? = null,
+    val progressUnit: String? = null,
+    val durationMs: Long? = null,
+    val isLakeBuild: Boolean = false,
+)
 
 @Serializable
 data class AssignedProjectDependency(

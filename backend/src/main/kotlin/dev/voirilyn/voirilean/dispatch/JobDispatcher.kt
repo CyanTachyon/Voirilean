@@ -42,7 +42,7 @@ class JobDispatcher(
     private val progressTracker: JobAttemptProgressTracker,
 ) {
     companion object {
-        data class WorkerLoadSnapshot @JvmOverloads constructor(
+        data class WorkerLoadSnapshot(
             val id: String,
             val configuredSlots: Int,
             val occupiedSlots: Int,
@@ -63,7 +63,6 @@ class JobDispatcher(
          *   3. Least-recently-assigned (`lastAssignedAtMs` ascending) for fair round-robin among identical idle peers;
          *   4. Deterministic tie-break by worker node ID.
          */
-        @JvmStatic
         fun pickLeastLoadedWorkerId(candidates: Collection<WorkerLoadSnapshot>): String? =
             candidates
                 .filter { it.freeSlots > 0 }
@@ -74,7 +73,6 @@ class JobDispatcher(
                         .thenBy { it.id }
                 )?.id
 
-        @JvmStatic
         fun runtimeLimitSeconds(
             kind: JobKind,
             diagnosticTimeoutSeconds: Long,
@@ -851,7 +849,9 @@ class JobDispatcher(
                     cachedSummary != null && !cachedSummary.state.isTerminal() && cachedSummary.workerNodeId == node.id
                 }
                 if (!authorized) return
-                jobLogStore.appendLog(jobId, chunk)
+                if (chunk.isNotEmpty()) {
+                    jobLogStore.appendLog(jobId, chunk)
+                }
                 val ctx = activeJobs[frame.jobId]?.takeIf { it.nodeId == node.id } ?: run {
                     val summary = cachedSummary ?: jobs.findSummaryById(jobId, includeLog = false)
                     summary?.let {
@@ -860,8 +860,12 @@ class JobDispatcher(
                         }
                     }
                 }
-                val liveSteps = ctx?.let {
-                    progressTracker.onProgressChunk(frame.jobId, it.kind, it.attempt, frame.phase, chunk)
+                val liveSteps = if (chunk.isNotEmpty() || frame.stepUpdates.isNotEmpty()) {
+                    ctx?.let {
+                        progressTracker.onProgress(frame.jobId, it.kind, it.attempt, frame.phase, chunk, frame.stepUpdates)
+                    }
+                } else {
+                    null
                 }
                 val nowMs = System.currentTimeMillis()
                 if (ctx == null || ctx.lastFlushPhase != frame.phase || (nowMs - ctx.lastFlushMs) >= 5_000L) {
