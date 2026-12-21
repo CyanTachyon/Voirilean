@@ -124,6 +124,27 @@ class ProjectDocsService(
         )
     }
 
+    data class BinaryFileMeta(val path: String, val size: Long, val sha256: String)
+
+    suspend fun readProjectFileOrBinary(
+        projectId: ProjectId,
+        rawPath: String,
+        startLine: Int? = null,
+        endLine: Int? = null,
+    ): Pair<ReadFileResponse?, BinaryFileMeta?> {
+        val resolved = resolveMainlineBlob(projectId, rawPath)
+            ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
+        val norm = resolved.path
+        val bytes = if (resolved.size <= fileConfig.maxReadBytes && !hasBinaryExtension(norm)) resolved.loadBytes() else null
+        if (bytes == null || isLikelyBinary(norm, bytes)) {
+            if (resolved.size > fileConfig.maxDocUploadBytes) finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))
+            return null to BinaryFileMeta(norm, resolved.size, resolved.sha256)
+        }
+        val slice = runCatching { FileUtils.sliceTextLines(bytes.toString(Charsets.UTF_8), startLine, endLine) }
+            .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
+        return ReadFileResponse(projectId, norm, slice.content, slice.startLine, slice.endLine, slice.totalLines, slice.truncated, resolved.size, resolved.sha256) to null
+    }
+
     suspend fun readProjectFileRaw(
         projectId: ProjectId,
         rawPath: String,
@@ -487,6 +508,12 @@ class ProjectDocsService(
             ".dylib", ".olean", ".docx", ".pptx", ".xlsx",
         )
 
+        fun hasBinaryExtension(path: String): Boolean {
+            val dot = path.lastIndexOf('.')
+            val ext = if (dot >= 0) path.substring(dot).lowercase() else ""
+            return ext in BINARY_EXTENSIONS
+        }
+
         fun ensureNoTreePathCollision(
             existingPaths: Set<String>,
             targetPath: String,
@@ -523,9 +550,8 @@ class ProjectDocsService(
             checkBinaryExtBeforeSize: Boolean = false,
         ): String {
             if (size > maxBytes) {
-                if (checkBinaryExtBeforeSize) {
-                    val ext = path.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }.lowercase()
-                    if (ext in BINARY_EXTENSIONS) finishCall(HttpStatus.BadRequest.subStatus(binaryMsg))
+                if (checkBinaryExtBeforeSize && hasBinaryExtension(path)) {
+                    finishCall(HttpStatus.BadRequest.subStatus(binaryMsg))
                 }
                 finishCall(HttpStatus.PayloadTooLarge.subStatus(tooLargeMsg))
             }
@@ -535,9 +561,7 @@ class ProjectDocsService(
         }
 
         fun isLikelyBinary(path: String, bytes: ByteArray): Boolean {
-            val dot = path.lastIndexOf('.')
-            val ext = if (dot >= 0) path.substring(dot).lowercase() else ""
-            if (ext in BINARY_EXTENSIONS) return true
+            if (hasBinaryExtension(path)) return true
             val sampleLen = minOf(bytes.size, 4096)
             for (i in 0 until sampleLen) {
                 if (bytes[i].toInt() == 0) return true

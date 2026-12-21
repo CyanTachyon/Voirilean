@@ -36,6 +36,37 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal suspend fun ApplicationCall.respondProjectDocRaw(
+    snapshotService: PanelSnapshotService,
+    projectDocsService: ProjectDocsService,
+) {
+    val project = snapshotService.resolveProject(request.queryParameters["projectId"])
+        ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
+    val rawPath = request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
+    val asAttachment = request.queryParameters["download"]?.toBooleanStrictOrNull() ?: false
+    val (norm, bytes) = projectDocsService.readProjectFileRaw(project.id, rawPath)
+    val fileName = norm.substringAfterLast('/')
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    val contentType = when (ext) {
+        "pdf" -> ContentType.Application.Pdf
+        "png" -> ContentType.Image.PNG
+        "jpg", "jpeg" -> ContentType.Image.JPEG
+        "gif" -> ContentType.Image.GIF
+        "webp" -> ContentType("image", "webp")
+        "svg" -> ContentType.Image.SVG
+        "json" -> ContentType.Application.Json.withCharset(Charsets.UTF_8)
+        "md", "tex", "txt", "lean", "toml", "bib", "yaml", "yml" -> ContentType.Text.Plain.withCharset(Charsets.UTF_8)
+        else -> ContentType.Application.OctetStream
+    }
+    val dispType = if (asAttachment) "attachment" else "inline"
+    response.header("X-Content-Type-Options", "nosniff")
+    if (ext == "svg") {
+        response.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+    }
+    response.header(HttpHeaders.ContentDisposition, """$dispType; filename="${fileName.replace("\"", "_")}"""")
+    respondBytes(bytes, contentType)
+}
+
 fun Route.panelRoutes() {
     val snapshotService = getKoin().get<PanelSnapshotService>()
     val projectService = getKoin().get<ProjectService>()
@@ -221,31 +252,7 @@ fun Route.panelRoutes() {
 
             get("/project/doc/raw") {
                 call.requireDashboardRead()
-                val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
-                    ?: finishCall(HttpStatus.NotFound.subStatus("当前无项目"))
-                val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
-                val asAttachment = call.request.queryParameters["download"]?.toBooleanStrictOrNull() ?: false
-                val (norm, bytes) = projectDocsService.readProjectFileRaw(project.id, rawPath)
-                val fileName = norm.substringAfterLast('/')
-                val ext = fileName.substringAfterLast('.', "").lowercase()
-                val contentType = when (ext) {
-                    "pdf" -> ContentType.Application.Pdf
-                    "png" -> ContentType.Image.PNG
-                    "jpg", "jpeg" -> ContentType.Image.JPEG
-                    "gif" -> ContentType.Image.GIF
-                    "webp" -> ContentType("image", "webp")
-                    "svg" -> ContentType.Image.SVG
-                    "json" -> ContentType.Application.Json.withCharset(Charsets.UTF_8)
-                    "md", "tex", "txt", "lean", "toml", "bib", "yaml", "yml" -> ContentType.Text.Plain.withCharset(Charsets.UTF_8)
-                    else -> ContentType.Application.OctetStream
-                }
-                val dispType = if (asAttachment) "attachment" else "inline"
-                call.response.header("X-Content-Type-Options", "nosniff")
-                if (ext == "svg") {
-                    call.response.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
-                }
-                call.response.header(HttpHeaders.ContentDisposition, """$dispType; filename="${fileName.replace("\"", "_")}"""")
-                call.respondBytes(bytes, contentType)
+                call.respondProjectDocRaw(snapshotService, projectDocsService)
             }
 
             get("/operations") {

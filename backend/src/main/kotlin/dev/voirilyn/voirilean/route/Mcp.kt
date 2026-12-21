@@ -1,8 +1,10 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.mcp.*
 import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
+import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.utils.getKoin
 import dev.voirilyn.voirilean.version
 import io.ktor.http.*
@@ -75,6 +77,8 @@ private suspend fun ApplicationCall.handleMcpRpc(user: AuthUser, service: McpSer
 
 fun Route.mcpRoutes() {
     val service = getKoin().get<McpService>()
+    val snapshotService = getKoin().get<PanelSnapshotService>()
+    val projectDocsService = getKoin().get<ProjectDocsService>()
 
     suspend fun ApplicationCall.withHeaderAuth(block: suspend ApplicationCall.(AuthUser) -> Unit) {
         val user = service.authenticateWorkHeader(this)
@@ -106,6 +110,12 @@ fun Route.mcpRoutes() {
         head("/api/mcp/{token}") { call.withSecretAuth { handleMcpProbe() } }
         post("/api/mcp/{token}") { call.withSecretAuth { handleMcpRpc(it, service) } }
         delete("/api/mcp/{token}") { call.withSecretAuth { response.header(HttpHeaders.CacheControl, "no-store"); respond(HttpStatusCode.NoContent) } }
+        get("/api/mcp/{token}/raw") {
+            call.withSecretAuth {
+                response.header(HttpHeaders.CacheControl, "private, no-store")
+                respondProjectDocRaw(snapshotService, projectDocsService)
+            }
+        }
 
         get("/api/mcp/{token}/{...}") { call.respondNoStoreText(HttpStatusCode.NotFound, "Not found.") }
         head("/api/mcp/{token}/{...}") { call.response.header(HttpHeaders.CacheControl, "no-store"); call.respond(HttpStatusCode.NotFound) }

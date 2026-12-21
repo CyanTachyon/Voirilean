@@ -1,5 +1,7 @@
 package dev.voirilyn.voirilean.mcp
 
+import dev.voirilyn.voirilean.config.authConfig
+import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
@@ -23,6 +25,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.*
 import java.io.File
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 class McpService(
@@ -77,6 +80,12 @@ class McpService(
 
         private fun isAllowedGuidePath(relPath: String): Boolean =
             (relPath.endsWith(".md") || relPath.endsWith(".json")) && !relPath.startsWith(".")
+
+        fun buildDocDownloadUrl(baseUrl: String, projectId: String, path: String, mcpToken: String?): String {
+            val base = baseUrl.trim().trimEnd('/')
+            val q = "projectId=${URLEncoder.encode(projectId, Charsets.UTF_8).replace("+", "%20")}&path=${URLEncoder.encode(path, Charsets.UTF_8).replace("+", "%20")}"
+            return if (mcpToken == null) "$base/api/project/doc/raw?$q" else "$base/api/mcp/$mcpToken/raw?$q"
+        }
     }
 
     suspend fun authenticateSecretToken(rawSecret: String): AuthUser? {
@@ -167,7 +176,7 @@ class McpService(
             val project = projectService.resolveProjectOrFail(args.reqStr("project_id"))
             when (args.reqStr("action").uppercase()) {
                 "LIST_DOCS" -> mcpJson.encodeToJsonElement(projectDocsService.listFilesInProject(project.id, args.optStr("dir") ?: "", args.optBool("recursive") ?: true))
-                "READ_DOC" -> mcpJson.encodeToJsonElement(projectDocsService.readProjectFile(project.id, args.reqStr("path"), args.optInt("start_line"), args.optInt("end_line")))
+                "READ_DOC" -> readDocOrLink(user, project.id, args.reqStr("path"), args.optInt("start_line"), args.optInt("end_line"))
                 "DEPS" -> mcpJson.encodeToJsonElement(projectDependencyService.listProjectDependencies(project.id))
                 "SEARCH" -> mcpJson.encodeToJsonElement(projectDependencyService.searchDeclarations(project.id, args.reqStr("query"), (args.optInt("limit") ?: 60).coerceIn(1, 200)))
                 else -> throw IllegalArgumentException("无效 action，应为 LIST_DOCS / READ_DOC / DEPS / SEARCH")
@@ -195,7 +204,12 @@ class McpService(
                 mcpJson.encodeToJsonElement(workspaceManager.listFiles(s, c, ListFilesRequest(args.optStr("path") ?: "", args.optBool("recursive") ?: false, args.optInt("max_depth"))))
             }
             "READ_FILE" -> withSessionCard(user, args, editable = false) { s, c ->
-                mcpJson.encodeToJsonElement(workspaceManager.readFile(s, c, ReadFileRequest(args.reqStr("path"), args.optInt("start_line"), args.optInt("end_line"))))
+                val rawPath = args.reqStr("path")
+                if (FileUtils.normalizeRelativePath(rawPath).startsWith("docs/")) {
+                    readDocOrLink(user, s.projectId, rawPath, args.optInt("start_line"), args.optInt("end_line"))
+                } else {
+                    mcpJson.encodeToJsonElement(workspaceManager.readFile(s, c, ReadFileRequest(rawPath, args.optInt("start_line"), args.optInt("end_line"))))
+                }
             }
             else -> throw IllegalArgumentException("无效 action，应为 STATUS / LIST_FILES / READ_FILE")
         }
@@ -307,6 +321,18 @@ class McpService(
         }
 
         else -> throw IllegalArgumentException("Unknown tool: $name")
+    }
+
+    private suspend fun readDocOrLink(user: AuthUser, projectId: ProjectId, rawPath: String, startLine: Int?, endLine: Int?): JsonElement {
+        val (text, bin) = projectDocsService.readProjectFileOrBinary(projectId, rawPath, startLine, endLine)
+        if (text != null) return mcpJson.encodeToJsonElement(text)
+        val meta = bin!!
+        val mcpToken = if (authConfig.publicDashboardRead) null else users.findById(user.id)?.mcpToken ?: throw IllegalStateException("用户不存在")
+        val url = buildDocDownloadUrl(systemConfig.publicBaseUrl, projectId.value, meta.path, mcpToken)
+        return buildJsonObject {
+            put("projectId", projectId.value); put("path", meta.path); put("binary", true)
+            put("size", meta.size); put("sha256", meta.sha256); put("downloadUrl", url)
+        }
     }
 
     private suspend fun <R> withActiveSession(user: AuthUser, args: JsonObject, wake: Boolean = false, block: suspend (SessionRecord) -> R): R {

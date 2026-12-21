@@ -59,7 +59,7 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "project_read",
-            "无会话项目探索：LIST_DOCS 列主线文件/文档，READ_DOC 读主线或 .deps/<slug>/ 文本，DEPS 查依赖关系，SEARCH 跨项目搜 Lean 声明。",
+            "无会话项目探索：LIST_DOCS 列主线文件/文档，READ_DOC 读主线或 .deps/<slug>/ 文件（UTF-8 文本直接返回内容；PDF/Word/图片等二进制或超大文件返回 downloadUrl 下载链接），DEPS 查依赖关系，SEARCH 跨项目搜 Lean 声明。",
             obj(mapOf(
                 "project_id" to str("项目 slug"),
                 "action" to str("操作", listOf("LIST_DOCS", "READ_DOC", "DEPS", "SEARCH")),
@@ -92,7 +92,7 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "session_read",
-            "只读查询会话：STATUS 查状态/改动/最近作业，LIST_FILES 列虚拟叠加工作区文件，READ_FILE 读文件内容与 sha256。",
+            "只读查询会话：STATUS 查状态/改动/最近作业，LIST_FILES 列虚拟叠加工作区文件，READ_FILE 读文件内容与 sha256（docs/ 二进制或超大文件返回 downloadUrl 下载链接）。",
             obj(mapOf(
                 "session_id" to str("会话 UUID"),
                 "action" to str("操作", listOf("STATUS", "LIST_FILES", "READ_FILE")),
