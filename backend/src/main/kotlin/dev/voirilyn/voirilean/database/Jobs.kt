@@ -2,6 +2,8 @@ package dev.voirilyn.voirilean.database
 
 import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.dataClass.Slice
+import dev.voirilyn.voirilean.database.utils.asSlice
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.jobs.JobAttemptProgressTracker
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
@@ -411,12 +413,19 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
     }
 
-    suspend fun listRecentFinishedSummaries(limit: Int = 80): List<JobSummary> = query {
-        jobsWithSession.select(summaryColumns)
-            .where { (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull() }
-            .orderBy(JobTable.finishedAt to SortOrder.DESC)
-            .limit(limit)
-            .map { deserializeSummary(it, includeLog = true) }
+    suspend fun listFinishedSummariesSlice(
+        begin: Long = 0L,
+        count: Int = 50,
+        projectId: ProjectId? = null,
+    ): Slice<JobSummary> = query {
+        jobsWithSession.select(summaryColumnsNoLog)
+            .where {
+                val base = (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull()
+                if (projectId != null) base and ((JobTable.projectId eq projectId) or (Sessions.SessionTable.projectId eq projectId)) else base
+            }
+            .orderBy(JobTable.finishedAt to SortOrder.DESC, JobTable.id to SortOrder.DESC)
+            .asSlice(begin, count)
+            .map { deserializeSummary(it, includeLog = false) }
     }
 
     suspend fun listSlowestFinishedSummaries(

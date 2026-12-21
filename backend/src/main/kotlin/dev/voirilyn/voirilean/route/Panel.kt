@@ -14,6 +14,7 @@ import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getLoginUser
+import dev.voirilyn.voirilean.route.utils.getPage
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.route.utils.requireDashboardRead
 import dev.voirilyn.voirilean.source.ProjectDocsService
@@ -247,7 +248,9 @@ fun Route.panelRoutes() {
 
             get("/operations") {
                 call.requireDashboardRead()
-                finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot())
+                val (begin, count) = call.getPage(defaultCount = 50, maxCount = 200)
+                val projectId = call.request.queryParameters["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.let(::ProjectId)
+                finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot(begin, count, projectId))
             }
 
             get("/leaderboard") {

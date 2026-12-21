@@ -193,10 +193,8 @@ data class OperationsSnapshot(
     val totalSlots: Int,
     val onlineWorkers: Int,
     val warnings: List<String>,
-    val formalActive: List<OpsJobRow>,
-    val formalRecent: List<OpsJobRow>,
-    val ordinaryActive: List<OpsJobRow>,
-    val ordinaryRecent: List<OpsJobRow>,
+    val activeJobs: List<OpsJobRow>,
+    val recentJobs: Slice<OpsJobRow>,
     val claims: List<ActiveClaimRow>,
 )
 

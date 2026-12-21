@@ -11,7 +11,7 @@ import kotlinx.datetime.Clock
 
 private data class ActiveWorkload(
     val activeJobs: List<JobSummary>,
-    val recentJobs: List<JobSummary>,
+    val recentJobs: Slice<JobSummary>,
     val nodes: Map<WorkerNodeId, WorkerNodeRecord>,
     val userMap: Map<UserId, UserRecord>,
     val cardMap: Map<CardId, CardBrief>,
@@ -39,13 +39,17 @@ class OperationsQueryService(
     private val jobLogStore: JobLogStore,
     private val progressTracker: JobAttemptProgressTracker,
 ) {
-    private suspend fun loadActiveWorkload(): ActiveWorkload {
-        val activeJobs = jobs.listActiveSummaries()
-        val recentJobs = jobs.listRecentFinishedSummaries(100)
+    private suspend fun loadActiveWorkload(
+        begin: Long = 0L,
+        count: Int = 100,
+        projectId: ProjectId? = null,
+    ): ActiveWorkload {
+        val activeJobs = jobs.listActiveSummaries(includeLog = false)
+        val recentJobs = jobs.listFinishedSummariesSlice(begin, count, projectId)
         val nodes = workerNodes.listAll().associateBy { it.id }
-        val userIds = (activeJobs.mapNotNull { it.userId } + recentJobs.mapNotNull { it.userId }).distinct()
+        val userIds = (activeJobs.mapNotNull { it.userId } + recentJobs.list.mapNotNull { it.userId }).distinct()
         val userMap = users.findByIds(userIds)
-        val cardIds = (activeJobs.mapNotNull { it.cardId } + recentJobs.mapNotNull { it.cardId }).distinct()
+        val cardIds = (activeJobs.mapNotNull { it.cardId } + recentJobs.list.mapNotNull { it.cardId }).distinct()
         val cardMap = cards.findBriefMapByIds(cardIds)
 
         val activeRows = activeJobs
@@ -138,16 +142,15 @@ class OperationsQueryService(
         )
     }
 
-    suspend fun getOperationsSnapshot(): OperationsSnapshot {
+    suspend fun getOperationsSnapshot(
+        begin: Long = 0L,
+        count: Int = 50,
+        projectId: ProjectId? = null,
+    ): OperationsSnapshot {
         val nowSec = Clock.System.now().epochSeconds
-        val w = loadActiveWorkload()
+        val w = loadActiveWorkload(begin, count, projectId)
         val activeClaims = sessions.listActiveWithDetails()
-
-        val (formalActive, ordinaryActive) = w.activeRows.partition { it.kind.isFormalAcceptance() }
-        val formalRecent = w.recentJobs.filter { it.kind.isFormalAcceptance() }.take(50)
-            .map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
-        val ordinaryRecent = w.recentJobs.filterNot { it.kind.isFormalAcceptance() }.take(50)
-            .map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
+        val recentJobs = w.recentJobs.map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) }
 
         val liveNodes = workerRegistry.listOnlineEnabledWorkers(nowSec)
         val totalSlots = liveNodes.sumOf { it.configuredSlots }
@@ -160,10 +163,8 @@ class OperationsQueryService(
             totalSlots = totalSlots,
             onlineWorkers = liveNodes.size,
             warnings = warnings,
-            formalActive = formalActive,
-            formalRecent = formalRecent,
-            ordinaryActive = ordinaryActive,
-            ordinaryRecent = ordinaryRecent,
+            activeJobs = w.activeRows,
+            recentJobs = recentJobs,
             claims = activeClaims,
         )
     }
@@ -173,7 +174,7 @@ class OperationsQueryService(
         val w = loadActiveWorkload()
         val activeClaims = sessions.listActiveWithDetails()
 
-        val recentByNode = w.recentJobs
+        val recentByNode = w.recentJobs.list
             .filter { it.workerNodeId != null }
             .groupBy { it.workerNodeId!!.value }
             .mapValues { (_, list) -> list.take(12).map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) } }
