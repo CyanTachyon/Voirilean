@@ -1,4 +1,4 @@
-import type { CardFeedbackView, NodeStatus, PanelCardSessionItem, ProjectSummary } from "./schema";
+import type { NodeStatus, ProjectSummary } from "./schema";
 
 export const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = {
   ACTIVE: 0,
@@ -7,8 +7,8 @@ export const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = {
 };
 
 export function compareProjects(
-  a: Pick<ProjectSummary, "status" | "createdAt" | "id" | "slug">,
-  b: Pick<ProjectSummary, "status" | "createdAt" | "id" | "slug">,
+  a: Pick<ProjectSummary, "status" | "createdAt" | "id">,
+  b: Pick<ProjectSummary, "status" | "createdAt" | "id">,
 ): number {
   const sa = PROJECT_STATUS_ORDER[a.status] ?? 99;
   const sb = PROJECT_STATUS_ORDER[b.status] ?? 99;
@@ -19,7 +19,7 @@ export function compareProjects(
   const bValid = Number.isFinite(tb);
   if (aValid && bValid && ta !== tb) return ta - tb;
   if (aValid !== bValid) return aValid ? -1 : 1;
-  return (a.slug || a.id).localeCompare(b.slug || b.id);
+  return a.id.localeCompare(b.id);
 }
 
 export const CARD_STATUS_META: Record<NodeStatus, { label: string; graphLabel: string; color: string }> = {
@@ -179,66 +179,6 @@ export function jobStateTone(state: string): BadgeTone {
     default:
       return "neutral";
   }
-}
-
-/**
- * Deterministic 1-to-1 matcher linking each `given_up` session to its originating
- * `INVALID_STATEMENT` or `GIVE_UP` feedback entry so session rows can explicitly
- * surface error causes (e.g. 命题错误 / 难度过高) instead of only "已放弃".
- */
-export function matchSessionsToFeedbacks(
-  sessions: readonly PanelCardSessionItem[],
-  feedbacks: readonly CardFeedbackView[],
-): Map<string, CardFeedbackView> {
-  const out = new Map<string, CardFeedbackView>();
-  const candidates = feedbacks.filter(
-    fb => fb.kind === "INVALID_STATEMENT" || fb.kind === "GIVE_UP",
-  );
-  if (candidates.length === 0) return out;
-
-  const usedIds = new Set<string>();
-  for (const s of sessions) {
-    if (s.state.toLowerCase() !== "given_up") continue;
-    const reason = (s.failureReason || "").trim();
-    if (!reason) continue;
-
-    const sessTs = Date.parse(s.endedAt || s.createdAt);
-    let best: CardFeedbackView | null = null;
-    let bestScore = -1;
-    let bestDt = Number.POSITIVE_INFINITY;
-
-    for (const fb of candidates) {
-      if (usedIds.has(fb.id)) continue;
-      const msg = fb.message.trim();
-      let score = -1;
-      if (msg === reason) score = 1000;
-      else if (msg.startsWith(`${reason}\nEvidence:`)) score = 800;
-      else if (msg.startsWith(reason)) score = 500;
-      if (score < 0) continue;
-
-      if (fb.byUsername && s.username && fb.byUsername === s.username) {
-        score += 200;
-      }
-      const fbTs = Date.parse(fb.createdAt);
-      const dt =
-        Number.isFinite(sessTs) && Number.isFinite(fbTs)
-          ? Math.abs(fbTs - sessTs)
-          : Number.POSITIVE_INFINITY;
-      if (dt <= 120_000) score += 100;
-
-      if (score > bestScore || (score === bestScore && dt < bestDt)) {
-        best = fb;
-        bestScore = score;
-        bestDt = dt;
-      }
-    }
-
-    if (best) {
-      usedIds.add(best.id);
-      out.set(s.id, best);
-    }
-  }
-  return out;
 }
 
 export function isProjectAdmin(

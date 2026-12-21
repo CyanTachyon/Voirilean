@@ -9,7 +9,7 @@ export const domains = [
 ] as const;
 
 export type DomainId = (typeof domains)[number]["id"];
-export type ProjectSubview = "cards" | "lean" | "files" | "overview";
+export type ProjectSubview = "cards" | "lean" | "overview";
 export type CardViewMode = "cosmos" | "dag" | "table";
 export type LeanViewMode = "constellation" | "spectral" | "treemap" | "reader";
 
@@ -36,7 +36,7 @@ export function parseInitialLocation(): ParsedLocation {
   const projectId = qs.get("projectId")?.trim() || "";
   const rawSub = qs.get("sub")?.trim();
   const sub: ProjectSubview =
-    rawSub === "lean" || rawSub === "files" || rawSub === "overview" ? rawSub : "cards";
+    rawSub === "lean" || rawSub === "overview" ? rawSub : "cards";
   const rawCardMode = qs.get("cardMode")?.trim();
   const cardMode: CardViewMode =
     rawCardMode === "dag" || rawCardMode === "table" ? rawCardMode : "cosmos";

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { bindTouchAndWindowReset, clampPinchRatio, MultiTouchTracker } from "./pointerGestures";
 
 export interface PanZoomState {
   x: number;
@@ -19,8 +20,7 @@ export function usePanZoom2D({
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [pan, setPan] = useState<PanZoomState>(initialPan);
-  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchRef = useRef({ hadMultiTouch: false, prevDist: 0, prevMidX: 0, prevMidY: 0 });
+  const trackerRef = useRef<MultiTouchTracker>(new MultiTouchTracker());
   const dragRef = useRef({
     active: false,
     captured: false,
@@ -32,96 +32,61 @@ export function usePanZoom2D({
     moved: false,
   });
 
-  const resetPinchAnchor = useCallback(() => {
-    const pts = [...pointersRef.current.values()];
-    if (pts.length < 2) {
-      pinchRef.current.prevDist = 0;
-      return;
-    }
-    pinchRef.current.prevDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-    pinchRef.current.prevMidX = (pts[0].x + pts[1].x) * 0.5;
-    pinchRef.current.prevMidY = (pts[0].y + pts[1].y) * 0.5;
-  }, []);
-
   useEffect(() => {
     if (!enabled) return;
     const el = wrapRef.current;
     if (!el) return;
+    const tracker = trackerRef.current;
 
-    const onNativeWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const rect = el.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
-      const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
-      setPan(prev => {
-        const nextScale = Math.max(minScale, Math.min(maxScale, prev.scale * factor));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: mx - (mx - prev.x) * ratio,
-          y: my - (my - prev.y) * ratio,
-        };
-      });
-    };
-    const onTouchMoveBlock = (e: TouchEvent) => {
-      if (e.cancelable) e.preventDefault();
-    };
-    const onGestureBlock = (e: Event) => {
-      e.preventDefault();
-    };
     const clearPointers = () => {
-      pointersRef.current.clear();
+      tracker.clear();
       dragRef.current.active = false;
       dragRef.current.captured = false;
-      pinchRef.current.hadMultiTouch = false;
-      pinchRef.current.prevDist = 0;
-    };
-    const onWindowPointerEnd = (e: PointerEvent) => {
-      if (!pointersRef.current.delete(e.pointerId)) return;
-      if (pointersRef.current.size >= 2) {
-        resetPinchAnchor();
-        return;
-      }
-      if (pointersRef.current.size === 0) clearPointers();
-    };
-    const onVisChange = () => {
-      if (document.hidden) clearPointers();
     };
 
-    el.addEventListener("wheel", onNativeWheel, { passive: false });
-    el.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
-    el.addEventListener("gesturestart", onGestureBlock, { passive: false });
-    el.addEventListener("gesturechange", onGestureBlock, { passive: false });
-    window.addEventListener("pointerup", onWindowPointerEnd);
-    window.addEventListener("pointercancel", onWindowPointerEnd);
-    window.addEventListener("blur", clearPointers);
-    document.addEventListener("visibilitychange", onVisChange);
-    return () => {
-      el.removeEventListener("wheel", onNativeWheel);
-      el.removeEventListener("touchmove", onTouchMoveBlock);
-      el.removeEventListener("gesturestart", onGestureBlock);
-      el.removeEventListener("gesturechange", onGestureBlock);
-      window.removeEventListener("pointerup", onWindowPointerEnd);
-      window.removeEventListener("pointercancel", onWindowPointerEnd);
-      window.removeEventListener("blur", clearPointers);
-      document.removeEventListener("visibilitychange", onVisChange);
-    };
-  }, [enabled, minScale, maxScale, resetPinchAnchor]);
+    return bindTouchAndWindowReset(el, {
+      onWheel: (e: WheelEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = el.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
+        setPan(prev => {
+          const nextScale = Math.max(minScale, Math.min(maxScale, prev.scale * factor));
+          const ratio = nextScale / prev.scale;
+          return {
+            scale: nextScale,
+            x: mx - (mx - prev.x) * ratio,
+            y: my - (my - prev.y) * ratio,
+          };
+        });
+      },
+      onWindowPointerEnd: (e: PointerEvent) => {
+        if (!tracker.delete(e.pointerId)) return;
+        if (tracker.size >= 2) {
+          tracker.resetPinchAnchor();
+          return;
+        }
+        if (tracker.size === 0) clearPointers();
+      },
+      onReset: clearPointers,
+    });
+  }, [enabled, minScale, maxScale]);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("button")) return;
     if (e.pointerType === "touch") e.preventDefault();
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointersRef.current.size >= 2) {
-      pinchRef.current.hadMultiTouch = true;
+    const tracker = trackerRef.current;
+    tracker.set(e.pointerId, e.clientX, e.clientY);
+    if (tracker.size >= 2) {
+      tracker.hadMultiTouch = true;
       dragRef.current.active = false;
       dragRef.current.moved = true;
-      resetPinchAnchor();
+      tracker.resetPinchAnchor();
       return;
     }
-    pinchRef.current.hadMultiTouch = false;
+    tracker.hadMultiTouch = false;
     dragRef.current = {
       active: true,
       captured: false,
@@ -135,38 +100,30 @@ export function usePanZoom2D({
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (pointersRef.current.has(e.pointerId)) {
-      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const tracker = trackerRef.current;
+    if (tracker.has(e.pointerId)) {
+      tracker.set(e.pointerId, e.clientX, e.clientY);
     }
-    if (pointersRef.current.size >= 2) {
-      const pts = [...pointersRef.current.values()];
-      const curDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      const curMidX = (pts[0].x + pts[1].x) * 0.5;
-      const curMidY = (pts[0].y + pts[1].y) * 0.5;
-      const { prevDist, prevMidX, prevMidY } = pinchRef.current;
-      if (prevDist >= 10 && curDist >= 10) {
+    if (tracker.size >= 2) {
+      const step = tracker.stepPinch();
+      if (step && step.prevDist >= 10 && step.curDist >= 10) {
         const rect = e.currentTarget.getBoundingClientRect();
-        const mx = curMidX - rect.left;
-        const my = curMidY - rect.top;
-        const mdx = curMidX - prevMidX;
-        const mdy = curMidY - prevMidY;
-        const rawRatio = Math.max(0.85, Math.min(1.18, curDist / prevDist));
+        const mx = step.curMidX - rect.left;
+        const my = step.curMidY - rect.top;
+        const rawRatio = clampPinchRatio(step.curDist / step.prevDist);
         setPan(prev => {
           const nextScale = Math.max(minScale, Math.min(maxScale, prev.scale * rawRatio));
           const ratio = nextScale / prev.scale;
           return {
             scale: nextScale,
-            x: mx - (mx - (prev.x + mdx)) * ratio,
-            y: my - (my - (prev.y + mdy)) * ratio,
+            x: mx - (mx - (prev.x + step.mdx)) * ratio,
+            y: my - (my - (prev.y + step.mdy)) * ratio,
           };
         });
       }
-      pinchRef.current.prevDist = curDist;
-      pinchRef.current.prevMidX = curMidX;
-      pinchRef.current.prevMidY = curMidY;
       return;
     }
-    if (pinchRef.current.hadMultiTouch || !dragRef.current.active || dragRef.current.pointerId !== e.pointerId) {
+    if (tracker.hadMultiTouch || !dragRef.current.active || dragRef.current.pointerId !== e.pointerId) {
       return;
     }
     const dx = e.clientX - dragRef.current.sx;
@@ -185,7 +142,8 @@ export function usePanZoom2D({
   };
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(e.pointerId);
+    const tracker = trackerRef.current;
+    tracker.delete(e.pointerId);
     if (dragRef.current.captured && e.currentTarget.hasPointerCapture(e.pointerId)) {
       try {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -193,15 +151,15 @@ export function usePanZoom2D({
         // ignore
       }
     }
-    if (pointersRef.current.size >= 2) {
-      resetPinchAnchor();
+    if (tracker.size >= 2) {
+      tracker.resetPinchAnchor();
       return;
     }
     dragRef.current.active = false;
     dragRef.current.captured = false;
-    pinchRef.current.prevDist = 0;
-    if (pointersRef.current.size === 0) {
-      pinchRef.current.hadMultiTouch = false;
+    tracker.prevDist = 0;
+    if (tracker.size === 0) {
+      tracker.hadMultiTouch = false;
     }
   };
 

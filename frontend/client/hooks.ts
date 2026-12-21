@@ -25,16 +25,20 @@ export function useNowSec(active: boolean): number {
   return nowSec;
 }
 
-export function useCoarsePointer(): boolean {
-  const [coarse, setCoarse] = useState(() => window.matchMedia("(pointer: coarse)").matches);
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {
-    const mq = window.matchMedia("(pointer: coarse)");
-    const sync = () => setCoarse(mq.matches);
+    const mq = window.matchMedia(query);
+    const sync = () => setMatches(mq.matches);
     sync();
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
-  }, []);
-  return coarse;
+  }, [query]);
+  return matches;
+}
+
+export function useCoarsePointer(): boolean {
+  return useMediaQuery("(pointer: coarse)");
 }
 
 export async function promptCancelJob(

@@ -1,7 +1,7 @@
 export interface ApiResponse<T> { code: number; subStatus: number; message: string; data: T; }
 export interface Slice<T> { totalSize: number; begin: number; count: number; list: T[]; }
 
-export interface UserDto {
+export interface UserProfile {
   id: number;
   username: string;
   displayName: string;
@@ -10,9 +10,9 @@ export interface UserDto {
   canCreateProject: boolean;
   workUuid: string;
   adminProjectIds: string[];
+  activeSessionsCount?: number | null;
+  workerNodesCount?: number | null;
 }
-
-export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
 export interface WorkerBundlePlatformView {
   id: string;
   label: string;
@@ -30,9 +30,9 @@ export interface WorkerBundleStatusResponse {
   suggestedNodeName: string;
   platforms: WorkerBundlePlatformView[];
 }
-export interface AdminUserView extends Omit<UserDto, "workUuid" | "email"> { disabled: boolean; }
+export interface AdminUserView extends Omit<UserProfile, "workUuid" | "email" | "activeSessionsCount" | "workerNodesCount"> { disabled: boolean; }
 export interface AuthSiteConfig { allowSelfRegister: boolean; inviteCodeRequired: boolean; }
-export interface AuthResponse { token: string; user: UserDto; }
+export interface AuthResponse { token: string; user: UserProfile; }
 
 export interface ProjectPolicyConfig {
   maxChildrenPerSplit: number;
@@ -108,7 +108,6 @@ export interface ProjectDependenciesResponse {
 
 export interface SnapshotProject {
   id: string;
-  slug: string;
   moduleRoot?: string;
   title: string;
   goal: string;
@@ -181,7 +180,7 @@ export interface ProjectAdminMemberView {
   createdAt: string;
 }
 
-export interface ProjectGlobalAdminBrief {
+export interface ProjectAdminUserBrief {
   userId: number;
   username: string;
   displayName: string;
@@ -190,13 +189,7 @@ export interface ProjectGlobalAdminBrief {
 export interface ProjectAdminListResponse {
   projectId: string;
   admins: ProjectAdminMemberView[];
-  globalAdmins: ProjectGlobalAdminBrief[];
-}
-
-export interface ProjectAdminCandidateView {
-  userId: number;
-  username: string;
-  displayName: string;
+  globalAdmins: ProjectAdminUserBrief[];
 }
 
 export interface ProjectListResponse { projects: ProjectSummary[]; }
@@ -279,6 +272,9 @@ export interface PanelCardSessionItem {
   displayName?: string | null;
   email?: string | null;
   failureReason?: string | null;
+  feedbackId?: string | null;
+  feedbackKind?: string | null;
+  feedbackReason?: string | null;
   jobCount: number;
   lastJobKind?: string | null;
   lastJobState?: string | null;
@@ -287,7 +283,15 @@ export interface PanelCardSessionItem {
   durationMs?: number | null;
 }
 
-export interface PanelSessionJobItem {
+export interface JobTimingFields {
+  waitMs?: number | null;
+  prepareMs?: number | null;
+  buildMs?: number | null;
+  auditMs?: number | null;
+  durationMs?: number | null;
+}
+
+export interface PanelSessionJobItem extends JobTimingFields {
   id: string;
   kind: JobKind;
   state: string;
@@ -301,11 +305,6 @@ export interface PanelSessionJobItem {
   rebaseAttempt: number;
   exitCode?: number | null;
   failureReason?: string | null;
-  waitMs?: number | null;
-  prepareMs?: number | null;
-  buildMs?: number | null;
-  auditMs?: number | null;
-  durationMs?: number | null;
   totalMs?: number | null;
   createdAt: string;
   startedAt?: string | null;
@@ -342,7 +341,7 @@ export interface JobStepRecord {
   durationMs?: number | null;
 }
 
-export interface JobAttemptRecord {
+export interface JobAttemptRecord extends JobTimingFields {
   attempt: number;
   rebaseAttempt: number;
   state: string;
@@ -357,44 +356,14 @@ export interface JobAttemptRecord {
   createdAt: number;
   startedAt?: number | null;
   finishedAt?: number | null;
-  durationMs?: number | null;
-  prepareMs?: number | null;
-  buildMs?: number | null;
-  auditMs?: number | null;
   steps: JobStepRecord[];
 }
 
 export interface PanelJobDetailResponse {
-  id: string;
-  projectId: string;
-  projectSlug: string;
+  job: OpsJobRow;
   projectTitle: string;
-  cardCode: string;
-  cardTitle: string;
-  sessionId?: string | null;
-  kind: JobKind;
-  state: string;
-  phase: string;
-  ownerUsername?: string | null;
-  ownerDisplayName?: string | null;
-  workerNodeName?: string | null;
-  slotIndex?: number | null;
   targetPaths: string[];
   targetMainlineRevisionSeq?: number | null;
-  publishedRevisionSeq?: number | null;
-  buildSeedUsed: boolean;
-  attempt: number;
-  rebaseAttempt: number;
-  exitCode?: number | null;
-  failureReason?: string | null;
-  waitMs?: number | null;
-  prepareMs?: number | null;
-  buildMs?: number | null;
-  auditMs?: number | null;
-  durationMs?: number | null;
-  createdAt: number;
-  startedAt?: number | null;
-  finishedAt?: number | null;
   attempts: JobAttemptRecord[];
 }
 
@@ -520,7 +489,7 @@ export interface ModuleSearchResponse {
   ids: string[];
 }
 
-export interface OpsJobRow {
+export interface OpsJobRow extends JobTimingFields {
   id: string;
   projectId: string;
   cardCode: string;
@@ -540,11 +509,6 @@ export interface OpsJobRow {
   failureReason?: string | null;
   buildSeedUsed: boolean;
   publishedRevisionSeq?: number | null;
-  waitMs?: number | null;
-  prepareMs?: number | null;
-  buildMs?: number | null;
-  auditMs?: number | null;
-  durationMs?: number | null;
   createdAt: number;
   startedAt?: number | null;
   finishedAt?: number | null;
@@ -631,6 +595,7 @@ export interface SlowJobEntry {
   id: string;
   projectId: string;
   cardCode: string;
+  sessionId?: string | null;
   state: string;
   ownerUsername?: string | null;
   workerNodeName?: string | null;
@@ -684,10 +649,4 @@ export interface LeaderboardTaskItem {
   kind: string;
   durationMs?: number | null;
   completedAt?: string | null;
-}
-export interface LeaderboardUserTasksResponse {
-  page: number;
-  total: number;
-  totalPages: number;
-  items: LeaderboardTaskItem[];
 }

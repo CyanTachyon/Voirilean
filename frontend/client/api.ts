@@ -7,8 +7,8 @@ import type {
   PanelCardDetailResponse,
   PanelJobDetailResponse,
   PanelSessionDetailResponse,
-  ProjectAdminCandidateView,
   ProjectAdminListResponse,
+  ProjectAdminUserBrief,
   ProjectDocument,
 } from "./schema";
 
@@ -398,11 +398,11 @@ export async function searchProjectAdminCandidates(
   projectId: string,
   q: string,
   signal?: AbortSignal,
-): Promise<ProjectAdminCandidateView[]> {
+): Promise<ProjectAdminUserBrief[]> {
   const qs = new URLSearchParams();
   if (q.trim()) qs.set("q", q.trim());
   const suffix = qs.toString() ? `?${qs}` : "";
-  return apiFetch<ProjectAdminCandidateView[]>(
+  return apiFetch<ProjectAdminUserBrief[]>(
     `/api/admin/projects/${encodeURIComponent(projectId)}/admin-candidates${suffix}`,
     { signal },
   );

@@ -33,7 +33,6 @@ export function ProjectOverviewEditor({
   onError?: (error: string) => void;
 }) {
   const projectId = project?.id || snapshot?.project.id || "";
-  const projectSlug = project?.slug || snapshot?.project.slug || "";
   const readOnly = readOnlyProp ?? !isProjectAdmin(user, projectId);
   const defaultMode: OverviewMode = variant === "tab" && !readOnly ? "edit" : "preview";
 
@@ -104,7 +103,7 @@ export function ProjectOverviewEditor({
       const msg =
         variant === "page"
           ? "已保存 OVERVIEW.md（纯文档更新不触发 Lean 重验）。"
-          : `已更新项目 ${projectSlug} 的 OVERVIEW.md`;
+          : `已更新项目 ${projectId} 的 OVERVIEW.md`;
       if (variant === "page") setNotice(msg);
       onSaved?.(msg);
     } catch (err) {
@@ -173,7 +172,7 @@ export function ProjectOverviewEditor({
       <p className="muted" style={{ margin: 0 }}>项目尚未编写 OVERVIEW.md 总纲。</p>
     )
   ) : (
-    <CodeViewer content={content} path="OVERVIEW.md" ariaLabel={`项目总纲 ${projectSlug} OVERVIEW.md`} />
+    <CodeViewer content={content} path="OVERVIEW.md" ariaLabel={`项目总纲 ${projectId} OVERVIEW.md`} />
   );
 
   if (variant === "tab") {
@@ -183,7 +182,7 @@ export function ProjectOverviewEditor({
           <div>
             <h3>项目总纲 (OVERVIEW.md)</h3>
             <small className="muted">
-              Agent 通过 <code>vl.sh doc --project {projectSlug} OVERVIEW.md</code> 与看板「全项目计划」直接阅读此文档。
+              Agent 通过 <code>vl.sh doc --project {projectId} OVERVIEW.md</code> 与看板「全项目计划」直接阅读此文档。
             </small>
           </div>
           {actionsBar}
@@ -197,7 +196,7 @@ export function ProjectOverviewEditor({
     <section className="vl-main-workspace has-project-dock" aria-label="项目总纲">
       <div className="vl-subview-header">
         <div className="vl-subview-title">
-          <div className="eyebrow">PROJECT OVERVIEW · {projectSlug}</div>
+          <div className="eyebrow">PROJECT OVERVIEW · {projectId}</div>
           <h1>{project?.title || snapshot?.project.title || "项目总纲"}</h1>
         </div>
         {actionsBar}

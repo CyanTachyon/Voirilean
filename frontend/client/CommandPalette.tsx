@@ -100,11 +100,11 @@ export function CommandPalette({
 
     // 1. Projects
     for (const p of projects) {
-      if (!q || p.slug.toLowerCase().includes(q) || p.title.toLowerCase().includes(q)) {
+      if (!q || p.id.toLowerCase().includes(q) || p.title.toLowerCase().includes(q)) {
         out.push({
           id: `proj:${p.id}`,
           group: "项目星系",
-          label: `${p.slug} · ${p.title}`,
+          label: `${p.id} · ${p.title}`,
           meta: `${p.completedCards}/${p.totalCards} 卡 · ${p.codeStats.leanCodeLines.toLocaleString()} 行`,
           run: () => {
             onSelectProject(p.id);
@@ -126,7 +126,7 @@ export function CommandPalette({
     for (const c of cards) {
       out.push({
         id: `card:${c.id}`,
-        group: `任务卡 · ${snapshot?.project.slug || ""}`,
+        group: `任务卡 · ${snapshot?.project.id || ""}`,
         label: `${c.id} · ${c.title}`,
         meta: CARD_STATUS_META[c.status]?.label || c.status,
         dotStatus: c.status,

@@ -356,8 +356,8 @@ export function WorkspaceModal({
 
         <div className="vl-stat-row">
           <span>权限：<strong>{user.permission}</strong></span>
-          <span>活跃会话：<strong>{user.activeSessionsCount}</strong></span>
-          <span>名下节点：<strong>{user.workerNodesCount}</strong></span>
+          <span>活跃会话：<strong>{user.activeSessionsCount ?? 0}</strong></span>
+          <span>名下节点：<strong>{user.workerNodesCount ?? 0}</strong></span>
         </div>
 
         <SlidingTabs<CollaborateTab>

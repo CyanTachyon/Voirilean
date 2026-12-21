@@ -67,14 +67,12 @@ function renderEntryIcon(entry: { type: "FILE" | "DIRECTORY"; name: string }) {
 
 export function ProjectDocsDrive({
   projectId,
-  projectSlug,
   moduleRoot,
   initialPath,
   readOnly = false,
   onChanged,
 }: {
   projectId: string;
-  projectSlug: string;
   moduleRoot?: string;
   initialPath?: string | null;
   readOnly?: boolean;
@@ -480,7 +478,7 @@ export function ProjectDocsDrive({
       <div className="vl-drive-toolbar">
         <div className="vl-drive-breadcrumbs" aria-label="项目目录导航">
           <button type="button" className="vl-crumb" onClick={() => changeDir("")}>
-            {projectSlug}
+            {projectId}
           </button>
           {breadcrumbs.map((seg, idx) => {
             const target = breadcrumbs.slice(0, idx + 1).join("/");

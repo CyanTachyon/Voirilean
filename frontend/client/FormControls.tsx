@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search, X } from "lucide-react";
 import { acquireBodyScrollLock } from "./browser";
+import { useMediaQuery } from "./hooks";
 
 export type VlSelectOption<T extends string = string> = {
   value: T;
@@ -12,8 +13,21 @@ export type VlSelectOption<T extends string = string> = {
 
 const MOBILE_SELECT_QUERY = "(max-width: 640px)";
 
-function readIsMobileViewport(): boolean {
-  return window.matchMedia(MOBILE_SELECT_QUERY).matches;
+function findEnabledOption<T extends string>(
+  options: readonly VlSelectOption<T>[],
+  start: number,
+  delta: 1 | -1,
+): number {
+  const len = options.length;
+  if (len === 0) return -1;
+  let idx = start;
+  for (let step = 0; step < len; step += 1) {
+    idx = idx < 0
+      ? (delta === 1 ? 0 : len - 1)
+      : (idx + delta + len) % len;
+    if (!options[idx].disabled) return idx;
+  }
+  return -1;
 }
 
 export function VlSelect<T extends string = string>({
@@ -37,7 +51,7 @@ export function VlSelect<T extends string = string>({
 }) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [isMobile, setIsMobile] = useState(readIsMobileViewport);
+  const isMobile = useMediaQuery(MOBILE_SELECT_QUERY);
   const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
   const [placement, setPlacement] = useState<"bottom" | "top">("bottom");
 
@@ -49,38 +63,14 @@ export function VlSelect<T extends string = string>({
   const selectedIndex = options.findIndex(o => o.value === value);
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined;
 
-  const findFirstEnabled = useCallback((): number => {
-    return options.findIndex(o => !o.disabled);
-  }, [options]);
-
-  const findLastEnabled = useCallback((): number => {
-    for (let i = options.length - 1; i >= 0; i -= 1) {
-      if (!options[i].disabled) return i;
-    }
-    return -1;
-  }, [options]);
-
-  const findNextEnabled = useCallback((start: number, delta: 1 | -1): number => {
-    const len = options.length;
-    if (len === 0) return -1;
-    let idx = start;
-    for (let step = 0; step < len; step += 1) {
-      idx = idx < 0
-        ? (delta === 1 ? 0 : len - 1)
-        : (idx + delta + len) % len;
-      if (!options[idx].disabled) return idx;
-    }
-    return -1;
-  }, [options]);
-
   const openMenu = useCallback(() => {
     if (disabled) return;
     const initial = selectedIndex >= 0 && !options[selectedIndex]?.disabled
       ? selectedIndex
-      : findFirstEnabled();
+      : findEnabledOption(options, -1, 1);
     setActiveIndex(initial);
     setOpen(true);
-  }, [disabled, selectedIndex, options, findFirstEnabled]);
+  }, [disabled, selectedIndex, options]);
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false);
@@ -96,15 +86,6 @@ export function VlSelect<T extends string = string>({
     }
     closeMenu(true);
   }, [value, onChange, closeMenu]);
-
-  // Track mobile breakpoint (<= 640px)
-  useEffect(() => {
-    const mq = window.matchMedia(MOBILE_SELECT_QUERY);
-    const sync = () => setIsMobile(mq.matches);
-    sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
-  }, []);
 
   // Auto-close if disabled flips true while open
   useEffect(() => {
@@ -212,54 +193,50 @@ export function VlSelect<T extends string = string>({
   // Capture-phase keyboard handling while open so Escape closes only the dropdown (not enclosing Modal/Inspector)
   useEffect(() => {
     if (!open) return;
+    const stopEvent = (event: KeyboardEvent, immediate = false) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (immediate) event.stopImmediatePropagation();
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation();
-        closeMenu(true);
-        return;
-      }
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        event.stopPropagation();
-        setActiveIndex(prev => findNextEnabled(prev, 1));
-        return;
-      }
-      if (event.key === "ArrowUp") {
-        event.preventDefault();
-        event.stopPropagation();
-        setActiveIndex(prev => findNextEnabled(prev, -1));
-        return;
-      }
-      if (event.key === "Home") {
-        event.preventDefault();
-        event.stopPropagation();
-        setActiveIndex(findFirstEnabled());
-        return;
-      }
-      if (event.key === "End") {
-        event.preventDefault();
-        event.stopPropagation();
-        setActiveIndex(findLastEnabled());
-        return;
-      }
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        event.stopPropagation();
-        const opt = activeIndex >= 0 ? options[activeIndex] : undefined;
-        if (opt && !opt.disabled) {
-          selectOption(opt);
+      switch (event.key) {
+        case "Escape":
+          stopEvent(event, true);
+          closeMenu(true);
+          break;
+        case "ArrowDown":
+          stopEvent(event);
+          setActiveIndex(prev => findEnabledOption(options, prev, 1));
+          break;
+        case "ArrowUp":
+          stopEvent(event);
+          setActiveIndex(prev => findEnabledOption(options, prev, -1));
+          break;
+        case "Home":
+          stopEvent(event);
+          setActiveIndex(findEnabledOption(options, -1, 1));
+          break;
+        case "End":
+          stopEvent(event);
+          setActiveIndex(findEnabledOption(options, -1, -1));
+          break;
+        case "Enter":
+        case " ": {
+          stopEvent(event);
+          const opt = activeIndex >= 0 ? options[activeIndex] : undefined;
+          if (opt && !opt.disabled) {
+            selectOption(opt);
+          }
+          break;
         }
-        return;
-      }
-      if (event.key === "Tab") {
-        setOpen(false);
+        case "Tab":
+          setOpen(false);
+          break;
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, activeIndex, options, closeMenu, findNextEnabled, findFirstEnabled, findLastEnabled, selectOption]);
+  }, [open, activeIndex, options, closeMenu, selectOption]);
 
   // Keep active option visible inside scrollable list without affecting ancestor/window scroll
   useEffect(() => {
@@ -308,6 +285,18 @@ export function VlSelect<T extends string = string>({
     );
   });
 
+  const listboxEl = (
+    <div
+      ref={listRef}
+      id={listboxId}
+      role="listbox"
+      aria-label={sheetTitle}
+      className={isMobile ? "vl-select-sheet-list" : "vl-select-list"}
+    >
+      {optionItems}
+    </div>
+  );
+
   const portalMenu = open
     ? createPortal(
       <div className="vl-select-portal">
@@ -342,15 +331,7 @@ export function VlSelect<T extends string = string>({
                   <X size={16} />
                 </button>
               </div>
-              <div
-                ref={listRef}
-                id={listboxId}
-                role="listbox"
-                aria-label={sheetTitle}
-                className="vl-select-sheet-list"
-              >
-                {optionItems}
-              </div>
+              {listboxEl}
             </div>
           </div>
         ) : (
@@ -359,15 +340,7 @@ export function VlSelect<T extends string = string>({
             className={`vl-select-popover${placement === "top" ? " is-top" : ""}`}
             style={popoverStyle ?? { position: "fixed", top: 0, left: 0, visibility: "hidden", pointerEvents: "none" }}
           >
-            <div
-              ref={listRef}
-              id={listboxId}
-              role="listbox"
-              aria-label={sheetTitle}
-              className="vl-select-list"
-            >
-              {optionItems}
-            </div>
+            {listboxEl}
           </div>
         )}
       </div>,
