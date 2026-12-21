@@ -249,7 +249,9 @@ fun Route.panelRoutes() {
             get("/operations") {
                 call.requireDashboardRead()
                 val (begin, count) = call.getPage(defaultCount = 50, maxCount = 200)
-                val projectId = call.request.queryParameters["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.let(::ProjectId)
+                val projectId = call.request.queryParameters["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
+                }
                 finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot(begin, count, projectId))
             }
 

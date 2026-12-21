@@ -971,6 +971,7 @@ class JobService(
                 true
             }
             if (handled) {
+                progressTracker.clear(job.id.value)
                 snapshotService.notifyChanged(job.projectId)
                 snapshotService.notifyJobsChanged()
             }
@@ -1308,9 +1309,12 @@ class JobService(
                     buildMs = result.buildMs,
                     auditMs = result.auditMs,
                     logExcerpt = excerpt,
+                    logEndOffset = jobLogStore.currentSize(freshJob.id),
+                    attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
                 )
             }
             if (handled) {
+                progressTracker.clear(job.id.value)
                 snapshotService.notifyChanged(job.projectId)
                 snapshotService.notifyJobsChanged()
             }
@@ -1334,9 +1338,12 @@ class JobService(
                     buildMs = result.buildMs,
                     auditMs = result.auditMs,
                     logExcerpt = excerpt,
+                    logEndOffset = jobLogStore.currentSize(freshJob.id),
+                    attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
                 )
             }
             if (handled) {
+                progressTracker.clear(job.id.value)
                 snapshotService.notifyChanged(job.projectId)
                 snapshotService.notifyJobsChanged()
             }
@@ -1364,9 +1371,12 @@ class JobService(
                     buildMs = result.buildMs,
                     auditMs = result.auditMs,
                     logExcerpt = excerpt,
+                    logEndOffset = jobLogStore.currentSize(freshJob.id),
+                    attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
                 )
             }
             if (handled) {
+                progressTracker.clear(job.id.value)
                 snapshotService.notifyChanged(job.projectId)
                 snapshotService.notifyJobsChanged()
             }

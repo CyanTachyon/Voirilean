@@ -345,7 +345,10 @@ fun Route.workerWsRoutes() {
             )
         )
         if (!welcomeSent) {
-            for (spec in requiredSpecs) live.preparingEnvs.remove(spec.runtimeEnvHash)
+            for (spec in requiredSpecs) {
+                live.preparingEnvs.remove(spec.runtimeEnvHash)
+                live.preparingMarkedAtMs.remove(spec.runtimeEnvHash)
+            }
         } else {
             jobDispatcher.wake()
         }
