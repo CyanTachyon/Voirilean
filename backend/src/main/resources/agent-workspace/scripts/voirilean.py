@@ -18,7 +18,6 @@ from pathlib import Path
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 CREDENTIALS_FILE = WORKSPACE_ROOT / ".voirilean" / "credentials.json"
-MANAGED_FILES_PATH = WORKSPACE_ROOT / ".voirilean" / "managed-files.json"
 SESSION_FILE = WORKSPACE_ROOT / ".voirilean" / "session.json"
 SESSIONS_DIR = WORKSPACE_ROOT / "sessions"
 PROTECTED_ROOT_NAMES = {"sessions", "downloads"}
@@ -355,45 +354,6 @@ def desired_posix_mode(rel: str) -> int:
     return 0o644
 
 
-def load_old_managed_files():
-    if not MANAGED_FILES_PATH.is_file():
-        return set()
-    try:
-        raw = json.loads(MANAGED_FILES_PATH.read_text(encoding="utf-8"))
-    except Exception:
-        return set()
-    if not isinstance(raw, list):
-        return set()
-    out = set()
-    for item in raw:
-        if not isinstance(item, str):
-            continue
-        try:
-            rel = validate_zip_rel_path(item)
-        except RuntimeError:
-            continue
-        if rel.startswith(".voirilean/") or is_protected_workspace_path(rel):
-            continue
-        out.add(rel)
-    return out
-
-
-def prune_empty_parents(file_path: Path):
-    ws_root = WORKSPACE_ROOT.resolve()
-    protected_dirs = {ws_root, (ws_root / ".voirilean").resolve(), (ws_root / "sessions").resolve(), (ws_root / "downloads").resolve()}
-    cur = file_path.parent.resolve()
-    while cur not in protected_dirs:
-        try:
-            cur.relative_to(ws_root)
-        except ValueError:
-            break
-        try:
-            cur.rmdir()
-        except OSError:
-            break
-        cur = cur.parent.resolve()
-
-
 def cmd_update(args):
     global _CACHED_CREDENTIALS
     server_url, user_uuid, old_version = load_credentials(require_version=False)
@@ -472,15 +432,7 @@ def cmd_update(args):
         except (TypeError, ValueError) as exc:
             raise RuntimeError(f"Invalid workspaceVersion in workspace ZIP: {raw_new_ver!r}") from exc
 
-        try:
-            compile(entries["scripts/voirilean.py"].decode("utf-8"), "scripts/voirilean.py", "exec")
-        except Exception as exc:
-            raise RuntimeError(f"Pre-flight syntax check failed for incoming scripts/voirilean.py: {exc}") from exc
-
-        old_managed = load_old_managed_files()
         template_entries = {k: v for k, v in entries.items() if not k.startswith(".voirilean/")}
-        new_managed = set(template_entries.keys())
-
         updated_files = []
         unchanged_count = 0
         for rel in sorted(template_entries.keys()):
@@ -501,22 +453,10 @@ def cmd_update(args):
                 atomic_write(dest, payload, mode="wb", posix_mode=mode, prefix=".upd.")
                 updated_files.append(rel)
 
-        removed_files = []
-        for rel in sorted(old_managed - new_managed):
-            if rel.startswith(".voirilean/") or is_protected_workspace_path(rel):
-                continue
-            dest = WORKSPACE_ROOT / rel
-            if dest.is_file() and not dest.is_symlink():
-                dest.unlink()
-                removed_files.append(rel)
-                prune_empty_parents(dest)
-
-        managed_bytes = (json.dumps(sorted(new_managed), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        atomic_write(MANAGED_FILES_PATH, managed_bytes, mode="wb", posix_mode=0o600, prefix=".managed.")
         atomic_write(CREDENTIALS_FILE, entries[".voirilean/credentials.json"], mode="wb", posix_mode=0o600, prefix=".creds.")
         _CACHED_CREDENTIALS = None
 
-        changed = bool(updated_files or removed_files or old_version != new_version)
+        changed = bool(updated_files or old_version != new_version)
         print(json.dumps({
             "ok": True,
             "serverUrl": new_server_url,
@@ -524,14 +464,13 @@ def cmd_update(args):
             "newWorkspaceVersion": new_version,
             "changed": changed,
             "updatedFiles": updated_files,
-            "removedFiles": removed_files,
             "unchangedCount": unchanged_count,
             "preserved": ["sessions/", "downloads/", ".voirilean/session.json"],
         }, ensure_ascii=False, indent=2))
         ver_label = f"v{old_version} -> v{new_version}" if old_version != new_version else f"v{new_version}"
         print(
             f"[INFO] Workspace {'updated' if changed else 'already up to date'} ({ver_label}): "
-            f"{len(updated_files)} updated, {len(removed_files)} removed, {unchanged_count} unchanged; "
+            f"{len(updated_files)} updated, {unchanged_count} unchanged; "
             f"local sessions/, downloads/, .voirilean/session.json preserved.",
             file=sys.stderr,
         )
@@ -563,21 +502,32 @@ def cmd_doctor(_args):
     }, ensure_ascii=False, indent=2))
 
 
-def cmd_projects(_args):
-    print_json(api_request("GET", "/work/projects"))
+def passthrough(method, path_fn, *, query_fn=None, body_fn=None):
+    def _handler(args):
+        print_json(api_request(
+            method,
+            path_fn(args),
+            query=query_fn(args) if query_fn else None,
+            body=body_fn(args) if body_fn else None,
+        ))
+    return _handler
 
 
-def cmd_docs(args):
-    pid = resolve_project_id(args.project, required=True)
-    req_dir = "" if args.dir in (".", "/", None) else args.dir
-    print_json(api_request("GET", project_path(pid, "/docs"),
-                           query={"dir": req_dir, "recursive": "true" if args.recursive else "false"}))
+def project_passthrough(method, suffix_fn, *, query_fn=None, body_fn=None):
+    return passthrough(
+        method,
+        lambda a: project_path(resolve_project_id(a.project, required=True), suffix_fn(a) if callable(suffix_fn) else suffix_fn),
+        query_fn=query_fn,
+        body_fn=body_fn,
+    )
 
 
-def cmd_doc(args):
-    pid = resolve_project_id(args.project, required=True)
-    print_json(api_request("GET", project_path(pid, "/doc"),
-                           query={"path": args.path, "startLine": args.start, "endLine": args.end}))
+def session_passthrough(method, suffix, *, body_fn):
+    return passthrough(
+        method,
+        lambda a: session_path(resolve_session_id(a.session), suffix),
+        body_fn=body_fn,
+    )
 
 
 def cmd_download(args):
@@ -601,21 +551,6 @@ def cmd_download(args):
         total_bytes = atomic_write(out_path, write_stream, mode="wb", prefix=".dl.")
     print(json.dumps({"ok": True, "projectId": pid, "remotePath": remote_path,
                       "localPath": str(out_path), "bytes": total_bytes}, ensure_ascii=False, indent=2))
-
-
-def cmd_doc_write(args):
-    pid = resolve_project_id(args.project, required=True)
-    content = read_text_arg(
-        args.from_file,
-        args.content,
-        use_stdin=args.stdin,
-        err_msg="Provide --from <file>, --stdin, or --content <text>",
-    )
-    print_json(api_request(
-        "POST",
-        project_path(pid, "/shared-docs"),
-        body={"path": args.path, "content": content},
-    ))
 
 
 def cmd_doc_upload(args):
@@ -642,67 +577,6 @@ def cmd_doc_upload(args):
         content_type=content_type,
         timeout=180,
     ))
-
-
-def cmd_doc_rename(args):
-    pid = resolve_project_id(args.project, required=True)
-    print_json(api_request(
-        "POST",
-        project_path(pid, "/shared-docs/rename"),
-        body={"fromPath": args.from_path, "toPath": args.to_path},
-    ))
-
-
-def cmd_doc_delete(args):
-    pid = resolve_project_id(args.project, required=True)
-    print_json(api_request(
-        "DELETE",
-        project_path(pid, "/shared-docs"),
-        query={"path": args.path, "recursive": "true" if args.recursive else "false"},
-    ))
-
-
-def cmd_deps(args):
-    pid = resolve_project_id(args.project, required=True)
-    print_json(api_request("GET", project_path(pid, "/dependencies")))
-
-
-def cmd_request_dep(args):
-    pid = resolve_project_id(args.project, required=True)
-    sid = args.session or load_session_data().get("sessionId")
-    body = compact({
-        "action": str(args.action).upper(),
-        "dependsOnProjectId": args.upstream,
-        "targetLeanRevisionSeq": args.rev,
-        "reason": args.reason,
-        "sessionId": sid if args.session else None,
-        "cardCode": args.card,
-    })
-    print_json(api_request("POST", project_path(pid, "/dependency-requests"), body=body))
-
-
-def cmd_cancel_dep_request(args):
-    pid = resolve_project_id(args.project, required=True)
-    req_id = urllib.parse.quote(str(args.request_id), safe="")
-    print_json(api_request("DELETE", project_path(pid, f"/dependency-requests/{req_id}")))
-
-
-def cmd_search(args):
-    pid = resolve_project_id(args.project, required=True)
-    print_json(api_request("GET", project_path(pid, "/search"), query={"q": args.query, "limit": args.limit}))
-
-
-def cmd_cards(args):
-    print_json(api_request("GET", "/work/card/list", query={
-        "projectId": resolve_project_id(args.project), "status": args.status, "kind": args.kind,
-        "group": args.group, "readyOnly": "true" if args.ready else None,
-        "q": args.q, "begin": args.begin, "count": args.count,
-    }))
-
-
-def cmd_card(args):
-    print_json(api_request("GET", f"/work/card/{urllib.parse.quote(args.card_id, safe='')}",
-                           query={"projectId": resolve_project_id(args.project)}))
 
 
 def cmd_create_card(args):
@@ -768,14 +642,6 @@ def cmd_giveup(args):
     print_json(resp)
 
 
-def cmd_split(args):
-    submit_and_wait(args, "/split", json.loads(Path(args.file).read_text(encoding="utf-8")), job_key="typecheckJobId")
-
-
-def cmd_submit_terminal(args):
-    submit_and_wait(args, "/submit_terminal", json.loads(Path(args.file).read_text(encoding="utf-8")), job_key="typecheckJobId")
-
-
 def load_stubs_file(stubs_file):
     if not stubs_file:
         return None
@@ -798,39 +664,6 @@ def cmd_finish(args):
     review = read_text_arg(args.review_file, args.review, err_msg="Provide --review-file <path> or --review <text>")
     stubs = load_stubs_file(getattr(args, "stubs_file", None))
     submit_and_wait(args, "/finish", compact({"review": review, "stubFiles": stubs}))
-
-
-def cmd_ls(args):
-    body = compact({"path": args.path or "", "recursive": bool(args.recursive), "maxDepth": args.max_depth})
-    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/list_files"), body=body))
-
-
-def cmd_read(args):
-    body = compact({"path": args.path, "startLine": args.start, "endLine": args.end})
-    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/read_file"), body=body))
-
-
-def cmd_write(args):
-    content = read_text_arg(args.from_file, args.content, use_stdin=args.stdin,
-                            err_msg="Provide --from <file>, --stdin, or --content <text>")
-    body = compact({"path": args.path, "content": content, "expectedSha256": args.expected_sha256})
-    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/write_file"), body=body))
-
-
-def cmd_delete(args):
-    body = compact({"path": args.path, "expectedSha256": args.expected_sha256})
-    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/delete_file"), body=body))
-
-
-def cmd_replace(args):
-    old_text = read_text_arg(args.old_file, args.old, err_msg="Provide --old/--old-file and --new/--new-file")
-    new_text = read_text_arg(args.new_file, args.new, err_msg="Provide --old/--old-file and --new/--new-file")
-    body = compact({
-        "path": args.path, "oldText": old_text, "newText": new_text,
-        "replaceAll": args.all, "expectedOccurrences": args.expected_occurrences,
-        "expectedSha256": args.expected_sha256,
-    })
-    print_json(api_request("POST", session_path(resolve_session_id(args.session), "/replace_file"), body=body))
 
 
 def cmd_log(args):
@@ -897,19 +730,27 @@ def build_parser():
     )
     p.add_argument("--timeout", type=int, help="Download timeout in seconds (default: 120, max: 600)")
     p.set_defaults(func=cmd_update)
-    sub.add_parser("projects", help="List available formalization projects").set_defaults(func=cmd_projects)
+    sub.add_parser("projects", help="List available formalization projects").set_defaults(
+        func=passthrough("GET", lambda _: "/work/projects")
+    )
 
     p = sub.add_parser("docs", parents=[project_p], help="List project mainline files/docs")
     p.add_argument("dir", nargs="?", default="docs")
     p.add_argument("--recursive", dest="recursive", action="store_true", default=True)
     p.add_argument("--non-recursive", dest="recursive", action="store_false")
-    p.set_defaults(func=cmd_docs)
+    p.set_defaults(func=project_passthrough(
+        "GET", "/docs",
+        query_fn=lambda a: {"dir": "" if a.dir in (".", "/", None) else a.dir, "recursive": "true" if a.recursive else "false"},
+    ))
 
     p = sub.add_parser("doc", parents=[project_p], help="Read UTF-8 text file on project mainline")
     p.add_argument("path")
     p.add_argument("--start", type=int)
     p.add_argument("--end", type=int)
-    p.set_defaults(func=cmd_doc)
+    p.set_defaults(func=project_passthrough(
+        "GET", "/doc",
+        query_fn=lambda a: {"path": a.path, "startLine": a.start, "endLine": a.end},
+    ))
 
     p = sub.add_parser("download", parents=[project_p], help="Download binary/large file from project mainline")
     p.add_argument("path")
@@ -921,7 +762,14 @@ def build_parser():
     p.add_argument("--from", dest="from_file", help="Read UTF-8 text content from local file")
     p.add_argument("--stdin", action="store_true", help="Read UTF-8 text content from stdin")
     p.add_argument("--content", help="Inline UTF-8 text content")
-    p.set_defaults(func=cmd_doc_write)
+    p.set_defaults(func=project_passthrough(
+        "POST", "/shared-docs",
+        body_fn=lambda a: {
+            "path": a.path,
+            "content": read_text_arg(a.from_file, a.content, use_stdin=a.stdin,
+                                     err_msg="Provide --from <file>, --stdin, or --content <text>"),
+        },
+    ))
 
     p = sub.add_parser("doc-upload", parents=[project_p], help="Upload binary/text file(s) (e.g. paper PDFs) into docs/shared/")
     p.add_argument("files", nargs="+", help="Local file path(s) to upload (max 32 MiB per file)")
@@ -932,15 +780,21 @@ def build_parser():
     p = sub.add_parser("doc-rename", parents=[project_p], help="Rename/move file or directory inside docs/shared/")
     p.add_argument("from_path")
     p.add_argument("to_path")
-    p.set_defaults(func=cmd_doc_rename)
+    p.set_defaults(func=project_passthrough(
+        "POST", "/shared-docs/rename",
+        body_fn=lambda a: {"fromPath": a.from_path, "toPath": a.to_path},
+    ))
 
     p = sub.add_parser("doc-delete", parents=[project_p], help="Delete file or directory inside docs/shared/")
     p.add_argument("path")
     p.add_argument("--recursive", action="store_true", help="Recursively delete a subdirectory inside docs/shared/")
-    p.set_defaults(func=cmd_doc_delete)
+    p.set_defaults(func=project_passthrough(
+        "DELETE", "/shared-docs",
+        query_fn=lambda a: {"path": a.path, "recursive": "true" if a.recursive else "false"},
+    ))
 
     p = sub.add_parser("deps", parents=[project_p], help="List project direct/transitive dependencies, dependents, and dependency requests")
-    p.set_defaults(func=cmd_deps)
+    p.set_defaults(func=project_passthrough("GET", "/dependencies"))
 
     p = sub.add_parser("request-dep", parents=[project_p, session_p], help="Submit an inter-project dependency change request (ADD/UPGRADE/REMOVE) for admin approval")
     p.add_argument("--action", choices=["ADD", "UPGRADE", "REMOVE"], required=True)
@@ -948,16 +802,29 @@ def build_parser():
     p.add_argument("--rev", type=int, help="Optional pinned upstream Lean revision seq (defaults to latest)")
     p.add_argument("--reason", required=True, help="Justification (>=10 chars)")
     p.add_argument("--card", help="Optional related cardCode")
-    p.set_defaults(func=cmd_request_dep)
+    p.set_defaults(func=project_passthrough(
+        "POST", "/dependency-requests",
+        body_fn=lambda a: compact({
+            "action": str(a.action).upper(),
+            "dependsOnProjectId": a.upstream,
+            "targetLeanRevisionSeq": a.rev,
+            "reason": a.reason,
+            "sessionId": a.session or None,
+            "cardCode": a.card,
+        }),
+    ))
 
     p = sub.add_parser("cancel-dep-request", parents=[project_p], help="Cancel a PENDING dependency request")
     p.add_argument("request_id", help="Dependency request UUID")
-    p.set_defaults(func=cmd_cancel_dep_request)
+    p.set_defaults(func=project_passthrough(
+        "DELETE",
+        lambda a: f"/dependency-requests/{urllib.parse.quote(str(a.request_id), safe='')}",
+    ))
 
     p = sub.add_parser("search", parents=[project_p], help="Search Lean declarations across this project and all pinned upstream dependencies")
     p.add_argument("query", help="Declaration name or signature substring")
     p.add_argument("--limit", type=int, default=60)
-    p.set_defaults(func=cmd_search)
+    p.set_defaults(func=project_passthrough("GET", "/search", query_fn=lambda a: {"q": a.query, "limit": a.limit}))
 
     p = sub.add_parser("cards", parents=[project_p], help="List cards in a project")
     p.add_argument("--status")
@@ -967,11 +834,21 @@ def build_parser():
     p.add_argument("--q")
     p.add_argument("--begin", type=int, default=0)
     p.add_argument("--count", type=int, default=20)
-    p.set_defaults(func=cmd_cards)
+    p.set_defaults(func=passthrough(
+        "GET", lambda _: "/work/card/list",
+        query_fn=lambda a: {
+            "projectId": resolve_project_id(a.project), "status": a.status, "kind": a.kind,
+            "group": a.group, "readyOnly": "true" if a.ready else None,
+            "q": a.q, "begin": a.begin, "count": a.count,
+        },
+    ))
 
     p = sub.add_parser("card", parents=[project_p], help="Get card details")
     p.add_argument("card_id")
-    p.set_defaults(func=cmd_card)
+    p.set_defaults(func=passthrough(
+        "GET", lambda a: f"/work/card/{urllib.parse.quote(a.card_id, safe='')}",
+        query_fn=lambda a: {"projectId": resolve_project_id(a.project)},
+    ))
 
     p = sub.add_parser(
         "create-card",
@@ -997,11 +874,11 @@ def build_parser():
 
     p = sub.add_parser("split", parents=[session_p, wait_p], help="Split current card into a single-sink child DAG")
     p.add_argument("--file", required=True)
-    p.set_defaults(func=cmd_split)
+    p.set_defaults(func=lambda a: submit_and_wait(a, "/split", json.loads(Path(a.file).read_text(encoding="utf-8")), job_key="typecheckJobId"))
 
     p = sub.add_parser("submit-terminal", parents=[session_p, wait_p], help="Complete GENESIS by submitting TERMINAL target")
     p.add_argument("--file", required=True)
-    p.set_defaults(func=cmd_submit_terminal)
+    p.set_defaults(func=lambda a: submit_and_wait(a, "/submit_terminal", json.loads(Path(a.file).read_text(encoding="utf-8")), job_key="typecheckJobId"))
 
     p = sub.add_parser("check", parents=[session_p, wait_p], help="Run diagnostic check")
     p.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
@@ -1019,13 +896,19 @@ def build_parser():
     p.add_argument("path", nargs="?", default="")
     p.add_argument("--recursive", action="store_true")
     p.add_argument("--max-depth", type=int, default=None)
-    p.set_defaults(func=cmd_ls)
+    p.set_defaults(func=session_passthrough(
+        "POST", "/list_files",
+        body_fn=lambda a: compact({"path": a.path or "", "recursive": bool(a.recursive), "maxDepth": a.max_depth}),
+    ))
 
     p = sub.add_parser("read", parents=[session_p], help="Read workspace file")
     p.add_argument("path")
     p.add_argument("--start", type=int)
     p.add_argument("--end", type=int)
-    p.set_defaults(func=cmd_read)
+    p.set_defaults(func=session_passthrough(
+        "POST", "/read_file",
+        body_fn=lambda a: compact({"path": a.path, "startLine": a.start, "endLine": a.end}),
+    ))
 
     p = sub.add_parser("write", parents=[session_p], help="Write workspace file")
     p.add_argument("path")
@@ -1033,12 +916,23 @@ def build_parser():
     p.add_argument("--stdin", action="store_true")
     p.add_argument("--content")
     p.add_argument("--expected-sha256")
-    p.set_defaults(func=cmd_write)
+    p.set_defaults(func=session_passthrough(
+        "POST", "/write_file",
+        body_fn=lambda a: compact({
+            "path": a.path,
+            "content": read_text_arg(a.from_file, a.content, use_stdin=a.stdin,
+                                     err_msg="Provide --from <file>, --stdin, or --content <text>"),
+            "expectedSha256": a.expected_sha256,
+        }),
+    ))
 
     p = sub.add_parser("delete", parents=[session_p], help="Delete workspace file")
     p.add_argument("path")
     p.add_argument("--expected-sha256")
-    p.set_defaults(func=cmd_delete)
+    p.set_defaults(func=session_passthrough(
+        "POST", "/delete_file",
+        body_fn=lambda a: compact({"path": a.path, "expectedSha256": a.expected_sha256}),
+    ))
 
     p = sub.add_parser("replace", parents=[session_p], help="Replace text in workspace file")
     p.add_argument("path")
@@ -1049,7 +943,17 @@ def build_parser():
     p.add_argument("--all", action="store_true")
     p.add_argument("--expected-occurrences", type=int, default=1)
     p.add_argument("--expected-sha256")
-    p.set_defaults(func=cmd_replace)
+    p.set_defaults(func=session_passthrough(
+        "POST", "/replace_file",
+        body_fn=lambda a: compact({
+            "path": a.path,
+            "oldText": read_text_arg(a.old_file, a.old, err_msg="Provide --old/--old-file and --new/--new-file"),
+            "newText": read_text_arg(a.new_file, a.new, err_msg="Provide --old/--old-file and --new/--new-file"),
+            "replaceAll": a.all,
+            "expectedOccurrences": a.expected_occurrences,
+            "expectedSha256": a.expected_sha256,
+        }),
+    ))
 
     p = sub.add_parser("log", parents=[session_p], help="Read job log (diagnostic, typecheck, or acceptance)")
     p.add_argument("--job", required=True)
