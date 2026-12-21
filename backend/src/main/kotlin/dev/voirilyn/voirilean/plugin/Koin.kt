@@ -90,7 +90,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { WorkerEngine(get(), get(), get(), get(), get()) }
         single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
-        single { WorkerBundleService() }
+        single { WorkerBundleService(onStateChanged = { get<PanelSnapshotService>().notifyWorkersChanged() }) }
         single { StorageJanitor(get(), get(), get(), get(), get(), get(), get()) }
     })
 }

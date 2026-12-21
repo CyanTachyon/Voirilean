@@ -18,6 +18,7 @@ import { promptCancelJob, promptForceCloseSession, useNowSec } from "../hooks";
 import { TimingGanttBar } from "../TimingGanttBar";
 import type {
   ActiveClaimRow,
+  JobProgressSseEvent,
   OperationsSnapshot,
   OpsJobRow,
   ProjectCardItem,
@@ -125,14 +126,54 @@ export function MissionControlView({
     return `/api/operations?${qs.toString()}`;
   }, [projectFilter]);
 
+  const handleJobProgress = useCallback(
+    (
+      ev: JobProgressSseEvent,
+      updateOps: (updater: (prev: OperationsSnapshot | undefined) => OperationsSnapshot | undefined) => void,
+    ) => {
+      updateOps(prev => {
+        if (!prev) return prev;
+        const idx = prev.activeJobs.findIndex(j => j.id === ev.jobId);
+        if (idx < 0) return prev;
+        const cur = prev.activeJobs[idx];
+        const nextLabel = ev.activeStepLabel ?? null;
+        const nextCur = ev.activeStepProgressCurrent ?? null;
+        const nextTot = ev.activeStepProgressTotal ?? null;
+        const nextUnit = ev.activeStepProgressUnit ?? null;
+        if (
+          cur.phase === ev.phase &&
+          cur.attempt === ev.attempt &&
+          cur.activeStepLabel === nextLabel &&
+          cur.activeStepProgressCurrent === nextCur &&
+          cur.activeStepProgressTotal === nextTot &&
+          cur.activeStepProgressUnit === nextUnit
+        ) {
+          return prev;
+        }
+        const nextActive = prev.activeJobs.slice();
+        nextActive[idx] = {
+          ...cur,
+          attempt: ev.attempt,
+          phase: ev.phase,
+          activeStepLabel: nextLabel,
+          activeStepProgressCurrent: nextCur,
+          activeStepProgressTotal: nextTot,
+          activeStepProgressUnit: nextUnit,
+        };
+        return { ...prev, activeJobs: nextActive };
+      });
+    },
+    [],
+  );
+
   const { data: ops, dataUrl: opsDataUrl, error: opsError, setError: setOpsError, refresh: refreshOps } =
     useSseResource<OperationsSnapshot>({
       url: opsUrl,
       events: OPS_EVENTS,
       enabled: tab === "live",
       authVersion,
-      pollMs: 15_000,
       errorMessage: "无法读取运行台实时作业状态。",
+      onJobProgress: handleJobProgress,
     });
 
   // Infinite-scroll pagination state for history pages beyond page 1 (begin >= 50)

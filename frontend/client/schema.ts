@@ -377,6 +377,18 @@ export interface JobLogSlice {
   content: string;
 }
 
+export interface JobProgressSseEvent {
+  jobId: string;
+  attempt: number;
+  phase: string;
+  activeStepLabel?: string | null;
+  activeStepProgressCurrent?: number | null;
+  activeStepProgressTotal?: number | null;
+  activeStepProgressUnit?: string | null;
+  steps: JobStepRecord[];
+  hasNewLog: boolean;
+}
+
 export interface PanelCardDetailResponse {
   id: string;
   projectId: string;
@@ -515,6 +527,7 @@ export interface OpsJobRow extends JobTimingFields {
   activeStepLabel?: string | null;
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
+  activeStepProgressUnit?: string | null;
 }
 
 export interface OperationsSnapshot {

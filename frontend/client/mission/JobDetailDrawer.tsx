@@ -167,6 +167,9 @@ export function JobDetailDrawer({
   const nextOffsetRef = useRef(0);
   const loadedJobIdRef = useRef<string | null>(null);
   const prevJobIdRef = useRef<string | null>(null);
+  const viewRef = useRef<JobDrawerView>(view);
+  viewRef.current = view;
+  const pumpLogRef = useRef<(() => void) | null>(null);
 
   // Sync view when jobId / initialView changes
   useEffect(() => {
@@ -216,14 +219,51 @@ export function JobDetailDrawer({
 
   const { refresh: refreshDetail } = useSseEvents({
     enabled: Boolean(jobId),
-    path: "/api/events",
     events: JOB_EVENTS,
     authVersion,
-    pollMs: jobIsActive ? 2000 : 0,
     onRefresh: async signal => {
       const isFirstForJob = loadedJobIdRef.current !== jobId;
       await loadDetail(signal, !isFirstForJob);
-      if (!signal.aborted) loadedJobIdRef.current = jobId;
+      if (!signal.aborted) {
+        loadedJobIdRef.current = jobId;
+        if (viewRef.current === "log") {
+          pumpLogRef.current?.();
+        }
+      }
+    },
+    onJobProgress: ev => {
+      if (!jobId || ev.jobId !== jobId) return;
+      setLogPhase(ev.phase.toLowerCase());
+      setDetail(prev => {
+        if (!prev || prev.job.id !== ev.jobId) return prev;
+        const nextJob: OpsJobRow = {
+          ...prev.job,
+          attempt: ev.attempt,
+          phase: ev.phase,
+          activeStepLabel: ev.activeStepLabel ?? null,
+          activeStepProgressCurrent: ev.activeStepProgressCurrent ?? null,
+          activeStepProgressTotal: ev.activeStepProgressTotal ?? null,
+          activeStepProgressUnit: ev.activeStepProgressUnit ?? null,
+        };
+        let found = false;
+        const nextAttempts = prev.attempts.map(att => {
+          if (att.attempt !== ev.attempt) return att;
+          found = true;
+          return {
+            ...att,
+            phase: ev.phase,
+            steps: ev.steps.length > 0 ? ev.steps : att.steps,
+          };
+        });
+        return {
+          ...prev,
+          job: nextJob,
+          attempts: found ? nextAttempts : prev.attempts,
+        };
+      });
+      if (ev.hasNewLog && viewRef.current === "log") {
+        pumpLogRef.current?.();
+      }
     },
   });
 
@@ -257,19 +297,29 @@ export function JobDetailDrawer({
     }
   }, [jobId, attempts]);
 
-  // Incremental streaming log tailing ONLY while view === "log"
+  // Pure SSE-driven incremental log tailing ONLY while view === "log" (zero polling timers)
   useEffect(() => {
-    if (!jobId || view !== "log") return;
+    if (!jobId || view !== "log") {
+      pumpLogRef.current = null;
+      return;
+    }
     let cancelled = false;
-    let timer: number | undefined;
-    nextOffsetRef.current = Math.max(0, logStartOffset);
+    let running = false;
+    let again = false;
+    const baseStart = Math.max(0, logStartOffset);
+    nextOffsetRef.current = baseStart;
     setLogText("");
     setLogEof(false);
     setLogError("");
     setLogLoading(true);
 
     const pump = async (initial: boolean) => {
-      let hitEof = false;
+      if (cancelled) return;
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
       try {
         let safety = 0;
         while (!cancelled && safety < 24) {
@@ -278,7 +328,6 @@ export function JobDetailDrawer({
             logEndOffsetCap != null ? Math.max(0, logEndOffsetCap - nextOffsetRef.current) : 65536;
           if (logEndOffsetCap != null && remainingCap <= 0) {
             setLogEof(true);
-            hitEof = true;
             break;
           }
           const fetchLim = Math.min(65536, remainingCap);
@@ -286,12 +335,11 @@ export function JobDetailDrawer({
           if (cancelled) return;
           setLogPhase((slice.phase || "").toLowerCase());
           if (slice.content) {
-            setLogText(prev => (nextOffsetRef.current === Math.max(0, logStartOffset) ? slice.content : prev + slice.content));
+            setLogText(prev => prev + slice.content);
           }
           const advanced = slice.nextOffset > nextOffsetRef.current;
           nextOffsetRef.current = slice.nextOffset;
           const reachedCap = logEndOffsetCap != null && nextOffsetRef.current >= logEndOffsetCap;
-          hitEof = slice.eof;
           setLogEof(slice.eof || reachedCap);
           if (initial) setLogLoading(false);
           if (slice.eof || reachedCap || !advanced) break;
@@ -301,21 +349,25 @@ export function JobDetailDrawer({
           setLogLoading(false);
           setLogError(err instanceof Error ? err.message : String(err));
         }
-        return;
-      }
-      if (!cancelled) {
-        setLogLoading(false);
-        const reachedCap = logEndOffsetCap != null && nextOffsetRef.current >= logEndOffsetCap;
-        if (!reachedCap && (jobIsActiveRef.current || !hitEof)) {
-          timer = window.setTimeout(() => void pump(false), 1600);
+      } finally {
+        running = false;
+        if (!cancelled) {
+          setLogLoading(false);
+          if (again) {
+            again = false;
+            void pump(false);
+          }
         }
       }
     };
 
+    pumpLogRef.current = () => {
+      void pump(false);
+    };
     void pump(true);
     return () => {
       cancelled = true;
-      if (timer != null) window.clearTimeout(timer);
+      pumpLogRef.current = null;
     };
   }, [jobId, view, logStartOffset, logEndOffsetCap]);
 

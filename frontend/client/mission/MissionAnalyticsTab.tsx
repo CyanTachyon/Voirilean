@@ -46,7 +46,6 @@ export function MissionAnalyticsTab({
     url: "/api/queue-metrics",
     events: METRICS_EVENTS,
     authVersion,
-    pollMs: 30_000,
     errorMessage: "无法读取耗时与吞吐分析。",
   });
 

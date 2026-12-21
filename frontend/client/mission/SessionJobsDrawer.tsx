@@ -185,10 +185,20 @@ export function SessionJobsDrawer({
     enabled: Boolean(sessionId),
     events: SESSION_EVENTS,
     authVersion,
-    pollMs: isActiveSession ? 10_000 : 0,
-    pollOnlyWhenOffline: true,
     onRefresh: async signal => {
       await loadSession(signal);
+    },
+    onJobProgress: ev => {
+      setDetail(prev => {
+        if (!prev) return prev;
+        const idx = prev.jobs.findIndex(j => j.id === ev.jobId);
+        if (idx < 0) return prev;
+        const cur = prev.jobs[idx];
+        if (cur.phase === ev.phase && cur.attempt === ev.attempt) return prev;
+        const nextJobs = prev.jobs.slice();
+        nextJobs[idx] = { ...cur, phase: ev.phase, attempt: ev.attempt };
+        return { ...prev, jobs: nextJobs };
+      });
     },
   });
 

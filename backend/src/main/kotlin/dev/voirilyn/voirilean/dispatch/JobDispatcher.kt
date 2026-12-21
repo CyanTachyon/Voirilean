@@ -25,6 +25,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 
 class JobDispatcher(
@@ -112,10 +113,15 @@ class JobDispatcher(
         @Volatile var pendingAckAt: Instant? = null,
         @Volatile var lastFlushPhase: JobPhase? = null,
         @Volatile var lastFlushMs: Long = 0L,
+        @Volatile var lastProgressPushMs: Long = 0L,
+        @Volatile var lastProgressPhase: JobPhase? = null,
+        @Volatile var lastProgressStepSig: String? = null,
+        val pendingLogFlushScheduled: AtomicBoolean = AtomicBoolean(false),
     )
 
     private val activeJobs = ConcurrentHashMap<String, DispatchedJobContext>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+    private var dispatcherScope: CoroutineScope? = null
     private var loopJob: Job? = null
     private var lastZombieCheckMs: Long = 0L
 
@@ -483,6 +489,7 @@ class JobDispatcher(
     }
 
     fun start(scope: CoroutineScope) {
+        dispatcherScope = scope
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) {
             while (isActive) {
@@ -496,6 +503,37 @@ class JobDispatcher(
     fun stop() {
         loopJob?.cancel()
         loopJob = null
+        dispatcherScope = null
+    }
+
+    private fun stepProgressSignature(steps: List<JobStepRecord>): String =
+        steps.joinToString("|") { "${it.key}:${it.status}:${it.progressCurrent}:${it.progressTotal}:${it.detail}" }
+
+    private fun emitJobProgressNow(
+        jobId: String,
+        ctx: DispatchedJobContext,
+        phase: JobPhase,
+        steps: List<JobStepRecord>,
+        hasNewLog: Boolean,
+        nowMs: Long,
+    ) {
+        ctx.lastProgressPushMs = nowMs
+        ctx.lastProgressPhase = phase
+        ctx.lastProgressStepSig = stepProgressSignature(steps)
+        val brief = JobAttemptProgressTracker.activeStepBriefFromSteps(steps)
+        snapshotService.notifyJobProgress(
+            JobProgressSseEvent(
+                jobId = jobId,
+                attempt = ctx.attempt,
+                phase = phase.name.lowercase(),
+                activeStepLabel = brief?.label,
+                activeStepProgressCurrent = brief?.progressCurrent,
+                activeStepProgressTotal = brief?.progressTotal,
+                activeStepProgressUnit = brief?.progressUnit,
+                steps = steps,
+                hasNewLog = hasNewLog,
+            )
+        )
     }
 
     private suspend fun dispatchCycle() {
@@ -868,6 +906,36 @@ class JobDispatcher(
                     null
                 }
                 val nowMs = System.currentTimeMillis()
+                if (ctx != null) {
+                    val stepsForEvent = liveSteps ?: progressTracker.getLiveSteps(frame.jobId, ctx.attempt).orEmpty()
+                    val stepSig = stepProgressSignature(stepsForEvent)
+                    val phaseChanged = ctx.lastProgressPhase != frame.phase
+                    val stepsChanged = stepSig != ctx.lastProgressStepSig
+                    val hasNewLog = chunk.isNotEmpty()
+                    if (phaseChanged || stepsChanged || (hasNewLog && (nowMs - ctx.lastProgressPushMs) >= 300L)) {
+                        emitJobProgressNow(frame.jobId, ctx, frame.phase, stepsForEvent, hasNewLog, nowMs)
+                    } else if (hasNewLog && ctx.pendingLogFlushScheduled.compareAndSet(false, true)) {
+                        val scheduledAtPushMs = ctx.lastProgressPushMs
+                        dispatcherScope?.launch(Dispatchers.IO) {
+                            try {
+                                delay(350L)
+                                if (activeJobs[frame.jobId] === ctx && ctx.lastProgressPushMs == scheduledAtPushMs) {
+                                    val latestSteps = progressTracker.getLiveSteps(frame.jobId, ctx.attempt).orEmpty()
+                                    emitJobProgressNow(
+                                        jobId = frame.jobId,
+                                        ctx = ctx,
+                                        phase = ctx.lastProgressPhase ?: frame.phase,
+                                        steps = latestSteps,
+                                        hasNewLog = true,
+                                        nowMs = System.currentTimeMillis(),
+                                    )
+                                }
+                            } finally {
+                                ctx.pendingLogFlushScheduled.set(false)
+                            }
+                        }
+                    }
+                }
                 if (ctx == null || ctx.lastFlushPhase != frame.phase || (nowMs - ctx.lastFlushMs) >= 5_000L) {
                     ctx?.lastFlushPhase = frame.phase
                     ctx?.lastFlushMs = nowMs

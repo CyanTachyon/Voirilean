@@ -106,14 +106,11 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
     }
   }, [projectId, omitModules]);
 
-  const ssePath = projectId ? `/api/events?projectId=${encodeURIComponent(projectId)}` : "/api/events";
   const { connection, refresh } = useSseEvents({
     enabled,
-    path: ssePath,
+    projectId: projectId || undefined,
     events: SNAPSHOT_EVENTS,
     authVersion,
-    pollMs: 15_000,
-    pollOnlyWhenOffline: true,
     onRefresh,
   });
 
@@ -235,11 +232,8 @@ export function useUniverseCardGraphs(
 
   useSseEvents({
     enabled: enabled && projectIdsKey.length > 0,
-    path: "/api/events",
     events: UNIVERSE_EVENTS,
     authVersion,
-    pollMs: 30_000,
-    pollOnlyWhenOffline: true,
     onRefresh,
   });
 

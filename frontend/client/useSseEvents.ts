@@ -1,42 +1,203 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ApiError, apiFetch, sseEventsUrl } from "./api";
+import type { JobProgressSseEvent } from "./schema";
 
 type SseConnectionState = "connecting" | "live" | "offline";
 
+interface SseSubscriber {
+  authVersion: number;
+  events: ReadonlySet<string>;
+  projectId?: string;
+  dirtyWhileHidden: boolean;
+  onRefresh: () => void;
+  onJobProgress?: (event: JobProgressSseEvent) => void;
+  onConnection: (state: SseConnectionState) => void;
+}
+
+const subscribers = new Set<SseSubscriber>();
+let hubSource: EventSource | null = null;
+let hubAuthVersion: number | null = null;
+let hubConnection: SseConnectionState = "connecting";
+let hubLastConnectedRev: string | undefined = undefined;
+let visibilityBound = false;
+
+function parseSseJson(event: Event): Record<string, unknown> | null {
+  try {
+    const raw = (event as MessageEvent).data;
+    if (typeof raw !== "string" || !raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function setHubConnection(next: SseConnectionState) {
+  hubConnection = next;
+  for (const sub of subscribers) {
+    sub.onConnection(next);
+  }
+}
+
+function dispatchRefreshEvent(eventName: string, evProjectId?: string) {
+  for (const sub of subscribers) {
+    if (!sub.events.has(eventName)) continue;
+    if (eventName === "project_changed" && sub.projectId && evProjectId && sub.projectId !== evProjectId) {
+      continue;
+    }
+    if (document.hidden) {
+      sub.dirtyWhileHidden = true;
+    } else {
+      sub.onRefresh();
+    }
+  }
+}
+
+function dispatchJobProgressEvent(payload: JobProgressSseEvent) {
+  for (const sub of subscribers) {
+    if (!sub.onJobProgress) continue;
+    if (document.hidden) {
+      sub.dirtyWhileHidden = true;
+    } else {
+      sub.onJobProgress(payload);
+    }
+  }
+}
+
+function onVisibilityChange() {
+  if (document.hidden) return;
+  for (const sub of subscribers) {
+    if (sub.dirtyWhileHidden) {
+      sub.dirtyWhileHidden = false;
+      sub.onRefresh();
+    }
+  }
+}
+
+function closeHub() {
+  if (hubSource) {
+    hubSource.close();
+    hubSource = null;
+  }
+  hubAuthVersion = null;
+  hubConnection = "connecting";
+  hubLastConnectedRev = undefined;
+  if (visibilityBound) {
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    visibilityBound = false;
+  }
+}
+
+function syncHub() {
+  if (subscribers.size === 0) {
+    closeHub();
+    return;
+  }
+  if (!visibilityBound) {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    visibilityBound = true;
+  }
+  let targetAuthVersion = 0;
+  for (const sub of subscribers) {
+    if (sub.authVersion > targetAuthVersion) targetAuthVersion = sub.authVersion;
+  }
+  if (hubSource && hubAuthVersion === targetAuthVersion) {
+    return;
+  }
+  if (hubSource) {
+    hubSource.close();
+    hubSource = null;
+  }
+  hubAuthVersion = targetAuthVersion;
+  hubLastConnectedRev = undefined;
+  setHubConnection("connecting");
+
+  const source = new EventSource(sseEventsUrl("/api/events"));
+  hubSource = source;
+
+  source.onopen = () => {
+    if (hubSource !== source) return;
+    setHubConnection("live");
+  };
+
+  source.onerror = () => {
+    if (hubSource !== source) return;
+    setHubConnection("offline");
+  };
+
+  source.addEventListener("connected", event => {
+    if (hubSource !== source) return;
+    const data = parseSseJson(event);
+    const rev = data?.revision != null ? String(data.revision) : "";
+    const prev = hubLastConnectedRev;
+    if (rev) hubLastConnectedRev = rev;
+    if (prev !== undefined && rev && prev !== rev) {
+      for (const sub of subscribers) {
+        if (document.hidden) {
+          sub.dirtyWhileHidden = true;
+        } else {
+          sub.onRefresh();
+        }
+      }
+    }
+  });
+
+  source.addEventListener("project_changed", event => {
+    if (hubSource !== source) return;
+    const data = parseSseJson(event);
+    const evProjectId = typeof data?.projectId === "string" ? data.projectId : undefined;
+    dispatchRefreshEvent("project_changed", evProjectId);
+  });
+
+  source.addEventListener("jobs_changed", () => {
+    if (hubSource !== source) return;
+    dispatchRefreshEvent("jobs_changed");
+  });
+
+  source.addEventListener("workers_changed", () => {
+    if (hubSource !== source) return;
+    dispatchRefreshEvent("workers_changed");
+  });
+
+  source.addEventListener("job_progress", event => {
+    if (hubSource !== source) return;
+    const data = parseSseJson(event);
+    if (!data || typeof data.jobId !== "string") return;
+    dispatchJobProgressEvent(data as unknown as JobProgressSseEvent);
+  });
+}
+
 interface UseSseEventsOptions {
   enabled?: boolean;
-  path?: string;
+  projectId?: string;
   events: readonly string[];
   authVersion?: number;
-  pollMs?: number;
-  pollOnlyWhenOffline?: boolean;
   onRefresh: (signal: AbortSignal, force: boolean) => Promise<void>;
+  onJobProgress?: (event: JobProgressSseEvent) => void;
 }
 
 /**
- * Shared SSE + visibilitychange + coalesced-refresh hook.
- * Guarantees at most one in-flight request at a time, queues one trailing refresh if an
- * SSE event arrives while busy, reconnects when authVersion changes, and aborts on unmount.
+ * Shared global single-connection SSE hook with coalesced refresh & in-memory job_progress delivery.
+ * All mounted views/drawers reuse one EventSource("/api/events") with zero polling timers.
  */
 export function useSseEvents({
   enabled = true,
-  path = "/api/events",
+  projectId,
   events,
   authVersion = 0,
-  pollMs = 30_000,
-  pollOnlyWhenOffline = false,
   onRefresh,
+  onJobProgress,
 }: UseSseEventsOptions) {
-  const [connection, setConnection] = useState<SseConnectionState>("connecting");
+  const [connection, setConnection] = useState<SseConnectionState>(hubConnection);
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
+  const onJobProgressRef = useRef(onJobProgress);
+  onJobProgressRef.current = onJobProgress;
 
   const eventsKey = events.join(",");
   const activeAbort = useRef<AbortController | null>(null);
   const inflight = useRef(false);
   const again = useRef(false);
-  const connected = useRef(false);
-  const lastSseRev = useRef<string | undefined>(undefined);
   const reqSeq = useRef(0);
 
   const triggerRefresh = useCallback(async (force = false): Promise<void> => {
@@ -45,16 +206,17 @@ export function useSseEvents({
       return;
     }
     if (force) activeAbort.current?.abort();
-    const controller = new AbortController();
-    activeAbort.current = controller;
+    const ac = new AbortController();
+    activeAbort.current = ac;
     const seq = ++reqSeq.current;
     inflight.current = true;
+    again.current = false;
     try {
-      await onRefreshRef.current(controller.signal, force);
+      await onRefreshRef.current(ac.signal, force);
     } finally {
       if (seq === reqSeq.current) {
         inflight.current = false;
-        if (again.current) {
+        if (again.current && !ac.signal.aborted) {
           again.current = false;
           void triggerRefresh(false);
         }
@@ -64,80 +226,34 @@ export function useSseEvents({
 
   useEffect(() => {
     if (!enabled) {
-      activeAbort.current?.abort();
-      inflight.current = false;
-      again.current = false;
-      connected.current = false;
+      setConnection("offline");
       return;
     }
-
-    lastSseRev.current = undefined;
-    setConnection("connecting");
+    const eventSet = new Set(eventsKey ? eventsKey.split(",") : []);
+    const sub: SseSubscriber = {
+      authVersion,
+      events: eventSet,
+      projectId,
+      dirtyWhileHidden: false,
+      onRefresh: () => void triggerRefresh(false),
+      onJobProgress: onJobProgressRef.current
+        ? ev => onJobProgressRef.current?.(ev)
+        : undefined,
+      onConnection: setConnection,
+    };
+    subscribers.add(sub);
+    setConnection(hubConnection);
+    syncHub();
     void triggerRefresh(true);
 
-    const source = new EventSource(sseEventsUrl(path));
-    source.onopen = () => {
-      connected.current = true;
-      setConnection("live");
-    };
-    source.onerror = () => {
-      connected.current = false;
-      setConnection("offline");
-    };
-    const parseRev = (event: Event): string => {
-      try {
-        const value = JSON.parse((event as MessageEvent).data);
-        return value?.revision != null ? String(value.revision) : "";
-      } catch {
-        return "";
-      }
-    };
-    source.addEventListener("connected", (event) => {
-      const rev = parseRev(event);
-      const prev = lastSseRev.current;
-      if (rev) lastSseRev.current = rev;
-      if (prev !== undefined && rev && prev !== rev) {
-        void triggerRefresh(false);
-      }
-    });
-
-    const handleEvent = (event: Event) => {
-      if (document.hidden) return;
-      const rev = parseRev(event);
-      if (rev && lastSseRev.current === rev) return;
-      if (rev) lastSseRev.current = rev;
-      void triggerRefresh(false);
-    };
-
-    const eventNames = eventsKey ? eventsKey.split(",") : [];
-    for (const name of eventNames) {
-      source.addEventListener(name, handleEvent);
-    }
-
-    const onVisibility = () => {
-      if (!document.hidden) void triggerRefresh(false);
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
-    const timer = pollMs > 0
-      ? window.setInterval(() => {
-          if (document.hidden) return;
-          if (!pollOnlyWhenOffline || !connected.current) {
-            void triggerRefresh(false);
-          }
-        }, pollMs)
-      : 0;
-
     return () => {
-      if (timer) window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-      source.close();
-      connected.current = false;
+      subscribers.delete(sub);
+      syncHub();
       activeAbort.current?.abort();
       inflight.current = false;
       again.current = false;
     };
-  }, [enabled, path, eventsKey, authVersion, pollMs, pollOnlyWhenOffline, triggerRefresh]);
+  }, [enabled, projectId, eventsKey, authVersion, triggerRefresh]);
 
   return { connection, refresh: triggerRefresh };
 }
@@ -145,22 +261,33 @@ export function useSseEvents({
 export function useSseResource<T>({
   url,
   events,
+  projectId,
   enabled = true,
   authVersion = 0,
-  pollMs = 30_000,
   timeoutMs = 25_000,
   errorMessage = "数据暂时无法更新。",
   validate,
+  onJobProgress,
 }: {
   url: string;
   events: readonly string[];
+  projectId?: string;
   enabled?: boolean;
   authVersion?: number;
-  pollMs?: number;
   timeoutMs?: number;
   errorMessage?: string;
   validate?: (value: T) => boolean;
-}) {
+  onJobProgress?: (event: JobProgressSseEvent, setData: Dispatch<SetStateAction<T | undefined>>) => void;
+}): {
+  data: T | undefined;
+  setData: Dispatch<SetStateAction<T | undefined>>;
+  dataUrl: string;
+  error: string;
+  setError: Dispatch<SetStateAction<string>>;
+  busy: boolean;
+  connection: SseConnectionState;
+  refresh: (force?: boolean) => Promise<void>;
+} {
   const [data, setData] = useState<T>();
   const [dataUrl, setDataUrl] = useState<string>("");
   const [error, setError] = useState("");
@@ -198,7 +325,23 @@ export function useSseResource<T>({
     }
   }, [url, timeoutMs, errorMessage]);
 
-  const sse = useSseEvents({ enabled, events, authVersion, pollMs, onRefresh });
+  const onJobProgressRef = useRef(onJobProgress);
+  onJobProgressRef.current = onJobProgress;
+  const wrappedJobProgress = useCallback(
+    (event: JobProgressSseEvent) => {
+      onJobProgressRef.current?.(event, setData);
+    },
+    [],
+  );
+
+  const sse = useSseEvents({
+    enabled,
+    projectId,
+    events,
+    authVersion,
+    onRefresh,
+    onJobProgress: onJobProgress ? wrappedJobProgress : undefined,
+  });
   const prevUrlRef = useRef(url);
   useEffect(() => {
     if (prevUrlRef.current !== url) {
@@ -207,5 +350,5 @@ export function useSseResource<T>({
     }
   }, [enabled, url, sse.refresh]);
 
-  return { data, dataUrl, error, setError, busy, connection: sse.connection, refresh: sse.refresh };
+  return { data, setData, dataUrl, error, setError, busy, connection: sse.connection, refresh: sse.refresh };
 }

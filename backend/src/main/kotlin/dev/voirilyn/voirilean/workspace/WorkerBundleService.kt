@@ -69,7 +69,9 @@ enum class WorkerBundlePlatform(
     }
 }
 
-class WorkerBundleService {
+class WorkerBundleService(
+    private val onStateChanged: () -> Unit = {},
+) {
     private val logger = VoirileanLogger.getLogger<WorkerBundleService>()
 
     @Serializable
@@ -104,6 +106,13 @@ class WorkerBundleService {
 
     private val platformStates = ConcurrentHashMap<String, PlatformState>()
     private val platformMutexes = ConcurrentHashMap<String, Mutex>()
+
+    private fun setPlatformState(platformId: String, next: PlatformState) {
+        val prev = platformStates.put(platformId, next)
+        if (prev == null || prev.status != next.status || prev.error != next.error) {
+            onStateChanged()
+        }
+    }
     private val downloadSemaphore = Semaphore(2)
     private var serviceScope: CoroutineScope? = null
     private var preloadJob: Job? = null
@@ -294,11 +303,11 @@ class WorkerBundleService {
             val cfg = systemConfig.workerBundle
             val localOverride = cfg.localJreOverrides[platform.id]?.trim()?.takeIf { it.isNotEmpty() }
             if (localOverride == null && !allowNetwork) {
-                platformStates[platform.id] = PlatformState("PENDING")
+                setPlatformState(platform.id, PlatformState("PENDING"))
                 return
             }
 
-            platformStates[platform.id] = PlatformState("DOWNLOADING")
+            setPlatformState(platform.id, PlatformState("DOWNLOADING"))
             val stageZip = File(jreCacheRoot, ".${platform.id}.zip.tmp-${System.currentTimeMillis()}")
             var downloadedTmp: File? = null
             try {
@@ -327,17 +336,17 @@ class WorkerBundleService {
                     preparedAt = Clock.System.now().toString(),
                 )
                 FileUtils.atomicWriteText(markerOut, dataJson.encodeToString(marker))
-                platformStates[platform.id] = PlatformState("READY", marker)
+                setPlatformState(platform.id, PlatformState("READY", marker))
                 logger.info(
                     "OpenJDK 17 JRE cached for ${platform.id} (version=${version ?: "17"}, size=${zipOut.length()} bytes)"
                 )
             } catch (e: CancellationException) {
-                platformStates[platform.id] = PlatformState("PENDING")
+                setPlatformState(platform.id, PlatformState("PENDING"))
                 throw e
             } catch (t: Throwable) {
                 val msg = t.message?.take(240) ?: t.javaClass.simpleName
                 logger.warning("Failed preparing OpenJDK 17 JRE for ${platform.id}: $msg", t)
-                platformStates[platform.id] = PlatformState("FAILED", error = msg)
+                setPlatformState(platform.id, PlatformState("FAILED", error = msg))
             } finally {
                 runCatching { stageZip.delete() }
                 runCatching { downloadedTmp?.delete() }

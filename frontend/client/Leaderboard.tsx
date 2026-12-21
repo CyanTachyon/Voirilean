@@ -49,7 +49,6 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     url: leaderboardUrl,
     events: LEADERBOARD_EVENTS,
     authVersion,
-    pollMs: 0,
     errorMessage: "查询协作者排行榜失败",
   });
   const data = dataUrl === leaderboardUrl ? rawData : undefined;

@@ -3,6 +3,7 @@ package dev.voirilyn.voirilean.dashboard
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
+import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.LruCache
 import kotlinx.coroutines.channels.BufferOverflow
@@ -12,13 +13,15 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
+import kotlinx.serialization.encodeToString
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 data class RevisionEvent(
     val projectId: String?,
-    val revision: String,
+    val revision: String?,
     val eventType: String = "project_changed",
+    val rawJson: String? = null,
 )
 
 class PanelSnapshotService(
@@ -34,7 +37,7 @@ class PanelSnapshotService(
 ) {
     private val revisionSeq = AtomicLong(0)
     private val _revisions = MutableSharedFlow<RevisionEvent>(
-        extraBufferCapacity = 64,
+        extraBufferCapacity = 256,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
@@ -95,6 +98,17 @@ class PanelSnapshotService(
     fun notifyWorkersChanged() {
         val rev = revisionSeq.incrementAndGet().toString()
         _revisions.tryEmit(RevisionEvent(projectId = null, revision = rev, eventType = "workers_changed"))
+    }
+
+    fun notifyJobProgress(event: JobProgressSseEvent) {
+        _revisions.tryEmit(
+            RevisionEvent(
+                projectId = null,
+                revision = null,
+                eventType = "job_progress",
+                rawJson = dataJson.encodeToString(event),
+            )
+        )
     }
 
     data class SnapshotContext(

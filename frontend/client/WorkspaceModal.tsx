@@ -7,12 +7,16 @@ import { duration, formatBytes } from "./format";
 import { SlidingTabs } from "./FormControls";
 import { Modal } from "./Modal";
 import type { UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
+import { useSseEvents } from "./useSseEvents";
+
+const WORKER_BUNDLE_EVENTS = ["workers_changed"] as const;
 
 export type CollaborateTab = "workspace" | "worker";
 
 interface WorkspaceModalProps {
   open: boolean;
   user: UserProfile | null;
+  authVersion?: number;
   initialTab?: CollaborateTab;
   onClose: () => void;
   onUserUpdated: () => void;
@@ -152,6 +156,7 @@ function DownloadProgressCard({
 export function WorkspaceModal({
   open,
   user,
+  authVersion = 0,
   initialTab = "workspace",
   onClose,
   onUserUpdated,
@@ -204,25 +209,24 @@ export function WorkspaceModal({
     };
   }, [open, initialTab, cancelActiveDownload]);
 
-  // Only fetch worker-bundle status when the worker tab is active
+  const hasLoadedBundleRef = useRef(false);
+
+  // Pure SSE-driven worker-bundle status (initial fetch on open + workers_changed updates)
+  useSseEvents({
+    enabled: Boolean(open && tab === "worker" && user),
+    events: WORKER_BUNDLE_EVENTS,
+    authVersion,
+    onRefresh: async () => {
+      await loadBundleStatus(hasLoadedBundleRef.current);
+      hasLoadedBundleRef.current = true;
+    },
+  });
+
   useEffect(() => {
-    if (open && tab === "worker") {
-      void loadBundleStatus(false);
+    if (!open || tab !== "worker") {
+      hasLoadedBundleRef.current = false;
     }
-  }, [open, tab, loadBundleStatus]);
-
-  const hasPreparingPlatform = useMemo(
-    () => Boolean(bundleStatus?.platforms.some(p => p.status === "DOWNLOADING" || p.status === "PENDING")),
-    [bundleStatus],
-  );
-
-  useEffect(() => {
-    if (!open || tab !== "worker" || !hasPreparingPlatform) return;
-    const timer = window.setInterval(() => {
-      void loadBundleStatus(true);
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [open, tab, hasPreparingPlatform, loadBundleStatus]);
+  }, [open, tab]);
 
   if (!user) return null;
 

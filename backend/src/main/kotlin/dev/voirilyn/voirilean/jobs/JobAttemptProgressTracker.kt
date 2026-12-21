@@ -66,12 +66,7 @@ class JobAttemptProgressTracker {
 
     fun getActiveStepBrief(jobId: String): ActiveStepBrief? {
         val state = activeByJob[jobId] ?: return null
-        return synchronized(state) {
-            val s = state.steps.lastOrNull { it.status == "running" }
-                ?: state.steps.lastOrNull { it.status != "pending" }
-                ?: return@synchronized null
-            ActiveStepBrief(s.label, s.progressCurrent, s.progressTotal, s.progressUnit)
-        }
+        return synchronized(state) { activeStepBriefFromSteps(state.steps) }
     }
 
     fun clear(jobId: String) {
@@ -83,6 +78,13 @@ class JobAttemptProgressTracker {
         private val LAKE_BUILD_STEP_KEYS = setOf("build_lib", "build_targets", "build_lean")
         private val LAKE_BUILD_DEFAULT_DETAILS = setOf("lake build 主库", "lake build Targets", "lake build")
         private const val ALL_CACHED_DETAIL = "全部命中缓存（无需重新编译）"
+
+        fun activeStepBriefFromSteps(steps: List<JobStepRecord>): ActiveStepBrief? {
+            val s = steps.lastOrNull { it.status == "running" }
+                ?: steps.lastOrNull { it.status != "pending" }
+                ?: return null
+            return ActiveStepBrief(s.label, s.progressCurrent, s.progressTotal, s.progressUnit)
+        }
 
         private fun pending(key: String, label: String) = JobStepRecord(key = key, label = label, status = "pending")
         private fun elapsedMs(startedAt: Long, nowSec: Long) = ((nowSec - startedAt) * 1000L).coerceAtLeast(0L)

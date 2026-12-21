@@ -275,9 +275,16 @@ export function ComputeGridView({
   const { refresh: refreshGrid } = useSseEvents({
     events: GRID_EVENTS,
     authVersion,
-    pollMs: 15_000,
     onRefresh: fetchGridData,
   });
+
+  // Telemetry heartbeats are not pushed via SSE; refresh monitoring curves every 15s while visible.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshGrid(false);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [refreshGrid]);
 
   const queryKey = `${monitorUrl}|${hasUser ? workersUrl : ""}`;
   const prevQueryKeyRef = useRef(queryKey);

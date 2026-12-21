@@ -160,6 +160,19 @@ data class PanelJobDetailResponse(
 )
 
 @Serializable
+data class JobProgressSseEvent(
+    val jobId: String,
+    val attempt: Int,
+    val phase: String,
+    val activeStepLabel: String? = null,
+    val activeStepProgressCurrent: Long? = null,
+    val activeStepProgressTotal: Long? = null,
+    val activeStepProgressUnit: String? = null,
+    val steps: List<JobStepRecord> = emptyList(),
+    val hasNewLog: Boolean = false,
+)
+
+@Serializable
 data class OperationsSnapshot(
     val observedAt: Long,
     val totalSlots: Int,

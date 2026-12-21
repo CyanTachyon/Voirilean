@@ -951,6 +951,7 @@ export default function App() {
       <WorkspaceModal
         open={workspaceOpen}
         user={user}
+        authVersion={authVersion}
         initialTab={workspaceTab}
         onClose={() => setWorkspaceOpen(false)}
         onUserUpdated={() => void loadUser()}

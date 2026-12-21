@@ -316,11 +316,14 @@ fun Route.panelRoutes() {
                                 ev.projectId == null ||
                                 ev.projectId == targetProjectId
                             if (matchesProject) {
-                                val pidJson = ev.projectId?.let { ""","projectId":"$it"""" } ?: ""
+                                val data = ev.rawJson ?: run {
+                                    val pidJson = ev.projectId?.let { ""","projectId":"$it"""" } ?: ""
+                                    """{"revision":"${ev.revision}"$pidJson}"""
+                                }
                                 sendMutex.withLock {
                                     send(
                                         ServerSentEvent(
-                                            data = """{"revision":"${ev.revision}"$pidJson}""",
+                                            data = data,
                                             event = ev.eventType,
                                             id = ev.revision,
                                         )
