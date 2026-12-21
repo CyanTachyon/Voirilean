@@ -1522,6 +1522,16 @@ pre {
   box-shadow: 0 0 0 1px var(--text-1);
 }
 
+.session-job-row.clickable {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.session-job-row.clickable:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+}
+
 /* Inline Slow-Job Bottleneck Diagnostics */
 .vl-slow-row {
   cursor: pointer;

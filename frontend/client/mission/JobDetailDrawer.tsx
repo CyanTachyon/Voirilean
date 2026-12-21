@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -50,6 +51,7 @@ interface JobDetailDrawerProps {
   user: UserProfile | null;
   authVersion: number;
   onClose: () => void;
+  onBackToSession?: () => void;
   onOpenCardDossier: (
     cardCode: string,
     projectId: string,
@@ -134,6 +136,7 @@ export function JobDetailDrawer({
   user,
   authVersion,
   onClose,
+  onBackToSession,
   onOpenCardDossier,
   onJobMutated,
 }: JobDetailDrawerProps) {
@@ -466,6 +469,15 @@ export function JobDetailDrawer({
       )}
       headerActions={(
         <>
+          {onBackToSession && (
+            <button
+              type="button"
+              className="vl-btn sm"
+              onClick={onBackToSession}
+            >
+              <ArrowLeft size={13} /> 会话作业
+            </button>
+          )}
           {view === "overview" ? (
             <button
               type="button"

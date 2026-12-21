@@ -28,6 +28,7 @@ import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
 import { compareProjects } from "./domain";
 import { SlidingTabs } from "./FormControls";
 import { JobDetailDrawer, type JobDrawerView } from "./mission/JobDetailDrawer";
+import { SessionJobsDrawer } from "./mission/SessionJobsDrawer";
 import {
   currentDomain,
   domains,
@@ -40,6 +41,7 @@ import {
   type ProjectSubview,
 } from "./navigation";
 import type {
+  ActiveClaimRow,
   OpsJobRow,
   PanelCardDetailResponse,
   ProjectCardItem,
@@ -127,10 +129,15 @@ export default function App() {
   const [dossierCard, setDossierCard] = useState<DossierTarget | null>(
     initial.card && initial.projectId ? { projectId: initial.projectId, cardCode: initial.card } : null,
   );
+  const [sessionDrawer, setSessionDrawer] = useState<{
+    sessionId: string;
+    fallbackClaim?: ActiveClaimRow | null;
+  } | null>(null);
   const [jobDrawer, setJobDrawer] = useState<{
     jobId: string;
     view: JobDrawerView;
     fallbackJob?: OpsJobRow | null;
+    returnToSession?: { sessionId: string; fallbackClaim?: ActiveClaimRow | null } | null;
   } | null>(initial.job ? { jobId: initial.job, view: "overview" } : null);
   const [leanDocTarget, setLeanDocTarget] = useState<{ path: string; line?: number } | null>(
     initial.doc ? { path: initial.doc, line: initial.line } : null,
@@ -311,6 +318,7 @@ export default function App() {
       if (!pid) return;
       if (projectId && projectId !== selectedProjectId) setSelectedProjectId(projectId);
       setJobDrawer(null);
+      setSessionDrawer(null);
       setDossierCard({
         projectId: pid,
         cardCode,
@@ -335,10 +343,31 @@ export default function App() {
     [dispatchCamera, selectedProjectId],
   );
 
-  const openJobDetail = useCallback(
-    (jobId: string, view: JobDrawerView = "overview", fallbackJob: OpsJobRow | null = null) => {
+  const openSessionJobs = useCallback((claim: ActiveClaimRow) => {
+    setDossierCard(null);
+    setJobDrawer(null);
+    setSessionDrawer({ sessionId: claim.sessionId, fallbackClaim: claim });
+  }, []);
+
+  const reopenSessionDrawer = useCallback(
+    (target: { sessionId: string; fallbackClaim?: ActiveClaimRow | null }) => {
       setDossierCard(null);
-      setJobDrawer({ jobId, view, fallbackJob });
+      setJobDrawer(null);
+      setSessionDrawer(target);
+    },
+    [],
+  );
+
+  const openJobDetail = useCallback(
+    (
+      jobId: string,
+      view: JobDrawerView = "overview",
+      fallbackJob: OpsJobRow | null = null,
+      returnToSession: { sessionId: string; fallbackClaim?: ActiveClaimRow | null } | null = null,
+    ) => {
+      setDossierCard(null);
+      setSessionDrawer(null);
+      setJobDrawer({ jobId, view, fallbackJob, returnToSession });
     },
     [],
   );
@@ -687,7 +716,9 @@ export default function App() {
               user={user}
               authVersion={authVersion}
               activeJobId={jobDrawer?.jobId || null}
+              activeSessionId={sessionDrawer?.sessionId || null}
               onOpenJobDetail={openJobDetail}
+              onOpenSessionJobs={openSessionJobs}
               onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
             />
           )}
@@ -846,6 +877,16 @@ export default function App() {
         }}
       />
 
+      {/* Global Wide 760px / Fullscreen Session Jobs Drawer */}
+      <SessionJobsDrawer
+        sessionId={sessionDrawer?.sessionId || null}
+        fallbackClaim={sessionDrawer?.fallbackClaim || null}
+        authVersion={authVersion}
+        onClose={() => setSessionDrawer(null)}
+        onOpenJobDetail={jobId => openJobDetail(jobId, "overview", null, sessionDrawer)}
+        onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
+      />
+
       {/* Global Wide 760px / Fullscreen Job Detail & Streaming Log Drawer */}
       <JobDetailDrawer
         jobId={jobDrawer?.jobId || null}
@@ -854,6 +895,11 @@ export default function App() {
         user={user}
         authVersion={authVersion}
         onClose={() => setJobDrawer(null)}
+        onBackToSession={
+          jobDrawer?.returnToSession
+            ? () => reopenSessionDrawer(jobDrawer.returnToSession!)
+            : undefined
+        }
         onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
         onJobMutated={() => {
           void loadProjects();

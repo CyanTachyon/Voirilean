@@ -37,7 +37,9 @@ interface MissionControlViewProps {
   user: UserProfile | null;
   authVersion: number;
   activeJobId?: string | null;
+  activeSessionId?: string | null;
   onOpenJobDetail: (jobId: string, view?: JobDrawerView, fallbackJob?: OpsJobRow | null) => void;
+  onOpenSessionJobs: (claim: ActiveClaimRow) => void;
   onOpenCardDossier: (
     cardCode: string,
     projectId?: string,
@@ -99,7 +101,9 @@ export function MissionControlView({
   user,
   authVersion,
   activeJobId = null,
+  activeSessionId = null,
   onOpenJobDetail,
+  onOpenSessionJobs,
   onOpenCardDossier,
 }: MissionControlViewProps) {
   const [tab, setTab] = useState<MissionTab>("live");
@@ -680,7 +684,7 @@ export function MissionControlView({
         key={c.sessionId}
         role="button"
         tabIndex={0}
-        className="mission-card mission-card-claim"
+        className={`mission-card mission-card-claim${activeSessionId === c.sessionId ? " selected" : ""}`}
         onClick={() => handleOpenCardFromMission(c.cardCode, c.projectId)}
         onKeyDown={e => {
           if (e.key === "Enter" || e.key === " ") {
@@ -719,19 +723,17 @@ export function MissionControlView({
               : ` · ${c.sessionId.slice(0, 8)}`}
           </span>
           <div className="mission-card-actions">
-            {sessJob && (
-              <button
-                type="button"
-                className="vl-btn sm"
-                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                onClick={e => {
-                  e.stopPropagation();
-                  openJobDrawer(sessJob.id, "overview");
-                }}
-              >
-                <Terminal size={11} /> 作业
-              </button>
-            )}
+            <button
+              type="button"
+              className="vl-btn sm"
+              style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+              onClick={e => {
+                e.stopPropagation();
+                onOpenSessionJobs(c);
+              }}
+            >
+              <Terminal size={11} /> 作业
+            </button>
             {isProjectAdmin(user, c.projectId) && (
               <button
                 type="button"

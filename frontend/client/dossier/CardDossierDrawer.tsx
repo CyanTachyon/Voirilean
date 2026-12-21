@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  ListChecks,
   Orbit,
   RotateCcw,
   Wrench,
@@ -30,21 +29,18 @@ import {
   GIVE_UP_REASON_LABELS,
   isActiveJobState,
   isProjectAdmin,
-  JOB_PHASE_LABELS,
   JOB_STATE_LABELS,
-  jobStateTone,
   SESSION_STATE_LABELS,
   sessionStateTone,
 } from "../domain";
 import { durationMs, formatDateTime } from "../format";
 import { promptCardRollback, promptForceCloseSession, useDeclarationLinks } from "../hooks";
 import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "../RenderedMathView";
+import { SessionJobList } from "../mission/SessionJobsDrawer";
 import { SlideOverDrawer } from "../SlideOverDrawer";
-import { TimingGanttBar } from "../TimingGanttBar";
 import type {
   PanelCardDetailResponse,
   PanelSessionDetailResponse,
-  PanelSessionJobItem,
   ProjectCardItem,
   ProjectDocument,
   Snapshot,
@@ -752,71 +748,12 @@ export function CardDossierDrawer({
                         ) : !sessDetail || sessDetail.jobs.length === 0 ? (
                           <div className="muted" style={{ fontSize: 12.5, padding: "4px 0" }}>该会话尚未提交任何编译或验收作业。</div>
                         ) : (
-                          [...sessDetail.jobs]
-                            .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id))
-                            .map((j: PanelSessionJobItem) => {
-                            const jState = j.state.toLowerCase();
-                            const jPhase = (j.phase || "").toLowerCase();
-                            const isHighlighted = Boolean(highlightJobId && j.id === highlightJobId);
-                            return (
-                            <div
-                              key={j.id}
-                              id={`dossier-job-${j.id}`}
-                              className={`session-job-row ${isHighlighted ? "highlighted" : ""}`}
-                            >
-                              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 7 }}>
-                                  <span className={`vl-dot dot-${jState}`} />
-                                  <strong className="mono" style={{ fontSize: 12.5 }}>{j.kind}</strong>
-                                  <span className={badgeToneClass(jobStateTone(jState))}>
-                                    {jState === "running"
-                                      ? JOB_PHASE_LABELS[jPhase] || j.phase
-                                      : JOB_STATE_LABELS[jState] || j.state}
-                                  </span>
-                                  {isHighlighted && <span className="vl-badge tone-warn">当前定位作业</span>}
-                                  {j.workerNodeName && (
-                                    <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                                      {j.workerNodeName}{j.slotIndex != null ? ` · slot #${j.slotIndex + 1}` : ""}
-                                    </span>
-                                  )}
-                                  {j.buildSeedUsed && <span className="vl-badge tone-info">暖种子</span>}
-                                  {j.publishedRevisionSeq != null && <span className="vl-badge tone-ok">Rev #{j.publishedRevisionSeq}</span>}
-                                  {j.exitCode != null && (
-                                    <span
-                                      className="mono"
-                                      style={{ fontSize: 11, color: j.exitCode !== 0 ? "var(--danger-text)" : "var(--text-3)" }}
-                                    >
-                                      exit {j.exitCode}
-                                    </span>
-                                  )}
-                                </div>
-
-                                <button
-                                  type="button"
-                                  className="vl-btn sm"
-                                  onClick={() => {
-                                    onOpenJobDetail(j.id);
-                                  }}
-                                >
-                                  <ListChecks size={12} /> 详细信息
-                                </button>
-                              </div>
-
-                              <TimingGanttBar
-                                waitMs={j.waitMs}
-                                prepareMs={j.prepareMs}
-                                buildMs={j.buildMs}
-                                auditMs={j.auditMs}
-                                totalMs={j.totalMs}
-                              />
-
-                              {j.failureReason && (
-                                <div className="vl-error" style={{ padding: "8px 10px", fontSize: 12 }}>
-                                  {j.failureReason}
-                                </div>
-                              )}
-                            </div>
-                          );})
+                          <SessionJobList
+                            jobs={sessDetail.jobs}
+                            highlightJobId={highlightJobId}
+                            clickableRow
+                            onOpenJobDetail={onOpenJobDetail}
+                          />
                         )}
                       </div>
                     )}
