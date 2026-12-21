@@ -473,10 +473,14 @@ export function CosmosCanvas({
               ? kids.length > 0
                 ? Math.max(82, maxKidR * 2.35)
                 : Math.max(54, body.baseR * 17)
-              : body.visualKind === "crystal"
+              : body.tier === 1 && body.visualKind === "crystal"
                 ? kids.length > 0
-                  ? Math.max(body.baseR * 15, maxKidR * 2.4)
-                  : Math.max(body.baseR * 9.2, 0.45)
+                  ? Math.max(body.baseR * 15, maxKidR * 2.45)
+                  : Math.max(body.baseR * 12, 12)
+                : body.visualKind === "crystal"
+                  ? kids.length > 0
+                    ? Math.max(body.baseR * 15, maxKidR * 2.45)
+                    : Math.max(body.baseR * 9.2, 0.45)
                 : body.tier === 2
                 ? kids.length > 0
                   ? Math.max(body.baseR * 18, maxKidR * 2.4)
@@ -711,6 +715,7 @@ export function CosmosCanvas({
       archetype: gl.getUniformLocation(progs.planet, "uArchetype"),
       status: gl.getUniformLocation(progs.planet, "uStatus"),
       quality: gl.getUniformLocation(progs.planet, "uQuality"),
+      ringStyle: gl.getUniformLocation(progs.planet, "uRingStyle"),
     };
     const uLine = {
       vp: gl.getUniformLocation(progs.line, "uViewProj"),
@@ -762,7 +767,7 @@ export function CosmosCanvas({
 
       const spread: CosmosSpread = {
         planetFarT: smoothstep(165, 1150, cam.distance),
-        moonFarT: smoothstep(35, 850, cam.distance),
+        moonFarT: smoothstep(220, 1050, cam.distance),
       };
 
       // 3. Evaluate exact 64-bit world positions for EVERY galaxy's real card bodies with live far dispersion
@@ -901,16 +906,46 @@ export function CosmosCanvas({
           lineVerts.push(a[0], a[1], a[2], r, g, bl, al, b[0], b[1], b[2], r, g, bl, al);
         };
         const focusedBody = cam.focusBodyId ? activeSys.bodyById.get(cam.focusBodyId) || null : null;
-        const focusStarId = focusedBody ? focusedBody.starId : null;
+        const focusTier1Id = focusedBody
+          ? focusedBody.tier === 1
+            ? focusedBody.id
+            : focusedBody.tier === 2
+              ? focusedBody.parentId
+              : focusedBody.tier === 3
+                ? activeSys.bodyById.get(focusedBody.parentId || "")?.parentId || null
+                : null
+          : null;
+        const focusTier2Id = focusedBody
+          ? focusedBody.tier === 2
+            ? focusedBody.id
+            : focusedBody.tier === 3
+              ? focusedBody.parentId
+              : null
+          : null;
+        const tier1Kids = focusTier1Id ? activeSys.childrenByParent.get(focusTier1Id) || [] : [];
+        const tier1OutermostId =
+          tier1Kids.length > 10
+            ? tier1Kids.reduce((best, k) => (k.orbitR > best.orbitR ? k : best), tier1Kids[0]!).id
+            : null;
+        const tier2Moons = focusTier2Id ? activeSys.childrenByParent.get(focusTier2Id) || [] : [];
 
         for (const b of activeSys.bodies) {
           if (b.orbitR <= 0 || !b.parentId) continue;
+          const showTier2Orbit =
+            cam.distance <= 440 &&
+            Boolean(focusTier1Id) &&
+            b.tier === 2 &&
+            b.parentId === focusTier1Id &&
+            (tier1Kids.length <= 10 || b.id === tier1OutermostId);
+          const showTier3Orbit =
+            cam.distance <= 85 &&
+            Boolean(focusTier2Id) &&
+            b.tier === 3 &&
+            b.parentId === focusTier2Id &&
+            tier2Moons.length <= 6;
           const showThisOrbit =
-            (cam.distance <= 440 && Boolean(focusStarId) && b.tier === 2 && b.parentId === focusStarId) ||
-            (cam.distance <= 85 &&
-              Boolean(focusedBody) &&
-              ((focusedBody!.tier === 2 && b.parentId === focusedBody!.id) ||
-                (focusedBody!.tier === 3 && b.parentId === focusedBody!.parentId))) ||
+            showTier2Orbit ||
+            showTier3Orbit ||
             b.id === st.hoveredId ||
             b.id === st.selectedId;
           if (!showThisOrbit) continue;
@@ -1001,7 +1036,16 @@ export function CosmosCanvas({
       const inPlanetView = cam.distance <= 85;
       const farGlowT = smoothstep(380, 1800, cam.distance);
       const activeBhOverviewBoost = 1.0 + 0.34 * smoothstep(260, 1800, cam.distance);
-      const focusStarId = inStarView && activeFocusedBody ? activeFocusedBody.starId : null;
+      const focusTier1Id =
+        inStarView && activeFocusedBody && activeSys
+          ? activeFocusedBody.tier === 1
+            ? activeFocusedBody.id
+            : activeFocusedBody.tier === 2
+              ? activeFocusedBody.parentId
+              : activeFocusedBody.tier === 3
+                ? activeSys.bodyById.get(activeFocusedBody.parentId || "")?.parentId || null
+                : null
+          : null;
       const focusPlanetId =
         inPlanetView && activeFocusedBody
           ? activeFocusedBody.tier === 2
@@ -1132,20 +1176,28 @@ export function CosmosCanvas({
                 (activeFocusedBody?.id === b.id && cam.distance <= 340) || dist <= 220;
               childrenFoldedIntoCluster = !crystalsUnlocked;
             } else if (b.tier === 1 && b.visualKind === "crystal") {
+              const isGalaxyCenterChild = !b.parentId || b.parentId === sys.bodies[0]?.id;
               canPickBody =
-                !b.parentId ||
-                (activeFocusedBody?.id === b.parentId && cam.distance <= 340) ||
-                dist <= 220;
+                isGalaxyCenterChild ||
+                (activeFocusedBody?.id === b.parentId && cam.distance <= 460) ||
+                focusTier1Id === b.id ||
+                dist <= 280;
+              if (canPickBody) {
+                const planetsUnlocked =
+                  (inStarView && focusTier1Id === b.id) ||
+                  (!focusTier1Id && cam.distance <= 240 && dist <= 300);
+                childrenFoldedIntoCluster = !planetsUnlocked;
+              }
             } else if (b.tier === 1 && b.visualKind === "star") {
               canPickBody = true;
               const planetsUnlocked =
-                (inStarView && focusStarId === b.id) ||
-                (!focusStarId && cam.distance <= 240 && dist <= 300);
+                (inStarView && focusTier1Id === b.id) ||
+                (!focusTier1Id && cam.distance <= 240 && dist <= 300);
               childrenFoldedIntoCluster = !planetsUnlocked;
             } else if (b.tier === 2) {
               canPickBody = Boolean(
-                (inStarView && focusStarId === b.starId) ||
-                  (!focusStarId && cam.distance <= 240 && dist <= 300),
+                (inStarView && focusTier1Id === b.parentId) ||
+                  (!focusTier1Id && cam.distance <= 240 && dist <= 300),
               );
               if (canPickBody) {
                 const moonsUnlocked =
@@ -1181,8 +1233,8 @@ export function CosmosCanvas({
 
                 const inFocusedGroup = focusPlanetId
                   ? b.id === focusPlanetId || b.parentId === focusPlanetId
-                  : focusStarId
-                    ? b.id === focusStarId || b.parentId === focusStarId
+                  : focusTier1Id
+                    ? b.id === focusTier1Id || b.parentId === focusTier1Id
                     : true;
 
                 const isHot = b.id === st.hoveredId || b.id === st.selectedId;
@@ -1192,8 +1244,8 @@ export function CosmosCanvas({
                     ? b.id === focusPlanetId || b.parentId === focusPlanetId
                       ? 0.86
                       : 0
-                    : focusStarId
-                      ? b.id === focusStarId || b.parentId === focusStarId
+                    : focusTier1Id
+                      ? b.id === focusTier1Id || b.parentId === focusTier1Id
                         ? 0.86
                         : 0
                       : b.tier === 0
@@ -1274,13 +1326,19 @@ export function CosmosCanvas({
                 : body.visualKind === "crystal"
                   ? 3
                   : 0;
+          const ringStyle =
+            body.ringStyle ?? (body.visualKind === "crystal" ? 2 : body.hasRing ? 1 : 0);
           const padScale =
             uKind === 2
               ? body.baseR * 6.5
               : uKind === 1
                 ? body.baseR * 3.0
                 : uKind === 3
-                  ? body.baseR * 2.95
+                  ? ringStyle === 2
+                    ? body.baseR * 2.95
+                    : ringStyle === 1
+                      ? body.baseR * 2.55
+                      : body.baseR * 1.45
                   : body.hasRing
                     ? body.baseR * 2.85
                     : body.baseR * 1.45;
@@ -1300,6 +1358,7 @@ export function CosmosCanvas({
           gl.uniform1i(uPl.archetype, body.archetype);
           gl.uniform1i(uPl.status, body.statusCode);
           gl.uniform1i(uPl.quality, quality);
+          gl.uniform1i(uPl.ringStyle, ringStyle);
           gl.drawArrays(gl.TRIANGLES, 0, 6);
         }
       }

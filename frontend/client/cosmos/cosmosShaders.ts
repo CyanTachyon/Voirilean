@@ -306,6 +306,7 @@ uniform int uKind;
 uniform int uArchetype;
 uniform int uStatus;
 uniform int uQuality;
+uniform int uRingStyle;
 out vec4 fragColor;
 ${GLSL_NOISE}
 ${GLSL_ACES}
@@ -408,9 +409,12 @@ void main() {
         float atmo3 = exp(-max(0.0, dR - 0.98) * 12.0) * (uStatus == 3 ? 0.18 : 0.38);
         outC = goldSpec * atmo3;
         outA = atmo3 * 0.45;
-        if (dR > 1.32 && dR < 2.35) {
-          float r1 = smoothstep(0.58, 0.24, abs(vQuad.y * 1.95 + vQuad.x * 0.48)) * smoothstep(2.35, 1.88, dR) * smoothstep(1.32, 1.46, dR) * (uStatus == 3 ? 0.22 : 0.48);
-          float r2 = smoothstep(0.24, 0.08, abs(vQuad.y * 0.65 - vQuad.x * 1.75)) * exp(-pow((dR - 1.80) / 0.14, 2.0)) * (uStatus == 3 ? 0.12 : 0.34);
+        float rOuter2D = (uRingStyle == 1) ? 2.05 : 2.35;
+        if (uRingStyle >= 1 && dR > 1.32 && dR < rOuter2D) {
+          float r1 = smoothstep(0.58, 0.24, abs(vQuad.y * 1.95 + vQuad.x * 0.48)) * smoothstep(rOuter2D, rOuter2D - 0.36, dR) * smoothstep(1.32, 1.46, dR) * (uStatus == 3 ? 0.22 : (uRingStyle == 1 ? 0.34 : 0.48));
+          float r2 = (uRingStyle >= 2)
+            ? smoothstep(0.24, 0.08, abs(vQuad.y * 0.65 - vQuad.x * 1.75)) * exp(-pow((dR - 1.80) / 0.14, 2.0)) * (uStatus == 3 ? 0.12 : 0.34)
+            : 0.0;
           float rSum = clamp(r1 + r2, 0.0, 0.72);
           outC += goldSpec * rSum;
           outA = max(outA, rSum);
@@ -478,40 +482,42 @@ void main() {
       : (uStatus == 2) ? vec3(0.76, 0.84, 0.96)
       : vec3(0.96, 0.82, 0.54);
 
-    // Ring A: Primary equatorial gilded dust & graduated astrolabe ring
+    // Ring A: Primary equatorial gilded dust & graduated astrolabe ring (Tier-1 full, Tier-2 slim single ring)
+    float r1Out = (uRingStyle == 1) ? 2.05 : 2.28;
     vec3 r1Col = vec3(0.0);
     float r1Alpha = 0.0;
     float tR1 = 1e9;
-    {
+    if (uRingStyle >= 1) {
       float den1 = dot(rd, pUp);
       if (abs(den1) > 0.001) {
         float tr = -dot(ro, pUp) / den1;
         if (tr > 0.0) {
           vec3 pr = ro + rd * tr;
           float rr = length(pr) / R;
-          if (rr > 1.38 && rr < 2.28) {
+          if (rr > 1.38 && rr < r1Out) {
             float theta = atan(dot(pr, pNorth), dot(pr, pEast));
             float sh = planetRingShadow(pr, uLightDir, R);
             float ringlets = 0.55 + 0.45 * sin(rr * 58.0 + uSeed * 7.0) * cos(rr * 23.0);
             float gap1 = smoothstep(0.025, 0.055, abs(rr - 1.68));
-            float gap2 = smoothstep(0.020, 0.048, abs(rr - 2.02));
-            float edge = smoothstep(1.38, 1.47, rr) * smoothstep(2.28, 2.16, rr);
+            float gap2 = (uRingStyle >= 2) ? smoothstep(0.020, 0.048, abs(rr - 2.02)) : 1.0;
+            float edge = smoothstep(1.38, 1.47, rr) * smoothstep(r1Out, r1Out - 0.12, rr);
             float trackIn = exp(-pow((rr - 1.54) / 0.018, 2.0));
-            float trackOut = exp(-pow((rr - 2.12) / 0.016, 2.0));
+            float trackOut = (uRingStyle >= 2) ? exp(-pow((rr - 2.12) / 0.016, 2.0)) : exp(-pow((rr - 1.94) / 0.015, 2.0)) * 0.65;
             float spinAng = theta - uTime * (uStatus == 1 ? 0.14 : 0.055);
             float ticks = 0.65 + 0.35 * smoothstep(0.2, 0.92, cos(spinAng * 24.0));
-            float nodes = pow(max(0.0, cos(spinAng * 2.0)), 36.0) * trackOut;
+            float nodes = (uRingStyle >= 2) ? pow(max(0.0, cos(spinAng * 2.0)), 36.0) * trackOut : 0.0;
             float dustDens = edge * gap1 * gap2 * (0.26 + 0.32 * ringlets);
             float trackDens = (trackIn * 0.72 + trackOut * 0.88) * ticks;
+            float tierFade = (uRingStyle == 1) ? 0.68 : 1.0;
 
             if (uStatus == 4) {
               float broken = step(0.14, sin(theta * 3.0 + uSeed * 5.0));
               r1Col = acesToneMap(vec3(0.95, 0.28, 0.16) * (0.55 + 0.55 * ringlets + trackDens * 0.8) * (0.30 + 0.70 * sh));
-              r1Alpha = clamp(dustDens + trackDens * 0.65, 0.0, 0.82) * broken;
+              r1Alpha = clamp(dustDens + trackDens * 0.65, 0.0, 0.82) * broken * tierFade;
             } else {
-              float dimF = (uStatus == 3) ? 0.42 : 1.0;
+              float dimF = ((uStatus == 3) ? 0.42 : 1.0) * tierFade;
               float selfGlow = (uStatus == 3) ? 0.06 : (uStatus == 1 ? 0.42 : 0.26);
-              vec3 dustTone = mix(vec3(0.70, 0.66, 0.58), vec3(0.92, 0.88, 0.80), smoothstep(1.42, 2.18, rr));
+              vec3 dustTone = mix(vec3(0.70, 0.66, 0.58), vec3(0.92, 0.88, 0.80), smoothstep(1.42, r1Out - 0.10, rr));
               if (uStatus == 1) dustTone = mix(dustTone, vec3(0.58, 0.82, 0.98), 0.42);
               if (uStatus == 3) dustTone = vec3(0.44, 0.43, 0.42);
               vec3 cDust = dustTone * (0.48 + 0.52 * ringlets) * sh;
@@ -526,11 +532,11 @@ void main() {
       }
     }
 
-    // Ring B: Secondary inclined armillary meridian ring (slowly precessing)
+    // Ring B: Secondary inclined armillary meridian ring (Tier-1 SPEC sanctums only)
     vec3 r2Col = vec3(0.0);
     float r2Alpha = 0.0;
     float tR2 = 1e9;
-    {
+    if (uRingStyle >= 2) {
       float precAng = uSeed * 4.1 + uTime * (uStatus == 1 ? 0.09 : 0.032);
       float inc2 = 0.92;
       vec3 ringN2 = normalize(
@@ -598,15 +604,15 @@ void main() {
       // Primary ring cast shadow onto planet surface
       float ringSurfShadow = 1.0;
       float lDotUp = dot(uLightDir, pUp);
-      if (abs(lDotUp) > 0.002) {
+      if (uRingStyle >= 1 && abs(lDotUp) > 0.002) {
         float tSh = -dot(hitP, pUp) / lDotUp;
         if (tSh > 0.0) {
           float rrSh = length(hitP + uLightDir * tSh) / R;
-          if (rrSh > 1.38 && rrSh < 2.28) {
+          if (rrSh > 1.38 && rrSh < r1Out) {
             float g1 = smoothstep(0.025, 0.055, abs(rrSh - 1.68));
-            float g2 = smoothstep(0.020, 0.048, abs(rrSh - 2.02));
-            float eSh = smoothstep(1.38, 1.47, rrSh) * smoothstep(2.28, 2.16, rrSh);
-            ringSurfShadow = 1.0 - eSh * g1 * g2 * (uStatus == 3 ? 0.25 : 0.52);
+            float g2 = (uRingStyle >= 2) ? smoothstep(0.020, 0.048, abs(rrSh - 2.02)) : 1.0;
+            float eSh = smoothstep(1.38, 1.47, rrSh) * smoothstep(r1Out, r1Out - 0.12, rrSh);
+            ringSurfShadow = 1.0 - eSh * g1 * g2 * (uStatus == 3 ? 0.25 : (uRingStyle == 1 ? 0.36 : 0.52));
           }
         }
       }
