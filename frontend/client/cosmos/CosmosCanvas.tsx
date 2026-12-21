@@ -3,6 +3,8 @@ import { Code2, Focus, X } from "lucide-react";
 import { fetchPanelCardDetail } from "../api";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { durationMs } from "../format";
+import { escapeHtml } from "../highlight";
+import { useCoarsePointer } from "../hooks";
 import type { PanelCardDetailResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
 import {
@@ -64,8 +66,8 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function escapeSvgText(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function galaxyOverviewDistance(maxStarR: number): number {
+  return Math.min(3350, Math.max(760, maxStarR * 2.08));
 }
 
 function formatCompactLines(lines: number): string {
@@ -258,20 +260,7 @@ export function CosmosCanvas({
   const [highlightedGalaxyId, setHighlightedGalaxyId] = useState<string | null>(null);
   const [lodCounts, setLodCounts] = useState({ d3: 0, d2: 0, pts: 0 });
   const [focusedBodyId, setFocusedBodyId] = useState<string | null>(null);
-  const [isCoarsePointer, setIsCoarsePointer] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(pointer: coarse)").matches
-      : false,
-  );
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(pointer: coarse)");
-    const sync = () => setIsCoarsePointer(mq.matches);
-    sync();
-    mq.addEventListener("change", sync);
-    return () => mq.removeEventListener("change", sync);
-  }, []);
+  const isCoarsePointer = useCoarsePointer();
 
   const galaxies = useMemo(() => buildUniverseGalaxies(projects), [projects]);
 
@@ -411,7 +400,7 @@ export function CosmosCanvas({
         ];
         cam.panOffset = [0, 0, 0];
         cam.pitch = 0.56;
-        cam.distance = Math.min(3350, Math.max(760, activeSystem.maxStarR * 2.08));
+        cam.distance = galaxyOverviewDistance(activeSystem.maxStarR);
         if (hasLoadedGraph) {
           initialGalaxyAlignedProjectRef.current = activeProjectId;
         }
@@ -517,7 +506,7 @@ export function CosmosCanvas({
         targetProjectId: null,
         targetBodyId: null,
         staticTarget: [center[0], center[1], center[2]],
-        distance: Math.min(3350, Math.max(760, maxStarR * 2.08)),
+        distance: galaxyOverviewDistance(maxStarR),
         pitch: 0.56,
         duration: 1180,
       });
@@ -934,24 +923,19 @@ export function CosmosCanvas({
           const alpha = (isHighlighted ? 0.34 : 0.085) * orbitFade;
           const hasCylY = b.orbitY !== undefined;
           const cylY = b.orbitY ?? 0;
-          for (let s = 0; s < segs; s++) {
-            const a0 = (s / segs) * Math.PI * 2;
-            const a1 = ((s + 1) / segs) * Math.PI * 2;
-            const p0: Vec3 = hasCylY
-              ? [relP[0] + Math.cos(a0) * effOrbitR, relP[1] + cylY, relP[2] + Math.sin(a0) * effOrbitR]
+          const evalOrbitPoint = (a: number): Vec3 =>
+            hasCylY
+              ? [relP[0] + Math.cos(a) * effOrbitR, relP[1] + cylY, relP[2] + Math.sin(a) * effOrbitR]
               : [
-                  relP[0] + Math.cos(a0) * effOrbitR,
-                  relP[1] + Math.sin(a0) * Math.sin(b.inc) * effOrbitR,
-                  relP[2] + Math.sin(a0) * Math.cos(b.inc) * effOrbitR,
+                  relP[0] + Math.cos(a) * effOrbitR,
+                  relP[1] + Math.sin(a) * Math.sin(b.inc) * effOrbitR,
+                  relP[2] + Math.sin(a) * Math.cos(b.inc) * effOrbitR,
                 ];
-            const p1: Vec3 = hasCylY
-              ? [relP[0] + Math.cos(a1) * effOrbitR, relP[1] + cylY, relP[2] + Math.sin(a1) * effOrbitR]
-              : [
-                  relP[0] + Math.cos(a1) * effOrbitR,
-                  relP[1] + Math.sin(a1) * Math.sin(b.inc) * effOrbitR,
-                  relP[2] + Math.sin(a1) * Math.cos(b.inc) * effOrbitR,
-                ];
-            pushLineSeg(p0, p1, 0.88, 0.90, 0.96, alpha);
+          let prev = evalOrbitPoint(0);
+          for (let s = 1; s <= segs; s++) {
+            const cur = evalOrbitPoint((s / segs) * Math.PI * 2);
+            pushLineSeg(prev, cur, 0.88, 0.90, 0.96, alpha);
+            prev = cur;
           }
         }
 
@@ -1392,10 +1376,10 @@ export function CosmosCanvas({
 
           const strokeCol = isHot ? "rgba(250,250,250,0.85)" : "rgba(250,250,250,0.34)";
           const maxTitleLen = compactCallout ? 15 : 20;
-          const titleEsc = escapeSvgText(
+          const titleEsc = escapeHtml(
             p.title.length > maxTitleLen ? `${p.title.slice(0, maxTitleLen - 1)}…` : p.title,
           );
-          const subText = escapeSvgText(
+          const subText = escapeHtml(
             compactCallout
               ? `${p.completedCards}/${p.totalCards} 卡 · ${p.codeStats.theorems} 定理`
               : `${p.slug} · ${p.completedCards}/${p.totalCards} 卡 · ${formatCompactLines(p.codeStats.leanCodeLines)} · ${p.codeStats.theorems} 定理`,
@@ -1438,7 +1422,7 @@ export function CosmosCanvas({
             continue;
           }
           placedBoxes.push({ x: lx, y: ly, w: lw });
-          const esc = escapeSvgText(h.label);
+          const esc = escapeHtml(h.label);
           if (isHot) {
             html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${Math.max(12, h.hitR).toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1" stroke-dasharray="3 3" />`;
           }
@@ -1537,19 +1521,8 @@ export function CosmosCanvas({
       if (hit.kind === "galaxy") {
         const sys = stateRef.current.systemByProjectId.get(hit.projectId);
         if (!sys) return;
-        stateRef.current.reportedScope = "galaxy";
-        setHighlightedGalaxyId(null);
-        setPreviewBodyId(null);
         callbacksRef.current.onSelectProject(sys.galaxy.project.id);
-        callbacksRef.current.onScopeChange("galaxy", null);
-        flyTo({
-          targetProjectId: null,
-          targetBodyId: null,
-          staticTarget: [sys.galaxy.center[0], sys.galaxy.center[1], sys.galaxy.center[2]],
-          distance: Math.min(3350, Math.max(760, sys.maxStarR * 2.08)),
-          pitch: 0.56,
-          duration: 1180,
-        });
+        flyToGalaxyOverview(sys.galaxy.project.id);
       } else {
         const sys = stateRef.current.systemByProjectId.get(hit.projectId);
         const b = sys?.bodyById.get(hit.id);
@@ -1785,7 +1758,7 @@ export function CosmosCanvas({
       gl.deleteVertexArray(lineVao);
       Object.values(progs).forEach(p => gl.deleteProgram(p));
     };
-  }, [flyTo, flyToBody]);
+  }, [flyToBody, flyToGalaxyOverview]);
 
   const previewBody = previewBodyId && activeSystem ? activeSystem.bodyById.get(previewBodyId) || null : null;
   const previewNode: ProgressNode | null = previewBody?.node || null;

@@ -2,15 +2,15 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Maximize2, Minus, Plus, Search } from "lucide-react";
+import { Maximize2, Minus, Plus } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
-import { SlidingTabs } from "../FormControls";
+import { SearchInput, SlidingTabs } from "../FormControls";
 import type { CardViewMode } from "../navigation";
 import type { NodeStatus, ProgressNode, Snapshot } from "../schema";
+import { usePanZoom2D } from "../usePanZoom2D";
 import { buildCardDagLayout } from "./cosmosLayout";
 
 interface CardPracticalViewsProps {
@@ -43,34 +43,13 @@ export function CardPracticalViews({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   // Pan & zoom state for 2D DAG
-  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
-  const [pan, setPan] = useState({ x: 32, y: 24, scale: 0.88 });
-  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchRef = useRef({
-    hadMultiTouch: false,
-    prevDist: 0,
-    prevMidX: 0,
-    prevMidY: 0,
+  const panZoom = usePanZoom2D({
+    enabled: mode === "dag",
+    initialPan: { x: 32, y: 24, scale: 0.88 },
+    minScale: 0.14,
+    maxScale: 2.4,
   });
-  const dragRef = useRef<{
-    active: boolean;
-    captured: boolean;
-    pointerId: number;
-    sx: number;
-    sy: number;
-    px: number;
-    py: number;
-    moved: boolean;
-  }>({
-    active: false,
-    captured: false,
-    pointerId: -1,
-    sx: 0,
-    sy: 0,
-    px: 0,
-    py: 0,
-    moved: false,
-  });
+  const { wrapRef: canvasWrapRef, pan, setPan, dragRef } = panZoom;
 
   const nodes = snapshot?.nodes || [];
   const edges = snapshot?.edges || [];
@@ -170,192 +149,8 @@ export function CardPracticalViews({
       .sort((a, b) => a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id));
   }, [nodes, effectiveShowDebris, statusFilter, qLower]);
 
-  const resetPinchAnchor = () => {
-    const pts = [...pointersRef.current.values()];
-    if (pts.length < 2) {
-      pinchRef.current.prevDist = 0;
-      return;
-    }
-    pinchRef.current.prevDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-    pinchRef.current.prevMidX = (pts[0].x + pts[1].x) * 0.5;
-    pinchRef.current.prevMidY = (pts[0].y + pts[1].y) * 0.5;
-  };
-
-  // Native non-passive wheel (cursor-anchored zoom) + touch/gesture/pointer cleanup
-  useEffect(() => {
-    if (mode !== "dag") return;
-    const el = canvasWrapRef.current;
-    if (!el) return;
-
-    const onNativeWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const rect = el.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const my = e.clientY - rect.top;
-      const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
-      setPan(prev => {
-        const nextScale = Math.max(0.14, Math.min(2.4, prev.scale * factor));
-        const ratio = nextScale / prev.scale;
-        return {
-          scale: nextScale,
-          x: mx - (mx - prev.x) * ratio,
-          y: my - (my - prev.y) * ratio,
-        };
-      });
-    };
-
-    const onTouchMoveBlock = (e: TouchEvent) => {
-      if (e.cancelable) e.preventDefault();
-    };
-    const onGestureBlock = (e: Event) => {
-      e.preventDefault();
-    };
-    const onWindowPointerEnd = (e: PointerEvent) => {
-      if (!pointersRef.current.delete(e.pointerId)) return;
-      if (pointersRef.current.size >= 2) {
-        resetPinchAnchor();
-        return;
-      }
-      if (pointersRef.current.size === 0) {
-        dragRef.current.active = false;
-        dragRef.current.captured = false;
-        pinchRef.current.hadMultiTouch = false;
-        pinchRef.current.prevDist = 0;
-      }
-    };
-    const clearPointers = () => {
-      pointersRef.current.clear();
-      dragRef.current.active = false;
-      dragRef.current.captured = false;
-      pinchRef.current.hadMultiTouch = false;
-      pinchRef.current.prevDist = 0;
-    };
-    const onVisChange = () => {
-      if (document.hidden) clearPointers();
-    };
-
-    el.addEventListener("wheel", onNativeWheel, { passive: false });
-    el.addEventListener("touchmove", onTouchMoveBlock, { passive: false });
-    el.addEventListener("gesturestart", onGestureBlock, { passive: false });
-    el.addEventListener("gesturechange", onGestureBlock, { passive: false });
-    window.addEventListener("pointerup", onWindowPointerEnd);
-    window.addEventListener("pointercancel", onWindowPointerEnd);
-    window.addEventListener("blur", clearPointers);
-    document.addEventListener("visibilitychange", onVisChange);
-    return () => {
-      el.removeEventListener("wheel", onNativeWheel);
-      el.removeEventListener("touchmove", onTouchMoveBlock);
-      el.removeEventListener("gesturestart", onGestureBlock);
-      el.removeEventListener("gesturechange", onGestureBlock);
-      window.removeEventListener("pointerup", onWindowPointerEnd);
-      window.removeEventListener("pointercancel", onWindowPointerEnd);
-      window.removeEventListener("blur", clearPointers);
-      document.removeEventListener("visibilitychange", onVisChange);
-    };
-  }, [mode]);
-
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button")) return;
-    if (e.pointerType === "touch") {
-      e.preventDefault();
-    }
-    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointersRef.current.size >= 2) {
-      pinchRef.current.hadMultiTouch = true;
-      dragRef.current.active = false;
-      dragRef.current.moved = true;
-      resetPinchAnchor();
-      return;
-    }
-    pinchRef.current.hadMultiTouch = false;
-    dragRef.current = {
-      active: true,
-      captured: false,
-      pointerId: e.pointerId,
-      sx: e.clientX,
-      sy: e.clientY,
-      px: pan.x,
-      py: pan.y,
-      moved: false,
-    };
-  };
-
-  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (pointersRef.current.has(e.pointerId)) {
-      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    }
-    if (pointersRef.current.size >= 2) {
-      const pts = [...pointersRef.current.values()];
-      const curDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      const curMidX = (pts[0].x + pts[1].x) * 0.5;
-      const curMidY = (pts[0].y + pts[1].y) * 0.5;
-      const prevDist = pinchRef.current.prevDist;
-      const prevMidX = pinchRef.current.prevMidX;
-      const prevMidY = pinchRef.current.prevMidY;
-      if (prevDist >= 10 && curDist >= 10) {
-        const rect = e.currentTarget.getBoundingClientRect();
-        const mx = curMidX - rect.left;
-        const my = curMidY - rect.top;
-        const mdx = curMidX - prevMidX;
-        const mdy = curMidY - prevMidY;
-        const rawRatio = Math.max(0.85, Math.min(1.18, curDist / prevDist));
-        setPan(prev => {
-          const nextScale = Math.max(0.14, Math.min(2.4, prev.scale * rawRatio));
-          const ratio = nextScale / prev.scale;
-          return {
-            scale: nextScale,
-            x: mx - (mx - (prev.x + mdx)) * ratio,
-            y: my - (my - (prev.y + mdy)) * ratio,
-          };
-        });
-      }
-      pinchRef.current.prevDist = curDist;
-      pinchRef.current.prevMidX = curMidX;
-      pinchRef.current.prevMidY = curMidY;
-      return;
-    }
-    if (pinchRef.current.hadMultiTouch || !dragRef.current.active || dragRef.current.pointerId !== e.pointerId) {
-      return;
-    }
-    const dx = e.clientX - dragRef.current.sx;
-    const dy = e.clientY - dragRef.current.sy;
-    if (!dragRef.current.moved && Math.hypot(dx, dy) <= 4) return;
-    if (!dragRef.current.captured && e.pointerType !== "touch") {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-        dragRef.current.captured = true;
-      } catch {
-        // ignore capture error
-      }
-    }
-    dragRef.current.moved = true;
-    setPan(prev => ({ ...prev, x: dragRef.current.px + dx, y: dragRef.current.py + dy }));
-  };
-
-  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    pointersRef.current.delete(e.pointerId);
-    if (dragRef.current.captured && e.currentTarget.hasPointerCapture(e.pointerId)) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-    }
-    if (pointersRef.current.size >= 2) {
-      resetPinchAnchor();
-      return;
-    }
-    if (pointersRef.current.size === 1) {
-      dragRef.current.active = false;
-      dragRef.current.captured = false;
-      pinchRef.current.prevDist = 0;
-      return;
-    }
-    dragRef.current.active = false;
-    dragRef.current.captured = false;
-    pinchRef.current.hadMultiTouch = false;
-    pinchRef.current.prevDist = 0;
+    panZoom.onPointerDown(e);
   };
 
   return (
@@ -384,16 +179,12 @@ export function CardPracticalViews({
         }}
       >
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-          <div className="vl-search-wrap" style={{ minWidth: 190, flex: "0 1 260px", maxWidth: "100%" }}>
-            <Search size={14} className="vl-search-icon" aria-hidden="true" />
-            <input
-              className="vl-input sm"
-              style={{ width: "100%", paddingLeft: 32 }}
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder="搜索卡号、标题或父卡…"
-            />
-          </div>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            placeholder="搜索卡号、标题或父卡…"
+            style={{ minWidth: 190, flex: "0 1 260px", maxWidth: "100%" }}
+          />
           <SlidingTabs<NodeStatus | "all">
             variant="sm"
             ariaLabel="按卡片状态筛选"
@@ -450,10 +241,10 @@ export function CardPracticalViews({
             className="vl-dag-canvas-wrap"
             onMouseDown={e => { if (e.button === 1 || e.button === 2) e.preventDefault(); }}
             onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-            onLostPointerCapture={onPointerUp}
+            onPointerMove={panZoom.onPointerMove}
+            onPointerUp={panZoom.onPointerUp}
+            onPointerCancel={panZoom.onPointerUp}
+            onLostPointerCapture={panZoom.onPointerUp}
             onContextMenu={e => e.preventDefault()}
           >
             <svg width="100%" height="100%" role="img" aria-label="2D 卡片依赖拓扑图">
@@ -550,167 +341,79 @@ export function CardPracticalViews({
             </svg>
 
             <div className="vl-dag-controls vl-glass">
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setPan(p => ({ ...p, scale: Math.min(2.4, p.scale * 1.2) }))}
-                title="放大"
-                aria-label="放大"
-              >
+              <button type="button" className="icon-button" onClick={panZoom.zoomIn} title="放大" aria-label="放大">
                 <Plus size={14} />
               </button>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={() => setPan(p => ({ ...p, scale: Math.max(0.14, p.scale / 1.2) }))}
-                title="缩小"
-                aria-label="缩小"
-              >
+              <button type="button" className="icon-button" onClick={panZoom.zoomOut} title="缩小" aria-label="缩小">
                 <Minus size={14} />
               </button>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={fitToGraph}
-                title="适应画布"
-                aria-label="适应画布"
-              >
+              <button type="button" className="icon-button" onClick={fitToGraph} title="适应画布" aria-label="适应画布">
                 <Maximize2 size={14} />
               </button>
             </div>
           </div>
         </div>
       ) : (
-        <>
-          <div className="vl-user-table-wrap">
-            <table className="vl-user-table">
-              <thead>
-                <tr>
-                  <th>卡号</th>
-                  <th>类型</th>
-                  <th>状态</th>
-                  <th>标题与父卡血缘</th>
-                  <th>深度</th>
-                  <th>前置依赖</th>
-                  <th>下游依赖</th>
-                  <th>操作</th>
+        <div className="vl-user-table-wrap vl-resp-table-wrap">
+          <table className="vl-user-table vl-resp-table">
+            <thead>
+              <tr>
+                <th>卡号</th>
+                <th>类型</th>
+                <th>状态</th>
+                <th>标题与父卡血缘</th>
+                <th>深度</th>
+                <th>前置依赖</th>
+                <th>下游依赖</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredTableNodes.map(n => (
+                <tr key={n.id} style={{ cursor: "pointer" }} onClick={() => onOpenDossier(n.id)}>
+                  <td className="vl-resp-primary" data-label="卡号"><code style={{ fontWeight: 600 }}>{n.id}</code></td>
+                  <td data-label="类型"><span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
+                  <td data-label="状态">
+                    <span className="vl-status-pill">
+                      <span className={`vl-dot dot-${n.status}`} />
+                      {CARD_STATUS_META[n.status]?.label || n.status}
+                    </span>
+                  </td>
+                  <td data-label="标题">
+                    <div style={{ fontWeight: 500 }}>{n.title}</div>
+                    {n.parentCardCode && (
+                      <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
+                        拆自 <code>{n.parentCardCode}</code>
+                      </div>
+                    )}
+                  </td>
+                  <td className="mono" data-label="深度">D{n.splitDepth}</td>
+                  <td className="mono" data-label="前置依赖">{upstreamCountById.get(n.id) ?? 0}</td>
+                  <td className="mono" data-label="下游依赖">{downstreamCountById.get(n.id) ?? 0}</td>
+                  <td className="vl-resp-actions" data-label="">
+                    <button
+                      type="button"
+                      className="vl-btn sm"
+                      onClick={e => {
+                        e.stopPropagation();
+                        onLocateIn3D(n.id);
+                      }}
+                    >
+                      定位 3D ↗
+                    </button>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {filteredTableNodes.map(n => (
-                  <tr key={n.id} style={{ cursor: "pointer" }} onClick={() => onOpenDossier(n.id)}>
-                    <td><code style={{ fontWeight: 600 }}>{n.id}</code></td>
-                    <td><span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
-                    <td>
-                      <span className="vl-status-pill">
-                        <span className={`vl-dot dot-${n.status}`} />
-                        {CARD_STATUS_META[n.status]?.label || n.status}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{n.title}</div>
-                      {n.parentCardCode && (
-                        <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
-                          拆自 <code>{n.parentCardCode}</code>
-                        </div>
-                      )}
-                    </td>
-                    <td className="mono">D{n.splitDepth}</td>
-                    <td className="mono">{upstreamCountById.get(n.id) ?? 0}</td>
-                    <td className="mono">{downstreamCountById.get(n.id) ?? 0}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="vl-btn sm"
-                        onClick={e => {
-                          e.stopPropagation();
-                          onLocateIn3D(n.id);
-                        }}
-                      >
-                        定位 3D ↗
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {filteredTableNodes.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 32 }}>
-                      没有匹配当前筛选条件的卡片。
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="vl-mobile-card-list" aria-label="卡片清单移动视图">
-            {filteredTableNodes.map(n => (
-              <div
-                key={n.id}
-                className="vl-mobile-item-card"
-                role="button"
-                tabIndex={0}
-                style={{ cursor: "pointer" }}
-                onClick={() => onOpenDossier(n.id)}
-                onKeyDown={e => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onOpenDossier(n.id);
-                  }
-                }}
-              >
-                <div className="vl-mobile-item-head">
-                  <div className="vl-mobile-item-badges">
-                    <code style={{ fontWeight: 600, fontSize: 13 }}>{n.id}</code>
-                    <span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span>
-                  </div>
-                  <span className="vl-status-pill">
-                    <span className={`vl-dot dot-${n.status}`} />
-                    {CARD_STATUS_META[n.status]?.label || n.status}
-                  </span>
-                </div>
-                <div className="vl-mobile-item-title">{n.title}</div>
-                <div className="vl-mobile-item-meta">
-                  <div className="mono">
-                    深度 D{n.splitDepth} · 前置依赖 {upstreamCountById.get(n.id) ?? 0} · 下游依赖 {downstreamCountById.get(n.id) ?? 0}
-                  </div>
-                  {n.parentCardCode && (
-                    <div>
-                      拆自 <code>{n.parentCardCode}</code>
-                    </div>
-                  )}
-                </div>
-                <div className="vl-mobile-item-actions">
-                  <button
-                    type="button"
-                    className="vl-btn sm"
-                    onClick={e => {
-                      e.stopPropagation();
-                      onOpenDossier(n.id);
-                    }}
-                  >
-                    查看档案
-                  </button>
-                  <button
-                    type="button"
-                    className="vl-btn sm"
-                    onClick={e => {
-                      e.stopPropagation();
-                      onLocateIn3D(n.id);
-                    }}
-                  >
-                    定位 3D ↗
-                  </button>
-                </div>
-              </div>
-            ))}
-            {filteredTableNodes.length === 0 && (
-              <p className="muted" style={{ textAlign: "center", padding: 28, margin: 0 }}>
-                没有匹配当前筛选条件的卡片。
-              </p>
-            )}
-          </div>
-        </>
+              ))}
+              {filteredTableNodes.length === 0 && (
+                <tr className="vl-resp-empty-row">
+                  <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 32 }}>
+                    没有匹配当前筛选条件的卡片。
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );
