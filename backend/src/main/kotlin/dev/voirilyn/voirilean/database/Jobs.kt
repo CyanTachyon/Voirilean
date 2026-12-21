@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.database
 
-import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.Slice
 import dev.voirilyn.voirilean.database.utils.asSlice
@@ -35,7 +34,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val sessionId = sessionId("session_id").references(Sessions.SessionTable.id).nullable()
         val projectId = projectId("project_id")
             .references(Projects.ProjectTable.id, onDelete = ReferenceOption.CASCADE)
-            .nullable()
         val triggeredByUserId = userId("triggered_by_user_id")
             .references(Users.UserTable.id, onDelete = ReferenceOption.SET_NULL)
             .nullable()
@@ -78,20 +76,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }
     }
 
-    override fun onTableInitialized(tx: Transaction) {
-        tx.exec("ALTER TABLE jobs ALTER COLUMN session_id DROP NOT NULL")
-        tx.exec("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS attempt_history_json JSONB NOT NULL DEFAULT '[]'::jsonb")
-        tx.exec(
-            """
-            UPDATE jobs j
-            SET project_id = s.project_id,
-                triggered_by_user_id = COALESCE(j.triggered_by_user_id, s.user_id)
-            FROM sessions s
-            WHERE j.session_id = s.id AND j.project_id IS NULL
-            """.trimIndent()
-        )
-    }
-
     private val activeStates = listOf(JobState.QUEUED, JobState.DISPATCHING, JobState.RUNNING)
 
     private val jobsWithSession: Join =
@@ -101,7 +85,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.id,
         JobTable.projectId,
         JobTable.triggeredByUserId,
-        Sessions.SessionTable.projectId,
         JobTable.sessionId,
         Sessions.SessionTable.cardId,
         Sessions.SessionTable.userId,
@@ -148,7 +131,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     private val recordColumns: List<Expression<*>> =
         recordJobColumns + listOf(
-            Sessions.SessionTable.projectId,
             Sessions.SessionTable.cardId,
             Sessions.SessionTable.userId,
         )
@@ -156,8 +138,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     private fun deserializeSummary(row: ResultRow, includeLog: Boolean = true): JobSummary {
         val sessId = row[JobTable.sessionId]
         val projectId = row[JobTable.projectId]
-            ?: if (sessId != null) row[Sessions.SessionTable.projectId]
-            else error("Job ${row[JobTable.id].value} missing project_id")
         val cardId = if (sessId != null) row[Sessions.SessionTable.cardId] else null
         val userId = row[JobTable.triggeredByUserId]
             ?: if (sessId != null) row[Sessions.SessionTable.userId] else null
@@ -217,8 +197,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     private fun deserialize(row: ResultRow): JobRecord {
         val sessId = row[JobTable.sessionId]
         val projectId = row[JobTable.projectId]
-            ?: if (sessId != null) row[Sessions.SessionTable.projectId]
-            else error("Job ${row[JobTable.id].value} missing project_id")
         val cardId = if (sessId != null) row[Sessions.SessionTable.cardId] else null
         val userId = row[JobTable.triggeredByUserId]
             ?: if (sessId != null) row[Sessions.SessionTable.userId] else null
@@ -289,13 +267,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val sessId = jobRow[JobTable.sessionId]
         val sessRow = sessId?.let { sid ->
             Sessions.SessionTable
-                .select(Sessions.SessionTable.projectId, Sessions.SessionTable.cardId, Sessions.SessionTable.userId)
+                .select(Sessions.SessionTable.cardId, Sessions.SessionTable.userId)
                 .where { Sessions.SessionTable.id eq sid }
                 .singleOrNull()
         }
         val projectId = jobRow[JobTable.projectId]
-            ?: sessRow?.get(Sessions.SessionTable.projectId)
-            ?: error("Job ${id.value} missing project_id")
         val cardId = sessRow?.get(Sessions.SessionTable.cardId)
         val userId = jobRow[JobTable.triggeredByUserId] ?: sessRow?.get(Sessions.SessionTable.userId)
         deserializeRecordFromParts(
@@ -330,25 +306,21 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     }
 
     suspend fun listInFlightAcceptanceProjectIds(): Set<ProjectId> = query {
-        jobsWithSession
-            .select(JobTable.projectId, JobTable.sessionId, Sessions.SessionTable.projectId)
+        select(JobTable.projectId)
             .where {
                 (JobTable.kind eq JobKind.ACCEPTANCE) and
                     (JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
             }
-            .mapNotNullTo(hashSetOf()) { row ->
-                row[JobTable.projectId] ?: if (row[JobTable.sessionId] != null) row[Sessions.SessionTable.projectId] else null
-            }
+            .mapTo(hashSetOf()) { it[JobTable.projectId] }
     }
 
     suspend fun hasInFlightAcceptanceForProject(
         projectId: ProjectId,
         excludeJobId: JobId? = null,
     ): Boolean = query {
-        jobsWithSession
-            .select(JobTable.id)
+        select(JobTable.id)
             .where {
-                val base = ((JobTable.projectId eq projectId) or (Sessions.SessionTable.projectId eq projectId)) and
+                val base = (JobTable.projectId eq projectId) and
                     (JobTable.kind eq JobKind.ACCEPTANCE) and
                     (JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
                 if (excludeJobId != null) base and (JobTable.id neq excludeJobId) else base
@@ -366,7 +338,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                     (JobTable.state inList activeStates)
             }
             .orderBy(JobTable.createdAt to SortOrder.DESC)
-            .limit(1)
             .singleOrNull()
             ?.let { deserializeSummary(it, includeLog = false) }
     }
@@ -421,7 +392,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         jobsWithSession.select(summaryColumnsNoLog)
             .where {
                 val base = (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull()
-                if (projectId != null) base and ((JobTable.projectId eq projectId) or (Sessions.SessionTable.projectId eq projectId)) else base
+                if (projectId != null) base and (JobTable.projectId eq projectId) else base
             }
             .orderBy(JobTable.finishedAt to SortOrder.DESC, JobTable.id to SortOrder.DESC)
             .asSlice(begin, count)
@@ -939,7 +910,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
                 val h = rs.getInt("h")
-                if (h !in out) continue
                 fun d(col: String): Double? = rs.getObject(col)?.let { (it as Number).toDouble() }
                 val row = JobWindowStatsRow(
                     total = rs.getInt("total"),
@@ -1001,7 +971,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
                 val h = rs.getInt("h")
-                val bucket = out[h] ?: continue
+                val bucket = out[h]!!
                 val wid = rs.getObject("worker_node_id")?.toString()?.let(::WorkerNodeId)
                 fun d(col: String): Double? = rs.getObject(col)?.let { (it as Number).toDouble() }
                 bucket += NodeJobThroughputRow(

@@ -168,7 +168,6 @@ class PanelSnapshotService(
 
     private suspend fun buildOrCacheCardGraph(ctx: SnapshotContext): Snapshot {
         val project = ctx.project ?: return emptySnapshot()
-        if (project.headRevisionSeq <= 0L) return emptySnapshot()
         val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
         cardGraphCache[cacheKey]?.let { return it }
         val lock = cardGraphFillLocks.computeIfAbsent(project.id) { Mutex() }
@@ -182,7 +181,6 @@ class PanelSnapshotService(
 
     private suspend fun buildOrCacheFullSnapshot(ctx: SnapshotContext): Snapshot {
         val project = ctx.project ?: return emptySnapshot()
-        if (project.headRevisionSeq <= 0L) return emptySnapshot()
         val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
         fullSnapshotCache[cacheKey]?.let { return it }
         val lock = fullSnapshotFillLocks.computeIfAbsent(project.id) { Mutex() }

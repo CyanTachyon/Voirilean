@@ -146,13 +146,6 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             finishCall(HttpStatus.OK, projectDependencyService.listProjectDependencies(project.id))
         }
 
-        get("/project/{projectId}/dependency-requests") {
-            call.agentUser
-            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-            val status = call.request.queryParameters["status"]?.toEnumOrNull<DependencyRequestStatus>()
-            finishCall(HttpStatus.OK, projectDependencyService.listDependencyRequests(project.id, status))
-        }
-
         get("/project/{projectId}/search") {
             call.agentUser
             val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
@@ -308,7 +301,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 val sid = sessionIdParam()
                 val req = call.receive<SplitCardRequest>()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                val res = cardSplitService.submitSplit(user, sess, req)
+                val res = cardSplitService.submitSplit(sess, req)
                 sessionLifecycle.touchSession(sid)
                 jobDispatcher.wake()
                 finishCall(HttpStatus.Accepted, res)

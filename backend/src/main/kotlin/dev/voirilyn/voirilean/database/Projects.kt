@@ -128,10 +128,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findByModuleRoot(moduleRoot: String): ProjectRecord? = query {
-        selectAll().where { table.moduleRoot eq moduleRoot }.singleOrNull()?.let(::deserialize)
-    }
-
     suspend fun findByIds(ids: Collection<ProjectId>): Map<ProjectId, ProjectRecord> {
         val distinct = ids.distinct()
         if (distinct.isEmpty()) return emptyMap()

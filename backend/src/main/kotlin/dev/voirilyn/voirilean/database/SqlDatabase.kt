@@ -52,13 +52,10 @@ abstract class SqlDao<T : Table>(table: T) : KoinComponent {
 
     protected val database: Database by inject()
 
-    protected open fun onTableInitialized(tx: Transaction) {}
-
     val table: T by lazy {
         transaction(database) {
             @Suppress("DEPRECATION")
             SchemaUtils.createMissingTablesAndColumns(table)
-            onTableInitialized(this)
         }
         table
     }

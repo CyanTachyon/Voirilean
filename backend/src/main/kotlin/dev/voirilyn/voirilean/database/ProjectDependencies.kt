@@ -98,15 +98,6 @@ class ProjectDependencies : SqlDao<ProjectDependencies.ProjectDependencyTable>(P
         deleteWhere { (table.projectId eq projectId) and (table.dependsOnProjectId eq dependsOnProjectId) } > 0
     }
 
-    suspend fun countByProjectMap(): Map<ProjectId, Int> = query {
-        val out = hashMapOf<ProjectId, Int>()
-        select(table.projectId).forEach { row ->
-            val pid = row[table.projectId]
-            out[pid] = (out[pid] ?: 0) + 1
-        }
-        out
-    }
-
     suspend fun listByProjectMap(): Map<ProjectId, List<ProjectDependencyRecord>> = query {
         val out = linkedMapOf<ProjectId, MutableList<ProjectDependencyRecord>>()
         selectAll()

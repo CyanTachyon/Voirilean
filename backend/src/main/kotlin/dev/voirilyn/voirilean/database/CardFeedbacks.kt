@@ -64,14 +64,6 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
             .map(::deserialize)
     }
 
-    suspend fun listByProject(projectId: ProjectId): List<CardFeedbackRecord> = query {
-        table.innerJoin(Cards.CardTable, { table.cardId }, { Cards.CardTable.id })
-            .select(table.columns)
-            .where { Cards.CardTable.projectId eq projectId }
-            .orderBy(table.createdAt to SortOrder.DESC)
-            .map(::deserialize)
-    }
-
     suspend fun listUnresolvedInvalidForCard(cardId: CardId): List<CardFeedbackRecord> = query {
         selectAll().where {
             (table.cardId eq cardId) and

@@ -133,7 +133,6 @@ class CardSplitService(
     }
 
     suspend fun submitSplit(
-        user: AuthUser,
         session: SessionRecord,
         req: SplitCardRequest,
     ): SplitCardResponse {

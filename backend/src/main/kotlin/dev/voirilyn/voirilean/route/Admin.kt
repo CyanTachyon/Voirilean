@@ -70,12 +70,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.OK, RevisionCommitResponse(revisionSeq = rev.seq))
             }
 
-            get("/files") {
-                val pid = requireManagedProjectId()
-                projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(pid))
-            }
-
             post("/docs") {
                 val pid = requireManagedProjectId()
                 val req = call.receive<ProjectDocUploadRequest>()
@@ -110,11 +104,6 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
                 val (deletedCount, rev) = projectDocsService.deleteDocs(pid, rawPath, recursive)
                 finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
-            }
-
-            get("/admins") {
-                val pid = requireManagedProjectId()
-                finishCall(HttpStatus.OK, projectService.listProjectAdmins(pid))
             }
 
             get("/admin-candidates") {

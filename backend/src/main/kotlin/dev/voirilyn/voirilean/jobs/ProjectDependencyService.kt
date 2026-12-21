@@ -206,7 +206,6 @@ class ProjectDependencyService(
         val visited = linkedSetOf<ProjectId>()
         val orderedSnapshots = mutableListOf<ProjectRevisionSnapshotRecord>()
         val cacheKeyByProject = hashMapOf<ProjectId, String>()
-        val resolvedByProject = linkedMapOf<ProjectId, ResolvedUpstreamSnapshot>()
 
         suspend fun loadSnapshot(ref: PinnedDependencyRef): ProjectRevisionSnapshotRecord {
             val key = ref.projectId to ref.leanRevisionSeq
@@ -269,7 +268,6 @@ class ProjectDependencyService(
                 direct = snap.projectId in directSet,
                 viaProjectIds = viaByProject[snap.projectId]?.toList().orEmpty(),
             )
-            resolvedByProject[snap.projectId] = item
             ordered.add(item)
         }
 
@@ -908,8 +906,8 @@ class ProjectDependencyService(
                     updateAvailable = latest > snap.leanRevisionSeq && up?.status != ProjectStatus.ARCHIVED,
                     direct = false,
                     viaProjectIds = item.viaProjectIds,
-                    createdAt = directRowByUpstream[snap.projectId]?.createdAt?.toString(),
-                    updatedAt = directRowByUpstream[snap.projectId]?.updatedAt?.toString(),
+                    createdAt = null,
+                    updatedAt = null,
                 )
             }
 

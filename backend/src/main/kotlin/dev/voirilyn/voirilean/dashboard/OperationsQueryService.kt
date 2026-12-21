@@ -76,16 +76,45 @@ class OperationsQueryService(
         val nodeMap = if (nodeIds.isNotEmpty()) workerNodes.findByIds(nodeIds) else emptyMap()
         val latestWorkerName = summary.workerNodeId?.let { nodeMap[it]?.nodeName }
 
+        val liveSteps = if (!summary.state.isTerminal()) {
+            progressTracker.getLiveSteps(jobId.value, summary.attempt)
+        } else null
         val attempts: List<JobAttemptRecord> = if (rawHistory.isEmpty()) {
-            JobAttemptProgressTracker.reconstructFromLogAndSummary(
-                summary = summary,
-                workerNodeName = latestWorkerName,
-                logFile = jobLogStore.logFile(jobId),
+            val createdSec = summary.createdAt.epochSeconds
+            val defaultSteps = JobAttemptProgressTracker.defaultStepsForKind(summary.kind, createdSec)
+            val steps = liveSteps ?: if (summary.state.isTerminal()) {
+                JobAttemptProgressTracker.finalizeSteps(
+                    defaultSteps,
+                    summary.state,
+                    summary.failureReason,
+                    summary.finishedAt?.epochSeconds ?: createdSec,
+                )
+            } else {
+                defaultSteps
+            }
+            listOf(
+                JobAttemptRecord(
+                    attempt = summary.attempt.coerceAtLeast(1),
+                    rebaseAttempt = summary.rebaseAttempt,
+                    state = mapJobState(summary),
+                    phase = summary.phase.name.lowercase(),
+                    workerNodeId = summary.workerNodeId?.value,
+                    workerNodeName = latestWorkerName,
+                    slotIndex = summary.slotIndex,
+                    buildSeedUsed = summary.buildSeedUsed,
+                    exitCode = summary.exitCode,
+                    failureReason = summary.failureReason,
+                    createdAt = createdSec,
+                    startedAt = summary.startedAt?.epochSeconds,
+                    finishedAt = summary.finishedAt?.epochSeconds,
+                    durationMs = summary.durationMs,
+                    prepareMs = summary.prepareMs,
+                    buildMs = summary.buildMs,
+                    auditMs = summary.auditMs,
+                    steps = steps,
+                )
             )
         } else {
-            val liveSteps = if (!summary.state.isTerminal()) {
-                progressTracker.getLiveSteps(jobId.value, summary.attempt)
-            } else null
             rawHistory.map { att ->
                 val resolvedWorker = att.workerNodeName
                     ?: att.workerNodeId?.toWorkerNodeIdOrNull()?.let { nodeMap[it]?.nodeName }

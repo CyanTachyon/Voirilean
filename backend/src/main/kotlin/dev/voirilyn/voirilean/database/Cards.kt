@@ -135,7 +135,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             (table.projectId eq projectId) and
                 (table.kind eq CardKind.TERMINAL) and
                 (table.status notInList CardStatus.voidedStatuses)
-        }.limit(1).singleOrNull()?.let(::deserialize)
+        }.singleOrNull()?.let(::deserialize)
     }
 
     suspend fun findById(id: CardId): CardRecord? = query {
@@ -445,10 +445,8 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                 if (at != null && (acc.lastAt == null || at > acc.lastAt!!)) {
                     acc.lastAt = at
                 }
-                if (count > 0) {
-                    val kindName = row[table.kind].name
-                    acc.kinds[kindName] = (acc.kinds[kindName] ?: 0) + count
-                }
+                val kindName = row[table.kind].name
+                acc.kinds[kindName] = (acc.kinds[kindName] ?: 0) + count
             }
 
         byUser.map { (uid, acc) ->
