@@ -189,15 +189,6 @@ object LeanImportsGenerator {
         return syncInternalRequires(LakefileToml.renderBlocks(kept), internalDeps)
     }
 
-    @JvmOverloads
-    fun defaultLakefileTomlForSlug(
-        slug: String,
-        moduleRoot: String = defaultModuleRootFromSlug(slug),
-        useMathlib: Boolean = false,
-        mathlibRev: String? = null,
-    ): String = defaultLakefileToml(ProjectId(slug), moduleRoot, useMathlib, mathlibRev)
-
-    @JvmOverloads
     fun defaultLakefileToml(
         projectId: ProjectId,
         moduleRoot: String = defaultModuleRootFromSlug(projectId.value),

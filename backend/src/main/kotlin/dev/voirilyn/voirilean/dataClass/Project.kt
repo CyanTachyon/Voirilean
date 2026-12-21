@@ -41,7 +41,6 @@ data class ProjectRecord(
     val stateVersion: Long,
     val createdAt: Instant = Instant.fromEpochMilliseconds(0L),
 ) {
-    val slug: String get() = id.value
     val genesisCardId: CardId get() = CardId.of(id, "GENESIS")
 }
 
@@ -81,7 +80,6 @@ data class ProjectBuildCacheStatus(
 @Serializable
 data class ProjectSummary(
     val id: ProjectId,
-    val slug: String,
     val moduleRoot: String,
     val title: String,
     val goal: String,
@@ -130,19 +128,6 @@ data class ProjectAdminListResponse(
 data class AddProjectAdminRequest(
     val userId: UserId? = null,
     val username: String? = null,
-)
-
-@Serializable
-data class ProjectDocReadResponse(
-    val projectId: ProjectId,
-    val path: String,
-    val content: String,
-    val startLine: Int,
-    val endLine: Int,
-    val totalLines: Int,
-    val truncated: Boolean,
-    val sha256: String,
-    val size: Long,
 )
 
 @Serializable

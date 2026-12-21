@@ -37,6 +37,7 @@ class QueueMetricsService(
             id = j.id.value,
             projectId = j.projectId.value,
             cardCode = j.cardId?.cardCode() ?: if (j.kind.isRebuild()) "REBUILD" else "",
+            sessionId = j.sessionId?.value,
             state = OperationsQueryService.mapJobState(j),
             ownerUsername = j.userId?.let { userMap[it]?.username } ?: if (j.kind.isRebuild()) "console" else null,
             workerNodeName = j.workerNodeId?.let { nodes[it]?.nodeName },
@@ -68,8 +69,7 @@ class QueueMetricsService(
 
         data class SnapshotData(
             val activeJobs: List<JobSummary>,
-            val slowFormalByH: Map<Int, List<JobSummary>>,
-            val slowOrdByH: Map<Int, List<JobSummary>>,
+            val slowByWindow: Map<Int, Pair<List<JobSummary>, List<JobSummary>>>,
             val metricsByWindow: Map<Int, Pair<JobWindowStatsRow, JobWindowStatsRow>>,
             val throughputByWindow: Map<Int, List<NodeJobThroughputRow>>,
             val nodes: Map<WorkerNodeId, WorkerNodeRecord>,
@@ -78,14 +78,9 @@ class QueueMetricsService(
 
         val snap = SqlDatabase.txRepeatableReadOnly {
             val activeJobs = jobs.listActiveSummaries(includeLog = false)
-            val slowFormalByH = mutableMapOf<Int, List<JobSummary>>()
-            val slowOrdByH = mutableMapOf<Int, List<JobSummary>>()
+            val slowByWindow = jobs.listSlowestFinishedSummariesAll(windowHours, limitPerBucket = 12, now = now)
             val userIds = hashSetOf<UserId>()
-            for (h in windowHours) {
-                val sf = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = true, limit = 12, now = now)
-                val so = jobs.listSlowestFinishedSummaries(h, acceptanceOnly = false, limit = 12, now = now)
-                slowFormalByH[h] = sf
-                slowOrdByH[h] = so
+            for ((sf, so) in slowByWindow.values) {
                 sf.forEach { j -> j.userId?.let { userIds += it } }
                 so.forEach { j -> j.userId?.let { userIds += it } }
             }
@@ -93,12 +88,13 @@ class QueueMetricsService(
             val throughputByWindow = jobs.queryNodeThroughputAll(windowHours, now)
             val nodes = workerNodes.listAll().associateBy { it.id }
             val userMap = users.findByIds(userIds)
-            SnapshotData(activeJobs, slowFormalByH, slowOrdByH, metricsByWindow, throughputByWindow, nodes, userMap)
+            SnapshotData(activeJobs, slowByWindow, metricsByWindow, throughputByWindow, nodes, userMap)
         }
 
         val emptyRow = JobWindowStatsRow(0, 0, 0, null, null, 0, null, null, null, null, null)
         val windows = windowHours.associate { h ->
             val (fRow, oRow) = snap.metricsByWindow[h] ?: (emptyRow to emptyRow)
+            val (slowFormal, slowOrd) = snap.slowByWindow[h] ?: (emptyList<JobSummary>() to emptyList())
             val fStats = toWindowSummary(fRow)
             val oStats = toWindowSummary(oRow)
             val nodeStats = snap.throughputByWindow[h].orEmpty().map { r ->
@@ -115,8 +111,8 @@ class QueueMetricsService(
             h.toString() to QueueMetricsWindow(
                 formal = fStats,
                 ordinary = oStats,
-                formalSlowJobs = snap.slowFormalByH[h].orEmpty().map { toSlowJobEntry(it, snap.nodes, snap.userMap) },
-                ordinarySlowJobs = snap.slowOrdByH[h].orEmpty().map { toSlowJobEntry(it, snap.nodes, snap.userMap) },
+                formalSlowJobs = slowFormal.map { toSlowJobEntry(it, snap.nodes, snap.userMap) },
+                ordinarySlowJobs = slowOrd.map { toSlowJobEntry(it, snap.nodes, snap.userMap) },
                 nodeStats = nodeStats,
             )
         }

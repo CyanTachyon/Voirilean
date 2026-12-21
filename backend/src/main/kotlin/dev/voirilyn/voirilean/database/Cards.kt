@@ -372,12 +372,11 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                 )
             }
         val satisfiedCodes = all.filter { it.status.isDependencySatisfied() }.map { it.code }.toSet()
-        val satisfiedIds = all.filter { it.status.isDependencySatisfied() }.map { it.id.value }.toSet()
         val toReady = all.filter { card ->
-            card.status == CardStatus.BLOCKED && card.dependsOn.all { it in satisfiedCodes || it in satisfiedIds }
+            card.status == CardStatus.BLOCKED && card.dependsOn.all { it in satisfiedCodes }
         }.map { it.id }
         val toBlocked = all.filter { card ->
-            card.status == CardStatus.READY && card.dependsOn.any { it !in satisfiedCodes && it !in satisfiedIds }
+            card.status == CardStatus.READY && card.dependsOn.any { it !in satisfiedCodes }
         }.map { it.id }
         val now = Clock.System.now()
         var updated = 0
@@ -450,18 +449,10 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
     suspend fun queryUserCompletedCards(
         userId: UserId,
         projectId: ProjectId?,
-        page: Int,
-        pageSize: Int,
-    ): Pair<Int, List<LeaderboardTaskItem>> = query {
-        fun SqlExpressionBuilder.buildWhere(): Op<Boolean> {
-            val base = (table.status eq CardStatus.COMPLETED) and (table.completedByUserId eq userId)
-            return if (projectId != null) base and (table.projectId eq projectId) else base
-        }
-        val total = selectAll().where { buildWhere() }.count().toInt()
-        if (total == 0) return@query 0 to emptyList()
-
-        val offset = ((page - 1).coerceAtLeast(0)).toLong() * pageSize
-        val items = select(
+        begin: Long,
+        count: Int,
+    ): Slice<LeaderboardTaskItem> = query {
+        select(
             table.projectId,
             table.code,
             table.title,
@@ -469,10 +460,12 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             table.completionDurationMs,
             table.completedAt,
         )
-            .where { buildWhere() }
+            .where {
+                val base = (table.status eq CardStatus.COMPLETED) and (table.completedByUserId eq userId)
+                if (projectId != null) base and (table.projectId eq projectId) else base
+            }
             .orderBy(table.completedAt to SortOrder.DESC_NULLS_LAST, table.code to SortOrder.ASC)
-            .limit(pageSize)
-            .offset(offset)
+            .asSlice(begin, count)
             .map { row ->
                 LeaderboardTaskItem(
                     projectId = row[table.projectId].value,
@@ -483,7 +476,6 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                     completedAt = row[table.completedAt]?.toString(),
                 )
             }
-        total to items
     }
 
     suspend fun countSummaryByProject(projectId: ProjectId? = null): Map<ProjectId, Pair<Int, Int>> = query {

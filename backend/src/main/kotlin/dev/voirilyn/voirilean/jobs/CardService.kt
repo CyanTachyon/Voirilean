@@ -271,10 +271,17 @@ class CardService(
         }
         val otherGiveUpCount = maxOf(explicitOtherCount, (givenUpSessions - invalidStatementTotal - tooHardCount).coerceAtLeast(0))
 
+        val feedbackBySessionId = linkedMapOf<SessionId, CardFeedbackRecord>()
+        for (fb in data.rawFeedbacks) {
+            val sid = fb.sessionId ?: continue
+            feedbackBySessionId.putIfAbsent(sid, fb)
+        }
+
         val now = Clock.System.now()
         val sessionItems = data.cardSessions.map { s ->
             val u = data.userMap[s.userId]
             val rollup = data.jobRollups[s.id]
+            val fb = feedbackBySessionId[s.id]
             val durMs = if (s.state.isActive()) {
                 (now - s.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
             } else {
@@ -294,6 +301,9 @@ class CardService(
                 expiresAt = s.expiresAt.toString(),
                 endedAt = s.endedAt?.toString(),
                 durationMs = durMs,
+                feedbackId = fb?.id,
+                feedbackKind = fb?.kind?.name,
+                feedbackReason = fb?.reason,
             )
         }
 
@@ -454,7 +464,7 @@ class CardService(
                 CardGraphValidator.validateOwnedPaths(req.ownedPaths, req.code, req.kind, project.moduleRoot)
             }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
             if (cards.findByProjectAndCode(project.id, req.code) != null) {
-                finishCall(HttpStatus.Conflict.subStatus("项目 ${project.slug} 中卡片代号 '${req.code}' 已存在"))
+                finishCall(HttpStatus.Conflict.subStatus("项目 ${project.id.value} 中卡片代号 '${req.code}' 已存在"))
             }
             val allCardsList = cards.listByProject(project.id)
             if (req.kind == CardKind.SPEC) {

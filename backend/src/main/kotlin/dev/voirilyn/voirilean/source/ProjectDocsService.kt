@@ -95,7 +95,7 @@ class ProjectDocsService(
         rawPath: String,
         startLine: Int? = null,
         endLine: Int? = null,
-    ): ProjectDocReadResponse {
+    ): ReadFileResponse {
         val resolved = resolveMainlineBlob(projectId, rawPath)
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
         val norm = resolved.path
@@ -111,7 +111,7 @@ class ProjectDocsService(
         )
         val slice = runCatching { FileUtils.sliceTextLines(text, startLine, endLine) }
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
-        return ProjectDocReadResponse(
+        return ReadFileResponse(
             projectId = projectId,
             path = norm,
             content = slice.content,
@@ -119,8 +119,8 @@ class ProjectDocsService(
             endLine = slice.endLine,
             totalLines = slice.totalLines,
             truncated = slice.truncated,
-            sha256 = resolved.sha256,
             size = resolved.size,
+            sha256 = resolved.sha256,
         )
     }
 

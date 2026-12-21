@@ -5,7 +5,6 @@ import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import kotlinx.datetime.Clock
-import kotlinx.datetime.Instant
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.plus
@@ -17,45 +16,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     companion object {
         val DISPLAY_COMPARATOR: Comparator<ProjectRecord> =
             compareBy<ProjectRecord>({ it.status.displayOrder() }, { it.createdAt }, { it.id.value })
-
-        @JvmStatic
-        fun compareProjectDisplayKey(
-            aStatus: ProjectStatus,
-            aCreatedAtIso: String,
-            aSlug: String,
-            bStatus: ProjectStatus,
-            bCreatedAtIso: String,
-            bSlug: String,
-        ): Int = DISPLAY_COMPARATOR.compare(
-            ProjectRecord(
-                id = ProjectId(aSlug),
-                moduleRoot = "DummyA",
-                title = "",
-                goal = "",
-                status = aStatus,
-                leanToolchain = "",
-                runtimeEnvHash = "",
-                config = ProjectPolicyConfig(),
-                headRevisionSeq = 0L,
-                headLeanRevisionSeq = 0L,
-                stateVersion = 1L,
-                createdAt = Instant.parse(aCreatedAtIso),
-            ),
-            ProjectRecord(
-                id = ProjectId(bSlug),
-                moduleRoot = "DummyB",
-                title = "",
-                goal = "",
-                status = bStatus,
-                leanToolchain = "",
-                runtimeEnvHash = "",
-                config = ProjectPolicyConfig(),
-                headRevisionSeq = 0L,
-                headLeanRevisionSeq = 0L,
-                stateVersion = 1L,
-                createdAt = Instant.parse(bCreatedAtIso),
-            ),
-        )
     }
 
     object ProjectTable : IdTable<ProjectId>("projects") {

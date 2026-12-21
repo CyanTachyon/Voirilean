@@ -13,7 +13,6 @@ import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
-import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.getKoin
@@ -29,7 +28,6 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import io.ktor.websocket.*
-import kotlinx.serialization.encodeToString
 
 fun Route.workerWsRoutes() {
     val logger = VoirileanLogger.getLogger("WorkerWs")
@@ -143,15 +141,13 @@ fun Route.workerWsRoutes() {
                 call.respond(HttpStatusCode.NotFound)
                 return@get
             }
-            call.respondText(dataJson.encodeToString(manifest), ContentType.Application.Json)
+            call.respond(manifest)
         }
 
-        /** Authorized batched download of verified build artifact blobs (gzip-compressed binary `VLAG` framing). */
+        /** Authorized batched download of verified build artifact blobs (standard ZIP batch archive). */
         post("/artifacts/blobs/batch") {
             val (jobId, live) = authenticateJobWorker() ?: return@post
-            val req = runCatching {
-                dataJson.decodeFromString<ArtifactBlobBatchRequest>(call.receiveText())
-            }.getOrNull()
+            val req = runCatching { call.receive<ArtifactBlobBatchRequest>() }.getOrNull()
             if (req == null) {
                 call.respond(HttpStatusCode.BadRequest)
                 return@post
@@ -167,26 +163,21 @@ fun Route.workerWsRoutes() {
         /** Trusted-worker-only preflight check returning missing artifact blob SHA-256s while pinning existing blobs in-flight. */
         post("/artifacts/blobs/missing") {
             val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
-            val req = runCatching {
-                dataJson.decodeFromString<ArtifactBlobBatchRequest>(call.receiveText())
-            }.getOrNull()
+            val req = runCatching { call.receive<ArtifactBlobBatchRequest>() }.getOrNull()
             if (req == null || req.sha256s.size > 4096) {
                 call.respond(HttpStatusCode.BadRequest)
                 return@post
             }
             val res = jobDispatcher.filterMissingAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s)
             if (res.isSuccess) {
-                call.respondText(
-                    dataJson.encodeToString(ArtifactBlobBatchRequest(res.getOrThrow())),
-                    ContentType.Application.Json,
-                )
+                call.respond(ArtifactBlobBatchRequest(res.getOrThrow()))
             } else {
                 logger.warning("Rejected artifact blob preflight for job $jobId from ${live.record.nodeName}: ${res.exceptionOrNull()?.message}")
                 call.respond(HttpStatusCode.Forbidden)
             }
         }
 
-        /** Trusted-worker-only batched upload of changed ACCEPTANCE/REBUILD artifact blobs (gzip `VLAG` framing). */
+        /** Trusted-worker-only batched upload of changed ACCEPTANCE/REBUILD artifact blobs (standard ZIP batch archive). */
         post("/artifacts/blobs") {
             val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
             val contentLen = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
@@ -211,9 +202,7 @@ fun Route.workerWsRoutes() {
         /** Trusted-worker-only staging of a verified ACCEPTANCE/REBUILD artifact manifest (promoted only on PASSED). */
         post("/artifacts/stage") {
             val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
-            val req = runCatching {
-                dataJson.decodeFromString<VerifiedArtifactStageRequest>(call.receiveText())
-            }.getOrNull()
+            val req = runCatching { call.receive<VerifiedArtifactStageRequest>() }.getOrNull()
             if (req == null) {
                 call.respond(HttpStatusCode.BadRequest)
                 return@post

@@ -55,7 +55,7 @@ data class CreateSessionRequest(
 )
 
 @Serializable
-data class CreateSessionResponse(
+data class SessionView(
     val sessionId: SessionId,
     val projectId: ProjectId,
     val moduleRoot: String = "",
@@ -67,16 +67,20 @@ data class CreateSessionResponse(
     val userId: UserId,
     val username: String,
     val state: SessionState,
-    val runtimeEnvHash: String,
-    val leanToolchain: String,
+    val runtimeEnvHash: String? = null,
+    val leanToolchain: String? = null,
     val ownedPaths: List<String>,
     val targetPath: String? = null,
     val targetCode: String? = null,
     val notesPaths: List<String> = emptyList(),
+    val changedFiles: List<String> = emptyList(),
     val feedbacks: List<CardFeedbackView> = emptyList(),
-    val inactivityTimeoutSeconds: Long,
+    val inactivityTimeoutSeconds: Long? = null,
     val expiresAt: Instant,
+    val remainingSeconds: Long? = null,
+    val failureReason: String? = null,
     val createdAt: Instant,
+    val jobs: List<JobView> = emptyList(),
 )
 
 @Serializable
@@ -99,29 +103,4 @@ data class GiveUpResponse(
     val rolledBackSplitId: SplitId? = null,
     val revertedCardIds: List<String> = emptyList(),
     val needsHumanReview: Boolean = false,
-)
-
-@Serializable
-data class SessionStatusView(
-    val sessionId: SessionId,
-    val projectId: ProjectId,
-    val moduleRoot: String = "",
-    val dependencies: List<ProjectDependencyBrief> = emptyList(),
-    val cardId: CardId,
-    val cardCode: String,
-    val cardTitle: String,
-    val cardKind: CardKind,
-    val userId: UserId,
-    val username: String,
-    val state: SessionState,
-    val ownedPaths: List<String>,
-    val targetPath: String? = null,
-    val notesPaths: List<String> = emptyList(),
-    val changedFiles: List<String>,
-    val feedbacks: List<CardFeedbackView> = emptyList(),
-    val expiresAt: Instant,
-    val remainingSeconds: Long,
-    val failureReason: String?,
-    val createdAt: Instant,
-    val jobs: List<JobView>,
 )

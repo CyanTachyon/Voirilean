@@ -70,7 +70,6 @@ data class ActiveClaimRow(
 @Serializable
 data class SnapshotProject(
     val id: String,
-    val slug: String,
     val moduleRoot: String = "",
     val title: String,
     val goal: String,
@@ -153,37 +152,10 @@ data class OpsJobRow(
 
 @Serializable
 data class PanelJobDetailResponse(
-    val id: String,
-    val projectId: String,
-    val projectSlug: String,
+    val job: OpsJobRow,
     val projectTitle: String,
-    val cardCode: String,
-    val cardTitle: String,
-    val sessionId: String? = null,
-    val kind: JobKind,
-    val state: String,
-    val phase: String,
-    val ownerUsername: String? = null,
-    val ownerDisplayName: String? = null,
-    val workerNodeId: String? = null,
-    val workerNodeName: String? = null,
-    val slotIndex: Int? = null,
     val targetPaths: List<String> = emptyList(),
     val targetMainlineRevisionSeq: Long? = null,
-    val publishedRevisionSeq: Long? = null,
-    val buildSeedUsed: Boolean = false,
-    val attempt: Int = 1,
-    val rebaseAttempt: Int = 0,
-    val exitCode: Int? = null,
-    val failureReason: String? = null,
-    val waitMs: Long? = null,
-    val prepareMs: Long? = null,
-    val buildMs: Long? = null,
-    val auditMs: Long? = null,
-    val durationMs: Long? = null,
-    val createdAt: Long,
-    val startedAt: Long? = null,
-    val finishedAt: Long? = null,
     val attempts: List<JobAttemptRecord> = emptyList(),
 )
 
@@ -316,6 +288,9 @@ data class PanelCardSessionItem(
     val expiresAt: String,
     val endedAt: String? = null,
     val durationMs: Long? = null,
+    val feedbackId: String? = null,
+    val feedbackKind: String? = null,
+    val feedbackReason: String? = null,
 )
 
 @Serializable
@@ -430,14 +405,6 @@ data class LeaderboardTaskItem(
 )
 
 @Serializable
-data class LeaderboardUserTasksResponse(
-    val page: Int,
-    val total: Int,
-    val totalPages: Int,
-    val items: List<LeaderboardTaskItem>,
-)
-
-@Serializable
 data class QueueMeasure(
     val n: Int,
     val mean: Double? = null,
@@ -471,6 +438,7 @@ data class SlowJobEntry(
     val id: String,
     val projectId: String,
     val cardCode: String,
+    val sessionId: String? = null,
     val state: String,
     val ownerUsername: String? = null,
     val workerNodeName: String? = null,

@@ -96,3 +96,31 @@ ktor {
         archiveFileName = "voirilean.jar"
     }
 }
+
+val unitChecks by sourceSets.creating {
+    kotlin.srcDir(rootProject.file("../test/scripts"))
+    kotlin.include("UnitChecks.kt")
+    compileClasspath += sourceSets.main.get().output + configurations.runtimeClasspath.get()
+    runtimeClasspath += output + compileClasspath
+}
+
+val compileUnitChecksKotlinTask = tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileUnitChecksKotlin") {
+    destinationDirectory.set(rootProject.file("../test/build/unit-checks/classes"))
+}
+
+tasks.named<ProcessResources>("processUnitChecksResources") {
+    destinationDir = rootProject.file("../test/build/unit-checks/resources")
+}
+
+tasks.register<JavaExec>("unitChecks") {
+    group = "verification"
+    description = "Runs standalone Kotlin unit checks from test/scripts/UnitChecks.kt"
+    dependsOn(compileUnitChecksKotlinTask, "shadowJar")
+    workingDir = rootProject.projectDir.parentFile
+    classpath = files(
+        compileUnitChecksKotlinTask.flatMap { it.destinationDirectory },
+        sourceSets.main.get().output,
+        configurations.runtimeClasspath.get(),
+    )
+    mainClass.set("UnitChecksKt")
+}

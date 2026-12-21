@@ -271,14 +271,13 @@ fun Route.panelRoutes() {
                     ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 userId"))
                 val projectId = call.request.queryParameters["projectId"]
                 val scope = call.request.queryParameters["scope"]
-                val page = call.request.queryParameters["page"]?.toIntOrNull() ?: 1
-                val pageSize = call.request.queryParameters["pageSize"]?.toIntOrNull() ?: 20
+                val (begin, count) = call.getPage(defaultCount = 20, maxCount = 100)
                 val result = leaderboardService.getLeaderboardUserTasks(
-                    userId,
-                    projectId,
-                    scope,
-                    page,
-                    pageSize,
+                    userId = userId,
+                    projectIdParam = projectId,
+                    scopeParam = scope,
+                    begin = begin,
+                    count = count,
                 ) ?: finishCall(HttpStatus.NotFound.subStatus("未找到该用户"))
                 finishCall(HttpStatus.OK, result)
             }

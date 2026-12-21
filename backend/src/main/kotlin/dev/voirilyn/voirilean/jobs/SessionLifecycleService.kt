@@ -77,7 +77,7 @@ class SessionLifecycleService(
         }
     }
 
-    suspend fun createSession(user: AuthUser, projectId: ProjectId, cardKey: String): CreateSessionResponse {
+    suspend fun createSession(user: AuthUser, projectId: ProjectId, cardKey: String): SessionView {
         val created = SqlDatabase.tx {
             projects.lockGlobalClaim()
             if (sessions.countActiveByUser(user.id) >= sessionConfig.maxActiveSessionsPerUser) {
@@ -128,7 +128,7 @@ class SessionLifecycleService(
         snapshotService.notifyChanged(projectId)
         val feedbackViews = loadFeedbackViews(card.id)
         val depBriefs = projectDependencyService.listDirectDependencyBriefs(project.id)
-        return CreateSessionResponse(
+        return SessionView(
             sessionId = sess.id,
             projectId = project.id,
             moduleRoot = project.moduleRoot,
@@ -176,7 +176,7 @@ class SessionLifecycleService(
         return expires
     }
 
-    suspend fun getSessionStatus(user: AuthUser, sessionId: SessionId, limit: Int): SessionStatusView {
+    suspend fun getSessionStatus(user: AuthUser, sessionId: SessionId, limit: Int): SessionView {
         // Authorize ownership first, then fetch jobs, then refresh active session state so any
         // concurrent terminal job transition (e.g. REVIEW -> ACTIVE/COMPLETED) is consistent with jobViews.
         val initialSess = requireOwnedSession(sessionId, user, requireActive = false)
@@ -195,7 +195,7 @@ class SessionLifecycleService(
         val remaining = if (sess.state.isActive()) (effectiveExpiresAt - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
         val feedbacks = if (card != null) loadFeedbackViews(card.id) else emptyList()
 
-        return SessionStatusView(
+        return SessionView(
             sessionId = sess.id,
             projectId = sess.projectId,
             moduleRoot = project?.moduleRoot.orEmpty(),
@@ -207,6 +207,8 @@ class SessionLifecycleService(
             userId = sess.userId,
             username = owner?.username ?: "user#${sess.userId}",
             state = sess.state,
+            runtimeEnvHash = project?.runtimeEnvHash,
+            leanToolchain = project?.leanToolchain,
             ownedPaths = card?.ownedPaths ?: emptyList(),
             targetPath = card?.targetPath,
             notesPaths = card?.notesPaths ?: emptyList(),
@@ -380,6 +382,7 @@ class SessionLifecycleService(
                     kind = fbKind,
                     reason = req.reasonType.name,
                     message = msg,
+                    sessionId = session.id,
                 )
             }
 

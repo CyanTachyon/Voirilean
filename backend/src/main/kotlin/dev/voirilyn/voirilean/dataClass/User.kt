@@ -47,20 +47,8 @@ data class AuthUser(
     val permission: Permission,
     val canCreateProject: Boolean = false,
     val workUuid: String,
-    val adminProjectIds: List<ProjectId> = emptyList(),
-)
-
-@Serializable
-data class UserProfile(
-    val id: UserId,
-    val username: String,
-    val displayName: String,
-    val email: String?,
-    val permission: Permission,
-    val canCreateProject: Boolean = false,
-    val workUuid: String,
-    val activeSessionsCount: Int,
-    val workerNodesCount: Int,
+    val activeSessionsCount: Int? = null,
+    val workerNodesCount: Int? = null,
     val adminProjectIds: List<ProjectId> = emptyList(),
 )
 

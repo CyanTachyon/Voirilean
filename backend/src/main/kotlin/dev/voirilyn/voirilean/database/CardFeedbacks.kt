@@ -12,6 +12,9 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     object CardFeedbackTable : IdTable<UUID>("card_feedbacks") {
         override val id = uuid("id").entityId()
         val cardId = cardId("card_id").references(Cards.CardTable.id)
+        val sessionId = sessionId("session_id")
+            .references(Sessions.SessionTable.id, onDelete = ReferenceOption.SET_NULL)
+            .nullable()
         val byUserId = userId("by_user_id").references(Users.UserTable.id).nullable()
         val kind = enumerationByName<FeedbackKind>("kind", 32)
         val reason = varchar("reason", 64).nullable()
@@ -28,6 +31,7 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     private fun deserialize(row: ResultRow) = CardFeedbackRecord(
         id = row[CardFeedbackTable.id].value.toString(),
         cardId = row[CardFeedbackTable.cardId],
+        sessionId = row[CardFeedbackTable.sessionId],
         byUserId = row[CardFeedbackTable.byUserId],
         kind = row[CardFeedbackTable.kind],
         reason = row[CardFeedbackTable.reason],
@@ -42,12 +46,14 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
         kind: FeedbackKind,
         reason: String?,
         message: String,
+        sessionId: SessionId? = null,
     ) = query {
         val id = UUID.randomUUID()
         val now = Clock.System.now()
         insert {
             it[table.id] = id
             it[table.cardId] = cardId
+            it[table.sessionId] = sessionId
             it[table.byUserId] = byUserId
             it[table.kind] = kind
             it[table.reason] = reason

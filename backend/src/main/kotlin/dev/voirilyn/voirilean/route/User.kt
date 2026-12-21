@@ -45,14 +45,8 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             val adminProjects = projectAdmins.listProjectIdsByUser(u.id)
             finishCall(
                 HttpStatus.OK,
-                UserProfile(
-                    id = u.id,
-                    username = u.username,
-                    displayName = u.displayName,
-                    email = u.email,
-                    permission = u.permission,
+                u.copy(
                     canCreateProject = u.permission.isAdmin() || u.canCreateProject,
-                    workUuid = u.workUuid,
                     activeSessionsCount = activeSessions,
                     workerNodesCount = nodesCount,
                     adminProjectIds = adminProjects,

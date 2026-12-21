@@ -977,7 +977,7 @@ class JobService(
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx Triple(false, null, null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 abortAcceptanceInTx(
-                    freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.slug} 不一致",
+                    freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致",
                     result = result, excerpt = excerpt,
                 )
                 return@tx Triple(true, freshJob.projectId, null)
@@ -1167,20 +1167,20 @@ class JobService(
             val lockedProject = projects.lockForUpdate(projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
             if (lockedProject.headRevisionSeq <= 0L) {
-                finishCall(HttpStatus.BadRequest.subStatus("项目 '${lockedProject.slug}' 尚未初始化源码，无法执行重编译"))
+                finishCall(HttpStatus.BadRequest.subStatus("项目 '${lockedProject.id.value}' 尚未初始化源码，无法执行重编译"))
             }
             val activeRebuild = jobs.findActiveRebuildForProject(lockedProject.id)
             if (activeRebuild != null) {
                 finishCall(
                     HttpStatus.Conflict.subStatus(
-                        "项目 '${lockedProject.slug}' 已有进行中的重编译校验作业 (${activeRebuild.id.value.take(8)}，状态 ${activeRebuild.state})"
+                        "项目 '${lockedProject.id.value}' 已有进行中的重编译校验作业 (${activeRebuild.id.value.take(8)}，状态 ${activeRebuild.state})"
                     )
                 )
             }
             val headFiles = sourceStore.currentManifest(lockedProject.id)
             val leanFiles = SourceStore.filterLeanBuildFiles(headFiles)
             if ("lakefile.toml" !in leanFiles || "lean-toolchain" !in leanFiles) {
-                finishCall(HttpStatus.BadRequest.subStatus("项目 '${lockedProject.slug}' 缺少 lakefile.toml 或 lean-toolchain"))
+                finishCall(HttpStatus.BadRequest.subStatus("项目 '${lockedProject.id.value}' 缺少 lakefile.toml 或 lean-toolchain"))
             }
             val payloadJson = if (clean) dataJson.encodeToString(PendingRebuildPayload(clean = true)) else null
             val rec = jobs.create(
@@ -1206,7 +1206,7 @@ class JobService(
         } else null
 
         logger.info(
-            "Queued REBUILD job ${created.id.value} for project=${project.slug} " +
+            "Queued REBUILD job ${created.id.value} for project=${project.id.value} " +
                 "(leanRev=#${project.headLeanRevisionSeq}, clean=$clean, by=${actor?.username ?: "console"})"
         )
         return RebuildProjectResponse(
@@ -1255,7 +1255,7 @@ class JobService(
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 abortAcceptanceInTx(
-                    freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.slug} 不一致",
+                    freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致",
                     revertSession = false, result = result, excerpt = excerpt,
                 )
                 return@tx (true to null)
@@ -1279,7 +1279,7 @@ class JobService(
             )
             if (!marked) return@tx (false to null)
             logger.info(
-                "Completed REBUILD job ${freshJob.id.value} for project=${lockedProject.slug} " +
+                "Completed REBUILD job ${freshJob.id.value} for project=${lockedProject.id.value} " +
                     "(targetLeanRev=#$targetRevSeq, headLeanRev=#${lockedProject.headLeanRevisionSeq}, " +
                     "promoteCache=$shouldPromote, decls=${result.auditedDeclarations})"
             )

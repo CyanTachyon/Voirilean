@@ -4,27 +4,15 @@ import dev.voirilyn.voirilean.dataClass.DeclarationIndexEntry
 import dev.voirilyn.voirilean.dataClass.LeanDeclaration
 import dev.voirilyn.voirilean.dataClass.LeanModule
 import dev.voirilyn.voirilean.source.SourceChecks
+import dev.voirilyn.voirilean.utils.LruCache
 
 class LeanSourceIndexer {
-    private val cacheLock = Any()
-    private val maxCacheEntries = 512
-    private val cache = object : LinkedHashMap<String, LeanModule>(maxCacheEntries, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LeanModule>?): Boolean =
-            size > maxCacheEntries
-    }
+    private val cache = LruCache<String, LeanModule>(maxEntries = 512, initialCapacity = 512)
 
-    fun indexLeanCached(path: String, sha256: String, sourceProvider: () -> String): LeanModule {
-        val key = "$path:$sha256"
-        synchronized(cacheLock) {
-            cache[key]?.let { return it }
+    fun indexLeanCached(path: String, sha256: String, sourceProvider: () -> String): LeanModule =
+        cache.getOrPut("$path:$sha256") {
+            indexLean(path, sourceProvider()).copy(blobHash = sha256)
         }
-        val parsed = indexLean(path, sourceProvider()).copy(blobHash = sha256)
-        synchronized(cacheLock) {
-            cache[key]?.let { return it }
-            cache[key] = parsed
-        }
-        return parsed
-    }
 
     private val boundaryRegex = Regex("""[ \t]*(?:@\[[^\]]*\]\s*)*(?:namespace|end|variable|theorem|lemma|def|abbrev|structure|class|inductive|instance)\b""")
     private val importRegex = Regex("""^\s*(?:public\s+)?import\s+([\w.]+)""", RegexOption.MULTILINE)

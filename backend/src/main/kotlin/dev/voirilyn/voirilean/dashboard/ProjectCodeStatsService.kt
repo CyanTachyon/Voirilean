@@ -7,6 +7,7 @@ import dev.voirilyn.voirilean.dataClass.ProjectRecord
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.utils.LruCache
 import java.util.concurrent.ConcurrentHashMap
 
 class ProjectCodeStatsService(
@@ -21,51 +22,31 @@ class ProjectCodeStatsService(
         val definitions: Int,
     )
 
-    private val cacheLock = Any()
-    private val maxBlobEntries = 2048
-    private val leanBlobCache = object : LinkedHashMap<String, LeanBlobMetrics>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LeanBlobMetrics>?): Boolean =
-            size > maxBlobEntries
-    }
-    private val textLineCache = object : LinkedHashMap<String, Int>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean =
-            size > maxBlobEntries
-    }
+    private val leanBlobCache = LruCache<String, LeanBlobMetrics>(maxEntries = 2048)
+    private val textLineCache = LruCache<String, Int>(maxEntries = 2048)
     private val projectCache = ConcurrentHashMap<ProjectId, Pair<Long, ProjectCodeStats>>()
 
-    private fun leanMetricsFor(path: String, sha256: String): LeanBlobMetrics {
-        synchronized(cacheLock) {
-            leanBlobCache[sha256]?.let { return it }
+    private fun leanMetricsFor(path: String, sha256: String): LeanBlobMetrics =
+        leanBlobCache.getOrPut(sha256) {
+            val text = runCatching { sourceStore.readObjectBytes(sha256).toString(Charsets.UTF_8) }.getOrDefault("")
+            val (totalLines, codeLines) = countLeanLines(text)
+            val parsed = indexer.indexLeanCached(path, sha256) { text }
+            val theorems = parsed.declarations.count { it.kind == "theorem" || it.kind == "lemma" }
+            val declarations = parsed.declarations.size
+            LeanBlobMetrics(
+                totalLines = totalLines,
+                codeLines = codeLines,
+                declarations = declarations,
+                theorems = theorems,
+                definitions = (declarations - theorems).coerceAtLeast(0),
+            )
         }
-        val text = runCatching { sourceStore.readObjectBytes(sha256).toString(Charsets.UTF_8) }.getOrDefault("")
-        val (totalLines, codeLines) = countLeanLines(text)
-        val parsed = indexer.indexLeanCached(path, sha256) { text }
-        val theorems = parsed.declarations.count { it.kind == "theorem" || it.kind == "lemma" }
-        val declarations = parsed.declarations.size
-        val metrics = LeanBlobMetrics(
-            totalLines = totalLines,
-            codeLines = codeLines,
-            declarations = declarations,
-            theorems = theorems,
-            definitions = (declarations - theorems).coerceAtLeast(0),
-        )
-        synchronized(cacheLock) {
-            leanBlobCache[sha256] = metrics
-        }
-        return metrics
-    }
 
-    private fun textLinesFor(sha256: String): Int {
-        synchronized(cacheLock) {
-            textLineCache[sha256]?.let { return it }
+    private fun textLinesFor(sha256: String): Int =
+        textLineCache.getOrPut(sha256) {
+            val text = runCatching { sourceStore.readObjectBytes(sha256).toString(Charsets.UTF_8) }.getOrDefault("")
+            countTextLines(text)
         }
-        val text = runCatching { sourceStore.readObjectBytes(sha256).toString(Charsets.UTF_8) }.getOrDefault("")
-        val lines = countTextLines(text)
-        synchronized(cacheLock) {
-            textLineCache[sha256] = lines
-        }
-        return lines
-    }
 
     fun computeFromManifest(
         projectId: ProjectId,

@@ -94,7 +94,6 @@ class ProjectService(
         buildCache: ProjectBuildCacheStatus,
     ): ProjectSummary = ProjectSummary(
         id = p.id,
-        slug = p.slug,
         moduleRoot = p.moduleRoot,
         title = p.title,
         goal = p.goal,
@@ -253,10 +252,10 @@ class ProjectService(
             finishCall(HttpStatus.Conflict.subStatus("项目 '${pid.value}' 已存在"))
         }
         existingProjects.firstOrNull { it.moduleRoot == moduleRoot }?.let { conflict ->
-            finishCall(HttpStatus.Conflict.subStatus("moduleRoot '$moduleRoot' 已被项目 '${conflict.slug}' 使用"))
+            finishCall(HttpStatus.Conflict.subStatus("moduleRoot '$moduleRoot' 已被项目 '${conflict.id.value}' 使用"))
         }
         existingProjects.firstOrNull { LeanImportsGenerator.lakePackageName(it.id) == lakePkgName }?.let { conflict ->
-            finishCall(HttpStatus.Conflict.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 与已有项目 '${conflict.slug}' 冲突"))
+            finishCall(HttpStatus.Conflict.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 与已有项目 '${conflict.id.value}' 冲突"))
         }
 
         val inheritFrom = req.inheritEnvFromProjectId?.let { srcId ->
@@ -443,7 +442,7 @@ class ProjectService(
                 if (hasDeps || hasDependents) {
                     finishCall(
                         HttpStatus.Conflict.subStatus(
-                            "项目 '${locked.slug}' 当前存在上游依赖或被下游项目依赖，禁止修改 leanToolchain（请先解除相关项目间依赖）"
+                            "项目 '${locked.id.value}' 当前存在上游依赖或被下游项目依赖，禁止修改 leanToolchain（请先解除相关项目间依赖）"
                         )
                     )
                 }

@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.utils.LruCache
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -11,7 +12,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -39,25 +39,20 @@ class PanelSnapshotService(
     )
     val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
 
-    private class VersionedSnapshotCache(private val maxEntries: Int) {
-        private val cache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
-            object : LinkedHashMap<String, Snapshot>(maxEntries + 8, 0.75f, true) {
-                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean =
-                    size > maxEntries
-            }
-        )
+    private class VersionedSnapshotCache(maxEntries: Int) {
+        private val cache = LruCache<String, Snapshot>(maxEntries = maxEntries, initialCapacity = maxEntries + 8)
         private val fillLocks = ConcurrentHashMap<ProjectId, Mutex>()
         private val latestVersion = ConcurrentHashMap<ProjectId, Long>()
 
         fun store(projectId: ProjectId, workerReadinessKey: String, snapshot: Snapshot) {
             val actualKey = "${projectId.value}:${snapshot.stateVersion}:$workerReadinessKey"
             val prefix = "${projectId.value}:"
-            synchronized(cache) {
+            cache.withLock { m ->
                 val prevVer = latestVersion[projectId] ?: 0L
                 if (snapshot.stateVersion >= prevVer) {
                     latestVersion[projectId] = snapshot.stateVersion
-                    cache.keys.removeIf { it.startsWith(prefix) && it != actualKey }
-                    cache[actualKey] = snapshot
+                    m.keys.removeIf { it.startsWith(prefix) && it != actualKey }
+                    m[actualKey] = snapshot
                 }
             }
         }
@@ -193,7 +188,6 @@ class PanelSnapshotService(
             generatedAt = now,
             project = SnapshotProject(
                 id = "",
-                slug = "",
                 title = "No Project Created",
                 goal = "管理员或授权用户创建项目后即可开始形式化推进。",
                 status = ProjectStatus.ACTIVE,
@@ -315,7 +309,6 @@ class PanelSnapshotService(
         pendingDepRequestCount: Int,
     ): SnapshotProject = SnapshotProject(
         id = freshProject.id.value,
-        slug = freshProject.slug,
         moduleRoot = freshProject.moduleRoot,
         title = freshProject.title,
         goal = freshProject.goal,

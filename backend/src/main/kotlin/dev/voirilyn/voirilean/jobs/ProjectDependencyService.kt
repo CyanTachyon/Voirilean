@@ -117,12 +117,12 @@ class ProjectDependencyService(
         actionDesc: String,
     ) {
         if (upstream.status == ProjectStatus.ARCHIVED) {
-            finishCall(HttpStatus.Conflict.subStatus("上游项目 '${upstream.slug}' 已归档 (ARCHIVED)，不能${actionDesc}"))
+            finishCall(HttpStatus.Conflict.subStatus("上游项目 '${upstream.id.value}' 已归档 (ARCHIVED)，不能${actionDesc}"))
         }
         if (upstream.runtimeEnvHash != project.runtimeEnvHash) {
             finishCall(
                 HttpStatus.Conflict.subStatus(
-                    "上游项目 '${upstream.slug}' 的 Lean 工具链/外部依赖环境 (${upstream.leanToolchain}, env=${upstream.runtimeEnvHash.take(12)}) " +
+                    "上游项目 '${upstream.id.value}' 的 Lean 工具链/外部依赖环境 (${upstream.leanToolchain}, env=${upstream.runtimeEnvHash.take(12)}) " +
                         "与当前项目 (${project.leanToolchain}, env=${project.runtimeEnvHash.take(12)}) 不一致"
                 )
             )
@@ -189,7 +189,7 @@ class ProjectDependencyService(
         if (targetLeanRevSeq != upstream.headLeanRevisionSeq) {
             finishCall(
                 HttpStatus.BadRequest.subStatus(
-                    "上游项目 '${upstream.slug}' 的历史 Lean 版本 #$targetLeanRevSeq 不存在快照，当前最新 Lean 版本为 #${upstream.headLeanRevisionSeq}"
+                    "上游项目 '${upstream.id.value}' 的历史 Lean 版本 #$targetLeanRevSeq 不存在快照，当前最新 Lean 版本为 #${upstream.headLeanRevisionSeq}"
                 )
             )
         }
@@ -419,7 +419,7 @@ class ProjectDependencyService(
             val up = upstreams.getValue(uid)
             val effectiveSeq = requestedSeq ?: up.headLeanRevisionSeq
             if (effectiveSeq <= 0L) {
-                finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${up.slug}' 尚未初始化 Lean 主线版本"))
+                finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${up.id.value}' 尚未初始化 Lean 主线版本"))
             }
             val snap = ensureSnapshotInTx(up, effectiveSeq)
             directRefs.add(PinnedDependencyRef(uid, effectiveSeq))
@@ -492,13 +492,13 @@ class ProjectDependencyService(
             finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
         }
         if (lockedProject.status == ProjectStatus.ARCHIVED) {
-            finishCall(HttpStatus.Conflict.subStatus("项目 '${lockedProject.slug}' 已归档，禁止修改依赖"))
+            finishCall(HttpStatus.Conflict.subStatus("项目 '${lockedProject.id.value}' 已归档，禁止修改依赖"))
         }
         validateUpstreamEdgeInTx(lockedProject, lockedUpstream, "新增或升级依赖")
 
         val targetSeq = requestedSeq ?: lockedUpstream.headLeanRevisionSeq
         if (targetSeq <= 0L) {
-            finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${lockedUpstream.slug}' 尚无可用的 Lean 主线版本"))
+            finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${lockedUpstream.id.value}' 尚无可用的 Lean 主线版本"))
         }
 
         val currentDirect = projectDependencies.listByProject(lockedProject.id)
@@ -535,10 +535,10 @@ class ProjectDependencyService(
         force: Boolean,
     ) {
         if (lockedProject.status == ProjectStatus.ARCHIVED) {
-            finishCall(HttpStatus.Conflict.subStatus("项目 '${lockedProject.slug}' 已归档，禁止修改依赖"))
+            finishCall(HttpStatus.Conflict.subStatus("项目 '${lockedProject.id.value}' 已归档，禁止修改依赖"))
         }
         projectDependencies.find(lockedProject.id, lockedUpstream.id)
-            ?: finishCall(HttpStatus.NotFound.subStatus("项目 '${lockedProject.slug}' 当前未直接依赖 '${lockedUpstream.slug}'"))
+            ?: finishCall(HttpStatus.NotFound.subStatus("项目 '${lockedProject.id.value}' 当前未直接依赖 '${lockedUpstream.id.value}'"))
 
         if (!force) {
             val headFiles = sourceStore.currentManifest(lockedProject.id)
@@ -620,12 +620,12 @@ class ProjectDependencyService(
             projects.lockDependencyGraph()
             val (project, upstream) = lockProjectPairInTx(projectId, req.dependsOnProjectId)
             if (project.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.Conflict.subStatus("项目 '${project.slug}' 已归档，禁止提交依赖变更申请"))
+                finishCall(HttpStatus.Conflict.subStatus("项目 '${project.id.value}' 已归档，禁止提交依赖变更申请"))
             }
             if (projectDependencyRequests.hasPending(projectId, upstream.id, req.action)) {
                 finishCall(
                     HttpStatus.Conflict.subStatus(
-                        "已存在针对上游 '${upstream.slug}' 的待审批 ${req.action.name} 申请，请等待审批或先取消原申请"
+                        "已存在针对上游 '${upstream.id.value}' 的待审批 ${req.action.name} 申请，请等待审批或先取消原申请"
                     )
                 )
             }
@@ -634,7 +634,7 @@ class ProjectDependencyService(
                 val sess = sessions.findById(req.sessionId)
                     ?: finishCall(HttpStatus.BadRequest.subStatus("关联的会话不存在: ${req.sessionId.value}"))
                 if (sess.projectId != projectId) {
-                    finishCall(HttpStatus.BadRequest.subStatus("关联会话不属于项目 '${project.slug}'"))
+                    finishCall(HttpStatus.BadRequest.subStatus("关联会话不属于项目 '${project.id.value}'"))
                 }
             }
 
@@ -643,7 +643,7 @@ class ProjectDependencyService(
             when (req.action) {
                 DependencyRequestAction.ADD -> {
                     if (existingDep != null) {
-                        finishCall(HttpStatus.Conflict.subStatus("项目已直接依赖 '${upstream.slug}' (Rev #${existingDep.pinnedLeanRevisionSeq})，如需更新请提交 UPGRADE 申请"))
+                        finishCall(HttpStatus.Conflict.subStatus("项目已直接依赖 '${upstream.id.value}' (Rev #${existingDep.pinnedLeanRevisionSeq})，如需更新请提交 UPGRADE 申请"))
                     }
                     validateUpstreamEdgeInTx(project, upstream, "申请新增依赖")
                     val currentDirect = projectDependencies.listByProject(projectId).map { it.dependsOnProjectId }.toSet()
@@ -654,19 +654,19 @@ class ProjectDependencyService(
                 }
                 DependencyRequestAction.UPGRADE -> {
                     if (existingDep == null) {
-                        finishCall(HttpStatus.NotFound.subStatus("项目尚未依赖 '${upstream.slug}'，请提交 ADD 申请"))
+                        finishCall(HttpStatus.NotFound.subStatus("项目尚未依赖 '${upstream.id.value}'，请提交 ADD 申请"))
                     }
                     validateUpstreamEdgeInTx(project, upstream, "申请升级依赖")
                     val targetSeq = resolvedRequestedSeq ?: upstream.headLeanRevisionSeq
                     if (targetSeq == existingDep.pinnedLeanRevisionSeq) {
-                        finishCall(HttpStatus.Conflict.subStatus("当前已锁定到上游 '${upstream.slug}' 的版本 #$targetSeq，无需升级"))
+                        finishCall(HttpStatus.Conflict.subStatus("当前已锁定到上游 '${upstream.id.value}' 的版本 #$targetSeq，无需升级"))
                     }
                     ensureSnapshotInTx(upstream, targetSeq)
                     resolvedRequestedSeq = targetSeq
                 }
                 DependencyRequestAction.REMOVE -> {
                     if (existingDep == null) {
-                        finishCall(HttpStatus.NotFound.subStatus("项目当前未直接依赖 '${upstream.slug}'，无需移除"))
+                        finishCall(HttpStatus.NotFound.subStatus("项目当前未直接依赖 '${upstream.id.value}'，无需移除"))
                     }
                     resolvedRequestedSeq = null
                 }

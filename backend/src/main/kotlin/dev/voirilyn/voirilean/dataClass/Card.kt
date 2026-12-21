@@ -114,6 +114,7 @@ data class CardSplitRecord(
 data class CardFeedbackRecord(
     val id: String,
     val cardId: CardId,
+    val sessionId: SessionId? = null,
     val byUserId: UserId?,
     val kind: FeedbackKind,
     val reason: String?,

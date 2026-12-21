@@ -41,7 +41,7 @@ object ProjectCommand : TreeCommand(ListCmd, RebuildCmd) {
                 }
                 val active = rebuildMap[p.id]?.first
                 val activeDesc = active?.let { " activeRebuild=${it.id.value.take(8)}(${it.state}/${it.phase})" }.orEmpty()
-                sender.out("- ${p.slug} (${p.moduleRoot}) status=${p.status} leanRev=#${p.headLeanRevisionSeq} cache=$cacheDesc$activeDesc")
+                sender.out("- ${p.id.value} (${p.moduleRoot}) status=${p.status} leanRev=#${p.headLeanRevisionSeq} cache=$cacheDesc$activeDesc")
             }
             return true
         }
@@ -99,9 +99,9 @@ object ProjectCommand : TreeCommand(ListCmd, RebuildCmd) {
                     val res = jobService.submitProjectRebuild(actor = null, projectId = proj.id, clean = clean)
                     queued++
                     val warn = res.warning?.let { " [warn: $it]" }.orEmpty()
-                    sender.out("Queued REBUILD for ${proj.slug} (${proj.moduleRoot}) @#${res.targetLeanRevisionSeq}: jobId=${res.jobId.value} clean=$clean$warn")
+                    sender.out("Queued REBUILD for ${proj.id.value} (${proj.moduleRoot}) @#${res.targetLeanRevisionSeq}: jobId=${res.jobId.value} clean=$clean$warn")
                 }.onFailure { err ->
-                    sender.err("Skipped ${proj.slug}: ${err.message ?: err.javaClass.simpleName}")
+                    sender.err("Skipped ${proj.id.value}: ${err.message ?: err.javaClass.simpleName}")
                 }
             }
             if (queued > 0) {

@@ -206,6 +206,7 @@ object CardGraphValidator {
         cardCode: String,
         kind: CardKind,
         moduleRoot: String,
+        includeNote: Boolean = true,
     ): List<String> {
         val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
         val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
@@ -219,7 +220,7 @@ object CardGraphValidator {
                 "$cardCode ownedPath cannot be a protected path: $norm"
             }
             if (norm == notePath || (kind == CardKind.MAINTENANCE && norm == "OVERVIEW.md")) {
-                normalized.add(norm)
+                if (includeNote || norm != notePath) normalized.add(norm)
                 continue
             }
             val isImpl = norm.startsWith(implPfx) && norm != implPfx
@@ -266,12 +267,17 @@ object CardGraphValidator {
                 "$cardCode must declare at least one owned path under $implPfx"
             }
         }
-        if (notePath !in normalized) normalized.add(notePath)
+        if (includeNote && notePath !in normalized) normalized.add(notePath)
         return normalized.distinct()
     }
 
-    fun validateOwnedImplPaths(paths: List<String>, cardCode: String, moduleRoot: String): List<String> =
-        validateOwnedPaths(paths, cardCode, CardKind.PROOF, moduleRoot)
+    fun validateOwnedImplPaths(
+        paths: List<String>,
+        cardCode: String,
+        moduleRoot: String,
+        includeNote: Boolean = true,
+    ): List<String> =
+        validateOwnedPaths(paths, cardCode, CardKind.PROOF, moduleRoot, includeNote = includeNote)
 
     fun pathsOverlap(a: List<String>, b: List<String>): Boolean {
         for (pa in a) {
@@ -284,138 +290,6 @@ object CardGraphValidator {
             }
         }
         return false
-    }
-
-    fun validateSplitForTest(
-        projectSlug: String,
-        parentCode: String,
-        maxChildren: Int,
-        maxDepth: Int,
-        req: SplitCardRequest,
-    ): ValidatedSplit = validateSplitForTestWithKind(
-        projectSlug = projectSlug,
-        parentCode = parentCode,
-        parentKind = CardKind.TERMINAL,
-        maxChildren = maxChildren,
-        maxDepth = maxDepth,
-        existingMainlinePaths = setOf("OVERVIEW.md"),
-        req = req,
-    )
-
-    fun validateSplitForTestWithKind(
-        projectSlug: String,
-        parentCode: String,
-        parentKind: CardKind,
-        maxChildren: Int,
-        maxDepth: Int,
-        existingMainlinePaths: Set<String>,
-        req: SplitCardRequest,
-    ): ValidatedSplit {
-        val now = kotlinx.datetime.Clock.System.now()
-        val cfg = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth)
-        val pid = ProjectId(projectSlug)
-        val modRoot = LeanImportsGenerator.defaultModuleRootFromSlug(projectSlug)
-        val project = ProjectRecord(
-            id = pid, moduleRoot = modRoot, title = projectSlug, goal = "Goal",
-            status = ProjectStatus.ACTIVE,
-            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
-            config = cfg,
-            headRevisionSeq = 1L,
-            headLeanRevisionSeq = 1L, stateVersion = 1L,
-        )
-        val parent = CardRecord(
-            id = CardId.of(pid, parentCode), projectId = pid, code = parentCode,
-            title = "Parent", kind = parentKind,
-            status = CardStatus.READY, priority = 100, description = "",
-            dependsOn = emptyList(),
-            ownedPaths = if (parentKind == CardKind.SPEC) listOf("src/$modRoot/Specs/Parent.lean", "notes/$parentCode.tex") else listOf("src/$modRoot/Impl/Main.lean", "notes/$parentCode.tex"),
-            targetCode = if (parentKind == CardKind.GENESIS) null else "example : True := trivial",
-            splitDepth = 0, createdBySplitId = null,
-            reviewSummary = null, completedAt = null,
-            updatedAt = now,
-        )
-        return validateSplit(project, parent, listOf(parent), existingMainlinePaths, req)
-    }
-
-    fun validateReSplitRetainsHistoryForTest(req: SplitCardRequest): ValidatedSplit {
-        val now = kotlinx.datetime.Clock.System.now()
-        val pid = ProjectId("demo")
-        val modRoot = "Demo"
-        val project = ProjectRecord(
-            id = pid, moduleRoot = modRoot, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
-            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
-            config = ProjectPolicyConfig(),
-            headRevisionSeq = 1L, headLeanRevisionSeq = 1L, stateVersion = 1L,
-        )
-        val a1 = CardRecord(
-            id = CardId.of(pid, "A1"), projectId = pid, code = "A1", title = "Completed Child",
-            kind = CardKind.PROOF, status = CardStatus.COMPLETED, priority = 10, description = "",
-            dependsOn = emptyList(), ownedPaths = listOf("src/$modRoot/Impl/A1.lean", "notes/A1.tex"),
-            targetCode = "example : True := trivial", splitDepth = 1, createdBySplitId = null,
-            reviewSummary = null, completedAt = now, updatedAt = now,
-        )
-        val a2 = CardRecord(
-            id = CardId.of(pid, "A2"), projectId = pid, code = "A2", title = "Errored Child",
-            kind = CardKind.PROOF, status = CardStatus.ERROR, priority = 10, description = "",
-            dependsOn = emptyList(), ownedPaths = listOf("src/$modRoot/Impl/A2.lean", "notes/A2.tex"),
-            targetCode = "example : True := trivial", splitDepth = 1, createdBySplitId = null,
-            reviewSummary = null, completedAt = null, updatedAt = now,
-        )
-        val otherErr = CardRecord(
-            id = CardId.of(pid, "OTHER_ERR"), projectId = pid, code = "OTHER_ERR", title = "Unrelated Errored Card",
-            kind = CardKind.PROOF, status = CardStatus.ERROR, priority = 10, description = "",
-            dependsOn = emptyList(), ownedPaths = listOf("src/$modRoot/Impl/OtherErr.lean", "notes/OTHER_ERR.tex"),
-            targetCode = "example : True := trivial", splitDepth = 0, createdBySplitId = null,
-            reviewSummary = null, completedAt = null, updatedAt = now,
-        )
-        val parent = CardRecord(
-            id = CardId.of(pid, "A"), projectId = pid, code = "A", title = "Parent A",
-            kind = CardKind.PROOF, status = CardStatus.READY, priority = 100, description = "",
-            dependsOn = listOf("A1", "A2"), ownedPaths = listOf("src/$modRoot/Impl/A.lean", "notes/A.tex"),
-            targetCode = "example : True := trivial", splitDepth = 0, createdBySplitId = null,
-            reviewSummary = null, completedAt = null, updatedAt = now,
-        )
-        return validateSplit(project, parent, listOf(parent, a1, a2, otherErr), setOf("OVERVIEW.md"), req)
-    }
-
-    fun checkMaintenanceTargetLockForTest(activeCode: String, candidateCode: String): ClaimCheckResult {
-        val now = kotlinx.datetime.Clock.System.now()
-        val pid = ProjectId("demo")
-        val modRoot = "Demo"
-        val proj = ProjectRecord(
-            id = pid, moduleRoot = modRoot, title = "Demo", goal = "Goal", status = ProjectStatus.ACTIVE,
-            leanToolchain = "leanprover/lean4:v4.16.0", runtimeEnvHash = "0".repeat(64),
-            config = ProjectPolicyConfig(),
-            headRevisionSeq = 1L, headLeanRevisionSeq = 1L, stateVersion = 1L,
-        )
-        val c03 = CardRecord(
-            id = CardId.of(pid, "C03"), projectId = pid, code = "C03", title = "Target Card",
-            kind = CardKind.PROOF, status = CardStatus.READY, priority = 10, description = "",
-            dependsOn = emptyList(),
-            ownedPaths = listOf("src/$modRoot/Impl/C03.lean", "notes/C03.tex"),
-            targetCode = "example : True := trivial",
-            splitDepth = 0, createdBySplitId = null, reviewSummary = null, completedAt = null,
-            updatedAt = now, hasTargetCode = true,
-        )
-        val fixC03 = CardRecord(
-            id = CardId.of(pid, "FIX_C03"), projectId = pid, code = "FIX_C03", title = "Fix C03",
-            kind = CardKind.MAINTENANCE, status = CardStatus.READY, priority = 200, description = "",
-            dependsOn = emptyList(),
-            ownedPaths = listOf("src/Targets/C03.lean", "notes/FIX_C03.tex"),
-            targetCode = null,
-            splitDepth = 0, createdBySplitId = null, reviewSummary = null, completedAt = null,
-            updatedAt = now, hasTargetCode = false,
-        )
-        val byCode = mapOf("C03" to c03, "FIX_C03" to fixC03)
-        val byId = mapOf(c03.id to c03, fixC03.id to fixC03)
-        val activeCard = byCode.getValue(activeCode)
-        val candidateCard = byCode.getValue(candidateCode)
-        val activeSess = SessionRecord(
-            id = SessionId("sess-test-1"), projectId = pid, cardId = activeCard.id, userId = UserId(1),
-            state = SessionState.ACTIVE, expiresAt = now, failureReason = null,
-            createdAt = now,
-        )
-        return checkClaimable(proj, candidateCard, byCode, byId, listOf(activeSess), emptyMap())
     }
 
     fun validateSplit(

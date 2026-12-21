@@ -82,33 +82,21 @@ class LeaderboardService(
         userId: UserId,
         projectIdParam: String? = null,
         scopeParam: String? = null,
-        page: Int = 1,
-        pageSize: Int = 20,
-    ): LeaderboardUserTasksResponse? {
+        begin: Long = 0L,
+        count: Int = 20,
+    ): Slice<LeaderboardTaskItem>? {
         val user = users.findById(userId) ?: return null
-        val safePage = page.coerceAtLeast(1)
-        val safePageSize = pageSize.coerceIn(1, 100)
+        val safeBegin = begin.coerceAtLeast(0L)
+        val safeCount = count.coerceIn(1, 100)
         val (isAll, project) = resolveProjectScope(projectIdParam, scopeParam)
         if (!isAll && project == null) {
-            return LeaderboardUserTasksResponse(
-                page = safePage,
-                total = 0,
-                totalPages = 1,
-                items = emptyList(),
-            )
+            return Slice(totalSize = 0L, begin = safeBegin, list = emptyList())
         }
-        val (total, items) = cards.queryUserCompletedCards(
+        return cards.queryUserCompletedCards(
             userId = user.id,
             projectId = if (isAll) null else project?.id,
-            page = safePage,
-            pageSize = safePageSize,
-        )
-        val totalPages = if (total == 0) 1 else (total + safePageSize - 1) / safePageSize
-        return LeaderboardUserTasksResponse(
-            page = safePage,
-            total = total,
-            totalPages = totalPages,
-            items = items,
+            begin = safeBegin,
+            count = safeCount,
         )
     }
 }

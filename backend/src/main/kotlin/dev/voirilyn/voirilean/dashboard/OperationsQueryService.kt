@@ -130,43 +130,21 @@ class OperationsQueryService(
             }.sortedByDescending { it.attempt }
         }
 
-        val defaultCardCode = summary.cardId?.cardCode() ?: if (summary.kind.isRebuild()) "REBUILD" else ""
-        val defaultCardTitle = if (summary.kind.isRebuild()) "项目全量编译校验与缓存预热" else defaultCardCode
-        val defaultOwnerUser = owner?.username ?: if (summary.kind.isRebuild() && summary.userId == null) "console" else null
-        val defaultOwnerDisplay = owner?.displayName ?: owner?.username ?: if (summary.kind.isRebuild() && summary.userId == null) "Server Console" else null
+        val userMap = owner?.let { mapOf(it.id to it) }.orEmpty()
+        val cardMap = if (summary.cardId != null && card != null) mapOf(summary.cardId to card) else emptyMap()
+        val jobRow = toOpsJobRow(
+            j = summary,
+            nodes = nodeMap,
+            userMap = userMap,
+            cardMap = cardMap,
+            activeStep = if (!summary.state.isTerminal()) progressTracker.getActiveStepBrief(jobId.value) else null,
+        )
 
         return PanelJobDetailResponse(
-            id = summary.id.value,
-            projectId = summary.projectId.value,
-            projectSlug = project?.slug ?: summary.projectId.value,
+            job = jobRow,
             projectTitle = project?.title ?: summary.projectId.value,
-            cardCode = card?.code ?: defaultCardCode,
-            cardTitle = card?.title ?: defaultCardTitle,
-            sessionId = summary.sessionId?.value,
-            kind = summary.kind,
-            state = mapJobState(summary),
-            phase = summary.phase.name.lowercase(),
-            ownerUsername = defaultOwnerUser,
-            ownerDisplayName = defaultOwnerDisplay,
-            workerNodeId = summary.workerNodeId?.value,
-            workerNodeName = latestWorkerName,
-            slotIndex = summary.slotIndex,
             targetPaths = summary.targetPaths,
             targetMainlineRevisionSeq = summary.targetMainlineRevisionSeq,
-            publishedRevisionSeq = summary.publishedRevisionSeq,
-            buildSeedUsed = summary.buildSeedUsed,
-            attempt = summary.attempt,
-            rebaseAttempt = summary.rebaseAttempt,
-            exitCode = summary.exitCode,
-            failureReason = summary.failureReason,
-            waitMs = summary.startedAt?.let { (it - summary.createdAt).inWholeMilliseconds.coerceAtLeast(0L) },
-            prepareMs = summary.prepareMs,
-            buildMs = summary.buildMs,
-            auditMs = summary.auditMs,
-            durationMs = summary.durationMs,
-            createdAt = summary.createdAt.epochSeconds,
-            startedAt = summary.startedAt?.epochSeconds,
-            finishedAt = summary.finishedAt?.epochSeconds,
             attempts = attempts,
         )
     }

@@ -420,21 +420,37 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .map { deserializeSummary(it, includeLog = false) }
     }
 
-    suspend fun listSlowestFinishedSummaries(
-        windowHours: Int,
-        acceptanceOnly: Boolean,
-        limit: Int = 12,
+    suspend fun listSlowestFinishedSummariesAll(
+        windowHours: List<Int>,
+        limitPerBucket: Int = 12,
         now: Instant = Clock.System.now(),
-    ): List<JobSummary> = query {
-        val cutoff = now - windowHours.hours
+    ): Map<Int, Pair<List<JobSummary>, List<JobSummary>>> = query {
+        val validWindows = windowHours.filter { it > 0 }.distinct()
+        if (validWindows.isEmpty()) return@query emptyMap()
+        val maxCutoff = now - validWindows.max().hours
+        val cutoffs = validWindows.associateWith { now - it.hours }
+        val formalBuckets = validWindows.associateWith { ArrayList<JobSummary>(limitPerBucket) }
+        val ordinaryBuckets = validWindows.associateWith { ArrayList<JobSummary>(limitPerBucket) }
+
         jobsWithSession.select(summaryColumnsNoLog)
-            .where {
-                val kindPred = if (acceptanceOnly) (JobTable.kind eq JobKind.ACCEPTANCE) else (JobTable.kind neq JobKind.ACCEPTANCE)
-                kindPred and JobTable.finishedAt.isNotNull() and (JobTable.finishedAt greaterEq cutoff)
-            }
+            .where { JobTable.finishedAt.isNotNull() and (JobTable.finishedAt greaterEq maxCutoff) }
             .orderBy(JobTable.durationMs to SortOrder.DESC_NULLS_LAST, JobTable.finishedAt to SortOrder.DESC)
-            .limit(limit)
-            .map { deserializeSummary(it, includeLog = false) }
+            .forEach { row ->
+                val finishedAt = row[JobTable.finishedAt] ?: return@forEach
+                val buckets = if (row[JobTable.kind] == JobKind.ACCEPTANCE) formalBuckets else ordinaryBuckets
+                var summary: JobSummary? = null
+                for (h in validWindows) {
+                    val list = buckets.getValue(h)
+                    if (list.size < limitPerBucket && finishedAt >= cutoffs.getValue(h)) {
+                        val item = summary ?: deserializeSummary(row, includeLog = false).also { summary = it }
+                        list.add(item)
+                    }
+                }
+            }
+
+        validWindows.associateWith { h ->
+            formalBuckets.getValue(h).toList() to ordinaryBuckets.getValue(h).toList()
+        }
     }
 
     suspend fun hasActiveBySession(sessionId: SessionId): Boolean = query {

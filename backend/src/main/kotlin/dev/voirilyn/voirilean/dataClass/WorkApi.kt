@@ -40,6 +40,7 @@ data class ReadFileRequest(
 
 @Serializable
 data class ReadFileResponse(
+    val projectId: ProjectId? = null,
     val path: String,
     val content: String,
     val startLine: Int,
@@ -48,7 +49,7 @@ data class ReadFileResponse(
     val truncated: Boolean,
     val size: Long,
     val sha256: String,
-    val owned: Boolean,
+    val owned: Boolean = false,
 )
 
 @Serializable

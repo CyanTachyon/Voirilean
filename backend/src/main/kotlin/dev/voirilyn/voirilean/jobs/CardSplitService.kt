@@ -224,8 +224,9 @@ class CardSplitService(
         val requestedOwned = req.ownedPaths.ifEmpty {
             listOf("${LeanImportsGenerator.implPrefix(project.moduleRoot)}MainTheorem.lean")
         }
-        val cleanOwned = runCatching { CardGraphValidator.validateOwnedImplPaths(requestedOwned, plannedTermCode, project.moduleRoot) }
-            .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
+        val cleanOwned = runCatching {
+            CardGraphValidator.validateOwnedImplPaths(requestedOwned, plannedTermCode, project.moduleRoot, includeNote = false)
+        }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
 
         val mainline = sourceStore.currentManifest(project.id)
         val (normSpecs, normStubs) = runCatching {
@@ -377,8 +378,7 @@ class CardSplitService(
                 val (specEntries, specErr) = collectSpecEntries(payload.specPaths, checkMainline = true)
                 if (specErr != null) return@tx specErr
                 val termCode = allocateTerminalCode(project.id)
-                val strippedOwned = payload.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
-                val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode, project.moduleRoot)
+                val cleanOwned = CardGraphValidator.validateOwnedImplPaths(payload.ownedPaths, termCode, project.moduleRoot)
                 if (!specEntries.isNullOrEmpty()) {
                     sourceStore.commitDirectFiles(
                         projectId = project.id,

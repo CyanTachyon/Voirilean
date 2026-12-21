@@ -62,12 +62,11 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             install(createRouteScopedPlugin("CheckWorkspaceVersion") {
                 onCall { call ->
                     val rawHeader = call.request.header("X-Voirilean-Workspace-Version")?.trim()
-                    val wsVersion = if (rawHeader.isNullOrEmpty()) {
-                        1
-                    } else {
-                        rawHeader.toIntOrNull()
-                            ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Workspace-Version 请求头"))
+                    if (rawHeader.isNullOrEmpty()) {
+                        finishCall(HttpStatus.VersionTooOld)
                     }
+                    val wsVersion = rawHeader.toIntOrNull()
+                        ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Workspace-Version 请求头"))
                     if (wsVersion != systemConfig.workspaceVersion) {
                         finishCall(HttpStatus.VersionTooOld)
                     }
