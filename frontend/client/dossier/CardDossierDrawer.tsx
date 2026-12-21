@@ -331,11 +331,14 @@ export function CardDossierDrawer({
 
   const handleRollback = async (action: "reopen" | "rollback_split" | "rollback_to_genesis") => {
     if (!detail) return;
+    const isGenesisRollback = action === "rollback_to_genesis";
     const reason = await promptDialog({
-      title: `执行 ${action}`,
-      message: `确定对 ${detail.code} 执行 ${action} 吗？请输入原因：`,
-      defaultValue: `管理员执行 ${action}`,
-      confirmLabel: "确认执行",
+      title: isGenesisRollback ? "回滚 TERMINAL 至 GENESIS" : `执行 ${action}`,
+      message: isGenesisRollback
+        ? `确定将终极卡 ${detail.code} 撤销并回滚至 GENESIS 吗？\n此操作将回滚其未完成的子拆卡（保留已完成主线子卡）、删除主线中的 TERMINAL 目标文件，并重新开放 GENESIS 供重新建构。\n请输入回滚原因：`
+        : `确定对 ${detail.code} 执行 ${action} 吗？请输入原因：`,
+      defaultValue: isGenesisRollback ? "管理员手动回滚 TERMINAL 至 GENESIS" : `管理员执行 ${action}`,
+      confirmLabel: isGenesisRollback ? "确认退回 GENESIS" : "确认执行",
       danger: true,
     });
     if (reason === null) return;
@@ -344,7 +347,11 @@ export function CardDossierDrawer({
     setNotice("");
     try {
       await adminCardRollbackAction(projectId, detail.code, action, reason);
-      setNotice(`已对 ${detail.code} 执行 ${action}。`);
+      setNotice(
+        isGenesisRollback
+          ? `已将 ${detail.code} 撤销并回滚至 GENESIS，GENESIS 已重新开放为可领取。`
+          : `已对 ${detail.code} 执行 ${action}。`,
+      );
       onChanged();
       await loadDetail();
     } catch (err) {
@@ -406,6 +413,12 @@ export function CardDossierDrawer({
     detail.kind !== "GENESIS" &&
     detail.kind !== "TERMINAL" &&
     !["completed", "error", "canceled"].includes(detail.status);
+
+  const canRollbackToGenesis =
+    canManage &&
+    detail &&
+    detail.kind === "TERMINAL" &&
+    !["error", "canceled", "pending_approval", "needs_human_review"].includes(detail.status);
 
   const canRepair =
     canManage &&
@@ -576,6 +589,17 @@ export function CardDossierDrawer({
                           标 CANCELED
                         </button>
                       </>
+                    )}
+                    {canRollbackToGenesis && (
+                      <button
+                        type="button"
+                        className="vl-btn sm danger"
+                        disabled={actionBusy}
+                        onClick={() => void handleRollback("rollback_to_genesis")}
+                        title="撤销此 TERMINAL 卡、回滚其未完成子拆卡并重新开放 GENESIS"
+                      >
+                        <RotateCcw size={12} /> 退回 GENESIS
+                      </button>
                     )}
                     {(detail.status === "error" || detail.status === "canceled" || detail.status === "needs_human_review") && (
                       <button type="button" className="vl-btn sm" disabled={actionBusy} onClick={() => void handleRollback("reopen")}>

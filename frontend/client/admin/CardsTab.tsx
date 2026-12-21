@@ -1,4 +1,7 @@
-import { Plus, Wrench } from "lucide-react";
+import { useState } from "react";
+import { Plus, RotateCcw, Wrench } from "lucide-react";
+import { adminCardRollbackAction } from "../api";
+import { promptDialog } from "../DialogHost";
 import { CARD_STATUS_NAMES } from "../domain";
 import type { ProjectCardItem } from "../schema";
 import { ApprovalReviewPanel } from "./ApprovalReviewPanel";
@@ -22,9 +25,31 @@ export function CardsTab({
   onActionDone: (message: string) => Promise<void>;
   onError: (error: string) => void;
 }) {
+  const [busyRollbackCode, setBusyRollbackCode] = useState<string | null>(null);
   const reviewTargets = (cards || []).filter(
     n => n.status === "pending_approval" || n.status === "needs_human_review",
   );
+
+  const handleRollbackToGenesis = async (card: ProjectCardItem) => {
+    const reason = await promptDialog({
+      title: "回滚 TERMINAL 至 GENESIS",
+      message: `确定将终极卡 ${card.code} 撤销并回滚至 GENESIS 吗？\n此操作将回滚其未完成的子拆卡（保留已完成主线子卡）、删除主线中的 TERMINAL 目标文件，并重新开放 GENESIS 供重新建构。\n请输入回滚原因：`,
+      defaultValue: "管理员手动回滚 TERMINAL 至 GENESIS",
+      confirmLabel: "确认退回 GENESIS",
+      danger: true,
+    });
+    if (reason === null) return;
+    setBusyRollbackCode(card.code);
+    onError("");
+    try {
+      await adminCardRollbackAction(projectId, card.code, "rollback_to_genesis", reason);
+      await onActionDone(`已将 ${card.code} 撤销并回滚至 GENESIS，GENESIS 已重新开放为可领取。`);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyRollbackCode(null);
+    }
+  };
 
   return (
     <div className="vl-card-box">
@@ -62,6 +87,10 @@ export function CardsTab({
             {(cards || []).map(n => {
               const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths[0] || null);
               const canCreateRepair = !readOnly && !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
+              const canRollbackTerminal =
+                !readOnly &&
+                n.cardKind === "TERMINAL" &&
+                !["error", "canceled", "pending_approval", "needs_human_review"].includes(n.status);
               return (
                 <tr key={n.code}>
                   <td><code>{n.code}</code></td>
@@ -78,10 +107,25 @@ export function CardsTab({
                   </td>
                   {!readOnly && (
                     <td>
-                      {canCreateRepair ? (
-                        <button type="button" className="vl-btn sm" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
-                          <Wrench size={12} /> 修复 Target
-                        </button>
+                      {canCreateRepair || canRollbackTerminal ? (
+                        <div style={{ display: "inline-flex", flexWrap: "wrap", gap: 6 }}>
+                          {canCreateRepair && (
+                            <button type="button" className="vl-btn sm" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                              <Wrench size={12} /> 修复 Target
+                            </button>
+                          )}
+                          {canRollbackTerminal && (
+                            <button
+                              type="button"
+                              className="vl-btn sm danger"
+                              disabled={busyRollbackCode === n.code}
+                              onClick={() => void handleRollbackToGenesis(n)}
+                              title="撤销此 TERMINAL 卡、回滚其未完成子拆卡并重新开放 GENESIS"
+                            >
+                              <RotateCcw size={12} /> {busyRollbackCode === n.code ? "回滚中…" : "退回 GENESIS"}
+                            </button>
+                          )}
+                        </div>
                       ) : "—"}
                     </td>
                   )}
@@ -98,6 +142,10 @@ export function CardsTab({
         {(cards || []).map(n => {
           const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths[0] || null);
           const canCreateRepair = !readOnly && !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
+          const canRollbackTerminal =
+            !readOnly &&
+            n.cardKind === "TERMINAL" &&
+            !["error", "canceled", "pending_approval", "needs_human_review"].includes(n.status);
           return (
             <article key={n.code} className="vl-mobile-item-card">
               <div className="vl-mobile-item-head">
@@ -116,11 +164,24 @@ export function CardsTab({
                   </button>
                 )}
               </div>
-              {canCreateRepair && (
+              {(canCreateRepair || canRollbackTerminal) && (
                 <div className="vl-mobile-item-actions">
-                  <button type="button" className="vl-btn" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
-                    <Wrench size={13} /> 修复 Target
-                  </button>
+                  {canCreateRepair && (
+                    <button type="button" className="vl-btn" onClick={() => onOpenRepairCard(n)} title={`创建维护卡修复 ${n.targetPath}`}>
+                      <Wrench size={13} /> 修复 Target
+                    </button>
+                  )}
+                  {canRollbackTerminal && (
+                    <button
+                      type="button"
+                      className="vl-btn danger"
+                      disabled={busyRollbackCode === n.code}
+                      onClick={() => void handleRollbackToGenesis(n)}
+                      title="撤销此 TERMINAL 卡、回滚其未完成子拆卡并重新开放 GENESIS"
+                    >
+                      <RotateCcw size={13} /> {busyRollbackCode === n.code ? "回滚中…" : "退回 GENESIS"}
+                    </button>
+                  )}
                 </div>
               )}
             </article>
