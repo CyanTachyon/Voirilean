@@ -19,6 +19,8 @@ import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
+import dev.voirilyn.voirilean.mcp.McpOAuthService
+import dev.voirilyn.voirilean.mcp.McpToolRegistry
 import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
@@ -91,7 +93,9 @@ fun Application.installCentralKoin() = install(Koin) {
         single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
         single { WorkerBundleService() }
-        single { StorageJanitor(get(), get(), get(), get(), get(), get(), get()) }
+        single { McpOAuthService(get(), get(), get()) }
+        single { McpToolRegistry(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { StorageJanitor(get(), get(), get(), get(), get(), get(), get(), get()) }
     })
 }
 

@@ -13,6 +13,7 @@ fun Application.router() {
         adminRoutes()
         panelRoutes()
         monitorRoutes()
+        mcpRoutes()
         staticRoutes()
     }
 }

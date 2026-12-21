@@ -12,7 +12,20 @@ export interface UserDto {
   adminProjectIds: string[];
 }
 
-export interface UserProfile extends UserDto { activeSessionsCount: number; workerNodesCount: number; }
+export interface UserMcpProfile {
+  enabled: boolean;
+  allowOAuth: boolean;
+  allowSecretUrl: boolean;
+  oauthUrl?: string | null;
+  secretUrl?: string | null;
+  mcpToken?: string | null;
+}
+
+export interface UserProfile extends UserDto {
+  activeSessionsCount: number;
+  workerNodesCount: number;
+  mcp?: UserMcpProfile | null;
+}
 export interface WorkerBundlePlatformView {
   id: string;
   label: string;

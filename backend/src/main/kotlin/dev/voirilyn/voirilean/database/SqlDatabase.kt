@@ -131,6 +131,7 @@ object SqlDatabase : KoinComponent {
         ProjectRevisionSnapshots::class,
         ProjectDependencies::class,
         ProjectDependencyRequests::class,
+        McpOAuthRecords::class,
     )
 
     private fun createHikariDataSource(

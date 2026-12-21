@@ -72,6 +72,8 @@ data class CentralYamlConfig(
     val jobs: JobConfig = JobConfig(),
     @YamlComment("文件大小上限与受保护路径策略")
     val files: FileConfig = FileConfig(),
+    @YamlComment("内置 Gemini MCP 服务器（OAuth 2.1 与 256 位私密网址接入）配置")
+    val mcp: McpConfig = McpConfig(),
     @YamlComment("中央服务器内置本地 Lean 执行器配置")
     val localExecutor: LocalExecutorConfig = LocalExecutorConfig(),
     @YamlComment("多版本 Lean 工具链与隔离模式配置（供内置本地执行器使用）")
@@ -97,7 +99,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 2
+    const val CURRENT_CONFIG_VERSION: Int = 3
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

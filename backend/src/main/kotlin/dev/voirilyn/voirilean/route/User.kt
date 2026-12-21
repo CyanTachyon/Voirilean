@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.JwtAuth
+import dev.voirilyn.voirilean.config.mcpConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.ProjectAdmins
@@ -8,6 +9,7 @@ import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.mcp.McpOAuthService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -29,6 +31,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
     val workerNodes = getKoin().get<WorkerNodes>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
+    val mcpOAuthService = getKoin().get<McpOAuthService>()
 
     suspend fun suggestUniqueNodeName(userId: UserId): String {
         val existing = workerNodes.listByOwner(userId).map { it.nodeName }.toHashSet()
@@ -43,6 +46,16 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             val activeSessions = sessions.countActiveByUser(u.id)
             val nodesCount = workerNodes.countByOwner(u.id)
             val adminProjects = projectAdmins.listProjectIdsByUser(u.id)
+            val mcpCfg = mcpConfig
+            val mcpToken = if (mcpCfg.enabled && mcpCfg.allowSecretUrl) users.ensureMcpToken(u.id) else null
+            val mcpProfile = UserMcpProfile(
+                enabled = mcpCfg.enabled,
+                allowOAuth = mcpCfg.allowOAuth,
+                allowSecretUrl = mcpCfg.allowSecretUrl,
+                oauthUrl = if (mcpCfg.enabled && mcpCfg.allowOAuth) mcpOAuthService.resourceUrl() else null,
+                secretUrl = if (mcpCfg.enabled && mcpCfg.allowSecretUrl && mcpToken != null) mcpOAuthService.secretUrlFor(mcpToken) else null,
+                mcpToken = mcpToken,
+            )
             finishCall(
                 HttpStatus.OK,
                 UserProfile(
@@ -56,6 +69,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                     activeSessionsCount = activeSessions,
                     workerNodesCount = nodesCount,
                     adminProjectIds = adminProjects,
+                    mcp = mcpProfile,
                 )
             )
         }
@@ -74,6 +88,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.PasswordError.subStatus("原密码不正确"))
             }
             users.changePassword(u.id, req.newPassword)
+            mcpOAuthService.revokeAllForUser(u.id)
             val (token, _) = JwtAuth.makeToken(u.id)
             finishCall(HttpStatus.OK, ChangePasswordResponse(token))
         }
@@ -83,6 +98,23 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             val newUuid = users.resetWorkUuid(u.id)
             jobDispatcher.disconnectOwnerWorkers(u.id, "Work UUID rotated")
             finishCall(HttpStatus.OK, ResetUuidResponse(newUuid))
+        }
+
+        post("/mcp-token/reset") {
+            val u = call.loginUser
+            val newToken = users.resetMcpToken(u.id)
+            val secretUrl = if (mcpConfig.enabled && mcpConfig.allowSecretUrl) {
+                mcpOAuthService.secretUrlFor(newToken)
+            } else {
+                null
+            }
+            finishCall(HttpStatus.OK, ResetMcpTokenResponse(mcpToken = newToken, secretUrl = secretUrl))
+        }
+
+        post("/mcp-oauth/revoke-all") {
+            val u = call.loginUser
+            val revoked = mcpOAuthService.revokeAllForUser(u.id)
+            finishCall(HttpStatus.OK, RevokeMcpOAuthResponse(revokedCount = revoked))
         }
 
         get("/worker-bundle/status") {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Cpu, Download, FolderArchive, RefreshCw, X } from "lucide-react";
+import { CheckCircle2, Cpu, Download, Eye, EyeOff, FolderArchive, Link2, RefreshCw, ShieldOff, X } from "lucide-react";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
@@ -8,7 +8,7 @@ import { SlidingTabs } from "./FormControls";
 import { Modal } from "./Modal";
 import type { UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
 
-export type CollaborateTab = "workspace" | "worker";
+export type CollaborateTab = "workspace" | "worker" | "mcp";
 
 interface WorkspaceModalProps {
   open: boolean;
@@ -164,6 +164,8 @@ export function WorkspaceModal({
   const [nodeName, setNodeName] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState("");
   const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
+  const [showSecretUrl, setShowSecretUrl] = useState(false);
+  const [mcpNotice, setMcpNotice] = useState("");
   const userEditedNodeName = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -194,6 +196,8 @@ export function WorkspaceModal({
     if (open) {
       setTab(initialTab);
       setError("");
+      setMcpNotice("");
+      setShowSecretUrl(false);
       setDownloadState(null);
       userEditedNodeName.current = false;
     } else {
@@ -251,6 +255,49 @@ export function WorkspaceModal({
     try {
       await apiFetch<{ workUuid: string }>("/api/user/uuid/reset", { method: "POST" });
       onUserUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetMcpToken = async () => {
+    const ok = await confirmDialog({
+      title: "重置 MCP 私密网址密钥",
+      message: "确定重置个人 256 位 MCP 私密网址密钥吗？旧的私密网址将立即失效，已使用私密网址接入的 Gemini 客户端需要更新链接（不影响 Work UUID 与 OAuth 授权）。",
+      confirmLabel: "确认重置",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError("");
+    setMcpNotice("");
+    try {
+      await apiFetch<{ mcpToken: string; secretUrl?: string | null }>("/api/user/mcp-token/reset", { method: "POST" });
+      setMcpNotice("已重置 MCP 私密网址密钥。");
+      onUserUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revokeMcpOAuth = async () => {
+    const ok = await confirmDialog({
+      title: "吊销全部 MCP OAuth 授权",
+      message: "确定吊销当前账号下全部通过 OAuth 2.1 接入的 Gemini / MCP 客户端会话吗？已接入客户端需要重新授权登录。",
+      confirmLabel: "确认吊销",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError("");
+    setMcpNotice("");
+    try {
+      const res = await apiFetch<{ revokedCount: number }>("/api/user/mcp-oauth/revoke-all", { method: "POST" });
+      setMcpNotice(res.revokedCount > 0 ? `已吊销 ${res.revokedCount} 条 MCP OAuth 授权记录。` : "当前没有活跃的 MCP OAuth 授权记录。");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -368,10 +415,66 @@ export function WorkspaceModal({
           items={[
             { value: "workspace", label: <><FolderArchive size={14} /> 下载工作区 ZIP</> },
             { value: "worker", label: <><Cpu size={14} /> 下载算力节点 ZIP</> },
+            { value: "mcp", label: <><Link2 size={14} /> Gemini MCP</> },
           ]}
         />
 
-        {tab === "workspace" ? (
+        {tab === "mcp" ? (
+          <div className="vl-worker-bundle-panel">
+            {!user.mcp?.enabled ? (
+              <p className="vl-error">中央服务器未启用内置 Gemini MCP 服务。</p>
+            ) : (
+              <>
+                <p className="muted">
+                  无需下载本地工作区，直接在 Gemini Web / Mobile App 的自定义 MCP 连接中填入下方 HTTPS 端点，即可让 Gemini 以您的账号权限探索项目文档、领取任务卡、编辑会话工作区并提交远程 Lean 诊断与验收。
+                </p>
+
+                {user.mcp.allowOAuth && user.mcp.oauthUrl && (
+                  <div className="vl-uuid-box">
+                    <span>OAuth 2.1 标准接入地址（推荐，通过浏览器登录账号确认授权）</span>
+                    <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
+                      <code>{user.mcp.oauthUrl}</code>
+                      <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        <CopyButton text={user.mcp.oauthUrl} className="vl-btn sm" iconSize={13} onError={setError} />
+                        <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void revokeMcpOAuth()} title="吊销全部 OAuth 授权">
+                          <ShieldOff size={13} /> 吊销授权
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {user.mcp.allowSecretUrl && user.mcp.secretUrl && (
+                  <div className="vl-uuid-box">
+                    <span>256 位个人私密网址（直连免浏览器跳转，请勿泄露给他人）</span>
+                    <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
+                      <code>
+                        {showSecretUrl
+                          ? user.mcp.secretUrl
+                          : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••••••••••••••••••••••`}
+                      </code>
+                      <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)} title={showSecretUrl ? "隐藏私密网址" : "显示私密网址"}>
+                          {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
+                        </button>
+                        <CopyButton text={user.mcp.secretUrl} className="vl-btn sm" iconSize={13} onError={setError} />
+                        <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void resetMcpToken()} title="重置 256 位私密网址密钥">
+                          <RefreshCw size={13} /> 重置密钥
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <p className="muted">
+                  提示：Gemini Web / Mobile App 要求 MCP 端点使用公网可访问的 HTTPS 域名，请通过 HTTPS 反向代理暴露本服务，并在 <code>central.yaml</code> 中将 <code>system.publicBaseUrl</code> 配置为对应的 <code>https://</code> 域名地址。
+                </p>
+              </>
+            )}
+            {mcpNotice && <p className="muted" role="status">{mcpNotice}</p>}
+            {error && <p className="vl-error" role="alert">{error}</p>}
+          </div>
+        ) : tab === "workspace" ? (
           <>
             <p className="muted">
               下载的工作区 ZIP 包内置 <code>AGENTS.md</code>、<code>scripts/vl.sh</code>、<code>scripts/vl.ps1</code> 以及您的专属凭据文件 <code>.voirilean/credentials.json</code>，解压即可让 Agent 连接到中央服务器开始探索与证明。已下载的工作区后续可直接运行 <code>bash scripts/vl.sh update</code>（Windows：<code>.\scripts\vl.ps1 update</code>）原地自更新（保留本地 <code>sessions/</code>、<code>downloads/</code> 与当前会话）。

@@ -37,7 +37,10 @@ fun Route.staticRoutes() {
         if (
             cleanRel == "api" || cleanRel.startsWith("api/") ||
             cleanRel == "work" || cleanRel.startsWith("work/") ||
-            cleanRel == "ws/worker" || cleanRel.startsWith("ws/worker/")
+            cleanRel == "ws/worker" || cleanRel.startsWith("ws/worker/") ||
+            cleanRel == "mcp" || cleanRel.startsWith("mcp/") ||
+            cleanRel == "oauth" || cleanRel.startsWith("oauth/") ||
+            cleanRel == ".well-known" || cleanRel.startsWith(".well-known/")
         ) {
             call.respond(HttpStatus.NotFound)
             return@get

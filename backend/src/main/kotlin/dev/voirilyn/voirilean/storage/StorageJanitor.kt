@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.storage
 
 import dev.voirilyn.voirilean.database.Jobs
+import dev.voirilyn.voirilean.database.McpOAuthRecords
 import dev.voirilyn.voirilean.database.ProjectManifests
 import dev.voirilyn.voirilean.database.ProjectRevisionSnapshots
 import dev.voirilyn.voirilean.database.SessionFiles
@@ -23,6 +24,7 @@ class StorageJanitor(
     private val sourceStore: SourceStore,
     private val jobLogStore: JobLogStore,
     private val buildArtifactStore: BuildArtifactStore,
+    private val mcpOAuthRecords: McpOAuthRecords,
 ) {
     private val logger = VoirileanLogger.getLogger<StorageJanitor>()
     private var job: Job? = null
@@ -40,6 +42,12 @@ class StorageJanitor(
                 }
                 runCatching { gcBuildArtifacts() }.onFailure {
                     logger.warning("Storage janitor build artifact GC failed", it)
+                }
+                runCatching {
+                    val purged = mcpOAuthRecords.purgeExpired()
+                    if (purged > 0) logger.info("Storage janitor purged $purged expired MCP OAuth records")
+                }.onFailure {
+                    logger.warning("Storage janitor MCP OAuth GC failed", it)
                 }
                 delay(1.hours)
             }
