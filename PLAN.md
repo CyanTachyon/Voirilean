@@ -372,30 +372,31 @@ backend/
     │       │   └── WorkerProtocol.kt           # 中央↔从属 WebSocket sealed interface WorkerFrame、RuntimeEnvSnapshot 与 AssignedProjectDependency（含 moduleRoot、dependencies、depsFingerprint、attempt、targetPaths、runtimeEnvHash、readyEnvs）
     │       │
     │       ├── database/
-    │       │   ├── SqlDatabase.kt              # SqlDao 基类、HikariCP、SqlDatabase.tx 事务复用、Exposed 14 表与声明式部分索引自动建表
+    │       │   ├── SqlDatabase.kt              # SqlDao 基类、HikariCP、SqlDatabase.tx 事务复用、UuidIdColumnType/Table.uuidId、AdvisoryLockKey + Transaction.advisoryXactLock、Exposed 14 表与声明式部分索引自动建表
     │       │   ├── Users.kt                    # users 表 DAO（含全局管理员列表与项目管理员候选用户搜索）
     │       │   ├── Projects.kt                 # projects 表 DAO（含 module_root 唯一约束与查询、lockForUpdate、lockGlobalClaim、lockDependencyGraph、bumpStateVersion、advanceRevision）
     │       │   ├── ProjectAdmins.kt            # project_admins 表 DAO（分项目管理员授权关系，(project_id, user_id) 联合主键 + ix_project_admins_user）
     │       │   ├── ProjectRevisionSnapshots.kt # project_revision_snapshots 表 DAO（按 (project_id, lean_revision_seq) 存储不可变主线快照，供跨项目钉选依赖回放与 GC 保护）
     │       │   ├── ProjectDependencies.kt      # project_dependencies 表 DAO（记录项目间直接依赖与 pinned_lean_revision_seq）
     │       │   ├── ProjectDependencyRequests.kt # project_dependency_requests 表 DAO（Agent 提交的 ADD/UPGRADE/REMOVE 依赖变更申请与管理员审批记录，含部分唯一索引 ux_dep_requests_pending）
-    │       │   ├── Cards.kt                    # cards 表 DAO（复合 <slug>:<code> 主键 + 纯 Exposed DSL 排行榜聚合与分页查询）
+    │       │   ├── Cards.kt                    # cards 表 DAO（复合 <slug>:<code> 主键 + 纯 Exposed DSL 目标字节统计、排行榜聚合与分页查询）
     │       │   ├── CardSplits.kt               # card_splits 表 DAO（单汇 DAG 已应用拆卡谱系）
     │       │   ├── CardFeedbacks.kt            # card_feedbacks 表 DAO（持久放弃/命题错误/回滚反馈）
     │       │   ├── Sessions.kt                 # sessions 表 DAO
     │       │   ├── SessionFiles.kt             # session_files 表 DAO（实时主线虚拟叠加层，FK CASCADE）
-    │       │   ├── Jobs.kt                     # 统一 jobs 表 DAO（manifest_json/payload_json/target_paths/单扫窗口 PERCENTILE_CONT 与节点吞吐聚合）
+    │       │   ├── Jobs.kt                     # 统一 jobs 表 DAO（Exposed DSL 活跃作业 Blob 引用扫描 + 窗口 PERCENTILE_CONT 与节点吞吐聚合）
     │       │   ├── WorkerNodes.kt              # worker_nodes 表 DAO（ready_envs/failed_envs/env_versions JSONB）
-    │       │   ├── ProjectManifests.kt         # project_manifests 表 DAO（每项目 1 行当前主线清单：project_id PK / manifest_json，支持单键 JSONB 查找与 Blob 引用扫描）
+    │       │   ├── ProjectManifests.kt         # project_manifests 表 DAO（每项目 1 行当前主线清单：project_id PK / manifest_json，Exposed DSL `jsonb_extract_path_text` 单/多键查找与 PG `jsonb_each` Blob 引用扫描）
     │       │   └── utils/
     │       │       └── Utils.kt                # Query.asSlice、single/singleOrNull
     │       │
     │       ├── source/
     │       │   ├── ContentAddressedStore.kt    # 共享内容寻址对象存储（<root>/<2hex>/<sha256>），供中央 SourceStore 与从属 BlobCache 复用
+    │       │   ├── LakefileToml.kt             # 共享 `lakefile.toml` 解析器（解析 `[[require]]`、`[[lean_lib]]`、`name`/`defaultTargets` 与平台受管依赖块，供 SourceStore/LeanImportsGenerator/LeanExecutor 复用）
     │       │   ├── SourceChecks.kt             # 词法级注释剥离、禁用词扫描、Specs/Impl 反向导入 Targets 硬禁令（含临时桩）、模块引用扫描及 Target 只读保护校验
     │       │   ├── SourceStore.kt              # 全局去重 objects/、isLeanBuildPath/filterLeanBuildFiles/filterExportedUpstreamLeanFiles、剥离内部 .voirilean-deps/ 后的外部环境规范哈希与 PG 事务主线发布
     │       │   ├── WorkspaceManager.kt         # 实时主线叠加工作区（session_files 叠加在最新主线之上 + .deps/<depSlug>/ 虚拟只读挂载，零磁盘副本）
-    │       │   ├── ProjectDocsService.kt       # 主线文件与 .deps/<depSlug>/ 虚拟只读文件浏览、权威 Targets 优先解析、文本/二进制读取与 docs/ CRUD
+    │       │   ├── ProjectDocsService.kt       # 主线文件与 .deps/<depSlug>/ 虚拟只读文件浏览、权威 Targets 优先解析、文本/二进制读取与 docs/ CRUD（含共享路径碰撞/UTF-8 校验）
     │       │   └── LeanImportsGenerator.kt     # 固定 2 库模板（<ModuleRoot> + Targets）、平台受管 [[require]] 块同步/剥离、导出用上游 lakefile 生成、src/<ModuleRoot>.lean 与 test/Test/AxiomAudit.lean 自动生成
     │       │
     │       ├── jobs/
@@ -415,15 +416,15 @@ backend/
     │       │
     │       ├── worker/
     │       │   ├── WorkerEngine.kt             # 中央内置执行器与远程 Worker 共享的传输无关槽位、HTTP Blob 与上游钉选产物拉取、取消、供给、执行核心引擎
-    │       │   ├── ProcessRunner.kt            # 共享子进程流式执行、超时、Windows 环境变量大小写不敏感去重合并（规避 `Path`/`PATH` 双键遮蔽）与进程树强杀工具（LeanExecutor/ToolchainManager/CgroupGuard 复用）
+    │       │   ├── ProcessRunner.kt            # 共享子进程流式执行、超时、`LeanCommandRunner` 受隔离命令执行/roBind 组装、Windows 环境变量大小写不敏感去重合并（规避 `Path`/`PATH` 双键遮蔽）与进程树强杀工具（LeanExecutor/ToolchainManager/ProjectDependencyCache/CgroupGuard/WorkerSelfUpdate 复用）
     │       │   ├── ToolchainManager.kt         # 隔离多版本 toolchains/ + packages/<runtimeEnvHash>/ 下载/镜像解压/离线绑定
     │       │   ├── ProjectDependencyCache.kt   # Worker 侧上游项目依赖内容寻址构建缓存（dataDir/project-deps/<depCacheKey>/）：按 key 互斥锁、activeUses 引用计数、.ready.json 校验、拉取中央钉选便携产物、lake build <dep.moduleRoot>、.voirilean-deps/<slug> 软链、Lake v1.1.0 lake-manifest.json local path 合并、bwrap 只读绑定列表与 LRU 容量驱逐
-    │       │   ├── WorkerWsClient.kt           # 轻量化 Ktor Client WebSocket 控制面 + 授权 HTTP Blob/上游钉选产物拉取（委托 WorkerEngine）、握手 SHA-256 自更新触发与断线指数退避重连
+    │       │   ├── WorkerWsClient.kt           # 轻量化 Ktor Client WebSocket 控制面 + 统一 `workerHttpRequest` 授权 HTTP Blob/上游钉选产物拉取（委托 WorkerEngine）、握手 SHA-256 自更新触发与断线指数退避重连
     │       │   ├── WorkerSelfUpdate.kt         # 强制脚本启动门禁（VOIRILEAN_WORKER_LAUNCHER=1）、JAR SHA-256 流式下载校验、-verifyJar 子进程防变砖预检、60 秒防死循环熔断与 exit 75 重启约定
     │       │   ├── BlobCache.kt                # 基于 ContentAddressedStore 的从属本地内容寻址缓存与 SHA-256 校验落盘（putVerified）
     │       │   ├── BuildSeedCache.kt           # 基于 manifest 哈希 + depsFingerprint 直算 compatibilityKey、真实 `.olean` 记账与跨池择优恢复、防劣化驱逐及引用计数防删除竞态的暖种子缓存
-    │       │   ├── BuildArtifactLayout.kt      # 跨平台便携产物白名单收集（含 depsFingerprint 参与 portableCompatibilityKey）
-    │       │   ├── BuildArtifactSync.kt        # 中央↔节点便携产物增量拉取/回传与单依赖钉选产物拉取客户端
+    │       │   ├── BuildArtifactLayout.kt      # 跨平台便携产物白名单收集（含 depsFingerprint 参与 portableCompatibilityKey 与共享 `.olean`/产物后缀定义）
+    │       │   ├── BuildArtifactSync.kt        # 中央↔节点便携产物增量拉取/回传、单依赖钉选产物拉取与共享 `ManagedDirCacheSupport` 缓存目录管理
     │       │   ├── LeanExecutor.kt             # 注入选中版本 bin PATH、只读 packages 软链与 ProjectDependencyCache 上游只读软链（合并 lake-manifest.json）、防编译期篡改校验、执行 Lean/Lake 编译（<ModuleRoot> + Targets.*）与公理审计解析
     │       │   ├── CgroupGuard.kt              # Linux systemd-run --user + cgroup v2 / bubblewrap 隔离（支持 extraReadOnlyBinds 只读挂载 project-deps）与 OOM 检测
     │       │   └── SystemSampler.kt            # 采集本机 CPU/内存/磁盘/网络指标（Linux 读 `/proc/meminfo` `MemAvailable` 并兼容容器 cgroup v2/v1 扣减 `inactive_file`、读 `/proc/net/dev` 计算入站/出站字节速率与增量；macOS 通过 `vm_stat` 按 `btop` 口径计算 `(Pages active + Pages wired down) * pageSize` 内存占用并通过 `netstat -ibn` 采集网络；其余回退 `OperatingSystemMXBean`）供心跳上报与硬件槽位推算
@@ -458,12 +459,13 @@ backend/
     │       │   ├── Static.kt                   # 托管 frontend/dist 静态文件与 SPA index.html 回退
     │       │   └── utils/
     │       │       ├── CallFinish.kt           # CallFinish 异常与 finishCall* 快捷函数
-    │       │       └── Utils.kt                # getPage()、loginUser、agentUser、requireAdmin、requireProjectAdmin
+    │       │       └── Utils.kt                # getPage()、loginUser、agentUser、requireAdmin、requireProjectAdmin、registerProjectDocMutationRoutes
     │       │
     │       └── utils/
     │           ├── HttpStatus.kt               # HttpStatus 常量、Response<T>、respond 扩展函数
     │           ├── Power.kt                    # 优雅停机钩子、JAR 变更检测保护、实例锁释放（Java 17 校验位于 Voirilean.kt）
-    │           ├── FileUtils.kt                # SHA-256、原子写文件、安全相对路径规范化、NOFOLLOW_LINKS 安全递归删除
+    │           ├── FileUtils.kt                # SHA-256（含文件流式 `sha256File`）、原子写/移动文件（`moveAtomically`）、安全相对路径规范化、NOFOLLOW_LINKS 安全递归删除
+    │           ├── ArchiveDownloader.kt        # 共享 HTTP 流式归档下载与多镜像重试（供 ToolchainManager 与 WorkerBundleService 复用）
     │           ├── KtorClient.kt               # CIO HttpClient（启用 WebSockets 与 ContentNegotiation）
     │           └── Utils.kt                    # UUID/Enum 解析、getKoin()、LinePrintStream
 ```
@@ -1546,8 +1548,8 @@ stateDiagram-v2
     - 进入任意项目后，底栏独立挂载于 `<Suspense>` 之外（首次切入未加载懒块页面绝不消失闪烁），以 `50%` 布局视口居中且等字重防抖动，分为上下对称双胶囊：下层主视角胶囊并行提供 `← 星系群 | 任务卡 | Lean 代码 | 文件 | 总纲` 四个平等维度（移动端自动精简返回按钮为图标并缩写 `Lean` 且满足 `>= 36px` 触控高度，确保 5 个主视角按钮与 4 个 Lean 子模式在 `375px` 屏幕内 0px 溢出、0px 位移）；上层模式子胶囊严格对称承载当前维度的切换——`任务卡` 仅含 `✦ 3D 星系 · ⬡ 2D 拓扑 · ≡ 卡片清单`，`Lean 代码` 仅含 `✦ 3D 星群 · ⬡ 2D 模块图 · ⊞ 热力图 · ◫ 源码阅读`；`CardPracticalViews` 与 `LeanAtlasView` 顶栏不再出现任何重复模式切换器。
   - **弹窗顶部锚定、全端触控与输入防护**：`.vl-modal-backdrop` 采用顶部固定锚定（`align-items: flex-start; padding-top: clamp(28px, 8dvh, 92px)`）确保带标签页弹窗（`AuthModal` / `WorkspaceModal`）切换页签时零垂直跳动；`.vl-modal` 拆分为 `overflow: hidden` 外壳 + 固定 `.vl-modal-head` + 内层 `.vl-modal-scroll`（`scrollbar-gutter: stable`），避免标题栏滚走与滚动条裁切圆角；移动端（`<= 768px`）统一覆盖全部文本/搜索/密码/邮箱/数字 `<input>` 与 `<textarea>` 为 `font-size: 16px` 防 iOS 自动缩放，所有紧凑交互控件最小触控高度 `>= 36px`，窄屏 `SlidingTabs` 自动转为单行横向滑动条且 `PaginationBar` 在 `<= 640px` 收敛为三列单行对称网格。
   - **`CommandPalette.tsx`**（`⌘K` / `Ctrl+K`）支持跨项目、当前项目全部任务卡、Lean 模块与按需 `/api/module-search` 声明的键盘即时检索与跳转，以及快速切换主题与视图。
-  - 共享基础层保留精简模块化工具：`api.ts`（单一 `rawRequest`、支持 `fetchPanelSessionDetail` / `fetchPanelJobLog` / `approveTerminalCard` / 流式下载进度）、`schema.ts`、`domain.ts`、`format.ts`、`browser.ts`（含 `acquireBodyScrollLock` 与 `copyTextToClipboard`）、`useSseEvents.ts`（`useSseResource<T>`）、`useSnapshot.ts`（非 `lean` 子视图仅传 `omitModules=1` 拉取极简 8 字段卡片拓扑与依赖边且按 `(projectId, stateVersion)` 缓存已加载模块并在切入 `lean` 视图时自动触发含 `modules` 的全量拉取、跨顶层领域保留快照并按 `ETag` 轻量复检，并含按 3 并发小批次拉取且跳过当前活跃项目的多项目轻量卡片图缓存 `useUniverseCardGraphs`）、`FormControls.tsx`（自研 WAI-ARIA `VlSelect`/`VlCheckbox`（显式渲染 `.vl-chk-box` 勾选框与焦点环）/`SlidingTabs`（全站统一双层 `clip-path: inset(...)` 滑动反色遮罩切换器，滑块移动途中被遮盖文字实时反色且等字重零抖动；测量与动效激活解耦，由独立 `useEffect([inset.ready])` 双帧开启过渡，彻底避免父组件挂载期重渲染取消 rAF 导致动效永久失效）/`PaginationBar`）、`Modal.tsx`、`DialogHost.tsx`（全站统一自定义确认/输入模态对话框服务，彻底取代所有浏览器原生 `window.confirm`/`window.prompt`/`window.alert`）、`highlight.ts`、`CodeViewer.tsx`（支持 `targetLine` 行高亮与滚动定位）、`math.ts` 与 `RenderedMathView.tsx`。
-- **原生 WebGL2 3D 宇宙展示引擎与对称双视图（`cosmos/cosmosShaders.ts`, `cosmos/cosmosLayout.ts`, `cosmos/CosmosCanvas.tsx`, `cosmos/CardPracticalViews.tsx`, `cosmos/OverviewView.tsx`）**：
+  - 共享基础层保留精简模块化工具：`api.ts`（单一 `rawRequest`、支持 `fetchDocument` / `cancelJob` / `forceCloseSession` / `fetchPanelSessionDetail` / `fetchPanelJobLog` / `approveTerminalCard` / 流式下载进度）、`schema.ts`、`domain.ts`、`format.ts`、`browser.ts`（含 `acquireBodyScrollLock` 与 `copyTextToClipboard`）、`hooks.ts`（共享 `useDeclarationLinks` / `useNowSec` / `useCoarsePointer` 与取消作业/强制释放/回滚 GENESIS 确认弹窗动作）、`usePanZoom2D.ts`（`CardPracticalViews` 与 `LeanAtlasView` 共用 2D 平移缩放与自适应居中 Hook）、`useSseEvents.ts`（`useSseResource<T>`）、`useSnapshot.ts`（非 `lean` 子视图仅传 `omitModules=1` 拉取极简 8 字段卡片拓扑与依赖边且按 `(projectId, stateVersion)` 缓存已加载模块并在切入 `lean` 视图时自动触发含 `modules` 的全量拉取、跨顶层领域保留快照并按 `ETag` 轻量复检，并含按 3 并发小批次拉取且跳过当前活跃项目的多项目轻量卡片图缓存 `useUniverseCardGraphs`）、`FormControls.tsx`（自研 WAI-ARIA `VlSelect`/`VlCheckbox`/`SearchInput`/`SlidingTabs`/`PaginationBar`）、`Modal.tsx`（Portal 挂载，复用于 `DialogHost.tsx`）、`DialogHost.tsx`（全站统一自定义确认/输入模态对话框服务，彻底取代所有浏览器原生 `window.confirm`/`window.prompt`/`window.alert`）、`SlideOverDrawer.tsx`（`CardDossierDrawer` 与 `JobDetailDrawer` 共用宽幅右侧滑出抽屉壳）、`TimingGanttBar.tsx`（共用 4 段作业耗时甘特条）、`ProjectOverviewEditor.tsx`（统一项目总纲预览与管理中心编辑）、`highlight.ts`（含共享 `escapeHtml`）、`CodeViewer.tsx`（支持 `targetLine` 行高亮与滚动定位）、`math.ts` 与 `RenderedMathView.tsx`；全部 8 处数据表格统一经 `.vl-resp-table` 单一 JSX 树与 `@media (max-width: 768px)` 响应式卡片变形渲染。
+- **原生 WebGL2 3D 宇宙展示引擎与对称双视图（`cosmos/cosmosShaders.ts`, `cosmos/cosmosLayout.ts`, `cosmos/CosmosCanvas.tsx`, `cosmos/CardPracticalViews.tsx`, `ProjectOverviewEditor.tsx`）**：
   - **5 套原生 `#version 300 es` 程序化着色器管线（9 支着色器）**：纯黑曜石深空天穹（**彻底移除所有程序化背景白点**，保证画面中每一点星光皆为真实任务卡）、全宇宙多星系共享单次 `gl.POINTS` **幂律星等光学点扩散着色器（超巨星灯塔带 4 向天文衍射十字星芒 + 柔和冕晕、主序星带旋臂星云底光、行星/卫星/`SPEC` 浑天仪行星呈现 `0.76~1.4 px` 针尖锐利钻石微点并按卡片状态区分色温，彻底告别模糊棉球）配合滤色星光加色混合（`gl.ONE, gl.ONE_MINUS_SRC_COLOR`）与普朗克黑体光谱色温**批渲染真实卡片星点、84 步 Schwarzschild 测地线引力透镜厚重吸积盘黑洞（全景下平滑放大吸积盘存在感）、双质量行星/恒星/创世白洞/**浑天仪圣殿 `SPEC` 行星**（彻底取代简陋八面体：近景以解析球面光线追踪渲染多阶 fBM 凹凸黑曜石盆地、纹脉象牙大理石高原、极地冰冠与微透流云，镶嵌夜半球发光的赤道/经线/板块金纹并环绕主赤道精密星环与慢速进动的倾角浑天仪环，完整实现行星本影与环带双向投射阴影、前后深度排序遮挡及 6 状态动态配色；中景同步采用带强制离轴晨昏线、临边昏暗与双倾角环提示的解析球实现 3 级 LOD 无缝过渡）、以及仅在悬停/选中或深入星系内部才显现的克制发丝级轨道线。
   - **全平台真实卡片同步渲染、幂律星等双旋臂涡旋星系与内聚引力领地（`cosmosLayout.ts`）**：
     - `buildUniverseGalaxies(projects)` 严格按卡片总数与 slug 确定性排序、以紧凑跨星系螺旋间距（`r = 3800 * sqrt(i)`、`radius <= 1850`）排布并以质心居中于原点，搭配贴近的星系群全景机位（`>= 6200`），切换项目时所有星系坐标永不瞬移；
@@ -1557,13 +1559,13 @@ stateDiagram-v2
   - **连续 3 级 LOD、分级星团点选与防重叠极简标牌（`CosmosCanvas.tsx`）**：
     - 每帧按天体屏幕投影半径 `pxR` 连续切换三级渲染：`pxR >= 5.2` 即启用全 3D 体积光追/多阶 fBM；`2.4 <= pxR < 5.2`（行星/卫星/晶石至 `2.8`）使用带立体明暗与临边昏暗的 2D 解析替身；更远天体合并入全宇宙单次 `gl.POINTS` 滤色星光批调用；宇宙群星系标牌仅在 `universe` 尺度显现，严格杜绝与星系模式 `<ProjectDock />` 底栏重影；星系全景默认以 `32°` 斜俯仰角（`pitch = 0.56`）居中框选完整双旋臂与 `GENESIS`，仅显示 `TERMINAL`/`GENESIS`、经空间分散精选的至多 6 颗超巨星旋臂地标及当前悬停/选中卡号，并经屏幕边界框防重叠剔除，彻底消除末梢卡号刷屏；
     - **严格分级星团点选、悬停门控与选中按需加载详情**：宇宙群尺度仅允许点选星系；星系全景下仅允许点选 `tier <= 1` 中心天体（黑洞、白洞与各恒星），并为带行星团的恒星自动生成覆盖整个行星团投影范围的整团点击区（点击星团任意位置均稳定命中中心恒星，彻底消除小鼠抖动误触微点）；单击选中任意天体立即基于极简图节点展示卡号、标题、状态、父卡与前置依赖数，同时按需调用 `GET /api/cards/{code}/detail`（带 `(projectId, stateVersion, code)` 64 条 LRU 缓存）填充完成耗时、源码文件数与「读码」直达路径，点击「查看完整档案」时将已预取详情直接透传给 `CardDossierDrawer` 消除重复请求；双击飞入某颗恒星后自动取景框住全部二级行星并解锁其二级行星点选（行星包裹其卫星团）；再次双击飞入某颗行星后解锁其三级卫星点选；滚轮拉远无缝收回子层点选且绝不突跳相机焦点；交互支持**左键拖拽旋转、右键/中键/`Shift` 或 `Alt`+左键拖拽按屏幕平面 1:1 像素跟随平移（含共转近轨 `panOffset` 叠加与捕获阶段 `mousedown`/`pointerdown`/`auxclick`/`contextmenu` 拦截）、滚轮缩放、`Space` 暂停与 `Backspace` 逐层退回**。
-  - **实用卡片双视图与总纲（`CardPracticalViews.tsx`, `OverviewView.tsx`）**：`buildCardDagLayout` 对超宽拓扑层级按自适应行数折叠为多子列以维持均衡长宽比，`2D 拓扑` 载入与切项目时自动计算外接框 `fitToGraph` 居中视野（支持 `0.14x–2.4x` 缩放，彻底消除 1,200+ 卡片大项目开屏黑屏）；`全部` 状态筛选默认真实展示所有状态的全部卡片（含已取消与回滚错误卡，2D 拓扑中已取消节点以虚线边框区分），并提供右侧一键「隐藏已取消/回滚」切换（切回「全部」时自动恢复全量显示）；配套基于极简图节点与依赖边统计前/下游依赖数的状态/关键词过滤卡片清单表（点击任意行按需拉取完整档案）与集成 `ProjectCodeStats` 指标条及内联编辑的 `OVERVIEW.md` 总纲视图。
+  - **实用卡片双视图与总纲（`CardPracticalViews.tsx`, `ProjectOverviewEditor.tsx`）**：`buildCardDagLayout` 对超宽拓扑层级按自适应行数折叠为多子列以维持均衡长宽比，`2D 拓扑` 复用 `usePanZoom2D` 在载入与切项目时自动计算外接框 `fitToGraph` 居中视野（支持 `0.14x–2.4x` 缩放，彻底消除 1,200+ 卡片大项目开屏黑屏）；`全部` 状态筛选默认真实展示所有状态的全部卡片（含已取消与回滚错误卡，2D 拓扑中已取消节点以虚线边框区分），并提供右侧一键「隐藏已取消/回滚」切换（切回「全部」时自动恢复全量显示）；配套基于极简图节点与依赖边统计前/下游依赖数的状态/关键词过滤卡片清单表（点击任意行按需拉取完整档案）与集成 `ProjectCodeStats` 指标条及内联编辑的共享 `ProjectOverviewEditor` 总纲视图。
 - **Lean 形式化图谱对称四视图（`lean/LeanAtlasView.tsx`）**：
   - 与 `3D 星系` 完全对等提供全视口 `100dvh` 深空 **`✦ 3D 定理星群`**（基于 `src/<ModuleRoot>/Specs` / `src/<ModuleRoot>/Impl` / `src/Targets` 分层球壳与依赖光束，支持与 `3D 星系` 完全一致的左键旋转、右键/中键/`Shift` 或 `Alt`+左键 3D 视点平移（含捕获阶段 `mousedown`/`pointerdown`/`auxclick`/`contextmenu` 拦截）与自适应大项目相机视距，并对 2,600+ 模块大型项目自适应控制子粒子与背景边密度以维持流畅帧率）与 3 种实用阅读视图：**`⬡ 2D 模块图谱`**（按层级自动多列折叠 + 自动 `fitToSpectralGraph` 居中视野）、**`分形热力图`**（目录规模面积映射）、**`双栏对照阅读`**（左侧模块与声明大纲，右侧直接依据 `LeanModule.notePaths` 加载 KaTeX 数学笔记 + 带行号跳转语法高亮 Lean 源码）。
 - **宽幅卡片档案抽屉与可点击会话作业流水线（`dossier/CardDossierDrawer.tsx`）**：
   - 桌面端默认 `760px` 宽抽屉（支持一键切换全屏与点击空白/`Esc` 收起，移动端自动全屏），集成 4 项 KPI 摘要（完成耗时、会话数、命题错误计数与阈值、放弃/回滚/超时统计）、拆卡血缘与双向依赖芯片、目标契约/数学笔记/Lean 源码阅读区、以及项目管理员行内操作（`PENDING_APPROVAL` 审阅放行/驳回、`标为 ERROR` 走完整拆卡级联、`标为 CANCELED` 单卡隔离、非作废 `TERMINAL` 卡一键「退回 GENESIS」（含 `CardDossierDrawer` 与管理中心 `CardsTab` 入口并附危险操作确认弹窗）、修复 Target 维护卡、强制释放活跃会话）。
   - **会话与作业钻取、显式错误标示与语义染色**：`概览与契约` 的「反馈与状态变更日志」与 `会话与作业` 全部胶囊均采用统一语义色阶（`.vl-badge.tone-danger/warn/ok/info/muted`：`命题错误`/`失败`/`已回滚` 红色、`难度过高`/`已超时`/`排队` 琥珀色、`已完成`/`已集成`/`审批通过` 绿色、`实现中`/`处理中`/`人工备注` 蓝色、`已放弃`/`已取消` 中性灰），并自动关联 `GIVEN_UP` 会话与对应 `INVALID_STATEMENT`/`TOO_HARD` 反馈，在会话卡片上显式突出红色 `命题错误`、琥珀色 `难度过高` 与红色 `最近作业失败` 标识而非笼统仅标 `已放弃`；会话列表完整展示持续时长 `durationMs`、状态与放弃原因；点击任意会话即按需调用 `GET /api/sessions/{id}` 展开按时间升序排列的作业列表，每条作业配备 **4 段耗时甘特进度条（`TimingGanttBar`：排队等待 / 准备 / 编译构建 / 公理审计）** 与一键跳转全宽日志终端；支持通过 `highlightJobId` 从慢作业诊断页直达对应卡片并自动展开高亮目标作业行。
-- **运行台全宽卡片看板、双右侧抽屉（卡片档案 / 作业多步骤详情与流式终端）与行内慢作业瓶颈诊断（`mission/MissionControlView.tsx`, `mission/JobDetailDrawer.tsx`）**：
+- **运行台全宽卡片看板、双右侧抽屉（卡片档案 / 作业多步骤详情与流式终端）与行内慢作业瓶颈诊断（`mission/MissionControlView.tsx`, `mission/MissionAnalyticsTab.tsx`, `mission/JobDetailDrawer.tsx`）**：
   - **全宽响应式卡片网格看板**：取消原左窄右宽分栏，整个「实时作业与终端」画布以自适应多列网格全宽展示卡片，顶部集成统一筛选栏（`进行中` / `运行` / `领取中` / `可领取` / `历史` + 历史子过滤 `全部 / 正式验收 / 诊断预检`（由前端基于统一分页流区分）+ 项目下拉 + 关键词检索）；在 `进行中` 视角下分节全宽展示「运行与排队中作业」与「领取中任务卡片」；在 `历史` 视角下接入 `/api/operations?begin=&count=&projectId=` 复用 `Slice<OpsJobRow>` 服务端分页与底部 `IntersectionObserver` 触底自动加载更多（含筛选稀疏页自动补齐上限保护与手动加载/重试回退）；运行中作业卡片直接内嵌由 `OpsJobRow.activeStep*` 驱动的迷你进度条与 1 秒实时计时器，已完成作业卡片展示四段耗时甘特条或错误摘要，点击 `取消` / `释放` 可就地操作。
   - **点击卡片 vs 点击作业双右侧抽屉**：
     - 点击任意**任务卡片**（「领取中」或「可领取」卡片）直接在右侧弹出与宇宙视角完全一致的 **`CardDossierDrawer`**（领取中卡片同时提供 `作业` 快捷按钮直达其最新作业）；
@@ -1574,12 +1576,12 @@ stateDiagram-v2
   - **整齐统一槽位胶囊**：所有节点槽位均严格渲染为等宽等高胶囊（`86px × 28px`，`[● slot #N]`），仅以前置语义圆点表示空闲/构建/验收/异常状态，胶囊内部绝不塞入长卡号或 `空闲` 字样；悬停浮层或点击胶囊即展示对应运行作业并直达日志终端。
   - **4 维交互历史曲线**：每台节点以 `2×2` 网格并排展示 **CPU / 内存 / 磁盘 / 网络收发（RX+TX 双线 + 周期累计字节）** 四张独立 SVG 交互折线图，支持时间窗口 `1h` / `6h` / `24h` / `3d` 切换与悬停/触控采样读数。
 - **协作者榜单与治理中心（`Leaderboard.tsx`, `AdminPanel.tsx`, `admin/*`, `ProjectDocsDrive.tsx`）**：
-  - 沿用现有权限边界与接口契约并全面适配黑曜石/浅色纯中性视觉体系：`Leaderboard.tsx` 按项目/全平台聚合完成排名（前三名采用金/银/铜专属金属色阶徽章标记）并懒加载单人任务明细；`AdminPanel.tsx`（含 `admin/*` 11 个子组件，新增 `ProjectDependenciesTab.tsx` 供项目管理员与观测用户查看/配置直接与传递项目间依赖、一键升级钉选修订、强制或安全移除依赖并审批/驳回 Agent 依赖变更申请，以及 `CreateProjectModal.tsx` 支持配置全局唯一 `moduleRoot` 与初始依赖，默认打开项目根目录 `""` 的 `ProjectDocsDrive.tsx` 同步适配 `src/<ModuleRoot>/{Specs,Impl}/` 提示）保持所有人只读可进、项目管理员管理本项目、全局管理员管理用户/建项目权限与全局节点的严格分权，并将「项目管理 / 用户与权限」顶层切换胶囊独立锚定于页眉、将「新建项目」操作下沉至项目列表区以彻底消除切换水平位移（3D 宇宙画布暂保持原样，待后续视觉专项设计）。
+  - 沿用现有权限边界与接口契约并全面适配黑曜石/浅色纯中性视觉体系：`Leaderboard.tsx` 按项目/全平台聚合完成排名（前三名采用金/银/铜专属金属色阶徽章标记）并懒加载单人任务明细；`AdminPanel.tsx`（含 `admin/*` 10 个子组件 + 共享 `ProjectOverviewEditor.tsx`，其中 `ProjectDependenciesTab.tsx` 供项目管理员与观测用户查看/配置直接与传递项目间依赖、一键升级钉选修订、强制或安全移除依赖并审批/驳回 Agent 依赖变更申请，`CreateProjectModal.tsx` 支持配置全局唯一 `moduleRoot` 与初始依赖，`ProjectSettingsTab.tsx` 直接复用全局 `JobDetailDrawer` 查看重建日志，默认打开项目根目录 `""` 的 `ProjectDocsDrive.tsx` 同步适配 `src/<ModuleRoot>/{Specs,Impl}/` 提示）保持所有人只读可进、项目管理员管理本项目、全局管理员管理用户/建项目权限与全局节点的严格分权，并将「项目管理 / 用户与权限」顶层切换胶囊独立锚定于页眉、将「新建项目」操作下沉至项目列表区以彻底消除切换水平位移（3D 宇宙画布暂保持原样，待后续视觉专项设计）。
 - **前端核心文件目录清单（`frontend/client/`）**：
-  - 顶层壳层与基础：`main.tsx`, `App.tsx`, `styles.css`, `navigation.ts`, `api.ts`, `schema.ts`, `domain.ts`, `format.ts`, `browser.ts`, `useSseEvents.ts`, `useSnapshot.ts`, `CommandPalette.tsx`, `FormControls.tsx`, `Modal.tsx`, `DialogHost.tsx`, `AuthModal.tsx`, `WorkspaceModal.tsx`, `CodeViewer.tsx`, `highlight.ts`, `math.ts`, `RenderedMathView.tsx`
-  - 宇宙与卡片视图：`cosmos/cosmosShaders.ts`, `cosmos/cosmosLayout.ts`, `cosmos/CosmosCanvas.tsx`, `cosmos/CardPracticalViews.tsx`, `cosmos/OverviewView.tsx`
-  - Lean 图谱、档案、任务与算力网：`lean/LeanAtlasView.tsx`, `dossier/CardDossierDrawer.tsx`, `mission/MissionControlView.tsx`, `mission/JobDetailDrawer.tsx`, `grid/ComputeGridView.tsx`
-  - 榜单与治理中心：`Leaderboard.tsx`, `AdminPanel.tsx`, `ProjectDocsDrive.tsx`, `admin/{ProjectListView,CreateProjectModal,ProjectSettingsTab,ProjectPolicyFields,ProjectAdminsTab,ProjectDependenciesTab,ApprovalReviewPanel,CardsTab,CreateCardModal,OverviewTab,UsersTab}.tsx`
+  - 顶层壳层与基础：`main.tsx`, `App.tsx`, `styles.css`, `navigation.ts`, `api.ts`, `schema.ts`, `domain.ts`, `format.ts`, `browser.ts`, `hooks.ts`, `usePanZoom2D.ts`, `useSseEvents.ts`, `useSnapshot.ts`, `CommandPalette.tsx`, `FormControls.tsx`, `Modal.tsx`, `DialogHost.tsx`, `SlideOverDrawer.tsx`, `TimingGanttBar.tsx`, `ProjectOverviewEditor.tsx`, `AuthModal.tsx`, `WorkspaceModal.tsx`, `CodeViewer.tsx`, `highlight.ts`, `math.ts`, `RenderedMathView.tsx`
+  - 宇宙与卡片视图：`cosmos/cosmosShaders.ts`, `cosmos/cosmosLayout.ts`, `cosmos/CosmosCanvas.tsx`, `cosmos/CardPracticalViews.tsx`
+  - Lean 图谱、档案、任务与算力网：`lean/LeanAtlasView.tsx`, `dossier/CardDossierDrawer.tsx`, `mission/MissionControlView.tsx`, `mission/MissionAnalyticsTab.tsx`, `mission/JobDetailDrawer.tsx`, `grid/ComputeGridView.tsx`
+  - 榜单与治理中心：`Leaderboard.tsx`, `AdminPanel.tsx`, `ProjectDocsDrive.tsx`, `admin/{ProjectListView,CreateProjectModal,ProjectSettingsTab,ProjectPolicyFields,ProjectAdminsTab,ProjectDependenciesTab,ApprovalReviewPanel,CardsTab,CreateCardModal,UsersTab}.tsx`
 
 ---
 
