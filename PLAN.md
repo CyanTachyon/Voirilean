@@ -85,6 +85,7 @@ flowchart LR
 
 ```text
 Voirilean/
+├── .github/workflows/build.yml # GitHub Actions CI：推送 main / 手动触发时并行编译后端 fatJar 与前端 dist 并上传双工件
 ├── .gitignore                 # 忽略 test/、build/、.gradle/、dist/、node_modules/、*.jar、work-dir 等
 ├── AGENT.md                   # 开发与测试核心规范（代码与 PLAN.md 强制同步、test/ 完全隔离原则）
 ├── AGENTS.md                  # AGENT.md 摘要入口
@@ -108,6 +109,8 @@ frontend/dist/
 .DS_Store
 .idea/
 ```
+
+GitHub Actions 自动构建工作流（`.github/workflows/build.yml`）：在推送至 `main` 分支（及手动 `workflow_dispatch`）时自动并行执行两个作业——`build-backend`（Temurin JDK 17 + `gradle/actions/setup-gradle@v4` 运行 `./gradlew buildFatJar -x test`，上传 `voirilean-backend` 工件含 `voirilean.jar`）与 `build-frontend`（Bun `1.3.10` + 缓存 `~/.bun/install/cache`，依次运行 `bun install --frozen-lockfile`、`bun run typecheck` 与 `bun run build`，上传 `voirilean-frontend` 工件含 `frontend/dist/` 全部构建产物）。
 
 ---
 
