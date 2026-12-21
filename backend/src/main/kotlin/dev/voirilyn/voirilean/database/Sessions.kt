@@ -184,7 +184,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
                 Users.UserTable.displayName,
             )
             .where { SessionTable.state inList activeStates }
-            .orderBy(SessionTable.expiresAt to SortOrder.DESC)
+            .orderBy(SessionTable.createdAt to SortOrder.ASC, SessionTable.id to SortOrder.ASC)
             .map { row ->
                 ActiveClaimRow(
                     sessionId = row[SessionTable.id].value.value,

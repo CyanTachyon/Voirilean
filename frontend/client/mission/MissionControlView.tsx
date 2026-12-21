@@ -25,7 +25,7 @@ import type {
   UserProfile,
 } from "../schema";
 import { useSseResource } from "../useSseEvents";
-import { JobDetailDrawer, type JobDrawerView } from "./JobDetailDrawer";
+import type { JobDrawerView } from "./JobDetailDrawer";
 import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed"] as const;
@@ -36,8 +36,8 @@ interface MissionControlViewProps {
   projects: ProjectSummary[];
   user: UserProfile | null;
   authVersion: number;
-  initialJobId?: string | null;
-  onConsumeInitialJob?: () => void;
+  activeJobId?: string | null;
+  onOpenJobDetail: (jobId: string, view?: JobDrawerView, fallbackJob?: OpsJobRow | null) => void;
   onOpenCardDossier: (
     cardCode: string,
     projectId?: string,
@@ -98,8 +98,8 @@ export function MissionControlView({
   projects,
   user,
   authVersion,
-  initialJobId,
-  onConsumeInitialJob,
+  activeJobId = null,
+  onOpenJobDetail,
   onOpenCardDossier,
 }: MissionControlViewProps) {
   const [tab, setTab] = useState<MissionTab>("live");
@@ -107,10 +107,6 @@ export function MissionControlView({
   const [historySub, setHistorySub] = useState<HistorySubFilter>("all");
   const [projectFilter, setProjectFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-
-  // Right-side JobDetailDrawer state
-  const [inspectedJobId, setInspectedJobId] = useState<string | null>(initialJobId || null);
-  const [inspectedJobView, setInspectedJobView] = useState<JobDrawerView>(initialJobId ? "log" : "overview");
 
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
@@ -218,28 +214,12 @@ export function MissionControlView({
     return () => ac.abort();
   }, [tab, listFilter, readyProjectsKey, ops?.observedAt, authVersion]);
 
-  // Open JobDetailDrawer directly on log view when navigated via openJobLog(jobId) / ?job=...
-  useEffect(() => {
-    if (initialJobId) {
-      setTab("live");
-      setInspectedJobView("log");
-      setInspectedJobId(initialJobId);
-      onConsumeInitialJob?.();
-    }
-  }, [initialJobId, onConsumeInitialJob]);
-
-  const openJobDrawer = useCallback((jobId: string, view: JobDrawerView = "overview") => {
-    setInspectedJobView(view);
-    setInspectedJobId(jobId);
-  }, []);
-
   const handleOpenCardFromMission = useCallback(
     (
       cardCode: string,
       projectId?: string,
       opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
     ) => {
-      setInspectedJobId(null);
       onOpenCardDossier(cardCode, projectId, opts);
     },
     [onOpenCardDossier],
@@ -343,9 +323,12 @@ export function MissionControlView({
     [activeJobsAll, recentJobsAll],
   );
 
-  const inspectedFallbackJob = useMemo(
-    () => (inspectedJobId ? allJobs.find(j => j.id === inspectedJobId) || null : null),
-    [allJobs, inspectedJobId],
+  const openJobDrawer = useCallback(
+    (jobId: string, view: JobDrawerView = "overview") => {
+      const fallback = allJobs.find(j => j.id === jobId) || null;
+      onOpenJobDetail(jobId, view, fallback);
+    },
+    [allJobs, onOpenJobDetail],
   );
 
   // Latest known job per session (for enriching claimed task cards and 1-click job inspection)
@@ -354,7 +337,13 @@ export function MissionControlView({
     for (const j of allJobs) {
       if (!j.sessionId) continue;
       const prev = map.get(j.sessionId);
-      if (!prev || (isActiveJobState(j.state) && !isActiveJobState(prev.state)) || j.createdAt > prev.createdAt) {
+      if (!prev) {
+        map.set(j.sessionId, j);
+        continue;
+      }
+      const curActive = isActiveJobState(j.state);
+      const prevActive = isActiveJobState(prev.state);
+      if ((curActive && !prevActive) || (curActive === prevActive && j.createdAt > prev.createdAt)) {
         map.set(j.sessionId, j);
       }
     }
@@ -440,18 +429,20 @@ export function MissionControlView({
   }, [recentJobsAll, projectFilter, historySub, matchesJobSearch]);
 
   const filteredClaims = useMemo(() => {
-    return (ops?.claims || []).filter(c => {
-      if (projectFilter && c.projectId !== projectFilter) return false;
-      if (!normalizedQuery) return true;
-      return (
-        c.projectId.toLowerCase().includes(normalizedQuery) ||
-        c.cardCode.toLowerCase().includes(normalizedQuery) ||
-        c.cardTitle.toLowerCase().includes(normalizedQuery) ||
-        c.ownerUsername.toLowerCase().includes(normalizedQuery) ||
-        c.ownerDisplayName.toLowerCase().includes(normalizedQuery) ||
-        c.sessionId.toLowerCase().includes(normalizedQuery)
-      );
-    });
+    return (ops?.claims || [])
+      .filter(c => {
+        if (projectFilter && c.projectId !== projectFilter) return false;
+        if (!normalizedQuery) return true;
+        return (
+          c.projectId.toLowerCase().includes(normalizedQuery) ||
+          c.cardCode.toLowerCase().includes(normalizedQuery) ||
+          c.cardTitle.toLowerCase().includes(normalizedQuery) ||
+          c.ownerUsername.toLowerCase().includes(normalizedQuery) ||
+          c.ownerDisplayName.toLowerCase().includes(normalizedQuery) ||
+          c.sessionId.toLowerCase().includes(normalizedQuery)
+        );
+      })
+      .sort((a, b) => (a.createdAt - b.createdAt) || a.sessionId.localeCompare(b.sessionId));
   }, [ops?.claims, projectFilter, normalizedQuery]);
 
   const filteredReadyCards = useMemo(() => {
@@ -559,7 +550,7 @@ export function MissionControlView({
         ? JOB_PHASE_LABELS[ph] || j.phase
         : JOB_STATE_LABELS[st] || j.state;
     const progress = active ? computeActiveCardProgress(j) : null;
-    const selected = inspectedJobId === j.id;
+    const selected = activeJobId === j.id;
 
     return (
       <article
@@ -672,6 +663,14 @@ export function MissionControlView({
   const renderClaimCard = (c: ActiveClaimRow) => {
     const cState = c.state.toLowerCase();
     const sessJob = latestJobBySession.get(c.sessionId);
+    const activeSessJob = sessJob && isActiveJobState(sessJob.state) ? sessJob : null;
+    const activeSessJobKind = (activeSessJob?.kind || "").toUpperCase();
+    const claimStatusLabel =
+      cState === "active" && activeSessJobKind === "SPLIT_TYPECHECK"
+        ? "拆卡检查中"
+        : cState === "active" && activeSessJobKind === "TERMINAL_TYPECHECK"
+          ? "终极预检中"
+          : SESSION_STATE_LABELS[cState] || c.state;
     const claimElapsedSec =
       typeof c.createdAt === "number" && Number.isFinite(c.createdAt) && c.createdAt > 0
         ? Math.max(0, liveNowSec - c.createdAt)
@@ -703,7 +702,7 @@ export function MissionControlView({
               {liveDuration(claimElapsedSec)}
             </span>
             <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
-              {SESSION_STATE_LABELS[cState] || c.state}
+              {claimStatusLabel}
             </span>
           </div>
         </div>
@@ -1039,18 +1038,6 @@ export function MissionControlView({
           onOpenCardDossier={handleOpenCardFromMission}
         />
       )}
-
-      {/* Right-Side Job Detail & Streaming Log Drawer */}
-      <JobDetailDrawer
-        jobId={inspectedJobId}
-        initialView={inspectedJobView}
-        fallbackJob={inspectedFallbackJob}
-        user={user}
-        authVersion={authVersion}
-        onClose={() => setInspectedJobId(null)}
-        onOpenCardDossier={(code, pid, opts) => handleOpenCardFromMission(code, pid, opts)}
-        onJobMutated={() => void refreshOps(true)}
-      />
     </section>
   );
 }

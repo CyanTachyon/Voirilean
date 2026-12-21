@@ -3,9 +3,9 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  ListChecks,
   Orbit,
   RotateCcw,
-  Terminal,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -28,6 +28,7 @@ import {
   feedbackKindTone,
   feedbackReasonTone,
   GIVE_UP_REASON_LABELS,
+  isActiveJobState,
   isProjectAdmin,
   JOB_PHASE_LABELS,
   JOB_STATE_LABELS,
@@ -62,7 +63,7 @@ interface CardDossierDrawerProps {
   onClose: () => void;
   onSelectCard: (cardCode: string) => void;
   onLocateIn3D: (cardCode: string) => void;
-  onOpenJobLog: (jobId: string) => void;
+  onOpenJobDetail: (jobId: string) => void;
   onOpenLeanPath: (path: string) => void;
   onRequestRepairCard?: (card: ProjectCardItem) => void;
   onChanged: () => void;
@@ -82,7 +83,7 @@ export function CardDossierDrawer({
   onClose,
   onSelectCard,
   onLocateIn3D,
-  onOpenJobLog,
+  onOpenJobDetail,
   onOpenLeanPath,
   onRequestRepairCard,
   onChanged,
@@ -629,7 +630,7 @@ export function CardDossierDrawer({
           {detail && tab === "sessions" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={{ fontSize: 12.5, color: "var(--text-2)" }}>
-                点击任意会话行展开其完整作业流水线（含等待 / 准备 / 编译 / 公理审计四段耗时甘特条与全宽日志入口）。
+                点击任意会话行展开其完整作业流水线（含等待 / 准备 / 编译 / 公理审计四段耗时甘特条与作业详细信息入口）。
               </div>
               {detail.sessions.length === 0 && (
                 <div className="vl-loading">该卡片尚无历史或活跃会话记录。</div>
@@ -637,6 +638,15 @@ export function CardDossierDrawer({
               {detail.sessions.map(s => {
                 const sessState = s.state.toLowerCase();
                 const lastJobSt = (s.lastJobState || "").toLowerCase();
+                const lastJobKind = (s.lastJobKind || "").toUpperCase();
+                const sessStatusLabel =
+                  sessState === "active" && isActiveJobState(lastJobSt)
+                    ? lastJobKind === "SPLIT_TYPECHECK"
+                      ? "拆卡检查中"
+                      : lastJobKind === "TERMINAL_TYPECHECK"
+                        ? "终极预检中"
+                        : SESSION_STATE_LABELS[sessState] || s.state
+                    : SESSION_STATE_LABELS[sessState] || s.state;
                 const isOpen = Boolean(expandedSessions[s.id]);
                 const sessDetail = sessionDetails[s.id];
                 const isSessLoading = Boolean(sessionLoading[s.id]);
@@ -699,7 +709,7 @@ export function CardDossierDrawer({
                                 </>
                               ) : (
                                 <span className={badgeToneClass(sessionStateTone(sessState))}>
-                                  {SESSION_STATE_LABELS[sessState] || s.state}
+                                  {sessStatusLabel}
                                 </span>
                               )}
                               {isLastJobFailed && (
@@ -742,7 +752,9 @@ export function CardDossierDrawer({
                         ) : !sessDetail || sessDetail.jobs.length === 0 ? (
                           <div className="muted" style={{ fontSize: 12.5, padding: "4px 0" }}>该会话尚未提交任何编译或验收作业。</div>
                         ) : (
-                          sessDetail.jobs.map((j: PanelSessionJobItem) => {
+                          [...sessDetail.jobs]
+                            .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id))
+                            .map((j: PanelSessionJobItem) => {
                             const jState = j.state.toLowerCase();
                             const jPhase = (j.phase || "").toLowerCase();
                             const isHighlighted = Boolean(highlightJobId && j.id === highlightJobId);
@@ -783,11 +795,10 @@ export function CardDossierDrawer({
                                   type="button"
                                   className="vl-btn sm"
                                   onClick={() => {
-                                    onClose();
-                                    onOpenJobLog(j.id);
+                                    onOpenJobDetail(j.id);
                                   }}
                                 >
-                                  <Terminal size={12} /> 全宽日志 ↗
+                                  <ListChecks size={12} /> 详细信息
                                 </button>
                               </div>
 

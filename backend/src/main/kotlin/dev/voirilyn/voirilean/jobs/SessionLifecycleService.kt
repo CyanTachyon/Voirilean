@@ -232,7 +232,7 @@ class SessionLifecycleService(
         val owner = users.findById(sess.userId)
         val now = Clock.System.now()
         val jobViews = jobService.listViewsForSession(sessionId, limit = 200)
-            .sortedBy { it.createdAt }
+            .sortedWith(compareByDescending<JobView> { it.createdAt }.thenByDescending { it.id.value })
         val durationMs = if (sess.state.isActive()) {
             (now - sess.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
         } else {

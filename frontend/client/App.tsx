@@ -27,6 +27,7 @@ import { SYNTHETIC_TERMINAL_ID } from "./cosmos/cosmosLayout";
 import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
 import { compareProjects } from "./domain";
 import { SlidingTabs } from "./FormControls";
+import { JobDetailDrawer, type JobDrawerView } from "./mission/JobDetailDrawer";
 import {
   currentDomain,
   domains,
@@ -39,6 +40,7 @@ import {
   type ProjectSubview,
 } from "./navigation";
 import type {
+  OpsJobRow,
   PanelCardDetailResponse,
   ProjectCardItem,
   ProjectListResponse,
@@ -125,7 +127,11 @@ export default function App() {
   const [dossierCard, setDossierCard] = useState<DossierTarget | null>(
     initial.card && initial.projectId ? { projectId: initial.projectId, cardCode: initial.card } : null,
   );
-  const [missionJobId, setMissionJobId] = useState<string | null>(initial.job || null);
+  const [jobDrawer, setJobDrawer] = useState<{
+    jobId: string;
+    view: JobDrawerView;
+    fallbackJob?: OpsJobRow | null;
+  } | null>(initial.job ? { jobId: initial.job, view: "overview" } : null);
   const [leanDocTarget, setLeanDocTarget] = useState<{ path: string; line?: number } | null>(
     initial.doc ? { path: initial.doc, line: initial.line } : null,
   );
@@ -304,6 +310,7 @@ export default function App() {
       const pid = projectId || selectedProjectId || projects[0]?.id || "";
       if (!pid) return;
       if (projectId && projectId !== selectedProjectId) setSelectedProjectId(projectId);
+      setJobDrawer(null);
       setDossierCard({
         projectId: pid,
         cardCode,
@@ -328,12 +335,20 @@ export default function App() {
     [dispatchCamera, selectedProjectId],
   );
 
-  const openJobLog = useCallback((jobId: string) => {
-    setDossierCard(null);
-    setMissionJobId(jobId);
-    setDomain("mission");
-    history.pushState(null, "", domainURL("mission", { job: jobId }));
-  }, []);
+  const openJobDetail = useCallback(
+    (jobId: string, view: JobDrawerView = "overview", fallbackJob: OpsJobRow | null = null) => {
+      setDossierCard(null);
+      setJobDrawer({ jobId, view, fallbackJob });
+    },
+    [],
+  );
+
+  const openJobLog = useCallback(
+    (jobId: string) => {
+      openJobDetail(jobId, "log");
+    },
+    [openJobDetail],
+  );
 
   const openLeanPath = useCallback((path: string, line?: number) => {
     setDomain("cosmos");
@@ -671,8 +686,8 @@ export default function App() {
               projects={projects}
               user={user}
               authVersion={authVersion}
-              initialJobId={missionJobId}
-              onConsumeInitialJob={() => setMissionJobId(null)}
+              activeJobId={jobDrawer?.jobId || null}
+              onOpenJobDetail={openJobDetail}
               onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
             />
           )}
@@ -822,10 +837,25 @@ export default function App() {
           }))
         }
         onLocateIn3D={code => locateIn3D(code, dossierCard?.projectId || selectedProjectId)}
-        onOpenJobLog={openJobLog}
+        onOpenJobDetail={jobId => openJobDetail(jobId, "overview")}
         onOpenLeanPath={path => openLeanPath(path)}
         onRequestRepairCard={card => setRepairModalCard(card)}
         onChanged={() => {
+          void loadProjects();
+          void refreshSnapshot(true);
+        }}
+      />
+
+      {/* Global Wide 760px / Fullscreen Job Detail & Streaming Log Drawer */}
+      <JobDetailDrawer
+        jobId={jobDrawer?.jobId || null}
+        initialView={jobDrawer?.view || "overview"}
+        fallbackJob={jobDrawer?.fallbackJob || null}
+        user={user}
+        authVersion={authVersion}
+        onClose={() => setJobDrawer(null)}
+        onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
+        onJobMutated={() => {
           void loadProjects();
           void refreshSnapshot(true);
         }}
