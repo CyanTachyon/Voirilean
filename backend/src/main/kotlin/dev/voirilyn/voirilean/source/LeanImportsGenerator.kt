@@ -51,12 +51,6 @@ object LeanImportsGenerator {
         "plausible",
     )
 
-    private val tomlHeaderLineRegex =
-        Regex("""^(?:\[\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*]]|\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*])$""")
-    private val tomlNameAssignRegex = Regex("""^name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-    private val tomlPathAssignRegex = Regex("""^path\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-    private val tomlDefaultTargetsRegex = Regex("""^defaultTargets\s*=\s*.*$""")
-
     fun lakePackageName(projectId: ProjectId): String = lakePackageName(projectId.value)
 
     fun lakePackageName(slug: String): String = slug.replace('-', '_')
@@ -114,77 +108,6 @@ object LeanImportsGenerator {
         return cleaned == INTERNAL_DEPS_DIR || cleaned.startsWith("$INTERNAL_DEPS_DIR/")
     }
 
-    private data class RawTomlBlock(
-        val header: String?,
-        val normalizedHeader: String?,
-        val rawLines: List<String>,
-    )
-
-    private fun parseRawTomlBlocks(toml: String): List<RawTomlBlock> {
-        val blocks = mutableListOf<RawTomlBlock>()
-        var currentHeader: String? = null
-        var currentNormHeader: String? = null
-        var currentLines = mutableListOf<String>()
-
-        fun flush() {
-            if (currentHeader != null || currentLines.isNotEmpty()) {
-                blocks.add(RawTomlBlock(currentHeader, currentNormHeader, currentLines))
-            }
-            currentLines = mutableListOf()
-        }
-
-        for (rawLine in toml.lineSequence()) {
-            val stripped = SourceStore.stripTomlLineComment(rawLine).trim()
-            if (stripped.isNotEmpty() && tomlHeaderLineRegex.matches(stripped)) {
-                flush()
-                currentHeader = rawLine
-                currentNormHeader = stripped.replace(Regex("""\s+"""), "")
-            } else {
-                currentLines.add(rawLine)
-            }
-        }
-        flush()
-        return blocks
-    }
-
-    private fun blockFieldValue(lines: List<String>, regex: Regex): String? {
-        for (rawLine in lines) {
-            val line = SourceStore.stripTomlLineComment(rawLine).trim()
-            if (line.isEmpty()) continue
-            val m = regex.matchEntire(line) ?: continue
-            val value = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
-            if (value.isNotEmpty()) return value
-        }
-        return null
-    }
-
-    private fun isInternalRequireBlock(block: RawTomlBlock): Boolean {
-        if (block.normalizedHeader != "[[require]]" && block.normalizedHeader != "[require]") return false
-        val path = blockFieldValue(block.rawLines, tomlPathAssignRegex) ?: return false
-        return isInternalDepPath(path)
-    }
-
-    private fun renderBlocks(blocks: List<RawTomlBlock>): String {
-        val joined = buildString {
-            for ((idx, block) in blocks.withIndex()) {
-                if (block.header != null) {
-                    if (isNotEmpty() && !endsWith("\n\n")) {
-                        if (!endsWith("\n")) append('\n')
-                        append('\n')
-                    }
-                    appendLine(block.header.trimEnd())
-                }
-                val trimmedBody = block.rawLines
-                    .dropWhile { idx == 0 && block.header == null && it.isBlank() }
-                    .dropLastWhile { it.isBlank() }
-                for (line in trimmedBody) {
-                    appendLine(line.trimEnd())
-                }
-            }
-        }
-        return joined.trimEnd() + "\n"
-    }
-
     fun stripInternalRequires(lakefileToml: String): String {
         val withoutMarked = buildString {
             var skipping = false
@@ -203,8 +126,8 @@ object LeanImportsGenerator {
                 }
             }
         }
-        val filtered = parseRawTomlBlocks(withoutMarked).filterNot(::isInternalRequireBlock)
-        return renderBlocks(filtered)
+        val filtered = LakefileToml.parseBlocks(withoutMarked).filterNot(LakefileToml::isInternalRequireBlock)
+        return LakefileToml.renderBlocks(filtered)
     }
 
     fun syncInternalRequires(
@@ -236,24 +159,19 @@ object LeanImportsGenerator {
         internalDeps: List<InternalDepSpec>,
     ): String {
         val cleaned = stripInternalRequires(lakefileToml)
-        val blocks = parseRawTomlBlocks(cleaned)
-        val kept = mutableListOf<RawTomlBlock>()
+        val blocks = LakefileToml.parseBlocks(cleaned)
+        val kept = mutableListOf<LakefileToml.Block>()
         var hasModuleRootLib = false
         for (block in blocks) {
             if (block.header == null) {
                 val rewritten = block.rawLines.map { line ->
-                    val stripped = SourceStore.stripTomlLineComment(line).trim()
-                    if (tomlDefaultTargetsRegex.matches(stripped)) {
-                        """defaultTargets = ["$moduleRoot"]"""
-                    } else {
-                        line
-                    }
+                    if (LakefileToml.isDefaultTargetsLine(line)) """defaultTargets = ["$moduleRoot"]""" else line
                 }
                 kept.add(block.copy(rawLines = rewritten))
                 continue
             }
-            if (block.normalizedHeader == "[[lean_lib]]" || block.normalizedHeader == "[lean_lib]") {
-                val libName = blockFieldValue(block.rawLines, tomlNameAssignRegex)
+            if (LakefileToml.isLeanLibHeader(block.normalizedHeader)) {
+                val libName = LakefileToml.nameField(block.rawLines)
                 if (libName == "Targets") continue
                 if (libName == moduleRoot) hasModuleRootLib = true
             }
@@ -261,14 +179,14 @@ object LeanImportsGenerator {
         }
         if (!hasModuleRootLib) {
             kept.add(
-                RawTomlBlock(
+                LakefileToml.Block(
                     header = "[[lean_lib]]",
                     normalizedHeader = "[[lean_lib]]",
                     rawLines = listOf("""name = "$moduleRoot"""", """srcDir = "src""""),
                 )
             )
         }
-        return syncInternalRequires(renderBlocks(kept), internalDeps)
+        return syncInternalRequires(LakefileToml.renderBlocks(kept), internalDeps)
     }
 
     @JvmOverloads
@@ -327,11 +245,11 @@ object LeanImportsGenerator {
      */
     fun validateCustomLakefileToml(lakefileToml: String, moduleRoot: String): List<String> {
         val errors = mutableListOf<String>()
-        val tables = SourceStore.parseTomlTables(lakefileToml)
+        val tables = LakefileToml.parseTables(lakefileToml)
 
         val foundLibs = tables
-            .filter { (header, _) -> header == "[[lean_lib]]" || header == "[lean_lib]" }
-            .mapNotNull { (_, lines) -> blockFieldValue(lines, tomlNameAssignRegex) }
+            .filter { (header, _) -> LakefileToml.isLeanLibHeader(header) }
+            .mapNotNull { (_, lines) -> LakefileToml.nameField(lines) }
             .toSet()
 
         if (moduleRoot !in foundLibs) {
@@ -341,12 +259,9 @@ object LeanImportsGenerator {
             errors.add("缺少必需的 [[lean_lib]] \"Targets\"")
         }
 
-        val hasForbiddenInternalReq = tables
-            .filter { (header, _) -> header == "[[require]]" || header == "[require]" }
-            .any { (_, lines) ->
-                val path = blockFieldValue(lines, tomlPathAssignRegex)
-                path != null && isInternalDepPath(path)
-            }
+        val hasForbiddenInternalReq = tables.any { (header, lines) ->
+            LakefileToml.isRequireHeader(header) && LakefileToml.isInternalRequireLines(lines)
+        }
         if (hasForbiddenInternalReq) {
             errors.add("禁止手动声明指向 $INTERNAL_DEPS_DIR/ 的 [[require]]，请通过项目依赖配置添加上游项目")
         }

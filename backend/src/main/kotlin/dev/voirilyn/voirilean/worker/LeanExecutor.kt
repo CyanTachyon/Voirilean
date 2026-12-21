@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.source.LakefileToml
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
@@ -72,19 +73,7 @@ class LeanExecutor @JvmOverloads constructor(
             toolchainManager.linkOrCopyPackages(assign.runtimeEnvHash, workDir)
 
             // 2b. Verify runtime env & precompiled Mathlib cache integrity before invoking Lake
-            val envHealthErr = toolchainManager.ensureReadyEnvHealthy(assign.runtimeEnvHash)
-            val wsLakefile = File(workDir, "lakefile.toml").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }.orEmpty()
-            val wsManifest = File(workDir, "lake-manifest.json").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
-            val wsMathlibErr = if (ToolchainManager.requiresMathlibCache(wsLakefile, wsManifest, workDir) &&
-                !ToolchainManager.isMathlibCacheHealthy(workDir)
-            ) {
-                val msg = "Workspace Mathlib precompiled cache is missing or incomplete (.lake/packages/mathlib/.lake/build/lib/Mathlib.olean)"
-                toolchainManager.invalidateEnv(assign.runtimeEnvHash, msg)
-                msg
-            } else {
-                null
-            }
-            val brokenEnvReason = envHealthErr ?: wsMathlibErr
+            val brokenEnvReason = toolchainManager.ensureReadyEnvHealthy(assign.runtimeEnvHash)
             if (brokenEnvReason != null) {
                 val logMsg = "[Voirilean] Aborting local build to prevent from-source Mathlib recompilation: $brokenEnvReason. Invalidating worker runtime env and re-queueing job...\n"
                 onPhaseAndLog(JobPhase.FINISHED, logMsg)
@@ -100,21 +89,23 @@ class LeanExecutor @JvmOverloads constructor(
                 )
             }
 
-            // 3. Lexical source checks (Targets are never exempt from sorry/axiom checks)
-            onPhaseAndLog(JobPhase.SOURCE_CHECK, "[Voirilean] Running source checks (project=${assign.projectId})...\n")
-            val sourceErrors = checkWorkspaceSources(workDir, assign)
-            if (sourceErrors.isNotEmpty()) {
-                val msg = sourceErrors.joinToString("\n", postfix = "\n")
-                onPhaseAndLog(JobPhase.FINISHED, msg)
-                return ExecutionOutcome(
-                    state = "FAILED",
-                    exitCode = 1,
-                    auditedDeclarations = 0,
-                    buildSeedUsed = false,
-                    retryable = false,
-                    durationMs = System.currentTimeMillis() - startMs,
-                    reason = sourceErrors.first(),
-                )
+            // 3. Lexical source checks (ACCEPTANCE is already scanned by Central before dispatch)
+            if (assign.kind != JobKind.ACCEPTANCE) {
+                onPhaseAndLog(JobPhase.SOURCE_CHECK, "[Voirilean] Running source checks (project=${assign.projectId})...\n")
+                val sourceErrors = checkWorkspaceSources(workDir, assign)
+                if (sourceErrors.isNotEmpty()) {
+                    val msg = sourceErrors.joinToString("\n", postfix = "\n")
+                    onPhaseAndLog(JobPhase.FINISHED, msg)
+                    return ExecutionOutcome(
+                        state = "FAILED",
+                        exitCode = 1,
+                        auditedDeclarations = 0,
+                        buildSeedUsed = false,
+                        retryable = false,
+                        durationMs = System.currentTimeMillis() - startMs,
+                        reason = sourceErrors.first(),
+                    )
+                }
             }
 
             // 4. Resolve runtime executables & hydrate upstream project dependencies (topological order)
@@ -122,7 +113,6 @@ class LeanExecutor @JvmOverloads constructor(
                 ?: error("Unknown leanToolchain for ready env ${assign.runtimeEnvHash.take(12)}")
             val execs = toolchainManager.resolveExecutables(assign.runtimeEnvHash, leanToolchain)
             val lakeExe = execs.lakeExe
-            val leanExe = execs.leanExe
 
             if (assign.dependencies.isNotEmpty()) {
                 onPhaseAndLog(
@@ -152,7 +142,8 @@ class LeanExecutor @JvmOverloads constructor(
                     acquiredBySlug[dep.projectId.value] = acq
                 }
                 ProjectDependencyCache.linkDependenciesIntoWorkDir(workDir, acquiredDeps)
-                val directSlugs = extractDirectDepSlugsFromLakefile(wsLakefile)
+                val wsLakefile = File(workDir, "lakefile.toml").takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }.orEmpty()
+                val directSlugs = LakefileToml.extractDirectDepSlugs(wsLakefile)
                 ProjectDependencyCache.mergeLocalPathPackagesIntoLakeManifest(
                     workDir = workDir,
                     packageName = LeanImportsGenerator.lakePackageName(assign.projectId),
@@ -279,14 +270,11 @@ class LeanExecutor @JvmOverloads constructor(
                 }
             }
 
-            val roBindDirs = buildList {
-                execs.toolchainDir?.let { add(File(it)) }
-                File(lakeExe).parentFile?.let { add(it) }
-                File(leanExe).parentFile?.let { add(it) }
-                val pkgEnvDir = toolchainManager.packagesEnvDir(assign.runtimeEnvHash)
-                if (pkgEnvDir.isDirectory) add(pkgEnvDir)
-                for (acq in acquiredDeps) add(acq.dir)
-            }
+            val roBindDirs = LeanCommandRunner.buildRoBindDirs(
+                execs = execs,
+                pkgEnvDir = toolchainManager.packagesEnvDir(assign.runtimeEnvHash),
+                extraReadOnlyDirs = acquiredDeps.map { it.dir },
+            )
 
             val commandsStartMs = System.currentTimeMillis()
             val prepareMs = (commandsStartMs - startMs).coerceAtLeast(0L)
@@ -316,62 +304,24 @@ class LeanExecutor @JvmOverloads constructor(
                 val rawCmd = cmdBuilder(stepThreads)
                 val cmdStartMs = System.currentTimeMillis()
                 onPhaseAndLog(phase, "\n+ ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$stepThreads]\n")
-                val extraBins = buildList {
-                    execs.toolchainDir?.let { add(File(it, "bin")) }
-                    File(lakeExe).parentFile?.let { add(it) }
-                    File(leanExe).parentFile?.let { add(it) }
-                }
-                    .filter { it.isDirectory }
-                    .map { it.canonicalPath }
-                    .distinct()
-                val existingPath = System.getenv("PATH").orEmpty()
-                val effectivePath = if (extraBins.isNotEmpty()) {
-                    (extraBins + listOf(existingPath).filter { it.isNotBlank() }).joinToString(File.pathSeparator)
-                } else existingPath
-                val cmdEnv = linkedMapOf(
-                    "TMPDIR" to tmpDir.absolutePath,
-                    "TEMP" to tmpDir.absolutePath,
-                    "TMP" to tmpDir.absolutePath,
-                    "LEAN_NUM_THREADS" to stepThreads.toString(),
-                    "PATH" to effectivePath,
-                ).also { ToolchainManager.applyPlatformLeanEnv(it) }
-                val (cmd, unitName) = cgroupGuard.wrapCommand(
+                val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
+                val procResult = LeanCommandRunner.runGuarded(
                     jobId = assign.jobId,
-                    budget = budget,
+                    rawCommand = rawCmd,
                     workDir = workDir,
                     tmpDir = tmpDir,
-                    env = cmdEnv,
-                    command = rawCmd,
+                    execs = execs,
+                    threads = stepThreads,
+                    budget = budget,
+                    cgroupGuard = cgroupGuard,
                     roBindDirs = roBindDirs,
-                )
-                val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
-                val buf = StringBuilder()
-                var lastFlush = System.currentTimeMillis()
-                val procResult = ProcessRunner.runStreaming(
-                    command = cmd,
-                    workDir = workDir,
-                    env = cmdEnv,
-                    removeEnv = listOf("ELAN_HOME"),
                     timeoutMs = remainingMs,
                     isCancelled = isCancelled,
-                    systemdUnit = unitName,
-                    tailLimitChars = 0,
-                ) { line ->
-                    buf.append(line).append('\n')
-                    if (phase == JobPhase.AXIOM_AUDIT && auditOutput.length < 1_048_576) {
-                        auditOutput.append(line).append('\n')
-                    }
-                    val now = System.currentTimeMillis()
-                    if (buf.length >= 2048 || now - lastFlush >= 1000) {
-                        val chunk = buf.toString()
-                        buf.clear()
-                        lastFlush = now
-                        onPhaseAndLog(phase, chunk)
-                    }
-                }
-                if (buf.isNotEmpty()) {
-                    onPhaseAndLog(phase, buf.toString())
-                }
+                    onLine = if (phase == JobPhase.AXIOM_AUDIT) {
+                        { line -> if (auditOutput.length < 1_048_576) auditOutput.append(line).append('\n') }
+                    } else null,
+                    onChunk = { chunk -> onPhaseAndLog(phase, chunk) },
+                )
                 if (procResult.cancelled) {
                     return ExecutionOutcome(
                         "CANCELLED", 143, 0, seeded, false,
@@ -404,23 +354,24 @@ class LeanExecutor @JvmOverloads constructor(
                 }
                 lastExit = procResult.exitCode
                 if (lastExit != 0) break
-                if (phase == JobPhase.FULL_BUILD || phase == JobPhase.COMPILING) {
-                    val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha)
-                    if (tamperErr != null) {
-                        onPhaseAndLog(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
-                        return ExecutionOutcome(
-                            state = "FAILED",
-                            exitCode = 1,
-                            auditedDeclarations = 0,
-                            buildSeedUsed = seeded,
-                            retryable = false,
-                            durationMs = System.currentTimeMillis() - startMs,
-                            reason = tamperErr,
-                            prepareMs = prepareMs,
-                            buildMs = if (hasBuild) buildAccumMs else null,
-                            auditMs = if (hasAudit) auditAccumMs else null,
-                        )
-                    }
+            }
+
+            if (lastExit == 0 && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD)) {
+                val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha)
+                if (tamperErr != null) {
+                    onPhaseAndLog(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
+                    return ExecutionOutcome(
+                        state = "FAILED",
+                        exitCode = 1,
+                        auditedDeclarations = 0,
+                        buildSeedUsed = seeded,
+                        retryable = false,
+                        durationMs = System.currentTimeMillis() - startMs,
+                        reason = tamperErr,
+                        prepareMs = prepareMs,
+                        buildMs = if (hasBuild) buildAccumMs else null,
+                        auditMs = if (hasAudit) auditAccumMs else null,
+                    )
                 }
             }
 
@@ -504,22 +455,6 @@ class LeanExecutor @JvmOverloads constructor(
                 for (tp in assign.stagedTargets.keys.sorted()) {
                     phase2Commands.add(listOf(lakeExe, "env", "lean", "-j${budget.threads}", tp))
                 }
-                val extraBins2 = buildList {
-                    execs.toolchainDir?.let { add(File(it, "bin")) }
-                    File(lakeExe).parentFile?.let { add(it) }
-                    File(leanExe).parentFile?.let { add(it) }
-                }.filter { it.isDirectory }.map { it.canonicalPath }.distinct()
-                val existingPath2 = System.getenv("PATH").orEmpty()
-                val effectivePath2 = if (extraBins2.isNotEmpty()) {
-                    (extraBins2 + listOf(existingPath2).filter { it.isNotBlank() }).joinToString(File.pathSeparator)
-                } else existingPath2
-                val cmdEnv2 = linkedMapOf(
-                    "TMPDIR" to tmpDir.absolutePath,
-                    "TEMP" to tmpDir.absolutePath,
-                    "TMP" to tmpDir.absolutePath,
-                    "LEAN_NUM_THREADS" to budget.threads.toString(),
-                    "PATH" to effectivePath2,
-                ).also { ToolchainManager.applyPlatformLeanEnv(it) }
                 for (rawCmd in phase2Commands) {
                     if (isCancelled()) {
                         return ExecutionOutcome(
@@ -532,38 +467,21 @@ class LeanExecutor @JvmOverloads constructor(
                     }
                     val cmdStartMs = System.currentTimeMillis()
                     onPhaseAndLog(JobPhase.COMPILING, "\n+ ${rawCmd.joinToString(" ")}\n")
-                    val (cmd, unitName) = cgroupGuard.wrapCommand(
+                    val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
+                    val procResult = LeanCommandRunner.runGuarded(
                         jobId = assign.jobId,
-                        budget = budget,
+                        rawCommand = rawCmd,
                         workDir = workDir,
                         tmpDir = tmpDir,
-                        env = cmdEnv2,
-                        command = rawCmd,
+                        execs = execs,
+                        threads = budget.threads,
+                        budget = budget,
+                        cgroupGuard = cgroupGuard,
                         roBindDirs = roBindDirs,
-                    )
-                    val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
-                    val buf = StringBuilder()
-                    var lastFlush = System.currentTimeMillis()
-                    val procResult = ProcessRunner.runStreaming(
-                        command = cmd,
-                        workDir = workDir,
-                        env = cmdEnv2,
-                        removeEnv = listOf("ELAN_HOME"),
                         timeoutMs = remainingMs,
                         isCancelled = isCancelled,
-                        systemdUnit = unitName,
-                        tailLimitChars = 0,
-                    ) { line ->
-                        buf.append(line).append('\n')
-                        val now = System.currentTimeMillis()
-                        if (buf.length >= 2048 || now - lastFlush >= 1000) {
-                            val chunk = buf.toString()
-                            buf.clear()
-                            lastFlush = now
-                            onPhaseAndLog(JobPhase.COMPILING, chunk)
-                        }
-                    }
-                    if (buf.isNotEmpty()) onPhaseAndLog(JobPhase.COMPILING, buf.toString())
+                        onChunk = { chunk -> onPhaseAndLog(JobPhase.COMPILING, chunk) },
+                    )
                     if (procResult.cancelled) {
                         return ExecutionOutcome(
                             "CANCELLED", 143, declCount, seeded, false,
@@ -666,77 +584,31 @@ class LeanExecutor @JvmOverloads constructor(
         return try {
             val remoteManifest = artifactTransport.fetchArtifactManifest(assign.jobId)
                 ?: return false to null
-            if (remoteManifest.portableCompatKey != portableCompatKey) return false to null
-
-            val buildDir = File(workDir, ".lake/build").apply { mkdirs() }
-            val bundlesToApply = mutableListOf<ModuleArtifactBundle>()
-            for ((srcPath, expectedSrcSha) in srcModuleShas) {
-                val bundle = remoteManifest.modules[srcPath] ?: continue
-                if (!bundle.sourceSha256.equals(expectedSrcSha, ignoreCase = true)) continue
-                if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
-                if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
-                if (BuildArtifactLayout.isBundleAlreadyMaterialized(buildDir, bundle)) continue
-                bundlesToApply.add(bundle)
-            }
-            if (bundlesToApply.isEmpty()) return false to remoteManifest
-
-            val missingMap = linkedMapOf<String, Long>()
-            for (bundle in bundlesToApply) {
-                for (ref in bundle.files) {
-                    val sha = ref.sha256.lowercase()
-                    if (!artifactBlobCache.hasBlob(sha)) {
-                        missingMap[sha] = ref.size
-                    }
-                }
-            }
-            var fetchedBytes = 0L
-            var downloadedBlobs = 0
-            var lastSyncProgressMs = System.currentTimeMillis()
-            val batches = ArtifactBatchCodec.chunkHashesBySize(
-                missingMap.entries.map { it.key to it.value }
-            )
-            for ((idx, batchShas) in batches.withIndex()) {
-                if (isCancelled()) throw CancellationException("Cancelled")
-                val fetched = artifactTransport.fetchArtifactBlobs(assign.jobId, batchShas)
-                    ?: error("Central rejected artifact blob batch")
-                val fetchedShas = hashSetOf<String>()
-                for ((sha, bytes) in fetched) {
-                    artifactBlobCache.putVerified(sha, bytes)
-                    fetchedShas.add(sha.lowercase())
-                    fetchedBytes += bytes.size.toLong()
-                }
-                require(fetchedShas == batchShas.toSet()) {
-                    "Incomplete artifact blob batch from central (expected=${batchShas.size}, got=${fetchedShas.size})"
-                }
-                downloadedBlobs += fetched.size
-                val nowMs = System.currentTimeMillis()
-                if (batches.isNotEmpty() && (idx == batches.lastIndex || nowMs - lastSyncProgressMs >= 2000L)) {
-                    lastSyncProgressMs = nowMs
+            val res = BuildArtifactSync.syncRemoteBundles(
+                jobId = assign.jobId,
+                remoteManifest = remoteManifest,
+                expectedPortableCompatKey = portableCompatKey,
+                srcModuleShas = srcModuleShas,
+                buildDir = File(workDir, ".lake/build"),
+                artifactBlobCache = artifactBlobCache,
+                artifactTransport = artifactTransport,
+                skipAlreadyMaterialized = true,
+                cleanBeforeWrite = true,
+                verifyBatchCompleteness = true,
+                isCancelled = isCancelled,
+                onBatchProgress = { batchNum, batchCount, downloadedBlobs, totalMissing, fetchedBytes ->
                     onPhaseAndLog(
                         JobPhase.SEEDING,
-                        "[Voirilean] Artifact cache sync progress: batch ${idx + 1}/${batches.size} " +
-                            "($downloadedBlobs/${missingMap.size} blobs, ${"%.1f".format(fetchedBytes / 1_048_576.0)} MiB)\n",
+                        "[Voirilean] Artifact cache sync progress: batch $batchNum/$batchCount " +
+                            "($downloadedBlobs/$totalMissing blobs, ${"%.1f".format(fetchedBytes / 1_048_576.0)} MiB)\n",
                     )
-                }
-            }
-            for (bundle in bundlesToApply) {
-                if (isCancelled()) throw CancellationException("Cancelled")
-                try {
-                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
-                    for (ref in bundle.files) {
-                        val dst = FileUtils.resolveSafePath(buildDir, ref.relBuildPath)
-                        dst.parentFile?.mkdirs()
-                        dst.writeBytes(artifactBlobCache.readBlob(ref.sha256))
-                    }
-                } catch (e: Throwable) {
-                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
-                    throw e
-                }
-            }
+                },
+            ) ?: return false to null
+            if (res.appliedModules == 0) return false to remoteManifest
             onPhaseAndLog(
                 JobPhase.SEEDING,
-                "[Voirilean] Incremental artifact sync: applied ${bundlesToApply.size} module(s) from central verified cache " +
-                    "(downloaded ${missingMap.size} blob(s), $fetchedBytes B; gap=$gapModules >= $minGap)\n"
+                "[Voirilean] Incremental artifact sync: applied ${res.appliedModules} module(s) from central verified cache " +
+                    "(downloaded ${res.missingBlobs} blob(s), ${res.fetchedBytes} B; gap=$gapModules >= $minGap)\n"
             )
             runCatching { artifactBlobCache.pruneIfNeeded() }
             true to remoteManifest
@@ -866,24 +738,6 @@ class LeanExecutor @JvmOverloads constructor(
                 onPhaseAndLog(JobPhase.FINISHED, "[Voirilean] Warning: skipped verified artifact upload (${t.message})\n")
             }
         }
-    }
-
-    private fun extractDirectDepSlugsFromLakefile(lakefileToml: String): Set<String> {
-        val pathRegex = Regex("""^path\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-        val out = linkedSetOf<String>()
-        for ((header, lines) in SourceStore.parseTomlTables(lakefileToml)) {
-            if (header != "[[require]]" && header != "[require]") continue
-            for (line in lines) {
-                val m = pathRegex.matchEntire(line) ?: continue
-                val p = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim().removePrefix("./")
-                val prefix = "${LeanImportsGenerator.INTERNAL_DEPS_DIR}/"
-                if (p.startsWith(prefix)) {
-                    val slug = p.removePrefix(prefix).trimEnd('/')
-                    if (slug.isNotEmpty() && '/' !in slug) out.add(slug)
-                }
-            }
-        }
-        return out
     }
 
     private fun isProtectedBuildPath(relPath: String, moduleRoot: String): Boolean =

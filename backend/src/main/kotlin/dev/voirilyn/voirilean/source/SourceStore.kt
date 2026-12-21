@@ -78,71 +78,16 @@ class SourceStore(
             return out
         }
 
-        fun stripTomlLineComment(line: String): String {
-            var inDouble = false
-            var inSingle = false
-            var escaped = false
-            for (i in line.indices) {
-                val ch = line[i]
-                if (escaped) {
-                    escaped = false
-                    continue
-                }
-                if (inDouble) {
-                    if (ch == '\\') escaped = true
-                    else if (ch == '"') inDouble = false
-                } else if (inSingle) {
-                    if (ch == '\'') inSingle = false
-                } else {
-                    when (ch) {
-                        '"' -> inDouble = true
-                        '\'' -> inSingle = true
-                        '#' -> return line.substring(0, i)
-                    }
-                }
-            }
-            return line
-        }
+        fun stripTomlLineComment(line: String): String = LakefileToml.stripLineComment(line)
 
-        private val tomlHeaderRegex = Regex("""^(?:\[\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*]]|\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*])$""")
-
-        fun parseTomlTables(toml: String): List<Pair<String, List<String>>> {
-            val sections = mutableListOf<Pair<String, MutableList<String>>>()
-            var currentHeader: String? = null
-            var currentLines = mutableListOf<String>()
-            fun flush() {
-                currentHeader?.let { sections.add(it to currentLines) }
-                currentLines = mutableListOf()
-            }
-            for (rawLine in toml.lineSequence()) {
-                val line = stripTomlLineComment(rawLine).trim()
-                if (line.isEmpty()) continue
-                if (tomlHeaderRegex.matches(line)) {
-                    flush()
-                    currentHeader = line.replace(Regex("""\s+"""), "")
-                } else if (currentHeader != null) {
-                    currentLines.add(line)
-                }
-            }
-            flush()
-            return sections
-        }
-
-        private val tomlPathLineRegex = Regex("""^path\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-
-        private fun isInternalRequireTable(lines: List<String>): Boolean =
-            lines.any { line ->
-                val m = tomlPathLineRegex.matchEntire(line) ?: return@any false
-                val p = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
-                LeanImportsGenerator.isInternalDepPath(p)
-            }
+        fun parseTomlTables(toml: String): List<Pair<String, List<String>>> = LakefileToml.parseTables(toml)
 
         fun extractCanonicalLakeRequires(lakefileToml: String): String =
-            parseTomlTables(lakefileToml)
+            LakefileToml.parseTables(lakefileToml)
                 .filter { (header, lines) ->
-                    (header == "[[require]]" || header == "[require]") &&
+                    LakefileToml.isRequireHeader(header) &&
                         lines.isNotEmpty() &&
-                        !isInternalRequireTable(lines)
+                        !LakefileToml.isInternalRequireLines(lines)
                 }
                 .map { (_, lines) -> lines.joinToString("\n") }
                 .sorted()
@@ -154,15 +99,11 @@ class SourceStore(
          */
         fun extractExternalEnvFromLakefile(lakefileToml: String): String {
             val clean = LeanImportsGenerator.stripInternalRequires(lakefileToml)
-            val tables = parseTomlTables(clean)
             val sections = mutableListOf<String>()
-            for ((header, lines) in tables) {
+            for ((header, lines) in LakefileToml.parseTables(clean)) {
                 if (lines.isEmpty()) continue
-                when (header) {
-                    "[leanOptions]", "[[require]]", "[require]" -> {
-                        if ((header == "[[require]]" || header == "[require]") && isInternalRequireTable(lines)) continue
-                        sections.add("$header\n${lines.joinToString("\n")}")
-                    }
+                if (header == "[leanOptions]" || (LakefileToml.isRequireHeader(header) && !LakefileToml.isInternalRequireLines(lines))) {
+                    sections.add("$header\n${lines.joinToString("\n")}")
                 }
             }
             return sections.joinToString("\n\n")

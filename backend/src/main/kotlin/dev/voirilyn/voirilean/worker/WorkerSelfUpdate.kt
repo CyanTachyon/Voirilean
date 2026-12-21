@@ -12,9 +12,7 @@ import io.ktor.utils.io.readAvailable
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
 
 /**
  * Worker JAR automatic self-update helpers:
@@ -46,18 +44,7 @@ object WorkerSelfUpdate {
         env[WORKER_LAUNCHER_ENV]?.trim() == "1"
 
     @JvmStatic
-    fun sha256File(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val buf = ByteArray(64 * 1024)
-        file.inputStream().use { ins ->
-            while (true) {
-                val n = ins.read(buf)
-                if (n <= 0) break
-                digest.update(buf, 0, n)
-            }
-        }
-        return FileUtils.toHex(digest.digest())
-    }
+    fun sha256File(file: File): String = FileUtils.sha256File(file)
 
     @JvmStatic
     @JvmOverloads
@@ -104,44 +91,23 @@ object WorkerSelfUpdate {
         if (!candidateJar.isFile || candidateJar.length() <= 0L) {
             return VerifyJarOutcome(false, "Candidate JAR missing or empty: ${candidateJar.absolutePath}")
         }
-        val proc = try {
-            ProcessBuilder(javaBin, "-jar", candidateJar.absolutePath, VERIFY_JAR_FLAG)
-                .redirectErrorStream(true)
-                .start()
+        val res = try {
+            ProcessRunner.runQuick(
+                command = listOf(javaBin, "-jar", candidateJar.absolutePath, VERIFY_JAR_FLAG),
+                timeoutSeconds = timeoutSec.coerceAtLeast(5L),
+                tailLimitChars = 8192,
+            )
         } catch (e: Exception) {
             return VerifyJarOutcome(false, "Failed to launch pre-flight JVM ($javaBin): ${e.message}")
         }
-        val outputBuf = StringBuilder()
-        val readerThread = Thread({
-            runCatching {
-                proc.inputStream.bufferedReader(Charsets.UTF_8).use { br ->
-                    val chunk = CharArray(4096)
-                    while (true) {
-                        val n = br.read(chunk)
-                        if (n <= 0) break
-                        if (outputBuf.length < 8192) {
-                            outputBuf.append(chunk, 0, minOf(n, 8192 - outputBuf.length))
-                        }
-                    }
-                }
-            }
-        }, "voirilean-verify-jar-reader").apply {
-            isDaemon = true
-            start()
-        }
-        val finished = proc.waitFor(timeoutSec.coerceAtLeast(5L), TimeUnit.SECONDS)
-        if (!finished) {
-            ProcessRunner.killProcessTree(proc)
-            runCatching { readerThread.join(1000L) }
+        if (res.timedOut) {
             return VerifyJarOutcome(false, "Pre-flight $VERIFY_JAR_FLAG timed out after ${timeoutSec}s")
         }
-        runCatching { readerThread.join(2000L) }
-        val text = outputBuf.toString().trim()
-        val code = proc.exitValue()
-        return if (code == 0 && text.contains(VERIFY_JAR_OK_TOKEN)) {
+        val text = res.outputTail.trim()
+        return if (res.exitCode == 0 && text.contains(VERIFY_JAR_OK_TOKEN)) {
             VerifyJarOutcome(true, text)
         } else {
-            VerifyJarOutcome(false, "Pre-flight $VERIFY_JAR_FLAG failed (exit=$code): $text")
+            VerifyJarOutcome(false, "Pre-flight $VERIFY_JAR_FLAG failed (exit=${res.exitCode}): $text")
         }
     }
 
@@ -230,20 +196,7 @@ object WorkerSelfUpdate {
             }
 
             val stagedJar = File(dir, STAGED_JAR_NAME)
-            try {
-                Files.move(
-                    downloadTmp.toPath(),
-                    stagedJar.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            } catch (_: Exception) {
-                Files.move(
-                    downloadTmp.toPath(),
-                    stagedJar.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                )
-            }
+            FileUtils.moveAtomically(downloadTmp, stagedJar)
             return stagedJar
         } finally {
             runCatching { Files.deleteIfExists(downloadTmp.toPath()) }

@@ -56,27 +56,13 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         private val maxEntries: () -> Int,
         private val maxBytes: () -> Long,
     ) {
-        private val lock = Any()
-        private val activeRestores = hashMapOf<String, Int>()
+        private val dirSupport = ManagedDirCacheSupport(
+            rootProvider = { File(cacheRoot, subDir) },
+            orphanPrefixes = listOf(".staging-", ".evict-"),
+        )
         private val metaCache = hashMapOf<String, CachedEntry>()
-        @Volatile
-        private var cleanedOrphans = false
 
-        private fun rootDir(): File = File(cacheRoot, subDir).apply {
-            mkdirs()
-            if (!cleanedOrphans) {
-                synchronized(lock) {
-                    if (!cleanedOrphans) {
-                        cleanedOrphans = true
-                        listFiles()?.forEach { child ->
-                            if (child.name.startsWith(".staging-") || child.name.startsWith(".evict-")) {
-                                FileUtils.deleteRecursivelySafe(child)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        private fun rootDir(): File = dirSupport.ensureRootDir()
 
         private fun loadEffectiveEntryLocked(dir: File): CachedEntry? {
             val metaFile = File(dir, "meta.json")
@@ -109,8 +95,8 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
         fun acquireBest(compatKey: String, inputs: Map<String, String>, isVerified: Boolean): AcquiredSeed? {
             val root = rootDir()
-            return synchronized(lock) {
-                val dirs = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+            return synchronized(dirSupport.lock) {
+                val dirs = dirSupport.listActiveDirs(root)
                 data class Candidate(
                     val seedName: String,
                     val buildDir: File,
@@ -135,7 +121,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                         .thenByDescending { it.seedModules }
                 ).firstOrNull() ?: return@synchronized null
 
-                activeRestores[best.seedName] = (activeRestores[best.seedName] ?: 0) + 1
+                dirSupport.acquireRefLocked(best.seedName)
                 AcquiredSeed(
                     pool = this,
                     poolName = subDir,
@@ -149,12 +135,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             }
         }
 
-        fun release(seedName: String) {
-            synchronized(lock) {
-                val left = (activeRestores[seedName] ?: 1) - 1
-                if (left <= 0) activeRestores.remove(seedName) else activeRestores[seedName] = left
-            }
-        }
+        fun release(seedName: String) = dirSupport.releaseRef(seedName)
 
         fun save(built: File, compatKey: String, inputs: Map<String, String>) {
             val builtInputs = filterBuiltInputs(built, inputs)
@@ -164,8 +145,8 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             val maxB = maxBytes()
 
             // Skip redundant disk copies if this pool already has a superset seed for the same compatibilityKey.
-            val coveredByExisting = synchronized(lock) {
-                val dirs = root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+            val coveredByExisting = synchronized(dirSupport.lock) {
+                val dirs = dirSupport.listActiveDirs(root)
                 val superset = dirs.mapNotNull { dir ->
                     val entry = loadEffectiveEntryLocked(dir) ?: return@mapNotNull null
                     if (entry.meta.compatibilityKey != compatKey) return@mapNotNull null
@@ -209,7 +190,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                 val meta = SeedMetadata(compatKey, builtInputs, size, savedAtOrder = savedOrder)
                 FileUtils.copyDirectory(built, File(staging, "build"))
                 FileUtils.atomicWriteText(File(staging, "meta.json"), dataJson.encodeToString(meta))
-                synchronized(lock) {
+                synchronized(dirSupport.lock) {
                     if (staging.renameTo(target)) {
                         val metaMtime = File(target, "meta.json").lastModified()
                         metaCache[target.name] = CachedEntry(
@@ -222,13 +203,12 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             } finally {
                 FileUtils.deleteRecursivelySafe(staging)
             }
-            for (evicted in toDelete) FileUtils.deleteRecursivelySafe(evicted)
+            dirSupport.deleteTombstones(toDelete)
         }
 
         private fun selectPruneCandidatesLocked(root: File, maxE: Int, maxB: Long): List<File> {
-            val dirs = root.listFiles()
-                ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                ?: return emptyList()
+            val dirs = dirSupport.listActiveDirs(root)
+            if (dirs.isEmpty()) return emptyList()
             val presentNames = dirs.mapTo(hashSetOf()) { it.name }
             metaCache.keys.retainAll(presentNames)
 
@@ -268,28 +248,24 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             var kept = 0
             var used = 0L
             val evicted = mutableListOf<File>()
+            fun evictDir(dir: File) {
+                dirSupport.tombstoneLocked(root, dir)?.let { tomb ->
+                    metaCache.remove(dir.name)
+                    evicted.add(tomb)
+                }
+            }
             for ((dir, entry) in orderedValid) {
                 val size = entry.meta.bytes.coerceAtLeast(0L)
-                val inUse = (activeRestores[dir.name] ?: 0) > 0
-                if (!inUse && (kept >= maxE || used + size > maxB)) {
-                    val tomb = File(root, ".evict-${dir.name}-${UUID.randomUUID().toString().take(8)}")
-                    if (dir.renameTo(tomb)) {
-                        metaCache.remove(dir.name)
-                        evicted.add(tomb)
-                    }
+                if (!dirSupport.isInUseLocked(dir.name) && (kept >= maxE || used + size > maxB)) {
+                    evictDir(dir)
                 } else {
                     kept++
                     used += size
                 }
             }
             for (dir in invalid) {
-                val inUse = (activeRestores[dir.name] ?: 0) > 0
-                if (!inUse) {
-                    val tomb = File(root, ".evict-${dir.name}-${UUID.randomUUID().toString().take(8)}")
-                    if (dir.renameTo(tomb)) {
-                        metaCache.remove(dir.name)
-                        evicted.add(tomb)
-                    }
+                if (!dirSupport.isInUseLocked(dir.name)) {
+                    evictDir(dir)
                 }
             }
             return evicted
@@ -316,10 +292,9 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
     ): String {
         val arch = System.getProperty("os.arch") ?: "unknown"
         val osName = System.getProperty("os.name") ?: "unknown"
-        val tc = manifest["lean-toolchain"]?.sha256 ?: ""
-        val lm = manifest["lake-manifest.json"]?.sha256 ?: ""
-        val lf = manifest["lakefile.toml"]?.sha256 ?: ""
-        return FileUtils.sha256Hex("seed-v2:$osName:$arch:${runtimeEnvHash ?: ""}:$tc:$lm:$lf:$depsFingerprint")
+        return FileUtils.sha256Hex(
+            "seed-v2:$osName:$arch:${BuildArtifactLayout.envFingerprintParts(manifest, runtimeEnvHash, depsFingerprint)}"
+        )
     }
 
     private fun pruneStaleBuildArtifacts(buildDir: File, moduleRoot: String, inputs: Map<String, String>) {
@@ -327,7 +302,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         val roots = listOf(libDir, File(libDir, "lean"), File(buildDir, "ir")).filter { it.isDirectory }
         if (roots.isEmpty()) return
         val expectedBases = inputs.keys
-            .filter { it.startsWith("src/") && it.endsWith(".lean") }
+            .filter(BuildArtifactLayout::isCompilableSrcModule)
             .map { it.removePrefix("src/").removeSuffix(".lean") }
             .toSet()
         val subDirsToPrune = buildList {
@@ -341,12 +316,12 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                 if (!subDir.isDirectory) continue
                 subDir.walkTopDown().filter { it.isFile }.forEach { f ->
                     val rel = basePath.relativize(f.toPath()).toString().replace('\\', '/')
-                    if (stripArtifactExtensions(rel) !in expectedBases) f.delete()
+                    if (BuildArtifactLayout.stripArtifactExtensions(rel) !in expectedBases) f.delete()
                 }
             }
             if (moduleRoot.isNotBlank() && moduleRoot !in expectedBases) {
                 root.listFiles()?.forEach { f ->
-                    if (f.isFile && stripArtifactExtensions(f.name) == moduleRoot) {
+                    if (f.isFile && BuildArtifactLayout.stripArtifactExtensions(f.name) == moduleRoot) {
                         f.delete()
                     }
                 }
@@ -354,31 +329,10 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         }
     }
 
-    private fun stripArtifactExtensions(rel: String): String {
-        var cur = rel
-        var changed = true
-        while (changed) {
-            changed = false
-            for (ext in ARTIFACT_SUFFIXES) {
-                if (cur.endsWith(ext) && cur.length > ext.length) {
-                    cur = cur.removeSuffix(ext)
-                    changed = true
-                    break
-                }
-            }
-        }
-        return if (cur == rel) rel.substringBeforeLast('.') else cur
-    }
-
     companion object {
-        private val ARTIFACT_SUFFIXES = listOf(".hash", ".trace", ".o", ".c", ".ir", ".olean", ".ilean", ".arts", ".private", ".server")
-
         @JvmStatic
-        fun hasCompiledOlean(buildDir: File, srcPath: String): Boolean {
-            if (!srcPath.startsWith("src/") || !srcPath.endsWith(".lean")) return false
-            val relOlean = srcPath.removePrefix("src/").removeSuffix(".lean") + ".olean"
-            return File(buildDir, "lib/$relOlean").isFile || File(buildDir, "lib/lean/$relOlean").isFile
-        }
+        fun hasCompiledOlean(buildDir: File, srcPath: String): Boolean =
+            BuildArtifactLayout.hasCompiledOlean(buildDir, srcPath, requireTrace = false)
 
         @JvmStatic
         fun filterBuiltInputs(buildDir: File, inputs: Map<String, String>): Map<String, String> =

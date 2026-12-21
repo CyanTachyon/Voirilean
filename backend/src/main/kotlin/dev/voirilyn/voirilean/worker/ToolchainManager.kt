@@ -7,6 +7,8 @@ import dev.voirilyn.voirilean.dataClass.RuntimeSourceSpec
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.utils.ArchiveDownloader
+import dev.voirilyn.voirilean.utils.ArchiveKind
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.workDir
 import kotlinx.coroutines.CancellationException
@@ -16,12 +18,7 @@ import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Files
-import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
@@ -47,12 +44,6 @@ class ToolchainManager {
     private val preparing = ConcurrentHashMap.newKeySet<String>()
     private val failedReasons = ConcurrentHashMap<String, String>()
     private val versionsByEnv = ConcurrentHashMap<String, String>()
-    private val sharedHttpClient: HttpClient by lazy {
-        HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.ALWAYS)
-            .connectTimeout(Duration.ofSeconds(30))
-            .build()
-    }
 
     private fun resolvePath(raw: String): File {
         val f = File(raw)
@@ -141,16 +132,8 @@ class ToolchainManager {
         return "Runtime env ${envHash.take(12)} invalidated ($err)"
     }
 
-    fun runtimeSnapshot(): RuntimeEnvSnapshot {
-        for ((envHash, marker) in readyMarkers.entries.toList()) {
-            if (envHash in preparing) continue
-            val err = diagnoseEnvHealth(envHash, marker)
-            if (err != null) {
-                invalidateEnv(envHash, err)
-            }
-        }
-        return RuntimeEnvSnapshot(listReadyEnvs(), listPreparingEnvs(), listFailedEnvs(), envVersions())
-    }
+    fun runtimeSnapshot(): RuntimeEnvSnapshot =
+        RuntimeEnvSnapshot(listReadyEnvs(), listPreparingEnvs(), listFailedEnvs(), envVersions())
 
     fun isReady(envHash: String): Boolean = readyMarkers.containsKey(envHash)
 
@@ -566,40 +549,28 @@ class ToolchainManager {
             error("Insufficient disk space for toolchain download (free=$freeDisk bytes)")
         }
 
-        val client = sharedHttpClient
-
-        var downloadedFile: File? = null
-        var lastError: String? = null
-        for (url in candidates) {
-            onProgress("downloading", "Trying $url")
-            val ext = when {
-                url.endsWith(".zip") -> ".zip"
-                url.endsWith(".tar.zst") -> ".tar.zst"
-                else -> ".tar.gz"
-            }
-            val tmp = File(toolchainsRoot, ".download-${sanitizedVersion(spec.leanToolchain)}$ext")
-            try {
-                val req = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofSeconds(runtimeConfig.packageDownloadTimeoutSeconds.coerceAtLeast(60)))
-                    .GET()
-                    .build()
-                val resp = client.send(req, HttpResponse.BodyHandlers.ofFile(tmp.toPath()))
-                val contentType = resp.headers().firstValue("content-type").orElse("").lowercase()
-                val magicOk = tmp.length() > 1024 && isValidArchiveMagic(tmp, ext)
-                if (resp.statusCode() in 200..299 && !contentType.startsWith("text/") && magicOk) {
-                    downloadedFile = tmp
-                    break
-                } else {
-                    val sz = tmp.length()
-                    tmp.delete()
-                    lastError = "Invalid archive or HTTP ${resp.statusCode()} (content-type=${contentType.ifBlank { "unknown" }}, size=$sz) from $url"
+        val (archive, _) = ArchiveDownloader.downloadFirstValid(
+            urls = candidates,
+            destFileForUrl = { url ->
+                val ext = when {
+                    url.endsWith(".zip") -> ".zip"
+                    url.endsWith(".tar.zst") -> ".tar.zst"
+                    else -> ".tar.gz"
                 }
-            } catch (e: Throwable) {
-                tmp.delete()
-                lastError = "${e.message} ($url)"
-            }
-        }
-        val archive = downloadedFile ?: error("Failed to download Lean toolchain '$tag': $lastError")
+                File(toolchainsRoot, ".download-${sanitizedVersion(spec.leanToolchain)}$ext")
+            },
+            timeoutSeconds = runtimeConfig.packageDownloadTimeoutSeconds.coerceAtLeast(60),
+            validateArchive = { file, url ->
+                val expectedKind = when {
+                    url.endsWith(".zip") -> ArchiveKind.ZIP
+                    url.endsWith(".tar.zst") -> ArchiveKind.ZSTD_TAR
+                    else -> ArchiveKind.GZIP_TAR
+                }
+                ArchiveDownloader.detectArchiveKind(file) == expectedKind
+            },
+            onAttempt = { url -> onProgress("downloading", "Trying $url") },
+            errorPrefix = "Failed to download Lean toolchain '$tag'",
+        )
 
         onProgress("extracting", "Extracting toolchain archive into ${targetDir.name}")
         val extractStage = File(toolchainsRoot, ".extract-${sanitizedVersion(spec.leanToolchain)}-${System.currentTimeMillis()}")
@@ -628,19 +599,6 @@ class ToolchainManager {
         finalLake.setExecutable(true)
         finalLean.setExecutable(true)
         return ResolvedExecutables(finalLake.absolutePath, finalLean.absolutePath, targetDir.absolutePath)
-    }
-
-    private fun isValidArchiveMagic(file: File, ext: String): Boolean {
-        if (!file.isFile || file.length() < 4L) return false
-        val b = ByteArray(4)
-        file.inputStream().use { ins ->
-            if (ins.read(b) < 4) return false
-        }
-        return when (ext) {
-            ".zip" -> b[0] == 0x50.toByte() && b[1] == 0x4B.toByte() && b[2] == 0x03.toByte() && b[3] == 0x04.toByte()
-            ".tar.zst" -> b[0] == 0x28.toByte() && b[1] == 0xB5.toByte() && b[2] == 0x2F.toByte() && b[3] == 0xFD.toByte()
-            else -> b[0] == 0x1F.toByte() && b[1] == 0x8B.toByte()
-        }
     }
 
     private fun detectLeanReleasePlatform(): String {

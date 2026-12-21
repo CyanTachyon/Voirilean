@@ -110,22 +110,39 @@ class WorkerWsClient(
         }
     }
 
+    private suspend fun <T> workerHttpRequest(
+        opName: String,
+        method: HttpMethod,
+        path: String,
+        errorContext: String,
+        body: Any? = null,
+        contentType: ContentType? = null,
+        onResponse: suspend (HttpResponse) -> T,
+    ): T = retryTransientHttp(opName) {
+        val resp = client.request("$httpBaseUrl$path") {
+            this.method = method
+            header("X-User-UUID", workerConfig.userUuid)
+            header("X-Node-Name", workerConfig.nodeName)
+            if (contentType != null) this.contentType(contentType)
+            if (body != null) setBody(body)
+        }
+        if (isTransientHttpStatus(resp.status.value)) {
+            throw TransientHttpStatusException(resp.status.value, "HTTP ${resp.status.value} $errorContext")
+        }
+        onResponse(resp)
+    }
+
     private val transport = object : WorkerTransport {
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
 
         override suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? =
-            retryTransientHttp("fetchBlob(${sha256.take(12)}, job=$jobId)") {
-                val url = "$httpBaseUrl/api/worker/jobs/$jobId/blobs/$sha256"
-                val resp = client.get(url) {
-                    header("X-User-UUID", workerConfig.userUuid)
-                    header("X-Node-Name", workerConfig.nodeName)
-                }
-                if (isTransientHttpStatus(resp.status.value)) {
-                    throw TransientHttpStatusException(resp.status.value, "HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
-                }
-                if (!resp.status.isSuccess()) {
-                    error("HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
-                }
+            workerHttpRequest(
+                opName = "fetchBlob(${sha256.take(12)}, job=$jobId)",
+                method = HttpMethod.Get,
+                path = "/api/worker/jobs/$jobId/blobs/$sha256",
+                errorContext = "pulling blob $sha256 for job $jobId",
+            ) { resp ->
+                if (!resp.status.isSuccess()) error("HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
                 resp.readRawBytes()
             }
 
@@ -133,43 +150,33 @@ class WorkerWsClient(
             jobId: String,
             depProjectId: String?,
             depLeanRev: Long?,
-        ): VerifiedArtifactManifestDto? =
-            retryTransientHttp("fetchArtifactManifest(job=$jobId, dep=${depProjectId ?: "self"})") {
-                val query = if (depProjectId != null && depLeanRev != null) {
-                    "?depProjectId=${depProjectId.encodeURLParameter()}&depLeanRev=$depLeanRev"
-                } else ""
-                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/manifest$query"
-                val resp = client.get(url) {
-                    header("X-User-UUID", workerConfig.userUuid)
-                    header("X-Node-Name", workerConfig.nodeName)
-                }
-                if (resp.status == HttpStatusCode.NotFound) return@retryTransientHttp null
-                if (isTransientHttpStatus(resp.status.value)) {
-                    throw TransientHttpStatusException(resp.status.value, "HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
-                }
-                if (!resp.status.isSuccess()) {
-                    error("HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
-                }
+        ): VerifiedArtifactManifestDto? {
+            val query = if (depProjectId != null && depLeanRev != null) {
+                "?depProjectId=${depProjectId.encodeURLParameter()}&depLeanRev=$depLeanRev"
+            } else ""
+            return workerHttpRequest(
+                opName = "fetchArtifactManifest(job=$jobId, dep=${depProjectId ?: "self"})",
+                method = HttpMethod.Get,
+                path = "/api/worker/jobs/$jobId/artifacts/manifest$query",
+                errorContext = "fetching artifact manifest for job $jobId",
+            ) { resp ->
+                if (resp.status == HttpStatusCode.NotFound) return@workerHttpRequest null
+                if (!resp.status.isSuccess()) error("HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
                 dataJson.decodeFromString(resp.bodyAsText())
             }
+        }
 
         override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
             if (sha256s.isEmpty()) return emptyList()
             val reqBody = dataJson.encodeToString(ArtifactBlobBatchRequest(sha256s))
-            return retryTransientHttp("fetchArtifactBlobs(${sha256s.size}, job=$jobId)") {
-                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs/batch"
-                val resp = client.post(url) {
-                    header("X-User-UUID", workerConfig.userUuid)
-                    header("X-Node-Name", workerConfig.nodeName)
-                    contentType(ContentType.Application.Json)
-                    setBody(reqBody)
-                }
-                if (isTransientHttpStatus(resp.status.value)) {
-                    throw TransientHttpStatusException(
-                        resp.status.value,
-                        "HTTP ${resp.status.value} fetching artifact blob batch (${sha256s.size}) for job $jobId"
-                    )
-                }
+            return workerHttpRequest(
+                opName = "fetchArtifactBlobs(${sha256s.size}, job=$jobId)",
+                method = HttpMethod.Post,
+                path = "/api/worker/jobs/$jobId/artifacts/blobs/batch",
+                errorContext = "fetching artifact blob batch (${sha256s.size}) for job $jobId",
+                body = reqBody,
+                contentType = ContentType.Application.Json,
+            ) { resp ->
                 if (!resp.status.isSuccess()) {
                     error("HTTP ${resp.status.value} fetching artifact blob batch (${sha256s.size}) for job $jobId")
                 }
@@ -183,21 +190,15 @@ class WorkerWsClient(
             val missing = ArrayList<String>()
             for (chunk in distinct.chunked(2000)) {
                 val reqBody = dataJson.encodeToString(ArtifactBlobBatchRequest(chunk))
-                val chunkMissing = retryTransientHttp("filterMissingArtifactBlobs(${chunk.size}, job=$jobId)") {
-                    val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs/missing"
-                    val resp = client.post(url) {
-                        header("X-User-UUID", workerConfig.userUuid)
-                        header("X-Node-Name", workerConfig.nodeName)
-                        contentType(ContentType.Application.Json)
-                        setBody(reqBody)
-                    }
-                    if (isTransientHttpStatus(resp.status.value)) {
-                        throw TransientHttpStatusException(
-                            resp.status.value,
-                            "HTTP ${resp.status.value} checking missing artifact blobs (${chunk.size}) for job $jobId"
-                        )
-                    }
-                    if (!resp.status.isSuccess()) return@retryTransientHttp null
+                val chunkMissing = workerHttpRequest(
+                    opName = "filterMissingArtifactBlobs(${chunk.size}, job=$jobId)",
+                    method = HttpMethod.Post,
+                    path = "/api/worker/jobs/$jobId/artifacts/blobs/missing",
+                    errorContext = "checking missing artifact blobs (${chunk.size}) for job $jobId",
+                    body = reqBody,
+                    contentType = ContentType.Application.Json,
+                ) { resp ->
+                    if (!resp.status.isSuccess()) return@workerHttpRequest null
                     dataJson.decodeFromString<ArtifactBlobBatchRequest>(resp.bodyAsText()).sha256s
                 } ?: return null
                 missing.addAll(chunkMissing)
@@ -207,44 +208,25 @@ class WorkerWsClient(
 
         override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean {
             if (blobs.isEmpty()) return true
-            val payload = ArtifactBatchCodec.encode(blobs)
-            return retryTransientHttp("uploadArtifactBlobs(${blobs.size}, job=$jobId)") {
-                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/blobs"
-                val resp = client.post(url) {
-                    header("X-User-UUID", workerConfig.userUuid)
-                    header("X-Node-Name", workerConfig.nodeName)
-                    contentType(ContentType.Application.OctetStream)
-                    setBody(payload)
-                }
-                if (isTransientHttpStatus(resp.status.value)) {
-                    throw TransientHttpStatusException(
-                        resp.status.value,
-                        "HTTP ${resp.status.value} uploading artifact blobs (${blobs.size}) for job $jobId"
-                    )
-                }
-                resp.status.isSuccess()
-            }
+            return workerHttpRequest(
+                opName = "uploadArtifactBlobs(${blobs.size}, job=$jobId)",
+                method = HttpMethod.Post,
+                path = "/api/worker/jobs/$jobId/artifacts/blobs",
+                errorContext = "uploading artifact blobs (${blobs.size}) for job $jobId",
+                body = ArtifactBatchCodec.encode(blobs),
+                contentType = ContentType.Application.OctetStream,
+            ) { it.status.isSuccess() }
         }
 
-        override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean {
-            val payload = dataJson.encodeToString(req)
-            return retryTransientHttp("stageVerifiedArtifacts(job=$jobId)") {
-                val url = "$httpBaseUrl/api/worker/jobs/$jobId/artifacts/stage"
-                val resp = client.post(url) {
-                    header("X-User-UUID", workerConfig.userUuid)
-                    header("X-Node-Name", workerConfig.nodeName)
-                    contentType(ContentType.Application.Json)
-                    setBody(payload)
-                }
-                if (isTransientHttpStatus(resp.status.value)) {
-                    throw TransientHttpStatusException(
-                        resp.status.value,
-                        "HTTP ${resp.status.value} staging verified artifacts for job $jobId"
-                    )
-                }
-                resp.status.isSuccess()
-            }
-        }
+        override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean =
+            workerHttpRequest(
+                opName = "stageVerifiedArtifacts(job=$jobId)",
+                method = HttpMethod.Post,
+                path = "/api/worker/jobs/$jobId/artifacts/stage",
+                errorContext = "staging verified artifacts for job $jobId",
+                body = dataJson.encodeToString(req),
+                contentType = ContentType.Application.Json,
+            ) { it.status.isSuccess() }
     }
 
     fun close() {

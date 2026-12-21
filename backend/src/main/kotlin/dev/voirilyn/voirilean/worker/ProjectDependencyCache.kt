@@ -58,43 +58,14 @@ class ProjectDependencyCache @JvmOverloads constructor(
         }
     }
 
-    private val stateLock = Any()
-    private val activeUses = hashMapOf<String, Int>()
+    private val dirSupport = ManagedDirCacheSupport(rootProvider = { rootDir })
     private val keyMutexes = ConcurrentHashMap<String, Mutex>()
 
-    @Volatile
-    private var cleanedOrphans = false
+    private fun release(depCacheKey: String) = dirSupport.releaseRef(depCacheKey)
 
-    private fun ensureRootDir(): File = rootDir.apply {
-        mkdirs()
-        if (!cleanedOrphans) {
-            synchronized(stateLock) {
-                if (!cleanedOrphans) {
-                    cleanedOrphans = true
-                    listFiles()?.forEach { child ->
-                        if (child.name.startsWith(".staging-") || child.name.startsWith(".tmp-") || child.name.startsWith(".evict-")) {
-                            FileUtils.deleteRecursivelySafe(child)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun release(depCacheKey: String) {
-        synchronized(stateLock) {
-            val left = (activeUses[depCacheKey] ?: 1) - 1
-            if (left <= 0) activeUses.remove(depCacheKey) else activeUses[depCacheKey] = left
-        }
-    }
-
-    private fun hasCompiledOleanAndTrace(buildDir: File, srcPath: String): Boolean {
-        if (!BuildArtifactLayout.isCompilableSrcModule(srcPath)) return true
-        val relBase = srcPath.removePrefix("src/").removeSuffix(".lean")
-        val stdOk = File(buildDir, "lib/$relBase.olean").isFile && File(buildDir, "lib/$relBase.trace").isFile
-        val v417Ok = File(buildDir, "lib/lean/$relBase.olean").isFile && File(buildDir, "lib/lean/$relBase.trace").isFile
-        return stdOk || v417Ok
-    }
+    private fun hasCompiledOleanAndTrace(buildDir: File, srcPath: String): Boolean =
+        !BuildArtifactLayout.isCompilableSrcModule(srcPath) ||
+            BuildArtifactLayout.hasCompiledOlean(buildDir, srcPath, requireTrace = true)
 
     private fun isReadyDirValid(dir: File, dep: AssignedProjectDependency): Boolean {
         val marker = File(dir, ".ready.json")
@@ -122,14 +93,14 @@ class ProjectDependencyCache @JvmOverloads constructor(
         onPhaseAndLog: suspend (JobPhase, String) -> Unit,
         isCancelled: () -> Boolean,
     ): AcquiredDependency {
-        val root = ensureRootDir()
+        val root = dirSupport.ensureRootDir()
         val mutex = keyMutexes.computeIfAbsent(dep.depCacheKey) { Mutex() }
         return mutex.withLock {
             val finalDir = File(root, dep.depCacheKey)
             if (isReadyDirValid(finalDir, dep)) {
                 File(finalDir, ".ready.json").setLastModified(System.currentTimeMillis())
-                synchronized(stateLock) {
-                    activeUses[dep.depCacheKey] = (activeUses[dep.depCacheKey] ?: 0) + 1
+                synchronized(dirSupport.lock) {
+                    dirSupport.acquireRefLocked(dep.depCacheKey)
                 }
                 onPhaseAndLog(
                     JobPhase.SEEDING,
@@ -139,9 +110,8 @@ class ProjectDependencyCache @JvmOverloads constructor(
             }
 
             if (finalDir.exists()) {
-                val broken = File(root, ".evict-${dep.depCacheKey.take(12)}-${UUID.randomUUID().toString().take(8)}")
-                if (finalDir.renameTo(broken)) FileUtils.deleteRecursivelySafe(broken)
-                else FileUtils.deleteRecursivelySafe(finalDir)
+                val tomb = dirSupport.tombstoneLocked(root, finalDir)
+                FileUtils.deleteRecursivelySafe(tomb ?: finalDir)
             }
 
             val suffix = "${dep.depCacheKey.take(12)}-${UUID.randomUUID().toString().take(8)}"
@@ -187,62 +157,27 @@ class ProjectDependencyCache @JvmOverloads constructor(
                     JobPhase.SEEDING,
                     "[Voirilean] Hydrating upstream dep ${dep.projectId.value}@#${dep.leanRevisionSeq} (${dep.moduleRoot}, pulledArtifacts=$pulledModules): ${rawCmd.joinToString(" ")}\n",
                 )
-                val extraBins = buildList {
-                    execs.toolchainDir?.let { add(File(it, "bin")) }
-                    File(execs.lakeExe).parentFile?.let { add(it) }
-                    File(execs.leanExe).parentFile?.let { add(it) }
-                }.filter { it.isDirectory }.map { it.canonicalPath }.distinct()
-                val existingPath = System.getenv("PATH").orEmpty()
-                val effectivePath = if (extraBins.isNotEmpty()) {
-                    (extraBins + listOf(existingPath).filter { it.isNotBlank() }).joinToString(File.pathSeparator)
-                } else existingPath
-                val cmdEnv = linkedMapOf(
-                    "TMPDIR" to tmpDir.absolutePath,
-                    "TEMP" to tmpDir.absolutePath,
-                    "TMP" to tmpDir.absolutePath,
-                    "LEAN_NUM_THREADS" to stepThreads.toString(),
-                    "PATH" to effectivePath,
-                ).also { ToolchainManager.applyPlatformLeanEnv(it) }
-
-                val roBindDirs = buildList {
-                    execs.toolchainDir?.let { add(File(it)) }
-                    File(execs.lakeExe).parentFile?.let { add(it) }
-                    File(execs.leanExe).parentFile?.let { add(it) }
-                    val pkgEnvDir = toolchainManager.packagesEnvDir(runtimeEnvHash)
-                    if (pkgEnvDir.isDirectory) add(pkgEnvDir)
-                    for (r in reachable) add(r.dir)
-                }
-
-                val (cmd, unitName) = cgroupGuard.wrapCommand(
+                val roBindDirs = LeanCommandRunner.buildRoBindDirs(
+                    execs = execs,
+                    pkgEnvDir = toolchainManager.packagesEnvDir(runtimeEnvHash),
+                    extraReadOnlyDirs = reachable.map { it.dir },
+                )
+                val procResult = LeanCommandRunner.runGuarded(
                     jobId = "$jobId-dep-${dep.projectId.value}",
-                    budget = budget,
+                    rawCommand = rawCmd,
                     workDir = stagingDir,
                     tmpDir = tmpDir,
-                    env = cmdEnv,
-                    command = rawCmd,
+                    execs = execs,
+                    threads = stepThreads,
+                    budget = budget,
+                    cgroupGuard = cgroupGuard,
                     roBindDirs = roBindDirs,
-                )
-                val buf = StringBuilder()
-                val procResult = ProcessRunner.runStreaming(
-                    command = cmd,
-                    workDir = stagingDir,
-                    env = cmdEnv,
-                    removeEnv = listOf("ELAN_HOME"),
                     timeoutMs = (budget.maxSeconds * 1000L).coerceAtLeast(30_000L),
                     isCancelled = isCancelled,
-                    systemdUnit = unitName,
                     tailLimitChars = 16_384,
-                ) { line ->
-                    buf.append(line).append('\n')
-                    if (buf.length >= 2048) {
-                        val chunk = buf.toString()
-                        buf.clear()
-                        onPhaseAndLog(JobPhase.SEEDING, chunk)
-                    }
-                }
-                if (buf.isNotEmpty()) {
-                    onPhaseAndLog(JobPhase.SEEDING, buf.toString())
-                }
+                    flushIntervalMs = 0L,
+                    onChunk = { chunk -> onPhaseAndLog(JobPhase.SEEDING, chunk) },
+                )
                 if (procResult.cancelled) throw CancellationException("Cancelled while hydrating upstream dep ${dep.projectId.value}")
                 if (procResult.timedOut) error("Timed out hydrating upstream dep ${dep.projectId.value}@#${dep.leanRevisionSeq}")
                 if (procResult.exitCode != 0) {
@@ -268,13 +203,13 @@ class ProjectDependencyCache @JvmOverloads constructor(
                 )
                 FileUtils.atomicWriteText(File(stagingDir, ".ready.json"), dataJson.encodeToString(marker))
 
-                val acquired = synchronized(stateLock) {
+                val acquired = synchronized(dirSupport.lock) {
                     if (!finalDir.exists()) {
                         if (!stagingDir.renameTo(finalDir)) {
                             error("Failed promoting hydrated dep dir ${stagingDir.name} -> ${finalDir.name}")
                         }
                     }
-                    activeUses[dep.depCacheKey] = (activeUses[dep.depCacheKey] ?: 0) + 1
+                    dirSupport.acquireRefLocked(dep.depCacheKey)
                     AcquiredDependency(dep, finalDir, this)
                 }
                 evictLruIfNeeded(root)
@@ -317,46 +252,22 @@ class ProjectDependencyCache @JvmOverloads constructor(
                 depProjectId = dep.projectId.value,
                 depLeanRev = dep.leanRevisionSeq,
             ) ?: return 0
-            if (remoteManifest.portableCompatKey != dep.portableCompatKey) return 0
             val srcShas = dep.manifest
                 .filterKeys(BuildArtifactLayout::isCompilableSrcModule)
                 .mapValues { it.value.sha256 }
-            val buildDir = File(stagingDir, ".lake/build").apply { mkdirs() }
-            val bundlesToApply = mutableListOf<ModuleArtifactBundle>()
-            for ((srcPath, expectedSrcSha) in srcShas) {
-                val bundle = remoteManifest.modules[srcPath] ?: continue
-                if (!bundle.sourceSha256.equals(expectedSrcSha, ignoreCase = true)) continue
-                if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
-                if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
-                bundlesToApply.add(bundle)
-            }
-            if (bundlesToApply.isEmpty()) return 0
-
-            val missingMap = linkedMapOf<String, Long>()
-            for (bundle in bundlesToApply) {
-                for (ref in bundle.files) {
-                    val sha = ref.sha256.lowercase()
-                    if (!artifactBlobCache.hasBlob(sha)) {
-                        missingMap[sha] = ref.size
-                    }
-                }
-            }
-            for (batchShas in ArtifactBatchCodec.chunkHashesBySize(missingMap.entries.map { it.key to it.value })) {
-                if (isCancelled()) throw CancellationException("Cancelled")
-                val fetched = artifactTransport.fetchArtifactBlobs(jobId, batchShas) ?: return 0
-                for ((sha, bytes) in fetched) {
-                    artifactBlobCache.putVerified(sha, bytes)
-                }
-            }
-            for (bundle in bundlesToApply) {
-                if (isCancelled()) throw CancellationException("Cancelled")
-                for (ref in bundle.files) {
-                    val dst = FileUtils.resolveSafePath(buildDir, ref.relBuildPath)
-                    dst.parentFile?.mkdirs()
-                    dst.writeBytes(artifactBlobCache.readBlob(ref.sha256))
-                }
-            }
-            bundlesToApply.size
+            BuildArtifactSync.syncRemoteBundles(
+                jobId = jobId,
+                remoteManifest = remoteManifest,
+                expectedPortableCompatKey = dep.portableCompatKey,
+                srcModuleShas = srcShas,
+                buildDir = File(stagingDir, ".lake/build"),
+                artifactBlobCache = artifactBlobCache,
+                artifactTransport = artifactTransport,
+                skipAlreadyMaterialized = false,
+                cleanBeforeWrite = false,
+                verifyBatchCompleteness = false,
+                isCancelled = isCancelled,
+            )?.appliedModules ?: 0
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -369,10 +280,9 @@ class ProjectDependencyCache @JvmOverloads constructor(
         val cap = capacityConfig.dependencyCacheMaxBytes
         if (cap <= 0L) return
         val toDelete = mutableListOf<File>()
-        synchronized(stateLock) {
-            val entries = root.listFiles()
-                ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                ?.map { dir ->
+        synchronized(dirSupport.lock) {
+            val entries = dirSupport.listActiveDirs(root)
+                .map { dir ->
                     val marker = File(dir, ".ready.json")
                     val mtime = if (marker.isFile) marker.lastModified() else dir.lastModified()
                     val parsed = runCatching {
@@ -381,23 +291,18 @@ class ProjectDependencyCache @JvmOverloads constructor(
                     val size = parsed?.bytes ?: FileUtils.treeBytes(dir)
                     Triple(dir, mtime, size)
                 }
-                ?.sortedByDescending { it.second }
-                .orEmpty()
+                .sortedByDescending { it.second }
 
             var used = 0L
             for ((dir, _, size) in entries) {
-                val inUse = (activeUses[dir.name] ?: 0) > 0
-                if (!inUse && used + size > cap && used > 0L) {
-                    val tomb = File(root, ".evict-${dir.name.take(12)}-${UUID.randomUUID().toString().take(8)}")
-                    if (dir.renameTo(tomb)) {
-                        toDelete.add(tomb)
-                    }
+                if (!dirSupport.isInUseLocked(dir.name) && used + size > cap && used > 0L) {
+                    dirSupport.tombstoneLocked(root, dir)?.let { toDelete.add(it) }
                 } else {
                     used += size
                 }
             }
         }
-        for (d in toDelete) FileUtils.deleteRecursivelySafe(d)
+        dirSupport.deleteTombstones(toDelete)
     }
 
     companion object {

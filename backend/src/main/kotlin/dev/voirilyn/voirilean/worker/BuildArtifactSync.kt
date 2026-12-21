@@ -3,15 +3,17 @@ package dev.voirilyn.voirilean.worker
 import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.dataClass.ProjectId
 import dev.voirilyn.voirilean.utils.FileUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
+import org.apache.commons.io.input.BoundedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -80,6 +82,10 @@ object BuildArtifactLayout {
         ".bc.hash",
     )
 
+    val ARTIFACT_SUFFIXES: List<String> = listOf(
+        ".hash", ".trace", ".o", ".c", ".ir", ".olean", ".ilean", ".arts", ".private", ".server",
+    )
+
     data class LocalModuleScan(
         val bundle: ModuleArtifactBundle,
         val filesByRelPath: Map<String, File>,
@@ -93,6 +99,44 @@ object BuildArtifactLayout {
     fun isCompilableSrcModule(path: String): Boolean =
         path.startsWith("src/") && path.endsWith(".lean") && path.length > "src/.lean".length
 
+    @JvmStatic
+    @JvmOverloads
+    fun hasCompiledOlean(buildDir: File, srcPath: String, requireTrace: Boolean = false): Boolean {
+        if (!isCompilableSrcModule(srcPath)) return false
+        val relBase = srcPath.removePrefix("src/").removeSuffix(".lean")
+        fun presentIn(sub: String): Boolean =
+            File(buildDir, "$sub/$relBase.olean").isFile &&
+                (!requireTrace || File(buildDir, "$sub/$relBase.trace").isFile)
+        return presentIn("lib") || presentIn("lib/lean")
+    }
+
+    fun stripArtifactExtensions(rel: String): String {
+        var cur = rel
+        var changed = true
+        while (changed) {
+            changed = false
+            for (ext in ARTIFACT_SUFFIXES) {
+                if (cur.endsWith(ext) && cur.length > ext.length) {
+                    cur = cur.removeSuffix(ext)
+                    changed = true
+                    break
+                }
+            }
+        }
+        return if (cur == rel) rel.substringBeforeLast('.') else cur
+    }
+
+    internal fun envFingerprintParts(
+        manifest: Map<String, FileEntry>,
+        runtimeEnvHash: String?,
+        depsFingerprint: String = "",
+    ): String {
+        val tc = manifest["lean-toolchain"]?.sha256.orEmpty()
+        val lm = manifest["lake-manifest.json"]?.sha256.orEmpty()
+        val lf = manifest["lakefile.toml"]?.sha256.orEmpty()
+        return "${runtimeEnvHash.orEmpty()}:$tc:$lm:$lf:$depsFingerprint"
+    }
+
     /**
      * OS/architecture-independent compatibility key for sharing portable Lean 4 `leanArts`
      * across 64-bit little-endian workers (`linux-x64`, `macos-arm64`, `windows-x64`).
@@ -103,12 +147,7 @@ object BuildArtifactLayout {
         manifest: Map<String, FileEntry>,
         runtimeEnvHash: String?,
         depsFingerprint: String = "",
-    ): String {
-        val tc = manifest["lean-toolchain"]?.sha256.orEmpty()
-        val lm = manifest["lake-manifest.json"]?.sha256.orEmpty()
-        val lf = manifest["lakefile.toml"]?.sha256.orEmpty()
-        return FileUtils.sha256Hex("portable-v2:${runtimeEnvHash.orEmpty()}:$tc:$lm:$lf:$depsFingerprint")
-    }
+    ): String = FileUtils.sha256Hex("portable-v2:${envFingerprintParts(manifest, runtimeEnvHash, depsFingerprint)}")
 
     @JvmStatic
     fun isValidPortableArtifactPath(srcPath: String, relBuildPath: String): Boolean {
@@ -275,40 +314,6 @@ object ArtifactBatchCodec {
     const val DEFAULT_MAX_BATCH_BLOBS: Int = 256
     const val DEFAULT_MAX_BATCH_BYTES: Long = 8L * 1024 * 1024
 
-    private class BoundedInputStream(
-        private val delegate: InputStream,
-        private val maxBytes: Long,
-    ) : InputStream() {
-        private var totalRead: Long = 0L
-
-        private fun account(n: Int): Int {
-            if (n > 0) {
-                totalRead += n.toLong()
-                if (totalRead > maxBytes) {
-                    throw IllegalArgumentException("Decompressed artifact batch exceeds limit ($maxBytes bytes)")
-                }
-            }
-            return n
-        }
-
-        override fun read(): Int {
-            val b = delegate.read()
-            if (b != -1) account(1)
-            return b
-        }
-
-        override fun read(b: ByteArray, off: Int, len: Int): Int {
-            if (len == 0) return 0
-            val remaining = maxBytes - totalRead
-            val allowed = minOf(len.toLong(), remaining + 1L).toInt().coerceAtLeast(1)
-            return account(delegate.read(b, off, allowed))
-        }
-
-        override fun close() {
-            delegate.close()
-        }
-    }
-
     @JvmStatic
     fun encode(blobs: List<Pair<String, ByteArray>>): ByteArray {
         val baos = ByteArrayOutputStream(4096)
@@ -344,7 +349,10 @@ object ArtifactBatchCodec {
         val maxDecompressedBytes = maxTotalPayloadBytes + 8L + maxBlobs.toLong() * 68L + 64L
         try {
             GZIPInputStream(ByteArrayInputStream(raw, 4, raw.size - 4)).use { gzipIn ->
-                val limitedIn = BoundedInputStream(gzipIn, maxDecompressedBytes)
+                val limitedIn = BoundedInputStream.builder()
+                    .setInputStream(gzipIn)
+                    .setMaxCount(maxDecompressedBytes + 1L)
+                    .get()
                 val dis = DataInputStream(limitedIn)
                 val count = dis.readInt()
                 require(count in 0..maxBlobs) { "Invalid artifact batch count: $count (max $maxBlobs)" }
@@ -367,7 +375,9 @@ object ArtifactBatchCodec {
                     dis.readFully(bytes)
                     result.add(sha to bytes)
                 }
-                require(limitedIn.read() == -1) { "Trailing unexpected bytes in artifact batch" }
+                require(limitedIn.read() == -1 && limitedIn.remaining > 0L) {
+                    "Trailing unexpected bytes or decompressed limit exceeded in artifact batch"
+                }
                 return result
             }
         } catch (e: IllegalArgumentException) {
@@ -410,5 +420,163 @@ object ArtifactBatchCodec {
             batches.add(current)
         }
         return batches
+    }
+}
+
+/**
+ * Shared remote artifact bundle pull & materialization helper used by both
+ * `LeanExecutor.pullRemoteVerifiedArtifacts` and `ProjectDependencyCache.pullPinnedDepArtifacts`.
+ */
+object BuildArtifactSync {
+    data class SyncResult(
+        val appliedModules: Int,
+        val missingBlobs: Int,
+        val fetchedBytes: Long,
+    )
+
+    suspend fun syncRemoteBundles(
+        jobId: String,
+        remoteManifest: VerifiedArtifactManifestDto,
+        expectedPortableCompatKey: String,
+        srcModuleShas: Map<String, String>,
+        buildDir: File,
+        artifactBlobCache: BlobCache,
+        artifactTransport: WorkerTransport,
+        skipAlreadyMaterialized: Boolean,
+        cleanBeforeWrite: Boolean,
+        verifyBatchCompleteness: Boolean,
+        isCancelled: () -> Boolean,
+        onBatchProgress: (suspend (batchIndex: Int, batchCount: Int, downloadedBlobs: Int, totalMissing: Int, fetchedBytes: Long) -> Unit)? = null,
+    ): SyncResult? {
+        if (remoteManifest.portableCompatKey != expectedPortableCompatKey) return null
+        buildDir.mkdirs()
+
+        val bundlesToApply = mutableListOf<ModuleArtifactBundle>()
+        for ((srcPath, expectedSrcSha) in srcModuleShas) {
+            val bundle = remoteManifest.modules[srcPath] ?: continue
+            if (!bundle.sourceSha256.equals(expectedSrcSha, ignoreCase = true)) continue
+            if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
+            if (BuildArtifactLayout.computeBundleHash(bundle.sourceSha256, bundle.files) != bundle.bundleHash) continue
+            if (skipAlreadyMaterialized && BuildArtifactLayout.isBundleAlreadyMaterialized(buildDir, bundle)) continue
+            bundlesToApply.add(bundle)
+        }
+        if (bundlesToApply.isEmpty()) return SyncResult(0, 0, 0L)
+
+        val missingMap = linkedMapOf<String, Long>()
+        for (bundle in bundlesToApply) {
+            for (ref in bundle.files) {
+                val sha = ref.sha256.lowercase()
+                if (!artifactBlobCache.hasBlob(sha)) {
+                    missingMap[sha] = ref.size
+                }
+            }
+        }
+
+        var fetchedBytes = 0L
+        var downloadedBlobs = 0
+        var lastSyncProgressMs = System.currentTimeMillis()
+        val batches = ArtifactBatchCodec.chunkHashesBySize(missingMap.entries.map { it.key to it.value })
+        for ((idx, batchShas) in batches.withIndex()) {
+            if (isCancelled()) throw CancellationException("Cancelled")
+            val fetched = artifactTransport.fetchArtifactBlobs(jobId, batchShas)
+                ?: if (verifyBatchCompleteness) error("Central rejected artifact blob batch") else return null
+            val fetchedShas = hashSetOf<String>()
+            for ((sha, bytes) in fetched) {
+                artifactBlobCache.putVerified(sha, bytes)
+                fetchedShas.add(sha.lowercase())
+                fetchedBytes += bytes.size.toLong()
+            }
+            if (verifyBatchCompleteness) {
+                require(fetchedShas == batchShas.toSet()) {
+                    "Incomplete artifact blob batch from central (expected=${batchShas.size}, got=${fetchedShas.size})"
+                }
+            }
+            downloadedBlobs += fetched.size
+            if (onBatchProgress != null && batches.isNotEmpty()) {
+                val nowMs = System.currentTimeMillis()
+                if (idx == batches.lastIndex || nowMs - lastSyncProgressMs >= 2000L) {
+                    lastSyncProgressMs = nowMs
+                    onBatchProgress(idx + 1, batches.size, downloadedBlobs, missingMap.size, fetchedBytes)
+                }
+            }
+        }
+
+        for (bundle in bundlesToApply) {
+            if (isCancelled()) throw CancellationException("Cancelled")
+            try {
+                if (cleanBeforeWrite) {
+                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
+                }
+                for (ref in bundle.files) {
+                    val dst = FileUtils.resolveSafePath(buildDir, ref.relBuildPath)
+                    dst.parentFile?.mkdirs()
+                    dst.writeBytes(artifactBlobCache.readBlob(ref.sha256))
+                }
+            } catch (e: Throwable) {
+                if (cleanBeforeWrite) {
+                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
+                }
+                throw e
+            }
+        }
+        return SyncResult(bundlesToApply.size, missingMap.size, fetchedBytes)
+    }
+}
+
+/**
+ * Shared directory-cache lifecycle helper (one-time orphan cleanup, active refcount tracking,
+ * and atomic tombstone rename for deferred deletion) used by `BuildSeedCache` and `ProjectDependencyCache`.
+ */
+internal class ManagedDirCacheSupport(
+    private val rootProvider: () -> File,
+    private val orphanPrefixes: List<String> = listOf(".staging-", ".tmp-", ".evict-"),
+) {
+    val lock = Any()
+    private val activeUses = hashMapOf<String, Int>()
+
+    @Volatile
+    private var cleanedOrphans = false
+
+    fun ensureRootDir(): File = rootProvider().apply {
+        mkdirs()
+        if (!cleanedOrphans) {
+            synchronized(lock) {
+                if (!cleanedOrphans) {
+                    cleanedOrphans = true
+                    listFiles()?.forEach { child ->
+                        if (orphanPrefixes.any { child.name.startsWith(it) }) {
+                            FileUtils.deleteRecursivelySafe(child)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun listActiveDirs(root: File): List<File> =
+        root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+
+    fun acquireRefLocked(key: String) {
+        activeUses[key] = (activeUses[key] ?: 0) + 1
+    }
+
+    fun releaseRef(key: String) {
+        synchronized(lock) {
+            val left = (activeUses[key] ?: 1) - 1
+            if (left <= 0) activeUses.remove(key) else activeUses[key] = left
+        }
+    }
+
+    fun isInUseLocked(key: String): Boolean = (activeUses[key] ?: 0) > 0
+
+    fun tombstoneLocked(root: File, dir: File): File? {
+        val tomb = File(root, ".evict-${dir.name.take(12)}-${UUID.randomUUID().toString().take(8)}")
+        return if (dir.renameTo(tomb)) tomb else null
+    }
+
+    fun deleteTombstones(tombstones: Collection<File>) {
+        for (d in tombstones) {
+            FileUtils.deleteRecursivelySafe(d)
+        }
     }
 }

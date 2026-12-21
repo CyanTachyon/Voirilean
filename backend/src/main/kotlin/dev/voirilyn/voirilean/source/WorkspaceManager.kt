@@ -256,28 +256,30 @@ class WorkspaceManager(
         val (text, entry) = if (norm.startsWith(".deps/")) {
             val resolved = projectDependencyService.resolveVirtualDepFile(session.projectId, norm)
                 ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖文件不存在: $norm"))
-            if (resolved.size > fileConfig.maxReadBytes) {
-                finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
-            }
-            val bytes = sourceStore.readObjectBytes(resolved.sha256)
-            if (ProjectDocsService.isLikelyBinary(norm, bytes)) {
-                finishCall(HttpStatus.BadRequest.subStatus("该文件 ($norm) 为二进制文件，无法以文本方式读取"))
-            }
-            bytes.toString(Charsets.UTF_8) to resolved
+            val content = ProjectDocsService.readUtf8TextOrReject(
+                path = norm,
+                size = resolved.size,
+                maxBytes = fileConfig.maxReadBytes,
+                loadBytes = { sourceStore.readObjectBytes(resolved.sha256) },
+                tooLargeMsg = "文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)",
+                binaryMsg = "该文件 ($norm) 为二进制文件，无法以文本方式读取",
+            )
+            content to resolved
         } else if (norm == card.targetPath && card.targetCode != null) {
             val bytes = card.targetCode.toByteArray(Charsets.UTF_8)
             card.targetCode to FileEntry(sha256 = FileUtils.sha256Hex(bytes), size = bytes.size.toLong())
         } else {
             val resolved = resolveSessionFileEntry(session, card, norm, persistTargetBlob = true)
                 ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: $norm"))
-            if (resolved.size > fileConfig.maxReadBytes) {
-                finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)"))
-            }
-            val bytes = sourceStore.readObjectBytes(resolved.sha256)
-            if (ProjectDocsService.isLikelyBinary(norm, bytes)) {
-                finishCall(HttpStatus.BadRequest.subStatus("该文件 ($norm) 为二进制文件，无法以文本方式读取，请使用下载接口"))
-            }
-            bytes.toString(Charsets.UTF_8) to resolved
+            val content = ProjectDocsService.readUtf8TextOrReject(
+                path = norm,
+                size = resolved.size,
+                maxBytes = fileConfig.maxReadBytes,
+                loadBytes = { sourceStore.readObjectBytes(resolved.sha256) },
+                tooLargeMsg = "文件大小超过读取限制 (${fileConfig.maxReadBytes} bytes)",
+                binaryMsg = "该文件 ($norm) 为二进制文件，无法以文本方式读取，请使用下载接口",
+            )
+            content to resolved
         }
         val slice = runCatching {
             FileUtils.sliceTextLines(text, req.startLine, req.endLine, maxLines = fileConfig.maxReadLines)
@@ -320,18 +322,7 @@ class WorkspaceManager(
             val existing = resolveSessionFileEntry(freshSession, card, norm, mainEntry, hasMainEntry = true)
             if (existing == null) {
                 val effectiveKeys = effectiveSessionFiles(freshSession, card, includeScratch = true, persistTargetBlob = false).keys
-                var slash = norm.lastIndexOf('/')
-                while (slash > 0) {
-                    val ancestor = norm.substring(0, slash)
-                    if (ancestor in effectiveKeys) {
-                        finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法写入子路径: $ancestor"))
-                    }
-                    slash = norm.lastIndexOf('/', slash - 1)
-                }
-                val prefix = "$norm/"
-                if (effectiveKeys.any { it.startsWith(prefix) }) {
-                    finishCall(HttpStatus.Conflict.subStatus("路径已是目录，无法作为文件写入: $norm"))
-                }
+                ProjectDocsService.ensureNoTreePathCollision(effectiveKeys, norm, allowOverwriteFile = true)
             }
             if (req.expectedSha256 != null) {
                 if (existing == null) {

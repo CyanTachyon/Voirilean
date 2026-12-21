@@ -182,3 +182,99 @@ object ProcessRunner {
         return ProcessResult(exitCode = proc.exitValue(), outputTail = outBuf.toString())
     }
 }
+
+/**
+ * Shared guarded Lean/Lake subprocess runner (PATH/env assembly, CgroupGuard/bwrap wrapping,
+ * and buffered streaming log flush) used by `LeanExecutor` (Phase 1 & 2) and `ProjectDependencyCache`.
+ */
+object LeanCommandRunner {
+    fun buildRoBindDirs(
+        execs: ToolchainManager.ResolvedExecutables,
+        pkgEnvDir: File,
+        extraReadOnlyDirs: Collection<File> = emptyList(),
+    ): List<File> = buildList {
+        execs.toolchainDir?.let { add(File(it)) }
+        File(execs.lakeExe).parentFile?.let { add(it) }
+        File(execs.leanExe).parentFile?.let { add(it) }
+        if (pkgEnvDir.isDirectory) add(pkgEnvDir)
+        addAll(extraReadOnlyDirs)
+    }
+
+    fun buildEnv(
+        execs: ToolchainManager.ResolvedExecutables,
+        tmpDir: File,
+        threads: Int,
+    ): MutableMap<String, String> {
+        val extraBins = buildList {
+            execs.toolchainDir?.let { add(File(it, "bin")) }
+            File(execs.lakeExe).parentFile?.let { add(it) }
+            File(execs.leanExe).parentFile?.let { add(it) }
+        }.filter { it.isDirectory }.map { it.canonicalPath }.distinct()
+        val existingPath = System.getenv("PATH").orEmpty()
+        val effectivePath = if (extraBins.isNotEmpty()) {
+            (extraBins + listOf(existingPath).filter { it.isNotBlank() }).joinToString(File.pathSeparator)
+        } else existingPath
+        return linkedMapOf(
+            "TMPDIR" to tmpDir.absolutePath,
+            "TEMP" to tmpDir.absolutePath,
+            "TMP" to tmpDir.absolutePath,
+            "LEAN_NUM_THREADS" to threads.coerceAtLeast(1).toString(),
+            "PATH" to effectivePath,
+        ).also { ToolchainManager.applyPlatformLeanEnv(it) }
+    }
+
+    suspend fun runGuarded(
+        jobId: String,
+        rawCommand: List<String>,
+        workDir: File,
+        tmpDir: File,
+        execs: ToolchainManager.ResolvedExecutables,
+        threads: Int,
+        budget: CgroupGuard.SlotBudget,
+        cgroupGuard: CgroupGuard,
+        roBindDirs: List<File>,
+        timeoutMs: Long,
+        isCancelled: () -> Boolean,
+        tailLimitChars: Int = 0,
+        flushIntervalMs: Long = 1000L,
+        onLine: ((String) -> Unit)? = null,
+        onChunk: suspend (String) -> Unit,
+    ): ProcessResult {
+        val cmdEnv = buildEnv(execs, tmpDir, threads)
+        val (cmd, unitName) = cgroupGuard.wrapCommand(
+            jobId = jobId,
+            budget = budget,
+            workDir = workDir,
+            tmpDir = tmpDir,
+            env = cmdEnv,
+            command = rawCommand,
+            roBindDirs = roBindDirs,
+        )
+        val buf = StringBuilder()
+        var lastFlush = System.currentTimeMillis()
+        val result = ProcessRunner.runStreaming(
+            command = cmd,
+            workDir = workDir,
+            env = cmdEnv,
+            removeEnv = listOf("ELAN_HOME"),
+            timeoutMs = timeoutMs,
+            isCancelled = isCancelled,
+            systemdUnit = unitName,
+            tailLimitChars = tailLimitChars,
+        ) { line ->
+            buf.append(line).append('\n')
+            onLine?.invoke(line)
+            val now = System.currentTimeMillis()
+            if (buf.length >= 2048 || (flushIntervalMs > 0L && now - lastFlush >= flushIntervalMs)) {
+                val chunk = buf.toString()
+                buf.clear()
+                lastFlush = now
+                onChunk(chunk)
+            }
+        }
+        if (buf.isNotEmpty()) {
+            onChunk(buf.toString())
+        }
+        return result
+    }
+}

@@ -25,23 +25,6 @@ class ProjectDocsService(
     private val projectDependencyService: ProjectDependencyService,
     private val snapshotService: PanelSnapshotService,
 ) {
-    private fun ensureNoPathCollision(files: Map<String, FileEntry>, targetPath: String, ignorePrefix: String? = null) {
-        if (targetPath in files && (ignorePrefix == null || !targetPath.startsWith(ignorePrefix))) {
-            finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $targetPath"))
-        }
-        if (files.keys.any { it.startsWith("$targetPath/") && (ignorePrefix == null || !it.startsWith(ignorePrefix)) }) {
-            finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $targetPath"))
-        }
-        var slash = targetPath.lastIndexOf('/')
-        while (slash > 0) {
-            val ancestor = targetPath.substring(0, slash)
-            if (ancestor in files && (ignorePrefix == null || !ancestor.startsWith(ignorePrefix))) {
-                finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
-            }
-            slash = targetPath.lastIndexOf('/', slash - 1)
-        }
-    }
-
     suspend fun listFilesInProject(
         projectId: ProjectId,
         relDir: String = "",
@@ -117,14 +100,15 @@ class ProjectDocsService(
             ?: finishCall(HttpStatus.NotFound.subStatus("文件不存在: ${FileUtils.normalizeRelativePath(rawPath)}"))
         val norm = resolved.path
         val binaryHint = "该文件 ($norm) 为二进制文件，请使用下载接口 (GET /work/project/${projectId.value}/doc/download?path=$norm 或 bash scripts/vl.sh download --project ${projectId.value} $norm) 下载后查看"
-        if (resolved.size > fileConfig.maxReadBytes) {
-            val ext = norm.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }.lowercase()
-            if (ext in BINARY_EXTENSIONS) finishCall(HttpStatus.BadRequest.subStatus(binaryHint))
-            finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过文本读取限制，请使用下载接口"))
-        }
-        val bytes = resolved.loadBytes()
-        if (isLikelyBinary(norm, bytes)) finishCall(HttpStatus.BadRequest.subStatus(binaryHint))
-        val text = bytes.toString(Charsets.UTF_8)
+        val text = readUtf8TextOrReject(
+            path = norm,
+            size = resolved.size,
+            maxBytes = fileConfig.maxReadBytes,
+            loadBytes = resolved.loadBytes,
+            tooLargeMsg = "文件大小超过文本读取限制，请使用下载接口",
+            binaryMsg = binaryHint,
+            checkBinaryExtBeforeSize = true,
+        )
         val slice = runCatching { FileUtils.sliceTextLines(text, startLine, endLine) }
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
         return ProjectDocReadResponse(
@@ -160,14 +144,14 @@ class ProjectDocsService(
         val resolved = resolveMainlineBlob(project.id, path) ?: return null
         val etag = "\"${resolved.sha256}\""
         if (ifNoneMatch == etag) return etag to null
-        if (resolved.size > fileConfig.maxReadBytes) {
-            finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超过在线预览限制，请使用下载接口"))
-        }
-        val bytes = resolved.loadBytes()
-        if (isLikelyBinary(resolved.path, bytes)) {
-            finishCall(HttpStatus.BadRequest.subStatus("二进制文件不支持文本预览，请使用下载或原始预览接口"))
-        }
-        val content = bytes.toString(Charsets.UTF_8)
+        val content = readUtf8TextOrReject(
+            path = resolved.path,
+            size = resolved.size,
+            maxBytes = fileConfig.maxReadBytes,
+            loadBytes = resolved.loadBytes,
+            tooLargeMsg = "文档大小超过在线预览限制，请使用下载接口",
+            binaryMsg = "二进制文件不支持文本预览，请使用下载或原始预览接口",
+        )
         val kind = when {
             resolved.path.endsWith(".lean") -> "lean"
             resolved.path.endsWith(".tex") -> "tex"
@@ -205,17 +189,7 @@ class ProjectDocsService(
             }
             val files = sourceStore.currentManifest(projectId)
             // Overwriting an existing file is allowed, but cannot collide with an existing directory or ancestor file.
-            if (files.keys.any { it.startsWith("$docPath/") }) {
-                finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $docPath"))
-            }
-            var slash = docPath.lastIndexOf('/')
-            while (slash > 0) {
-                val ancestor = docPath.substring(0, slash)
-                if (ancestor in files) {
-                    finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
-                }
-                slash = docPath.lastIndexOf('/', slash - 1)
-            }
+            ensureNoTreePathCollision(files.keys, docPath, allowOverwriteFile = true)
             sourceStore.commitDirectFiles(
                 projectId = projectId,
                 updatedTextFiles = emptyMap(),
@@ -315,19 +289,9 @@ class ProjectDocsService(
                 finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
             }
             val files = sourceStore.currentManifest(projectId)
-            val batchPaths = preEntries.keys
-            for (destPath in batchPaths) {
-                if (files.keys.any { it.startsWith("$destPath/") } || batchPaths.any { it.startsWith("$destPath/") }) {
-                    finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $destPath"))
-                }
-                var slash = destPath.lastIndexOf('/')
-                while (slash > 0) {
-                    val ancestor = destPath.substring(0, slash)
-                    if (ancestor in files || ancestor in batchPaths) {
-                        finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
-                    }
-                    slash = destPath.lastIndexOf('/', slash - 1)
-                }
+            val allPaths = files.keys + preEntries.keys
+            for (destPath in preEntries.keys) {
+                ensureNoTreePathCollision(allPaths, destPath, allowOverwriteFile = true)
             }
             sourceStore.commitDirectFiles(
                 projectId = projectId,
@@ -366,7 +330,7 @@ class ProjectDocsService(
 
             val directEntry = files[fromNorm]
             if (directEntry != null) {
-                ensureNoPathCollision(files - fromNorm, toNorm)
+                ensureNoTreePathCollision(files.keys, toNorm, ignorePath = { it == fromNorm })
                 copied[toNorm] = directEntry
                 deleted += fromNorm
             } else {
@@ -375,20 +339,15 @@ class ProjectDocsService(
                 if (matched.isEmpty()) {
                     finishCall(HttpStatus.NotFound.subStatus("源文档或目录不存在: $fromNorm"))
                 }
-                if (toNorm in files) {
-                    finishCall(HttpStatus.Conflict.subStatus("目标路径已存在同名文件: $toNorm"))
-                }
-                var slash = toNorm.lastIndexOf('/')
-                while (slash > 0) {
-                    val ancestor = toNorm.substring(0, slash)
-                    if (ancestor in files && ancestor != fromNorm) {
-                        finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
-                    }
-                    slash = toNorm.lastIndexOf('/', slash - 1)
-                }
+                ensureNoTreePathCollision(
+                    existingPaths = files.keys,
+                    targetPath = toNorm,
+                    checkDescendantDir = false,
+                    ignorePath = { it == fromNorm },
+                )
                 for ((oldKey, entry) in matched) {
                     val newKey = toNorm + "/" + oldKey.removePrefix(prefix)
-                    ensureNoPathCollision(files, newKey, ignorePrefix = prefix)
+                    ensureNoTreePathCollision(files.keys, newKey, ignorePath = { it.startsWith(prefix) })
                     copied[newKey] = entry
                     deleted += oldKey
                 }
@@ -527,6 +486,53 @@ class ProjectDocsService(
             ".zip", ".tar", ".gz", ".zst", ".7z", ".xz", ".bin", ".exe", ".so",
             ".dylib", ".olean", ".docx", ".pptx", ".xlsx",
         )
+
+        fun ensureNoTreePathCollision(
+            existingPaths: Set<String>,
+            targetPath: String,
+            allowOverwriteFile: Boolean = false,
+            checkDescendantDir: Boolean = true,
+            ignorePath: ((String) -> Boolean)? = null,
+        ) {
+            if (!allowOverwriteFile && targetPath in existingPaths && (ignorePath == null || !ignorePath(targetPath))) {
+                finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $targetPath"))
+            }
+            if (checkDescendantDir) {
+                val dirPrefix = "$targetPath/"
+                if (existingPaths.any { it.startsWith(dirPrefix) && (ignorePath == null || !ignorePath(it)) }) {
+                    finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $targetPath"))
+                }
+            }
+            var slash = targetPath.lastIndexOf('/')
+            while (slash > 0) {
+                val ancestor = targetPath.substring(0, slash)
+                if (ancestor in existingPaths && (ignorePath == null || !ignorePath(ancestor))) {
+                    finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
+                }
+                slash = targetPath.lastIndexOf('/', slash - 1)
+            }
+        }
+
+        fun readUtf8TextOrReject(
+            path: String,
+            size: Long,
+            maxBytes: Long,
+            loadBytes: () -> ByteArray,
+            tooLargeMsg: String,
+            binaryMsg: String,
+            checkBinaryExtBeforeSize: Boolean = false,
+        ): String {
+            if (size > maxBytes) {
+                if (checkBinaryExtBeforeSize) {
+                    val ext = path.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }.lowercase()
+                    if (ext in BINARY_EXTENSIONS) finishCall(HttpStatus.BadRequest.subStatus(binaryMsg))
+                }
+                finishCall(HttpStatus.PayloadTooLarge.subStatus(tooLargeMsg))
+            }
+            val bytes = loadBytes()
+            if (isLikelyBinary(path, bytes)) finishCall(HttpStatus.BadRequest.subStatus(binaryMsg))
+            return bytes.toString(Charsets.UTF_8)
+        }
 
         fun isLikelyBinary(path: String, bytes: ByteArray): Boolean {
             val dot = path.lastIndexOf('.')

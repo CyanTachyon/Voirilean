@@ -53,6 +53,19 @@ object FileUtils {
 
     fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(Charsets.UTF_8))
 
+    fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        file.inputStream().use { ins ->
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return toHex(digest.digest())
+    }
+
     fun toHex(bytes: ByteArray): String {
         val out = CharArray(bytes.size * 2)
         for (i in bytes.indices) {
@@ -63,17 +76,22 @@ object FileUtils {
         return String(out)
     }
 
+    fun moveAtomically(src: File, dst: File) {
+        dst.parentFile?.mkdirs()
+        try {
+            Files.move(src.toPath(), dst.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+            Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
     fun atomicWriteBytes(target: File, bytes: ByteArray) {
         val parent = target.parentFile ?: error("Missing parent dir for ${target.path}")
         parent.mkdirs()
         val tmp = Files.createTempFile(parent.toPath(), ".tmp-", "-" + target.name)
         try {
             Files.write(tmp, bytes)
-            try {
-                Files.move(tmp, target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: Exception) {
-                Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            }
+            moveAtomically(tmp.toFile(), target)
         } finally {
             Files.deleteIfExists(tmp)
         }
