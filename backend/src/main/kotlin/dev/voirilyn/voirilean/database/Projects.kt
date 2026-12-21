@@ -94,11 +94,11 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     }
 
     suspend fun lockGlobalClaim() = transactionQuery {
-        exec("SELECT pg_advisory_xact_lock(701234567)")
+        advisoryXactLock(AdvisoryLockKey.GLOBAL_CLAIM)
     }
 
     suspend fun lockDependencyGraph() = transactionQuery {
-        exec("SELECT pg_advisory_xact_lock(701234569)")
+        advisoryXactLock(AdvisoryLockKey.DEPENDENCY_GRAPH)
     }
 
     suspend fun create(

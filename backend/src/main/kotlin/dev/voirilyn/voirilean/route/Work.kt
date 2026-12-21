@@ -1,7 +1,5 @@
 package dev.voirilyn.voirilean.route
 
-import dev.voirilyn.voirilean.config.ConfigLoader
-import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
@@ -11,6 +9,7 @@ import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
 import dev.voirilyn.voirilean.route.utils.agentUser
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getPage
+import dev.voirilyn.voirilean.route.utils.registerProjectDocMutationRoutes
 import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.storage.JobLogStore
@@ -43,26 +42,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val zipBuilder = getKoin().get<WorkspaceZipBuilder>()
 
-    install(createRouteScopedPlugin("CheckWorkspaceVersion") {
-        onCall { call ->
-            val workspaceZipPath = ConfigLoader.central.ktor.deployment.rootPath.trimEnd('/') + "/work/workspace.zip"
-            if (call.request.path() == workspaceZipPath || call.request.path() == "/work/workspace.zip") {
-                return@onCall
-            }
-            val rawHeader = call.request.header("X-Voirilean-Workspace-Version")?.trim()
-            val wsVersion = if (rawHeader.isNullOrEmpty()) {
-                1
-            } else {
-                rawHeader.toIntOrNull()
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Workspace-Version 请求头"))
-            }
-            if (wsVersion != systemConfig.workspaceVersion) {
-                finishCall(HttpStatus.VersionTooOld)
-            }
-        }
-    })
-
     route("work") {
+        // Deliberately registered outside CheckWorkspaceVersion so outdated clients can always download the latest workspace.zip.
         get("/workspace.zip") {
             val u = call.agentUser
             val bytes = zipBuilder.buildZip(u)
@@ -76,6 +57,22 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respondBytes(bytes, ContentType.Application.Zip, HttpStatusCode.OK)
         }
+
+        route("") {
+            install(createRouteScopedPlugin("CheckWorkspaceVersion") {
+                onCall { call ->
+                    val rawHeader = call.request.header("X-Voirilean-Workspace-Version")?.trim()
+                    val wsVersion = if (rawHeader.isNullOrEmpty()) {
+                        1
+                    } else {
+                        rawHeader.toIntOrNull()
+                            ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Workspace-Version 请求头"))
+                    }
+                    if (wsVersion != systemConfig.workspaceVersion) {
+                        finishCall(HttpStatus.VersionTooOld)
+                    }
+                }
+            })
 
         get("/me") {
             val user = call.agentUser
@@ -110,132 +107,78 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             finishCall(HttpStatus.OK, ProjectListResponse(projectService.listProjectSummaries()))
         }
 
-        get("/project/{projectId}/docs") {
-            call.agentUser
-            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-            val entries = projectDocsService.listFilesInProject(
-                project.id,
-                call.request.queryParameters["dir"] ?: "",
-                call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: true,
-            )
-            finishCall(HttpStatus.OK, entries)
-        }
-
-        get("/project/{projectId}/doc") {
-            call.agentUser
-            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-            val path = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
-            val start = call.request.queryParameters["startLine"]?.toIntOrNull()
-            val end = call.request.queryParameters["endLine"]?.toIntOrNull()
-            finishCall(HttpStatus.OK, projectDocsService.readProjectFile(project.id, path, start, end))
-        }
-
-        get("/project/{projectId}/doc/download") {
-            call.agentUser
-            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-            val path = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
-            val (norm, bytes) = projectDocsService.readProjectFileRaw(project.id, path)
-            val fileName = norm.substringAfterLast('/')
-            call.response.header(HttpHeaders.ContentDisposition, """attachment; filename="${fileName.replace("\"", "_")}"""")
-            call.respondBytes(bytes, ContentType.Application.OctetStream)
-        }
-
-        get("/project/{projectId}/dependencies") {
-            call.agentUser
-            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-            finishCall(HttpStatus.OK, projectDependencyService.listProjectDependencies(project.id))
-        }
-
-        get("/project/{projectId}/search") {
-            call.agentUser
-            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-            val q = call.request.queryParameters["q"] ?: ""
-            val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 60
-            finishCall(HttpStatus.OK, projectDependencyService.searchDeclarations(project.id, q, limit))
-        }
-
-        delete("/project/{projectId}/dependency-requests/{reqId}") {
-            val user = call.agentUser
-            val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-            val reqId = call.parameters["reqId"]?.toDependencyRequestIdOrNull()
-                ?: finishCall(HttpStatus.BadRequest.subStatus("无效依赖申请 UUID"))
-            finishCall(HttpStatus.OK, projectDependencyService.cancelDependencyRequest(user, project.id, reqId))
-        }
-
-        rateLimit(RateLimit.WorkWrite.rateLimitName) {
-            post("/project/{projectId}/shared-docs") {
+        route("/project/{projectId}") {
+            suspend fun RoutingContext.resolveAgentProject(): ProjectRecord {
                 call.agentUser
-                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-                if (project.status == ProjectStatus.ARCHIVED) {
-                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-                }
-                val req = call.receive<ProjectDocUploadRequest>()
-                val (docPath, rev) = projectDocsService.uploadTextDoc(
-                    projectId = project.id,
-                    rawPath = req.path,
-                    content = req.content,
-                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
-                )
-                finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
+                return projectService.resolveProjectOrFail(call.parameters["projectId"])
             }
 
-            post("/project/{projectId}/shared-docs/upload") {
-                call.agentUser
-                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-                if (project.status == ProjectStatus.ARCHIVED) {
-                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-                }
-                val multipart = call.receiveMultipart(formFieldLimit = fileConfig.maxDocUploadBytes)
-                val (paths, rev) = projectDocsService.uploadMultipartDocs(
-                    projectId = project.id,
-                    defaultDir = call.request.queryParameters["dir"],
-                    multipart = multipart,
-                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
+            get("/docs") {
+                val project = resolveAgentProject()
+                val entries = projectDocsService.listFilesInProject(
+                    project.id,
+                    call.request.queryParameters["dir"] ?: "",
+                    call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: true,
                 )
-                finishCall(
-                    HttpStatus.Created,
-                    DocsBatchUploadResponse(count = paths.size, paths = paths, revisionSeq = rev.seq)
-                )
+                finishCall(HttpStatus.OK, entries)
             }
 
-            post("/project/{projectId}/shared-docs/rename") {
-                call.agentUser
-                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-                if (project.status == ProjectStatus.ARCHIVED) {
-                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-                }
-                val req = call.receive<ProjectDocRenameRequest>()
-                val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(
-                    projectId = project.id,
-                    fromPath = req.fromPath,
-                    toPath = req.toPath,
-                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
-                )
-                finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
+            get("/doc") {
+                val project = resolveAgentProject()
+                val path = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
+                val start = call.request.queryParameters["startLine"]?.toIntOrNull()
+                val end = call.request.queryParameters["endLine"]?.toIntOrNull()
+                finishCall(HttpStatus.OK, projectDocsService.readProjectFile(project.id, path, start, end))
             }
 
-            delete("/project/{projectId}/shared-docs") {
-                call.agentUser
-                val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-                if (project.status == ProjectStatus.ARCHIVED) {
-                    finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-                }
-                val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
-                val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
-                val (deletedCount, rev) = projectDocsService.deleteDocs(
-                    projectId = project.id,
-                    rawPath = rawPath,
-                    recursive = recursive,
-                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
-                )
-                finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
+            get("/doc/download") {
+                val project = resolveAgentProject()
+                val path = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
+                val (norm, bytes) = projectDocsService.readProjectFileRaw(project.id, path)
+                val fileName = norm.substringAfterLast('/')
+                call.response.header(HttpHeaders.ContentDisposition, """attachment; filename="${fileName.replace("\"", "_")}"""")
+                call.respondBytes(bytes, ContentType.Application.OctetStream)
             }
 
-            post("/project/{projectId}/dependency-requests") {
+            get("/dependencies") {
+                val project = resolveAgentProject()
+                finishCall(HttpStatus.OK, projectDependencyService.listProjectDependencies(project.id))
+            }
+
+            get("/search") {
+                val project = resolveAgentProject()
+                val q = call.request.queryParameters["q"] ?: ""
+                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 60
+                finishCall(HttpStatus.OK, projectDependencyService.searchDeclarations(project.id, q, limit))
+            }
+
+            delete("/dependency-requests/{reqId}") {
                 val user = call.agentUser
                 val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
-                val req = call.receive<SubmitDependencyRequestBody>()
-                finishCall(HttpStatus.Created, projectDependencyService.submitDependencyRequest(user, project.id, req))
+                val reqId = call.parameters["reqId"]?.toDependencyRequestIdOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效依赖申请 UUID"))
+                finishCall(HttpStatus.OK, projectDependencyService.cancelDependencyRequest(user, project.id, reqId))
+            }
+
+            rateLimit(RateLimit.WorkWrite.rateLimitName) {
+                registerProjectDocMutationRoutes(
+                    prefix = "/shared-docs",
+                    projectDocsService = projectDocsService,
+                    requiredRoot = ProjectDocsService.AGENT_SHARED_DOCS_ROOT,
+                ) {
+                    val project = resolveAgentProject()
+                    if (project.status == ProjectStatus.ARCHIVED) {
+                        finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+                    }
+                    project.id
+                }
+
+                post("/dependency-requests") {
+                    val user = call.agentUser
+                    val project = projectService.resolveProjectOrFail(call.parameters["projectId"])
+                    val req = call.receive<SubmitDependencyRequestBody>()
+                    finishCall(HttpStatus.Created, projectDependencyService.submitDependencyRequest(user, project.id, req))
+                }
             }
         }
 
@@ -413,6 +356,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 jobDispatcher.wake()
                 finishCall(HttpStatus.OK, res)
             }
+        }
         }
     }
 }

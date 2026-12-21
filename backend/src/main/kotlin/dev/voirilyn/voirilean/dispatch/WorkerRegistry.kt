@@ -281,6 +281,12 @@ class WorkerRegistry {
         if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
     }
 
+    fun clearRuntimePreparing(nodeId: WorkerNodeId, envHash: String) {
+        val live = byId[nodeId] ?: return
+        live.preparingEnvs.remove(envHash)
+        live.preparingMarkedAtMs.remove(envHash)
+    }
+
     fun markRuntimeReady(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) {
         val live = byId[nodeId] ?: return
         live.preparingEnvs.remove(envHash)

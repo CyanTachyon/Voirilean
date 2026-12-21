@@ -6,6 +6,7 @@ import java.util.UUID
 val PROJECT_ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{1,47}$")
 val CARD_CODE_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 val MODULE_ROOT_REGEX = Regex("^[A-Z][A-Za-z0-9_]{1,47}$")
+val NODE_NAME_REGEX = Regex("^[A-Za-z0-9_.-]{1,64}$")
 
 @JvmInline
 @Serializable

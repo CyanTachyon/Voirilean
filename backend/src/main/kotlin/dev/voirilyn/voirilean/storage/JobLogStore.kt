@@ -52,22 +52,24 @@ class JobLogStore(
         }
     }
 
+    private fun readRangeOrNull(file: File, offset: Long, length: Int): ByteArray? = try {
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            ByteArray(length).also { raf.readFully(it) }
+        }
+    } catch (_: FileNotFoundException) {
+        null
+    } catch (_: EOFException) {
+        null
+    }
+
     fun readLogTail(jobId: JobId, maxBytes: Int = 4096): String {
         val file = logFile(jobId)
         if (!file.isFile) return ""
         val len = file.length()
         val toRead = minOf(len, maxBytes.coerceAtLeast(1).toLong()).toInt()
         if (toRead <= 0) return ""
-        val buf = try {
-            RandomAccessFile(file, "r").use { raf ->
-                raf.seek(len - toRead)
-                ByteArray(toRead).also { raf.readFully(it) }
-            }
-        } catch (_: FileNotFoundException) {
-            return ""
-        } catch (_: EOFException) {
-            return ""
-        }
+        val buf = readRangeOrNull(file, len - toRead, toRead) ?: return ""
         val (startIdx, endIdx) = alignUtf8Bounds(buf, atFileStart = (len == toRead.toLong()), mayHaveMore = false)
         return if (endIdx <= startIdx) "" else String(buf, startIdx, endIdx - startIdx, Charsets.UTF_8)
     }
@@ -79,28 +81,14 @@ class JobLogStore(
         val safeLim = limit.coerceIn(1, 262144)
         val toRead = minOf(safeLim.toLong(), total - safeOff).toInt()
         val (content, consumedBytes) = if (toRead > 0 && file.isFile) {
-            val buf = try {
-                RandomAccessFile(file, "r").use { raf ->
-                    raf.seek(safeOff)
-                    ByteArray(toRead).also { raf.readFully(it) }
-                }
-            } catch (_: FileNotFoundException) {
+            val buf = readRangeOrNull(file, safeOff, toRead) ?: run {
+                val errOff = if (file.isFile) safeOff else 0L
                 return JobLogSlice(
                     jobId = job.id.value,
                     state = job.state.name,
                     phase = job.phase,
-                    offset = 0L,
-                    nextOffset = 0L,
-                    eof = job.state.isTerminal(),
-                    content = "",
-                )
-            } catch (_: EOFException) {
-                return JobLogSlice(
-                    jobId = job.id.value,
-                    state = job.state.name,
-                    phase = job.phase,
-                    offset = safeOff,
-                    nextOffset = safeOff,
+                    offset = errOff,
+                    nextOffset = errOff,
                     eof = job.state.isTerminal(),
                     content = "",
                 )

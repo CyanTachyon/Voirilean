@@ -37,6 +37,11 @@ enum class JobState {
 
     fun isTerminal(): Boolean =
         this == PASSED || this == FAILED || this == RESOURCE_FAILED || this == CANCELLED
+
+    fun toPanelState(kind: JobKind): String = when (this) {
+        PASSED -> if (kind.isFormalAcceptance()) "integrated" else "passed"
+        else -> name.lowercase()
+    }
 }
 
 @Serializable
@@ -189,11 +194,6 @@ data class CancelJobResponse(
 
 @Serializable
 data class PendingRebuildPayload(
-    val clean: Boolean = false,
-)
-
-@Serializable
-data class RebuildProjectRequest(
     val clean: Boolean = false,
 )
 

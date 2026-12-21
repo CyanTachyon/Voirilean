@@ -65,6 +65,37 @@ class CardService(
         return res.claimable to res.reason
     }
 
+    private fun countUnresolvedInvalid(
+        rawFeedbacks: List<CardFeedbackRecord>,
+        deduplicateByUser: Boolean,
+    ): Int {
+        val unresolved = rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
+        return if (deduplicateByUser) unresolved.mapNotNull { it.byUserId }.distinct().size else unresolved.size
+    }
+
+    private fun toCardSummary(
+        card: CardRecord,
+        claimable: Boolean,
+        invalidStreak: Int = 0,
+        activeSession: ActiveSessionBrief? = null,
+    ): CardSummary = CardSummary(
+        id = card.id,
+        projectId = card.projectId,
+        code = card.code,
+        title = card.title,
+        kind = card.kind,
+        status = card.status,
+        priority = card.priority,
+        dependsOn = card.dependsOn,
+        ownedPaths = card.ownedPaths,
+        targetPath = card.targetPath,
+        splitDepth = card.splitDepth,
+        invalidStatementStreak = invalidStreak,
+        claimable = claimable,
+        activeSession = activeSession,
+        updatedAt = card.updatedAt,
+    )
+
     suspend fun buildCardDetail(
         project: ProjectRecord,
         card: CardRecord,
@@ -86,12 +117,7 @@ class CardService(
         val (claimable, reason) = evaluateClaimability(project, card, allByCode, allById, liveSessions, userMap)
 
         val feedbacks = rawFeedbacks.map { it.toView(userMap) }
-        val unresolvedInvalid = rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
-        val invalidStreak = if (project.config.deduplicateInvalidBySameUser) {
-            unresolvedInvalid.mapNotNull { it.byUserId }.distinct().size
-        } else {
-            unresolvedInvalid.size
-        }
+        val invalidStreak = countUnresolvedInvalid(rawFeedbacks, project.config.deduplicateInvalidBySameUser)
 
         return CardDetail(
             id = card.id,
@@ -140,29 +166,6 @@ class CardService(
         val activeByCard = activeSessions.associateBy { it.cardId }
         val invalidStreaks = cardFeedbacks.countUnresolvedInvalidByProject(project.id, project.config.deduplicateInvalidBySameUser)
 
-        fun toSummary(card: CardRecord, claimable: Boolean): CardSummary {
-            val act = activeByCard[card.id]
-            return CardSummary(
-                id = card.id,
-                projectId = card.projectId,
-                code = card.code,
-                title = card.title,
-                kind = card.kind,
-                status = card.status,
-                priority = card.priority,
-                dependsOn = card.dependsOn,
-                ownedPaths = card.ownedPaths,
-                targetPath = card.targetPath,
-                splitDepth = card.splitDepth,
-                invalidStatementStreak = invalidStreaks[card.id] ?: 0,
-                claimable = claimable,
-                activeSession = act?.let { s ->
-                    ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
-                },
-                updatedAt = card.updatedAt,
-            )
-        }
-
         val filtered = projectCardsList
             .filter { card ->
                 val statusOk = if (!statuses.isNullOrEmpty()) {
@@ -180,7 +183,16 @@ class CardService(
             .sortedWith(compareByDescending<Pair<CardRecord, Boolean>> { it.first.priority }.thenBy { it.first.code })
 
         val pageList = filtered.drop(begin.toInt()).take(count)
-        return Slice(filtered.size.toLong(), begin, pageList.map { (card, claimable) -> toSummary(card, claimable) })
+        return Slice(
+            filtered.size.toLong(),
+            begin,
+            pageList.map { (card, claimable) ->
+                val act = activeByCard[card.id]?.let { s ->
+                    ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
+                }
+                toCardSummary(card, claimable, invalidStreaks[card.id] ?: 0, act)
+            },
+        )
     }
 
     suspend fun getCardDetail(rawId: String, projectIdParam: String?): CardDetail {
@@ -250,12 +262,7 @@ class CardService(
         val rolledBackSessions = data.cardSessions.count { it.state == SessionState.ROLLED_BACK }
 
         val invalidStatementTotal = data.rawFeedbacks.count { it.kind == FeedbackKind.INVALID_STATEMENT }
-        val unresolvedInvalid = data.rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
-        val invalidStatementUnresolved = if (freshProject.config.deduplicateInvalidBySameUser) {
-            unresolvedInvalid.mapNotNull { it.byUserId }.distinct().size
-        } else {
-            unresolvedInvalid.size
-        }
+        val invalidStatementUnresolved = countUnresolvedInvalid(data.rawFeedbacks, freshProject.config.deduplicateInvalidBySameUser)
         val tooHardCount = data.rawFeedbacks.count {
             it.kind == FeedbackKind.GIVE_UP && it.reason.equals("TOO_HARD", ignoreCase = true)
         }
@@ -367,36 +374,28 @@ class CardService(
                 finishCall(HttpStatus.Conflict.subStatus("卡片已处于终结状态 (${fresh.status})，无法重复标记"))
             }
 
-            val codes = if (req.status == CardStatus.ERROR) {
-                val split = fresh.createdBySplitId
+            val split = if (req.status == CardStatus.ERROR) {
+                fresh.createdBySplitId
                     ?.let { cardSplits.findById(it) }
                     ?.takeIf { it.status == SplitStatus.APPLIED }
-                if (split != null) {
-                    val cascaded = cardSplitService.executeRollbackInTx(
-                        project = lockedProject,
-                        rootSplit = split,
-                        triggerCard = fresh,
-                        reason = reasonText,
-                        cancelEffects = cancelEffects,
-                    )
-                    cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_ERROR", reasonText)
-                    cascaded
-                } else {
-                    sessions.findActiveByCard(fresh.id)?.let {
-                        cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked ERROR: $reasonText", cancelEffects)
-                    }
-                    cards.updateStatus(fresh.id, CardStatus.ERROR, clearCompletion = true)
-                    cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_ERROR", reasonText)
-                    val propagated = cardSplitService.propagateDeadOutgoingEdgesInTx(lockedProject, reasonText, cancelEffects)
-                    cards.refreshBlockedToReady(lockedProject.id)
-                    (listOf(fresh.code) + propagated).distinct()
-                }
+            } else null
+            val feedbackReason = "ADMIN_MARK_${req.status.name}"
+            val codes = if (split != null) {
+                val cascaded = cardSplitService.executeRollbackInTx(
+                    project = lockedProject,
+                    rootSplit = split,
+                    triggerCard = fresh,
+                    reason = reasonText,
+                    cancelEffects = cancelEffects,
+                )
+                cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, feedbackReason, reasonText)
+                cascaded
             } else {
                 sessions.findActiveByCard(fresh.id)?.let {
-                    cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked CANCELED: $reasonText", cancelEffects)
+                    cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked ${req.status.name}: $reasonText", cancelEffects)
                 }
-                cards.updateStatus(fresh.id, CardStatus.CANCELED, clearCompletion = true)
-                cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_MARK_CANCELED", reasonText)
+                cards.updateStatus(fresh.id, req.status, clearCompletion = true)
+                cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, feedbackReason, reasonText)
                 val propagated = cardSplitService.propagateDeadOutgoingEdgesInTx(lockedProject, reasonText, cancelEffects)
                 cards.refreshBlockedToReady(lockedProject.id)
                 (listOf(fresh.code) + propagated).distinct()
@@ -425,8 +424,8 @@ class CardService(
     )
 
     private suspend fun createCardInternal(actor: AuthUser, req: AdminCreateCardRequest, isAdmin: Boolean): CreatedCardResult {
-        if (!isAdmin && !actor.permission.isAdmin() && !projectAdmins.isProjectAdmin(req.projectId, actor.id)) {
-            finishCall(HttpStatus.Forbidden.subStatus("需要全局管理员或项目 ${req.projectId.value} 的项目管理员权限才能创建任务卡"))
+        if (!isAdmin) {
+            projectAdmins.requireProjectAdmin(actor, req.projectId)
         }
         if (!CARD_CODE_REGEX.matches(req.code)) {
             finishCall(HttpStatus.BadRequest.subStatus("无效卡片代号: ${req.code}"))
@@ -519,23 +518,7 @@ class CardService(
             activeSessions,
             activeUsers,
         )
-        return CardSummary(
-            id = created.id,
-            projectId = created.projectId,
-            code = created.code,
-            title = created.title,
-            kind = created.kind,
-            status = created.status,
-            priority = created.priority,
-            dependsOn = created.dependsOn,
-            ownedPaths = created.ownedPaths,
-            targetPath = created.targetPath,
-            splitDepth = created.splitDepth,
-            invalidStatementStreak = 0,
-            claimable = claimable,
-            activeSession = null,
-            updatedAt = created.updatedAt,
-        )
+        return toCardSummary(created, claimable)
     }
 
     suspend fun createCardDetailForAdmin(admin: AuthUser, req: AdminCreateCardRequest): CardDetail {
@@ -669,9 +652,7 @@ class CardService(
         req: AdminApproveTerminalRequest,
     ): CardDetail {
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
-        if (!actor.permission.isAdmin() && !projectAdmins.isProjectAdmin(project.id, actor.id)) {
-            finishCall(HttpStatus.Forbidden.subStatus("需要全局管理员或项目 ${project.id.value} 的项目管理员权限才能审批 TERMINAL"))
-        }
+        projectAdmins.requireProjectAdmin(actor, project.id)
         if (card.kind != CardKind.TERMINAL) {
             finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
         }

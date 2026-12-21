@@ -57,7 +57,7 @@ class ProjectService(
 
     private fun buildCacheStatusFor(
         p: ProjectRecord,
-        rebuildPair: Pair<JobSummary?, JobSummary?>?,
+        rebuildPair: Pair<RebuildJobStatus?, RebuildJobStatus?>?,
     ): ProjectBuildCacheStatus {
         val manifest = buildArtifactStore.getActiveManifest(p.id)
         val cachedRev = manifest?.leanRevisionSeq
@@ -125,7 +125,7 @@ class ProjectService(
         val activeCnt = sessions.countActiveByProject(projectId)
         val stats = codeStatsService.getProjectStats(p)
         val depBriefs = projectDependencyService.listDirectDependencyBriefs(projectId)
-        val pendingReqs = projectDependencyRequests.listByProject(projectId, DependencyRequestStatus.PENDING).size
+        val pendingReqs = projectDependencyRequests.countPendingByProject(projectId)
         val rebuildStatus = jobs.findRebuildStatusByProjectMap(projectId)[projectId]
         return buildProjectSummary(
             p = p,
@@ -153,12 +153,7 @@ class ProjectService(
             val (totalCnt, completedCnt) = cardCounts[p.id] ?: (0 to 0)
             val stats = codeStatsService.getProjectStats(p)
             val depBriefs = depsByProject[p.id].orEmpty().map { row ->
-                ProjectDependencyBrief(
-                    dependsOnProjectId = row.dependsOnProjectId,
-                    dependsOnModuleRoot = projectById[row.dependsOnProjectId]?.moduleRoot
-                        ?: LeanImportsGenerator.defaultModuleRootFromSlug(row.dependsOnProjectId.value),
-                    pinnedLeanRevisionSeq = row.pinnedLeanRevisionSeq,
-                )
+                ProjectDependencyService.toDependencyBrief(row, projectById)
             }
             buildProjectSummary(
                 p = p,
@@ -194,16 +189,16 @@ class ProjectService(
             projectId = projectId,
             admins = members,
             globalAdmins = globalAdmins.map {
-                ProjectGlobalAdminBrief(userId = it.id, username = it.username, displayName = it.displayName)
+                ProjectAdminUserBrief(userId = it.id, username = it.username, displayName = it.displayName)
             },
         )
     }
 
-    suspend fun searchProjectAdminCandidates(projectId: ProjectId, query: String): List<ProjectAdminCandidateView> {
+    suspend fun searchProjectAdminCandidates(projectId: ProjectId, query: String): List<ProjectAdminUserBrief> {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val existingIds = projectAdmins.listByProject(projectId).mapTo(hashSetOf()) { it.userId }
         return users.searchProjectAdminCandidates(query, existingIds, limit = 20).map {
-            ProjectAdminCandidateView(userId = it.id, username = it.username, displayName = it.displayName)
+            ProjectAdminUserBrief(userId = it.id, username = it.username, displayName = it.displayName)
         }
     }
 

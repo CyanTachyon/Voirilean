@@ -28,6 +28,16 @@ data class CreatedJobInfo(
     val createdAt: Instant,
 )
 
+data class RebuildJobStatus(
+    val id: JobId,
+    val projectId: ProjectId,
+    val state: JobState,
+    val phase: JobPhase,
+    val finishedAt: Instant?,
+    val durationMs: Long?,
+    val failureReason: String?,
+)
+
 class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     object JobTable : IdTable<JobId>("jobs") {
         override val id = jobId("id").entityId()
@@ -287,17 +297,20 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         jobsWithSession.select(cols).where { JobTable.id eq id }.singleOrNull()?.let { deserializeSummary(it, includeLog = includeLog) }
     }
 
-    suspend fun listQueuedSummaries(): List<JobSummary> = query {
-        jobsWithSession.select(summaryColumnsNoLog).where { JobTable.state eq JobState.QUEUED }
-            .map { deserializeSummary(it, includeLog = false) }
+    private suspend fun listSummariesByStates(
+        states: List<JobState>,
+        includeLog: Boolean = false,
+    ): List<JobSummary> = query {
+        val cols = if (includeLog) summaryColumns else summaryColumnsNoLog
+        jobsWithSession.select(cols).where { JobTable.state inList states }
+            .map { deserializeSummary(it, includeLog = includeLog) }
             .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
     }
 
-    suspend fun listInFlightSummaries(): List<JobSummary> = query {
-        jobsWithSession.select(summaryColumnsNoLog).where { JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING) }
-            .map { deserializeSummary(it, includeLog = false) }
-            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
-    }
+    suspend fun listQueuedSummaries(): List<JobSummary> = listSummariesByStates(listOf(JobState.QUEUED))
+
+    suspend fun listInFlightSummaries(): List<JobSummary> =
+        listSummariesByStates(listOf(JobState.DISPATCHING, JobState.RUNNING))
 
     suspend fun listInFlightSummariesByWorker(workerNodeId: WorkerNodeId): List<JobSummary> = query {
         jobsWithSession.select(summaryColumnsNoLog).where {
@@ -344,27 +357,39 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     /**
      * Returns `(activeRebuild, latestFinishedRebuild)` per project across all projects
-     * in a single lightweight query without loading log excerpts.
+     * in a single lightweight `jobs`-only query without joining sessions or loading log excerpts.
      */
-    suspend fun findRebuildStatusByProjectMap(projectId: ProjectId? = null): Map<ProjectId, Pair<JobSummary?, JobSummary?>> = query {
-        val activeByProject = linkedMapOf<ProjectId, JobSummary>()
-        val latestFinishedByProject = linkedMapOf<ProjectId, JobSummary>()
-        val rows = jobsWithSession
-            .select(summaryColumnsNoLog)
+    suspend fun findRebuildStatusByProjectMap(projectId: ProjectId? = null): Map<ProjectId, Pair<RebuildJobStatus?, RebuildJobStatus?>> = query {
+        val activeByProject = linkedMapOf<ProjectId, RebuildJobStatus>()
+        val latestFinishedByProject = linkedMapOf<ProjectId, RebuildJobStatus>()
+        val rows = select(
+            table.id,
+            table.projectId,
+            table.state,
+            table.phase,
+            table.finishedAt,
+            table.durationMs,
+            table.failureReason,
+        )
             .where {
-                if (projectId != null) {
-                    (JobTable.kind eq JobKind.REBUILD) and (JobTable.projectId eq projectId)
-                } else {
-                    JobTable.kind eq JobKind.REBUILD
-                }
+                if (projectId != null) (table.kind eq JobKind.REBUILD) and (table.projectId eq projectId)
+                else table.kind eq JobKind.REBUILD
             }
-            .orderBy(JobTable.createdAt to SortOrder.DESC)
+            .orderBy(table.createdAt to SortOrder.DESC)
         for (row in rows) {
-            val summary = deserializeSummary(row, includeLog = false)
-            if (!summary.state.isTerminal()) {
-                activeByProject.putIfAbsent(summary.projectId, summary)
+            val status = RebuildJobStatus(
+                id = row[table.id].value,
+                projectId = row[table.projectId],
+                state = row[table.state],
+                phase = row[table.phase],
+                finishedAt = row[table.finishedAt],
+                durationMs = row[table.durationMs],
+                failureReason = row[table.failureReason],
+            )
+            if (!status.state.isTerminal()) {
+                activeByProject.putIfAbsent(status.projectId, status)
             } else {
-                latestFinishedByProject.putIfAbsent(summary.projectId, summary)
+                latestFinishedByProject.putIfAbsent(status.projectId, status)
             }
         }
         val allKeys = activeByProject.keys + latestFinishedByProject.keys
@@ -377,12 +402,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .mapTo(hashSetOf()) { it[table.id].value.value }
     }
 
-    suspend fun listActiveSummaries(includeLog: Boolean = true): List<JobSummary> = query {
-        val cols = if (includeLog) summaryColumns else summaryColumnsNoLog
-        jobsWithSession.select(cols).where { JobTable.state inList activeStates }
-            .map { deserializeSummary(it, includeLog = includeLog) }
-            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
-    }
+    suspend fun listActiveSummaries(includeLog: Boolean = true): List<JobSummary> =
+        listSummariesByStates(activeStates, includeLog)
 
     suspend fun listFinishedSummariesSlice(
         begin: Long = 0L,
@@ -444,103 +465,64 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .orEmpty()
     }
 
-    private fun readHistoryMetaInTx(id: JobId): Triple<JobKind, Pair<Int, Int>, Pair<Instant, List<JobAttemptRecord>>>? {
+    private fun mutateCurrentAttemptInTx(
+        id: JobId,
+        appendNext: ((kind: JobKind, attemptNo: Int, rebaseNo: Int) -> JobAttemptRecord)? = null,
+        mutate: (kind: JobKind, current: JobAttemptRecord) -> JobAttemptRecord,
+    ): List<JobAttemptRecord>? {
         val row = JobTable.select(JobTable.kind, JobTable.attempt, JobTable.rebaseAttempt, JobTable.createdAt, JobTable.attemptHistoryJson)
             .where { JobTable.id eq id }
             .singleOrNull() ?: return null
-        return Triple(
-            row[JobTable.kind],
-            row[JobTable.attempt] to row[JobTable.rebaseAttempt],
-            row[JobTable.createdAt] to row[JobTable.attemptHistoryJson],
-        )
-    }
-
-    private fun ensureCurrentAttempt(
-        history: List<JobAttemptRecord>,
-        kind: JobKind,
-        attempt: Int,
-        rebaseAttempt: Int,
-        createdAtSec: Long,
-    ): MutableList<JobAttemptRecord> {
-        val list = history.toMutableList()
-        if (list.none { it.attempt == attempt }) {
+        val kind = row[JobTable.kind]
+        val attemptNo = row[JobTable.attempt]
+        val rebaseNo = row[JobTable.rebaseAttempt]
+        val createdAtSec = row[JobTable.createdAt].epochSeconds
+        val list = row[JobTable.attemptHistoryJson].toMutableList()
+        var idx = list.indexOfLast { it.attempt == attemptNo }
+        if (idx < 0) {
             list.add(
                 JobAttemptRecord(
-                    attempt = attempt,
-                    rebaseAttempt = rebaseAttempt,
+                    attempt = attemptNo,
+                    rebaseAttempt = rebaseNo,
                     state = "queued",
                     phase = "queued",
                     createdAt = createdAtSec,
                     steps = JobAttemptProgressTracker.defaultStepsForKind(kind, createdAtSec),
                 )
             )
+            idx = list.lastIndex
+        }
+        list[idx] = mutate(kind, list[idx])
+        if (appendNext != null) {
+            list.add(appendNext(kind, attemptNo, rebaseNo))
         }
         return list
     }
 
-    suspend fun markDispatching(id: JobId, workerNodeId: WorkerNodeId, workerNodeName: String? = null): Boolean = query {
-        val meta = readHistoryMetaInTx(id)
-        val updatedHistory = meta?.let { (kind, attempts, rest) ->
-            val (attemptNo, rebaseNo) = attempts
-            val (createdAt, history) = rest
-            val list = ensureCurrentAttempt(history, kind, attemptNo, rebaseNo, createdAt.epochSeconds)
-            val idx = list.indexOfLast { it.attempt == attemptNo }
-            if (idx >= 0) {
-                list[idx] = list[idx].copy(
-                    state = "dispatching",
-                    phase = "syncing",
-                    workerNodeId = workerNodeId.value,
-                    workerNodeName = workerNodeName ?: list[idx].workerNodeName,
-                )
-            }
-            list
-        }
-        update({ (table.id eq id) and (table.state eq JobState.QUEUED) }) {
-            it[table.state] = JobState.DISPATCHING
-            it[table.phase] = JobPhase.SYNCING
-            it[table.workerNodeId] = workerNodeId
-            if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
-        } > 0
-    }
-
-    suspend fun markDispatchingWithCandidate(
+    suspend fun markDispatching(
         id: JobId,
         workerNodeId: WorkerNodeId,
+        workerNodeName: String? = null,
         newTargetMainlineSeq: Long? = null,
         newManifestFiles: Map<String, FileEntry>? = null,
         newPayloadJson: String? = null,
         updatePayload: Boolean = false,
-        workerNodeName: String? = null,
     ): Boolean = query {
-        val meta = readHistoryMetaInTx(id)
-        val updatedHistory = meta?.let { (kind, attempts, rest) ->
-            val (attemptNo, rebaseNo) = attempts
-            val (createdAt, history) = rest
-            val list = ensureCurrentAttempt(history, kind, attemptNo, rebaseNo, createdAt.epochSeconds)
-            val idx = list.indexOfLast { it.attempt == attemptNo }
-            if (idx >= 0) {
-                list[idx] = list[idx].copy(
-                    state = "dispatching",
-                    phase = "syncing",
-                    workerNodeId = workerNodeId.value,
-                    workerNodeName = workerNodeName ?: list[idx].workerNodeName,
-                )
-            }
-            list
+        val updatedHistory = mutateCurrentAttemptInTx(id) { _, cur ->
+            cur.copy(
+                state = "dispatching",
+                phase = "syncing",
+                workerNodeId = workerNodeId.value,
+                workerNodeName = workerNodeName ?: cur.workerNodeName,
+            )
         }
         update({ (table.id eq id) and (table.state eq JobState.QUEUED) }) {
             it[table.state] = JobState.DISPATCHING
             it[table.phase] = JobPhase.SYNCING
             it[table.workerNodeId] = workerNodeId
-            if (newTargetMainlineSeq != null) {
-                it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
-            }
-            if (newManifestFiles != null) {
-                it[table.manifestJson] = newManifestFiles
-            }
-            if (updatePayload) {
-                it[table.payloadJson] = newPayloadJson
-            }
+            if (newTargetMainlineSeq != null) it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
+            if (newManifestFiles != null) it[table.manifestJson] = newManifestFiles
+            if (updatePayload) it[table.payloadJson] = newPayloadJson
             if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
         } > 0
     }
@@ -554,36 +536,27 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         initialSteps: List<JobStepRecord>? = null,
     ): Boolean = query {
         val now = Clock.System.now()
-        val meta = readHistoryMetaInTx(id)
-        val updatedHistory = meta?.let { (kind, attempts, rest) ->
-            val (attemptNo, rebaseNo) = attempts
-            val (createdAt, history) = rest
-            val list = ensureCurrentAttempt(history, kind, attemptNo, rebaseNo, createdAt.epochSeconds)
-            val idx = list.indexOfLast { it.attempt == attemptNo }
-            if (idx >= 0) {
-                val cur = list[idx]
-                val nextSteps = initialSteps ?: cur.steps.map { step ->
-                    if (step.key == "queue" && step.status != "passed") {
-                        val started = step.startedAt ?: cur.createdAt
-                        step.copy(
-                            status = "passed",
-                            finishedAt = now.epochSeconds,
-                            durationMs = ((now.epochSeconds - started) * 1000L).coerceAtLeast(0L),
-                        )
-                    } else step
-                }
-                list[idx] = cur.copy(
-                    state = "running",
-                    phase = "syncing",
-                    workerNodeId = workerNodeId.value,
-                    workerNodeName = workerNodeName ?: cur.workerNodeName,
-                    slotIndex = slotIndex,
-                    startedAt = now.epochSeconds,
-                    logStartOffset = if (logStartOffset > 0L) logStartOffset else cur.logStartOffset,
-                    steps = nextSteps,
-                )
+        val updatedHistory = mutateCurrentAttemptInTx(id) { _, cur ->
+            val nextSteps = initialSteps ?: cur.steps.map { step ->
+                if (step.key == "queue" && step.status != "passed") {
+                    val started = step.startedAt ?: cur.createdAt
+                    step.copy(
+                        status = "passed",
+                        finishedAt = now.epochSeconds,
+                        durationMs = ((now.epochSeconds - started) * 1000L).coerceAtLeast(0L),
+                    )
+                } else step
             }
-            list
+            cur.copy(
+                state = "running",
+                phase = "syncing",
+                workerNodeId = workerNodeId.value,
+                workerNodeName = workerNodeName ?: cur.workerNodeName,
+                slotIndex = slotIndex,
+                startedAt = now.epochSeconds,
+                logStartOffset = if (logStartOffset > 0L) logStartOffset else cur.logStartOffset,
+                steps = nextSteps,
+            )
         }
         update({ (table.id eq id) and (table.state inList listOf(JobState.QUEUED, JobState.DISPATCHING)) }) {
             it[table.state] = JobState.RUNNING
@@ -602,18 +575,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         attemptSteps: List<JobStepRecord>? = null,
     ) = query {
         val updatedHistory = if (attemptSteps != null) {
-            readHistoryMetaInTx(id)?.let { (kind, attempts, rest) ->
-                val (attemptNo, rebaseNo) = attempts
-                val (createdAt, history) = rest
-                val list = ensureCurrentAttempt(history, kind, attemptNo, rebaseNo, createdAt.epochSeconds)
-                val idx = list.indexOfLast { it.attempt == attemptNo }
-                if (idx >= 0) {
-                    list[idx] = list[idx].copy(
-                        phase = phase.name.lowercase(),
-                        steps = attemptSteps,
-                    )
-                }
-                list
+            mutateCurrentAttemptInTx(id) { _, cur ->
+                cur.copy(phase = phase.name.lowercase(), steps = attemptSteps)
             }
         } else null
         update({ (table.id eq id) and (table.state inList activeStates) }) {
@@ -628,119 +591,62 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         reason: String? = null,
         logEndOffset: Long? = null,
         attemptSteps: List<JobStepRecord>? = null,
-    ): Boolean = query {
-        val now = Clock.System.now()
-        val meta = readHistoryMetaInTx(id)
-        val updatedHistory = meta?.let { (kind, attempts, rest) ->
-            val (attemptNo, rebaseNo) = attempts
-            val (createdAt, history) = rest
-            val list = ensureCurrentAttempt(history, kind, attemptNo, rebaseNo, createdAt.epochSeconds)
-            val idx = list.indexOfLast { it.attempt == attemptNo }
-            if (idx >= 0) {
-                val cur = list[idx]
-                val finalSteps = JobAttemptProgressTracker.finalizeRequeuedSteps(
-                    steps = attemptSteps ?: cur.steps,
-                    reason = reason,
-                    isRebase = false,
-                    nowSec = now.epochSeconds,
-                )
-                val durMs = cur.startedAt?.let { ((now.epochSeconds - it) * 1000L).coerceAtLeast(0L) }
-                list[idx] = cur.copy(
-                    state = "requeued",
-                    finishedAt = now.epochSeconds,
-                    durationMs = cur.durationMs ?: durMs,
-                    failureReason = reason ?: cur.failureReason,
-                    logEndOffset = logEndOffset ?: cur.logEndOffset,
-                    steps = finalSteps,
-                )
-            }
-            list.add(
-                JobAttemptRecord(
-                    attempt = attemptNo + 1,
-                    rebaseAttempt = rebaseNo,
-                    state = "queued",
-                    phase = "queued",
-                    logStartOffset = logEndOffset ?: 0L,
-                    createdAt = now.epochSeconds,
-                    steps = JobAttemptProgressTracker.defaultStepsForKind(kind, now.epochSeconds),
-                )
-            )
-            list
-        }
-        update({ (table.id eq id) and (table.state inList activeStates) }) {
-            it[table.state] = JobState.QUEUED
-            it[table.phase] = JobPhase.QUEUED
-            it[table.workerNodeId] = null
-            it[table.slotIndex] = null
-            it[table.attempt] = table.attempt + 1
-            it[table.failureReason] = reason
-            it[table.logExcerpt] = ""
-            it[table.startedAt] = null
-            it[table.finishedAt] = null
-            if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
-        } > 0
-    }
-
-    suspend fun requeueForRebase(
-        id: JobId,
-        newTargetMainlineSeq: Long,
-        newManifestFiles: Map<String, FileEntry>,
+        newTargetMainlineSeq: Long? = null,
+        newManifestFiles: Map<String, FileEntry>? = null,
         newPayloadJson: String? = null,
         updatePayload: Boolean = false,
-        logEndOffset: Long? = null,
-        attemptSteps: List<JobStepRecord>? = null,
     ): Boolean = query {
         val now = Clock.System.now()
-        val rebaseReason = "主线代码已推进至 Rev #$newTargetMainlineSeq，自动重新变基重验"
-        val meta = readHistoryMetaInTx(id)
-        val updatedHistory = meta?.let { (kind, attempts, rest) ->
-            val (attemptNo, rebaseNo) = attempts
-            val (createdAt, history) = rest
-            val list = ensureCurrentAttempt(history, kind, attemptNo, rebaseNo, createdAt.epochSeconds)
-            val idx = list.indexOfLast { it.attempt == attemptNo }
-            if (idx >= 0) {
-                val cur = list[idx]
-                val finalSteps = JobAttemptProgressTracker.finalizeRequeuedSteps(
-                    steps = attemptSteps ?: cur.steps,
-                    reason = rebaseReason,
-                    isRebase = true,
-                    nowSec = now.epochSeconds,
-                )
-                val durMs = cur.startedAt?.let { ((now.epochSeconds - it) * 1000L).coerceAtLeast(0L) }
-                list[idx] = cur.copy(
-                    state = "requeued",
-                    finishedAt = now.epochSeconds,
-                    durationMs = cur.durationMs ?: durMs,
-                    failureReason = rebaseReason,
-                    logEndOffset = logEndOffset ?: cur.logEndOffset,
-                    steps = finalSteps,
-                )
-            }
-            list.add(
+        val isRebase = newTargetMainlineSeq != null
+        val effectiveReason = if (isRebase) {
+            reason ?: "主线代码已推进至 Rev #$newTargetMainlineSeq，自动重新变基重验"
+        } else {
+            reason
+        }
+        val updatedHistory = mutateCurrentAttemptInTx(
+            id = id,
+            appendNext = { kind, attemptNo, rebaseNo ->
                 JobAttemptRecord(
                     attempt = attemptNo + 1,
-                    rebaseAttempt = rebaseNo + 1,
+                    rebaseAttempt = if (isRebase) rebaseNo + 1 else rebaseNo,
                     state = "queued",
                     phase = "queued",
                     logStartOffset = logEndOffset ?: 0L,
                     createdAt = now.epochSeconds,
                     steps = JobAttemptProgressTracker.defaultStepsForKind(kind, now.epochSeconds),
                 )
+            },
+        ) { _, cur ->
+            val finalSteps = JobAttemptProgressTracker.finalizeRequeuedSteps(
+                steps = attemptSteps ?: cur.steps,
+                reason = effectiveReason,
+                isRebase = isRebase,
+                nowSec = now.epochSeconds,
             )
-            list
+            val durMs = cur.startedAt?.let { ((now.epochSeconds - it) * 1000L).coerceAtLeast(0L) }
+            cur.copy(
+                state = "requeued",
+                finishedAt = now.epochSeconds,
+                durationMs = cur.durationMs ?: durMs,
+                failureReason = effectiveReason ?: cur.failureReason,
+                logEndOffset = logEndOffset ?: cur.logEndOffset,
+                steps = finalSteps,
+            )
         }
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
             it[table.workerNodeId] = null
             it[table.slotIndex] = null
-            it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
-            it[table.manifestJson] = newManifestFiles
-            if (updatePayload) {
-                it[table.payloadJson] = newPayloadJson
+            if (isRebase) {
+                it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
+                if (newManifestFiles != null) it[table.manifestJson] = newManifestFiles
+                if (updatePayload) it[table.payloadJson] = newPayloadJson
+                it[table.rebaseAttempt] = table.rebaseAttempt + 1
+            } else {
+                it[table.failureReason] = effectiveReason
             }
             it[table.attempt] = table.attempt + 1
-            it[table.rebaseAttempt] = table.rebaseAttempt + 1
             it[table.logExcerpt] = ""
             it[table.startedAt] = null
             it[table.finishedAt] = null
@@ -769,43 +675,27 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .singleOrNull()
             ?.get(table.startedAt)
             ?.let { start -> (now - start).inWholeMilliseconds.coerceAtLeast(0L) }
-        val meta = readHistoryMetaInTx(id)
-        val updatedHistory = meta?.let { (kind, attempts, rest) ->
-            val (attemptNo, rebaseNo) = attempts
-            val (createdAt, history) = rest
-            val list = ensureCurrentAttempt(history, kind, attemptNo, rebaseNo, createdAt.epochSeconds)
-            val idx = list.indexOfLast { it.attempt == attemptNo }
-            if (idx >= 0) {
-                val cur = list[idx]
-                val finalStateLabel = when (state) {
-                    JobState.PASSED -> if (kind.isFormalAcceptance()) "integrated" else "passed"
-                    JobState.FAILED -> "failed"
-                    JobState.RESOURCE_FAILED -> "resource_failed"
-                    JobState.CANCELLED -> "cancelled"
-                    else -> state.name.lowercase()
-                }
-                val finalSteps = JobAttemptProgressTracker.finalizeSteps(
-                    steps = attemptSteps ?: cur.steps,
-                    finalState = state,
-                    failureReason = failureReason,
-                    nowSec = now.epochSeconds,
-                )
-                list[idx] = cur.copy(
-                    state = finalStateLabel,
-                    phase = "finished",
-                    buildSeedUsed = buildSeedUsed,
-                    exitCode = exitCode,
-                    failureReason = failureReason,
-                    logEndOffset = logEndOffset ?: cur.logEndOffset,
-                    finishedAt = now.epochSeconds,
-                    durationMs = effectiveDurationMs ?: cur.durationMs,
-                    prepareMs = prepareMs ?: cur.prepareMs,
-                    buildMs = buildMs ?: cur.buildMs,
-                    auditMs = auditMs ?: cur.auditMs,
-                    steps = finalSteps,
-                )
-            }
-            list
+        val updatedHistory = mutateCurrentAttemptInTx(id) { kind, cur ->
+            val finalSteps = JobAttemptProgressTracker.finalizeSteps(
+                steps = attemptSteps ?: cur.steps,
+                finalState = state,
+                failureReason = failureReason,
+                nowSec = now.epochSeconds,
+            )
+            cur.copy(
+                state = state.toPanelState(kind),
+                phase = "finished",
+                buildSeedUsed = buildSeedUsed,
+                exitCode = exitCode,
+                failureReason = failureReason,
+                logEndOffset = logEndOffset ?: cur.logEndOffset,
+                finishedAt = now.epochSeconds,
+                durationMs = effectiveDurationMs ?: cur.durationMs,
+                prepareMs = prepareMs ?: cur.prepareMs,
+                buildMs = buildMs ?: cur.buildMs,
+                auditMs = auditMs ?: cur.auditMs,
+                steps = finalSteps,
+            )
         }
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = state
@@ -827,38 +717,26 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         } > 0
     }
 
-    suspend fun listReferencedBlobsForActive(): Set<String> = transactionQuery {
+    suspend fun listReferencedBlobsForActive(): Set<String> = query {
         val out = hashSetOf<String>()
-        val sql = """
-            SELECT DISTINCT e.value->>'sha256' AS sha
-            FROM jobs, jsonb_each(manifest_json) AS e
-            WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')
-              AND e.value->>'sha256' IS NOT NULL
-        """.trimIndent()
-        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                rs.getString("sha")?.let { out.add(it) }
-            }
-        }
-        val payloadSql = """
-            SELECT payload_json
-            FROM jobs
-            WHERE state IN ('QUEUED', 'DISPATCHING', 'RUNNING')
-              AND payload_json IS NOT NULL
-        """.trimIndent()
-        exec(payloadSql, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                val raw = rs.getString("payload_json") ?: continue
+        select(table.manifestJson, table.payloadJson)
+            .where { table.state inList activeStates }
+            .forEach { row ->
+                row[table.manifestJson].values.forEach { out.add(it.sha256) }
+                val raw = row[table.payloadJson] ?: return@forEach
                 runCatching { dataJson.decodeFromString<PendingMaintenancePayload>(raw) }.getOrNull()?.let { payload ->
                     payload.stagedTargets.values.forEach { out.add(it.sha256) }
                     payload.stagedStubs.values.forEach { out.add(it.sha256) }
                 }
             }
-        }
         out
     }
 
-    /** Single-scan PostgreSQL SQL aggregation for requested window wait/run/phase latency percentiles using app clock. */
+    /**
+     * Single-scan PostgreSQL SQL aggregation for requested window wait/run/phase latency percentiles using app clock.
+     * Raw SQL required: Exposed DSL cannot express PostgreSQL `WITH ... VALUES`, `COUNT(*) FILTER (WHERE ...)`,
+     * or ordered-set `PERCENTILE_CONT(0.9) WITHIN GROUP`.
+     */
     suspend fun queryWindowMetricsAll(windowHours: List<Int>, now: Instant = Clock.System.now()): Map<Int, Pair<JobWindowStatsRow, JobWindowStatsRow>> = transactionQuery {
         val validWindows = windowHours.filter { it > 0 }.distinct()
         val empty = JobWindowStatsRow(0, 0, 0, null, null, 0, null, null, null, null, null)
@@ -931,7 +809,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         out
     }
 
-    /** Single-scan PostgreSQL SQL aggregation for node throughput across requested windows using app clock. */
+    /**
+     * Single-scan PostgreSQL SQL aggregation for node throughput across requested windows using app clock.
+     * Raw SQL required: Exposed DSL cannot express PostgreSQL `WITH ... VALUES`, `COUNT(*) FILTER (WHERE ...)`,
+     * or ordered-set `PERCENTILE_CONT(0.9) WITHIN GROUP`.
+     */
     suspend fun queryNodeThroughputAll(windowHours: List<Int>, now: Instant = Clock.System.now()): Map<Int, List<NodeJobThroughputRow>> = transactionQuery {
         val validWindows = windowHours.filter { it > 0 }.distinct()
         if (validWindows.isEmpty()) return@transactionQuery emptyMap()

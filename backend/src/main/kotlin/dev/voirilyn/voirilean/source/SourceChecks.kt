@@ -18,8 +18,13 @@ data class SourceCheckResult(
 
 object SourceChecks {
 
-    fun stripLeanCommentsAndStrings(source: String): String {
+    @JvmOverloads
+    fun stripLeanCommentsAndStrings(
+        source: String,
+        preserveStringPlaceholders: Boolean = false,
+    ): String {
         val out = StringBuilder(source.length)
+        val strMark = if (preserveStringPlaceholders) '_' else ' '
         var i = 0
         var blockDepth = 0
         var inLineComment = false
@@ -70,11 +75,11 @@ object SourceChecks {
                     when {
                         c == '»' -> {
                             inGuillemet = false
-                            out.append(' ')
+                            out.append(strMark)
                         }
                         c == '\n' -> out.append('\n')
                         c.isLetterOrDigit() || c == '_' -> out.append(c)
-                        else -> out.append(' ')
+                        else -> out.append(if (c.isWhitespace()) ' ' else strMark)
                     }
                     i++
                 }
@@ -93,25 +98,30 @@ object SourceChecks {
                         }
                         if (matches) {
                             inRawString = false
-                            repeat(1 + rawStringHashes) { out.append(' ') }
+                            repeat(1 + rawStringHashes) { out.append(strMark) }
                             i += 1 + rawStringHashes
                         } else {
-                            out.append(' ')
+                            out.append(strMark)
                             i++
                         }
                     } else if (c == '\n') {
                         out.append('\n')
                         i++
                     } else {
-                        out.append(' ')
+                        out.append(if (c.isWhitespace()) ' ' else strMark)
                         i++
                     }
                 }
                 inString -> {
                     when {
                         c == '\\' && i + 1 < source.length -> {
-                            out.append(' ')
-                            out.append(if (source[i + 1] == '\n') '\n' else ' ')
+                            if (source[i + 1] == '\n') {
+                                out.append(' ')
+                                out.append('\n')
+                            } else {
+                                out.append(strMark)
+                                out.append(strMark)
+                            }
                             i += 2
                         }
                         inInterpolatedString && c == '{' -> {
@@ -124,7 +134,7 @@ object SourceChecks {
                         c == '"' -> {
                             inString = false
                             inInterpolatedString = false
-                            out.append(' ')
+                            out.append(strMark)
                             i++
                         }
                         c == '\n' -> {
@@ -132,7 +142,7 @@ object SourceChecks {
                             i++
                         }
                         else -> {
-                            out.append(' ')
+                            out.append(if (c.isWhitespace()) ' ' else strMark)
                             i++
                         }
                     }
@@ -149,7 +159,7 @@ object SourceChecks {
                 }
                 c == '«' -> {
                     inGuillemet = true
-                    out.append(' ')
+                    out.append(strMark)
                     i++
                 }
                 c == 'r' && (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'' || source[i - 1] == '»')) && run {
@@ -161,20 +171,20 @@ object SourceChecks {
                     while (k < source.length && source[k] == '#') k++
                     rawStringHashes = k - (i + 1)
                     inRawString = true
-                    repeat(k - i + 1) { out.append(' ') }
+                    repeat(k - i + 1) { out.append(strMark) }
                     i = k + 1
                 }
                 (c == 's' || c == 'm' || c == 'f') && next == '!' && i + 2 < source.length && source[i + 2] == '"' &&
                     (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'')) -> {
                     inString = true
                     inInterpolatedString = true
-                    out.append("   ")
+                    repeat(3) { out.append(strMark) }
                     i += 3
                 }
                 c == '"' -> {
                     inString = true
                     inInterpolatedString = false
-                    out.append(' ')
+                    out.append(strMark)
                     i++
                 }
                 c == '{' && interpBraceStack.isNotEmpty() -> {
@@ -220,7 +230,7 @@ object SourceChecks {
                         }
                     }
                     if (charLitEnd > i) {
-                        repeat(charLitEnd - i) { out.append(' ') }
+                        repeat(charLitEnd - i) { out.append(strMark) }
                         i = charLitEnd
                     } else {
                         out.append(c)

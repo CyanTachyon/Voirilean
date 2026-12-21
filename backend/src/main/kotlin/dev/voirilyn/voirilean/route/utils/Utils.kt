@@ -3,13 +3,16 @@
 package dev.voirilyn.voirilean.route.utils
 
 import dev.voirilyn.voirilean.config.authConfig
-import dev.voirilyn.voirilean.dataClass.AuthUser
-import dev.voirilyn.voirilean.dataClass.ProjectId
+import dev.voirilyn.voirilean.config.fileConfig
+import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.plugin.authentication.AgentPrincipal
+import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.utils.HttpStatus
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
+import io.ktor.server.request.*
+import io.ktor.server.routing.*
 
 inline fun ApplicationCall.getPage(defaultCount: Int = 20, maxCount: Int = 100): Pair<Long, Int> {
     val begin = request.queryParameters["begin"]?.toLongOrNull() ?: 0L
@@ -48,4 +51,48 @@ suspend fun ApplicationCall.requireProjectAdmin(
     val user = loginUser
     projectAdmins.requireProjectAdmin(user, projectId)
     return user
+}
+
+fun Route.registerProjectDocMutationRoutes(
+    prefix: String,
+    projectDocsService: ProjectDocsService,
+    requiredRoot: String = "docs",
+    resolveProjectId: suspend RoutingContext.() -> ProjectId,
+) {
+    post(prefix) {
+        val pid = resolveProjectId()
+        val req = call.receive<ProjectDocUploadRequest>()
+        val (docPath, rev) = projectDocsService.uploadTextDoc(pid, req.path, req.content, requiredRoot)
+        finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
+    }
+
+    post("$prefix/upload") {
+        val pid = resolveProjectId()
+        val multipart = call.receiveMultipart(formFieldLimit = fileConfig.maxDocUploadBytes)
+        val (paths, rev) = projectDocsService.uploadMultipartDocs(
+            projectId = pid,
+            defaultDir = call.request.queryParameters["dir"],
+            multipart = multipart,
+            requiredRoot = requiredRoot,
+        )
+        finishCall(
+            HttpStatus.Created,
+            DocsBatchUploadResponse(count = paths.size, paths = paths, revisionSeq = rev.seq),
+        )
+    }
+
+    post("$prefix/rename") {
+        val pid = resolveProjectId()
+        val req = call.receive<ProjectDocRenameRequest>()
+        val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(pid, req.fromPath, req.toPath, requiredRoot)
+        finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
+    }
+
+    delete(prefix) {
+        val pid = resolveProjectId()
+        val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
+        val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
+        val (deletedCount, rev) = projectDocsService.deleteDocs(pid, rawPath, recursive, requiredRoot)
+        finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
+    }
 }

@@ -1,11 +1,11 @@
 package dev.voirilyn.voirilean.route
 
-import dev.voirilyn.voirilean.config.fileConfig
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.AdvisoryLockKey
 import dev.voirilyn.voirilean.database.ProjectAdmins
-import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
+import dev.voirilyn.voirilean.database.advisoryXactLock
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
 import dev.voirilyn.voirilean.jobs.JobService
@@ -15,6 +15,7 @@ import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getPage
 import dev.voirilyn.voirilean.route.utils.loginUser
+import dev.voirilyn.voirilean.route.utils.registerProjectDocMutationRoutes
 import dev.voirilyn.voirilean.route.utils.requireAdmin
 import dev.voirilyn.voirilean.route.utils.requireProjectAdmin
 import dev.voirilyn.voirilean.source.ProjectDocsService
@@ -26,7 +27,6 @@ import io.ktor.server.request.*
 import io.ktor.server.routing.*
 
 fun Route.adminRoutes() = authenticate("auth-jwt") {
-    val projects = getKoin().get<Projects>()
     val projectAdmins = getKoin().get<ProjectAdmins>()
     val users = getKoin().get<Users>()
     val projectService = getKoin().get<ProjectService>()
@@ -70,40 +70,8 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.OK, RevisionCommitResponse(revisionSeq = rev.seq))
             }
 
-            post("/docs") {
-                val pid = requireManagedProjectId()
-                val req = call.receive<ProjectDocUploadRequest>()
-                val (docPath, rev) = projectDocsService.uploadTextDoc(pid, req.path, req.content)
-                finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
-            }
-
-            post("/docs/upload") {
-                val pid = requireManagedProjectId()
-                val multipart = call.receiveMultipart(formFieldLimit = fileConfig.maxDocUploadBytes)
-                val (paths, rev) = projectDocsService.uploadMultipartDocs(
-                    projectId = pid,
-                    defaultDir = call.request.queryParameters["dir"],
-                    multipart = multipart,
-                )
-                finishCall(
-                    HttpStatus.Created,
-                    DocsBatchUploadResponse(count = paths.size, paths = paths, revisionSeq = rev.seq)
-                )
-            }
-
-            post("/docs/rename") {
-                val pid = requireManagedProjectId()
-                val req = call.receive<ProjectDocRenameRequest>()
-                val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(pid, req.fromPath, req.toPath)
-                finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
-            }
-
-            delete("/docs") {
-                val pid = requireManagedProjectId()
-                val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
-                val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
-                val (deletedCount, rev) = projectDocsService.deleteDocs(pid, rawPath, recursive)
-                finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
+            registerProjectDocMutationRoutes("/docs", projectDocsService) {
+                requireManagedProjectId()
             }
 
             get("/admin-candidates") {
@@ -126,7 +94,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             post("/dependencies") {
                 val pid = requireManagedProjectId()
-                val req = call.receive<AdminUpsertDependencyRequest>()
+                val req = call.receive<ProjectDependencyInput>()
                 finishCall(HttpStatus.OK, projectDependencyService.adminUpsertDependency(call.loginUser, pid, req))
             }
 
@@ -148,7 +116,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
 
             post("/rebuild") {
                 val pid = requireManagedProjectId()
-                val req = runCatching { call.receive<RebuildProjectRequest>() }.getOrElse { RebuildProjectRequest() }
+                val req = runCatching { call.receive<PendingRebuildPayload>() }.getOrElse { PendingRebuildPayload() }
                 val res = jobService.submitProjectRebuild(call.loginUser, pid, clean = req.clean)
                 jobDispatcher.wake()
                 finishCall(HttpStatus.Created, res)
@@ -194,7 +162,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.BadRequest.subStatus("不能禁用自己"))
             }
             val updated = SqlDatabase.tx {
-                exec("SELECT pg_advisory_xact_lock(701234568)")
+                advisoryXactLock(AdvisoryLockKey.USER_ADMIN_UPDATE)
                 val target = users.findById(targetId) ?: finishCall(HttpStatus.NotFound)
                 val removingAdmin = target.permission == Permission.ADMIN && !target.disabled &&
                     ((req.permission != null && req.permission != Permission.ADMIN) || req.disabled == true)

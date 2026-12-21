@@ -48,13 +48,7 @@ fun Route.authRoutes() = route("api/auth") {
             if (!authConfig.isInviteCodeValid(req.inviteCode?.trim())) {
                 finishCall(HttpStatus.InviteCodeInvalid)
             }
-            if (users.findByUsername(username) != null) {
-                finishCall(HttpStatus.DuplicateAccount.subStatus("用户名已被注册"))
-            }
             val email = req.email?.trim()?.takeIf { it.isNotEmpty() }
-            if (email != null && users.findByEmail(email) != null) {
-                finishCall(HttpStatus.DuplicateAccount.subStatus("邮箱已被注册"))
-            }
             val created = try {
                 users.createUser(
                     username = username,

@@ -189,6 +189,88 @@ class JobAttemptProgressTracker {
             return null
         }
 
+        private fun completeLakeBuildStep(
+            cur: JobStepRecord,
+            builtCount: Long,
+            ranLakeBuild: Boolean,
+            nowSec: Long,
+            defaultDetail: String? = null,
+        ): JobStepRecord {
+            val started = cur.startedAt ?: nowSec
+            val dur = cur.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L)
+            return if (builtCount > 0L) {
+                cur.copy(
+                    status = "passed",
+                    detail = cur.detail ?: defaultDetail,
+                    progressCurrent = builtCount,
+                    progressTotal = builtCount,
+                    progressUnit = "modules",
+                    startedAt = started,
+                    finishedAt = nowSec,
+                    durationMs = dur,
+                )
+            } else {
+                cur.copy(
+                    status = "passed",
+                    detail = if (ranLakeBuild) ALL_CACHED_DETAIL else (cur.detail ?: defaultDetail),
+                    progressCurrent = null,
+                    progressTotal = null,
+                    progressUnit = null,
+                    startedAt = started,
+                    finishedAt = nowSec,
+                    durationMs = dur,
+                )
+            }
+        }
+
+        private fun finishStep(
+            state: ActiveAttemptState,
+            key: String,
+            status: String,
+            detail: String,
+            nowSec: Long,
+            fillProgress: Boolean = false,
+            durationOverrideMs: Long? = null,
+        ) {
+            val steps = state.steps
+            val idx = stepIdx(steps, key)
+            if (idx < 0) return
+            completeStepsBefore(state, idx, nowSec)
+            val cur = steps[idx]
+            val started = cur.startedAt ?: nowSec
+            steps[idx] = cur.copy(
+                status = status,
+                detail = detail,
+                progressCurrent = if (fillProgress) (cur.progressTotal ?: cur.progressCurrent) else cur.progressCurrent,
+                startedAt = started,
+                finishedAt = nowSec,
+                durationMs = durationOverrideMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L),
+            )
+        }
+
+        private fun markTerminalStep(
+            out: MutableList<JobStepRecord>,
+            status: String,
+            reason: String?,
+            nowSec: Long,
+            fallbackToPending: Boolean,
+        ) {
+            val targetIdx = out.indexOfLast { it.status == "running" }
+                .takeIf { it >= 0 }
+                ?: if (fallbackToPending) out.indexOfFirst { it.status == "pending" } else -1
+            if (targetIdx >= 0) {
+                val s = out[targetIdx]
+                val started = s.startedAt ?: nowSec
+                out[targetIdx] = s.copy(
+                    status = status,
+                    detail = reason?.takeIf { it.isNotBlank() } ?: s.detail,
+                    startedAt = started,
+                    finishedAt = nowSec,
+                    durationMs = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L),
+                )
+            }
+        }
+
         private fun completeStepAt(
             state: ActiveAttemptState,
             idx: Int,
@@ -200,39 +282,17 @@ class JobAttemptProgressTracker {
             if (idx !in steps.indices) return
             val cur = steps[idx]
             if (cur.status == "passed" || cur.status == "skipped" || cur.status == "failed" || cur.status == "cancelled") return
-            val started = cur.startedAt ?: nowSec
-            val dur = cur.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L)
             if (cur.key in LAKE_BUILD_STEP_KEYS && (cur.status == "running" || forceLakeBuild)) {
                 val builtCount = state.lakeBuiltCounts[cur.key]
                     ?: if (cur.progressUnit == "modules") (cur.progressCurrent ?: 0L) else 0L
                 val ranLakeBuild = forceLakeBuild ||
                     cur.key in state.lakeBuildCommandKeys ||
                     cur.detail in LAKE_BUILD_DEFAULT_DETAILS
-                if (builtCount > 0L) {
-                    steps[idx] = cur.copy(
-                        status = "passed",
-                        detail = cur.detail ?: defaultDetail,
-                        progressCurrent = builtCount,
-                        progressTotal = builtCount,
-                        progressUnit = "modules",
-                        startedAt = started,
-                        finishedAt = nowSec,
-                        durationMs = dur,
-                    )
-                } else {
-                    steps[idx] = cur.copy(
-                        status = "passed",
-                        detail = if (ranLakeBuild) ALL_CACHED_DETAIL else (cur.detail ?: defaultDetail),
-                        progressCurrent = null,
-                        progressTotal = null,
-                        progressUnit = null,
-                        startedAt = started,
-                        finishedAt = nowSec,
-                        durationMs = dur,
-                    )
-                }
+                steps[idx] = completeLakeBuildStep(cur, builtCount, ranLakeBuild, nowSec, defaultDetail)
                 return
             }
+            val started = cur.startedAt ?: nowSec
+            val dur = cur.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L)
             val finalCur = if (cur.progressTotal != null && cur.progressTotal > 0L) cur.progressTotal else cur.progressCurrent
             steps[idx] = cur.copy(
                 status = "passed",
@@ -357,17 +417,7 @@ class JobAttemptProgressTracker {
                 return
             }
             if (line.contains("[Voirilean] Clean rebuild requested")) {
-                val idx = stepIdx(steps, "sync_cache")
-                if (idx >= 0) {
-                    completeStepsBefore(state, idx, nowSec)
-                    steps[idx] = steps[idx].copy(
-                        status = "skipped",
-                        detail = "强制全量重编，跳过缓存",
-                        startedAt = nowSec,
-                        finishedAt = nowSec,
-                        durationMs = 0L,
-                    )
-                }
+                finishStep(state, "sync_cache", "skipped", "强制全量重编，跳过缓存", nowSec, durationOverrideMs = 0L)
                 return
             }
             SEED_RESTORED_TRUE_RE.find(line)?.let { m ->
@@ -401,20 +451,7 @@ class JobAttemptProgressTracker {
                 return
             }
             CACHE_PULL_DONE_RE.find(line)?.let { m ->
-                val idx = stepIdx(steps, "sync_cache")
-                if (idx >= 0) {
-                    completeStepsBefore(state, idx, nowSec)
-                    val cur = steps[idx]
-                    val started = cur.startedAt ?: nowSec
-                    steps[idx] = cur.copy(
-                        status = "passed",
-                        detail = "已从中枢回放 ${m.groupValues[1]} 个模块",
-                        progressCurrent = cur.progressTotal ?: cur.progressCurrent,
-                        startedAt = started,
-                        finishedAt = nowSec,
-                        durationMs = ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                    )
-                }
+                finishStep(state, "sync_cache", "passed", "已从中枢回放 ${m.groupValues[1]} 个模块", nowSec, fillProgress = true)
                 return
             }
             PHASE2_START_RE.find(line)?.let { m ->
@@ -541,19 +578,7 @@ class JobAttemptProgressTracker {
                 return
             }
             AXIOM_PASSED_RE.find(line)?.let { m ->
-                val idx = stepIdx(steps, "axiom_audit")
-                if (idx >= 0) {
-                    completeStepsBefore(state, idx, nowSec)
-                    val cur = steps[idx]
-                    val started = cur.startedAt ?: nowSec
-                    steps[idx] = cur.copy(
-                        status = "passed",
-                        detail = "通过 · ${m.groupValues[1]} 条声明",
-                        startedAt = started,
-                        finishedAt = nowSec,
-                        durationMs = ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                    )
-                }
+                finishStep(state, "axiom_audit", "passed", "通过 · ${m.groupValues[1]} 条声明", nowSec)
                 return
             }
             UPLOAD_START_RE.find(line)?.let { m ->
@@ -573,19 +598,7 @@ class JobAttemptProgressTracker {
             }
             UPLOAD_ALL_CACHED_RE.find(line)?.let { m ->
                 state.activeBuildKey = null
-                val idx = stepIdx(steps, "publish_cache")
-                if (idx >= 0) {
-                    completeStepsBefore(state, idx, nowSec)
-                    val cur = steps[idx]
-                    val started = cur.startedAt ?: nowSec
-                    steps[idx] = cur.copy(
-                        status = "passed",
-                        detail = "全部 ${m.groupValues[1]} 个 Blob 已命中中枢缓存",
-                        startedAt = started,
-                        finishedAt = nowSec,
-                        durationMs = ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                    )
-                }
+                finishStep(state, "publish_cache", "passed", "全部 ${m.groupValues[1]} 个 Blob 已命中中枢缓存", nowSec)
                 return
             }
             UPLOAD_PROGRESS_RE.find(line)?.let { m ->
@@ -603,35 +616,12 @@ class JobAttemptProgressTracker {
             }
             UPLOAD_DONE_RE.find(line)?.let { m ->
                 state.activeBuildKey = null
-                val idx = stepIdx(steps, "publish_cache")
-                if (idx >= 0) {
-                    completeStepsBefore(state, idx, nowSec)
-                    val cur = steps[idx]
-                    val started = cur.startedAt ?: nowSec
-                    steps[idx] = cur.copy(
-                        status = "passed",
-                        detail = m.groupValues[1].trim(),
-                        progressCurrent = cur.progressTotal ?: cur.progressCurrent,
-                        startedAt = started,
-                        finishedAt = nowSec,
-                        durationMs = ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                    )
-                }
+                finishStep(state, "publish_cache", "passed", m.groupValues[1].trim(), nowSec, fillProgress = true)
                 return
             }
             UPLOAD_SKIPPED_RE.find(line)?.let { m ->
                 state.activeBuildKey = null
-                val idx = stepIdx(steps, "publish_cache")
-                if (idx >= 0) {
-                    completeStepsBefore(state, idx, nowSec)
-                    steps[idx] = steps[idx].copy(
-                        status = "skipped",
-                        detail = "跳过上传: ${m.groupValues[1]}",
-                        startedAt = steps[idx].startedAt ?: nowSec,
-                        finishedAt = nowSec,
-                        durationMs = 0L,
-                    )
-                }
+                finishStep(state, "publish_cache", "skipped", "跳过上传: ${m.groupValues[1]}", nowSec, durationOverrideMs = 0L)
                 return
             }
             SERVICE_RUNTIME_RE.find(line)?.let { m ->
@@ -705,34 +695,13 @@ class JobAttemptProgressTracker {
                         val s = out[i]
                         when (s.status) {
                             "running" -> {
-                                val started = s.startedAt ?: nowSec
-                                val dur = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L)
                                 if (s.key in LAKE_BUILD_STEP_KEYS) {
                                     val builtCount = if (s.progressUnit == "modules") (s.progressCurrent ?: 0L) else 0L
-                                    if (builtCount > 0L) {
-                                        out[i] = s.copy(
-                                            status = "passed",
-                                            progressCurrent = builtCount,
-                                            progressTotal = builtCount,
-                                            progressUnit = "modules",
-                                            startedAt = started,
-                                            finishedAt = nowSec,
-                                            durationMs = dur,
-                                        )
-                                    } else {
-                                        val wasLakeBuild = s.detail == null || s.detail in LAKE_BUILD_DEFAULT_DETAILS
-                                        out[i] = s.copy(
-                                            status = "passed",
-                                            detail = if (wasLakeBuild) ALL_CACHED_DETAIL else s.detail,
-                                            progressCurrent = null,
-                                            progressTotal = null,
-                                            progressUnit = null,
-                                            startedAt = started,
-                                            finishedAt = nowSec,
-                                            durationMs = dur,
-                                        )
-                                    }
+                                    val wasLakeBuild = s.detail == null || s.detail in LAKE_BUILD_DEFAULT_DETAILS
+                                    out[i] = completeLakeBuildStep(s, builtCount, wasLakeBuild, nowSec)
                                 } else {
+                                    val started = s.startedAt ?: nowSec
+                                    val dur = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L)
                                     out[i] = s.copy(
                                         status = "passed",
                                         progressCurrent = s.progressTotal ?: s.progressCurrent,
@@ -742,42 +711,12 @@ class JobAttemptProgressTracker {
                                     )
                                 }
                             }
-                            "pending" -> {
-                                out[i] = s.copy(status = "skipped")
-                            }
+                            "pending" -> out[i] = s.copy(status = "skipped")
                         }
                     }
                 }
-                JobState.CANCELLED -> {
-                    val runningIdx = out.indexOfLast { it.status == "running" }
-                    if (runningIdx >= 0) {
-                        val s = out[runningIdx]
-                        val started = s.startedAt ?: nowSec
-                        out[runningIdx] = s.copy(
-                            status = "cancelled",
-                            detail = failureReason?.takeIf { it.isNotBlank() } ?: s.detail,
-                            startedAt = started,
-                            finishedAt = nowSec,
-                            durationMs = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                        )
-                    }
-                }
-                JobState.FAILED, JobState.RESOURCE_FAILED -> {
-                    val targetIdx = out.indexOfLast { it.status == "running" }
-                        .takeIf { it >= 0 }
-                        ?: out.indexOfFirst { it.status == "pending" }
-                    if (targetIdx >= 0) {
-                        val s = out[targetIdx]
-                        val started = s.startedAt ?: nowSec
-                        out[targetIdx] = s.copy(
-                            status = "failed",
-                            detail = failureReason?.takeIf { it.isNotBlank() } ?: s.detail,
-                            startedAt = started,
-                            finishedAt = nowSec,
-                            durationMs = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                        )
-                    }
-                }
+                JobState.CANCELLED -> markTerminalStep(out, "cancelled", failureReason, nowSec, fallbackToPending = false)
+                JobState.FAILED, JobState.RESOURCE_FAILED -> markTerminalStep(out, "failed", failureReason, nowSec, fallbackToPending = true)
                 else -> Unit
             }
             return out
@@ -791,20 +730,7 @@ class JobAttemptProgressTracker {
             nowSec: Long,
         ): List<JobStepRecord> {
             val out = steps.toMutableList()
-            val targetIdx = out.indexOfLast { it.status == "running" }
-                .takeIf { it >= 0 }
-                ?: out.indexOfFirst { it.status == "pending" }
-            if (targetIdx >= 0) {
-                val s = out[targetIdx]
-                val started = s.startedAt ?: nowSec
-                out[targetIdx] = s.copy(
-                    status = if (isRebase) "cancelled" else "failed",
-                    detail = reason?.takeIf { it.isNotBlank() } ?: s.detail,
-                    startedAt = started,
-                    finishedAt = nowSec,
-                    durationMs = s.durationMs ?: ((nowSec - started) * 1000L).coerceAtLeast(0L),
-                )
-            }
+            markTerminalStep(out, if (isRebase) "cancelled" else "failed", reason, nowSec, fallbackToPending = true)
             return out
         }
     }

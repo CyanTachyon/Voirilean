@@ -223,15 +223,7 @@ class OperationsQueryService(
     }
 
     companion object {
-        fun mapJobState(job: JobSummary): String = when (job.state) {
-            JobState.QUEUED -> "queued"
-            JobState.DISPATCHING -> "dispatching"
-            JobState.RUNNING -> "running"
-            JobState.PASSED -> if (job.kind.isFormalAcceptance()) "integrated" else "passed"
-            JobState.FAILED -> "failed"
-            JobState.RESOURCE_FAILED -> "resource_failed"
-            JobState.CANCELLED -> "cancelled"
-        }
+        fun mapJobState(job: JobSummary): String = job.state.toPanelState(job.kind)
 
         fun toOpsJobRow(
             j: JobSummary,

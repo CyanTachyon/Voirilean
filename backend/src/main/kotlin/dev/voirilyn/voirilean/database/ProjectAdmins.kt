@@ -54,14 +54,8 @@ class ProjectAdmins : SqlDao<ProjectAdmins.ProjectAdminTable>(ProjectAdminTable)
         }
     }
 
-    suspend fun listProjectIdsByUser(userId: UserId): List<ProjectId> = query {
-        innerJoin(Projects.ProjectTable, { table.projectId }, { Projects.ProjectTable.id })
-            .select(table.projectId, Projects.ProjectTable.status, Projects.ProjectTable.createdAt)
-            .where { table.userId eq userId }
-            .map { Triple(it[table.projectId], it[Projects.ProjectTable.status], it[Projects.ProjectTable.createdAt]) }
-            .sortedWith(compareBy({ it.second.displayOrder() }, { it.third }, { it.first.value }))
-            .map { it.first }
-    }
+    suspend fun listProjectIdsByUser(userId: UserId): List<ProjectId> =
+        listProjectIdsByUsers(listOf(userId))[userId].orEmpty()
 
     suspend fun listProjectIdsByUsers(userIds: Collection<UserId>): Map<UserId, List<ProjectId>> {
         if (userIds.isEmpty()) return emptyMap()

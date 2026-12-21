@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.dataClass.ProjectCodeStats
 import dev.voirilyn.voirilean.dataClass.ProjectId
 import dev.voirilyn.voirilean.dataClass.ProjectRecord
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
+import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import java.util.concurrent.ConcurrentHashMap
 
@@ -160,151 +161,27 @@ class ProjectCodeStatsService(
         }
 
         /**
-         * Single-pass Lean 4 line counter returning `(totalLines, codeLines)`.
+         * Lean 4 line counter returning `(totalLines, codeLines)`.
          * `codeLines` excludes blank lines and pure `--` / nested `/- ... -/` comment lines,
          * while respecting string literals `"..."` and raw strings `r#"..."#`.
          */
         @JvmStatic
         fun countLeanLines(source: String): Pair<Int, Int> {
             if (source.isEmpty()) return 0 to 0
+            val stripped = SourceChecks.stripLeanCommentsAndStrings(source, preserveStringPlaceholders = true)
             var totalLines = 0
             var codeLines = 0
             var lineHasCode = false
-            var blockDepth = 0
-            var inLineComment = false
-            var inString = false
-            var inRawString = false
-            var rawStringHashes = 0
-            var i = 0
-            val n = source.length
-
-            while (i < n) {
-                val c = source[i]
-                val next = if (i + 1 < n) source[i + 1] else '\u0000'
-                when {
-                    inLineComment -> {
-                        if (c == '\n') {
-                            inLineComment = false
-                            totalLines++
-                            if (lineHasCode) codeLines++
-                            lineHasCode = false
-                        }
-                        i++
-                    }
-                    blockDepth > 0 -> {
-                        when {
-                            c == '/' && next == '-' -> {
-                                blockDepth++
-                                i += 2
-                            }
-                            c == '-' && next == '/' -> {
-                                blockDepth--
-                                i += 2
-                            }
-                            c == '\n' -> {
-                                totalLines++
-                                if (lineHasCode) codeLines++
-                                lineHasCode = false
-                                i++
-                            }
-                            else -> i++
-                        }
-                    }
-                    inRawString -> {
-                        if (c == '\n') {
-                            totalLines++
-                            if (lineHasCode) codeLines++
-                            lineHasCode = false
-                            i++
-                        } else if (c == '"') {
-                            var matches = i + rawStringHashes < n
-                            if (matches) {
-                                for (h in 1..rawStringHashes) {
-                                    if (source[i + h] != '#') {
-                                        matches = false
-                                        break
-                                    }
-                                }
-                            }
-                            lineHasCode = true
-                            if (matches) {
-                                inRawString = false
-                                i += 1 + rawStringHashes
-                            } else {
-                                i++
-                            }
-                        } else {
-                            if (!c.isWhitespace()) lineHasCode = true
-                            i++
-                        }
-                    }
-                    inString -> {
-                        when {
-                            c == '\\' && i + 1 < n -> {
-                                if (next == '\n') {
-                                    totalLines++
-                                    if (lineHasCode) codeLines++
-                                    lineHasCode = false
-                                } else {
-                                    lineHasCode = true
-                                }
-                                i += 2
-                            }
-                            c == '"' -> {
-                                inString = false
-                                lineHasCode = true
-                                i++
-                            }
-                            c == '\n' -> {
-                                totalLines++
-                                if (lineHasCode) codeLines++
-                                lineHasCode = false
-                                i++
-                            }
-                            else -> {
-                                if (!c.isWhitespace()) lineHasCode = true
-                                i++
-                            }
-                        }
-                    }
-                    c == '-' && next == '-' -> {
-                        inLineComment = true
-                        i += 2
-                    }
-                    c == '/' && next == '-' -> {
-                        blockDepth = 1
-                        i += 2
-                    }
-                    c == 'r' && (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'')) && run {
-                        var k = i + 1
-                        while (k < n && source[k] == '#') k++
-                        k < n && source[k] == '"'
-                    } -> {
-                        var k = i + 1
-                        while (k < n && source[k] == '#') k++
-                        rawStringHashes = k - (i + 1)
-                        inRawString = true
-                        lineHasCode = true
-                        i = k + 1
-                    }
-                    c == '"' -> {
-                        inString = true
-                        lineHasCode = true
-                        i++
-                    }
-                    c == '\n' -> {
-                        totalLines++
-                        if (lineHasCode) codeLines++
-                        lineHasCode = false
-                        i++
-                    }
-                    else -> {
-                        if (!c.isWhitespace()) lineHasCode = true
-                        i++
-                    }
+            for (c in stripped) {
+                if (c == '\n') {
+                    totalLines++
+                    if (lineHasCode) codeLines++
+                    lineHasCode = false
+                } else if (!c.isWhitespace()) {
+                    lineHasCode = true
                 }
             }
-            if (!source.endsWith('\n')) {
+            if (!stripped.endsWith('\n')) {
                 totalLines++
                 if (lineHasCode) codeLines++
             }

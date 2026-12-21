@@ -62,13 +62,8 @@ data class CardGraphRow(
     val priority: Int,
     val splitDepth: Int,
     val dependsOn: List<String>,
-    val createdBySplitId: SplitId?,
-)
-
-data class CardOwnedPathsRow(
-    val code: String,
-    val kind: CardKind,
     val ownedPaths: List<String>,
+    val createdBySplitId: SplitId?,
 )
 
 data class CardRecord(

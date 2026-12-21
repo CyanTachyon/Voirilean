@@ -104,38 +104,28 @@ class JobDispatcher(
 
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
 
-    private data class PendingAck(
+    private data class DispatchedJobContext(
         val nodeId: WorkerNodeId,
-        val dispatchedAt: Instant = Clock.System.now(),
+        val kind: JobKind,
+        val attempt: Int,
+        val allowedBlobs: Set<String> = emptySet(),
+        val depSnapshots: List<AssignedProjectDependency> = emptyList(),
+        val depsFingerprint: String = "",
+        @Volatile var pendingAckAt: Instant? = null,
+        @Volatile var lastFlushPhase: JobPhase? = null,
+        @Volatile var lastFlushMs: Long = 0L,
     )
 
-    private val pendingAckByJob = ConcurrentHashMap<String, PendingAck>()
-    private val activeJobBlobs = ConcurrentHashMap<String, Pair<WorkerNodeId, Set<String>>>()
-    private val activeJobDepSnapshots = ConcurrentHashMap<String, Pair<WorkerNodeId, List<AssignedProjectDependency>>>()
-    private val activeJobDepsFingerprint = ConcurrentHashMap<String, String>()
-    private val activeJobMeta = ConcurrentHashMap<String, Pair<JobKind, Int>>()
-    private val lastProgressFlushByJob = ConcurrentHashMap<String, Pair<JobPhase, Long>>()
+    private val activeJobs = ConcurrentHashMap<String, DispatchedJobContext>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var loopJob: Job? = null
     private var lastZombieCheckMs: Long = 0L
 
     private fun clearJobInMemoryAuth(jobId: String, nodeId: WorkerNodeId? = null) {
         if (nodeId == null) {
-            pendingAckByJob.remove(jobId)
-            activeJobBlobs.remove(jobId)
-            activeJobDepSnapshots.remove(jobId)
-            activeJobDepsFingerprint.remove(jobId)
-            activeJobMeta.remove(jobId)
-            lastProgressFlushByJob.remove(jobId)
+            activeJobs.remove(jobId)
         } else {
-            pendingAckByJob.computeIfPresent(jobId) { _, pending -> if (pending.nodeId == nodeId) null else pending }
-            activeJobBlobs.computeIfPresent(jobId) { _, entry -> if (entry.first == nodeId) null else entry }
-            activeJobDepSnapshots.computeIfPresent(jobId) { _, entry -> if (entry.first == nodeId) null else entry }
-            if (activeJobBlobs[jobId] == null) {
-                activeJobDepsFingerprint.remove(jobId)
-                activeJobMeta.remove(jobId)
-                lastProgressFlushByJob.remove(jobId)
-            }
+            activeJobs.computeIfPresent(jobId) { _, ctx -> if (ctx.nodeId == nodeId) null else ctx }
         }
     }
 
@@ -151,8 +141,8 @@ class JobDispatcher(
 
     /** Authorizes HTTP Blob Pull (`GET /api/worker/jobs/{jobId}/blobs/{sha256}`) strictly to the assigned worker and manifest hashes. */
     fun isBlobAllowedForWorker(jobId: String, nodeId: WorkerNodeId, sha256: String): Boolean {
-        val (owner, shas) = activeJobBlobs[jobId] ?: return false
-        return owner == nodeId && sha256.lowercase() in shas
+        val ctx = activeJobs[jobId] ?: return false
+        return ctx.nodeId == nodeId && sha256.lowercase() in ctx.allowedBlobs
     }
 
     private suspend fun resolveActiveJobProjectForWorker(nodeId: WorkerNodeId, jobId: String): ProjectId? {
@@ -173,7 +163,7 @@ class JobDispatcher(
             return buildArtifactStore.getActiveManifest(projectId)
         }
         val rev = depLeanRev ?: return null
-        val authorizedDeps = activeJobDepSnapshots[jobId]?.takeIf { it.first == nodeId }?.second
+        val authorizedDeps = activeJobs[jobId]?.takeIf { it.nodeId == nodeId }?.depSnapshots
         val allowed = authorizedDeps?.any { it.projectId == depProjectId && it.leanRevisionSeq == rev }
             ?: runCatching {
                 projectDependencyService.resolveTransitiveSnapshots(projectId)
@@ -198,7 +188,7 @@ class JobDispatcher(
             logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: job inactive, missing, or owned by another worker")
             return null
         }
-        val authorizedDeps = activeJobDepSnapshots[jobId]?.takeIf { it.first == nodeId }?.second.orEmpty()
+        val authorizedDeps = activeJobs[jobId]?.takeIf { it.nodeId == nodeId }?.depSnapshots.orEmpty()
         val distinctShas = sha256s.map { it.lowercase() }.distinct()
         for (sha in distinctShas) {
             if (!BuildArtifactLayout.isHexSha256(sha)) {
@@ -231,19 +221,29 @@ class JobDispatcher(
         return out
     }
 
+    private fun requireArtifactPublishWorker(nodeId: WorkerNodeId, action: String): WorkerRegistry.LiveWorker {
+        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
+        val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
+        require(live.allowAcceptance) { "Worker is not authorized to $action verified build artifacts" }
+        return live
+    }
+
+    private suspend fun requirePublishableJobSummary(nodeId: WorkerNodeId, jobId: String, action: String): JobSummary {
+        requireArtifactPublishWorker(nodeId, action)
+        val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
+        val summary = jobs.findSummaryById(jid, includeLog = false) ?: error("Job not found")
+        require(!summary.state.isTerminal() && summary.workerNodeId == nodeId && summary.kind.canPublishArtifacts()) {
+            "Unauthorized job state or kind for verified artifact $action"
+        }
+        return summary
+    }
+
     suspend fun uploadAuthorizedArtifactBlobPairs(
         nodeId: WorkerNodeId,
         jobId: String,
         blobs: List<Pair<String, ByteArray>>,
     ): Result<Int> = runCatching {
-        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
-        val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
-        require(live.allowAcceptance) { "Worker is not authorized to upload verified build artifacts" }
-        val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
-        val summary = jobs.findSummaryById(jid, includeLog = false) ?: error("Job not found")
-        require(!summary.state.isTerminal() && summary.workerNodeId == nodeId && summary.kind.canPublishArtifacts()) {
-            "Unauthorized job state or kind for verified artifact upload"
-        }
+        requirePublishableJobSummary(nodeId, jobId, "upload")
         buildArtifactStore.putVerifiedBlobs(blobs, jobId = jobId)
     }
 
@@ -252,14 +252,7 @@ class JobDispatcher(
         jobId: String,
         sha256s: List<String>,
     ): Result<List<String>> = runCatching {
-        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
-        val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
-        require(live.allowAcceptance) { "Worker is not authorized to query verified build artifacts" }
-        val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
-        val summary = jobs.findSummaryById(jid, includeLog = false) ?: error("Job not found")
-        require(!summary.state.isTerminal() && summary.workerNodeId == nodeId && summary.kind.canPublishArtifacts()) {
-            "Unauthorized job state or kind for verified artifact preflight"
-        }
+        requirePublishableJobSummary(nodeId, jobId, "preflight")
         buildArtifactStore.filterMissingBlobsForJob(jobId, sha256s)
     }
 
@@ -277,9 +270,7 @@ class JobDispatcher(
         jobId: String,
         req: VerifiedArtifactStageRequest,
     ): Result<Unit> = runCatching {
-        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
-        val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
-        require(live.allowAcceptance) { "Worker is not authorized to stage verified build artifacts" }
+        requireArtifactPublishWorker(nodeId, "stage")
         val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
         val job = jobs.findById(jid) ?: error("Job not found")
         require(
@@ -291,7 +282,7 @@ class JobDispatcher(
             "Unauthorized job state, kind, or attempt for staging verified artifacts"
         }
         val project = projects.findById(job.projectId) ?: error("Project not found")
-        val depsFp = activeJobDepsFingerprint[jobId]
+        val depsFp = activeJobs[jobId]?.takeIf { it.nodeId == nodeId }?.depsFingerprint
             ?: runCatching { projectDependencyService.resolveTransitiveSnapshots(job.projectId).depsFingerprint }.getOrDefault("")
         val expectedPortableKey = BuildArtifactLayout.portableCompatibilityKey(job.manifestFiles, project.runtimeEnvHash, depsFp)
         buildArtifactStore.stageJobArtifacts(
@@ -315,6 +306,23 @@ class JobDispatcher(
                 else runCatching { sourceStore.buildRuntimeSourceSpec(p.id) }.getOrNull()
             }
 
+    fun eligibleProvisionSpecs(
+        live: WorkerRegistry.LiveWorker,
+        specs: List<RuntimeSourceSpec>,
+        force: Boolean = false,
+        diskFreeBytes: Long? = live.lastMetrics?.diskFreeBytes,
+    ): List<RuntimeSourceSpec> {
+        if (!force && (!runtimeConfig.autoProvision || !live.enabled)) return emptyList()
+        if (!force && diskFreeBytes != null && diskFreeBytes < runtimeConfig.minFreeDiskBytesForProvision) {
+            return emptyList()
+        }
+        return specs.filter { spec ->
+            spec.runtimeEnvHash !in live.readyEnvs &&
+                spec.runtimeEnvHash !in live.preparingEnvs &&
+                (force || !live.failedEnvs.containsKey(spec.runtimeEnvHash))
+        }
+    }
+
     /**
      * Unified runtime provisioning entry point for both automatic scheduling/hello and manual admin triggers.
      * - [force] = false: respects `runtimeConfig.autoProvision`, `live.enabled`, disk floor, and skips `failedEnvs`.
@@ -328,8 +336,7 @@ class JobDispatcher(
         val nodeId = live.record.id
         workerRegistry.markRuntimePreparing(nodeId, spec.runtimeEnvHash, spec.leanToolchain)
         if (!workerRegistry.sendFrame(nodeId, WorkerFrame.CentralPrepareRuntime(spec, force = force))) {
-            live.preparingEnvs.remove(spec.runtimeEnvHash)
-            live.preparingMarkedAtMs.remove(spec.runtimeEnvHash)
+            workerRegistry.clearRuntimePreparing(nodeId, spec.runtimeEnvHash)
         }
     }
 
@@ -338,24 +345,13 @@ class JobDispatcher(
         targetProjectId: ProjectId? = null,
         force: Boolean = false,
     ) {
-        if (!force && !runtimeConfig.autoProvision) return
         val live = workerRegistry.getLive(nodeId) ?: return
-        if (!force && !live.enabled) return
-        if (!force) {
-            val diskFree = live.lastMetrics?.diskFreeBytes
-            if (diskFree != null && diskFree < runtimeConfig.minFreeDiskBytesForProvision) {
-                logger.warning("Skipping auto-provision on ${live.record.nodeName}: low disk ($diskFree bytes)")
-                return
-            }
-        }
         val specs = if (targetProjectId != null) {
             listOfNotNull(runCatching { sourceStore.buildRuntimeSourceSpec(targetProjectId) }.getOrNull())
         } else {
             collectActiveRuntimeSpecs()
         }
-        for (spec in specs) {
-            if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
-            if (!force && live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
+        for (spec in eligibleProvisionSpecs(live, specs, force)) {
             logger.info("Dispatching CentralPrepareRuntime to ${live.record.nodeName} for env=${spec.runtimeEnvHash.take(12)} (${spec.leanToolchain}, force=$force)")
             dispatchPrepareRuntime(live, spec, force)
         }
@@ -363,13 +359,11 @@ class JobDispatcher(
 
     suspend fun broadcastSpec(spec: RuntimeSourceSpec) {
         if (!runtimeConfig.autoProvision) return
+        val single = listOf(spec)
         for (live in workerRegistry.listLive()) {
-            if (!live.enabled) continue
-            val diskFree = live.lastMetrics?.diskFreeBytes
-            if (diskFree != null && diskFree < runtimeConfig.minFreeDiskBytesForProvision) continue
-            if (spec.runtimeEnvHash in live.readyEnvs || spec.runtimeEnvHash in live.preparingEnvs) continue
-            if (live.failedEnvs.containsKey(spec.runtimeEnvHash)) continue
-            dispatchPrepareRuntime(live, spec, force = false)
+            if (eligibleProvisionSpecs(live, single, force = false).isNotEmpty()) {
+                dispatchPrepareRuntime(live, spec, force = false)
+            }
         }
     }
 
@@ -441,41 +435,46 @@ class JobDispatcher(
         )
     }
 
+    private suspend fun requeueOrTerminateInTx(
+        job: JobSummary,
+        expectedNodeId: WorkerNodeId,
+        reason: String,
+    ): Pair<Boolean, Boolean> = SqlDatabase.tx {
+        projects.lockForUpdate(job.projectId)
+        val fresh = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
+        if (fresh.state.isTerminal() || fresh.workerNodeId != expectedNodeId || fresh.attempt != job.attempt) {
+            return@tx (false to false)
+        }
+        if (fresh.attempt - fresh.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
+            jobs.requeue(
+                id = fresh.id,
+                reason = reason,
+                logEndOffset = jobLogStore.currentSize(fresh.id),
+                attemptSteps = progressTracker.getLiveSteps(fresh.id.value, fresh.attempt),
+            ) to false
+        } else {
+            jobService.terminateActiveJobInTx(job = job, reason = reason)
+        }
+    }
+
     private suspend fun reconcileWorkerInFlightJobs(
         nodeId: WorkerNodeId,
         keepRunningJobIds: Set<String>,
         reason: String,
     ) {
-        pendingAckByJob.entries.removeIf { (jid, p) -> p.nodeId == nodeId && jid !in keepRunningJobIds }
-        val removedJobs = activeJobBlobs.entries
-            .filter { (jid, v) -> v.first == nodeId && jid !in keepRunningJobIds }
+        val removedJobs = activeJobs.entries
+            .filter { (jid, ctx) -> ctx.nodeId == nodeId && jid !in keepRunningJobIds }
             .map { it.key }
         for (jid in removedJobs) {
-            clearJobInMemoryAuth(jid)
+            clearJobInMemoryAuth(jid, nodeId)
             buildArtifactStore.discardStagedArtifacts(jid)
         }
         var changed = false
         for (job in jobs.listInFlightSummariesByWorker(nodeId)) {
             if (job.id.value in keepRunningJobIds) continue
-            lastProgressFlushByJob.remove(job.id.value)
+            clearJobInMemoryAuth(job.id.value, nodeId)
             buildArtifactStore.discardStagedArtifacts(job.id)
-            val (jobChanged, projectChanged) = SqlDatabase.tx {
-                projects.lockForUpdate(job.projectId)
-                val fresh = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
-                if (fresh.state.isTerminal() || fresh.workerNodeId != nodeId || fresh.attempt != job.attempt) {
-                    return@tx (false to false)
-                }
-                if (fresh.attempt - fresh.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
-                    jobs.requeue(
-                        id = fresh.id,
-                        reason = reason,
-                        logEndOffset = jobLogStore.currentSize(fresh.id),
-                        attemptSteps = progressTracker.getLiveSteps(fresh.id.value, fresh.attempt),
-                    ) to false
-                } else {
-                    jobService.terminateActiveJobInTx(job = job, reason = reason)
-                }
-            }
+            val (jobChanged, projectChanged) = requeueOrTerminateInTx(job, nodeId, reason)
             if (jobChanged) {
                 progressTracker.clear(job.id.value)
                 changed = true
@@ -584,11 +583,15 @@ class JobDispatcher(
                     stagedStubs.values +
                     assignedDeps.flatMap { it.manifest.values }
                 ).mapTo(hashSetOf()) { it.sha256.lowercase() }
-            activeJobBlobs[job.id.value] = worker.record.id to allowedShas
-            activeJobDepSnapshots[job.id.value] = worker.record.id to assignedDeps
-            activeJobDepsFingerprint[job.id.value] = depsFingerprint
-            activeJobMeta[job.id.value] = job.kind to job.attempt
-            pendingAckByJob[job.id.value] = PendingAck(worker.record.id)
+            activeJobs[job.id.value] = DispatchedJobContext(
+                nodeId = worker.record.id,
+                kind = job.kind,
+                attempt = job.attempt,
+                allowedBlobs = allowedShas,
+                depSnapshots = assignedDeps,
+                depsFingerprint = depsFingerprint,
+                pendingAckAt = Clock.System.now(),
+            )
             workerRegistry.markJobDispatched(worker.record.id, job.id.value)
 
             val maxSec = runtimeLimitSeconds(
@@ -685,13 +688,13 @@ class JobDispatcher(
             }
         }
         val ackTimeout = 30.seconds
-        for ((jid, pending) in pendingAckByJob.entries.toList()) {
-            if (now - pending.dispatchedAt > ackTimeout && pendingAckByJob.remove(jid, pending)) {
-                clearJobInMemoryAuth(jid, pending.nodeId)
+        for ((jid, ctx) in activeJobs.entries.toList()) {
+            val ackAt = ctx.pendingAckAt ?: continue
+            if (now - ackAt > ackTimeout && activeJobs.remove(jid, ctx)) {
                 buildArtifactStore.discardStagedArtifacts(jid)
-                workerRegistry.markJobFinished(pending.nodeId, jid)
+                workerRegistry.markJobFinished(ctx.nodeId, jid)
                 val job = jobs.findSummaryById(JobId(jid))
-                if (job != null && job.state == JobState.DISPATCHING && job.workerNodeId == pending.nodeId) {
+                if (job != null && job.state == JobState.DISPATCHING && job.workerNodeId == ctx.nodeId) {
                     jobs.requeue(job.id, "Dispatch acknowledgment timeout")
                     snapshotService.notifyJobsChanged()
                 }
@@ -733,7 +736,7 @@ class JobDispatcher(
                     "Assigned worker no longer reports in-flight job after heartbeat/grace window"
                 }
                 job.state == JobState.DISPATCHING &&
-                    pendingAckByJob[job.id.value]?.nodeId != wid &&
+                    activeJobs[job.id.value]?.let { it.nodeId == wid && it.pendingAckAt != null } != true &&
                     !live.trackedJobs.containsKey(job.id.value) &&
                     elapsedSec >= 45L -> {
                     "Dispatching job orphaned without pending acknowledgement"
@@ -741,23 +744,7 @@ class JobDispatcher(
                 else -> null
             } ?: continue
 
-            val (jobChanged, projectChanged) = SqlDatabase.tx {
-                projects.lockForUpdate(job.projectId)
-                val fresh = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
-                if (fresh.state.isTerminal() || fresh.workerNodeId != wid || fresh.attempt != job.attempt) {
-                    return@tx (false to false)
-                }
-                if (fresh.attempt - fresh.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
-                    jobs.requeue(
-                        id = fresh.id,
-                        reason = zombieReason,
-                        logEndOffset = jobLogStore.currentSize(fresh.id),
-                        attemptSteps = progressTracker.getLiveSteps(fresh.id.value, fresh.attempt),
-                    ) to false
-                } else {
-                    jobService.terminateActiveJobInTx(job = job, reason = zombieReason)
-                }
-            }
+            val (jobChanged, projectChanged) = requeueOrTerminateInTx(job, wid, zombieReason)
             if (jobChanged) {
                 logger.warning("Reconciling zombie job ${job.id.value} (state=${job.state}, worker=${wid.value}, attempt=${job.attempt}): $zombieReason")
                 clearJobInMemoryAuth(job.id.value, wid)
@@ -799,8 +786,8 @@ class JobDispatcher(
 
             is WorkerFrame.WorkerJobAccepted -> {
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
-                val pending = pendingAckByJob[frame.jobId]
-                if (pending == null || pending.nodeId != node.id) {
+                val ctx = activeJobs[frame.jobId]
+                if (ctx == null || ctx.nodeId != node.id || ctx.pendingAckAt == null) {
                     logger.warning("Rejected job_accepted for job ${frame.jobId} from node ${node.nodeName} (${node.id})")
                     val summary = jobs.findSummaryById(jobId)
                     if (summary == null || summary.state.isTerminal() || summary.workerNodeId != node.id) {
@@ -808,20 +795,17 @@ class JobDispatcher(
                     }
                     return
                 }
-                if (!pendingAckByJob.remove(frame.jobId, pending)) return
-                val meta = activeJobMeta[frame.jobId] ?: jobs.findSummaryById(jobId, includeLog = false)?.let { it.kind to it.attempt }
+                ctx.pendingAckAt = null
                 val logStartOffset = jobLogStore.currentSize(jobId)
-                if (meta != null && meta.second > 1) {
+                if (ctx.attempt > 1) {
                     runCatching {
                         jobLogStore.appendLog(
                             jobId,
-                            "\n========== Attempt #${meta.second} · worker=${node.nodeName} (slot #${frame.slotIndex + 1}) ==========\n",
+                            "\n========== Attempt #${ctx.attempt} · worker=${node.nodeName} (slot #${frame.slotIndex + 1}) ==========\n",
                         )
                     }
                 }
-                val initialSteps = meta?.let { (kind, att) ->
-                    progressTracker.onAttemptRunning(frame.jobId, kind, att)
-                }
+                val initialSteps = progressTracker.onAttemptRunning(frame.jobId, ctx.kind, ctx.attempt)
                 val marked = jobs.markRunning(
                     id = jobId,
                     workerNodeId = node.id,
@@ -842,13 +826,12 @@ class JobDispatcher(
 
             is WorkerFrame.WorkerJobRejected -> {
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
-                val pending = pendingAckByJob[frame.jobId]
-                if (pending == null || pending.nodeId != node.id) {
+                val ctx = activeJobs[frame.jobId]
+                if (ctx == null || ctx.nodeId != node.id || ctx.pendingAckAt == null) {
                     logger.warning("Rejected job_rejected for job ${frame.jobId} from non-owner ${node.nodeName}")
                     return
                 }
-                if (!pendingAckByJob.remove(frame.jobId, pending)) return
-                clearJobInMemoryAuth(frame.jobId)
+                if (!activeJobs.remove(frame.jobId, ctx)) return
                 buildArtifactStore.discardStagedArtifacts(frame.jobId)
                 workerRegistry.markJobFinished(node.id, frame.jobId)
                 jobs.requeue(jobId, frame.reason)
@@ -860,26 +843,30 @@ class JobDispatcher(
                 val chunk = if (frame.logChunk.length > 262_144) frame.logChunk.take(262_144) else frame.logChunk
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
                 val ownerInMem = workerRegistry.getJobNodeId(frame.jobId)
+                var cachedSummary: JobSummary? = null
                 val authorized = if (ownerInMem != null) {
                     ownerInMem == node.id
                 } else {
-                    val summary = jobs.findSummaryById(jobId)
-                    summary != null && !summary.state.isTerminal() && summary.workerNodeId == node.id
+                    cachedSummary = jobs.findSummaryById(jobId, includeLog = false)
+                    cachedSummary != null && !cachedSummary.state.isTerminal() && cachedSummary.workerNodeId == node.id
                 }
                 if (!authorized) return
                 jobLogStore.appendLog(jobId, chunk)
-                val meta = activeJobMeta[frame.jobId] ?: jobs.findSummaryById(jobId, includeLog = false)?.let {
-                    val pair = it.kind to it.attempt
-                    activeJobMeta[frame.jobId] = pair
-                    pair
+                val ctx = activeJobs[frame.jobId]?.takeIf { it.nodeId == node.id } ?: run {
+                    val summary = cachedSummary ?: jobs.findSummaryById(jobId, includeLog = false)
+                    summary?.let {
+                        activeJobs.computeIfAbsent(frame.jobId) {
+                            DispatchedJobContext(nodeId = node.id, kind = summary.kind, attempt = summary.attempt)
+                        }
+                    }
                 }
-                val liveSteps = meta?.let { (kind, att) ->
-                    progressTracker.onProgressChunk(frame.jobId, kind, att, frame.phase, chunk)
+                val liveSteps = ctx?.let {
+                    progressTracker.onProgressChunk(frame.jobId, it.kind, it.attempt, frame.phase, chunk)
                 }
                 val nowMs = System.currentTimeMillis()
-                val prev = lastProgressFlushByJob[frame.jobId]
-                if (prev == null || prev.first != frame.phase || (nowMs - prev.second) >= 5_000L) {
-                    lastProgressFlushByJob[frame.jobId] = frame.phase to nowMs
+                if (ctx == null || ctx.lastFlushPhase != frame.phase || (nowMs - ctx.lastFlushMs) >= 5_000L) {
+                    ctx?.lastFlushPhase = frame.phase
+                    ctx?.lastFlushMs = nowMs
                     jobs.updateProgress(jobId, frame.phase, jobLogStore.readLogTail(jobId), liveSteps)
                 }
             }
@@ -901,7 +888,7 @@ class JobDispatcher(
             }
 
             is WorkerFrame.WorkerCancelAck -> {
-                val ownsPending = pendingAckByJob[frame.jobId]?.nodeId == node.id
+                val ownsPending = activeJobs[frame.jobId]?.let { it.nodeId == node.id && it.pendingAckAt != null } == true
                 val ownsInFlight = workerRegistry.getLive(node.id)?.trackedJobs?.containsKey(frame.jobId) == true
                 if (!ownsPending && !ownsInFlight) return
                 clearJobInMemoryAuth(frame.jobId, node.id)

@@ -9,6 +9,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
@@ -73,6 +74,7 @@ class ProjectRevisionSnapshots :
         }
     }
 
+    /** Raw SQL required: Exposed DSL cannot express PostgreSQL lateral set-returning `jsonb_each(...)` with `UNION`. */
     suspend fun listAllReferencedBlobs(): Set<String> = transactionQuery {
         val out = hashSetOf<String>()
         val sql = """
@@ -152,13 +154,13 @@ class ProjectRevisionSnapshots :
     }
 
     suspend fun deleteUnreferencedSnapshots(keepKeys: Set<Pair<ProjectId, Long>>): Int = query {
-        val existing = select(table.projectId, table.leanRevisionSeq)
+        val toDeleteByProject = select(table.projectId, table.leanRevisionSeq)
             .map { it[table.projectId] to it[table.leanRevisionSeq] }
+            .filterNot { it in keepKeys }
+            .groupBy({ it.first }, { it.second })
         var deleted = 0
-        for ((pid, seq) in existing) {
-            if ((pid to seq) !in keepKeys) {
-                deleted += deleteWhere { (table.projectId eq pid) and (table.leanRevisionSeq eq seq) }
-            }
+        for ((pid, seqs) in toDeleteByProject) {
+            deleted += deleteWhere { (table.projectId eq pid) and (table.leanRevisionSeq inList seqs) }
         }
         deleted
     }

@@ -39,23 +39,51 @@ class PanelSnapshotService(
     )
     val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
 
-    // Lightweight card-graph LRU cache (omitModules = true): keyed by (projectId, stateVersion, workerReadinessKey)
-    private val cardGraphCache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Snapshot>(32, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean = size > 24
-        }
-    )
-    private val cardGraphFillLocks = ConcurrentHashMap<ProjectId, Mutex>()
-    private val latestCachedGraphVersion = ConcurrentHashMap<ProjectId, Long>()
+    private class VersionedSnapshotCache(private val maxEntries: Int) {
+        private val cache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
+            object : LinkedHashMap<String, Snapshot>(maxEntries + 8, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean =
+                    size > maxEntries
+            }
+        )
+        private val fillLocks = ConcurrentHashMap<ProjectId, Mutex>()
+        private val latestVersion = ConcurrentHashMap<ProjectId, Long>()
 
-    // Full snapshot LRU cache (with indexed Lean modules): keyed by (projectId, stateVersion, workerReadinessKey)
-    private val fullSnapshotCache: MutableMap<String, Snapshot> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, Snapshot>(24, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Snapshot>?): Boolean = size > 16
+        fun store(projectId: ProjectId, workerReadinessKey: String, snapshot: Snapshot) {
+            val actualKey = "${projectId.value}:${snapshot.stateVersion}:$workerReadinessKey"
+            val prefix = "${projectId.value}:"
+            synchronized(cache) {
+                val prevVer = latestVersion[projectId] ?: 0L
+                if (snapshot.stateVersion >= prevVer) {
+                    latestVersion[projectId] = snapshot.stateVersion
+                    cache.keys.removeIf { it.startsWith(prefix) && it != actualKey }
+                    cache[actualKey] = snapshot
+                }
+            }
         }
-    )
-    private val fullSnapshotFillLocks = ConcurrentHashMap<ProjectId, Mutex>()
-    private val latestCachedFullVersion = ConcurrentHashMap<ProjectId, Long>()
+
+        suspend fun getOrFill(
+            project: ProjectRecord,
+            workerReadinessKey: String,
+            onBuilt: ((Snapshot) -> Unit)? = null,
+            build: suspend () -> Snapshot,
+        ): Snapshot {
+            val cacheKey = "${project.id.value}:${project.stateVersion}:$workerReadinessKey"
+            cache[cacheKey]?.let { return it }
+            val lock = fillLocks.computeIfAbsent(project.id) { Mutex() }
+            return lock.withLock {
+                cache[cacheKey]?.let { return@withLock it }
+                val built = build()
+                store(project.id, workerReadinessKey, built)
+                onBuilt?.invoke(built)
+                built
+            }
+        }
+    }
+
+    // Lightweight card-graph LRU cache (omitModules = true) & full snapshot LRU cache (with indexed Lean modules)
+    private val cardGraphCache = VersionedSnapshotCache(maxEntries = 24)
+    private val fullSnapshotCache = VersionedSnapshotCache(maxEntries = 16)
 
     fun currentRevisionSeq(): String = revisionSeq.get().toString()
 
@@ -137,66 +165,25 @@ class PanelSnapshotService(
         overview: Boolean = false,
         omitModules: Boolean = false,
     ): Snapshot {
+        val project = ctx.project ?: return emptySnapshot()
         if (omitModules) {
-            return buildOrCacheCardGraph(ctx)
+            return cardGraphCache.getOrFill(project, ctx.workerReadinessKey) {
+                buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount, includeModules = false)
+            }
         }
-        val full = buildOrCacheFullSnapshot(ctx)
+        val full = fullSnapshotCache.getOrFill(
+            project = project,
+            workerReadinessKey = ctx.workerReadinessKey,
+            onBuilt = { built ->
+                cardGraphCache.store(project.id, ctx.workerReadinessKey, built.copy(modules = emptyList()))
+            },
+        ) {
+            buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount, includeModules = true)
+        }
         if (!overview) return full
         return full.copy(
             modules = full.modules.map { m -> m.copy(declarations = emptyList()) },
         )
-    }
-
-    private fun storeInCache(
-        cache: MutableMap<String, Snapshot>,
-        latestMap: ConcurrentHashMap<ProjectId, Long>,
-        projectId: ProjectId,
-        workerReadinessKey: String,
-        snapshot: Snapshot,
-    ) {
-        val actualKey = "${projectId.value}:${snapshot.stateVersion}:$workerReadinessKey"
-        val prefix = "${projectId.value}:"
-        synchronized(cache) {
-            val prevVer = latestMap[projectId] ?: 0L
-            if (snapshot.stateVersion >= prevVer) {
-                latestMap[projectId] = snapshot.stateVersion
-                cache.keys.removeIf { it.startsWith(prefix) && it != actualKey }
-                cache[actualKey] = snapshot
-            }
-        }
-    }
-
-    private suspend fun buildOrCacheCardGraph(ctx: SnapshotContext): Snapshot {
-        val project = ctx.project ?: return emptySnapshot()
-        val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
-        cardGraphCache[cacheKey]?.let { return it }
-        val lock = cardGraphFillLocks.computeIfAbsent(project.id) { Mutex() }
-        return lock.withLock {
-            cardGraphCache[cacheKey]?.let { return@withLock it }
-            val built = buildCardGraphSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
-            storeInCache(cardGraphCache, latestCachedGraphVersion, project.id, ctx.workerReadinessKey, built)
-            built
-        }
-    }
-
-    private suspend fun buildOrCacheFullSnapshot(ctx: SnapshotContext): Snapshot {
-        val project = ctx.project ?: return emptySnapshot()
-        val cacheKey = "${project.id.value}:${project.stateVersion}:${ctx.workerReadinessKey}"
-        fullSnapshotCache[cacheKey]?.let { return it }
-        val lock = fullSnapshotFillLocks.computeIfAbsent(project.id) { Mutex() }
-        return lock.withLock {
-            fullSnapshotCache[cacheKey]?.let { return@withLock it }
-            val built = buildFullSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount)
-            storeInCache(fullSnapshotCache, latestCachedFullVersion, project.id, ctx.workerReadinessKey, built)
-            storeInCache(
-                cardGraphCache,
-                latestCachedGraphVersion,
-                project.id,
-                ctx.workerReadinessKey,
-                built.copy(modules = emptyList()),
-            )
-            built
-        }
     }
 
     private fun emptySnapshot(): Snapshot {
@@ -344,27 +331,23 @@ class PanelSnapshotService(
         val depRows = projectDependencies.listByProject(projectId)
         val depProjMap = projects.findByIds(depRows.map { it.dependsOnProjectId })
         val depBriefs = depRows.map { r ->
-            ProjectDependencyBrief(
-                dependsOnProjectId = r.dependsOnProjectId,
-                dependsOnModuleRoot = depProjMap[r.dependsOnProjectId]?.moduleRoot
-                    ?: dev.voirilyn.voirilean.source.LeanImportsGenerator.defaultModuleRootFromSlug(r.dependsOnProjectId.value),
-                pinnedLeanRevisionSeq = r.pinnedLeanRevisionSeq,
-            )
+            dev.voirilyn.voirilean.jobs.ProjectDependencyService.toDependencyBrief(r, depProjMap)
         }
-        val pendingDepRequestCount = projectDependencyRequests
-            .listByProject(projectId, DependencyRequestStatus.PENDING).size
+        val pendingDepRequestCount = projectDependencyRequests.countPendingByProject(projectId)
         return depBriefs to pendingDepRequestCount
     }
 
-    private suspend fun buildCardGraphSnapshot(
+    private suspend fun buildSnapshot(
         project: ProjectRecord,
         readyWorkers: Int,
         preparingWorkers: Int,
+        includeModules: Boolean,
     ): Snapshot {
-        data class GraphReadSet(
+        data class ReadSet(
             val freshProject: ProjectRecord,
             val graphRows: List<CardGraphRow>,
             val allSplits: List<CardSplitRecord>,
+            val headFiles: Map<String, FileEntry>?,
             val depBriefs: List<ProjectDependencyBrief>,
             val pendingDepRequestCount: Int,
         )
@@ -372,56 +355,11 @@ class PanelSnapshotService(
             val freshProject = projects.findById(project.id) ?: project
             val graphRows = cards.listGraphNodesByProject(project.id)
             val allSplits = cardSplits.listByProject(project.id)
+            val headFiles = if (includeModules) sourceStore.currentManifest(project.id) else null
             val (depBriefs, pendingDepRequestCount) = loadProjectDepsInTx(project.id)
-            GraphReadSet(freshProject, graphRows, allSplits, depBriefs, pendingDepRequestCount)
+            ReadSet(freshProject, graphRows, allSplits, headFiles, depBriefs, pendingDepRequestCount)
         }
-        val (freshProject, graphRows, allSplits, depBriefs, pendingDepRequestCount) = readSet
-        val parts = buildGraphParts(
-            graphRows,
-            allSplits,
-            readyWorkers,
-            preparingWorkers,
-            freshProject.leanToolchain,
-            pendingDepRequestCount,
-        )
-        val codeStats = codeStatsService.getProjectStats(freshProject)
-
-        return Snapshot(
-            stateVersion = freshProject.stateVersion,
-            generatedAt = Clock.System.now().toString(),
-            project = toSnapshotProject(freshProject, depBriefs, pendingDepRequestCount),
-            nodes = parts.nodes,
-            edges = parts.edges,
-            modules = emptyList(),
-            warnings = parts.warnings,
-            codeStats = codeStats,
-        )
-    }
-
-    private suspend fun buildFullSnapshot(
-        project: ProjectRecord,
-        readyWorkers: Int,
-        preparingWorkers: Int,
-    ): Snapshot {
-        data class FullReadSet(
-            val freshProject: ProjectRecord,
-            val graphRows: List<CardGraphRow>,
-            val allSplits: List<CardSplitRecord>,
-            val ownedRows: List<CardOwnedPathsRow>,
-            val headFiles: Map<String, FileEntry>,
-            val depBriefs: List<ProjectDependencyBrief>,
-            val pendingDepRequestCount: Int,
-        )
-        val readSet = SqlDatabase.txRepeatableReadOnly {
-            val freshProject = projects.findById(project.id) ?: project
-            val graphRows = cards.listGraphNodesByProject(project.id)
-            val allSplits = cardSplits.listByProject(project.id)
-            val ownedRows = cards.listOwnedPathsByProject(project.id)
-            val headFiles = sourceStore.currentManifest(project.id)
-            val (depBriefs, pendingDepRequestCount) = loadProjectDepsInTx(project.id)
-            FullReadSet(freshProject, graphRows, allSplits, ownedRows, headFiles, depBriefs, pendingDepRequestCount)
-        }
-        val (freshProject, graphRows, allSplits, ownedRows, headFiles, depBriefs, pendingDepRequestCount) = readSet
+        val (freshProject, graphRows, allSplits, headFiles, depBriefs, pendingDepRequestCount) = readSet
         val parts = buildGraphParts(
             graphRows,
             allSplits,
@@ -431,44 +369,50 @@ class PanelSnapshotService(
             pendingDepRequestCount,
         )
 
-        val cardKindByCode = ownedRows.associate { it.code to it.kind }
-        val exactOwners = hashMapOf<String, MutableList<String>>()
-        val dirPrefixOwners = mutableListOf<Pair<String, String>>()
-        for (c in ownedRows) {
-            for (rawOwn in c.ownedPaths) {
-                val normO = rawOwn.trimEnd('/')
-                if (normO.endsWith(".lean")) {
-                    exactOwners.getOrPut(normO) { mutableListOf() }.add(c.code)
-                } else if (normO.isNotEmpty()) {
-                    dirPrefixOwners.add("$normO/" to c.code)
+        val modulesList: List<LeanModule>
+        val codeStats: ProjectCodeStats
+        if (includeModules && headFiles != null) {
+            val cardKindByCode = graphRows.associate { it.code to it.kind }
+            val exactOwners = hashMapOf<String, MutableList<String>>()
+            val dirPrefixOwners = mutableListOf<Pair<String, String>>()
+            for (c in graphRows) {
+                for (rawOwn in c.ownedPaths) {
+                    val normO = rawOwn.trimEnd('/')
+                    if (normO.endsWith(".lean")) {
+                        exactOwners.getOrPut(normO) { mutableListOf() }.add(c.code)
+                    } else if (normO.isNotEmpty()) {
+                        dirPrefixOwners.add("$normO/" to c.code)
+                    }
                 }
             }
-        }
 
-        val modulesList = mutableListOf<LeanModule>()
-        for ((path, entry) in headFiles) {
-            if (!path.endsWith(".lean")) continue
-            val parsed = indexer.indexLeanCached(path, entry.sha256) {
-                sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+            modulesList = mutableListOf()
+            for ((path, entry) in headFiles) {
+                if (!path.endsWith(".lean")) continue
+                val parsed = indexer.indexLeanCached(path, entry.sha256) {
+                    sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+                }
+                val owners = linkedSetOf<String>()
+                exactOwners[path]?.let { owners.addAll(it) }
+                for ((prefix, code) in dirPrefixOwners) {
+                    if (path.startsWith(prefix)) owners.add(code)
+                }
+                val notePaths = owners.mapNotNull { code ->
+                    if (cardKindByCode[code] == CardKind.GENESIS) null
+                    else "notes/$code.tex".takeIf { headFiles.containsKey(it) }
+                }.distinct()
+                modulesList.add(parsed.copy(taskIds = owners.toList(), notePaths = notePaths))
             }
-            val owners = linkedSetOf<String>()
-            exactOwners[path]?.let { owners.addAll(it) }
-            for ((prefix, code) in dirPrefixOwners) {
-                if (path.startsWith(prefix)) owners.add(code)
-            }
-            val notePaths = owners.mapNotNull { code ->
-                if (cardKindByCode[code] == CardKind.GENESIS) null
-                else "notes/$code.tex".takeIf { headFiles.containsKey(it) }
-            }.distinct()
-            modulesList.add(parsed.copy(taskIds = owners.toList(), notePaths = notePaths))
+            codeStats = codeStatsService.computeFromManifest(
+                freshProject.id,
+                freshProject.moduleRoot,
+                freshProject.headRevisionSeq,
+                headFiles,
+            )
+        } else {
+            modulesList = emptyList()
+            codeStats = codeStatsService.getProjectStats(freshProject)
         }
-
-        val codeStats = codeStatsService.computeFromManifest(
-            freshProject.id,
-            freshProject.moduleRoot,
-            freshProject.headRevisionSeq,
-            headFiles,
-        )
 
         return Snapshot(
             stateVersion = freshProject.stateVersion,

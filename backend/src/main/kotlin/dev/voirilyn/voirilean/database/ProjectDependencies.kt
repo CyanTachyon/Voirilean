@@ -72,25 +72,21 @@ class ProjectDependencies : SqlDao<ProjectDependencies.ProjectDependencyTable>(P
         addedByUserId: UserId?,
     ) = query {
         val now = Clock.System.now()
-        val existing = select(table.projectId)
-            .where { (table.projectId eq projectId) and (table.dependsOnProjectId eq dependsOnProjectId) }
-            .limit(1)
-            .any()
-        if (existing) {
-            update({ (table.projectId eq projectId) and (table.dependsOnProjectId eq dependsOnProjectId) }) {
+        upsert(
+            table.projectId,
+            table.dependsOnProjectId,
+            onUpdate = {
                 it[table.pinnedLeanRevisionSeq] = pinnedLeanRevisionSeq
                 it[table.addedByUserId] = addedByUserId
                 it[table.updatedAt] = now
-            }
-        } else {
-            insert {
-                it[table.projectId] = projectId
-                it[table.dependsOnProjectId] = dependsOnProjectId
-                it[table.pinnedLeanRevisionSeq] = pinnedLeanRevisionSeq
-                it[table.addedByUserId] = addedByUserId
-                it[table.createdAt] = now
-                it[table.updatedAt] = now
-            }
+            },
+        ) {
+            it[table.projectId] = projectId
+            it[table.dependsOnProjectId] = dependsOnProjectId
+            it[table.pinnedLeanRevisionSeq] = pinnedLeanRevisionSeq
+            it[table.addedByUserId] = addedByUserId
+            it[table.createdAt] = now
+            it[table.updatedAt] = now
         }
     }
 

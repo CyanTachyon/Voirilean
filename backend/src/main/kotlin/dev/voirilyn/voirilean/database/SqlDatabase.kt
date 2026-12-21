@@ -63,7 +63,7 @@ abstract class SqlDao<T : Table>(table: T) : KoinComponent {
 
 object SqlDatabase : KoinComponent {
     private val logger = VoirileanLogger.getLogger()
-    private val drivers: List<Driver> = listOf(Driver())
+    private val pgDriver = Driver()
 
     @Volatile
     private var dataSource: HikariDataSource? = null
@@ -178,7 +178,7 @@ object SqlDatabase : KoinComponent {
 
     private fun resolveDriver(url: String, driver0: String?): String {
         if (!driver0.isNullOrBlank()) return driver0
-        return drivers.find { it.acceptsURL(url) }?.javaClass?.name
+        return pgDriver.takeIf { it.acceptsURL(url) }?.javaClass?.name
             ?: error("No JDBC driver accepts URL: $url")
     }
 
@@ -211,13 +211,24 @@ object SqlDatabase : KoinComponent {
     }
 }
 
+enum class AdvisoryLockKey(val id: Long) {
+    GLOBAL_CLAIM(701234567L),
+    USER_ADMIN_UPDATE(701234568L),
+    DEPENDENCY_GRAPH(701234569L),
+}
+
+/** Raw SQL required: Exposed DSL has no expression for PostgreSQL transaction-scoped `pg_advisory_xact_lock`. */
+fun Transaction.advisoryXactLock(key: AdvisoryLockKey) {
+    exec("SELECT pg_advisory_xact_lock(${key.id})")
+}
+
 abstract class WrapColumnType<Base : Any, T : Any>(
     private val base: ColumnType<Base>,
-    private val warp: (Base) -> T,
+    private val wrap: (Base) -> T,
     private val unwrap: (T) -> Base,
 ) : ColumnType<T>() {
     override fun sqlType() = base.sqlType()
-    override fun valueFromDB(value: Any) = base.valueFromDB(value)?.let(warp)
+    override fun valueFromDB(value: Any) = base.valueFromDB(value)?.let(wrap)
     override fun notNullValueToDB(value: T): Any = base.notNullValueToDB(unwrap(value))
 }
 
@@ -230,17 +241,16 @@ fun Table.projectId(name: String) = registerColumn(name, ProjectIdColumnType())
 class CardIdColumnType : WrapColumnType<String, CardId>(VarCharColumnType(128), ::CardId, CardId::value)
 fun Table.cardId(name: String) = registerColumn(name, CardIdColumnType())
 
-class SplitIdColumnType : WrapColumnType<UUID, SplitId>(UUIDColumnType(), { SplitId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.splitId(name: String) = registerColumn(name, SplitIdColumnType())
+class UuidIdColumnType<T : Any>(
+    wrap: (String) -> T,
+    unwrap: (T) -> String,
+) : WrapColumnType<UUID, T>(UUIDColumnType(), { wrap(it.toString()) }, { UUID.fromString(unwrap(it)) })
 
-class SessionIdColumnType : WrapColumnType<UUID, SessionId>(UUIDColumnType(), { SessionId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.sessionId(name: String) = registerColumn(name, SessionIdColumnType())
+private fun <T : Any> Table.uuidId(name: String, wrap: (String) -> T, unwrap: (T) -> String) =
+    registerColumn(name, UuidIdColumnType(wrap, unwrap))
 
-class JobIdColumnType : WrapColumnType<UUID, JobId>(UUIDColumnType(), { JobId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.jobId(name: String) = registerColumn(name, JobIdColumnType())
-
-class WorkerNodeIdColumnType : WrapColumnType<UUID, WorkerNodeId>(UUIDColumnType(), { WorkerNodeId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.workerNodeId(name: String) = registerColumn(name, WorkerNodeIdColumnType())
-
-class DependencyRequestIdColumnType : WrapColumnType<UUID, DependencyRequestId>(UUIDColumnType(), { DependencyRequestId(it.toString()) }, { UUID.fromString(it.value) })
-fun Table.dependencyRequestId(name: String) = registerColumn(name, DependencyRequestIdColumnType())
+fun Table.splitId(name: String) = uuidId(name, ::SplitId, SplitId::value)
+fun Table.sessionId(name: String) = uuidId(name, ::SessionId, SessionId::value)
+fun Table.jobId(name: String) = uuidId(name, ::JobId, JobId::value)
+fun Table.workerNodeId(name: String) = uuidId(name, ::WorkerNodeId, WorkerNodeId::value)
+fun Table.dependencyRequestId(name: String) = uuidId(name, ::DependencyRequestId, DependencyRequestId::value)

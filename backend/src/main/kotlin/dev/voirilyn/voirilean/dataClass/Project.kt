@@ -113,7 +113,7 @@ data class ProjectAdminMemberView(
 )
 
 @Serializable
-data class ProjectGlobalAdminBrief(
+data class ProjectAdminUserBrief(
     val userId: UserId,
     val username: String,
     val displayName: String,
@@ -123,14 +123,7 @@ data class ProjectGlobalAdminBrief(
 data class ProjectAdminListResponse(
     val projectId: ProjectId,
     val admins: List<ProjectAdminMemberView>,
-    val globalAdmins: List<ProjectGlobalAdminBrief>,
-)
-
-@Serializable
-data class ProjectAdminCandidateView(
-    val userId: UserId,
-    val username: String,
-    val displayName: String,
+    val globalAdmins: List<ProjectAdminUserBrief>,
 )
 
 @Serializable
@@ -177,7 +170,7 @@ data class CreateProjectRequest(
     val lakefileToml: String? = null,
     val lakeManifestJson: String? = null,
     val inheritEnvFromProjectId: ProjectId? = null,
-    val dependencies: List<CreateProjectDependencyInput> = emptyList(),
+    val dependencies: List<ProjectDependencyInput> = emptyList(),
     val seedFiles: Map<String, String> = emptyMap(),
     val docs: Map<String, String> = emptyMap(),
     val config: ProjectPolicyConfig? = null,
@@ -366,13 +359,7 @@ data class ProjectDependenciesResponse(
 )
 
 @Serializable
-data class CreateProjectDependencyInput(
-    val dependsOnProjectId: ProjectId,
-    val pinnedLeanRevisionSeq: Long? = null,
-)
-
-@Serializable
-data class AdminUpsertDependencyRequest(
+data class ProjectDependencyInput(
     val dependsOnProjectId: ProjectId,
     val pinnedLeanRevisionSeq: Long? = null,
 )

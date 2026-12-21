@@ -52,7 +52,6 @@ class SessionLifecycleService(
         for (sess in expired) {
             val changedProject = SqlDatabase.tx {
                 projects.lockForUpdate(sess.projectId) ?: return@tx null
-                if (jobs.hasActiveBySession(sess.id)) return@tx null
                 val fresh = sessions.lockForUpdate(sess.id) ?: return@tx null
                 if (fresh.state != SessionState.ACTIVE) return@tx null
                 if (fresh.expiresAt >= Clock.System.now()) return@tx null
@@ -238,15 +237,7 @@ class SessionLifecycleService(
             sess.endedAt?.let { (it - sess.createdAt).inWholeMilliseconds.coerceAtLeast(0L) }
         }
         val items = jobViews.map { j ->
-            val mappedState = when (j.state) {
-                JobState.QUEUED -> "queued"
-                JobState.DISPATCHING -> "dispatching"
-                JobState.RUNNING -> "running"
-                JobState.PASSED -> if (j.kind.isFormalAcceptance()) "integrated" else "passed"
-                JobState.FAILED -> "failed"
-                JobState.RESOURCE_FAILED -> "resource_failed"
-                JobState.CANCELLED -> "cancelled"
-            }
+            val mappedState = j.state.toPanelState(j.kind)
             val waitMs = when {
                 j.startedAt != null -> (j.startedAt - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
                 !j.state.isTerminal() -> (now - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
@@ -352,10 +343,6 @@ class SessionLifecycleService(
         SqlDatabase.tx {
             val project = projects.lockForUpdate(session.projectId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val preSession = sessions.findById(session.id)
-            if (preSession == null || !preSession.state.isActive()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${preSession?.state})，无法执行 giveup"))
-            }
 
             cancelledJobs = cardSplitService.cancelSessionJobsInTx(session.id, reasonText, cancelEffects)
             val freshSession = sessions.lockForUpdate(session.id)

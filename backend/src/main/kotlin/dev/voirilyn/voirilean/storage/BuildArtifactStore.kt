@@ -535,32 +535,46 @@ class BuildArtifactStore @JvmOverloads constructor(
                     }
                 }
                 // Enforce global cap by evicting least-recently-updated active project indices first,
-                // while keeping all actively pinned dependency snapshot artifacts intact.
-                while (activeByProject.isNotEmpty()) {
-                    val globalBlobs = hashMapOf<String, Long>()
-                    for (cache in pinnedByKey.values) {
+                // using O(P*M) reference-counted blob accounting while keeping pinned snapshots intact.
+                if (activeByProject.isNotEmpty()) {
+                    val blobRefCount = hashMapOf<String, Int>()
+                    val blobSize = hashMapOf<String, Long>()
+                    fun countCacheBlobs(cache: ActiveProjectCache) {
+                        val seenInCache = hashSetOf<String>()
                         for (bundle in cache.manifest.modules.values) {
                             for (ref in bundle.files) {
-                                globalBlobs[ref.sha256.lowercase()] = ref.size
+                                val sha = ref.sha256.lowercase()
+                                if (seenInCache.add(sha)) {
+                                    blobRefCount[sha] = (blobRefCount[sha] ?: 0) + 1
+                                    blobSize.putIfAbsent(sha, ref.size)
+                                }
                             }
                         }
                     }
-                    for (cache in activeByProject.values) {
-                        for (bundle in cache.manifest.modules.values) {
-                            for (ref in bundle.files) {
-                                globalBlobs[ref.sha256.lowercase()] = ref.size
+                    pinnedByKey.values.forEach(::countCacheBlobs)
+                    activeByProject.values.forEach(::countCacheBlobs)
+                    var totalBytes = blobSize.values.sum()
+                    if (totalBytes > maxCacheBytes) {
+                        val orderedPids = activeByProject.keys.sortedBy { pid ->
+                            File(projectsDir, "${pid.value}.json").lastModified()
+                        }
+                        for (oldestPid in orderedPids) {
+                            if (totalBytes <= maxCacheBytes) break
+                            val evicted = activeByProject.remove(oldestPid) ?: continue
+                            retiredBlobsByProject.remove(oldestPid)
+                            File(projectsDir, "${oldestPid.value}.json").delete()
+                            for (sha in evicted.referencedBlobs) {
+                                val next = (blobRefCount[sha] ?: 1) - 1
+                                if (next <= 0) {
+                                    blobRefCount.remove(sha)
+                                    totalBytes -= blobSize.remove(sha) ?: 0L
+                                } else {
+                                    blobRefCount[sha] = next
+                                }
                             }
+                            logger.info("Evicted build artifact cache index for project=${oldestPid.value} to enforce cap ($maxCacheBytes bytes)")
                         }
                     }
-                    val totalBytes = globalBlobs.values.sum()
-                    if (totalBytes <= maxCacheBytes) break
-                    val oldestPid = activeByProject.keys.minByOrNull { pid ->
-                        File(projectsDir, "${pid.value}.json").lastModified()
-                    } ?: break
-                    activeByProject.remove(oldestPid)
-                    retiredBlobsByProject.remove(oldestPid)
-                    File(projectsDir, "${oldestPid.value}.json").delete()
-                    logger.info("Evicted build artifact cache index for project=${oldestPid.value} to enforce cap ($maxCacheBytes bytes)")
                 }
                 for (cache in pinnedByKey.values) {
                     referenced.addAll(cache.referencedBlobs)

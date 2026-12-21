@@ -276,50 +276,60 @@ class CardSplitService(
         passed: Boolean,
         workerRuntimeEnvHash: String? = null,
     ): String? {
-        if (!passed) return null
+        if (!passed || !job.kind.isTypecheck()) return null
         val rawPayload = job.payloadJson ?: return null
 
-        if (job.kind == JobKind.SPLIT_TYPECHECK) {
-            val payload = dataJson.decodeFromString<PendingSplitPayload>(rawPayload)
-            return SqlDatabase.tx {
-                val project = projects.lockForUpdate(job.projectId) ?: return@tx "Project no longer exists"
-                if (project.status == ProjectStatus.ARCHIVED) {
-                    return@tx "Project is archived"
+        return SqlDatabase.tx {
+            val project = projects.lockForUpdate(job.projectId) ?: return@tx "Project no longer exists"
+            if (project.status == ProjectStatus.ARCHIVED) {
+                return@tx "Project is archived"
+            }
+            if (workerRuntimeEnvHash != null && workerRuntimeEnvHash != project.runtimeEnvHash) {
+                return@tx "Worker runtime environment mismatch (${workerRuntimeEnvHash.take(12)} vs ${project.runtimeEnvHash.take(12)})"
+            }
+            val expectedLeanSeq = job.targetMainlineRevisionSeq
+            if (expectedLeanSeq != null && project.headLeanRevisionSeq > expectedLeanSeq) {
+                val action = if (job.kind == JobKind.SPLIT_TYPECHECK) "split" else "terminal"
+                return@tx "Mainline Lean code advanced during ${job.kind} (#$expectedLeanSeq -> #${project.headLeanRevisionSeq}); please resubmit $action"
+            }
+            val jobSessionId = job.sessionId ?: return@tx "Missing session for ${job.kind}"
+            val jobCardId = job.cardId ?: return@tx "Missing card for ${job.kind}"
+            val liveSession = sessions.lockForUpdate(jobSessionId)
+            if (liveSession == null || !liveSession.state.isEditable()) {
+                return@tx "Session is no longer editable (${liveSession?.state})"
+            }
+            val sourceCard = cards.findById(jobCardId) ?: return@tx "Source card no longer exists"
+            val mainlineFiles = sourceStore.currentManifest(project.id)
+
+            fun collectSpecEntries(specPaths: List<String>, checkMainline: Boolean): Pair<Map<String, FileEntry>?, String?> {
+                val out = linkedMapOf<String, FileEntry>()
+                for (sp in specPaths) {
+                    if (checkMainline && sp in mainlineFiles) {
+                        return null to "Spec file '$sp' already exists in mainline and cannot be overwritten"
+                    }
+                    val entry = job.manifestFiles[sp]
+                        ?: return null to "Missing verified spec blob in job manifest: $sp"
+                    out[sp] = entry
                 }
-                if (workerRuntimeEnvHash != null && workerRuntimeEnvHash != project.runtimeEnvHash) {
-                    return@tx "Worker runtime environment mismatch (${workerRuntimeEnvHash.take(12)} vs ${project.runtimeEnvHash.take(12)})"
-                }
-                val expectedLeanSeq = job.targetMainlineRevisionSeq
-                if (expectedLeanSeq != null && project.headLeanRevisionSeq > expectedLeanSeq) {
-                    return@tx "Mainline Lean code advanced during SPLIT_TYPECHECK (#$expectedLeanSeq -> #${project.headLeanRevisionSeq}); please resubmit split"
-                }
-                val jobSessionId = job.sessionId ?: return@tx "Missing session for SPLIT_TYPECHECK"
-                val jobCardId = job.cardId ?: return@tx "Missing card for SPLIT_TYPECHECK"
-                val liveSession = sessions.lockForUpdate(jobSessionId)
-                if (liveSession == null || !liveSession.state.isEditable()) {
-                    return@tx "Splitting session is no longer editable (${liveSession?.state})"
-                }
-                val parentCard = cards.findById(jobCardId) ?: return@tx "Parent card no longer exists"
+                return out to null
+            }
+
+            if (job.kind == JobKind.SPLIT_TYPECHECK) {
+                val payload = dataJson.decodeFromString<PendingSplitPayload>(rawPayload)
                 val allCards = cards.listByProject(project.id)
-                val mainlineFiles = sourceStore.currentManifest(project.id)
                 val revalidateReq = SplitCardRequest(
                     children = payload.children,
                     rewireParentDependsOn = payload.rewireParentDependsOn,
                     specFiles = payload.specPaths.associateWith { "" },
                 )
                 val validated = runCatching {
-                    CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, revalidateReq)
+                    CardGraphValidator.validateSplit(project, sourceCard, allCards, mainlineFiles.keys, revalidateReq)
                 }.getOrElse { e ->
                     return@tx "Post-typecheck revalidation failed: ${e.message}"
                 }
-
-                val specEntries = linkedMapOf<String, FileEntry>()
-                for (sp in payload.specPaths) {
-                    val entry = job.manifestFiles[sp]
-                        ?: return@tx "Missing verified spec blob in job manifest: $sp"
-                    specEntries[sp] = entry
-                }
-                if (specEntries.isNotEmpty()) {
+                val (specEntries, specErr) = collectSpecEntries(payload.specPaths, checkMainline = false)
+                if (specErr != null) return@tx specErr
+                if (!specEntries.isNullOrEmpty()) {
                     sourceStore.commitDirectFiles(
                         projectId = project.id,
                         updatedTextFiles = emptyMap(),
@@ -332,11 +342,10 @@ class CardSplitService(
                 val splitId = SplitId.random()
                 cardSplits.create(
                     id = splitId,
-                    parentCardId = parentCard.id,
+                    parentCardId = sourceCard.id,
                     sessionId = jobSessionId,
                     status = SplitStatus.APPLIED,
                 )
-
                 val existingSatisfiedCodes = allCards.filter { it.status.isDependencySatisfied() }.map { it.code }.toSet()
                 for (child in validated.children) {
                     val childStatus = if (child.dependsOn.all { it in existingSatisfiedCodes }) CardStatus.READY else CardStatus.BLOCKED
@@ -351,61 +360,26 @@ class CardSplitService(
                         dependsOn = child.dependsOn,
                         ownedPaths = child.ownedPaths,
                         targetCode = child.targetCode,
-                        splitDepth = parentCard.splitDepth + 1,
+                        splitDepth = sourceCard.splitDepth + 1,
                         createdBySplitId = splitId,
                     )
                 }
-
-                workspaceManager.deleteWorkspace(jobSessionId)
-                sessions.updateState(jobSessionId, SessionState.COMPLETED)
-                cardFeedbacks.markResolvedForCard(parentCard.id)
-                cards.updateAfterSplit(parentCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
-                cards.refreshBlockedToReady(project.id)
-                projects.bumpStateVersion(project.id)
-                logger.info("Applied split $splitId on ${parentCard.code}: ${validated.children.map { it.code }}")
-                null
-            }
-        }
-
-        if (job.kind == JobKind.TERMINAL_TYPECHECK) {
-            val payload = dataJson.decodeFromString<PendingTerminalPayload>(rawPayload)
-            return SqlDatabase.tx {
-                val project = projects.lockForUpdate(job.projectId) ?: return@tx "Project no longer exists"
-                if (project.status == ProjectStatus.ARCHIVED) {
-                    return@tx "Project is archived"
-                }
-                if (workerRuntimeEnvHash != null && workerRuntimeEnvHash != project.runtimeEnvHash) {
-                    return@tx "Worker runtime environment mismatch (${workerRuntimeEnvHash.take(12)} vs ${project.runtimeEnvHash.take(12)})"
-                }
-                val expectedLeanSeq = job.targetMainlineRevisionSeq
-                if (expectedLeanSeq != null && project.headLeanRevisionSeq > expectedLeanSeq) {
-                    return@tx "Mainline Lean code advanced during TERMINAL_TYPECHECK (#$expectedLeanSeq -> #${project.headLeanRevisionSeq}); please resubmit terminal"
-                }
-                val jobSessionId = job.sessionId ?: return@tx "Missing session for TERMINAL_TYPECHECK"
-                val jobCardId = job.cardId ?: return@tx "Missing card for TERMINAL_TYPECHECK"
-                val liveSession = sessions.lockForUpdate(jobSessionId)
-                if (liveSession == null || !liveSession.state.isEditable()) return@tx "GENESIS session is no longer editable (${liveSession?.state})"
-                val genesisCard = cards.findById(jobCardId) ?: return@tx "GENESIS card no longer exists"
-                if (genesisCard.status.isTerminalComplete()) return@tx "GENESIS card is already completed"
+                cardFeedbacks.markResolvedForCard(sourceCard.id)
+                cards.updateAfterSplit(sourceCard.id, validated.rewireParentDependsOn, CardStatus.BLOCKED)
+                logger.info("Applied split $splitId on ${sourceCard.code}: ${validated.children.map { it.code }}")
+            } else {
+                val payload = dataJson.decodeFromString<PendingTerminalPayload>(rawPayload)
+                if (sourceCard.status.isTerminalComplete()) return@tx "GENESIS card is already completed"
                 val curTerm = cards.findActiveTerminal(project.id)
                 if (curTerm != null) {
                     return@tx "Project already has active TERMINAL card ${curTerm.code}"
                 }
-                val mainlineFiles = sourceStore.currentManifest(project.id)
-                val specEntries = linkedMapOf<String, FileEntry>()
-                for (sp in payload.specPaths) {
-                    if (sp in mainlineFiles) {
-                        return@tx "Spec file '$sp' already exists in mainline and cannot be overwritten"
-                    }
-                    val entry = job.manifestFiles[sp]
-                        ?: return@tx "Missing verified spec blob in job manifest: $sp"
-                    specEntries[sp] = entry
-                }
+                val (specEntries, specErr) = collectSpecEntries(payload.specPaths, checkMainline = true)
+                if (specErr != null) return@tx specErr
                 val termCode = allocateTerminalCode(project.id)
                 val strippedOwned = payload.ownedPaths.filterNot { it.startsWith("notes/TERMINAL") && it.endsWith(".tex") }
                 val cleanOwned = CardGraphValidator.validateOwnedImplPaths(strippedOwned, termCode, project.moduleRoot)
-
-                if (specEntries.isNotEmpty()) {
+                if (!specEntries.isNullOrEmpty()) {
                     sourceStore.commitDirectFiles(
                         projectId = project.id,
                         updatedTextFiles = emptyMap(),
@@ -414,7 +388,6 @@ class CardSplitService(
                         currentFiles = mainlineFiles,
                     )
                 }
-
                 val initialTermStatus = if (project.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY
                 cards.insertCard(
                     projectId = project.id,
@@ -424,32 +397,30 @@ class CardSplitService(
                     status = initialTermStatus,
                     priority = 1000,
                     description = payload.description,
-                    dependsOn = listOf(genesisCard.code),
+                    dependsOn = listOf(sourceCard.code),
                     ownedPaths = cleanOwned,
                     targetCode = payload.targetCode,
                     splitDepth = 0,
                 )
-
                 val now = kotlinx.datetime.Clock.System.now()
                 val completionDurationMs = (now - liveSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
-                workspaceManager.deleteWorkspace(jobSessionId)
-                sessions.updateState(jobSessionId, SessionState.COMPLETED)
                 cards.updateStatus(
-                    id = genesisCard.id,
+                    id = sourceCard.id,
                     status = CardStatus.COMPLETED,
                     reviewSummary = payload.review,
                     completedByUserId = job.userId,
                     completedAt = now,
                     completionDurationMs = completionDurationMs,
                 )
-                projects.bumpStateVersion(project.id)
-                cards.refreshBlockedToReady(project.id)
                 logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${project.id}")
-                null
             }
-        }
 
-        return null
+            workspaceManager.deleteWorkspace(jobSessionId)
+            sessions.updateState(jobSessionId, SessionState.COMPLETED)
+            cards.refreshBlockedToReady(project.id)
+            projects.bumpStateVersion(project.id)
+            null
+        }
     }
 
     /**

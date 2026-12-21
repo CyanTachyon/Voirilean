@@ -233,6 +233,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             table.priority,
             table.splitDepth,
             table.dependsOn,
+            table.ownedPaths,
             table.createdBySplitId,
         )
             .where { table.projectId eq projectId }
@@ -247,19 +248,8 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                     priority = row[table.priority],
                     splitDepth = row[table.splitDepth],
                     dependsOn = row[table.dependsOn],
-                    createdBySplitId = row[table.createdBySplitId],
-                )
-            }
-    }
-
-    suspend fun listOwnedPathsByProject(projectId: ProjectId): List<CardOwnedPathsRow> = query {
-        select(table.code, table.kind, table.ownedPaths)
-            .where { table.projectId eq projectId }
-            .map { row ->
-                CardOwnedPathsRow(
-                    code = row[table.code],
-                    kind = row[table.kind],
                     ownedPaths = row[table.ownedPaths],
+                    createdBySplitId = row[table.createdBySplitId],
                 )
             }
     }
@@ -298,24 +288,18 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             }
     }
 
-    suspend fun listTargetSizesByProject(projectId: ProjectId): Map<String, Long> = transactionQuery {
+    suspend fun listTargetSizesByProject(projectId: ProjectId): Map<String, Long> = query {
+        val sizeExpr = CustomFunction("octet_length", LongColumnType(), table.targetCode)
         val out = linkedMapOf<String, Long>()
-        val sql = """
-            SELECT code, octet_length(target_code) AS sz
-            FROM cards
-            WHERE project_id = ?
-              AND status NOT IN ('ERROR', 'CANCELED')
-              AND target_code IS NOT NULL
-        """.trimIndent()
-        exec(
-            sql,
-            args = listOf(ProjectIdColumnType() to projectId),
-            explicitStatementType = org.jetbrains.exposed.sql.statements.StatementType.SELECT,
-        ) { rs ->
-            while (rs.next()) {
-                out["src/Targets/${rs.getString("code")}.lean"] = rs.getLong("sz")
+        select(table.code, sizeExpr)
+            .where {
+                (table.projectId eq projectId) and
+                    (table.status notInList CardStatus.voidedStatuses) and
+                    table.targetCode.isNotNull()
             }
-        }
+            .forEach { row ->
+                out["src/Targets/${row[table.code]}.lean"] = row[sizeExpr]
+            }
         out
     }
 

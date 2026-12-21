@@ -73,28 +73,28 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
     }
 
     suspend fun countUnresolvedInvalidByProject(projectId: ProjectId, deduplicateByUser: Boolean): Map<CardId, Int> = query {
-        val rows = table.innerJoin(Cards.CardTable, { table.cardId }, { Cards.CardTable.id })
-            .select(table.cardId, table.byUserId)
+        val countExpr = if (deduplicateByUser) table.byUserId.countDistinct() else table.id.count()
+        table.innerJoin(Cards.CardTable, { table.cardId }, { Cards.CardTable.id })
+            .select(table.cardId, countExpr)
             .where {
                 (Cards.CardTable.projectId eq projectId) and
                     (table.kind eq FeedbackKind.INVALID_STATEMENT) and
                     (table.resolvedByRollback eq false)
             }
-            .toList()
-        rows.groupBy { it[table.cardId] }.mapValues { (_, list) ->
-            if (deduplicateByUser) list.mapNotNull { it[table.byUserId] }.distinct().size else list.size
-        }
+            .groupBy(table.cardId)
+            .associate { row -> row[table.cardId] to row[countExpr].toInt() }
     }
 
     suspend fun countUnresolvedInvalidForCard(cardId: CardId, deduplicateByUser: Boolean): Int = query {
-        val rows = select(table.byUserId)
+        val countExpr = if (deduplicateByUser) table.byUserId.countDistinct() else table.id.count()
+        select(countExpr)
             .where {
                 (table.cardId eq cardId) and
                     (table.kind eq FeedbackKind.INVALID_STATEMENT) and
                     (table.resolvedByRollback eq false)
             }
-            .toList()
-        if (deduplicateByUser) rows.mapNotNull { it[table.byUserId] }.distinct().size else rows.size
+            .single()[countExpr]
+            .toInt()
     }
 
     suspend fun markResolvedForCard(cardId: CardId): Int = query {

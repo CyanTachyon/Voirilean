@@ -29,7 +29,6 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
     val workerNodes = getKoin().get<WorkerNodes>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
-    val nodeNameRegex = Regex("^[A-Za-z0-9_.-]{1,64}$")
 
     suspend fun suggestUniqueNodeName(userId: UserId): String {
         val existing = workerNodes.listByOwner(userId).map { it.nodeName }.toHashSet()
@@ -126,7 +125,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             }
             val requestedNodeName = call.request.queryParameters["nodeName"]?.trim()?.takeIf { it.isNotEmpty() }
             val nodeName = requestedNodeName ?: suggestUniqueNodeName(u.id)
-            if (!nodeNameRegex.matches(nodeName)) {
+            if (!NODE_NAME_REGEX.matches(nodeName)) {
                 finishCall(HttpStatus.BadRequest.subStatus("节点名称仅支持 1~64 位字母、数字、下划线、点或连字符"))
             }
             if (workerBundleService.resolveWorkerJar() == null) {
