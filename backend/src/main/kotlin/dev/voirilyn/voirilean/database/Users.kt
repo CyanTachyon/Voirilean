@@ -13,9 +13,19 @@ import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 
 class Users : SqlDao<Users.UserTable>(UserTable) {
+    private val mcpTokenRandom = SecureRandom()
+
+    private fun generateMcpToken(): String {
+        val bytes = ByteArray(32)
+        mcpTokenRandom.nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
     object UserTable : IdTable<UserId>("users") {
         override val id = userId("id").autoIncrement().entityId()
         val username = varchar("username", 64).uniqueIndex()
@@ -25,6 +35,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         val permission = enumerationByName<Permission>("permission", 16).default(Permission.USER)
         val canCreateProject = bool("can_create_project").default(false)
         val workUuid = uuid("work_uuid").uniqueIndex()
+        val mcpToken = varchar("mcp_token", 64).uniqueIndex()
         val disabled = bool("disabled").default(false)
         val lastPasswordChange = timestamp("last_password_change").defaultExpression(CurrentTimestamp)
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
@@ -40,6 +51,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         permission = row[UserTable.permission],
         canCreateProject = row[UserTable.canCreateProject],
         workUuid = row[UserTable.workUuid].toString(),
+        mcpToken = row[UserTable.mcpToken],
         disabled = row[UserTable.disabled],
         lastPasswordChange = row[UserTable.lastPasswordChange],
         createdAt = row[UserTable.createdAt],
@@ -57,6 +69,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         return query {
             val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
             val uuid = UUID.randomUUID()
+            val token = generateMcpToken()
             val newId = insertAndGetId {
                 it[table.username] = username
                 it[table.displayName] = displayName
@@ -65,6 +78,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
                 it[table.permission] = permission
                 it[table.canCreateProject] = canCreateProject
                 it[table.workUuid] = uuid
+                it[table.mcpToken] = token
                 it[table.disabled] = false
                 it[table.lastPasswordChange] = now
                 it[table.createdAt] = now
@@ -78,6 +92,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
                 permission = permission,
                 canCreateProject = canCreateProject,
                 workUuid = uuid.toString(),
+                mcpToken = token,
                 disabled = false,
                 lastPasswordChange = now,
                 createdAt = now,
@@ -131,6 +146,22 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
             it[table.workUuid] = uuid
         }
         uuid.toString()
+    }
+
+    suspend fun findByMcpToken(token: String): UserRecord? {
+        val trimmed = token.trim()
+        if (trimmed.length !in 32..64) return null
+        return query {
+            selectAll().where { table.mcpToken eq trimmed }.singleOrNull()?.let(::deserialize)
+        }
+    }
+
+    suspend fun resetMcpToken(userId: UserId): String = query {
+        val token = generateMcpToken()
+        update({ table.id eq userId }) {
+            it[table.mcpToken] = token
+        }
+        token
     }
 
     suspend fun updatePermission(userId: UserId, permission: Permission): Boolean = query {

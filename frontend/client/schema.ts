@@ -1,6 +1,12 @@
 export interface ApiResponse<T> { code: number; subStatus: number; message: string; data: T; }
 export interface Slice<T> { totalSize: number; begin: number; count: number; list: T[]; }
 
+export interface UserMcpProfile {
+  mcpUrl: string;
+  secretUrl: string;
+  mcpToken: string;
+}
+
 export interface UserProfile {
   id: number;
   username: string;
@@ -12,6 +18,7 @@ export interface UserProfile {
   adminProjectIds: string[];
   activeSessionsCount?: number | null;
   workerNodesCount?: number | null;
+  mcp?: UserMcpProfile | null;
 }
 export interface WorkerBundlePlatformView {
   id: string;

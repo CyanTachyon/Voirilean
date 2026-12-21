@@ -12,6 +12,7 @@ data class UserRecord(
     val permission: Permission,
     val canCreateProject: Boolean = false,
     val workUuid: String,
+    val mcpToken: String,
     val disabled: Boolean,
     val lastPasswordChange: Instant,
     val createdAt: Instant,
@@ -39,6 +40,13 @@ data class UserRecord(
 }
 
 @Serializable
+data class UserMcpProfile(
+    val mcpUrl: String,
+    val secretUrl: String,
+    val mcpToken: String,
+)
+
+@Serializable
 data class AuthUser(
     val id: UserId,
     val username: String,
@@ -50,6 +58,7 @@ data class AuthUser(
     val activeSessionsCount: Int? = null,
     val workerNodesCount: Int? = null,
     val adminProjectIds: List<ProjectId> = emptyList(),
+    val mcp: UserMcpProfile? = null,
 )
 
 @Serializable
@@ -104,6 +113,12 @@ data class ChangePasswordResponse(
 @Serializable
 data class ResetUuidResponse(
     val workUuid: String,
+)
+
+@Serializable
+data class ResetMcpTokenResponse(
+    val mcpToken: String,
+    val secretUrl: String,
 )
 
 @Serializable

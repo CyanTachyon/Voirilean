@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Cpu, Download, FolderArchive, RefreshCw, X } from "lucide-react";
+import { CheckCircle2, Cpu, Download, Eye, EyeOff, FolderArchive, Link2, RefreshCw, X } from "lucide-react";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
@@ -11,7 +11,7 @@ import { useSseEvents } from "./useSseEvents";
 
 const WORKER_BUNDLE_EVENTS = ["workers_changed"] as const;
 
-export type CollaborateTab = "workspace" | "worker";
+export type CollaborateTab = "workspace" | "worker" | "mcp";
 
 interface WorkspaceModalProps {
   open: boolean;
@@ -169,6 +169,8 @@ export function WorkspaceModal({
   const [nodeName, setNodeName] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState("");
   const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
+  const [showSecretUrl, setShowSecretUrl] = useState(false);
+  const [mcpNotice, setMcpNotice] = useState("");
   const userEditedNodeName = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -199,6 +201,8 @@ export function WorkspaceModal({
     if (open) {
       setTab(initialTab);
       setError("");
+      setMcpNotice("");
+      setShowSecretUrl(false);
       setDownloadState(null);
       userEditedNodeName.current = false;
     } else {
@@ -254,6 +258,28 @@ export function WorkspaceModal({
     setError("");
     try {
       await apiFetch<{ workUuid: string }>("/api/user/uuid/reset", { method: "POST" });
+      onUserUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetMcpToken = async () => {
+    const ok = await confirmDialog({
+      title: "重置 MCP 私密链接密钥",
+      message: "确定重置个人 MCP 密钥吗？旧链接将立即失效，已使用该链接接入的客户端需更新地址（不影响 Work UUID 与算力节点）。",
+      confirmLabel: "确认重置",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError("");
+    setMcpNotice("");
+    try {
+      await apiFetch<{ mcpToken: string; secretUrl: string }>("/api/user/mcp-token/reset", { method: "POST" });
+      setMcpNotice("已重置 MCP 私密链接密钥。");
       onUserUpdated();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -368,17 +394,75 @@ export function WorkspaceModal({
           variant="tabs"
           ariaLabel="参与协作方式"
           value={tab}
-          onChange={next => { setTab(next); setError(""); }}
+          onChange={next => { setTab(next); setError(""); setMcpNotice(""); }}
           items={[
             { value: "workspace", label: <><FolderArchive size={14} /> 下载工作区 ZIP</> },
             { value: "worker", label: <><Cpu size={14} /> 下载算力节点 ZIP</> },
+            { value: "mcp", label: <><Link2 size={14} /> MCP 接入</> },
           ]}
         />
 
-        {tab === "workspace" ? (
+        {tab === "mcp" ? (
+          <div className="vl-worker-bundle-panel">
+            {user.mcp && (
+              <>
+                <p className="muted">
+                  无需下载本地工作区，通过 Streamable HTTP MCP 直接接入平台开展探索与证明。
+                </p>
+
+                <div className="vl-uuid-box">
+                  <span>免鉴权私密链接（适用于仅支持填写 URL 的 MCP 客户端，请妥善保管）</span>
+                  <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
+                    <code>
+                      {showSecretUrl
+                        ? user.mcp.secretUrl
+                        : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••••••••••••••••••••••`}
+                    </code>
+                    <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)}>
+                        {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
+                      </button>
+                      <CopyButton text={user.mcp.secretUrl} className="vl-btn sm" iconSize={13} onError={setError} />
+                      <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
+                        <RefreshCw size={13} /> 重置密钥
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="vl-uuid-box">
+                  <span>请求头鉴权接入（通过 X-User-UUID 请求头认证）</span>
+                  <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
+                    <code>{user.mcp.mcpUrl}</code>
+                    <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vl-btn sm" iconSize={13} onError={setError} />
+                      <CopyButton
+                        text={JSON.stringify({
+                          mcpServers: {
+                            voirilean: {
+                              type: "http",
+                              url: user.mcp.mcpUrl,
+                              headers: { "X-User-UUID": user.workUuid },
+                            },
+                          },
+                        }, null, 2)}
+                        label="复制 JSON 配置"
+                        className="vl-btn sm"
+                        iconSize={13}
+                        onError={setError}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+            {mcpNotice && <p className="muted" role="status">{mcpNotice}</p>}
+            {error && <p className="vl-error" role="alert">{error}</p>}
+          </div>
+        ) : tab === "workspace" ? (
           <>
             <p className="muted">
-              下载的工作区 ZIP 包内置 <code>AGENTS.md</code>、<code>scripts/vl.sh</code>、<code>scripts/vl.ps1</code> 以及您的专属凭据文件 <code>.voirilean/credentials.json</code>，解压即可让 Agent 连接到中央服务器开始探索与证明。已下载的工作区后续可直接运行 <code>bash scripts/vl.sh update</code>（Windows：<code>.\scripts\vl.ps1 update</code>）原地自更新（保留本地 <code>sessions/</code>、<code>downloads/</code> 与当前会话）。
+              下载并解压个人工作区压缩包，即可让 Agent 直接接入平台开展探索与证明；已有工作区可通过 <code>vl.sh update</code> 原地更新。
             </p>
             {downloadState?.kind === "workspace" && (
               <DownloadProgressCard state={downloadState} onCancel={cancelActiveDownload} />
@@ -420,7 +504,7 @@ export function WorkspaceModal({
                     )}
                   </label>
                   <div className="vl-bundle-field">
-                    <span>中央接入地址（由 <code>publicBaseUrl</code> 自动转换）</span>
+                    <span>中央接入地址</span>
                     <code className="vl-bundle-url">{bundleStatus.serverUrl}</code>
                   </div>
                 </div>
@@ -468,7 +552,7 @@ export function WorkspaceModal({
 
                 {activePlatform && <p className="muted">{bundleContentsHint(activePlatform)}</p>}
                 {!bundleStatus.jarAvailable && (
-                  <p className="vl-error" role="alert">服务端未找到当前运行的 <code>voirilean.jar</code>，请联系管理员配置 <code>system.workerBundle.workerJarPath</code>。</p>
+                  <p className="vl-error" role="alert">服务端暂未就绪算力节点安装包，请联系管理员处理。</p>
                 )}
               </>
             ) : null}

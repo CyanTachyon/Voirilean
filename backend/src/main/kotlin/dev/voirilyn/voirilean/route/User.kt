@@ -43,6 +43,13 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             val activeSessions = sessions.countActiveByUser(u.id)
             val nodesCount = workerNodes.countByOwner(u.id)
             val adminProjects = projectAdmins.listProjectIdsByUser(u.id)
+            val base = systemConfig.publicBaseUrl.trim().trimEnd('/')
+            val mcpToken = users.findById(u.id)?.mcpToken ?: finishCall(HttpStatus.NotFound)
+            val mcpProfile = UserMcpProfile(
+                mcpUrl = "$base/api/mcp",
+                secretUrl = "$base/api/mcp/$mcpToken",
+                mcpToken = mcpToken,
+            )
             finishCall(
                 HttpStatus.OK,
                 u.copy(
@@ -50,6 +57,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                     activeSessionsCount = activeSessions,
                     workerNodesCount = nodesCount,
                     adminProjectIds = adminProjects,
+                    mcp = mcpProfile,
                 )
             )
         }
@@ -77,6 +85,13 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
             val newUuid = users.resetWorkUuid(u.id)
             jobDispatcher.disconnectOwnerWorkers(u.id, "Work UUID rotated")
             finishCall(HttpStatus.OK, ResetUuidResponse(newUuid))
+        }
+
+        post("/mcp-token/reset") {
+            val u = call.loginUser
+            val newToken = users.resetMcpToken(u.id)
+            val base = systemConfig.publicBaseUrl.trim().trimEnd('/')
+            finishCall(HttpStatus.OK, ResetMcpTokenResponse(mcpToken = newToken, secretUrl = "$base/api/mcp/$newToken"))
         }
 
         get("/worker-bundle/status") {
