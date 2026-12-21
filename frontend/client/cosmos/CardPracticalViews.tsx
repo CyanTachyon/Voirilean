@@ -39,7 +39,7 @@ export function CardPracticalViews({
 }: CardPracticalViewsProps) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<NodeStatus | "all">("all");
-  const [showDebris, setShowDebris] = useState(false);
+  const [showDebris, setShowDebris] = useState(true);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   // Pan & zoom state for 2D DAG
@@ -85,9 +85,11 @@ export function CardPracticalViews({
     return { upstreamCountById: up, downstreamCountById: down };
   }, [edges]);
 
+  const effectiveShowDebris = showDebris || statusFilter === "error" || statusFilter === "canceled";
+
   const layout = useMemo(
-    () => buildCardDagLayout(nodes, edges, showDebris || statusFilter === "error" || statusFilter === "canceled"),
-    [nodes, edges, showDebris, statusFilter],
+    () => buildCardDagLayout(nodes, edges, effectiveShowDebris),
+    [nodes, edges, effectiveShowDebris],
   );
 
   const fitToGraph = useCallback(() => {
@@ -128,7 +130,7 @@ export function CardPracticalViews({
     }
   }, [layout.nodes]);
 
-  const autoFitKey = `${snapshot?.project.id || ""}:${mode}:${layout.nodes.length > 0 ? 1 : 0}:${showDebris ? 1 : 0}`;
+  const autoFitKey = `${snapshot?.project.id || ""}:${mode}:${layout.nodes.length > 0 ? 1 : 0}:${effectiveShowDebris ? 1 : 0}`;
   useEffect(() => {
     if (mode !== "dag") return;
     const raf = requestAnimationFrame(() => fitToGraph());
@@ -160,13 +162,13 @@ export function CardPracticalViews({
   const filteredTableNodes = useMemo(() => {
     return nodes
       .filter(n => {
-        if (!showDebris && statusFilter !== "error" && statusFilter !== "canceled") {
+        if (!effectiveShowDebris) {
           if (n.status === "canceled" || (n.status === "error" && n.splitRolledBack)) return false;
         }
         return matchesFilter(n);
       })
       .sort((a, b) => a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id));
-  }, [nodes, showDebris, statusFilter, qLower]);
+  }, [nodes, effectiveShowDebris, statusFilter, qLower]);
 
   const resetPinchAnchor = () => {
     const pts = [...pointersRef.current.values()];
@@ -396,7 +398,12 @@ export function CardPracticalViews({
             variant="sm"
             ariaLabel="按卡片状态筛选"
             value={statusFilter}
-            onChange={setStatusFilter}
+            onChange={next => {
+              setStatusFilter(next);
+              if (next === "all" || next === "error" || next === "canceled") {
+                setShowDebris(true);
+              }
+            }}
             items={FILTER_STATUSES.map(item => ({
               value: item.value,
               label: (
@@ -411,10 +418,19 @@ export function CardPracticalViews({
 
         <button
           type="button"
-          className={`vl-btn sm ${showDebris ? "primary" : ""}`}
-          onClick={() => setShowDebris(v => !v)}
+          className={`vl-btn sm ${!effectiveShowDebris ? "primary" : ""}`}
+          onClick={() => {
+            if (effectiveShowDebris) {
+              if (statusFilter === "error" || statusFilter === "canceled") {
+                setStatusFilter("all");
+              }
+              setShowDebris(false);
+            } else {
+              setShowDebris(true);
+            }
+          }}
         >
-          {showDebris ? "隐藏残骸" : "显示已取消/回滚"}
+          {effectiveShowDebris ? "隐藏已取消/回滚" : "显示全部状态"}
         </button>
       </div>
 
@@ -501,6 +517,7 @@ export function CardPracticalViews({
                         fill="var(--surface-2)"
                         stroke={isHot ? "var(--text-1)" : "var(--border-strong)"}
                         strokeWidth={isHot ? 1.6 : 1}
+                        strokeDasharray={node.status === "canceled" ? "4 3" : undefined}
                       />
                       <circle cx={15} cy={21} r={3.5} fill={meta?.color || "#71717A"} />
                       <text
