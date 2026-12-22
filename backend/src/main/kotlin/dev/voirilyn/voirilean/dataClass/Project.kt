@@ -27,6 +27,52 @@ data class ProjectPolicyConfig(
     val requireCardNotes: Boolean = true,
 )
 
+@Serializable
+data class GitRemoteConfig(
+    val name: String,
+    val url: String,
+    val branch: String? = null,
+    val username: String = "git",
+    val token: String? = null,
+    val hasToken: Boolean = false,
+    val clearToken: Boolean = false,
+    val forcePush: Boolean = false,
+    val enabled: Boolean = true,
+) {
+    fun redacted() = copy(token = null, hasToken = !token.isNullOrBlank(), clearToken = false)
+    fun forStorage(resolvedToken: String?) = copy(token = resolvedToken, hasToken = false, clearToken = false)
+}
+
+@Serializable
+data class ProjectGitConfig(
+    val enabled: Boolean = false,
+    val branch: String = "main",
+    val systemUserName: String = "Voirilean",
+    val systemUserEmail: String = "voirilean@localhost",
+    val remotes: List<GitRemoteConfig> = emptyList(),
+) {
+    fun toView(state: ProjectGitState) = ProjectGitView(copy(remotes = remotes.map { it.redacted() }), state)
+}
+
+@Serializable
+data class GitRemotePushState(
+    val lastPushedCommitSha: String? = null,
+    val lastPushedAt: String? = null,
+    val lastError: String? = null,
+)
+
+@Serializable
+data class ProjectGitState(
+    val lastCommittedRevisionSeq: Long = 0L,
+    val lastCommitSha: String? = null,
+    val lastCommittedAt: String? = null,
+    val lastCommitError: String? = null,
+    val remoteStates: Map<String, GitRemotePushState> = emptyMap(),
+)
+
+@Serializable
+data class ProjectGitView(val config: ProjectGitConfig, val state: ProjectGitState)
+
 data class ProjectRecord(
     val id: ProjectId,
     val moduleRoot: String,
@@ -40,6 +86,8 @@ data class ProjectRecord(
     val headLeanRevisionSeq: Long,
     val stateVersion: Long,
     val createdAt: Instant = Instant.fromEpochMilliseconds(0L),
+    val gitConfig: ProjectGitConfig = ProjectGitConfig(),
+    val gitState: ProjectGitState = ProjectGitState(),
 ) {
     val genesisCardId: CardId get() = CardId.of(id, "GENESIS")
 }
@@ -162,6 +210,7 @@ data class CreateProjectRequest(
     val seedFiles: Map<String, String> = emptyMap(),
     val docs: Map<String, String> = emptyMap(),
     val config: ProjectPolicyConfig? = null,
+    val gitConfig: ProjectGitConfig? = null,
 )
 
 @Serializable

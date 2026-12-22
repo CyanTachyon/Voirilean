@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
@@ -44,6 +45,7 @@ class JobService(
     private val snapshotService: PanelSnapshotService,
     private val buildArtifactStore: BuildArtifactStore,
     private val progressTracker: JobAttemptProgressTracker,
+    private val gitMirrorService: GitMirrorService,
 ) {
     private val logger = VoirileanLogger.getLogger<JobService>()
 
@@ -937,6 +939,12 @@ class JobService(
         progressTracker.clear(job.id.value)
         if (notifyProject != null) {
             snapshotService.notifyChanged(notifyProject)
+            val code = job.cardId?.cardCode() ?: "specs"
+            gitMirrorService.syncAfterMainlineChange(
+                projectId = notifyProject,
+                subject = "feat($code): publish specs from ${job.kind.name.lowercase()}",
+                actorUserId = job.userId,
+            )
         }
         snapshotService.notifyJobsChanged()
     }
@@ -1152,6 +1160,15 @@ class JobService(
         finalizeArtifactPromotion(job.id, job.projectId, result.attempt, promotedLeanRevSeq, "ACCEPTANCE")
         if (notifyProject != null) {
             snapshotService.notifyChanged(notifyProject)
+            val c = job.cardId?.let { cards.findById(it) }
+            val code = c?.code ?: job.cardId?.cardCode() ?: "card"
+            val title = c?.title?.takeIf { it.isNotBlank() } ?: "complete card"
+            gitMirrorService.syncAfterMainlineChange(
+                projectId = notifyProject,
+                subject = "feat($code): $title",
+                body = c?.reviewSummary,
+                actorUserId = job.userId,
+            )
         }
         snapshotService.notifyJobsChanged()
     }

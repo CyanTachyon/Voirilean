@@ -31,6 +31,8 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         val headLeanRevisionSeq = long("head_lean_revision_seq").default(0L)
         val stateVersion = long("state_version").default(1L)
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
+        val gitConfig = jsonb("git_config", dataJson, ProjectGitConfig.serializer()).default(ProjectGitConfig())
+        val gitState = jsonb("git_state", dataJson, ProjectGitState.serializer()).default(ProjectGitState())
         override val primaryKey = PrimaryKey(id)
     }
 
@@ -47,6 +49,8 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         headLeanRevisionSeq = row[ProjectTable.headLeanRevisionSeq],
         stateVersion = row[ProjectTable.stateVersion],
         createdAt = row[ProjectTable.createdAt],
+        gitConfig = row[ProjectTable.gitConfig],
+        gitState = row[ProjectTable.gitState],
     )
 
     suspend fun lockForUpdate(id: ProjectId): ProjectRecord? = query {
@@ -69,6 +73,7 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         leanToolchain: String,
         runtimeEnvHash: String,
         config: ProjectPolicyConfig,
+        gitConfig: ProjectGitConfig = ProjectGitConfig(),
     ) = query {
         insert {
             it[table.id] = id
@@ -81,6 +86,8 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             it[table.config] = config
             it[table.stateVersion] = 1L
             it[table.createdAt] = Clock.System.now()
+            it[table.gitConfig] = gitConfig
+            it[table.gitState] = ProjectGitState()
         }
     }
 
@@ -153,5 +160,23 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
             if (config != null) it[table.config] = config
             it[table.stateVersion] = table.stateVersion + 1L
         } > 0
+    }
+
+    suspend fun updateGitConfig(id: ProjectId, gitConfig: ProjectGitConfig): Boolean = query {
+        update({ table.id eq id }) {
+            it[table.gitConfig] = gitConfig
+            it[table.stateVersion] = table.stateVersion + 1L
+        } > 0
+    }
+
+    suspend fun transformGitState(
+        id: ProjectId,
+        transform: (ProjectGitState) -> ProjectGitState,
+    ): ProjectGitState? = SqlDatabase.tx {
+        val current = table.select(table.gitState).where { table.id eq id }.forUpdate().singleOrNull()
+            ?.get(table.gitState) ?: return@tx null
+        val next = transform(current)
+        table.update({ table.id eq id }) { it[table.gitState] = next }
+        next
     }
 }

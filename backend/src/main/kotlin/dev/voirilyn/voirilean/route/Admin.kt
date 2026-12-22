@@ -18,6 +18,7 @@ import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.route.utils.registerProjectDocMutationRoutes
 import dev.voirilyn.voirilean.route.utils.requireAdmin
 import dev.voirilyn.voirilean.route.utils.requireProjectAdmin
+import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
@@ -32,6 +33,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val projectService = getKoin().get<ProjectService>()
     val projectDependencyService = getKoin().get<ProjectDependencyService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
+    val gitMirrorService = getKoin().get<GitMirrorService>()
     val cardService = getKoin().get<CardService>()
     val jobService = getKoin().get<JobService>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
@@ -60,14 +62,30 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             patch("/config") {
                 val pid = requireManagedProjectId()
                 val req = call.receive<UpdateProjectConfigRequest>()
-                finishCall(HttpStatus.OK, projectService.updateProjectConfig(pid, req))
+                finishCall(HttpStatus.OK, projectService.updateProjectConfig(pid, req, call.loginUser))
             }
 
             put("/overview") {
                 val pid = requireManagedProjectId()
                 val req = call.receive<UpdateProjectOverviewRequest>()
-                val rev = projectService.updateProjectOverview(pid, req.content)
+                val rev = projectService.updateProjectOverview(pid, req.content, call.loginUser)
                 finishCall(HttpStatus.OK, RevisionCommitResponse(revisionSeq = rev.seq))
+            }
+
+            get("/git") {
+                val pid = requireManagedProjectId()
+                finishCall(HttpStatus.OK, gitMirrorService.getGitView(pid))
+            }
+
+            put("/git") {
+                val pid = requireManagedProjectId()
+                val req = call.receive<ProjectGitConfig>()
+                finishCall(HttpStatus.OK, gitMirrorService.updateGitConfig(pid, req))
+            }
+
+            post("/git/sync") {
+                val pid = requireManagedProjectId()
+                finishCall(HttpStatus.OK, gitMirrorService.manualSync(pid))
             }
 
             registerProjectDocMutationRoutes("/docs", projectDocsService) {

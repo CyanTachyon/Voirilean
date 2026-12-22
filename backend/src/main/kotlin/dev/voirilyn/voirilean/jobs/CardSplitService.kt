@@ -9,6 +9,7 @@ import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
@@ -43,6 +44,7 @@ class CardSplitService(
     private val jobLogStore: JobLogStore,
     private val workerRegistry: WorkerRegistry,
     private val snapshotService: PanelSnapshotService,
+    private val gitMirrorService: GitMirrorService,
 ) {
     private val logger = VoirileanLogger.getLogger<CardSplitService>()
 
@@ -508,6 +510,7 @@ class CardSplitService(
         }
         dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(project.id)
+        gitMirrorService.syncAfterMainlineChange(project.id, "revert: rollback ${terminalCard.code} to GENESIS")
         snapshotService.notifyJobsChanged()
     }
 

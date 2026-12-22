@@ -59,10 +59,12 @@ fun Route.registerProjectDocMutationRoutes(
     requiredRoot: String = "docs",
     resolveProjectId: suspend RoutingContext.() -> ProjectId,
 ) {
+    fun ApplicationCall.docActor(): AuthUser? = getLoginUser() ?: principal<AgentPrincipal>()?.user
+
     post(prefix) {
         val pid = resolveProjectId()
         val req = call.receive<ProjectDocUploadRequest>()
-        val (docPath, rev) = projectDocsService.uploadTextDoc(pid, req.path, req.content, requiredRoot)
+        val (docPath, rev) = projectDocsService.uploadTextDoc(pid, req.path, req.content, requiredRoot, actor = call.docActor())
         finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
     }
 
@@ -74,6 +76,7 @@ fun Route.registerProjectDocMutationRoutes(
             defaultDir = call.request.queryParameters["dir"],
             multipart = multipart,
             requiredRoot = requiredRoot,
+            actor = call.docActor(),
         )
         finishCall(
             HttpStatus.Created,
@@ -84,7 +87,7 @@ fun Route.registerProjectDocMutationRoutes(
     post("$prefix/rename") {
         val pid = resolveProjectId()
         val req = call.receive<ProjectDocRenameRequest>()
-        val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(pid, req.fromPath, req.toPath, requiredRoot)
+        val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(pid, req.fromPath, req.toPath, requiredRoot, actor = call.docActor())
         finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
     }
 
@@ -92,7 +95,7 @@ fun Route.registerProjectDocMutationRoutes(
         val pid = resolveProjectId()
         val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
         val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
-        val (deletedCount, rev) = projectDocsService.deleteDocs(pid, rawPath, recursive, requiredRoot)
+        val (deletedCount, rev) = projectDocsService.deleteDocs(pid, rawPath, recursive, requiredRoot, actor = call.docActor())
         finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
     }
 }

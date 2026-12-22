@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.coroutines.*
@@ -25,6 +26,7 @@ class SessionLifecycleService(
     private val cardSplitService: CardSplitService,
     private val jobService: JobService,
     private val snapshotService: PanelSnapshotService,
+    private val gitMirrorService: GitMirrorService,
 ) {
     private val logger = VoirileanLogger.getLogger<SessionLifecycleService>()
     private var sweeperJob: Job? = null
@@ -404,6 +406,9 @@ class SessionLifecycleService(
 
         cardSplitService.dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(session.projectId)
+        if (rollbackOutcome.rollbackTriggered) {
+            gitMirrorService.syncAfterMainlineChange(session.projectId, "revert: rollback on invalid statement threshold", actor = actor)
+        }
         snapshotService.notifyJobsChanged()
 
         return GiveUpResponse(

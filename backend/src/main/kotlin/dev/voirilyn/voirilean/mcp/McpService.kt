@@ -289,11 +289,11 @@ class McpService(
             val project = projectService.resolveProjectOrFail(args.reqStr("project_id"))
             if (project.status == ProjectStatus.ARCHIVED) throw IllegalArgumentException("项目已归档，禁止修改 docs/shared/ 共享文档")
             when (args.reqStr("action").uppercase()) {
-                "WRITE" -> projectDocsService.uploadTextDoc(project.id, args.reqStr("path"), args.reqStr("content"), ProjectDocsService.AGENT_SHARED_DOCS_ROOT)
+                "WRITE" -> projectDocsService.uploadTextDoc(project.id, args.reqStr("path"), args.reqStr("content"), ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
                     .let { (p, r) -> mcpJson.encodeToJsonElement(DocUploadResponse(p, r.seq)) }
-                "RENAME" -> projectDocsService.renameDocs(project.id, args.reqStr("from_path"), args.reqStr("to_path"), ProjectDocsService.AGENT_SHARED_DOCS_ROOT)
+                "RENAME" -> projectDocsService.renameDocs(project.id, args.reqStr("from_path"), args.reqStr("to_path"), ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
                     .let { (f, t, r) -> mcpJson.encodeToJsonElement(DocRenameResponse(f, t, r.seq)) }
-                "DELETE" -> projectDocsService.deleteDocs(project.id, args.reqStr("path"), args.optBool("recursive") ?: false, ProjectDocsService.AGENT_SHARED_DOCS_ROOT)
+                "DELETE" -> projectDocsService.deleteDocs(project.id, args.reqStr("path"), args.optBool("recursive") ?: false, ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
                     .let { (n, r) -> mcpJson.encodeToJsonElement(DocDeleteResponse(n, r.seq)) }
                 else -> throw IllegalArgumentException("无效 action，应为 WRITE / RENAME / DELETE")
             }

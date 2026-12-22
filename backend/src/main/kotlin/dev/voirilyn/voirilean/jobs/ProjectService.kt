@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.LakefileToml
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceStore
@@ -35,6 +36,7 @@ class ProjectService(
     private val jobDispatcher: JobDispatcher,
     private val snapshotService: PanelSnapshotService,
     private val codeStatsService: ProjectCodeStatsService,
+    private val gitMirrorService: GitMirrorService,
 ) {
     /**
      * Resolves an optional project ID string.
@@ -259,6 +261,10 @@ class ProjectService(
         }
 
         val cfg = req.config ?: systemConfig.defaultProjectPolicy
+        val initialGitConfig = req.gitConfig?.let { rawGit ->
+            runCatching { GitMirrorService.validateAndMergeConfig(rawGit) }
+                .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效的 Git 配置")) }
+        } ?: ProjectGitConfig()
         val effectiveToolchain = req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
         val normalizedUserDeps = runCatching {
             LeanImportsGenerator.validateExternalDependencies(req.externalDependencies, lakePkgName)
@@ -352,6 +358,7 @@ class ProjectService(
                 leanToolchain = effectiveToolchain,
                 runtimeEnvHash = runtimeEnvHash,
                 config = cfg,
+                gitConfig = initialGitConfig,
             )
             val createdProject = projects.findById(pid)!!
             if (!actor.permission.isAdmin()) {
@@ -403,6 +410,9 @@ class ProjectService(
         for (dep in req.dependencies) {
             snapshotService.notifyChanged(dep.dependsOnProjectId)
         }
+        if (initialGitConfig.enabled) {
+            gitMirrorService.syncAfterMainlineChange(pid, "chore: initialize repository")
+        }
         return getProjectSummary(pid)
             ?: finishCall(HttpStatus.InternalServerError.subStatus("项目创建后读取摘要失败"))
     }
@@ -410,6 +420,7 @@ class ProjectService(
     suspend fun updateProjectConfig(
         projectId: ProjectId,
         req: UpdateProjectConfigRequest,
+        actor: AuthUser? = null,
     ): ProjectSummary {
         val trimmedToolchain = req.leanToolchain?.trim()?.takeIf { it.isNotBlank() }
         val preWrittenToolchain = trimmedToolchain?.let { tc ->
@@ -472,6 +483,7 @@ class ProjectService(
 
         if (broadcastSpec != null) {
             jobDispatcher.broadcastSpec(broadcastSpec)
+            gitMirrorService.syncAfterMainlineChange(projectId, "chore: update lean-toolchain", actor = actor)
         }
         snapshotService.notifyChanged(projectId)
         return getProjectSummary(projectId)
@@ -481,6 +493,7 @@ class ProjectService(
     suspend fun updateProjectOverview(
         projectId: ProjectId,
         content: String,
+        actor: AuthUser? = null,
     ): MainlineCommit {
         projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         val rev = sourceStore.commitDirectFiles(
@@ -489,6 +502,7 @@ class ProjectService(
             regenerateImports = false,
         )
         snapshotService.notifyChanged(projectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, "docs: update OVERVIEW.md", actor = actor)
         return rev
     }
 }

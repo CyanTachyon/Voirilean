@@ -24,6 +24,7 @@ class ProjectDocsService(
     private val cards: Cards,
     private val projectDependencyService: ProjectDependencyService,
     private val snapshotService: PanelSnapshotService,
+    private val gitMirrorService: GitMirrorService,
 ) {
     suspend fun listFilesInProject(
         projectId: ProjectId,
@@ -195,6 +196,7 @@ class ProjectDocsService(
         rawPath: String,
         content: String,
         requiredRoot: String = DOCS_ROOT,
+        actor: AuthUser? = null,
     ): Pair<String, MainlineCommit> {
         val bytes = content.toByteArray(Charsets.UTF_8)
         if (bytes.size.toLong() > fileConfig.maxDocUploadBytes) {
@@ -221,6 +223,7 @@ class ProjectDocsService(
             )
         }
         snapshotService.notifyChanged(projectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, "docs: update $docPath", actor = actor)
         return docPath to rev
     }
 
@@ -235,6 +238,7 @@ class ProjectDocsService(
         defaultDir: String?,
         multipart: MultiPartData,
         requiredRoot: String = DOCS_ROOT,
+        actor: AuthUser? = null,
     ): Pair<List<String>, MainlineCommit> {
         val project = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         if (requiredRoot == AGENT_SHARED_DOCS_ROOT && project.status == ProjectStatus.ARCHIVED) {
@@ -324,6 +328,7 @@ class ProjectDocsService(
             )
         }
         snapshotService.notifyChanged(projectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, "docs: upload ${uploaded.size} file(s)", actor = actor)
         return uploaded.keys.toList() to rev
     }
 
@@ -332,6 +337,7 @@ class ProjectDocsService(
         fromPath: String,
         toPath: String,
         requiredRoot: String = DOCS_ROOT,
+        actor: AuthUser? = null,
     ): Triple<String, String, MainlineCommit> {
         val fromNorm = normalizeDocsPath(fromPath, requiredRoot).trimEnd('/')
         val toNorm = normalizeDocsPath(toPath, requiredRoot).trimEnd('/')
@@ -385,6 +391,7 @@ class ProjectDocsService(
             )
         }
         snapshotService.notifyChanged(projectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, "docs: rename $fromNorm -> $toNorm", actor = actor)
         return Triple(fromNorm, toNorm, rev)
     }
 
@@ -393,6 +400,7 @@ class ProjectDocsService(
         rawPath: String,
         recursive: Boolean,
         requiredRoot: String = DOCS_ROOT,
+        actor: AuthUser? = null,
     ): Pair<Int, MainlineCommit> {
         val norm = normalizeDocsPath(rawPath, requiredRoot).trimEnd('/')
         ensureMutableDocsTarget(norm, "删除")
@@ -424,6 +432,7 @@ class ProjectDocsService(
             toDelete.size to r
         }
         snapshotService.notifyChanged(projectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, "docs: delete $norm", actor = actor)
         return deletedCount to rev
     }
 

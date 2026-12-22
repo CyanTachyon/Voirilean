@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -28,6 +29,7 @@ class CardService(
     private val sessionLifecycle: SessionLifecycleService,
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
+    private val gitMirrorService: GitMirrorService,
 ) {
     fun validateTargetCode(code: String, targetCode: String) {
         val targetPath = "src/Targets/$code.lean"
@@ -709,6 +711,9 @@ class CardService(
             cardSplitService.dispatchCancelEffects(cancelEffects)
         }
         snapshotService.notifyChanged(project.id)
+        if (!req.approved) {
+            gitMirrorService.syncAfterMainlineChange(project.id, "revert: reject ${outcome.card.code}", actor = actor)
+        }
         if (outcome.jobsAffected) snapshotService.notifyJobsChanged()
         return buildCardDetail(
             project = outcome.project,

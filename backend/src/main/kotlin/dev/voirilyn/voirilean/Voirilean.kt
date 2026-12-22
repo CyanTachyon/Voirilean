@@ -300,6 +300,7 @@ fun Application.init() {
     SqlDatabase.apply { this@init.init() }
 
     val sourceStore by inject<SourceStore>()
+    val gitMirrorService by inject<dev.voirilyn.voirilean.source.GitMirrorService>()
     val sessionLifecycle by inject<SessionLifecycleService>()
     val jobDispatcher by inject<JobDispatcher>()
     val centralLocalExecutor by inject<CentralLocalExecutor>()
@@ -315,8 +316,10 @@ fun Application.init() {
     runBlocking { centralLocalExecutor.start() }
     storageJanitor.start(this)
     workerBundleService.start(this)
+    gitMirrorService.start(this)
 
     Power.registerShutdownCallback {
+        gitMirrorService.stop()
         workerBundleService.stop()
         centralLocalExecutor.stop()
         jobDispatcher.stop()

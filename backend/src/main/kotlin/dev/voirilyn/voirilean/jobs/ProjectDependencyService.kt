@@ -5,6 +5,7 @@ import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.InternalDepSpec
 import dev.voirilyn.voirilean.source.LakefileToml
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
@@ -29,6 +30,7 @@ class ProjectDependencyService(
     private val buildArtifactStore: BuildArtifactStore,
     private val indexer: LeanSourceIndexer,
     private val snapshotService: PanelSnapshotService,
+    private val gitMirrorService: GitMirrorService,
 ) {
     data class ResolvedUpstreamSnapshot(
         val snapshot: ProjectRevisionSnapshotRecord,
@@ -597,6 +599,7 @@ class ProjectDependencyService(
         }
         snapshotService.notifyChanged(projectId)
         snapshotService.notifyChanged(req.dependsOnProjectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, "chore: update dependency ${req.dependsOnProjectId.value}", actor = actor)
         return listProjectDependencies(projectId)
     }
 
@@ -613,6 +616,7 @@ class ProjectDependencyService(
         }
         snapshotService.notifyChanged(projectId)
         snapshotService.notifyChanged(depProjectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, "chore: remove dependency ${depProjectId.value}", actor = actor)
         return listProjectDependencies(projectId)
     }
 
@@ -764,6 +768,9 @@ class ProjectDependencyService(
 
         snapshotService.notifyChanged(projectId)
         snapshotService.notifyChanged(upstreamId)
+        if (req.approved) {
+            gitMirrorService.syncAfterMainlineChange(projectId, "chore: apply dependency change ${upstreamId.value}", actor = admin)
+        }
         return buildRequestViews(listOf(updatedRecord)).first()
     }
 
