@@ -670,3 +670,38 @@ export interface LeaderboardTaskItem {
   durationMs?: number | null;
   completedAt?: string | null;
 }
+
+export interface GitRemoteConfig {
+  name: string;
+  url: string;
+  branch?: string | null;
+  username: string;
+  token?: string | null;
+  hasToken?: boolean;
+  clearToken?: boolean;
+  forcePush: boolean;
+  enabled: boolean;
+}
+export interface ProjectGitConfig {
+  enabled: boolean;
+  branch: string;
+  systemUserName: string;
+  systemUserEmail: string;
+  remotes: GitRemoteConfig[];
+}
+export interface GitRemotePushState {
+  lastPushedCommitSha?: string | null;
+  lastPushedAt?: string | null;
+  lastError?: string | null;
+}
+export interface ProjectGitState {
+  lastCommittedRevisionSeq: number;
+  lastCommitSha?: string | null;
+  lastCommittedAt?: string | null;
+  lastCommitError?: string | null;
+  remoteStates: Record<string, GitRemotePushState>;
+}
+export interface ProjectGitView {
+  config: ProjectGitConfig;
+  state: ProjectGitState;
+}

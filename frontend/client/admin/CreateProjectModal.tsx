@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "../api";
 import { Modal } from "../Modal";
-import type { ProjectSummary } from "../schema";
+import type { ProjectGitConfig, ProjectSummary } from "../schema";
+import { cleanGitConfig, DEFAULT_GIT_CONFIG, GitConfigFields } from "./ProjectGitTab";
 import { ProjectPolicyFields, type EditableProjectPolicy } from "./ProjectPolicyFields";
 
 const DEFAULT_POLICY: EditableProjectPolicy = {
@@ -70,6 +71,7 @@ export function CreateProjectModal({
   const [projToolchain, setProjToolchain] = useState("leanprover/lean4:v4.16.0");
   const [externalDeps, setExternalDeps] = useState<ExternalDepRow[]>([]);
   const [selectedDepIds, setSelectedDepIds] = useState<string[]>([]);
+  const [gitConfig, setGitConfig] = useState<ProjectGitConfig>(DEFAULT_GIT_CONFIG);
   const [policy, setPolicy] = useState<EditableProjectPolicy>(DEFAULT_POLICY);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -127,11 +129,12 @@ export function CreateProjectModal({
             })),
           dependencies: selectedDepIds.map(id => ({ dependsOnProjectId: id })),
           config: { ...policy },
+          gitConfig: gitConfig.enabled ? cleanGitConfig(gitConfig) : null,
         }),
       });
       setSlug(""); setModuleRoot(""); setModuleRootTouched(false);
       setProjTitle(""); setProjGoal(""); setProjToolchain("leanprover/lean4:v4.16.0");
-      setExternalDeps([]); setSelectedDepIds([]); setPolicy(DEFAULT_POLICY);
+      setExternalDeps([]); setSelectedDepIds([]); setGitConfig(DEFAULT_GIT_CONFIG); setPolicy(DEFAULT_POLICY);
       onCreated(created);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -275,7 +278,7 @@ export function CreateProjectModal({
                       placeholder="如 mathlib"
                     />
                   </label>
-                  <label className="vl-ext-dep-git">
+                  <label>
                     <span>Git 地址 (https://)</span>
                     <input
                       required
@@ -319,6 +322,8 @@ export function CreateProjectModal({
             </p>
           )}
         </div>
+
+        <GitConfigFields config={gitConfig} onChange={setGitConfig} />
 
         <ProjectPolicyFields compact policy={policy} onChange={patch => setPolicy(p => ({ ...p, ...patch }))} />
         {error && <p className="vl-error" role="alert">{error}</p>}

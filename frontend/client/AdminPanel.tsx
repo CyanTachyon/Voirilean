@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, FileText, FolderKanban, GitBranch, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
+import { ArrowLeft, FileText, FolderKanban, GitBranch, GitCommitHorizontal, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
 import { apiFetch, isAbortError } from "./api";
 import { isProjectAdmin } from "./domain";
 import { SlidingTabs } from "./FormControls";
@@ -11,12 +11,13 @@ import { CreateCardModal } from "./admin/CreateCardModal";
 import { CreateProjectModal } from "./admin/CreateProjectModal";
 import { ProjectAdminsTab } from "./admin/ProjectAdminsTab";
 import { ProjectDependenciesTab } from "./admin/ProjectDependenciesTab";
+import { ProjectGitTab } from "./admin/ProjectGitTab";
 import { ProjectListView } from "./admin/ProjectListView";
 import { ProjectSettingsTab } from "./admin/ProjectSettingsTab";
 import { UsersTab } from "./admin/UsersTab";
 
 type AdminSection = "projects" | "users";
-type ProjectConfigTab = "docs" | "cards" | "dependencies" | "overview" | "admins" | "settings";
+type ProjectConfigTab = "docs" | "cards" | "dependencies" | "overview" | "git" | "admins" | "settings";
 
 export function AdminPanel({
   user,
@@ -252,6 +253,7 @@ export function AdminPanel({
                 ),
               },
               { value: "overview", title: "项目总纲 (OVERVIEW.md)", label: <><FileText size={14} /> 总纲</> },
+              { value: "git", title: "Git 单向同步镜像", label: <><GitCommitHorizontal size={14} /> Git</> },
               { value: "admins", title: "项目管理员", label: <><UserCheck size={14} /> 管理员</> },
               { value: "settings", title: "基本信息与自治策略", label: <><Settings size={14} /> 设置</> },
             ]}
@@ -310,6 +312,15 @@ export function AdminPanel({
                 setMessage(msg);
                 onRefreshSnapshot();
               }}
+              onError={setError}
+            />
+          )}
+
+          {projectTab === "git" && (
+            <ProjectGitTab
+              project={activeProject}
+              readOnly={readOnlyActive}
+              onMessage={setMessage}
               onError={setError}
             />
           )}
