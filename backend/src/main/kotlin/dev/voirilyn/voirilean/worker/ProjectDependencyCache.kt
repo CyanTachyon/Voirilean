@@ -45,6 +45,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
     class AcquiredDependency internal constructor(
         val dep: AssignedProjectDependency,
         val dir: File,
+        private val cacheDirKey: String,
         private val cache: ProjectDependencyCache,
     ) : AutoCloseable {
         @Volatile
@@ -53,7 +54,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
         override fun close() {
             if (!closed) {
                 closed = true
-                cache.release(dep.depCacheKey)
+                cache.release(cacheDirKey)
             }
         }
     }
@@ -94,19 +95,20 @@ class ProjectDependencyCache @JvmOverloads constructor(
         isCancelled: () -> Boolean,
     ): AcquiredDependency {
         val root = dirSupport.ensureRootDir()
-        val mutex = keyMutexes.computeIfAbsent(dep.depCacheKey) { Mutex() }
+        val cacheDirKey = FileUtils.sha256Hex("${dep.depCacheKey}\n$runtimeEnvHash")
+        val mutex = keyMutexes.computeIfAbsent(cacheDirKey) { Mutex() }
         return mutex.withLock {
-            val finalDir = File(root, dep.depCacheKey)
+            val finalDir = File(root, cacheDirKey)
             if (isReadyDirValid(finalDir, dep)) {
                 File(finalDir, ".ready.json").setLastModified(System.currentTimeMillis())
                 synchronized(dirSupport.lock) {
-                    dirSupport.acquireRefLocked(dep.depCacheKey)
+                    dirSupport.acquireRefLocked(cacheDirKey)
                 }
                 onPhaseAndLog(
                     JobPhase.SEEDING,
-                    "[Voirilean] Reused cached upstream dep ${dep.projectId.value}@#${dep.leanRevisionSeq} (${dep.moduleRoot}, key=${dep.depCacheKey.take(12)})\n",
+                    "[Voirilean] Reused cached upstream dep ${dep.projectId.value}@#${dep.leanRevisionSeq} (${dep.moduleRoot}, key=${cacheDirKey.take(12)})\n",
                 )
-                return@withLock AcquiredDependency(dep, finalDir, this)
+                return@withLock AcquiredDependency(dep, finalDir, cacheDirKey, this)
             }
 
             if (finalDir.exists()) {
@@ -159,7 +161,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
                 )
                 val roBindDirs = LeanCommandRunner.buildRoBindDirs(
                     execs = execs,
-                    pkgEnvDir = toolchainManager.packagesEnvDir(runtimeEnvHash),
+                    pkgEnvDirs = toolchainManager.roBindDirsForEnv(runtimeEnvHash),
                     extraReadOnlyDirs = reachable.map { it.dir },
                 )
                 val procResult = LeanCommandRunner.runGuarded(
@@ -209,8 +211,8 @@ class ProjectDependencyCache @JvmOverloads constructor(
                             error("Failed promoting hydrated dep dir ${stagingDir.name} -> ${finalDir.name}")
                         }
                     }
-                    dirSupport.acquireRefLocked(dep.depCacheKey)
-                    AcquiredDependency(dep, finalDir, this)
+                    dirSupport.acquireRefLocked(cacheDirKey)
+                    AcquiredDependency(dep, finalDir, cacheDirKey, this)
                 }
                 evictLruIfNeeded(root)
                 acquired

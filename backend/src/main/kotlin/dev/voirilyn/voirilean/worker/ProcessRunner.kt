@@ -190,13 +190,15 @@ object ProcessRunner {
 object LeanCommandRunner {
     fun buildRoBindDirs(
         execs: ToolchainManager.ResolvedExecutables,
-        pkgEnvDir: File,
+        pkgEnvDirs: Collection<File>,
         extraReadOnlyDirs: Collection<File> = emptyList(),
     ): List<File> = buildList {
         execs.toolchainDir?.let { add(File(it)) }
         File(execs.lakeExe).parentFile?.let { add(it) }
         File(execs.leanExe).parentFile?.let { add(it) }
-        if (pkgEnvDir.isDirectory) add(pkgEnvDir)
+        for (dir in pkgEnvDirs) {
+            if (dir.isDirectory) add(dir)
+        }
         addAll(extraReadOnlyDirs)
     }
 

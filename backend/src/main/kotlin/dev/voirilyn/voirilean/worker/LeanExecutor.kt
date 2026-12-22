@@ -346,7 +346,7 @@ class LeanExecutor @JvmOverloads constructor(
 
             val roBindDirs = LeanCommandRunner.buildRoBindDirs(
                 execs = execs,
-                pkgEnvDir = toolchainManager.packagesEnvDir(assign.runtimeEnvHash),
+                pkgEnvDirs = toolchainManager.roBindDirsForEnv(assign.runtimeEnvHash),
                 extraReadOnlyDirs = acquiredDeps.map { it.dir },
             )
 
