@@ -25,6 +25,34 @@ import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 
+private val WorkspaceVersionRouteSelector = object : RouteSelector() {
+    override suspend fun evaluate(context: RoutingResolveContext, segmentIndex: Int) =
+        RouteSelectorEvaluation.Transparent
+    override fun toString(): String = "(workspace-version)"
+}
+
+fun Route.requireWorkspaceVersion(
+    expectedVersion: () -> Int = { systemConfig.workspaceVersion },
+    build: Route.() -> Unit,
+) {
+    createChild(WorkspaceVersionRouteSelector).apply {
+        install(createRouteScopedPlugin("CheckWorkspaceVersion") {
+            onCall { call ->
+                val rawHeader = call.request.header("X-Voirilean-Workspace-Version")?.trim()
+                if (rawHeader.isNullOrEmpty()) {
+                    finishCall(HttpStatus.VersionTooOld)
+                }
+                val wsVersion = rawHeader.toIntOrNull()
+                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Workspace-Version 请求头"))
+                if (wsVersion != expectedVersion()) {
+                    finishCall(HttpStatus.VersionTooOld)
+                }
+            }
+        })
+        build()
+    }
+}
+
 fun Route.workRoutes() = authenticate("auth-agent") {
     val cards = getKoin().get<Cards>()
     val projectAdmins = getKoin().get<ProjectAdmins>()
@@ -58,20 +86,8 @@ fun Route.workRoutes() = authenticate("auth-agent") {
             call.respondBytes(bytes, ContentType.Application.Zip, HttpStatusCode.OK)
         }
 
-        route("") {
-            install(createRouteScopedPlugin("CheckWorkspaceVersion") {
-                onCall { call ->
-                    val rawHeader = call.request.header("X-Voirilean-Workspace-Version")?.trim()
-                    if (rawHeader.isNullOrEmpty()) {
-                        finishCall(HttpStatus.VersionTooOld)
-                    }
-                    val wsVersion = rawHeader.toIntOrNull()
-                        ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 X-Voirilean-Workspace-Version 请求头"))
-                    if (wsVersion != systemConfig.workspaceVersion) {
-                        finishCall(HttpStatus.VersionTooOld)
-                    }
-                }
-            })
+        // Use a dedicated child RouteSelector instead of route("") because Ktor returns `this` for empty paths.
+        requireWorkspaceVersion {
 
         get("/me") {
             val user = call.agentUser
