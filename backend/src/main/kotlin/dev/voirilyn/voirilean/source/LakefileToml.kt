@@ -1,5 +1,7 @@
 package dev.voirilyn.voirilean.source
 
+import dev.voirilyn.voirilean.dataClass.ExternalLakeDependency
+
 /**
  * Unified lightweight `lakefile.toml` parser & renderer shared across
  * `SourceStore`, `LeanImportsGenerator`, and `LeanExecutor`.
@@ -9,6 +11,9 @@ object LakefileToml {
         Regex("""^(?:\[\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*]]|\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*])$""")
     private val nameAssignRegex = Regex("""^name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
     private val pathAssignRegex = Regex("""^path\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
+    private val gitAssignRegex = Regex("""^git\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
+    private val revAssignRegex = Regex("""^rev\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
+    private val subDirAssignRegex = Regex("""^subDir\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
     private val defaultTargetsRegex = Regex("""^defaultTargets\s*=\s*.*$""")
 
     data class Block(
@@ -111,6 +116,32 @@ object LakefileToml {
 
     fun isInternalRequireBlock(block: Block): Boolean =
         isRequireHeader(block.normalizedHeader) && isInternalRequireLines(block.rawLines)
+
+    fun extractExternalDependencies(lakefileToml: String): List<ExternalLakeDependency> =
+        parseTables(lakefileToml).mapNotNull { (header, lines) ->
+            if (!isRequireHeader(header) || isInternalRequireLines(lines)) return@mapNotNull null
+            val name = nameField(lines) ?: return@mapNotNull null
+            val git = extractField(lines, gitAssignRegex) ?: return@mapNotNull null
+            val rev = extractField(lines, revAssignRegex) ?: ""
+            val subDir = extractField(lines, subDirAssignRegex)
+            ExternalLakeDependency(name = name, git = git, rev = rev, subDir = subDir)
+        }.sortedBy { it.name.lowercase() }
+
+    fun extractExternalRequireMap(lakefileToml: String): Map<String, List<String>>? {
+        val out = linkedMapOf<String, List<String>>()
+        for ((header, lines) in parseTables(lakefileToml)) {
+            if (!isRequireHeader(header) || isInternalRequireLines(lines)) continue
+            val name = nameField(lines)?.lowercase() ?: return null
+            out[name] = lines.sorted()
+        }
+        return out
+    }
+
+    fun isExternalEnvSuperset(upstreamLakefile: String, downstreamLakefile: String): Boolean {
+        val up = extractExternalRequireMap(upstreamLakefile) ?: return false
+        val down = extractExternalRequireMap(downstreamLakefile) ?: return false
+        return up.all { (name, lines) -> down[name] == lines }
+    }
 
     fun extractDirectDepSlugs(lakefileToml: String): Set<String> {
         val prefix = "${LeanImportsGenerator.INTERNAL_DEPS_DIR}/"

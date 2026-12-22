@@ -1,8 +1,11 @@
 package dev.voirilyn.voirilean.source
 
+import dev.voirilyn.voirilean.dataClass.ExternalLakeDependency
 import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.dataClass.MODULE_ROOT_REGEX
 import dev.voirilyn.voirilean.dataClass.ProjectId
+import dev.voirilyn.voirilean.utils.FileUtils
+import java.net.URI
 
 data class InternalDepSpec(
     val projectId: ProjectId,
@@ -189,29 +192,84 @@ object LeanImportsGenerator {
         return syncInternalRequires(LakefileToml.renderBlocks(kept), internalDeps)
     }
 
+    private val EXTERNAL_DEP_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+    private val EXTERNAL_DEP_REV_REGEX = Regex("^[A-Za-z0-9._/@+-]{1,128}$")
+    private val EXTERNAL_DEP_SUBDIR_REGEX = Regex("^[A-Za-z0-9._/-]{1,128}$")
+    private const val MAX_EXTERNAL_DEPS = 32
+
+    fun validateExternalDependencies(
+        rawDeps: List<ExternalLakeDependency>,
+        lakePkgName: String,
+    ): List<ExternalLakeDependency> {
+        require(rawDeps.size <= MAX_EXTERNAL_DEPS) { "外部 Lean 依赖数量不能超过 $MAX_EXTERNAL_DEPS 个" }
+        val seenNames = hashSetOf<String>()
+        val normalized = mutableListOf<ExternalLakeDependency>()
+        for (raw in rawDeps) {
+            val name = raw.name.trim()
+            require(EXTERNAL_DEP_NAME_REGEX.matches(name)) {
+                "无效外部依赖包名 '$name'（仅允许字母开头，含字母/数字/_/-，长度 1..64）"
+            }
+            val lowerName = name.lowercase()
+            require(lowerName != "targets" && lowerName != lakePkgName.lowercase()) {
+                "外部依赖包名 '$name' 不能与项目自身包名或 Targets 冲突"
+            }
+            require(seenNames.add(lowerName)) { "存在重复的外部依赖包名: '$name'" }
+
+            val git = raw.git.trim()
+            require(git.isNotEmpty() && git.length <= 512 && git.startsWith("https://")) {
+                "外部依赖 '$name' 的 Git 地址必须以 https:// 开头且长度不超过 512"
+            }
+            require(git.none { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' || it.code < 0x20 }) {
+                "外部依赖 '$name' 的 Git 地址包含非法字符"
+            }
+            val uri = runCatching { URI(git) }.getOrElse {
+                throw IllegalArgumentException("外部依赖 '$name' 的 Git 地址不是合法 URI: $git")
+            }
+            require(uri.scheme == "https" && !uri.host.isNullOrBlank()) {
+                "外部依赖 '$name' 的 Git 地址必须包含有效的 https 主机名"
+            }
+
+            val rev = raw.rev.trim()
+            require(EXTERNAL_DEP_REV_REGEX.matches(rev) && !rev.startsWith("-") && ".." !in rev) {
+                "外部依赖 '$name' 的版本 (rev) 无效: '$rev'"
+            }
+
+            val subDir = raw.subDir?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSub ->
+                require(EXTERNAL_DEP_SUBDIR_REGEX.matches(rawSub)) {
+                    "外部依赖 '$name' 的子目录 (subDir) 包含非法字符: '$rawSub'"
+                }
+                runCatching { FileUtils.normalizeRelativePath(rawSub, allowEmpty = false) }.getOrElse {
+                    throw IllegalArgumentException("外部依赖 '$name' 的子目录 (subDir) 无效: '$rawSub'")
+                }
+            }
+            normalized.add(ExternalLakeDependency(name = name, git = git, rev = rev, subDir = subDir))
+        }
+        return normalized.sortedBy { it.name.lowercase() }
+    }
+
     fun defaultLakefileToml(
         projectId: ProjectId,
         moduleRoot: String = defaultModuleRootFromSlug(projectId.value),
-        useMathlib: Boolean = false,
-        mathlibRev: String? = null,
+        externalDeps: List<ExternalLakeDependency> = emptyList(),
         internalDeps: List<InternalDepSpec> = emptyList(),
         externalEnvSnippet: String? = null,
     ): String {
         val pkgName = lakePackageName(projectId)
-        val rev = mathlibRev?.trim()?.takeIf { it.isNotBlank() } ?: "v4.16.0"
         val envSection = when {
             !externalEnvSnippet.isNullOrBlank() -> "\n\n${externalEnvSnippet.trim()}"
-            useMathlib -> """
-                |
-                |[leanOptions]
-                |pp.unicode.fun = true
-                |relaxedAutoImplicit = false
-                |
-                |[[require]]
-                |name = "mathlib"
-                |git = "https://github.com/leanprover-community/mathlib4.git"
-                |rev = "$rev"
-            """.trimMargin()
+            externalDeps.isNotEmpty() -> buildString {
+                val sorted = externalDeps.sortedBy { it.name.lowercase() }
+                if (sorted.any { it.name.equals("mathlib", ignoreCase = true) }) {
+                    append("\n\n[leanOptions]\npp.unicode.fun = true\nrelaxedAutoImplicit = false")
+                }
+                for (dep in sorted) {
+                    append("\n\n[[require]]\n")
+                    append("name = \"${dep.name}\"\n")
+                    append("git = \"${dep.git}\"\n")
+                    append("rev = \"${dep.rev}\"")
+                    dep.subDir?.takeIf { it.isNotBlank() }?.let { append("\nsubDir = \"$it\"") }
+                }
+            }
             else -> ""
         }
         val base = """
@@ -228,35 +286,6 @@ object LeanImportsGenerator {
             |srcDir = "src"
         """.trimMargin() + "\n"
         return syncInternalRequires(base, internalDeps)
-    }
-
-    /**
-     * Validates a custom `lakefile.toml` against the Option B 2-library contract.
-     * Returns a list of human-readable error strings (empty if valid).
-     */
-    fun validateCustomLakefileToml(lakefileToml: String, moduleRoot: String): List<String> {
-        val errors = mutableListOf<String>()
-        val tables = LakefileToml.parseTables(lakefileToml)
-
-        val foundLibs = tables
-            .filter { (header, _) -> LakefileToml.isLeanLibHeader(header) }
-            .mapNotNull { (_, lines) -> LakefileToml.nameField(lines) }
-            .toSet()
-
-        if (moduleRoot !in foundLibs) {
-            errors.add("缺少必需的 [[lean_lib]] \"$moduleRoot\"")
-        }
-        if ("Targets" !in foundLibs) {
-            errors.add("缺少必需的 [[lean_lib]] \"Targets\"")
-        }
-
-        val hasForbiddenInternalReq = tables.any { (header, lines) ->
-            LakefileToml.isRequireHeader(header) && LakefileToml.isInternalRequireLines(lines)
-        }
-        if (hasForbiddenInternalReq) {
-            errors.add("禁止手动声明指向 $INTERNAL_DEPS_DIR/ 的 [[require]]，请通过项目依赖配置添加上游项目")
-        }
-        return errors
     }
 
     fun defaultOverviewMarkdown(title: String, goal: String, moduleRoot: String): String =

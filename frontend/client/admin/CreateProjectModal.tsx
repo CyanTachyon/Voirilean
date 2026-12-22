@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "../api";
-import { FileImportButton } from "../CodeViewer";
-import { VlCheckbox } from "../FormControls";
 import { Modal } from "../Modal";
 import type { ProjectSummary } from "../schema";
 import { ProjectPolicyFields, type EditableProjectPolicy } from "./ProjectPolicyFields";
@@ -34,22 +32,23 @@ function deriveModuleRootFromSlug(slug: string): string {
   return out;
 }
 
-function buildLakefileTemplate(
-  slugVal: string,
-  moduleRootVal: string,
-  toolchainVal: string,
-  withMathlib: boolean,
-  revOverride: string,
-): string {
-  const pkgName = (slugVal.trim() || "voirilean_project").replace(/[^a-zA-Z0-9_]/g, "_");
-  const modRoot = moduleRootVal.trim() || deriveModuleRootFromSlug(slugVal || "voirilean-project");
-  const rawTc = toolchainVal.trim() || "leanprover/lean4:v4.16.0";
-  const rev = revOverride.trim() || (rawTc.includes(":") ? rawTc.slice(rawTc.lastIndexOf(":") + 1).trim() : rawTc) || "v4.16.0";
-  const mathlibBlock = withMathlib
-    ? `\n[leanOptions]\npp.unicode.fun = true\nrelaxedAutoImplicit = false\n\n[[require]]\nname = "mathlib"\ngit = "https://github.com/leanprover-community/mathlib4.git"\nrev = "${rev}"`
-    : "";
-  const libs = [modRoot, "Targets"].map(n => `[[lean_lib]]\nname = "${n}"\nsrcDir = "src"`).join("\n\n");
-  return `name = "${pkgName}"\nversion = "0.1.0"\ndefaultTargets = ["${modRoot}"]${mathlibBlock}\n\n${libs}\n`;
+interface ExternalDepRow {
+  name: string;
+  git: string;
+  rev: string;
+  subDir: string;
+}
+
+const EXTERNAL_DEP_PRESETS: Array<{ label: string; name: string; git: string }> = [
+  { label: "+ Mathlib", name: "mathlib", git: "https://github.com/leanprover-community/mathlib4.git" },
+  { label: "+ Batteries", name: "batteries", git: "https://github.com/leanprover-community/batteries.git" },
+  { label: "+ Aesop", name: "aesop", git: "https://github.com/leanprover-community/aesop.git" },
+];
+
+function toolchainTag(toolchain: string): string {
+  const raw = toolchain.trim();
+  const idx = raw.lastIndexOf(":");
+  return (idx >= 0 ? raw.slice(idx + 1).trim() : raw) || "v4.16.0";
 }
 
 export function CreateProjectModal({
@@ -69,13 +68,8 @@ export function CreateProjectModal({
   const [projTitle, setProjTitle] = useState("");
   const [projGoal, setProjGoal] = useState("");
   const [projToolchain, setProjToolchain] = useState("leanprover/lean4:v4.16.0");
-  const [projOverview, setProjOverview] = useState("");
-  const [useMathlib, setUseMathlib] = useState(false);
-  const [mathlibRev, setMathlibRev] = useState("");
+  const [externalDeps, setExternalDeps] = useState<ExternalDepRow[]>([]);
   const [selectedDepIds, setSelectedDepIds] = useState<string[]>([]);
-  const [showAdvancedDeps, setShowAdvancedDeps] = useState(false);
-  const [customLakefile, setCustomLakefile] = useState("");
-  const [customManifest, setCustomManifest] = useState("");
   const [policy, setPolicy] = useState<EditableProjectPolicy>(DEFAULT_POLICY);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
@@ -115,7 +109,6 @@ export function CreateProjectModal({
     setCreating(true);
     setError("");
     try {
-      const inheritFromId = primaryDepProject ? primaryDepProject.id : null;
       const created = await apiFetch<ProjectSummary>("/api/admin/projects", {
         method: "POST",
         body: JSON.stringify({
@@ -123,21 +116,22 @@ export function CreateProjectModal({
           moduleRoot: effectiveModuleRoot.trim() || null,
           title: projTitle.trim(),
           goal: projGoal.trim(),
-          leanToolchain: projToolchain.trim(),
-          overviewMarkdown: projOverview.trim() || null,
-          useMathlib: !inheritFromId && !customLakefile.trim() && useMathlib,
-          mathlibRev: mathlibRev.trim() || null,
-          lakefileToml: customLakefile.trim() || null,
-          lakeManifestJson: customManifest.trim() || null,
-          inheritEnvFromProjectId: inheritFromId,
+          leanToolchain: (primaryDepProject ? primaryDepProject.leanToolchain : projToolchain).trim(),
+          externalDependencies: externalDeps
+            .filter(d => d.name.trim() || d.git.trim() || d.rev.trim())
+            .map(d => ({
+              name: d.name.trim(),
+              git: d.git.trim(),
+              rev: d.rev.trim(),
+              subDir: d.subDir.trim() || null,
+            })),
           dependencies: selectedDepIds.map(id => ({ dependsOnProjectId: id })),
           config: { ...policy },
         }),
       });
       setSlug(""); setModuleRoot(""); setModuleRootTouched(false);
-      setProjTitle(""); setProjGoal(""); setProjToolchain("leanprover/lean4:v4.16.0"); setProjOverview("");
-      setUseMathlib(false); setMathlibRev(""); setSelectedDepIds([]); setShowAdvancedDeps(false);
-      setCustomLakefile(""); setCustomManifest(""); setPolicy(DEFAULT_POLICY);
+      setProjTitle(""); setProjGoal(""); setProjToolchain("leanprover/lean4:v4.16.0");
+      setExternalDeps([]); setSelectedDepIds([]); setPolicy(DEFAULT_POLICY);
       onCreated(created);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -172,7 +166,6 @@ export function CreateProjectModal({
           </label>
         </div>
         <label><span>总目标描述 (Goal)</span><textarea required rows={2} value={projGoal} onChange={e => setProjGoal(e.target.value)} placeholder="简述最终需要形式化的核心数学定理..." /></label>
-        <label><span>OVERVIEW.md 初始总纲（可选，创建后亦可在项目页面编辑）</span><textarea rows={3} value={projOverview} onChange={e => setProjOverview(e.target.value)} /></label>
 
         {nonArchivedProjects.length > 0 && (
           <div className="vl-dep-box">
@@ -180,7 +173,7 @@ export function CreateProjectModal({
               <div>
                 <strong>上游项目依赖（可选，支持 ACTIVE / COMPLETED 项目）</strong>
                 <p className="vl-dep-hint">
-                  选择上游项目后将自动继承其 Lean 工具链与外部包环境（<code>runtimeEnvHash</code>），并锁定至上游当前最新 Lean 版本。
+                  选择上游项目后将锁定相同的 Lean 工具链并自动合并其外部依赖，同时仍可在下方继续追加其他外部 Lean 依赖。
                 </p>
               </div>
               {selectedDepIds.length > 0 && (
@@ -192,22 +185,20 @@ export function CreateProjectModal({
             <div className="vl-dep-chip-list">
               {nonArchivedProjects.map(p => {
                 const selected = selectedDepIds.includes(p.id);
-                const envMismatch = Boolean(
+                const toolchainMismatch = Boolean(
                   primaryDepProject &&
-                  primaryDepProject.runtimeEnvHash &&
-                  p.runtimeEnvHash &&
-                  p.runtimeEnvHash !== primaryDepProject.runtimeEnvHash,
+                  p.leanToolchain.trim() !== primaryDepProject.leanToolchain.trim(),
                 );
                 return (
                   <button
                     key={p.id}
                     type="button"
-                    disabled={envMismatch && !selected}
+                    disabled={toolchainMismatch && !selected}
                     className={`vl-chip-btn${selected ? " active" : ""}`}
                     onClick={() => toggleUpstreamDep(p)}
                     title={
-                      envMismatch
-                        ? `环境哈希不一致（${p.leanToolchain}），不可与 ${primaryDepProject?.id} 同时依赖`
+                      toolchainMismatch
+                        ? `Lean 工具链不一致（${p.leanToolchain}），不可与 ${primaryDepProject?.id}（${primaryDepProject?.leanToolchain}）同时依赖`
                         : `${p.title} · moduleRoot=${p.moduleRoot} · ${p.leanToolchain}`
                     }
                   >
@@ -220,7 +211,7 @@ export function CreateProjectModal({
             </div>
             {primaryDepProject && (
               <p className="vl-dep-hint">
-                已继承 <code>{primaryDepProject.id}</code> 的工具链（<code>{primaryDepProject.leanToolchain}</code>）与外部包配置；创建后将自动在 <code>lakefile.toml</code> 中维护内部依赖段。
+                已锁定工具链 <code>{primaryDepProject.leanToolchain}</code>；已选上游项目的外部依赖将自动合并继承，创建后自动在 <code>lakefile.toml</code> 中维护内部依赖段。
               </p>
             )}
           </div>
@@ -229,61 +220,103 @@ export function CreateProjectModal({
         <div className="vl-dep-box">
           <div className="vl-dep-head">
             <div>
-              <strong>外部 Lean 依赖配置</strong>
-              <p className="vl-dep-hint">可选自定义 <code>lakefile.toml</code> / <code>lake-manifest.json</code></p>
-            </div>
-            <button type="button" className="vl-btn sm" onClick={() => setShowAdvancedDeps(v => !v)}>
-              {showAdvancedDeps ? "收起高级依赖" : "高级依赖配置"}
-            </button>
-          </div>
-          <VlCheckbox
-            disabled={Boolean(primaryDepProject) || !!customLakefile.trim()}
-            checked={useMathlib}
-            onChange={setUseMathlib}
-            label={`启用 Mathlib 依赖${primaryDepProject ? `（已自动继承自 ${primaryDepProject.id}）` : customLakefile.trim() ? "（当前由下方自定义 lakefile.toml 接管）" : ""}`}
-          />
-          {useMathlib && !primaryDepProject && !customLakefile.trim() && (
-            <div className="vl-dep-sub">
-              <label>
-                <span>Mathlib 版本 Tag (rev)</span>
-                <input
-                  value={mathlibRev}
-                  onChange={e => setMathlibRev(e.target.value)}
-                  placeholder={`留空默认与工具链一致（如 ${projToolchain.includes(":") ? projToolchain.slice(projToolchain.lastIndexOf(":") + 1) : "v4.16.0"}）`}
-                />
-              </label>
+              <strong>外部 Lean 依赖（可选）</strong>
               <p className="vl-dep-hint">
-                算力节点（含中央内置执行器）在拉取工具链与依赖后，会自动执行 <code>lake update --keep-toolchain</code> 与 <code>lake exe cache get</code> 拉取预编译 <code>.olean</code> 缓存，避免从零编译 Mathlib。
+                {primaryDepProject
+                  ? "已选上游项目已有的外部依赖将在创建时自动合并继承，可在此继续追加其他外部 Lean 依赖（同名包版本须与上游一致）。"
+                  : "通过下方预设或输入框添加外部 Git 依赖（仅允许 https://），由平台自动生成规范 lakefile.toml。"}
               </p>
+            </div>
+            <div className="vl-drive-actions">
+              {EXTERNAL_DEP_PRESETS.map(preset => {
+                const exists = externalDeps.some(d => d.name.trim().toLowerCase() === preset.name);
+                return (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    className="vl-btn sm"
+                    disabled={exists}
+                    onClick={() =>
+                      setExternalDeps(prev => [
+                        ...prev,
+                        { name: preset.name, git: preset.git, rev: toolchainTag(primaryDepProject ? primaryDepProject.leanToolchain : projToolchain), subDir: "" },
+                      ])
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="vl-btn sm"
+                onClick={() =>
+                  setExternalDeps(prev => [
+                    ...prev,
+                    { name: "", git: "", rev: toolchainTag(primaryDepProject ? primaryDepProject.leanToolchain : projToolchain), subDir: "" },
+                  ])
+                }
+              >
+                + 自定义依赖
+              </button>
+            </div>
+          </div>
+
+          {externalDeps.length > 0 && (
+            <div className="vl-ext-dep-list">
+              {externalDeps.map((dep, idx) => (
+                <div key={idx} className="vl-ext-dep-row">
+                  <label>
+                    <span>包名 (name)</span>
+                    <input
+                      required
+                      value={dep.name}
+                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
+                      placeholder="如 mathlib"
+                    />
+                  </label>
+                  <label className="vl-ext-dep-git">
+                    <span>Git 地址 (https://)</span>
+                    <input
+                      required
+                      value={dep.git}
+                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, git: e.target.value } : r)))}
+                      placeholder="https://github.com/..."
+                    />
+                  </label>
+                  <label>
+                    <span>版本 Tag / Commit</span>
+                    <input
+                      required
+                      value={dep.rev}
+                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, rev: e.target.value } : r)))}
+                      placeholder="如 v4.16.0"
+                    />
+                  </label>
+                  <label>
+                    <span>子目录 (可选)</span>
+                    <input
+                      value={dep.subDir}
+                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, subDir: e.target.value } : r)))}
+                      placeholder="可选"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="vl-btn sm danger"
+                    onClick={() => setExternalDeps(prev => prev.filter((_, i) => i !== idx))}
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
             </div>
           )}
 
-          {showAdvancedDeps && (
-            <div className="vl-dep-advanced">
-              <div>
-                <div className="vl-dep-head">
-                  <span>自定义 <code>lakefile.toml</code>（可选；须保留 <code>{effectiveModuleRoot || "<ModuleRoot>"}</code> 与 <code>Targets</code> 两个 <code>[[lean_lib]]</code>）</span>
-                  <div className="vl-drive-actions">
-                    <button
-                      type="button"
-                      className="vl-btn"
-                      onClick={() => setCustomLakefile(buildLakefileTemplate(slug, effectiveModuleRoot, projToolchain, useMathlib, mathlibRev))}
-                    >
-                      填入模板
-                    </button>
-                    <FileImportButton accept=".toml,.txt" onText={setCustomLakefile} />
-                  </div>
-                </div>
-                <textarea className="vl-code-textarea" rows={7} spellCheck={false} value={customLakefile} onChange={e => setCustomLakefile(e.target.value)} placeholder="留空则按上方选项自动生成默认 2 库（<ModuleRoot> + Targets）lakefile.toml；如需引入 batteries / aesop 等外部依赖可在此编辑" />
-              </div>
-              <div>
-                <div className="vl-dep-head">
-                  <span>锁定 <code>lake-manifest.json</code>（可选，留空由节点首次供给时自动解析）</span>
-                  <FileImportButton accept=".json" onText={setCustomManifest} />
-                </div>
-                <textarea className="vl-code-textarea" rows={4} spellCheck={false} value={customManifest} onChange={e => setCustomManifest(e.target.value)} placeholder='{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [...]}' />
-              </div>
-            </div>
+          {externalDeps.some(d => d.name.trim().toLowerCase() === "mathlib") && (
+            <p className="vl-dep-hint">
+              算力节点（含中央内置执行器）在拉取工具链与依赖后，会自动执行 <code>lake update --keep-toolchain</code> 与 <code>lake exe cache get</code> 拉取预编译 <code>.olean</code> 缓存，避免从零编译 Mathlib。
+            </p>
           )}
         </div>
 

@@ -4016,11 +4016,6 @@ pre {
 }
 
 /* CreateProjectModal & CreateCardModal */
-.vl-dep-sub {
-  font-size: 12px;
-  color: var(--text-3);
-}
-
 .vl-dep-hint {
   margin: 0;
   font-size: 12.5px;
@@ -4028,21 +4023,27 @@ pre {
   line-height: 1.55;
 }
 
-.vl-dep-advanced {
+.vl-ext-dep-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  font-size: 12.5px;
+  gap: 10px;
 }
 
-.vl-dep-advanced summary {
-  cursor: pointer;
-  font-weight: 500;
-  color: var(--text-1);
+.vl-ext-dep-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(200px, 2.2fr) minmax(110px, 1fr) minmax(90px, 0.9fr) auto;
+  gap: 8px;
+  align-items: end;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+@media (max-width: 720px) {
+  .vl-ext-dep-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 .vl-maint-picker {

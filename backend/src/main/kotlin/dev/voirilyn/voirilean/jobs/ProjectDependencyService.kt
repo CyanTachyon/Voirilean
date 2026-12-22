@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.InternalDepSpec
+import dev.voirilyn.voirilean.source.LakefileToml
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
@@ -111,19 +112,31 @@ class ProjectDependencyService(
         return lockedProject to lockedUpstream
     }
 
-    private fun validateUpstreamEdgeInTx(
+    private suspend fun validateUpstreamEdgeInTx(
         project: ProjectRecord,
         upstream: ProjectRecord,
         actionDesc: String,
+        projectFiles: Map<String, FileEntry>? = null,
     ) {
         if (upstream.status == ProjectStatus.ARCHIVED) {
             finishCall(HttpStatus.Conflict.subStatus("上游项目 '${upstream.id.value}' 已归档 (ARCHIVED)，不能${actionDesc}"))
         }
-        if (upstream.runtimeEnvHash != project.runtimeEnvHash) {
+        if (upstream.leanToolchain.trim() != project.leanToolchain.trim()) {
             finishCall(
                 HttpStatus.Conflict.subStatus(
-                    "上游项目 '${upstream.id.value}' 的 Lean 工具链/外部依赖环境 (${upstream.leanToolchain}, env=${upstream.runtimeEnvHash.take(12)}) " +
-                        "与当前项目 (${project.leanToolchain}, env=${project.runtimeEnvHash.take(12)}) 不一致"
+                    "上游项目 '${upstream.id.value}' 的 Lean 工具链 (${upstream.leanToolchain}) 与当前项目 (${project.leanToolchain}) 不一致"
+                )
+            )
+        }
+        if (upstream.runtimeEnvHash == project.runtimeEnvHash) return
+        val downLakefile = (projectFiles ?: sourceStore.currentManifestOrNull(project.id))
+            ?.get("lakefile.toml")?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) } ?: ""
+        val upLakefile = sourceStore.currentManifestOrNull(upstream.id)
+            ?.get("lakefile.toml")?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) } ?: ""
+        if (!LakefileToml.isExternalEnvSuperset(upLakefile, downLakefile)) {
+            finishCall(
+                HttpStatus.Conflict.subStatus(
+                    "上游项目 '${upstream.id.value}' 的外部 Lean 依赖未被当前项目完整兼容（同名外部包版本必须一致且不得缺失）"
                 )
             )
         }
@@ -407,7 +420,7 @@ class ProjectDependencyService(
         for (uid in upstreamIds) {
             val up = projects.lockForUpdate(uid)
                 ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖项目不存在: ${uid.value}"))
-            validateUpstreamEdgeInTx(project, up, "新增为依赖")
+            validateUpstreamEdgeInTx(project, up, "新增为依赖", projectFiles = baseFiles)
             upstreams[uid] = up
         }
 

@@ -71,15 +71,15 @@ export function ProjectDependenciesTab({
   );
 
   const addableProjects = useMemo(() => {
-    const myEnv = data?.runtimeEnvHash || project.runtimeEnvHash || "";
+    const myToolchain = project.leanToolchain.trim();
     return allProjects.filter(p => {
       if (p.id === project.id) return false;
       if (p.status === "ARCHIVED") return false;
       if (directDepIds.has(p.id)) return false;
-      if (myEnv && p.runtimeEnvHash && p.runtimeEnvHash !== myEnv) return false;
+      if (myToolchain && p.leanToolchain.trim() !== myToolchain) return false;
       return true;
     });
-  }, [allProjects, project.id, project.runtimeEnvHash, data?.runtimeEnvHash, directDepIds]);
+  }, [allProjects, project.id, project.leanToolchain, directDepIds]);
 
   const handleAddDep = async () => {
     if (!selectedUpstreamId || busyKey) return;

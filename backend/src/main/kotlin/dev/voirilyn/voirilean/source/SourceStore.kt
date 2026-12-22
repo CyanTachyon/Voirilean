@@ -210,7 +210,6 @@ class SourceStore(
         title: String,
         goal: String,
         leanToolchain: String,
-        overviewMarkdown: String? = null,
         lakefileToml: String? = null,
         lakeManifestJson: String? = null,
         seedFiles: Map<String, String> = emptyMap(),
@@ -233,11 +232,7 @@ class SourceStore(
         if (!lakeManifestJson.isNullOrBlank()) {
             putText("lake-manifest.json", lakeManifestJson)
         }
-        putText(
-            "OVERVIEW.md",
-            overviewMarkdown?.takeIf { it.isNotBlank() }
-                ?: LeanImportsGenerator.defaultOverviewMarkdown(title, goal, moduleRoot)
-        )
+        putText("OVERVIEW.md", LeanImportsGenerator.defaultOverviewMarkdown(title, goal, moduleRoot))
         putText("notes/.keep", "")
         putText("docs/.keep", "")
         putText("docs/shared/.keep", "")

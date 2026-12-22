@@ -143,18 +143,21 @@ data class ProjectDocRenameRequest(
 )
 
 @Serializable
+data class ExternalLakeDependency(
+    val name: String,
+    val git: String,
+    val rev: String,
+    val subDir: String? = null,
+)
+
+@Serializable
 data class CreateProjectRequest(
     val slug: String,
     val moduleRoot: String? = null,
     val title: String,
     val goal: String,
     val leanToolchain: String = "leanprover/lean4:v4.16.0",
-    val overviewMarkdown: String? = null,
-    val useMathlib: Boolean = false,
-    val mathlibRev: String? = null,
-    val lakefileToml: String? = null,
-    val lakeManifestJson: String? = null,
-    val inheritEnvFromProjectId: ProjectId? = null,
+    val externalDependencies: List<ExternalLakeDependency> = emptyList(),
     val dependencies: List<ProjectDependencyInput> = emptyList(),
     val seedFiles: Map<String, String> = emptyMap(),
     val docs: Map<String, String> = emptyMap(),

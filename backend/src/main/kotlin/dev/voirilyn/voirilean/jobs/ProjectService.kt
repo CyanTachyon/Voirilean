@@ -8,12 +8,12 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.source.LakefileToml
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.HttpStatus
-import kotlinx.serialization.json.Json
 
 /**
  * Project lifecycle service: atomic project creation (project + revision #1 + GENESIS card in one tx),
@@ -258,52 +258,49 @@ class ProjectService(
             finishCall(HttpStatus.Conflict.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 与已有项目 '${conflict.id.value}' 冲突"))
         }
 
-        val inheritFrom = req.inheritEnvFromProjectId?.let { srcId ->
-            projects.findById(srcId)
-                ?: finishCall(HttpStatus.NotFound.subStatus("inheritEnvFromProjectId 指定的参考项目不存在: ${srcId.value}"))
-        }
-        val inheritedManifestFiles = inheritFrom?.let { sourceStore.currentManifestOrNull(it.id) }
-        val inheritedExternalEnvSnippet = inheritedManifestFiles?.get("lakefile.toml")?.let { entry ->
-            val raw = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
-            SourceStore.extractExternalEnvFromLakefile(raw)
-        }
-        val inheritedLakeManifestJson = inheritedManifestFiles?.get("lake-manifest.json")?.let { entry ->
-            sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
-        }
-
         val cfg = req.config ?: systemConfig.defaultProjectPolicy
-        val effectiveToolchain = inheritFrom?.leanToolchain?.trim()?.takeIf { it.isNotBlank() }
-            ?: req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
-        val trimmedManifest = req.lakeManifestJson?.takeIf { it.isNotBlank() } ?: inheritedLakeManifestJson?.takeIf { it.isNotBlank() }
-        if (trimmedManifest != null) {
-            runCatching { Json.parseToJsonElement(trimmedManifest) }.getOrElse {
-                finishCall(HttpStatus.BadRequest.subStatus("lake-manifest.json 不是合法的 JSON"))
-            }
+        val effectiveToolchain = req.leanToolchain.trim().ifBlank { "leanprover/lean4:v4.16.0" }
+        val normalizedUserDeps = runCatching {
+            LeanImportsGenerator.validateExternalDependencies(req.externalDependencies, lakePkgName)
+        }.getOrElse {
+            finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效的外部 Lean 依赖配置"))
         }
-        val customLakefile = req.lakefileToml?.takeIf { it.isNotBlank() }
-        val effectiveLakefile = if (customLakefile != null) {
-            val errors = LeanImportsGenerator.validateCustomLakefileToml(customLakefile, moduleRoot)
-            if (errors.isNotEmpty()) {
+        val mergedDeps = linkedMapOf<String, ExternalLakeDependency>()
+        for (dep in normalizedUserDeps) {
+            mergedDeps[dep.name.lowercase()] = dep
+        }
+        val projectById = existingProjects.associateBy { it.id }
+        for (depInput in req.dependencies) {
+            val up = projectById[depInput.dependsOnProjectId]
+                ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖项目不存在: ${depInput.dependsOnProjectId.value}"))
+            if (up.leanToolchain.trim() != effectiveToolchain) {
                 finishCall(
-                    HttpStatus.BadRequest.subStatus(
-                        "自定义 lakefile.toml 校验失败: ${errors.joinToString("; ")}"
+                    HttpStatus.Conflict.subStatus(
+                        "上游项目 '${up.id.value}' 的 Lean 工具链 (${up.leanToolchain}) 与当前项目 ($effectiveToolchain) 不一致"
                     )
                 )
             }
-            customLakefile
-        } else if (inheritFrom != null) {
-            LeanImportsGenerator.defaultLakefileToml(
-                projectId = pid,
-                moduleRoot = moduleRoot,
-                externalEnvSnippet = inheritedExternalEnvSnippet,
-            )
-        } else if (req.useMathlib) {
-            val rev = req.mathlibRev?.trim()?.takeIf { it.isNotBlank() }
-                ?: effectiveToolchain.substringAfter(':', effectiveToolchain).trim()
-            LeanImportsGenerator.defaultLakefileToml(pid, moduleRoot = moduleRoot, useMathlib = true, mathlibRev = rev)
-        } else {
-            LeanImportsGenerator.defaultLakefileToml(pid, moduleRoot = moduleRoot)
+            val upLakefile = sourceStore.currentManifestOrNull(up.id)?.get("lakefile.toml")
+                ?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) } ?: ""
+            for (upDep in LakefileToml.extractExternalDependencies(upLakefile)) {
+                val key = upDep.name.lowercase()
+                val existing = mergedDeps[key]
+                if (existing == null) {
+                    mergedDeps[key] = upDep
+                } else if (existing.git != upDep.git || existing.rev != upDep.rev || existing.subDir != upDep.subDir) {
+                    finishCall(
+                        HttpStatus.Conflict.subStatus(
+                            "外部依赖 '${upDep.name}' 与上游项目 '${up.id.value}' 版本不一致"
+                        )
+                    )
+                }
+            }
         }
+        val effectiveLakefile = LeanImportsGenerator.defaultLakefileToml(
+            projectId = pid,
+            moduleRoot = moduleRoot,
+            externalDeps = mergedDeps.values.toList(),
+        )
 
         for (rawPath in req.seedFiles.keys) {
             runCatching { FileUtils.normalizeRelativePath(rawPath) }
@@ -321,9 +318,8 @@ class ProjectService(
             title = req.title.trim(),
             goal = req.goal.trim(),
             leanToolchain = effectiveToolchain,
-            overviewMarkdown = req.overviewMarkdown,
             lakefileToml = effectiveLakefile,
-            lakeManifestJson = trimmedManifest,
+            lakeManifestJson = null,
             seedFiles = req.seedFiles,
             docs = req.docs,
         )
@@ -400,7 +396,7 @@ class ProjectService(
             runtimeEnvHash = runtimeEnvHash,
             leanToolchain = effectiveToolchain,
             lakefileToml = LeanImportsGenerator.stripInternalRequires(effectiveLakefile),
-            lakeManifestJson = trimmedManifest,
+            lakeManifestJson = null,
         )
         jobDispatcher.broadcastSpec(spec)
         snapshotService.notifyChanged(pid)
