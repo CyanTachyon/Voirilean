@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Pencil, RefreshCw, Save, X } from "lucide-react";
-import { apiFetch, isAbortError } from "../api";
+import { apiFetch } from "../api";
+import { errorMessage } from "../format";
 import { VlCheckbox } from "../FormControls";
+import { useAbortableLoader } from "../hooks";
 import type { GitRemoteConfig, ProjectGitConfig, ProjectGitView, ProjectSummary } from "../schema";
 
 export const DEFAULT_GIT_CONFIG: ProjectGitConfig = {
@@ -96,75 +98,66 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
   const [view, setView] = useState<ProjectGitView | null>(null);
   const [config, setConfig] = useState<ProjectGitConfig>(DEFAULT_GIT_CONFIG);
   const [editing, setEditing] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [busyAction, setBusyAction] = useState<"save" | "sync" | null>(null);
 
-  const loadGit = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    try {
-      const res = await apiFetch<ProjectGitView>(`/api/admin/projects/${encodeURIComponent(project.id)}/git`, { signal });
-      if (signal?.aborted) return;
+  const { loading, load: loadGit } = useAbortableLoader(
+    signal => apiFetch<ProjectGitView>(`/api/admin/projects/${encodeURIComponent(project.id)}/git`, { signal }),
+    res => {
       setView(res);
       setConfig(hydrateConfig(res.config));
-    } catch (err) {
-      if (!isAbortError(err, signal)) onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, [project.id, onError]);
+    },
+    onError,
+  );
 
   useEffect(() => {
     setEditing(false);
-    if (readOnly) { setLoading(false); return; }
-    const ac = new AbortController();
-    void loadGit(ac.signal);
-    return () => ac.abort();
-  }, [loadGit, readOnly]);
+    if (!readOnly) void loadGit();
+  }, [project.id, readOnly, loadGit]);
 
   if (readOnly) return <p className="muted">仅项目管理员或全局管理员可查看与配置项目 Git 同步仓库。</p>;
   if (loading && !view) return <p className="muted">正在加载 Git 同步配置…</p>;
 
-  const startEdit = () => {
+  const setEditMode = (next: boolean) => {
     setConfig(hydrateConfig(view?.config ?? DEFAULT_GIT_CONFIG));
     onError("");
-    setEditing(true);
+    setEditing(next);
   };
 
-  const cancelEdit = () => {
-    setConfig(hydrateConfig(view?.config ?? DEFAULT_GIT_CONFIG));
+  const runGitAction = async (kind: "save" | "sync", work: () => Promise<string>) => {
+    if (busyAction) return;
+    setBusyAction(kind);
     onError("");
-    setEditing(false);
-  };
-
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
-    setSaving(true); onError("");
     try {
+      onMessage(await work());
+    } catch (err) {
+      onError(errorMessage(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSave = (e: FormEvent) => {
+    e.preventDefault();
+    void runGitAction("save", async () => {
       const updated = await apiFetch<ProjectGitView>(`/api/admin/projects/${encodeURIComponent(project.id)}/git`, {
         method: "PUT", body: JSON.stringify(cleanGitConfig(config)),
       });
       setView(updated);
       setConfig(hydrateConfig(updated.config));
       setEditing(false);
-      onMessage(`已保存 ${project.id} 的 Git 同步配置`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally { setSaving(false); }
+      return `已保存 ${project.id} 的 Git 同步配置`;
+    });
   };
 
-  const handleSync = async () => {
-    if (syncing) return;
-    setSyncing(true); onError("");
-    try {
+  const handleSync = () =>
+    runGitAction("sync", async () => {
       const updated = await apiFetch<ProjectGitView>(`/api/admin/projects/${encodeURIComponent(project.id)}/git/sync`, { method: "POST" });
       setView(updated);
-      onMessage(`已触发 ${project.id} 本地补提交与远端异步推送`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally { setSyncing(false); }
-  };
+      return `已触发 ${project.id} 本地补提交与远端异步推送`;
+    });
+
+  const saving = busyAction === "save";
+  const syncing = busyAction === "sync";
 
   const liveCfg = view?.config ?? DEFAULT_GIT_CONFIG;
   const st = view?.state;
@@ -190,12 +183,12 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
           </div>
           <div className="vl-drive-actions">
             {editing ? (
-              <button type="button" className="vl-btn sm" onClick={cancelEdit} disabled={saving}><X size={13} /> 取消编辑</button>
+              <button type="button" className="vl-btn sm" onClick={() => setEditMode(false)} disabled={saving}><X size={13} /> 取消编辑</button>
             ) : (
               <>
                 <button type="button" className="vl-btn sm" onClick={() => { void loadGit(); }} disabled={loading}><RefreshCw size={13} /> 刷新状态</button>
                 <button type="button" className="vl-btn sm" onClick={() => { void handleSync(); }} disabled={syncing || !enabled}>{syncing ? "触发中…" : "立即同步推送"}</button>
-                <button type="button" className="vl-btn sm primary" onClick={startEdit}><Pencil size={13} /> 编辑配置</button>
+                <button type="button" className="vl-btn sm primary" onClick={() => setEditMode(true)}><Pencil size={13} /> 编辑配置</button>
               </>
             )}
           </div>
@@ -207,7 +200,7 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
         <form className="vl-form" onSubmit={handleSave}>
           <GitConfigFields config={config} onChange={setConfig} />
           <div className="vl-form-actions">
-            <button type="button" className="vl-btn" onClick={cancelEdit} disabled={saving}><X size={14} /> 取消编辑</button>
+            <button type="button" className="vl-btn" onClick={() => setEditMode(false)} disabled={saving}><X size={14} /> 取消编辑</button>
             <button type="submit" className="vl-btn primary" disabled={saving}><Save size={14} /> {saving ? "保存中…" : "保存 Git 配置"}</button>
           </div>
         </form>

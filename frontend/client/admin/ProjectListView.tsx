@@ -1,5 +1,6 @@
 import { BookOpen, Code2, Eye, Plus, RefreshCw, Settings } from "lucide-react";
-import { isProjectAdmin } from "../domain";
+import { badgeToneClass, buildCacheBadgeMeta, isProjectAdmin } from "../domain";
+import { clickableProps } from "../hooks";
 import type { ProjectSummary, UserProfile } from "../schema";
 
 export function ProjectListView({
@@ -79,21 +80,13 @@ export function ProjectListView({
             const pct = p.totalCards > 0 ? Math.round((p.completedCards / p.totalCards) * 100) : 0;
             const cs = p.codeStats;
             const canManage = isProjectAdmin(user, p.id);
+            const cacheMeta = p.buildCache ? buildCacheBadgeMeta(p.buildCache) : null;
             return (
               <article
                 key={p.id}
                 className="vl-project-card"
-                role="button"
-                tabIndex={0}
                 style={{ cursor: "pointer" }}
-                onClick={() => onOpenProject(p)}
-                onKeyDown={e => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onOpenProject(p);
-                  }
-                }}
+                {...clickableProps(() => onOpenProject(p))}
               >
                 <div className="vl-project-item-head">
                   <div>
@@ -105,26 +98,21 @@ export function ProjectListView({
                     {(p.pendingDependencyRequests ?? 0) > 0 && (
                       <span className="vl-badge tone-warn">待审依赖 {p.pendingDependencyRequests}</span>
                     )}
-                    {p.buildCache?.activeRebuildJobId ? (
-                      <span className="vl-badge tone-warn">
-                        重编译中 ({(p.buildCache.activeRebuildPhase || p.buildCache.activeRebuildState || "QUEUED").toLowerCase()})
+                    {cacheMeta && (
+                      <span
+                        className={badgeToneClass(cacheMeta.tone)}
+                        title={
+                          p.buildCache?.upToDate
+                            ? `中央共享编译产物缓存已就绪：#${p.buildCache.cachedLeanRevisionSeq} (${p.buildCache.cachedModules} 模块)`
+                            : p.buildCache?.cached
+                              ? `中央缓存版本 #${p.buildCache.cachedLeanRevisionSeq} 落后于主线 Lean 版本 #${p.headLeanRevisionSeq ?? p.headRevisionSeq}`
+                              : "中央共享编译产物缓存状态"
+                        }
+                      >
+                        {cacheMeta.label}
                       </span>
-                    ) : p.buildCache?.upToDate ? (
-                      <span className="vl-badge tone-ok" title={`中央共享编译产物缓存已就绪：#${p.buildCache.cachedLeanRevisionSeq} (${p.buildCache.cachedModules} 模块)`}>
-                        缓存已预热 ({p.buildCache.cachedModules})
-                      </span>
-                    ) : p.buildCache?.cached ? (
-                      <span className="vl-badge tone-warn" title={`中央缓存版本 #${p.buildCache.cachedLeanRevisionSeq} 落后于主线 Lean 版本 #${p.headLeanRevisionSeq ?? p.headRevisionSeq}`}>
-                        缓存过期
-                      </span>
-                    ) : p.buildCache ? (
-                      <span className="vl-badge" title="中央尚未缓存该项目的已验收 .olean 产物">未预热</span>
-                    ) : null}
-                    {canManage ? (
-                      <span className="vl-badge tone-info">可管理</span>
-                    ) : (
-                      <span className="vl-badge">只读</span>
                     )}
+                    <span className={canManage ? "vl-badge tone-info" : "vl-badge"}>{canManage ? "可管理" : "只读"}</span>
                     <span className="vl-badge">{p.status}</span>
                   </div>
                 </div>
@@ -147,7 +135,7 @@ export function ProjectListView({
                   <span>定理 {cs.theorems} / 声明 {cs.declarations}</span>
                   <span><BookOpen size={12} /> TeX {cs.noteFiles} 篇（{cs.noteLines.toLocaleString()} 行）</span>
                 </div>
-                <div className="vl-project-item-actions" onClick={e => e.stopPropagation()} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <div className="vl-project-item-actions" onClick={e => e.stopPropagation()}>
                   <button type="button" className={canManage ? "vl-btn primary" : "vl-btn"} onClick={() => onOpenProject(p)}>
                     {canManage ? <Settings size={13} /> : <Eye size={13} />} 进入项目配置
                   </button>

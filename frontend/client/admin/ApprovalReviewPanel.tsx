@@ -3,6 +3,7 @@ import { ExternalLink, FileCode, Lock } from "lucide-react";
 import { adminCardRollbackAction, apiFetch, approveTerminalCard } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { CARD_STATUS_NAMES } from "../domain";
+import { errorMessage } from "../format";
 import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from "../schema";
 
 export function ApprovalReviewPanel({
@@ -57,7 +58,7 @@ export function ApprovalReviewPanel({
             next[key] = ctx;
           } catch (err) {
             if (!controller.signal.aborted) {
-              nextErrs[key] = err instanceof Error ? err.message : String(err);
+              nextErrs[key] = errorMessage(err);
             }
           } finally {
             loadedFlags[key] = true;
@@ -77,44 +78,39 @@ export function ApprovalReviewPanel({
     return () => controller.abort();
   }, [projectId, targetCodesKey]);
 
-  const approveTerminal = async (cardCode: string, approved: boolean) => {
-    if (readOnly) return;
+  const runReviewAction = async (
+    cardCode: string,
+    work: (customReason: string) => Promise<string>,
+  ) => {
     const key = cacheKey(cardCode);
-    if (actionBusy[key]) return;
+    if (readOnly || actionBusy[key]) return;
     setActionBusy(prev => ({ ...prev, [key]: true }));
     onError("");
-    const customReason = (reasons[key] || "").trim();
     try {
-      await approveTerminalCard(
-        projectId,
-        cardCode,
-        approved,
-        customReason || (approved ? "Approved via AdminPanel" : "Rejected via AdminPanel"),
-      );
-      await onActionDone(approved ? `已审批通过 TERMINAL (${cardCode})` : "已拒绝并将项目退回 GENESIS");
+      await onActionDone(await work((reasons[key] || "").trim()));
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      onError(errorMessage(err));
     } finally {
       setActionBusy(prev => ({ ...prev, [key]: false }));
     }
   };
 
-  const rollbackAction = async (cardCode: string, action: "reopen" | "rollback_to_genesis" | "rollback_split") => {
-    if (readOnly) return;
-    const key = cacheKey(cardCode);
-    if (actionBusy[key]) return;
-    setActionBusy(prev => ({ ...prev, [key]: true }));
-    onError("");
-    const customReason = (reasons[key] || "").trim();
-    try {
-      await adminCardRollbackAction(projectId, cardCode, action, customReason || `Admin action: ${action}`);
-      await onActionDone(`已对 ${cardCode} 执行 ${action}`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setActionBusy(prev => ({ ...prev, [key]: false }));
-    }
-  };
+  const approveTerminal = (cardCode: string, approved: boolean) =>
+    runReviewAction(cardCode, async reason => {
+      await approveTerminalCard(
+        projectId,
+        cardCode,
+        approved,
+        reason || (approved ? "Approved via AdminPanel" : "Rejected via AdminPanel"),
+      );
+      return approved ? `已审批通过 TERMINAL (${cardCode})` : "已拒绝并将项目退回 GENESIS";
+    });
+
+  const rollbackAction = (cardCode: string, action: "reopen" | "rollback_to_genesis" | "rollback_split") =>
+    runReviewAction(cardCode, async reason => {
+      await adminCardRollbackAction(projectId, cardCode, action, reason || `Admin action: ${action}`);
+      return `已对 ${cardCode} 执行 ${action}`;
+    });
 
   if (targets.length === 0) return null;
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, FileText, FolderKanban, GitBranch, GitCommitHorizontal, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
 import { apiFetch, isAbortError } from "./api";
-import { isProjectAdmin } from "./domain";
+import { buildCacheBadgeMeta, isProjectAdmin } from "./domain";
+import { errorMessage } from "./format";
 import { SlidingTabs } from "./FormControls";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import { ProjectOverviewEditor } from "./ProjectOverviewEditor";
@@ -75,7 +76,7 @@ export function AdminPanel({
       setProjectCards(cardsList);
     } catch (err) {
       if (isAbortError(err, signal)) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   }, []);
 
@@ -102,6 +103,11 @@ export function AdminPanel({
     setProjectTab("docs");
   };
 
+  const openCreateCard = (repairCard: ProjectCardItem | null = null) => {
+    setRepairTargetCard(repairCard);
+    setCreateCardOpen(true);
+  };
+
   const handleRebuildProject = useCallback(async (project: ProjectSummary, clean = false) => {
     setRebuildingProjectId(project.id);
     setError("");
@@ -109,23 +115,21 @@ export function AdminPanel({
     try {
       const res = await apiFetch<RebuildProjectResponse>(
         `/api/admin/projects/${encodeURIComponent(project.id)}/rebuild`,
-        {
-          method: "POST",
-          body: JSON.stringify({ clean }),
-        },
+        { method: "POST", body: JSON.stringify({ clean }) },
       );
       const modeLabel = clean ? "强制全量重编" : "重编译校验与缓存预热";
-      const warnSuffix = res.warning ? `（提示：${res.warning}）` : "";
       setMessage(
-        `已为 ${project.id} 提交${modeLabel}作业 ${res.jobId.slice(0, 8)}（Lean Rev #${res.targetLeanRevisionSeq}）${warnSuffix}`,
+        `已为 ${project.id} 提交${modeLabel}作业 ${res.jobId.slice(0, 8)}（Lean Rev #${res.targetLeanRevisionSeq}）${res.warning ? `（提示：${res.warning}）` : ""}`,
       );
       onRefreshSnapshot();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setRebuildingProjectId(null);
     }
   }, [onRefreshSnapshot]);
+
+  const activeRebuildLabel = activeProject ? buildCacheBadgeMeta(activeProject.buildCache).rebuildLabel : null;
 
   const attentionCount = (projectCards || []).filter(
     n => n.status === "pending_approval" || n.status === "needs_human_review",
@@ -196,18 +200,18 @@ export function AdminPanel({
                   <button
                     type="button"
                     className="vl-btn"
-                    disabled={rebuildingProjectId === activeProject.id || Boolean(activeProject.buildCache?.activeRebuildJobId)}
+                    disabled={rebuildingProjectId === activeProject.id || Boolean(activeRebuildLabel)}
                     title="触发全量 Lean 编译校验、公理审计并预热中央共享产物缓存"
                     onClick={() => { void handleRebuildProject(activeProject, false); }}
                   >
                     <RefreshCw size={14} />{" "}
-                    {activeProject.buildCache?.activeRebuildJobId
-                      ? `重编译中 (${(activeProject.buildCache.activeRebuildPhase || activeProject.buildCache.activeRebuildState || "QUEUED").toLowerCase()})`
+                    {activeRebuildLabel
+                      ? `重编译中 (${activeRebuildLabel})`
                       : rebuildingProjectId === activeProject.id
                         ? "提交中…"
                         : "重编译预热"}
                   </button>
-                  <button type="button" className="vl-btn primary" onClick={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}>
+                  <button type="button" className="vl-btn primary" onClick={() => openCreateCard(null)}>
                     <Plus size={14} /> 创建任务卡
                   </button>
                 </>
@@ -277,8 +281,8 @@ export function AdminPanel({
               projectId={activeProject.id}
               cards={projectCards}
               readOnly={readOnlyActive}
-              onOpenCreateCard={() => { setRepairTargetCard(null); setCreateCardOpen(true); }}
-              onOpenRepairCard={card => { setRepairTargetCard(card); setCreateCardOpen(true); }}
+              onOpenCreateCard={() => openCreateCard(null)}
+              onOpenRepairCard={card => openCreateCard(card)}
               onOpenProjectFile={openProjectFile}
               onActionDone={async msg => {
                 setMessage(msg);

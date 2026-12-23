@@ -21,7 +21,7 @@ import { triggerBlobDownload } from "./browser";
 import { CodeViewer, CopyButton } from "./CodeViewer";
 import { confirmDialog, promptDialog } from "./DialogHost";
 import { SlidingTabs } from "./FormControls";
-import { formatBytes } from "./format";
+import { errorMessage, formatBytes } from "./format";
 import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "./RenderedMathView";
 import type { DocsFileEntry } from "./schema";
 
@@ -43,6 +43,25 @@ function isSharedDocsPath(path: string): boolean {
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+
+function parentDirOf(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i >= 0 ? path.slice(0, i) : "";
+}
+
+function getDropHint(readOnly: boolean, canEditDocs: boolean, inSharedDocs: boolean, cwd: string, dirPrefix: string): string {
+  if (readOnly) {
+    return inSharedDocs
+      ? "当前位于 docs/shared/（Agent 共享资料区：Agent 可经 CLI vl.sh doc-upload / doc-write 读写上传论文与笔记；网页端仅全局管理员或本项目管理员可直接编辑）"
+      : "当前为只读浏览模式（可自由预览与下载 docs / Specs / Targets / Impl / notes；网页端仅全局管理员或本项目管理员可编辑 docs/，Agent 可通过 CLI 编辑 docs/shared/）";
+  }
+  if (canEditDocs) {
+    return inSharedDocs
+      ? `Agent 共享资料区（Agent 可经 CLI vl.sh doc-upload / doc-write 读写；管理员亦可在此拖拽上传任意文件至 ${dirPrefix}，上限 32 MiB）`
+      : `拖拽任意文件（.md / .tex / .pdf / 图片，上限 32 MiB）到此上传至 ${dirPrefix || "docs/"}`;
+  }
+  return `当前处于 ${cwd ? `${cwd}/` : "项目根目录"}（只读查看 Specs / Targets / Impl / notes；修改参考文件请切换至 docs/）`;
 }
 
 type FilePreviewKind = "pdf" | "image" | "binary" | "text";
@@ -131,7 +150,7 @@ export function ProjectDocsDrive({
       setEntries(list || []);
     } catch (err) {
       if (isAbortError(err, controller.signal)) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -143,7 +162,7 @@ export function ProjectDocsDrive({
     openAbortRef.current = null;
     setLoadingFile(false);
     lastInitialPathRef.current = null;
-    setCwd(initialPath ? (initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "") : "");
+    setCwd(initialPath ? parentDirOf(initialPath) : "");
     setSelectedPath(null);
     setTextContent("");
     setSavedContent("");
@@ -306,7 +325,7 @@ export function ProjectDocsDrive({
       }
     } catch (err) {
       if (controller.signal.aborted || reqId !== openReqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       if (reqId === openReqRef.current) {
         setLoadingFile(false);
@@ -314,14 +333,19 @@ export function ProjectDocsDrive({
     }
   }, [projectId, revokeBlob, confirmDiscardIfDirty]);
 
+  const openFileByPath = useCallback(
+    (path: string) => {
+      setCwd(parentDirOf(path));
+      void openFile({ path, name: path.split("/").pop() || path, type: "FILE", size: 0 }, true);
+    },
+    [openFile],
+  );
+
   useEffect(() => {
     if (!initialPath || initialPath === lastInitialPathRef.current) return;
     lastInitialPathRef.current = initialPath;
-    const parent = initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "";
-    setCwd(parent);
-    const name = initialPath.split("/").pop() || initialPath;
-    void openFile({ path: initialPath, name, type: "FILE", size: 0 }, true);
-  }, [projectId, initialPath, openFile]);
+    openFileByPath(initialPath);
+  }, [projectId, initialPath, openFileByPath]);
 
   const runAction = async (fn: () => Promise<string | void>, setBusy?: (v: boolean) => void) => {
     setBusy?.(true);
@@ -333,7 +357,7 @@ export function ProjectDocsDrive({
       await loadEntries();
       onChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy?.(false);
     }
@@ -460,7 +484,7 @@ export function ProjectDocsDrive({
       const res = await apiFetchRaw(`/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}&download=true`);
       triggerBlobDownload(await res.blob(), path.split("/").pop() || "download");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   };
 
@@ -581,30 +605,8 @@ export function ProjectDocsDrive({
           onDrop={handleDrop}
         >
           <div className="vl-drive-drop-hint">
-            {readOnly ? (
-              <>
-                <Lock size={14} />
-                <span>
-                  {inSharedDocs
-                    ? "当前位于 docs/shared/（Agent 共享资料区：Agent 可经 CLI vl.sh doc-upload / doc-write 读写上传论文与笔记；网页端仅全局管理员或本项目管理员可直接编辑）"
-                    : "当前为只读浏览模式（可自由预览与下载 docs / Specs / Targets / Impl / notes；网页端仅全局管理员或本项目管理员可编辑 docs/，Agent 可通过 CLI 编辑 docs/shared/）"}
-                </span>
-              </>
-            ) : canEditDocs ? (
-              <>
-                <UploadCloud size={15} />
-                <span>
-                  {inSharedDocs
-                    ? `Agent 共享资料区（Agent 可经 CLI vl.sh doc-upload / doc-write 读写；管理员亦可在此拖拽上传任意文件至 ${dirPrefix}，上限 32 MiB）`
-                    : `拖拽任意文件（.md / .tex / .pdf / 图片，上限 32 MiB）到此上传至 ${dirPrefix || "docs/"}`}
-                </span>
-              </>
-            ) : (
-              <>
-                <Lock size={14} />
-                <span>当前处于 {cwd ? `${cwd}/` : "项目根目录"}（只读查看 Specs / Targets / Impl / notes；修改参考文件请切换至 docs/）</span>
-              </>
-            )}
+            {canEditDocs ? <UploadCloud size={15} /> : <Lock size={14} />}
+            <span>{getDropHint(readOnly, canEditDocs, inSharedDocs, cwd, dirPrefix)}</span>
           </div>
 
           <div className="vl-drive-list">
@@ -780,10 +782,7 @@ export function ProjectDocsDrive({
                     className="vl-drive-rendered"
                     onNavigate={async (nextPath) => {
                       if (!(await confirmDiscardIfDirty(nextPath))) return;
-                      const parent = nextPath.includes("/") ? nextPath.slice(0, nextPath.lastIndexOf("/")) : "";
-                      setCwd(parent);
-                      const name = nextPath.split("/").pop() || nextPath;
-                      void openFile({ path: nextPath, name, type: "FILE", size: 0 }, true);
+                      openFileByPath(nextPath);
                     }}
                   />
                 ) : isSelectedText ? (

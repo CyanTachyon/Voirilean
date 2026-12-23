@@ -9,6 +9,7 @@ import { useSseResource } from "../useSseEvents";
 import type { JobDrawerView } from "./JobDetailDrawer";
 
 const METRICS_EVENTS = ["jobs_changed"] as const;
+const secToMs = (s?: number | null) => (s != null ? s * 1000 : null);
 
 function dominantSlowStage(sj: SlowJobEntry): { label: string; pct: number } | null {
   const parts = [
@@ -86,20 +87,27 @@ export function MissionAnalyticsTab({
         </div>
 
         <TimingGanttBar
-          waitMs={sj.waitSec != null ? sj.waitSec * 1000 : null}
-          prepareMs={sj.prepareSec != null ? sj.prepareSec * 1000 : null}
-          buildMs={sj.buildSec != null ? sj.buildSec * 1000 : null}
-          auditMs={sj.auditSec != null ? sj.auditSec * 1000 : null}
-          totalMs={(sj.totalSec ?? sj.runSec) != null ? (sj.totalSec ?? sj.runSec)! * 1000 : null}
+          waitMs={secToMs(sj.waitSec)}
+          prepareMs={secToMs(sj.prepareSec)}
+          buildMs={secToMs(sj.buildSec)}
+          auditMs={secToMs(sj.auditSec)}
+          totalMs={secToMs(sj.totalSec ?? sj.runSec)}
         />
 
         <div className="vl-slow-metrics-grid">
-          <div className="dossier-kpi"><span>端到端总耗时</span><strong className="mono">{duration(sj.totalSec ?? sj.runSec)}</strong></div>
-          <div className="dossier-kpi"><span>排队等待</span><strong className="mono">{duration(sj.waitSec)}</strong></div>
-          <div className="dossier-kpi"><span>节点处理总耗时</span><strong className="mono">{duration(sj.runSec)}</strong></div>
-          <div className="dossier-kpi"><span>编译前准备</span><strong className="mono">{duration(sj.prepareSec)}</strong></div>
-          <div className="dossier-kpi"><span>Lake 构建耗时</span><strong className="mono">{duration(sj.buildSec)}</strong></div>
-          <div className="dossier-kpi"><span>显式公理审计</span><strong className="mono">{duration(sj.auditSec)}</strong></div>
+          {([
+            ["端到端总耗时", sj.totalSec ?? sj.runSec],
+            ["排队等待", sj.waitSec],
+            ["节点处理总耗时", sj.runSec],
+            ["编译前准备", sj.prepareSec],
+            ["Lake 构建耗时", sj.buildSec],
+            ["显式公理审计", sj.auditSec],
+          ] as const).map(([label, val]) => (
+            <div key={label} className="dossier-kpi">
+              <span>{label}</span>
+              <strong className="mono">{duration(val)}</strong>
+            </div>
+          ))}
         </div>
 
         <div className="vl-slow-meta-grid">
@@ -181,10 +189,10 @@ export function MissionAnalyticsTab({
               </div>
             </div>
             <TimingGanttBar
-              waitMs={stats?.wait.mean != null ? stats.wait.mean * 1000 : null}
-              prepareMs={stats?.prepareMean != null ? stats.prepareMean * 1000 : null}
-              buildMs={stats?.buildMean != null ? stats.buildMean * 1000 : null}
-              auditMs={stats?.auditMean != null ? stats.auditMean * 1000 : null}
+              waitMs={secToMs(stats?.wait.mean)}
+              prepareMs={secToMs(stats?.prepareMean)}
+              buildMs={secToMs(stats?.buildMean)}
+              auditMs={secToMs(stats?.auditMean)}
               totalMs={
                 stats?.wait.mean != null || stats?.run.mean != null
                   ? ((stats?.wait.mean || 0) + (stats?.run.mean || 0)) * 1000

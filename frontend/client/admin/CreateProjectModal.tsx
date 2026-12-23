@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "../api";
+import { errorMessage } from "../format";
 import { Modal } from "../Modal";
 import type { ProjectGitConfig, ProjectSummary } from "../schema";
 import { cleanGitConfig, DEFAULT_GIT_CONFIG, GitConfigFields } from "./ProjectGitTab";
@@ -91,17 +92,25 @@ export function CreateProjectModal({
     () => (selectedDepIds.length > 0 ? nonArchivedProjects.find(p => p.id === selectedDepIds[0]) || null : null),
     [nonArchivedProjects, selectedDepIds],
   );
+  const effectiveToolchain = primaryDepProject ? primaryDepProject.leanToolchain : projToolchain;
+
+  const appendExternalDep = (name = "", git = "") =>
+    setExternalDeps(prev => [...prev, { name, git, rev: toolchainTag(effectiveToolchain), subDir: "" }]);
+
+  const updateExternalDep = (idx: number, patch: Partial<ExternalDepRow>) =>
+    setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+
+  const resetForm = () => {
+    setSlug(""); setModuleRoot(""); setModuleRootTouched(false);
+    setProjTitle(""); setProjGoal(""); setProjToolchain("leanprover/lean4:v4.16.0");
+    setExternalDeps([]); setSelectedDepIds([]); setGitConfig(DEFAULT_GIT_CONFIG); setPolicy(DEFAULT_POLICY);
+  };
 
   const toggleUpstreamDep = (proj: ProjectSummary) => {
     setSelectedDepIds(prev => {
-      if (prev.includes(proj.id)) {
-        return prev.filter(id => id !== proj.id);
-      }
-      const next = [...prev, proj.id];
-      if (prev.length === 0) {
-        setProjToolchain(proj.leanToolchain);
-      }
-      return next;
+      if (prev.includes(proj.id)) return prev.filter(id => id !== proj.id);
+      if (prev.length === 0) setProjToolchain(proj.leanToolchain);
+      return [...prev, proj.id];
     });
   };
 
@@ -118,7 +127,7 @@ export function CreateProjectModal({
           moduleRoot: effectiveModuleRoot.trim() || null,
           title: projTitle.trim(),
           goal: projGoal.trim(),
-          leanToolchain: (primaryDepProject ? primaryDepProject.leanToolchain : projToolchain).trim(),
+          leanToolchain: effectiveToolchain.trim(),
           externalDependencies: externalDeps
             .filter(d => d.name.trim() || d.git.trim() || d.rev.trim())
             .map(d => ({
@@ -132,12 +141,10 @@ export function CreateProjectModal({
           gitConfig: gitConfig.enabled ? cleanGitConfig(gitConfig) : null,
         }),
       });
-      setSlug(""); setModuleRoot(""); setModuleRootTouched(false);
-      setProjTitle(""); setProjGoal(""); setProjToolchain("leanprover/lean4:v4.16.0");
-      setExternalDeps([]); setSelectedDepIds([]); setGitConfig(DEFAULT_GIT_CONFIG); setPolicy(DEFAULT_POLICY);
+      resetForm();
       onCreated(created);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setCreating(false);
     }
@@ -160,12 +167,12 @@ export function CreateProjectModal({
           <label><span>项目标题</span><input required value={projTitle} onChange={e => setProjTitle(e.target.value)} placeholder="如 Zagier Two-Squares" /></label>
           <label>
             <span>Lean 工具链</span>
-            <input
-              required
-              disabled={Boolean(primaryDepProject)}
-              value={primaryDepProject ? primaryDepProject.leanToolchain : projToolchain}
-              onChange={e => setProjToolchain(e.target.value)}
-            />
+              <input
+                required
+                disabled={Boolean(primaryDepProject)}
+                value={effectiveToolchain}
+                onChange={e => setProjToolchain(e.target.value)}
+              />
           </label>
         </div>
         <label><span>总目标描述 (Goal)</span><textarea required rows={2} value={projGoal} onChange={e => setProjGoal(e.target.value)} placeholder="简述最终需要形式化的核心数学定理..." /></label>
@@ -231,35 +238,18 @@ export function CreateProjectModal({
               </p>
             </div>
             <div className="vl-drive-actions">
-              {EXTERNAL_DEP_PRESETS.map(preset => {
-                const exists = externalDeps.some(d => d.name.trim().toLowerCase() === preset.name);
-                return (
-                  <button
-                    key={preset.name}
-                    type="button"
-                    className="vl-btn sm"
-                    disabled={exists}
-                    onClick={() =>
-                      setExternalDeps(prev => [
-                        ...prev,
-                        { name: preset.name, git: preset.git, rev: toolchainTag(primaryDepProject ? primaryDepProject.leanToolchain : projToolchain), subDir: "" },
-                      ])
-                    }
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                className="vl-btn sm"
-                onClick={() =>
-                  setExternalDeps(prev => [
-                    ...prev,
-                    { name: "", git: "", rev: toolchainTag(primaryDepProject ? primaryDepProject.leanToolchain : projToolchain), subDir: "" },
-                  ])
-                }
-              >
+              {EXTERNAL_DEP_PRESETS.map(preset => (
+                <button
+                  key={preset.name}
+                  type="button"
+                  className="vl-btn sm"
+                  disabled={externalDeps.some(d => d.name.trim().toLowerCase() === preset.name)}
+                  onClick={() => appendExternalDep(preset.name, preset.git)}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              <button type="button" className="vl-btn sm" onClick={() => appendExternalDep()}>
                 + 自定义依赖
               </button>
             </div>
@@ -269,41 +259,22 @@ export function CreateProjectModal({
             <div className="vl-ext-dep-list">
               {externalDeps.map((dep, idx) => (
                 <div key={idx} className="vl-ext-dep-row">
-                  <label>
-                    <span>包名 (name)</span>
-                    <input
-                      required
-                      value={dep.name}
-                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
-                      placeholder="如 mathlib"
-                    />
-                  </label>
-                  <label>
-                    <span>Git 地址 (https://)</span>
-                    <input
-                      required
-                      value={dep.git}
-                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, git: e.target.value } : r)))}
-                      placeholder="https://github.com/..."
-                    />
-                  </label>
-                  <label>
-                    <span>版本 Tag / Commit</span>
-                    <input
-                      required
-                      value={dep.rev}
-                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, rev: e.target.value } : r)))}
-                      placeholder="如 v4.16.0"
-                    />
-                  </label>
-                  <label>
-                    <span>子目录 (可选)</span>
-                    <input
-                      value={dep.subDir}
-                      onChange={e => setExternalDeps(prev => prev.map((r, i) => (i === idx ? { ...r, subDir: e.target.value } : r)))}
-                      placeholder="可选"
-                    />
-                  </label>
+                  {([
+                    ["name", "包名 (name)", "如 mathlib", true],
+                    ["git", "Git 地址 (https://)", "https://github.com/...", true],
+                    ["rev", "版本 Tag / Commit", "如 v4.16.0", true],
+                    ["subDir", "子目录 (可选)", "可选", false],
+                  ] as const).map(([field, label, placeholder, req]) => (
+                    <label key={field}>
+                      <span>{label}</span>
+                      <input
+                        required={req}
+                        value={dep[field]}
+                        onChange={e => updateExternalDep(idx, { [field]: e.target.value })}
+                        placeholder={placeholder}
+                      />
+                    </label>
+                  ))}
                   <button
                     type="button"
                     className="vl-btn sm danger"

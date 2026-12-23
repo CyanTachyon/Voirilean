@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, isAbortError } from "../api";
+import { useEffect, useState } from "react";
+import { apiFetch } from "../api";
+import { errorMessage } from "../format";
 import { PaginationBar, VlCheckbox } from "../FormControls";
+import { useAbortableLoader } from "../hooks";
 import type { AdminUserView, Slice } from "../schema";
 
 const PAGE_SIZE = 50;
@@ -12,64 +14,34 @@ export function UsersTab({
 }) {
   const [begin, setBegin] = useState(0);
   const [slice, setSlice] = useState<Slice<AdminUserView> | null>(null);
-  const [loading, setLoading] = useState(false);
   const [busyUserIds, setBusyUserIds] = useState<Set<number>>(() => new Set());
-  const reloadControllerRef = useRef<AbortController | null>(null);
 
-  const loadUsers = useCallback(async (offset: number, signal?: AbortSignal) => {
-    setLoading(true);
-    try {
-      const next = await apiFetch<Slice<AdminUserView>>(
-        `/api/admin/users?begin=${offset}&count=${PAGE_SIZE}`,
-        { signal },
-      );
-      if (signal?.aborted) return;
-      setSlice(next);
-    } catch (err) {
-      if (isAbortError(err, signal)) return;
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, [onError]);
+  const { loading, load: loadUsers } = useAbortableLoader(
+    signal => apiFetch<Slice<AdminUserView>>(`/api/admin/users?begin=${begin}&count=${PAGE_SIZE}`, { signal }),
+    setSlice,
+    onError,
+  );
 
-  useEffect(() => {
-    reloadControllerRef.current?.abort();
-    const controller = new AbortController();
-    reloadControllerRef.current = controller;
-    void loadUsers(begin, controller.signal);
-    return () => {
-      controller.abort();
-      if (reloadControllerRef.current === controller) reloadControllerRef.current = null;
-    };
-  }, [begin, loadUsers]);
+  useEffect(() => { void loadUsers(); }, [begin, loadUsers]);
+
+  const setBusy = (id: number, on: boolean) =>
+    setBusyUserIds(prev => {
+      const next = new Set(prev);
+      if (on) next.add(id); else next.delete(id);
+      return next;
+    });
 
   const patchUser = async (u: AdminUserView, patch: Record<string, unknown>) => {
     if (busyUserIds.has(u.id)) return;
-    setBusyUserIds(prev => {
-      const next = new Set(prev);
-      next.add(u.id);
-      return next;
-    });
+    setBusy(u.id, true);
     onError("");
     try {
-      await apiFetch(`/api/admin/users/${u.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
-      reloadControllerRef.current?.abort();
-      const controller = new AbortController();
-      reloadControllerRef.current = controller;
-      await loadUsers(begin, controller.signal);
+      await apiFetch(`/api/admin/users/${u.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+      await loadUsers();
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      onError(errorMessage(err));
     } finally {
-      setBusyUserIds(prev => {
-        if (!prev.has(u.id)) return prev;
-        const next = new Set(prev);
-        next.delete(u.id);
-        return next;
-      });
+      setBusy(u.id, false);
     }
   };
 

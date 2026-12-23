@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, ListChecks } from "lucide-react";
 import { fetchPanelSessionDetail } from "../api";
 import { CopyButton } from "../CodeViewer";
@@ -9,11 +9,11 @@ import {
   JOB_PHASE_LABELS,
   JOB_STATE_LABELS,
   jobStateTone,
-  SESSION_STATE_LABELS,
   sessionStateTone,
+  sessionStatusLabel,
 } from "../domain";
-import { durationMs, formatDateTime, liveDuration } from "../format";
-import { useNowSec } from "../hooks";
+import { durationMs, errorMessage, formatDateTime, liveDuration } from "../format";
+import { clickableProps, useNowSec } from "../hooks";
 import type { ActiveClaimRow, PanelSessionDetailResponse, PanelSessionJobItem } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { TimingGanttBar } from "../TimingGanttBar";
@@ -54,27 +54,8 @@ export function SessionJobList({
           <div
             key={j.id}
             id={`dossier-job-${j.id}`}
-            role={clickableRow ? "button" : undefined}
-            tabIndex={clickableRow ? 0 : undefined}
             className={className}
-            onClick={
-              clickableRow
-                ? () => {
-                    if (window.getSelection()?.toString()) return;
-                    onOpenJobDetail(j.id);
-                  }
-                : undefined
-            }
-            onKeyDown={
-              clickableRow
-                ? e => {
-                    if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-                      e.preventDefault();
-                      onOpenJobDetail(j.id);
-                    }
-                  }
-                : undefined
-            }
+            {...(clickableRow ? clickableProps(() => onOpenJobDetail(j.id)) : {})}
           >
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 7 }}>
@@ -172,7 +153,7 @@ export function SessionJobsDrawer({
         }
       } catch (err) {
         if (!signal.aborted) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(errorMessage(err));
         }
       } finally {
         if (!signal.aborted) setLoading(false);
@@ -181,6 +162,7 @@ export function SessionJobsDrawer({
     [sessionId],
   );
 
+  const prevSessionIdRef = useRef<string | null>(null);
   const { refresh } = useSseEvents({
     enabled: Boolean(sessionId),
     events: SESSION_EVENTS,
@@ -207,23 +189,18 @@ export function SessionJobsDrawer({
     setError("");
     if (sessionId) {
       setLoading(true);
-      void refresh(true);
+      if (prevSessionIdRef.current != null && prevSessionIdRef.current !== sessionId) {
+        void refresh(true);
+      }
     } else {
       setLoading(false);
     }
+    prevSessionIdRef.current = sessionId;
   }, [sessionId, refresh]);
 
   const jobs = detail?.jobs || [];
   const activeJobs = useMemo(() => jobs.filter(j => isActiveJobState(j.state)), [jobs]);
-  const primaryActiveJob = activeJobs[0] || null;
-  const activeJobKind = (primaryActiveJob?.kind || "").toUpperCase();
-
-  const statusLabel =
-    sessState === "active" && activeJobKind === "SPLIT_TYPECHECK"
-      ? "拆卡检查中"
-      : sessState === "active" && activeJobKind === "TERMINAL_TYPECHECK"
-        ? "终极预检中"
-        : SESSION_STATE_LABELS[sessState] || detail?.state || fallbackClaim?.state || "会话";
+  const statusLabel = sessionStatusLabel(sessState, activeJobs[0]?.kind);
 
   const projectId = detail?.projectId || fallbackClaim?.projectId || "";
   const cardCode = detail?.cardCode || fallbackClaim?.cardCode || "";
@@ -235,16 +212,11 @@ export function SessionJobsDrawer({
     fallbackClaim?.ownerUsername ||
     "—";
 
-  const createdAtSec = useMemo(() => {
-    if (detail?.createdAt) {
-      const ms = Date.parse(detail.createdAt);
-      if (Number.isFinite(ms)) return Math.floor(ms / 1000);
-    }
-    if (fallbackClaim?.createdAt && Number.isFinite(fallbackClaim.createdAt)) {
-      return fallbackClaim.createdAt;
-    }
-    return null;
-  }, [detail?.createdAt, fallbackClaim?.createdAt]);
+  const createdAtSec = detail?.createdAt && Number.isFinite(Date.parse(detail.createdAt))
+    ? Math.floor(Date.parse(detail.createdAt) / 1000)
+    : fallbackClaim?.createdAt && Number.isFinite(fallbackClaim.createdAt)
+      ? fallbackClaim.createdAt
+      : null;
 
   const createdAtLabel = detail?.createdAt
     ? formatDateTime(detail.createdAt)

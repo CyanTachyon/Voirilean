@@ -3,7 +3,7 @@ import { Lock, Save } from "lucide-react";
 import { ApiError, apiFetch, fetchDocument, isAbortError } from "./api";
 import { CodeViewer, CopyButton, FileImportButton } from "./CodeViewer";
 import { isProjectAdmin } from "./domain";
-import { formatBytes } from "./format";
+import { errorMessage, formatBytes } from "./format";
 import { SlidingTabs } from "./FormControls";
 import { useDeclarationLinks } from "./hooks";
 import { RenderedMathView, useRenderedMath } from "./RenderedMathView";
@@ -44,6 +44,11 @@ export function ProjectOverviewEditor({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const reportError = (msg: string) => {
+    setError(msg);
+    onError?.(msg);
+  };
+
   useEffect(() => {
     setMode(variant === "tab" && !readOnly ? "edit" : "preview");
   }, [variant, readOnly, projectId]);
@@ -67,9 +72,7 @@ export function ProjectOverviewEditor({
           setContent("");
           setSaved("");
         } else {
-          const msg = err instanceof Error ? err.message : String(err);
-          setError(msg);
-          onError?.(msg);
+          reportError(errorMessage(err));
         }
       })
       .finally(() => {
@@ -107,9 +110,7 @@ export function ProjectOverviewEditor({
       if (variant === "page") setNotice(msg);
       onSaved?.(msg);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(msg);
-      onError?.(msg);
+      reportError(errorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -128,7 +129,7 @@ export function ProjectOverviewEditor({
           ...(!readOnly ? [{ value: "edit" as const, label: "编辑" }] : []),
         ]}
       />
-      <CopyButton text={content} onError={msg => { setError(msg); onError?.(msg); }} />
+      <CopyButton text={content} onError={reportError} />
       {readOnly ? (
         variant === "tab" ? <span className="vl-readonly-badge"><Lock size={12} /> 只读</span> : null
       ) : (

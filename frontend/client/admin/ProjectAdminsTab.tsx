@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Search, Shield, Trash2, UserPlus } from "lucide-react";
 import {
   addProjectAdmin,
@@ -7,8 +7,9 @@ import {
   removeProjectAdmin,
   searchProjectAdminCandidates,
 } from "../api";
-import { formatDateTime } from "../format";
 import { confirmDialog } from "../DialogHost";
+import { errorMessage, formatDateTime } from "../format";
+import { useAbortableLoader } from "../hooks";
 import type {
   ProjectAdminListResponse,
   ProjectAdminUserBrief,
@@ -30,45 +31,18 @@ export function ProjectAdminsTab({
   onError: (error: string) => void;
 }) {
   const [data, setData] = useState<ProjectAdminListResponse | null>(null);
-  const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<ProjectAdminUserBrief[]>([]);
   const [searching, setSearching] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const loadAdmins = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    try {
-      const res = await fetchProjectAdmins(project.id, signal);
-      if (signal?.aborted) return;
-      setData(res);
-    } catch (err) {
-      if (isAbortError(err, signal)) return;
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, [project.id, onError]);
+  const { loading, load: loadAdmins } = useAbortableLoader(
+    signal => fetchProjectAdmins(project.id, signal),
+    setData,
+    onError,
+  );
 
-  const loadCandidates = useCallback(async (q: string, signal?: AbortSignal) => {
-    setSearching(true);
-    try {
-      const res = await searchProjectAdminCandidates(project.id, q, signal);
-      if (signal?.aborted) return;
-      setCandidates(res);
-    } catch (err) {
-      if (isAbortError(err, signal)) return;
-      setCandidates([]);
-    } finally {
-      if (!signal?.aborted) setSearching(false);
-    }
-  }, [project.id]);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    void loadAdmins(ac.signal);
-    return () => ac.abort();
-  }, [loadAdmins]);
+  useEffect(() => { void loadAdmins(); }, [project.id, loadAdmins]);
 
   useEffect(() => {
     if (readOnly) {
@@ -77,27 +51,33 @@ export function ProjectAdminsTab({
       return;
     }
     const ac = new AbortController();
-    const timer = setTimeout(() => {
-      void loadCandidates(query, ac.signal);
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await searchProjectAdminCandidates(project.id, query, ac.signal);
+        if (!ac.signal.aborted) setCandidates(res);
+      } catch (err) {
+        if (!isAbortError(err, ac.signal)) setCandidates([]);
+      } finally {
+        if (!ac.signal.aborted) setSearching(false);
+      }
     }, 180);
     return () => {
       clearTimeout(timer);
       ac.abort();
     };
-  }, [readOnly, query, loadCandidates, data?.admins.length]);
+  }, [readOnly, project.id, query, data?.admins.length]);
 
   const handleGrant = async (payload: { userId?: number; username?: string }, label: string) => {
     if (readOnly) return;
-    const key = payload.userId != null ? `add:${payload.userId}` : `add:${payload.username}`;
-    setBusyKey(key);
+    setBusyKey(`add:${payload.userId ?? payload.username}`);
     onError("");
     try {
-      const updated = await addProjectAdmin(project.id, payload);
-      setData(updated);
+      setData(await addProjectAdmin(project.id, payload));
       setQuery("");
       onChanged(`已将 ${label} 设为项目 ${project.id} 的项目管理员`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      onError(errorMessage(err));
     } finally {
       setBusyKey(null);
     }
@@ -105,32 +85,26 @@ export function ProjectAdminsTab({
 
   const handleDirectSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (readOnly) return;
     const uname = query.trim();
-    if (!uname) return;
-    void handleGrant({ username: uname }, uname);
+    if (!readOnly && uname) void handleGrant({ username: uname }, uname);
   };
 
   const handleRevoke = async (userId: number, username: string) => {
     if (readOnly) return;
     const isSelf = currentUser != null && userId === currentUser.id && currentUser.permission !== "ADMIN";
-    if (isSelf) {
-      const ok = await confirmDialog({
-        title: "移除项目管理员权限",
-        message: `确定移除你自己在项目 ${project.id} 的项目管理员权限吗？移除后你将无法再管理该项目。`,
-        confirmLabel: "确认移除",
-        danger: true,
-      });
-      if (!ok) return;
-    }
+    if (isSelf && !(await confirmDialog({
+      title: "移除项目管理员权限",
+      message: `确定移除你自己在项目 ${project.id} 的项目管理员权限吗？移除后你将无法再管理该项目。`,
+      confirmLabel: "确认移除",
+      danger: true,
+    }))) return;
     setBusyKey(`del:${userId}`);
     onError("");
     try {
-      const updated = await removeProjectAdmin(project.id, userId);
-      setData(updated);
+      setData(await removeProjectAdmin(project.id, userId));
       onChanged(`已移除 ${username} 在项目 ${project.id} 的项目管理员权限`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      onError(errorMessage(err));
     } finally {
       setBusyKey(null);
     }

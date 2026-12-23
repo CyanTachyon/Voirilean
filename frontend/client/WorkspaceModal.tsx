@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, Cpu, Download, Eye, EyeOff, FolderArchive, Link2, RefreshCw, X } from "lucide-react";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
-import { duration, formatBytes } from "./format";
+import { duration, errorMessage, formatBytes } from "./format";
 import { SlidingTabs } from "./FormControls";
 import { Modal } from "./Modal";
 import type { UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
@@ -79,6 +79,18 @@ interface ActiveDownloadState {
   filename: string;
   progress: DownloadProgress;
   done: boolean;
+}
+
+function UuidCopyRow({ label, code, actions }: { label: string; code: string; actions: ReactNode }) {
+  return (
+    <div className="vl-uuid-box">
+      <span>{label}</span>
+      <div className="vl-uuid-controls">
+        <code>{code}</code>
+        <div className="vl-uuid-actions">{actions}</div>
+      </div>
+    </div>
+  );
 }
 
 function DownloadProgressCard({
@@ -191,7 +203,7 @@ export function WorkspaceModal({
       setNodeName(prev => (userEditedNodeName.current && prev ? prev : res.suggestedNodeName));
       setSelectedPlatform(prev => (prev && res.platforms.some(p => p.id === prev) ? prev : detectPreferredPlatformId(res.platforms)));
     } catch (err) {
-      if (!silent) setError(err instanceof Error ? err.message : String(err));
+      if (!silent) setError(errorMessage(err));
     } finally {
       if (!silent) setBundleLoading(false);
     }
@@ -246,46 +258,44 @@ export function WorkspaceModal({
     nodeNameValid
   );
 
-  const resetUuid = async () => {
-    const ok = await confirmDialog({
-      title: "重置工作区 UUID",
-      message: "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与 Worker 节点都需要更换新 UUID。",
-      confirmLabel: "确认重置",
-      danger: true,
-    });
-    if (!ok) return;
+  const withBusy = async (work: () => Promise<void>) => {
     setBusy(true);
     setError("");
     try {
-      await apiFetch<{ workUuid: string }>("/api/user/uuid/reset", { method: "POST" });
-      onUserUpdated();
+      await work();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
   };
 
+  const resetUuid = async () => {
+    if (!(await confirmDialog({
+      title: "重置工作区 UUID",
+      message: "确定重置工作区 UUID 吗？重置后所有正在使用的 CLI 工作区与 Worker 节点都需要更换新 UUID。",
+      confirmLabel: "确认重置",
+      danger: true,
+    }))) return;
+    await withBusy(async () => {
+      await apiFetch<{ workUuid: string }>("/api/user/uuid/reset", { method: "POST" });
+      onUserUpdated();
+    });
+  };
+
   const resetMcpToken = async () => {
-    const ok = await confirmDialog({
+    if (!(await confirmDialog({
       title: "重置 MCP 私密链接密钥",
       message: "确定重置个人 MCP 密钥吗？旧链接将立即失效，已使用该链接接入的客户端需更新地址（不影响 Work UUID 与算力节点）。",
       confirmLabel: "确认重置",
       danger: true,
-    });
-    if (!ok) return;
-    setBusy(true);
-    setError("");
+    }))) return;
     setMcpNotice("");
-    try {
+    await withBusy(async () => {
       await apiFetch<{ mcpToken: string; secretUrl: string }>("/api/user/mcp-token/reset", { method: "POST" });
       setMcpNotice("已重置 MCP 私密链接密钥。");
       onUserUpdated();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const runDownload = async (
@@ -324,7 +334,7 @@ export function WorkspaceModal({
         if (abortControllerRef.current === controller) setDownloadState(null);
       } else {
         setDownloadState(null);
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       }
     } finally {
       if (abortControllerRef.current === controller) {
@@ -339,19 +349,12 @@ export function WorkspaceModal({
       downloadWorkspaceZip(user.username, user.workUuid, { signal, onProgress }),
     );
 
-  const triggerPrepare = async (platformId?: string) => {
-    setBusy(true);
-    setError("");
-    try {
+  const triggerPrepare = (platformId?: string) =>
+    withBusy(async () => {
       const qs = platformId ? `?platform=${encodeURIComponent(platformId)}` : "";
       const res = await apiFetch<WorkerBundleStatusResponse>(`/api/user/worker-bundle/prepare${qs}`, { method: "POST" });
       setBundleStatus(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const downloadWorker = async () => {
     if (!activePlatform) return;
@@ -371,18 +374,18 @@ export function WorkspaceModal({
   return (
     <Modal open={open} title="参与协作" ariaLabel="参与协作" wide onClose={onClose}>
       <div className="vl-modal-body">
-        <div className="vl-uuid-box">
-          <span>个人 Work UUID（同时用于 Agent 工作区与名下算力节点接入）</span>
-          <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
-            <code>{user.workUuid}</code>
-            <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+        <UuidCopyRow
+          label="个人 Work UUID（同时用于 Agent 工作区与名下算力节点接入）"
+          code={user.workUuid}
+          actions={(
+            <>
               <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={setError} />
               <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
                 <RefreshCw size={13} /> 重置
               </button>
-            </div>
-          </div>
-        </div>
+            </>
+          )}
+        />
 
         <div className="vl-stat-row">
           <span>权限：<strong>{user.permission}</strong></span>
@@ -410,15 +413,15 @@ export function WorkspaceModal({
                   无需下载本地工作区，通过 Streamable HTTP MCP 直接接入平台开展探索与证明。
                 </p>
 
-                <div className="vl-uuid-box">
-                  <span>免鉴权私密链接（适用于仅支持填写 URL 的 MCP 客户端，请妥善保管）</span>
-                  <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
-                    <code>
-                      {showSecretUrl
-                        ? user.mcp.secretUrl
-                        : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••••••••••••••••••••••`}
-                    </code>
-                    <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <UuidCopyRow
+                  label="免鉴权私密链接（适用于仅支持填写 URL 的 MCP 客户端，请妥善保管）"
+                  code={
+                    showSecretUrl
+                      ? user.mcp.secretUrl
+                      : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••••••••••••••••••••••`
+                  }
+                  actions={(
+                    <>
                       <button type="button" className="vl-btn sm" onClick={() => setShowSecretUrl(v => !v)}>
                         {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
                       </button>
@@ -426,15 +429,15 @@ export function WorkspaceModal({
                       <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
                         <RefreshCw size={13} /> 重置密钥
                       </button>
-                    </div>
-                  </div>
-                </div>
+                    </>
+                  )}
+                />
 
-                <div className="vl-uuid-box">
-                  <span>请求头鉴权接入（通过 X-User-UUID 请求头认证）</span>
-                  <div className="vl-uuid-controls" style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%", flexWrap: "wrap" }}>
-                    <code>{user.mcp.mcpUrl}</code>
-                    <div className="vl-uuid-actions" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <UuidCopyRow
+                  label="请求头鉴权接入（通过 X-User-UUID 请求头认证）"
+                  code={user.mcp.mcpUrl}
+                  actions={(
+                    <>
                       <CopyButton text={user.mcp.mcpUrl} label="复制地址" className="vl-btn sm" iconSize={13} onError={setError} />
                       <CopyButton
                         text={JSON.stringify({
@@ -451,9 +454,9 @@ export function WorkspaceModal({
                         iconSize={13}
                         onError={setError}
                       />
-                    </div>
-                  </div>
-                </div>
+                    </>
+                  )}
+                />
               </>
             )}
             {mcpNotice && <p className="muted" role="status">{mcpNotice}</p>}

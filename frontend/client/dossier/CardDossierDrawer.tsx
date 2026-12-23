@@ -30,10 +30,10 @@ import {
   isActiveJobState,
   isProjectAdmin,
   JOB_STATE_LABELS,
-  SESSION_STATE_LABELS,
   sessionStateTone,
+  sessionStatusLabel,
 } from "../domain";
-import { durationMs, formatDateTime } from "../format";
+import { durationMs, errorMessage, formatDateTime } from "../format";
 import { promptCardRollback, promptForceCloseSession, useDeclarationLinks } from "../hooks";
 import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "../RenderedMathView";
 import { SessionJobList } from "../mission/SessionJobsDrawer";
@@ -66,6 +66,58 @@ interface CardDossierDrawerProps {
 }
 
 type DossierTab = "overview" | "sessions" | "code";
+
+function toProjectCardItem(detail: PanelCardDetailResponse): ProjectCardItem {
+  return {
+    code: detail.code,
+    title: detail.title,
+    cardKind: detail.kind,
+    status: detail.status,
+    dependsOn: detail.dependsOn.map(d => d.code),
+    ownedPaths: detail.ownedPaths,
+    targetPath: detail.targetPath,
+    updatedAt: Math.floor(Date.parse(detail.updatedAt) / 1000) || 0,
+  };
+}
+
+function loadDocInto(
+  projectId: string,
+  path: string | undefined,
+  signal: AbortSignal,
+  setter: (doc: ProjectDocument | null) => void,
+) {
+  if (!path) return;
+  void fetchDocument(projectId, path, signal)
+    .then(d => { if (!signal.aborted) setter(d); })
+    .catch(() => { if (!signal.aborted) setter(null); });
+}
+
+function CardRefListCard({
+  title,
+  items,
+  emptyText,
+  onSelectCard,
+}: {
+  title: string;
+  items: { code: string; status: string }[];
+  emptyText?: string;
+  onSelectCard: (code: string) => void;
+}) {
+  return (
+    <div className="vl-card" style={{ padding: 14 }}>
+      <div className="eyebrow" style={{ marginBottom: 8 }}>{title} ({items.length})</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {items.map(item => (
+          <button key={item.code} type="button" className="vl-btn sm" onClick={() => onSelectCard(item.code)}>
+            <span className={`vl-dot dot-${item.status}`} />
+            <code style={{ fontSize: 11.5 }}>{item.code}</code>
+          </button>
+        ))}
+        {items.length === 0 && emptyText && <span className="muted" style={{ fontSize: 12.5 }}>{emptyText}</span>}
+      </div>
+    </div>
+  );
+}
 
 export function CardDossierDrawer({
   projectId,
@@ -114,7 +166,7 @@ export function CardDossierDrawer({
         const res = await fetchPanelCardDetail(projectId, cardCode, signal);
         if (!signal?.aborted) setDetail(res);
       } catch (err) {
-        if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
+        if (!signal?.aborted) setError(errorMessage(err));
       } finally {
         if (!signal?.aborted) setLoading(false);
       }
@@ -178,9 +230,7 @@ export function CardDossierDrawer({
   useEffect(() => {
     if (!detail?.targetPath || !projectId) return;
     const ac = new AbortController();
-    void fetchDocument(projectId, detail.targetPath, ac.signal)
-      .then(d => { if (!ac.signal.aborted) setTargetDoc(d); })
-      .catch(() => { if (!ac.signal.aborted) setTargetDoc(null); });
+    loadDocInto(projectId, detail.targetPath, ac.signal, setTargetDoc);
     return () => ac.abort();
   }, [detail?.targetPath, detail?.code, projectId]);
 
@@ -188,18 +238,8 @@ export function CardDossierDrawer({
   useEffect(() => {
     if (tab !== "code" || !detail || !projectId) return;
     const ac = new AbortController();
-    const notePath = detail.notesPaths[0];
-    if (notePath) {
-      void fetchDocument(projectId, notePath, ac.signal)
-        .then(d => { if (!ac.signal.aborted) setNoteDoc(d); })
-        .catch(() => { if (!ac.signal.aborted) setNoteDoc(null); });
-    }
-    const firstLean = detail.ownedPaths.find(p => p.endsWith(".lean"));
-    if (firstLean) {
-      void fetchDocument(projectId, firstLean, ac.signal)
-        .then(d => { if (!ac.signal.aborted) setImplDoc(d); })
-        .catch(() => { if (!ac.signal.aborted) setImplDoc(null); });
-    }
+    loadDocInto(projectId, detail.notesPaths[0], ac.signal, setNoteDoc);
+    loadDocInto(projectId, detail.ownedPaths.find(p => p.endsWith(".lean")), ac.signal, setImplDoc);
     return () => ac.abort();
   }, [tab, detail, projectId]);
 
@@ -212,10 +252,27 @@ export function CardDossierDrawer({
         const res = await fetchPanelSessionDetail(sessionId);
         setSessionDetails(prev => ({ ...prev, [sessionId]: res }));
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(errorMessage(err));
       } finally {
         setSessionLoading(prev => ({ ...prev, [sessionId]: false }));
       }
+    }
+  };
+
+  const runDossierAction = async (work: () => Promise<string | null>) => {
+    setActionBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const msg = await work();
+      if (!msg) return;
+      setNotice(msg);
+      onChanged();
+      await loadDetail();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -233,58 +290,28 @@ export function CardDossierDrawer({
       danger: true,
     });
     if (reason === null) return;
-    setActionBusy(true);
-    setError("");
-    setNotice("");
-    try {
+    await runDossierAction(async () => {
       const res = await markAdminCardStatus(projectId, detail.code, status, reason);
-      setNotice(`已将 ${detail.code} 标记为 ${status}（影响卡片：${res.affectedCardCodes.join(", ")}）。`);
-      onChanged();
-      await loadDetail();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setActionBusy(false);
-    }
+      return `已将 ${detail.code} 标记为 ${status}（影响卡片：${res.affectedCardCodes.join(", ")}）。`;
+    });
   };
 
-  const handleRollback = async (action: "reopen" | "rollback_split" | "rollback_to_genesis") => {
+  const handleRollback = (action: "reopen" | "rollback_split" | "rollback_to_genesis") => {
     if (!detail) return;
-    setActionBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const done = await promptCardRollback(projectId, detail.code, action);
-      if (!done) return;
-      setNotice(
-        action === "rollback_to_genesis"
-          ? `已将 ${detail.code} 撤销并回滚至 GENESIS，GENESIS 已重新开放为可领取。`
-          : `已对 ${detail.code} 执行 ${action}。`,
-      );
-      onChanged();
-      await loadDetail();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setActionBusy(false);
-    }
+    return runDossierAction(async () => {
+      if (!(await promptCardRollback(projectId, detail.code, action))) return null;
+      return action === "rollback_to_genesis"
+        ? `已将 ${detail.code} 撤销并回滚至 GENESIS，GENESIS 已重新开放为可领取。`
+        : `已对 ${detail.code} 执行 ${action}。`;
+    });
   };
 
-  const handleForceCloseSession = async (sessionId: string) => {
-    setActionBusy(true);
-    setError("");
-    try {
-      const done = await promptForceCloseSession(sessionId, sessionId.slice(0, 8), "管理员在卡片档案强制释放");
-      if (!done) return;
-      setNotice(`已强制释放会话 ${sessionId.slice(0, 8)}。`);
-      onChanged();
-      await loadDetail();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setActionBusy(false);
-    }
-  };
+  const handleForceCloseSession = (sessionId: string) =>
+    runDossierAction(async () => {
+      const short = sessionId.slice(0, 8);
+      if (!(await promptForceCloseSession(sessionId, short, "管理员在卡片档案强制释放"))) return null;
+      return `已强制释放会话 ${short}。`;
+    });
 
   const declarationLinks = useDeclarationLinks(snapshot?.modules);
   const noteRenderKind = detectRenderableDocKind(detail?.notesPaths[0], noteDoc?.kind) ?? "tex";
@@ -321,16 +348,7 @@ export function CardDossierDrawer({
 
   const approvalTarget: ProjectCardItem[] =
     detail && (detail.status === "pending_approval" || detail.status === "needs_human_review")
-      ? [{
-          code: detail.code,
-          title: detail.title,
-          cardKind: detail.kind,
-          status: detail.status,
-          dependsOn: detail.dependsOn.map(d => d.code),
-          ownedPaths: detail.ownedPaths,
-          targetPath: detail.targetPath,
-          updatedAt: Math.floor(Date.parse(detail.updatedAt) / 1000) || 0,
-        }]
+      ? [toProjectCardItem(detail)]
       : [];
 
   return (
@@ -441,18 +459,7 @@ export function CardDossierDrawer({
                         type="button"
                         className="vl-btn sm"
                         disabled={actionBusy}
-                        onClick={() =>
-                          onRequestRepairCard({
-                            code: detail.code,
-                            title: detail.title,
-                            cardKind: detail.kind,
-                            status: detail.status,
-                            dependsOn: detail.dependsOn.map(d => d.code),
-                            ownedPaths: detail.ownedPaths,
-                            targetPath: detail.targetPath,
-                            updatedAt: Math.floor(Date.parse(detail.updatedAt) / 1000) || 0,
-                          })
-                        }
+                        onClick={() => onRequestRepairCard(toProjectCardItem(detail))}
                       >
                         <Wrench size={12} /> 修复 Target
                       </button>
@@ -527,45 +534,12 @@ export function CardDossierDrawer({
               </div>
 
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-                <div className="vl-card" style={{ padding: 14 }}>
-                  <div className="eyebrow" style={{ marginBottom: 8 }}>前置依赖 ({detail.dependsOn.length})</div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {detail.dependsOn.map(d => (
-                      <button key={d.code} type="button" className="vl-btn sm" onClick={() => onSelectCard(d.code)}>
-                        <span className={`vl-dot dot-${d.status}`} />
-                        <code style={{ fontSize: 11.5 }}>{d.code}</code>
-                      </button>
-                    ))}
-                    {detail.dependsOn.length === 0 && <span className="muted" style={{ fontSize: 12.5 }}>无前置依赖</span>}
-                  </div>
-                </div>
-
-                <div className="vl-card" style={{ padding: 14 }}>
-                  <div className="eyebrow" style={{ marginBottom: 8 }}>下游依赖卡 ({detail.dependents.length})</div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {detail.dependents.map(d => (
-                      <button key={d.code} type="button" className="vl-btn sm" onClick={() => onSelectCard(d.code)}>
-                        <span className={`vl-dot dot-${d.status}`} />
-                        <code style={{ fontSize: 11.5 }}>{d.code}</code>
-                      </button>
-                    ))}
-                    {detail.dependents.length === 0 && <span className="muted" style={{ fontSize: 12.5 }}>暂无下游依赖</span>}
-                  </div>
-                </div>
+                <CardRefListCard title="前置依赖" items={detail.dependsOn} emptyText="无前置依赖" onSelectCard={onSelectCard} />
+                <CardRefListCard title="下游依赖卡" items={detail.dependents} emptyText="暂无下游依赖" onSelectCard={onSelectCard} />
               </div>
 
               {detail.siblings.length > 0 && (
-                <div className="vl-card" style={{ padding: 14 }}>
-                  <div className="eyebrow" style={{ marginBottom: 8 }}>同次拆卡兄弟卡 ({detail.siblings.length})</div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {detail.siblings.map(s => (
-                      <button key={s.code} type="button" className="vl-btn sm" onClick={() => onSelectCard(s.code)}>
-                        <span className={`vl-dot dot-${s.status}`} />
-                        <code style={{ fontSize: 11.5 }}>{s.code}</code>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <CardRefListCard title="同次拆卡兄弟卡" items={detail.siblings} onSelectCard={onSelectCard} />
               )}
 
               {detail.targetPath && (
@@ -634,15 +608,10 @@ export function CardDossierDrawer({
               {detail.sessions.map(s => {
                 const sessState = s.state.toLowerCase();
                 const lastJobSt = (s.lastJobState || "").toLowerCase();
-                const lastJobKind = (s.lastJobKind || "").toUpperCase();
-                const sessStatusLabel =
-                  sessState === "active" && isActiveJobState(lastJobSt)
-                    ? lastJobKind === "SPLIT_TYPECHECK"
-                      ? "拆卡检查中"
-                      : lastJobKind === "TERMINAL_TYPECHECK"
-                        ? "终极预检中"
-                        : SESSION_STATE_LABELS[sessState] || s.state
-                    : SESSION_STATE_LABELS[sessState] || s.state;
+                const sessStatusLabel = sessionStatusLabel(
+                  sessState,
+                  isActiveJobState(lastJobSt) ? s.lastJobKind : null,
+                );
                 const isOpen = Boolean(expandedSessions[s.id]);
                 const sessDetail = sessionDetails[s.id];
                 const isSessLoading = Boolean(sessionLoading[s.id]);

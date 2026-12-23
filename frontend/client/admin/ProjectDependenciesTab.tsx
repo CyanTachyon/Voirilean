@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowUpCircle, Check, GitBranch, Plus, RefreshCw, Trash2, X } from "lucide-react";
-import { ApiError, apiFetch, isAbortError } from "../api";
+import { ApiError, apiFetch } from "../api";
+import { errorMessage } from "../format";
 import { VlSelect } from "../FormControls";
+import { useAbortableLoader } from "../hooks";
 import type {
   ProjectDependenciesResponse,
   ProjectDependencyRequestView,
@@ -36,34 +38,20 @@ export function ProjectDependenciesTab({
   onError: (msg: string) => void;
 }) {
   const [data, setData] = useState<ProjectDependenciesResponse | null>(null);
-  const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [selectedUpstreamId, setSelectedUpstreamId] = useState("");
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [forceRemoveId, setForceRemoveId] = useState<string | null>(null);
 
-  const loadDependencies = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    try {
-      const res = await apiFetch<ProjectDependenciesResponse>(
-        `/api/projects/${encodeURIComponent(project.id)}/dependencies`,
-        { signal },
-      );
-      if (signal?.aborted) return;
-      setData(res);
-    } catch (err) {
-      if (isAbortError(err, signal)) return;
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, [project.id, onError]);
+  const canEdit = !readOnly && project.status !== "ARCHIVED";
 
-  useEffect(() => {
-    const ac = new AbortController();
-    void loadDependencies(ac.signal);
-    return () => ac.abort();
-  }, [loadDependencies]);
+  const { loading, load: loadDependencies } = useAbortableLoader(
+    signal => apiFetch<ProjectDependenciesResponse>(`/api/projects/${encodeURIComponent(project.id)}/dependencies`, { signal }),
+    setData,
+    onError,
+  );
+
+  useEffect(() => { void loadDependencies(); }, [project.id, loadDependencies]);
 
   const directDepIds = useMemo(
     () => new Set((data?.dependencies || []).map(d => d.dependsOnProjectId)),
@@ -72,110 +60,86 @@ export function ProjectDependenciesTab({
 
   const addableProjects = useMemo(() => {
     const myToolchain = project.leanToolchain.trim();
-    return allProjects.filter(p => {
-      if (p.id === project.id) return false;
-      if (p.status === "ARCHIVED") return false;
-      if (directDepIds.has(p.id)) return false;
-      if (myToolchain && p.leanToolchain.trim() !== myToolchain) return false;
-      return true;
-    });
+    return allProjects.filter(
+      p => p.id !== project.id && p.status !== "ARCHIVED" && !directDepIds.has(p.id) && (!myToolchain || p.leanToolchain.trim() === myToolchain),
+    );
   }, [allProjects, project.id, project.leanToolchain, directDepIds]);
 
-  const handleAddDep = async () => {
-    if (!selectedUpstreamId || busyKey) return;
-    setBusyKey("add");
+  const runDepAction = async (
+    key: string,
+    work: () => Promise<string>,
+    onErr?: (err: unknown) => void,
+  ) => {
+    if (busyKey) return;
+    setBusyKey(key);
     onError("");
     try {
-      const updated = await apiFetch<ProjectDependenciesResponse>(
-        `/api/admin/projects/${encodeURIComponent(project.id)}/dependencies`,
-        {
-          method: "POST",
-          body: JSON.stringify({ dependsOnProjectId: selectedUpstreamId }),
-        },
-      );
+      onChanged(await work());
+    } catch (err) {
+      onErr?.(err);
+      onError(errorMessage(err));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const baseAdminUrl = `/api/admin/projects/${encodeURIComponent(project.id)}`;
+
+  const handleAddDep = () => {
+    if (!selectedUpstreamId) return;
+    void runDepAction("add", async () => {
+      const updated = await apiFetch<ProjectDependenciesResponse>(`${baseAdminUrl}/dependencies`, {
+        method: "POST",
+        body: JSON.stringify({ dependsOnProjectId: selectedUpstreamId }),
+      });
       setData(updated);
+      const added = selectedUpstreamId;
       setSelectedUpstreamId("");
-      onChanged(`已添加上游依赖 ${selectedUpstreamId}`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyKey(null);
-    }
+      return `已添加上游依赖 ${added}`;
+    });
   };
 
-  const handleUpgradeDep = async (dep: ProjectDependencyView) => {
-    if (busyKey) return;
-    setBusyKey(`upgrade:${dep.dependsOnProjectId}`);
-    onError("");
-    try {
-      const updated = await apiFetch<ProjectDependenciesResponse>(
-        `/api/admin/projects/${encodeURIComponent(project.id)}/dependencies`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            dependsOnProjectId: dep.dependsOnProjectId,
-            pinnedLeanRevisionSeq: dep.latestLeanRevisionSeq,
-          }),
-        },
-      );
+  const handleUpgradeDep = (dep: ProjectDependencyView) =>
+    runDepAction(`upgrade:${dep.dependsOnProjectId}`, async () => {
+      const updated = await apiFetch<ProjectDependenciesResponse>(`${baseAdminUrl}/dependencies`, {
+        method: "POST",
+        body: JSON.stringify({ dependsOnProjectId: dep.dependsOnProjectId, pinnedLeanRevisionSeq: dep.latestLeanRevisionSeq }),
+      });
       setData(updated);
-      onChanged(`已将上游依赖 ${dep.dependsOnProjectId} 升级至 Rev #${dep.latestLeanRevisionSeq}`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyKey(null);
-    }
-  };
+      return `已将上游依赖 ${dep.dependsOnProjectId} 升级至 Rev #${dep.latestLeanRevisionSeq}`;
+    });
 
-  const handleRemoveDep = async (dep: ProjectDependencyView, force = false) => {
-    if (busyKey) return;
-    setBusyKey(`remove:${dep.dependsOnProjectId}`);
-    onError("");
-    try {
-      const updated = await apiFetch<ProjectDependenciesResponse>(
-        `/api/admin/projects/${encodeURIComponent(project.id)}/dependencies/${encodeURIComponent(dep.dependsOnProjectId)}${force ? "?force=true" : ""}`,
-        { method: "DELETE" },
-      );
-      setData(updated);
-      setForceRemoveId(null);
-      onChanged(`已移除上游依赖 ${dep.dependsOnProjectId}`);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409 && !force) {
-        setForceRemoveId(dep.dependsOnProjectId);
-      }
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyKey(null);
-    }
-  };
+  const handleRemoveDep = (dep: ProjectDependencyView, force = false) =>
+    runDepAction(
+      `remove:${dep.dependsOnProjectId}`,
+      async () => {
+        const updated = await apiFetch<ProjectDependenciesResponse>(
+          `${baseAdminUrl}/dependencies/${encodeURIComponent(dep.dependsOnProjectId)}${force ? "?force=true" : ""}`,
+          { method: "DELETE" },
+        );
+        setData(updated);
+        setForceRemoveId(null);
+        return `已移除上游依赖 ${dep.dependsOnProjectId}`;
+      },
+      err => {
+        if (err instanceof ApiError && err.status === 409 && !force) setForceRemoveId(dep.dependsOnProjectId);
+      },
+    );
 
-  const handleReviewRequest = async (req: ProjectDependencyRequestView, approved: boolean) => {
-    if (busyKey) return;
-    setBusyKey(`review:${req.id}`);
-    onError("");
-    try {
+  const handleReviewRequest = (req: ProjectDependencyRequestView, approved: boolean) =>
+    runDepAction(`review:${req.id}`, async () => {
       await apiFetch<ProjectDependencyRequestView>(
-        `/api/admin/projects/${encodeURIComponent(project.id)}/dependency-requests/${encodeURIComponent(req.id)}/review`,
+        `${baseAdminUrl}/dependency-requests/${encodeURIComponent(req.id)}/review`,
         {
           method: "POST",
-          body: JSON.stringify({
-            approved,
-            reviewNote: reviewNotes[req.id]?.trim() || null,
-          }),
+          body: JSON.stringify({ approved, reviewNote: reviewNotes[req.id]?.trim() || null }),
         },
       );
       await loadDependencies();
-      onChanged(
-        approved
-          ? `已批准并生效依赖申请 (${ACTION_LABELS[req.action] || req.action} ${req.dependsOnProjectId})`
-          : `已驳回依赖申请 (${req.dependsOnProjectId})`,
-      );
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyKey(null);
-    }
-  };
+      return approved
+        ? `已批准并生效依赖申请 (${ACTION_LABELS[req.action] || req.action} ${req.dependsOnProjectId})`
+        : `已驳回依赖申请 (${req.dependsOnProjectId})`;
+    });
 
   const pendingRequests = (data?.requests || []).filter(r => r.status === "PENDING");
   const historyRequests = (data?.requests || []).filter(r => r.status !== "PENDING");
@@ -195,7 +159,7 @@ export function ProjectDependenciesTab({
           </button>
         </div>
 
-        {!readOnly && project.status !== "ARCHIVED" && (
+        {canEdit && (
           <div className="vl-deps-add-bar">
             <div style={{ flex: 1, minWidth: 220 }}>
               <VlSelect
@@ -241,7 +205,7 @@ export function ProjectDependenciesTab({
                     {dep.updateAvailable && <span className="vl-badge tone-warn">有新版本可升级</span>}
                   </div>
                 </div>
-                {!readOnly && project.status !== "ARCHIVED" && (
+                {canEdit && (
                   <div className="vl-deps-row-actions">
                     {dep.updateAvailable && (
                       <button

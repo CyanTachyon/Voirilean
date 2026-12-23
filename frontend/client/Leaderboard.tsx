@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
-import { durationMs, formatDateTime } from "./format";
+import { durationMs, errorMessage, formatDateTime } from "./format";
 import { PaginationBar, VlSelect } from "./FormControls";
 import { Modal } from "./Modal";
 import type { LeaderboardEntry, LeaderboardResponse, LeaderboardTaskItem, ProjectSummary, Slice } from "./schema";
@@ -9,13 +9,7 @@ import { useSseResource } from "./useSseEvents";
 
 const PAGE_SIZE = 20;
 const LEADERBOARD_EVENTS = ["project_changed"] as const;
-
-function rankTierClass(rank: number): string {
-  if (rank === 1) return " rank-1";
-  if (rank === 2) return " rank-2";
-  if (rank === 3) return " rank-3";
-  return "";
-}
+const rankTierClass = (rank: number) => (rank >= 1 && rank <= 3 ? ` rank-${rank}` : "");
 
 export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }: {
   projects: ProjectSummary[];
@@ -32,12 +26,14 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
 
   const effectiveScope: "project" | "all" = selectedProject ? "project" : "all";
 
-  useEffect(() => {
-    setSelectedUser(null);
-    setTaskData(null);
+  const selectUserTasks = (entry: LeaderboardEntry | null) => {
+    setSelectedUser(entry);
     setTaskPage(1);
+    setTaskData(null);
     setTaskError("");
-  }, [selectedProject]);
+  };
+
+  useEffect(() => { selectUserTasks(null); }, [selectedProject]);
 
   const leaderboardUrl = useMemo(() => {
     const qs = new URLSearchParams({ scope: effectiveScope });
@@ -84,7 +80,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
       } catch (cause) {
         if (controller.signal.aborted) return;
         if (cause instanceof ApiError && cause.status === 401) setTaskData(null);
-        setTaskError(cause instanceof Error ? cause.message : "加载用户任务明细失败");
+        setTaskError(errorMessage(cause) || "加载用户任务明细失败");
       } finally {
         if (!controller.signal.aborted) setTaskLoading(false);
       }
@@ -93,12 +89,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     return () => controller.abort();
   }, [selectedUser, taskPage, effectiveScope, selectedProject, refreshKey, authVersion]);
 
-  const openUserTasks = (entry: LeaderboardEntry) => {
-    setSelectedUser(entry);
-    setTaskPage(1);
-    setTaskData(null);
-    setTaskError("");
-  };
+  const openUserTasks = (entry: LeaderboardEntry) => selectUserTasks(entry);
 
   const scopeLabel = effectiveScope === "all"
     ? "ALL PROJECTS"

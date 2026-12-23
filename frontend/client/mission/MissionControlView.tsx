@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BarChart3, Search, Terminal, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { BarChart3, Terminal } from "lucide-react";
 import { apiFetch, fetchOperationsPage } from "../api";
 import {
   badgeToneClass,
@@ -10,11 +10,20 @@ import {
   JOB_PHASE_PROGRESS,
   JOB_STATE_LABELS,
   jobStateTone,
-  SESSION_STATE_LABELS,
+  sessionStatusLabel,
 } from "../domain";
-import { clockTime, computeProgressPercent, durationMs, formatProgressPercent, liveDuration } from "../format";
-import { SlidingTabs, VlSelect } from "../FormControls";
-import { promptCancelJob, promptForceCloseSession, useNowSec } from "../hooks";
+import {
+  clockTime,
+  computeProgressPercent,
+  durationMs,
+  errorMessage,
+  finishedJobDurationMs,
+  formatProgressPercent,
+  liveDuration,
+  matchesQuery,
+} from "../format";
+import { SearchInput, SlidingTabs, VlSelect } from "../FormControls";
+import { clickableProps, promptCancelJob, promptForceCloseSession, useNowSec } from "../hooks";
 import { TimingGanttBar } from "../TimingGanttBar";
 import type {
   ActiveClaimRow,
@@ -57,20 +66,45 @@ interface ReadyCardEntry {
   card: ProjectCardItem;
 }
 
-function finishedJobDurationMs(j: OpsJobRow): number | null {
-  if (j.waitMs != null && j.durationMs != null) return Math.max(0, j.waitMs + j.durationMs);
-  if (j.finishedAt != null) return Math.max(0, (j.finishedAt - j.createdAt) * 1000);
-  if (j.durationMs != null) return Math.max(0, j.durationMs);
-  return null;
+function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
+  const parts = (
+    [["等待", j.waitMs], ["准备", j.prepareMs], ["构建", j.buildMs], ["审计", j.auditMs]] as const
+  )
+    .filter(([, v]) => v != null)
+    .map(([label, v]) => `${label} ${durationMs(v)}`);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
-function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
-  const parts: string[] = [];
-  if (j.waitMs != null) parts.push(`等待 ${durationMs(j.waitMs)}`);
-  if (j.prepareMs != null) parts.push(`准备 ${durationMs(j.prepareMs)}`);
-  if (j.buildMs != null) parts.push(`构建 ${durationMs(j.buildMs)}`);
-  if (j.auditMs != null) parts.push(`审计 ${durationMs(j.auditMs)}`);
-  return parts.length > 0 ? parts.join(" · ") : undefined;
+function MissionGridSection({
+  dotClass,
+  title,
+  count,
+  hint,
+  emptyText,
+  children,
+}: {
+  dotClass: string;
+  title: string;
+  count: number;
+  hint: string;
+  emptyText: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className="mission-board-section">
+      <div className="mission-section-head">
+        <span className={`vl-dot ${dotClass}`} />
+        <h2>{title}</h2>
+        <span className="vl-badge mono">{count}</span>
+        <span className="mission-section-hint">{hint}</span>
+      </div>
+      {count === 0 ? (
+        <div className="mission-empty-inline">{emptyText}</div>
+      ) : (
+        <div className="mission-card-grid">{children}</div>
+      )}
+    </section>
+  );
 }
 
 const LAKE_COMPILE_STEP_LABELS = new Set(["编译主库", "编译目标契约", "目标文件编译"]);
@@ -408,59 +442,63 @@ export function MissionControlView({
     [user],
   );
 
-  const handleCancelJob = async (row: OpsJobRow) => {
-    setBusyJobId(row.id);
+  const runOpsAction = async (
+    setBusy: (v: string | null) => void,
+    id: string,
+    work: () => Promise<boolean>,
+    successMsg: string,
+  ) => {
+    setBusy(id);
     setOpsError("");
     setNotice("");
     try {
-      const done = await promptCancelJob(row.id, `${row.projectId}:${row.cardCode} (${row.kind})`);
-      if (!done) return;
-      setNotice(`已取消作业 ${row.id.slice(0, 8)} (${row.projectId}:${row.cardCode})。`);
+      if (!(await work())) return;
+      setNotice(successMsg);
       await refreshOps(true);
     } catch (err) {
-      setOpsError(err instanceof Error ? err.message : String(err));
+      setOpsError(errorMessage(err));
     } finally {
-      setBusyJobId(null);
+      setBusy(null);
     }
   };
 
-  const handleForceCloseClaim = async (claim: ActiveClaimRow) => {
-    setBusySessionId(claim.sessionId);
-    setOpsError("");
-    setNotice("");
-    try {
-      const done = await promptForceCloseSession(
-        claim.sessionId,
-        `${claim.projectId}:${claim.cardCode} (${claim.sessionId.slice(0, 8)})`,
-        "管理员在运行台强制释放",
-      );
-      if (!done) return;
-      setNotice(`已强制释放会话 ${claim.sessionId.slice(0, 8)} (${claim.projectId}:${claim.cardCode})。`);
-      await refreshOps(true);
-    } catch (err) {
-      setOpsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusySessionId(null);
-    }
-  };
+  const handleCancelJob = (row: OpsJobRow) =>
+    runOpsAction(
+      setBusyJobId,
+      row.id,
+      () => promptCancelJob(row.id, `${row.projectId}:${row.cardCode} (${row.kind})`),
+      `已取消作业 ${row.id.slice(0, 8)} (${row.projectId}:${row.cardCode})。`,
+    );
+
+  const handleForceCloseClaim = (claim: ActiveClaimRow) =>
+    runOpsAction(
+      setBusySessionId,
+      claim.sessionId,
+      () =>
+        promptForceCloseSession(
+          claim.sessionId,
+          `${claim.projectId}:${claim.cardCode} (${claim.sessionId.slice(0, 8)})`,
+          "管理员在运行台强制释放",
+        ),
+      `已强制释放会话 ${claim.sessionId.slice(0, 8)} (${claim.projectId}:${claim.cardCode})。`,
+    );
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const matchesJobSearch = useCallback(
-    (j: OpsJobRow) => {
-      if (!normalizedQuery) return true;
-      return (
-        j.id.toLowerCase().includes(normalizedQuery) ||
-        j.projectId.toLowerCase().includes(normalizedQuery) ||
-        j.cardCode.toLowerCase().includes(normalizedQuery) ||
-        j.cardTitle.toLowerCase().includes(normalizedQuery) ||
-        j.kind.toLowerCase().includes(normalizedQuery) ||
-        (j.targetPath || "").toLowerCase().includes(normalizedQuery) ||
-        (j.workerNodeName || "").toLowerCase().includes(normalizedQuery) ||
-        (j.ownerUsername || "").toLowerCase().includes(normalizedQuery) ||
-        (j.ownerDisplayName || "").toLowerCase().includes(normalizedQuery)
-      );
-    },
+    (j: OpsJobRow) =>
+      matchesQuery(
+        normalizedQuery,
+        j.id,
+        j.projectId,
+        j.cardCode,
+        j.cardTitle,
+        j.kind,
+        j.targetPath,
+        j.workerNodeName,
+        j.ownerUsername,
+        j.ownerDisplayName,
+      ),
     [normalizedQuery],
   );
 
@@ -469,44 +507,47 @@ export function MissionControlView({
     [activeJobsAll, projectFilter, matchesJobSearch],
   );
 
-  const filteredRecentJobs = useMemo(() => {
-    return recentJobsAll.filter(j => {
-      if (projectFilter && j.projectId !== projectFilter) return false;
-      if (historySub === "formal" && j.kind !== "ACCEPTANCE") return false;
-      if (historySub === "ordinary" && j.kind === "ACCEPTANCE") return false;
-      return matchesJobSearch(j);
-    });
-  }, [recentJobsAll, projectFilter, historySub, matchesJobSearch]);
+  const filteredRecentJobs = useMemo(
+    () =>
+      recentJobsAll.filter(
+        j =>
+          (!projectFilter || j.projectId === projectFilter) &&
+          (historySub !== "formal" || j.kind === "ACCEPTANCE") &&
+          (historySub !== "ordinary" || j.kind !== "ACCEPTANCE") &&
+          matchesJobSearch(j),
+      ),
+    [recentJobsAll, projectFilter, historySub, matchesJobSearch],
+  );
 
-  const filteredClaims = useMemo(() => {
-    return (ops?.claims || [])
-      .filter(c => {
-        if (projectFilter && c.projectId !== projectFilter) return false;
-        if (!normalizedQuery) return true;
-        return (
-          c.projectId.toLowerCase().includes(normalizedQuery) ||
-          c.cardCode.toLowerCase().includes(normalizedQuery) ||
-          c.cardTitle.toLowerCase().includes(normalizedQuery) ||
-          c.ownerUsername.toLowerCase().includes(normalizedQuery) ||
-          c.ownerDisplayName.toLowerCase().includes(normalizedQuery) ||
-          c.sessionId.toLowerCase().includes(normalizedQuery)
-        );
-      })
-      .sort((a, b) => (a.createdAt - b.createdAt) || a.sessionId.localeCompare(b.sessionId));
-  }, [ops?.claims, projectFilter, normalizedQuery]);
+  const filteredClaims = useMemo(
+    () =>
+      (ops?.claims || [])
+        .filter(
+          c =>
+            (!projectFilter || c.projectId === projectFilter) &&
+            matchesQuery(
+              normalizedQuery,
+              c.projectId,
+              c.cardCode,
+              c.cardTitle,
+              c.ownerUsername,
+              c.ownerDisplayName,
+              c.sessionId,
+            ),
+        )
+        .sort((a, b) => a.createdAt - b.createdAt || a.sessionId.localeCompare(b.sessionId)),
+    [ops?.claims, projectFilter, normalizedQuery],
+  );
 
-  const filteredReadyCards = useMemo(() => {
-    return readyCards.filter(item => {
-      if (projectFilter && item.projectId !== projectFilter) return false;
-      if (!normalizedQuery) return true;
-      return (
-        item.projectId.toLowerCase().includes(normalizedQuery) ||
-        item.card.code.toLowerCase().includes(normalizedQuery) ||
-        item.card.title.toLowerCase().includes(normalizedQuery) ||
-        (item.card.targetPath || "").toLowerCase().includes(normalizedQuery)
-      );
-    });
-  }, [readyCards, projectFilter, normalizedQuery]);
+  const filteredReadyCards = useMemo(
+    () =>
+      readyCards.filter(
+        item =>
+          (!projectFilter || item.projectId === projectFilter) &&
+          matchesQuery(normalizedQuery, item.projectId, item.card.code, item.card.title, item.card.targetPath),
+      ),
+    [readyCards, projectFilter, normalizedQuery],
+  );
 
   const serverOffsetSecRef = useRef(0);
   useEffect(() => {
@@ -605,16 +646,8 @@ export function MissionControlView({
     return (
       <article
         key={j.id}
-        role="button"
-        tabIndex={0}
         className={`mission-card mission-card-job ${active ? "is-active" : ""} ${selected ? "selected" : ""}`}
-        onClick={() => openJobDrawer(j.id, "overview")}
-        onKeyDown={e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            openJobDrawer(j.id, "overview");
-          }
-        }}
+        {...clickableProps(() => openJobDrawer(j.id, "overview"))}
       >
         <div className="mission-card-head">
           <div className="mission-card-id-group">
@@ -714,13 +747,7 @@ export function MissionControlView({
     const cState = c.state.toLowerCase();
     const sessJob = latestJobBySession.get(c.sessionId);
     const activeSessJob = sessJob && isActiveJobState(sessJob.state) ? sessJob : null;
-    const activeSessJobKind = (activeSessJob?.kind || "").toUpperCase();
-    const claimStatusLabel =
-      cState === "active" && activeSessJobKind === "SPLIT_TYPECHECK"
-        ? "拆卡检查中"
-        : cState === "active" && activeSessJobKind === "TERMINAL_TYPECHECK"
-          ? "终极预检中"
-          : SESSION_STATE_LABELS[cState] || c.state;
+    const claimStatusLabel = sessionStatusLabel(cState, activeSessJob?.kind);
     const claimElapsedSec =
       typeof c.createdAt === "number" && Number.isFinite(c.createdAt) && c.createdAt > 0
         ? Math.max(0, liveNowSec - c.createdAt)
@@ -728,16 +755,8 @@ export function MissionControlView({
     return (
       <article
         key={c.sessionId}
-        role="button"
-        tabIndex={0}
         className={`mission-card mission-card-claim${activeSessionId === c.sessionId ? " selected" : ""}`}
-        onClick={() => handleOpenCardFromMission(c.cardCode, c.projectId)}
-        onKeyDown={e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            handleOpenCardFromMission(c.cardCode, c.projectId);
-          }
-        }}
+        {...clickableProps(() => handleOpenCardFromMission(c.cardCode, c.projectId))}
       >
         <div className="mission-card-head">
           <div className="mission-card-id-group">
@@ -810,16 +829,8 @@ export function MissionControlView({
     return (
       <article
         key={`${item.projectId}:${item.card.code}`}
-        role="button"
-        tabIndex={0}
         className="mission-card mission-card-ready"
-        onClick={() => handleOpenCardFromMission(item.card.code, item.projectId)}
-        onKeyDown={e => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            handleOpenCardFromMission(item.card.code, item.projectId);
-          }
-        }}
+        {...clickableProps(() => handleOpenCardFromMission(item.card.code, item.projectId))}
       >
         <div className="mission-card-head">
           <div className="mission-card-id-group">
@@ -939,63 +950,38 @@ export function MissionControlView({
                   onChange={setProjectFilter}
                 />
               )}
-              <div className="vl-search-wrap mission-board-search">
-                <Search size={13} className="vl-search-icon" aria-hidden="true" />
-                <input
-                  className="vl-input sm"
-                  value={searchQuery}
-                  onChange={e => setSearchQuery(e.target.value)}
-                  placeholder="搜索卡号、节点、持有者…"
-                  aria-label="搜索运行台卡片与作业"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    className="icon-button"
-                    style={{ position: "absolute", right: 2, top: "50%", transform: "translateY(-50%)", width: 24, height: 24 }}
-                    onClick={() => setSearchQuery("")}
-                    aria-label="清空搜索"
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
+              <SearchInput
+                className="mission-board-search"
+                iconSize={13}
+                clearable
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="搜索卡号、节点、持有者…"
+                ariaLabel="搜索运行台卡片与作业"
+              />
             </div>
           </div>
 
           {listFilter === "live_focus" && (
             <div className="mission-board-sections">
-              <section className="mission-board-section">
-                <div className="mission-section-head">
-                  <span className={`vl-dot ${filteredActiveJobs.length > 0 ? "dot-running" : "dot-idle"}`} />
-                  <h2>运行与排队中作业</h2>
-                  <span className="vl-badge mono">{filteredActiveJobs.length}</span>
-                  <span className="mission-section-hint">点击任意作业卡片在右侧查看多步骤尝试进度与实时日志</span>
-                </div>
-                {filteredActiveJobs.length === 0 ? (
-                  <div className="mission-empty-inline">当前无排队或运行中的编译 / 验收 / 重编译作业</div>
-                ) : (
-                  <div className="mission-card-grid">
-                    {filteredActiveJobs.map(renderJobCard)}
-                  </div>
-                )}
-              </section>
-
-              <section className="mission-board-section">
-                <div className="mission-section-head">
-                  <span className={`vl-dot ${filteredClaims.length > 0 ? "dot-active" : "dot-idle"}`} />
-                  <h2>领取中任务卡片</h2>
-                  <span className="vl-badge mono">{filteredClaims.length}</span>
-                  <span className="mission-section-hint">点击任意卡片在右侧打开卡片档案</span>
-                </div>
-                {filteredClaims.length === 0 ? (
-                  <div className="mission-empty-inline">当前无 Agent 领取中的活跃卡片</div>
-                ) : (
-                  <div className="mission-card-grid">
-                    {filteredClaims.map(renderClaimCard)}
-                  </div>
-                )}
-              </section>
+              <MissionGridSection
+                dotClass={filteredActiveJobs.length > 0 ? "dot-running" : "dot-idle"}
+                title="运行与排队中作业"
+                count={filteredActiveJobs.length}
+                hint="点击任意作业卡片在右侧查看多步骤尝试进度与实时日志"
+                emptyText="当前无排队或运行中的编译 / 验收 / 重编译作业"
+              >
+                {filteredActiveJobs.map(renderJobCard)}
+              </MissionGridSection>
+              <MissionGridSection
+                dotClass={filteredClaims.length > 0 ? "dot-active" : "dot-idle"}
+                title="领取中任务卡片"
+                count={filteredClaims.length}
+                hint="点击任意卡片在右侧打开卡片档案"
+                emptyText="当前无 Agent 领取中的活跃卡片"
+              >
+                {filteredClaims.map(renderClaimCard)}
+              </MissionGridSection>
             </div>
           )}
 

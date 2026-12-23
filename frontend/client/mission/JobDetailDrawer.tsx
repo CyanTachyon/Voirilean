@@ -11,7 +11,6 @@ import {
   Loader2,
   Pin,
   PinOff,
-  Search,
   SkipForward,
   Slash,
   Terminal,
@@ -29,8 +28,17 @@ import {
   JOB_STATE_LABELS,
   jobStateTone,
 } from "../domain";
-import { clockTime, computeProgressPercent, durationMs, formatProgressPercent, liveDuration } from "../format";
-import { promptCancelJob, useNowSec } from "../hooks";
+import {
+  clockTime,
+  computeProgressPercent,
+  durationMs,
+  errorMessage,
+  finishedJobDurationMs,
+  formatProgressPercent,
+  liveDuration,
+} from "../format";
+import { SearchInput } from "../FormControls";
+import { clickableProps, promptCancelJob, useNowSec } from "../hooks";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { TimingGanttBar } from "../TimingGanttBar";
 import type {
@@ -202,7 +210,7 @@ export function JobDetailDrawer({
         const res = await fetchPanelJobDetail(jobId, signal);
         if (!signal?.aborted) setDetail(res);
       } catch (err) {
-        if (!signal?.aborted) setError(err instanceof Error ? err.message : String(err));
+        if (!signal?.aborted) setError(errorMessage(err));
       } finally {
         if (!signal?.aborted && !silent) setLoading(false);
       }
@@ -213,8 +221,6 @@ export function JobDetailDrawer({
   const effectiveState = (detail?.job.state || fallbackJob?.state || "queued").toLowerCase();
   const effectivePhase = (detail?.job.phase || fallbackJob?.phase || logPhase || "").toLowerCase();
   const jobIsActive = isActiveJobState(effectiveState);
-  const jobIsActiveRef = useRef(jobIsActive);
-  jobIsActiveRef.current = jobIsActive;
 
   const liveNowSec = useNowSec(Boolean(jobId && jobIsActive));
 
@@ -348,7 +354,7 @@ export function JobDetailDrawer({
       } catch (err) {
         if (!cancelled) {
           setLogLoading(false);
-          setLogError(err instanceof Error ? err.message : String(err));
+          setLogError(errorMessage(err));
         }
       } finally {
         running = false;
@@ -398,64 +404,37 @@ export function JobDetailDrawer({
   const job = detail?.job ?? fallbackJob;
   const projectId = job?.projectId || "";
   const cardCode = job?.cardCode || "";
-  const cardTitle = job?.cardTitle || "";
   const kind = job?.kind || "CHECK";
-  const ownerDisplay = job?.ownerDisplayName || job?.ownerUsername || "—";
-  const ownerUsername = job?.ownerUsername || null;
-  const workerNodeName = job?.workerNodeName || null;
-  const slotIndex = job?.slotIndex ?? null;
-  const attemptCount = job?.attempt ?? 1;
-  const rebaseCount = job?.rebaseAttempt ?? 0;
   const createdAt = job?.createdAt ?? 0;
-  const startedAt = job?.startedAt ?? null;
-  const finishedAt = job?.finishedAt ?? null;
   const waitMs =
     job?.waitMs ??
     (createdAt > 0
-      ? Math.max(0, ((startedAt ?? (jobIsActive ? liveNowSec : createdAt)) - createdAt) * 1000)
+      ? Math.max(0, ((job?.startedAt ?? (jobIsActive ? liveNowSec : createdAt)) - createdAt) * 1000)
       : null);
-  const prepareMs = job?.prepareMs ?? null;
-  const buildMs = job?.buildMs ?? null;
-  const auditMs = job?.auditMs ?? null;
-  const durationValMs = job?.durationMs ?? null;
-  const failureReason = job?.failureReason || null;
-  const buildSeedUsed = job?.buildSeedUsed ?? false;
-  const targetPaths = detail?.targetPaths?.length
-    ? detail.targetPaths
-    : job?.targetPath
-      ? [job.targetPath]
-      : [];
-
+  const targetPaths = detail?.targetPaths?.length ? detail.targetPaths : job?.targetPath ? [job.targetPath] : [];
   const totalElapsedMs = jobIsActive
     ? createdAt > 0
       ? Math.max(0, liveNowSec - createdAt) * 1000
       : null
-    : waitMs != null && durationValMs != null
-      ? waitMs + durationValMs
-      : finishedAt != null && createdAt > 0
-        ? Math.max(0, (finishedAt - createdAt) * 1000)
-        : durationValMs;
+    : job
+      ? finishedJobDurationMs({ ...job, waitMs })
+      : null;
 
   const canCancel =
     jobIsActive &&
     Boolean(projectId) &&
     (isProjectAdmin(user, projectId) ||
-      (Boolean(user) && Boolean(ownerUsername) && ownerUsername === user?.username));
+      (Boolean(user) && Boolean(job?.ownerUsername) && job?.ownerUsername === user?.username));
 
   const isCardBacked = kind !== "REBUILD" && Boolean(cardCode) && cardCode !== "REBUILD" && Boolean(projectId);
 
   const openLogForAttempt = (att: JobAttemptRecord | null) => {
-    if (!att) {
-      setLogAttemptScope(null);
-      setLogStartOffset(0);
-      setLogEndOffsetCap(null);
-      setAutoFollow(true);
-    } else {
-      setLogAttemptScope(att.attempt);
-      setLogStartOffset(Math.max(0, att.logStartOffset || 0));
-      setLogEndOffsetCap(att.logEndOffset != null && att.logEndOffset > (att.logStartOffset || 0) ? att.logEndOffset : null);
-      setAutoFollow(isActiveJobState(att.state));
-    }
+    setLogAttemptScope(att ? att.attempt : null);
+    setLogStartOffset(att ? Math.max(0, att.logStartOffset || 0) : 0);
+    setLogEndOffsetCap(
+      att && att.logEndOffset != null && att.logEndOffset > (att.logStartOffset || 0) ? att.logEndOffset : null,
+    );
+    setAutoFollow(att ? isActiveJobState(att.state) : true);
     setView("log");
   };
 
@@ -468,7 +447,7 @@ export function JobDetailDrawer({
       await loadDetail(undefined, true);
       onJobMutated?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusyCancel(false);
     }
@@ -563,13 +542,13 @@ export function JobDetailDrawer({
       headerExtra={(
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <div style={{ fontSize: 12.5, color: "var(--text-2)", minWidth: 0, overflowWrap: "anywhere" }}>
-            {targetPaths[0] || cardTitle || "作业执行详情"}
+            {targetPaths[0] || job?.cardTitle || "作业执行详情"}
             {targetPaths.length > 1 ? ` 等 ${targetPaths.length} 个目标` : ""}
           </div>
           <div className="mono" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 11.5, color: "var(--text-3)" }}>
             {detail?.targetMainlineRevisionSeq != null && <span>基准 Rev #{detail.targetMainlineRevisionSeq}</span>}
             {job?.publishedRevisionSeq != null && <span>产出 Rev #{job.publishedRevisionSeq}</span>}
-            {buildSeedUsed && <span className="vl-badge tone-ok">命中本地构建种子</span>}
+            {job?.buildSeedUsed && <span className="vl-badge tone-ok">命中本地构建种子</span>}
           </div>
         </div>
       )}
@@ -593,15 +572,15 @@ export function JobDetailDrawer({
               <div className="dossier-kpi">
                 <span>尝试次数</span>
                 <strong className="mono">
-                  第 {attemptCount} 次
-                  {rebaseCount > 0 ? ` · Rebase ${rebaseCount}` : ""}
+                  第 {job?.attempt ?? 1} 次
+                  {(job?.rebaseAttempt ?? 0) > 0 ? ` · Rebase ${job?.rebaseAttempt}` : ""}
                 </strong>
               </div>
               <div className="dossier-kpi">
                 <span>执行节点</span>
                 <strong className="mono" style={{ fontSize: 13, overflowWrap: "anywhere" }}>
-                  {workerNodeName
-                    ? `${workerNodeName}${slotIndex != null ? ` #${slotIndex + 1}` : ""}`
+                  {job?.workerNodeName
+                    ? `${job.workerNodeName}${job.slotIndex != null ? ` #${job.slotIndex + 1}` : ""}`
                     : jobIsActive
                       ? "排队等待分配"
                       : "—"}
@@ -609,35 +588,37 @@ export function JobDetailDrawer({
               </div>
               <div className="dossier-kpi">
                 <span>发起人</span>
-                <strong style={{ fontSize: 13, overflowWrap: "anywhere" }}>{ownerDisplay}</strong>
+                <strong style={{ fontSize: 13, overflowWrap: "anywhere" }}>
+                  {job?.ownerDisplayName || job?.ownerUsername || "—"}
+                </strong>
               </div>
             </div>
 
             {/* 4-Stage Timing Breakdown Bar */}
-            {(waitMs != null || prepareMs != null || buildMs != null || auditMs != null) && (
+            {(waitMs != null || job?.prepareMs != null || job?.buildMs != null || job?.auditMs != null) && (
               <div className="job-meta-card">
                 <TimingGanttBar
                   waitMs={waitMs}
-                  prepareMs={prepareMs}
-                  buildMs={buildMs}
-                  auditMs={auditMs}
+                  prepareMs={job?.prepareMs ?? null}
+                  buildMs={job?.buildMs ?? null}
+                  auditMs={job?.auditMs ?? null}
                   totalMs={totalElapsedMs}
                 />
                 <div className="job-meta-timestamps mono">
                   {createdAt > 0 && <span>入队 {clockTime(createdAt, true)}</span>}
-                  {startedAt != null && <span>开始 {clockTime(startedAt, true)}</span>}
-                  {finishedAt != null && <span>结束 {clockTime(finishedAt, true)}</span>}
+                  {job?.startedAt != null && <span>开始 {clockTime(job.startedAt, true)}</span>}
+                  {job?.finishedAt != null && <span>结束 {clockTime(job.finishedAt, true)}</span>}
                   {job?.exitCode != null && <span>Exit {job.exitCode}</span>}
                 </div>
               </div>
             )}
 
             {/* Failure / Cancellation Banner */}
-            {failureReason && !jobIsActive && (
+            {job?.failureReason && !jobIsActive && (
               <div className="job-failure-banner">
                 <strong>{effectiveState === "cancelled" ? "取消原因" : "失败原因"}</strong>
                 <div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                  {failureReason}
+                  {job.failureReason}
                 </div>
               </div>
             )}
@@ -647,7 +628,7 @@ export function JobDetailDrawer({
               <div className="job-attempts-section-head">
                 <strong>执行尝试（最新在最上）</strong>
                 <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                  共 {attempts.length || attemptCount} 次尝试
+                  共 {attempts.length || (job?.attempt ?? 1)} 次尝试
                 </span>
               </div>
 
@@ -678,25 +659,11 @@ export function JobDetailDrawer({
                         className={`job-attempt-card ${attActive ? "is-active" : ""} ${isOpen ? "is-open" : ""}`}
                       >
                         <div
-                          role="button"
-                          tabIndex={0}
                           className="job-attempt-head"
                           aria-expanded={isOpen}
-                          onClick={() =>
-                            setExpandedAttempts(prev => ({
-                              ...prev,
-                              [att.attempt]: !prev[att.attempt],
-                            }))
-                          }
-                          onKeyDown={e => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              setExpandedAttempts(prev => ({
-                                ...prev,
-                                [att.attempt]: !prev[att.attempt],
-                              }));
-                            }
-                          }}
+                          {...clickableProps(() =>
+                            setExpandedAttempts(prev => ({ ...prev, [att.attempt]: !prev[att.attempt] })),
+                          )}
                         >
                           <div className="job-attempt-head-main">
                             <div className="job-attempt-head-top">
@@ -881,27 +848,15 @@ export function JobDetailDrawer({
 
             <div className="mission-terminal-toolbar">
               <div className="mission-terminal-toolbar-left">
-                <div className="vl-search-wrap mission-log-search">
-                  <Search size={13} className="vl-search-icon" aria-hidden="true" />
-                  <input
-                    className="vl-input sm"
-                    value={logSearch}
-                    onChange={e => setLogSearch(e.target.value)}
-                    placeholder="过滤日志关键词…"
-                    aria-label="过滤日志关键词"
-                  />
-                  {logSearch && (
-                    <button
-                      type="button"
-                      className="icon-button"
-                      style={{ position: "absolute", right: 2, top: "50%", transform: "translateY(-50%)", width: 24, height: 24 }}
-                      onClick={() => setLogSearch("")}
-                      aria-label="清空日志搜索"
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </div>
+                <SearchInput
+                  className="mission-log-search"
+                  iconSize={13}
+                  clearable
+                  value={logSearch}
+                  onChange={setLogSearch}
+                  placeholder="过滤日志关键词…"
+                  ariaLabel="过滤日志关键词"
+                />
                 <button
                   type="button"
                   className={`vl-btn sm ${onlyErrors ? "primary" : ""}`}

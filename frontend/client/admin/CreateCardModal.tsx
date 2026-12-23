@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { apiFetch } from "../api";
 import { CARD_STATUS_NAMES } from "../domain";
+import { errorMessage } from "../format";
 import { VlSelect } from "../FormControls";
 import { Modal } from "../Modal";
 import type { ProjectCardItem, ProjectSummary } from "../schema";
 
 type CreateCardKind = "PROOF" | "SPEC" | "MAINTENANCE";
+const splitPathList = (raw: string) => raw.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
 
 function suggestRepairCode(targetCode: string, existingCodes: Set<string>): string {
   const base = `FIX_${targetCode}`;
@@ -54,44 +56,34 @@ export function CreateCardModal({
   useEffect(() => {
     if (!open) return;
     setError("");
-    if (prefillTargetCard && prefillTargetCard.targetPath) {
-      setCardKind("MAINTENANCE");
-      setCardCode(suggestRepairCode(prefillTargetCard.code, existingCodeSet));
-      setCardTitle(`修复 ${prefillTargetCard.code} 目标契约`);
-      setCardPriority("200");
-      setCardDeps("");
-      setCardPaths(prefillTargetCard.targetPath);
-      setCardTargetCode("");
-      setCardDesc(`修复卡片 ${prefillTargetCard.code} (${prefillTargetCard.title}) 的锁定目标文件 ${prefillTargetCard.targetPath}。`);
-    } else {
-      setCardKind("PROOF");
-      setCardCode("");
-      setCardTitle("");
-      setCardPriority("100");
-      setCardDeps("");
-      setCardPaths(defaultImplPath);
-      setCardTargetCode("");
-      setCardDesc("");
-    }
+    const repair = prefillTargetCard?.targetPath ? prefillTargetCard : null;
+    setCardKind(repair ? "MAINTENANCE" : "PROOF");
+    setCardCode(repair ? suggestRepairCode(repair.code, existingCodeSet) : "");
+    setCardTitle(repair ? `修复 ${repair.code} 目标契约` : "");
+    setCardPriority(repair ? "200" : "100");
+    setCardDeps("");
+    setCardPaths(repair ? repair.targetPath! : defaultImplPath);
+    setCardTargetCode("");
+    setCardDesc(repair ? `修复卡片 ${repair.code} (${repair.title}) 的锁定目标文件 ${repair.targetPath}。` : "");
   }, [open, prefillTargetCard, existingCodeSet, defaultImplPath]);
 
   if (!project) return null;
 
+  const selectedPaths = splitPathList(cardPaths);
+  const selectedPathSet = new Set(selectedPaths);
+
   const toggleTargetPath = (targetCard: ProjectCardItem) => {
     if (!targetCard.targetPath) return;
-    const current = cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
-    const exists = current.includes(targetCard.targetPath);
+    const exists = selectedPathSet.has(targetCard.targetPath);
     const next = exists
-      ? current.filter(p => p !== targetCard.targetPath)
-      : [...current, targetCard.targetPath];
+      ? selectedPaths.filter(p => p !== targetCard.targetPath)
+      : [...selectedPaths, targetCard.targetPath];
     setCardPaths(next.join("\n"));
     if (!exists) {
       if (!cardCode.trim()) setCardCode(suggestRepairCode(targetCard.code, existingCodeSet));
       if (!cardTitle.trim()) setCardTitle(`修复 ${targetCard.code} 目标契约`);
     }
   };
-
-  const selectedPathSet = new Set(cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -110,7 +102,7 @@ export function CreateCardModal({
           kind: cardKind,
           priority: Number.isFinite(prio) ? prio : 0,
           dependsOn: cardDeps.split(",").map(s => s.trim()).filter(Boolean),
-          ownedPaths: cardPaths.split(/[\n,]/).map(s => s.trim()).filter(Boolean),
+          ownedPaths: selectedPaths,
           targetCode: cardTargetCode.trim() || null,
           description: cardDesc,
         }),
@@ -119,7 +111,7 @@ export function CreateCardModal({
       setCardTargetCode(""); setCardDesc("");
       await onCreated(code);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setCreating(false);
     }

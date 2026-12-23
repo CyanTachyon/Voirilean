@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Lock, RefreshCw, Square, Terminal } from "lucide-react";
 import { apiFetch, cancelJob } from "../api";
-import { clockTime, durationMs } from "../format";
+import { badgeToneClass, buildCacheBadgeMeta } from "../domain";
+import { clockTime, durationMs, errorMessage } from "../format";
 import { VlSelect } from "../FormControls";
 import type { ProjectSummary } from "../schema";
 import { ProjectPolicyFields, type EditableProjectPolicy } from "./ProjectPolicyFields";
@@ -72,7 +73,7 @@ export function ProjectSettingsTab({
       onSaved(`已取消项目 ${project.id} 的重编译作业 ${activeJobId.slice(0, 8)}`);
       onRefreshSnapshot?.();
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      onError(errorMessage(err));
     } finally {
       setCancellingRebuild(false);
     }
@@ -96,11 +97,13 @@ export function ProjectSettingsTab({
       });
       onSaved(`已保存项目 ${project.id} 的配置与自治策略`);
     } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
+      onError(errorMessage(err));
     } finally {
       setSaving(false);
     }
   };
+
+  const cacheMeta = buildCacheBadgeMeta(bc);
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
@@ -113,21 +116,7 @@ export function ProjectSettingsTab({
             </p>
           </div>
           <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-            {activeJobId ? (
-              <span className="vl-badge tone-warn">
-                重编译中 · {(bc?.activeRebuildPhase || bc?.activeRebuildState || "QUEUED").toLowerCase()}
-              </span>
-            ) : bc?.upToDate ? (
-              <span className="vl-badge tone-info">
-                缓存已预热 · #{bc.cachedLeanRevisionSeq} ({bc.cachedModules} 模块)
-              </span>
-            ) : bc?.cached ? (
-              <span className="vl-badge tone-warn">
-                缓存过期 · #{bc.cachedLeanRevisionSeq} / #{headLeanRev} ({bc.cachedModules} 模块)
-              </span>
-            ) : (
-              <span className="vl-badge">尚未预热中央缓存</span>
-            )}
+            <span className={badgeToneClass(cacheMeta.tone)}>{cacheMeta.label}</span>
           </div>
         </div>
 

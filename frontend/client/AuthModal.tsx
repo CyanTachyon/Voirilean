@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { apiFetch, setToken } from "./api";
+import { errorMessage } from "./format";
 import { SlidingTabs } from "./FormControls";
 import { Modal } from "./Modal";
 import type { AuthResponse, AuthSiteConfig, UserProfile } from "./schema";
@@ -52,32 +53,7 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
     setError("");
     setNotice("");
     try {
-      if (tab === "login") {
-        const res = await apiFetch<AuthResponse>("/api/auth/login", {
-          method: "POST",
-          body: JSON.stringify({ username, password }),
-        });
-        setToken(res.token);
-        setPassword("");
-        onSuccess();
-        onClose();
-      } else if (tab === "register") {
-        const res = await apiFetch<AuthResponse>("/api/auth/register", {
-          method: "POST",
-          body: JSON.stringify({
-            username,
-            password,
-            displayName: displayName || undefined,
-            email: email || undefined,
-            inviteCode: inviteCode || undefined,
-          }),
-        });
-        setToken(res.token);
-        setPassword("");
-        setInviteCode("");
-        onSuccess();
-        onClose();
-      } else {
+      if (tab === "password") {
         const res = await apiFetch<{ token: string }>("/api/user/password", {
           method: "POST",
           body: JSON.stringify({ oldPassword, newPassword }),
@@ -87,9 +63,29 @@ export function AuthModal({ open, user, onClose, onSuccess }: AuthModalProps) {
         setNewPassword("");
         setNotice("密码已更新，并已签发新令牌。");
         onSuccess();
+      } else {
+        const body =
+          tab === "login"
+            ? { username, password }
+            : {
+                username,
+                password,
+                displayName: displayName || undefined,
+                email: email || undefined,
+                inviteCode: inviteCode || undefined,
+              };
+        const res = await apiFetch<AuthResponse>(`/api/auth/${tab}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        setToken(res.token);
+        setPassword("");
+        setInviteCode("");
+        onSuccess();
+        onClose();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }

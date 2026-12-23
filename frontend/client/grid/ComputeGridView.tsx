@@ -10,7 +10,7 @@ import {
 import { ApiError, apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
 import { JOB_PHASE_LABELS } from "../domain";
-import { clockTime, formatBytes } from "../format";
+import { clockTime, errorMessage, formatBytes } from "../format";
 import { SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
 import type {
   MonitorNode,
@@ -240,14 +240,12 @@ export function ComputeGridView({
   const hasUser = Boolean(user);
   const fetchGridData = useCallback(async (signal: AbortSignal) => {
     const reqSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+    const wrap = <T,>(p: Promise<T>) =>
+      p.then(data => ({ ok: true as const, data })).catch(err => ({ ok: false as const, err }));
     const [monRes, wrkRes] = await Promise.all([
-      apiFetch<MonitorSnapshot>(monitorUrl, { cache: "no-store", signal: reqSignal })
-        .then(data => ({ ok: true as const, data }))
-        .catch(err => ({ ok: false as const, err })),
+      wrap(apiFetch<MonitorSnapshot>(monitorUrl, { cache: "no-store", signal: reqSignal })),
       hasUser
-        ? apiFetch<WorkerNodeView[]>(workersUrl, { cache: "no-store", signal: reqSignal })
-            .then(data => ({ ok: true as const, data }))
-            .catch(err => ({ ok: false as const, err }))
+        ? wrap(apiFetch<WorkerNodeView[]>(workersUrl, { cache: "no-store", signal: reqSignal }))
         : Promise.resolve(null),
     ]);
     if (signal.aborted) return;
@@ -256,17 +254,12 @@ export function ComputeGridView({
       setMonitorError("");
     } else {
       if (monRes.err instanceof ApiError && monRes.err.status === 401) setMonitor(undefined);
-      setMonitorError(monRes.err instanceof Error && monRes.err.message ? monRes.err.message : "无法加载算力网遥测数据。");
+      setMonitorError(errorMessage(monRes.err) || "无法加载算力网遥测数据。");
     }
-    if (wrkRes) {
-      if (wrkRes.ok) {
-        setRawWorkerViews(wrkRes.data);
-        setWorkersDataUrl(workersUrl);
-      } else if (wrkRes.err instanceof ApiError && wrkRes.err.status === 401) {
-        setRawWorkerViews(undefined);
-        setWorkersDataUrl("");
-      }
-    } else {
+    if (wrkRes?.ok) {
+      setRawWorkerViews(wrkRes.data);
+      setWorkersDataUrl(workersUrl);
+    } else if (!wrkRes || (wrkRes.err instanceof ApiError && wrkRes.err.status === 401)) {
       setRawWorkerViews(undefined);
       setWorkersDataUrl("");
     }
@@ -335,61 +328,58 @@ export function ComputeGridView({
     return monNodes;
   }, [monitor?.nodes, onlyMine, user, workerViews, rawWorkerViews]);
 
-  const updateSlots = async (w: WorkerNodeView, nextSlots: number) => {
-    setBusyId(w.id);
+  const runWorkerAction = async (
+    id: string,
+    work: () => Promise<unknown>,
+    opts?: { successMsg?: string; onError?: () => void },
+  ) => {
+    setBusyId(id);
     setActionError("");
-    setNotice("");
+    if (opts?.successMsg !== undefined) setNotice("");
     try {
-      await apiFetch(`/api/workers/${encodeURIComponent(w.id)}/slots`, {
-        method: "PATCH",
-        body: JSON.stringify({ configuredSlots: nextSlots }),
-      });
-      setNotice(`已更新 ${w.nodeName} 槽位数为 ${nextSlots}。`);
+      await work();
+      if (opts?.successMsg) setNotice(opts.successMsg);
       await refreshGrid(true);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-      setSlotDrafts(prev => ({ ...prev, [w.id]: String(w.configuredSlots) }));
+      setActionError(errorMessage(err));
+      opts?.onError?.();
     } finally {
       setBusyId(null);
     }
   };
 
-  const updateRoles = async (
+  const updateSlots = (w: WorkerNodeView, nextSlots: number) =>
+    runWorkerAction(
+      w.id,
+      () =>
+        apiFetch(`/api/workers/${encodeURIComponent(w.id)}/slots`, {
+          method: "PATCH",
+          body: JSON.stringify({ configuredSlots: nextSlots }),
+        }),
+      {
+        successMsg: `已更新 ${w.nodeName} 槽位数为 ${nextSlots}。`,
+        onError: () => setSlotDrafts(prev => ({ ...prev, [w.id]: String(w.configuredSlots) })),
+      },
+    );
+
+  const updateRoles = (
     w: WorkerNodeView,
     patch: { allowDiagnostic?: boolean; allowAcceptance?: boolean; preferRemoteForDiagnostic?: boolean; enabled?: boolean },
-  ) => {
-    setBusyId(w.id);
-    setActionError("");
-    try {
-      await apiFetch(`/api/workers/${encodeURIComponent(w.id)}/roles`, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
-      await refreshGrid(true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
+  ) =>
+    runWorkerAction(w.id, () =>
+      apiFetch(`/api/workers/${encodeURIComponent(w.id)}/roles`, { method: "PATCH", body: JSON.stringify(patch) }),
+    );
 
-  const provisionWorker = async (w: WorkerNodeView) => {
-    setBusyId(w.id);
-    setActionError("");
-    setNotice("");
-    try {
-      await apiFetch(`/api/workers/${encodeURIComponent(w.id)}/provision`, {
-        method: "POST",
-        body: JSON.stringify({ projectId: projectFilter || null }),
-      });
-      setNotice(`已向节点 ${w.nodeName} 下发工具链预热供给指令。`);
-      await refreshGrid(true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const provisionWorker = (w: WorkerNodeView) =>
+    runWorkerAction(
+      w.id,
+      () =>
+        apiFetch(`/api/workers/${encodeURIComponent(w.id)}/provision`, {
+          method: "POST",
+          body: JSON.stringify({ projectId: projectFilter || null }),
+        }),
+      { successMsg: `已向节点 ${w.nodeName} 下发工具链预热供给指令。` },
+    );
 
   const removeWorker = async (w: WorkerNodeView) => {
     const ok = await confirmDialog({
@@ -399,17 +389,11 @@ export function ComputeGridView({
       danger: true,
     });
     if (!ok) return;
-    setBusyId(w.id);
-    setActionError("");
-    try {
-      await apiFetch(`/api/workers/${encodeURIComponent(w.id)}`, { method: "DELETE" });
-      setNotice(`已删除节点 ${w.nodeName}。`);
-      await refreshGrid(true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyId(null);
-    }
+    await runWorkerAction(
+      w.id,
+      () => apiFetch(`/api/workers/${encodeURIComponent(w.id)}`, { method: "DELETE" }),
+      { successMsg: `已删除节点 ${w.nodeName}。` },
+    );
   };
 
   const nowSec = monitor?.now || Math.floor(Date.now() / 1000);
@@ -657,32 +641,22 @@ export function ComputeGridView({
                     </label>
 
                     <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14 }}>
-                      <VlCheckbox
-                        checked={wView.allowDiagnostic}
-                        disabled={!wView.canEditRoles || busyId === wView.id}
-                        onChange={v => void updateRoles(wView, { allowDiagnostic: v })}
-                        label="负责诊断"
-                      />
-                      <VlCheckbox
-                        checked={wView.allowAcceptance}
-                        disabled={!wView.canEditRoles || busyId === wView.id}
-                        onChange={v => void updateRoles(wView, { allowAcceptance: v })}
-                        label="负责正式验收"
-                      />
-                      <VlCheckbox
-                        checked={wView.enabled}
-                        disabled={!wView.canEditRoles || busyId === wView.id}
-                        onChange={v => void updateRoles(wView, { enabled: v })}
-                        label="启用调度"
-                      />
-                      {wView.isBuiltinCentral && (
-                        <VlCheckbox
-                          checked={wView.preferRemoteForDiagnostic}
-                          disabled={!wView.canEditRoles || busyId === wView.id}
-                          onChange={v => void updateRoles(wView, { preferRemoteForDiagnostic: v })}
-                          label="普通诊断优先远程"
-                        />
-                      )}
+                      {([
+                        ["allowDiagnostic", "负责诊断", true],
+                        ["allowAcceptance", "负责正式验收", true],
+                        ["enabled", "启用调度", true],
+                        ["preferRemoteForDiagnostic", "普通诊断优先远程", wView.isBuiltinCentral],
+                      ] as const)
+                        .filter(([, , show]) => show)
+                        .map(([field, label]) => (
+                          <VlCheckbox
+                            key={field}
+                            checked={wView[field]}
+                            disabled={!wView.canEditRoles || busyId === wView.id}
+                            onChange={v => void updateRoles(wView, { [field]: v })}
+                            label={label}
+                          />
+                        ))}
                     </div>
                   </div>
                 )}
@@ -719,45 +693,26 @@ export function ComputeGridView({
 
                 {/* 4-Dimension Independent Telemetry Curves: CPU / Memory / Disk / Network RX+TX */}
                 <div className="grid-metrics-4">
-                  <MetricCurveCard
-                    title="CPU"
-                    valueLabel={isNum(node.current.cpu) ? `${node.current.cpu.toFixed(1)}%` : "—"}
-                    subLabel={`${node.capacity.cpus || "—"} 逻辑核`}
-                    points={node.history}
-                    primaryKey="cpu"
-                    primaryColor="#3B82F6"
-                    ymax={100}
-                    start={startSec}
-                    end={nowSec}
-                    bucket={bucketSec}
-                    formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
-                  />
-                  <MetricCurveCard
-                    title="内存"
-                    valueLabel={isNum(node.current.memory) ? `${node.current.memory.toFixed(1)}%` : "—"}
-                    subLabel={memDetail}
-                    points={node.history}
-                    primaryKey="memory"
-                    primaryColor="#F59E0B"
-                    ymax={100}
-                    start={startSec}
-                    end={nowSec}
-                    bucket={bucketSec}
-                    formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
-                  />
-                  <MetricCurveCard
-                    title="磁盘"
-                    valueLabel={isNum(node.current.disk) ? `${node.current.disk.toFixed(1)}%` : "—"}
-                    subLabel={diskDetail}
-                    points={node.history}
-                    primaryKey="disk"
-                    primaryColor="#10B981"
-                    ymax={100}
-                    start={startSec}
-                    end={nowSec}
-                    bucket={bucketSec}
-                    formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
-                  />
+                  {([
+                    ["CPU", "cpu", "#3B82F6", `${node.capacity.cpus || "—"} 逻辑核`],
+                    ["内存", "memory", "#F59E0B", memDetail],
+                    ["磁盘", "disk", "#10B981", diskDetail],
+                  ] as const).map(([title, key, color, sub]) => (
+                    <MetricCurveCard
+                      key={key}
+                      title={title}
+                      valueLabel={isNum(node.current[key]) ? `${node.current[key]!.toFixed(1)}%` : "—"}
+                      subLabel={sub}
+                      points={node.history}
+                      primaryKey={key}
+                      primaryColor={color}
+                      ymax={100}
+                      start={startSec}
+                      end={nowSec}
+                      bucket={bucketSec}
+                      formatVal={v => (isNum(v) ? `${v.toFixed(1)}%` : "—")}
+                    />
+                  ))}
                   <MetricCurveCard
                     title="网络收发"
                     valueLabel={netLabel}
