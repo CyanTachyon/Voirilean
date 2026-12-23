@@ -118,37 +118,24 @@ export function statusPointRgb(
   visualKind: BodyVisualKind,
   seed = 0.5,
 ): Vec3 {
-  if (visualKind === "crystal") {
-    if (status === "error") return [1.0, 0.42, 0.26];
-    if (status === "canceled") return [0.50, 0.52, 0.58];
-    if (status === "blocked") return [0.68, 0.66, 0.62];
-    if (status === "active" || status === "pending_approval" || status === "needs_human_review") {
-      return [0.66, 0.88, 1.0];
-    }
-    if (status === "ready") return [0.94, 0.92, 0.82];
-    return [1.0, 0.88, 0.58];
-  }
   if (status === "error") return [1.0, 0.42, 0.26];
   if (status === "canceled") return [0.50, 0.52, 0.58];
-  if (status === "blocked") return [0.62, 0.68, 0.78];
   if (status === "active" || status === "pending_approval" || status === "needs_human_review") {
-    return [0.58, 0.86, 1.0];
+    return visualKind === "crystal" ? [0.66, 0.88, 1.0] : [0.58, 0.86, 1.0];
   }
+  if (status === "blocked") return visualKind === "crystal" ? [0.68, 0.66, 0.62] : [0.62, 0.68, 0.78];
+  if (visualKind === "crystal") return status === "ready" ? [0.94, 0.92, 0.82] : [1.0, 0.88, 0.58];
   const t = ((seed * 13.7 + archetype * 0.23) % 1 + 1) % 1;
   if (visualKind === "star") {
-    if (status === "ready") {
-      return t < 0.5 ? [0.94, 0.97, 1.0] : [0.80, 0.90, 1.0];
-    }
-    if (t < 0.22) return [1.0, 0.80, 0.56]; // warm K-giant amber
-    if (t < 0.52) return [1.0, 0.90, 0.72]; // solar G-star gold
-    if (t < 0.76) return [1.0, 0.96, 0.90]; // F-star warm ivory
-    if (t < 0.90) return [0.92, 0.96, 1.0]; // A-star diamond white
-    return [0.76, 0.89, 1.0]; // B-star sapphire blue-white
+    if (status === "ready") return t < 0.5 ? [0.94, 0.97, 1.0] : [0.80, 0.90, 1.0];
+    if (t < 0.22) return [1.0, 0.80, 0.56];
+    if (t < 0.52) return [1.0, 0.90, 0.72];
+    if (t < 0.76) return [1.0, 0.96, 0.90];
+    return t < 0.90 ? [0.92, 0.96, 1.0] : [0.76, 0.89, 1.0];
   }
   if (t < 0.20) return [1.0, 0.82, 0.60];
   if (t < 0.42) return [1.0, 0.94, 0.84];
-  if (t < 0.68) return [0.92, 0.96, 1.0];
-  return [0.72, 0.87, 1.0];
+  return t < 0.68 ? [0.92, 0.96, 1.0] : [0.72, 0.87, 1.0];
 }
 
 export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalaxy[] {
@@ -310,42 +297,80 @@ export function buildGalaxyBodies(
   const getLiveNonSpecKids = (id: string): ProgressNode[] =>
     (childrenByParent.get(id) || []).filter(k => k.cardKind !== "SPEC");
 
-  // Memoized subtree heights & total subtree card count over the acyclic live parent tree
-  const heightMemo = new Map<string, number>();
-  const liveSubtreeHeight = (id: string): number => {
-    const cached = heightMemo.get(id);
-    if (cached !== undefined) return cached;
-    const liveKids = getLiveNonSpecKids(id);
-    let h = 0;
-    for (const k of liveKids) {
-      h = Math.max(h, 1 + liveSubtreeHeight(k.id));
-    }
-    heightMemo.set(id, h);
-    return h;
+  const makeSubtreeHeight = (getKids: (id: string) => ProgressNode[]) => {
+    const memo = new Map<string, number>();
+    const fn = (id: string): number => {
+      const cached = memo.get(id);
+      if (cached !== undefined) return cached;
+      let h = 0;
+      for (const k of getKids(id)) h = Math.max(h, 1 + fn(k.id));
+      memo.set(id, h);
+      return h;
+    };
+    return fn;
   };
-
-  const allHeightMemo = new Map<string, number>();
-  const allSubtreeHeight = (id: string): number => {
-    const cached = allHeightMemo.get(id);
-    if (cached !== undefined) return cached;
-    let h = 0;
-    for (const k of childrenByParent.get(id) || []) {
-      h = Math.max(h, 1 + allSubtreeHeight(k.id));
-    }
-    allHeightMemo.set(id, h);
-    return h;
-  };
+  const liveSubtreeHeight = makeSubtreeHeight(getLiveNonSpecKids);
+  const allSubtreeHeight = makeSubtreeHeight(id => childrenByParent.get(id) || []);
 
   const countMemo = new Map<string, number>();
   const subtreeCount = (id: string): number => {
     const cached = countMemo.get(id);
     if (cached !== undefined) return cached;
     let total = 1;
-    for (const k of childrenByParent.get(id) || []) {
-      total += subtreeCount(k.id);
-    }
+    for (const k of childrenByParent.get(id) || []) total += subtreeCount(k.id);
     countMemo.set(id, total);
     return total;
+  };
+
+  const relaxBodies3D = <T extends { x: number; y: number; z: number }>(
+    items: T[],
+    opts: {
+      passes: number;
+      reqDist: (a: T, b: T) => number;
+      tol: number;
+      pushScale: number;
+      yScale: number;
+      coreXZ: (item: T) => number;
+      core3D?: (item: T) => number;
+      coreSetsOverlap?: boolean;
+    },
+  ) => {
+    for (let pass = 0; pass < opts.passes; pass++) {
+      let anyOverlap = false;
+      for (let i = 0; i < items.length; i++) {
+        const pi = items[i]!;
+        for (let j = i + 1; j < items.length; j++) {
+          const pj = items[j]!;
+          const reqD = opts.reqDist(pi, pj);
+          const dx = pj.x - pi.x, dy = pj.y - pi.y, dz = pj.z - pi.z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < reqD * reqD) {
+            const d = Math.sqrt(d2) || 0.01;
+            if (reqD - d > opts.tol) anyOverlap = true;
+            const push = (reqD - d) * opts.pushScale;
+            const nx = dx / d, ny = (dy / d) * opts.yScale, nz = dz / d;
+            pi.x -= nx * push; pi.y -= ny * push; pi.z -= nz * push;
+            pj.x += nx * push; pj.y += ny * push; pj.z += nz * push;
+          }
+        }
+      }
+      for (let i = 0; i < items.length; i++) {
+        const p = items[i]!;
+        const minXZ = opts.coreXZ(p);
+        const rxz = Math.hypot(p.x, p.z);
+        if (rxz < minXZ) {
+          if (rxz < 0.001) { p.x = Math.cos(i * goldenAngle) * minXZ; p.z = Math.sin(i * goldenAngle) * minXZ; }
+          else { const sc = minXZ / rxz; p.x *= sc; p.z *= sc; }
+          if (opts.coreSetsOverlap) anyOverlap = true;
+        }
+        if (opts.core3D) {
+          const min3 = opts.core3D(p);
+          const r3 = Math.hypot(p.x, p.y, p.z);
+          if (r3 < min3) { const sc = min3 / (r3 || 1); p.x *= sc; p.y *= sc; p.z *= sc; }
+        }
+      }
+      if (!anyOverlap) break;
+    }
   };
 
   interface StarEntry {
@@ -838,59 +863,15 @@ export function buildGalaxyBodies(
   }
 
   // Class- and footprint-aware deterministic 3D repulsion relaxation
-  for (let pass = 0; pass < 48; pass++) {
-    let anyOverlap = false;
-    for (let i = 0; i < placedLive.length; i++) {
-      const pi = placedLive[i]!;
-      for (let j = i + 1; j < placedLive.length; j++) {
-        const pj = placedLive[j]!;
-        const reqD = pi.clearR + pj.clearR;
-        const dx = pj.x - pi.x;
-        const dy = pj.y - pi.y;
-        const dz = pj.z - pi.z;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < reqD * reqD) {
-          const d = Math.sqrt(d2) || 0.01;
-          if (reqD - d > 0.5) anyOverlap = true;
-          const push = (reqD - d) * 0.52;
-          const nx = dx / d;
-          const ny = (dy / d) * 0.45;
-          const nz = dz / d;
-          pi.x -= nx * push;
-          pi.y -= ny * push;
-          pi.z -= nz * push;
-          pj.x += nx * push;
-          pj.y += ny * push;
-          pj.z += nz * push;
-        }
-      }
-    }
-    for (let i = 0; i < placedLive.length; i++) {
-      const p = placedLive[i]!;
-      const minCoreXZ = Math.max(96, p.pre.systemR + 58);
-      const rxz = Math.hypot(p.x, p.z);
-      if (rxz < minCoreXZ) {
-        if (rxz < 0.001) {
-          const ang = i * goldenAngle;
-          p.x = Math.cos(ang) * minCoreXZ;
-          p.z = Math.sin(ang) * minCoreXZ;
-        } else {
-          const sc = minCoreXZ / rxz;
-          p.x *= sc;
-          p.z *= sc;
-        }
-      }
-      const minCore3D = Math.max(106, p.pre.systemR + 62);
-      const r3 = Math.hypot(p.x, p.y, p.z);
-      if (r3 < minCore3D) {
-        const sc = minCore3D / (r3 || 1);
-        p.x *= sc;
-        p.y *= sc;
-        p.z *= sc;
-      }
-    }
-    if (!anyOverlap) break;
-  }
+  relaxBodies3D(placedLive, {
+    passes: 48,
+    reqDist: (a, b) => a.clearR + b.clearR,
+    tol: 0.5,
+    pushScale: 0.52,
+    yScale: 0.45,
+    coreXZ: p => Math.max(96, p.pre.systemR + 58),
+    core3D: p => Math.max(106, p.pre.systemR + 62),
+  });
 
   const starBodies: CosmosBody[] = [];
   const allPlanets: CosmosBody[] = [];
@@ -1014,52 +995,15 @@ export function buildGalaxyBodies(
     });
 
     // Deterministic 3D repulsion relaxation inside the co-rotating GENESIS SPEC constellation
-    for (let pass = 0; pass < 56; pass++) {
-      let anyOverlap = false;
-      for (let i = 0; i < placedGen.length; i++) {
-        const pi = placedGen[i]!;
-        for (let j = i + 1; j < placedGen.length; j++) {
-          const pj = placedGen[j]!;
-          const reqD = pi.systemR + pj.systemR + 4.5;
-          const dx = pj.x - pi.x;
-          const dy = pj.y - pi.y;
-          const dz = pj.z - pi.z;
-          const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 < reqD * reqD) {
-            const d = Math.sqrt(d2) || 0.01;
-            if (reqD - d > 0.25) anyOverlap = true;
-            const push = (reqD - d) * 0.54;
-            const nx = dx / d;
-            const ny = (dy / d) * 0.65;
-            const nz = dz / d;
-            pi.x -= nx * push;
-            pi.y -= ny * push;
-            pi.z -= nz * push;
-            pj.x += nx * push;
-            pj.y += ny * push;
-            pj.z += nz * push;
-          }
-        }
-      }
-      for (let i = 0; i < placedGen.length; i++) {
-        const p = placedGen[i]!;
-        const minCoreR = Math.max(18, 4.6 * 3.2 + p.systemR + 3.0);
-        const rxz = Math.hypot(p.x, p.z);
-        if (rxz < minCoreR) {
-          if (rxz < 0.001) {
-            const ang = i * goldenAngle;
-            p.x = Math.cos(ang) * minCoreR;
-            p.z = Math.sin(ang) * minCoreR;
-          } else {
-            const sc = minCoreR / rxz;
-            p.x *= sc;
-            p.z *= sc;
-          }
-          anyOverlap = true;
-        }
-      }
-      if (!anyOverlap) break;
-    }
+    relaxBodies3D(placedGen, {
+      passes: 56,
+      reqDist: (a, b) => a.systemR + b.systemR + 4.5,
+      tol: 0.25,
+      pushScale: 0.54,
+      yScale: 0.65,
+      coreXZ: p => Math.max(18, 4.6 * 3.2 + p.systemR + 3.0),
+      coreSetsOverlap: true,
+    });
 
     let maxGenConstellationR = 24;
     for (const p of placedGen) {

@@ -67,28 +67,17 @@ export function LeanAtlasView({
       return;
     }
     const timer = window.setTimeout(async () => {
+      const low = q.toLowerCase();
+      const combined = new Set(
+        modules.filter(m => m.id.toLowerCase().includes(low) || m.path.toLowerCase().includes(low)).map(m => m.id),
+      );
       try {
         const res = await apiFetch<ModuleSearchResponse>(
           `/api/module-search?projectId=${encodeURIComponent(projectId)}&q=${encodeURIComponent(q)}`,
         );
-        const low = q.toLowerCase();
-        const combined = new Set(res.ids || []);
-        for (const m of modules) {
-          if (m.id.toLowerCase().includes(low) || m.path.toLowerCase().includes(low)) {
-            combined.add(m.id);
-          }
-        }
-        setSearchMatchedIds(combined);
-      } catch {
-        const low = q.toLowerCase();
-        setSearchMatchedIds(
-          new Set(
-            modules
-              .filter(m => m.id.toLowerCase().includes(low) || m.path.toLowerCase().includes(low))
-              .map(m => m.id),
-          ),
-        );
-      }
+        for (const id of res.ids || []) combined.add(id);
+      } catch { /* keep local matches */ }
+      setSearchMatchedIds(combined);
     }, 240);
     return () => window.clearTimeout(timer);
   }, [searchQuery, projectId, modules]);

@@ -29,6 +29,24 @@ export interface ModuleImportEdge {
   to: string;
 }
 
+export const LAYER_GEOMETRY: Record<ModuleLayer, { y: number; baseR: number; planeR: number; ringColor: string }> = {
+  specs: { y: -130, baseR: 150, planeR: 175, ringColor: "rgba(245, 158, 11, 0.14)" },
+  impl: { y: 0, baseR: 195, planeR: 225, ringColor: "rgba(59, 130, 246, 0.12)" },
+  targets: { y: 145, baseR: 95, planeR: 115, ringColor: "rgba(16, 185, 129, 0.14)" },
+};
+
+export function sampleImportEdges(
+  edges: readonly ModuleImportEdge[],
+  coneIds: Set<string> | null,
+  maxUnselected: number,
+  targetUnselected = Math.round(maxUnselected * 0.8),
+): ModuleImportEdge[] {
+  if (coneIds) return edges.filter(e => coneIds.has(e.from) && coneIds.has(e.to));
+  if (edges.length <= maxUnselected) return [...edges];
+  const stride = Math.ceil(edges.length / targetUnselected);
+  return edges.filter((_, i) => i % stride === 0);
+}
+
 export function useModuleImportGraph(modules: readonly LeanModule[], selectedModId: string | null) {
   const importEdges = useMemo<ModuleImportEdge[]>(() => {
     const modIdSet = new Set(modules.map(m => m.id));

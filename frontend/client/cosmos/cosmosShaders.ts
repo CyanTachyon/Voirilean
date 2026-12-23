@@ -350,6 +350,28 @@ vec3 fbmBumpNormal(vec3 p, float scale, float offset, float eps, float h0, float
   float hz = fbm((p + vec3(0.0, 0.0, eps)) * scale + offset);
   return normalize(p - vec3(hx - h0, hy - h0, hz - h0) * strength);
 }
+float sphereHitDisc(vec3 ro, vec3 rd, float R, out float b) {
+  b = dot(ro, rd);
+  return b * b - (dot(ro, ro) - R * R);
+}
+void orthoBasis(vec3 n, out vec3 u, out vec3 v) {
+  vec3 ref = abs(n.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  u = normalize(cross(ref, n));
+  v = cross(n, u);
+}
+float specRingMask(float rr, float r1Out, int ringStyle) {
+  float g1 = smoothstep(0.025, 0.055, abs(rr - 1.68));
+  float g2 = (ringStyle >= 2) ? smoothstep(0.020, 0.048, abs(rr - 2.02)) : 1.0;
+  return smoothstep(1.38, 1.47, rr) * smoothstep(r1Out, r1Out - 0.12, rr) * g1 * g2;
+}
+vec3 specGoldColor(int st) {
+  return (st == 4) ? vec3(1.0, 0.32, 0.14) : (st == 3) ? vec3(0.56, 0.52, 0.44)
+    : (st == 1) ? vec3(0.48, 0.84, 1.0) : (st == 2) ? vec3(0.94, 0.88, 0.70) : vec3(1.0, 0.84, 0.46);
+}
+vec3 starToneColor(int st) {
+  return (st == 1) ? vec3(0.50, 0.75, 1.0) : (st == 0) ? vec3(1.0, 0.86, 0.61)
+    : (st == 2) ? vec3(0.93, 0.95, 0.99) : vec3(0.34, 0.25, 0.21);
+}
 
 void main() {
   vec3 ro = uCamPos - uWorldPos;
@@ -373,55 +395,14 @@ void main() {
   }
 
   if (uQuality == 1) {
-    float bQ = dot(ro, rd);
+    float bQ;
+    float discQ = sphereHitDisc(ro, rd, R, bQ);
     vec3 clQ = ro + rd * max(0.0, -bQ);
     float dR = length(clQ) / R;
-    float cQ = dot(ro, ro) - R * R;
-    float discQ = bQ * bQ - cQ;
     vec3 outC = vec3(0.0);
     float outA = 0.0;
-    if (uKind == 3) {
-      vec3 baseSpec = (uStatus == 4) ? vec3(0.46, 0.16, 0.14)
-        : (uStatus == 3) ? vec3(0.30, 0.32, 0.36)
-        : (uStatus == 1) ? vec3(0.50, 0.64, 0.78)
-        : (uStatus == 2) ? vec3(0.76, 0.78, 0.82)
-        : vec3(0.84, 0.79, 0.68);
-      vec3 goldSpec = (uStatus == 4) ? vec3(1.0, 0.34, 0.16)
-        : (uStatus == 3) ? vec3(0.50, 0.46, 0.40)
-        : (uStatus == 1) ? vec3(0.56, 0.88, 1.0)
-        : (uStatus == 2) ? vec3(0.95, 0.88, 0.68)
-        : vec3(1.0, 0.86, 0.52);
-      if (discQ > 0.0) {
-        vec3 N3 = normalize(ro + rd * (-bQ - sqrt(discQ)));
-        vec3 V3 = -rd;
-        float ndv3 = max(dot(N3, V3), 0.0);
-        float ndl3 = dot(N3, effectiveLightDir(uLightDir, V3));
-        float day3 = smoothstep(-0.14, 0.42, ndl3);
-        float night3 = smoothstep(0.08, -0.24, ndl3);
-        float fres3 = pow(1.0 - ndv3, 3.0) * smoothstep(-0.20, 0.45, ndl3);
-        float eqBand3 = exp(-abs(N3.y) * 14.0);
-        outC = acesToneMap(
-          baseSpec * (0.04 + 1.06 * day3 * (0.50 + 0.50 * pow(ndv3, 0.52))) +
-          goldSpec * (fres3 * 0.52 + eqBand3 * (0.16 * day3 + 0.34 * night3) * (uStatus == 3 ? 0.14 : 1.0))
-        );
-        outA = 1.0;
-      } else {
-        float atmo3 = exp(-max(0.0, dR - 0.98) * 12.0) * (uStatus == 3 ? 0.18 : 0.38);
-        outC = goldSpec * atmo3;
-        outA = atmo3 * 0.45;
-        float rOuter2D = (uRingStyle == 1) ? 2.05 : 2.35;
-        if (uRingStyle >= 1 && dR > 1.32 && dR < rOuter2D) {
-          float r1 = smoothstep(0.58, 0.24, abs(vQuad.y * 1.95 + vQuad.x * 0.48)) * smoothstep(rOuter2D, rOuter2D - 0.36, dR) * smoothstep(1.32, 1.46, dR) * (uStatus == 3 ? 0.22 : (uRingStyle == 1 ? 0.34 : 0.48));
-          float r2 = (uRingStyle >= 2)
-            ? smoothstep(0.24, 0.08, abs(vQuad.y * 0.65 - vQuad.x * 1.75)) * exp(-pow((dR - 1.80) / 0.14, 2.0)) * (uStatus == 3 ? 0.12 : 0.34)
-            : 0.0;
-          float rSum = clamp(r1 + r2, 0.0, 0.72);
-          outC += goldSpec * rSum;
-          outA = max(outA, rSum);
-        }
-      }
-    } else if (uKind == 1) {
-      vec3 sCol = (uStatus == 1) ? vec3(0.55, 0.78, 1.0) : (uStatus == 0) ? vec3(1.0, 0.88, 0.64) : (uStatus == 2) ? vec3(0.94, 0.96, 1.0) : vec3(0.35, 0.26, 0.22);
+    if (uKind == 1) {
+      vec3 sCol = starToneColor(uStatus);
       outC = sCol * (exp(-max(0.0, dR - 0.92) * 3.8) * (uStatus == 3 ? 0.24 : 0.85));
       if (uRadius > 5.0) outC += mix(sCol, vec3(1.0), 0.45) * starSpikes(vQuad);
       if (discQ > 0.0) {
@@ -431,11 +412,13 @@ void main() {
         outA = 1.0;
       }
     } else {
-      vec3 baseTone = (uStatus == 4) ? vec3(0.85, 0.32, 0.16)
-        : (uStatus == 3) ? vec3(0.32, 0.34, 0.38)
-        : (uArchetype == 2) ? vec3(0.24, 0.50, 0.78)
-        : (uArchetype == 3) ? vec3(0.68, 0.78, 0.88)
-        : vec3(0.78, 0.72, 0.60);
+      bool isSpec = (uKind == 3);
+      vec3 goldSpec = specGoldColor(uStatus);
+      vec3 baseTone = isSpec
+        ? ((uStatus == 4) ? vec3(0.46, 0.16, 0.14) : (uStatus == 3) ? vec3(0.30, 0.32, 0.36)
+          : (uStatus == 1) ? vec3(0.50, 0.64, 0.78) : (uStatus == 2) ? vec3(0.76, 0.78, 0.82) : vec3(0.84, 0.79, 0.68))
+        : ((uStatus == 4) ? vec3(0.85, 0.32, 0.16) : (uStatus == 3) ? vec3(0.32, 0.34, 0.38)
+          : (uArchetype == 2) ? vec3(0.24, 0.50, 0.78) : (uArchetype == 3) ? vec3(0.68, 0.78, 0.88) : vec3(0.78, 0.72, 0.60));
       if (discQ > 0.0) {
         vec3 N = normalize(ro + rd * (-bQ - sqrt(discQ)));
         vec3 V = -rd;
@@ -443,8 +426,23 @@ void main() {
         float ndl = dot(N, effectiveLightDir(uLightDir, V));
         float day = smoothstep(-0.14, 0.42, ndl);
         float fres = pow(1.0 - ndv, 3.0) * smoothstep(-0.20, 0.45, ndl);
-        outC = acesToneMap(baseTone * (0.03 + 1.08 * day * (0.52 + 0.48 * pow(ndv, 0.54))) + baseTone * fres * 0.42);
+        vec3 rim = isSpec
+          ? goldSpec * (fres * 0.52 + exp(-abs(N.y) * 14.0) * (0.16 * day + 0.34 * smoothstep(0.08, -0.24, ndl)) * (uStatus == 3 ? 0.14 : 1.0))
+          : baseTone * fres * 0.42;
+        outC = acesToneMap(baseTone * (0.035 + 1.07 * day * (0.51 + 0.49 * pow(ndv, 0.53))) + rim);
         outA = 1.0;
+      } else if (isSpec) {
+        float atmo3 = exp(-max(0.0, dR - 0.98) * 12.0) * (uStatus == 3 ? 0.18 : 0.38);
+        outC = goldSpec * atmo3;
+        outA = atmo3 * 0.45;
+        float rOuter2D = (uRingStyle == 1) ? 2.05 : 2.35;
+        if (uRingStyle >= 1 && dR > 1.32 && dR < rOuter2D) {
+          float r1 = smoothstep(0.58, 0.24, abs(vQuad.y * 1.95 + vQuad.x * 0.48)) * smoothstep(rOuter2D, rOuter2D - 0.36, dR) * smoothstep(1.32, 1.46, dR) * (uStatus == 3 ? 0.22 : (uRingStyle == 1 ? 0.34 : 0.48));
+          float r2 = (uRingStyle >= 2) ? smoothstep(0.24, 0.08, abs(vQuad.y * 0.65 - vQuad.x * 1.75)) * exp(-pow((dR - 1.80) / 0.14, 2.0)) * (uStatus == 3 ? 0.12 : 0.34) : 0.0;
+          float rSum = clamp(r1 + r2, 0.0, 0.72);
+          outC += goldSpec * rSum;
+          outA = max(outA, rSum);
+        }
       } else if (uArchetype == 1 && uStatus != 3 && dR > 1.38 && dR < 2.25) {
         float rHint = smoothstep(0.62, 0.30, abs(vQuad.y * 1.9 + vQuad.x * 0.4)) * smoothstep(2.25, 1.85, dR) * 0.35;
         outC = vec3(0.76, 0.74, 0.68) * rHint;
@@ -457,9 +455,8 @@ void main() {
   }
 
   if (uKind == 3) {
-    float b3 = dot(ro, rd);
-    float c3 = dot(ro, ro) - R * R;
-    float disc3 = b3 * b3 - c3;
+    float b3;
+    float disc3 = sphereHitDisc(ro, rd, R, b3);
     bool hitSp3 = disc3 > 0.0;
     float tSp3 = hitSp3 ? (-b3 - sqrt(max(0.0, disc3))) : 1e9;
     if (tSp3 < 0.0) { hitSp3 = false; tSp3 = 1e9; }
@@ -467,15 +464,10 @@ void main() {
     float tiltA3 = 0.32 + fract(uSeed * 0.23) * 0.30;
     float az3 = uSeed * 6.283185;
     vec3 pUp = normalize(vec3(sin(az3) * sin(tiltA3), cos(tiltA3), cos(az3) * sin(tiltA3)));
-    vec3 pRef = abs(pUp.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 pEast = normalize(cross(pRef, pUp));
-    vec3 pNorth = cross(pUp, pEast);
+    vec3 pEast, pNorth;
+    orthoBasis(pUp, pEast, pNorth);
 
-    vec3 goldAccent = (uStatus == 4) ? vec3(1.0, 0.32, 0.14)
-      : (uStatus == 3) ? vec3(0.56, 0.52, 0.44)
-      : (uStatus == 1) ? vec3(0.48, 0.84, 1.0)
-      : (uStatus == 2) ? vec3(0.94, 0.88, 0.70)
-      : vec3(1.0, 0.84, 0.46);
+    vec3 goldAccent = specGoldColor(uStatus);
     vec3 atmoTint = (uStatus == 4) ? vec3(0.96, 0.30, 0.14)
       : (uStatus == 3) ? vec3(0.46, 0.48, 0.54)
       : (uStatus == 1) ? vec3(0.36, 0.76, 1.0)
@@ -498,15 +490,12 @@ void main() {
             float theta = atan(dot(pr, pNorth), dot(pr, pEast));
             float sh = planetRingShadow(pr, uLightDir, R);
             float ringlets = 0.55 + 0.45 * sin(rr * 58.0 + uSeed * 7.0) * cos(rr * 23.0);
-            float gap1 = smoothstep(0.025, 0.055, abs(rr - 1.68));
-            float gap2 = (uRingStyle >= 2) ? smoothstep(0.020, 0.048, abs(rr - 2.02)) : 1.0;
-            float edge = smoothstep(1.38, 1.47, rr) * smoothstep(r1Out, r1Out - 0.12, rr);
             float trackIn = exp(-pow((rr - 1.54) / 0.018, 2.0));
             float trackOut = (uRingStyle >= 2) ? exp(-pow((rr - 2.12) / 0.016, 2.0)) : exp(-pow((rr - 1.94) / 0.015, 2.0)) * 0.65;
             float spinAng = theta - uTime * (uStatus == 1 ? 0.14 : 0.055);
             float ticks = 0.65 + 0.35 * smoothstep(0.2, 0.92, cos(spinAng * 24.0));
             float nodes = (uRingStyle >= 2) ? pow(max(0.0, cos(spinAng * 2.0)), 36.0) * trackOut : 0.0;
-            float dustDens = edge * gap1 * gap2 * (0.26 + 0.32 * ringlets);
+            float dustDens = specRingMask(rr, r1Out, uRingStyle) * (0.26 + 0.32 * ringlets);
             float trackDens = (trackIn * 0.72 + trackOut * 0.88) * ticks;
             float tierFade = (uRingStyle == 1) ? 0.68 : 1.0;
 
@@ -550,9 +539,8 @@ void main() {
           float rr2 = length(pr2) / R;
           if (rr2 > 1.70 && rr2 < 1.90) {
             float band2 = exp(-pow((rr2 - 1.80) / 0.022, 2.0));
-            vec3 r2Ref = abs(ringN2.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-            vec3 r2U = normalize(cross(r2Ref, ringN2));
-            vec3 r2V = cross(ringN2, r2U);
+            vec3 r2U, r2V;
+            orthoBasis(ringN2, r2U, r2V);
             float th2 = atan(dot(pr2, r2V), dot(pr2, r2U));
             float sh2 = planetRingShadow(pr2, uLightDir, R);
             float degTicks = 0.72 + 0.28 * smoothstep(0.1, 0.9, cos((th2 + uTime * 0.05) * 32.0));
@@ -609,10 +597,7 @@ void main() {
         if (tSh > 0.0) {
           float rrSh = length(hitP + uLightDir * tSh) / R;
           if (rrSh > 1.38 && rrSh < r1Out) {
-            float g1 = smoothstep(0.025, 0.055, abs(rrSh - 1.68));
-            float g2 = (uRingStyle >= 2) ? smoothstep(0.020, 0.048, abs(rrSh - 2.02)) : 1.0;
-            float eSh = smoothstep(1.38, 1.47, rrSh) * smoothstep(r1Out, r1Out - 0.12, rrSh);
-            ringSurfShadow = 1.0 - eSh * g1 * g2 * (uStatus == 3 ? 0.25 : (uRingStyle == 1 ? 0.36 : 0.52));
+            ringSurfShadow = 1.0 - specRingMask(rrSh, r1Out, uRingStyle) * (uStatus == 3 ? 0.25 : (uRingStyle == 1 ? 0.36 : 0.52));
           }
         }
       }
@@ -700,9 +685,8 @@ void main() {
     return;
   }
 
-  float b = dot(ro, rd);
-  float c = dot(ro, ro) - R * R;
-  float disc = b * b - c;
+  float b;
+  float disc = sphereHitDisc(ro, rd, R, b);
   bool hitSphere = disc > 0.0;
   float tSphere = hitSphere ? (-b - sqrt(max(0.0, disc))) : 1e9;
   if (tSphere < 0.0) { hitSphere = false; tSphere = 1e9; }
@@ -750,10 +734,7 @@ void main() {
   float finalAlpha = 0.0;
 
   if (uKind == 1) {
-    vec3 starGlow = (uStatus == 1) ? vec3(0.45, 0.72, 1.0)
-      : (uStatus == 0) ? vec3(1.0, 0.84, 0.58)
-      : (uStatus == 2) ? vec3(0.92, 0.94, 0.98)
-      : vec3(0.32, 0.24, 0.20);
+    vec3 starGlow = starToneColor(uStatus);
     float gScale = (uStatus == 3) ? 0.22 : 0.92;
     float corona = exp(-max(0.0, distToRay - 0.94) * 3.8) * gScale;
     finalCol = starGlow * corona;

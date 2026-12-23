@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, type PointerEvent as ReactPointerEvent } from "react";
-import { Maximize2, Minus, Plus } from "lucide-react";
+import { DagZoomControls } from "../FormControls";
 import type { LeanModule } from "../schema";
 import { usePanZoom2D } from "../usePanZoom2D";
 import {
   classifyModuleLayer,
   layerColor,
   ModuleInspectorAside,
+  sampleImportEdges,
   useModuleImportGraph,
   type ModuleLayer,
 } from "./LeanShared";
@@ -127,14 +128,10 @@ export function LeanSpectralGraph2D({
     return () => cancelAnimationFrame(raf);
   }, [spectralFitKey, fitToSpectralGraph]);
 
-  const renderedSpectralEdges = useMemo(() => {
-    if (coneIds) {
-      return importEdges.filter(e => coneIds.has(e.from) && coneIds.has(e.to));
-    }
-    if (importEdges.length <= 1500) return importEdges;
-    const stride = Math.ceil(importEdges.length / 1200);
-    return importEdges.filter((_, i) => i % stride === 0);
-  }, [importEdges, coneIds]);
+  const renderedSpectralEdges = useMemo(
+    () => sampleImportEdges(importEdges, coneIds, 1500, 1200),
+    [importEdges, coneIds],
+  );
 
   const on2DDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     panZoom.onPointerDown(e);
@@ -156,13 +153,11 @@ export function LeanSpectralGraph2D({
         <div
           ref={spectralWrapRef}
           className="vl-dag-canvas-wrap"
-          onMouseDown={e => { if (e.button === 1 || e.button === 2) e.preventDefault(); }}
           onPointerDown={on2DDown}
           onPointerMove={panZoom.onPointerMove}
           onPointerUp={panZoom.onPointerUp}
           onPointerCancel={panZoom.onPointerUp}
           onLostPointerCapture={panZoom.onPointerUp}
-          onContextMenu={e => e.preventDefault()}
         >
           {modules.length === 0 && loading && (
             <div className="vl-loading" role="status" style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
@@ -229,11 +224,7 @@ export function LeanSpectralGraph2D({
               })}
             </g>
           </svg>
-          <div className="vl-dag-controls vl-glass">
-            <button type="button" className="icon-button" onClick={panZoom.zoomIn} title="放大" aria-label="放大"><Plus size={14} /></button>
-            <button type="button" className="icon-button" onClick={panZoom.zoomOut} title="缩小" aria-label="缩小"><Minus size={14} /></button>
-            <button type="button" className="icon-button" onClick={fitToSpectralGraph} title="适应画布" aria-label="适应画布"><Maximize2 size={14} /></button>
-          </div>
+          <DagZoomControls onZoomIn={panZoom.zoomIn} onZoomOut={panZoom.zoomOut} onFit={fitToSpectralGraph} />
         </div>
       </div>
 

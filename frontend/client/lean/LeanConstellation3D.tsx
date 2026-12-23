@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef } from "react";
 import { SearchInput } from "../FormControls";
 import { useCoarsePointer } from "../hooks";
-import { bindOrbitPointerGestures, clampPinchRatio } from "../pointerGestures";
+import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
 import type { LeanModule } from "../schema";
 import {
   classifyModuleLayer,
+  LAYER_GEOMETRY,
   layerColor,
   ModuleInspectorAside,
+  sampleImportEdges,
   useModuleImportGraph,
   type ModuleLayer,
 } from "./LeanShared";
@@ -73,9 +75,9 @@ export function LeanConstellation3D({
         out.push({ mod, layer, x: Math.cos(ang) * rad, y, z: Math.sin(ang) * rad, r });
       });
     };
-    placeRing(groups.specs, "specs", -130, 150);
-    placeRing(groups.impl, "impl", 0, 195);
-    placeRing(groups.targets, "targets", 145, 95);
+    for (const layer of ["specs", "impl", "targets"] as const) {
+      placeRing(groups[layer], layer, LAYER_GEOMETRY[layer].y, LAYER_GEOMETRY[layer].baseR);
+    }
     return out;
   }, [modules]);
 
@@ -103,12 +105,7 @@ export function LeanConstellation3D({
     importEdges,
     hits: [] as { id: string; x: number; y: number; r: number }[],
   });
-  stateRef.current.maxRadius3D = maxRadius3D;
-  stateRef.current.selectedModId = selectedModId;
-  stateRef.current.coneIds = coneIds;
-  stateRef.current.searchMatchedIds = searchMatchedIds;
-  stateRef.current.nodes3D = nodes3D;
-  stateRef.current.importEdges = importEdges;
+  Object.assign(stateRef.current, { maxRadius3D, selectedModId, coneIds, searchMatchedIds, nodes3D, importEdges });
 
   useEffect(() => {
     stateRef.current.tx = 0;
@@ -123,8 +120,7 @@ export function LeanConstellation3D({
     if (!ctx) return;
 
     let rafId = 0;
-    let lastTapAt = 0;
-    let lastTapId: string | null = null;
+    const isDoubleTap = createDoubleTapDetector(340);
 
     const apply3DPan = (dx: number, dy: number) => {
       const st = stateRef.current;
@@ -134,35 +130,6 @@ export function LeanConstellation3D({
       st.tx += (-dx * cy - dy * sy * sp) * worldPerPx;
       st.ty += dy * cp * worldPerPx;
       st.tz += (dx * sy - dy * cy * sp) * worldPerPx;
-    };
-
-    const project = (
-      x: number,
-      y: number,
-      z: number,
-      w: number,
-      h: number,
-      yaw: number,
-      pitch: number,
-      zoom: number,
-      maxRad: number,
-      tx: number,
-      ty: number,
-      tz: number,
-    ) => {
-      const rx = x - tx;
-      const ry = y - ty;
-      const rz = z - tz;
-      const cy = Math.cos(yaw), sy = Math.sin(yaw);
-      const cp = Math.cos(pitch), sp = Math.sin(pitch);
-      const x1 = rx * cy - rz * sy;
-      const z1 = rx * sy + rz * cy;
-      const y2 = ry * cp - z1 * sp;
-      const z2 = ry * sp + z1 * cp;
-      const baseCamZ = Math.max(680, maxRad * 1.95);
-      const camZ = baseCamZ / zoom;
-      const persp = (baseCamZ * 0.82) / Math.max(80, camZ - z2);
-      return { sx: w * 0.5 + x1 * persp, sy: h * 0.52 - y2 * persp, scale: persp, z: z2 };
     };
 
     const draw = (now: number) => {
@@ -181,17 +148,24 @@ export function LeanConstellation3D({
       ctx.fillStyle = "#050507";
       ctx.fillRect(0, 0, w, h);
 
+      const cy = Math.cos(st.yaw), sy = Math.sin(st.yaw);
+      const cp = Math.cos(st.pitch), sp = Math.sin(st.pitch);
+      const baseCamZ = Math.max(680, st.maxRadius3D * 1.95);
+      const camZ = baseCamZ / st.zoom;
+      const project = (x: number, y: number, z: number) => {
+        const rx = x - st.tx, ry = y - st.ty, rz = z - st.tz;
+        const x1 = rx * cy - rz * sy, z1 = rx * sy + rz * cy;
+        const y2 = ry * cp - z1 * sp, z2 = ry * sp + z1 * cp;
+        const persp = (baseCamZ * 0.82) / Math.max(80, camZ - z2);
+        return { sx: w * 0.5 + x1 * persp, sy: h * 0.52 - y2 * persp, scale: persp, z: z2 };
+      };
+
       // Subtle architectural reference rings for Specs / Impl / Targets planes
-      const planes: [number, number, string][] = [
-        [-130, 175, "rgba(245, 158, 11, 0.14)"],
-        [0, 225, "rgba(59, 130, 246, 0.12)"],
-        [145, 115, "rgba(16, 185, 129, 0.14)"],
-      ];
-      for (const [py, pr, col] of planes) {
+      for (const { y: py, planeR: pr, ringColor: col } of Object.values(LAYER_GEOMETRY)) {
         ctx.beginPath();
         for (let s = 0; s <= 64; s++) {
           const a = (s / 64) * Math.PI * 2;
-          const pt = project(Math.cos(a) * pr, py, Math.sin(a) * pr, w, h, st.yaw, st.pitch, st.zoom, st.maxRadius3D, st.tx, st.ty, st.tz);
+          const pt = project(Math.cos(a) * pr, py, Math.sin(a) * pr);
           if (s === 0) ctx.moveTo(pt.sx, pt.sy);
           else ctx.lineTo(pt.sx, pt.sy);
         }
@@ -202,20 +176,18 @@ export function LeanConstellation3D({
 
       const projById = new Map<string, { n: Node3D; sx: number; sy: number; scale: number; z: number }>();
       const projected = st.nodes3D.map(n => {
-        const p = project(n.x, n.y, n.z, w, h, st.yaw, st.pitch, st.zoom, st.maxRadius3D, st.tx, st.ty, st.tz);
-        const item = { n, ...p };
+        const item = { n, ...project(n.x, n.y, n.z) };
         projById.set(n.mod.id, item);
         return item;
       });
 
       // Draw curved 3D import filaments (adaptive budget on 2,600+ module repos; 100% inside selected proof cone!)
       const pulsePhase = (now * 0.00045) % 1;
-      const edgeStride = !st.coneIds && st.importEdges.length > 1200 ? Math.ceil(st.importEdges.length / 900) : 1;
-      for (let ei = 0; ei < st.importEdges.length; ei++) {
-        const e = st.importEdges[ei];
+      const drawnEdges = st.coneIds && st.importEdges.length <= 800
+        ? st.importEdges
+        : sampleImportEdges(st.importEdges, st.coneIds, 1200, 900);
+      for (const e of drawnEdges) {
         const inCone = !st.coneIds || (st.coneIds.has(e.from) && st.coneIds.has(e.to));
-        if (!st.coneIds && edgeStride > 1 && ei % edgeStride !== 0) continue;
-        if (st.coneIds && !inCone && st.importEdges.length > 800) continue;
         const a = projById.get(e.from);
         const b = projById.get(e.to);
         if (!a || !b) continue;
@@ -331,17 +303,10 @@ export function LeanConstellation3D({
           const d = Math.hypot(mx - h.x, my - h.y);
           if (d <= h.r && (!best || d < best.d)) best = { id: h.id, d };
         }
-        const nowTs = performance.now();
-        const isDbl = Boolean(best && lastTapId === best.id && nowTs - lastTapAt < 340);
-        lastTapAt = nowTs;
-        lastTapId = best?.id || null;
-        if (!best) {
-          callbacksRef.current.onSelectModId(null);
-        } else if (isDbl) {
-          callbacksRef.current.onOpenReader(best.id);
-        } else {
-          callbacksRef.current.onSelectModId(best.id);
-        }
+        const isDbl = isDoubleTap(best?.id || null);
+        if (!best) callbacksRef.current.onSelectModId(null);
+        else if (isDbl) callbacksRef.current.onOpenReader(best.id);
+        else callbacksRef.current.onSelectModId(best.id);
       },
       onDblClick: (e: MouseEvent) => {
         e.preventDefault();

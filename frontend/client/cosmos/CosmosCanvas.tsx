@@ -5,7 +5,7 @@ import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { durationMs } from "../format";
 import { escapeHtml } from "../highlight";
 import { useCoarsePointer } from "../hooks";
-import { bindOrbitPointerGestures, clampPinchRatio } from "../pointerGestures";
+import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
 import type { PanelCardDetailResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
 import {
@@ -350,13 +350,15 @@ export function CosmosCanvas({
     hits: [] as ScreenHit[],
   });
 
-  stateRef.current.paused = paused;
-  stateRef.current.activeProjectId = activeProjectId;
-  stateRef.current.selectedId = previewBodyId;
-  stateRef.current.highlightedGalaxyId = highlightedGalaxyId;
-  stateRef.current.galaxySystems = galaxySystems;
-  stateRef.current.systemByProjectId = systemByProjectId;
-  stateRef.current.universeOverviewDist = universeOverviewDist;
+  Object.assign(stateRef.current, {
+    paused,
+    activeProjectId,
+    selectedId: previewBodyId,
+    highlightedGalaxyId,
+    galaxySystems,
+    systemByProjectId,
+    universeOverviewDist,
+  });
 
   const camRef = useRef<CameraState>({
     yaw: 0.32,
@@ -462,30 +464,14 @@ export function CosmosCanvas({
       const sys = stateRef.current.systemByProjectId.get(projectId);
       const kids = sys?.childrenByParent.get(body.id) || [];
       const maxKidR = kids.reduce((m, k) => Math.max(m, k.orbitR), 0);
+      const hasKids = kids.length > 0;
       const dist =
-        body.visualKind === "blackhole"
-          ? Math.max(110, body.baseR * 25)
-          : body.visualKind === "whitehole"
-            ? kids.length > 0
-              ? Math.max(110, maxKidR * 2.2)
-              : 88
-            : body.visualKind === "star"
-              ? kids.length > 0
-                ? Math.max(82, maxKidR * 2.35)
-                : Math.max(54, body.baseR * 17)
-              : body.tier === 1 && body.visualKind === "crystal"
-                ? kids.length > 0
-                  ? Math.max(body.baseR * 15, maxKidR * 2.45)
-                  : Math.max(body.baseR * 12, 12)
-                : body.visualKind === "crystal"
-                  ? kids.length > 0
-                    ? Math.max(body.baseR * 15, maxKidR * 2.45)
-                    : Math.max(body.baseR * 9.2, 0.45)
-                : body.tier === 2
-                ? kids.length > 0
-                  ? Math.max(body.baseR * 18, maxKidR * 2.4)
-                  : Math.max(body.baseR * 11.5, 0.45)
-                : Math.max(body.baseR * 11.5, 0.45);
+        body.visualKind === "blackhole" ? Math.max(110, body.baseR * 25)
+          : body.visualKind === "whitehole" ? (hasKids ? Math.max(110, maxKidR * 2.2) : 88)
+          : body.visualKind === "star" ? (hasKids ? Math.max(82, maxKidR * 2.35) : Math.max(54, body.baseR * 17))
+          : body.visualKind === "crystal" ? (hasKids ? Math.max(body.baseR * 15, maxKidR * 2.45) : body.tier === 1 ? Math.max(body.baseR * 12, 12) : Math.max(body.baseR * 9.2, 0.45))
+          : body.tier === 2 && hasKids ? Math.max(body.baseR * 18, maxKidR * 2.4)
+          : Math.max(body.baseR * 11.5, 0.45);
       flyTo({
         targetProjectId: projectId,
         targetBodyId: body.id,
@@ -658,68 +644,35 @@ export function CosmosCanvas({
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     const skyVao = gl.createVertexArray()!;
-
-    const lodVao = gl.createVertexArray()!;
-    const lodBuf = gl.createBuffer()!;
-    gl.bindVertexArray(lodVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, lodBuf);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
-
-    const lineVao = gl.createVertexArray()!;
-    const lineBuf = gl.createBuffer()!;
-    gl.bindVertexArray(lineVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+    const createVec3Vec4Stream = () => {
+      const vao = gl.createVertexArray()!;
+      const buf = gl.createBuffer()!;
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+      return { vao, buf };
+    };
+    const { vao: lodVao, buf: lodBuf } = createVec3Vec4Stream();
+    const { vao: lineVao, buf: lineBuf } = createVec3Vec4Stream();
     gl.bindVertexArray(null);
 
-    const uSky = {
-      right: gl.getUniformLocation(progs.skybox, "uCamRight"),
-      up: gl.getUniformLocation(progs.skybox, "uCamUp"),
-      fwd: gl.getUniformLocation(progs.skybox, "uCamFwd"),
-      aspect: gl.getUniformLocation(progs.skybox, "uAspect"),
-      tanHalfFov: gl.getUniformLocation(progs.skybox, "uTanHalfFov"),
-      time: gl.getUniformLocation(progs.skybox, "uTime"),
+    const bindUniforms = <K extends string>(prog: WebGLProgram, map: Record<K, string>) => {
+      const out = {} as Record<K, WebGLUniformLocation | null>;
+      for (const k in map) out[k] = gl.getUniformLocation(prog, map[k]);
+      return out;
     };
-    const uLod = {
-      vp: gl.getUniformLocation(progs.lodPoint, "uViewProj"),
-      dpr: gl.getUniformLocation(progs.lodPoint, "uDpr"),
-    };
-    const uBh = {
-      vp: gl.getUniformLocation(progs.blackHole, "uViewProj"),
-      right: gl.getUniformLocation(progs.blackHole, "uCamRight"),
-      up: gl.getUniformLocation(progs.blackHole, "uCamUp"),
-      worldPos: gl.getUniformLocation(progs.blackHole, "uWorldPos"),
-      scale: gl.getUniformLocation(progs.blackHole, "uScale"),
-      camPos: gl.getUniformLocation(progs.blackHole, "uCamPos"),
-      radius: gl.getUniformLocation(progs.blackHole, "uRadius"),
-      time: gl.getUniformLocation(progs.blackHole, "uTime"),
-    };
-    const uPl = {
-      vp: gl.getUniformLocation(progs.planet, "uViewProj"),
-      right: gl.getUniformLocation(progs.planet, "uCamRight"),
-      up: gl.getUniformLocation(progs.planet, "uCamUp"),
-      worldPos: gl.getUniformLocation(progs.planet, "uWorldPos"),
-      scale: gl.getUniformLocation(progs.planet, "uScale"),
-      camPos: gl.getUniformLocation(progs.planet, "uCamPos"),
-      lightDir: gl.getUniformLocation(progs.planet, "uLightDir"),
-      radius: gl.getUniformLocation(progs.planet, "uRadius"),
-      time: gl.getUniformLocation(progs.planet, "uTime"),
-      seed: gl.getUniformLocation(progs.planet, "uSeed"),
-      kind: gl.getUniformLocation(progs.planet, "uKind"),
-      archetype: gl.getUniformLocation(progs.planet, "uArchetype"),
-      status: gl.getUniformLocation(progs.planet, "uStatus"),
-      quality: gl.getUniformLocation(progs.planet, "uQuality"),
-      ringStyle: gl.getUniformLocation(progs.planet, "uRingStyle"),
-    };
-    const uLine = {
-      vp: gl.getUniformLocation(progs.line, "uViewProj"),
-    };
+    const uSky = bindUniforms(progs.skybox, { right: "uCamRight", up: "uCamUp", fwd: "uCamFwd", aspect: "uAspect", tanHalfFov: "uTanHalfFov", time: "uTime" });
+    const uLod = bindUniforms(progs.lodPoint, { vp: "uViewProj", dpr: "uDpr" });
+    const uBh = bindUniforms(progs.blackHole, { vp: "uViewProj", right: "uCamRight", up: "uCamUp", worldPos: "uWorldPos", scale: "uScale", camPos: "uCamPos", radius: "uRadius", time: "uTime" });
+    const uPl = bindUniforms(progs.planet, {
+      vp: "uViewProj", right: "uCamRight", up: "uCamUp", worldPos: "uWorldPos", scale: "uScale",
+      camPos: "uCamPos", lightDir: "uLightDir", radius: "uRadius", time: "uTime", seed: "uSeed",
+      kind: "uKind", archetype: "uArchetype", status: "uStatus", quality: "uQuality", ringStyle: "uRingStyle",
+    });
+    const uLine = bindUniforms(progs.line, { vp: "uViewProj" });
 
     let rafId = 0;
     let lastMs = performance.now();
@@ -900,48 +853,51 @@ export function CosmosCanvas({
       // PASS 2: Subtle Hairline Orbits & Dependency Arcs (active galaxy close-up only, zero universe clutter)
       const activeSys = st.systemByProjectId.get(st.activeProjectId) || null;
       const activeWorldPos = activeSys ? worldByProject.get(activeSys.galaxy.project.id) : null;
+      const activeFocusedBody = activeSys && cam.focusBodyId ? activeSys.bodyById.get(cam.focusBodyId) || null : null;
+      const activeFocusTier1Id =
+        activeFocusedBody && activeSys
+          ? activeFocusedBody.tier === 1
+            ? activeFocusedBody.id
+            : activeFocusedBody.tier === 2
+              ? activeFocusedBody.parentId
+              : activeFocusedBody.tier === 3
+                ? activeSys.bodyById.get(activeFocusedBody.parentId || "")?.parentId || null
+                : null
+          : null;
+      const activeFocusTier2Id =
+        activeFocusedBody
+          ? activeFocusedBody.tier === 2
+            ? activeFocusedBody.id
+            : activeFocusedBody.tier === 3
+              ? activeFocusedBody.parentId
+              : null
+          : null;
+
       if (orbitFade > 0.02 && activeSys && activeWorldPos) {
         const lineVerts: number[] = [];
         const pushLineSeg = (a: Vec3, b: Vec3, r: number, g: number, bl: number, al: number) => {
           lineVerts.push(a[0], a[1], a[2], r, g, bl, al, b[0], b[1], b[2], r, g, bl, al);
         };
-        const focusedBody = cam.focusBodyId ? activeSys.bodyById.get(cam.focusBodyId) || null : null;
-        const focusTier1Id = focusedBody
-          ? focusedBody.tier === 1
-            ? focusedBody.id
-            : focusedBody.tier === 2
-              ? focusedBody.parentId
-              : focusedBody.tier === 3
-                ? activeSys.bodyById.get(focusedBody.parentId || "")?.parentId || null
-                : null
-          : null;
-        const focusTier2Id = focusedBody
-          ? focusedBody.tier === 2
-            ? focusedBody.id
-            : focusedBody.tier === 3
-              ? focusedBody.parentId
-              : null
-          : null;
-        const tier1Kids = focusTier1Id ? activeSys.childrenByParent.get(focusTier1Id) || [] : [];
+        const tier1Kids = activeFocusTier1Id ? activeSys.childrenByParent.get(activeFocusTier1Id) || [] : [];
         const tier1OutermostId =
           tier1Kids.length > 10
             ? tier1Kids.reduce((best, k) => (k.orbitR > best.orbitR ? k : best), tier1Kids[0]!).id
             : null;
-        const tier2Moons = focusTier2Id ? activeSys.childrenByParent.get(focusTier2Id) || [] : [];
+        const tier2Moons = activeFocusTier2Id ? activeSys.childrenByParent.get(activeFocusTier2Id) || [] : [];
 
         for (const b of activeSys.bodies) {
           if (b.orbitR <= 0 || !b.parentId) continue;
           const showTier2Orbit =
             cam.distance <= 440 &&
-            Boolean(focusTier1Id) &&
+            Boolean(activeFocusTier1Id) &&
             b.tier === 2 &&
-            b.parentId === focusTier1Id &&
+            b.parentId === activeFocusTier1Id &&
             (tier1Kids.length <= 10 || b.id === tier1OutermostId);
           const showTier3Orbit =
             cam.distance <= 85 &&
-            Boolean(focusTier2Id) &&
+            Boolean(activeFocusTier2Id) &&
             b.tier === 3 &&
-            b.parentId === focusTier2Id &&
+            b.parentId === activeFocusTier2Id &&
             tier2Moons.length <= 6;
           const showThisOrbit =
             showTier2Orbit ||
@@ -1030,30 +986,12 @@ export function CosmosCanvas({
         bhScaleBoost: number;
       }[] = [];
 
-      const activeFocusedBody =
-        activeSys && cam.focusBodyId ? activeSys.bodyById.get(cam.focusBodyId) || null : null;
       const inStarView = cam.distance <= 420;
       const inPlanetView = cam.distance <= 85;
       const farGlowT = smoothstep(380, 1800, cam.distance);
       const activeBhOverviewBoost = 1.0 + 0.34 * smoothstep(260, 1800, cam.distance);
-      const focusTier1Id =
-        inStarView && activeFocusedBody && activeSys
-          ? activeFocusedBody.tier === 1
-            ? activeFocusedBody.id
-            : activeFocusedBody.tier === 2
-              ? activeFocusedBody.parentId
-              : activeFocusedBody.tier === 3
-                ? activeSys.bodyById.get(activeFocusedBody.parentId || "")?.parentId || null
-                : null
-          : null;
-      const focusPlanetId =
-        inPlanetView && activeFocusedBody
-          ? activeFocusedBody.tier === 2
-            ? activeFocusedBody.id
-            : activeFocusedBody.tier === 3
-              ? activeFocusedBody.parentId
-              : null
-          : null;
+      const focusTier1Id = inStarView ? activeFocusTier1Id : null;
+      const focusPlanetId = inPlanetView ? activeFocusTier2Id : null;
 
       for (const sys of st.galaxySystems) {
         const pid = sys.galaxy.project.id;
@@ -1318,30 +1256,13 @@ export function CosmosCanvas({
             lx /= lLen; ly /= lLen; lz /= lLen;
           }
 
-          const uKind =
-            body.visualKind === "whitehole"
-              ? 2
-              : body.visualKind === "star"
-                ? 1
-                : body.visualKind === "crystal"
-                  ? 3
-                  : 0;
-          const ringStyle =
-            body.ringStyle ?? (body.visualKind === "crystal" ? 2 : body.hasRing ? 1 : 0);
-          const padScale =
-            uKind === 2
-              ? body.baseR * 6.5
-              : uKind === 1
-                ? body.baseR * 3.0
-                : uKind === 3
-                  ? ringStyle === 2
-                    ? body.baseR * 2.95
-                    : ringStyle === 1
-                      ? body.baseR * 2.55
-                      : body.baseR * 1.45
-                  : body.hasRing
-                    ? body.baseR * 2.85
-                    : body.baseR * 1.45;
+          const uKind = body.visualKind === "whitehole" ? 2 : body.visualKind === "star" ? 1 : body.visualKind === "crystal" ? 3 : 0;
+          const ringStyle = body.ringStyle ?? (uKind === 3 ? 2 : body.hasRing ? 1 : 0);
+          const scaleMul =
+            uKind === 2 ? 6.5 : uKind === 1 ? 3.0
+              : uKind === 3 ? (ringStyle === 2 ? 2.95 : ringStyle === 1 ? 2.55 : 1.45)
+              : body.hasRing ? 2.85 : 1.45;
+          const padScale = body.baseR * scaleMul;
 
           gl.useProgram(progs.planet);
           gl.uniformMatrix4fv(uPl.vp, false, vp);
@@ -1384,31 +1305,15 @@ export function CosmosCanvas({
           const flipLeft = preferLeft && h.x - retR - 22 - calloutW >= 10;
           const x0 = flipLeft ? h.x - retR * 0.72 : h.x + retR * 0.72;
           const y0 = h.y - retR * 0.72;
-          let x1: number;
-          let x2: number;
-          let boxLeft: number;
-          let textAnchor: "start" | "end";
-          let textX: number;
-          if (flipLeft) {
-            x1 = Math.max(calloutW + 10, Math.min(cssW - 10, h.x - retR - 20));
-            x2 = x1 - calloutW;
-            boxLeft = x2;
-            textAnchor = "end";
-            textX = x1 - 6;
-          } else if (preferLeft) {
-            // Very narrow viewport where neither side has full room: clamp right-aligned box inside viewport
-            x2 = cssW - 10;
-            x1 = Math.max(10, x2 - calloutW);
-            boxLeft = x1;
-            textAnchor = "start";
-            textX = x1 + 6;
-          } else {
-            x1 = Math.max(10, Math.min(cssW - calloutW - 10, h.x + retR + 20));
-            x2 = x1 + calloutW;
-            boxLeft = x1;
-            textAnchor = "start";
-            textX = x1 + 6;
-          }
+          const x1 = flipLeft
+            ? Math.max(calloutW + 10, Math.min(cssW - 10, h.x - retR - 20))
+            : preferLeft
+              ? Math.max(10, cssW - 10 - calloutW)
+              : Math.max(10, Math.min(cssW - calloutW - 10, h.x + retR + 20));
+          const x2 = flipLeft ? x1 - calloutW : preferLeft ? cssW - 10 : x1 + calloutW;
+          const boxLeft = flipLeft ? x2 : x1;
+          const textAnchor: "start" | "end" = flipLeft ? "end" : "start";
+          const textX = flipLeft ? x1 - 6 : x1 + 6;
 
           const boxH = isHot ? 54 : 40;
           const minY = compactCallout ? 150 : 86;
@@ -1506,8 +1411,7 @@ export function CosmosCanvas({
 
     rafId = requestAnimationFrame(renderFrame);
 
-    let lastTouchTapAt = 0;
-    let lastTouchTapId: string | null = null;
+    const isTouchDoubleTap = createDoubleTapDetector(340);
 
     const applyCameraPan = (dx: number, dy: number) => {
       const cam = camRef.current;
@@ -1595,15 +1499,9 @@ export function CosmosCanvas({
         canvas.style.cursor = curHit ? "pointer" : "grab";
         if (!wasClick) return;
         const hit = curHit;
-        if (e.pointerType === "touch") {
-          const nowTs = performance.now();
-          const isTouchDbl = Boolean(hit && lastTouchTapId === hit.id && nowTs - lastTouchTapAt < 340);
-          lastTouchTapAt = nowTs;
-          lastTouchTapId = hit?.id || null;
-          if (isTouchDbl && hit) {
-            diveIntoHit(hit);
-            return;
-          }
+        if (e.pointerType === "touch" && isTouchDoubleTap(hit?.id || null) && hit) {
+          diveIntoHit(hit);
+          return;
         }
         if (!hit) {
           setPreviewBodyId(null);
