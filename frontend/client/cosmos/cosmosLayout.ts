@@ -1123,15 +1123,15 @@ export function evaluateWorldPositions(
 }
 
 /**
- * Deterministic 4-stage Sugiyama layered DAG layout for the 2D Card Dependency view:
- * min-span layering -> virtual waypoints + barycenter crossing reduction -> PAVA Y alignment -> waypoint corridors & isolated strip.
+ * Deterministic component-wise 4-stage Sugiyama layered DAG layout for the 2D Card Dependency view:
+ * weakly-connected component decomposition -> independent Sugiyama layout per component -> non-overlapping shelf packing -> isolated strip.
  */
 export function buildCardDagLayout(
   nodes: ProgressNode[],
   edges: { source: string; target: string }[],
   showDebris: boolean,
 ): DagLayoutResult {
-  const padX = 64, padY = 64;
+  const padX = 64, padY = 64, COMP_GAP_X = 152, COMP_GAP_Y = 128;
   const filtered = nodes.filter(n => showDebris || (n.status !== "canceled" && !(n.status === "error" && n.splitRolledBack)));
   if (!filtered.length) return { nodes: [], byId: new Map(), edges: [], width: 760, height: 420 };
 
@@ -1155,20 +1155,20 @@ export function buildCardDagLayout(
   const layoutNodes: DagNodeLayout[] = [];
   const byId = new Map<string, DagNodeLayout>();
   const outEdges: DagEdgeLayout[] = [];
-  let maxX = padX + CARD_DAG_NODE_W;
-  let maxY = padY;
-  let totalCols = 1;
+  let maxX = padX + CARD_DAG_NODE_W, maxY = padY;
 
-  if (connected.length > 0) {
-    // Stage 1: Kahn topo + ASAP + reverse ALAP + min-span single-node tightening + equal-degree load balance
-    const remIn = new Map(connected.map(n => [n.id, rev.get(n.id)!.length]));
-    const q = connected.filter(n => !remIn.get(n.id)).map(n => n.id);
-    const topo: string[] = [];
-    const rank = new Map<string, number>();
+  const sortedVals = (nbrs: string[] | undefined, map: Map<string, number>) =>
+    (nbrs || []).map(n => map.get(n)).filter((x): x is number => x !== undefined).sort((a, b) => a - b);
+  const median = (a: number[]) => (a.length % 2 ? a[a.length >> 1]! : (a[(a.length >> 1) - 1]! + a[a.length >> 1]!) * 0.5);
+
+  const layoutComponent = (compNodes: ProgressNode[], compEdges: { source: string; target: string }[]) => {
+    // Stage 1: Kahn topo + ASAP + ALAP + min-span tightening + equal-degree load balance
+    const remIn = new Map(compNodes.map(n => [n.id, rev.get(n.id)!.length]));
+    const q = compNodes.filter(n => !remIn.get(n.id)).map(n => n.id);
+    const topo: string[] = [], rank = new Map<string, number>();
     for (let i = 0; i < q.length; i++) {
       const u = q[i]!, ru = rank.get(u) ?? 0;
-      topo.push(u);
-      rank.set(u, ru);
+      topo.push(u); rank.set(u, ru);
       for (const v of adj.get(u)!) {
         rank.set(v, Math.max(rank.get(v) ?? 0, ru + 1));
         const next = (remIn.get(v) || 1) - 1;
@@ -1176,91 +1176,64 @@ export function buildCardDagLayout(
         if (next === 0) q.push(v);
       }
     }
-    for (const n of connected) {
-      if (!rank.has(n.id)) {
-        rank.set(n.id, Math.max(0, n.splitDepth));
-        topo.push(n.id);
-      }
-    }
+    for (const n of compNodes) if (!rank.has(n.id)) { rank.set(n.id, Math.max(0, n.splitDepth)); topo.push(n.id); }
     for (let i = topo.length - 1; i >= 0; i--) {
       const u = topo[i]!, outs = adj.get(u)!;
-      if (outs.length) {
-        let minC = Infinity;
-        for (const v of outs) minC = Math.min(minC, rank.get(v)!);
-        if (minC - 1 > rank.get(u)!) rank.set(u, minC - 1);
-      }
+      if (outs.length) rank.set(u, Math.max(rank.get(u)!, Math.min(...outs.map(v => rank.get(v)!)) - 1));
     }
     const rankBounds = (u: string): [number, number] => {
-      let lo = -Infinity, hi = Infinity;
-      for (const p of rev.get(u)!) lo = Math.max(lo, rank.get(p)! + 1);
-      for (const c of adj.get(u)!) hi = Math.min(hi, rank.get(c)! - 1);
+      const ins = rev.get(u)!, outs = adj.get(u)!;
+      const lo = ins.length ? Math.max(...ins.map(p => rank.get(p)! + 1)) : -Infinity;
+      const hi = outs.length ? Math.min(...outs.map(c => rank.get(c)! - 1)) : Infinity;
       return [Number.isFinite(lo) ? lo : hi, Number.isFinite(hi) ? hi : lo];
     };
     const revTopo = [...topo].reverse();
     for (let pass = 0; pass < 20; pass++) {
       let changed = false;
-      for (const order of [topo, revTopo]) {
-        for (const u of order) {
-          const [lo, hi] = rankBounds(u);
-          if (lo > hi) continue;
-          const ins = rev.get(u)!.length, outs = adj.get(u)!.length;
-          const next = ins > outs ? lo : outs > ins ? hi : rank.get(u)!;
-          if (next !== rank.get(u)!) { rank.set(u, next); changed = true; }
-        }
+      for (const order of [topo, revTopo]) for (const u of order) {
+        const [lo, hi] = rankBounds(u);
+        if (lo > hi) continue;
+        const ins = rev.get(u)!.length, outs = adj.get(u)!.length;
+        const next = ins > outs ? lo : outs > ins ? hi : rank.get(u)!;
+        if (next !== rank.get(u)!) { rank.set(u, next); changed = true; }
       }
       if (!changed) break;
     }
-    const seenC = new Set<string>();
-    for (const u0 of topo) {
-      if (seenC.has(u0)) continue;
-      const st = [u0], comp: string[] = [];
-      let minR = Infinity;
-      seenC.add(u0);
-      while (st.length) {
-        const u = st.pop()!;
-        comp.push(u);
-        minR = Math.min(minR, rank.get(u)!);
-        for (const n of adj.get(u)!) if (!seenC.has(n)) { seenC.add(n); st.push(n); }
-        for (const n of rev.get(u)!) if (!seenC.has(n)) { seenC.add(n); st.push(n); }
-      }
-      for (const u of comp) rank.set(u, rank.get(u)! - minR);
-    }
+    const minR = Math.min(...topo.map(u => rank.get(u)!));
+    if (minR !== 0 && Number.isFinite(minR)) for (const u of topo) rank.set(u, rank.get(u)! - minR);
+
     const colLoad = new Map<number, number>();
     for (const u of topo) colLoad.set(rank.get(u)!, (colLoad.get(rank.get(u)!) || 0) + 1);
-    for (let pass = 0; pass < 3; pass++) {
-      for (const u of topo) {
-        if (!rev.get(u)!.length || rev.get(u)!.length !== adj.get(u)!.length) continue;
-        const [lo, hi] = rankBounds(u), cur = rank.get(u)!;
-        if (lo >= hi) continue;
-        let best = cur, bestLoad = (colLoad.get(cur) || 1) - 1;
-        for (let r = hi; r >= lo; r--) {
-          const load = r === cur ? (colLoad.get(r) || 1) - 1 : (colLoad.get(r) || 0);
-          if (load < bestLoad) { bestLoad = load; best = r; }
-        }
-        if (best !== cur) {
-          colLoad.set(cur, (colLoad.get(cur) || 1) - 1);
-          colLoad.set(best, (colLoad.get(best) || 0) + 1);
-          rank.set(u, best);
-        }
+    for (let pass = 0; pass < 3; pass++) for (const u of topo) {
+      if (!rev.get(u)!.length || rev.get(u)!.length !== adj.get(u)!.length) continue;
+      const [lo, hi] = rankBounds(u), cur = rank.get(u)!;
+      if (lo >= hi) continue;
+      let best = cur, bestLoad = (colLoad.get(cur) || 1) - 1;
+      for (let r = hi; r >= lo; r--) {
+        const load = r === cur ? (colLoad.get(r) || 1) - 1 : (colLoad.get(r) || 0);
+        if (load < bestLoad) { bestLoad = load; best = r; }
+      }
+      if (best !== cur) {
+        colLoad.set(cur, (colLoad.get(cur) || 1) - 1);
+        colLoad.set(best, (colLoad.get(best) || 0) + 1);
+        rank.set(u, best);
       }
     }
 
     // Stage 2: Virtual dummy waypoints + median-barycenter crossing reduction
-    let maxRank = 0;
-    for (const u of topo) maxRank = Math.max(maxRank, rank.get(u)!);
+    const maxRank = Math.max(0, ...topo.map(u => rank.get(u)!));
     const foldedRanks = new Set<number>();
-    const foldThresh = Math.max(44, Math.ceil(connected.length * 0.35));
+    const foldThresh = Math.max(44, Math.ceil(compNodes.length * 0.35));
     for (let r = 0; r <= maxRank; r++) if ((colLoad.get(r) || 0) > foldThresh) foldedRanks.add(r);
 
     let layers: string[][] = Array.from({ length: maxRank + 1 }, () => []);
     const vAdj = new Map<string, string[]>(topo.map(u => [u, []]));
     const vRev = new Map<string, string[]>(topo.map(u => [u, []]));
-    const isDummy = new Set<string>();
+    const isDummy = new Set<string>(), chains = new Map<string, string[]>();
     for (const u of topo) layers[rank.get(u)!]!.push(u);
 
     let dSeq = 0;
-    const chains = new Map<string, string[]>();
-    for (const e of cleanEdges) {
+    for (const e of compEdges) {
       const rs = rank.get(e.source)!, rt = rank.get(e.target)!;
       if (rt <= rs) continue;
       if (rt === rs + 1) { vAdj.get(e.source)!.push(e.target); vRev.get(e.target)!.push(e.source); continue; }
@@ -1271,26 +1244,16 @@ export function buildCardDagLayout(
       let prev = e.source;
       for (let r = rs + 1; r < rt; r++) {
         const d = `__d${dSeq++}`;
-        isDummy.add(d);
-        layers[r]!.push(d);
-        vAdj.set(d, []); vRev.set(d, []);
-        vAdj.get(prev)!.push(d); vRev.get(d)!.push(prev);
-        chain.push(d);
-        prev = d;
+        isDummy.add(d); layers[r]!.push(d); vAdj.set(d, []); vRev.set(d, []);
+        vAdj.get(prev)!.push(d); vRev.get(d)!.push(prev); chain.push(d); prev = d;
       }
-      vAdj.get(prev)!.push(e.target);
-      vRev.get(e.target)!.push(prev);
+      vAdj.get(prev)!.push(e.target); vRev.get(e.target)!.push(prev);
       chains.set(`${e.source}\0${e.target}`, chain);
     }
 
     for (const lay of layers) {
-      lay.sort((a, b) =>
-        Number(isDummy.has(a)) - Number(isDummy.has(b)) ||
-        (byNode.get(a)?.parentCardCode || "").localeCompare(byNode.get(b)?.parentCardCode || "") ||
-        a.localeCompare(b),
-      );
+      lay.sort((a, b) => Number(isDummy.has(a)) - Number(isDummy.has(b)) || (byNode.get(a)?.parentCardCode || "").localeCompare(byNode.get(b)?.parentCardCode || "") || a.localeCompare(b));
     }
-
     const pos = new Map<string, number>();
     const syncPos = (r: number) => layers[r]!.forEach((id, i) => pos.set(id, i));
     layers.forEach((_, r) => syncPos(r));
@@ -1299,11 +1262,8 @@ export function buildCardDagLayout(
       let total = 0;
       for (let r = 0; r < layers.length - 1; r++) {
         const nextPos = new Map(layers[r + 1]!.map((id, i) => [id, i]));
-        const m = layers[r + 1]!.length + 1, bit = new Int32Array(m + 1), ts: number[] = [];
-        for (const u of layers[r]!) {
-          const ps = (vAdj.get(u) || []).map(v => nextPos.get(v)).filter((x): x is number => x !== undefined).sort((a, b) => a - b);
-          for (const p of ps) ts.push(p);
-        }
+        const m = layers[r + 1]!.length + 1, bit = new Int32Array(m + 1);
+        const ts = layers[r]!.flatMap(u => sortedVals(vAdj.get(u), nextPos));
         for (let i = ts.length - 1; i >= 0; i--) {
           const idx = ts[i]! + 1;
           for (let k = idx - 1; k > 0; k -= k & -k) total += bit[k]!;
@@ -1312,21 +1272,16 @@ export function buildCardDagLayout(
       }
       return total;
     };
-
     const sweep = (r: number, nbrMap: Map<string, string[]>) => {
       const w = new Map(layers[r]!.map((id, i) => {
-        const ps = (nbrMap.get(id) || []).map(n => pos.get(n)).filter((x): x is number => x !== undefined).sort((a, b) => a - b);
-        if (!ps.length) return [id, i] as const;
-        const mid = ps.length >> 1;
-        const med = ps.length % 2 ? ps[mid]! : (ps[mid - 1]! + ps[mid]!) * 0.5;
-        return [id, med * 0.7 + (ps.reduce((a, b) => a + b, 0) / ps.length) * 0.3] as const;
+        const ps = sortedVals(nbrMap.get(id), pos);
+        return [id, ps.length ? median(ps) * 0.7 + (ps.reduce((a, b) => a + b, 0) / ps.length) * 0.3 : i] as const;
       }));
       layers[r]!.sort((a, b) => w.get(a)! - w.get(b)!);
       syncPos(r);
     };
 
-    let bestLayers = layers.map(l => [...l]);
-    let bestCross = countCross();
+    let bestLayers = layers.map(l => [...l]), bestCross = countCross();
     for (let it = 0; it < 12 && bestCross > 0; it++) {
       for (let r = 1; r < layers.length; r++) sweep(r, vRev);
       for (let r = layers.length - 2; r >= 0; r--) sweep(r, vAdj);
@@ -1338,10 +1293,7 @@ export function buildCardDagLayout(
     // Stage 3: Isotonic PAVA neighbor-aligned Y placement (82px cards, 18px edge corridors)
     const itemH = (id: string) => (isDummy.has(id) ? 18 : 82);
     const yPos = new Map<string, number>();
-    for (const lay of layers) {
-      let y = 0;
-      for (const id of lay) { const h = itemH(id); yPos.set(id, y + h * 0.5); y += h; }
-    }
+    for (const lay of layers) { let y = 0; for (const id of lay) { const h = itemH(id); yPos.set(id, y + h * 0.5); y += h; } }
     const pava = (r: number, nbrMap: Map<string, string[]>) => {
       const lay = layers[r]!;
       if (!lay.length || foldedRanks.has(r)) return;
@@ -1349,61 +1301,44 @@ export function buildCardDagLayout(
       for (let i = 1; i < lay.length; i++) off[i] = off[i - 1]! + (itemH(lay[i - 1]!) + itemH(lay[i]!)) * 0.5;
       const blocks: { sum: number; w: number; s: number; e: number }[] = [];
       for (let i = 0; i < lay.length; i++) {
-        const id = lay[i]!;
-        const ys = (nbrMap.get(id) || []).map(n => yPos.get(n)).filter((x): x is number => x !== undefined).sort((a, b) => a - b);
-        const mid = ys.length >> 1;
-        const tgt = ys.length ? (ys.length % 2 ? ys[mid]! : (ys[mid - 1]! + ys[mid]!) * 0.5) : yPos.get(id)!;
-        const w = isDummy.has(id) ? 1 : 2;
+        const id = lay[i]!, ys = sortedVals(nbrMap.get(id), yPos);
+        const tgt = ys.length ? median(ys) : yPos.get(id)!, w = isDummy.has(id) ? 1 : 2;
         blocks.push({ sum: (tgt - off[i]!) * w, w, s: i, e: i });
         while (blocks.length >= 2 && blocks[blocks.length - 2]!.sum / blocks[blocks.length - 2]!.w > blocks[blocks.length - 1]!.sum / blocks[blocks.length - 1]!.w) {
           const b2 = blocks.pop()!, b1 = blocks[blocks.length - 1]!;
           b1.sum += b2.sum; b1.w += b2.w; b1.e = b2.e;
         }
       }
-      for (const b of blocks) {
-        const v = b.sum / b.w;
-        for (let i = b.s; i <= b.e; i++) yPos.set(lay[i]!, v + off[i]!);
-      }
+      for (const b of blocks) for (let i = b.s; i <= b.e; i++) yPos.set(lay[i]!, b.sum / b.w + off[i]!);
     };
     for (let it = 0; it < 6; it++) {
       for (let r = 1; r < layers.length; r++) pava(r, vRev);
       for (let r = layers.length - 2; r >= 0; r--) pava(r, vAdj);
     }
 
-    // Stage 4: X assignment, degenerate flat-star fold safeguard, Y normalization & waypoints
+    // Stage 4: Local X assignment, flat-star fold safeguard, exact Y normalization & waypoints
     const xPos = new Map<string, number>(), vCol = new Map<string, number>(), vRow = new Map<string, number>();
-    let cx = padX, colIdx = 0;
+    let cx = 0, colIdx = 0, localMaxX = CARD_DAG_NODE_W;
     for (let r = 0; r < layers.length; r++) {
       const lay = layers[r]!;
       if (foldedRanks.has(r)) {
         const real = lay.filter(id => !isDummy.has(id));
-        const subCols = Math.max(1, Math.ceil(real.length / 36));
-        const per = Math.ceil(real.length / subCols);
+        const subCols = Math.max(1, Math.ceil(real.length / 36)), per = Math.ceil(real.length / subCols);
         for (let sc = 0; sc < subCols; sc++, colIdx++) {
-          real.slice(sc * per, (sc + 1) * per).forEach((id, row) => {
-            xPos.set(id, cx); yPos.set(id, row * 82); vCol.set(id, colIdx); vRow.set(id, row);
-          });
+          real.slice(sc * per, (sc + 1) * per).forEach((id, row) => { xPos.set(id, cx); yPos.set(id, row * 82); vCol.set(id, colIdx); vRow.set(id, row); });
+          localMaxX = Math.max(localMaxX, cx + CARD_DAG_NODE_W);
           cx += sc < subCols - 1 ? 248 : 276;
         }
       } else {
         let row = 0;
-        for (const id of lay) {
-          xPos.set(id, cx);
-          if (!isDummy.has(id)) { vCol.set(id, colIdx); vRow.set(id, row++); }
-        }
-        cx += 276;
-        colIdx++;
+        for (const id of lay) { xPos.set(id, cx); if (!isDummy.has(id)) { vCol.set(id, colIdx); vRow.set(id, row++); } }
+        if (lay.length) localMaxX = Math.max(localMaxX, cx + CARD_DAG_NODE_W);
+        cx += 276; colIdx++;
       }
     }
-    totalCols = Math.max(1, colIdx);
-
     if (foldedRanks.size > 0) {
-      let fMin = Infinity, fMax = -Infinity;
-      for (const r of foldedRanks) for (const id of layers[r]!) if (!isDummy.has(id)) {
-        fMin = Math.min(fMin, yPos.get(id)!);
-        fMax = Math.max(fMax, yPos.get(id)!);
-      }
-      const fMid = (fMin + fMax) * 0.5;
+      const fYs = [...foldedRanks].flatMap(r => layers[r]!.filter(id => !isDummy.has(id)).map(id => yPos.get(id)!));
+      const fMid = (Math.min(...fYs) + Math.max(...fYs)) * 0.5;
       for (let r = 0; r < layers.length; r++) {
         if (foldedRanks.has(r)) continue;
         const real = layers[r]!.filter(id => !isDummy.has(id));
@@ -1412,38 +1347,81 @@ export function buildCardDagLayout(
         for (const id of layers[r]!) yPos.set(id, yPos.get(id)! + dy);
       }
     }
-
-    let minY = Infinity;
-    for (const y of yPos.values()) if (y < minY) minY = y;
-    const yShift = padY + CARD_DAG_NODE_H * 0.5 - (Number.isFinite(minY) ? minY : 0);
-
-    for (const u of topo) {
-      const x = xPos.get(u)!, y = yPos.get(u)! + yShift;
-      maxX = Math.max(maxX, x + CARD_DAG_NODE_W);
-      maxY = Math.max(maxY, y + CARD_DAG_NODE_H * 0.5);
-      const item: DagNodeLayout = { node: byNode.get(u)!, x, y, col: vCol.get(u) ?? 0, row: vRow.get(u) ?? 0 };
-      layoutNodes.push(item);
-      byId.set(u, item);
+    let minY = Infinity, maxLocalY = -Infinity;
+    for (const [id, y] of yPos.entries()) {
+      const half = isDummy.has(id) ? 9 : CARD_DAG_NODE_H * 0.5;
+      minY = Math.min(minY, y - half); maxLocalY = Math.max(maxLocalY, y + half);
     }
-    for (const e of cleanEdges) {
-      const ch = chains.get(`${e.source}\0${e.target}`);
-      outEdges.push(ch ? { ...e, waypoints: ch.map(d => ({ x: xPos.get(d)!, y: yPos.get(d)! + yShift })) } : e);
+    const yShift = -(Number.isFinite(minY) ? minY : 0);
+    return {
+      nodes: topo.map(u => ({ node: byNode.get(u)!, x: xPos.get(u)!, y: yPos.get(u)! + yShift, col: vCol.get(u) ?? 0, row: vRow.get(u) ?? 0 })),
+      edges: compEdges.map((e): DagEdgeLayout => { const ch = chains.get(`${e.source}\0${e.target}`); return ch ? { ...e, waypoints: ch.map(d => ({ x: xPos.get(d)!, y: yPos.get(d)! + yShift })) } : e; }),
+      width: localMaxX,
+      height: Math.max(CARD_DAG_NODE_H, Number.isFinite(maxLocalY) && Number.isFinite(minY) ? maxLocalY - minY : CARD_DAG_NODE_H),
+      hasTerminal: compNodes.some(n => n.cardKind === "TERMINAL"),
+      minId: compNodes.reduce((m, n) => (n.id < m ? n.id : m), compNodes[0]!.id),
+    };
+  };
+
+  if (connected.length > 0) {
+    const compIdx = new Map<string, number>(), compNodes: ProgressNode[][] = [];
+    for (const n of connected) {
+      if (compIdx.has(n.id)) continue;
+      const idx = compNodes.length, comp: ProgressNode[] = [], stack = [n.id];
+      compIdx.set(n.id, idx);
+      while (stack.length) {
+        const u = stack.pop()!;
+        comp.push(byNode.get(u)!);
+        for (const v of [...adj.get(u)!, ...rev.get(u)!]) if (!compIdx.has(v)) { compIdx.set(v, idx); stack.push(v); }
+      }
+      compNodes.push(comp);
     }
+    const compEdges: { source: string; target: string }[][] = compNodes.map(() => []);
+    for (const e of cleanEdges) { const i = compIdx.get(e.source); if (i !== undefined) compEdges[i]!.push(e); }
+
+    const comps = compNodes
+      .map((cn, i) => layoutComponent(cn, compEdges[i]!))
+      .sort((a, b) => Number(b.hasTerminal) - Number(a.hasTerminal) || b.nodes.length - a.nodes.length || b.width * b.height - a.width * a.height || a.minId.localeCompare(b.minId));
+
+    const targetRowW = Math.max(
+      Math.max(...comps.map(c => c.width)),
+      Math.sqrt(comps.reduce((s, c) => s + (c.width + COMP_GAP_X) * (c.height + COMP_GAP_Y), 0) * 1.65),
+    );
+    let shelfY = padY, curItems: typeof comps = [], curW = 0, curH = 0;
+    const flushShelf = () => {
+      if (!curItems.length) return;
+      let cursorX = padX;
+      for (const c of curItems) {
+        const oy = shelfY + (curH - c.height) * 0.5;
+        for (const n of c.nodes) { const p: DagNodeLayout = { ...n, x: n.x + cursorX, y: n.y + oy }; layoutNodes.push(p); byId.set(p.node.id, p); }
+        for (const e of c.edges) outEdges.push(e.waypoints ? { ...e, waypoints: e.waypoints.map(wp => ({ x: wp.x + cursorX, y: wp.y + oy })) } : e);
+        maxX = Math.max(maxX, cursorX + c.width);
+        cursorX += c.width + COMP_GAP_X;
+      }
+      maxY = Math.max(maxY, shelfY + curH);
+      shelfY += curH + COMP_GAP_Y;
+      curItems = []; curW = 0; curH = 0;
+    };
+    for (const c of comps) {
+      const nextW = curItems.length ? curW + COMP_GAP_X + c.width : c.width;
+      if (curItems.length && (nextW > targetRowW || (curH > c.height * 2.5 && curH > 320))) flushShelf();
+      curItems.push(c);
+      curW = curItems.length === 1 ? c.width : curW + COMP_GAP_X + c.width;
+      curH = Math.max(curH, c.height);
+    }
+    flushShelf();
   }
 
-  // Isolated nodes strip below the connected graph
+  // Isolated nodes strip below all connected component shelves
   if (isolated.length > 0) {
     isolated.sort((a, b) => Number(a.cardKind !== "GENESIS") - Number(b.cardKind !== "GENESIS") || a.id.localeCompare(b.id));
-    const perRow = Math.max(6, Math.min(12, totalCols));
-    const y0 = connected.length > 0 ? maxY + 116 : padY + CARD_DAG_NODE_H * 0.5;
+    const perRow = Math.max(6, Math.min(12, Math.floor((maxX - padX + 24) / 232) || 6));
+    const y0 = connected.length > 0 ? maxY + COMP_GAP_Y : padY + CARD_DAG_NODE_H * 0.5;
     isolated.forEach((node, i) => {
-      const r = Math.floor(i / perRow), c = i % perRow;
-      const x = padX + c * 232, y = y0 + r * 86;
-      maxX = Math.max(maxX, x + CARD_DAG_NODE_W);
-      maxY = Math.max(maxY, y + CARD_DAG_NODE_H * 0.5);
+      const r = Math.floor(i / perRow), c = i % perRow, x = padX + c * 232, y = y0 + r * 86;
+      maxX = Math.max(maxX, x + CARD_DAG_NODE_W); maxY = Math.max(maxY, y + CARD_DAG_NODE_H * 0.5);
       const item: DagNodeLayout = { node, x, y, col: c, row: r };
-      layoutNodes.push(item);
-      byId.set(node.id, item);
+      layoutNodes.push(item); byId.set(node.id, item);
     });
   }
 
