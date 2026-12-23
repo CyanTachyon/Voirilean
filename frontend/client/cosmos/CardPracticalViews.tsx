@@ -1,17 +1,19 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
+  useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Maximize2, Minus, Plus } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { SearchInput, SlidingTabs } from "../FormControls";
 import type { CardViewMode } from "../navigation";
 import type { NodeStatus, ProgressNode, Snapshot } from "../schema";
-import { usePanZoom2D } from "../usePanZoom2D";
-import { buildCardDagLayout } from "./cosmosLayout";
+import { CardDagCanvas, type CardDagCanvasHandle } from "./CardDagCanvas";
+import { buildCardDagLayout, type DagLayoutResult } from "./cosmosLayout";
 
 interface CardPracticalViewsProps {
   snapshot: Snapshot | null;
@@ -31,6 +33,26 @@ const FILTER_STATUSES: readonly { value: NodeStatus | "all"; label: string }[] =
   { value: "canceled", label: "已取消" },
 ];
 
+const FILTER_SCOPE_ITEMS: readonly { value: "subgraph" | "full"; label: string }[] = [
+  { value: "subgraph", label: "仅看子图" },
+  { value: "full", label: "全图定位" },
+];
+
+const EMPTY_LAYOUT: DagLayoutResult = { nodes: [], byId: new Map(), edges: [], width: 760, height: 420 };
+
+const isLiveCard = (n: ProgressNode, showDebris: boolean) =>
+  showDebris || (n.status !== "canceled" && !(n.status === "error" && n.splitRolledBack));
+
+const matchesCard = (n: ProgressNode, status: NodeStatus | "all", qLower: string) =>
+  (status === "all" || n.status === status) &&
+  (!qLower ||
+    n.id.toLowerCase().includes(qLower) ||
+    n.title.toLowerCase().includes(qLower) ||
+    (n.parentCardCode || "").toLowerCase().includes(qLower));
+
+const sortCards = (a: ProgressNode, b: ProgressNode) =>
+  a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id);
+
 export function CardPracticalViews({
   snapshot,
   mode,
@@ -38,25 +60,25 @@ export function CardPracticalViews({
   onLocateIn3D,
 }: CardPracticalViewsProps) {
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [statusFilter, setStatusFilter] = useState<NodeStatus | "all">("all");
   const [showDebris, setShowDebris] = useState(true);
+  const [filterScope, setFilterScope] = useState<"subgraph" | "full">("subgraph");
+  const [matchCursor, setMatchCursor] = useState(0);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  // Pan & zoom state for 2D DAG
-  const panZoom = usePanZoom2D({
-    enabled: mode === "dag",
-    initialPan: { x: 32, y: 24, scale: 0.88 },
-    minScale: 0.14,
-    maxScale: 2.4,
-  });
-  const { wrapRef: canvasWrapRef, pan, setPan, dragRef } = panZoom;
+  const canvasRef = useRef<CardDagCanvasHandle | null>(null);
+  const hasFittedProjectRef = useRef("");
 
   const nodes = snapshot?.nodes || [];
   const edges = snapshot?.edges || [];
+  const projectId = snapshot?.project.id || "";
+  const effectiveShowDebris = showDebris || statusFilter === "error" || statusFilter === "canceled";
+  const qLower = deferredQuery.trim().toLowerCase();
+  const filterActive = statusFilter !== "all" || qLower.length > 0;
 
   const { upstreamCountById, downstreamCountById } = useMemo(() => {
-    const up = new Map<string, number>();
-    const down = new Map<string, number>();
+    const up = new Map<string, number>(), down = new Map<string, number>();
     for (const e of edges) {
       up.set(e.target, (up.get(e.target) || 0) + 1);
       down.set(e.source, (down.get(e.source) || 0) + 1);
@@ -64,94 +86,73 @@ export function CardPracticalViews({
     return { upstreamCountById: up, downstreamCountById: down };
   }, [edges]);
 
-  const effectiveShowDebris = showDebris || statusFilter === "error" || statusFilter === "canceled";
-
-  const layout = useMemo(
-    () => buildCardDagLayout(nodes, edges, effectiveShowDebris),
-    [nodes, edges, effectiveShowDebris],
+  const fullLayout = useMemo(
+    () => (mode === "dag" ? buildCardDagLayout(nodes, edges, effectiveShowDebris) : EMPTY_LAYOUT),
+    [mode, nodes, edges, effectiveShowDebris],
   );
 
-  const fitToGraph = useCallback(() => {
-    const rect = canvasWrapRef.current?.getBoundingClientRect();
-    const viewW = rect?.width && rect.width > 120 ? rect.width : 1200;
-    const viewH = rect?.height && rect.height > 120 ? rect.height : 620;
-    if (!layout.nodes.length) {
-      setPan({ x: 32, y: 24, scale: 0.9 });
-      return;
+  const { matchedNodes, matchedIds, contextIds } = useMemo(() => {
+    if (!filterActive) return { matchedNodes: [] as ProgressNode[], matchedIds: new Set<string>(), contextIds: new Set<string>() };
+    const visible = nodes.filter(n => isLiveCard(n, effectiveShowDebris));
+    const visibleSet = new Set(visible.map(n => n.id));
+    const matched = visible.filter(n => matchesCard(n, statusFilter, qLower)).sort(sortCards);
+    const mIds = new Set(matched.map(n => n.id));
+    const cIds = new Set<string>();
+    for (const e of edges) {
+      if (!visibleSet.has(e.source) || !visibleSet.has(e.target)) continue;
+      if (mIds.has(e.source) && !mIds.has(e.target)) cIds.add(e.target);
+      else if (mIds.has(e.target) && !mIds.has(e.source)) cIds.add(e.source);
     }
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const n of layout.nodes) {
-      if (n.x < minX) minX = n.x;
-      if (n.x + 196 > maxX) maxX = n.x + 196;
-      if (n.y - 31 < minY) minY = n.y - 31;
-      if (n.y + 31 > maxY) maxY = n.y + 31;
-    }
-    const graphW = Math.max(200, maxX - minX);
-    const graphH = Math.max(120, maxY - minY);
-    const fitScale = Math.min(1.05, Math.min((viewW - 64) / graphW, (viewH - 64) / graphH));
-    if (fitScale >= 0.34) {
-      setPan({
-        scale: fitScale,
-        x: (viewW - graphW * fitScale) * 0.5 - minX * fitScale,
-        y: (viewH - graphH * fitScale) * 0.5 - minY * fitScale,
-      });
-    } else {
-      const scale = Math.max(0.22, fitScale);
-      const midY = (minY + maxY) * 0.5;
-      setPan({
-        scale,
-        x: 36 - minX * scale,
-        y: viewH * 0.5 - midY * scale,
-      });
-    }
-  }, [layout.nodes]);
+    return { matchedNodes: matched, matchedIds: mIds, contextIds: cIds };
+  }, [filterActive, nodes, edges, effectiveShowDebris, statusFilter, qLower]);
 
-  const autoFitKey = `${snapshot?.project.id || ""}:${mode}:${layout.nodes.length > 0 ? 1 : 0}:${effectiveShowDebris ? 1 : 0}`;
+  const subgraphLayout = useMemo(() => {
+    if (mode !== "dag" || !filterActive || filterScope !== "subgraph" || !matchedIds.size) return EMPTY_LAYOUT;
+    const subSet = new Set<string>([...matchedIds, ...contextIds]);
+    return buildCardDagLayout(
+      nodes.filter(n => subSet.has(n.id)),
+      edges.filter(e => subSet.has(e.source) && subSet.has(e.target) && (matchedIds.has(e.source) || matchedIds.has(e.target))),
+      effectiveShowDebris,
+    );
+  }, [mode, filterActive, filterScope, matchedIds, contextIds, nodes, edges, effectiveShowDebris]);
+
+  const activeLayout = filterActive && filterScope === "subgraph" ? subgraphLayout : fullLayout;
+  useEffect(() => { setMatchCursor(0); }, [projectId, statusFilter, qLower]);
+
+  const safeCursor = matchedNodes.length ? matchCursor % matchedNodes.length : 0;
+  const focusedMatch = filterActive && matchedNodes.length ? matchedNodes[safeCursor] ?? null : null;
+
+  const fitSig = `${projectId}:${mode}:${effectiveShowDebris ? 1 : 0}:${filterActive ? 1 : 0}:${filterScope}:${activeLayout.nodes.length}:${matchedNodes.length}:${matchedNodes[0]?.id || ""}:${matchedNodes[matchedNodes.length - 1]?.id || ""}`;
   useEffect(() => {
     if (mode !== "dag") return;
-    const raf = requestAnimationFrame(() => fitToGraph());
+    const raf = requestAnimationFrame(() => {
+      const animate = hasFittedProjectRef.current === projectId;
+      hasFittedProjectRef.current = projectId;
+      if (filterActive && filterScope === "full" && matchedIds.size > 0) canvasRef.current?.fitToIds(matchedIds, animate);
+      else canvasRef.current?.fitToAll(animate);
+    });
     return () => cancelAnimationFrame(raf);
-  }, [autoFitKey, mode, fitToGraph]);
+  }, [fitSig, mode, projectId, filterActive, filterScope, matchedIds]);
 
-  const qLower = query.trim().toLowerCase();
-  const matchesFilter = (n: ProgressNode) => {
-    if (statusFilter !== "all" && n.status !== statusFilter) return false;
-    if (!qLower) return true;
-    return (
-      n.id.toLowerCase().includes(qLower) ||
-      n.title.toLowerCase().includes(qLower) ||
-      (n.parentCardCode || "").toLowerCase().includes(qLower)
-    );
+  const stepMatch = useCallback((delta: number) => {
+    if (!matchedNodes.length) return;
+    const nextIdx = (safeCursor + delta + matchedNodes.length) % matchedNodes.length;
+    setMatchCursor(nextIdx);
+    const target = matchedNodes[nextIdx];
+    if (target) canvasRef.current?.flyToCard(target.id, true);
+  }, [matchedNodes, safeCursor]);
+
+  const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Enter" || mode !== "dag" || !focusedMatch) return;
+    e.preventDefault();
+    canvasRef.current?.flyToCard(focusedMatch.id, true);
+    if (matchedNodes.length > 1) setMatchCursor((safeCursor + 1) % matchedNodes.length);
   };
 
-  // Highlight direct upstream + downstream neighbors of hovered node
-  const highlightedIds = useMemo(() => {
-    if (!hoveredId) return null;
-    const set = new Set<string>([hoveredId]);
-    for (const e of layout.edges) {
-      if (e.source === hoveredId) set.add(e.target);
-      if (e.target === hoveredId) set.add(e.source);
-    }
-    return set;
-  }, [hoveredId, layout.edges]);
-
-  const filteredTableNodes = useMemo(() => {
-    return nodes
-      .filter(n => {
-        if (!effectiveShowDebris) {
-          if (n.status === "canceled" || (n.status === "error" && n.splitRolledBack)) return false;
-        }
-        return matchesFilter(n);
-      })
-      .sort((a, b) => a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id));
-  }, [nodes, effectiveShowDebris, statusFilter, qLower]);
-
-  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    panZoom.onPointerDown(e);
-  };
+  const filteredTableNodes = useMemo(
+    () => nodes.filter(n => isLiveCard(n, effectiveShowDebris) && matchesCard(n, statusFilter, query.trim().toLowerCase())).sort(sortCards),
+    [nodes, effectiveShowDebris, statusFilter, query],
+  );
 
   return (
     <section className="vl-main-workspace full-bleed has-project-dock" aria-label="卡片工程实用视图">
@@ -168,23 +169,12 @@ export function CardPracticalViews({
       {/* Shared Search & Status Filter Toolbar */}
       <div
         className="vl-card"
-        style={{
-          marginBottom: 14,
-          padding: "11px 14px",
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-        }}
+        style={{ marginBottom: 14, padding: "11px 14px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}
       >
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-          <SearchInput
-            value={query}
-            onChange={setQuery}
-            placeholder="搜索卡号、标题或父卡…"
-            style={{ minWidth: 190, flex: "0 1 260px", maxWidth: "100%" }}
-          />
+          <div style={{ minWidth: 190, flex: "0 1 260px", maxWidth: "100%" }} onKeyDown={onSearchKeyDown}>
+            <SearchInput value={query} onChange={setQuery} placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
+          </div>
           <SlidingTabs<NodeStatus | "all">
             variant="sm"
             ariaLabel="按卡片状态筛选"
@@ -212,9 +202,7 @@ export function CardPracticalViews({
           className={`vl-btn sm ${!effectiveShowDebris ? "primary" : ""}`}
           onClick={() => {
             if (effectiveShowDebris) {
-              if (statusFilter === "error" || statusFilter === "canceled") {
-                setStatusFilter("all");
-              }
+              if (statusFilter === "error" || statusFilter === "canceled") setStatusFilter("all");
               setShowDebris(false);
             } else {
               setShowDebris(true);
@@ -227,130 +215,81 @@ export function CardPracticalViews({
 
       {mode === "dag" ? (
         <div className="vl-dag-shell">
-          <div className="vl-dag-toolbar" style={{ justifyContent: "space-between" }}>
-            <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-              {layout.nodes.length} 节点 · {layout.edges.length} 条依赖边 · 拖拽平移 / 滚轮缩放 / 点击打开完整档案
-            </span>
-            <span style={{ fontSize: 12, color: "var(--text-3)" }}>
-              {hoveredId ? `高亮上下游：${hoveredId}` : "悬停任意节点高亮直接上下游"}
-            </span>
+          <div className="vl-dag-toolbar">
+            <div className="vl-dag-toolbar-group">
+              {filterActive ? (
+                <>
+                  <span className="vl-badge tone-info mono">匹配 {matchedNodes.length} 张</span>
+                  {filterScope === "subgraph" && matchedNodes.length > 0 && contextIds.size > 0 && (
+                    <span className="mono muted" style={{ fontSize: 12 }}>含 {contextIds.size} 张直接上下游</span>
+                  )}
+                </>
+              ) : (
+                <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
+                  {fullLayout.nodes.length} 节点 · {fullLayout.edges.length} 条依赖边 · 拖拽平移 / 滚轮缩放 / 点击打开完整档案
+                </span>
+              )}
+            </div>
+
+            <div className="vl-dag-toolbar-group">
+              {filterActive ? (
+                <>
+                  {matchedNodes.length > 0 && (
+                    <div className="vl-dag-match-nav" role="group" aria-label="匹配结果快速跳转">
+                      <button type="button" className="vl-dag-nav-btn" onClick={() => stepMatch(-1)} disabled={matchedNodes.length <= 1} title="上一张匹配卡片" aria-label="上一张匹配卡片">
+                        <ChevronLeft size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="vl-dag-match-pill mono"
+                        onClick={() => { if (focusedMatch) canvasRef.current?.flyToCard(focusedMatch.id, true); }}
+                        title={`定位到 ${focusedMatch?.id || ""}`}
+                      >
+                        {focusedMatch && <span className={`vl-dot dot-${focusedMatch.status}`} aria-hidden="true" />}
+                        <span className="vl-dag-match-code">{focusedMatch?.id}</span>
+                        <span className="vl-dag-match-idx">{safeCursor + 1}/{matchedNodes.length}</span>
+                      </button>
+                      <button type="button" className="vl-dag-nav-btn" onClick={() => stepMatch(1)} disabled={matchedNodes.length <= 1} title="下一张匹配卡片" aria-label="下一张匹配卡片">
+                        <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  )}
+                  <SlidingTabs<"subgraph" | "full"> variant="sm" ariaLabel="筛选展示方式" value={filterScope} onChange={setFilterScope} items={FILTER_SCOPE_ITEMS} />
+                </>
+              ) : (
+                <span className="vl-dag-hover-legend">
+                  {hoveredId ? (
+                    <>
+                      <span className="vl-dag-legend-dot is-up" />前置
+                      <span className="vl-dag-legend-dot is-down" />下游 · <code style={{ color: "var(--text-1)" }}>{hoveredId}</code>
+                    </>
+                  ) : "悬停任意节点高亮前置 / 下游依赖"}
+                </span>
+              )}
+            </div>
           </div>
 
-          <div
-            ref={canvasWrapRef}
-            className="vl-dag-canvas-wrap"
-            onMouseDown={e => { if (e.button === 1 || e.button === 2) e.preventDefault(); }}
-            onPointerDown={onPointerDown}
-            onPointerMove={panZoom.onPointerMove}
-            onPointerUp={panZoom.onPointerUp}
-            onPointerCancel={panZoom.onPointerUp}
-            onLostPointerCapture={panZoom.onPointerUp}
-            onContextMenu={e => e.preventDefault()}
-          >
-            <svg width="100%" height="100%" role="img" aria-label="2D 卡片依赖拓扑图">
-              <defs>
-                <marker id="vl-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--graph-edge)" />
-                </marker>
-                <marker id="vl-arrow-hi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--text-1)" />
-                </marker>
-              </defs>
-              <g transform={`translate(${pan.x}, ${pan.y}) scale(${pan.scale})`}>
-                {layout.edges.map(e => {
-                  const s = layout.byId.get(e.source);
-                  const t = layout.byId.get(e.target);
-                  if (!s || !t) return null;
-                  const x1 = s.x + 196;
-                  const y1 = s.y;
-                  const x2 = t.x;
-                  const y2 = t.y;
-                  const mx = (x1 + x2) * 0.5;
-                  const hot = hoveredId && (e.source === hoveredId || e.target === hoveredId);
-                  const dimmed = Boolean(hoveredId && !hot);
-                  return (
-                    <path
-                      key={`${e.source}->${e.target}`}
-                      d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`}
-                      fill="none"
-                      stroke={hot ? "var(--text-1)" : "var(--graph-edge)"}
-                      strokeWidth={hot ? 2 : 1.15}
-                      opacity={dimmed ? 0.16 : hot ? 0.95 : 0.78}
-                      markerEnd={hot ? "url(#vl-arrow-hi)" : "url(#vl-arrow)"}
-                    />
-                  );
-                })}
-
-                {layout.nodes.map(item => {
-                  const { node, x, y } = item;
-                  const match = matchesFilter(node);
-                  const dimByHover = Boolean(highlightedIds && !highlightedIds.has(node.id));
-                  const opacity = !match ? 0.18 : dimByHover ? 0.24 : 1;
-                  const meta = CARD_STATUS_META[node.status];
-                  const isHot = hoveredId === node.id;
-                  return (
-                    <g
-                      key={node.id}
-                      data-card-id={node.id}
-                      transform={`translate(${x}, ${y - 31})`}
-                      opacity={opacity}
-                      style={{ cursor: "pointer", userSelect: "none" }}
-                      onMouseEnter={() => setHoveredId(node.id)}
-                      onMouseLeave={() => setHoveredId(null)}
-                      onClick={() => {
-                        if (!dragRef.current.moved) onOpenDossier(node.id);
-                      }}
-                    >
-                      <rect
-                        width={196}
-                        height={62}
-                        rx={14}
-                        fill="var(--surface-2)"
-                        stroke={isHot ? "var(--text-1)" : "var(--border-strong)"}
-                        strokeWidth={isHot ? 1.6 : 1}
-                        strokeDasharray={node.status === "canceled" ? "4 3" : undefined}
-                      />
-                      <circle cx={15} cy={21} r={3.5} fill={meta?.color || "#71717A"} />
-                      <text
-                        x={26}
-                        y={25}
-                        fill="var(--text-1)"
-                        fontSize={12}
-                        fontWeight={600}
-                        fontFamily="ui-monospace,SFMono-Regular,Menlo,monospace"
-                      >
-                        {node.id.length > 16 ? `${node.id.slice(0, 15)}…` : node.id}
-                      </text>
-                      <text
-                        x={184}
-                        y={24}
-                        textAnchor="end"
-                        fill="var(--text-3)"
-                        fontSize={10}
-                        fontFamily="ui-monospace,SFMono-Regular,Menlo,monospace"
-                      >
-                        {CARD_KIND_LABELS[node.cardKind] || node.cardKind}
-                      </text>
-                      <text x={14} y={46} fill="var(--text-2)" fontSize={11.5}>
-                        {node.title.length > 15 ? `${node.title.slice(0, 15)}…` : node.title}
-                      </text>
-                    </g>
-                  );
-                })}
-              </g>
-            </svg>
-
-            <div className="vl-dag-controls vl-glass">
-              <button type="button" className="icon-button" onClick={panZoom.zoomIn} title="放大" aria-label="放大">
-                <Plus size={14} />
-              </button>
-              <button type="button" className="icon-button" onClick={panZoom.zoomOut} title="缩小" aria-label="缩小">
-                <Minus size={14} />
-              </button>
-              <button type="button" className="icon-button" onClick={fitToGraph} title="适应画布" aria-label="适应画布">
-                <Maximize2 size={14} />
-              </button>
-            </div>
+          <div className="vl-dag-stage">
+            <CardDagCanvas
+              ref={canvasRef}
+              layout={activeLayout}
+              filterActive={filterActive}
+              filterMode={filterScope}
+              matchedIds={matchedIds}
+              contextIds={contextIds}
+              focusedMatchId={focusedMatch?.id || null}
+              onHoverChange={setHoveredId}
+              onOpenDossier={onOpenDossier}
+            />
+            {filterActive && matchedNodes.length === 0 && (
+              <div className="vl-dag-empty-overlay">
+                <div className="vl-dag-empty-card vl-glass">
+                  <div style={{ fontWeight: 500, marginBottom: 4 }}>没有匹配当前筛选条件的卡片</div>
+                  <div className="muted" style={{ fontSize: 12.5, marginBottom: 12 }}>可以更换状态标签、清空搜索词，或显示已取消/回滚卡片。</div>
+                  <button type="button" className="vl-btn sm primary" onClick={() => { setQuery(""); setStatusFilter("all"); }}>清除筛选</button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       ) : (
@@ -381,34 +320,19 @@ export function CardPracticalViews({
                   </td>
                   <td data-label="标题">
                     <div style={{ fontWeight: 500 }}>{n.title}</div>
-                    {n.parentCardCode && (
-                      <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
-                        拆自 <code>{n.parentCardCode}</code>
-                      </div>
-                    )}
+                    {n.parentCardCode && <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>拆自 <code>{n.parentCardCode}</code></div>}
                   </td>
                   <td className="mono" data-label="深度">D{n.splitDepth}</td>
                   <td className="mono" data-label="前置依赖">{upstreamCountById.get(n.id) ?? 0}</td>
                   <td className="mono" data-label="下游依赖">{downstreamCountById.get(n.id) ?? 0}</td>
                   <td className="vl-resp-actions" data-label="">
-                    <button
-                      type="button"
-                      className="vl-btn sm"
-                      onClick={e => {
-                        e.stopPropagation();
-                        onLocateIn3D(n.id);
-                      }}
-                    >
-                      定位 3D ↗
-                    </button>
+                    <button type="button" className="vl-btn sm" onClick={e => { e.stopPropagation(); onLocateIn3D(n.id); }}>定位 3D ↗</button>
                   </td>
                 </tr>
               ))}
               {filteredTableNodes.length === 0 && (
                 <tr className="vl-resp-empty-row">
-                  <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 32 }}>
-                    没有匹配当前筛选条件的卡片。
-                  </td>
+                  <td colSpan={8} className="muted" style={{ textAlign: "center", padding: 32 }}>没有匹配当前筛选条件的卡片。</td>
                 </tr>
               )}
             </tbody>
