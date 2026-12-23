@@ -119,7 +119,7 @@ frontend/dist/
 *.tmp
 ```
 
-GitHub Actions 自动构建与测试工作流（`.github/workflows/build.yml`）：在推送至 `main` 分支（及手动 `workflow_dispatch`）时自动并行执行两个作业——`build-backend`（Temurin JDK 17 + `gradle/actions/setup-gradle@v4` 运行 `./gradlew buildFatJar test`，通过全部 45 项 `UnitChecksTest` 单元测试后上传 `voirilean-backend` 工件含 `voirilean.jar`）与 `build-frontend`（Bun `1.3.10` + 缓存 `~/.bun/install/cache`，依次运行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun run build` 与 `bun run test`，通过全部前端渲染与构建产物门禁测试后上传 `voirilean-frontend` 工件含 `frontend/dist/` 全部构建产物）。
+GitHub Actions 自动构建与测试工作流（`.github/workflows/build.yml`）：在推送至 `main` 分支（及手动 `workflow_dispatch`）时自动并行执行两个作业——`build-backend`（Temurin JDK 17 + `gradle/actions/setup-gradle@v4` 运行 `./gradlew buildFatJar test`，通过全部 46 项 `UnitChecksTest` 单元测试后上传 `voirilean-backend` 工件含 `voirilean.jar`）与 `build-frontend`（Bun `1.3.10` + 缓存 `~/.bun/install/cache`，依次运行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun run build` 与 `bun run test`，通过全部前端渲染与构建产物门禁测试后上传 `voirilean-frontend` 工件含 `frontend/dist/` 全部构建产物）。
 
 ---
 
@@ -617,7 +617,7 @@ PostgreSQL 共创建 **14 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `state` | `VARCHAR(24)` | `NOT NULL DEFAULT 'ACTIVE'` | `ACTIVE` / `REVIEW` / `COMPLETED` / `GIVEN_UP` / `TIMED_OUT` / `ROLLED_BACK`（验收失败自动退回 `ACTIVE` 并写 `failure_reason`） |
 | `expires_at` | `TIMESTAMPTZ` | `NOT NULL` | 超时截止时间（活跃操作与作业结束时自动续期 `NOW() + inactivityTimeoutSeconds`） |
 | `failure_reason` | `TEXT` | `NULL` | 最近一次验收失败/超时/放弃原因（结构化放弃与命题错误证据统一存于 `card_feedbacks`） |
-| `ended_at` | `TIMESTAMPTZ` | `NULL` | 会话进入终态（`COMPLETED` / `GIVEN_UP` / `TIMED_OUT` / `ROLLED_BACK`）的时间戳；若已 `COMPLETED` 的拆卡会话后续回滚为 `ROLLED_BACK`，通过 `CASE WHEN ended_at IS NOT NULL THEN ended_at ELSE now END` 保留原完成时间；用于计算会话真实持续时长 `durationMs` |
+| `ended_at` | `TIMESTAMPTZ` | `NULL` | 会话进入终态（`COMPLETED` / `GIVEN_UP` / `TIMED_OUT` / `ROLLED_BACK`）的时间戳；若已 `COMPLETED` 的拆卡会话后续回滚为 `ROLLED_BACK`，通过 `COALESCE(ended_at, ?)`（JDBC 参数绑定，与 `created_at` 保持同一时区序列化路径）保留原完成时间；用于计算会话真实持续时长 `durationMs` |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 
 约束与索引（全部紧凑部分索引，绝不膨胀历史终态会话）：
@@ -1637,7 +1637,7 @@ stateDiagram-v2
 ```text
 Voirilean/
 ├── backend/src/test/kotlin/dev/voirilyn/voirilean/
-│   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（45 个 @Test 用例，经 `./gradlew test` 运行，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
+│   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（46 个 @Test 用例，经 `./gradlew test` 运行，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
 ├── frontend/test/
 │   └── rendering.ts                    # [Git 跟踪 + CI] 前端单元测试（`bun run test`，覆盖语法高亮、TeX/KaTeX/Markdown 渲染、不可变星系群/幂律星等双旋臂涡旋星系深度 17 链及 1,282 卡偏斜压力测试、四象限均衡与分级零碰撞校验、300 节点 2D DAG 均衡布局、全部 9 支 GLSL 着色器语法与零背景白点门禁、全量 TSX↔styles.css 零缺失类门禁与纯中性设计系统/生产构建产物检查）
 └── test/

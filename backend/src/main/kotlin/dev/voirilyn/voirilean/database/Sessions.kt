@@ -8,7 +8,6 @@ import kotlinx.datetime.Instant
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
-import org.jetbrains.exposed.sql.kotlin.datetime.KotlinInstantColumnType
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
 class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
@@ -134,6 +133,9 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         }
     }
 
+    internal fun endedAtParam(now: Instant): QueryParameter<Instant?> =
+        QueryParameter(now, SessionTable.endedAt.columnType)
+
     suspend fun updateState(
         id: SessionId,
         state: SessionState,
@@ -146,9 +148,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             if (state.isActive()) {
                 it[table.endedAt] = null
             } else {
-                it[table.endedAt] = Case()
-                    .When(with(SqlExpressionBuilder) { table.endedAt.isNotNull() }, table.endedAt)
-                    .Else(LiteralOp(KotlinInstantColumnType(), now))
+                it[table.endedAt] = Coalesce(table.endedAt, endedAtParam(now))
             }
         } > 0
     }

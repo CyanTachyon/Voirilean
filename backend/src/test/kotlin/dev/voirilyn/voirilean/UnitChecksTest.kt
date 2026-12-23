@@ -12,6 +12,8 @@ import dev.voirilyn.voirilean.dashboard.MonitorWorkloadBundle
 import dev.voirilyn.voirilean.dashboard.ProjectCodeStatsService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Projects
+import dev.voirilyn.voirilean.database.Sessions
+import org.jetbrains.exposed.sql.QueryBuilder
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
@@ -3189,6 +3191,7 @@ class UnitChecksTest {
     @Test fun mcpServerBasics() = testMcpServerBasics()
     @Test fun workspaceVersionRouteIsolation() = testWorkspaceVersionRouteIsolation()
     @Test fun gitMirrorEndToEnd() = testGitMirrorEndToEnd()
+    @Test fun sessionEndedAtUsesJdbcParameterBinding() = testSessionEndedAtUsesJdbcParameterBinding()
 }
 
 private fun testMcpServerBasics() {
@@ -3388,4 +3391,24 @@ private fun testGitMirrorEndToEnd() {
     } finally {
         FileUtils.deleteRecursivelySafe(tmp)
     }
+}
+
+private fun testSessionEndedAtUsesJdbcParameterBinding() {
+    val now = Instant.parse("2026-12-23T01:56:26Z")
+    val param = Sessions().endedAtParam(now)
+    assertTrue(param.value == now, "QueryParameter value must match now")
+    assertTrue(
+        param.sqlType == Sessions.SessionTable.endedAt.columnType &&
+            param.sqlType::class == Sessions.SessionTable.createdAt.columnType::class,
+        "endedAt and createdAt must share identical KotlinInstantColumnType binding",
+    )
+    val qb = QueryBuilder(prepared = true)
+    param.toQueryBuilder(qb)
+    assertTrue(qb.toString() == "?", "prepared QueryBuilder must emit '?' placeholder, got: $qb")
+    assertTrue(qb.args.size == 1, "expected 1 bound JDBC argument, got ${qb.args.size}")
+    assertTrue(
+        qb.args[0].first == Sessions.SessionTable.endedAt.columnType && qb.args[0].second == now,
+        "bound JDBC argument must match (endedAt.columnType, now): (${qb.args[0].first::class.simpleName}, ${qb.args[0].second})",
+    )
+    println("[PASS] Sessions.endedAt uses JDBC QueryParameter binding (same TZ path as createdAt)")
 }
