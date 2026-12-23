@@ -399,7 +399,7 @@ class CardSplitService(
                     status = initialTermStatus,
                     priority = 1000,
                     description = payload.description,
-                    dependsOn = listOf(sourceCard.code),
+                    dependsOn = emptyList(),
                     ownedPaths = cleanOwned,
                     targetCode = payload.targetCode,
                     splitDepth = 0,
