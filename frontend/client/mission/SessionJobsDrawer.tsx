@@ -72,7 +72,7 @@ export function SessionJobList({
                 </span>
                 {j.workerNodeName && (
                   <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                    {j.workerNodeName}{j.slotIndex != null ? ` · slot #${j.slotIndex + 1}` : ""}
+                    {j.workerNodeName}
                   </span>
                 )}
                 {j.buildSeedUsed && <span className="vl-badge tone-info">暖种子</span>}

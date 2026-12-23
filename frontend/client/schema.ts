@@ -302,7 +302,6 @@ export interface JobExecutionFields extends JobTimingFields {
   state: string;
   phase: string;
   workerNodeName?: string | null;
-  slotIndex?: number | null;
   buildSeedUsed: boolean;
   attempt: number;
   rebaseAttempt: number;

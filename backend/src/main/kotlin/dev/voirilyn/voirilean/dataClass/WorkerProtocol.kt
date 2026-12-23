@@ -25,12 +25,6 @@ sealed interface WorkerFrame {
     )
 
     @Serializable
-    data class RunningJobBrief(
-        val jobId: String,
-        val slotIndex: Int,
-    )
-
-    @Serializable
     data class TelemetryMetrics(
         val cpuPercent: Double,
         val memoryUsedBytes: Long,
@@ -55,7 +49,7 @@ sealed interface WorkerFrame {
         val failedEnvs: Map<String, String> = emptyMap(),
         val envVersions: Map<String, String> = emptyMap(),
         val hardware: HardwareProfile,
-        val runningJobs: List<RunningJobBrief> = emptyList(),
+        val runningJobIds: List<String> = emptyList(),
         val pendingResultJobIds: List<String> = emptyList(),
         val jarSha256: String? = null,
     ) : WorkerFrame {
@@ -94,7 +88,6 @@ sealed interface WorkerFrame {
     @SerialName("worker.heartbeat")
     data class WorkerHeartbeat(
         val metrics: TelemetryMetrics,
-        val busySlots: List<Int>,
         val runningJobIds: List<String>,
         val readyEnvs: List<String> = emptyList(),
         val preparingEnvs: List<String> = emptyList(),
@@ -161,7 +154,6 @@ sealed interface WorkerFrame {
     @SerialName("worker.job_accepted")
     data class WorkerJobAccepted(
         val jobId: String,
-        val slotIndex: Int,
     ) : WorkerFrame
 
     @Serializable

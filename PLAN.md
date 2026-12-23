@@ -639,7 +639,6 @@ PostgreSQL 共创建 **14 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `state` | `VARCHAR(24)` | `NOT NULL DEFAULT 'QUEUED'` | `QUEUED` / `DISPATCHING` / `RUNNING` / `PASSED` / `FAILED` / `RESOURCE_FAILED` / `CANCELLED` |
 | `phase` | `VARCHAR(24)` | `NOT NULL DEFAULT 'QUEUED'` | `QUEUED` / `SYNCING` / `SEEDING` / `SOURCE_CHECK` / `COMPILING` / `FULL_BUILD` / `AXIOM_AUDIT` / `FINISHED` |
 | `worker_node_id` | `UUID` | `NULL REFERENCES worker_nodes(id)` | 分配到的执行节点（验收须满足 `allow_acceptance = TRUE`） |
-| `slot_index` | `INTEGER` | `NULL` | 占用的槽位编号（从 0 起） |
 | `target_paths` | `JSONB` | `NOT NULL DEFAULT '[]'` | 需要编译检查的目标文件路径列表 `List<String>` |
 | `target_mainline_revision_seq` | `BIGINT` | `NULL` | 验收叠加时的主线修订序号（用于直接比对 `projects.head_lean_revision_seq` 判断是否需 rebase） |
 | `published_revision_seq` | `BIGINT` | `NULL` | 发布成功后生成的新主线修订序号（`Rev #N`） |
@@ -1038,7 +1037,6 @@ stateDiagram-v2
         "phase": "FINISHED",
         "workerNodeId": "w1000000-0000-4000-8000-000000000001",
         "workerNodeName": "pc-ubuntu-01",
-        "slotIndex": 0,
         "targetMainlineRevisionSeq": null,
         "publishedRevisionSeq": null,
         "buildSeedUsed": true,
@@ -1064,7 +1062,6 @@ stateDiagram-v2
         "phase": "FULL_BUILD",
         "workerNodeId": "w2000000-0000-4000-8000-000000000002",
         "workerNodeName": "central-verifier-01",
-        "slotIndex": 0,
         "targetMainlineRevisionSeq": 12,
         "publishedRevisionSeq": null,
         "buildSeedUsed": true,
@@ -1230,7 +1227,7 @@ stateDiagram-v2
 | `GET /api/projects` | 依 `publicDashboardRead` | 获取全部可用项目摘要列表（通过 SQL `GROUP BY` 一次性汇总 `completedCards`/`totalCards`/`activeSessions` 与就绪节点数，并统一按 `ACTIVE` 进行中 → `COMPLETED` 完成 → `ARCHIVED` 存档、同状态按 `createdAt` 创建先后排列；`ProjectAdmins` 与前端列表/下拉/命令面板/3D 星系群保持一致） | `{ "projects": List<ProjectSummary> }` |
 | `GET /api/projects/{id}/cards?status=...` | 同上 | 轻量拉取指定项目任务卡元数据列表（SQL 仅投影 `code`/`title`/`kind`/`status`/`dependsOn`/`ownedPaths`/`targetPath`/`updatedAt`，剔除 `description`；支持可选 `?status=READY` 等状态过滤供运行台直拉可领取卡，不解析任何 Lean AST 或主线文档） | `List<ProjectCardItem>` |
 | `GET /api/cards/{id}/detail?projectId=...` | 同上 | 按需在 `REPEATABLE READ` 只读事务内聚合单卡完整上下文（关系解析采用轻量 9 列 `listGraphNodesByProject` 投影，仅单卡读取完整 `CardRecord`）：全部活跃/历史会话（含 `endedAt`/`durationMs`、单次查询汇总的作业数、最近作业类型/状态与失败原因，未登录自动隐藏 `email`）、按原因拆分的放弃与会话统计（`INVALID_STATEMENT`/`TOO_HARD`/`OTHER`/`TIMED_OUT`/`ROLLED_BACK`/`COMPLETED`）、拆卡父卡与同次拆卡兄弟卡、前后置双向依赖、`ownedPaths` 及完成者/耗时归属 | `PanelCardDetailResponse` |
-| `GET /api/sessions/{id}` | 同上 | 按需只读拉取单个会话的完整生命周期详情与按创建时间倒序（最新在上）排列的作业流水线 `jobs`（每条含 `waitMs`/`prepareMs`/`buildMs`/`auditMs`/`durationMs`/`totalMs`、`workerNodeName`/`slotIndex`/`buildSeedUsed`/`targetPaths`/`failureReason`）；未登录请求自动隐藏 `email` | `PanelSessionDetailResponse` |
+| `GET /api/sessions/{id}` | 同上 | 按需只读拉取单个会话的完整生命周期详情与按创建时间倒序（最新在上）排列的作业流水线 `jobs`（每条含 `waitMs`/`prepareMs`/`buildMs`/`auditMs`/`durationMs`/`totalMs`、`workerNodeName`/`buildSeedUsed`/`targetPaths`/`failureReason`）；未登录请求自动隐藏 `email` | `PanelSessionDetailResponse` |
 | `GET /api/jobs/{id}/detail` | 同上 | 返回内嵌 `job: OpsJobRow` 的作业基本信息及按尝试编号倒序（最新在上）的 `attempts: List<JobAttemptRecord>` 与多步骤进度 `steps: List<JobStepRecord>`（对活跃作业实时合入内存 `JobAttemptProgressTracker` 由 Worker 结构化 `stepUpdates` 驱动的最新进度；仅对外部 `lake build` 输出保留单条 `[cur/tot] Built` 正则，在真实 `Built` 行累加 `builtCount` 并扣除缓存跳过数展示 `builtCount / (builtCount + max(0, tot - cur))`，全命中缓存时隐藏进度条并标注 `全部命中缓存（无需重新编译）`） | `PanelJobDetailResponse` (`job`, `projectTitle`, `targetPaths`, `targetMainlineRevisionSeq`, `attempts`) |
 | `GET /api/jobs/{id}/log?offset=&limit=` | 同上 | 供前端「运行台」作业详情抽屉（支持全部或单次尝试区间）与卡片档案流式读取任意历史/进行中作业的完整非截断日志（复用 `JobLogStore.readLogSlice` UTF-8 安全边界对齐；若磁盘 `.log` 已回收则在 `offset <= 0` 时回退返回 `logExcerpt`） | `JobLogSlice` (`jobId`, `state`, `phase`, `offset`, `nextOffset`, `eof`, `content`) |
 | `GET /api/snapshot?projectId=...&view=overview\|full&omitModules=0\|1` | 同上（支持 `ETag` 预检 -> `304`） | 先调用轻量 `resolveSnapshotContext`（单次查库 + 与用户身份无关的统一版本号 ETag），`If-None-Match` 命中直接 `304`；`ProgressNode` 严格收敛为渲染 3D 星空/2D 拓扑/清单所需的 8 个最小字段（`id`/`title`/`cardKind`/`status`/`priority`/`splitDepth`/`parentCardCode`/`splitRolledBack`），依赖边仅通过 `edges` 单次下发，彻底移除 `description`/`review`/`feedbacks`/`notes`/`modules`/`dependsOn`/`sessionIds`/`targetPath`/`createdBySplitId`/`invalidStatementStreak`/`completedByUsername`/`completionDurationMs` 与顶层 `sessions`；`omitModules=1` 走独立 `cardGraphCache` 快路径（查 `projects`/`cards` 9 列图投影/`card_splits` 及项目依赖摘要 + O(1) 缓存 `codeStats`，零 manifest 读取、零 Lean 文件索引、零反馈/会话/用户查询）；`omitModules=0` 走独立 `fullSnapshotCache` 按需构建带 `taskIds` 与已发布 `notePaths` 的 `LeanModule` 列表并同步回填 `cardGraphCache` | `Snapshot` |
@@ -1337,7 +1334,7 @@ stateDiagram-v2
 ##### A. 注册与配置同步
 
 **`worker.hello`（Worker -> Central，连接建立后必发）**：
-上报 `protocolVersion`、`nodeName`、`hostname`、当前运行 JAR 摘要 `jarSha256`（由 `WorkerSelfUpdate` 基于 `VOIRILEAN_WORKER_JAR` 或 `codeSource` 流式计算）、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, 可选 `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）、`runningJobs` 与 `pendingResultJobIds`（断线期间已完工待回传结果 ID）。中央在正式注册前先以 `WorkerBundleService.resolveWorkerJarInfo()` 缓存的当前服务端 JAR SHA-256 比对 `hello.jarSha256`：若不一致，则**不注册进在线调度池**（同时即时对账清理该节点在 DB 中的残留 `DISPATCHING`/`RUNNING` 作业），立即下发 `central.update_required` 并正常关闭 WebSocket；一致时才继续对账 `runningJobs ∪ pendingResultJobIds` 并下发 `central.welcome` 唤醒 `JobDispatcher` 派单。
+上报 `protocolVersion`、`nodeName`、`hostname`、当前运行 JAR 摘要 `jarSha256`（由 `WorkerSelfUpdate` 基于 `VOIRILEAN_WORKER_JAR` 或 `codeSource` 流式计算）、多环境就绪集合（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, 可选 `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）、`runningJobIds` 与 `pendingResultJobIds`（断线期间已完工待回传结果 ID）。中央在正式注册前先以 `WorkerBundleService.resolveWorkerJarInfo()` 缓存的当前服务端 JAR SHA-256 比对 `hello.jarSha256`：若不一致，则**不注册进在线调度池**（同时即时对账清理该节点在 DB 中的残留 `DISPATCHING`/`RUNNING` 作业），立即下发 `central.update_required` 并正常关闭 WebSocket；一致时才继续对账 `runningJobIds ∪ pendingResultJobIds` 并下发 `central.welcome` 唤醒 `JobDispatcher` 派单。
 
 **`central.update_required`（Central -> Worker，握手发现 JAR 哈希不一致时下发）**：
 携带 `expectedJarSha256` 与 `jarSizeBytes`。Worker 收到后关闭当前 WebSocket 会话，先经 `dataDir/.last-self-update.txt` 核验 60 秒内是否已对同一哈希退出过（防外层脚本异常导致的死循环重启），随后流式请求 `GET /api/worker/jar`（仅校验有效未禁用用户的 `X-User-UUID` 与合法 `X-Node-Name`，不要求节点已在线注册；响应附 `Cache-Control: no-store`，中央 Netty 配置 `responseWriteTimeoutSeconds = 0` + `tcpKeepAlive = true` 且 `Compression` 排除 `application/java-archive` 与 `application/octet-stream`，Worker `KtorClient` 安装 `HttpTimeout`、置 `engine.requestTimeout = 0` 并对 JAR 下载启用 `INFINITE_TIMEOUT_MS` 总时长 + `120s` 静默读超时以兼容低速广域网）写入同目录临时文件、逐字节核验体积与 `SHA-256`，再用当前 Java 17 运行时拉起子进程执行 `java -jar <tmp> -verifyJar` 防变砖预检（必须 `exit 0` 且输出 `VOIRILEAN_JAR_OK`）；全部通过后原子重命名为 `voirilean.jar.new`、取消残留本地子进程，由主循环返回退出码 `75` 交由 `Power.shutdown(75)` 释放 `.worker.lock` 并通知外层启动脚本完成替换重启（任一校验失败则删除临时文件、保持旧 JAR 存活并按退避重试）。
@@ -1381,7 +1378,6 @@ stateDiagram-v2
     "netRxDeltaBytes": 276488,
     "netTxDeltaBytes": 92160
   },
-  "busySlots": [0],
   "runningJobIds": ["d1000000-0000-4000-8000-000000000001"],
   "readyEnvs": ["3f9a...c210"],
   "preparingEnvs": [],
@@ -1400,8 +1396,7 @@ stateDiagram-v2
 ```json
 {
   "type": "worker.job_accepted",
-  "jobId": "d1000000-0000-4000-8000-000000000001",
-  "slotIndex": 1
+  "jobId": "d1000000-0000-4000-8000-000000000001"
 }
 ```
   - 节点在本地执行前对比 `blobs/` 缓存，仅对缺失 SHA-256 发起授权 HTTP Blob Pull。
@@ -1463,7 +1458,7 @@ stateDiagram-v2
 ```
 
 #### 3) 断线恢复与幂等保证
-- Worker 进程与执行中的 cgroup 子进程解耦：短暂网络抖动（如 10 秒断网）**不会中止**节点正在编译的 Lean 作业；重连后通过 `worker.hello.runningJobs` 与 `pendingResultJobIds` 重新对齐状态并续传剩余日志与结果。
+- Worker 进程与执行中的 cgroup 子进程解耦：短暂网络抖动（如 10 秒断网）**不会中止**节点正在编译的 Lean 作业；重连后通过 `worker.hello.runningJobIds` 与 `pendingResultJobIds` 重新对齐状态并续传剩余日志与结果。
 - 仅当节点离线超过 `workerHeartbeatTimeoutSeconds`（默认 45 秒）且未重连，中央才主动调用 `live.transport.close(CloseReason(4002, "Heartbeat timeout"))` 关闭僵尸连接（带 3s 优雅关闭上限与强制 `cancel()` 兜底；`WorkerWs` 收帧循环同时校验 `workerRegistry.getLive(record.id) === live`，一旦连接已失步即刻关闭退出），并将该节点上的未完成作业标记为 `RESOURCE_FAILED`、递增 `attempt` 按 `maxDiagnosticRetries` 自动重排至其他健康节点；客户端 `WorkerWsClient` 在收到服务端关闭/EOF、发送心跳失败或非停机引发的内部 `CancellationException` 时记录明确的 `[WARN]` 日志并按退避策略自动重连；若原节点随后重连并上报旧 `(jobId, attempt)`，中央直接丢弃陈旧结果并返回 `central.job_cancel` 清理孤儿任务，绝不重复发布。
 
 ### 6.8 内置 MCP 服务器协议（`/api/mcp` 与 `/api/mcp/{token}`，零 OAuth / 零新增配置）
@@ -1528,7 +1523,7 @@ stateDiagram-v2
    - 支持 `allowSorryPaths` 在 `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` 时仅对临时 `stubFiles` 豁免 `sorry` 词法检测，而对其 `src/Targets/*.lean` 与 `src/<ModuleRoot>/Specs/**` 严格禁含禁用词，且所有 `Specs`/`Impl`（含临时 `stubFiles`）均严禁反向 `import Targets`。
 3. **Linux 隔离模式、防 OOM 与按活跃槽数动态分摊编译线程（`CgroupGuard` / `WorkerEngine` / `LeanExecutor`）**：
    - 支持 4 种隔离模式（默认 `AUTO`；Linux 隔离模式均 fail-closed，缺失对应系统工具时直接抛 `IllegalStateException`，绝不静默降级为无隔离）：`AUTO`（默认：Linux 自动优先启用 `BUBBLEWRAP` 并在支持时叠加 `systemd-run --user` cgroup 硬限制，缺少 `bwrap` 时自动回退 `SYSTEMD_CGROUP`，两者皆不可用则直接报错；Windows / macOS 自动使用 `SUBPROCESS`）、`SUBPROCESS`（跨平台普通子进程，仅做进程树与超时清理）、`SYSTEMD_CGROUP`（Linux `systemd-run --user` 施加 `MemoryMax`/`MemorySwapMax=0`/`TasksMax=4096`/`CPUQuota`/`RuntimeMaxSec`/`KillMode=control-group` 硬限制）、`BUBBLEWRAP`（Linux `bwrap` 只读挂载根文件系统，用 `--tmpfs` 遮蔽 `/root`、`$HOME`、`workDir`、`dataDir` 后仅按需 `--ro-bind` 挂载当前工具链与包目录、`--bind` 挂载作业 `workDir`/`tmpDir`，并开启 `--unshare-net`/`--die-with-parent`；若宿主机 `systemd-run --user` 可用则自动在外层叠加 cgroup 硬限制）。若检测到 `oom_kill` 或退出码 `137`，回传 `RESOURCE_FAILED` (`retryable=true`) 触发自动重排。
-   - **按当前活跃槽数动态分摊 CPU 线程 + 静态内存上限**：`CgroupGuard.computeBudget(configuredSlots, totalMemoryBytes, cpuCores, maxSeconds, activeBusySlots)` 将每槽内存上限 `memoryBytes` 固定按 `configuredSlots` 静态切分以防止并发扩张引发 OOM，同时将 CPU 线程预算按实时活跃槽数动态平分：`cpuShare = ceil(maxCpu / activeBusySlots)` 并与 `memThreads` 及上限 `16` 取最小值。`WorkerEngine` 通过 `threadsProvider` 读取当前 `busySlots.size.coerceAtLeast(1)`，而 `LeanExecutor` 在每个命令阶段（`FULL_BUILD` / `COMPILING` / `AXIOM_AUDIT`）启动前重新计算 `stepThreads`，同时注入环境变量 `LEAN_NUM_THREADS=$stepThreads`（由 Lean 4 / Lake C++ `task_manager` 读取，兼顾 `lake build` 与子进程 `lean`）并在 `lake lean`/`lake env lean` 中传入 `-j$stepThreads`（日志同步记录 `[LEAN_NUM_THREADS=N]`），保证单作业吃满多核、满载并发时不发生 $N\times$ 线程超订抖动。
+   - **按当前活跃槽数动态分摊 CPU 线程 + 静态内存上限**：`CgroupGuard.computeBudget(configuredSlots, totalMemoryBytes, cpuCores, maxSeconds, activeBusySlots)` 将每槽内存上限 `memoryBytes` 固定按 `configuredSlots` 静态切分以防止并发扩张引发 OOM，同时将 CPU 线程预算按实时活跃槽数动态平分：`cpuShare = ceil(maxCpu / activeBusySlots)` 并与 `memThreads` 及上限 `16` 取最小值。`WorkerEngine` 通过 `threadsProvider` 读取当前 `runningJobIds.size.coerceAtLeast(1)`，而 `LeanExecutor` 在每个命令阶段（`FULL_BUILD` / `COMPILING` / `AXIOM_AUDIT`）启动前重新计算 `stepThreads`，同时注入环境变量 `LEAN_NUM_THREADS=$stepThreads`（由 Lean 4 / Lake C++ `task_manager` 读取，兼顾 `lake build` 与子进程 `lean`）并在 `lake lean`/`lake env lean` 中传入 `-j$stepThreads`（日志同步记录 `[LEAN_NUM_THREADS=N]`），保证单作业吃满多核、满载并发时不发生 $N\times$ 线程超订抖动。
 
 ### 7.3 统一调度器（`JobDispatcher`）、零节点排队告警与超时豁免（`SessionLifecycleService`）
 
@@ -1613,7 +1608,7 @@ stateDiagram-v2
   - **耗时与吞吐分析（`GET /api/queue-metrics`）**：分窗统计正式验收/普通诊断队列均值与 P90 及执行节点吞吐；**最慢作业瓶颈诊断榜**支持 `正式验收 Top 12` / `普通诊断与预检 Top 12` 通道切换，**点击任意慢作业行原地展开行内诊断面板**，直接呈现四段耗时甘特条、自动识别的主瓶颈阶段徽章、6 项精确阶段耗时（端到端 / 排队等待 / 节点处理 / 编译前准备 / Lake 构建 / 公理审计）、持有者/节点/目标路径/重试/UUID 元信息，以及「查看作业步骤与日志 ↗」与「打开卡片档案并定位此作业 ↗」两个直达入口。
 - **统一算力网与 4 维交互曲线（`grid/ComputeGridView.tsx`）**：
   - 合并原「服务器监控」与「计算节点」：同时订阅 `GET /api/monitor?range=1h|6h|24h|3d` 与 `GET /api/workers`，集中展示节点在线状态、硬件配置、工具链预热（`provision`）、槽位在线调优与角色开关（限全局 `ADMIN`）。
-  - **整齐统一槽位胶囊**：所有节点槽位均严格渲染为等宽等高胶囊（`86px × 28px`，`[● slot #N]`），仅以前置语义圆点表示空闲/构建/验收/异常状态，胶囊内部绝不塞入长卡号或 `空闲` 字样；悬停浮层或点击胶囊即展示对应运行作业并直达日志终端。
+  - **并发槽胶囊**：节点槽位采用纯并发计数模型（无编号槽位绑定）：每个在途作业渲染为带语义圆点的忙碌胶囊，显示精简类型（`验收`/`重建`/`拆卡`/`终检`/`诊断`）与作业标识（`projectId:cardCode`），点击默认打开全局 `JobDetailDrawer` 步骤详情视图；空闲槽位自动折叠为单个胶囊（1 个时显示 `空闲`，超过 1 个时显示 `空闲 ×N`）。
   - **4 维交互历史曲线**：每台节点以 `2×2` 网格并排展示 **CPU / 内存 / 磁盘 / 网络收发（RX+TX 双线 + 周期累计字节）** 四张独立 SVG 交互折线图，支持时间窗口 `1h` / `6h` / `24h` / `3d` 切换与悬停/触控采样读数。
 - **协作者榜单与治理中心（`Leaderboard.tsx`, `AdminPanel.tsx`, `admin/*`, `ProjectDocsDrive.tsx`）**：
   - 沿用现有权限边界与接口契约并全面适配黑曜石/浅色纯中性视觉体系：`Leaderboard.tsx` 按项目/全平台聚合完成排名（前三名采用金/银/铜专属金属色阶徽章标记）并懒加载单人任务明细；`AdminPanel.tsx`（含 `admin/*` 11 个子组件 + 共享 `ProjectOverviewEditor.tsx`，其中 `ProjectDependenciesTab.tsx` 供项目管理员与观测用户查看/配置直接与传递项目间依赖、一键升级钉选修订、强制或安全移除依赖并审批/驳回 Agent 依赖变更申请，`ProjectGitTab.tsx` 默认以纯只读视图展示同步状态、分支与各 Remote 推送状态，需点击「编辑配置」显式进入编辑态修改并保存，`CreateProjectModal.tsx` 支持配置全局唯一 `moduleRoot` 与初始依赖，`ProjectSettingsTab.tsx` 直接复用全局 `JobDetailDrawer` 查看重建日志，默认打开项目根目录 `""` 的 `ProjectDocsDrive.tsx` 同步适配 `src/<ModuleRoot>/{Specs,Impl}/` 提示）保持所有人只读可进、项目管理员管理本项目、全局管理员管理用户/建项目权限与全局节点的严格分权，并将「项目管理 / 用户与权限」顶层切换胶囊独立锚定于页眉、将「新建项目」操作下沉至项目列表区以彻底消除切换水平位移（3D 宇宙画布暂保持原样，待后续视觉专项设计）。

@@ -701,7 +701,7 @@ export function MissionControlView({
         <div className="mission-card-foot mono">
           <span className="mission-card-owner">
             {j.ownerDisplayName || j.ownerUsername || "—"}
-            {j.workerNodeName ? ` · ${j.workerNodeName}${j.slotIndex != null ? ` #${j.slotIndex + 1}` : ""}` : ""}
+            {j.workerNodeName ? ` · ${j.workerNodeName}` : ""}
           </span>
           <div className="mission-card-actions">
             {active ? (

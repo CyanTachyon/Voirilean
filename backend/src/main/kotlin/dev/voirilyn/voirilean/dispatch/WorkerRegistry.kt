@@ -152,18 +152,19 @@ class WorkerRegistry {
         record: WorkerNodeRecord,
         session: WebSocketSession,
         env: RuntimeEnvSnapshot,
-        runningJobs: List<WorkerFrame.RunningJobBrief>,
+        runningJobIds: List<String>,
         pendingResultJobIds: List<String>,
     ): LiveWorker {
+        val uniqueRunningIds = runningJobIds.toSet()
         val live = LiveWorker(
             record = record,
             transport = wsTransport(session),
             lastHeartbeatAt = Clock.System.now(),
-            reportedBusySlotsCount = runningJobs.map { it.slotIndex }.toSet().size,
+            reportedBusySlotsCount = uniqueRunningIds.size,
         )
         val nowMs = System.currentTimeMillis()
-        for (rj in runningJobs) {
-            live.trackedJobs[rj.jobId] = TrackedJob(nowMs, running = true)
+        for (jid in uniqueRunningIds) {
+            live.trackedJobs[jid] = TrackedJob(nowMs, running = true)
         }
         val graceDeadlineMs = nowMs + 30_000L
         for (jid in pendingResultJobIds) {
@@ -258,8 +259,8 @@ class WorkerRegistry {
         val live = byId[nodeId] ?: return false
         val nowMs = System.currentTimeMillis()
         live.lastHeartbeatAt = Clock.System.now()
-        live.reportedBusySlotsCount = hb.busySlots.toSet().size
         val runningSet = hb.runningJobIds.toSet()
+        live.reportedBusySlotsCount = runningSet.size
         for (jid in runningSet) {
             live.trackedJobs.compute(jid) { _, existing ->
                 existing?.copy(running = true) ?: TrackedJob(nowMs, running = true)

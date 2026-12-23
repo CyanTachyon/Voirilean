@@ -1468,7 +1468,6 @@ class JobService(
                 phase = j.phase,
                 workerNodeId = j.workerNodeId,
                 workerNodeName = j.workerNodeId?.let { nodeNames[it] },
-                slotIndex = j.slotIndex,
                 targetMainlineRevisionSeq = j.targetMainlineRevisionSeq,
                 publishedRevisionSeq = j.publishedRevisionSeq,
                 buildSeedUsed = j.buildSeedUsed,

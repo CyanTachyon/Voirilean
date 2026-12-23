@@ -837,7 +837,7 @@ class JobDispatcher(
                     runCatching {
                         jobLogStore.appendLog(
                             jobId,
-                            "\n========== Attempt #${ctx.attempt} · worker=${node.nodeName} (slot #${frame.slotIndex + 1}) ==========\n",
+                            "\n========== Attempt #${ctx.attempt} · worker=${node.nodeName} ==========\n",
                         )
                     }
                 }
@@ -845,7 +845,6 @@ class JobDispatcher(
                 val marked = jobs.markRunning(
                     id = jobId,
                     workerNodeId = node.id,
-                    slotIndex = frame.slotIndex,
                     workerNodeName = node.nodeName,
                     logStartOffset = logStartOffset,
                     initialSteps = initialSteps,

@@ -269,19 +269,19 @@ fun Route.workerWsRoutes() {
 
         val remoteIp = call.request.origin.remoteHost
         val record = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
-        val live = workerRegistry.register(record, this, hello.runtimeSnapshot(), hello.runningJobs, hello.pendingResultJobIds)
+        val live = workerRegistry.register(record, this, hello.runtimeSnapshot(), hello.runningJobIds, hello.pendingResultJobIds)
         snapshotService.notifyWorkersChanged()
 
-        val keepJobIds = (hello.runningJobs.map { it.jobId } + hello.pendingResultJobIds).toHashSet()
+        val keepJobIds = (hello.runningJobIds + hello.pendingResultJobIds).toHashSet()
         // Reconcile DB jobs still marked DISPATCHING/RUNNING on this node that the restarted worker no longer runs or holds pending results for.
         jobDispatcher.reconcileReconnectedWorker(record.id, keepJobIds)
 
         // Cancel any orphaned jobs still running on the reconnecting worker that Central no longer assigns to it.
-        for (rj in hello.runningJobs) {
-            val jid = rj.jobId.toJobIdOrNull()
+        for (rawJobId in hello.runningJobIds) {
+            val jid = rawJobId.toJobIdOrNull()
             val summary = jid?.let { jobs.findSummaryById(it) }
             if (summary == null || summary.state.isTerminal() || summary.workerNodeId != record.id) {
-                workerRegistry.cancelJob(record.id, rj.jobId)
+                workerRegistry.cancelJob(record.id, rawJobId)
             }
         }
 

@@ -1303,7 +1303,7 @@ a { color: inherit; text-decoration: none; }
 .log-line-warn { color: var(--warn-text); display: block; }
 .log-line-ok { color: var(--ok-text); display: block; }
 
-/* === Compute Grid (算力网): Uniform Fixed-Width [● slot #N] Capsules + 4 Curves === */
+/* === Compute Grid (算力网): Concurrency Slot Capsules + 4 Curves === */
 .grid-node-list { display: flex; flex-direction: column; gap: 16px; }
 .grid-node-card {
   padding: 20px 22px;
@@ -1316,8 +1316,9 @@ a { color: inherit; text-decoration: none; }
 }
 .slot-matrix { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .slot-capsule {
-  width: 86px;
   height: 28px;
+  padding: 0 11px;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1333,7 +1334,15 @@ a { color: inherit; text-decoration: none; }
   flex-shrink: 0;
   transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
 }
-.slot-capsule.busy { border-color: var(--border-strong); color: var(--text-1); }
+.slot-capsule-name {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.slot-capsule.busy { border-color: var(--border-strong); color: var(--text-2); }
+.slot-capsule.busy .slot-capsule-name { color: var(--text-1); font-weight: 600; }
 .slot-capsule.busy:hover { background: var(--surface-3); transform: translateY(-1px); }
 .grid-metrics-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .grid-metric-card {
@@ -2658,8 +2667,8 @@ a { color: inherit; text-decoration: none; }
   .dossier-kpi { padding: 7px 10px; }
   .dossier-kpi strong { font-size: 13px; }
   .dossier-body { padding: 14px 14px 28px; gap: 14px; }
-  .slot-matrix { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-  .slot-capsule { width: 100%; height: 28px; font-size: 10.5px; gap: 4px; padding: 0 4px; }
+  .slot-matrix { gap: 6px; }
+  .slot-capsule { height: 28px; font-size: 11px; gap: 5px; padding: 0 9px; }
   .grid-metrics-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .grid-metric-card { padding: 10px 11px; gap: 6px; }
   .vl-input.sm.grid-slot-input { width: 84px; }

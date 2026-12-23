@@ -342,7 +342,7 @@ class WorkerWsClient(
                     recommendedSlots = hw.recommendedSlots,
                     hardwareMaxSlots = hw.hardwareMaxSlots,
                 ),
-                runningJobs = engine.runningJobBriefs(),
+                runningJobIds = engine.runningJobIds(),
                 pendingResultJobIds = engine.pendingResultJobIds(),
                 jarSha256 = localJarSha256,
             )

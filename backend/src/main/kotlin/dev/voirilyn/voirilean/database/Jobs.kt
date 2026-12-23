@@ -51,7 +51,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val state = enumerationByName<JobState>("state", 24).default(JobState.QUEUED)
         val phase = enumerationByName<JobPhase>("phase", 24).default(JobPhase.QUEUED)
         val workerNodeId = workerNodeId("worker_node_id").references(WorkerNodes.WorkerNodeTable.id).nullable().index()
-        val slotIndex = integer("slot_index").nullable()
         val targetPaths = jsonb("target_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val targetMainlineRevisionSeq = long("target_mainline_revision_seq").nullable()
         val publishedRevisionSeq = long("published_revision_seq").nullable()
@@ -102,7 +101,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.state,
         JobTable.phase,
         JobTable.workerNodeId,
-        JobTable.slotIndex,
         JobTable.targetPaths,
         JobTable.targetMainlineRevisionSeq,
         JobTable.publishedRevisionSeq,
@@ -161,7 +159,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             state = row[JobTable.state],
             phase = row[JobTable.phase],
             workerNodeId = row[JobTable.workerNodeId],
-            slotIndex = row[JobTable.slotIndex],
             targetPaths = row[JobTable.targetPaths],
             targetMainlineRevisionSeq = row[JobTable.targetMainlineRevisionSeq],
             publishedRevisionSeq = row[JobTable.publishedRevisionSeq],
@@ -546,7 +543,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     suspend fun markRunning(
         id: JobId,
         workerNodeId: WorkerNodeId,
-        slotIndex: Int,
         workerNodeName: String? = null,
         logStartOffset: Long = 0L,
         initialSteps: List<JobStepRecord>? = null,
@@ -568,7 +564,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 phase = "syncing",
                 workerNodeId = workerNodeId.value,
                 workerNodeName = workerNodeName ?: cur.workerNodeName,
-                slotIndex = slotIndex,
                 startedAt = now.epochSeconds,
                 logStartOffset = if (logStartOffset > 0L) logStartOffset else cur.logStartOffset,
                 steps = nextSteps,
@@ -578,7 +573,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.state] = JobState.RUNNING
             it[table.phase] = JobPhase.SYNCING
             it[table.workerNodeId] = workerNodeId
-            it[table.slotIndex] = slotIndex
             it[table.startedAt] = now
             if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
         } > 0
@@ -653,7 +647,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
             it[table.workerNodeId] = null
-            it[table.slotIndex] = null
             if (isRebase) {
                 it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
                 if (newManifestFiles != null) it[table.manifestJson] = newManifestFiles

@@ -37,7 +37,7 @@ interface ComputeGridViewProps {
   projects: ProjectSummary[];
   user: UserProfile | null;
   authVersion: number;
-  onOpenJobLog: (jobId: string) => void;
+  onOpenJobDetail: (jobId: string, fallbackJob?: OpsJobRow | null) => void;
   onOpenWorkerBundle: () => void;
 }
 
@@ -212,7 +212,7 @@ export function ComputeGridView({
   projects,
   user,
   authVersion,
-  onOpenJobLog,
+  onOpenJobDetail,
   onOpenWorkerBundle,
 }: ComputeGridViewProps) {
   const [range, setRange] = useState<MonitorRange>("1h");
@@ -479,20 +479,7 @@ export function ComputeGridView({
           {displayNodes.map((node: MonitorNode) => {
             const wView = workerById.get(node.id);
             const isManaging = managingNodeId === node.id;
-
-            // Map active jobs onto slot indices (0 .. configuredSlots - 1)
-            const jobBySlot = new Map<number, OpsJobRow>();
-            const unindexed: OpsJobRow[] = [];
-            for (const j of node.activeJobs) {
-              if (j.slotIndex != null && j.slotIndex >= 0 && j.slotIndex < node.configuredSlots && !jobBySlot.has(j.slotIndex)) {
-                jobBySlot.set(j.slotIndex, j);
-              } else {
-                unindexed.push(j);
-              }
-            }
-            for (let s = 0; s < node.configuredSlots && unindexed.length > 0; s++) {
-              if (!jobBySlot.has(s)) jobBySlot.set(s, unindexed.shift()!);
-            }
+            const idleSlots = Math.max(0, node.configuredSlots - node.activeJobs.length);
 
             const memUsed = Math.max(0, node.capacity.memoryTotal - node.capacity.memoryAvailable);
             const memDetail =
@@ -661,34 +648,45 @@ export function ComputeGridView({
                   </div>
                 )}
 
-                {/* UNIFORM FIXED-WIDTH [● slot #N] CAPSULES (Zero card codes / Zero "空闲" text!) */}
-                <div className="slot-matrix" aria-label={`${node.nodeName} 槽位矩阵`}>
-                  {Array.from({ length: Math.max(1, node.configuredSlots) }, (_, idx) => {
-                    const job = jobBySlot.get(idx);
-                    const slotLabel = `slot #${idx + 1}`;
-                    if (job) {
-                      const dotCls = job.kind === "ACCEPTANCE" ? "dot-pending" : "dot-active";
-                      const phaseText = JOB_PHASE_LABELS[job.phase] || job.phase;
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          className="slot-capsule busy"
-                          title={`${job.projectId}:${job.cardCode} · ${job.kind} (${phaseText}) · 点击查看全宽日志`}
-                          onClick={() => onOpenJobLog(job.id)}
-                        >
-                          <span className={`vl-dot ${dotCls}`} />
-                          <span>{slotLabel}</span>
-                        </button>
-                      );
-                    }
+                {/* Concurrency slot capsules: active jobs with kind + card code, collapsed idle count */}
+                <div className="slot-matrix" aria-label={`${node.nodeName} 并发槽位`}>
+                  {node.activeJobs.map(job => {
+                    const dotCls = job.kind === "ACCEPTANCE" ? "dot-pending" : "dot-active";
+                    const phaseText = JOB_PHASE_LABELS[job.phase] || job.phase;
+                    const kindShort =
+                      job.kind === "ACCEPTANCE"
+                        ? "验收"
+                        : job.kind === "REBUILD"
+                          ? "重建"
+                          : job.kind === "SPLIT_TYPECHECK"
+                            ? "拆卡"
+                            : job.kind === "TERMINAL_TYPECHECK"
+                              ? "终检"
+                              : "诊断";
+                    const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
                     return (
-                      <span key={idx} className="slot-capsule" title={`${slotLabel} · 空闲`}>
-                        <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
-                        <span>{slotLabel}</span>
-                      </span>
+                      <button
+                        key={job.id}
+                        type="button"
+                        className="slot-capsule busy"
+                        title={`${jobLabel} · ${job.kind} (${phaseText}) · 点击查看步骤详情与日志`}
+                        onClick={() => onOpenJobDetail(job.id, job)}
+                      >
+                        <span className={`vl-dot ${dotCls}`} />
+                        <span>{kindShort}</span>
+                        <span className="slot-capsule-name">{jobLabel}</span>
+                      </button>
                     );
                   })}
+                  {idleSlots > 0 && (
+                    <span
+                      className="slot-capsule"
+                      title={`${idleSlots} 个空闲并发槽`}
+                    >
+                      <span className="vl-dot dot-blocked" style={{ opacity: 0.42 }} />
+                      <span>{idleSlots > 1 ? `空闲 ×${idleSlots}` : "空闲"}</span>
+                    </span>
+                  )}
                 </div>
 
                 {/* 4-Dimension Independent Telemetry Curves: CPU / Memory / Disk / Network RX+TX */}

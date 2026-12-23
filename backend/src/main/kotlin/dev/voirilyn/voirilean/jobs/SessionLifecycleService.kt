@@ -260,7 +260,6 @@ class SessionLifecycleService(
                 targetPaths = j.targetPaths,
                 workerNodeId = j.workerNodeId?.value,
                 workerNodeName = j.workerNodeName,
-                slotIndex = j.slotIndex,
                 buildSeedUsed = j.buildSeedUsed,
                 publishedRevisionSeq = j.publishedRevisionSeq,
                 attempt = j.attempt,

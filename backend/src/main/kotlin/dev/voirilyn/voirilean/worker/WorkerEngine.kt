@@ -43,9 +43,8 @@ class WorkerEngine(
     @Volatile var allowAcceptance: Boolean = false
 
     private val slotLock = Any()
-    private val busySlots = ConcurrentHashMap.newKeySet<Int>()
+    private val runningJobIds = ConcurrentHashMap.newKeySet<String>()
     private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val jobSlots = ConcurrentHashMap<String, Int>()
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
     private val pendingResults = ConcurrentLinkedQueue<WorkerFrame.WorkerJobResult>()
 
@@ -65,10 +64,7 @@ class WorkerEngine(
         this.allowAcceptance = allowAcceptance
     }
 
-    fun runningJobBriefs(): List<WorkerFrame.RunningJobBrief> =
-        jobSlots.entries.map { (jid, sl) ->
-            WorkerFrame.RunningJobBrief(jobId = jid, slotIndex = sl)
-        }
+    fun runningJobIds(): List<String> = runningJobIds.toList()
 
     fun pendingResultJobIds(): List<String> = pendingResults.map { it.jobId }.distinct()
 
@@ -76,8 +72,7 @@ class WorkerEngine(
         val env = toolchainManager.runtimeSnapshot()
         return WorkerFrame.WorkerHeartbeat(
             metrics = metrics,
-            busySlots = busySlots.toList().sorted(),
-            runningJobIds = activeJobs.keys.toList(),
+            runningJobIds = runningJobIds.toList(),
             readyEnvs = env.readyEnvs,
             preparingEnvs = env.preparingEnvs,
             failedEnvs = env.failedEnvs,
@@ -160,9 +155,7 @@ class WorkerEngine(
         }
     }
 
-    private fun currentBusySlotCount(): Int = synchronized(slotLock) {
-        busySlots.size.coerceAtLeast(1)
-    }
+    private fun currentBusySlotCount(): Int = runningJobIds.size.coerceAtLeast(1)
 
     private suspend fun sendReject(transport: WorkerTransport, jobId: String, reason: String) {
         transport.send(WorkerFrame.WorkerJobRejected(jobId, reason))
@@ -188,37 +181,42 @@ class WorkerEngine(
             sendReject(transport, assign.jobId, envErr)
             return
         }
-        val slot = synchronized(slotLock) {
-            if (busySlots.size >= configuredSlots) null
-            else (0 until configuredSlots).firstOrNull { busySlots.add(it) }
+        val reserved = synchronized(slotLock) {
+            if (assign.jobId in runningJobIds || runningJobIds.size >= configuredSlots) false
+            else runningJobIds.add(assign.jobId)
         }
-        if (slot == null) {
+        if (!reserved) {
             sendReject(transport, assign.jobId, "All slots are busy")
             return
         }
 
-        val hw = systemSampler.hardwareInfo()
-        val budget = cgroupGuard.computeBudget(
-            configuredSlots = configuredSlots,
-            totalMemoryBytes = hw.memoryTotalBytes,
-            cpuCores = hw.cpuCores,
-            maxSeconds = assign.maxSeconds,
-            activeBusySlots = currentBusySlotCount(),
-        )
-        val missing = (
-            assign.manifest.values +
-                assign.stagedTargets.values +
-                assign.stagedStubs.values +
-                assign.dependencies.flatMap { it.manifest.values }
+        val hw: SystemSampler.HardwareInfo
+        val budget: CgroupGuard.SlotBudget
+        val missing: List<String>
+        try {
+            hw = systemSampler.hardwareInfo()
+            budget = cgroupGuard.computeBudget(
+                configuredSlots = configuredSlots,
+                totalMemoryBytes = hw.memoryTotalBytes,
+                cpuCores = hw.cpuCores,
+                maxSeconds = assign.maxSeconds,
+                activeBusySlots = currentBusySlotCount(),
             )
-            .map { it.sha256 }
-            .distinct()
-            .filterNot { blobCache.hasBlob(it) }
+            missing = (
+                assign.manifest.values +
+                    assign.stagedTargets.values +
+                    assign.stagedStubs.values +
+                    assign.dependencies.flatMap { it.manifest.values }
+                )
+                .map { it.sha256 }
+                .distinct()
+                .filterNot { blobCache.hasBlob(it) }
+        } catch (t: Throwable) {
+            runningJobIds.remove(assign.jobId)
+            throw t
+        }
 
-        val acceptedFrame = WorkerFrame.WorkerJobAccepted(
-            jobId = assign.jobId,
-            slotIndex = slot,
-        )
+        val acceptedFrame = WorkerFrame.WorkerJobAccepted(jobId = assign.jobId)
 
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
@@ -336,8 +334,7 @@ class WorkerEngine(
             } finally {
                 activeJobs.remove(assign.jobId)
                 val wasCancelled = cancelledJobs.remove(assign.jobId)
-                jobSlots.remove(assign.jobId)
-                synchronized(slotLock) { busySlots.remove(slot) }
+                runningJobIds.remove(assign.jobId)
                 if (wasCancelled) {
                     runCatching {
                         withContext(NonCancellable) {
@@ -348,14 +345,12 @@ class WorkerEngine(
                 blobCache.pruneIfNeeded()
             }
         }
-        jobSlots[assign.jobId] = slot
         activeJobs[assign.jobId] = job
         if (!transport.send(acceptedFrame)) {
             job.cancel()
             activeJobs.remove(assign.jobId, job)
-            jobSlots.remove(assign.jobId)
+            runningJobIds.remove(assign.jobId)
             cancelledJobs.remove(assign.jobId)
-            synchronized(slotLock) { busySlots.remove(slot) }
             return
         }
         job.start()

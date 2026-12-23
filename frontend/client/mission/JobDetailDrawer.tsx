@@ -579,11 +579,7 @@ export function JobDetailDrawer({
               <div className="dossier-kpi">
                 <span>执行节点</span>
                 <strong className="mono" style={{ fontSize: 13, overflowWrap: "anywhere" }}>
-                  {job?.workerNodeName
-                    ? `${job.workerNodeName}${job.slotIndex != null ? ` #${job.slotIndex + 1}` : ""}`
-                    : jobIsActive
-                      ? "排队等待分配"
-                      : "—"}
+                  {job?.workerNodeName || (jobIsActive ? "排队等待分配" : "—")}
                 </strong>
               </div>
               <div className="dossier-kpi">
@@ -683,7 +679,6 @@ export function JobDetailDrawer({
                               {att.workerNodeName && (
                                 <span className="mono job-attempt-worker">
                                   {att.workerNodeName}
-                                  {att.slotIndex != null ? ` #${att.slotIndex + 1}` : ""}
                                 </span>
                               )}
                             </div>
