@@ -13,6 +13,22 @@ export interface UniverseCardGraph {
   edges: { source: string; target: string }[];
 }
 
+function tryHydrateModules(
+  snap: Snapshot,
+  cache: { projectId: string; stateVersion: number; modules: LeanModule[] } | null,
+): Snapshot | null {
+  if (
+    snap.modules.length === 0 &&
+    cache &&
+    cache.projectId === snap.project.id &&
+    cache.stateVersion === snap.stateVersion &&
+    cache.modules.length > 0
+  ) {
+    return { ...snap, modules: cache.modules };
+  }
+  return null;
+}
+
 export function useSnapshot(enabled = true, projectId?: string, authVersion = 0, omitModules = false) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(false);
@@ -55,21 +71,9 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
           }
           let data = res.data!;
           if (!omitModules) {
-            modulesCacheRef.current = {
-              projectId: data.project.id,
-              stateVersion: data.stateVersion,
-              modules: data.modules,
-            };
-          } else if (data.modules.length === 0) {
-            const cached = modulesCacheRef.current;
-            if (
-              cached &&
-              cached.projectId === data.project.id &&
-              cached.stateVersion === data.stateVersion &&
-              cached.modules.length > 0
-            ) {
-              data = { ...data, modules: cached.modules };
-            }
+            modulesCacheRef.current = { projectId: data.project.id, stateVersion: data.stateVersion, modules: data.modules };
+          } else {
+            data = tryHydrateModules(data, modulesCacheRef.current) || data;
           }
           etag.current = res.headers.get("ETag") || undefined;
           etagOmitRef.current = omitModules;
@@ -118,18 +122,9 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
   useEffect(() => {
     if (!enabled || omitModules) return;
     const cur = snapshotRef.current;
-    const cached = modulesCacheRef.current;
-    if (
-      cur &&
-      (!projectId || cur.project.id === projectId) &&
-      cur.modules.length === 0 &&
-      cached &&
-      cached.projectId === cur.project.id &&
-      cached.stateVersion === cur.stateVersion &&
-      cached.modules.length > 0
-    ) {
-      setSnapshot({ ...cur, modules: cached.modules });
-      return;
+    if (cur && (!projectId || cur.project.id === projectId)) {
+      const hydrated = tryHydrateModules(cur, modulesCacheRef.current);
+      if (hydrated) { setSnapshot(hydrated); return; }
     }
     const missingModulesForTarget =
       !cur ||

@@ -28,7 +28,7 @@ export interface DeclarationLink {
 function validDeclarationTarget(link: DeclarationLink): boolean {
   return typeof link.name === "string" && Boolean(link.name) && !/\s/.test(link.name)
     && typeof link.path === "string" && /^(?:src|test)\/.*\.lean$/.test(link.path)
-    && link.path.endsWith(".lean") && !/[\\:#?\u0000-\u0020\u007f]/.test(link.path)
+    && !/[\\:#?\u0000-\u0020\u007f]/.test(link.path)
     && link.path.split("/").every((segment) => /^[\p{L}\p{N}_.-]+$/u.test(segment) && segment !== "." && segment !== "..")
     && Number.isSafeInteger(link.line) && link.line > 0;
 }
@@ -168,16 +168,20 @@ function mathHtml(source: string, display: boolean, context: RenderContext): str
 
 interface MathMatch { content: string; display: boolean; end: number }
 
+const MATH_DELIMITERS: readonly [string, string, boolean][] = [
+  ["$$", "$$", true],
+  ["$", "$", false],
+  ["\\[", "\\]", true],
+  ["\\(", "\\)", false],
+];
+
 function mathAt(source: string, index: number): MathMatch | null {
-  let opening = "", delimiter = "", display = false;
-  if (source.startsWith("$$", index)) { opening = "$$"; delimiter = "$$"; display = true; }
-  else if (source[index] === "$" && !escapedAt(source, index)) { opening = "$"; delimiter = "$"; }
-  else if (source.startsWith("\\[", index)) { opening = "\\["; delimiter = "\\]"; display = true; }
-  else if (source.startsWith("\\(", index)) { opening = "\\("; delimiter = "\\)"; }
-  if (!opening) return null;
-  const end = closing(source, delimiter, index + opening.length);
-  if (end < 0) return null;
-  return { content: source.slice(index + opening.length, end), display, end: end + delimiter.length };
+  for (const [open, close, display] of MATH_DELIMITERS) {
+    if (!source.startsWith(open, index) || (open === "$" && escapedAt(source, index))) continue;
+    const end = closing(source, close, index + open.length);
+    return end < 0 ? null : { content: source.slice(index + open.length, end), display, end: end + close.length };
+  }
+  return null;
 }
 
 function readEnvironment(source: string, start: number, name: string): Group | null {
@@ -367,15 +371,12 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
     if (name === "href" && argument) {
       const caption = group(source, argument.end);
       if (caption) {
-        const url = safeNavigationUrl(argument.text);
-        const captionHtml = renderTexFragment(caption.text, context, true);
-        textParts.push(url ? `<a href="${escapeHtml(url)}" rel="noreferrer noopener">${captionHtml}</a>` : captionHtml);
+        textParts.push(renderSafeAnchor(argument.text, renderTexFragment(caption.text, context, true)));
         index = caption.end; continue;
       }
     }
     if (name === "url" && argument) {
-      const url = safeNavigationUrl(argument.text);
-      textParts.push(url ? `<a href="${escapeHtml(url)}" rel="noreferrer noopener">${escapeHtml(argument.text)}</a>` : escapeHtml(argument.text));
+      textParts.push(renderSafeAnchor(argument.text, escapeHtml(argument.text)));
       index = argument.end; continue;
     }
     if (name === "footnote" && argument) { textParts.push(`<small class="tex-footnote"> (${renderTexFragment(argument.text, context, true)})</small>`); index = argument.end; continue; }
@@ -393,13 +394,26 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
   return outputParts.join("");
 }
 
+function renderSafeAnchor(urlRaw: string, labelHtml: string): string {
+  const url = safeNavigationUrl(urlRaw);
+  return url ? `<a href="${escapeHtml(url)}" rel="noreferrer noopener">${labelHtml}</a>` : labelHtml;
+}
+
+function createRenderContext(macros: Record<string, string> = {}, theoremNames?: Record<string, string>): RenderContext {
+  return {
+    warnings: new Set(),
+    macros,
+    mathCount: 0,
+    theoremNames: Object.assign(Object.create(null) as Record<string, string>, theoremNames),
+    title: "",
+    author: "",
+    date: "",
+  };
+}
+
 export function renderTex(source: string): RenderedMathDocument {
   const cleaned = stripComments(source);
-  const context: RenderContext = {
-    warnings: new Set(), macros: readTexMacros(cleaned), mathCount: 0,
-    theoremNames: Object.assign(Object.create(null) as Record<string, string>, defaultTheorems),
-    title: "", author: "", date: "",
-  };
+  const context = createRenderContext(readTexMacros(cleaned), defaultTheorems);
   const declarations = /\\(title|author|date|newtheorem)\*?/g;
   let match: RegExpExecArray | null;
   while ((match = declarations.exec(cleaned))) {
@@ -427,7 +441,7 @@ const markdown = new Marked({ gfm: true, breaks: false, renderer: {
 } });
 
 export function renderMarkdownMath(source: string): RenderedMathDocument {
-  const context: RenderContext = { warnings: new Set(), macros: {}, mathCount: 0, theoremNames: Object.create(null) as Record<string, string>, title: "", author: "", date: "" };
+  const context = createRenderContext();
   let prefix = "VLMATHTOKEN";
   while (source.includes(prefix)) prefix += "Q";
   const pieces: Array<{ key: string; html: string; display: boolean }> = [];

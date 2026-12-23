@@ -62,3 +62,24 @@ export function computeProgressPercent(current: number, total: number): number {
 export function formatProgressPercent(pct: number): string {
   return `${pct.toFixed(Number.isInteger(pct) ? 0 : 1)}%`;
 }
+
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+export function finishedJobDurationMs(j: {
+  waitMs?: number | null;
+  durationMs?: number | null;
+  createdAt?: number | null;
+  finishedAt?: number | null;
+}): number | null {
+  if (j.waitMs != null && j.durationMs != null) return Math.max(0, j.waitMs + j.durationMs);
+  if (j.finishedAt != null && j.createdAt != null && j.createdAt > 0) {
+    return Math.max(0, (j.finishedAt - j.createdAt) * 1000);
+  }
+  return j.durationMs != null ? Math.max(0, j.durationMs) : null;
+}
+
+export function matchesQuery(normalizedQuery: string, ...fields: Array<string | null | undefined>): boolean {
+  return !normalizedQuery || fields.some(f => Boolean(f && f.toLowerCase().includes(normalizedQuery)));
+}

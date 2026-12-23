@@ -18,7 +18,7 @@ import {
   User as UserIcon,
 } from "lucide-react";
 import { CreateCardModal } from "./admin/CreateCardModal";
-import { ApiError, apiFetch, getToken, setToken } from "./api";
+import { ApiError, apiFetch, getToken, readStorage, setToken, writeStorage } from "./api";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette } from "./CommandPalette";
 import { DialogHost } from "./DialogHost";
@@ -62,15 +62,17 @@ const Leaderboard = lazy(() => import("./Leaderboard").then(m => ({ default: m.L
 const AdminPanel = lazy(() => import("./AdminPanel").then(m => ({ default: m.AdminPanel })));
 
 const THEME_KEY = "voirilean_theme";
+const CARD_MODE_CRUMB: Partial<Record<CardViewMode, string>> = { dag: "2D 拓扑", table: "卡片清单" };
+const LEAN_MODE_CRUMB: Record<LeanViewMode, string> = {
+  constellation: "Lean 3D 星群",
+  spectral: "2D 模块图",
+  treemap: "热力图",
+  reader: "源码阅读",
+};
 
 function readInitialTheme(): "dark" | "light" {
-  try {
-    const v = localStorage.getItem(THEME_KEY);
-    if (v === "light" || v === "dark") return v;
-  } catch {
-    // ignore storage access issues
-  }
-  return "dark";
+  const v = readStorage(THEME_KEY);
+  return v === "light" || v === "dark" ? v : "dark";
 }
 
 interface DossierTarget {
@@ -148,11 +150,7 @@ export default function App() {
   // Apply theme attribute to document root
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch {
-      // ignore
-    }
+    writeStorage(THEME_KEY, theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", theme === "dark" ? "#09090B" : "#FAFAFA");
   }, [theme]);
@@ -343,12 +341,6 @@ export default function App() {
     [dispatchCamera, selectedProjectId],
   );
 
-  const openSessionJobs = useCallback((claim: ActiveClaimRow) => {
-    setDossierCard(null);
-    setJobDrawer(null);
-    setSessionDrawer({ sessionId: claim.sessionId, fallbackClaim: claim });
-  }, []);
-
   const reopenSessionDrawer = useCallback(
     (target: { sessionId: string; fallbackClaim?: ActiveClaimRow | null }) => {
       setDossierCard(null);
@@ -356,6 +348,11 @@ export default function App() {
       setSessionDrawer(target);
     },
     [],
+  );
+
+  const openSessionJobs = useCallback(
+    (claim: ActiveClaimRow) => reopenSessionDrawer({ sessionId: claim.sessionId, fallbackClaim: claim }),
+    [reopenSessionDrawer],
   );
 
   const openJobDetail = useCallback(
@@ -458,20 +455,8 @@ export default function App() {
     [snapshot?.nodes, snapshot?.project.pendingDependencyRequests, projects],
   );
 
-  const subviewCrumbLabel = useMemo(() => {
-    if (subview === "cards") {
-      if (cardMode === "dag") return "2D 拓扑";
-      if (cardMode === "table") return "卡片清单";
-      return null;
-    }
-    if (subview === "lean") {
-      if (leanMode === "constellation") return "Lean 3D 星群";
-      if (leanMode === "spectral") return "2D 模块图";
-      if (leanMode === "treemap") return "热力图";
-      return "源码阅读";
-    }
-    return "项目总纲";
-  }, [subview, cardMode, leanMode]);
+  const subviewCrumbLabel =
+    subview === "cards" ? (CARD_MODE_CRUMB[cardMode] ?? null) : subview === "lean" ? LEAN_MODE_CRUMB[leanMode] : "项目总纲";
 
   const fallback = <div className="vl-loading" role="status">正在载入视图…</div>;
 

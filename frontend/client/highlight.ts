@@ -26,17 +26,16 @@ export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch]!);
 }
 
+const BASE_LANG_MAP: Record<string, CodeLanguage> = {
+  lean: "lean", tex: "tex", latex: "tex", bib: "tex", md: "markdown", markdown: "markdown",
+  toml: "toml", json: "json", jsonl: "json", yaml: "yaml", yml: "yaml", py: "python",
+  sh: "shell", bash: "shell", zsh: "shell",
+};
 const FENCE_LANG_MAP: Record<string, CodeLanguage> = {
-  lean: "lean", lean4: "lean", tex: "tex", latex: "tex", bib: "tex", bibtex: "tex",
-  md: "markdown", markdown: "markdown", toml: "toml", json: "json", jsonc: "json", jsonl: "json",
-  yaml: "yaml", yml: "yaml", py: "python", python: "python", python3: "python",
-  sh: "shell", bash: "shell", zsh: "shell", shell: "shell", console: "shell",
+  ...BASE_LANG_MAP, lean4: "lean", bibtex: "tex", jsonc: "json", python: "python", python3: "python", shell: "shell", console: "shell",
 };
-const EXT_LANG_MAP: Record<string, CodeLanguage> = {
-  lean: "lean", tex: "tex", latex: "tex", sty: "tex", cls: "tex", bib: "tex",
-  md: "markdown", markdown: "markdown", toml: "toml", json: "json", jsonl: "json",
-  yaml: "yaml", yml: "yaml", py: "python", sh: "shell", bash: "shell", zsh: "shell",
-};
+const EXT_LANG_MAP: Record<string, CodeLanguage> = { ...BASE_LANG_MAP, sty: "tex", cls: "tex" };
+const plainLines = (rawLines: string[]): HighlightToken[][] => rawLines.map(text => (text ? [{ kind: "plain", text }] : []));
 
 export function normalizeFenceLanguage(lang?: string | null): CodeLanguage {
   return FENCE_LANG_MAP[(lang || "").trim().toLowerCase().split(/[\s,{]/, 1)[0] || ""] ?? "plain";
@@ -246,7 +245,7 @@ function mapPrismKind(tok: Prism.Token, inherited: HighlightTokenKind): Highligh
 
 function tokenizeWithPrism(content: string, rawLines: string[], grammarName: string): HighlightToken[][] {
   const grammar = Prism.languages[grammarName];
-  if (!grammar) return rawLines.map((text) => (text ? [{ kind: "plain", text }] : []));
+  if (!grammar) return plainLines(rawLines);
   const oversized = new Set<number>();
   for (let i = 0; i < rawLines.length; i++) if (rawLines[i]!.length > MAX_LINE_CHARS) oversized.add(i);
   const input = oversized.size === 0 ? content : rawLines.map((l, i) => (oversized.has(i) ? "" : l)).join("\n");
@@ -273,15 +272,13 @@ function tokenizeWithPrism(content: string, rawLines: string[], grammarName: str
 
 export function tokenizeCodeLines(content: string, language: CodeLanguage): HighlightToken[][] {
   const rawLines = content.split("\n");
-  if (language === "plain" || content.length > MAX_HIGHLIGHT_CHARS) {
-    return rawLines.map((text) => (text ? [{ kind: "plain", text }] : []));
-  }
+  if (language === "plain" || content.length > MAX_HIGHLIGHT_CHARS) return plainLines(rawLines);
   if (language === "lean") {
     const state: LeanState = { blockDepth: 0, blockIsDoc: false, inString: false, expectDeclName: false };
     return rawLines.map((line) => (!line ? [] : line.length > MAX_LINE_CHARS ? [{ kind: "plain", text: line }] : tokenizeLeanLine(line, state)));
   }
   const grammarName = PRISM_GRAMMAR[language];
-  return grammarName ? tokenizeWithPrism(content, rawLines, grammarName) : rawLines.map((text) => (text ? [{ kind: "plain", text }] : []));
+  return grammarName ? tokenizeWithPrism(content, rawLines, grammarName) : plainLines(rawLines);
 }
 
 export function highlightCodeBlockHtml(content: string, lang?: string | null): string {

@@ -86,6 +86,139 @@ export function clampPinchRatio(ratio: number): number {
   return Math.max(0.85, Math.min(1.18, ratio));
 }
 
+export interface PanZoom2D {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+export function computeZoomAround(
+  prev: PanZoom2D,
+  mx: number,
+  my: number,
+  factor: number,
+  minScale: number,
+  maxScale: number,
+  dx = 0,
+  dy = 0,
+): PanZoom2D {
+  const scale = Math.max(minScale, Math.min(maxScale, prev.scale * factor));
+  const ratio = scale / prev.scale;
+  return { scale, x: mx - (mx - (prev.x + dx)) * ratio, y: my - (my - (prev.y + dy)) * ratio };
+}
+
+export function createDoubleTapDetector(windowMs = 340) {
+  let lastAt = 0;
+  let lastId: string | null = null;
+  return (id: string | null): boolean => {
+    const now = performance.now();
+    const hit = Boolean(id && lastId === id && now - lastAt < windowMs);
+    lastAt = now;
+    lastId = id;
+    return hit;
+  };
+}
+
+export function createPanZoom2DController(opts: {
+  minScale: number;
+  maxScale: number;
+  getPan: () => PanZoom2D;
+  setPan: (next: PanZoom2D) => void;
+  onCancelAnim?: () => void;
+  onDragMove?: () => void;
+  onHoverMove?: (e: PointerEvent) => void;
+  onClick?: (e: PointerEvent) => void;
+  onDragEnd?: () => void;
+}) {
+  const tracker = new MultiTouchTracker();
+  const drag = { active: false, captured: false, pointerId: -1, sx: 0, sy: 0, px: 0, py: 0, moved: false };
+  const clear = () => {
+    tracker.clear();
+    drag.active = false;
+    drag.captured = false;
+  };
+  return {
+    drag,
+    bind(el: HTMLElement) {
+      return bindTouchAndWindowReset(el, {
+        blockAuxAndContextMenu: true,
+        onWheel: (e: WheelEvent) => {
+          e.preventDefault();
+          e.stopPropagation();
+          opts.onCancelAnim?.();
+          const r = el.getBoundingClientRect();
+          const factor = Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014);
+          opts.setPan(computeZoomAround(opts.getPan(), e.clientX - r.left, e.clientY - r.top, factor, opts.minScale, opts.maxScale));
+        },
+        onWindowPointerEnd: (e: PointerEvent) => {
+          if (!tracker.delete(e.pointerId)) return;
+          if (tracker.size >= 2) tracker.resetPinchAnchor();
+          else if (tracker.size === 0) clear();
+        },
+        onReset: clear,
+      });
+    },
+    pointerDown(e: { target: EventTarget | null; pointerType: string; pointerId: number; clientX: number; clientY: number; preventDefault: () => void }) {
+      if ((e.target as HTMLElement | null)?.closest("button")) return;
+      if (e.pointerType === "touch") e.preventDefault();
+      opts.onCancelAnim?.();
+      tracker.set(e.pointerId, e.clientX, e.clientY);
+      if (tracker.size >= 2) {
+        tracker.hadMultiTouch = true;
+        drag.active = false;
+        drag.moved = true;
+        tracker.resetPinchAnchor();
+        return;
+      }
+      tracker.hadMultiTouch = false;
+      const cur = opts.getPan();
+      Object.assign(drag, { active: true, captured: false, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, px: cur.x, py: cur.y, moved: false });
+    },
+    pointerMove(e: { currentTarget: HTMLElement; pointerType: string; pointerId: number; clientX: number; clientY: number; nativeEvent?: PointerEvent }) {
+      if (tracker.has(e.pointerId)) tracker.set(e.pointerId, e.clientX, e.clientY);
+      if (tracker.size >= 2) {
+        const step = tracker.stepPinch();
+        if (step && step.prevDist >= 10 && step.curDist >= 10) {
+          opts.onCancelAnim?.();
+          const r = e.currentTarget.getBoundingClientRect();
+          opts.setPan(computeZoomAround(opts.getPan(), step.curMidX - r.left, step.curMidY - r.top, clampPinchRatio(step.curDist / step.prevDist), opts.minScale, opts.maxScale, step.mdx, step.mdy));
+        }
+        return;
+      }
+      if (drag.active && drag.pointerId === e.pointerId && !tracker.hadMultiTouch) {
+        const dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+        if (!drag.moved && Math.hypot(dx, dy) <= 4) return;
+        if (!drag.captured && e.pointerType !== "touch") {
+          try { e.currentTarget.setPointerCapture(e.pointerId); drag.captured = true; } catch { /* ignore */ }
+        }
+        drag.moved = true;
+        opts.setPan({ ...opts.getPan(), x: drag.px + dx, y: drag.py + dy });
+        opts.onDragMove?.();
+        return;
+      }
+      if (e.pointerType !== "touch" && opts.onHoverMove) opts.onHoverMove((e.nativeEvent ?? e) as PointerEvent);
+    },
+    pointerUp(e: { currentTarget: HTMLElement; target: EventTarget | null; pointerId: number; clientX: number; clientY: number; nativeEvent?: PointerEvent }) {
+      const wasDrag = drag.active && drag.pointerId === e.pointerId;
+      const moved = drag.moved;
+      tracker.delete(e.pointerId);
+      if (drag.captured && e.currentTarget.hasPointerCapture(e.pointerId)) {
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+      }
+      if (tracker.size >= 2) { tracker.resetPinchAnchor(); return; }
+      const hadMulti = tracker.hadMultiTouch;
+      drag.active = false;
+      drag.captured = false;
+      tracker.prevDist = 0;
+      if (tracker.size === 0) tracker.hadMultiTouch = false;
+      if (wasDrag && !moved && !hadMulti && !(e.target as HTMLElement | null)?.closest("button")) {
+        opts.onClick?.((e.nativeEvent ?? e) as PointerEvent);
+      }
+      opts.onDragEnd?.();
+    },
+  };
+}
+
 export interface TouchWindowGuardsOptions {
   onWindowPointerEnd: (e: PointerEvent) => void;
   onReset: () => void;

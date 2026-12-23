@@ -14,22 +14,19 @@ import type {
 
 const TOKEN_KEY = "voirilean_jwt";
 
-export function getToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+export function readStorage(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
 }
 
-export function setToken(token: string | null) {
+export function writeStorage(key: string, value: string | null) {
   try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // ignore storage failures
-  }
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch { /* ignore storage failures */ }
 }
+
+export const getToken = (): string | null => readStorage(TOKEN_KEY);
+export const setToken = (token: string | null) => writeStorage(TOKEN_KEY, token);
 
 function notifyAuthExpired() {
   if (!getToken()) return;
@@ -298,172 +295,65 @@ export async function downloadWorkerBundleZip(
   );
 }
 
-export async function approveTerminalCard(
-  projectId: string,
-  cardCode: string,
-  approved: boolean,
-  reason?: string,
-): Promise<void> {
-  await apiFetch(`/api/cards/${encodeURIComponent(cardCode)}/approve?projectId=${encodeURIComponent(projectId)}`, {
-    method: "POST",
-    body: JSON.stringify({ approved, reason: reason?.trim() || undefined }),
-  });
+function postJson<T = void>(url: string, body: unknown): Promise<T> {
+  return apiFetch<T>(url, { method: "POST", body: JSON.stringify(body) });
 }
 
-export async function fetchPanelCardDetail(
-  projectId: string,
-  cardCode: string,
-  signal?: AbortSignal,
-): Promise<PanelCardDetailResponse> {
-  return apiFetch<PanelCardDetailResponse>(
-    `/api/cards/${encodeURIComponent(cardCode)}/detail?projectId=${encodeURIComponent(projectId)}`,
-    { signal },
-  );
+function cardEndpoint(prefix: string, projectId: string, cardCode: string, action: string): string {
+  return `${prefix}/cards/${encodeURIComponent(cardCode)}/${action}?projectId=${encodeURIComponent(projectId)}`;
 }
 
-export async function fetchPanelSessionDetail(
-  sessionId: string,
-  signal?: AbortSignal,
-): Promise<PanelSessionDetailResponse> {
-  return apiFetch<PanelSessionDetailResponse>(
-    `/api/sessions/${encodeURIComponent(sessionId)}`,
-    { signal },
-  );
-}
+export const approveTerminalCard = (projectId: string, cardCode: string, approved: boolean, reason?: string): Promise<void> =>
+  postJson(cardEndpoint("/api", projectId, cardCode, "approve"), { approved, reason: reason?.trim() || undefined });
 
-export async function fetchPanelJobDetail(
-  jobId: string,
-  signal?: AbortSignal,
-): Promise<PanelJobDetailResponse> {
-  return apiFetch<PanelJobDetailResponse>(
-    `/api/jobs/${encodeURIComponent(jobId)}/detail`,
-    { cache: "no-store", signal },
-  );
-}
+export const fetchPanelCardDetail = (projectId: string, cardCode: string, signal?: AbortSignal): Promise<PanelCardDetailResponse> =>
+  apiFetch<PanelCardDetailResponse>(cardEndpoint("/api", projectId, cardCode, "detail"), { signal });
 
-export async function fetchPanelJobLog(
-  jobId: string,
-  offset = 0,
-  limit = 65536,
-  signal?: AbortSignal,
-): Promise<JobLogSlice> {
+export const fetchPanelSessionDetail = (sessionId: string, signal?: AbortSignal): Promise<PanelSessionDetailResponse> =>
+  apiFetch<PanelSessionDetailResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, { signal });
+
+export const fetchPanelJobDetail = (jobId: string, signal?: AbortSignal): Promise<PanelJobDetailResponse> =>
+  apiFetch<PanelJobDetailResponse>(`/api/jobs/${encodeURIComponent(jobId)}/detail`, { cache: "no-store", signal });
+
+export function fetchPanelJobLog(jobId: string, offset = 0, limit = 65536, signal?: AbortSignal): Promise<JobLogSlice> {
   const qs = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(limit) });
-  return apiFetch<JobLogSlice>(
-    `/api/jobs/${encodeURIComponent(jobId)}/log?${qs}`,
-    { cache: "no-store", signal },
-  );
+  return apiFetch<JobLogSlice>(`/api/jobs/${encodeURIComponent(jobId)}/log?${qs}`, { cache: "no-store", signal });
 }
 
-export async function markAdminCardStatus(
-  projectId: string,
-  cardCode: string,
-  status: "ERROR" | "CANCELED",
-  reason?: string,
-): Promise<AdminMarkCardStatusResponse> {
-  return apiFetch<AdminMarkCardStatusResponse>(
-    `/api/admin/cards/${encodeURIComponent(cardCode)}/status?projectId=${encodeURIComponent(projectId)}`,
-    {
-      method: "POST",
-      body: JSON.stringify({ status, reason: reason?.trim() || undefined }),
-    },
-  );
+export const markAdminCardStatus = (projectId: string, cardCode: string, status: "ERROR" | "CANCELED", reason?: string): Promise<AdminMarkCardStatusResponse> =>
+  postJson<AdminMarkCardStatusResponse>(cardEndpoint("/api/admin", projectId, cardCode, "status"), { status, reason: reason?.trim() || undefined });
+
+export const adminCardRollbackAction = (projectId: string, cardCode: string, action: "reopen" | "rollback_to_genesis" | "rollback_split", reason?: string): Promise<{ id: string; status: string }> =>
+  postJson<{ id: string; status: string }>(cardEndpoint("/api/admin", projectId, cardCode, "rollback"), { action, reason: reason?.trim() || undefined });
+
+export const fetchProjectAdmins = (projectId: string, signal?: AbortSignal): Promise<ProjectAdminListResponse> =>
+  apiFetch<ProjectAdminListResponse>(`/api/projects/${encodeURIComponent(projectId)}/admins`, { signal });
+
+export function searchProjectAdminCandidates(projectId: string, q: string, signal?: AbortSignal): Promise<ProjectAdminUserBrief[]> {
+  const qs = q.trim() ? `?${new URLSearchParams({ q: q.trim() })}` : "";
+  return apiFetch<ProjectAdminUserBrief[]>(`/api/admin/projects/${encodeURIComponent(projectId)}/admin-candidates${qs}`, { signal });
 }
 
-export async function adminCardRollbackAction(
-  projectId: string,
-  cardCode: string,
-  action: "reopen" | "rollback_to_genesis" | "rollback_split",
-  reason?: string,
-): Promise<{ id: string; status: string }> {
-  return apiFetch<{ id: string; status: string }>(
-    `/api/admin/cards/${encodeURIComponent(cardCode)}/rollback?projectId=${encodeURIComponent(projectId)}`,
-    {
-      method: "POST",
-      body: JSON.stringify({ action, reason: reason?.trim() || undefined }),
-    },
-  );
-}
+export const addProjectAdmin = (projectId: string, payload: { userId?: number; username?: string }): Promise<ProjectAdminListResponse> =>
+  postJson<ProjectAdminListResponse>(`/api/admin/projects/${encodeURIComponent(projectId)}/admins`, payload);
 
-export async function fetchProjectAdmins(
-  projectId: string,
-  signal?: AbortSignal,
-): Promise<ProjectAdminListResponse> {
-  return apiFetch<ProjectAdminListResponse>(
-    `/api/projects/${encodeURIComponent(projectId)}/admins`,
-    { signal },
-  );
-}
+export const removeProjectAdmin = (projectId: string, userId: number): Promise<ProjectAdminListResponse> =>
+  apiFetch<ProjectAdminListResponse>(`/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`, { method: "DELETE" });
 
-export async function searchProjectAdminCandidates(
-  projectId: string,
-  q: string,
-  signal?: AbortSignal,
-): Promise<ProjectAdminUserBrief[]> {
-  const qs = new URLSearchParams();
-  if (q.trim()) qs.set("q", q.trim());
-  const suffix = qs.toString() ? `?${qs}` : "";
-  return apiFetch<ProjectAdminUserBrief[]>(
-    `/api/admin/projects/${encodeURIComponent(projectId)}/admin-candidates${suffix}`,
-    { signal },
-  );
-}
-
-export async function addProjectAdmin(
-  projectId: string,
-  payload: { userId?: number; username?: string },
-): Promise<ProjectAdminListResponse> {
-  return apiFetch<ProjectAdminListResponse>(
-    `/api/admin/projects/${encodeURIComponent(projectId)}/admins`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
-export async function removeProjectAdmin(
-  projectId: string,
-  userId: number,
-): Promise<ProjectAdminListResponse> {
-  return apiFetch<ProjectAdminListResponse>(
-    `/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`,
-    { method: "DELETE" },
-  );
-}
-
-export async function fetchOperationsPage(
-  opts: { begin?: number; count?: number; projectId?: string } = {},
-  signal?: AbortSignal,
-): Promise<OperationsSnapshot> {
+export function fetchOperationsPage(opts: { begin?: number; count?: number; projectId?: string } = {}, signal?: AbortSignal): Promise<OperationsSnapshot> {
   const qs = new URLSearchParams();
   if (opts.begin != null && opts.begin > 0) qs.set("begin", String(opts.begin));
   if (opts.count != null && opts.count > 0) qs.set("count", String(opts.count));
   if (opts.projectId) qs.set("projectId", opts.projectId);
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const suffix = qs.toString() ? `?${qs}` : "";
   return apiFetch<OperationsSnapshot>(`/api/operations${suffix}`, { cache: "no-store", signal });
 }
 
-export async function fetchDocument(
-  projectId: string,
-  path: string,
-  signal?: AbortSignal,
-): Promise<ProjectDocument> {
-  return apiFetch<ProjectDocument>(
-    `/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`,
-    { signal },
-  );
-}
+export const fetchDocument = (projectId: string, path: string, signal?: AbortSignal): Promise<ProjectDocument> =>
+  apiFetch<ProjectDocument>(`/api/document?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`, { signal });
 
-export async function cancelJob(jobId: string, reason?: string): Promise<void> {
-  await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
-    method: "POST",
-    body: JSON.stringify({ reason: reason?.trim() || undefined }),
-  });
-}
+export const cancelJob = (jobId: string, reason?: string): Promise<void> =>
+  postJson(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { reason: reason?.trim() || undefined });
 
-export async function forceCloseSession(sessionId: string, reason?: string): Promise<void> {
-  await apiFetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/force_close`, {
-    method: "POST",
-    body: JSON.stringify({ reason: reason?.trim() || undefined }),
-  });
-}
+export const forceCloseSession = (sessionId: string, reason?: string): Promise<void> =>
+  postJson(`/api/admin/sessions/${encodeURIComponent(sessionId)}/force_close`, { reason: reason?.trim() || undefined });

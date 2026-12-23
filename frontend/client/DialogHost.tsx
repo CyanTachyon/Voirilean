@@ -78,13 +78,7 @@ export function DialogHost() {
 
   useEffect(() => {
     if (!active) return;
-    if (active.kind === "prompt") {
-      setInputValue(active.options.defaultValue ?? "");
-    }
-  }, [active]);
-
-  useEffect(() => {
-    if (!active) return;
+    if (active.kind === "prompt") setInputValue(active.options.defaultValue ?? "");
     const raf = window.requestAnimationFrame(() => {
       if (active.kind === "prompt" && inputRef.current) {
         inputRef.current.focus();

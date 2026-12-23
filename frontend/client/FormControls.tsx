@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, Search, X } from "lucide-react";
+import { Check, ChevronDown, Maximize2, Minus, Plus, Search, X } from "lucide-react";
 import { acquireBodyScrollLock } from "./browser";
 import { useMediaQuery } from "./hooks";
 
@@ -193,45 +193,19 @@ export function VlSelect<T extends string = string>({
   // Capture-phase keyboard handling while open so Escape closes only the dropdown (not enclosing Modal/Inspector)
   useEffect(() => {
     if (!open) return;
-    const stopEvent = (event: KeyboardEvent, immediate = false) => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") { setOpen(false); return; }
+      if (!["Escape", "ArrowDown", "ArrowUp", "Home", "End", "Enter", " "].includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (immediate) event.stopImmediatePropagation();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      switch (event.key) {
-        case "Escape":
-          stopEvent(event, true);
-          closeMenu(true);
-          break;
-        case "ArrowDown":
-          stopEvent(event);
-          setActiveIndex(prev => findEnabledOption(options, prev, 1));
-          break;
-        case "ArrowUp":
-          stopEvent(event);
-          setActiveIndex(prev => findEnabledOption(options, prev, -1));
-          break;
-        case "Home":
-          stopEvent(event);
-          setActiveIndex(findEnabledOption(options, -1, 1));
-          break;
-        case "End":
-          stopEvent(event);
-          setActiveIndex(findEnabledOption(options, -1, -1));
-          break;
-        case "Enter":
-        case " ": {
-          stopEvent(event);
-          const opt = activeIndex >= 0 ? options[activeIndex] : undefined;
-          if (opt && !opt.disabled) {
-            selectOption(opt);
-          }
-          break;
-        }
-        case "Tab":
-          setOpen(false);
-          break;
+      if (event.key === "Escape") { event.stopImmediatePropagation(); closeMenu(true); }
+      else if (event.key === "ArrowDown") setActiveIndex(prev => findEnabledOption(options, prev, 1));
+      else if (event.key === "ArrowUp") setActiveIndex(prev => findEnabledOption(options, prev, -1));
+      else if (event.key === "Home") setActiveIndex(findEnabledOption(options, -1, 1));
+      else if (event.key === "End") setActiveIndex(findEnabledOption(options, -1, -1));
+      else {
+        const opt = activeIndex >= 0 ? options[activeIndex] : undefined;
+        if (opt && !opt.disabled) selectOption(opt);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
@@ -297,6 +271,12 @@ export function VlSelect<T extends string = string>({
     </div>
   );
 
+  const dismissFromEvent = (event: React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    closeMenu(true);
+  };
+
   const portalMenu = open
     ? createPortal(
       <div className="vl-select-portal">
@@ -306,28 +286,13 @@ export function VlSelect<T extends string = string>({
             role="dialog"
             aria-modal="true"
             aria-label={sheetTitle}
-            onClick={event => {
-              if (event.target === event.currentTarget) {
-                event.preventDefault();
-                event.stopPropagation();
-                closeMenu(true);
-              }
-            }}
+            onClick={event => { if (event.target === event.currentTarget) dismissFromEvent(event); }}
           >
             <div ref={menuRef} className="vl-select-sheet">
               <div className="mobile-sheet-handle" aria-hidden="true" />
               <div className="vl-select-sheet-head">
                 <h3>{sheetTitle}</h3>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="关闭选项"
-                  onClick={event => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    closeMenu(true);
-                  }}
-                >
+                <button type="button" className="icon-button" aria-label="关闭选项" onClick={dismissFromEvent}>
                   <X size={16} />
                 </button>
               </div>
@@ -546,13 +511,11 @@ export function SlidingTabs<T extends string = string>({
   useEffect(() => {
     const track = trackRef.current;
     if (!track) return;
-    const ro = new ResizeObserver(() => measure());
+    const ro = new ResizeObserver(measure);
     ro.observe(track);
     btnMapRef.current.forEach(el => ro.observe(el));
-    const onResize = () => measure();
-    const onScroll = () => measure();
-    window.addEventListener("resize", onResize);
-    track.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", measure);
+    track.addEventListener("scroll", measure, { passive: true });
     let cancelled = false;
     if ("fonts" in document) {
       void document.fonts.ready.then(() => {
@@ -562,8 +525,8 @@ export function SlidingTabs<T extends string = string>({
     return () => {
       cancelled = true;
       ro.disconnect();
-      window.removeEventListener("resize", onResize);
-      track.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", measure);
+      track.removeEventListener("scroll", measure);
     };
   }, [measure, itemsSig]);
 
@@ -666,6 +629,7 @@ export function SearchInput({
   ariaLabel,
   iconSize = 14,
   paddingLeft = 32,
+  clearable = false,
   className = "",
   style,
 }: {
@@ -675,6 +639,7 @@ export function SearchInput({
   ariaLabel?: string;
   iconSize?: number;
   paddingLeft?: number;
+  clearable?: boolean;
   className?: string;
   style?: CSSProperties;
 }) {
@@ -689,6 +654,38 @@ export function SearchInput({
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
       />
+      {clearable && value && (
+        <button
+          type="button"
+          className="icon-button"
+          style={{ position: "absolute", right: 4, width: 22, height: 22 }}
+          onClick={() => onChange("")}
+          aria-label="清空搜索"
+        >
+          <X size={12} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function DagZoomControls({
+  onZoomIn,
+  onZoomOut,
+  onFit,
+  extra,
+}: {
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onFit: () => void;
+  extra?: ReactNode;
+}) {
+  return (
+    <div className="vl-dag-controls vl-glass">
+      {extra}
+      <button type="button" className="icon-button" onClick={onZoomIn} title="放大" aria-label="放大"><Plus size={14} /></button>
+      <button type="button" className="icon-button" onClick={onZoomOut} title="缩小" aria-label="缩小"><Minus size={14} /></button>
+      <button type="button" className="icon-button" onClick={onFit} title="适应画布" aria-label="适应画布"><Maximize2 size={14} /></button>
     </div>
   );
 }

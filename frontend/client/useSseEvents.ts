@@ -39,28 +39,22 @@ function setHubConnection(next: SseConnectionState) {
   }
 }
 
+function notifySubscriber(sub: SseSubscriber, fn: () => void) {
+  if (document.hidden) sub.dirtyWhileHidden = true;
+  else fn();
+}
+
 function dispatchRefreshEvent(eventName: string, evProjectId?: string) {
   for (const sub of subscribers) {
     if (!sub.events.has(eventName)) continue;
-    if (eventName === "project_changed" && sub.projectId && evProjectId && sub.projectId !== evProjectId) {
-      continue;
-    }
-    if (document.hidden) {
-      sub.dirtyWhileHidden = true;
-    } else {
-      sub.onRefresh();
-    }
+    if (eventName === "project_changed" && sub.projectId && evProjectId && sub.projectId !== evProjectId) continue;
+    notifySubscriber(sub, sub.onRefresh);
   }
 }
 
 function dispatchJobProgressEvent(payload: JobProgressSseEvent) {
   for (const sub of subscribers) {
-    if (!sub.onJobProgress) continue;
-    if (document.hidden) {
-      sub.dirtyWhileHidden = true;
-    } else {
-      sub.onJobProgress(payload);
-    }
+    if (sub.onJobProgress) notifySubscriber(sub, () => sub.onJobProgress!(payload));
   }
 }
 
@@ -132,32 +126,21 @@ function syncHub() {
     const prev = hubLastConnectedRev;
     if (rev) hubLastConnectedRev = rev;
     if (prev !== undefined && rev && prev !== rev) {
-      for (const sub of subscribers) {
-        if (document.hidden) {
-          sub.dirtyWhileHidden = true;
-        } else {
-          sub.onRefresh();
-        }
-      }
+      for (const sub of subscribers) notifySubscriber(sub, sub.onRefresh);
     }
   });
 
   source.addEventListener("project_changed", event => {
     if (hubSource !== source) return;
     const data = parseSseJson(event);
-    const evProjectId = typeof data?.projectId === "string" ? data.projectId : undefined;
-    dispatchRefreshEvent("project_changed", evProjectId);
+    dispatchRefreshEvent("project_changed", typeof data?.projectId === "string" ? data.projectId : undefined);
   });
 
-  source.addEventListener("jobs_changed", () => {
-    if (hubSource !== source) return;
-    dispatchRefreshEvent("jobs_changed");
-  });
-
-  source.addEventListener("workers_changed", () => {
-    if (hubSource !== source) return;
-    dispatchRefreshEvent("workers_changed");
-  });
+  for (const evName of ["jobs_changed", "workers_changed"] as const) {
+    source.addEventListener(evName, () => {
+      if (hubSource === source) dispatchRefreshEvent(evName);
+    });
+  }
 
   source.addEventListener("job_progress", event => {
     if (hubSource !== source) return;

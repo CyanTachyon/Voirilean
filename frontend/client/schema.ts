@@ -298,20 +298,23 @@ export interface JobTimingFields {
   durationMs?: number | null;
 }
 
-export interface PanelSessionJobItem extends JobTimingFields {
-  id: string;
-  kind: JobKind;
+export interface JobExecutionFields extends JobTimingFields {
   state: string;
   phase: string;
-  targetPaths: string[];
   workerNodeName?: string | null;
   slotIndex?: number | null;
   buildSeedUsed: boolean;
-  publishedRevisionSeq?: number | null;
   attempt: number;
   rebaseAttempt: number;
   exitCode?: number | null;
   failureReason?: string | null;
+}
+
+export interface PanelSessionJobItem extends JobExecutionFields {
+  id: string;
+  kind: JobKind;
+  targetPaths: string[];
+  publishedRevisionSeq?: number | null;
   totalMs?: number | null;
   createdAt: string;
   startedAt?: string | null;
@@ -348,16 +351,7 @@ export interface JobStepRecord {
   durationMs?: number | null;
 }
 
-export interface JobAttemptRecord extends JobTimingFields {
-  attempt: number;
-  rebaseAttempt: number;
-  state: string;
-  phase: string;
-  workerNodeName?: string | null;
-  slotIndex?: number | null;
-  buildSeedUsed: boolean;
-  exitCode?: number | null;
-  failureReason?: string | null;
+export interface JobAttemptRecord extends JobExecutionFields {
   logStartOffset: number;
   logEndOffset?: number | null;
   createdAt: number;
@@ -508,25 +502,16 @@ export interface ModuleSearchResponse {
   ids: string[];
 }
 
-export interface OpsJobRow extends JobTimingFields {
+export interface OpsJobRow extends JobExecutionFields {
   id: string;
   projectId: string;
   cardCode: string;
   cardTitle: string;
   sessionId?: string | null;
   kind: JobKind;
-  state: string;
-  phase: string;
   ownerUsername?: string | null;
   ownerDisplayName?: string | null;
-  workerNodeName?: string | null;
-  slotIndex?: number | null;
   targetPath?: string | null;
-  attempt: number;
-  rebaseAttempt: number;
-  exitCode?: number | null;
-  failureReason?: string | null;
-  buildSeedUsed: boolean;
   publishedRevisionSeq?: number | null;
   createdAt: number;
   startedAt?: number | null;

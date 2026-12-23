@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Maximize2, Minimize2, X } from "lucide-react";
-import { acquireBodyScrollLock } from "./browser";
+import { useDialogEscapeAndScrollLock } from "./hooks";
 
 export function SlideOverDrawer({
   open,
@@ -28,20 +28,7 @@ export function SlideOverDrawer({
   children: ReactNode;
 }) {
   const [maximized, setMaximized] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    const release = acquireBodyScrollLock();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => {
-      release();
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open, onClose]);
-
+  useDialogEscapeAndScrollLock(open, onClose);
   if (!open) return null;
 
   return (
@@ -50,9 +37,7 @@ export function SlideOverDrawer({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}
     >
       <aside className={`dossier-panel${panelClassName ? ` ${panelClassName}` : ""}${maximized ? " maximized" : ""}`}>
         <header className="dossier-head">
@@ -69,13 +54,7 @@ export function SlideOverDrawer({
               >
                 {maximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
               </button>
-              <button
-                type="button"
-                className="icon-button"
-                onClick={onClose}
-                title={`${closeLabel} (Esc)`}
-                aria-label={closeLabel}
-              >
+              <button type="button" className="icon-button" onClick={onClose} title={`${closeLabel} (Esc)`} aria-label={closeLabel}>
                 <X size={16} />
               </button>
             </div>

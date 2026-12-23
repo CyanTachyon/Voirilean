@@ -189,3 +189,41 @@ export function isProjectAdmin(
   if (user.permission === "ADMIN") return true;
   return Boolean(projectId && user.adminProjectIds.includes(projectId));
 }
+
+export function sessionStatusLabel(state: string, activeJobKind?: string | null): string {
+  const s = state.toLowerCase();
+  if (s === "active") {
+    const k = (activeJobKind || "").toUpperCase();
+    if (k === "SPLIT_TYPECHECK") return "拆卡检查中";
+    if (k === "TERMINAL_TYPECHECK") return "终极预检中";
+  }
+  return SESSION_STATE_LABELS[s] || state;
+}
+
+export function buildCacheBadgeMeta(
+  bc:
+    | {
+        activeRebuildJobId?: string | null;
+        activeRebuildPhase?: string | null;
+        activeRebuildState?: string | null;
+        upToDate?: boolean;
+        cached?: boolean;
+        cachedModules?: number;
+        totalModules?: number;
+      }
+    | null
+    | undefined,
+): { label: string; tone: BadgeTone; rebuildLabel: string | null } {
+  if (bc?.activeRebuildJobId) {
+    const key = (bc.activeRebuildPhase || bc.activeRebuildState || "QUEUED").toLowerCase();
+    const rebuildLabel = JOB_PHASE_LABELS[key] || JOB_STATE_LABELS[key] || key;
+    return { label: `预热中 · ${rebuildLabel}`, tone: "info", rebuildLabel };
+  }
+  if (bc?.upToDate) {
+    return { label: `缓存就绪 (${bc.cachedModules ?? 0}/${bc.totalModules ?? 0})`, tone: "ok", rebuildLabel: null };
+  }
+  if (bc?.cached) {
+    return { label: `缓存过期 (${bc.cachedModules ?? 0}/${bc.totalModules ?? 0})`, tone: "warn", rebuildLabel: null };
+  }
+  return { label: "未预热缓存", tone: "muted", rebuildLabel: null };
+}

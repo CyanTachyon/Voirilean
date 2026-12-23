@@ -1,7 +1,7 @@
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { acquireBodyScrollLock } from "./browser";
+import { useDialogEscapeAndScrollLock } from "./hooks";
 
 export function Modal({
   open,
@@ -28,25 +28,7 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const releaseScroll = acquireBodyScrollLock();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (captureEscape) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-      }
-      onClose();
-    };
-    window.addEventListener("keydown", onKeyDown, captureEscape);
-    return () => {
-      releaseScroll();
-      window.removeEventListener("keydown", onKeyDown, captureEscape);
-    };
-  }, [open, onClose, captureEscape]);
-
+  useDialogEscapeAndScrollLock(open, onClose, captureEscape);
   if (!open) return null;
 
   return createPortal(
