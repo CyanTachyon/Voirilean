@@ -7,9 +7,10 @@ import {
   useRef,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Crosshair, Maximize2, Minus, Plus } from "lucide-react";
+import { Crosshair } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
-import { bindTouchAndWindowReset, clampPinchRatio, MultiTouchTracker } from "../pointerGestures";
+import { DagZoomControls } from "../FormControls";
+import { computeZoomAround, createPanZoom2DController, type PanZoom2D } from "../pointerGestures";
 import type { NodeStatus } from "../schema";
 import {
   CARD_DAG_NODE_H,
@@ -38,7 +39,7 @@ export interface CardDagCanvasProps {
   onOpenDossier: (cardCode: string) => void;
 }
 
-type Cam = { x: number; y: number; scale: number };
+type Cam = PanZoom2D;
 type IndexedEdge = { edge: DagEdgeLayout; s: DagNodeLayout; t: DagNodeLayout; minX: number; minY: number; maxX: number; maxY: number };
 type Palette = {
   isLight: boolean;
@@ -52,6 +53,7 @@ type Palette = {
   upstream: string;
   downstream: string;
   dots: Record<NodeStatus, string>;
+  matchFills: Record<NodeStatus, string>;
 };
 
 const MIN_SCALE = 0.08;
@@ -59,42 +61,64 @@ const MAX_SCALE = 2.4;
 const HALF_H = CARD_DAG_NODE_H * 0.5;
 const GRID_W = 280;
 const GRID_H = 120;
+const MAX_BULK_BEACONS = 120;
 const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
 const SANS_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+
+function parseHexRgb(c: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) return null;
+  const n = parseInt(m[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function blendHex(base: string, accent: string, t: number): string {
+  const b = parseHexRgb(base), a = parseHexRgb(accent);
+  if (!b || !a) return base;
+  const mix = (i: number) => Math.round(b[i]! + (a[i]! - b[i]!) * t);
+  return `rgb(${mix(0)},${mix(1)},${mix(2)})`;
+}
 
 function readPalette(el: HTMLElement | null): Palette {
   const isLight = document.documentElement.getAttribute("data-theme") === "light";
   const cs = getComputedStyle(el || document.documentElement);
   const v = (k: string, d: string, l = d) => cs.getPropertyValue(k).trim() || (isLight ? l : d);
+  const surface2 = v("--surface-2", "#18181B", "#F4F4F5");
+  const text1 = v("--text-1", "#FAFAFA", "#09090B");
+  const dots: Record<NodeStatus, string> = {
+    completed: v("--dot-completed", "#10B981", "#059669"),
+    active: v("--dot-active", "#3B82F6", "#2563EB"),
+    ready: v("--dot-ready", "#E4E4E7", "#3F3F46"),
+    blocked: v("--dot-blocked", "#71717A", "#A1A1AA"),
+    pending_approval: v("--dot-pending", "#F59E0B", "#D97706"),
+    needs_human_review: v("--dot-pending", "#F59E0B", "#D97706"),
+    error: v("--dot-error", "#EF4444", "#DC2626"),
+    canceled: v("--dot-canceled", "#52525B", "#A1A1AA"),
+  };
+  const tintT = isLight ? 0.08 : 0.11;
+  const matchFills = {} as Record<NodeStatus, string>;
+  for (const st of Object.keys(dots) as NodeStatus[]) {
+    matchFills[st] = blendHex(surface2, st === "ready" || st === "blocked" ? text1 : dots[st], tintT);
+  }
   return {
     isLight,
-    surface2: v("--surface-2", "#18181B", "#F4F4F5"),
+    surface2,
     surface3: v("--surface-3", "#222226", "#E4E4E7"),
     borderStrong: v("--border-strong", "rgba(255,255,255,0.17)", "rgba(9,9,11,0.18)"),
-    text1: v("--text-1", "#FAFAFA", "#09090B"),
+    text1,
     text2: v("--text-2", "#A1A1AA", "#52525B"),
     text3: v("--text-3", "#71717A"),
     edge: v("--graph-edge", "rgba(255,255,255,0.28)", "rgba(9,9,11,0.28)"),
     upstream: isLight ? "#2563EB" : "#60A5FA",
     downstream: isLight ? "#059669" : "#34D399",
-    dots: {
-      completed: v("--dot-completed", "#10B981", "#059669"),
-      active: v("--dot-active", "#3B82F6", "#2563EB"),
-      ready: v("--dot-ready", "#E4E4E7", "#3F3F46"),
-      blocked: v("--dot-blocked", "#71717A", "#A1A1AA"),
-      pending_approval: v("--dot-pending", "#F59E0B", "#D97706"),
-      needs_human_review: v("--dot-pending", "#F59E0B", "#D97706"),
-      error: v("--dot-error", "#EF4444", "#DC2626"),
-      canceled: v("--dot-canceled", "#52525B", "#A1A1AA"),
-    },
+    dots,
+    matchFills,
   };
 }
 
 function hexAlpha(c: string, a: number): string {
-  const m = /^#([0-9a-f]{6})$/i.exec(c.trim());
-  if (!m) return c;
-  const n = parseInt(m[1]!, 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  const rgb = parseHexRgb(c);
+  return rgb ? `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})` : c;
 }
 
 function rrect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -163,6 +187,11 @@ function strokeEdgeBatch(
 
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
+function statusAccent(pal: Palette, status: NodeStatus, fallback = "#71717A") {
+  const dot = pal.dots[status] || CARD_STATUS_META[status]?.color || fallback;
+  return { dot, accent: status === "ready" || status === "blocked" ? pal.text1 : dot };
+}
+
 export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>(function CardDagCanvas(props, ref) {
   const { layout, filterActive, filterMode, matchedIds, contextIds, focusedMatchId } = props;
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -173,8 +202,6 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
   const paletteRef = useRef<Palette | null>(null);
   const hoveredRef = useRef<string | null>(null);
   const rafRef = useRef(0);
-  const trackerRef = useRef(new MultiTouchTracker());
-  const dragRef = useRef({ active: false, captured: false, pointerId: -1, sx: 0, sy: 0, px: 0, py: 0, moved: false });
 
   const graphIndex = useMemo(() => {
     const grid = new Map<string, DagNodeLayout[]>();
@@ -276,7 +303,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     }
     const bgAlpha = hov ? 0.07 : cur.filterActive ? (cur.filterMode === "full" ? 0.045 : 0.2) : 0.34;
     strokeEdgeBatch(ctx, bgE, pal.edge, bgAlpha, 1.15 * invS, scale >= 0.36 && bgAlpha >= 0.12 ? arrowSz : 0);
-    strokeEdgeBatch(ctx, fltE, pal.text2, cur.filterMode === "subgraph" ? 0.62 : 0.56, 1.35 * invS, scale >= 0.36 || cur.filterMode === "subgraph" ? arrowSz : 0);
+    strokeEdgeBatch(ctx, fltE, pal.text2, cur.filterMode === "subgraph" ? 0.62 : 0.56, 1.35 * invS, scale >= 0.36 || (cur.filterMode === "subgraph" && fltE.length <= 80) ? arrowSz : 0);
     strokeEdgeBatch(ctx, upE, pal.upstream, 0.94, 2.0 / Math.max(0.5, Math.min(1, scale)), arrowSz * 1.15);
     strokeEdgeBatch(ctx, dnE, pal.downstream, 0.94, 2.0 / Math.max(0.5, Math.min(1, scale)), arrowSz * 1.15);
 
@@ -301,22 +328,20 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         : cur.filterActive
           ? (isMatch ? 1 : cur.filterMode === "subgraph" ? 0.62 : cur.contextIds.has(id) ? 0.26 : 0.09)
           : 1;
-      const dot = pal.dots[node.status] || CARD_STATUS_META[node.status]?.color || "#71717A";
-      const accent = node.status === "ready" || node.status === "blocked" ? pal.text1 : dot;
+      const { dot, accent } = statusAccent(pal, node.status);
 
       ctx.save();
       ctx.globalAlpha = alpha;
-      if (isHov || isFoc || isMatch) {
-        ctx.shadowColor = hexAlpha(isHov ? pal.text1 : accent, pal.isLight ? (isMatch && !isHov && !isFoc ? 0.22 : 0.28) : (isMatch && !isHov && !isFoc ? 0.34 : 0.42));
-        ctx.shadowBlur = isHov || isFoc ? 16 : 10;
+      if (isHov || isFoc) {
+        ctx.shadowColor = hexAlpha(isHov ? pal.text1 : accent, pal.isLight ? 0.28 : 0.42);
+        ctx.shadowBlur = 16;
       }
       rrect(ctx, x, top, CARD_DAG_NODE_W, CARD_DAG_NODE_H, 14);
-      ctx.fillStyle = isHov ? pal.surface3 : pal.surface2;
+      ctx.fillStyle = isHov ? pal.surface3 : isMatch ? pal.matchFills[node.status] : pal.surface2;
       ctx.fill();
-      ctx.shadowBlur = 0;
-      if (isMatch) {
-        ctx.fillStyle = hexAlpha(accent, pal.isLight ? 0.08 : 0.11);
-        ctx.fill();
+      if (isHov || isFoc) {
+        ctx.shadowBlur = 0;
+        ctx.shadowColor = "transparent";
       }
       if (node.status === "canceled") ctx.setLineDash([4, 3]);
       ctx.strokeStyle = isHov ? pal.text1 : isFoc || isMatch ? accent : isUp ? pal.upstream : isDn ? pal.downstream : pal.borderStrong;
@@ -361,20 +386,25 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
 
     // 3. Zoom-invariant screen-space beacons & labels in full-graph filter mode
     if (cur.filterActive && cur.filterMode === "full" && scale < 0.55 && cur.matchedIds.size > 0) {
+      const beaconIds: Iterable<string> =
+        cur.matchedIds.size <= MAX_BULK_BEACONS
+          ? cur.matchedIds
+          : cur.focusedMatchId && cur.matchedIds.has(cur.focusedMatchId)
+            ? [cur.focusedMatchId]
+            : [];
       const placed: { x: number; y: number; w: number; h: number }[] = [];
       const showLabels = cur.matchedIds.size <= 30;
       ctx.save();
       ctx.font = `600 11px ${MONO_FONT}`;
       ctx.textBaseline = "middle";
       ctx.textAlign = "center";
-      for (const id of cur.matchedIds) {
+      for (const id of beaconIds) {
         const item = cur.layout.byId.get(id);
         if (!item) continue;
         const sx = cam.x + (item.x + CARD_DAG_NODE_W * 0.5) * scale, sy = cam.y + item.y * scale;
         if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) continue;
         const isFoc = cur.focusedMatchId === id || hov === id;
-        const dot = pal.dots[item.node.status] || CARD_STATUS_META[item.node.status]?.color || "#3B82F6";
-        const accent = item.node.status === "ready" || item.node.status === "blocked" ? pal.text1 : dot;
+        const { accent } = statusAccent(pal, item.node.status, "#3B82F6");
         ctx.beginPath();
         ctx.arc(sx, sy, isFoc ? 17 : 13, 0, Math.PI * 2);
         ctx.fillStyle = hexAlpha(accent, isFoc ? 0.28 : 0.18);
@@ -422,9 +452,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
 
   const zoomAround = useCallback((mx: number, my: number, factor: number, dx = 0, dy = 0, animate = false) => {
     const prev = animate && animRef.current ? animRef.current.to : camRef.current;
-    const nextScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, prev.scale * factor));
-    const ratio = nextScale / prev.scale;
-    animateTo({ scale: nextScale, x: mx - (mx - (prev.x + dx)) * ratio, y: my - (my - (prev.y + dy)) * ratio }, animate, 150);
+    animateTo(computeZoomAround(prev, mx, my, factor, MIN_SCALE, MAX_SCALE, dx, dy), animate, 150);
   }, [animateTo]);
 
   const getView = () => {
@@ -475,8 +503,14 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     const rect = el.getBoundingClientRect(), sx = clientX - rect.left, sy = clientY - rect.top;
     const cam = camRef.current, cur = propsRef.current;
     if (cur.filterActive && cur.filterMode === "full" && cam.scale < 0.55 && cur.matchedIds.size > 0) {
+      const beaconIds: Iterable<string> =
+        cur.matchedIds.size <= MAX_BULK_BEACONS
+          ? cur.matchedIds
+          : cur.focusedMatchId && cur.matchedIds.has(cur.focusedMatchId)
+            ? [cur.focusedMatchId]
+            : [];
       let best: DagNodeLayout | null = null, bestD2 = 484;
-      for (const id of cur.matchedIds) {
+      for (const id of beaconIds) {
         const it = cur.layout.byId.get(id);
         if (!it) continue;
         const d2 = (sx - (cam.x + (it.x + CARD_DAG_NODE_W * 0.5) * cam.scale)) ** 2 + (sy - (cam.y + it.y * cam.scale)) ** 2;
@@ -516,26 +550,36 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     return () => { ro.disconnect(); mo.disconnect(); };
   }, [scheduleDraw]);
 
-  useEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const tracker = trackerRef.current;
-    const clear = () => { tracker.clear(); dragRef.current.active = false; dragRef.current.captured = false; };
-    return bindTouchAndWindowReset(el, {
-      onWheel: (e: WheelEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const r = el.getBoundingClientRect();
-        zoomAround(e.clientX - r.left, e.clientY - r.top, Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014));
-      },
-      onWindowPointerEnd: (e: PointerEvent) => {
-        if (!tracker.delete(e.pointerId)) return;
-        if (tracker.size >= 2) tracker.resetPinchAnchor();
-        else if (tracker.size === 0) clear();
-      },
-      onReset: clear,
-    });
-  }, [zoomAround]);
+  const ctrl = useMemo(
+    () =>
+      createPanZoom2DController({
+        minScale: MIN_SCALE,
+        maxScale: MAX_SCALE,
+        getPan: () => camRef.current,
+        setPan: next => { camRef.current = next; scheduleDraw(); },
+        onCancelAnim: () => { animRef.current = null; },
+        onDragMove: () => { if (wrapRef.current) wrapRef.current.style.cursor = "grabbing"; },
+        onHoverMove: (e: PointerEvent) => {
+          const nextId = hitTest(e.clientX, e.clientY)?.node.id || null;
+          if (wrapRef.current) wrapRef.current.style.cursor = nextId ? "pointer" : "grab";
+          if (nextId !== hoveredRef.current) {
+            hoveredRef.current = nextId;
+            propsRef.current.onHoverChange?.(nextId);
+            scheduleDraw();
+          }
+        },
+        onClick: (e: PointerEvent) => {
+          const hit = hitTest(e.clientX, e.clientY);
+          if (hit) propsRef.current.onOpenDossier(hit.node.id);
+        },
+        onDragEnd: () => {
+          if (wrapRef.current) wrapRef.current.style.cursor = hoveredRef.current ? "pointer" : "grab";
+        },
+      }),
+    [hitTest, scheduleDraw],
+  );
+
+  useEffect(() => (wrapRef.current ? ctrl.bind(wrapRef.current) : undefined), [ctrl]);
 
   useEffect(() => {
     if (hoveredRef.current && !layout.byId.has(hoveredRef.current)) {
@@ -548,76 +592,11 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
   useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("button")) return;
-    if (e.pointerType === "touch") e.preventDefault();
-    animRef.current = null;
-    const tr = trackerRef.current;
-    tr.set(e.pointerId, e.clientX, e.clientY);
-    if (tr.size >= 2) {
-      tr.hadMultiTouch = true;
-      dragRef.current.active = false;
-      dragRef.current.moved = true;
-      tr.resetPinchAnchor();
-      return;
-    }
-    tr.hadMultiTouch = false;
-    dragRef.current = { active: true, captured: false, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, px: camRef.current.x, py: camRef.current.y, moved: false };
+    ctrl.pointerDown(e);
   };
 
-  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const tr = trackerRef.current;
-    if (tr.has(e.pointerId)) tr.set(e.pointerId, e.clientX, e.clientY);
-    if (tr.size >= 2) {
-      const step = tr.stepPinch();
-      if (step && step.prevDist >= 10 && step.curDist >= 10) {
-        const r = e.currentTarget.getBoundingClientRect();
-        zoomAround(step.curMidX - r.left, step.curMidY - r.top, clampPinchRatio(step.curDist / step.prevDist), step.mdx, step.mdy);
-      }
-      return;
-    }
-    if (dragRef.current.active && dragRef.current.pointerId === e.pointerId && !tr.hadMultiTouch) {
-      const dx = e.clientX - dragRef.current.sx, dy = e.clientY - dragRef.current.sy;
-      if (!dragRef.current.moved && Math.hypot(dx, dy) <= 4) return;
-      if (!dragRef.current.captured && e.pointerType !== "touch") {
-        try { e.currentTarget.setPointerCapture(e.pointerId); dragRef.current.captured = true; } catch { /* ignore */ }
-      }
-      dragRef.current.moved = true;
-      camRef.current = { ...camRef.current, x: dragRef.current.px + dx, y: dragRef.current.py + dy };
-      if (wrapRef.current) wrapRef.current.style.cursor = "grabbing";
-      scheduleDraw();
-      return;
-    }
-    if (e.pointerType !== "touch") {
-      const nextId = hitTest(e.clientX, e.clientY)?.node.id || null;
-      if (wrapRef.current) wrapRef.current.style.cursor = nextId ? "pointer" : "grab";
-      if (nextId !== hoveredRef.current) {
-        hoveredRef.current = nextId;
-        propsRef.current.onHoverChange?.(nextId);
-        scheduleDraw();
-      }
-    }
-  };
-
-  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const wasDrag = dragRef.current.active && dragRef.current.pointerId === e.pointerId;
-    const moved = dragRef.current.moved;
-    const tr = trackerRef.current;
-    tr.delete(e.pointerId);
-    if (dragRef.current.captured && e.currentTarget.hasPointerCapture(e.pointerId)) {
-      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    }
-    if (tr.size >= 2) { tr.resetPinchAnchor(); return; }
-    const hadMulti = tr.hadMultiTouch;
-    dragRef.current.active = false;
-    dragRef.current.captured = false;
-    tr.prevDist = 0;
-    if (tr.size === 0) tr.hadMultiTouch = false;
-    if (wasDrag && !moved && !hadMulti && !(e.target as HTMLElement).closest("button")) {
-      const hit = hitTest(e.clientX, e.clientY);
-      if (hit) propsRef.current.onOpenDossier(hit.node.id);
-    }
-    if (wrapRef.current) wrapRef.current.style.cursor = hoveredRef.current ? "pointer" : "grab";
-  };
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => ctrl.pointerMove(e);
+  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => ctrl.pointerUp(e);
 
   const onPointerLeave = () => {
     if (hoveredRef.current) {
@@ -631,26 +610,26 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     <div
       ref={wrapRef}
       className="vl-dag-canvas-wrap"
-      onMouseDown={e => { if (e.button === 1 || e.button === 2) e.preventDefault(); }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
       onLostPointerCapture={onPointerUp}
       onPointerLeave={onPointerLeave}
-      onContextMenu={e => e.preventDefault()}
     >
       <canvas ref={canvasRef} className="vl-dag-canvas" role="img" aria-label="2D 卡片依赖拓扑图" />
-      <div className="vl-dag-controls vl-glass">
-        {filterActive && filterMode === "full" && matchedIds.size > 0 && (
-          <button type="button" className="icon-button" onClick={() => fitToIds(matchedIds, true)} title="聚焦匹配卡片" aria-label="聚焦匹配卡片">
-            <Crosshair size={14} />
-          </button>
-        )}
-        <button type="button" className="icon-button" onClick={zoomIn} title="放大" aria-label="放大"><Plus size={14} /></button>
-        <button type="button" className="icon-button" onClick={zoomOut} title="缩小" aria-label="缩小"><Minus size={14} /></button>
-        <button type="button" className="icon-button" onClick={() => fitToAll(true)} title="适应画布" aria-label="适应画布"><Maximize2 size={14} /></button>
-      </div>
+      <DagZoomControls
+        onZoomIn={zoomIn}
+        onZoomOut={zoomOut}
+        onFit={() => fitToAll(true)}
+        extra={
+          filterActive && filterMode === "full" && matchedIds.size > 0 ? (
+            <button type="button" className="icon-button" onClick={() => fitToIds(matchedIds, true)} title="聚焦匹配卡片" aria-label="聚焦匹配卡片">
+              <Crosshair size={14} />
+            </button>
+          ) : null
+        }
+      />
     </div>
   );
 });
