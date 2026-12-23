@@ -1,0 +1,1085 @@
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  detectCodeLanguage,
+  highlightCodeBlockHtml,
+  tokenizeCodeLines,
+} from "../client/highlight";
+import { renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
+import { computeProgressPercent, formatProgressPercent, liveDuration } from "../client/format";
+import {
+  compareProjects,
+  feedbackKindTone,
+  feedbackReasonTone,
+  jobStateTone,
+  sessionStateTone,
+} from "../client/domain";
+import { detectRenderableDocKind } from "../client/RenderedMathView";
+import {
+  bodyVisualExtent,
+  buildCardDagLayout,
+  buildGalaxyBodies,
+  buildUniverseGalaxies,
+  CARD_DAG_NODE_H,
+  CARD_DAG_NODE_W,
+  effectiveOrbitRadius,
+  evaluateWorldPositions,
+  statusPointRgb,
+} from "../client/cosmos/cosmosLayout";
+import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
+import type { ProgressNode, ProjectSummary } from "../client/schema";
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+}
+
+// 1. Language & renderable kind detection
+assert(detectCodeLanguage("src/Impl/Main.lean") === "lean", "lean ext");
+assert(detectCodeLanguage("notes/C01.tex") === "tex", "tex ext");
+assert(detectCodeLanguage("OVERVIEW.md") === "markdown", "md ext");
+assert(detectCodeLanguage("lakefile.toml", "markdown") === "toml", "toml ext must beat markdown fallback");
+assert(detectCodeLanguage("lake-manifest.json", "json") === "json", "json ext");
+assert(detectCodeLanguage("lean-toolchain", "markdown") === "plain", "lean-toolchain must stay plain");
+assert(detectCodeLanguage("docs/refs.bib", "markdown") === "tex", "bib ext");
+assert(detectCodeLanguage("scripts/voirilean.py") === "python", "py ext");
+
+assert(detectRenderableDocKind("notes/P01.tex", "tex") === "tex", "tex renderable");
+assert(detectRenderableDocKind("docs/guide.md", "markdown") === "markdown", "md renderable");
+assert(detectRenderableDocKind("lakefile.toml", "markdown") === null, "toml must NOT be rendered as markdown");
+assert(detectRenderableDocKind("lean-toolchain", "markdown") === null, "lean-toolchain must NOT be rendered as markdown");
+assert(detectRenderableDocKind("src/Targets/C01.lean", "lean") === null, "lean must NOT be rendered as markdown");
+
+// 2. Lean 4 cross-line nested block comment, docstring, decl, tactic, danger highlight
+const leanSample = [
+  "/-! Module doc",
+  "  /- nested comment -/",
+  "  still doc -/",
+  "@[simp] theorem my_add_zero (n : ℕ) : n + 0 = n := by",
+  "  -- line comment",
+  "  have h := s!\"val={n}\"",
+  "  sorry",
+].join("\n");
+
+const leanLines = tokenizeCodeLines(leanSample, "lean");
+assert(leanLines.length === 7, `expected 7 lines, got ${leanLines.length}`);
+assert(leanLines[0]!.every((t) => t.kind === "doc"), "line 1 must be doc");
+assert(leanLines[1]!.every((t) => t.kind === "doc"), "line 2 nested comment must remain doc");
+assert(leanLines[2]!.every((t) => t.kind === "doc"), "line 3 closing must remain doc");
+assert(leanLines[3]!.some((t) => t.kind === "attr" && t.text === "@[simp]"), "attr @[simp]");
+assert(leanLines[3]!.some((t) => t.kind === "kw" && t.text === "theorem"), "kw theorem");
+assert(leanLines[3]!.some((t) => t.kind === "decl" && t.text === "my_add_zero"), "decl my_add_zero");
+assert(leanLines[3]!.some((t) => t.kind === "type" && t.text === "ℕ"), "unicode type ℕ");
+assert(leanLines[4]!.some((t) => t.kind === "comment" && t.text.includes("-- line comment")), "line comment");
+assert(leanLines[5]!.some((t) => t.kind === "str" && t.text.includes('s!"val={n}"')), "interpolated string");
+assert(leanLines[6]!.some((t) => t.kind === "danger" && t.text === "sorry"), "sorry must be danger");
+const leanExtra = tokenizeCodeLines('axiom «bad_ax» : False\nunsafe def rawStr := r#"hi"#', "lean");
+assert(leanExtra[0]!.some((t) => t.kind === "danger" && t.text === "axiom") && leanExtra[0]!.some((t) => t.kind === "decl" && t.text === "«bad_ax»"), "axiom danger + guillemet decl");
+assert(leanExtra[1]!.some((t) => t.kind === "danger" && t.text === "unsafe") && leanExtra[1]!.some((t) => t.kind === "str" && t.text === 'r#"hi"#'), "unsafe danger + raw string");
+
+// 3. Oversized line safety guard
+const hugeLine = "theorem " + "x".repeat(5000);
+const hugeTokens = tokenizeCodeLines(hugeLine, "lean");
+assert(hugeTokens.length === 1 && hugeTokens[0]![0]!.kind === "plain", "oversized line must fallback to plain");
+
+// 4. TeX rendering enhancements (starred theorem, \chapter, \verb, lstlisting, KaTeX math)
+const texSample = String.raw`
+\chapter{Main Sieve}
+\begin{lemma*}[Key Bound]
+For $x > 1$, use \verb|Nat.add_zero| and
+\begin{eqnarray*}
+  a & = & b + c
+\end{eqnarray*}
+\end{lemma*}
+\begin{lstlisting}[language=lean]
+theorem foo : True := trivial
+\end{lstlisting}
+`;
+const texRes = renderTex(texSample);
+assert(texRes.html.includes('<h1 class="tex-heading">Main Sieve</h1>'), "chapter h1");
+assert(texRes.html.includes("Lemma · Key Bound"), "starred lemma environment");
+assert(texRes.html.includes("<code>Nat.add_zero</code>"), "\\verb rendering");
+assert(texRes.html.includes("katex"), "KaTeX output present");
+assert(texRes.mathCount >= 2, `expected >= 2 math blocks, got ${texRes.mathCount}`);
+assert(texRes.html.includes('<span class="hl-kw">theorem</span>'), "lstlisting lean highlight");
+assert(texRes.html.includes('<span class="hl-decl">foo</span>'), "lstlisting decl highlight");
+
+// 5. Markdown math + highlighted fenced code block + strict HTML escaping
+const mdSample = [
+  "# Overview",
+  "",
+  "Inline math $\\sum_{k=1}^n k = \\frac{n(n+1)}{2}$.",
+  "",
+  "```lean",
+  "theorem demo (x : ℝ) : x = x := by rfl -- <script>alert(1)</script>",
+  "```",
+].join("\n");
+const mdRes = renderMarkdownMath(mdSample);
+assert(mdRes.mathCount === 1, `expected 1 markdown math, got ${mdRes.mathCount}`);
+assert(mdRes.html.includes("katex"), "markdown KaTeX rendered");
+assert(mdRes.html.includes('<pre class="hl-code-block"><code class="language-lean">'), "markdown code fence highlighted");
+assert(mdRes.html.includes('<span class="hl-tactic">rfl</span>'), "markdown lean tactic highlighted");
+assert(!mdRes.html.includes("<script>"), "raw script tag must be escaped");
+assert(mdRes.html.includes("&lt;script&gt;"), "escaped script tag present");
+
+// 6. Highlight HTML helper + expanded resolveDocumentLink + PrismJS smoke tests
+const jsonHtml = highlightCodeBlockHtml('{"a": 1, "b": true}', "json");
+assert(jsonHtml.includes('<span class="hl-type">&quot;a&quot;</span>'), "json key highlighted");
+assert(jsonHtml.includes('<span class="hl-num">1</span>'), "json number highlighted");
+assert(jsonHtml.includes('<span class="hl-kw">true</span>'), "json bool highlighted");
+assert(resolveDocumentLink("../lakefile.toml", "docs/readme.md")?.path === "lakefile.toml", "toml relative link resolved");
+
+// 6b. PrismJS tokenization smoke assertions (toml, yaml, python, shell, tex, markdown) & oversized line fallback
+const tomlLines = tokenizeCodeLines('[package]\nname = "voirilean"\ncount = 42\nenabled = true # note', "toml");
+assert(tomlLines.length === 4, `toml line count mismatch: ${tomlLines.length}`);
+assert(tomlLines[0]!.some((t) => t.kind === "type" && t.text === "package"), "toml table highlighted");
+assert(tomlLines[1]!.some((t) => t.kind === "type" && t.text === "name") && tomlLines[1]!.some((t) => t.kind === "str" && t.text === '"voirilean"'), "toml key & string");
+assert(tomlLines[2]!.some((t) => t.kind === "num" && t.text === "42"), "toml number");
+assert(tomlLines[3]!.some((t) => t.kind === "kw" && t.text === "true") && tomlLines[3]!.some((t) => t.kind === "comment"), "toml bool & comment");
+
+const yamlLines = tokenizeCodeLines("name: voirilean\ncount: 7\nenabled: false\n# comment", "yaml");
+assert(yamlLines.length === 4, `yaml line count mismatch: ${yamlLines.length}`);
+assert(yamlLines[0]!.some((t) => t.kind === "type" && t.text === "name"), "yaml key highlighted");
+assert(yamlLines[1]!.some((t) => t.kind === "num" && t.text === "7"), "yaml number");
+assert(yamlLines[2]!.some((t) => t.kind === "kw" && t.text === "false"), "yaml bool");
+assert(yamlLines[3]!.some((t) => t.kind === "comment"), "yaml comment");
+
+const pyLines = tokenizeCodeLines('@cache\ndef solve(x: int) -> str:\n    return "ok" # hi', "python");
+assert(pyLines.length === 3, `python line count mismatch: ${pyLines.length}`);
+assert(pyLines[0]!.some((t) => t.kind === "attr" && t.text.includes("@cache")), "python decorator");
+assert(pyLines[1]!.some((t) => t.kind === "kw" && t.text === "def") && pyLines[1]!.some((t) => t.kind === "decl" && t.text === "solve"), "python def & fn");
+assert(pyLines[2]!.some((t) => t.kind === "str" && t.text === '"ok"') && pyLines[2]!.some((t) => t.kind === "comment"), "python str & comment");
+
+const shLines = tokenizeCodeLines('# run\nexport FOO="bar"\nif [ -f "$FOO" ]; then echo 42; fi', "shell");
+assert(shLines.length === 3, `shell line count mismatch: ${shLines.length}`);
+assert(shLines[0]!.some((t) => t.kind === "comment"), "shell comment");
+assert(shLines[1]!.some((t) => t.kind === "str" && t.text === '"bar"'), "shell string");
+assert(shLines[2]!.some((t) => t.kind === "kw" && t.text === "if") && shLines[2]!.some((t) => t.kind === "attr" && t.text === "$FOO"), "shell kw & variable");
+
+const texTokLines = tokenizeCodeLines("\\section{Intro}\n$x + 1 = 2$ % note", "tex");
+assert(texTokLines.length === 2, `tex line count mismatch: ${texTokLines.length}`);
+assert(texTokLines[0]!.some((t) => t.kind === "decl" && t.text === "\\section"), "tex command");
+assert(texTokLines[1]!.some((t) => t.kind === "str") && texTokLines[1]!.some((t) => t.kind === "comment"), "tex math & comment");
+
+const mdTokLines = tokenizeCodeLines("# Heading\n\n**bold** and [doc](https://example.com)", "markdown");
+assert(mdTokLines.length === 3 && mdTokLines[1]!.length === 0, "markdown preserves empty lines");
+assert(mdTokLines[0]!.some((t) => t.kind === "kw" && t.text.includes("Heading")), "markdown heading");
+assert(mdTokLines[2]!.some((t) => t.kind === "kw" && t.text === "bold") && mdTokLines[2]!.some((t) => t.kind === "str" && t.text.includes("https://example.com")), "markdown bold & url");
+
+const hugeJsonLine = `{"a": "${"x".repeat(4500)}"}\n{"b": 2}`;
+const hugeJsonLines = tokenizeCodeLines(hugeJsonLine, "json");
+assert(
+  hugeJsonLines.length === 2 &&
+    hugeJsonLines[0]!.length === 1 && hugeJsonLines[0]![0]!.kind === "plain" &&
+    hugeJsonLines[1]!.some((t) => t.kind === "num" && t.text === "2"),
+  "oversized Prism line must fallback to plain while keeping normal lines highlighted",
+);
+
+// 7. 3D Cosmos Layout & Multi-Scale Depth-17 Chain Safety
+function makeNode(overrides: Partial<ProgressNode> & { id: string }): ProgressNode {
+  return {
+    title: overrides.id,
+    cardKind: "PROOF",
+    status: "ready",
+    priority: 10,
+    splitDepth: 0,
+    parentCardCode: null,
+    splitRolledBack: false,
+    ...overrides,
+  };
+}
+
+// 7a. 1-card GENESIS-only project -> nascent singularity + GENESIS white hole, zero NaN
+const genesisOnly = buildGalaxyBodies(
+  [makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "ready" })],
+  [],
+);
+assert(genesisOnly.some((b) => b.visualKind === "blackhole" && b.node === null), "synthetic nascent singularity expected");
+assert(genesisOnly.some((b) => b.id === "GENESIS" && b.visualKind === "whitehole"), "GENESIS white hole expected");
+const genesisWorld = evaluateWorldPositions(genesisOnly, 12.5);
+for (const [id, pos] of genesisWorld.entries()) {
+  assert(pos.every((v) => Number.isFinite(v)), `non-finite position for ${id}`);
+}
+
+// 7b. Multi-star project with planets, moons, SPEC crystal, and debris separation
+const multiNodes: ProgressNode[] = [
+  makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "completed" }),
+  makeNode({ id: "D01", cardKind: "SPEC", status: "completed", parentCardCode: "GENESIS" }),
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" }),
+  makeNode({ id: "P01", status: "active", parentCardCode: "TERMINAL" }),
+  makeNode({ id: "P02", status: "completed", parentCardCode: "TERMINAL" }),
+  makeNode({ id: "P01A", status: "ready", parentCardCode: "P01", splitDepth: 2 }),
+  makeNode({ id: "P01B", status: "canceled", parentCardCode: "P01", splitDepth: 2, splitRolledBack: true }),
+];
+const multiBodies = buildGalaxyBodies(multiNodes, [
+  { source: "P01A", target: "P01" },
+  { source: "P01B", target: "P01" },
+  { source: "P01", target: "TERMINAL" },
+  { source: "P02", target: "TERMINAL" },
+]);
+const bodyById = new Map(multiBodies.map((b) => [b.id, b]));
+assert(bodyById.get("TERMINAL")?.visualKind === "blackhole", "TERMINAL must be blackhole");
+const d01Body = bodyById.get("D01");
+const genesisBody = bodyById.get("GENESIS");
+assert(d01Body?.visualKind === "crystal", "GENESIS SPEC child must be crystal");
+assert(
+  d01Body !== undefined && genesisBody !== undefined && d01Body.baseR >= 0.6 && d01Body.hasRing === true && d01Body.orbitR > 2.42 * genesisBody.baseR,
+  `GENESIS SPEC planet D01 must have planetary baseR>=0.6, hasRing=true & safe orbit clearance, got baseR=${d01Body?.baseR} orbitR=${d01Body?.orbitR}`,
+);
+assert(bodyById.get("P01")?.visualKind === "star", "top-level PROOF child must be star");
+assert(bodyById.get("P01A")?.visualKind === "planet", "live child must be planet");
+assert(bodyById.get("P01B") === undefined, "canceled child must be excluded from 3D cosmos bodies");
+
+// 7b2. Tier-2 SPEC planet + Tier-3 moon ring clearance & status-aware SPEC point palette
+const specTierNodes: ProgressNode[] = [
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" }),
+  makeNode({ id: "S01", cardKind: "PROOF", status: "completed", parentCardCode: "TERMINAL" }),
+  makeNode({ id: "SP02", cardKind: "SPEC", status: "active", parentCardCode: "S01", splitDepth: 2 }),
+  makeNode({ id: "SP02_M", cardKind: "PROOF", status: "ready", parentCardCode: "SP02", splitDepth: 3 }),
+];
+const specTierById = new Map(buildGalaxyBodies(specTierNodes, []).map((b) => [b.id, b]));
+const sp02Body = specTierById.get("SP02");
+const sp02Moon = specTierById.get("SP02_M");
+assert(
+  sp02Body !== undefined && sp02Moon !== undefined && sp02Body.hasRing === true && sp02Moon.orbitR >= 2.85 * sp02Body.baseR,
+  `Tier-3 moon must clear Tier-2 SPEC planet rings (>= 2.85*baseR), got moon.orbitR=${sp02Moon?.orbitR} vs 2.85*baseR=${(sp02Body?.baseR ?? 0) * 2.85}`,
+);
+const specCompletedRgb = statusPointRgb("completed", 0, "crystal");
+const specActiveRgb = statusPointRgb("active", 0, "crystal");
+const specBlockedRgb = statusPointRgb("blocked", 0, "crystal");
+const specErrorRgb = statusPointRgb("error", 0, "crystal");
+assert(
+  specCompletedRgb[0] > specCompletedRgb[2] &&
+    specActiveRgb[2] > specActiveRgb[0] &&
+    specErrorRgb[0] > 0.9 && specErrorRgb[2] < 0.35 &&
+    Math.abs(specBlockedRgb[0] - specCompletedRgb[0]) > 0.2,
+  "statusPointRgb for SPEC crystal planets must distinguish completed/active/blocked/error states",
+);
+
+// 7c. Depth-17 deep-split chain -> finite positive radii >= 0.0015 & non-overlapping clearances
+const deepChain: ProgressNode[] = [
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" }),
+];
+const deepEdges: { source: string; target: string }[] = [];
+for (let depth = 1; depth <= 17; depth++) {
+  const id = `L${depth}`;
+  const parentId = depth === 1 ? "TERMINAL" : `L${depth - 1}`;
+  deepChain.push(
+    makeNode({
+      id,
+      status: depth === 17 ? "ready" : "blocked",
+      parentCardCode: parentId,
+      splitDepth: depth,
+    }),
+  );
+  deepEdges.push({ source: id, target: parentId });
+}
+const deepBodies = buildGalaxyBodies(deepChain, deepEdges);
+const deepById = new Map(deepBodies.map((b) => [b.id, b]));
+assert(deepBodies.length >= 18, `expected >= 18 bodies in depth-17 chain, got ${deepBodies.length}`);
+assert(
+  deepBodies.filter((b) => b.visualKind === "star").length >= 14,
+  `expected >= 14 promoted sector stars in depth-17 chain, got ${deepBodies.filter((b) => b.visualKind === "star").length}`,
+);
+assert((deepById.get("L3")?.orbitR ?? 0) > 2.0, `promoted star L3 must spread visibly (>2.0), got ${deepById.get("L3")?.orbitR}`);
+assert((deepById.get("L17")?.orbitR ?? 0) > 2.0, `tier-3 moon L17 must spread visibly (>2.0), got ${deepById.get("L17")?.orbitR}`);
+for (const b of deepBodies) {
+  assert(b.tier >= 0 && b.tier <= 3, `body ${b.id} exceeded max 3 orbital tiers: tier=${b.tier}`);
+  assert(Number.isFinite(b.baseR) && b.baseR >= 0.02, `body ${b.id} baseR out of bounds: ${b.baseR}`);
+  assert(Number.isFinite(b.orbitR) && b.orbitR >= 0, `body ${b.id} orbitR invalid: ${b.orbitR}`);
+  if (b.parentId && !b.fixedPos) {
+    const parent = deepById.get(b.parentId);
+    assert(parent !== undefined, `missing parent ${b.parentId} for ${b.id}`);
+    assert(
+      b.orbitR > 2.42 * parent.baseR,
+      `orbit clearance violated for ${b.id}: orbitR=${b.orbitR}, parent.baseR=${parent.baseR}`,
+    );
+  }
+}
+const deepWorld = evaluateWorldPositions(deepBodies, 42.0);
+assert(deepWorld.size === deepBodies.length, "evaluateWorldPositions must compute every body");
+for (const [id, pos] of deepWorld.entries()) {
+  assert(pos.every((v) => Number.isFinite(v)), `non-finite deep position for ${id}`);
+}
+
+// 7d. Multi-project universe galaxy spacing (zero overlap)
+const sampleProjects: ProjectSummary[] = ["selberg", "riemann", "hodge", "langlands"].map((id, idx) => ({
+  id,
+  moduleRoot: id.toUpperCase(),
+  title: id.toUpperCase(),
+  goal: "Formalize " + id,
+  status: "ACTIVE",
+  leanToolchain: "leanprover/lean4:v4.16.0",
+  headRevisionSeq: idx + 1,
+  config: {
+    maxChildrenPerSplit: 6,
+    maxSplitDepth: 6,
+    invalidStatementThreshold: 3,
+    deduplicateInvalidBySameUser: true,
+    requireTerminalApproval: true,
+    autoRollbackGenesis: false,
+    requireCardNotes: false,
+  },
+  completedCards: idx * 5,
+  totalCards: 20 + idx * 10,
+  activeSessions: idx,
+  readyWorkers: 4,
+  codeStats: {
+    leanFiles: 10,
+    leanTotalLines: 1000,
+    leanCodeLines: 800,
+    declarations: 50,
+    theorems: 30,
+    definitions: 20,
+    noteFiles: 3,
+    noteLines: 200,
+    docFiles: 1,
+    docBytes: 1024,
+  },
+}));
+const galaxies = buildUniverseGalaxies(sampleProjects);
+const galaxiesAgain = buildUniverseGalaxies([...sampleProjects].reverse());
+assert(galaxies.length === 4, "expected 4 galaxies");
+for (let i = 0; i < galaxies.length; i++) {
+  assert(galaxies[i]!.project.id === galaxiesAgain[i]!.project.id, `galaxy ordering must be deterministic at ${i}`);
+  assert(
+    Math.abs(galaxies[i]!.center[0] - galaxiesAgain[i]!.center[0]) < 1e-6 &&
+      Math.abs(galaxies[i]!.center[1] - galaxiesAgain[i]!.center[1]) < 1e-6 &&
+      Math.abs(galaxies[i]!.center[2] - galaxiesAgain[i]!.center[2]) < 1e-6,
+    `galaxy coordinates must be immutable for ${galaxies[i]!.project.id}`,
+  );
+  for (let j = i + 1; j < galaxies.length; j++) {
+    const dx = galaxies[i]!.center[0] - galaxies[j]!.center[0];
+    const dy = galaxies[i]!.center[1] - galaxies[j]!.center[1];
+    const dz = galaxies[i]!.center[2] - galaxies[j]!.center[2];
+    const dist = Math.hypot(dx, dy, dz);
+    assert(
+      dist > galaxies[i]!.radius + galaxies[j]!.radius + 1500,
+      `galaxies ${i} & ${j} too close: dist=${dist}, rSum=${galaxies[i]!.radius + galaxies[j]!.radius}`,
+    );
+  }
+}
+const avgX = galaxies.reduce((s, g) => s + g.center[0], 0) / galaxies.length;
+const avgY = galaxies.reduce((s, g) => s + g.center[1], 0) / galaxies.length;
+const avgZ = galaxies.reduce((s, g) => s + g.center[2], 0) / galaxies.length;
+assert(Math.hypot(avgX, avgY, avgZ) < 1e-5, `galaxy cluster centroid must be centered near origin, got (${avgX},${avgY},${avgZ})`);
+
+// 7d2. Unified project ordering: ACTIVE -> COMPLETED -> ARCHIVED, then createdAt ASC, tie-break by id
+const mixedProjects: ProjectSummary[] = [
+  { ...sampleProjects[0]!, id: "aaa-archived", status: "ARCHIVED", createdAt: "2025-01-01T00:00:00Z" },
+  { ...sampleProjects[1]!, id: "bbb-completed-late", status: "COMPLETED", createdAt: "2026-04-01T00:00:00Z" },
+  { ...sampleProjects[2]!, id: "ccc-active-late", status: "ACTIVE", createdAt: "2026-05-01T00:00:00Z" },
+  { ...sampleProjects[3]!, id: "zzz-active-early", status: "ACTIVE", createdAt: "2026-02-01T00:00:00Z" },
+  { ...sampleProjects[0]!, id: "mmm-completed-early", status: "COMPLETED", createdAt: "2026-01-10T00:00:00Z" },
+  { ...sampleProjects[1]!, id: "bbb-active-tie", status: "ACTIVE", createdAt: "2026-02-01T00:00:00Z" },
+];
+const expectedProjectOrder = [
+  "bbb-active-tie",
+  "zzz-active-early",
+  "ccc-active-late",
+  "mmm-completed-early",
+  "bbb-completed-late",
+  "aaa-archived",
+];
+const sortedMixed = [...mixedProjects].sort(compareProjects).map((p) => p.id);
+assert(
+  JSON.stringify(sortedMixed) === JSON.stringify(expectedProjectOrder),
+  `compareProjects order mismatch: expected=${JSON.stringify(expectedProjectOrder)} got=${JSON.stringify(sortedMixed)}`,
+);
+const mixedGalaxies = buildUniverseGalaxies(mixedProjects).map((g) => g.project.id);
+const mixedGalaxiesRev = buildUniverseGalaxies([...mixedProjects].reverse()).map((g) => g.project.id);
+assert(
+  JSON.stringify(mixedGalaxies) === JSON.stringify(expectedProjectOrder) &&
+    JSON.stringify(mixedGalaxiesRev) === JSON.stringify(expectedProjectOrder),
+  `buildUniverseGalaxies must follow ACTIVE->COMPLETED->ARCHIVED + createdAt ASC deterministically: got=${JSON.stringify(mixedGalaxies)}`,
+);
+
+// 7e. 2D Card DAG layout (small + 300-node large-graph aspect ratio check)
+const dag = buildCardDagLayout(
+  multiNodes,
+  [
+    { source: "P01A", target: "P01" },
+    { source: "P01", target: "TERMINAL" },
+    { source: "P02", target: "TERMINAL" },
+  ],
+  false,
+);
+assert(dag.nodes.length === 6, `expected 6 live nodes in DAG (debris hidden), got ${dag.nodes.length}`);
+assert(dag.edges.length === 3, `expected 3 edges in DAG, got ${dag.edges.length}`);
+const dagAll = buildCardDagLayout(
+  multiNodes,
+  [
+    { source: "P01A", target: "P01" },
+    { source: "P01B", target: "P01" },
+    { source: "P01", target: "TERMINAL" },
+    { source: "P02", target: "TERMINAL" },
+  ],
+  true,
+);
+assert(
+  dagAll.nodes.length === 7 && dagAll.byId.has("P01B"),
+  `expected all 7 nodes including canceled P01B when showDebris=true, got ${dagAll.nodes.length}`,
+);
+for (const n of dag.nodes) {
+  assert(Number.isFinite(n.x) && Number.isFinite(n.y), `non-finite DAG coordinate for ${n.node.id}`);
+}
+const largeNodes: ProgressNode[] = [makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" })];
+const largeEdges: { source: string; target: string }[] = [];
+for (let i = 0; i < 299; i++) {
+  const id = `N${String(i).padStart(3, "0")}`;
+  largeNodes.push(makeNode({ id, parentCardCode: "TERMINAL", status: "completed" }));
+  largeEdges.push({ source: id, target: "TERMINAL" });
+}
+const largeDag = buildCardDagLayout(largeNodes, largeEdges, false);
+const minDagY = Math.min(...largeDag.nodes.map((n) => n.y));
+assert(largeDag.height < 4000, `300-node DAG height must stay compact (<4000), got ${largeDag.height}`);
+assert(minDagY < 400, `300-node DAG top-most node must sit near top (<400), got ${minDagY}`);
+
+// 7e2. Sugiyama min-span layering, waypoint routing, isolated strip & zero-overlap check
+// Mirrors implicit-atlas: VA02T -> VA02V -> VA02 alongside VA02T -> VA02R -> VA02B -> VA02 + a deep 15-node spine feeding TERMINAL + isolated GENESIS
+const sugNodes: ProgressNode[] = [
+  makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "completed" }),
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" }),
+  makeNode({ id: "VA02T", status: "completed" }),
+  makeNode({ id: "VA02V", status: "completed" }),
+  makeNode({ id: "VA02R", status: "completed" }),
+  makeNode({ id: "VA02B", status: "completed" }),
+  makeNode({ id: "VA02", status: "active" }),
+];
+const sugEdges: { source: string; target: string }[] = [
+  { source: "VA02T", target: "VA02V" },
+  { source: "VA02V", target: "VA02" },
+  { source: "VA02T", target: "VA02R" },
+  { source: "VA02R", target: "VA02B" },
+  { source: "VA02B", target: "VA02" },
+  { source: "VA02", target: "TERMINAL" },
+];
+for (let i = 0; i < 15; i++) {
+  const id = `S${String(i).padStart(2, "0")}`;
+  sugNodes.push(makeNode({ id, status: "completed" }));
+  if (i > 0) sugEdges.push({ source: `S${String(i - 1).padStart(2, "0")}`, target: id });
+}
+sugEdges.push({ source: "S14", target: "TERMINAL" });
+const sugDag = buildCardDagLayout(sugNodes, sugEdges, true);
+assert(sugDag.nodes.length === sugNodes.length, `Sugiyama DAG lost nodes: ${sugDag.nodes.length}/${sugNodes.length}`);
+const va02T = sugDag.byId.get("VA02T")!;
+const va02V = sugDag.byId.get("VA02V")!;
+const va02 = sugDag.byId.get("VA02")!;
+const genIso = sugDag.byId.get("GENESIS")!;
+assert(
+  va02.col - va02V.col >= 1 && va02.col - va02V.col <= 2,
+  `min-span layering must keep VA02V tightly next to VA02 (<=2 cols), got VA02V.col=${va02V.col}, VA02.col=${va02.col}`,
+);
+assert(
+  va02.col - va02T.col <= 3,
+  `min-span layering must keep VA02T->VA02V->VA02 compact (<=3 cols), got VA02T.col=${va02T.col}, VA02.col=${va02.col}`,
+);
+// Every connected edge flows strictly left-to-right
+for (const e of sugDag.edges) {
+  const s = sugDag.byId.get(e.source)!;
+  const t = sugDag.byId.get(e.target)!;
+  assert(t.x > s.x, `edge ${e.source}->${e.target} must flow left-to-right: ${s.x} -> ${t.x}`);
+}
+// Span > 1 edge (VA02V -> VA02 if col diff === 2) must carry waypoints
+const va02VEdge = sugDag.edges.find((e) => e.source === "VA02V" && e.target === "VA02")!;
+if (va02.col - va02V.col > 1) {
+  assert(
+    Array.isArray(va02VEdge.waypoints) && va02VEdge.waypoints.length === va02.col - va02V.col - 1,
+    `span>1 edge VA02V->VA02 must carry ${va02.col - va02V.col - 1} waypoints`,
+  );
+}
+// Isolated GENESIS must have finite coordinates and zero overlap with any other node
+assert(Number.isFinite(genIso.x) && Number.isFinite(genIso.y), "isolated GENESIS must have finite coordinates");
+for (let i = 0; i < sugDag.nodes.length; i++) {
+  const a = sugDag.nodes[i]!;
+  for (let j = i + 1; j < sugDag.nodes.length; j++) {
+    const b = sugDag.nodes[j]!;
+    const overlapX = a.x < b.x + CARD_DAG_NODE_W && a.x + CARD_DAG_NODE_W > b.x;
+    const overlapY = Math.abs(a.y - b.y) < CARD_DAG_NODE_H;
+    assert(
+      !(overlapX && overlapY),
+      `DAG node overlap between ${a.node.id}(${a.x},${a.y}) and ${b.node.id}(${b.x},${b.y})`,
+    );
+  }
+}
+
+// 7e2. Disconnected weakly-connected components must never interleave or overlap (bounding boxes >= 120px apart)
+const compGroups = [["TERMINAL", "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"], ["D1", "D2", "D3", "D4"], ["C1", "C2", "C3"], ["P1", "P2"]];
+const discNodes: ProgressNode[] = [
+  makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "completed" }),
+  makeNode({ id: "ISO1", status: "ready" }),
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" }),
+  ...compGroups.flat().filter(id => id !== "TERMINAL").map(id => makeNode({ id, status: "completed" })),
+];
+const discEdges = ([
+  ["M1", "M4"], ["M2", "M4"], ["M3", "M5"], ["M4", "M6"], ["M5", "M6"], ["M5", "M7"], ["M6", "M8"], ["M7", "M9"], ["M8", "M10"], ["M9", "M10"], ["M10", "TERMINAL"],
+  ["D1", "D2"], ["D1", "D3"], ["D2", "D4"], ["D3", "D4"], ["C1", "C2"], ["C2", "C3"], ["C1", "C3"], ["P1", "P2"],
+] as const).map(([source, target]) => ({ source, target }));
+const discDag = buildCardDagLayout(discNodes, discEdges, true);
+assert(discDag.nodes.length === discNodes.length && discDag.edges.length === discEdges.length, "disconnected DAG node/edge count");
+for (const e of discDag.edges) assert(discDag.byId.get(e.target)!.x > discDag.byId.get(e.source)!.x, `edge ${e.source}->${e.target} must flow L->R`);
+const compBoxes = compGroups.map(ids => {
+  const s = new Set(ids), pts = [
+    ...ids.map(id => { const n = discDag.byId.get(id)!; return [n.x, n.x + CARD_DAG_NODE_W, n.y - CARD_DAG_NODE_H * 0.5, n.y + CARD_DAG_NODE_H * 0.5] as const; }),
+    ...discDag.edges.filter(e => s.has(e.source)).flatMap(e => (e.waypoints || []).map(wp => [wp.x, wp.x + CARD_DAG_NODE_W, wp.y - 9, wp.y + 9] as const)),
+  ];
+  return { minX: Math.min(...pts.map(p => p[0])), maxX: Math.max(...pts.map(p => p[1])), minY: Math.min(...pts.map(p => p[2])), maxY: Math.max(...pts.map(p => p[3])) };
+});
+for (let i = 0; i < compBoxes.length; i++) {
+  for (let j = i + 1; j < compBoxes.length; j++) {
+    const a = compBoxes[i]!, b = compBoxes[j]!;
+    assert(Math.max(b.minX - a.maxX, a.minX - b.maxX) >= 120 || Math.max(b.minY - a.maxY, a.minY - b.maxY) >= 120, `components ${i} and ${j} interleaved`);
+  }
+}
+const maxCompBottom = Math.max(...compBoxes.map(b => b.maxY));
+for (const id of ["GENESIS", "ISO1"]) assert(discDag.byId.get(id)!.y - CARD_DAG_NODE_H * 0.5 >= maxCompBottom + 60, `isolated ${id} below components`);
+
+// 7f. 1,282-card skewed selberg-sieve stress test (Option A max 3 tiers + zero star collision + far dispersion)
+const skewedNodes: ProgressNode[] = [
+  makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "completed" }),
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "completed" }),
+];
+const skewedEdges: { source: string; target: string }[] = [];
+const addSkewed = (id: string, parentId: string, splitDepth: number, status = "completed", rolledBack = false) => {
+  skewedNodes.push(
+    makeNode({
+      id,
+      parentCardCode: parentId,
+      splitDepth,
+      status,
+      splitRolledBack: rolledBack,
+    }),
+  );
+  skewedEdges.push({ source: id, target: parentId });
+};
+// 14 top-level branches under TERMINAL
+for (let i = 1; i <= 14; i++) {
+  addSkewed(`P${String(i).padStart(2, "0")}`, "TERMINAL", 1);
+}
+// Shallow branches P01..P05 & P07..P14 get modest subtrees (~280 cards)
+for (let i = 1; i <= 14; i++) {
+  if (i === 6) continue;
+  const pId = `P${String(i).padStart(2, "0")}`;
+  const childCount = i % 3 === 0 ? 7 : 4;
+  for (let j = 0; j < childCount; j++) {
+    const cId = `${pId}_${j}`;
+    addSkewed(cId, pId, 2);
+    if (j < 2) {
+      for (let m = 0; m < 3; m++) {
+        addSkewed(`${cId}_${m}`, cId, 3);
+      }
+    }
+  }
+}
+// Deep skewed P06 branch down to depth 16 with wide multi-level hubs + debris until exactly 1,282 cards
+let hubCursor = "P06";
+const deepHubs: { id: string; depth: number }[] = [{ id: "P06", depth: 1 }];
+for (let d = 2; d <= 16; d++) {
+  const nextHub = `${hubCursor}A`;
+  addSkewed(nextHub, hubCursor, d);
+  deepHubs.push({ id: nextHub, depth: d });
+  hubCursor = nextHub;
+}
+let extraHubIdx = 0;
+while (skewedNodes.length < 1282) {
+  const host = deepHubs[extraHubIdx % deepHubs.length]!;
+  const subHub = `H${String(extraHubIdx).padStart(3, "0")}`;
+  addSkewed(subHub, host.id, host.depth + 1);
+  if (skewedNodes.length >= 1282) break;
+  const isRolledDebris = extraHubIdx % 17 === 0;
+  for (let c = 0; c < 4 && skewedNodes.length < 1282; c++) {
+    const childId = `${subHub}_P${c}`;
+    addSkewed(childId, subHub, host.depth + 2, isRolledDebris && c === 3 ? "canceled" : "completed", isRolledDebris && c === 3);
+    if (c < 2 && skewedNodes.length + 2 <= 1282) {
+      for (let m = 0; m < 2 && skewedNodes.length < 1282; m++) {
+        addSkewed(`${childId}_M${m}`, childId, host.depth + 3, isRolledDebris ? "canceled" : "completed", isRolledDebris);
+      }
+    }
+  }
+  extraHubIdx++;
+}
+assert(skewedNodes.length === 1282, `expected 1282 skewed nodes, got ${skewedNodes.length}`);
+const expectedLiveSkewedCount = skewedNodes.filter(
+  (n) => !(n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack))),
+).length;
+const skewedBodies = buildGalaxyBodies(skewedNodes, skewedEdges);
+assert(
+  skewedBodies.length === expectedLiveSkewedCount,
+  `expected ${expectedLiveSkewedCount} live bodies for 1282 cards, got ${skewedBodies.length}`,
+);
+for (const b of skewedBodies) {
+  assert(b.tier >= 0 && b.tier <= 3, `skewed body ${b.id} exceeded max 3 tiers: tier=${b.tier}`);
+}
+const skewedLiveStars = skewedBodies.filter((b) => b.tier === 1 && b.visualKind === "star");
+assert(
+  skewedLiveStars.length >= 120,
+  `expected >= 120 promoted sector stars in 1282-card skewed galaxy, got ${skewedLiveStars.length}`,
+);
+const supergiants = skewedLiveStars.filter((s) => s.isSupergiant);
+assert(
+  supergiants.length >= 3 && supergiants.length <= 16,
+  `expected 3..16 supergiant beacon stars, got ${supergiants.length}`,
+);
+const maxStarBaseR = Math.max(...skewedLiveStars.map((s) => s.baseR));
+const minStarBaseR = Math.min(...skewedLiveStars.map((s) => s.baseR));
+assert(
+  maxStarBaseR > minStarBaseR * 2.4,
+  `expected >2.4x supergiant vs dwarf radius contrast, got max=${maxStarBaseR.toFixed(2)}, min=${minStarBaseR.toFixed(2)}`,
+);
+const bulgeStars = skewedLiveStars.filter((s) => s.orbitR < 420);
+assert(
+  bulgeStars.length >= 25,
+  `expected >= 25 dense galactic core bulge stars (orbitR < 420), got ${bulgeStars.length}`,
+);
+assert(
+  skewedLiveStars.some((s) => Math.abs(s.orbitY ?? 0) > 10),
+  "3D galactic core bulge must include vertical Y thickness (|orbitY| > 10)",
+);
+const closeSpread = { planetFarT: 0, moonFarT: 0 };
+const farSpread = { planetFarT: 1, moonFarT: 1 };
+const worldT0 = evaluateWorldPositions(skewedBodies, 0, closeSpread);
+const quads = [0, 0, 0, 0];
+for (const s of skewedLiveStars) {
+  const p = worldT0.get(s.id)!;
+  const qi = (p[0] >= 0 ? 0 : 1) + (p[2] >= 0 ? 0 : 2);
+  quads[qi] = (quads[qi] ?? 0) + 1;
+}
+const minPerQuad = Math.floor(skewedLiveStars.length * 0.15);
+for (let q = 0; q < 4; q++) {
+  assert(
+    quads[q]! >= minPerQuad,
+    `4-quadrant symmetry violated (lopsided galaxy): quad[${q}]=${quads[q]} < ${minPerQuad} (all=${quads.join(",")})`,
+  );
+}
+let checkedPlanetDisp = 0;
+let checkedMoonDisp = 0;
+for (const b of skewedBodies) {
+  if (b.tier === 2 && b.visualKind === "planet") {
+    assert(
+      effectiveOrbitRadius(b, farSpread) > effectiveOrbitRadius(b, closeSpread),
+      `far dispersion must expand tier-2 planet ${b.id}`,
+    );
+    checkedPlanetDisp++;
+  } else if (b.tier === 3) {
+    assert(
+      effectiveOrbitRadius(b, farSpread) > effectiveOrbitRadius(b, closeSpread),
+      `far dispersion must expand tier-3 moon ${b.id}`,
+    );
+    checkedMoonDisp++;
+  }
+}
+assert(checkedPlanetDisp > 0 && checkedMoonDisp > 0, "must verify far dispersion on both planets and moons");
+for (const t of [0, 47.3, 211.9]) {
+  for (const sp of [closeSpread, farSpread]) {
+    const world = evaluateWorldPositions(skewedBodies, t, sp);
+    assert(world.size === expectedLiveSkewedCount, `evaluateWorldPositions lost bodies at t=${t}`);
+    for (const [id, p] of world.entries()) {
+      assert(p.every((v) => Number.isFinite(v)), `non-finite coordinate for ${id} at t=${t}`);
+    }
+    for (let i = 0; i < skewedLiveStars.length; i++) {
+      const pi = world.get(skewedLiveStars[i]!.id)!;
+      for (let j = i + 1; j < skewedLiveStars.length; j++) {
+        const pj = world.get(skewedLiveStars[j]!.id)!;
+        const d = Math.hypot(pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2]);
+        const minReq =
+          skewedLiveStars[i]!.isSupergiant || skewedLiveStars[j]!.isSupergiant ? 70 : 56;
+        assert(
+          d >= minReq,
+          `star collision/overlap at t=${t}: ${skewedLiveStars[i]!.id} vs ${skewedLiveStars[j]!.id} dist=${d.toFixed(1)} < ${minReq}`,
+        );
+      }
+    }
+  }
+}
+
+// 7g. Live completed subtree under a rolled-back canceled ancestor must NEVER be hidden as debris
+const rolledNodes: ProgressNode[] = [
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "completed" }),
+  makeNode({ id: "P06", parentCardCode: "TERMINAL", status: "completed", splitDepth: 1 }),
+  makeNode({ id: "P06_ROLLED", parentCardCode: "P06", status: "canceled", splitRolledBack: true, splitDepth: 2 }),
+  makeNode({ id: "P06_LIVE_HUB", parentCardCode: "P06_ROLLED", status: "completed", splitDepth: 3 }),
+  makeNode({ id: "P06_LIVE_SUB1", parentCardCode: "P06_LIVE_HUB", status: "completed", splitDepth: 4 }),
+  makeNode({ id: "P06_LIVE_SUB2", parentCardCode: "P06_LIVE_HUB", status: "completed", splitDepth: 4 }),
+  makeNode({ id: "P06_LIVE_SUB3", parentCardCode: "P06_LIVE_HUB", status: "completed", splitDepth: 4 }),
+  makeNode({ id: "P06_LIVE_LEAF1", parentCardCode: "P06_LIVE_SUB1", status: "completed", splitDepth: 5 }),
+  makeNode({ id: "P06_LIVE_LEAF2", parentCardCode: "P06_LIVE_SUB1", status: "completed", splitDepth: 5 }),
+  makeNode({ id: "P06_LIVE_LEAF3", parentCardCode: "P06_LIVE_SUB1", status: "completed", splitDepth: 5 }),
+];
+const rolledBodies = buildGalaxyBodies(rolledNodes, []);
+const rolledById = new Map(rolledBodies.map((b) => [b.id, b]));
+const liveCompletedOut = rolledBodies.filter((b) => b.node?.status === "completed");
+assert(
+  liveCompletedOut.length === 9,
+  `expected all 9 live completed cards to remain visible, got ${liveCompletedOut.length}`,
+);
+assert(rolledById.get("P06_ROLLED") === undefined, "canceled ancestor itself must be excluded from 3D bodies");
+assert(
+  rolledById.get("P06_LIVE_HUB")?.visualKind === "star",
+  "live completed hub under canceled ancestor must re-parent and promote to a live star",
+);
+
+// 7h. Deep & Wide SPEC Subtree Collision-Free Layout & Tiered Ring Grading (FA02F regression)
+const specHeavyNodes: ProgressNode[] = [
+  makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "completed" }),
+  makeNode({ id: "TERMINAL", cardKind: "TERMINAL", status: "blocked" }),
+  makeNode({ id: "FA01", cardKind: "SPEC", status: "completed", parentCardCode: "GENESIS", splitDepth: 1 }),
+  makeNode({ id: "FA02", cardKind: "SPEC", status: "blocked", parentCardCode: "GENESIS", splitDepth: 1 }),
+  makeNode({ id: "FA03", cardKind: "SPEC", status: "blocked", parentCardCode: "GENESIS", splitDepth: 1 }),
+  // Give FA01 two SPEC children (< 5 siblings) and FA01A two leaf SPEC moons (< 3 children) so FA01A stays Tier-2 with Tier-3 moons
+  makeNode({ id: "FA01A", cardKind: "SPEC", status: "completed", parentCardCode: "FA01", splitDepth: 2 }),
+  makeNode({ id: "FA01B", cardKind: "SPEC", status: "completed", parentCardCode: "FA01", splitDepth: 2 }),
+  makeNode({ id: "FA01A_M1", cardKind: "SPEC", status: "completed", parentCardCode: "FA01A", splitDepth: 3 }),
+  makeNode({ id: "FA01A_M2", cardKind: "SPEC", status: "active", parentCardCode: "FA01A", splitDepth: 3 }),
+];
+// Give FA02 12 SPEC children (FA02A..FA02L), FA02F deep SPEC subtree, and FA02A 10 leaf moons
+for (const ch of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"]) {
+  specHeavyNodes.push(
+    makeNode({
+      id: `FA02${ch}`,
+      cardKind: "SPEC",
+      status: ch === "F" ? "blocked" : "completed",
+      parentCardCode: "FA02",
+      splitDepth: 2,
+    }),
+  );
+}
+for (let m = 1; m <= 10; m++) {
+  specHeavyNodes.push(
+    makeNode({
+      id: `FA02A_M${m}`,
+      cardKind: "SPEC",
+      status: "completed",
+      parentCardCode: "FA02A",
+      splitDepth: 3,
+    }),
+  );
+}
+// Deep SPEC chain under FA02F (mirrors FA02FB / FA02FP -> FA02FPR -> FA02FPRL/M/R / FA02FFG / FA02FFR)
+specHeavyNodes.push(
+  makeNode({ id: "FA02FB", cardKind: "SPEC", status: "completed", parentCardCode: "FA02F", splitDepth: 3 }),
+  makeNode({ id: "FA02FP", cardKind: "SPEC", status: "blocked", parentCardCode: "FA02F", splitDepth: 3 }),
+  makeNode({ id: "FA02FPR", cardKind: "SPEC", status: "active", parentCardCode: "FA02FP", splitDepth: 4 }),
+  makeNode({ id: "FA02FPRL", cardKind: "SPEC", status: "active", parentCardCode: "FA02FPR", splitDepth: 5 }),
+  makeNode({ id: "FA02FPRM", cardKind: "SPEC", status: "completed", parentCardCode: "FA02FPR", splitDepth: 5 }),
+  makeNode({ id: "FA02FPRR", cardKind: "SPEC", status: "completed", parentCardCode: "FA02FPR", splitDepth: 5 }),
+  makeNode({ id: "FA02FFG", cardKind: "SPEC", status: "completed", parentCardCode: "FA02F", splitDepth: 3 }),
+  makeNode({ id: "FA02FFR", cardKind: "SPEC", status: "completed", parentCardCode: "FA02F", splitDepth: 3 }),
+);
+const specHeavyBodies = buildGalaxyBodies(specHeavyNodes, []);
+const specHeavyById = new Map(specHeavyBodies.map((b) => [b.id, b]));
+assert(specHeavyBodies.length === specHeavyNodes.length, `all live SPEC nodes must render, got ${specHeavyBodies.length}/${specHeavyNodes.length}`);
+const fa02Body = specHeavyById.get("FA02")!;
+const fa02ABody = specHeavyById.get("FA02A")!;
+const fa02FBody = specHeavyById.get("FA02F")!;
+const fa02BBody = specHeavyById.get("FA02B")!;
+const fa01ABody = specHeavyById.get("FA01A")!;
+const fa01AM1Body = specHeavyById.get("FA01A_M1")!;
+const fa02FPRLBody = specHeavyById.get("FA02FPRL")!;
+assert(fa02Body.tier === 1 && fa02Body.ringStyle === 2 && fa02Body.hasRing === true, "Tier-1 SPEC FA02 must have dual astrolabe rings (ringStyle=2)");
+assert(fa02ABody.tier === 1 && fa02ABody.ringStyle === 2, `wide SPEC hub FA02A (10 children) must promote to Tier-1 sanctum, got tier=${fa02ABody.tier}`);
+assert(fa02FBody.tier === 1 && fa02FBody.ringStyle === 2, `deep SPEC hub FA02F must promote to Tier-1 sanctum, got tier=${fa02FBody.tier}`);
+assert(
+  fa02BBody.tier === 2 && fa02BBody.ringStyle === 1 && fa02BBody.hasRing === true && fa02BBody.baseR / fa02Body.baseR <= 0.25,
+  `Tier-2 SPEC child must use slim single ring (ringStyle=1) & <=0.25x radius ratio, got ringStyle=${fa02BBody.ringStyle}, ratio=${(fa02BBody.baseR / fa02Body.baseR).toFixed(3)}`,
+);
+assert(
+  fa01ABody.tier === 2 && fa01ABody.ringStyle === 1 && fa01AM1Body.tier === 3 && fa01AM1Body.ringStyle === 0 && fa01AM1Body.hasRing === false,
+  `FA01A must remain Tier-2 (ringStyle=1) with ringless Tier-3 SPEC moon FA01A_M1 (ringStyle=0), got FA01A(t=${fa01ABody.tier},rs=${fa01ABody.ringStyle}) M1(t=${fa01AM1Body.tier},rs=${fa01AM1Body.ringStyle})`,
+);
+const tier3SpecBodies = specHeavyBodies.filter((b) => b.tier === 3);
+assert(tier3SpecBodies.length >= 2, "expected Tier-3 leaf SPEC moons in heavy tree");
+for (const m of tier3SpecBodies) {
+  assert(m.ringStyle === 0 && m.hasRing === false, `Tier-3 moon ${m.id} must be ringless (ringStyle=0, hasRing=false)`);
+}
+assert(fa02FPRLBody.tier <= 3, `deep SPEC leaf FA02FPRL exceeded tier 3: ${fa02FPRLBody.tier}`);
+// Strict zero physical overlap across EVERY pair of bodies (including rings!) at multiple timestamps
+for (const t of [0, 31.4, 173.8]) {
+  const world = evaluateWorldPositions(specHeavyBodies, t, closeSpread);
+  for (let i = 0; i < specHeavyBodies.length; i++) {
+    const bi = specHeavyBodies[i]!;
+    const pi = world.get(bi.id)!;
+    const ei =
+      bi.visualKind === "blackhole" || bi.visualKind === "whitehole"
+        ? bi.baseR * 2.2
+        : bodyVisualExtent(bi.baseR, bi.visualKind, bi.ringStyle ?? 0, bi.hasRing);
+    for (let j = i + 1; j < specHeavyBodies.length; j++) {
+      const bj = specHeavyBodies[j]!;
+      const pj = world.get(bj.id)!;
+      const ej =
+        bj.visualKind === "blackhole" || bj.visualKind === "whitehole"
+          ? bj.baseR * 2.2
+          : bodyVisualExtent(bj.baseR, bj.visualKind, bj.ringStyle ?? 0, bj.hasRing);
+      const d = Math.hypot(pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2]);
+      assert(
+        d > ei + ej,
+        `physical overlap in SPEC tree at t=${t}: ${bi.id}(tier=${bi.tier},ext=${ei.toFixed(2)}) vs ${bj.id}(tier=${bj.tier},ext=${ej.toFixed(2)}) dist=${d.toFixed(2)} <= ${(ei + ej).toFixed(2)}`,
+      );
+    }
+  }
+}
+
+// 8. All 9 WebGL2 shaders syntax sanity (#version 300 es + balanced braces + zero fake skybox star dots)
+const shaderEntries = Object.entries(SHADER_SOURCES);
+assert(shaderEntries.length === 9, `expected 9 shaders (no fake spiral shaders), got ${shaderEntries.length}`);
+assert(
+  !SHADER_SOURCES.SKYBOX_FS.includes("cell1") && !SHADER_SOURCES.SKYBOX_FS.includes("220.0"),
+  "SKYBOX_FS must not draw procedural white background dots",
+);
+assert(
+  !SHADER_SOURCES.PLANET_FS.includes("sdOctahedron") && !SHADER_SOURCES.PLANET_FS.includes("calcOctNormal"),
+  "PLANET_FS must replace crude octahedron SDF with gilded astrolabe planet rendering",
+);
+assert(
+  SHADER_SOURCES.PLANET_FS.includes("planetRingShadow") &&
+    SHADER_SOURCES.PLANET_FS.includes("ringN2") &&
+    SHADER_SOURCES.PLANET_FS.includes("uRingStyle"),
+  "PLANET_FS must include tiered uRingStyle dual-ring astrolabe planet rendering with soft planet-ring shadow",
+);
+for (const [name, src] of shaderEntries) {
+  assert(src.trimStart().startsWith("#version 300 es"), `${name} must start with #version 300 es`);
+  let depth = 0;
+  for (const ch of src) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth--;
+    assert(depth >= 0, `${name} has unmatched '}'`);
+  }
+  assert(depth === 0, `${name} has unbalanced braces: depth=${depth}`);
+}
+
+// 9. Design hygiene (zero banned AI-slop tokens in frontend/client/) & dist production integrity
+const bannedTokens = [
+  "#38BDF8",
+  "#F5B749",
+  "#050810",
+  "#060910",
+  "#080C14",
+  "#0A0F19",
+  "#0B101A",
+  "#090D16",
+  "linear-gradient(90deg",
+];
+const clientDir = resolve(import.meta.dir, "../client");
+function walkFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) out.push(...walkFiles(full));
+    else out.push(full);
+  }
+  return out;
+}
+for (const file of walkFiles(clientDir)) {
+  const content = readFileSync(file, "utf8");
+  for (const tok of bannedTokens) {
+    assert(
+      !content.toUpperCase().includes(tok.toUpperCase()),
+      `banned AI-slop token '${tok}' found in ${file}`,
+    );
+  }
+  if (file.endsWith(".ts") || file.endsWith(".tsx")) {
+    assert(
+      !/\b(?:window\.)?(?:confirm|prompt|alert)\s*\(/.test(content),
+      `native browser dialog (confirm/prompt/alert) found in ${file}; use DialogHost instead`,
+    );
+  }
+}
+
+// 9b. Automated CSS Class Completeness Gate (0 undefined static classes in frontend/client/**/*.tsx)
+const stylesCss = readFileSync(join(clientDir, "styles.css"), "utf8");
+const definedClasses = new Set<string>();
+for (const m of stylesCss.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+  definedClasses.add(m[1]!);
+}
+const missingCssByFile: string[] = [];
+for (const file of walkFiles(clientDir)) {
+  if (!file.endsWith(".tsx")) continue;
+  const src = readFileSync(file, "utf8");
+  const missing = new Set<string>();
+  for (const m of src.matchAll(/className=(?:"([^"]+)"|\{`([^`]+)`\})/g)) {
+    const raw = (m[1] || m[2] || "").replace(/\$\{[^}]*\}/g, " ");
+    for (const tok of raw.split(/\s+/)) {
+      if (!tok || tok.endsWith("-") || tok.startsWith("-")) continue;
+      if (!definedClasses.has(tok)) missing.add(tok);
+    }
+  }
+  if (missing.size > 0) {
+    missingCssByFile.push(`${file}: ${[...missing].sort().join(", ")}`);
+  }
+}
+assert(
+  missingCssByFile.length === 0,
+  `undefined CSS classes detected:\n${missingCssByFile.join("\n")}`,
+);
+
+// 9c. SlidingTabs lifecycle regression check: transition activation must depend strictly on [inset.ready]
+const formControlsSrc = readFileSync(join(clientDir, "FormControls.tsx"), "utf8");
+assert(
+  /useEffect\(\(\)\s*=>\s*\{[\s\S]*?if\s*\(!inset\.ready\)[\s\S]*?setAnimated\(true\)[\s\S]*?\},\s*\[inset\.ready\]\)/.test(
+    formControlsSrc,
+  ),
+  "SlidingTabs must activate transitions in a dedicated useEffect keyed strictly by [inset.ready]",
+);
+assert(
+  !formControlsSrc.includes("mountedRef"),
+  "SlidingTabs must not couple mountedRef + cancelAnimationFrame inside an items-dependent useLayoutEffect",
+);
+
+// 9d. liveDuration formatter checks for MissionControlView live ticking timers
+assert(liveDuration(0) === "0 秒", `liveDuration(0) mismatch: ${liveDuration(0)}`);
+assert(liveDuration(65) === "1 分 5 秒", `liveDuration(65) mismatch: ${liveDuration(65)}`);
+assert(liveDuration(3661) === "1 小时 1 分 1 秒", `liveDuration(3661) mismatch: ${liveDuration(3661)}`);
+assert(liveDuration(90061) === "1 天 1 小时 1 分 1 秒", `liveDuration(90061) mismatch: ${liveDuration(90061)}`);
+assert(liveDuration(null) === "—", `liveDuration(null) mismatch: ${liveDuration(null)}`);
+assert(liveDuration(-5) === "—", `liveDuration(-5) mismatch: ${liveDuration(-5)}`);
+
+// 9e. 2D graph click-swallowing regression check (no eager setPointerCapture inside pointerdown) & Canvas DAG check
+const cardDagCanvasSrc = readFileSync(join(clientDir, "cosmos/CardDagCanvas.tsx"), "utf8");
+const leanSpectralSrc = readFileSync(join(clientDir, "lean/LeanSpectralGraph2D.tsx"), "utf8");
+const panZoomSrc = readFileSync(join(clientDir, "usePanZoom2D.ts"), "utf8");
+const cardDownBody = cardDagCanvasSrc.match(/const onPointerDown =[\s\S]*?\n  \};/)?.[0] || "";
+const leanDownBody = leanSpectralSrc.match(/const on2DDown =[\s\S]*?\n  \};/)?.[0] || "";
+const panZoomDownBody = panZoomSrc.match(/const onPointerDown =[\s\S]*?\n  \};/)?.[0] || "";
+assert(cardDagCanvasSrc.includes("<canvas"), "CardDagCanvas must render 2D card DAG via HTML5 <canvas>");
+assert(cardDownBody.length > 0 && !cardDownBody.includes("setPointerCapture"), "CardDagCanvas onPointerDown must not eagerly call setPointerCapture (swallows clicks)");
+assert(leanDownBody.length > 0 && !leanDownBody.includes("setPointerCapture"), "LeanSpectralGraph2D on2DDown must not eagerly call setPointerCapture (swallows SVG <g> clicks)");
+assert(panZoomDownBody.length > 0 && !panZoomDownBody.includes("setPointerCapture"), "usePanZoom2D onPointerDown must not eagerly call setPointerCapture (swallows SVG <g> clicks)");
+
+// 9f. Semantic tone mappers (CardDossierDrawer reads feedbackId/feedbackKind/feedbackReason directly from API)
+assert(feedbackKindTone("INVALID_STATEMENT") === "danger", "INVALID_STATEMENT must map to danger");
+assert(feedbackKindTone("GIVE_UP", "TOO_HARD") === "warn", "GIVE_UP/TOO_HARD must map to warn");
+assert(feedbackKindTone("GIVE_UP", "OTHER") === "muted", "GIVE_UP/OTHER must map to muted");
+assert(feedbackKindTone("HUMAN_NOTE", "APPROVED") === "ok", "HUMAN_NOTE/APPROVED must map to ok");
+assert(feedbackReasonTone("SPLIT_ROLLED_BACK") === "danger", "SPLIT_ROLLED_BACK must map to danger");
+assert(feedbackReasonTone("TARGET_REPAIRED") === "ok", "TARGET_REPAIRED must map to ok");
+assert(sessionStateTone("completed") === "ok", "completed session must map to ok");
+assert(sessionStateTone("active") === "info", "active session must map to info");
+assert(sessionStateTone("rolled_back") === "danger", "rolled_back session must map to danger");
+assert(sessionStateTone("timed_out") === "warn", "timed_out session must map to warn");
+assert(jobStateTone("failed") === "danger" && jobStateTone("integrated") === "ok", "job state tones");
+
+// 9g. Rules-of-Hooks guard: no component-level `  if (...) return null;` followed by a top-level hook call
+for (const file of walkFiles(clientDir)) {
+  if (!file.endsWith(".tsx")) continue;
+  const lines = readFileSync(file, "utf8").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    if (/^  if\s*\([^)]*\)\s*return\s+null\s*;/.test(lines[i]!)) {
+      for (let j = i + 1; j < lines.length; j++) {
+        if (/^(?:export\s+)?function\s+/.test(lines[j]!)) break;
+        if (/^  (?:const\s+[^=]+=\s*)?use(?:State|Effect|LayoutEffect|Memo|Callback|Ref|Id|Context|Reducer)\s*[<(]/.test(lines[j]!)) {
+          throw new Error(
+            `Rules-of-Hooks violation in ${file}:${j + 1}: hook call after component-level early return at line ${i + 1}`,
+          );
+        }
+      }
+    }
+  }
+}
+
+// 9h. Design hygiene: forbid thick directional solid accent stripes (AI callout left/top bars) in styles.css
+assert(
+  !/border-(?:left|top|right|bottom)(?:-width)?:\s*[2-9]\d*px/.test(stylesCss),
+  "styles.css must not use thick (>=2px) directional accent-stripe borders",
+);
+assert(
+  !stylesCss.includes("border-left-color:"),
+  "styles.css must not use border-left-color accent stripes",
+);
+
+const distIndexPath = resolve(import.meta.dir, "../dist/index.html");
+assert(existsSync(distIndexPath), "frontend/dist/index.html must exist");
+const distIndex = readFileSync(distIndexPath, "utf8");
+assert(distIndex.includes("<title>Voirilean"), "dist/index.html must include Voirilean title");
+const distChunksDir = resolve(import.meta.dir, "../dist/chunks");
+if (existsSync(distChunksDir)) {
+  for (const chunk of readdirSync(distChunksDir)) {
+    assert(!chunk.toLowerCase().includes("development"), `unexpected development chunk in dist: ${chunk}`);
+  }
+}
+
+// 10. Verify REBUILD & buildCache UI surfaces exist and stay type-safe
+const projectListSrc = readFileSync(resolve(clientDir, "admin/ProjectListView.tsx"), "utf8");
+const settingsTabSrc = readFileSync(resolve(clientDir, "admin/ProjectSettingsTab.tsx"), "utf8");
+const missionSrc = readFileSync(resolve(clientDir, "mission/MissionControlView.tsx"), "utf8");
+const schemaSrc = readFileSync(resolve(clientDir, "schema.ts"), "utf8");
+assert(schemaSrc.includes('"REBUILD"'), "JobKind in schema.ts must include REBUILD");
+assert(schemaSrc.includes("interface ProjectBuildCacheStatus"), "schema.ts must define ProjectBuildCacheStatus");
+assert(projectListSrc.includes("重编译预热") && projectListSrc.includes("buildCache"), "ProjectListView must expose rebuild button and cache badge");
+assert(settingsTabSrc.includes("一键重编译校验 + 预热缓存") && settingsTabSrc.includes("强制全量重编"), "ProjectSettingsTab must expose rebuild and clean-rebuild controls");
+assert(missionSrc.includes("if (!j.sessionId) continue;"), "MissionControlView must guard null sessionId for REBUILD jobs");
+
+// 11. Verify redesigned full-width MissionControl card board & JobDetailDrawer
+const jobDrawerSrc = readFileSync(resolve(clientDir, "mission/JobDetailDrawer.tsx"), "utf8");
+assert(missionSrc.includes("mission-card-grid") && !missionSrc.includes("mission-split"), "MissionControlView must use full-width card grid layout");
+assert(missionSrc.includes("JobDetailDrawer") && missionSrc.includes("handleOpenCardFromMission"), "MissionControlView must wire both JobDetailDrawer and CardDossierDrawer");
+assert(schemaSrc.includes("interface PanelJobDetailResponse") && schemaSrc.includes("interface JobAttemptRecord") && schemaSrc.includes("interface JobStepRecord"), "schema.ts must define PanelJobDetailResponse, JobAttemptRecord, and JobStepRecord");
+assert(jobDrawerSrc.includes("fetchPanelJobDetail") && jobDrawerSrc.includes("查看日志") && jobDrawerSrc.includes("job-stepper") && jobDrawerSrc.includes("job-step-progress-track"), "JobDetailDrawer must render collapsible attempts, vertical stepper progress bars, and log toggle");
+assert(jobDrawerSrc.includes("computeProgressPercent") && missionSrc.includes("computeProgressPercent"), "JobDetailDrawer and MissionControlView must both use computeProgressPercent");
+assert(computeProgressPercent(0, 5) === 0 && formatProgressPercent(0) === "0%", "0/5 must format as 0%");
+assert(computeProgressPercent(1, 5) === 20 && formatProgressPercent(20) === "20%", "1/5 must format as 20%");
+assert(computeProgressPercent(1, 3) === 33.3 && formatProgressPercent(33.3) === "33.3%", "1/3 must format as 33.3%");
+assert(computeProgressPercent(8686, 8687) === 99.9 && formatProgressPercent(99.9) === "99.9%", "8686/8687 must cap at 99.9%");
+assert(computeProgressPercent(1999, 2000) === 99.9, "1999/2000 must cap at 99.9% instead of rounding to 100%");
+assert(computeProgressPercent(8687, 8687) === 100 && formatProgressPercent(100) === "100%", "8687/8687 must reach 100%");
+
+// 12. Verify admin TERMINAL rollback-to-GENESIS controls in CardDossierDrawer & CardsTab
+const cardDossierSrc = readFileSync(resolve(clientDir, "dossier/CardDossierDrawer.tsx"), "utf8");
+const cardsTabSrc = readFileSync(resolve(clientDir, "admin/CardsTab.tsx"), "utf8");
+assert(
+  cardDossierSrc.includes("canRollbackToGenesis") && cardDossierSrc.includes('handleRollback("rollback_to_genesis")') && cardDossierSrc.includes("退回 GENESIS"),
+  "CardDossierDrawer must expose rollback_to_genesis control for non-voided TERMINAL cards",
+);
+assert(
+  cardsTabSrc.includes("canRollbackTerminal") && cardsTabSrc.includes('"rollback_to_genesis"') && cardsTabSrc.includes("退回 GENESIS"),
+  "CardsTab must expose rollback_to_genesis control for non-voided TERMINAL cards",
+);
+const practicalViewsSrc = readFileSync(resolve(clientDir, "cosmos/CardPracticalViews.tsx"), "utf8");
+assert(
+  practicalViewsSrc.includes("const [showDebris, setShowDebris] = useState(true);") &&
+    practicalViewsSrc.includes('if (next === "all" || next === "error" || next === "canceled")'),
+  "CardPracticalViews must show all card statuses (including canceled/rolled-back) by default when '全部' is selected",
+);
+
+// 13. Verify unified Slice-paginated /api/operations DTO (no legacy shims) & infinite-scroll wiring in MissionControlView
+assert(
+  schemaSrc.includes("activeJobs: OpsJobRow[];") &&
+    schemaSrc.includes("recentJobs: Slice<OpsJobRow>;") &&
+    !schemaSrc.includes("formalRecent") &&
+    !missionSrc.includes("formalRecent") &&
+    !missionSrc.includes("ordinaryRecent"),
+  "OperationsSnapshot and MissionControlView must use Slice<OpsJobRow> with zero legacy lane shims",
+);
+assert(
+  missionSrc.includes("fetchOperationsPage") && missionSrc.includes("IntersectionObserver") && missionSrc.includes("mission-history-footer"),
+  "MissionControlView must implement bottom IntersectionObserver infinite scroll via fetchOperationsPage",
+);
+
+// 14. Verify Batch 3A DTO consolidation, Slice leaderboard, direct session lookup & Cosmos file view removal
+const navSrc = readFileSync(resolve(clientDir, "navigation.ts"), "utf8");
+const adminPanelSrc = readFileSync(resolve(clientDir, "AdminPanel.tsx"), "utf8");
+const leaderboardSrc = readFileSync(resolve(clientDir, "Leaderboard.tsx"), "utf8");
+assert(
+  schemaSrc.includes("interface JobTimingFields") &&
+    schemaSrc.includes("job: OpsJobRow;") &&
+    schemaSrc.includes("feedbackId?: string | null;") &&
+    !schemaSrc.includes("interface UserDto") &&
+    !schemaSrc.includes("interface LeaderboardUserTasksResponse") &&
+    !schemaSrc.includes("projectSlug"),
+  "schema.ts must reflect consolidated Batch 3A DTOs without legacy UserDto/LeaderboardUserTasksResponse/projectSlug",
+);
+assert(
+  leaderboardSrc.includes("Slice<LeaderboardTaskItem>") && !leaderboardSrc.includes("LeaderboardUserTasksResponse"),
+  "Leaderboard must use Slice<LeaderboardTaskItem> pagination",
+);
+assert(
+  cardDossierSrc.includes("highlightSessionId") && !cardDossierSrc.includes("matchSessionsToFeedbacks"),
+  "CardDossierDrawer must locate highlightJobId via highlightSessionId and drop matchSessionsToFeedbacks",
+);
+assert(
+  !navSrc.includes('"files"') && adminPanelSrc.includes("ProjectDocsDrive"),
+  "ProjectSubview must remove 'files' from Cosmos while preserving ProjectDocsDrive in AdminPanel",
+);
+assert(
+  !formControlsSrc.includes("<select"),
+  "FormControls.tsx must never use native browser <select>",
+);
+
+console.log("ALL FRONTEND RENDERING & HIGHLIGHTING CHECKS PASSED");

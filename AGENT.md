@@ -20,19 +20,19 @@
 
 ---
 
-## 2. 测试完全隔离原则（`test/` 目录）
+## 2. 三层测试架构与 `test/` 运行态完全隔离原则
 
-**所有测试资产、依赖运行时、数据库容器数据与临时产物必须严格局限在 `Voirilean/test/` 目录内部，严禁污染宿主机全局环境，且 `test/` 目录不得纳入 Git 版本控制（已写入 `.gitignore`）。**
+**后端单元测试位于 `backend/src/test/`（标准 Gradle `test`），前端单元测试位于 `frontend/test/`（`bun run test`），跨栈端到端（E2E）编排与脚本位于 `test/docker-compose.yml` 与 `test/scripts/`——三者均纳入 Git 版本管理（前两项同时接入 GitHub Actions CI）。与此同时，E2E 测试的全部依赖运行时、数据库容器数据与临时产物必须严格局限在 `Voirilean/test/` 目录内部并被 `.gitignore` 忽略，严禁污染宿主机全局环境。**
 
 - **PostgreSQL 隔离**：
   - 使用 `test/docker-compose.yml` 启动独立 `postgres:16-alpine` 容器；
   - 数据卷必须使用本地绑定挂载 `./pgdata:/var/lib/postgresql/data`（即落在 `Voirilean/test/pgdata/`），**禁止使用 Docker 全局命名卷**；
   - 端口绑定仅暴露 `127.0.0.1:15432:5432`，避免与宿主机本机 PostgreSQL 冲突。
 - **Lean 工具链隔离**：
-  - 所有测试所需的 `lean` / `lake` 工具链直接下载并解压至 `Voirilean/test/toolchain/`；
+  - 所有 E2E 测试所需的 `lean` / `lake` 工具链直接下载并解压至 `Voirilean/test/toolchain/`；
   - 调用或配置 Worker 执行测试时，必须显式清除/覆盖 `ELAN_HOME` 并使用 `test/toolchain/<release>/bin` 下的绝对路径，**禁止修改或依赖用户全局 `~/.elan`、`~/.lake` 或全局 `PATH` 中的工具链**。
 - **服务与工作区运行态隔离**：
-  - 测试用样本 Lean 工程（`test/sample-lean-project/`）、中央目录（`test/central/`）、各从属节点目录（`test/worker-*`）、下载解压的工作区（`test/downloaded-workspace/`）、测试脚本（`test/scripts/`）及日志/报告（`test/logs/`）全部放在 `test/` 下；
+  - 测试用样本 Lean 工程（`test/sample-lean-project/`）、中央目录（`test/central/`）、各从属节点目录（`test/worker-*`）、下载解压的工作区（`test/downloaded-workspace/`）及日志/报告（`test/logs/`）全部放在 `test/` 下并被 `.gitignore` 忽略；
   - 测试脚本应具备完整的 `teardown` 能力，在测试结束后清理测试启动的中央/从属 JVM 进程与 Docker Compose 容器。
 
 ---
@@ -41,10 +41,10 @@
 
 1. **后端（`backend/`）**：
    - 统一包名为 `dev.voirilyn.voirilean`；**禁止引入 Swagger / OpenAPI 依赖与代码**。
-   - 测试与夹具不放入 `backend/src/test/`（避免将测试产物混入主源码工程），全部收敛至 `Voirilean/test/`。
-   - 构建命令：`cd backend && ./gradlew compileKotlin buildFatJar -x test`，产物为 `backend/build/libs/voirilean.jar`。
+   - 纯后端单元测试置于标准 `backend/src/test/kotlin/`（不依赖外部 PostgreSQL 容器或全局工具链，通过 `./gradlew test` 运行）；依赖 Docker PostgreSQL 与独立 Lean 工具链的跨栈 E2E 测试保留在 `Voirilean/test/scripts/`。
+   - 构建与单测命令：`cd backend && ./gradlew compileKotlin buildFatJar test`，产物为 `backend/build/libs/voirilean.jar`。
 2. **前端（`frontend/`）**：
-   - 使用 Bun 管理与构建：`cd frontend && bun install --frozen-lockfile && bun run typecheck && bun run build`，产物为 `frontend/dist/`。
+   - 使用 Bun 管理、构建与单测：`cd frontend && bun install --frozen-lockfile && bun run typecheck && bun run build && bun run test`，产物为 `frontend/dist/`，单测脚本位于 `frontend/test/`。
 3. **形式化证明与验收边界**：
    - 正式源码及测试模块严禁包含 `sorry`、`admit`、未授权 `axiom`、`native_decide`、`implemented_by`、`unsafe`。
    - 验收节点必须先通过词法/可达性预检，再执行不带 `--old` 的完整 `lake build` 与显式全项目公理审计（`AxiomAudit.lean`），且声明审计数必须大于 0。

@@ -1,5 +1,10 @@
-test/
+test/*
+!test/docker-compose.yml
+!test/scripts/
+test/scripts/__pycache__/
+*.pyc
 backend/.gradle/
+backend/.kotlin/
 backend/build/
 frontend/node_modules/
 frontend/dist/

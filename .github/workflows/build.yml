@@ -26,9 +26,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build fat JAR
+      - name: Build fat JAR and run unit tests
         working-directory: backend
-        run: ./gradlew buildFatJar -x test -Dorg.gradle.jvmargs=-Xmx2g -Dkotlin.daemon.jvm.options=-Xmx2g --no-daemon --console=plain
+        run: ./gradlew buildFatJar test -Dorg.gradle.jvmargs=-Xmx2g -Dkotlin.daemon.jvm.options=-Xmx2g --no-daemon --console=plain
 
       - name: Upload backend JAR artifact
         uses: actions/upload-artifact@v4
@@ -69,6 +69,10 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: bun run build
+
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: bun run test
 
       - name: Upload frontend dist artifact
         uses: actions/upload-artifact@v4

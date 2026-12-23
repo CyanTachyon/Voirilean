@@ -1,0 +1,18 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: voirilean-test-pg
+    restart: "no"
+    environment:
+      POSTGRES_DB: voirilean
+      POSTGRES_USER: voirilean
+      POSTGRES_PASSWORD: voirilean_test_pw
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U voirilean -d voirilean"]
+      interval: 2s
+      timeout: 5s
+      retries: 30

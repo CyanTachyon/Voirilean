@@ -82,36 +82,44 @@ flowchart LR
 
 ### 1.3 顶层 Git 仓库结构
 
-在 `/Users/cyan/me/Projects/Voirilean` 下建立全新 Git 仓库，按企划要求设立 3 个顶层功能目录（其中 `test/` 写入 `.gitignore`，不由 Git 管理）：
+在 `/Users/cyan/me/Projects/Voirilean` 下建立全新 Git 仓库，按企划要求设立 3 个顶层功能目录（`test/` 仅跟踪 E2E 编排与脚本，所有运行态产物写入 `.gitignore` 忽略）：
 
 ```text
 Voirilean/
-├── .github/workflows/build.yml # GitHub Actions CI：推送 main / 手动触发时并行编译后端 fatJar 与前端 dist 并上传双工件
-├── .gitignore                 # 忽略 test/、build/、.gradle/、dist/、node_modules/、*.jar、work-dir 等
-├── AGENT.md                   # 开发与测试核心规范（代码与 PLAN.md 强制同步、test/ 完全隔离原则）
+├── .github/workflows/build.yml # GitHub Actions CI：推送 main / 手动触发时并行编译并执行后端/前端单元测试，上传双工件
+├── .gitignore                 # 忽略 test/* 运行态目录（仅放行 docker-compose.yml 与 scripts/）、build/、.gradle/、dist/、node_modules/、*.jar 等
+├── AGENT.md                   # 开发与测试核心规范（代码与 PLAN.md 强制同步、三层测试架构与 test/ 运行态隔离原则）
 ├── AGENTS.md                  # AGENT.md 摘要入口
 ├── README.md                  # 项目总览与快速部署说明
 ├── PLAN.md                    # 本文档
 ├── 企划.md                     # 原始需求企划
-├── backend/                   # Kotlin + Ktor Gradle 后端（中央 + 从属一体化构建）
-├── frontend/                  # 复用并适配的 React + Bun 面板前端
-└── test/                      # [Git 忽略] 完全隔离的本地测试目录（Compose PG、独立 Lean 工具链、样本工程与全部测试）
+├── backend/                   # Kotlin + Ktor Gradle 后端（中央 + 从属一体化构建，src/test/ 含标准 Gradle 单元测试）
+├── frontend/                  # 复用并适配的 React + Bun 面板前端（test/ 含前端单元测试）
+└── test/                      # 隔离 E2E 测试目录（docker-compose.yml 与 scripts/ 纳入 Git，pgdata/toolchain/logs 等运行态产物由 Git 忽略）
 ```
 
 `.gitignore` 核心条目：
 
 ```gitignore
-test/
+test/*
+!test/docker-compose.yml
+!test/scripts/
+test/scripts/__pycache__/
+*.pyc
 backend/.gradle/
+backend/.kotlin/
 backend/build/
 frontend/node_modules/
 frontend/dist/
 *.jar
+!backend/gradle/wrapper/gradle-wrapper.jar
 .DS_Store
 .idea/
+*.log
+*.tmp
 ```
 
-GitHub Actions 自动构建工作流（`.github/workflows/build.yml`）：在推送至 `main` 分支（及手动 `workflow_dispatch`）时自动并行执行两个作业——`build-backend`（Temurin JDK 17 + `gradle/actions/setup-gradle@v4` 运行 `./gradlew buildFatJar -x test`，上传 `voirilean-backend` 工件含 `voirilean.jar`）与 `build-frontend`（Bun `1.3.10` + 缓存 `~/.bun/install/cache`，依次运行 `bun install --frozen-lockfile`、`bun run typecheck` 与 `bun run build`，上传 `voirilean-frontend` 工件含 `frontend/dist/` 全部构建产物）。
+GitHub Actions 自动构建与测试工作流（`.github/workflows/build.yml`）：在推送至 `main` 分支（及手动 `workflow_dispatch`）时自动并行执行两个作业——`build-backend`（Temurin JDK 17 + `gradle/actions/setup-gradle@v4` 运行 `./gradlew buildFatJar test`，通过全部 45 项 `UnitChecksTest` 单元测试后上传 `voirilean-backend` 工件含 `voirilean.jar`）与 `build-frontend`（Bun `1.3.10` + 缓存 `~/.bun/install/cache`，依次运行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun run build` 与 `bun run test`，通过全部前端渲染与构建产物门禁测试后上传 `voirilean-frontend` 工件含 `frontend/dist/` 全部构建产物）。
 
 ---
 
@@ -485,7 +493,7 @@ backend/
     │           └── Utils.kt                    # UUID/Enum 解析、getKoin()、LinePrintStream
 ```
 
-> **测试资产位置说明**：所有单元测试与端到端集成测试脚本、Docker Compose 配置及测试夹具均位于仓库根目录的 `Voirilean/test/` 下（见 [第 9 节](#9-本地隔离测试体系与端到端验证方案)），不在 `backend/src/test/` 内放置会依赖外部服务或污染仓库构建的测试文件。
+> **三层测试资产位置说明**：纯后端单元测试位于标准 `backend/src/test/kotlin/dev/voirilyn/voirilean/UnitChecksTest.kt`（通过 `./gradlew test` 运行，不依赖外部 Docker/PG）；前端单元测试位于 `frontend/test/rendering.ts`（通过 `bun run test` 运行）；依赖独立 PostgreSQL 容器与独立 Lean 4 工具链的跨栈 E2E 自动化测试编排与脚本位于 `Voirilean/test/`（仅 `docker-compose.yml` 与 `scripts/` 纳入 Git，全部运行态目录被 `.gitignore` 忽略，见 [第 9 节](#9-本地隔离测试体系与端到端验证方案)）。
 
 ### 4.2 关键包职责补充说明
 
@@ -1622,33 +1630,31 @@ stateDiagram-v2
 
 ## 9. 本地隔离测试体系与端到端验证方案
 
-> 所有测试基础设施、PostgreSQL 容器数据、独立下载的 Lean 工具链、临时工作目录、测试代码与运行日志**全部隔离保存在 `Voirilean/test/` 目录内部**（已在 `.gitignore` 中忽略），严禁修改或污染宿主机全局环境（包括 `~/.elan`、`~/.lake`、全局 PostgreSQL 或 Docker 全局命名卷）。
+> 测试体系采用**三层各归其位**布局：纯后端单元测试位于 `backend/src/test/kotlin/dev/voirilyn/voirilean/UnitChecksTest.kt`（标准 Gradle `./gradlew test`），前端单元测试位于 `frontend/test/rendering.ts`（`bun run test`），跨栈端到端（E2E）编排与脚本位于 `Voirilean/test/docker-compose.yml` 与 `Voirilean/test/scripts/`——三者均纳入 Git 版本控制（前两项已接入 GitHub Actions CI）。所有 E2E 测试运行态基础设施、PostgreSQL 容器数据、独立下载的 Lean 工具链、临时工作目录与运行日志**全部隔离保存在 `Voirilean/test/` 目录内部并被 `.gitignore` 忽略**，严禁修改或污染宿主机全局环境（包括 `~/.elan`、`~/.lake`、全局 PostgreSQL 或 Docker 全局命名卷）。
 
-### 9.1 `test/` 目录完整结构
+### 9.1 测试资产与 `test/` 目录完整结构
 
 ```text
-Voirilean/test/
-├── docker-compose.yml                  # 独立 PostgreSQL 16 容器编排（本地 bind mount ./pgdata，端口 127.0.0.1:15432）
-├── pgdata/                             # [运行时生成] PostgreSQL 数据卷目录，完全落在 test/ 内
-├── toolchain/                          # [脚本自动下载] 独立 Lean 4 发行包解压目录（如 lean-4.16.0-darwin_aarch64/）
-├── sample-lean-project/                # 纯 Lean 4 方案 B 固定布局测试工程（src/{SampleProj.lean,SampleProj/{Specs,Impl},Targets}, test/Test/AxiomAudit.lean, notes/, docs/, OVERVIEW.md）
-├── central/                            # 中央服务器测试 workDir（单文件 central.yaml + logs/ + runtime/{toolchains,packages}/ + data/{source-store/objects,build-artifacts,project-deps,jobs,cache,executor-jobs}/，零 workspaces/mainline 目录）
-├── worker-diag/                        # 1 号诊断从属节点（单文件 worker.yaml 配 offlineLocalToolchains 仅 allowDiagnostic）
-├── worker-accept/                      # 2 号正式验收从属节点（单文件 worker.yaml 配 offlineLocalToolchains，管理员授权 allowAcceptance=true）
-├── worker-unready/                     # 3 号离线/未匹配节点（autoProvision=false 且无本地工具链，验证 runtime_failed 与零派单）
-├── downloaded-workspace/               # 从 /work/workspace.zip 解压的开箱即用 Agent 工作区
-├── scripts/
-│   ├── setup_env.sh                    # 启动 Docker Compose PG、下载 Lean 4 到 test/toolchain/、构建并冒烟测试 sample-lean-project
-│   ├── UnitChecks.kt                   # 纯 Kotlin 核心模块单元测试（经 `./gradlew unitChecks` 编译至 `test/build/unit-checks/classes` 运行，含方案 B 2 库校验、moduleRoot/保留字、反向 import Targets 拦截、内部依赖剥离、depsFingerprint 缓存键、标准 ZIP 产物分批编解码与钉选 BuildArtifactStore GC 等全量校验，彻底零侵入生产代码）
-│   ├── test_frontend_rendering.ts      # 前端隔离单元测试（语法高亮、TeX/KaTeX/Markdown 渲染、不可变星系群/幂律星等双旋臂涡旋星系深度 17 链及 1,282 卡偏斜压力测试、四象限均衡与分级零碰撞校验、300 节点 2D DAG 均衡布局、全部 9 支 GLSL 着色器语法与零背景白点门禁、全量 TSX↔styles.css 零缺失类门禁与纯中性设计系统/生产构建产物检查）
-│   ├── run_all_tests.py                # 端到端全功能自动化测试主脚本（覆盖 T1~T21，异常即停并自动清理子进程）
-│   └── teardown_env.sh                 # 停止测试 JVM 进程并执行 docker compose down
-└── logs/
-    ├── central.log
-    ├── worker-diag.log
-    ├── worker-accept.log
-    ├── worker-unready.log
-    └── test-report.json                # 自动化测试详细断言与耗时报告
+Voirilean/
+├── backend/src/test/kotlin/dev/voirilyn/voirilean/
+│   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（45 个 @Test 用例，经 `./gradlew test` 运行，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
+├── frontend/test/
+│   └── rendering.ts                    # [Git 跟踪 + CI] 前端单元测试（`bun run test`，覆盖语法高亮、TeX/KaTeX/Markdown 渲染、不可变星系群/幂律星等双旋臂涡旋星系深度 17 链及 1,282 卡偏斜压力测试、四象限均衡与分级零碰撞校验、300 节点 2D DAG 均衡布局、全部 9 支 GLSL 着色器语法与零背景白点门禁、全量 TSX↔styles.css 零缺失类门禁与纯中性设计系统/生产构建产物检查）
+└── test/
+    ├── docker-compose.yml              # [Git 跟踪] 独立 PostgreSQL 16 容器编排（本地 bind mount ./pgdata，端口 127.0.0.1:15432）
+    ├── scripts/                        # [Git 跟踪] 跨栈 E2E 自动化测试脚本
+    │   ├── setup_env.sh                # 启动 Docker Compose PG、下载 Lean 4 到 test/toolchain/、构建并冒烟测试 sample-lean-project
+    │   ├── run_all_tests.py            # 端到端全功能自动化测试主脚本（覆盖 T1~T22，异常即停并自动清理子进程）
+    │   └── teardown_env.sh             # 停止测试 JVM 进程并执行 docker compose down
+    ├── pgdata/                         # [Git 忽略 · 运行时生成] PostgreSQL 数据卷目录，完全落在 test/ 内
+    ├── toolchain/                      # [Git 忽略 · 脚本自动下载] 独立 Lean 4 发行包解压目录（如 lean-4.16.0-darwin_aarch64/）
+    ├── sample-lean-project/            # [Git 忽略 · 运行时生成] 纯 Lean 4 方案 B 固定布局测试工程（src/{SampleProj.lean,SampleProj/{Specs,Impl},Targets}, test/Test/AxiomAudit.lean, notes/, docs/, OVERVIEW.md）
+    ├── central/                        # [Git 忽略 · 运行时生成] 中央服务器测试 workDir（单文件 central.yaml + logs/ + runtime/{toolchains,packages}/ + data/...）
+    ├── worker-diag/                    # [Git 忽略 · 运行时生成] 1 号诊断从属节点（offlineLocalToolchains 仅 allowDiagnostic）
+    ├── worker-accept/                  # [Git 忽略 · 运行时生成] 2 号正式验收从属节点（管理员授权 allowAcceptance=true）
+    ├── worker-unready/                 # [Git 忽略 · 运行时生成] 3 号离线/未匹配节点（autoProvision=false 且无本地工具链）
+    ├── downloaded-workspace/           # [Git 忽略 · 运行时生成] 从 /work/workspace.zip 解压的开箱即用 Agent 工作区
+    └── logs/                           # [Git 忽略 · 运行时生成] central.log、worker-*.log 与 test-report.json
 ```
 
 ### 9.2 Docker Compose（PostgreSQL 完全隔离）
@@ -1666,11 +1672,11 @@ Voirilean/test/
 - `test/sample-lean-project/` 采用平台统一的方案 B 固定 `src/`（含 `SampleProj.lean`、`SampleProj/Specs/Basic.lean`）+ `test/Test/AxiomAudit.lean` + `OVERVIEW.md` + `docs/` 结构；Worker 测试节点 `worker-diag` 与 `worker-accept` 在各自单文件 `worker.yaml` 的 `runtime.offlineLocalToolchains` 中指向 `test/toolchain/`，由中央通过 `central.prepare_runtime` 下发完成就绪绑定，而 `worker-unready` 设 `runtime.autoProvision=false` 且不配置本地工具链以验证失败回执 `worker.runtime_failed` 与零误派。
 - `setup_env.sh` 会在独立临时目录 `test/tmp-smoke/` 内实测一次 `lake build SampleProj` + `lake env lean test/Test/AxiomAudit.lean`，提前确认独立工具链在本机可正常编译并审计通过（随后删除 `test/tmp-smoke/`）。
 
-### 9.4 全面测试矩阵（UnitChecks + T1 ~ T21）
+### 9.4 全面测试矩阵（UnitChecksTest + Frontend Rendering + T1 ~ T22）
 
 | 用例组 | 覆盖子系统 | 实际验证检查点（均须全量 `[PASS]`） |
 | --- | --- | --- |
-| **UnitChecks** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ProjectDocsService`、`WorkspaceZipBuilder`、`ConfigLoader`、`BuildSeedCache`、`BuildArtifactLayout`、`ArtifactBatchCodec`、`BuildArtifactStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`ProjectCodeStatsService`、`TelemetryStore`、`JobLogStore`、`JobDispatcher`、`WorkerRegistry`、`WorkerSelfUpdate`、`WorkerWsClient`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`docs/shared/**`/`OVERVIEW.md`/`notes/*.tex`；`ProjectDocsService` 对 `docs/shared/` 作用域的路径规范化、越权写管理员 `docs/` 返回 `403` 与 `docs/shared` 根目录/`.keep` 防误删保护；`WorkspaceZipBuilder` 在模板目录缺失/为空时自动释放 JAR 内置默认模板（含 `skills/literature-aligned-planning/SKILL.md`、更新后的协议/技能与 `voirilean.py` 共享文档及 `update` 自更新命令）、始终从磁盘模板目录打包（剔除误入的 `sessions/`/`downloads/`/`.voirilean/session.json`）并生成 `.voirilean/managed-files.json` 与强覆盖 `.voirilean/credentials.json`，且通过真实本地 `HttpServer` + `bash scripts/vl.sh update` 子进程端到端验证 `X-User-UUID` 无 JWT 鉴权、v1→v2 增量更新/旧受管文件清理/空目录回收、`sessions/`+`downloads/`+`.voirilean/session.json`+未受管文件零破坏、二次运行幂等性、损坏 `voirilean.py` 语法预检防变砖及 `401` 失败不脏写；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成、回环加载与 `configVersion < CURRENT_CONFIG_VERSION` 自动补齐/剔除/保留值回写；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、Lean `<= 4.16` 及 `4.17+` `.lake/build/lib/lean/` 与 `ir/` 过期产物清理、真实 `.olean` 记账与损坏/失配 `meta.json` 严格拒用、`diagPool ∪ verifiedPool` 跨池择优恢复、子集去重与骨干种子防劣化驱逐及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`BuildArtifactLayout` 跨平台 `portableCompatibilityKey`、便携白名单与防原生 `.c.o`/前缀碰撞校验、`ArtifactBatchCodec` `VLAG` Gzip 压缩二进制分批编解码与截断/解压上限防压缩炸弹保护、`BuildArtifactStore` 受信任暂存/伪造摘要拦截/单调版本晋升/重启重载、在途上传 `inFlightUploadsByJob` 免 GC 保护与 `filterMissingBlobsForJob` 预检去重钉选、晋升退役 Blob 的 15 分钟同项目宽限鉴权与跨项目隔离及 GC 保护/限额回收，以及真实 Lean 4.16 跨工作区增量回放与变化模块增量回传；`WorkerWsClient` 瞬态 HTTP 异常与 `502`/`503`/`504` 分类（匹配 `EOFException`/`Content-Length mismatch`、拒绝重试 `4xx`/`CancellationException`）；`LeanImportsGenerator` Mathlib 模板与方案 B 2 库（`<ModuleRoot>` + `Targets`）校验、`defaultModuleRootFromSlug`/`validateModuleRoot`（保留名拦截）、`syncInternalRequires`/`stripInternalRequires`/`buildExportedUpstreamLakefileToml`（剥离 `Targets`）、`SourceStore.computeRuntimeEnvHashCanonical` 忽略 `.voirilean-deps/` 内部包、`SourceChecks.findForbiddenTargetImports`（含 `exemptPaths` 临时桩反向导入拦截）与 `findImportsOfModuleRoot`、`BuildArtifactLayout.portableCompatibilityKey` 与 `BuildSeedCache.compatibilityKey` 对 `depsFingerprint` 的隔离灵敏度、`BuildArtifactStore.pinRevisionArtifactsIfMatching` + `gcUnreferencedAndEnforceCap(protectedPinnedKeys)` 保护钉选产物；`ToolchainManager` 外部依赖 / Mathlib 缓存识别、`lake-manifest.json` 兜底复制、Lean `<= 4.16` 与 `4.17+` 预编译 Mathlib 缓存完整性校验（拦截半编译残缺目录）及 `cleanPartialMathlibArtifacts` 精准清理保留 `Cache*`/`proofwidgets/js`；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`ProjectCodeStatsService.countLeanLines` 对空行、`--` 行注释、嵌套 `/- ... -/` 块注释及字符串内 `--` 的精准总行数/净代码行统计；`TelemetryStore.downsampleHistory` 5 指标（CPU/内存/磁盘/入站/出站网络）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`JobDispatcher.pickLeastLoadedWorkerId` 按活跃槽利用率比例调度与 `freeSlots`/`lastAssignedAtMs` 打破平局，以及 `JobDispatcher.runtimeLimitSeconds` 统一 `ACCEPTANCE`/`REBUILD` 派发与僵尸硬超时上限；`WorkerRegistry.isOnline` 心跳超时判定与 `unregister(id, live)` 原子 CAS 防重入语义；`WorkerSelfUpdate` 强制脚本启动门禁（缺 `VOIRILEAN_WORKER_LAUNCHER=1` 真实子进程 `exit 1` 拒启）、真实 JAR `-verifyJar` 预检通过与损坏 JAR 拦截、60 秒防死循环熔断及真实 `start.sh` `exit 75` 替换重启闭环；`CgroupGuard.computeBudget` 按实时活跃槽数动态分摊线程同时保持静态单槽内存上限、`CgroupGuard.resolveEffectiveMode` 的 `AUTO`/显式模式矩阵、`CardStatus` 两规则依赖满足/作废语义，以及 `MAINTENANCE` 卡路径校验、禁拆与双向目标锁，以及 `Projects.DISPLAY_COMPARATOR` 项目排序（`ACTIVE → COMPLETED → ARCHIVED`、同状态 `createdAt ASC`），以及 `JobAttemptProgressTracker` 由 Worker 结构化 `JobStepUpdate` 驱动步骤迁移（含 `wsJson` 往返与 clean-rebuild 跳过保护）、单条外部 `lake build` 真实增量 `Built` 扣除缓存跳过数（屏蔽 `Replayed`/`Fetched`/`Building`、全命中缓存隐藏进度条、部分缓存收尾定格 `builtCount/builtCount` 与 `phase2_targets` `files` 进度保护）、终态与重排收敛，以及 `McpProtocol`/`McpToolSchemas`/`McpService` 版本协商、18 工具分级注解矩阵、方案 B 路径清洁性与 `.md`/`.json` 指南路径安全校验。 |
+| **UnitChecksTest** | `SourceChecks`、`FileUtils`、`ContentAddressedStore`、`BlobCache`、`CardGraphValidator`、`SourceStore`、`ProjectDocsService`、`WorkspaceZipBuilder`、`ConfigLoader`、`BuildSeedCache`、`BuildArtifactLayout`、`ArtifactBatchCodec`、`BuildArtifactStore`、`LeanImportsGenerator`、`ToolchainManager`、`LeanSourceIndexer`、`ProjectCodeStatsService`、`TelemetryStore`、`JobLogStore`、`JobDispatcher`、`WorkerRegistry`、`WorkerSelfUpdate`、`WorkerWsClient`、`CgroupGuard` | 验证注释/字符串掩码屏蔽伪禁用词、Lean 带撇标识符 `x'`/`axiom'` 不绕过 `sorry` 扫描、Lean 插值字符串 `s!"{sorry}"` 内代码精确检出与字面量掩码；`normalizeRelativePath` 路径遍历拦截与 `deleteRecursivelySafe` 安全处理目录及悬空符号链接不穿透外部文件；`ContentAddressedStore` 写入/读取/去重与非法 SHA-256 拦截，以及 `BlobCache.putVerified` 校验回环与篡改摘要拦截；`CardGraphValidator` 单汇点诱导子图、`GENESIS -> SPEC` 规则、成环/孤儿拦截、目录前缀路径互斥与目标禁用词检验；`SourceStore.computeRuntimeEnvHashCanonical` 忽略项目名/`[[lean_lib]]` 计算环境哈希，以及 `SourceStore.isLeanBuildPath`/`filterLeanBuildFiles` 精准剔除 `docs/*.pdf`/`docs/shared/**`/`OVERVIEW.md`/`notes/*.tex`；`ProjectDocsService` 对 `docs/shared/` 作用域的路径规范化、越权写管理员 `docs/` 返回 `403` 与 `docs/shared` 根目录/`.keep` 防误删保护；`WorkspaceZipBuilder` 在模板目录缺失/为空时自动释放 JAR 内置默认模板（含 `skills/literature-aligned-planning/SKILL.md`、更新后的协议/技能与 `voirilean.py` 共享文档及 `update` 自更新命令）、始终从磁盘模板目录打包（剔除误入的 `sessions/`/`downloads/`/`.voirilean/session.json`）并生成 `.voirilean/managed-files.json` 与强覆盖 `.voirilean/credentials.json`，且通过真实本地 `HttpServer` + `bash scripts/vl.sh update` 子进程端到端验证 `X-User-UUID` 无 JWT 鉴权、v1→v2 增量更新/旧受管文件清理/空目录回收、`sessions/`+`downloads/`+`.voirilean/session.json`+未受管文件零破坏、二次运行幂等性、损坏 `voirilean.py` 语法预检防变砖及 `401` 失败不脏写；`ConfigLoader` 单文件 `central.yaml`/`worker.yaml` 生成、回环加载与 `configVersion < CURRENT_CONFIG_VERSION` 自动补齐/剔除/保留值回写；`BuildSeedCache` 基于 manifest 的 `compatibilityKey`、Lean `<= 4.16` 及 `4.17+` `.lake/build/lib/lean/` 与 `ir/` 过期产物清理、真实 `.olean` 记账与损坏/失配 `meta.json` 严格拒用、`diagPool ∪ verifiedPool` 跨池择优恢复、子集去重与骨干种子防劣化驱逐及并发 `restoreSeed`+`saveSeed`/prune 引用计数安全；`BuildArtifactLayout` 跨平台 `portableCompatibilityKey`、便携白名单与防原生 `.c.o`/前缀碰撞校验、`ArtifactBatchCodec` `VLAG` Gzip 压缩二进制分批编解码与截断/解压上限防压缩炸弹保护、`BuildArtifactStore` 受信任暂存/伪造摘要拦截/单调版本晋升/重启重载、在途上传 `inFlightUploadsByJob` 免 GC 保护与 `filterMissingBlobsForJob` 预检去重钉选、晋升退役 Blob 的 15 分钟同项目宽限鉴权与跨项目隔离及 GC 保护/限额回收，以及真实 Lean 4.16 跨工作区增量回放与变化模块增量回传；`WorkerWsClient` 瞬态 HTTP 异常与 `502`/`503`/`504` 分类（匹配 `EOFException`/`Content-Length mismatch`、拒绝重试 `4xx`/`CancellationException`）；`LeanImportsGenerator` Mathlib 模板与方案 B 2 库（`<ModuleRoot>` + `Targets`）校验、`defaultModuleRootFromSlug`/`validateModuleRoot`（保留名拦截）、`syncInternalRequires`/`stripInternalRequires`/`buildExportedUpstreamLakefileToml`（剥离 `Targets`）、`SourceStore.computeRuntimeEnvHashCanonical` 忽略 `.voirilean-deps/` 内部包、`SourceChecks.findForbiddenTargetImports`（含 `exemptPaths` 临时桩反向导入拦截）与 `findImportsOfModuleRoot`、`BuildArtifactLayout.portableCompatibilityKey` 与 `BuildSeedCache.compatibilityKey` 对 `depsFingerprint` 的隔离灵敏度、`BuildArtifactStore.pinRevisionArtifactsIfMatching` + `gcUnreferencedAndEnforceCap(protectedPinnedKeys)` 保护钉选产物；`ToolchainManager` 外部依赖 / Mathlib 缓存识别、`lake-manifest.json` 兜底复制、Lean `<= 4.16` 与 `4.17+` 预编译 Mathlib 缓存完整性校验（拦截半编译残缺目录）及 `cleanPartialMathlibArtifacts` 精准清理保留 `Cache*`/`proofwidgets/js`；`LeanSourceIndexer.indexLeanCached` 按 `(path, sha256)` LRU 缓存命中；`ProjectCodeStatsService.countLeanLines` 对空行、`--` 行注释、嵌套 `/- ... -/` 块注释及字符串内 `--` 的精准总行数/净代码行统计；`TelemetryStore.downsampleHistory` 5 指标（CPU/内存/磁盘/入站/出站网络）分桶均值降采样；`JobLogStore.alignUtf8Bounds` 多字节 UTF-8 分片/尾读与未终态半字符边界对齐（零 `U+FFFD`）；`JobDispatcher.pickLeastLoadedWorkerId` 按活跃槽利用率比例调度与 `freeSlots`/`lastAssignedAtMs` 打破平局，以及 `JobDispatcher.runtimeLimitSeconds` 统一 `ACCEPTANCE`/`REBUILD` 派发与僵尸硬超时上限；`WorkerRegistry.isOnline` 心跳超时判定与 `unregister(id, live)` 原子 CAS 防重入语义；`WorkerSelfUpdate` 强制脚本启动门禁（缺 `VOIRILEAN_WORKER_LAUNCHER=1` 真实子进程 `exit 1` 拒启）、真实 JAR `-verifyJar` 预检通过与损坏 JAR 拦截、60 秒防死循环熔断及真实 `start.sh` `exit 75` 替换重启闭环；`CgroupGuard.computeBudget` 按实时活跃槽数动态分摊线程同时保持静态单槽内存上限、`CgroupGuard.resolveEffectiveMode` 的 `AUTO`/显式模式矩阵、`CardStatus` 两规则依赖满足/作废语义，以及 `MAINTENANCE` 卡路径校验、禁拆与双向目标锁，以及 `Projects.DISPLAY_COMPARATOR` 项目排序（`ACTIVE → COMPLETED → ARCHIVED`、同状态 `createdAt ASC`），以及 `JobAttemptProgressTracker` 由 Worker 结构化 `JobStepUpdate` 驱动步骤迁移（含 `wsJson` 往返与 clean-rebuild 跳过保护）、单条外部 `lake build` 真实增量 `Built` 扣除缓存跳过数（屏蔽 `Replayed`/`Fetched`/`Building`、全命中缓存隐藏进度条、部分缓存收尾定格 `builtCount/builtCount` 与 `phase2_targets` `files` 进度保护）、终态与重排收敛，以及 `McpProtocol`/`McpToolSchemas`/`McpService` 版本协商、18 工具分级注解矩阵、方案 B 路径清洁性与 `.md`/`.json` 指南路径安全校验。 |
 | **T1** | 双模式启动、单文件配置、14 表建表与空项目首启 | `non_java17_rejected`、`missing_mode_rejected`、`first_run_central_config_generation`（验证生成单文件 `central.yaml`）、`first_run_worker_config_generation`（验证生成单文件 `worker.yaml`）、`migrate_creates_14_tables_and_partial_indexes`（精确核对全部 14 张表：`users`, `projects`, `project_admins`, `project_revision_snapshots`, `project_dependencies`, `project_dependency_requests`, `cards`, `card_splits`, `card_feedbacks`, `worker_nodes`, `sessions`, `session_files`, `jobs`, `project_manifests` 与 `ux_sessions_active_card`、`ux_dep_requests_pending`）、`central_startup_and_empty_projects`。 |
 | **T2** | 用户注册、邀请码、JWT/UUID 失效、能力字段与 ZIP 工作区自更新 | `auth_register_login_and_capabilities`（校验 `canCreateProject` 默认值、改密 JWT 失效、重置 UUID 拦截）、`workspace_zip_extracted_and_usable`（验证旧路径 `GET /api/user/workspace.zip` 返回 `404`，`GET /work/workspace.zip` 仅接受 `X-User-UUID` 并以 `401` 拒绝纯 JWT 与无效 UUID，且带旧 `workspaceVersion=999` 仍豁免 `CheckWorkspaceVersion` 返回 `200`；校验 ZIP 含 `.voirilean/managed-files.json`、`skills/*/SKILL.md` 与 `templates/*.example.json`，运行 `vl.sh doctor` 检验 `GET /work/me`，并模拟旧 `workspaceVersion` 触发 `426` 后执行 `vl.sh update` 原地自更新恢复且保留 `sessions/`/`downloads/`/`.voirilean/session.json`）。 |
 | **T3** | 多项目固定布局创建、依赖校验、项目文件与 `docs/` 非 Lean 变更边界、自主建卡 | `multiproject_creation_and_fixed_layout`（创建 `demo`/`proj2` 并自动生成 `GENESIS` 与方案 B 固定 2 库目录 `src/<ModuleRoot>/{Specs,Impl}/`、`src/<ModuleRoot>.lean`、`src/Targets/`；校验保留 `moduleRoot`/重复 `moduleRoot`/非法 `externalDependencies` 非 `https://` 或非法 `rev` 返回 `400`；验证 `GET /api/projects/demo/files` 全目录只读/可写边界仅 `docs/` 标记 `owned=true`、`docs/` multipart 上传 PDF 二进制且不推进 `projects.head_lean_revision_seq`、`docs/rename`、`DELETE /docs`、`vl.sh doc` 对二进制返回 `400` 及 `vl.sh download` 字节一致下载）、`agent_create_card_rbac_and_locked_targets`（开关用户权限、`POST /work/cards` 自主建卡、`403`/`400` 边界检查与管理员 `force_close`）。 |
@@ -1697,15 +1703,18 @@ Voirilean/test/
 ### 9.5 本地运行与清理命令
 
 ```sh
-# 1. 初始化隔离环境（Docker Compose PostgreSQL + 下载独立 Lean 4.16.0 至 test/toolchain + 构建固定布局样本工程）
+# 1. 运行后端核心模块单元测试（标准 Gradle test，自动依赖 shadowJar，不污染生产 JAR）
+(cd backend && ./gradlew compileKotlin buildFatJar test -Dorg.gradle.jvmargs=-Xmx2g -Dkotlin.daemon.jvm.options=-Xmx2g --console=plain)
+
+# 2. 运行前端类型检查、生产构建与单元测试
+(cd frontend && bun run typecheck && bun run build && bun run test)
+
+# 3. 初始化隔离 E2E 环境（Docker Compose PostgreSQL + 下载独立 Lean 4.16.0 至 test/toolchain + 构建固定布局样本工程）
 bash test/scripts/setup_env.sh
 
-# 2. 运行核心模块单元测试（由隔离 sourceSet 编译至 test/build/unit-checks/classes 运行，不污染生产 JAR）
-(cd backend && ./gradlew unitChecks -Dorg.gradle.jvmargs=-Xmx2g -Dkotlin.daemon.jvm.options=-Xmx2g --console=plain)
-
-# 3. 运行 T1~T22 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
+# 4. 运行 T1~T22 端到端全功能自动化测试（自动拉起/销毁测试中央与从属进程，输出 test/logs/test-report.json）
 python3 test/scripts/run_all_tests.py
 
-# 4. 清理测试容器与残留进程（追加 --purge-runtime 可清除 pgdata 与临时 workDir，保留 toolchain 缓存）
+# 5. 清理测试容器与残留进程（追加 --purge-runtime 可清除 pgdata 与临时 workDir，保留 toolchain 缓存）
 bash test/scripts/teardown_env.sh
 ```
