@@ -1081,5 +1081,7 @@ assert(
   !formControlsSrc.includes("<select"),
   "FormControls.tsx must never use native browser <select>",
 );
+const popoverZ = Number(stylesCss.match(/\.vl-select-popover\s*\{[^}]*z-index:\s*(\d+)/)?.[1] || 0);
+assert(popoverZ >= 300, `vl-select-popover must define z-index >= 300 to stay above modals (got ${popoverZ})`);
 
 console.log("ALL FRONTEND RENDERING & HIGHLIGHTING CHECKS PASSED");

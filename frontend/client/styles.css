@@ -1539,8 +1539,8 @@ a { color: inherit; text-decoration: none; }
 .vl-select-dot { width: 6px; height: 6px; border-radius: 9999px; flex-shrink: 0; }
 .vl-select-chevron { flex-shrink: 0; color: var(--text-3); transition: transform 160ms ease; }
 .vl-select.is-open .vl-select-chevron { transform: rotate(180deg); }
-.vl-select-portal { z-index: 320; }
 .vl-select-popover {
+  z-index: 320;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 16px;

@@ -279,36 +279,34 @@ export function VlSelect<T extends string = string>({
 
   const portalMenu = open
     ? createPortal(
-      <div className="vl-select-portal">
-        {isMobile ? (
-          <div
-            className="vl-select-sheet-backdrop"
-            role="dialog"
-            aria-modal="true"
-            aria-label={sheetTitle}
-            onClick={event => { if (event.target === event.currentTarget) dismissFromEvent(event); }}
-          >
-            <div ref={menuRef} className="vl-select-sheet">
-              <div className="mobile-sheet-handle" aria-hidden="true" />
-              <div className="vl-select-sheet-head">
-                <h3>{sheetTitle}</h3>
-                <button type="button" className="icon-button" aria-label="关闭选项" onClick={dismissFromEvent}>
-                  <X size={16} />
-                </button>
-              </div>
-              {listboxEl}
+      isMobile ? (
+        <div
+          className="vl-select-sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={sheetTitle}
+          onClick={event => { if (event.target === event.currentTarget) dismissFromEvent(event); }}
+        >
+          <div ref={menuRef} className="vl-select-sheet">
+            <div className="mobile-sheet-handle" aria-hidden="true" />
+            <div className="vl-select-sheet-head">
+              <h3>{sheetTitle}</h3>
+              <button type="button" className="icon-button" aria-label="关闭选项" onClick={dismissFromEvent}>
+                <X size={16} />
+              </button>
             </div>
-          </div>
-        ) : (
-          <div
-            ref={menuRef}
-            className={`vl-select-popover${placement === "top" ? " is-top" : ""}`}
-            style={popoverStyle ?? { position: "fixed", top: 0, left: 0, visibility: "hidden", pointerEvents: "none" }}
-          >
             {listboxEl}
           </div>
-        )}
-      </div>,
+        </div>
+      ) : (
+        <div
+          ref={menuRef}
+          className={`vl-select-popover${placement === "top" ? " is-top" : ""}`}
+          style={popoverStyle ?? { position: "fixed", top: 0, left: 0, visibility: "hidden", pointerEvents: "none" }}
+        >
+          {listboxEl}
+        </div>
+      ),
       document.body,
     )
     : null;
