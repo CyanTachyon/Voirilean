@@ -70,6 +70,14 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
             .map(::deserialize)
     }
 
+    suspend fun findLatestBySession(sessionId: SessionId): CardFeedbackRecord? = query {
+        selectAll().where { table.sessionId eq sessionId }
+            .orderBy(table.createdAt to SortOrder.DESC)
+            .limit(1)
+            .firstOrNull()
+            ?.let(::deserialize)
+    }
+
     suspend fun listUnresolvedInvalidForCard(cardId: CardId): List<CardFeedbackRecord> = query {
         selectAll().where {
             (table.cardId eq cardId) and

@@ -22,6 +22,7 @@ interface WorkerTransport {
     suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? = sha256s
     suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean = false
     suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean = false
+    suspend fun fetchSandboxWorkspaceZip(runToken: String): ByteArray? = null
 }
 
 /**
@@ -34,6 +35,7 @@ class WorkerEngine(
     private val systemSampler: SystemSampler,
     private val leanExecutor: LeanExecutor,
     private val toolchainManager: ToolchainManager,
+    private val sandboxManager: AgentSandboxManager = AgentSandboxManager(),
 ) {
     private val logger = VoirileanLogger.getLogger<WorkerEngine>()
 
@@ -52,16 +54,27 @@ class WorkerEngine(
         leanExecutor.cleanupStaleJobDirs()
     }
 
+    fun cleanupStaleSandboxes() = sandboxManager.cleanupStaleSandboxes()
+    fun closeAllSandboxes(reason: String = "shutdown") = sandboxManager.closeAll(reason)
+    fun sandboxSnapshot(): AgentSandboxSnapshot = sandboxManager.snapshot()
+
     fun cancelAllActiveJobs() {
         cancelledJobs.addAll(activeJobs.keys)
         activeJobs.values.forEach { runCatching { it.cancel() } }
     }
 
-    fun initConfig(slots: Int, enabled: Boolean, allowDiagnostic: Boolean, allowAcceptance: Boolean) {
-        this.configuredSlots = slots
-        this.enabled = enabled
-        this.allowDiagnostic = allowDiagnostic
-        this.allowAcceptance = allowAcceptance
+    fun applyConfig(cfg: WorkerFrame.CentralConfigUpdate) {
+        this.configuredSlots = cfg.configuredSlots
+        this.enabled = cfg.enabled
+        this.allowDiagnostic = cfg.allowDiagnostic
+        this.allowAcceptance = cfg.allowAcceptance
+        sandboxManager.configure(
+            cfg.allowAgentSandbox,
+            if (cfg.agentSandboxSlots > 0) cfg.agentSandboxSlots else 2,
+            cfg.agentSandboxMemoryMb,
+            cfg.agentSandboxCpuCores,
+            cfg.agentSandboxPidsLimit,
+        )
     }
 
     fun runningJobIds(): List<String> = runningJobIds.toList()
@@ -73,6 +86,7 @@ class WorkerEngine(
             metrics = metrics,
             runningJobIds = runningJobIds.toList(),
             runtime = toolchainManager.runtimeSnapshot(),
+            sandbox = sandboxManager.snapshot(),
         )
 
     suspend fun flushPendingResults(transport: WorkerTransport) {
@@ -90,9 +104,10 @@ class WorkerEngine(
     ) {
         when (frame) {
             is WorkerFrame.CentralWelcome -> {
-                initConfig(frame.config.configuredSlots, frame.config.enabled, frame.config.allowDiagnostic, frame.config.allowAcceptance)
+                applyConfig(frame.config)
+                sandboxManager.reconcileActiveSandboxes(frame.activeSandboxIds.toSet())
                 onHeartbeatInterval?.invoke(frame.heartbeatIntervalSeconds)
-                logger.info("Central welcome: nodeId=${frame.nodeId}, slots=$configuredSlots, requiredEnvs=${frame.requiredEnvs.size}")
+                logger.info("Central welcome: nodeId=${frame.nodeId}, slots=$configuredSlots, sandbox=${frame.config.allowAgentSandbox}, requiredEnvs=${frame.requiredEnvs.size}")
                 if (frame.config.enabled) {
                     for (spec in frame.requiredEnvs) {
                         triggerPrepareRuntime(scope, transport, spec)
@@ -104,8 +119,8 @@ class WorkerEngine(
                 triggerPrepareRuntime(scope, transport, frame.spec, force = frame.force)
             }
             is WorkerFrame.CentralConfigUpdate -> {
-                initConfig(frame.configuredSlots, frame.enabled, frame.allowDiagnostic, frame.allowAcceptance)
-                logger.info("Updated worker config from central: slots=$configuredSlots, enabled=$enabled, diag=$allowDiagnostic, accept=$allowAcceptance")
+                applyConfig(frame)
+                logger.info("Updated worker config from central: slots=$configuredSlots, enabled=$enabled, diag=$allowDiagnostic, accept=$allowAcceptance, sandbox=${frame.allowAgentSandbox}/${frame.agentSandboxSlots} (${frame.agentSandboxMemoryMb}MiB, ${frame.agentSandboxCpuCores}CPU, ${frame.agentSandboxPidsLimit}pids)")
             }
             is WorkerFrame.CentralJobAssign -> handleJobAssign(scope, transport, frame)
             is WorkerFrame.CentralJobCancel -> {
@@ -114,6 +129,19 @@ class WorkerEngine(
                     cancelledJobs.remove(frame.jobId)
                     transport.send(WorkerFrame.WorkerCancelAck(frame.jobId))
                 }
+            }
+            is WorkerFrame.CentralSandboxOpen -> scope.launch(Dispatchers.IO) {
+                val zipBytes = runCatching { transport.fetchSandboxWorkspaceZip(frame.runToken) }.getOrNull()
+                val res = if (zipBytes == null) Result.failure(IllegalStateException("无法拉取云电脑工作区 ZIP"))
+                else sandboxManager.open(scope, frame.sandboxId, zipBytes, frame.maxLifetimeSec) { sid, reason ->
+                    transport.send(WorkerFrame.WorkerSandboxClosed(sid, reason))
+                }
+                transport.send(WorkerFrame.WorkerSandboxOpenAck(frame.sandboxId, frame.requestId, res.isSuccess, res.exceptionOrNull()?.message))
+            }
+            is WorkerFrame.CentralSandboxToolReq -> scope.launch(Dispatchers.IO) { transport.send(sandboxManager.handleTool(frame)) }
+            is WorkerFrame.CentralSandboxClose -> scope.launch(Dispatchers.IO) {
+                sandboxManager.close(frame.sandboxId, frame.reason)
+                transport.send(WorkerFrame.WorkerSandboxClosed(frame.sandboxId, frame.reason))
             }
             else -> Unit
         }

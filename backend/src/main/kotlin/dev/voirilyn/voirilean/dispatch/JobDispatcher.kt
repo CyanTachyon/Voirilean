@@ -118,6 +118,10 @@ class JobDispatcher(
     private val activeJobs = ConcurrentHashMap<String, DispatchedJobContext>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var dispatcherScope: CoroutineScope? = null
+
+    @Volatile var onSandboxFrame: (suspend (WorkerNodeRecord, WorkerFrame) -> Unit)? = null
+    @Volatile var onWorkerDisconnectedHook: ((WorkerNodeId) -> Unit)? = null
+    @Volatile var onWorkerReconnectedHook: ((WorkerNodeId) -> Unit)? = null
     private var loopJob: Job? = null
     private var lastZombieCheckMs: Long = 0L
 
@@ -404,15 +408,19 @@ class JobDispatcher(
         if (disconnected.isNotEmpty()) snapshotService.notifyWorkersChanged()
     }
 
-    suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) =
+    suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
+        onWorkerDisconnectedHook?.invoke(nodeId)
         reconcileWorkerInFlightJobs(nodeId, reason = reason)
+    }
 
-    suspend fun reconcileReconnectedWorker(nodeId: WorkerNodeId, reportedRunningJobIds: Set<String>) =
+    suspend fun reconcileReconnectedWorker(nodeId: WorkerNodeId, reportedRunningJobIds: Set<String>) {
+        onWorkerReconnectedHook?.invoke(nodeId)
         reconcileWorkerInFlightJobs(
             nodeId = nodeId,
             keepRunningJobIds = reportedRunningJobIds,
             reason = "Worker reconnected without previously assigned in-flight job",
         )
+    }
 
     private suspend fun requeueOrTerminateInTx(
         job: JobSummary,
@@ -898,6 +906,10 @@ class JobDispatcher(
                 releaseInFlightJob(frame.jobId, node.id)
                 wake()
             }
+
+            is WorkerFrame.WorkerSandboxOpenAck,
+            is WorkerFrame.WorkerSandboxToolResp,
+            is WorkerFrame.WorkerSandboxClosed -> onSandboxFrame?.invoke(node, frame)
 
             else -> Unit
         }

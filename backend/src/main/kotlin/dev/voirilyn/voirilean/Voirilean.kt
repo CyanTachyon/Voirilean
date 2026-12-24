@@ -190,6 +190,7 @@ fun main(args: Array<String>) {
         val workerJob = workerScope.async { wsClient.connectLoop(workerScope) }
         Power.registerShutdownCallback {
             workerEngine.cancelAllActiveJobs()
+            workerEngine.closeAllSandboxes("worker_shutdown")
             workerScope.cancel()
             runCatching { runBlocking { withTimeoutOrNull(2000L) { workerSupervisor.join() } } }
             wsClient.close()
@@ -298,10 +299,16 @@ fun Application.init() {
     val storageJanitor by inject<StorageJanitor>()
     val workerBundleService by inject<WorkerBundleService>()
     val workspaceZipBuilder by inject<WorkspaceZipBuilder>()
+    val agentRunService by inject<dev.voirilyn.voirilean.agent.AgentRunService>()
+
+    jobDispatcher.onSandboxFrame = { node, frame -> agentRunService.onWorkerFrame(node, frame) }
+    jobDispatcher.onWorkerDisconnectedHook = { nodeId -> agentRunService.onWorkerDisconnected(nodeId) }
+    jobDispatcher.onWorkerReconnectedHook = { nodeId -> agentRunService.onWorkerReconnected(nodeId) }
 
     sourceStore.ensureBaseDirs()
     workspaceZipBuilder.ensureDefaultTemplateInitialized()
     runBlocking { jobDispatcher.recoverOrphanedJobsOnStartup() }
+    runBlocking { agentRunService.recoverOrphanedRunsOnStartup() }
     sessionLifecycle.start(this)
     jobDispatcher.start(this)
     telemetryStore.start(this)
@@ -309,8 +316,10 @@ fun Application.init() {
     storageJanitor.start(this)
     workerBundleService.start(this)
     gitMirrorService.start(this)
+    agentRunService.start(this)
 
     Power.registerShutdownCallback {
+        agentRunService.stop()
         gitMirrorService.stop()
         workerBundleService.stop()
         centralLocalExecutor.stop()

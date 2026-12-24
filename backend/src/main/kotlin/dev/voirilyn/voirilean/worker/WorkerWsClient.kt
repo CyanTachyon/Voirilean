@@ -245,14 +245,25 @@ class WorkerWsClient(
                 body = dataJson.encodeToString(req),
                 contentType = ContentType.Application.Json,
             ) { it.status.isSuccess() }
+
+        override suspend fun fetchSandboxWorkspaceZip(runToken: String): ByteArray? =
+            runCatching {
+                val resp = client.get("$httpBaseUrl/work/workspace.zip") { header("X-User-UUID", runToken) }
+                if (resp.status.isSuccess()) resp.readRawBytes() else null
+            }.getOrNull()
     }
 
+    @Volatile private var disconnectReaperJob: Job? = null
+
     fun close() {
+        disconnectReaperJob?.cancel()
+        disconnectReaperJob = null
         runCatching { client.close() }
     }
 
     suspend fun connectLoop(scope: CoroutineScope): Int {
         engine.cleanupStaleJobDirs()
+        engine.cleanupStaleSandboxes()
         toolchainManager.scanExistingEnvs()
         logger.info("Worker JAR sha256=${localJarSha256?.take(12) ?: "unavailable"}")
         var backoff = workerConfig.reconnectInitialMs.coerceAtLeast(500)
@@ -294,6 +305,7 @@ class WorkerWsClient(
                             )
                             WorkerSelfUpdate.recordUpdateAttempt(markerFile, req.expectedJarSha256)
                             engine.cancelAllActiveJobs()
+                            engine.closeAllSandboxes("worker_self_update")
                             logger.warning(
                                 "Verified and staged new worker JAR at ${staged.absolutePath} (sha256=${req.expectedJarSha256.take(12)}); " +
                                     "exiting with code ${WorkerSelfUpdate.SELF_UPDATE_EXIT_CODE} for launcher restart."
@@ -350,7 +362,10 @@ class WorkerWsClient(
                 runningJobIds = engine.runningJobIds(),
                 pendingResultJobIds = engine.pendingResultJobIds(),
                 jarSha256 = localJarSha256,
+                sandbox = engine.sandboxSnapshot(),
             )
+            disconnectReaperJob?.cancel()
+            disconnectReaperJob = null
             // Send WorkerHello strictly as the first frame on the socket before exposing currentSession
             // to concurrent progress/result senders.
             sendMutex.withLock {
@@ -400,6 +415,14 @@ class WorkerWsClient(
             } finally {
                 hbJob.cancel()
                 if (currentSession === this) currentSession = null
+                // Layer 6 anti-leak: if Central stays unreachable for >45s, unilaterally tear down all sandboxes
+                disconnectReaperJob?.cancel()
+                disconnectReaperJob = scope.launch(Dispatchers.IO) {
+                    delay(45_000L)
+                    if (currentSession == null) {
+                        engine.closeAllSandboxes("central_disconnected_grace_expired")
+                    }
+                }
             }
         }
         return updateRequired?.let { SessionExit.UpdateRequired(it) } ?: SessionExit.Closed(closedReason)

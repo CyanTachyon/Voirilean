@@ -12,6 +12,15 @@ data class RuntimeEnvSnapshot(
 )
 
 @Serializable
+data class AgentSandboxSnapshot(
+    val enabled: Boolean = false,
+    val backend: String = "NONE",
+    val maxSlots: Int = 0,
+    val activeSandboxIds: List<String> = emptyList(),
+    val imageReady: Boolean = false,
+)
+
+@Serializable
 sealed interface WorkerFrame {
 
     @Serializable
@@ -49,6 +58,7 @@ sealed interface WorkerFrame {
         val runningJobIds: List<String> = emptyList(),
         val pendingResultJobIds: List<String> = emptyList(),
         val jarSha256: String? = null,
+        val sandbox: AgentSandboxSnapshot? = null,
     ) : WorkerFrame
 
     @Serializable
@@ -58,6 +68,11 @@ sealed interface WorkerFrame {
         val configuredSlots: Int,
         val allowDiagnostic: Boolean,
         val allowAcceptance: Boolean,
+        val allowAgentSandbox: Boolean = false,
+        val agentSandboxSlots: Int = 0,
+        val agentSandboxMemoryMb: Int = 1536,
+        val agentSandboxCpuCores: Double = 1.5,
+        val agentSandboxPidsLimit: Int = 256,
     ) : WorkerFrame
 
     @Serializable
@@ -67,6 +82,7 @@ sealed interface WorkerFrame {
         val requiredEnvs: List<RuntimeSourceSpec> = emptyList(),
         val config: CentralConfigUpdate,
         val heartbeatIntervalSeconds: Long,
+        val activeSandboxIds: List<String> = emptyList(),
     ) : WorkerFrame
 
     @Serializable
@@ -82,6 +98,7 @@ sealed interface WorkerFrame {
         val metrics: TelemetryMetrics,
         val runningJobIds: List<String>,
         val runtime: RuntimeEnvSnapshot = RuntimeEnvSnapshot(),
+        val sandbox: AgentSandboxSnapshot? = null,
     ) : WorkerFrame
 
     @Serializable
@@ -179,6 +196,67 @@ sealed interface WorkerFrame {
     @Serializable
     @SerialName("worker.cancel_ack")
     data class WorkerCancelAck(val jobId: String) : WorkerFrame
+
+    @Serializable
+    @SerialName("central.sandbox_open")
+    data class CentralSandboxOpen(
+        val sandboxId: String,
+        val requestId: String,
+        val runToken: String,
+        val maxLifetimeSec: Int? = null,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("worker.sandbox_open_ack")
+    data class WorkerSandboxOpenAck(
+        val sandboxId: String,
+        val requestId: String,
+        val ok: Boolean,
+        val error: String? = null,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("central.sandbox_tool_req")
+    data class CentralSandboxToolReq(
+        val sandboxId: String = "",
+        val requestId: String = "",
+        val op: String, // EXEC | READ | WRITE | EDIT
+        val path: String? = null,
+        val command: String? = null,
+        val content: String? = null,
+        val oldText: String? = null,
+        val newText: String? = null,
+        val startLine: Int? = null,
+        val endLine: Int? = null,
+        val timeoutSec: Int? = null,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("worker.sandbox_tool_resp")
+    data class WorkerSandboxToolResp(
+        val sandboxId: String,
+        val requestId: String,
+        val ok: Boolean,
+        val contentText: String? = null,
+        val imageBase64: String? = null,
+        val imageMime: String? = null,
+        val exitCode: Int? = null,
+        val error: String? = null,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("central.sandbox_close")
+    data class CentralSandboxClose(
+        val sandboxId: String,
+        val reason: String = "closed",
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("worker.sandbox_closed")
+    data class WorkerSandboxClosed(
+        val sandboxId: String,
+        val reason: String? = null,
+    ) : WorkerFrame
 }
 
 @Serializable

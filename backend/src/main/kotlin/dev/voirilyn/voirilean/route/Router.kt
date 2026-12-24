@@ -12,6 +12,7 @@ fun Application.router() {
         workerWsRoutes()
         adminRoutes()
         panelRoutes()
+        agentRoutes()
         mcpRoutes()
         staticRoutes()
     }

@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.dispatch
 
+import dev.voirilyn.voirilean.agent.AgentRunService
 import dev.voirilyn.voirilean.config.localExecutorConfig
 import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dataClass.ProjectId
@@ -8,6 +9,7 @@ import dev.voirilyn.voirilean.dataClass.WorkerNodeId
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.worker.*
+import dev.voirilyn.voirilean.workspace.WorkspaceZipBuilder
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -26,6 +28,8 @@ class CentralLocalExecutor(
     private val toolchainManager: ToolchainManager,
     private val systemSampler: SystemSampler,
     private val engine: WorkerEngine,
+    private val workspaceZipBuilder: WorkspaceZipBuilder,
+    private val agentRunServiceProvider: () -> AgentRunService,
 ) {
     private val logger = VoirileanLogger.getLogger<CentralLocalExecutor>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -65,10 +69,16 @@ class CentralLocalExecutor(
 
         override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean =
             nodeId?.let { jobDispatcher.stageAuthorizedJobArtifacts(it, jobId, req).isSuccess } == true
+
+        override suspend fun fetchSandboxWorkspaceZip(runToken: String): ByteArray? =
+            agentRunServiceProvider().resolveRunToken(runToken)?.let { p ->
+                runCatching { workspaceZipBuilder.buildZip(p.user, overrideWorkUuid = runToken) }.getOrNull()
+            }
     }
 
     suspend fun start() {
         engine.cleanupStaleJobDirs()
+        engine.cleanupStaleSandboxes()
         toolchainManager.scanExistingEnvs()
         val hw = systemSampler.hardwareInfo(
             reserveMemoryBytes = 2L * 1024 * 1024 * 1024,
@@ -92,7 +102,7 @@ class CentralLocalExecutor(
             envVersions = env.envVersions,
         )
         nodeId = rec.id
-        engine.initConfig(rec.configuredSlots, rec.enabled, rec.allowDiagnostic, rec.allowAcceptance)
+        engine.applyConfig(rec.toConfigUpdate())
 
         outboundPumpJob?.cancel()
         outboundFrames?.close()
@@ -108,7 +118,7 @@ class CentralLocalExecutor(
             }
         }
 
-        workerRegistry.registerLocal(rec, ::handleFrame, env)
+        workerRegistry.registerLocal(rec, ::handleFrame, env, engine.sandboxSnapshot())
         emitHeartbeat()
 
         heartbeatJob?.cancel()
@@ -129,6 +139,7 @@ class CentralLocalExecutor(
     }
 
     fun stop() {
+        engine.closeAllSandboxes("central_shutdown")
         heartbeatJob = null
         outboundPumpJob = null
         outboundFrames?.close()

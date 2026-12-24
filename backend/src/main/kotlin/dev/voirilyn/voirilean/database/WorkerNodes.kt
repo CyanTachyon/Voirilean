@@ -25,6 +25,11 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val allowDiagnostic = bool("allow_diagnostic").default(true)
         val allowAcceptance = bool("allow_acceptance").default(false)
         val preferRemoteForDiagnostic = bool("prefer_remote_for_diagnostic").default(true)
+        val allowAgentSandbox = bool("allow_agent_sandbox").default(false)
+        val agentSandboxSlots = integer("agent_sandbox_slots").default(2)
+        val agentSandboxMemoryMb = integer("agent_sandbox_memory_mb").default(1536)
+        val agentSandboxCpuCores = double("agent_sandbox_cpu_cores").default(1.5)
+        val agentSandboxPidsLimit = integer("agent_sandbox_pids_limit").default(256)
         val readyEnvs = jsonb("ready_envs", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val failedEnvs = jsonb("failed_envs", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
         val envVersions = jsonb("env_versions", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
@@ -55,6 +60,11 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         allowDiagnostic = row[WorkerNodeTable.allowDiagnostic],
         allowAcceptance = row[WorkerNodeTable.allowAcceptance],
         preferRemoteForDiagnostic = row[WorkerNodeTable.preferRemoteForDiagnostic],
+        allowAgentSandbox = row[WorkerNodeTable.allowAgentSandbox],
+        agentSandboxSlots = row[WorkerNodeTable.agentSandboxSlots],
+        agentSandboxMemoryMb = row[WorkerNodeTable.agentSandboxMemoryMb],
+        agentSandboxCpuCores = row[WorkerNodeTable.agentSandboxCpuCores],
+        agentSandboxPidsLimit = row[WorkerNodeTable.agentSandboxPidsLimit],
         readyEnvs = row[WorkerNodeTable.readyEnvs],
         failedEnvs = row[WorkerNodeTable.failedEnvs],
         envVersions = row[WorkerNodeTable.envVersions],
@@ -285,21 +295,23 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         }
     }
 
-    suspend fun updateConfig(
-        id: WorkerNodeId,
-        configuredSlots: Int? = null,
-        allowDiagnostic: Boolean? = null,
-        allowAcceptance: Boolean? = null,
-        preferRemoteForDiagnostic: Boolean? = null,
-        enabled: Boolean? = null,
-    ): WorkerNodeRecord? = query {
-        if (configuredSlots != null || allowDiagnostic != null || allowAcceptance != null || preferRemoteForDiagnostic != null || enabled != null) {
+    suspend fun updateConfig(id: WorkerNodeId, req: UpdateWorkerConfigRequest): WorkerNodeRecord? = query {
+        val hasChange = listOf(
+            req.configuredSlots, req.allowDiagnostic, req.allowAcceptance, req.preferRemoteForDiagnostic, req.enabled,
+            req.allowAgentSandbox, req.agentSandboxSlots, req.agentSandboxMemoryMb, req.agentSandboxCpuCores, req.agentSandboxPidsLimit,
+        ).any { it != null }
+        if (hasChange) {
             update({ table.id eq id }) {
-                if (configuredSlots != null) it[table.configuredSlots] = configuredSlots
-                if (allowDiagnostic != null) it[table.allowDiagnostic] = allowDiagnostic
-                if (allowAcceptance != null) it[table.allowAcceptance] = allowAcceptance
-                if (preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
-                if (enabled != null) it[table.enabled] = enabled
+                req.configuredSlots?.let { v -> it[table.configuredSlots] = v }
+                req.allowDiagnostic?.let { v -> it[table.allowDiagnostic] = v }
+                req.allowAcceptance?.let { v -> it[table.allowAcceptance] = v }
+                req.preferRemoteForDiagnostic?.let { v -> it[table.preferRemoteForDiagnostic] = v }
+                req.enabled?.let { v -> it[table.enabled] = v }
+                req.allowAgentSandbox?.let { v -> it[table.allowAgentSandbox] = v }
+                req.agentSandboxSlots?.let { v -> it[table.agentSandboxSlots] = v }
+                req.agentSandboxMemoryMb?.let { v -> it[table.agentSandboxMemoryMb] = v }
+                req.agentSandboxCpuCores?.let { v -> it[table.agentSandboxCpuCores] = v }
+                req.agentSandboxPidsLimit?.let { v -> it[table.agentSandboxPidsLimit] = v }
             }
         }
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)

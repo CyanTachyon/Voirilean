@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.agent.AgentRunService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Jobs
@@ -34,6 +35,7 @@ fun Route.workerWsRoutes() {
     val sourceStore = getKoin().get<SourceStore>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
+    val agentRunService = getKoin().get<AgentRunService>()
 
     suspend fun authenticateWorkerUser(call: ApplicationCall, validateNodeName: Boolean = false): Pair<UserRecord, String>? {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
@@ -186,7 +188,7 @@ fun Route.workerWsRoutes() {
         }
 
         val record = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, call.request.origin.remoteHost)
-        val live = workerRegistry.register(record, this, hello.runtime, hello.runningJobIds, hello.pendingResultJobIds)
+        val live = workerRegistry.register(record, this, hello.runtime, hello.runningJobIds, hello.pendingResultJobIds, hello.sandbox)
         snapshotService.notifyWorkersChanged()
 
         jobDispatcher.reconcileReconnectedWorker(record.id, (hello.runningJobIds + hello.pendingResultJobIds).toHashSet())
@@ -208,8 +210,9 @@ fun Route.workerWsRoutes() {
             WorkerFrame.CentralWelcome(
                 nodeId = record.id.value,
                 requiredEnvs = requiredSpecs,
-                config = WorkerFrame.CentralConfigUpdate(live.enabled, live.configuredSlots, live.allowDiagnostic, live.allowAcceptance),
+                config = record.toConfigUpdate(),
                 heartbeatIntervalSeconds = 15L,
+                activeSandboxIds = agentRunService.activeSandboxIdsForWorker(record.id),
             ),
         )
         if (!welcomeSent) requiredSpecs.forEach { workerRegistry.clearRuntimePreparing(record.id, it.runtimeEnvHash) }

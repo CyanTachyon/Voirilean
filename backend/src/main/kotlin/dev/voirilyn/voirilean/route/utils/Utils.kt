@@ -46,8 +46,11 @@ inline fun ApplicationCall.getLoginUser(): AuthUser? = this.principal<AuthUser>(
 val ApplicationCall.loginUser: AuthUser
     inline get() = getLoginUser() ?: finishCall(HttpStatus.Unauthorized)
 
+val ApplicationCall.agentPrincipal: AgentPrincipal
+    inline get() = this.principal<AgentPrincipal>() ?: finishCall(HttpStatus.InvalidUserUuid)
+
 val ApplicationCall.agentUser: AuthUser
-    inline get() = this.principal<AgentPrincipal>()?.user ?: finishCall(HttpStatus.InvalidUserUuid)
+    inline get() = agentPrincipal.user
 
 inline fun ApplicationCall.requireDashboardRead() {
     if (!authConfig.publicDashboardRead && getLoginUser() == null) {

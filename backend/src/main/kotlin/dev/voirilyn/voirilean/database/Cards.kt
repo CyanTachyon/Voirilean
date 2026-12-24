@@ -249,6 +249,32 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             }
     }
 
+    suspend fun listReadyCardRows(projectId: ProjectId? = null): List<ReadyCardRow> = query {
+        CardTable.innerJoin(Projects.ProjectTable, { CardTable.projectId }, { Projects.ProjectTable.id })
+            .select(
+                CardTable.projectId, CardTable.code, CardTable.title, CardTable.kind,
+                CardTable.dependsOn, CardTable.ownedPaths, CardTable.updatedAt, hasTargetCodeExpr,
+            )
+            .where {
+                val base = (CardTable.status eq CardStatus.READY) and (Projects.ProjectTable.status neq ProjectStatus.ARCHIVED)
+                if (projectId != null) base and (CardTable.projectId eq projectId) else base
+            }
+            .orderBy(CardTable.projectId to SortOrder.ASC, CardTable.code to SortOrder.ASC)
+            .map { row ->
+                val code = row[CardTable.code]
+                ReadyCardRow(
+                    projectId = row[CardTable.projectId].value,
+                    code = code,
+                    title = row[CardTable.title],
+                    cardKind = row[CardTable.kind],
+                    targetPath = if (row[hasTargetCodeExpr]) "src/Targets/$code.lean" else null,
+                    ownedPaths = row[CardTable.ownedPaths],
+                    dependsOnCount = row[CardTable.dependsOn].size,
+                    updatedAt = row[CardTable.updatedAt].epochSeconds,
+                )
+            }
+    }
+
     suspend fun listTargetSizesByProject(projectId: ProjectId): Map<String, Long> = query {
         val sizeExpr = CustomFunction("octet_length", LongColumnType(), table.targetCode)
         val out = linkedMapOf<String, Long>()

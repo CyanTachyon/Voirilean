@@ -27,6 +27,21 @@ object Power : KoinComponent {
     private var instanceLockChannel: FileChannel? = null
     private var instanceLock: FileLock? = null
 
+    init {
+        // Ensure SIGTERM / SIGINT / Ctrl+C also runs shutdown callbacks (e.g. Docker sandbox cleanup)
+        runCatching {
+            Runtime.getRuntime().addShutdownHook(Thread({
+                val shouldRun = synchronized(Power) {
+                    if (isShutdown != null) false else { isShutdown = 0; true }
+                }
+                if (shouldRun) {
+                    shutdownCallbacks.forEach { cb -> runCatching { cb() } }
+                    releaseInstanceLock()
+                }
+            }, "voirilean-jvm-shutdown-hook"))
+        }
+    }
+
     fun registerShutdownCallback(callback: () -> Unit) {
         shutdownCallbacks.add(callback)
     }

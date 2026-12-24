@@ -2,6 +2,8 @@
 
 package dev.voirilyn.voirilean.plugin.koin
 
+import dev.voirilyn.voirilean.agent.AgentRunService
+import dev.voirilyn.voirilean.agent.AgentSidecarClient
 import dev.voirilyn.voirilean.dashboard.LeaderboardService
 import dev.voirilyn.voirilean.dashboard.LeanSourceIndexer
 import dev.voirilyn.voirilean.dashboard.OperationsQueryService
@@ -27,6 +29,7 @@ import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.storage.StorageJanitor
+import dev.voirilyn.voirilean.worker.AgentSandboxManager
 import dev.voirilyn.voirilean.worker.BlobCache
 import dev.voirilyn.voirilean.worker.BuildSeedCache
 import dev.voirilyn.voirilean.worker.CgroupGuard
@@ -90,9 +93,12 @@ fun Application.installCentralKoin() = install(Koin) {
                 projectDependencyCache = get(),
             )
         }
-        single { WorkerEngine(get(), get(), get(), get(), get()) }
-        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get()) }
+        single { AgentSandboxManager() }
+        single { WorkerEngine(get(), get(), get(), get(), get(), get()) }
+        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get(), agentRunServiceProvider = { get() }) }
         single { WorkspaceZipBuilder() }
+        single { AgentSidecarClient() }
+        single { AgentRunService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { McpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { WorkerBundleService(onStateChanged = { get<PanelSnapshotService>().notifyWorkersChanged() }) }
         single { StorageJanitor(get(), get(), get(), get(), get(), get(), get()) }
@@ -108,7 +114,8 @@ fun startWorkerKoin() = startKoin {
         single { SystemSampler() }
         single { ToolchainManager() }
         single { LeanExecutor(get(), get(), get(), projectDependencyCache = get()) }
-        single { WorkerEngine(get(), get(), get(), get(), get()) }
+        single { AgentSandboxManager() }
+        single { WorkerEngine(get(), get(), get(), get(), get(), get()) }
         single { WorkerWsClient(get(), get(), get()) }
     })
 }

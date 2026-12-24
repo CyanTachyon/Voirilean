@@ -66,7 +66,10 @@ fun Route.workerRoutes() {
             patch {
                 val req = call.receive<UpdateWorkerConfigRequest>()
                 val editingRoles = req.allowDiagnostic != null || req.allowAcceptance != null ||
-                    req.preferRemoteForDiagnostic != null || req.enabled != null
+                    req.preferRemoteForDiagnostic != null || req.enabled != null ||
+                    req.allowAgentSandbox != null || req.agentSandboxSlots != null ||
+                    req.agentSandboxMemoryMb != null || req.agentSandboxCpuCores != null ||
+                    req.agentSandboxPidsLimit != null
                 val rec = if (editingRoles) {
                     call.requireAdmin()
                     workerNodes.findById(workerIdParam()) ?: finishCall(HttpStatus.NotFound)
@@ -78,14 +81,11 @@ fun Route.workerRoutes() {
                         finishCall(HttpStatus.BadRequest.subStatus("槽位数必须在 1..${rec.hardwareMaxSlots} 之间"))
                     }
                 }
-                val updated = workerNodes.updateConfig(
-                    id = rec.id,
-                    configuredSlots = req.configuredSlots,
-                    allowDiagnostic = req.allowDiagnostic,
-                    allowAcceptance = req.allowAcceptance,
-                    preferRemoteForDiagnostic = req.preferRemoteForDiagnostic,
-                    enabled = req.enabled,
-                ) ?: finishCall(HttpStatus.NotFound)
+                req.agentSandboxSlots?.let { if (it !in 1..32) finishCall(HttpStatus.BadRequest.subStatus("沙箱槽位数必须在 1..32 之间")) }
+                req.agentSandboxMemoryMb?.let { if (it !in 256..32768) finishCall(HttpStatus.BadRequest.subStatus("沙箱内存上限必须在 256..32768 MiB 之间")) }
+                req.agentSandboxCpuCores?.let { if (!it.isFinite() || it < 0.25 || it > 32.0) finishCall(HttpStatus.BadRequest.subStatus("沙箱 CPU 上限必须在 0.25..32 核之间")) }
+                req.agentSandboxPidsLimit?.let { if (it !in 64..4096) finishCall(HttpStatus.BadRequest.subStatus("沙箱进程上限必须在 64..4096 之间")) }
+                val updated = workerNodes.updateConfig(rec.id, req) ?: finishCall(HttpStatus.NotFound)
                 workerRegistry.pushConfigUpdate(updated)
                 if (!rec.enabled && updated.enabled && workerRegistry.getLive(rec.id) != null) {
                     jobDispatcher.provisionNode(rec.id, force = false)

@@ -2,6 +2,8 @@ package dev.voirilyn.voirilean
 
 import com.sun.net.httpserver.HttpServer
 import kotlin.test.Test
+import dev.voirilyn.voirilean.agent.AgentCrypto
+import dev.voirilyn.voirilean.agent.AgentUrlGuard
 import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.config.IsolationMode
 import dev.voirilyn.voirilean.config.JobConfig
@@ -38,6 +40,7 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import dev.voirilyn.voirilean.source.ContentAddressedStore
@@ -52,6 +55,7 @@ import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.LruCache
+import dev.voirilyn.voirilean.worker.AgentSandboxManager
 import dev.voirilyn.voirilean.worker.ArtifactBatchCodec
 import dev.voirilyn.voirilean.worker.ArtifactFileRef
 import dev.voirilyn.voirilean.worker.BlobCache
@@ -64,6 +68,7 @@ import dev.voirilyn.voirilean.worker.SystemSampler
 import dev.voirilyn.voirilean.worker.ToolchainManager
 import dev.voirilyn.voirilean.worker.VerifiedArtifactStageRequest
 import dev.voirilyn.voirilean.worker.WorkerSelfUpdate
+import dev.voirilyn.voirilean.worker.WorkerTransport
 import dev.voirilyn.voirilean.worker.WorkerWsClient
 import dev.voirilyn.voirilean.workspace.WorkerBundlePlatform
 import dev.voirilyn.voirilean.workspace.WorkerBundleService
@@ -2711,9 +2716,10 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     val claimRow = ActiveClaimRow("sess-1", "demo", "P01A", "Child Lemma", "active", "alice", "Alice", 1700000123L)
     assertTrue(""""createdAt":1700000123""" in dataJson.encodeToString(claimRow), "ActiveClaimRow serialization")
 
-    val opsSnap = OperationsSnapshot(1700000500L, 8, 2, emptyList(), emptyList(), Slice(120L, 50L, listOf(opsRow)), listOf(claimRow))
+    val readyRow = ReadyCardRow("demo", "P02", "Next Lemma", CardKind.PROOF, "src/Targets/P02.lean", listOf("src/Demo/Impl/P02.lean"), 1, 1700000456L)
+    val opsSnap = OperationsSnapshot(1700000500L, 8, 2, emptyList(), emptyList(), Slice(120L, 50L, listOf(opsRow)), listOf(claimRow), listOf(readyRow))
     val opsSnapJson = dataJson.encodeToString(opsSnap)
-    assertTrue(""""activeJobs":[]""" in opsSnapJson && """"recentJobs":{"totalSize":120,"begin":50,"count":1,"list":[""" in opsSnapJson && "formalRecent" !in opsSnapJson && "ordinaryRecent" !in opsSnapJson, "OperationsSnapshot serialization")
+    assertTrue(""""activeJobs":[]""" in opsSnapJson && """"recentJobs":{"totalSize":120,"begin":50,"count":1,"list":[""" in opsSnapJson && """"readyCards":[""" in opsSnapJson && "formalRecent" !in opsSnapJson && "ordinaryRecent" !in opsSnapJson, "OperationsSnapshot serialization")
 
     val cardItem = ProjectCardItem("P01A", "Child Lemma", CardKind.PROOF, "ready", listOf("P01"), listOf("src/Demo/Impl/P01A.lean"), "src/Targets/P01A.lean", 1700000456L)
     val cardItemJson = dataJson.encodeToString(cardItem)
@@ -3254,6 +3260,7 @@ class UnitChecksTest {
     @Test fun bug1MaintenanceStubValidationDoesNotThrowCallFinish() = testBug1MaintenanceStubValidation()
     @Test fun bug2McpSnakeCaseEmptyStringAndEnumDecoding() = testBug2McpSnakeCaseDecoding()
     @Test fun milestoneCardWorkflowAndIsolation() = testMilestoneCardWorkflowAndIsolation()
+    @Test fun builtInAgentCryptoGuardSandboxAndProtocol() = checkBuiltInAgentCryptoGuardSandboxAndProtocol()
 }
 
 private fun testMcpServerBasics() {
@@ -3617,4 +3624,175 @@ private fun testMilestoneCardWorkflowAndIsolation() {
         FileUtils.deleteRecursivelySafe(tmp)
     }
     println("[PASS] MILESTONE card workflow, split matrix, parallel failure isolation & workspace template")
+}
+
+private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
+    // 1. AgentCrypto AES-256-GCM round-trip, unique IVs, key validation, masking & redaction
+    val keyB64 = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { (it + 7).toByte() })
+    val ct1 = AgentCrypto.encrypt("sk-live-secret-9999", keyB64)
+    val ct2 = AgentCrypto.encrypt("sk-live-secret-9999", keyB64)
+    assertTrue(ct1.startsWith("v1:") && ct1 != ct2, "AES-GCM must produce versioned ciphertexts with random IVs")
+    assertTrue(AgentCrypto.decrypt(ct1, keyB64) == "sk-live-secret-9999", "decrypt must recover plaintext")
+    assertTrue(AgentCrypto.decrypt(ct2, keyB64) == "sk-live-secret-9999", "second ciphertext must decrypt cleanly")
+    assertThrows<IllegalArgumentException>("short key must fail") {
+        AgentCrypto.encrypt("abc", java.util.Base64.getEncoder().encodeToString(ByteArray(16)))
+    }
+    assertTrue(AgentCrypto.maskApiKey("sk-1234567890abcd") == "sk-12...abcd", "maskApiKey format")
+    assertTrue(AgentCrypto.redactSecrets("err key=sk-secret123456!", listOf("sk-secret123456")) == "err key=***!", "redactSecrets")
+    assertTrue(AgentCrypto.constantTimeEquals("abc", "abc") && !AgentCrypto.constantTimeEquals("abc", "abd"), "constantTimeEquals")
+
+    // 2. AgentUrlGuard SSRF checks
+    for (bad in listOf(
+        "http://api.openai.com/v1",
+        "https://localhost/v1",
+        "https://127.0.0.1/v1",
+        "https://10.0.0.1/v1",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/v1",
+        "https://user:pass@api.openai.com/v1",
+    )) {
+        assertThrows<IllegalArgumentException>("SSRF guard must block $bad") {
+            AgentUrlGuard.validateUrl(bad, allowPrivate = false)
+        }
+    }
+    val publicResolver: (String) -> Array<java.net.InetAddress> = { arrayOf(java.net.InetAddress.getByName("93.184.216.34")) }
+    assertTrue(
+        AgentUrlGuard.validateUrl("https://api.example.com/v1", allowPrivate = false, resolver = publicResolver) == "https://api.example.com/v1",
+        "valid public https URL must pass",
+    )
+    assertTrue(
+        AgentUrlGuard.validateUrl("http://127.0.0.1:11434/v1", allowPrivate = true) == "http://127.0.0.1:11434/v1",
+        "private http URL must pass when allowPrivate=true",
+    )
+
+    // 3. Standard workspace ZIP accepts ephemeral per-run agt_ token (reusing voirilean.py unmodified)
+    val tmp = Files.createTempDirectory("vl-unit-agent-sbx").toFile()
+    try {
+        val tplDir = File(tmp, "tpl")
+        val builder = WorkspaceZipBuilder()
+        builder.ensureTemplateDirPopulated(tplDir)
+        val zipBytes = builder.buildZipForCredentials("alice", "agt_testtoken123", "https://vl.example.com", tplDir, workspaceVersion = 1)
+        val entries = linkedMapOf<String, String>()
+        java.util.zip.ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            while (true) {
+                val e = zis.nextEntry ?: break
+                if (!e.isDirectory) entries[e.name] = zis.readAllBytes().toString(Charsets.UTF_8)
+            }
+        }
+        assertTrue("agt_testtoken123" in (entries[".voirilean/credentials.json"] ?: ""), "sandbox ZIP credentials.json must embed ephemeral agt_ run token")
+        assertTrue("scripts/voirilean.py" in entries, "sandbox ZIP must include standard voirilean.py")
+
+        // 4. All 6 new sandbox WorkerFrames + CentralWelcome.activeSandboxIds serialization round-trip
+        val frames: List<WorkerFrame> = listOf(
+            WorkerFrame.CentralWelcome(
+                nodeId = "n1",
+                config = WorkerFrame.CentralConfigUpdate(true, 2, true, false, allowAgentSandbox = true, agentSandboxSlots = 2),
+                heartbeatIntervalSeconds = 15L,
+                activeSandboxIds = listOf("sbx1", "sbx2"),
+            ),
+            WorkerFrame.CentralSandboxOpen("sbx1", "req1", runToken = "agt_testtoken123", maxLifetimeSec = 3600),
+            WorkerFrame.WorkerSandboxOpenAck("sbx1", "req1", ok = true),
+            WorkerFrame.CentralSandboxToolReq("sbx1", "req2", op = "EXEC", command = "echo hi", timeoutSec = 30),
+            WorkerFrame.WorkerSandboxToolResp("sbx1", "req2", ok = true, contentText = "hi\n", exitCode = 0),
+            WorkerFrame.CentralSandboxClose("sbx1", reason = "done"),
+            WorkerFrame.WorkerSandboxClosed("sbx1", reason = "done"),
+        )
+        for (f in frames) {
+            val encoded = wsJson.encodeToString(WorkerFrame.serializer(), f)
+            val decoded = wsJson.decodeFromString(WorkerFrame.serializer(), encoded)
+            assertTrue(decoded == f, "WorkerFrame round-trip failed for ${f.javaClass.simpleName}")
+        }
+
+        // 5. Anti-Docker-leak flags & self-reaping watchdog entrypoint verification
+        val wsDir = File(tmp, "ws").apply { mkdirs() }
+        val brDir = File(tmp, "br").apply { mkdirs() }
+        val args = AgentSandboxManager.buildDockerRunArgs(
+            containerName = "vl-sbx-test1234-sbx1",
+            instanceKey = "test12345678",
+            sandboxId = "sbx1",
+            workspaceDir = wsDir,
+            bridgeDir = brDir,
+            dockerImage = "voirilean-agent-sandbox:latest",
+            memoryMb = 1536,
+            cpuCores = 1.5,
+            pidsLimit = 256,
+            maxLifetimeSec = 3600,
+        )
+        assertTrue("--rm" in args && "--read-only" in args, "Docker sandbox must enforce --rm --read-only")
+        assertTrue("--cap-drop=ALL" in args && "--security-opt=no-new-privileges" in args, "Docker sandbox must drop all caps")
+        assertTrue("voirilean.managed=true" in args && "voirilean.owner=test12345678" in args, "Docker sandbox must set owner labels")
+        assertTrue("${brDir.absolutePath}:/run/vl-bridge:ro" in args, "Bridge mount must be read-only")
+        assertTrue("/run/vl-bridge/alive" in AgentSandboxManager.WATCHDOG_ENTRYPOINT, "Watchdog must monitor /run/vl-bridge/alive")
+
+        // 6. AgentSandboxManager runtime configure + closeAll idempotency + JSONL tail/reverse pagination
+        val sbxMgr = AgentSandboxManager(customRoot = File(tmp, "sbx-root"))
+        sbxMgr.configure(true, 4, memMb = 4096, cpus = 4.0, pids = 512)
+        assertTrue(
+            sbxMgr.sandboxEnabled && sbxMgr.maxSlots == 4 && sbxMgr.memoryMb == 4096 && sbxMgr.cpuCores == 4.0 && sbxMgr.pidsLimit == 512,
+            "AgentSandboxManager.configure must update runtime sandboxEnabled, maxSlots, memoryMb, cpuCores & pidsLimit",
+        )
+        sbxMgr.close("nonexistent-sbx", "test_race")
+        sbxMgr.closeAll("unit_test_cleanup")
+        sbxMgr.closeAll("unit_test_idempotent")
+
+        val jsonlFile = File(tmp, "trace.jsonl")
+        val traceLines = (1..10).map { i ->
+            dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson.encodeToString(
+                dev.voirilyn.voirilean.dataClass.AgentRunEventDto.serializer(),
+                dev.voirilyn.voirilean.dataClass.AgentRunEventDto(seq = i.toLong(), ts = 1000L + i, type = "assistant", text = "第 $i 条消息"),
+            )
+        }
+        jsonlFile.writeText(traceLines.joinToString("\n") + "\n", Charsets.UTF_8)
+        val tail1 = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = null, before = null, limit = 4, isActive = false)
+        assertTrue(tail1.events.map { it.seq } == listOf(7L, 8L, 9L, 10L) && tail1.hasMoreEarlier && tail1.eof, "tail1 must return events 7..10")
+        val tail2 = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = null, before = tail1.earliestOffset, limit = 4, isActive = false)
+        assertTrue(tail2.events.map { it.seq } == listOf(3L, 4L, 5L, 6L) && tail2.hasMoreEarlier, "tail2 must return events 3..6")
+        val tail3 = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = null, before = tail2.earliestOffset, limit = 4, isActive = false)
+        assertTrue(tail3.events.map { it.seq } == listOf(1L, 2L) && !tail3.hasMoreEarlier && tail3.earliestOffset == 0L, "tail3 must return events 1..2 with hasMoreEarlier=false")
+        val fwd = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = tail1.earliestOffset, before = null, limit = 10, isActive = false)
+        assertTrue(fwd.events.map { it.seq } == listOf(7L, 8L, 9L, 10L) && fwd.eof, "forward slice from earliestOffset must return 7..10")
+        // Bounded per-round byte-range slicing (round 1 = events 1..6, round 2 = events 7..10)
+        val roundSplitOff = tail1.earliestOffset
+        val r1Tail = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = null, before = null, limit = 3, isActive = false, minOffset = 0L, maxOffset = roundSplitOff)
+        assertTrue(r1Tail.events.map { it.seq } == listOf(4L, 5L, 6L) && r1Tail.hasMoreEarlier && r1Tail.eof, "round 1 tail must return 4..6")
+        val r1Prev = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = null, before = r1Tail.earliestOffset, limit = 10, isActive = false, minOffset = 0L, maxOffset = roundSplitOff)
+        assertTrue(r1Prev.events.map { it.seq } == listOf(1L, 2L, 3L) && !r1Prev.hasMoreEarlier, "round 1 earlier page must return 1..3")
+        val r2Tail = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = null, before = null, limit = 10, isActive = false, minOffset = roundSplitOff, maxOffset = jsonlFile.length())
+        assertTrue(r2Tail.events.map { it.seq } == listOf(7L, 8L, 9L, 10L) && !r2Tail.hasMoreEarlier && r2Tail.earliestOffset == roundSplitOff, "round 2 tail must clamp at roundSplitOff")
+        val r1Fwd = dev.voirilyn.voirilean.agent.AgentRunService.readJsonlSlice(jsonlFile, "r1", offset = 0L, before = null, limit = 20, isActive = false, minOffset = 0L, maxOffset = roundSplitOff)
+        assertTrue(r1Fwd.events.map { it.seq } == listOf(1L, 2L, 3L, 4L, 5L, 6L) && r1Fwd.eof, "round 1 forward slice must stop at roundSplitOff")
+        val sseSample = dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson.encodeToString(
+            dev.voirilyn.voirilean.dataClass.AgentRunStepSseEvent.serializer(),
+            dev.voirilyn.voirilean.dataClass.AgentRunStepSseEvent(
+                runId = "r1", status = dev.voirilyn.voirilean.dataClass.AgentRunStatus.WAITING,
+                stepCount = 1, cardsCompleted = 0, promptTokens = 10, completionTokens = 5, cachedTokens = 0,
+                cacheWriteTokens = 0, contextTokens = 0,
+                rounds = listOf(dev.voirilyn.voirilean.dataClass.AgentRunRoundMeta(round = 1, projectId = "p1", cardCode = "P01")),
+            ),
+        )
+        assertTrue("\"status\":\"RUNNING\"" in sseSample && "\"contextTokens\":0" in sseSample && "\"projectId\":\"p1\"" in sseSample, "dataJson must always encode round status=RUNNING, projectId and contextTokens=0: $sseSample")
+        assertTrue(dev.voirilyn.voirilean.dataClass.AgentRunStatus.WAITING.isActive(), "WAITING must be treated as an active status")
+
+        // 7. Embedded agent-sidecar bundle & agent-sandbox Dockerfile inside voirilean.jar + realistic defaults
+        val agentDefaults = dev.voirilyn.voirilean.config.AgentCentralConfig()
+        assertTrue(
+            agentDefaults.defaultMaxSteps == 300 &&
+                agentDefaults.defaultMaxTotalTokens == 50_000_000L &&
+                agentDefaults.defaultMaxDurationMinutes == 360,
+            "AgentCentralConfig defaults must match Lean 4 budgets",
+        )
+        val fatJarPath = System.getProperty("voirilean.fatJar")
+        assertTrue(!fatJarPath.isNullOrBlank() && File(fatJarPath).isFile, "voirilean.fatJar must exist for embedded asset verification")
+        java.util.zip.ZipFile(File(fatJarPath!!)).use { zf ->
+            val sidecarEntry = zf.getEntry("agent-sidecar/server.js")
+            assertTrue(sidecarEntry != null && sidecarEntry.size > 100_000L, "voirilean.jar must bundle agent-sidecar/server.js (>100KB)")
+            val dockerfileEntry = zf.getEntry("agent-sandbox/Dockerfile")
+            assertTrue(dockerfileEntry != null, "voirilean.jar must bundle agent-sandbox/Dockerfile")
+            val dockerfileText = zf.getInputStream(dockerfileEntry!!).readAllBytes().toString(Charsets.UTF_8)
+            assertTrue("FROM debian:bookworm-slim" in dockerfileText, "embedded Dockerfile must be valid")
+        }
+    } finally {
+        FileUtils.deleteRecursivelySafe(tmp)
+    }
+    println("[PASS] Built-in Agent crypto, SSRF guard, ephemeral agt_ workspace ZIP, 6-frame protocol, anti-leak Docker flags & JAR-embedded assets")
 }

@@ -122,6 +122,8 @@ object SqlDatabase : KoinComponent {
             regDao(daos, ProjectRevisionSnapshots())
             regDao(daos, ProjectDependencies())
             regDao(daos, ProjectDependencyRequests())
+            regDao(daos, UserLlmProfiles())
+            regDao(daos, AgentRuns())
         }))
 
         // Create missing tables/columns in a single startup DDL transaction.

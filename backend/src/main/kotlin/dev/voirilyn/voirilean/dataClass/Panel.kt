@@ -158,6 +158,18 @@ data class JobProgressSseEvent(
 )
 
 @Serializable
+data class ReadyCardRow(
+    val projectId: String,
+    val code: String,
+    val title: String,
+    val cardKind: CardKind,
+    val targetPath: String? = null,
+    val ownedPaths: List<String> = emptyList(),
+    val dependsOnCount: Int = 0,
+    val updatedAt: Long,
+)
+
+@Serializable
 data class OperationsSnapshot(
     val observedAt: Long,
     val totalSlots: Int,
@@ -166,6 +178,7 @@ data class OperationsSnapshot(
     val activeJobs: List<OpsJobRow>,
     val recentJobs: Slice<OpsJobRow>,
     val claims: List<ActiveClaimRow>,
+    val readyCards: List<ReadyCardRow> = emptyList(),
 )
 
 @Serializable
@@ -217,6 +230,12 @@ data class MonitorNode(
     val allowDiagnostic: Boolean,
     val allowAcceptance: Boolean,
     val preferRemoteForDiagnostic: Boolean = true,
+    val allowAgentSandbox: Boolean = false,
+    val agentSandboxSlots: Int = 0,
+    val agentSandboxMemoryMb: Int = 1536,
+    val agentSandboxCpuCores: Double = 1.5,
+    val agentSandboxPidsLimit: Int = 256,
+    val sandbox: AgentSandboxSnapshot? = null,
     val configuredSlots: Int,
     val hardwareMaxSlots: Int,
     val busySlots: Int,

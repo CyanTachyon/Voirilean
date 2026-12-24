@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.*
 import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
+import dev.voirilyn.voirilean.route.utils.agentPrincipal
 import dev.voirilyn.voirilean.route.utils.agentUser
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getPage
@@ -71,13 +72,13 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     route("work") {
         // Deliberately registered outside CheckWorkspaceVersion so outdated clients can always download the latest workspace.zip.
         get("/workspace.zip") {
-            val u = call.agentUser
-            val bytes = zipBuilder.buildZip(u)
+            val p = call.agentPrincipal
+            val bytes = zipBuilder.buildZip(p.user, overrideWorkUuid = p.agentRunToken)
             call.response.header(
                 HttpHeaders.ContentDisposition,
                 ContentDisposition.Attachment.withParameter(
                     ContentDisposition.Parameters.FileName,
-                    "voirilean-workspace-${u.username}.zip"
+                    "voirilean-workspace-${p.user.username}.zip"
                 ).toString()
             )
             call.response.header(HttpHeaders.CacheControl, "no-store")
@@ -205,9 +206,12 @@ fun Route.workRoutes() = authenticate("auth-agent") {
         }
 
         post("/session") {
-            val user = call.agentUser
+            val p = call.agentPrincipal
+            if (p.agentRunToken != null) {
+                finishCall(HttpStatus.Forbidden.subStatus("托管 Agent 由系统自动预领任务卡，禁止手动调用 vl.sh start"))
+            }
             val req = call.receive<CreateSessionRequest>()
-            finishCall(HttpStatus.Created, sessionLifecycle.createSession(user, req.projectId, req.cardId.trim()))
+            finishCall(HttpStatus.Created, sessionLifecycle.createSession(p.user, req.projectId, req.cardId.trim()))
         }
 
         route("/session/{id}") {

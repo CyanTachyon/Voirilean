@@ -21,6 +21,8 @@ data class RevisionEvent(
     val revision: String?,
     val eventType: String = "project_changed",
     val rawJson: String? = null,
+    val targetUserId: UserId? = null,
+    val adminVisible: Boolean = false,
 )
 
 class PanelSnapshotService(
@@ -99,6 +101,18 @@ class PanelSnapshotService(
     fun notifyJobProgress(event: JobProgressSseEvent) {
         _revisions.tryEmit(
             RevisionEvent(null, null, "job_progress", dataJson.encodeToString(event))
+        )
+    }
+
+    fun notifyAgentRunsChanged(userId: UserId) {
+        _revisions.tryEmit(
+            RevisionEvent(null, revisionSeq.incrementAndGet().toString(), "agent_runs_changed", targetUserId = userId, adminVisible = true)
+        )
+    }
+
+    fun notifyAgentRunStep(userId: UserId, event: AgentRunStepSseEvent) {
+        _revisions.tryEmit(
+            RevisionEvent(null, null, "agent_run_step", dataJson.encodeToString(event), targetUserId = userId, adminVisible = true)
         )
     }
 

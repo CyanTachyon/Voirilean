@@ -3,6 +3,7 @@
 package dev.voirilyn.voirilean.plugin.authentication
 
 import dev.voirilyn.voirilean.JwtAuth
+import dev.voirilyn.voirilean.agent.AgentRunService
 import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.database.Users
@@ -29,6 +30,18 @@ class AgentUuidAuthProvider(config: AgentUuidAuthConfig) : AuthenticationProvide
             }
             return
         }
+        if (rawUuid.startsWith("agt_")) {
+            val principal = getKoin().get<AgentRunService>().resolveRunToken(rawUuid)
+            if (principal != null) {
+                context.principal(principal)
+                return
+            }
+            context.challenge("AgentUuid", AuthenticationFailedCause.InvalidCredentials) { challenge, _ ->
+                challenge.complete()
+                finishCall(HttpStatus.InvalidUserUuid)
+            }
+            return
+        }
         val uuid = rawUuid.toUUIDOrNull()
         if (uuid == null) {
             context.challenge("AgentUuid", AuthenticationFailedCause.InvalidCredentials) { challenge, _ ->
@@ -50,7 +63,7 @@ class AgentUuidAuthProvider(config: AgentUuidAuthConfig) : AuthenticationProvide
     }
 }
 
-data class AgentPrincipal(val user: AuthUser)
+data class AgentPrincipal(val user: AuthUser, val agentRunToken: String? = null)
 
 fun AuthenticationConfig.agentUuid(name: String, configure: AgentUuidAuthConfig.() -> Unit = {}) {
     register(AgentUuidAuthProvider(AgentUuidAuthConfig(name).apply(configure)))

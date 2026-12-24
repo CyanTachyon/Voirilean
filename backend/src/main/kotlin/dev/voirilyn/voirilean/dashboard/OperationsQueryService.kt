@@ -104,6 +104,7 @@ class OperationsQueryService(
             activeJobs = activeRows,
             recentJobs = recentJobs.map { toOpsJobRow(it, nodes, userMap, cardMap) },
             claims = activeClaims,
+            readyCards = if (begin == 0L) cards.listReadyCardRows(projectId) else emptyList(),
         )
     }
 

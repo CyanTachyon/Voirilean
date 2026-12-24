@@ -358,6 +358,46 @@ object WorkerServerUrls {
 }
 
 @Serializable
+data class WebSearchConfig(
+    @YamlComment("外部联网搜索后端：NONE / TAVILY / BRAVE / SEARXNG")
+    val provider: String = "NONE",
+    @YamlComment("Tavily 或 Brave Search API Key（留空时不可用）")
+    val apiKey: String = "",
+    @YamlComment("SearXNG 或自定义搜索端点基础 URL")
+    val baseUrl: String = "",
+)
+
+@Serializable
+data class AgentCentralConfig(
+    @YamlComment("是否启用平台内置托管 Agent 功能")
+    val enabled: Boolean = false,
+    @YamlComment("用户 LLM API Key AES-256-GCM 主加密密钥（32 字节 Base64，可用 openssl rand -base64 32 生成；开启后必填）")
+    val encryptionKey: String = "",
+    @YamlComment("可选：指向已独立部署的 agent-sidecar 地址（如 http://127.0.0.1:18765）；留空则由中央自动拉起并看护本地子进程")
+    val sidecarUrl: String = "",
+    @YamlComment("本地拉起 agent-sidecar 监听的 127.0.0.1 端口（0 表示自动选空闲端口）")
+    val sidecarBindPort: Int = 0,
+    @YamlComment("本机未安装 bun 时自动下载便携版 bun 的 URL 模板（支持 {platform}=linux-x64/linux-aarch64/darwin-aarch64/darwin-x64/windows-x64）")
+    val bunDownloadUrls: List<String> = listOf(
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.3.10/bun-{platform}.zip",
+    ),
+    @YamlComment("单个用户同时运行的托管 Agent 上限")
+    val maxConcurrentRunsPerUser: Int = 2,
+    @YamlComment("全平台同时运行的托管 Agent 上限")
+    val maxGlobalRuns: Int = 8,
+    @YamlComment("单次运行默认最大步数预算（0 表示不限制）")
+    val defaultMaxSteps: Int = 300,
+    @YamlComment("单次运行默认最大总 Token 预算（含缓存输入，默认 50M；0 表示不限制）")
+    val defaultMaxTotalTokens: Long = 50_000_000L,
+    @YamlComment("单次运行默认最大墙钟时长（分钟，默认 360 即 6 小时，最高可设 1440 即 24 小时）")
+    val defaultMaxDurationMinutes: Int = 360,
+    @YamlComment("是否允许用户配置内网/本地 LLM baseUrl（如 Ollama / vLLM）；默认 false 防 SSRF")
+    val allowPrivateBaseUrl: Boolean = false,
+    @YamlComment("沙箱外联网搜索工具配置")
+    val webSearch: WebSearchConfig = WebSearchConfig(),
+)
+
+@Serializable
 data class CentralYamlConfig(
     @YamlComment("配置文件结构版本号（请勿手动修改；低于当前程序内置版本时，启动或重载会自动补齐增删的配置项并更新此版本号）")
     val configVersion: Int = 0,
@@ -385,6 +425,8 @@ data class CentralYamlConfig(
     val runtime: RuntimeConfig = RuntimeConfig(),
     @YamlComment("算力槽位、内存配额与暖缓存容量配置（供内置本地执行器使用）")
     val capacity: CapacityConfig = CapacityConfig(),
+    @YamlComment("内置托管 Agent 中央编排、API Key 加密与 Sidecar 配置")
+    val agent: AgentCentralConfig = AgentCentralConfig(),
     @YamlComment("日志过滤与落盘配置")
     val logger: LoggerConfig = LoggerConfig(),
 )
@@ -404,7 +446,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 2
+    const val CURRENT_CONFIG_VERSION: Int = 4
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 
@@ -546,6 +588,7 @@ object ConfigLoader {
 }
 
 val authConfig: AuthConfig get() = ConfigLoader.central.auth
+val agentCentralConfig: AgentCentralConfig get() = ConfigLoader.central.agent
 val capacityConfig: CapacityConfig get() = ConfigLoader.capacity
 val fileConfig: FileConfig get() = ConfigLoader.central.files
 val jobConfig: JobConfig get() = ConfigLoader.central.jobs

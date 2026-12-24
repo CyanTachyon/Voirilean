@@ -54,6 +54,7 @@ class WorkerRegistry {
         val pendingResultDeadlines: ConcurrentHashMap<String, Long> = ConcurrentHashMap(),
         @Volatile var lastMetrics: WorkerFrame.TelemetryMetrics? = null,
         @Volatile var lastAssignedAtMs: Long = 0L,
+        @Volatile var sandbox: AgentSandboxSnapshot? = null,
     ) {
         val isBuiltinCentral: Boolean get() = record.isBuiltinCentral
         val configuredSlots: Int get() = record.configuredSlots
@@ -149,6 +150,7 @@ class WorkerRegistry {
         env: RuntimeEnvSnapshot,
         runningJobIds: List<String>,
         pendingResultJobIds: List<String>,
+        sandbox: AgentSandboxSnapshot? = null,
     ): LiveWorker {
         val uniqueRunningIds = runningJobIds.toSet()
         val live = LiveWorker(
@@ -156,6 +158,7 @@ class WorkerRegistry {
             transport = wsTransport(session),
             lastHeartbeatAt = Clock.System.now(),
             reportedBusySlotsCount = uniqueRunningIds.size,
+            sandbox = sandbox,
         )
         val nowMs = System.currentTimeMillis()
         for (jid in uniqueRunningIds) {
@@ -180,11 +183,13 @@ class WorkerRegistry {
         record: WorkerNodeRecord,
         localHandler: suspend (WorkerFrame) -> Unit,
         env: RuntimeEnvSnapshot,
+        sandbox: AgentSandboxSnapshot? = null,
     ): LiveWorker {
         val live = LiveWorker(
             record = record,
             transport = localTransport(localHandler),
             lastHeartbeatAt = Clock.System.now(),
+            sandbox = sandbox,
         )
         applyRuntimeSnapshot(live, env)
         byId[record.id] = live
@@ -256,6 +261,7 @@ class WorkerRegistry {
         }
         live.pendingResultDeadlines.entries.removeIf { (_, deadlineMs) -> nowMs > deadlineMs }
         live.lastMetrics = hb.metrics
+        if (hb.sandbox != null) live.sandbox = hb.sandbox
         return applyRuntimeSnapshot(live, hb.runtime, preserveRecentPreparing = true)
     }
 
@@ -317,15 +323,7 @@ class WorkerRegistry {
     suspend fun pushConfigUpdate(record: WorkerNodeRecord) {
         val live = byId[record.id] ?: return
         live.record = record
-        sendFrame(
-            record.id,
-            WorkerFrame.CentralConfigUpdate(
-                enabled = record.enabled,
-                configuredSlots = record.configuredSlots,
-                allowDiagnostic = record.allowDiagnostic,
-                allowAcceptance = record.allowAcceptance,
-            )
-        )
+        sendFrame(record.id, record.toConfigUpdate())
     }
 
     suspend fun sendFrame(nodeId: WorkerNodeId, frame: WorkerFrame): Boolean {

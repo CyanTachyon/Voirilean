@@ -91,11 +91,11 @@ class WorkspaceZipBuilder {
         return dir
     }
 
-    fun buildZip(user: AuthUser): ByteArray {
+    fun buildZip(user: AuthUser, overrideWorkUuid: String? = null): ByteArray {
         val templateDir = resolveTemplateDir(systemConfig.workspaceTemplateDir, workDir)
         return buildZipForCredentials(
             username = user.username,
-            workUuid = user.workUuid,
+            workUuid = overrideWorkUuid ?: user.workUuid,
             publicBaseUrl = systemConfig.publicBaseUrl,
             templateDir = templateDir,
             workspaceVersion = systemConfig.workspaceVersion,
