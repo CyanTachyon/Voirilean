@@ -134,7 +134,6 @@ data class OpsJobRow(
     val failureReason: String? = null,
     val buildSeedUsed: Boolean = false,
     val publishedRevisionSeq: Long? = null,
-    val logExcerpt: String? = null,
     val waitMs: Long? = null,
     val prepareMs: Long? = null,
     val buildMs: Long? = null,

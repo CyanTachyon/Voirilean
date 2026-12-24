@@ -42,7 +42,7 @@ class OperationsQueryService(
         count: Int = 100,
         projectId: ProjectId? = null,
     ): ActiveWorkload {
-        val activeJobs = jobs.listActiveSummaries(includeLog = false)
+        val activeJobs = jobs.listActiveSummaries()
         val recentJobs = jobs.listFinishedSummariesSlice(begin, count, projectId)
         val nodes = workerNodes.listAll().associateBy { it.id }
         val userIds = (activeJobs.mapNotNull { it.userId } + recentJobs.list.mapNotNull { it.userId }).distinct()
@@ -58,7 +58,7 @@ class OperationsQueryService(
     }
 
     suspend fun getPanelJobDetail(jobId: JobId): PanelJobDetailResponse {
-        val summary = jobs.findSummaryById(jobId, includeLog = false)
+        val summary = jobs.findSummaryById(jobId)
             ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
         val project = projects.findById(summary.projectId)
         val card = summary.cardId?.let { cards.findBriefMapByIds(listOf(it))[it] }
@@ -177,7 +177,7 @@ class OperationsQueryService(
     suspend fun getMonitorWorkload(): MonitorWorkloadBundle {
         val allNodes = workerNodes.listAll()
         val ownerMap = users.findByIds(allNodes.mapNotNull { it.ownerUserId }.distinct())
-        val activeJobs = jobs.listActiveSummaries(includeLog = false)
+        val activeJobs = jobs.listActiveSummaries()
         val activeByNode = activeJobs
             .filter { it.workerNodeId != null }
             .sortedBy { it.createdAt }
@@ -238,7 +238,6 @@ class OperationsQueryService(
                 failureReason = j.failureReason,
                 buildSeedUsed = j.buildSeedUsed,
                 publishedRevisionSeq = j.publishedRevisionSeq,
-                logExcerpt = j.logExcerpt.takeIf { it.isNotBlank() },
                 waitMs = j.startedAt?.let { (it - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L) },
                 prepareMs = j.prepareMs,
                 buildMs = j.buildMs,

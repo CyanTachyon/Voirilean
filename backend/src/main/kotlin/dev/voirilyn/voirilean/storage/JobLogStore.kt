@@ -63,26 +63,17 @@ class JobLogStore(
         null
     }
 
-    fun readLogTail(jobId: JobId, maxBytes: Int = 4096): String {
-        val file = logFile(jobId)
-        if (!file.isFile) return ""
-        val len = file.length()
-        val toRead = minOf(len, maxBytes.coerceAtLeast(1).toLong()).toInt()
-        if (toRead <= 0) return ""
-        val buf = readRangeOrNull(file, len - toRead, toRead) ?: return ""
-        val (startIdx, endIdx) = alignUtf8Bounds(buf, atFileStart = (len == toRead.toLong()), mayHaveMore = false)
-        return if (endIdx <= startIdx) "" else String(buf, startIdx, endIdx - startIdx, Charsets.UTF_8)
-    }
-
     fun readLogSlice(job: JobSummary, offset: Long, limit: Int): JobLogSlice {
         val file = logFile(job.id)
-        val total = if (file.isFile) file.length() else 0L
+        val fileExists = file.isFile
+        val total = if (fileExists) file.length() else 0L
         val safeOff = offset.coerceIn(0L, total)
         val safeLim = limit.coerceIn(1, 262144)
         val toRead = minOf(safeLim.toLong(), total - safeOff).toInt()
-        val (content, consumedBytes) = if (toRead > 0 && file.isFile) {
+        val (content, consumedBytes) = if (toRead > 0 && fileExists) {
             val buf = readRangeOrNull(file, safeOff, toRead) ?: run {
-                val errOff = if (file.isFile) safeOff else 0L
+                val stillExists = file.isFile
+                val errOff = if (stillExists) safeOff else 0L
                 return JobLogSlice(
                     jobId = job.id.value,
                     state = job.state.name,
@@ -91,6 +82,7 @@ class JobLogStore(
                     nextOffset = errOff,
                     eof = job.state.isTerminal(),
                     content = "",
+                    expired = !stillExists && job.state.isTerminal(),
                 )
             }
             val hasMore = (safeOff + toRead) < total || !job.state.isTerminal()
@@ -114,6 +106,7 @@ class JobLogStore(
             nextOffset = nextOffset,
             eof = eof,
             content = content,
+            expired = !fileExists && job.state.isTerminal(),
         )
     }
 

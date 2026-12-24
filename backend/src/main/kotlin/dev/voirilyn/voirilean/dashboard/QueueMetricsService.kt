@@ -77,7 +77,7 @@ class QueueMetricsService(
         )
 
         val snap = SqlDatabase.txRepeatableReadOnly {
-            val activeJobs = jobs.listActiveSummaries(includeLog = false)
+            val activeJobs = jobs.listActiveSummaries()
             val slowByWindow = jobs.listSlowestFinishedSummariesAll(windowHours, limitPerBucket = 12, now = now)
             val userIds = hashSetOf<UserId>()
             for ((sf, so) in slowByWindow.values) {

@@ -1157,7 +1157,8 @@ def test_t7_acceptance_audit_notes_and_merge(users_ctx, c01_sid: str):
     _, _, chk_bad = http_req("POST", f"/work/session/{c01_sid}/check", user_uuid=alice_uuid, body={"kind": "CHECK"}, expect_statuses=(202,))
     _, chk_bad_job = wait_job(c01_sid, alice_uuid, chk_bad["data"]["jobId"])
     assert_eq(chk_bad_job["state"], "FAILED", "CHECK job with metaprogrammed sorryAx must FAIL AxiomAudit")
-    audit_diag = (chk_bad_job.get("logExcerpt") or "") + " " + (chk_bad_job.get("failureReason") or "")
+    _, _, chk_bad_log = http_req("GET", f"/work/session/{c01_sid}/job/{chk_bad['data']['jobId']}/log?offset=0&limit=65536", user_uuid=alice_uuid)
+    audit_diag = (chk_bad_log["data"].get("content") or "") + " " + (chk_bad_job.get("failureReason") or "")
     assert_true("sorryAx" in audit_diag or "Unapproved axioms" in audit_diag, f"CHECK job must report sorryAx / Unapproved axioms: {audit_diag}")
 
     _, _, fin_bad = http_req("POST", f"/work/session/{c01_sid}/finish", user_uuid=alice_uuid, body={"review": "sorryAx bypass test"}, expect_statuses=(202,))

@@ -151,7 +151,7 @@ class JobDispatcher(
 
     private suspend fun resolveActiveJobProjectForWorker(nodeId: WorkerNodeId, jobId: String): ProjectId? {
         val jid = jobId.toJobIdOrNull() ?: return null
-        val summary = jobs.findSummaryById(jid, includeLog = false) ?: return null
+        val summary = jobs.findSummaryById(jid) ?: return null
         if (summary.state.isTerminal() || summary.workerNodeId != nodeId) return null
         return summary.projectId
     }
@@ -235,7 +235,7 @@ class JobDispatcher(
     private suspend fun requirePublishableJobSummary(nodeId: WorkerNodeId, jobId: String, action: String): JobSummary {
         requireArtifactPublishWorker(nodeId, action)
         val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
-        val summary = jobs.findSummaryById(jid, includeLog = false) ?: error("Job not found")
+        val summary = jobs.findSummaryById(jid) ?: error("Job not found")
         require(!summary.state.isTerminal() && summary.workerNodeId == nodeId && summary.kind.canPublishArtifacts()) {
             "Unauthorized job state or kind for verified artifact $action"
         }
@@ -882,7 +882,7 @@ class JobDispatcher(
                 val authorized = if (ownerInMem != null) {
                     ownerInMem == node.id
                 } else {
-                    cachedSummary = jobs.findSummaryById(jobId, includeLog = false)
+                    cachedSummary = jobs.findSummaryById(jobId)
                     cachedSummary != null && !cachedSummary.state.isTerminal() && cachedSummary.workerNodeId == node.id
                 }
                 if (!authorized) return
@@ -890,7 +890,7 @@ class JobDispatcher(
                     jobLogStore.appendLog(jobId, chunk)
                 }
                 val ctx = activeJobs[frame.jobId]?.takeIf { it.nodeId == node.id } ?: run {
-                    val summary = cachedSummary ?: jobs.findSummaryById(jobId, includeLog = false)
+                    val summary = cachedSummary ?: jobs.findSummaryById(jobId)
                     summary?.let {
                         activeJobs.computeIfAbsent(frame.jobId) {
                             DispatchedJobContext(nodeId = node.id, kind = summary.kind, attempt = summary.attempt)
@@ -938,13 +938,13 @@ class JobDispatcher(
                 if (ctx == null || ctx.lastFlushPhase != frame.phase || (nowMs - ctx.lastFlushMs) >= 5_000L) {
                     ctx?.lastFlushPhase = frame.phase
                     ctx?.lastFlushMs = nowMs
-                    jobs.updateProgress(jobId, frame.phase, jobLogStore.readLogTail(jobId), liveSteps)
+                    jobs.updateProgress(jobId, frame.phase, liveSteps)
                 }
             }
 
             is WorkerFrame.WorkerJobResult -> {
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
-                val job = jobs.findSummaryById(jobId, includeLog = false)
+                val job = jobs.findSummaryById(jobId)
                 if (job == null || job.state.isTerminal() || job.workerNodeId != node.id || job.attempt != frame.attempt) {
                     logger.warning(
                         "Rejected unauthorized/stale job result for ${frame.jobId} (attempt=${frame.attempt}, expected=${job?.attempt}) from ${node.nodeName}"

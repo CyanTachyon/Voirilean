@@ -349,7 +349,6 @@ class JobService(
         bumpOnNoRevert: Boolean = false,
         result: WorkerFrame.WorkerJobResult? = null,
         exitCodeOverride: Int? = result?.exitCode,
-        excerpt: String? = null,
     ): Boolean {
         val marked = jobs.markFinished(
             id = job.id,
@@ -361,7 +360,6 @@ class JobService(
             prepareMs = result?.prepareMs,
             buildMs = result?.buildMs,
             auditMs = result?.auditMs,
-            logExcerpt = excerpt ?: jobLogStore.readLogTail(job.id),
             logEndOffset = jobLogStore.currentSize(job.id),
             attemptSteps = progressTracker.getLiveSteps(job.id.value, result?.attempt ?: job.attempt),
         )
@@ -384,7 +382,6 @@ class JobService(
         exitCode: Int?,
         reason: String?,
         result: WorkerFrame.WorkerJobResult,
-        excerpt: String,
         revertAcceptanceSession: Boolean = false,
         bumpProjectOnNoRevert: Boolean = false,
     ) {
@@ -403,7 +400,6 @@ class JobService(
                 prepareMs = result.prepareMs,
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
-                logExcerpt = excerpt,
                 logEndOffset = jobLogStore.currentSize(freshJob.id),
                 attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
             )
@@ -713,7 +709,7 @@ class JobService(
         workerNodeId: WorkerNodeId,
         workerNodeName: String? = null,
     ): AcceptanceDispatchClaim {
-        val preSummary = jobs.findSummaryById(jobId, includeLog = false) ?: return AcceptanceDispatchClaim.Skipped
+        val preSummary = jobs.findSummaryById(jobId) ?: return AcceptanceDispatchClaim.Skipped
         if (preSummary.state != JobState.QUEUED || preSummary.kind != JobKind.ACCEPTANCE) {
             return AcceptanceDispatchClaim.Skipped
         }
@@ -842,7 +838,6 @@ class JobService(
             logger.warning("Ignoring stale/unauthorized job result for ${job.id.value} from ${node.nodeName} (state=${job.state}, attempt=${result.attempt}/${job.attempt})")
             return
         }
-        val excerpt = jobLogStore.readLogTail(job.id)
         val stateUpper = result.state.uppercase()
 
         if (stateUpper == "RESOURCE_FAILED" && result.retryable && (job.attempt - job.rebaseAttempt) <= jobConfig.maxDiagnosticRetries) {
@@ -866,11 +861,11 @@ class JobService(
         }
 
         if (job.kind == JobKind.ACCEPTANCE) {
-            handleAcceptanceResult(job, node, result, excerpt, stateUpper)
+            handleAcceptanceResult(job, node, result, stateUpper)
             return
         }
         if (job.kind == JobKind.REBUILD) {
-            handleRebuildResult(job, node, result, excerpt, stateUpper)
+            handleRebuildResult(job, node, result, stateUpper)
             return
         }
 
@@ -924,7 +919,6 @@ class JobService(
                 prepareMs = result.prepareMs,
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
-                logExcerpt = excerpt,
                 logEndOffset = jobLogStore.currentSize(job.id),
                 attemptSteps = progressTracker.getLiveSteps(job.id.value, result.attempt),
             )
@@ -953,20 +947,19 @@ class JobService(
         job: JobSummary,
         node: WorkerNodeRecord,
         result: WorkerFrame.WorkerJobResult,
-        excerpt: String,
         stateUpper: String,
     ) {
         if (!node.allowAcceptance) {
             finishJobSimple(
                 job, node.id, JobState.FAILED, null, "节点 ${node.nodeName} 未获得管理员验收授权",
-                result, excerpt, revertAcceptanceSession = true, bumpProjectOnNoRevert = true,
+                result, revertAcceptanceSession = true, bumpProjectOnNoRevert = true,
             )
             return
         }
         if (stateUpper == "CANCELLED") {
             finishJobSimple(
                 job, node.id, JobState.CANCELLED, result.exitCode, result.reason,
-                result, excerpt, revertAcceptanceSession = true,
+                result, revertAcceptanceSession = true,
             )
             return
         }
@@ -977,7 +970,7 @@ class JobService(
             }
             finishJobSimple(
                 job, node.id, JobState.FAILED, result.exitCode, reason,
-                result, excerpt, revertAcceptanceSession = true, bumpProjectOnNoRevert = true,
+                result, revertAcceptanceSession = true, bumpProjectOnNoRevert = true,
             )
             return
         }
@@ -989,7 +982,7 @@ class JobService(
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 abortAcceptanceInTx(
                     freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致",
-                    result = result, excerpt = excerpt,
+                    result = result,
                 )
                 return@tx Triple(true, freshJob.projectId, null)
             }
@@ -998,14 +991,14 @@ class JobService(
             if (freshSession == null || freshSession.state != SessionState.REVIEW) {
                 abortAcceptanceInTx(
                     freshJob, JobState.CANCELLED, "会话已不在验收状态 (${freshSession?.state})",
-                    revertSession = false, result = result, excerpt = excerpt,
+                    revertSession = false, result = result,
                 )
                 return@tx Triple(true, freshJob.projectId, null)
             }
             if (lockedProject.status == ProjectStatus.ARCHIVED) {
                 abortAcceptanceInTx(
                     freshJob, JobState.CANCELLED, "项目已归档，无法合并验收结果",
-                    session = freshSession, result = result, excerpt = excerpt,
+                    session = freshSession, result = result,
                 )
                 return@tx Triple(true, freshJob.projectId, null)
             }
@@ -1016,7 +1009,7 @@ class JobService(
             if (drift.abortReason != null) {
                 abortAcceptanceInTx(
                     freshJob, JobState.FAILED, drift.abortReason,
-                    session = freshSession, result = result, excerpt = excerpt,
+                    session = freshSession, result = result,
                 )
                 return@tx Triple(true, freshJob.projectId, null)
             }
@@ -1031,7 +1024,7 @@ class JobService(
                     }
                     abortAcceptanceInTx(
                         freshJob, JobState.FAILED, rebaseReason,
-                        session = freshSession, result = result, excerpt = excerpt,
+                        session = freshSession, result = result,
                     )
                     return@tx Triple(true, freshJob.projectId, null)
                 }
@@ -1048,7 +1041,7 @@ class JobService(
                     is CandidateBuildResult.Err -> {
                         abortAcceptanceInTx(
                             freshJob, JobState.FAILED, rebuilt.reason,
-                            session = freshSession, result = result, excerpt = excerpt,
+                            session = freshSession, result = result,
                         )
                         return@tx Triple(true, freshJob.projectId, null)
                     }
@@ -1148,7 +1141,6 @@ class JobService(
                 prepareMs = result.prepareMs,
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
-                logExcerpt = excerpt,
                 logEndOffset = jobLogStore.currentSize(freshJob.id),
                 attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
             )
@@ -1245,19 +1237,18 @@ class JobService(
         job: JobSummary,
         node: WorkerNodeRecord,
         result: WorkerFrame.WorkerJobResult,
-        excerpt: String,
         stateUpper: String,
     ) {
         if (!node.allowAcceptance) {
             finishJobSimple(
                 job, node.id, JobState.FAILED, result.exitCode,
                 "节点 ${node.nodeName} 未获得管理员验收授权，拒绝接收重编译缓存产物",
-                result, excerpt,
+                result,
             )
             return
         }
         if (stateUpper == "CANCELLED") {
-            finishJobSimple(job, node.id, JobState.CANCELLED, result.exitCode, result.reason, result, excerpt)
+            finishJobSimple(job, node.id, JobState.CANCELLED, result.exitCode, result.reason, result)
             return
         }
         if (stateUpper != "PASSED" || result.exitCode != 0 || result.auditedDeclarations <= 0) {
@@ -1265,7 +1256,7 @@ class JobService(
                 result.exitCode == 0 && result.auditedDeclarations <= 0 -> "显式公理审计未通过或未检测到有效项目声明"
                 else -> "项目全量重编译校验失败 (exitCode=${result.exitCode})"
             }
-            finishJobSimple(job, node.id, JobState.FAILED, result.exitCode, reason, result, excerpt)
+            finishJobSimple(job, node.id, JobState.FAILED, result.exitCode, reason, result)
             return
         }
 
@@ -1276,7 +1267,7 @@ class JobService(
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 abortAcceptanceInTx(
                     freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致",
-                    revertSession = false, result = result, excerpt = excerpt,
+                    revertSession = false, result = result,
                 )
                 return@tx (true to null)
             }
@@ -1293,7 +1284,6 @@ class JobService(
                 prepareMs = result.prepareMs,
                 buildMs = result.buildMs,
                 auditMs = result.auditMs,
-                logExcerpt = excerpt,
                 logEndOffset = jobLogStore.currentSize(freshJob.id),
                 attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
             )
@@ -1344,7 +1334,6 @@ class JobService(
             exitCode = 125,
             failureReason = reason,
             buildSeedUsed = job.buildSeedUsed,
-            logExcerpt = jobLogStore.readLogTail(job.id),
             logEndOffset = jobLogStore.currentSize(job.id),
             attemptSteps = progressTracker.getLiveSteps(job.id.value, job.attempt),
         )
@@ -1370,7 +1359,7 @@ class JobService(
         expectedSessionId: SessionId? = null,
         reason: String? = null,
     ): CancelJobResponse {
-        val preSummary = jobs.findSummaryById(jobId, includeLog = false)
+        val preSummary = jobs.findSummaryById(jobId)
             ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
         val explicitReason = reason?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
 
@@ -1396,13 +1385,11 @@ class JobService(
             }
 
             runCatching { jobLogStore.appendLog(freshJob.id, "\n[Voirilean] Cancelled: $resolvedReason\n") }
-            val excerpt = jobLogStore.readLogTail(freshJob.id)
             val marked = jobs.markFinished(
                 id = freshJob.id,
                 state = JobState.CANCELLED,
                 exitCode = if (freshJob.workerNodeId != null) 143 else null,
                 failureReason = resolvedReason,
-                logExcerpt = excerpt,
                 logEndOffset = jobLogStore.currentSize(freshJob.id),
                 attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, freshJob.attempt),
             )
@@ -1479,7 +1466,6 @@ class JobService(
                 prepareMs = j.prepareMs,
                 buildMs = j.buildMs,
                 auditMs = j.auditMs,
-                logExcerpt = j.logExcerpt,
                 createdAt = j.createdAt,
                 startedAt = j.startedAt,
                 finishedAt = j.finishedAt,
@@ -1488,24 +1474,8 @@ class JobService(
     }
 
     suspend fun readPanelJobLog(jobId: JobId, offset: Long, limit: Int): JobLogSlice {
-        val logFileExists = jobLogStore.logFile(jobId).isFile
-        val summary = jobs.findSummaryById(jobId, includeLog = !logFileExists)
+        val summary = jobs.findSummaryById(jobId)
             ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
-        if (logFileExists) {
-            return jobLogStore.readLogSlice(summary, offset, limit)
-        }
-        if (offset <= 0L && summary.logExcerpt.isNotEmpty()) {
-            val bytes = summary.logExcerpt.toByteArray(Charsets.UTF_8)
-            return JobLogSlice(
-                jobId = summary.id.value,
-                state = summary.state.name,
-                phase = summary.phase,
-                offset = 0L,
-                nextOffset = bytes.size.toLong(),
-                eof = summary.state.isTerminal(),
-                content = summary.logExcerpt,
-            )
-        }
         return jobLogStore.readLogSlice(summary, offset, limit)
     }
 }

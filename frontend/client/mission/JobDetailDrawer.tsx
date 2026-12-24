@@ -165,6 +165,7 @@ export function JobDetailDrawer({
   const [logEndOffsetCap, setLogEndOffsetCap] = useState<number | null>(null);
   const [logText, setLogText] = useState("");
   const [logEof, setLogEof] = useState(false);
+  const [logExpired, setLogExpired] = useState(false);
   const [logPhase, setLogPhase] = useState("");
   const [logLoading, setLogLoading] = useState(false);
   const [logError, setLogError] = useState("");
@@ -317,6 +318,7 @@ export function JobDetailDrawer({
     nextOffsetRef.current = baseStart;
     setLogText("");
     setLogEof(false);
+    setLogExpired(false);
     setLogError("");
     setLogLoading(true);
 
@@ -341,6 +343,7 @@ export function JobDetailDrawer({
           const slice = await fetchPanelJobLog(jobId, nextOffsetRef.current, fetchLim);
           if (cancelled) return;
           setLogPhase((slice.phase || "").toLowerCase());
+          if (slice.expired) setLogExpired(true);
           if (slice.content) {
             setLogText(prev => prev + slice.content);
           }
@@ -898,7 +901,13 @@ export function JobDetailDrawer({
                 <span className="muted">正在从服务端流式拉取完整作业日志…</span>
               ) : renderedLogLines.length === 0 ? (
                 <span className="muted">
-                  {logText ? "没有匹配当前过滤条件的日志行。" : "作业尚无输出日志，正在等待执行节点回传…"}
+                  {logText
+                    ? "没有匹配当前过滤条件的日志行。"
+                    : logExpired
+                      ? "该作业日志已过期清理。"
+                      : logEof
+                        ? "该作业未产生输出日志。"
+                        : "作业尚无输出日志，正在等待执行节点回传…"}
                 </span>
               ) : (
                 renderedLogLines.map(item => (

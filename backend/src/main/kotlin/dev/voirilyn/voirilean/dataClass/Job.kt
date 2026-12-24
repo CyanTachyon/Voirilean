@@ -74,7 +74,6 @@ data class JobSummary(
     val rebaseAttempt: Int,
     val exitCode: Int?,
     val failureReason: String?,
-    val logExcerpt: String,
     val durationMs: Long?,
     val prepareMs: Long?,
     val buildMs: Long?,
@@ -161,7 +160,6 @@ data class JobView(
     val prepareMs: Long? = null,
     val buildMs: Long? = null,
     val auditMs: Long? = null,
-    val logExcerpt: String = "",
     val createdAt: Instant,
     val startedAt: Instant? = null,
     val finishedAt: Instant? = null,
@@ -176,6 +174,7 @@ data class JobLogSlice(
     val nextOffset: Long,
     val eof: Boolean,
     val content: String,
+    val expired: Boolean = false,
 )
 
 @Serializable

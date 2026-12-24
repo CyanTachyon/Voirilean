@@ -375,6 +375,7 @@ export interface JobLogSlice {
   nextOffset: number;
   eof: boolean;
   content: string;
+  expired?: boolean;
 }
 
 export interface JobProgressSseEvent {

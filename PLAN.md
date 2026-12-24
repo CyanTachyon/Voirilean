@@ -658,8 +658,7 @@ PostgreSQL 共创建 **14 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `rebase_attempt` | `INTEGER` | `NOT NULL DEFAULT 0` | 验收期间因主线 Lean 代码推进或目标 `targetCode` 变更触发的自动重验次数 |
 | `exit_code` | `INTEGER` | `NULL` | 进程退出码 |
 | `failure_reason` | `TEXT` | `NULL` | 失败、公理审计未通过或资源错误说明 |
-| `log_excerpt` | `TEXT` | `NOT NULL DEFAULT ''` | 最近 4 KiB 日志尾部摘要（日志路径固定为 `jobs/<jobId>.log`） |
-| `duration_ms` / `prepare_ms` / `build_ms` / `audit_ms` | `BIGINT` | `NULL` | 实测总耗时与三阶段耗时（供 `/api/queue-metrics` 单扫窗口 SQL 聚合） |
+| `duration_ms` / `prepare_ms` / `build_ms` / `audit_ms` | `BIGINT` | `NULL` | 实测总耗时与三阶段耗时（供 `/api/queue-metrics` 单扫窗口 SQL 聚合；完整日志仅存磁盘 `dataDir/jobs/<jobId>.log`） |
 | `created_at` / `started_at` / `finished_at` | `TIMESTAMPTZ` | `created_at NOT NULL` | 入队、开始、结束时间 |
 | `attempt_history_json` | `JSONB` | `NOT NULL DEFAULT '[]'` | 每次尝试的结构化历史 `List<JobAttemptRecord>`（记录每轮 `attempt`/`rebaseAttempt`、执行节点、槽位、日志字节区间 `logStartOffset`/`logEndOffset`、起止与分段耗时、失败/重排原因及竖直多步骤进度 `steps: List<JobStepRecord>`；`Jobs.onTableInitialized` 自动执行幂等 `ADD COLUMN IF NOT EXISTS`，列表投影查询不读取此列以保持低延迟） |
 
@@ -1057,7 +1056,6 @@ stateDiagram-v2
         "prepareMs": 1200,
         "buildMs": 13030,
         "auditMs": null,
-        "logExcerpt": "Build completed successfully.",
         "createdAt": "2026-12-03T15:40:00Z",
         "startedAt": "2026-12-03T15:40:02Z",
         "finishedAt": "2026-12-03T15:40:16Z"
@@ -1082,7 +1080,6 @@ stateDiagram-v2
         "prepareMs": null,
         "buildMs": null,
         "auditMs": null,
-        "logExcerpt": "[142/180] Building Demo.Impl.Config.NormalSphereClosure",
         "createdAt": "2026-12-03T15:55:00Z",
         "startedAt": "2026-12-03T15:55:03Z",
         "finishedAt": null
@@ -1238,7 +1235,7 @@ stateDiagram-v2
 | `GET /api/cards/{id}/detail?projectId=...` | 同上 | 按需在 `REPEATABLE READ` 只读事务内聚合单卡完整上下文（关系解析采用轻量 9 列 `listGraphNodesByProject` 投影，仅单卡读取完整 `CardRecord`）：全部活跃/历史会话（含 `endedAt`/`durationMs`、单次查询汇总的作业数、最近作业类型/状态与失败原因，未登录自动隐藏 `email`）、按原因拆分的放弃与会话统计（`INVALID_STATEMENT`/`TOO_HARD`/`OTHER`/`TIMED_OUT`/`ROLLED_BACK`/`COMPLETED`）、拆卡父卡与同次拆卡兄弟卡、前后置双向依赖、`ownedPaths` 及完成者/耗时归属 | `PanelCardDetailResponse` |
 | `GET /api/sessions/{id}` | 同上 | 按需只读拉取单个会话的完整生命周期详情与按创建时间倒序（最新在上）排列的作业流水线 `jobs`（每条含 `waitMs`/`prepareMs`/`buildMs`/`auditMs`/`durationMs`/`totalMs`、`workerNodeName`/`buildSeedUsed`/`targetPaths`/`failureReason`）；未登录请求自动隐藏 `email` | `PanelSessionDetailResponse` |
 | `GET /api/jobs/{id}/detail` | 同上 | 返回内嵌 `job: OpsJobRow` 的作业基本信息及按尝试编号倒序（最新在上）的 `attempts: List<JobAttemptRecord>` 与多步骤进度 `steps: List<JobStepRecord>`（对活跃作业实时合入内存 `JobAttemptProgressTracker` 由 Worker 结构化 `stepUpdates` 驱动的最新进度；仅对外部 `lake build` 输出保留单条 `[cur/tot] Built` 正则，在真实 `Built` 行累加 `builtCount` 并扣除缓存跳过数展示 `builtCount / (builtCount + max(0, tot - cur))`，全命中缓存时隐藏进度条并标注 `全部命中缓存（无需重新编译）`） | `PanelJobDetailResponse` (`job`, `projectTitle`, `targetPaths`, `targetMainlineRevisionSeq`, `attempts`) |
-| `GET /api/jobs/{id}/log?offset=&limit=` | 同上 | 供前端「运行台」作业详情抽屉（支持全部或单次尝试区间）与卡片档案流式读取任意历史/进行中作业的完整非截断日志（复用 `JobLogStore.readLogSlice` UTF-8 安全边界对齐；若磁盘 `.log` 已回收则在 `offset <= 0` 时回退返回 `logExcerpt`） | `JobLogSlice` (`jobId`, `state`, `phase`, `offset`, `nextOffset`, `eof`, `content`) |
+| `GET /api/jobs/{id}/log?offset=&limit=` | 同上 | 供前端「运行台」作业详情抽屉（支持全部或单次尝试区间）与卡片档案流式读取任意历史/进行中作业的完整非截断日志（复用 `JobLogStore.readLogSlice` UTF-8 安全边界对齐；若终态作业的磁盘 `.log` 已被 7 天 GC 清理，返回 `expired=true` 由前端显示「该作业日志已过期清理」） | `JobLogSlice` (`jobId`, `state`, `phase`, `offset`, `nextOffset`, `eof`, `content`, `expired`) |
 | `GET /api/snapshot?projectId=...&view=overview\|full&omitModules=0\|1` | 同上（支持 `ETag` 预检 -> `304`） | 先调用轻量 `resolveSnapshotContext`（单次查库 + 与用户身份无关的统一版本号 ETag），`If-None-Match` 命中直接 `304`；`ProgressNode` 严格收敛为渲染 3D 星空/2D 拓扑/清单所需的 8 个最小字段（`id`/`title`/`cardKind`/`status`/`priority`/`splitDepth`/`parentCardCode`/`splitRolledBack`），依赖边仅通过 `edges` 单次下发，彻底移除 `description`/`review`/`feedbacks`/`notes`/`modules`/`dependsOn`/`sessionIds`/`targetPath`/`createdBySplitId`/`invalidStatementStreak`/`completedByUsername`/`completionDurationMs` 与顶层 `sessions`；`omitModules=1` 走独立 `cardGraphCache` 快路径（查 `projects`/`cards` 9 列图投影/`card_splits` 及项目依赖摘要 + O(1) 缓存 `codeStats`，零 manifest 读取、零 Lean 文件索引、零反馈/会话/用户查询）；`omitModules=0` 走独立 `fullSnapshotCache` 按需构建带 `taskIds` 与已发布 `notePaths` 的 `LeanModule` 列表并同步回填 `cardGraphCache` | `Snapshot` |
 | `GET /api/module?projectId=...&id={moduleId}` | 同上 | 按需从内容缓存索引单个 Lean 模块的全部声明签名（不触发全量快照重建） | `LeanModule` |
 | `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexLeanCached` 缓存搜索该项目主线 Lean 声明名称与签名 | `{ "ids": [...] }` |

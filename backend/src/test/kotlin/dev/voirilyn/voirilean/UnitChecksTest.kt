@@ -2691,7 +2691,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         "job-1", "demo", "P01A", "Child Lemma", "sess-1",
         JobKind.ACCEPTANCE, "SUCCEEDED", "DONE",
         "alice", "Alice", "worker-1", "mac",
-        "src/Targets/P01A.lean", 1, 0, 0, null, true, 12L, "ok",
+        "src/Targets/P01A.lean", 1, 0, 0, null, true, 12L,
         1200L, 450L, 9800L, 620L, 10870L,
         1700000000L, 1700000001L, 1700000012L,
         "编译主库", 10L, 20L, "modules",
@@ -2781,7 +2781,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
             kind = JobKind.REBUILD, state = JobState.PASSED, phase = JobPhase.FINISHED,
             workerNodeId = WorkerNodeId("worker-1"), targetPaths = emptyList(),
             targetMainlineRevisionSeq = 1L, publishedRevisionSeq = 1L, buildSeedUsed = true,
-            attempt = 1, rebaseAttempt = 0, exitCode = 0, failureReason = null, logExcerpt = "",
+            attempt = 1, rebaseAttempt = 0, exitCode = 0, failureReason = null,
             durationMs = 2800L, prepareMs = 300L, buildMs = 2100L, auditMs = 400L,
             createdAt = nowInst, startedAt = nowInst, finishedAt = nowInst,
         )
@@ -2799,7 +2799,10 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         }
         assertTrue(reassembled.toString() == fullLog, "JobLogStore streaming mismatch: $reassembled")
         assertTrue(chunks >= 3 && lastSlice != null, "expected multiple chunks, got $chunks")
-        assertTrue(""""eof":true""" in dataJson.encodeToString(lastSlice!!), "JobLogSlice eof:true")
+        assertTrue(!lastSlice!!.expired && """"eof":true""" in dataJson.encodeToString(lastSlice), "JobLogSlice eof:true & expired:false")
+        Files.delete(logRoot.resolve("job-stream-1.log"))
+        val expiredSlice = logStore.readLogSlice(summary, 0L, 1024)
+        assertTrue(expiredSlice.expired && expiredSlice.eof && expiredSlice.content.isEmpty(), "deleted terminal log must report expired=true: $expiredSlice")
     } finally {
         FileUtils.deleteRecursivelySafe(logRoot.toFile())
     }

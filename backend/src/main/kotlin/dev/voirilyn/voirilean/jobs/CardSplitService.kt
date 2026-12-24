@@ -437,7 +437,7 @@ class CardSplitService(
         var count = 0
         for (j in jobs.listActiveBySession(sessionId)) {
             j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value)) }
-            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed, logExcerpt = jobLogStore.readLogTail(j.id))
+            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed)
             count++
         }
         return count
