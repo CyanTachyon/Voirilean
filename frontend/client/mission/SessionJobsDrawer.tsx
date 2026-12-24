@@ -12,9 +12,9 @@ import {
   sessionStateTone,
   sessionStatusLabel,
 } from "../domain";
-import { durationMs, errorMessage, formatDateTime, liveDuration } from "../format";
+import { clockTime, durationMs, errorMessage, finishedJobDurationMs, formatDateTime, liveDuration } from "../format";
 import { clickableProps, useNowSec } from "../hooks";
-import type { ActiveClaimRow, PanelSessionDetailResponse, PanelSessionJobItem } from "../schema";
+import type { ActiveClaimRow, OpsJobRow, PanelSessionDetailResponse } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { TimingGanttBar } from "../TimingGanttBar";
 import { useSseEvents } from "../useSseEvents";
@@ -22,7 +22,7 @@ import { useSseEvents } from "../useSseEvents";
 const SESSION_EVENTS = ["jobs_changed", "project_changed"] as const;
 
 export interface SessionJobListProps {
-  jobs: PanelSessionJobItem[];
+  jobs: OpsJobRow[];
   highlightJobId?: string | null;
   clickableRow?: boolean;
   onOpenJobDetail: (jobId: string) => void;
@@ -37,7 +37,7 @@ export function SessionJobList({
   const sortedJobs = useMemo(
     () =>
       [...jobs].sort(
-        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id),
+        (a, b) => (b.createdAt - a.createdAt) || b.id.localeCompare(a.id),
       ),
     [jobs],
   );
@@ -68,7 +68,7 @@ export function SessionJobList({
                 </span>
                 {isHighlighted && <span className="vl-badge tone-warn">当前定位作业</span>}
                 <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                  {formatDateTime(j.createdAt)}
+                  {clockTime(j.createdAt)}
                 </span>
                 {j.workerNodeName && (
                   <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
@@ -104,7 +104,7 @@ export function SessionJobList({
               prepareMs={j.prepareMs}
               buildMs={j.buildMs}
               auditMs={j.auditMs}
-              totalMs={j.totalMs}
+              totalMs={finishedJobDurationMs(j)}
             />
           </div>
         );

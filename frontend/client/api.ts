@@ -8,7 +8,7 @@ import type {
   PanelJobDetailResponse,
   PanelSessionDetailResponse,
   ProjectAdminListResponse,
-  ProjectAdminUserBrief,
+  ProjectAdminMemberView,
   ProjectDocument,
 } from "./schema";
 
@@ -323,15 +323,15 @@ export function fetchPanelJobLog(jobId: string, offset = 0, limit = 65536, signa
 export const markAdminCardStatus = (projectId: string, cardCode: string, status: "ERROR" | "CANCELED", reason?: string): Promise<AdminMarkCardStatusResponse> =>
   postJson<AdminMarkCardStatusResponse>(cardEndpoint("/api/admin", projectId, cardCode, "status"), { status, reason: reason?.trim() || undefined });
 
-export const adminCardRollbackAction = (projectId: string, cardCode: string, action: "reopen" | "rollback_to_genesis" | "rollback_split", reason?: string): Promise<{ id: string; status: string }> =>
-  postJson<{ id: string; status: string }>(cardEndpoint("/api/admin", projectId, cardCode, "rollback"), { action, reason: reason?.trim() || undefined });
+export const adminCardRollbackAction = (projectId: string, cardCode: string, action: "reopen" | "rollback_to_genesis" | "rollback_split", reason?: string): Promise<void> =>
+  postJson(cardEndpoint("/api/admin", projectId, cardCode, "rollback"), { action, reason: reason?.trim() || undefined });
 
 export const fetchProjectAdmins = (projectId: string, signal?: AbortSignal): Promise<ProjectAdminListResponse> =>
   apiFetch<ProjectAdminListResponse>(`/api/projects/${encodeURIComponent(projectId)}/admins`, { signal });
 
-export function searchProjectAdminCandidates(projectId: string, q: string, signal?: AbortSignal): Promise<ProjectAdminUserBrief[]> {
+export function searchProjectAdminCandidates(projectId: string, q: string, signal?: AbortSignal): Promise<ProjectAdminMemberView[]> {
   const qs = q.trim() ? `?${new URLSearchParams({ q: q.trim() })}` : "";
-  return apiFetch<ProjectAdminUserBrief[]>(`/api/admin/projects/${encodeURIComponent(projectId)}/admin-candidates${qs}`, { signal });
+  return apiFetch<ProjectAdminMemberView[]>(`/api/admin/projects/${encodeURIComponent(projectId)}/admin-candidates${qs}`, { signal });
 }
 
 export const addProjectAdmin = (projectId: string, payload: { userId?: number; username?: string }): Promise<ProjectAdminListResponse> =>

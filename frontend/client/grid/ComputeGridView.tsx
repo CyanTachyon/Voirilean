@@ -20,7 +20,6 @@ import type {
   MonitorSnapshot,
   ProjectSummary,
   UserProfile,
-  WorkerNodeView,
 } from "../schema";
 import { useSseEvents } from "../useSseEvents";
 
@@ -75,7 +74,7 @@ function buildPolyline(
 
   for (const p of points) {
     const v = p[key];
-    if (p.t < start || p.t > end || !isNum(v)) {
+    if (p.t == null || p.t < start || p.t > end || !isNum(v)) {
       closeArea();
       prevT = null;
       continue;
@@ -143,13 +142,14 @@ function MetricCurveCard({
   );
 
   const onMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (!points.length) return;
+    const timed = points.filter((p): p is MonitorPoint & { t: number } => p.t != null);
+    if (!timed.length) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
     const targetT = start + frac * (end - start);
-    let best = points[0];
-    let bestDiff = Math.abs(points[0].t - targetT);
-    for (const pt of points) {
+    let best = timed[0];
+    let bestDiff = Math.abs(timed[0].t - targetT);
+    for (const pt of timed) {
       const d = Math.abs(pt.t - targetT);
       if (d < bestDiff) {
         bestDiff = d;
@@ -159,7 +159,7 @@ function MetricCurveCard({
     setHoverPt(bestDiff <= bucket * 2.5 ? best : null);
   };
 
-  const hoverX = hoverPt ? ((hoverPt.t - start) / Math.max(1, end - start)) * w : null;
+  const hoverX = hoverPt?.t != null ? ((hoverPt.t - start) / Math.max(1, end - start)) * w : null;
 
   return (
     <div className="grid-metric-card">
@@ -228,43 +228,26 @@ export function ComputeGridView({
 
   const [monitor, setMonitor] = useState<MonitorSnapshot | undefined>();
   const [monitorError, setMonitorError] = useState("");
-  const [rawWorkerViews, setRawWorkerViews] = useState<WorkerNodeView[] | undefined>();
-  const [workersDataUrl, setWorkersDataUrl] = useState("");
 
-  const monitorUrl = `/api/monitor?range=${range}`;
-  const workersUrl = useMemo(() => {
-    const qs = new URLSearchParams({ scope: onlyMine ? "mine" : "all" });
+  const monitorUrl = useMemo(() => {
+    const qs = new URLSearchParams({ range });
     if (projectFilter) qs.set("projectId", projectFilter);
-    return `/api/workers?${qs}`;
-  }, [onlyMine, projectFilter]);
+    return `/api/monitor?${qs}`;
+  }, [range, projectFilter]);
 
-  const hasUser = Boolean(user);
   const fetchGridData = useCallback(async (signal: AbortSignal) => {
     const reqSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
-    const wrap = <T,>(p: Promise<T>) =>
-      p.then(data => ({ ok: true as const, data })).catch(err => ({ ok: false as const, err }));
-    const [monRes, wrkRes] = await Promise.all([
-      wrap(apiFetch<MonitorSnapshot>(monitorUrl, { cache: "no-store", signal: reqSignal })),
-      hasUser
-        ? wrap(apiFetch<WorkerNodeView[]>(workersUrl, { cache: "no-store", signal: reqSignal }))
-        : Promise.resolve(null),
-    ]);
-    if (signal.aborted) return;
-    if (monRes.ok) {
-      setMonitor(monRes.data);
+    try {
+      const data = await apiFetch<MonitorSnapshot>(monitorUrl, { cache: "no-store", signal: reqSignal });
+      if (signal.aborted) return;
+      setMonitor(data);
       setMonitorError("");
-    } else {
-      if (monRes.err instanceof ApiError && monRes.err.status === 401) setMonitor(undefined);
-      setMonitorError(errorMessage(monRes.err) || "无法加载算力网遥测数据。");
+    } catch (err) {
+      if (signal.aborted) return;
+      if (err instanceof ApiError && err.status === 401) setMonitor(undefined);
+      setMonitorError(errorMessage(err) || "无法加载算力网遥测数据。");
     }
-    if (wrkRes?.ok) {
-      setRawWorkerViews(wrkRes.data);
-      setWorkersDataUrl(workersUrl);
-    } else if (!wrkRes || (wrkRes.err instanceof ApiError && wrkRes.err.status === 401)) {
-      setRawWorkerViews(undefined);
-      setWorkersDataUrl("");
-    }
-  }, [monitorUrl, workersUrl, hasUser]);
+  }, [monitorUrl]);
 
   const { refresh: refreshGrid } = useSseEvents({
     events: GRID_EVENTS,
@@ -280,54 +263,35 @@ export function ComputeGridView({
     return () => window.clearInterval(timer);
   }, [refreshGrid]);
 
-  const queryKey = `${monitorUrl}|${hasUser ? workersUrl : ""}`;
-  const prevQueryKeyRef = useRef(queryKey);
+  const prevMonitorUrlRef = useRef(monitorUrl);
   useEffect(() => {
-    if (prevQueryKeyRef.current !== queryKey) {
-      prevQueryKeyRef.current = queryKey;
+    if (prevMonitorUrlRef.current !== monitorUrl) {
+      prevMonitorUrlRef.current = monitorUrl;
       void refreshGrid(true);
     }
-  }, [queryKey, refreshGrid]);
-
-  const workersSynced = !hasUser || workersDataUrl === workersUrl;
-  const workerViews = workersSynced ? rawWorkerViews : undefined;
+  }, [monitorUrl, refreshGrid]);
 
   useEffect(() => {
-    if (!workerViews) return;
+    if (!monitor?.nodes) return;
     setSlotDrafts(prev => {
       const next: Record<string, string> = {};
-      for (const w of workerViews) {
-        next[w.id] =
-          focusedSlotRef.current === w.id && prev[w.id] !== undefined
-            ? prev[w.id]
-            : String(w.configuredSlots);
+      for (const n of monitor.nodes) {
+        next[n.id] =
+          focusedSlotRef.current === n.id && prev[n.id] !== undefined
+            ? prev[n.id]
+            : String(n.configuredSlots);
       }
       return next;
     });
-  }, [workerViews]);
-
-  const workerById = useMemo(
-    () => new Map((workerViews || rawWorkerViews || []).map(w => [w.id, w])),
-    [workerViews, rawWorkerViews],
-  );
+  }, [monitor?.nodes]);
 
   const displayNodes = useMemo(() => {
     const monNodes = monitor?.nodes || [];
     if (onlyMine && user) {
-      if (workerViews) {
-        const mineIds = new Set(workerViews.map(w => w.id));
-        return monNodes.filter(n => mineIds.has(n.id));
-      }
-      if (rawWorkerViews) {
-        const mineIds = new Set(
-          rawWorkerViews.filter(w => w.ownerUsername === user.username).map(w => w.id),
-        );
-        return monNodes.filter(n => mineIds.has(n.id));
-      }
-      return [];
+      return monNodes.filter(n => !n.isBuiltinCentral && n.ownerUsername === user.username);
     }
     return monNodes;
-  }, [monitor?.nodes, onlyMine, user, workerViews, rawWorkerViews]);
+  }, [monitor?.nodes, onlyMine, user]);
 
   const runWorkerAction = async (
     id: string,
@@ -349,29 +313,38 @@ export function ComputeGridView({
     }
   };
 
-  const updateSlots = (w: WorkerNodeView, nextSlots: number) =>
+  const updateWorkerConfig = (
+    w: MonitorNode,
+    patch: {
+      configuredSlots?: number;
+      allowDiagnostic?: boolean;
+      allowAcceptance?: boolean;
+      preferRemoteForDiagnostic?: boolean;
+      enabled?: boolean;
+    },
+    opts?: { successMsg?: string; onError?: () => void },
+  ) =>
     runWorkerAction(
       w.id,
       () =>
-        apiFetch(`/api/workers/${encodeURIComponent(w.id)}/slots`, {
+        apiFetch(`/api/workers/${encodeURIComponent(w.id)}`, {
           method: "PATCH",
-          body: JSON.stringify({ configuredSlots: nextSlots }),
+          body: JSON.stringify(patch),
         }),
+      opts,
+    );
+
+  const updateSlots = (w: MonitorNode, nextSlots: number) =>
+    updateWorkerConfig(
+      w,
+      { configuredSlots: nextSlots },
       {
         successMsg: `已更新 ${w.nodeName} 槽位数为 ${nextSlots}。`,
         onError: () => setSlotDrafts(prev => ({ ...prev, [w.id]: String(w.configuredSlots) })),
       },
     );
 
-  const updateRoles = (
-    w: WorkerNodeView,
-    patch: { allowDiagnostic?: boolean; allowAcceptance?: boolean; preferRemoteForDiagnostic?: boolean; enabled?: boolean },
-  ) =>
-    runWorkerAction(w.id, () =>
-      apiFetch(`/api/workers/${encodeURIComponent(w.id)}/roles`, { method: "PATCH", body: JSON.stringify(patch) }),
-    );
-
-  const provisionWorker = (w: WorkerNodeView) =>
+  const provisionWorker = (w: MonitorNode) =>
     runWorkerAction(
       w.id,
       () =>
@@ -382,7 +355,7 @@ export function ComputeGridView({
       { successMsg: `已向节点 ${w.nodeName} 下发工具链预热供给指令。` },
     );
 
-  const removeWorker = async (w: WorkerNodeView) => {
+  const removeWorker = async (w: MonitorNode) => {
     const ok = await confirmDialog({
       title: "删除离线算力节点",
       message: `确定删除离线节点 ${w.nodeName} 吗？`,
@@ -471,14 +444,13 @@ export function ComputeGridView({
       {actionError && <p className="vl-error" style={{ marginBottom: 14 }}>{actionError}</p>}
       {notice && <p className="vl-success" style={{ marginBottom: 14 }}>{notice}</p>}
 
-      {!monitor || (onlyMine && user && !workersSynced && !rawWorkerViews) ? (
+      {!monitor ? (
         <div className="vl-loading">正在连接算力集群遥测…</div>
       ) : displayNodes.length === 0 ? (
         <div className="vl-loading">{onlyMine ? "暂无归属于您的算力节点。" : "暂无已注册算力节点。"}</div>
       ) : (
         <div className="grid-node-list">
           {displayNodes.map((node: MonitorNode) => {
-            const wView = workerById.get(node.id);
             const isManaging = managingNodeId === node.id;
             const idleSlots = Math.max(0, node.configuredSlots - node.activeJobs.length);
 
@@ -519,10 +491,10 @@ export function ComputeGridView({
                     {node.allowAcceptance && <span className="vl-badge">正式验收</span>}
                     {node.allowDiagnostic && <span className="vl-badge">诊断</span>}
                     {!node.enabled && <span className="vl-badge">已停用</span>}
-                    {wView && projectFilter && (
+                    {projectFilter && (
                       <span className="vl-status-pill">
-                        <span className={`vl-dot ${wView.runtimeMatched ? "dot-completed" : "dot-pending"}`} />
-                        {wView.runtimeMatched ? "目标项目就绪" : "缺少项目工具链"}
+                        <span className={`vl-dot ${node.runtimeMatched ? "dot-completed" : "dot-pending"}`} />
+                        {node.runtimeMatched ? "目标项目就绪" : "缺少项目工具链"}
                       </span>
                     )}
                     {node.osPlatform && (
@@ -546,18 +518,18 @@ export function ComputeGridView({
                     )}
                     <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }}>
                       <Cpu size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
-                      {node.capacity.cpus || wView?.cpuCores || "—"} 核
+                      {node.capacity.cpus || "—"} 核
                       {node.ip ? ` · ${node.ip}` : ""}
                     </span>
                   </div>
 
-                  {wView && (wView.canEditSlots || wView.canEditRoles) && (
+                  {(node.canEditSlots || node.canEditRoles) && (
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                       <button
                         type="button"
                         className="vl-btn sm"
-                        disabled={busyId === wView.id || !wView.online}
-                        onClick={() => void provisionWorker(wView)}
+                        disabled={busyId === node.id || !node.online}
+                        onClick={() => void provisionWorker(node)}
                         title="触发 Lean 工具链与 Mathlib 缓存预热"
                       >
                         <DownloadCloud size={13} /> 供给环境
@@ -569,12 +541,12 @@ export function ComputeGridView({
                       >
                         <Settings2 size={13} /> 节点配置
                       </button>
-                      {!wView.online && !wView.isBuiltinCentral && wView.canEditSlots && (
+                      {!node.online && !node.isBuiltinCentral && node.canEditSlots && (
                         <button
                           type="button"
                           className="icon-button"
-                          disabled={busyId === wView.id}
-                          onClick={() => void removeWorker(wView)}
+                          disabled={busyId === node.id}
+                          onClick={() => void removeWorker(node)}
                           title="删除离线节点"
                         >
                           <Trash2 size={14} />
@@ -585,31 +557,31 @@ export function ComputeGridView({
                 </div>
 
                 {/* Toolchain Ready / Failed Badges */}
-                {wView && (wView.readyEnvs.length > 0 || wView.preparingEnvs.length > 0 || Object.keys(wView.failedEnvs).length > 0) && (
+                {(node.readyEnvs.length > 0 || node.preparingEnvs.length > 0 || Object.keys(node.failedEnvs).length > 0) && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {wView.readyEnvs.map(env => (
+                    {node.readyEnvs.map(env => (
                       <span key={env} className="vl-badge">
                         <span className="vl-dot dot-completed" />
-                        {wView.envVersions[env] || env.slice(0, 10)}
+                        {node.envVersions[env] || env.slice(0, 10)}
                       </span>
                     ))}
-                    {wView.preparingEnvs.map(env => (
+                    {node.preparingEnvs.map(env => (
                       <span key={env} className="vl-badge">
                         <span className="vl-dot dot-pending" />
-                        预热中 {wView.envVersions[env] || env.slice(0, 8)}
+                        预热中 {node.envVersions[env] || env.slice(0, 8)}
                       </span>
                     ))}
-                    {Object.entries(wView.failedEnvs).map(([env, reason]) => (
+                    {Object.entries(node.failedEnvs).map(([env, reason]) => (
                       <span key={env} className="vl-badge" title={reason} style={{ color: "var(--danger-text)", borderColor: "var(--danger-border)" }}>
                         <span className="vl-dot dot-error" />
-                        失败 {wView.envVersions[env] || env.slice(0, 8)}
+                        失败 {node.envVersions[env] || env.slice(0, 8)}
                       </span>
                     ))}
                   </div>
                 )}
 
                 {/* Expandable Inline Slot & Role Controls */}
-                {isManaging && wView && (
+                {isManaging && (
                   <div
                     style={{
                       padding: 14,
@@ -624,23 +596,23 @@ export function ComputeGridView({
                     }}
                   >
                     <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
-                      <span className="muted">并发槽位 (1–{wView.hardwareMaxSlots})</span>
+                      <span className="muted">并发槽位 (1–{node.hardwareMaxSlots})</span>
                       <input
                         type="number"
                         className="vl-input sm grid-slot-input mono"
                         min={1}
-                        max={wView.hardwareMaxSlots}
-                        disabled={!wView.canEditSlots || busyId === wView.id}
-                        value={slotDrafts[wView.id] ?? String(wView.configuredSlots)}
-                        onFocus={() => { focusedSlotRef.current = wView.id; }}
-                        onChange={e => setSlotDrafts(prev => ({ ...prev, [wView.id]: e.target.value }))}
+                        max={node.hardwareMaxSlots}
+                        disabled={!node.canEditSlots || busyId === node.id}
+                        value={slotDrafts[node.id] ?? String(node.configuredSlots)}
+                        onFocus={() => { focusedSlotRef.current = node.id; }}
+                        onChange={e => setSlotDrafts(prev => ({ ...prev, [node.id]: e.target.value }))}
                         onBlur={() => {
                           focusedSlotRef.current = null;
-                          const val = Number((slotDrafts[wView.id] || "").trim());
-                          if (Number.isInteger(val) && val >= 1 && val <= wView.hardwareMaxSlots && val !== wView.configuredSlots) {
-                            void updateSlots(wView, val);
+                          const val = Number((slotDrafts[node.id] || "").trim());
+                          if (Number.isInteger(val) && val >= 1 && val <= node.hardwareMaxSlots && val !== node.configuredSlots) {
+                            void updateSlots(node, val);
                           } else {
-                            setSlotDrafts(prev => ({ ...prev, [wView.id]: String(wView.configuredSlots) }));
+                            setSlotDrafts(prev => ({ ...prev, [node.id]: String(node.configuredSlots) }));
                           }
                         }}
                         onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
@@ -652,15 +624,15 @@ export function ComputeGridView({
                         ["allowDiagnostic", "负责诊断", true],
                         ["allowAcceptance", "负责正式验收", true],
                         ["enabled", "启用调度", true],
-                        ["preferRemoteForDiagnostic", "普通诊断优先远程", wView.isBuiltinCentral],
+                        ["preferRemoteForDiagnostic", "普通诊断优先远程", node.isBuiltinCentral],
                       ] as const)
                         .filter(([, , show]) => show)
                         .map(([field, label]) => (
                           <VlCheckbox
                             key={field}
-                            checked={wView[field]}
-                            disabled={!wView.canEditRoles || busyId === wView.id}
-                            onChange={v => void updateRoles(wView, { [field]: v })}
+                            checked={node[field]}
+                            disabled={!node.canEditRoles || busyId === node.id}
+                            onChange={v => void updateWorkerConfig(node, { [field]: v })}
                             label={label}
                           />
                         ))}

@@ -98,9 +98,9 @@ export function ProjectOverviewEditor({
     setNotice("");
     onError?.("");
     try {
-      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/overview`, {
-        method: "PUT",
-        body: JSON.stringify({ content }),
+      await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, {
+        method: "POST",
+        body: JSON.stringify({ path: "OVERVIEW.md", content }),
       });
       setSaved(content);
       const msg =

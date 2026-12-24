@@ -12,7 +12,7 @@ import { errorMessage, formatDateTime } from "../format";
 import { useAbortableLoader } from "../hooks";
 import type {
   ProjectAdminListResponse,
-  ProjectAdminUserBrief,
+  ProjectAdminMemberView,
   ProjectSummary,
   UserProfile,
 } from "../schema";
@@ -32,7 +32,7 @@ export function ProjectAdminsTab({
 }) {
   const [data, setData] = useState<ProjectAdminListResponse | null>(null);
   const [query, setQuery] = useState("");
-  const [candidates, setCandidates] = useState<ProjectAdminUserBrief[]>([]);
+  const [candidates, setCandidates] = useState<ProjectAdminMemberView[]>([]);
   const [searching, setSearching] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 

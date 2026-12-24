@@ -4,7 +4,6 @@ export interface Slice<T> { totalSize: number; begin: number; count: number; lis
 export interface UserMcpProfile {
   mcpUrl: string;
   secretUrl: string;
-  mcpToken: string;
 }
 
 export interface UserProfile {
@@ -65,7 +64,6 @@ export interface ProjectDependencyView {
   pinnedLeanRevisionSeq: number;
   latestLeanRevisionSeq: number;
   updateAvailable: boolean;
-  direct: boolean;
   viaProjectIds: string[];
   createdAt?: string | null;
   updatedAt?: string | null;
@@ -105,7 +103,6 @@ export interface ProjectDependencyRequestView {
 export interface ProjectDependenciesResponse {
   projectId: string;
   moduleRoot: string;
-  runtimeEnvHash: string;
   headLeanRevisionSeq: number;
   dependencies: ProjectDependencyView[];
   transitiveDependencies: ProjectDependencyView[];
@@ -115,15 +112,8 @@ export interface ProjectDependenciesResponse {
 
 export interface SnapshotProject {
   id: string;
-  moduleRoot?: string;
   title: string;
-  goal: string;
-  status: "ACTIVE" | "COMPLETED" | "ARCHIVED";
-  leanToolchain: string;
-  headRevisionSeq: number;
-  dependencyCount?: number;
   pendingDependencyRequests?: number;
-  dependencies?: ProjectDependencyBrief[];
 }
 
 export interface ProjectCodeStats {
@@ -165,10 +155,18 @@ export interface RebuildProjectResponse {
   createdAt: string;
 }
 
-export interface ProjectSummary extends SnapshotProject {
+export interface ProjectSummary {
+  id: string;
   moduleRoot: string;
-  runtimeEnvHash?: string;
+  title: string;
+  goal: string;
+  status: "ACTIVE" | "COMPLETED" | "ARCHIVED";
+  leanToolchain: string;
+  headRevisionSeq: number;
   headLeanRevisionSeq?: number;
+  dependencyCount?: number;
+  pendingDependencyRequests?: number;
+  dependencies?: ProjectDependencyBrief[];
   config: ProjectPolicyConfig;
   completedCards: number;
   totalCards: number;
@@ -184,19 +182,12 @@ export interface ProjectAdminMemberView {
   username: string;
   displayName: string;
   grantedByUsername?: string | null;
-  createdAt: string;
-}
-
-export interface ProjectAdminUserBrief {
-  userId: number;
-  username: string;
-  displayName: string;
+  createdAt?: string | null;
 }
 
 export interface ProjectAdminListResponse {
-  projectId: string;
   admins: ProjectAdminMemberView[];
-  globalAdmins: ProjectAdminUserBrief[];
+  globalAdmins: ProjectAdminMemberView[];
 }
 
 export interface ProjectListResponse { projects: ProjectSummary[]; }
@@ -217,7 +208,6 @@ export interface LeanDeclaration {
   kind: string;
   signature: string;
   line: number;
-  context?: string[];
 }
 
 export interface LeanModule {
@@ -269,7 +259,6 @@ export interface CardGiveUpStats {
   rolledBackSessions: number;
   invalidStatementUnresolved: number;
   invalidStatementThreshold: number;
-  deduplicateInvalidBySameUser: boolean;
 }
 
 export interface PanelCardSessionItem {
@@ -277,7 +266,6 @@ export interface PanelCardSessionItem {
   state: string;
   username?: string | null;
   displayName?: string | null;
-  email?: string | null;
   failureReason?: string | null;
   feedbackId?: string | null;
   feedbackKind?: string | null;
@@ -309,17 +297,6 @@ export interface JobExecutionFields extends JobTimingFields {
   failureReason?: string | null;
 }
 
-export interface PanelSessionJobItem extends JobExecutionFields {
-  id: string;
-  kind: JobKind;
-  targetPaths: string[];
-  publishedRevisionSeq?: number | null;
-  totalMs?: number | null;
-  createdAt: string;
-  startedAt?: string | null;
-  finishedAt?: string | null;
-}
-
 export interface PanelSessionDetailResponse {
   id: string;
   projectId: string;
@@ -329,12 +306,11 @@ export interface PanelSessionDetailResponse {
   state: string;
   username?: string | null;
   displayName?: string | null;
-  email?: string | null;
   failureReason?: string | null;
   createdAt: string;
   endedAt?: string | null;
   durationMs?: number | null;
-  jobs: PanelSessionJobItem[];
+  jobs: OpsJobRow[];
 }
 
 export interface JobStepRecord {
@@ -361,7 +337,6 @@ export interface JobAttemptRecord extends JobExecutionFields {
 
 export interface PanelJobDetailResponse {
   job: OpsJobRow;
-  projectTitle: string;
   targetPaths: string[];
   targetMainlineRevisionSeq?: number | null;
   attempts: JobAttemptRecord[];
@@ -424,30 +399,6 @@ export interface AdminMarkCardStatusResponse {
   affectedCardCodes: string[];
 }
 
-export interface WorkerNodeView {
-  id: string;
-  ownerUsername: string;
-  nodeName: string;
-  label: string;
-  isBuiltinCentral: boolean;
-  online: boolean;
-  enabled: boolean;
-  configuredSlots: number;
-  hardwareMaxSlots: number;
-  busySlots: number;
-  allowDiagnostic: boolean;
-  allowAcceptance: boolean;
-  preferRemoteForDiagnostic: boolean;
-  runtimeMatched: boolean;
-  readyEnvs: string[];
-  preparingEnvs: string[];
-  failedEnvs: Record<string, string>;
-  envVersions: Record<string, string>;
-  cpuCores?: number | null;
-  canEditSlots: boolean;
-  canEditRoles: boolean;
-}
-
 export interface ProgressNode {
   id: string;
   title: string;
@@ -483,7 +434,6 @@ export interface ActiveClaimRow {
 
 export interface Snapshot {
   stateVersion: number;
-  generatedAt: string;
   project: SnapshotProject;
   nodes: ProgressNode[];
   edges: { source: string; target: string }[];
@@ -532,14 +482,14 @@ export interface OperationsSnapshot {
   claims: ActiveClaimRow[];
 }
 
-export interface MonitorCurrent {
+export interface MonitorPoint {
+  t?: number | null;
   cpu?: number | null;
   memory?: number | null;
   disk?: number | null;
   rx?: number | null;
   tx?: number | null;
 }
-export interface MonitorPoint extends MonitorCurrent { t: number; }
 export interface MonitorNetworkTotals {
   rxBytes: number;
   txBytes: number;
@@ -567,9 +517,18 @@ export interface MonitorNode {
   enabled: boolean;
   allowDiagnostic: boolean;
   allowAcceptance: boolean;
+  preferRemoteForDiagnostic: boolean;
   configuredSlots: number;
+  hardwareMaxSlots: number;
   busySlots: number;
-  current: MonitorCurrent;
+  runtimeMatched: boolean;
+  readyEnvs: string[];
+  preparingEnvs: string[];
+  failedEnvs: Record<string, string>;
+  envVersions: Record<string, string>;
+  canEditSlots: boolean;
+  canEditRoles: boolean;
+  current: MonitorPoint;
   capacity: MonitorCapacity;
   networkTotals?: MonitorNetworkTotals | null;
   history: MonitorPoint[];
@@ -578,7 +537,6 @@ export interface MonitorNode {
 
 export interface MonitorSnapshot {
   now: number;
-  range: "1h" | "6h" | "24h" | "3d";
   bucket: number;
   totalSlots: number;
   queuedAcceptanceCount: number;

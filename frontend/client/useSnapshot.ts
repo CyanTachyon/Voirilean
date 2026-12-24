@@ -48,11 +48,7 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
   const onRefresh = useCallback(async (signal: AbortSignal) => {
     const qs = new URLSearchParams();
     if (projectId) qs.set("projectId", projectId);
-    if (omitModules) {
-      qs.set("omitModules", "1");
-    } else {
-      qs.set("view", "overview");
-    }
+    if (omitModules) qs.set("omitModules", "1");
     const sendEtag = etagOmitRef.current === omitModules ? etag.current : undefined;
     setLoading(true);
     try {

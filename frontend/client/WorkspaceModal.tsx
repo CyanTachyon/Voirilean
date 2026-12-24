@@ -278,7 +278,7 @@ export function WorkspaceModal({
       danger: true,
     }))) return;
     await withBusy(async () => {
-      await apiFetch<{ workUuid: string }>("/api/user/uuid/reset", { method: "POST" });
+      await apiFetch("/api/user/uuid/reset", { method: "POST" });
       onUserUpdated();
     });
   };
@@ -292,7 +292,7 @@ export function WorkspaceModal({
     }))) return;
     setMcpNotice("");
     await withBusy(async () => {
-      await apiFetch<{ mcpToken: string; secretUrl: string }>("/api/user/mcp-token/reset", { method: "POST" });
+      await apiFetch("/api/user/mcp-token/reset", { method: "POST" });
       setMcpNotice("已重置 MCP 私密链接密钥。");
       onUserUpdated();
     });
