@@ -1,0 +1,25 @@
+{
+  "children": [
+    {
+      "code": "M01",
+      "title": "Phase 1 vertical milestone: core bound",
+      "kind": "MILESTONE",
+      "priority": 1600,
+      "description": "Vertical milestone slice covering Phase 1 definitions (can split local SPEC/PROOF internally) and proving the Stage-1 theorem in src/Targets/M01.lean (replace MyProject with your project's moduleRoot).",
+      "dependsOn": [],
+      "ownedPaths": [
+        "src/MyProject/Impl/Phase1"
+      ],
+      "targetCode": "import MyProject.Specs.Phase1Defs\nimport MyProject.Impl.Phase1.Main\n\ntheorem verify_m01_stage1 (n : Nat) : MyProject.Specs.Phase1Defs.Good n :=\n  MyProject.Impl.Phase1.phase1_main n\n"
+    }
+  ],
+  "rewireParentDependsOn": [
+    "M01"
+  ],
+  "specFiles": {
+    "src/MyProject/Specs/Phase1Defs.lean": "namespace MyProject.Specs.Phase1Defs\n\ndef Good (n : Nat) : Prop := n + 0 = n\n\nend MyProject.Specs.Phase1Defs\n"
+  },
+  "stubFiles": {
+    "src/MyProject/Impl/Phase1/Main.lean": "import MyProject.Specs.Phase1Defs\n\nnamespace MyProject.Impl.Phase1\n\ntheorem phase1_main (n : Nat) : MyProject.Specs.Phase1Defs.Good n := by\n  sorry\n\nend MyProject.Impl.Phase1\n"
+  }
+}

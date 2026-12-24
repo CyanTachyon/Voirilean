@@ -42,6 +42,7 @@ class WorkspaceZipBuilder {
         "skills/card-splitting-dag/SKILL.md",
         "skills/lean-proof-and-notes/SKILL.md",
         "templates/submit-terminal.example.json",
+        "templates/genesis-split-milestone.example.json",
         "templates/genesis-split-spec.example.json",
         "templates/split.example.json",
         "templates/create-card.example.json",

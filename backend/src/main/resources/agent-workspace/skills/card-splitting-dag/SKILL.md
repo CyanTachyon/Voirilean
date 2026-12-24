@@ -11,7 +11,7 @@ description: 持有标准卡、GENESIS 或 TERMINAL 时使用：将大卡拆解�
 1. **先读 [`../literature-aligned-planning/SKILL.md`](../literature-aligned-planning/SKILL.md)，严格对齐论文路线（最高优先级）**：
    - 先检查 `docs/` 与 `docs/shared/` 已有论文；若相关论文已在其中，**拆卡 DAG、子卡划分与每条引理的定义/假设必须严格按论文路线对齐**（标注对应论文与定理/引理编号），**严禁凭空自行规划冲突路线或拆出比论文中更强、缺失前提假设的子引理**；
    - 若 `docs/` 与 `docs/shared/` 尚无相关论文，先上网检索公开权威论文并用 `vl.sh doc-upload` 上传至 `docs/shared/`，再严格按该论文拆卡；**只有穷尽检索仍找不到任何现有参考时，才允许自行设计证明路线**。
-2. 明确当前卡片允许拆出的子卡类型（所有协作者均可拆卡：`GENESIS` 只能拆 `SPEC`；`SPEC` 可拆 `SPEC`/`PROOF`；普通卡只能拆 `PROOF`）。
+2. 明确当前卡片允许拆出的子卡类型（所有协作者均可拆卡：`GENESIS` 可拆 `MILESTONE` / `SPEC`；`MILESTONE` 与 `SPEC` 可拆 `SPEC` / `PROOF`；`TERMINAL` 与 `PROOF` 只允许拆 `PROOF`；`MAINTENANCE` 不可拆）。注意：`MILESTONE` 的失败回退（达到 `INVALID_STATEMENT` 阈值或管理员标记）采用单里程碑隔离语义，仅回退自身子拆卡并级联取消仅服务该里程碑的未完成前置卡，绝不误杀并发兄弟里程碑。
 3. 查看 `vl.sh card <CODE>` / `vl.sh status` 的 `feedbacks`（特别是 `ROLLBACK_NOTICE`）以及 `dependsOn` 中标记为 `ERROR` / `CANCELED` 的历史失败子卡——可用 `vl.sh card <子卡CODE>` 或 `vl.sh doc src/Targets/<子卡CODE>.lean` 查阅其完整目标契约与 `INVALID_STATEMENT` 反例，避免重复拆出已证伪的不可实现子卡。
 4. 用 `vl.sh ls --session <SID> src --recursive`、`vl.sh ls --session <SID> .deps --recursive` 与 `vl.sh search --project <slug> <query>` 复用主线已有 `<ModuleRoot>.Specs.*`、已完成兄弟卡的 `<ModuleRoot>.Impl.*` 以及上游项目依赖导出的模块。
 

@@ -29,6 +29,7 @@ enum class CardStatus {
 enum class CardKind {
     GENESIS,
     TERMINAL,
+    MILESTONE,
     SPEC,
     PROOF,
     MAINTENANCE;
@@ -90,6 +91,7 @@ data class CardRecord(
     val derivedGroup: String
         get() = when (kind) {
             CardKind.GENESIS, CardKind.TERMINAL -> "ROOT"
+            CardKind.MILESTONE -> "MS"
             CardKind.SPEC -> "S"
             CardKind.MAINTENANCE -> "M"
             CardKind.PROOF -> code.firstOrNull()?.uppercaseChar()?.toString() ?: "G"

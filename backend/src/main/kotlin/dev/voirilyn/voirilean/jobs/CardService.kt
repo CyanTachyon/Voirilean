@@ -238,11 +238,15 @@ class CardService(
             if (fresh.status.isTerminalComplete()) finishCall(HttpStatus.Conflict.subStatus("已完成 (COMPLETED) 的卡片不可标记为 ${req.status}"))
             if (fresh.status.isVoided()) finishCall(HttpStatus.Conflict.subStatus("卡片已处于终结状态 (${fresh.status})，无法重复标记"))
 
-            val split = if (req.status == CardStatus.ERROR) {
+            val split = if (req.status == CardStatus.ERROR && fresh.kind != CardKind.MILESTONE) {
                 fresh.createdBySplitId?.let { cardSplits.findById(it) }?.takeIf { it.status == SplitStatus.APPLIED }
             } else null
             val feedbackReason = "ADMIN_MARK_${req.status.name}"
-            val codes = if (split != null) {
+            val codes = if (fresh.kind == CardKind.MILESTONE) {
+                val cascaded = cardSplitService.rollbackMilestoneInTx(lockedProject, fresh, req.status, reasonText, cancelEffects)
+                cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, feedbackReason, reasonText)
+                cascaded
+            } else if (split != null) {
                 val cascaded = cardSplitService.executeRollbackInTx(lockedProject, split, fresh, reasonText, cancelEffects)
                 cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, feedbackReason, reasonText)
                 cascaded
@@ -269,6 +273,9 @@ class CardService(
     suspend fun createCard(actor: AuthUser, req: AdminCreateCardRequest, isAdmin: Boolean): CardSummary {
         projectAdmins.requireProjectAdmin(actor, req.projectId)
         if (!CARD_CODE_REGEX.matches(req.code)) finishCall(HttpStatus.BadRequest.subStatus("无效卡片代号: ${req.code}"))
+        if (req.kind == CardKind.MILESTONE) {
+            finishCall(HttpStatus.BadRequest.subStatus("MILESTONE 里程碑卡片只能由 GENESIS 通过 split 创建"))
+        }
         if (!isAdmin) {
             if (req.code == "GENESIS" || req.code == "TERMINAL") finishCall(HttpStatus.BadRequest.subStatus("无效或保留卡片代号: ${req.code}"))
             if (req.kind == CardKind.GENESIS || req.kind == CardKind.TERMINAL || req.kind == CardKind.SPEC) {
@@ -338,8 +345,12 @@ class CardService(
                 cardSplitService.rollbackTerminalToGenesis(project, card, req.reason ?: "Admin rolled back to GENESIS")
             }
             "rollback_split" -> {
-                val sid = card.createdBySplitId ?: finishCall(HttpStatus.BadRequest.subStatus("该卡片没有关联的父拆卡记录"))
-                cardSplitService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split")
+                if (card.kind == CardKind.MILESTONE) {
+                    cardSplitService.adminRollbackMilestone(project.id, card.id, req.reason ?: "Admin rolled back milestone")
+                } else {
+                    val sid = card.createdBySplitId ?: finishCall(HttpStatus.BadRequest.subStatus("该卡片没有关联的父拆卡记录"))
+                    cardSplitService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split")
+                }
             }
             "reopen" -> {
                 SqlDatabase.tx {

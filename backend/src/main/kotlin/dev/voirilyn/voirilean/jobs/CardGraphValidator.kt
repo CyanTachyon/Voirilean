@@ -323,10 +323,16 @@ object CardGraphValidator {
             require(child.kind != CardKind.GENESIS && child.kind != CardKind.TERMINAL && child.kind != CardKind.MAINTENANCE) {
                 "Child card $code cannot have kind ${child.kind}"
             }
-            if (parentCard.kind == CardKind.GENESIS) {
-                require(child.kind == CardKind.SPEC) { "GENESIS split child '$code' must have kind SPEC" }
-            } else if (parentCard.kind != CardKind.SPEC) {
-                require(child.kind != CardKind.SPEC) { "Only GENESIS or SPEC cards may split into SPEC child cards (child '$code')" }
+            when (parentCard.kind) {
+                CardKind.GENESIS -> require(child.kind == CardKind.SPEC || child.kind == CardKind.MILESTONE) {
+                    "GENESIS split child '$code' must have kind SPEC or MILESTONE"
+                }
+                CardKind.MILESTONE, CardKind.SPEC -> require(child.kind == CardKind.SPEC || child.kind == CardKind.PROOF) {
+                    "${parentCard.kind} split child '$code' must have kind SPEC or PROOF"
+                }
+                else -> require(child.kind == CardKind.PROOF) {
+                    "${parentCard.kind} split child '$code' must have kind PROOF"
+                }
             }
             require(child.targetCode.isNotBlank()) { "Child card $code must specify non-blank Lean targetCode" }
             validateTargetCode(code, child.targetCode)?.let { throw IllegalArgumentException("Child $code $it") }
@@ -433,5 +439,36 @@ object CardGraphValidator {
             newSpecOwnedPaths = allNewSpecOwnedPaths,
         )
         return ValidatedSplit(normalizedChildren, mergedParentDeps, normSpecs, normStubs)
+    }
+
+    /** Fixpoint propagation of unfinished cards whose outgoing dependents are all ERROR/CANCELED. */
+    fun computeDeadOutgoingVoidedCodes(allCards: List<CardRecord>): LinkedHashMap<String, List<String>> {
+        val statusByCode = allCards.associate { it.code to it.status }.toMutableMap()
+        val cardByCode = allCards.associateBy { it.code }
+        val dependentsByCode = hashMapOf<String, MutableList<String>>()
+        for (c in allCards) {
+            for (depCode in c.dependsOn) {
+                if (depCode in cardByCode && depCode != c.code) {
+                    dependentsByCode.getOrPut(depCode) { mutableListOf() }.add(c.code)
+                }
+            }
+        }
+        val voided = linkedMapOf<String, List<String>>()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (c in allCards) {
+                if (c.kind == CardKind.GENESIS || c.kind == CardKind.TERMINAL) continue
+                val curStatus = statusByCode[c.code] ?: continue
+                if (curStatus.isTerminalComplete() || curStatus.isVoided()) continue
+                val outgoing = dependentsByCode[c.code]
+                if (!outgoing.isNullOrEmpty() && outgoing.all { statusByCode[it]?.isVoided() == true }) {
+                    statusByCode[c.code] = CardStatus.CANCELED
+                    voided[c.code] = outgoing.distinct()
+                    changed = true
+                }
+            }
+        }
+        return voided
     }
 }

@@ -569,7 +569,7 @@ class JobService(
             }
             val card = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (card.kind == CardKind.GENESIS) {
-                finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，不能直接 finish"))
+                finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，或通过 /split 拆出 MILESTONE/SPEC 阶段切片，不能直接 finish"))
             }
             val projectCards = cards.listByProject(project.id).associateBy { it.code }
             val missingDeps = card.dependsOn.filter { projectCards[it]?.status?.isDependencySatisfied() != true }

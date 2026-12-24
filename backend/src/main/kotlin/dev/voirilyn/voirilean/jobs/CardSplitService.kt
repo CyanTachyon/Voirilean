@@ -288,10 +288,13 @@ class CardSplitService(
                 sourceStore.commitDirectFiles(lockedProject.id, emptyMap(), copiedEntries = specEntries, lockedProject = lockedProject, currentFiles = mainlineFiles)
             }
             val initialTermStatus = if (lockedProject.config.requireTerminalApproval) CardStatus.PENDING_APPROVAL else CardStatus.READY
+            val completedMilestones = cards.listByProject(lockedProject.id)
+                .filter { it.kind == CardKind.MILESTONE && it.status.isTerminalComplete() }
+                .map { it.code }
             cards.insertCard(
                 projectId = lockedProject.id, code = termCode, title = payload.title, kind = CardKind.TERMINAL,
                 status = initialTermStatus, priority = 1000, description = payload.description,
-                dependsOn = emptyList(), ownedPaths = cleanOwned, targetCode = payload.targetCode, splitDepth = 0,
+                dependsOn = completedMilestones, ownedPaths = cleanOwned, targetCode = payload.targetCode, splitDepth = 0,
             )
             val now = Clock.System.now()
             cards.updateStatus(
@@ -343,6 +346,10 @@ class CardSplitService(
             rollbackTerminalInTx(project, card, "Auto rollback from TERMINAL invalidation ($streak reports)", cancelEffects)
             return ThresholdRollbackOutcome(rollbackTriggered = true, revertedCardIds = listOf(card.code))
         }
+        if (card.kind == CardKind.MILESTONE) {
+            val reverted = rollbackMilestoneInTx(project, card, CardStatus.ERROR, "Milestone ${card.code} reached $streak INVALID_STATEMENT reports", cancelEffects)
+            return ThresholdRollbackOutcome(rollbackTriggered = true, revertedCardIds = reverted)
+        }
         if (card.createdBySplitId != null) {
             val split = cardSplits.findById(card.createdBySplitId)
             if (split != null && split.status == SplitStatus.APPLIED) {
@@ -393,6 +400,50 @@ class CardSplitService(
             reverted
         }
 
+    suspend fun adminRollbackMilestone(projectId: ProjectId, cardId: CardId, reason: String): List<String> =
+        runRollbackTx(projectId) { cancelEffects ->
+            val project = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val fresh = cards.findById(cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            if (fresh.kind != CardKind.MILESTONE) finishCall(HttpStatus.BadRequest.subStatus("仅 MILESTONE 卡片支持里程碑回退"))
+            if (fresh.status.isTerminalComplete() || fresh.status.isVoided()) {
+                finishCall(HttpStatus.InvalidSessionState.subStatus("卡片状态为 ${fresh.status}，无法回退"))
+            }
+            val reverted = rollbackMilestoneInTx(project, fresh, CardStatus.CANCELED, reason, cancelEffects)
+            projects.bumpStateVersion(projectId)
+            reverted
+        }
+
+    internal suspend fun rollbackMilestoneInTx(
+        project: ProjectRecord,
+        milestoneCard: CardRecord,
+        targetStatus: CardStatus,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ): List<String> {
+        val childReverted = mutableListOf<String>()
+        for (sp in cardSplits.listByParentCard(milestoneCard.id).filter { it.status == SplitStatus.APPLIED }) {
+            childReverted += executeRollbackInTx(project, sp, null, "MILESTONE ${milestoneCard.code} rolled back: $reason", cancelEffects)
+        }
+        sessions.findActiveByCard(milestoneCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
+        val evidence = cardFeedbacks.listUnresolvedInvalidForCard(milestoneCard.id)
+        cards.updateStatus(milestoneCard.id, targetStatus, clearCompletion = true)
+        val propagated = propagateDeadOutgoingEdgesInTx(project, "MILESTONE ${milestoneCard.code} rolled back: $reason", cancelEffects)
+        cards.refreshBlockedToReady(project.id)
+        val notice = buildString {
+            appendLine("里程碑 ${milestoneCard.code} 已隔离标记为 ${targetStatus.name}（不影响并发兄弟里程碑）: $reason")
+            if (childReverted.isNotEmpty()) appendLine("回退子卡: ${childReverted.distinct().joinToString(", ")}")
+            if (propagated.isNotEmpty()) appendLine("级联取消的前置卡: ${propagated.distinct().joinToString(", ")}")
+            if (evidence.isNotEmpty()) {
+                appendLine("汇总的无效声明依据:")
+                for (fb in evidence) appendLine("- [${milestoneCard.code}] ${fb.message.take(1000)}")
+            }
+        }
+        cardFeedbacks.create(project.genesisCardId, null, FeedbackKind.ROLLBACK_NOTICE, "MILESTONE_ROLLED_BACK", notice.trim())
+        val affected = (listOf(milestoneCard.code) + childReverted + propagated).distinct()
+        logger.info("Rolled back MILESTONE ${milestoneCard.code} -> $targetStatus in project ${project.id}: affected=$affected")
+        return affected
+    }
+
     internal suspend fun rollbackTerminalInTx(
         project: ProjectRecord,
         terminalCard: CardRecord,
@@ -437,42 +488,20 @@ class CardSplitService(
         cancelEffects: MutableList<CancelJobEffect>,
     ): List<String> {
         val allCards = cards.listByProject(project.id)
-        val statusByCode = allCards.associate { it.code to it.status }.toMutableMap()
         val cardByCode = allCards.associateBy { it.code }
-        val dependentsByCode = hashMapOf<String, MutableList<String>>()
-        for (c in allCards) {
-            for (depCode in c.dependsOn) {
-                if (depCode in cardByCode && depCode != c.code) {
-                    dependentsByCode.getOrPut(depCode) { mutableListOf() }.add(c.code)
-                }
+        val voidedMap = CardGraphValidator.computeDeadOutgoingVoidedCodes(allCards)
+        for ((code, outgoing) in voidedMap) {
+            val c = cardByCode[code] ?: continue
+            sessions.findActiveByCard(c.id)?.let {
+                cancelAndCloseSessionInTx(it, "All outgoing dependents voided: $reason", cancelEffects)
             }
+            cards.updateStatus(c.id, CardStatus.CANCELED, clearCompletion = true)
+            cardFeedbacks.create(
+                c.id, null, FeedbackKind.ROLLBACK_NOTICE, "OUTGOING_ALL_VOIDED",
+                "该卡片的全部下游依赖方 (${outgoing.joinToString(", ")}) 均已处于 ERROR / CANCELED 状态，本卡自动标记为 CANCELED：$reason",
+            )
         }
-
-        val propagatedCodes = mutableListOf<String>()
-        var changed = true
-        while (changed) {
-            changed = false
-            for (c in allCards) {
-                if (c.kind == CardKind.GENESIS || c.kind == CardKind.TERMINAL) continue
-                val curStatus = statusByCode[c.code] ?: continue
-                if (curStatus.isTerminalComplete() || curStatus.isVoided()) continue
-                val outgoing = dependentsByCode[c.code]
-                if (!outgoing.isNullOrEmpty() && outgoing.all { statusByCode[it]?.isVoided() == true }) {
-                    sessions.findActiveByCard(c.id)?.let {
-                        cancelAndCloseSessionInTx(it, "All outgoing dependents voided: $reason", cancelEffects)
-                    }
-                    cards.updateStatus(c.id, CardStatus.CANCELED, clearCompletion = true)
-                    cardFeedbacks.create(
-                        c.id, null, FeedbackKind.ROLLBACK_NOTICE, "OUTGOING_ALL_VOIDED",
-                        "该卡片的全部下游依赖方 (${outgoing.distinct().joinToString(", ")}) 均已处于 ERROR / CANCELED 状态，本卡自动标记为 CANCELED：$reason",
-                    )
-                    statusByCode[c.code] = CardStatus.CANCELED
-                    propagatedCodes.add(c.code)
-                    changed = true
-                }
-            }
-        }
-        return propagatedCodes
+        return voidedMap.keys.toList()
     }
 
     internal suspend fun executeRollbackInTx(

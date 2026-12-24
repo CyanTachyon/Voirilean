@@ -82,7 +82,7 @@ object McpToolSchemas {
                 "action" to str("操作", listOf("LIST", "GET")), P_PROJECT_ID,
                 "card_id" to str("GET 必填：卡片编号或 <slug>:<code>"),
                 "status" to str("LIST 逗号分隔状态，如 READY,ACTIVE"),
-                "kind" to str("LIST 类型", listOf("GENESIS", "TERMINAL", "SPEC", "PROOF", "MAINTENANCE")),
+                "kind" to str("LIST 类型", listOf("GENESIS", "TERMINAL", "MILESTONE", "SPEC", "PROOF", "MAINTENANCE")),
                 "group" to str("LIST 分组"), "ready_only" to bool("LIST 仅 READY 卡片"),
                 "q" to str("LIST 关键词"), "begin" to int("LIST 起始偏移", 0), "count" to int("LIST 每页数量", 1, 100),
             ), listOf("action")),
@@ -159,7 +159,7 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "submit_split",
-            "将大卡拆解为单汇点前置子卡 DAG 并提交类型预检作业。",
+            "将大卡拆解为单汇点前置子卡 DAG 并提交类型预检作业（GENESIS 可拆 MILESTONE/SPEC，MILESTONE/SPEC 可拆 SPEC/PROOF，其余拆 PROOF）。",
             obj(mapOf(
                 P_SESSION_ID,
                 "children" to buildJsonObject { put("type", "array"); put("description", "子卡数组 SplitChildSpec(code,title,kind,priority,description,dependsOn,ownedPaths,targetCode)"); put("items", buildJsonObject { put("type", "object") }) },
@@ -169,7 +169,7 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "submit_terminal",
-            "在 GENESIS 会话中提交终极目标卡片规格与类型预检。",
+            "在 GENESIS 会话中提交终极目标卡片规格与类型预检（自动关联项目内全部已完成 MILESTONE）。",
             obj(mapOf(
                 P_SESSION_ID, "title" to str("终极卡标题"), "description" to str("终极命题描述"),
                 "target_code" to str("终极锁定目标 Lean 代码"),

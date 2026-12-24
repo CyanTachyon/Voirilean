@@ -3253,6 +3253,7 @@ class UnitChecksTest {
     @Test fun sessionEndedAtUsesJdbcParameterBinding() = testSessionEndedAtUsesJdbcParameterBinding()
     @Test fun bug1MaintenanceStubValidationDoesNotThrowCallFinish() = testBug1MaintenanceStubValidation()
     @Test fun bug2McpSnakeCaseEmptyStringAndEnumDecoding() = testBug2McpSnakeCaseDecoding()
+    @Test fun milestoneCardWorkflowAndIsolation() = testMilestoneCardWorkflowAndIsolation()
 }
 
 private fun testMcpServerBasics() {
@@ -3537,4 +3538,83 @@ private fun testBug2McpSnakeCaseDecoding() {
         "admin create card snake_case decoding mismatch: $createCard",
     )
     println("[PASS] Bug #2: McpService.snakeMcpJson decodes empty content/new_text & case-insensitive enums")
+}
+
+private fun testMilestoneCardWorkflowAndIsolation() {
+    val now = Clock.System.now()
+    val pid = ProjectId("demo")
+    fun card(code: String, kind: CardKind, status: CardStatus, deps: List<String> = emptyList()) = CardRecord(
+        id = CardId.of(pid, code), projectId = pid, code = code, title = code, kind = kind, status = status,
+        priority = 100, description = "", dependsOn = deps,
+        ownedPaths = if (kind == CardKind.SPEC) listOf("src/Demo/Specs/$code.lean", "notes/$code.tex") else listOf("src/Demo/Impl/$code.lean", "notes/$code.tex"),
+        targetCode = if (kind == CardKind.GENESIS) null else "example : True := trivial",
+        splitDepth = 1, createdBySplitId = null, reviewSummary = null, completedAt = null, updatedAt = now,
+    )
+    assertTrue(card("M01", CardKind.MILESTONE, CardStatus.READY).derivedGroup == "MS", "MILESTONE derivedGroup must be MS")
+    assertTrue(
+        CardGraphValidator.validateOwnedPaths(listOf("src/Demo/Impl/Phase1"), "M01", CardKind.MILESTONE, "Demo") == listOf("src/Demo/Impl/Phase1", "notes/M01.tex"),
+        "MILESTONE ownedPaths must allow Impl/ and auto-append note",
+    )
+    assertThrows<IllegalArgumentException>("MILESTONE must reject Specs/ ownedPath") {
+        CardGraphValidator.validateOwnedPaths(listOf("src/Demo/Specs/Bad.lean"), "M01", CardKind.MILESTONE, "Demo")
+    }
+
+    // Split permission matrix: GENESIS -> MILESTONE+SPEC, MILESTONE -> SPEC+PROOF, forbid nested/non-GENESIS MILESTONE
+    val genSplit = SplitCardRequest(
+        children = listOf(
+            SplitChildSpec("S01", "Spec", CardKind.SPEC, 10, "", emptyList(), listOf("src/Demo/Specs/P1.lean"), "example : True := trivial"),
+            SplitChildSpec("M01", "Milestone", CardKind.MILESTONE, 20, "", listOf("S01"), listOf("src/Demo/Impl/Phase1"), "example : True := trivial"),
+        ),
+        rewireParentDependsOn = listOf("M01"),
+    )
+    assertTrue(validateSplitHelper("demo", "GENESIS", CardKind.GENESIS, req = genSplit).children.map { it.kind } == listOf(CardKind.SPEC, CardKind.MILESTONE), "GENESIS -> SPEC+MILESTONE")
+
+    val msSplit = SplitCardRequest(
+        children = listOf(
+            SplitChildSpec("MS1", "Local Spec", CardKind.SPEC, 10, "", emptyList(), listOf("src/Demo/Specs/Local.lean"), "example : True := trivial"),
+            SplitChildSpec("P01", "Proof", CardKind.PROOF, 10, "", listOf("MS1"), listOf("src/Demo/Impl/P01.lean"), "example : True := trivial"),
+        ),
+        rewireParentDependsOn = listOf("P01"),
+    )
+    assertTrue(validateSplitHelper("demo", "M01", CardKind.MILESTONE, req = msSplit).children.size == 2, "MILESTONE -> SPEC+PROOF")
+
+    val badNestedMs = SplitCardRequest(
+        children = listOf(SplitChildSpec("M02", "Nested", CardKind.MILESTONE, 10, "", emptyList(), listOf("src/Demo/Impl/M02.lean"), "example : True := trivial")),
+        rewireParentDependsOn = listOf("M02"),
+    )
+    for (pk in listOf(CardKind.MILESTONE, CardKind.SPEC, CardKind.PROOF, CardKind.TERMINAL)) {
+        assertThrows<IllegalArgumentException>("$pk must not split MILESTONE") { validateSplitHelper("demo", "P", pk, req = badNestedMs) }
+    }
+
+    // Parallel milestone failure isolation via computeDeadOutgoingVoidedCodes
+    val parallelCards = listOf(
+        card("GENESIS", CardKind.GENESIS, CardStatus.BLOCKED, listOf("M03", "M04")),
+        card("S01", CardKind.SPEC, CardStatus.READY),
+        card("M03", CardKind.MILESTONE, CardStatus.ERROR, listOf("S01")),
+        card("M04", CardKind.MILESTONE, CardStatus.ACTIVE),
+    )
+    val voided = CardGraphValidator.computeDeadOutgoingVoidedCodes(parallelCards)
+    assertTrue(voided.keys == setOf("S01") && voided["S01"] == listOf("M03"), "failing M03 must only cascade S01 and spare sibling M04: $voided")
+    assertTrue(CardStatus.ERROR.isDependencySatisfied(), "single failed milestone satisfies GENESIS dep for wake-up")
+
+    // Rolling back TERMINAL never voids completed MILESTONE
+    val termRollback = listOf(
+        card("GENESIS", CardKind.GENESIS, CardStatus.READY, listOf("M01")),
+        card("M01", CardKind.MILESTONE, CardStatus.COMPLETED),
+        card("TERMINAL", CardKind.TERMINAL, CardStatus.CANCELED, listOf("M01")),
+    )
+    assertTrue(CardGraphValidator.computeDeadOutgoingVoidedCodes(termRollback).isEmpty(), "COMPLETED MILESTONE must survive TERMINAL rollback")
+
+    // MCP schema & workspace template include MILESTONE
+    val cardReadSchema = McpToolSchemas.ALL_SPECS.first { it.name == "card_read" }.toDefinition().inputSchema.toString()
+    assertTrue("MILESTONE" in cardReadSchema, "MCP card_read schema must include MILESTONE")
+    val tmp = Files.createTempDirectory("vl-unit-ms-tpl").toFile()
+    try {
+        WorkspaceZipBuilder().ensureTemplateDirPopulated(tmp)
+        assertTrue(File(tmp, "templates/genesis-split-milestone.example.json").readText().contains("\"kind\": \"MILESTONE\""), "milestone template must exist")
+        assertTrue("MILESTONE" in File(tmp, "skills/genesis-formalization/SKILL.md").readText(), "genesis skill must document MILESTONE")
+    } finally {
+        FileUtils.deleteRecursivelySafe(tmp)
+    }
+    println("[PASS] MILESTONE card workflow, split matrix, parallel failure isolation & workspace template")
 }
