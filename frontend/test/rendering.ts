@@ -8,6 +8,7 @@ import {
 import { renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
 import { computeProgressPercent, formatProgressPercent, liveDuration } from "../client/format";
 import {
+  CARD_KIND_LABELS,
   compareProjects,
   feedbackKindTone,
   feedbackReasonTone,
@@ -25,6 +26,7 @@ import {
   effectiveOrbitRadius,
   evaluateWorldPositions,
   statusPointRgb,
+  SYNTHETIC_TERMINAL_ID,
 } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
 import type { ProgressNode, ProjectSummary } from "../client/schema";
@@ -1083,5 +1085,30 @@ assert(
 );
 const popoverZ = Number(stylesCss.match(/\.vl-select-popover\s*\{[^}]*z-index:\s*(\d+)/)?.[1] || 0);
 assert(popoverZ >= 300, `vl-select-popover must define z-index >= 300 to stay above modals (got ${popoverZ})`);
+
+// 15. Verify MILESTONE vertical slices anchor to main spiral arm around centerId (even pre-TERMINAL)
+const msNodes: ProgressNode[] = [
+  makeNode({ id: "GENESIS", cardKind: "GENESIS", status: "blocked" }),
+  makeNode({ id: "S0", cardKind: "SPEC", status: "completed", parentCardCode: "GENESIS", splitDepth: 1 }),
+  makeNode({ id: "M01", cardKind: "MILESTONE", status: "completed", parentCardCode: "GENESIS", splitDepth: 1 }),
+  makeNode({ id: "M02", cardKind: "MILESTONE", status: "active", parentCardCode: "GENESIS", splitDepth: 1 }),
+  makeNode({ id: "P01", cardKind: "PROOF", status: "completed", parentCardCode: "M01", splitDepth: 2 }),
+  makeNode({ id: "MS01", cardKind: "SPEC", status: "completed", parentCardCode: "M01", splitDepth: 2 }),
+];
+const msBodies = buildGalaxyBodies(msNodes, [
+  { source: "S0", target: "M01" },
+  { source: "P01", target: "M01" },
+  { source: "MS01", target: "M01" },
+  { source: "M01", target: "GENESIS" },
+  { source: "M02", target: "GENESIS" },
+]);
+const msById = new Map(msBodies.map((b) => [b.id, b]));
+assert(msById.get("M01")?.tier === 1 && msById.get("M01")?.parentId === SYNTHETIC_TERMINAL_ID, "M01 must be Tier-1 main-arm star around centerId");
+assert(msById.get("M02")?.tier === 1 && msById.get("M02")?.parentId === SYNTHETIC_TERMINAL_ID, "M02 must be Tier-1 main-arm star around centerId");
+assert(msById.get("S0")?.parentId === "GENESIS", "direct GENESIS SPEC S0 must remain in GENESIS white-hole cluster");
+assert(msById.get("P01")?.parentId === "M01" && msById.get("P01")?.tier === 2, "P01 must orbit MILESTONE M01");
+assert(msById.get("MS01")?.parentId === "M01" && msById.get("MS01")?.tier === 2, "local SPEC MS01 must orbit MILESTONE M01");
+assert(CARD_KIND_LABELS.MILESTONE === "里程碑", "CARD_KIND_LABELS must include MILESTONE");
+assert(feedbackReasonTone("MILESTONE_ROLLED_BACK") === "danger", "MILESTONE_ROLLED_BACK must render danger tone");
 
 console.log("ALL FRONTEND RENDERING & HIGHLIGHTING CHECKS PASSED");

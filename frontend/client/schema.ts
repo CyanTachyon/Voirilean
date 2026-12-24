@@ -199,7 +199,7 @@ export type NodeStatus =
   | "completed" | "active" | "ready" | "blocked"
   | "pending_approval" | "needs_human_review" | "error" | "canceled";
 
-export type CardKind = "GENESIS" | "TERMINAL" | "SPEC" | "PROOF" | "MAINTENANCE";
+export type CardKind = "GENESIS" | "TERMINAL" | "MILESTONE" | "SPEC" | "PROOF" | "MAINTENANCE";
 export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "REBUILD" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK";
 
 export interface LeanDeclaration {

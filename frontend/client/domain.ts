@@ -38,7 +38,7 @@ export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(
 );
 
 export const CARD_KIND_LABELS: Record<string, string> = {
-  PROOF: "证明", SPEC: "规格", TERMINAL: "终极", GENESIS: "创始", MAINTENANCE: "维护",
+  PROOF: "证明", SPEC: "规格", MILESTONE: "里程碑", TERMINAL: "终极", GENESIS: "创始", MAINTENANCE: "维护",
 };
 
 export const JOB_STATE_LABELS: Record<string, string> = {
@@ -93,6 +93,7 @@ export const GIVE_UP_REASON_LABELS: Record<string, string> = {
   ADMIN_REOPEN: "管理员重新开放",
   APPROVED: "审批通过",
   SPLIT_ROLLED_BACK: "拆卡错误终结",
+  MILESTONE_ROLLED_BACK: "里程碑回退",
   TERMINAL_ROLLED_BACK: "终极卡退回",
   TERMINAL_INVALID_THRESHOLD: "终极卡达报错阈值",
   TARGET_REPAIRED: "目标契约已修复",
@@ -109,6 +110,7 @@ const DANGER_REASONS = new Set([
   "INVALID_STATEMENT",
   "ADMIN_MARK_ERROR",
   "SPLIT_ROLLED_BACK",
+  "MILESTONE_ROLLED_BACK",
   "TERMINAL_ROLLED_BACK",
   "TERMINAL_INVALID_THRESHOLD",
   "OUTGOING_ALL_VOIDED",

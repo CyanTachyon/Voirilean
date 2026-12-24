@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Plus, RotateCcw, Wrench } from "lucide-react";
-import { CARD_STATUS_NAMES } from "../domain";
+import { CARD_KIND_LABELS, CARD_STATUS_NAMES } from "../domain";
 import { promptCardRollback } from "../hooks";
 import type { ProjectCardItem } from "../schema";
 import { ApprovalReviewPanel } from "./ApprovalReviewPanel";
@@ -89,7 +89,7 @@ export function CardsTab({
                     <code>{n.code}</code>
                   </td>
                   <td data-label="标题">{n.title}</td>
-                  <td data-label="类型"><span className="vl-badge">{n.cardKind}</span></td>
+                  <td data-label="类型"><span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
                   <td data-label="状态">
                     <span className="vl-status-pill">
                       <span className={`vl-dot dot-${n.status}`} />

@@ -254,6 +254,10 @@ export function buildGalaxyBodies(
   const rawParent = new Map<string, string>();
   for (const n of nodes) {
     if (n.id === centerId || (genesis && n.id === genesis.id) || isDebrisNode(n)) continue;
+    if (n.cardKind === "MILESTONE") {
+      rawParent.set(n.id, centerId);
+      continue;
+    }
     const liveAnc = findLiveAncestor(n.parentCardCode, n.id);
     if (liveAnc) {
       rawParent.set(n.id, liveAnc);
