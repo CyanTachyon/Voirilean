@@ -1,0 +1,765 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ArrowUp, Bot, Brain, Check, ChevronRight, Eye, Play, Sparkles, Square, Terminal, XCircle } from "lucide-react";
+import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
+import { errorMessage } from "../format";
+import { VlCheckbox, VlSelect } from "../FormControls";
+import { Modal } from "../Modal";
+import type {
+  AgentRunEventDto, AgentRunEventsSlice, AgentRunMode, AgentRunStepSseEvent,
+  AgentRunSummary, AgentSandboxNodeView, CatalogProviderView, ProjectSummary, UserLlmProfileView,
+} from "../schema";
+import { SlideOverDrawer } from "../SlideOverDrawer";
+import { useSseEvents } from "../useSseEvents";
+
+const RUN_EVENTS = ["agent_runs_changed"] as const;
+const LAUNCH_PREFS_KEY = "vl:agentLaunchPrefs";
+const FALLBACK_THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh", "max"];
+const PAGE_EVENTS_LIMIT = 80;
+const CUSTOM_MODEL_VALUE = "__custom__";
+const CTX_RING_R = 7.5;
+const CTX_RING_CIRC = 2 * Math.PI * CTX_RING_R;
+
+type LaunchPrefMap = Record<string, { model: string; reasoningEffort: string }>;
+
+const ROUND_OUTCOME_META: Record<string, { label: string; tone: string }> = {
+  RUNNING: { label: "运行中", tone: "info" },
+  COMPLETED: { label: "完成", tone: "ok" },
+  SPLIT: { label: "已拆卡", tone: "ok" },
+  INVALID_STATEMENT: { label: "命题错误", tone: "warn" },
+  TOO_HARD: { label: "太难放弃", tone: "muted" },
+  GIVEN_UP: { label: "已放弃", tone: "muted" },
+  STOPPED: { label: "已停止", tone: "muted" },
+  FAILED: { label: "失败", tone: "danger" },
+};
+
+const AGENT_STATUS_META: Record<AgentRunSummary["status"], { label: string; cls: string }> = {
+  RUNNING: { label: "运行中", cls: "vl-badge tone-info" },
+  WAITING: { label: "等待新卡", cls: "vl-badge tone-warn" },
+  STARTING: { label: "启动中", cls: "vl-badge tone-warn" },
+  QUEUED: { label: "启动中", cls: "vl-badge tone-warn" },
+  COMPLETED: { label: "已完成", cls: "vl-badge tone-ok" },
+  STOPPED: { label: "已停止", cls: "vl-badge tone-muted" },
+  FAILED: { label: "失败", cls: "vl-badge tone-danger" },
+};
+
+export const isAgentRunActive = (s: AgentRunSummary["status"]): boolean =>
+  s === "QUEUED" || s === "STARTING" || s === "RUNNING" || s === "WAITING";
+
+export const roundOutcomeMeta = (status: string): { label: string; tone: string } =>
+  ROUND_OUTCOME_META[status] || { label: status, tone: "muted" };
+
+export const agentStatusBadge = (status: AgentRunSummary["status"]) => AGENT_STATUS_META[status];
+
+export function applyAgentRunStep(prev: AgentRunSummary, ev: AgentRunStepSseEvent): AgentRunSummary {
+  return {
+    ...prev,
+    status: ev.status, stepCount: ev.stepCount, cardsCompleted: ev.cardsCompleted,
+    promptTokens: ev.promptTokens, completionTokens: ev.completionTokens, cachedTokens: ev.cachedTokens,
+    cacheWriteTokens: ev.cacheWriteTokens, contextTokens: ev.contextTokens,
+    currentSessionId: ev.currentSessionId !== undefined ? ev.currentSessionId : prev.currentSessionId,
+    targetCardCode: ev.targetCardCode !== undefined ? ev.targetCardCode : prev.targetCardCode,
+    stopReason: ev.stopReason !== undefined ? ev.stopReason : prev.stopReason,
+    rounds: ev.rounds ?? prev.rounds,
+  };
+}
+
+export function totalRunTokens(r?: Pick<AgentRunSummary, "promptTokens" | "completionTokens" | "cachedTokens" | "cacheWriteTokens"> | null): number {
+  return r ? (r.promptTokens || 0) + (r.completionTokens || 0) + (r.cachedTokens || 0) + (r.cacheWriteTokens || 0) : 0;
+}
+
+export function formatTokens(n: number): string {
+  const v = Math.max(0, n || 0);
+  return v >= 1_000_000 ? `${(v / 1e6).toFixed(2)}M` : v >= 1_000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v));
+}
+
+const fmtCpu = (n: number) => (Number.isInteger(n) ? String(n) : String(+n.toFixed(2)));
+const fmtMem = (mb: number) => (mb >= 1024 && mb % 256 === 0 ? `${+(mb / 1024).toFixed(2)} GiB` : `${mb} MiB`);
+const fmtRange = (min: number, max: number, fmt: (v: number) => string) => (min === max ? fmt(min) : `${fmt(min)}–${fmt(max)}`);
+const isSandboxSelectable = (s: AgentSandboxNodeView) => s.backend === "DOCKER" && s.imageReady && s.freeSlots > 0;
+const readLaunchPrefs = (): LaunchPrefMap => { try { return JSON.parse(readStorage(LAUNCH_PREFS_KEY) || "{}") as LaunchPrefMap; } catch { return {}; } };
+const levelsFor = (cat: CatalogProviderView | null | undefined, modelId: string) =>
+  cat?.models.find(m => m.id === modelId.trim())?.thinkingLevels ?? FALLBACK_THINKING_LEVELS;
+
+function TokenBreakdownBody({ run, includeContext }: { run: AgentRunSummary; includeContext: boolean }) {
+  const inputTok = run.promptTokens || 0, cacheRead = run.cachedTokens || 0, cacheWrite = run.cacheWriteTokens || 0, outputTok = run.completionTokens || 0;
+  const totalTok = totalRunTokens(run);
+  const totalInput = inputTok + cacheRead + cacheWrite;
+  const hitPct = totalInput > 0 ? ((cacheRead / totalInput) * 100).toFixed(1) : "0.0";
+  const ctxTok = run.contextTokens || 0;
+  const ctxWin = run.contextWindow && run.contextWindow > 0 ? run.contextWindow : null;
+  const ctxPct = ctxWin ? Math.min(100, (ctxTok / ctxWin) * 100) : null;
+  const budgetPct = run.maxTotalTokens > 0 ? Math.min(100, (totalTok / run.maxTotalTokens) * 100) : null;
+  const barTone = (pct: number) => (pct >= 85 ? "tone-danger" : pct >= 65 ? "tone-warn" : "");
+
+  return (
+    <div className="agent-token-popover-body">
+      {includeContext && (
+        <div className="agent-token-section">
+          <div className="agent-token-head">
+            <span>当前上下文</span>
+            <strong className="mono">{ctxWin ? `${formatTokens(ctxTok)} / ${formatTokens(ctxWin)} (${ctxPct!.toFixed(1)}%)` : `${formatTokens(ctxTok)}（窗口未知）`}</strong>
+          </div>
+          {ctxPct != null && <div className="agent-token-bar"><span className={barTone(ctxPct)} style={{ width: `${ctxPct.toFixed(1)}%` }} /></div>}
+        </div>
+      )}
+      <div className="agent-token-grid">
+        <span>总消耗（含缓存）</span><strong className="mono">{totalTok.toLocaleString()}</strong>
+        <span>输入（未命中缓存）</span><span className="mono">{inputTok.toLocaleString()}</span>
+        <span>缓存读取</span><span className="mono">{cacheRead.toLocaleString()}</span>
+        {cacheWrite > 0 && <><span>缓存写入</span><span className="mono">{cacheWrite.toLocaleString()}</span></>}
+        <span>输出（含推理）</span><span className="mono">{outputTok.toLocaleString()}</span>
+        <span>缓存命中率</span><strong className="mono">{hitPct}%</strong>
+      </div>
+      {budgetPct != null && (
+        <div className="agent-token-section">
+          <div className="agent-token-head">
+            <span>预算用量</span>
+            <span className="mono">{formatTokens(totalTok)} / {formatTokens(run.maxTotalTokens)} ({budgetPct.toFixed(1)}%)</span>
+          </div>
+          <div className="agent-token-bar"><span className={barTone(budgetPct)} style={{ width: `${budgetPct.toFixed(1)}%` }} /></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function StartAgentModal({
+  open, projects, initialProjectId, initialCardCode, onClose, onStarted, onOpenAgentProfiles,
+}: {
+  open: boolean; projects: ProjectSummary[]; initialProjectId?: string | null; initialCardCode?: string | null;
+  onClose: () => void; onStarted: (run: AgentRunSummary) => void; onOpenAgentProfiles: () => void;
+}) {
+  const [profiles, setProfiles] = useState<UserLlmProfileView[]>([]);
+  const [providers, setProviders] = useState<CatalogProviderView[]>([]);
+  const [sandboxes, setSandboxes] = useState<AgentSandboxNodeView[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [error, setError] = useState("");
+  const activeProjects = useMemo(() => projects.filter(p => p.status !== "ARCHIVED"), [projects]);
+  const [form, setForm] = useState({
+    mode: (initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP") as AgentRunMode,
+    projectId: initialCardCode ? (initialProjectId || "") : "",
+    cardCode: initialCardCode || "", profileId: "", model: "", reasoningEffort: "", workerNodeId: "",
+    waitWhenIdle: true, autoGiveUpOnFailure: true, maxCards: "10", maxSteps: "300", maxTokensM: "50", maxDurationMinutes: "360", extraInstruction: "",
+  });
+
+  const pickProfileDefaults = useCallback((pid: string, pList: UserLlmProfileView[], catList: CatalogProviderView[]) => {
+    const cat = catList.find(c => c.id === pList.find(x => x.id === pid)?.provider);
+    const saved = readLaunchPrefs()[pid];
+    const model = saved?.model || cat?.defaultModelId || cat?.models[0]?.id || "";
+    const levels = levelsFor(cat, model);
+    const effort = saved?.reasoningEffort && levels.includes(saved.reasoningEffort) ? saved.reasoningEffort : (levels.includes("medium") ? "medium" : "");
+    setCustomModelMode(Boolean(cat && cat.models.length > 0 && model && !cat.models.some(m => m.id === model)));
+    return { profileId: pid, model, reasoningEffort: effort };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const nextMode: AgentRunMode = initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP";
+    const nextProject = nextMode === "SINGLE_CARD" ? (initialProjectId || activeProjects[0]?.id || "") : (initialProjectId || "");
+    setForm(f => ({ ...f, mode: nextMode, projectId: nextProject, cardCode: initialCardCode || "" }));
+    setError(""); setLoading(true);
+    const ac = new AbortController();
+    void Promise.all([
+      apiFetch<UserLlmProfileView[]>("/api/agent/profiles", { signal: ac.signal }),
+      apiFetch<CatalogProviderView[]>("/api/agent/providers", { signal: ac.signal }),
+      apiFetch<AgentSandboxNodeView[]>("/api/agent/sandboxes", { signal: ac.signal }),
+    ]).then(([pList, catList, sList]) => {
+      if (ac.signal.aborted) return;
+      const ps = pList || [], cs = catList || [], ss = sList || [];
+      setProfiles(ps); setProviders(cs); setSandboxes(ss);
+      setForm(f => {
+        const workerNodeId = f.workerNodeId && ss.some(s => s.id === f.workerNodeId && isSandboxSelectable(s)) ? f.workerNodeId : "";
+        if (!ps.length) return { ...f, workerNodeId };
+        const nextPid = ps.some(x => x.id === f.profileId) ? f.profileId : ps[0].id;
+        return { ...f, workerNodeId, ...pickProfileDefaults(nextPid, ps, cs) };
+      });
+    }).catch(err => { if (!isAbortError(err, ac.signal)) setError(errorMessage(err)); })
+      .finally(() => { if (!ac.signal.aborted) setLoading(false); });
+    return () => ac.abort();
+  }, [open, initialProjectId, initialCardCode, activeProjects, pickProfileDefaults]);
+
+  const selectedProvider = useMemo(() => providers.find(c => c.id === profiles.find(p => p.id === form.profileId)?.provider) || null, [providers, profiles, form.profileId]);
+  const modelOptions = useMemo(() => selectedProvider?.models.map(m => ({
+    value: m.id,
+    label: m.id,
+    meta: (m.reasoning || m.vision) ? (
+      <>
+        {m.reasoning && <span title="支持推理"><Brain size={13} aria-label="推理" /></span>}
+        {m.vision && <span title="支持视觉"><Eye size={13} aria-label="视觉" /></span>}
+      </>
+    ) : undefined,
+  })) || [], [selectedProvider]);
+  const selectedModelInfo = useMemo(() => selectedProvider?.models.find(m => m.id === form.model.trim()) || null, [selectedProvider, form.model]);
+  const supportedEfforts = useMemo(() => levelsFor(selectedProvider, form.model), [selectedProvider, form.model]);
+  const projectOptions = useMemo(() => {
+    const items = activeProjects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` }));
+    return form.mode === "AUTO_LOOP" ? [{ value: "", label: "全部项目（全局自动选卡）" }, ...items] : items;
+  }, [activeProjects, form.mode]);
+
+  const sortedSandboxes = useMemo(
+    () => [...sandboxes].sort((a, b) => Number(isSandboxSelectable(b)) - Number(isSandboxSelectable(a)) || b.freeSlots - a.freeSlots || a.nodeName.localeCompare(b.nodeName)),
+    [sandboxes],
+  );
+  const availSandboxes = useMemo(() => sortedSandboxes.filter(isSandboxSelectable), [sortedSandboxes]);
+  const autoStats = useMemo(() => {
+    if (!availSandboxes.length) return null;
+    const cpus = availSandboxes.map(s => s.cpuCores), mems = availSandboxes.map(s => s.memoryMb), pids = availSandboxes.map(s => s.pidsLimit);
+    return {
+      count: availSandboxes.length,
+      totalFree: availSandboxes.reduce((sum, s) => sum + s.freeSlots, 0),
+      totalSlots: availSandboxes.reduce((sum, s) => sum + s.configuredSlots, 0),
+      cpuText: `${fmtRange(Math.min(...cpus), Math.max(...cpus), fmtCpu)} 核`,
+      memText: fmtRange(Math.min(...mems), Math.max(...mems), fmtMem),
+      pidsText: `${fmtRange(Math.min(...pids), Math.max(...pids), String)} pids`,
+    };
+  }, [availSandboxes]);
+
+  const handleModelChange = (nextModel: string) => {
+    const levels = levelsFor(selectedProvider, nextModel);
+    setForm(f => ({ ...f, model: nextModel, reasoningEffort: f.reasoningEffort && levels.includes(f.reasoningEffort) ? f.reasoningEffort : "" }));
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (submitting || !form.profileId || !form.model.trim() || (form.mode === "SINGLE_CARD" && !form.projectId)) return;
+    setSubmitting(true); setError("");
+    const effectiveEffort = supportedEfforts.length > 0 && form.reasoningEffort ? form.reasoningEffort : null;
+    try {
+      const prefs = readLaunchPrefs();
+      prefs[form.profileId] = { model: form.model.trim(), reasoningEffort: effectiveEffort || "" };
+      writeStorage(LAUNCH_PREFS_KEY, JSON.stringify(prefs));
+      const run = await apiFetch<AgentRunSummary>("/api/agent/runs", {
+        method: "POST",
+        body: JSON.stringify({
+          projectId: form.projectId || null, profileId: form.profileId,
+          model: form.model.trim(), reasoningEffort: effectiveEffort, mode: form.mode,
+          targetCardCode: form.mode === "SINGLE_CARD" ? form.cardCode.trim() : null,
+          workerNodeId: form.workerNodeId || null,
+          waitWhenIdle: form.mode === "AUTO_LOOP" ? form.waitWhenIdle : false,
+          autoGiveUpOnFailure: form.autoGiveUpOnFailure,
+          maxCards: form.mode === "AUTO_LOOP" ? Number(form.maxCards) || 10 : 1,
+          maxSteps: Math.max(0, Number(form.maxSteps) || 0),
+          maxTotalTokens: Math.max(0, Math.round((Number(form.maxTokensM) || 0) * 1_000_000)),
+          maxDurationMinutes: Number(form.maxDurationMinutes) || 360,
+          extraInstruction: form.extraInstruction.trim() || null,
+        }),
+      });
+      onStarted(run);
+    } catch (err) { setError(errorMessage(err)); } finally { setSubmitting(false); }
+  };
+
+  return (
+    <Modal open={open} wide title={initialCardCode ? `派内置 Agent 攻克 ${initialCardCode}` : "启动内置云电脑 Agent"} ariaLabel="启动内置 Agent" onClose={onClose}>
+      <form className="vl-form" onSubmit={handleSubmit}>
+        {loading ? <p className="muted">正在加载厂商账号、模型目录与可用云电脑节点…</p> : profiles.length === 0 ? (
+          <div className="vl-dep-box">
+            <p className="vl-dep-hint" style={{ margin: 0 }}>尚未配置厂商账号，请先在「参与协作 → 内置 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
+            <div className="vl-form-actions"><button type="button" className="vl-btn primary" onClick={() => { onClose(); onOpenAgentProfiles(); }}>前往配置厂商账号</button></div>
+          </div>
+        ) : (
+          <>
+            <div className="vl-stat-row">
+              <label>
+                <span>运行模式</span>
+                <VlSelect value={form.mode} onChange={v => {
+                  const m = v as AgentRunMode;
+                  setForm(f => ({ ...f, mode: m, projectId: m === "SINGLE_CARD" && !f.projectId ? (initialProjectId || activeProjects[0]?.id || "") : f.projectId }));
+                }} options={[{ value: "AUTO_LOOP", label: "连续托管 (AUTO_LOOP)" }, { value: "SINGLE_CARD", label: "单卡定点攻克" }]} />
+              </label>
+              <label><span>目标项目</span><VlSelect value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} /></label>
+              {form.mode === "SINGLE_CARD" && <label><span>目标卡号</span><input required value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="如 P01 / GENESIS" /></label>}
+            </div>
+            <div className="vl-stat-row">
+              <label><span>厂商账号</span><VlSelect value={form.profileId} onChange={pid => setForm(f => ({ ...f, ...pickProfileDefaults(pid, profiles, providers) }))} options={profiles.map(p => ({ value: p.id, label: `${p.name} (${p.provider})` }))} /></label>
+              {modelOptions.length > 0 && (
+                <label>
+                  <span>选择模型</span>
+                  <VlSelect
+                    searchable searchPlaceholder="搜索模型…"
+                    value={customModelMode || !modelOptions.some(m => m.value === form.model) ? CUSTOM_MODEL_VALUE : form.model}
+                    onChange={v => {
+                      if (v === CUSTOM_MODEL_VALUE) { setCustomModelMode(true); if (modelOptions.some(m => m.value === form.model)) handleModelChange(""); }
+                      else { setCustomModelMode(false); handleModelChange(v); }
+                    }}
+                    options={[...modelOptions, { value: CUSTOM_MODEL_VALUE, label: "自定义模型 ID…" }]}
+                  />
+                </label>
+              )}
+              {(modelOptions.length === 0 || customModelMode) && (
+                <label><span>{modelOptions.length === 0 ? "模型 ID" : "自定义模型 ID"}</span><input required autoFocus={customModelMode} value={form.model} onChange={e => handleModelChange(e.target.value)} placeholder="如 gpt-5 / glm-5.4" /></label>
+              )}
+              <label>
+                <span>思考强度</span>
+                {selectedModelInfo && supportedEfforts.length === 0 ? <input disabled value="不支持" /> : (
+                  <VlSelect value={form.reasoningEffort} onChange={v => setForm(f => ({ ...f, reasoningEffort: v }))} options={[{ value: "", label: "默认" }, ...supportedEfforts.map(lvl => ({ value: lvl, label: lvl }))]} />
+                )}
+              </label>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <span style={{ fontSize: 12.5, color: "var(--text-2)" }}>云电脑沙箱节点</span>
+              <div className="agent-sandbox-strip" role="radiogroup" aria-label="选择云电脑沙箱节点">
+                <button
+                  type="button" role="radio" aria-checked={form.workerNodeId === ""} disabled={!autoStats}
+                  className={`agent-sandbox-card${form.workerNodeId === "" && autoStats ? " selected" : ""}`}
+                  onClick={() => setForm(f => ({ ...f, workerNodeId: "" }))}
+                >
+                  <div className="agent-sandbox-card-head">
+                    <strong>自动选择</strong>
+                    <span className={`vl-badge ${autoStats ? "tone-ok" : "tone-danger"}`}>{autoStats ? `空闲 ${autoStats.totalFree}/${autoStats.totalSlots}` : "暂无可用"}</span>
+                  </div>
+                  <div className="agent-sandbox-card-specs mono">
+                    <span>{autoStats ? `${autoStats.cpuText} CPU` : "—"}</span>
+                    <span>{autoStats ? `${autoStats.memText} 内存` : "—"}</span>
+                  </div>
+                  <div className="agent-sandbox-card-foot mono">
+                    <span>{autoStats ? `${autoStats.count} 台可用` : "请在算力网开启沙箱"}</span>
+                    {autoStats && <span>{autoStats.pidsText}</span>}
+                  </div>
+                </button>
+                {sortedSandboxes.map(s => {
+                  const selectable = isSandboxSelectable(s);
+                  const badge = selectable ? [`空闲 ${s.freeSlots}/${s.configuredSlots}`, "tone-ok"]
+                    : s.backend !== "DOCKER" ? ["无 Docker", "tone-danger"]
+                      : !s.imageReady ? ["镜像构建中", "tone-warn"] : ["槽位已满", "tone-muted"];
+                  return (
+                    <button
+                      key={s.id} type="button" role="radio" aria-checked={selectable && form.workerNodeId === s.id} disabled={!selectable}
+                      className={`agent-sandbox-card${selectable && form.workerNodeId === s.id ? " selected" : ""}`}
+                      onClick={() => setForm(f => ({ ...f, workerNodeId: s.id }))}
+                    >
+                      <div className="agent-sandbox-card-head"><strong title={s.nodeName}>{s.nodeName}</strong><span className={`vl-badge ${badge[1]}`}>{badge[0]}</span></div>
+                      <div className="agent-sandbox-card-specs mono"><span>{fmtCpu(s.cpuCores)} 核 CPU</span><span>{fmtMem(s.memoryMb)} 内存</span></div>
+                      <div className="agent-sandbox-card-foot mono"><span>{s.pidsLimit} pids</span></div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="vl-stat-row">
+              <label><span>总步数上限（0 = 不限）</span><input type="number" min={0} max={2000} value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} /></label>
+              <label><span>总 Token 预算 (M，0 = 不限)</span><input type="number" min={0} max={500} value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
+              <label><span>总时长上限 (分钟)</span><input type="number" min={10} max={1440} value={form.maxDurationMinutes} onChange={e => setForm(f => ({ ...f, maxDurationMinutes: e.target.value }))} /></label>
+              {form.mode === "AUTO_LOOP" && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
+            </div>
+            {form.mode === "AUTO_LOOP" && (
+              <>
+                <span className="vl-dep-hint" style={{ marginTop: -4 }}>连续托管模式下，以上步数、Token（含缓存）与时长均为本次运行全部轮次的累计总上限（时长包含挂起等待新卡期间）。</span>
+                <VlCheckbox checked={form.waitWhenIdle} onChange={v => setForm(f => ({ ...f, waitWhenIdle: v }))} label="无卡可领时挂起等待，有新任务卡时自动领取恢复" />
+              </>
+            )}
+            <VlCheckbox checked={form.autoGiveUpOnFailure} onChange={v => setForm(f => ({ ...f, autoGiveUpOnFailure: v }))} label="异常终止或超预算时自动放弃未验收会话并释放卡片锁（已提交验收的会话不受影响）" />
+            <label><span>附加引导提示词（可选）</span><textarea rows={2} value={form.extraInstruction} onChange={e => setForm(f => ({ ...f, extraInstruction: e.target.value }))} placeholder="如：优先参考 docs/shared/ 中的论文引理 3.2…" /></label>
+            {error && <p className="vl-error" role="alert">{error}</p>}
+            <div className="vl-form-actions">
+              <button type="button" className="vl-btn" onClick={onClose} disabled={submitting}>取消</button>
+              <button type="submit" className="vl-btn primary" disabled={submitting || availSandboxes.length === 0}><Bot size={14} /> {submitting ? "启动中…" : "启动内置 Agent"}</button>
+            </div>
+          </>
+        )}
+      </form>
+    </Modal>
+  );
+}
+
+type ToolChatItem = {
+  kind: "tool"; key: string; toolName: string; ts: number;
+  toolArgs?: string | null; toolResult?: string | null; imageBase64?: string | null; imageMime?: string | null;
+  isError: boolean; pending: boolean;
+};
+type ChatItem = { kind: "event"; ev: AgentRunEventDto } | ToolChatItem;
+
+function extractToolPreview(toolName: string, rawArgs?: string | null): string {
+  if (!rawArgs) return "";
+  try {
+    const p = JSON.parse(rawArgs) as Record<string, unknown>;
+    const key = toolName === "bash" ? "command" : (toolName === "loogle_search" || toolName === "web_search") ? "query" : toolName === "web_fetch" ? "url" : "path";
+    if (typeof p[key] === "string" && p[key]) return (p[key] as string).replace(/\s+/g, " ").trim().slice(0, 110);
+  } catch { /* fallback */ }
+  return rawArgs.replace(/\s+/g, " ").trim().slice(0, 90);
+}
+
+export function mergeEventsBySeq(prev: AgentRunEventDto[], incoming: AgentRunEventDto[]): AgentRunEventDto[] {
+  if (!incoming.length) return prev;
+  if (incoming.length === 1 && prev.length > 0 && incoming[0].seq > prev[prev.length - 1].seq) return [...prev, incoming[0]];
+  if (!prev.length && incoming.every((e, i) => i === 0 || e.seq > incoming[i - 1].seq)) return incoming;
+  const bySeq = new Map<number, AgentRunEventDto>();
+  for (const e of prev) bySeq.set(e.seq, e);
+  for (const e of incoming) bySeq.set(e.seq, e);
+  return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+}
+
+function buildChatItems(events: AgentRunEventDto[]): ChatItem[] {
+  const items: ChatItem[] = [];
+  const pending = new Map<string, ToolChatItem[]>();
+  for (const ev of events) {
+    if (ev.type === "assistant" && !ev.text?.trim()) continue;
+    if (ev.type === "tool_start") {
+      const name = ev.toolName || "tool";
+      const item: ToolChatItem = { kind: "tool", key: `tool-${ev.seq}`, toolName: name, ts: ev.ts, toolArgs: ev.toolArgs, isError: false, pending: true };
+      items.push(item);
+      pending.set(name, [...(pending.get(name) || []), item]);
+    } else if (ev.type === "tool_end") {
+      const name = ev.toolName || "tool";
+      const target = pending.get(name)?.shift();
+      const patch = { toolResult: ev.toolResult ?? null, imageBase64: ev.imageBase64 ?? null, imageMime: ev.imageMime ?? null, isError: Boolean(ev.isError), pending: false };
+      if (target) Object.assign(target, patch);
+      else items.push({ kind: "tool", key: `tool-${ev.seq}`, toolName: name, ts: ev.ts, toolArgs: ev.toolArgs, ...patch });
+    } else {
+      items.push({ kind: "event", ev });
+    }
+  }
+  return items;
+}
+
+export function AgentRunDrawer({
+  runId, authVersion, onClose, onOpenCardDossier, onResumed,
+}: {
+  runId: string | null; authVersion: number; onClose: () => void;
+  onOpenCardDossier: (cardCode: string, projectId?: string) => void; onResumed?: (newRunId: string) => void;
+}) {
+  const [run, setRun] = useState<AgentRunSummary | null>(null);
+  const [events, setEvents] = useState<AgentRunEventDto[]>([]);
+  const [selectedRound, setSelectedRound] = useState<number | null>(null);
+  const [hasMoreEarlier, setHasMoreEarlier] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [pinnedPopover, setPinnedPopover] = useState<"kpi" | "ctx" | null>(null);
+  const [steerText, setSteerText] = useState("");
+  const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
+  const [giveUpOnStop, setGiveUpOnStop] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const nextOffsetRef = useRef(0), earliestOffsetRef = useRef(0), initializedRef = useRef(false), loadGenRef = useRef(0);
+  const resetAbortRef = useRef<AbortController | null>(null);
+  const selectedRoundRef = useRef<number | null>(null), effectiveRoundRef = useRef<number | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null), stickToBottomRef = useRef(true), textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const loadRunAndEvents = useCallback(async (signal?: AbortSignal, reset = false, roundOverride?: number | null) => {
+    if (!runId || (!reset && !initializedRef.current)) return;
+    const gen = reset ? ++loadGenRef.current : loadGenRef.current;
+    try {
+      const summary = await apiFetch<AgentRunSummary>(`/api/agent/runs/${encodeURIComponent(runId)}`, { signal });
+      if (signal?.aborted || gen !== loadGenRef.current) return;
+      setRun(summary);
+      const latestRound = summary.rounds?.length ? summary.rounds[summary.rounds.length - 1].round : null;
+      const targetRound = summary.rounds && summary.rounds.length > 1 ? ((roundOverride !== undefined ? roundOverride : selectedRoundRef.current) ?? latestRound) : null;
+      effectiveRoundRef.current = targetRound;
+      const roundQ = targetRound != null ? `&round=${targetRound}` : "";
+      const base = `/api/agent/runs/${encodeURIComponent(runId)}/events`;
+      const slice = await apiFetch<AgentRunEventsSlice>(reset ? `${base}?limit=${PAGE_EVENTS_LIMIT}${roundQ}` : `${base}?offset=${nextOffsetRef.current}&limit=200${roundQ}`, { signal });
+      if (signal?.aborted || gen !== loadGenRef.current) return;
+      if (reset) {
+        initializedRef.current = true;
+        nextOffsetRef.current = slice.nextOffset; earliestOffsetRef.current = slice.earliestOffset;
+        setHasMoreEarlier(slice.hasMoreEarlier); setEvents(mergeEventsBySeq([], slice.events));
+      } else if (slice.events.length >= 200) {
+        const tail = await apiFetch<AgentRunEventsSlice>(`${base}?limit=${PAGE_EVENTS_LIMIT}${roundQ}`, { signal });
+        if (signal?.aborted || gen !== loadGenRef.current) return;
+        nextOffsetRef.current = Math.max(nextOffsetRef.current, tail.nextOffset); earliestOffsetRef.current = tail.earliestOffset;
+        setHasMoreEarlier(tail.hasMoreEarlier); setEvents(mergeEventsBySeq([], tail.events));
+      } else {
+        nextOffsetRef.current = Math.max(nextOffsetRef.current, slice.nextOffset);
+        if (slice.events.length > 0) setEvents(prev => mergeEventsBySeq(prev, slice.events));
+      }
+    } catch (err) { if (!isAbortError(err, signal) && gen === loadGenRef.current) setError(errorMessage(err)); }
+  }, [runId]);
+
+  const resetAndLoad = useCallback((nextSel: number | null, targetRound: number | null) => {
+    resetAbortRef.current?.abort();
+    initializedRef.current = false; nextOffsetRef.current = 0; earliestOffsetRef.current = 0;
+    selectedRoundRef.current = nextSel; effectiveRoundRef.current = targetRound;
+    setSelectedRound(nextSel); setEvents([]); setHasMoreEarlier(false); stickToBottomRef.current = true;
+    const ac = new AbortController();
+    resetAbortRef.current = ac;
+    void loadRunAndEvents(ac.signal, true, targetRound);
+    return ac;
+  }, [loadRunAndEvents]);
+
+  useEffect(() => {
+    setLoadingEarlier(false); setPinnedPopover(null); setRun(null); setError(""); setStopConfirmOpen(false);
+    if (!runId) { resetAbortRef.current?.abort(); return; }
+    const ac = resetAndLoad(null, null);
+    return () => { ac.abort(); if (resetAbortRef.current === ac) resetAbortRef.current = null; };
+  }, [runId, resetAndLoad]);
+
+  useEffect(() => {
+    if (!pinnedPopover) return;
+    const close = () => setPinnedPopover(null);
+    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") close(); };
+    window.addEventListener("click", close); window.addEventListener("keydown", onKey);
+    return () => { window.removeEventListener("click", close); window.removeEventListener("keydown", onKey); };
+  }, [pinnedPopover]);
+
+  const loadEarlierEvents = useCallback(async () => {
+    if (!runId || loadingEarlier || !hasMoreEarlier) return;
+    const gen = loadGenRef.current;
+    setLoadingEarlier(true); setError("");
+    const el = scrollRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    stickToBottomRef.current = false;
+    const roundQ = effectiveRoundRef.current != null ? `&round=${effectiveRoundRef.current}` : "";
+    try {
+      const slice = await apiFetch<AgentRunEventsSlice>(`/api/agent/runs/${encodeURIComponent(runId)}/events?before=${earliestOffsetRef.current}&limit=${PAGE_EVENTS_LIMIT}${roundQ}`);
+      if (gen !== loadGenRef.current) return;
+      earliestOffsetRef.current = slice.earliestOffset; setHasMoreEarlier(slice.hasMoreEarlier);
+      if (slice.events.length > 0) {
+        setEvents(prev => mergeEventsBySeq(prev, slice.events));
+        window.requestAnimationFrame(() => { if (el) el.scrollTop += Math.max(0, el.scrollHeight - prevHeight); });
+      }
+    } catch (err) { if (gen === loadGenRef.current) setError(errorMessage(err)); } finally { setLoadingEarlier(false); }
+  }, [runId, loadingEarlier, hasMoreEarlier]);
+
+  const handleStep = useCallback((ev: AgentRunStepSseEvent) => {
+    if (!runId || ev.runId !== runId) return;
+    let switchedNewRound: number | null = null;
+    setRun(prev => {
+      if (!prev) return prev;
+      const next = applyAgentRunStep(prev, ev);
+      const prevLatest = prev.rounds?.length ? prev.rounds[prev.rounds.length - 1].round : null;
+      const nextLatest = next.rounds?.length ? next.rounds[next.rounds.length - 1].round : null;
+      if (nextLatest != null && prevLatest != null && nextLatest > prevLatest && selectedRoundRef.current === null) {
+        switchedNewRound = nextLatest;
+        effectiveRoundRef.current = nextLatest;
+        earliestOffsetRef.current = next.rounds[next.rounds.length - 1]?.startOffset ?? 0;
+      }
+      return next;
+    });
+    if (switchedNewRound !== null) {
+      setHasMoreEarlier(false); stickToBottomRef.current = true;
+      setEvents(ev.event && (ev.event.round == null || ev.event.round === switchedNewRound) ? [ev.event] : []);
+      return;
+    }
+    const activeRound = effectiveRoundRef.current;
+    if (ev.event && (ev.event.round == null || activeRound == null || ev.event.round === activeRound)) {
+      setEvents(prev => mergeEventsBySeq(prev, [ev.event!]));
+    }
+  }, [runId]);
+
+  useSseEvents({ enabled: Boolean(runId), events: RUN_EVENTS, authVersion, onRefresh: async s => { await loadRunAndEvents(s, false); }, onAgentRunStep: handleStep });
+
+  const chatItems = useMemo(() => buildChatItems(events), [events]);
+
+  useEffect(() => { if (scrollRef.current && stickToBottomRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [chatItems.length, run?.status]);
+  useEffect(() => { const ta = textareaRef.current; if (ta) { ta.style.height = "auto"; ta.style.height = `${Math.min(144, Math.max(24, ta.scrollHeight))}px`; } }, [steerText]);
+
+  if (!runId) return null;
+
+  const isActive = run ? isAgentRunActive(run.status) : false;
+  const isWaiting = run?.status === "WAITING";
+  const badge = run ? agentStatusBadge(run.status) : { label: "加载中", cls: "vl-badge" };
+  const totalTok = totalRunTokens(run);
+  const rounds = run?.rounds || [];
+  const latestRoundNum = rounds.length ? rounds[rounds.length - 1].round : null;
+  const activeRoundTab = selectedRound ?? latestRoundNum;
+  const activeCardProjectId = (rounds.find(r => r.round === activeRoundTab) || rounds[rounds.length - 1])?.projectId || run?.projectId || undefined;
+  const ctxWin = run?.contextWindow && run.contextWindow > 0 ? run.contextWindow : null;
+  const ctxRatio = ctxWin ? Math.min(1, Math.max(0, (run?.contextTokens || 0) / ctxWin)) : null;
+  const ctxTone = ctxRatio == null ? "" : ctxRatio >= 0.85 ? "tone-danger" : ctxRatio >= 0.65 ? "tone-warn" : "";
+
+  const runAction = async (work: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+  };
+
+  const submitSteer = () => {
+    const msg = steerText.trim();
+    if (msg) void runAction(async () => {
+      await apiFetch(`/api/agent/runs/${encodeURIComponent(runId)}/steer`, { method: "POST", body: JSON.stringify({ message: msg }) });
+      setSteerText(""); stickToBottomRef.current = true;
+    });
+  };
+
+  return (
+    <>
+      <SlideOverDrawer
+        open ariaLabel={`内置 Agent 运行 ${runId}`} maximizeTitle="全屏展开 Agent 轨迹" restoreTitle="还原抽屉宽度" closeLabel="关闭 Agent 面板" onClose={onClose}
+        headerLeft={(
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <Bot size={16} />
+            <code style={{ fontWeight: 700 }}>{run?.projectId || "全部项目"}</code>
+            {run?.targetCardCode && (
+              <button type="button" className="vl-btn sm" onClick={() => onOpenCardDossier(run.targetCardCode!, activeCardProjectId)}>
+                {isActive && run.currentSessionId && <span className="vl-dot dot-active" />}
+                <span className="mono">{!run.projectId && activeCardProjectId ? `${activeCardProjectId}/${run.targetCardCode}` : run.targetCardCode}</span>
+              </button>
+            )}
+            <span className={badge.cls}>{badge.label}</span>
+            {run?.model && <span className="vl-badge mono">{run.model}</span>}
+            {run?.reasoningEffort && <span className="vl-badge tone-muted mono">{run.reasoningEffort}</span>}
+          </div>
+        )}
+        headerActions={isActive ? (
+          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
+        ) : undefined}
+        headerExtra={run && (
+          <>
+            <div className="dossier-kpis">
+              <div className="dossier-kpi"><span>步数</span><strong className="mono">{run.stepCount} / {run.maxSteps <= 0 ? "∞" : run.maxSteps}</strong></div>
+              <div className={`dossier-kpi agent-popover-anchor${pinnedPopover === "kpi" ? " is-open" : ""}`} onClick={e => { e.stopPropagation(); setPinnedPopover(p => (p === "kpi" ? null : "kpi")); }}>
+                <span>Token 消耗</span>
+                <strong className="mono">{formatTokens(totalTok)} / {run.maxTotalTokens <= 0 ? "∞" : `${(run.maxTotalTokens / 1e6).toFixed(0)}M`}</strong>
+                <div className="agent-popover" onClick={e => e.stopPropagation()}><TokenBreakdownBody run={run} includeContext={false} /></div>
+              </div>
+              <div className="dossier-kpi"><span>云电脑节点</span><strong className="mono">{run.workerNodeName || "—"}</strong></div>
+              <div className="dossier-kpi"><span>完成卡数</span><strong className="mono">{run.cardsCompleted} / {run.maxCards}</strong></div>
+            </div>
+            {rounds.length > 1 && (
+              <div className="agent-round-tabs" role="tablist" aria-label="托管 Agent 轮次切换">
+                {rounds.map(r => {
+                  const meta = roundOutcomeMeta(r.status);
+                  return (
+                    <button
+                      key={r.round} type="button" role="tab" aria-selected={activeRoundTab === r.round}
+                      className={`agent-round-tab${activeRoundTab === r.round ? " active" : ""}`}
+                      title={`#${r.round} ${r.projectId ? `${r.projectId}/` : ""}${r.cardCode} · ${meta.label} · ${r.stepCount} 步 · ${formatTokens(r.totalTokens)}`}
+                      onClick={() => resetAndLoad(r.round === latestRoundNum ? null : r.round, r.round)}
+                    >
+                      {r.status === "RUNNING" && <span className="vl-dot dot-running" />}
+                      <span className="mono">#{r.round} {!run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode}</span>
+                      <span className={`vl-badge tone-${meta.tone}`}>{meta.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+      >
+        <div ref={scrollRef} className="dossier-body agent-chat-scroll" onScroll={e => { stickToBottomRef.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 64; }}>
+          {error && <p className="vl-error" role="alert" style={{ margin: 0 }}>{error}</p>}
+          {hasMoreEarlier && (
+            <div style={{ display: "flex", justifyContent: "center" }}>
+              <button type="button" className="vl-btn sm" disabled={loadingEarlier} onClick={() => void loadEarlierEvents()}>{loadingEarlier ? "正在加载更早记录…" : "加载更早记录"}</button>
+            </div>
+          )}
+          {chatItems.length === 0 ? <div className="agent-sys-pill">等待 Agent 轨迹事件…</div> : chatItems.map(item => {
+            if (item.kind === "tool") {
+              const preview = extractToolPreview(item.toolName, item.toolArgs);
+              return (
+                <details key={item.key} className="agent-tool-row">
+                  <summary className="agent-tool-summary">
+                    <ChevronRight size={13} style={{ flexShrink: 0, color: "var(--text-3)" }} />
+                    {item.pending ? <span className="vl-dot dot-running" /> : item.isError ? <XCircle size={13} style={{ flexShrink: 0, color: "var(--danger-text)" }} /> : <Check size={13} style={{ flexShrink: 0, color: "var(--ok-text)" }} />}
+                    <Terminal size={12} style={{ flexShrink: 0, color: "var(--text-3)" }} />
+                    <span className="agent-tool-name mono">{item.toolName}</span>
+                    {preview && <span className="agent-tool-preview mono">{preview}</span>}
+                    <span className="agent-msg-meta mono" style={{ marginLeft: "auto" }}>{item.pending ? "执行中…" : new Date(item.ts).toLocaleTimeString()}</span>
+                  </summary>
+                  <div className="agent-tool-body">
+                    {item.toolArgs && <div className="agent-tool-section"><span className="muted" style={{ fontSize: 11.5 }}>调用参数</span><pre className="agent-tool-pre">{item.toolArgs}</pre></div>}
+                    {item.toolResult && <div className="agent-tool-section"><span className="muted" style={{ fontSize: 11.5 }}>执行输出 ({item.toolResult.length} 字符)</span><pre className="agent-tool-pre">{item.toolResult}</pre></div>}
+                    {item.imageBase64 && item.imageMime && <img src={`data:${item.imageMime};base64,${item.imageBase64}`} alt="sandbox visual" className="agent-tool-img" />}
+                  </div>
+                </details>
+              );
+            }
+            const { ev } = item;
+            const tsText = `${ev.step != null ? `Step #${ev.step} · ` : ""}${new Date(ev.ts).toLocaleTimeString()}`;
+            if (ev.type === "steer") return <div key={ev.seq} className="agent-msg-user"><div className="agent-msg-user-bubble">{ev.text}</div><span className="agent-msg-meta mono">人工引导 · {new Date(ev.ts).toLocaleTimeString()}</span></div>;
+            if (ev.type === "thinking") return (
+              <details key={ev.seq} className="agent-thought">
+                <summary className="agent-thought-summary">
+                  <Sparkles size={12} style={{ flexShrink: 0, color: "var(--text-3)" }} /><span>思考过程</span>
+                  <span className="agent-tool-preview">{(ev.text || "").replace(/\s+/g, " ").trim().slice(0, 72)}</span>
+                  <span className="agent-msg-meta mono" style={{ marginLeft: "auto" }}>{tsText}</span>
+                </summary>
+                <pre className="agent-thought-body">{ev.text}</pre>
+              </details>
+            );
+            if (ev.type === "assistant") return (
+              <div key={ev.seq} className="agent-msg-assistant">
+                <div className="agent-msg-assistant-head"><Bot size={13} /><span>{run?.model || "Agent"}</span><span className="agent-msg-meta mono">{tsText}</span></div>
+                <div className="agent-msg-assistant-body">{ev.text}</div>
+              </div>
+            );
+            if (ev.type === "error" || (ev.type === "complete" && ev.isError)) return (
+              <div key={ev.seq} className="job-failure-banner">
+                <div className="vl-dep-head"><strong>{ev.type === "complete" ? "运行失败" : "错误"}</strong><span className="mono" style={{ fontSize: 11 }}>{tsText}</span></div>
+                <div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{ev.text}</div>
+              </div>
+            );
+            return <div key={ev.seq} className="agent-sys-pill"><span>{ev.text}</span><span className="agent-msg-meta mono">{new Date(ev.ts).toLocaleTimeString()}</span></div>;
+          })}
+
+          {isActive && (
+            <div className="agent-working-row">
+              <span className={`vl-dot ${isWaiting ? "dot-warn" : "dot-running"}`} />
+              <span>{isWaiting ? "当前暂无可领取卡片，等待新任务卡出现后自动恢复…" : "Agent 正在思考与执行…"}</span>
+            </div>
+          )}
+
+          {run?.stopReason && !isActive && (run.status === "FAILED" ? (
+            <div className="job-failure-banner"><strong>终止原因</strong><div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.stopReason}</div></div>
+          ) : <div className="agent-sys-pill"><span>终止原因：<code>{run.stopReason}</code></span></div>)}
+
+          {!isActive && run?.currentSessionId && run.profileId && run.model && run.status !== "COMPLETED" && (
+            <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 14, background: "var(--surface-2)" }}>
+              <div className="vl-dep-head">
+                <span className="vl-dep-hint">检测到未结束的活跃会话 <code>{run.currentSessionId.slice(0, 8)}</code>（改动保存在云端虚拟层）</span>
+                <button type="button" className="vl-btn sm primary" disabled={busy} onClick={() => void runAction(async () => {
+                  const next = await apiFetch<AgentRunSummary>("/api/agent/runs", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      projectId: activeCardProjectId || null, profileId: run.profileId, model: run.model,
+                      reasoningEffort: run.reasoningEffort || null, mode: "SINGLE_CARD",
+                      targetCardCode: run.targetCardCode, resumeSessionId: run.currentSessionId, autoGiveUpOnFailure: run.autoGiveUpOnFailure,
+                    }),
+                  });
+                  onResumed?.(next.id);
+                })}><Play size={12} /> 基于此会话续跑</button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {isActive && !isWaiting && (
+          <div className="agent-composer-wrap">
+            <form className="agent-composer" onSubmit={e => { e.preventDefault(); submitSteer(); }}>
+              <textarea
+                ref={textareaRef} className="agent-composer-input" rows={1} value={steerText}
+                onChange={e => setSteerText(e.target.value)}
+                onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submitSteer(); } }}
+                placeholder="给运行中的 Agent 发送实时引导消息…" aria-label="发送实时引导消息"
+              />
+              <div className="agent-composer-bar">
+                <span className="agent-composer-hint">Enter 发送 · Shift+Enter 换行 · 将在下一轮注入对话上下文</span>
+                <div className="agent-composer-actions">
+                  {run && (
+                    <div className={`agent-popover-anchor${pinnedPopover === "ctx" ? " is-open" : ""}`} onClick={e => e.stopPropagation()}>
+                      <button type="button" className={`agent-ctx-ring-btn${ctxTone ? ` ${ctxTone}` : ""}`} aria-label="查看上下文占用与 Token 明细" onClick={() => setPinnedPopover(p => (p === "ctx" ? null : "ctx"))}>
+                        {ctxRatio != null ? (
+                          <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
+                            <circle cx="10" cy="10" r={CTX_RING_R} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="2.2" />
+                            <circle cx="10" cy="10" r={CTX_RING_R} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeDasharray={CTX_RING_CIRC.toFixed(2)} strokeDashoffset={(CTX_RING_CIRC * (1 - ctxRatio)).toFixed(2)} transform="rotate(-90 10 10)" />
+                          </svg>
+                        ) : <span className="mono" style={{ fontSize: 11 }}>{formatTokens(run.contextTokens || 0)}</span>}
+                      </button>
+                      <div className="agent-popover agent-popover-up"><TokenBreakdownBody run={run} includeContext /></div>
+                    </div>
+                  )}
+                  <button type="submit" className="agent-composer-send" disabled={busy || !steerText.trim()} title="发送引导消息 (Enter)" aria-label="发送引导消息"><ArrowUp size={16} /></button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+      </SlideOverDrawer>
+
+      <Modal open={stopConfirmOpen} title="确认停止托管 Agent" captureEscape backdropClassName="vl-dialog-backdrop" modalClassName="vl-dialog-modal" closeLabel="关闭停止确认对话框" noScrollWrapper onClose={() => { if (!busy) setStopConfirmOpen(false); }}>
+        <div className="vl-modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <p className="vl-dialog-message">确定要立即停止当前运行中的托管 Agent 吗？停止后将中断当前模型调用并回收云电脑沙箱容器。</p>
+          <VlCheckbox checked={giveUpOnStop} onChange={setGiveUpOnStop} label="同时放弃当前活跃会话并释放卡片锁（已提交验收的会话不受影响）" />
+          <div className="vl-dialog-actions">
+            <button type="button" className="vl-btn" disabled={busy} onClick={() => setStopConfirmOpen(false)}>取消</button>
+            <button type="button" className="vl-btn danger" disabled={busy} onClick={() => void runAction(async () => {
+              setRun(await apiFetch<AgentRunSummary>(`/api/agent/runs/${encodeURIComponent(runId)}/stop`, { method: "POST", body: JSON.stringify({ giveUpSession: giveUpOnStop }) }));
+              setStopConfirmOpen(false);
+            })}>{busy ? "停止中…" : "确认停止"}</button>
+          </div>
+        </div>
+      </Modal>
+    </>
+  );
+}

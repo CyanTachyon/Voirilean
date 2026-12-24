@@ -27,6 +27,7 @@ import { SYNTHETIC_TERMINAL_ID } from "./cosmos/cosmosLayout";
 import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
 import { compareProjects } from "./domain";
 import { SlidingTabs } from "./FormControls";
+import { AgentRunDrawer, StartAgentModal } from "./mission/AgentRunDrawer";
 import { JobDetailDrawer, type JobDrawerView } from "./mission/JobDetailDrawer";
 import { SessionJobsDrawer } from "./mission/SessionJobsDrawer";
 import {
@@ -145,6 +146,8 @@ export default function App() {
     initial.doc ? { path: initial.doc, line: initial.line } : null,
   );
   const [repairModalCard, setRepairModalCard] = useState<ProjectCardItem | null>(null);
+  const [agentRunId, setAgentRunId] = useState<string | null>(null);
+  const [startAgentModal, setStartAgentModal] = useState<{ projectId: string; cardCode?: string | null } | null>(null);
   const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
 
   // Apply theme attribute to document root
@@ -301,6 +304,13 @@ export default function App() {
     [dispatchCamera, projects, selectedProjectId],
   );
 
+  const closeAllDrawers = useCallback(() => {
+    setDossierCard(null);
+    setSessionDrawer(null);
+    setJobDrawer(null);
+    setAgentRunId(null);
+  }, []);
+
   const openCardDossier = useCallback(
     (
       cardCode: string,
@@ -315,8 +325,7 @@ export default function App() {
       const pid = projectId || selectedProjectId || projects[0]?.id || "";
       if (!pid) return;
       if (projectId && projectId !== selectedProjectId) setSelectedProjectId(projectId);
-      setJobDrawer(null);
-      setSessionDrawer(null);
+      closeAllDrawers();
       setDossierCard({
         projectId: pid,
         cardCode,
@@ -326,7 +335,7 @@ export default function App() {
         initialDetail: opts?.initialDetail || null,
       });
     },
-    [projects, selectedProjectId],
+    [projects, selectedProjectId, closeAllDrawers],
   );
 
   const locateIn3D = useCallback(
@@ -343,11 +352,10 @@ export default function App() {
 
   const reopenSessionDrawer = useCallback(
     (target: { sessionId: string; fallbackClaim?: ActiveClaimRow | null }) => {
-      setDossierCard(null);
-      setJobDrawer(null);
+      closeAllDrawers();
       setSessionDrawer(target);
     },
-    [],
+    [closeAllDrawers],
   );
 
   const openSessionJobs = useCallback(
@@ -362,11 +370,10 @@ export default function App() {
       fallbackJob: OpsJobRow | null = null,
       returnToSession: { sessionId: string; fallbackClaim?: ActiveClaimRow | null } | null = null,
     ) => {
-      setDossierCard(null);
-      setSessionDrawer(null);
+      closeAllDrawers();
       setJobDrawer({ jobId, view, fallbackJob, returnToSession });
     },
-    [],
+    [closeAllDrawers],
   );
 
   const openJobLog = useCallback(
@@ -374,6 +381,22 @@ export default function App() {
       openJobDetail(jobId, "log");
     },
     [openJobDetail],
+  );
+
+  const openAgentRun = useCallback((runId: string) => {
+    closeAllDrawers();
+    setAgentRunId(runId);
+  }, [closeAllDrawers]);
+
+  const launchAgent = useCallback(
+    (projectId: string, cardCode?: string | null) => {
+      if (!user) {
+        setAuthOpen(true);
+        return;
+      }
+      setStartAgentModal({ projectId: cardCode ? (projectId || selectedProjectId || projects[0]?.id || "") : projectId, cardCode: cardCode ?? null });
+    },
+    [user, selectedProjectId, projects],
   );
 
   const openLeanPath = useCallback((path: string, line?: number) => {
@@ -705,6 +728,8 @@ export default function App() {
               onOpenJobDetail={openJobDetail}
               onOpenSessionJobs={openSessionJobs}
               onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
+              onOpenAgentRun={openAgentRun}
+              onLaunchAgent={launchAgent}
             />
           )}
 
@@ -856,6 +881,7 @@ export default function App() {
         onOpenJobDetail={jobId => openJobDetail(jobId, "overview")}
         onOpenLeanPath={path => openLeanPath(path)}
         onRequestRepairCard={card => setRepairModalCard(card)}
+        onLaunchAgent={(pid, code) => launchAgent(pid, code)}
         onChanged={() => {
           void loadProjects();
           void refreshSnapshot(true);
@@ -889,6 +915,33 @@ export default function App() {
         onJobMutated={() => {
           void loadProjects();
           void refreshSnapshot(true);
+        }}
+      />
+
+      {/* Global Wide 760px / Fullscreen Built-in Agent Run Drawer */}
+      <AgentRunDrawer
+        runId={agentRunId}
+        authVersion={authVersion}
+        onClose={() => setAgentRunId(null)}
+        onOpenCardDossier={(code, pid) => openCardDossier(code, pid)}
+        onResumed={newRunId => setAgentRunId(newRunId)}
+      />
+
+      {/* Start Built-in Agent Modal */}
+      <StartAgentModal
+        open={Boolean(startAgentModal)}
+        projects={projects}
+        initialProjectId={startAgentModal?.projectId ?? ""}
+        initialCardCode={startAgentModal?.cardCode}
+        onClose={() => setStartAgentModal(null)}
+        onStarted={run => {
+          setStartAgentModal(null);
+          openAgentRun(run.id);
+        }}
+        onOpenAgentProfiles={() => {
+          setStartAgentModal(null);
+          setWorkspaceTab("agent");
+          setWorkspaceOpen(true);
         }}
       />
 

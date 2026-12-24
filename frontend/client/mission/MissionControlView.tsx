@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BarChart3, Terminal } from "lucide-react";
+import { BarChart3, Bot, Terminal } from "lucide-react";
 import { apiFetch, fetchOperationsPage } from "../api";
 import {
   badgeToneClass,
@@ -27,18 +27,22 @@ import { clickableProps, promptCancelJob, promptForceCloseSession, useNowSec } f
 import { TimingGanttBar } from "../TimingGanttBar";
 import type {
   ActiveClaimRow,
+  AgentRunStepSseEvent,
+  AgentRunSummary,
   JobProgressSseEvent,
   OperationsSnapshot,
   OpsJobRow,
-  ProjectCardItem,
   ProjectSummary,
+  ReadyCardRow,
   UserProfile,
 } from "../schema";
-import { useSseResource } from "../useSseEvents";
+import { useSseEvents, useSseResource } from "../useSseEvents";
+import { agentStatusBadge, applyAgentRunStep, formatTokens, isAgentRunActive, roundOutcomeMeta, totalRunTokens } from "./AgentRunDrawer";
 import type { JobDrawerView } from "./JobDetailDrawer";
 import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed"] as const;
+const AGENT_EVENTS = ["agent_runs_changed"] as const;
 const HISTORY_PAGE_SIZE = 50;
 const MAX_AUTO_FILL_PAGES = 8;
 
@@ -55,16 +59,13 @@ interface MissionControlViewProps {
     projectId?: string,
     opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
   ) => void;
+  onOpenAgentRun?: (runId: string) => void;
+  onLaunchAgent?: (projectId: string, cardCode?: string | null) => void;
 }
 
 type MissionTab = "live" | "analytics";
-type ListFilter = "live_focus" | "running" | "claims" | "ready" | "history";
+type ListFilter = "live_focus" | "ready" | "agents" | "history";
 type HistorySubFilter = "all" | "formal" | "ordinary";
-
-interface ReadyCardEntry {
-  projectId: string;
-  card: ProjectCardItem;
-}
 
 function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
   const parts = (
@@ -145,6 +146,8 @@ export function MissionControlView({
   onOpenJobDetail,
   onOpenSessionJobs,
   onOpenCardDossier,
+  onOpenAgentRun,
+  onLaunchAgent,
 }: MissionControlViewProps) {
   const [tab, setTab] = useState<MissionTab>("live");
   const [listFilter, setListFilter] = useState<ListFilter>("live_focus");
@@ -155,9 +158,6 @@ export function MissionControlView({
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
-  const [readyCards, setReadyCards] = useState<ReadyCardEntry[]>([]);
-  const [readyLoaded, setReadyLoaded] = useState(false);
-  const [readyLoading, setReadyLoading] = useState(false);
 
   const opsUrl = useMemo(() => {
     const qs = new URLSearchParams({ count: String(HISTORY_PAGE_SIZE) });
@@ -249,54 +249,40 @@ export function MissionControlView({
     };
   }, []);
 
-  const activeProjectsForReady = useMemo(
-    () => projects.filter(p => p.status !== "ARCHIVED"),
-    [projects],
-  );
-  const readyProjectsKey = useMemo(
-    () => activeProjectsForReady.map(p => `${p.id}:${p.headRevisionSeq}`).join(","),
-    [activeProjectsForReady],
-  );
+  const [agentRuns, setAgentRuns] = useState<AgentRunSummary[]>([]);
+  const [agentRunsLoading, setAgentRunsLoading] = useState(false);
 
-  // Fetch READY cards on-demand ONLY when listFilter === "ready" using parallel Promise.all (reuses live SSE ticks via ops?.observedAt)
-  useEffect(() => {
-    if (tab !== "live" || listFilter !== "ready") return;
-    if (!activeProjectsForReady.length) {
-      setReadyCards([]);
-      setReadyLoaded(true);
-      return;
+  const loadAgentRuns = useCallback(async (signal?: AbortSignal) => {
+    if (!user) { setAgentRuns([]); return; }
+    setAgentRunsLoading(true);
+    try {
+      const q = projectFilter ? `?projectId=${encodeURIComponent(projectFilter)}&limit=50` : "?limit=50";
+      const list = await apiFetch<AgentRunSummary[]>(`/api/agent/runs${q}`, { signal });
+      if (!signal?.aborted) setAgentRuns(list || []);
+    } catch {
+      if (!signal?.aborted) setAgentRuns([]);
+    } finally {
+      if (!signal?.aborted) setAgentRunsLoading(false);
     }
-    const ac = new AbortController();
-    setReadyLoading(true);
-    void (async () => {
-      try {
-        const perProject = await Promise.all(
-          activeProjectsForReady.map(async proj => {
-            try {
-              const cards = await apiFetch<ProjectCardItem[]>(
-                `/api/projects/${encodeURIComponent(proj.id)}/cards?status=READY`,
-                { cache: "no-store", signal: ac.signal },
-              );
-              return (cards || [])
-                .filter(card => card.status === "ready")
-                .map(card => ({ projectId: proj.id, card }));
-            } catch {
-              return [] as ReadyCardEntry[];
-            }
-          }),
-        );
-        if (ac.signal.aborted) return;
-        const collected = perProject
-          .flat()
-          .sort((a, b) => a.projectId.localeCompare(b.projectId) || a.card.code.localeCompare(b.card.code));
-        setReadyCards(collected);
-        setReadyLoaded(true);
-      } finally {
-        if (!ac.signal.aborted) setReadyLoading(false);
-      }
-    })();
-    return () => ac.abort();
-  }, [tab, listFilter, readyProjectsKey, ops?.observedAt, authVersion]);
+  }, [user, projectFilter]);
+
+  const handleAgentRunStep = useCallback((ev: AgentRunStepSseEvent) => {
+    setAgentRuns(prev => {
+      const idx = prev.findIndex(r => r.id === ev.runId);
+      if (idx < 0) return prev;
+      const next = prev.slice();
+      next[idx] = applyAgentRunStep(prev[idx]!, ev);
+      return next;
+    });
+  }, []);
+
+  useSseEvents({
+    enabled: Boolean(user) && tab === "live",
+    events: AGENT_EVENTS,
+    authVersion,
+    onRefresh: async signal => { await loadAgentRuns(signal); },
+    onAgentRunStep: handleAgentRunStep,
+  });
 
   const handleOpenCardFromMission = useCallback(
     (
@@ -539,14 +525,15 @@ export function MissionControlView({
     [ops?.claims, projectFilter, normalizedQuery],
   );
 
+  const readyCardsAll = ops?.readyCards || [];
   const filteredReadyCards = useMemo(
     () =>
-      readyCards.filter(
+      readyCardsAll.filter(
         item =>
           (!projectFilter || item.projectId === projectFilter) &&
-          matchesQuery(normalizedQuery, item.projectId, item.card.code, item.card.title, item.card.targetPath),
+          matchesQuery(normalizedQuery, item.projectId, item.code, item.title, item.targetPath),
       ),
-    [readyCards, projectFilter, normalizedQuery],
+    [readyCardsAll, projectFilter, normalizedQuery],
   );
 
   const serverOffsetSecRef = useRef(0);
@@ -560,7 +547,7 @@ export function MissionControlView({
     tab === "live" &&
     (activeJobsAll.length > 0 ||
       (ops?.claims.length || 0) > 0 ||
-      (listFilter === "ready" && readyCards.length > 0));
+      (listFilter === "ready" && readyCardsAll.length > 0));
   const localNowSec = useNowSec(hasLiveTimers);
 
   // Reset auto-fill streak when filter/search/tab changes or on manual window scroll
@@ -819,29 +806,27 @@ export function MissionControlView({
     );
   };
 
-  const renderReadyCard = (item: ReadyCardEntry) => {
+  const renderReadyCard = (item: ReadyCardRow) => {
     const readyWaitSec =
-      typeof item.card.updatedAt === "number" &&
-      Number.isFinite(item.card.updatedAt) &&
-      item.card.updatedAt > 0
-        ? Math.max(0, liveNowSec - item.card.updatedAt)
+      typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) && item.updatedAt > 0
+        ? Math.max(0, liveNowSec - item.updatedAt)
         : null;
     return (
       <article
-        key={`${item.projectId}:${item.card.code}`}
+        key={`${item.projectId}:${item.code}`}
         className="mission-card mission-card-ready"
-        {...clickableProps(() => handleOpenCardFromMission(item.card.code, item.projectId))}
+        {...clickableProps(() => handleOpenCardFromMission(item.code, item.projectId))}
       >
         <div className="mission-card-head">
           <div className="mission-card-id-group">
             <span className="vl-dot dot-ready" />
-            <code className="mission-card-code">{item.projectId}:{item.card.code}</code>
-            <span className="vl-badge">{CARD_KIND_LABELS[item.card.cardKind] || item.card.cardKind}</span>
+            <code className="mission-card-code">{item.projectId}:{item.code}</code>
+            <span className="vl-badge">{CARD_KIND_LABELS[item.cardKind] || item.cardKind}</span>
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
             <span
               className="mono mission-elapsed is-live"
-              title={item.card.updatedAt ? `就绪于 ${clockTime(item.card.updatedAt, true)}` : undefined}
+              title={item.updatedAt ? `就绪于 ${clockTime(item.updatedAt, true)}` : undefined}
             >
               等 {liveDuration(readyWaitSec)}
             </span>
@@ -851,13 +836,13 @@ export function MissionControlView({
           </div>
         </div>
 
-        <div className="mission-card-title" title={item.card.title}>
-          {item.card.title}
+        <div className="mission-card-title" title={item.title}>
+          {item.title}
         </div>
 
         <div className="mission-card-foot mono">
           <span className="mission-card-owner">
-            {item.card.targetPath || item.card.ownedPaths[0] || `前置依赖 ${item.card.dependsOn.length} 项`}
+            {item.targetPath || item.ownedPaths[0] || `前置依赖 ${item.dependsOnCount} 项`}
           </span>
           <span style={{ fontSize: 11, color: "var(--text-3)", flexShrink: 0 }}>
             点击查看档案 →
@@ -915,12 +900,21 @@ export function MissionControlView({
                 onChange={setListFilter}
                 items={[
                   { value: "live_focus", label: `进行中 (${filteredActiveJobs.length + filteredClaims.length})` },
-                  { value: "running", label: `运行 (${filteredActiveJobs.length})` },
-                  { value: "claims", label: `领取中 (${filteredClaims.length})` },
-                  { value: "ready", label: readyLoaded ? `可领取 (${filteredReadyCards.length})` : "可领取" },
+                  { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
+                  ...(user ? [{ value: "agents" as const, label: `托管 Agent (${agentRuns.filter(r => isAgentRunActive(r.status)).length})` }] : []),
                   { value: "history", label: `历史 (${historyTabCountText})` },
                 ]}
               />
+
+              {listFilter === "agents" && user && onLaunchAgent && (
+                <button
+                  type="button"
+                  className="vl-btn sm primary"
+                  onClick={() => onLaunchAgent("", null)}
+                >
+                  <Bot size={13} /> 启动连续托管
+                </button>
+              )}
 
               {listFilter === "history" && (
                 <SlidingTabs<HistorySubFilter>
@@ -985,24 +979,8 @@ export function MissionControlView({
             </div>
           )}
 
-          {listFilter === "running" && (
-            filteredActiveJobs.length === 0 ? (
-              <div className="mission-empty-inline">当前没有运行或排队中的诊断 / 验收 / 重编译作业。</div>
-            ) : (
-              <div className="mission-card-grid">{filteredActiveJobs.map(renderJobCard)}</div>
-            )
-          )}
-
-          {listFilter === "claims" && (
-            filteredClaims.length === 0 ? (
-              <div className="mission-empty-inline">当前没有活跃领取会话。</div>
-            ) : (
-              <div className="mission-card-grid">{filteredClaims.map(renderClaimCard)}</div>
-            )
-          )}
-
           {listFilter === "ready" && (
-            readyLoading && filteredReadyCards.length === 0 ? (
+            !ops ? (
               <div className="vl-loading">正在加载可领取卡片…</div>
             ) : filteredReadyCards.length === 0 ? (
               <div className="mission-empty-inline">当前没有可领取（READY）的任务卡。</div>
@@ -1010,6 +988,83 @@ export function MissionControlView({
               <div className="mission-card-grid">{filteredReadyCards.map(renderReadyCard)}</div>
             )
           )}
+
+          {listFilter === "agents" && (() => {
+            const filteredAgentRuns = agentRuns.filter(run =>
+              matchesQuery(
+                normalizedQuery,
+                run.projectId || "全部项目",
+                run.targetCardCode,
+                ...(run.rounds || []).flatMap(r => [r.cardCode, r.projectId]),
+                run.model, run.workerNodeName, run.status, run.stopReason,
+              ),
+            );
+            return agentRunsLoading && agentRuns.length === 0 ? (
+              <div className="vl-loading">正在加载内置 Agent 运行记录…</div>
+            ) : filteredAgentRuns.length === 0 ? (
+              <div className="mission-empty-inline">
+                {agentRuns.length === 0
+                  ? "暂无内置托管 Agent 运行记录。点击上方「启动连续托管」或打开任意 READY 卡片档案派单。"
+                  : "当前筛选条件下暂无匹配的托管 Agent 运行记录。"}
+              </div>
+            ) : (
+              <div className="mission-card-grid">
+                {filteredAgentRuns.map(run => {
+                  const badge = agentStatusBadge(run.status);
+                  const isRunning = isAgentRunActive(run.status);
+                  const rounds = run.rounds || [];
+                  const visibleRounds = rounds.length > 4 ? rounds.slice(-4) : rounds;
+                  const hiddenCount = rounds.length - visibleRounds.length;
+                  return (
+                    <article key={run.id} className="vl-card-box" style={{ cursor: "pointer", display: "flex", flexDirection: "column", gap: 10 }} onClick={() => onOpenAgentRun?.(run.id)}>
+                      <div className="vl-dep-head">
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><Bot size={14} /><strong>{run.projectId || "全部项目"}</strong></div>
+                        <span className={badge.cls}>{badge.label}</span>
+                      </div>
+                      <div className="agent-run-card-claim">
+                        <span className="muted" style={{ fontSize: 12, flexShrink: 0 }}>
+                          {run.status === "WAITING" ? (rounds.length > 0 ? `等待新卡 · 已跑 ${rounds.length} 轮` : "等待新卡") : rounds.length > 1 ? `任务卡片 (${rounds.length})` : isRunning ? "当前领取" : "关联卡片"}
+                        </span>
+                        {visibleRounds.length > 0 ? (
+                          <div className="agent-run-card-pills">
+                            {hiddenCount > 0 && <span className="vl-badge tone-muted mono">+{hiddenCount}</span>}
+                            {visibleRounds.map(r => {
+                              const meta = roundOutcomeMeta(r.status);
+                              const cardPid = r.projectId || run.projectId || undefined;
+                              return (
+                                <button key={r.round} type="button" className="agent-run-card-pill" title={`#${r.round} ${cardPid ? `${cardPid}/` : ""}${r.cardCode} · ${meta.label}`} onClick={e => { e.stopPropagation(); handleOpenCardFromMission(r.cardCode, cardPid); }}>
+                                  <span className={r.status === "RUNNING" && isRunning ? "vl-dot dot-active" : `agent-round-dot tone-${meta.tone}`} />
+                                  <span className="mono">{!run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : run.targetCardCode ? (
+                          <button type="button" className="vl-btn sm" onClick={e => { e.stopPropagation(); handleOpenCardFromMission(run.targetCardCode!, run.projectId || undefined); }}>
+                            {isRunning && run.currentSessionId && <span className="vl-dot dot-active" />}
+                            <span className="mono">{run.targetCardCode}</span>
+                          </button>
+                        ) : (
+                          <span className="muted" style={{ fontSize: 12 }}>{run.status === "WAITING" ? "暂无可领卡，有新卡自动续领" : isRunning ? "准备中…" : "未领取卡片"}</span>
+                        )}
+                      </div>
+                      <div className="vl-project-meta">
+                        <span>模式：{run.mode === "AUTO_LOOP" ? (run.waitWhenIdle ? "连续托管 · 挂起等待" : "连续托管") : "单卡"}</span>
+                        <span>模型：<code>{run.model || "—"}{run.reasoningEffort ? ` (${run.reasoningEffort})` : ""}</code></span>
+                        <span>节点：<code>{run.workerNodeName || "—"}</code></span>
+                      </div>
+                      <div className="vl-project-meta">
+                        <span>步数：{run.stepCount} / {run.maxSteps <= 0 ? "∞" : run.maxSteps}</span>
+                        <span>Token：{formatTokens(totalRunTokens(run))}</span>
+                        <span>完成卡数：{run.cardsCompleted} / {run.maxCards}</span>
+                      </div>
+                      {run.stopReason && <div className="vl-dep-hint">原因：{run.stopReason}</div>}
+                    </article>
+                  );
+                })}
+              </div>
+            );
+          })()}
 
           {listFilter === "history" && (
             <>

@@ -472,6 +472,17 @@ export interface OpsJobRow extends JobExecutionFields {
   activeStepProgressUnit?: string | null;
 }
 
+export interface ReadyCardRow {
+  projectId: string;
+  code: string;
+  title: string;
+  cardKind: CardKind;
+  targetPath?: string | null;
+  ownedPaths: string[];
+  dependsOnCount: number;
+  updatedAt: number;
+}
+
 export interface OperationsSnapshot {
   observedAt: number;
   totalSlots: number;
@@ -480,6 +491,7 @@ export interface OperationsSnapshot {
   activeJobs: OpsJobRow[];
   recentJobs: Slice<OpsJobRow>;
   claims: ActiveClaimRow[];
+  readyCards: ReadyCardRow[];
 }
 
 export interface MonitorPoint {
@@ -518,6 +530,12 @@ export interface MonitorNode {
   allowDiagnostic: boolean;
   allowAcceptance: boolean;
   preferRemoteForDiagnostic: boolean;
+  allowAgentSandbox: boolean;
+  agentSandboxSlots: number;
+  agentSandboxMemoryMb: number;
+  agentSandboxCpuCores: number;
+  agentSandboxPidsLimit: number;
+  sandbox?: AgentSandboxSnapshot | null;
   configuredSlots: number;
   hardwareMaxSlots: number;
   busySlots: number;
@@ -656,4 +674,178 @@ export interface ProjectGitState {
 export interface ProjectGitView {
   config: ProjectGitConfig;
   state: ProjectGitState;
+}
+
+export type LlmAuthType = "API_KEY" | "OAUTH";
+export type AgentRunMode = "SINGLE_CARD" | "AUTO_LOOP";
+export type AgentRunStatus = "QUEUED" | "STARTING" | "RUNNING" | "WAITING" | "COMPLETED" | "STOPPED" | "FAILED";
+
+export interface CatalogModelInfo {
+  id: string;
+  name: string;
+  reasoning: boolean;
+  vision: boolean;
+  contextWindow: number;
+  thinkingLevels: string[];
+}
+
+export interface CatalogProviderView {
+  id: string;
+  name: string;
+  baseUrl?: string | null;
+  supportsApiKey: boolean;
+  supportsOAuth: boolean;
+  oauthLabel?: string | null;
+  isSubscription: boolean;
+  defaultModelId?: string | null;
+  models: CatalogModelInfo[];
+}
+
+export interface OAuthFlowStatusView {
+  flowId: string;
+  provider: string;
+  status: string;
+  deviceCode?: string | null;
+  verificationUri?: string | null;
+  authUrl?: string | null;
+  instructions?: string | null;
+  promptMessage?: string | null;
+  promptPlaceholder?: string | null;
+  expiresInSeconds?: number | null;
+  error?: string | null;
+  profile?: UserLlmProfileView | null;
+}
+
+export interface AgentSandboxSnapshot {
+  enabled: boolean;
+  backend: string;
+  maxSlots: number;
+  activeSandboxIds: string[];
+  imageReady: boolean;
+}
+
+export interface UserLlmProfileView {
+  id: string;
+  name: string;
+  provider: string;
+  authType: LlmAuthType;
+  baseUrl?: string | null;
+  keyHint: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TestLlmProfileResponse {
+  ok: boolean;
+  latencyMs: number;
+  replyPreview?: string | null;
+  error?: string | null;
+}
+
+export interface AgentSandboxNodeView {
+  id: string;
+  nodeName: string;
+  backend: string;
+  imageReady: boolean;
+  configuredSlots: number;
+  freeSlots: number;
+  memoryMb: number;
+  cpuCores: number;
+  pidsLimit: number;
+}
+
+export interface AgentRunRoundMeta {
+  round: number;
+  projectId?: string | null;
+  cardCode: string;
+  sessionId?: string | null;
+  status: string;
+  startOffset: number;
+  endOffset?: number | null;
+  stepCount: number;
+  totalTokens: number;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface AgentRunSummary {
+  id: string;
+  userId: number;
+  username?: string | null;
+  projectId?: string | null;
+  profileId?: string | null;
+  profileName?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  mode: AgentRunMode;
+  targetCardCode?: string | null;
+  waitWhenIdle: boolean;
+  autoGiveUpOnFailure: boolean;
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
+  sandboxId?: string | null;
+  currentSessionId?: string | null;
+  status: AgentRunStatus;
+  cardsCompleted: number;
+  maxCards: number;
+  stepCount: number;
+  maxSteps: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  cacheWriteTokens: number;
+  contextTokens: number;
+  contextWindow?: number | null;
+  maxTotalTokens: number;
+  rounds: AgentRunRoundMeta[];
+  stopReason?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  createdAt: string;
+}
+
+export interface AgentRunEventDto {
+  seq: number;
+  ts: number;
+  type: string;
+  round?: number | null;
+  step?: number | null;
+  text?: string | null;
+  toolName?: string | null;
+  toolArgs?: string | null;
+  toolResult?: string | null;
+  isError: boolean;
+  imageBase64?: string | null;
+  imageMime?: string | null;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  cachedTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  contextTokens?: number | null;
+}
+
+export interface AgentRunEventsSlice {
+  runId: string;
+  events: AgentRunEventDto[];
+  nextOffset: number;
+  earliestOffset: number;
+  hasMoreEarlier: boolean;
+  eof: boolean;
+}
+
+export interface AgentRunStepSseEvent {
+  runId: string;
+  status: AgentRunStatus;
+  stepCount: number;
+  cardsCompleted: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  cacheWriteTokens: number;
+  contextTokens: number;
+  currentSessionId?: string | null;
+  targetCardCode?: string | null;
+  stopReason?: string | null;
+  rounds?: AgentRunRoundMeta[] | null;
+  event?: AgentRunEventDto | null;
 }

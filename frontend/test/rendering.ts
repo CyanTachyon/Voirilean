@@ -29,7 +29,8 @@ import {
   SYNTHETIC_TERMINAL_ID,
 } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
-import type { ProgressNode, ProjectSummary } from "../client/schema";
+import { mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
+import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
@@ -1110,5 +1111,48 @@ assert(msById.get("P01")?.parentId === "M01" && msById.get("P01")?.tier === 2, "
 assert(msById.get("MS01")?.parentId === "M01" && msById.get("MS01")?.tier === 2, "local SPEC MS01 must orbit MILESTONE M01");
 assert(CARD_KIND_LABELS.MILESTONE === "里程碑", "CARD_KIND_LABELS must include MILESTONE");
 assert(feedbackReasonTone("MILESTONE_ROLLED_BACK") === "danger", "MILESTONE_ROLLED_BACK must render danger tone");
+
+// 16. Verify Built-in Agent DTOs, WorkspaceModal tab, drawers, ComputeGrid modal & mergeEventsBySeq
+const workspaceModalSrc = readFileSync(resolve(clientDir, "WorkspaceModal.tsx"), "utf8");
+const agentDrawerSrc = readFileSync(resolve(clientDir, "mission/AgentRunDrawer.tsx"), "utf8");
+const computeGridSrc = readFileSync(resolve(clientDir, "grid/ComputeGridView.tsx"), "utf8");
+const agentProfilesSrc = readFileSync(resolve(clientDir, "AgentProfilesTab.tsx"), "utf8");
+const appSrc = readFileSync(resolve(clientDir, "App.tsx"), "utf8");
+assert(
+  schemaSrc.includes("interface UserLlmProfileView") &&
+    schemaSrc.includes("interface CatalogProviderView") &&
+    schemaSrc.includes("interface OAuthFlowStatusView") &&
+    schemaSrc.includes("interface AgentRunRoundMeta") &&
+    schemaSrc.includes("interface AgentRunSummary") &&
+    schemaSrc.includes("interface AgentRunStepSseEvent") &&
+    schemaSrc.includes("interface AgentSandboxNodeView") &&
+    workspaceModalSrc.includes("AgentProfilesTab") &&
+    agentProfilesSrc.includes("/api/agent/providers") &&
+    agentProfilesSrc.includes("/api/agent/oauth/start") &&
+    agentDrawerSrc.includes("export function StartAgentModal") &&
+    agentDrawerSrc.includes("export function AgentRunDrawer") &&
+    agentDrawerSrc.includes("agent-sandbox-strip") &&
+    agentDrawerSrc.includes("agent-round-tabs") &&
+    agentDrawerSrc.includes("agent-ctx-ring-btn") &&
+    agentDrawerSrc.includes("waitWhenIdle: true") &&
+    !agentDrawerSrc.includes("allowSplit") &&
+    missionSrc.includes("applyAgentRunStep") &&
+    missionSrc.includes("agent-run-card-pills") &&
+    cardDossierSrc.includes("onLaunchAgent") &&
+    appSrc.includes("<AgentRunDrawer") &&
+    computeGridSrc.includes("Lean 作业并发槽位") &&
+    computeGridSrc.includes("<Modal") &&
+    stylesCss.includes(".agent-chat-scroll > * { flex-shrink: 0;"),
+  "Built-in Agent frontend wiring, modals, drawers, and CSS must stay intact",
+);
+const mkEv = (seq: number): AgentRunEventDto => ({ seq, ts: 1000 + seq, type: "assistant", isError: false });
+const mergedOutOfOrder = mergeEventsBySeq([mkEv(104), mkEv(105), mkEv(106)], [mkEv(100), mkEv(101), mkEv(104), mkEv(105)]);
+assert(
+  mergedOutOfOrder.map((e) => e.seq).join(",") === "100,101,104,105,106" &&
+    agentDrawerSrc.includes("initializedRef.current") &&
+    agentDrawerSrc.includes("Math.max(nextOffsetRef.current") &&
+    agentDrawerSrc.includes("FAILED:"),
+  "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, and explicit FAILED round mapping",
+);
 
 console.log("ALL FRONTEND RENDERING & HIGHLIGHTING CHECKS PASSED");

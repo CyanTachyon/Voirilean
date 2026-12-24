@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Cpu,
   Download,
@@ -14,6 +14,7 @@ import { confirmDialog } from "../DialogHost";
 import { JOB_PHASE_LABELS } from "../domain";
 import { clockTime, errorMessage, formatBytes } from "../format";
 import { SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
+import { Modal } from "../Modal";
 import type {
   MonitorNode,
   MonitorPoint,
@@ -209,6 +210,26 @@ function MetricCurveCard({
   );
 }
 
+type NodeConfigDraft = {
+  configuredSlots: string;
+  enabled: boolean;
+  allowDiagnostic: boolean;
+  allowAcceptance: boolean;
+  preferRemoteForDiagnostic: boolean;
+  allowAgentSandbox: boolean;
+  agentSandboxSlots: string;
+  agentSandboxMemoryMb: string;
+  agentSandboxCpuCores: string;
+  agentSandboxPidsLimit: string;
+};
+
+const SANDBOX_NUM_FIELDS = [
+  { key: "agentSandboxSlots", label: "并发沙箱槽位 (1–32)", min: 1, max: 32, step: 1, int: true, err: "并发沙箱槽位必须为 1–32 的整数" },
+  { key: "agentSandboxMemoryMb", label: "单容器内存上限 (MiB)", min: 256, max: 32768, step: 128, int: true, err: "单容器内存上限必须为 256–32768 MiB 的整数" },
+  { key: "agentSandboxCpuCores", label: "单容器 CPU 上限 (核)", min: 0.25, max: 32, step: 0.25, int: false, err: "单容器 CPU 上限必须在 0.25–32 核之间" },
+  { key: "agentSandboxPidsLimit", label: "单容器进程上限 (pids)", min: 64, max: 4096, step: 32, int: true, err: "单容器进程上限必须为 64–4096 的整数" },
+] as const;
+
 export function ComputeGridView({
   projects,
   user,
@@ -220,11 +241,11 @@ export function ComputeGridView({
   const [projectFilter, setProjectFilter] = useState("");
   const [onlyMine, setOnlyMine] = useState(false);
   const [managingNodeId, setManagingNodeId] = useState<string | null>(null);
-  const [slotDrafts, setSlotDrafts] = useState<Record<string, string>>({});
+  const [draft, setDraft] = useState<NodeConfigDraft | null>(null);
+  const [modalError, setModalError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
-  const focusedSlotRef = useRef<string | null>(null);
 
   const [monitor, setMonitor] = useState<MonitorSnapshot | undefined>();
   const [monitorError, setMonitorError] = useState("");
@@ -271,20 +292,6 @@ export function ComputeGridView({
     }
   }, [monitorUrl, refreshGrid]);
 
-  useEffect(() => {
-    if (!monitor?.nodes) return;
-    setSlotDrafts(prev => {
-      const next: Record<string, string> = {};
-      for (const n of monitor.nodes) {
-        next[n.id] =
-          focusedSlotRef.current === n.id && prev[n.id] !== undefined
-            ? prev[n.id]
-            : String(n.configuredSlots);
-      }
-      return next;
-    });
-  }, [monitor?.nodes]);
-
   const displayNodes = useMemo(() => {
     const monNodes = monitor?.nodes || [];
     if (onlyMine && user) {
@@ -293,11 +300,40 @@ export function ComputeGridView({
     return monNodes;
   }, [monitor?.nodes, onlyMine, user]);
 
+  const managingNode = useMemo(
+    () => (managingNodeId ? (monitor?.nodes || []).find(n => n.id === managingNodeId) || null : null),
+    [managingNodeId, monitor?.nodes],
+  );
+
+  const openConfigModal = (node: MonitorNode) => {
+    setManagingNodeId(node.id);
+    setModalError("");
+    setDraft({
+      configuredSlots: String(node.configuredSlots),
+      enabled: node.enabled,
+      allowDiagnostic: node.allowDiagnostic,
+      allowAcceptance: node.allowAcceptance,
+      preferRemoteForDiagnostic: node.preferRemoteForDiagnostic,
+      allowAgentSandbox: node.allowAgentSandbox,
+      agentSandboxSlots: String(node.agentSandboxSlots),
+      agentSandboxMemoryMb: String(node.agentSandboxMemoryMb),
+      agentSandboxCpuCores: String(node.agentSandboxCpuCores),
+      agentSandboxPidsLimit: String(node.agentSandboxPidsLimit),
+    });
+  };
+
+  const closeConfigModal = () => {
+    if (managingNode && busyId === managingNode.id) return;
+    setManagingNodeId(null);
+    setDraft(null);
+    setModalError("");
+  };
+
   const runWorkerAction = async (
     id: string,
     work: () => Promise<unknown>,
-    opts?: { successMsg?: string; onError?: () => void },
-  ) => {
+    opts?: { successMsg?: string; onError?: (msg: string) => void },
+  ): Promise<boolean> => {
     setBusyId(id);
     setActionError("");
     if (opts?.successMsg !== undefined) setNotice("");
@@ -305,44 +341,60 @@ export function ComputeGridView({
       await work();
       if (opts?.successMsg) setNotice(opts.successMsg);
       await refreshGrid(true);
+      return true;
     } catch (err) {
-      setActionError(errorMessage(err));
-      opts?.onError?.();
+      const msg = errorMessage(err);
+      if (opts?.onError) opts.onError(msg);
+      else setActionError(msg);
+      return false;
     } finally {
       setBusyId(null);
     }
   };
 
-  const updateWorkerConfig = (
-    w: MonitorNode,
-    patch: {
-      configuredSlots?: number;
-      allowDiagnostic?: boolean;
-      allowAcceptance?: boolean;
-      preferRemoteForDiagnostic?: boolean;
-      enabled?: boolean;
-    },
-    opts?: { successMsg?: string; onError?: () => void },
-  ) =>
-    runWorkerAction(
-      w.id,
-      () =>
-        apiFetch(`/api/workers/${encodeURIComponent(w.id)}`, {
-          method: "PATCH",
-          body: JSON.stringify(patch),
-        }),
-      opts,
-    );
-
-  const updateSlots = (w: MonitorNode, nextSlots: number) =>
-    updateWorkerConfig(
-      w,
-      { configuredSlots: nextSlots },
+  const handleSaveNodeConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!managingNode || !draft) return;
+    setModalError("");
+    const patch: Record<string, unknown> = {};
+    if (managingNode.canEditSlots) {
+      const slots = Number(draft.configuredSlots.trim());
+      if (!Number.isInteger(slots) || slots < 1 || slots > managingNode.hardwareMaxSlots) {
+        setModalError(`Lean 作业并发槽位必须为 1–${managingNode.hardwareMaxSlots} 的整数`);
+        return;
+      }
+      patch.configuredSlots = slots;
+    }
+    if (managingNode.canEditRoles) {
+      patch.enabled = draft.enabled;
+      patch.allowDiagnostic = draft.allowDiagnostic;
+      patch.allowAcceptance = draft.allowAcceptance;
+      if (managingNode.isBuiltinCentral) patch.preferRemoteForDiagnostic = draft.preferRemoteForDiagnostic;
+      patch.allowAgentSandbox = draft.allowAgentSandbox;
+      if (draft.allowAgentSandbox) {
+        for (const f of SANDBOX_NUM_FIELDS) {
+          const v = Number(draft[f.key].trim());
+          if ((f.int ? !Number.isInteger(v) : !Number.isFinite(v)) || v < f.min || v > f.max) {
+            setModalError(f.err);
+            return;
+          }
+          patch[f.key] = v;
+        }
+      }
+    }
+    const ok = await runWorkerAction(
+      managingNode.id,
+      () => apiFetch(`/api/workers/${encodeURIComponent(managingNode.id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
       {
-        successMsg: `已更新 ${w.nodeName} 槽位数为 ${nextSlots}。`,
-        onError: () => setSlotDrafts(prev => ({ ...prev, [w.id]: String(w.configuredSlots) })),
+        successMsg: `已保存节点 ${managingNode.nodeName} 的配置。`,
+        onError: msg => setModalError(msg),
       },
     );
+    if (ok) {
+      setManagingNodeId(null);
+      setDraft(null);
+    }
+  };
 
   const provisionWorker = (w: MonitorNode) =>
     runWorkerAction(
@@ -521,6 +573,21 @@ export function ComputeGridView({
                       {node.capacity.cpus || "—"} 核
                       {node.ip ? ` · ${node.ip}` : ""}
                     </span>
+                    {node.allowAgentSandbox ? (
+                      node.sandbox?.backend === "DOCKER" ? (
+                        <span
+                          className={`vl-badge ${node.sandbox.imageReady ? "tone-ok" : "tone-warn"}`}
+                          title={`内置 Agent 云电脑沙箱 · 单容器配额：${node.agentSandboxMemoryMb} MiB / ${node.agentSandboxCpuCores} 核 / ${node.agentSandboxPidsLimit} pids`}
+                        >
+                          云电脑沙箱 {node.sandbox.activeSandboxIds.length}/{node.agentSandboxSlots} 槽
+                          {!node.sandbox.imageReady ? " · 镜像构建中" : ""}
+                        </span>
+                      ) : (
+                        <span className="vl-badge tone-danger" title="已开启云电脑沙箱，但本节点未检测到可用 Docker">云电脑沙箱（无 Docker）</span>
+                      )
+                    ) : node.sandbox?.backend === "DOCKER" ? (
+                      <span className="vl-badge tone-muted" title="节点已安装 Docker，可在节点配置中一键开启云电脑沙箱">Docker 可用（未启沙箱）</span>
+                    ) : null}
                   </div>
 
                   {(node.canEditSlots || node.canEditRoles) && (
@@ -537,7 +604,7 @@ export function ComputeGridView({
                       <button
                         type="button"
                         className={`vl-btn sm ${isManaging ? "primary" : ""}`}
-                        onClick={() => setManagingNodeId(isManaging ? null : node.id)}
+                        onClick={() => openConfigModal(node)}
                       >
                         <Settings2 size={13} /> 节点配置
                       </button>
@@ -577,66 +644,6 @@ export function ComputeGridView({
                         失败 {node.envVersions[env] || env.slice(0, 8)}
                       </span>
                     ))}
-                  </div>
-                )}
-
-                {/* Expandable Inline Slot & Role Controls */}
-                {isManaging && (
-                  <div
-                    style={{
-                      padding: 14,
-                      borderRadius: 16,
-                      background: "var(--surface-2)",
-                      border: "1px solid var(--border)",
-                      display: "flex",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 14,
-                    }}
-                  >
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
-                      <span className="muted">并发槽位 (1–{node.hardwareMaxSlots})</span>
-                      <input
-                        type="number"
-                        className="vl-input sm grid-slot-input mono"
-                        min={1}
-                        max={node.hardwareMaxSlots}
-                        disabled={!node.canEditSlots || busyId === node.id}
-                        value={slotDrafts[node.id] ?? String(node.configuredSlots)}
-                        onFocus={() => { focusedSlotRef.current = node.id; }}
-                        onChange={e => setSlotDrafts(prev => ({ ...prev, [node.id]: e.target.value }))}
-                        onBlur={() => {
-                          focusedSlotRef.current = null;
-                          const val = Number((slotDrafts[node.id] || "").trim());
-                          if (Number.isInteger(val) && val >= 1 && val <= node.hardwareMaxSlots && val !== node.configuredSlots) {
-                            void updateSlots(node, val);
-                          } else {
-                            setSlotDrafts(prev => ({ ...prev, [node.id]: String(node.configuredSlots) }));
-                          }
-                        }}
-                        onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
-                      />
-                    </label>
-
-                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 14 }}>
-                      {([
-                        ["allowDiagnostic", "负责诊断", true],
-                        ["allowAcceptance", "负责正式验收", true],
-                        ["enabled", "启用调度", true],
-                        ["preferRemoteForDiagnostic", "普通诊断优先远程", node.isBuiltinCentral],
-                      ] as const)
-                        .filter(([, , show]) => show)
-                        .map(([field, label]) => (
-                          <VlCheckbox
-                            key={field}
-                            checked={node[field]}
-                            disabled={!node.canEditRoles || busyId === node.id}
-                            onChange={v => void updateWorkerConfig(node, { [field]: v })}
-                            label={label}
-                          />
-                        ))}
-                    </div>
                   </div>
                 )}
 
@@ -724,6 +731,82 @@ export function ComputeGridView({
           })}
         </div>
       )}
+
+      <Modal
+        open={Boolean(managingNode && draft)}
+        title={managingNode ? `节点配置 · ${managingNode.nodeName}` : "节点配置"}
+        ariaLabel="节点配置"
+        onClose={closeConfigModal}
+      >
+        {managingNode && draft && (
+          <form className="vl-form" onSubmit={handleSaveNodeConfig}>
+            <div className="vl-dep-box">
+              <div className="vl-dep-head">
+                <strong>Lean 计算与调度</strong>
+                <span className="muted mono" style={{ fontSize: 12 }}>
+                  {managingNode.capacity.cpus || "—"} 核 · {managingNode.osPlatform || "未知系统"}
+                </span>
+              </div>
+              <label>
+                <span>Lean 作业并发槽位 (1–{managingNode.hardwareMaxSlots})</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={managingNode.hardwareMaxSlots}
+                  disabled={!managingNode.canEditSlots || busyId === managingNode.id}
+                  value={draft.configuredSlots}
+                  onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))}
+                />
+                <span className="vl-dep-hint">同时执行的 Lean 诊断与正式验收作业数上限（单槽内存按总内存静态均分）。</span>
+              </label>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
+                {([
+                  ["enabled", "启用节点调度"],
+                  ["allowDiagnostic", "承担 Lean 诊断任务 (LEAN / CHECK)"],
+                  ["allowAcceptance", "承担正式验收、拆卡与终检（受信任节点）"],
+                  ...(managingNode.isBuiltinCentral ? [["preferRemoteForDiagnostic", "普通诊断优先派发至远程算力节点"] as const] : []),
+                ] as const).map(([key, label]) => (
+                  <VlCheckbox key={key} checked={draft[key]} disabled={!managingNode.canEditRoles || busyId === managingNode.id} onChange={v => setDraft(d => (d ? { ...d, [key]: v } : d))} label={label} />
+                ))}
+              </div>
+            </div>
+
+            {managingNode.canEditRoles && (
+              <div className="vl-dep-box">
+                <div className="vl-dep-head">
+                  <VlCheckbox checked={draft.allowAgentSandbox} disabled={busyId === managingNode.id} onChange={v => setDraft(d => (d ? { ...d, allowAgentSandbox: v } : d))} label="启用内置 Agent 云电脑沙箱 (Docker)" />
+                  {managingNode.sandbox?.backend === "DOCKER" ? (
+                    <span className={`vl-badge ${managingNode.sandbox.imageReady ? "tone-ok" : "tone-warn"}`}>{managingNode.sandbox.imageReady ? "Docker 就绪" : "镜像构建中"}</span>
+                  ) : <span className="vl-badge tone-danger">未检测到 Docker</span>}
+                </div>
+                {draft.allowAgentSandbox && (
+                  <>
+                    {[SANDBOX_NUM_FIELDS.slice(0, 2), SANDBOX_NUM_FIELDS.slice(2, 4)].map((pair, idx) => (
+                      <div key={idx} className="vl-stat-row">
+                        {pair.map(f => (
+                          <label key={f.key}>
+                            <span>{f.label}</span>
+                            <input type="number" min={f.min} max={f.max} step={f.step} disabled={busyId === managingNode.id} value={draft[f.key]} onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))} />
+                          </label>
+                        ))}
+                      </div>
+                    ))}
+                    <p className="vl-dep-hint" style={{ margin: 0 }}>保存后配置即时下发至节点，后续新建的云电脑沙箱容器立即按新配额生效。</p>
+                  </>
+                )}
+              </div>
+            )}
+
+            {modalError && <p className="vl-error" role="alert">{modalError}</p>}
+            <div className="vl-form-actions">
+              <button type="button" className="vl-btn" onClick={closeConfigModal} disabled={busyId === managingNode.id}>取消</button>
+              <button type="submit" className="vl-btn primary" disabled={busyId === managingNode.id}>
+                {busyId === managingNode.id ? "保存中…" : "保存配置"}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </section>
   );
 }

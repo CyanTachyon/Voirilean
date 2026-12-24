@@ -9,6 +9,7 @@ export type VlSelectOption<T extends string = string> = {
   label: string;
   disabled?: boolean;
   dotColor?: string;
+  meta?: ReactNode;
 };
 
 const MOBILE_SELECT_QUERY = "(max-width: 640px)";
@@ -39,6 +40,8 @@ export function VlSelect<T extends string = string>({
   disabled = false,
   size = "md",
   className = "",
+  searchable = false,
+  searchPlaceholder = "搜索选项…",
 }: {
   value: T;
   options: VlSelectOption<T>[];
@@ -48,8 +51,11 @@ export function VlSelect<T extends string = string>({
   disabled?: boolean;
   size?: "sm" | "md";
   className?: string;
+  searchable?: boolean;
+  searchPlaceholder?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(-1);
   const isMobile = useMediaQuery(MOBILE_SELECT_QUERY);
   const [popoverStyle, setPopoverStyle] = useState<CSSProperties | null>(null);
@@ -58,22 +64,33 @@ export function VlSelect<T extends string = string>({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
+
+  const normalizedQuery = searchable ? searchQuery.trim().toLowerCase() : "";
+  const visibleOptions = normalizedQuery
+    ? options.filter(o => o.label.toLowerCase().includes(normalizedQuery) || o.value.toLowerCase().includes(normalizedQuery))
+    : options;
 
   const selectedIndex = options.findIndex(o => o.value === value);
   const selectedOption = selectedIndex >= 0 ? options[selectedIndex] : undefined;
 
   const openMenu = useCallback(() => {
     if (disabled) return;
+    setSearchQuery("");
     const initial = selectedIndex >= 0 && !options[selectedIndex]?.disabled
       ? selectedIndex
       : findEnabledOption(options, -1, 1);
     setActiveIndex(initial);
     setOpen(true);
-  }, [disabled, selectedIndex, options]);
+    if (searchable) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [disabled, selectedIndex, options, searchable]);
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false);
+    setSearchQuery("");
     if (restoreFocus) {
       triggerRef.current?.focus();
     }
@@ -194,23 +211,27 @@ export function VlSelect<T extends string = string>({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Tab") { setOpen(false); return; }
-      if (!["Escape", "ArrowDown", "ArrowUp", "Home", "End", "Enter", " "].includes(event.key)) return;
+      if (event.key === "Tab") { closeMenu(false); return; }
+      const inSearch = searchable && event.target === searchInputRef.current;
+      const handledKeys = inSearch
+        ? ["Escape", "ArrowDown", "ArrowUp", "Enter"]
+        : ["Escape", "ArrowDown", "ArrowUp", "Home", "End", "Enter", " "];
+      if (!handledKeys.includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") { event.stopImmediatePropagation(); closeMenu(true); }
-      else if (event.key === "ArrowDown") setActiveIndex(prev => findEnabledOption(options, prev, 1));
-      else if (event.key === "ArrowUp") setActiveIndex(prev => findEnabledOption(options, prev, -1));
-      else if (event.key === "Home") setActiveIndex(findEnabledOption(options, -1, 1));
-      else if (event.key === "End") setActiveIndex(findEnabledOption(options, -1, -1));
+      else if (event.key === "ArrowDown") setActiveIndex(prev => findEnabledOption(visibleOptions, prev, 1));
+      else if (event.key === "ArrowUp") setActiveIndex(prev => findEnabledOption(visibleOptions, prev, -1));
+      else if (event.key === "Home") setActiveIndex(findEnabledOption(visibleOptions, -1, 1));
+      else if (event.key === "End") setActiveIndex(findEnabledOption(visibleOptions, -1, -1));
       else {
-        const opt = activeIndex >= 0 ? options[activeIndex] : undefined;
+        const opt = activeIndex >= 0 ? visibleOptions[activeIndex] : visibleOptions.find(o => !o.disabled);
         if (opt && !opt.disabled) selectOption(opt);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, activeIndex, options, closeMenu, selectOption]);
+  }, [open, activeIndex, visibleOptions, searchable, closeMenu, selectOption]);
 
   // Keep active option visible inside scrollable list without affecting ancestor/window scroll
   useEffect(() => {
@@ -229,7 +250,7 @@ export function VlSelect<T extends string = string>({
 
   const sheetTitle = ariaLabel || placeholder || "请选择";
 
-  const optionItems = options.map((opt, idx) => {
+  const optionItems = visibleOptions.map((opt, idx) => {
     const isSelected = opt.value === value;
     const isActive = idx === activeIndex;
     return (
@@ -250,25 +271,46 @@ export function VlSelect<T extends string = string>({
           selectOption(opt);
         }}
       >
-        {opt.dotColor && (
-          <span className="vl-select-dot" style={{ background: opt.dotColor }} aria-hidden="true" />
-        )}
-        <span className="vl-select-opt-label">{opt.label}</span>
+        <span className="vl-select-opt-label">
+          {opt.dotColor && (
+            <span className="vl-select-dot" style={{ background: opt.dotColor }} aria-hidden="true" />
+          )}
+          <span className="vl-select-text">{opt.label}</span>
+          {opt.meta && <span className="vl-select-opt-meta">{opt.meta}</span>}
+        </span>
         {isSelected && <Check size={14} className="vl-select-check" aria-hidden="true" />}
       </button>
     );
   });
 
-  const listboxEl = (
-    <div
-      ref={listRef}
-      id={listboxId}
-      role="listbox"
-      aria-label={sheetTitle}
-      className={isMobile ? "vl-select-sheet-list" : "vl-select-list"}
-    >
-      {optionItems}
+  const searchBarEl = searchable ? (
+    <div style={{ padding: "6px 6px 4px", borderBottom: "1px solid var(--border)" }}>
+      <input
+        ref={searchInputRef}
+        type="search"
+        value={searchQuery}
+        onChange={e => { setSearchQuery(e.target.value); setActiveIndex(0); }}
+        placeholder={searchPlaceholder}
+        style={{ width: "100%", padding: "6px 9px", fontSize: 12.5, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface-2)", color: "var(--text-1)" }}
+      />
     </div>
+  ) : null;
+
+  const listboxEl = (
+    <>
+      {searchBarEl}
+      <div
+        ref={listRef}
+        id={listboxId}
+        role="listbox"
+        aria-label={sheetTitle}
+        className={isMobile ? "vl-select-sheet-list" : "vl-select-list"}
+      >
+        {optionItems.length > 0 ? optionItems : (
+          <div className="muted" style={{ padding: "10px 12px", fontSize: 12.5 }}>无匹配选项</div>
+        )}
+      </div>
+    </>
   );
 
   const dismissFromEvent = (event: React.MouseEvent) => {
@@ -341,11 +383,12 @@ export function VlSelect<T extends string = string>({
           }
         }}
       >
-        {selectedOption?.dotColor && (
-          <span className="vl-select-dot" style={{ background: selectedOption.dotColor }} aria-hidden="true" />
-        )}
         <span className={`vl-select-value${selectedOption ? "" : " is-placeholder"}`}>
-          {selectedOption ? selectedOption.label : (placeholder || "")}
+          {selectedOption?.dotColor && (
+            <span className="vl-select-dot" style={{ background: selectedOption.dotColor }} aria-hidden="true" />
+          )}
+          <span className="vl-select-text">{selectedOption ? selectedOption.label : (placeholder || "")}</span>
+          {selectedOption?.meta && <span className="vl-select-opt-meta">{selectedOption.meta}</span>}
         </span>
         <ChevronDown size={size === "sm" ? 13 : 14} className="vl-select-chevron" aria-hidden="true" />
       </button>

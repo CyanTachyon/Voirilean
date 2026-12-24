@@ -62,6 +62,7 @@ interface CardDossierDrawerProps {
   onOpenJobDetail: (jobId: string) => void;
   onOpenLeanPath: (path: string) => void;
   onRequestRepairCard?: (card: ProjectCardItem) => void;
+  onLaunchAgent?: (projectId: string, cardCode: string) => void;
   onChanged: () => void;
 }
 
@@ -134,6 +135,7 @@ export function CardDossierDrawer({
   onOpenJobDetail,
   onOpenLeanPath,
   onRequestRepairCard,
+  onLaunchAgent,
   onChanged,
 }: CardDossierDrawerProps) {
   const initialDetailRef = useRef<PanelCardDetailResponse | null>(initialDetail);
@@ -387,16 +389,28 @@ export function CardDossierDrawer({
         </div>
       )}
       headerActions={(
-        <button
-          type="button"
-          className="vl-btn sm"
-          onClick={() => {
-            onClose();
-            onLocateIn3D(cardCode);
-          }}
-        >
-          <Orbit size={13} /> 定位 3D
-        </button>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          {user && detail?.status === "ready" && onLaunchAgent && (
+            <button
+              type="button"
+              className="vl-btn sm primary"
+              onClick={() => onLaunchAgent(projectId, cardCode)}
+              title="派发内置云电脑 Agent 自动攻克此卡"
+            >
+              派内置 Agent
+            </button>
+          )}
+          <button
+            type="button"
+            className="vl-btn sm"
+            onClick={() => {
+              onClose();
+              onLocateIn3D(cardCode);
+            }}
+          >
+            <Orbit size={13} /> 定位 3D
+          </button>
+        </div>
       )}
       headerExtra={(
         <>

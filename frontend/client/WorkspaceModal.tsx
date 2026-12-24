@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { CheckCircle2, Cpu, Download, Eye, EyeOff, FolderArchive, Link2, RefreshCw, X } from "lucide-react";
+import { Bot, CheckCircle2, Cpu, Download, Eye, EyeOff, FolderArchive, Link2, RefreshCw, X } from "lucide-react";
+import { AgentProfilesTab } from "./AgentProfilesTab";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
@@ -11,7 +12,7 @@ import { useSseEvents } from "./useSseEvents";
 
 const WORKER_BUNDLE_EVENTS = ["workers_changed"] as const;
 
-export type CollaborateTab = "workspace" | "worker" | "mcp";
+export type CollaborateTab = "workspace" | "worker" | "mcp" | "agent";
 
 interface WorkspaceModalProps {
   open: boolean;
@@ -402,10 +403,13 @@ export function WorkspaceModal({
             { value: "workspace", label: <><FolderArchive size={14} /> 下载工作区 ZIP</> },
             { value: "worker", label: <><Cpu size={14} /> 下载算力节点 ZIP</> },
             { value: "mcp", label: <><Link2 size={14} /> MCP 接入</> },
+            { value: "agent", label: <><Bot size={14} /> 内置 Agent</> },
           ]}
         />
 
-        {tab === "mcp" ? (
+        {tab === "agent" ? (
+          <AgentProfilesTab />
+        ) : tab === "mcp" ? (
           <div className="vl-worker-bundle-panel">
             {user.mcp && (
               <>

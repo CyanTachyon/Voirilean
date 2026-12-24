@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ApiError, apiFetch, sseEventsUrl } from "./api";
-import type { JobProgressSseEvent } from "./schema";
+import type { AgentRunStepSseEvent, JobProgressSseEvent } from "./schema";
 
 type SseConnectionState = "connecting" | "live" | "offline";
 
@@ -11,6 +11,7 @@ interface SseSubscriber {
   dirtyWhileHidden: boolean;
   onRefresh: () => void;
   onJobProgress?: (event: JobProgressSseEvent) => void;
+  onAgentRunStep?: (event: AgentRunStepSseEvent) => void;
   onConnection: (state: SseConnectionState) => void;
 }
 
@@ -52,9 +53,10 @@ function dispatchRefreshEvent(eventName: string, evProjectId?: string) {
   }
 }
 
-function dispatchJobProgressEvent(payload: JobProgressSseEvent) {
+function dispatchSubscriberEvent<T>(pick: (sub: SseSubscriber) => ((ev: T) => void) | undefined, payload: T) {
   for (const sub of subscribers) {
-    if (sub.onJobProgress) notifySubscriber(sub, () => sub.onJobProgress!(payload));
+    const fn = pick(sub);
+    if (fn) notifySubscriber(sub, () => fn(payload));
   }
 }
 
@@ -136,7 +138,7 @@ function syncHub() {
     dispatchRefreshEvent("project_changed", typeof data?.projectId === "string" ? data.projectId : undefined);
   });
 
-  for (const evName of ["jobs_changed", "workers_changed"] as const) {
+  for (const evName of ["jobs_changed", "workers_changed", "agent_runs_changed"] as const) {
     source.addEventListener(evName, () => {
       if (hubSource === source) dispatchRefreshEvent(evName);
     });
@@ -145,8 +147,13 @@ function syncHub() {
   source.addEventListener("job_progress", event => {
     if (hubSource !== source) return;
     const data = parseSseJson(event);
-    if (!data || typeof data.jobId !== "string") return;
-    dispatchJobProgressEvent(data as unknown as JobProgressSseEvent);
+    if (data && typeof data.jobId === "string") dispatchSubscriberEvent(s => s.onJobProgress, data as unknown as JobProgressSseEvent);
+  });
+
+  source.addEventListener("agent_run_step", event => {
+    if (hubSource !== source) return;
+    const data = parseSseJson(event);
+    if (data && typeof data.runId === "string") dispatchSubscriberEvent(s => s.onAgentRunStep, data as unknown as AgentRunStepSseEvent);
   });
 }
 
@@ -157,6 +164,7 @@ interface UseSseEventsOptions {
   authVersion?: number;
   onRefresh: (signal: AbortSignal, force: boolean) => Promise<void>;
   onJobProgress?: (event: JobProgressSseEvent) => void;
+  onAgentRunStep?: (event: AgentRunStepSseEvent) => void;
 }
 
 /**
@@ -170,12 +178,15 @@ export function useSseEvents({
   authVersion = 0,
   onRefresh,
   onJobProgress,
+  onAgentRunStep,
 }: UseSseEventsOptions) {
   const [connection, setConnection] = useState<SseConnectionState>(hubConnection);
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
   const onJobProgressRef = useRef(onJobProgress);
   onJobProgressRef.current = onJobProgress;
+  const onAgentRunStepRef = useRef(onAgentRunStep);
+  onAgentRunStepRef.current = onAgentRunStep;
 
   const eventsKey = events.join(",");
   const activeAbort = useRef<AbortController | null>(null);
@@ -221,6 +232,9 @@ export function useSseEvents({
       onRefresh: () => void triggerRefresh(false),
       onJobProgress: onJobProgressRef.current
         ? ev => onJobProgressRef.current?.(ev)
+        : undefined,
+      onAgentRunStep: onAgentRunStepRef.current
+        ? ev => onAgentRunStepRef.current?.(ev)
         : undefined,
       onConnection: setConnection,
     };
