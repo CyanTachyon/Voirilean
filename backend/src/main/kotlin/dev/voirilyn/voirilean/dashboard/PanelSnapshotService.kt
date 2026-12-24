@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.datetime.Clock
 import kotlinx.serialization.encodeToString
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -26,7 +25,6 @@ data class RevisionEvent(
 
 class PanelSnapshotService(
     private val projects: Projects,
-    private val projectDependencies: ProjectDependencies,
     private val projectDependencyRequests: ProjectDependencyRequests,
     private val cards: Cards,
     private val cardSplits: CardSplits,
@@ -42,23 +40,29 @@ class PanelSnapshotService(
     )
     val revisionUpdates: SharedFlow<RevisionEvent> = _revisions.asSharedFlow()
 
+    private data class CachedSnapshot(
+        val stateVersion: Long,
+        val workerReadinessKey: String,
+        val snapshot: Snapshot,
+    )
+
     private class VersionedSnapshotCache(maxEntries: Int) {
-        private val cache = LruCache<String, Snapshot>(maxEntries = maxEntries, initialCapacity = maxEntries + 8)
+        private val cache = LruCache<ProjectId, CachedSnapshot>(maxEntries = maxEntries, initialCapacity = maxEntries + 8)
         private val fillLocks = ConcurrentHashMap<ProjectId, Mutex>()
-        private val latestVersion = ConcurrentHashMap<ProjectId, Long>()
 
         fun store(projectId: ProjectId, workerReadinessKey: String, snapshot: Snapshot) {
-            val actualKey = "${projectId.value}:${snapshot.stateVersion}:$workerReadinessKey"
-            val prefix = "${projectId.value}:"
             cache.withLock { m ->
-                val prevVer = latestVersion[projectId] ?: 0L
-                if (snapshot.stateVersion >= prevVer) {
-                    latestVersion[projectId] = snapshot.stateVersion
-                    m.keys.removeIf { it.startsWith(prefix) && it != actualKey }
-                    m[actualKey] = snapshot
+                val prev = m[projectId]
+                if (prev == null || snapshot.stateVersion >= prev.stateVersion) {
+                    m[projectId] = CachedSnapshot(snapshot.stateVersion, workerReadinessKey, snapshot)
                 }
             }
         }
+
+        private fun lookup(project: ProjectRecord, workerReadinessKey: String): Snapshot? =
+            cache[project.id]
+                ?.takeIf { it.stateVersion == project.stateVersion && it.workerReadinessKey == workerReadinessKey }
+                ?.snapshot
 
         suspend fun getOrFill(
             project: ProjectRecord,
@@ -66,11 +70,10 @@ class PanelSnapshotService(
             onBuilt: ((Snapshot) -> Unit)? = null,
             build: suspend () -> Snapshot,
         ): Snapshot {
-            val cacheKey = "${project.id.value}:${project.stateVersion}:$workerReadinessKey"
-            cache[cacheKey]?.let { return it }
+            lookup(project, workerReadinessKey)?.let { return it }
             val lock = fillLocks.computeIfAbsent(project.id) { Mutex() }
             return lock.withLock {
-                cache[cacheKey]?.let { return@withLock it }
+                lookup(project, workerReadinessKey)?.let { return@withLock it }
                 val built = build()
                 store(project.id, workerReadinessKey, built)
                 onBuilt?.invoke(built)
@@ -85,29 +88,17 @@ class PanelSnapshotService(
 
     fun currentRevisionSeq(): String = revisionSeq.get().toString()
 
-    fun notifyChanged(projectId: ProjectId? = null) {
-        val rev = revisionSeq.incrementAndGet().toString()
-        _revisions.tryEmit(RevisionEvent(projectId = projectId?.value, revision = rev, eventType = "project_changed"))
+    private fun emitEvent(eventType: String, projectId: ProjectId? = null) {
+        _revisions.tryEmit(RevisionEvent(projectId?.value, revisionSeq.incrementAndGet().toString(), eventType))
     }
 
-    fun notifyJobsChanged() {
-        val rev = revisionSeq.incrementAndGet().toString()
-        _revisions.tryEmit(RevisionEvent(projectId = null, revision = rev, eventType = "jobs_changed"))
-    }
-
-    fun notifyWorkersChanged() {
-        val rev = revisionSeq.incrementAndGet().toString()
-        _revisions.tryEmit(RevisionEvent(projectId = null, revision = rev, eventType = "workers_changed"))
-    }
+    fun notifyChanged(projectId: ProjectId? = null) = emitEvent("project_changed", projectId)
+    fun notifyJobsChanged() = emitEvent("jobs_changed")
+    fun notifyWorkersChanged() = emitEvent("workers_changed")
 
     fun notifyJobProgress(event: JobProgressSseEvent) {
         _revisions.tryEmit(
-            RevisionEvent(
-                projectId = null,
-                revision = null,
-                eventType = "job_progress",
-                rawJson = dataJson.encodeToString(event),
-            )
+            RevisionEvent(null, null, "job_progress", dataJson.encodeToString(event))
         )
     }
 
@@ -131,16 +122,11 @@ class PanelSnapshotService(
         projectId: String?,
         stateVersion: Long,
         workerReadinessKey: String,
-        overview: Boolean,
         omitModules: Boolean = false,
     ): String {
-        if (omitModules) {
-            if (projectId.isNullOrEmpty()) return "\"g-empty\""
-            return "\"g-$projectId-v$stateVersion-$workerReadinessKey\""
-        }
-        val prefix = if (overview) "ov-" else "full-"
-        if (projectId.isNullOrEmpty()) return "\"${prefix}empty\""
-        return "\"$prefix$projectId-v$stateVersion-$workerReadinessKey\""
+        val prefix = if (omitModules) "g-" else "full-"
+        return if (projectId.isNullOrEmpty()) "\"${prefix}empty\""
+        else "\"$prefix$projectId-v$stateVersion-$workerReadinessKey\""
     }
 
     /**
@@ -149,29 +135,21 @@ class PanelSnapshotService(
      */
     suspend fun resolveSnapshotContext(
         projectIdParam: String?,
-        overview: Boolean,
         omitModules: Boolean = false,
     ): SnapshotContext {
         val project = resolveProject(projectIdParam)
         if (project == null || project.headRevisionSeq <= 0L) {
-            val emptyTag = formatEtag(null, 0L, "empty", overview, omitModules)
-            return SnapshotContext(null, "empty", 0, 0, emptyTag)
+            return SnapshotContext(null, "empty", 0, 0, formatEtag(null, 0L, "empty", omitModules))
         }
         val (wKey, ready, prep) = workerReadiness(project.runtimeEnvHash)
-        val tag = formatEtag(project.id.value, project.stateVersion, wKey, overview, omitModules)
-        return SnapshotContext(project, wKey, ready, prep, tag)
+        return SnapshotContext(project, wKey, ready, prep, formatEtag(project.id.value, project.stateVersion, wKey, omitModules))
     }
-
-    /** Lightweight card list for AdminPanel and MissionControl ready-cards view (skips descriptions and Lean indexing). */
-    suspend fun listProjectCards(projectId: ProjectId, statusFilter: CardStatus? = null): List<ProjectCardItem> =
-        cards.listProjectCardItems(projectId, statusFilter)
 
     suspend fun resolveProject(requestedProjectId: String?): ProjectRecord? =
         projects.resolve(requestedProjectId, allowDefaultFallback = true)
 
     suspend fun getSnapshot(
         ctx: SnapshotContext,
-        overview: Boolean = false,
         omitModules: Boolean = false,
     ): Snapshot {
         val project = ctx.project ?: return emptySnapshot()
@@ -180,7 +158,7 @@ class PanelSnapshotService(
                 buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount, includeModules = false)
             }
         }
-        val full = fullSnapshotCache.getOrFill(
+        return fullSnapshotCache.getOrFill(
             project = project,
             workerReadinessKey = ctx.workerReadinessKey,
             onBuilt = { built ->
@@ -189,39 +167,23 @@ class PanelSnapshotService(
         ) {
             buildSnapshot(project, ctx.readyWorkerCount, ctx.preparingWorkerCount, includeModules = true)
         }
-        if (!overview) return full
-        return full.copy(
-            modules = full.modules.map { m -> m.copy(declarations = emptyList()) },
-        )
     }
 
-    private fun emptySnapshot(): Snapshot {
-        val now = Clock.System.now().toString()
-        return Snapshot(
-            stateVersion = 0L,
-            generatedAt = now,
-            project = SnapshotProject(
-                id = "",
-                title = "No Project Created",
-                goal = "管理员或授权用户创建项目后即可开始形式化推进。",
-                status = ProjectStatus.ACTIVE,
-                leanToolchain = "lean4",
-                headRevisionSeq = 0L,
-            ),
-            nodes = emptyList(),
-            edges = emptyList(),
-            modules = emptyList(),
-            warnings = listOf("当前平台尚无项目，请先创建项目"),
-        )
-    }
+    private fun emptySnapshot(): Snapshot = Snapshot(
+        stateVersion = 0L,
+        project = SnapshotProject(id = "", title = "No Project Created"),
+        nodes = emptyList(),
+        edges = emptyList(),
+        modules = emptyList(),
+        warnings = listOf("当前平台尚无项目，请先创建项目"),
+    )
 
     suspend fun getModuleDetail(projectIdParam: String?, moduleId: String): LeanModule? {
         val project = resolveProject(projectIdParam) ?: return null
         val files = sourceStore.currentManifestOrNull(project.id) ?: return null
-        val match = files.entries.firstOrNull { (path, _) ->
+        val (path, entry) = files.entries.firstOrNull { (path, _) ->
             path.endsWith(".lean") && path.removeSuffix(".lean").replace('/', '.') == moduleId
         } ?: return null
-        val (path, entry) = match
         return indexer.indexLeanCached(path, entry.sha256) {
             sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
         }
@@ -265,8 +227,6 @@ class PanelSnapshotService(
 
         val nodes = graphRows.map { row ->
             val split = row.createdBySplitId?.let { splitById[it] }
-            val parentCardCode = split?.parentCardId?.let { cardById[it]?.code }
-            val splitRolledBack = split?.status == SplitStatus.ROLLED_BACK
             ProgressNode(
                 id = row.code,
                 title = row.title,
@@ -274,8 +234,8 @@ class PanelSnapshotService(
                 status = row.status.name.lowercase(),
                 priority = row.priority,
                 splitDepth = row.splitDepth,
-                parentCardCode = parentCardCode,
-                splitRolledBack = splitRolledBack,
+                parentCardCode = split?.parentCardId?.let { cardById[it]?.code },
+                splitRolledBack = split?.status == SplitStatus.ROLLED_BACK,
             )
         }
 
@@ -317,33 +277,6 @@ class PanelSnapshotService(
         return GraphParts(nodes = nodes, edges = edges, warnings = warnings)
     }
 
-    private fun toSnapshotProject(
-        freshProject: ProjectRecord,
-        depBriefs: List<ProjectDependencyBrief>,
-        pendingDepRequestCount: Int,
-    ): SnapshotProject = SnapshotProject(
-        id = freshProject.id.value,
-        moduleRoot = freshProject.moduleRoot,
-        title = freshProject.title,
-        goal = freshProject.goal,
-        status = freshProject.status,
-        leanToolchain = freshProject.leanToolchain,
-        headRevisionSeq = freshProject.headRevisionSeq,
-        dependencyCount = depBriefs.size,
-        pendingDependencyRequests = pendingDepRequestCount,
-        dependencies = depBriefs,
-    )
-
-    private suspend fun loadProjectDepsInTx(projectId: ProjectId): Pair<List<ProjectDependencyBrief>, Int> {
-        val depRows = projectDependencies.listByProject(projectId)
-        val depProjMap = projects.findByIds(depRows.map { it.dependsOnProjectId })
-        val depBriefs = depRows.map { r ->
-            dev.voirilyn.voirilean.jobs.ProjectDependencyService.toDependencyBrief(r, depProjMap)
-        }
-        val pendingDepRequestCount = projectDependencyRequests.countPendingByProject(projectId)
-        return depBriefs to pendingDepRequestCount
-    }
-
     private suspend fun buildSnapshot(
         project: ProjectRecord,
         readyWorkers: Int,
@@ -355,7 +288,6 @@ class PanelSnapshotService(
             val graphRows: List<CardGraphRow>,
             val allSplits: List<CardSplitRecord>,
             val headFiles: Map<String, FileEntry>?,
-            val depBriefs: List<ProjectDependencyBrief>,
             val pendingDepRequestCount: Int,
         )
         val readSet = SqlDatabase.txRepeatableReadOnly {
@@ -363,10 +295,10 @@ class PanelSnapshotService(
             val graphRows = cards.listGraphNodesByProject(project.id)
             val allSplits = cardSplits.listByProject(project.id)
             val headFiles = if (includeModules) sourceStore.currentManifest(project.id) else null
-            val (depBriefs, pendingDepRequestCount) = loadProjectDepsInTx(project.id)
-            ReadSet(freshProject, graphRows, allSplits, headFiles, depBriefs, pendingDepRequestCount)
+            val pendingDepRequestCount = projectDependencyRequests.countPendingByProject(project.id)[project.id] ?: 0
+            ReadSet(freshProject, graphRows, allSplits, headFiles, pendingDepRequestCount)
         }
-        val (freshProject, graphRows, allSplits, headFiles, depBriefs, pendingDepRequestCount) = readSet
+        val (freshProject, graphRows, allSplits, headFiles, pendingDepRequestCount) = readSet
         val parts = buildGraphParts(
             graphRows,
             allSplits,
@@ -408,7 +340,7 @@ class PanelSnapshotService(
                     if (cardKindByCode[code] == CardKind.GENESIS) null
                     else "notes/$code.tex".takeIf { headFiles.containsKey(it) }
                 }.distinct()
-                modulesList.add(parsed.copy(taskIds = owners.toList(), notePaths = notePaths))
+                modulesList.add(parsed.copy(declarations = emptyList(), taskIds = owners.toList(), notePaths = notePaths))
             }
             codeStats = codeStatsService.computeFromManifest(
                 freshProject.id,
@@ -423,8 +355,11 @@ class PanelSnapshotService(
 
         return Snapshot(
             stateVersion = freshProject.stateVersion,
-            generatedAt = Clock.System.now().toString(),
-            project = toSnapshotProject(freshProject, depBriefs, pendingDepRequestCount),
+            project = SnapshotProject(
+                id = freshProject.id.value,
+                title = freshProject.title,
+                pendingDependencyRequests = pendingDepRequestCount,
+            ),
             nodes = parts.nodes,
             edges = parts.edges,
             modules = modulesList,

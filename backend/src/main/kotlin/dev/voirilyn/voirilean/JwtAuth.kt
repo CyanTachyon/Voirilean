@@ -24,21 +24,15 @@ object JwtAuth : KoinComponent {
     private val logger = VoirileanLogger.getLogger<JwtAuth>()
     private val users: Users by inject()
 
-    private lateinit var secretKey: String
     private lateinit var algorithm: Algorithm
     private lateinit var jwtVerifier: JWTVerifier
 
     fun initJwtAuth() {
-        val key = ConfigLoader.central.jwt.secret
-        if (key.isBlank()) {
+        val secret = ConfigLoader.central.jwt.secret.ifBlank {
             logger.warning("jwt.secret is blank, generating ephemeral secret for this run")
-            val bytes = ByteArray(32)
-            SecureRandom().nextBytes(bytes)
-            secretKey = FileUtils.toHex(bytes)
-        } else {
-            secretKey = key
+            ByteArray(32).also(SecureRandom()::nextBytes).let(FileUtils::toHex)
         }
-        algorithm = Algorithm.HMAC512(secretKey)
+        algorithm = Algorithm.HMAC512(secret)
         jwtVerifier = JWT.require(algorithm).withIssuer("Voirilean").build()
     }
 

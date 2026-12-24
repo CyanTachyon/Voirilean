@@ -41,11 +41,9 @@ class BuildArtifactStore(
     private data class ActiveProjectCache(
         val manifest: VerifiedArtifactManifestDto,
         val referencedBlobs: Set<String>,
-        val distinctBytes: Long,
     )
 
     private data class StagedEntry(
-        val jobId: String,
         val attempt: Int,
         val projectId: ProjectId,
         val portableCompatKey: String,
@@ -123,19 +121,11 @@ class BuildArtifactStore(
         }
     }
 
-    private fun buildActiveCache(manifest: VerifiedArtifactManifestDto): ActiveProjectCache {
-        val blobSizes = hashMapOf<String, Long>()
-        for (bundle in manifest.modules.values) {
-            for (ref in bundle.files) {
-                blobSizes[ref.sha256.lowercase()] = ref.size
-            }
-        }
-        return ActiveProjectCache(
+    private fun buildActiveCache(manifest: VerifiedArtifactManifestDto): ActiveProjectCache =
+        ActiveProjectCache(
             manifest = manifest,
-            referencedBlobs = blobSizes.keys.toSet(),
-            distinctBytes = blobSizes.values.sum(),
+            referencedBlobs = manifest.modules.values.flatMapTo(hashSetOf()) { b -> b.files.map { it.sha256.lowercase() } },
         )
-    }
 
     fun activePortableCompatKey(
         projectId: ProjectId,
@@ -356,7 +346,6 @@ class BuildArtifactStore(
         }
 
         stagedByJob[jobId] = StagedEntry(
-            jobId = jobId,
             attempt = attempt,
             projectId = projectId,
             portableCompatKey = expectedPortableCompatKey,
@@ -422,10 +411,7 @@ class BuildArtifactStore(
         }
     }
 
-    fun discardStagedArtifacts(jobId: JobId) {
-        stagedByJob.remove(jobId.value)
-        inFlightUploadsByJob.remove(jobId.value)
-    }
+    fun discardStagedArtifacts(jobId: JobId) = discardStagedArtifacts(jobId.value)
 
     fun discardStagedArtifacts(jobId: String) {
         stagedByJob.remove(jobId)
@@ -532,20 +518,11 @@ class BuildArtifactStore(
             }
         }
 
-        if (!objectsDir.isDirectory) return 0
-        val cutoffMs = nowMs - graceMs.coerceAtLeast(0L)
+        val cutoffMs = if (graceMs <= 0L) Long.MAX_VALUE else nowMs - graceMs
         var removed = 0
-        objectsDir.walkTopDown().filter { it.isFile && !it.name.startsWith(".tmp-") }.forEach { f ->
-            if (!BuildArtifactLayout.isHexSha256(f.name)) return@forEach
+        cas.listBlobFiles().forEach { f ->
             val lower = f.name.lowercase()
-            if (lower !in referenced) {
-                val deleted = if (graceMs <= 0L) {
-                    cas.deleteIfOlderThan(lower, Long.MAX_VALUE)
-                } else {
-                    cas.deleteIfOlderThan(lower, cutoffMs)
-                }
-                if (deleted) removed++
-            }
+            if (lower !in referenced && cas.deleteIfOlderThan(lower, cutoffMs)) removed++
         }
         return removed
     }

@@ -4,7 +4,6 @@ import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.Slice
 import dev.voirilyn.voirilean.database.utils.asSlice
-import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -118,10 +117,6 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         selectAll().where { table.username eq username }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun findByEmail(email: String): UserRecord? = query {
-        selectAll().where { table.email eq email }.singleOrNull()?.let(::deserialize)
-    }
-
     suspend fun findByWorkUuid(workUuid: String): UserRecord? {
         val parsed = runCatching { UUID.fromString(workUuid) }.getOrNull() ?: return null
         return query {
@@ -164,16 +159,10 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         token
     }
 
-    suspend fun updatePermission(userId: UserId, permission: Permission): Boolean = query {
-        update({ table.id eq userId }) {
-            it[table.permission] = permission
-        } > 0
-    }
-
     suspend fun updateUserAdmin(
         userId: UserId,
-        permission: Permission?,
-        disabled: Boolean?,
+        permission: Permission? = null,
+        disabled: Boolean? = null,
         canCreateProject: Boolean? = null,
     ): UserRecord? = query {
         val hasChange = permission != null ||

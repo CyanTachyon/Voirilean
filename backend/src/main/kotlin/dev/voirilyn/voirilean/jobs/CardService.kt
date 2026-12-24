@@ -1,19 +1,18 @@
 package dev.voirilyn.voirilean.jobs
 
-import dev.voirilyn.voirilean.config.jobConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.GitMirrorService
-import dev.voirilyn.voirilean.source.SourceChecks
+import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
 
 /**
- * Unified domain service for card queries, claimability evaluation, creation, editing (with full DAG
- * cycle validation), reopen/rollback, archiving, and TERMINAL approval.
+ * Unified domain service for card queries, claimability evaluation, creation,
+ * reopen/rollback, terminal status marking, and TERMINAL approval.
  */
 class CardService(
     private val projects: Projects,
@@ -26,20 +25,10 @@ class CardService(
     private val users: Users,
     private val sourceStore: SourceStore,
     private val projectService: ProjectService,
-    private val sessionLifecycle: SessionLifecycleService,
     private val cardSplitService: CardSplitService,
     private val snapshotService: PanelSnapshotService,
     private val gitMirrorService: GitMirrorService,
 ) {
-    fun validateTargetCode(code: String, targetCode: String) {
-        val targetPath = "src/Targets/$code.lean"
-        val scan = SourceChecks.scanTexts(mapOf(targetPath to targetCode), jobConfig.forbiddenTokens)
-        if (!scan.passed) {
-            val v = scan.violations.first()
-            finishCall(HttpStatus.BadRequest.subStatus("targetCode 包含禁用符号 '${v.token}' (line ${v.line})"))
-        }
-    }
-
     suspend fun resolveCardWithProject(rawId: String, projectIdParam: String?): Pair<CardRecord, ProjectRecord> {
         return if (rawId.contains(':')) {
             val card = cards.findById(CardId(rawId)) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
@@ -55,59 +44,33 @@ class CardService(
         }
     }
 
-    fun evaluateClaimability(
-        project: ProjectRecord,
-        card: CardRecord,
-        allByCode: Map<String, CardRecord>,
-        allById: Map<CardId, CardRecord>,
-        activeSessions: List<SessionRecord>,
-        activeUsers: Map<UserId, UserRecord>,
-    ): Pair<Boolean, String?> {
-        val res = CardGraphValidator.checkClaimable(project, card, allByCode, allById, activeSessions, activeUsers)
-        return res.claimable to res.reason
-    }
-
-    private fun countUnresolvedInvalid(
-        rawFeedbacks: List<CardFeedbackRecord>,
-        deduplicateByUser: Boolean,
-    ): Int {
+    private fun countUnresolvedInvalid(rawFeedbacks: List<CardFeedbackRecord>, deduplicateByUser: Boolean): Int {
         val unresolved = rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
         return if (deduplicateByUser) unresolved.mapNotNull { it.byUserId }.distinct().size else unresolved.size
     }
+
+    private fun toActiveBrief(s: SessionRecord, userMap: Map<UserId, UserRecord>) =
+        ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
 
     private fun toCardSummary(
         card: CardRecord,
         claimable: Boolean,
         invalidStreak: Int = 0,
         activeSession: ActiveSessionBrief? = null,
-    ): CardSummary = CardSummary(
-        id = card.id,
-        projectId = card.projectId,
-        code = card.code,
-        title = card.title,
-        kind = card.kind,
-        status = card.status,
-        priority = card.priority,
-        dependsOn = card.dependsOn,
-        ownedPaths = card.ownedPaths,
-        targetPath = card.targetPath,
-        splitDepth = card.splitDepth,
-        invalidStatementStreak = invalidStreak,
-        claimable = claimable,
-        activeSession = activeSession,
-        updatedAt = card.updatedAt,
+    ) = CardSummary(
+        id = card.id, projectId = card.projectId, code = card.code, title = card.title,
+        kind = card.kind, status = card.status, priority = card.priority, dependsOn = card.dependsOn,
+        ownedPaths = card.ownedPaths, targetPath = card.targetPath, splitDepth = card.splitDepth,
+        invalidStatementStreak = invalidStreak, claimable = claimable,
+        activeSession = activeSession, updatedAt = card.updatedAt,
     )
 
-    suspend fun buildCardDetail(
-        project: ProjectRecord,
-        card: CardRecord,
-        allCards: List<CardRecord>? = null,
-        activeSessions: List<SessionRecord>? = null,
-    ): CardDetail {
-        val projectCards = allCards ?: cards.listByProject(project.id)
+    suspend fun getCardDetail(rawId: String, projectIdParam: String?): CardDetail {
+        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
+        val projectCards = cards.listByProject(project.id)
         val allByCode = projectCards.associateBy { it.code }
         val allById = projectCards.associateBy { it.id }
-        val liveSessions = activeSessions ?: sessions.listActiveByProject(project.id)
+        val liveSessions = sessions.listActiveByProject(project.id)
         val rawFeedbacks = cardFeedbacks.listByCard(card.id)
         val userMap = users.findByIds((liveSessions.map { it.userId } + rawFeedbacks.mapNotNull { it.byUserId }).distinct())
         val act = liveSessions.firstOrNull { it.cardId == card.id }
@@ -116,36 +79,18 @@ class CardService(
             val dc = allByCode[code]
             CardDependencyView(dc?.id ?: CardId.of(project.id, code), code, dc?.title ?: code, dc?.status ?: CardStatus.BLOCKED)
         }
-        val (claimable, reason) = evaluateClaimability(project, card, allByCode, allById, liveSessions, userMap)
-
-        val feedbacks = rawFeedbacks.map { it.toView(userMap) }
-        val invalidStreak = countUnresolvedInvalid(rawFeedbacks, project.config.deduplicateInvalidBySameUser)
-
+        val check = CardGraphValidator.checkClaimable(project, card, allByCode, allById, liveSessions, userMap)
         return CardDetail(
-            id = card.id,
-            projectId = card.projectId,
-            code = card.code,
-            title = card.title,
-            kind = card.kind,
-            status = card.status,
-            priority = card.priority,
-            description = card.description,
-            dependsOn = depsView,
-            ownedPaths = card.ownedPaths,
-            notesPaths = card.notesPaths,
-            targetPath = card.targetPath,
-            targetCode = card.targetCode,
-            splitDepth = card.splitDepth,
+            id = card.id, projectId = card.projectId, code = card.code, title = card.title,
+            kind = card.kind, status = card.status, priority = card.priority, description = card.description,
+            dependsOn = depsView, ownedPaths = card.ownedPaths, notesPaths = card.notesPaths,
+            targetPath = card.targetPath, targetCode = card.targetCode, splitDepth = card.splitDepth,
             createdBySplitId = card.createdBySplitId,
-            invalidStatementStreak = invalidStreak,
-            claimable = claimable,
-            unclaimableReason = reason,
-            activeSession = act?.let { s ->
-                ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
-            },
-            feedbacks = feedbacks,
-            reviewSummary = card.reviewSummary,
-            updatedAt = card.updatedAt,
+            invalidStatementStreak = countUnresolvedInvalid(rawFeedbacks, project.config.deduplicateInvalidBySameUser),
+            claimable = check.claimable, unclaimableReason = check.reason,
+            activeSession = act?.let { toActiveBrief(it, userMap) },
+            feedbacks = rawFeedbacks.map { it.toView(userMap) },
+            reviewSummary = card.reviewSummary, updatedAt = card.updatedAt,
         )
     }
 
@@ -170,43 +115,25 @@ class CardService(
 
         val filtered = projectCardsList
             .filter { card ->
-                val statusOk = if (!statuses.isNullOrEmpty()) {
-                    card.status in statuses
-                } else {
-                    !card.status.isVoided()
-                }
-                statusOk &&
+                (if (!statuses.isNullOrEmpty()) card.status in statuses else !card.status.isVoided()) &&
                     (kind == null || card.kind == kind) &&
                     (group == null || card.derivedGroup.equals(group, ignoreCase = true)) &&
                     (search.isNullOrBlank() || card.code.contains(search, true) || card.title.contains(search, true))
             }
-            .map { card -> card to evaluateClaimability(project, card, allByCode, allById, activeSessions, userMap).first }
+            .map { card -> card to CardGraphValidator.checkClaimable(project, card, allByCode, allById, activeSessions, userMap).claimable }
             .filter { (_, claimable) -> !readyOnly || claimable }
             .sortedWith(compareByDescending<Pair<CardRecord, Boolean>> { it.first.priority }.thenBy { it.first.code })
 
-        val pageList = filtered.drop(begin.toInt()).take(count)
         return Slice(
             filtered.size.toLong(),
             begin,
-            pageList.map { (card, claimable) ->
-                val act = activeByCard[card.id]?.let { s ->
-                    ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
-                }
-                toCardSummary(card, claimable, invalidStreaks[card.id] ?: 0, act)
+            filtered.drop(begin.toInt()).take(count).map { (card, claimable) ->
+                toCardSummary(card, claimable, invalidStreaks[card.id] ?: 0, activeByCard[card.id]?.let { toActiveBrief(it, userMap) })
             },
         )
     }
 
-    suspend fun getCardDetail(rawId: String, projectIdParam: String?): CardDetail {
-        val (card, project) = resolveCardWithProject(rawId, projectIdParam)
-        return buildCardDetail(project, card)
-    }
-
-    suspend fun getPanelCardDetail(
-        rawId: String,
-        projectIdParam: String?,
-        includePrivateUserInfo: Boolean,
-    ): PanelCardDetailResponse {
+    suspend fun getPanelCardDetail(rawId: String, projectIdParam: String?): PanelCardDetailResponse {
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         data class DetailReadSet(
             val freshCard: CardRecord,
@@ -226,127 +153,62 @@ class CardService(
             val jobRollups = jobs.summarizeBySessions(cardSessions.map { it.id })
             val rawFeedbacks = cardFeedbacks.listByCard(freshCard.id, limit = 100)
             val splitRecord = freshCard.createdBySplitId?.let { cardSplits.findById(it) }
-            val userIds = (
-                cardSessions.map { it.userId } +
-                    rawFeedbacks.mapNotNull { it.byUserId } +
-                    listOfNotNull(freshCard.completedByUserId)
-                ).distinct()
-            val userMap = users.findByIds(userIds)
-            DetailReadSet(freshCard, freshProject, allCards, cardSessions, jobRollups, rawFeedbacks, splitRecord, userMap)
+            val userIds = (cardSessions.map { it.userId } + rawFeedbacks.mapNotNull { it.byUserId } + listOfNotNull(freshCard.completedByUserId)).distinct()
+            DetailReadSet(freshCard, freshProject, allCards, cardSessions, jobRollups, rawFeedbacks, splitRecord, users.findByIds(userIds))
         }
         val freshCard = data.freshCard
         val freshProject = data.freshProject
         val allByCode = data.allCards.associateBy { it.code }
         val allById = data.allCards.associateBy { it.id }
 
-        fun CardGraphRow.toRef(): PanelCardRef = PanelCardRef(
-            code = code,
-            title = title,
-            kind = kind,
-            status = status.name.lowercase(),
-        )
+        fun CardGraphRow.toRef() = PanelCardRef(code = code, title = title, kind = kind, status = status.name.lowercase())
 
         val parentCard = data.splitRecord?.let { allById[it.parentCardId] }?.toRef()
         val siblings = if (freshCard.createdBySplitId != null) {
-            data.allCards
-                .filter { it.createdBySplitId == freshCard.createdBySplitId && it.id != freshCard.id }
-                .map { it.toRef() }
+            data.allCards.filter { it.createdBySplitId == freshCard.createdBySplitId && it.id != freshCard.id }.map { it.toRef() }
         } else emptyList()
-        val dependsOn = freshCard.dependsOn.mapNotNull { dep -> allByCode[dep]?.toRef() }
-        val dependents = data.allCards
-            .filter { other -> other.id != freshCard.id && freshCard.code in other.dependsOn }
-            .map { it.toRef() }
-
-        val activeSessions = data.cardSessions.count { it.state.isActive() }
-        val completedSessions = data.cardSessions.count { it.state == SessionState.COMPLETED }
-        val givenUpSessions = data.cardSessions.count { it.state == SessionState.GIVEN_UP }
-        val timedOutSessions = data.cardSessions.count { it.state == SessionState.TIMED_OUT }
-        val rolledBackSessions = data.cardSessions.count { it.state == SessionState.ROLLED_BACK }
-
-        val invalidStatementTotal = data.rawFeedbacks.count { it.kind == FeedbackKind.INVALID_STATEMENT }
-        val invalidStatementUnresolved = countUnresolvedInvalid(data.rawFeedbacks, freshProject.config.deduplicateInvalidBySameUser)
-        val tooHardCount = data.rawFeedbacks.count {
-            it.kind == FeedbackKind.GIVE_UP && it.reason.equals("TOO_HARD", ignoreCase = true)
-        }
-        val explicitOtherCount = data.rawFeedbacks.count {
-            it.kind == FeedbackKind.GIVE_UP && !it.reason.equals("TOO_HARD", ignoreCase = true)
-        }
-        val otherGiveUpCount = maxOf(explicitOtherCount, (givenUpSessions - invalidStatementTotal - tooHardCount).coerceAtLeast(0))
+        val dependsOn = freshCard.dependsOn.mapNotNull { allByCode[it]?.toRef() }
+        val dependents = data.allCards.filter { it.id != freshCard.id && freshCard.code in it.dependsOn }.map { it.toRef() }
 
         val feedbackBySessionId = linkedMapOf<SessionId, CardFeedbackRecord>()
-        for (fb in data.rawFeedbacks) {
-            val sid = fb.sessionId ?: continue
-            feedbackBySessionId.putIfAbsent(sid, fb)
-        }
+        for (fb in data.rawFeedbacks) fb.sessionId?.let { feedbackBySessionId.putIfAbsent(it, fb) }
 
         val now = Clock.System.now()
         val sessionItems = data.cardSessions.map { s ->
             val u = data.userMap[s.userId]
             val rollup = data.jobRollups[s.id]
             val fb = feedbackBySessionId[s.id]
-            val durMs = if (s.state.isActive()) {
-                (now - s.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
-            } else {
-                s.endedAt?.let { (it - s.createdAt).inWholeMilliseconds.coerceAtLeast(0L) }
-            }
             PanelCardSessionItem(
-                id = s.id.value,
-                state = s.state.name.lowercase(),
-                username = u?.username,
-                displayName = u?.displayName,
-                email = if (includePrivateUserInfo) u?.email else null,
+                id = s.id.value, state = s.state.name.lowercase(),
+                username = u?.username, displayName = u?.displayName,
                 failureReason = s.failureReason,
                 jobCount = rollup?.count ?: 0,
-                lastJobKind = rollup?.lastKind?.name,
-                lastJobState = rollup?.lastState?.name?.lowercase(),
-                createdAt = s.createdAt.toString(),
-                expiresAt = s.expiresAt.toString(),
-                endedAt = s.endedAt?.toString(),
-                durationMs = durMs,
-                feedbackId = fb?.id,
-                feedbackKind = fb?.kind?.name,
-                feedbackReason = fb?.reason,
+                lastJobKind = rollup?.lastKind?.name, lastJobState = rollup?.lastState?.name?.lowercase(),
+                createdAt = s.createdAt.toString(), expiresAt = s.expiresAt.toString(), endedAt = s.endedAt?.toString(),
+                durationMs = SessionLifecycleService.sessionDurationMs(s, now),
+                feedbackId = fb?.id, feedbackKind = fb?.kind?.name, feedbackReason = fb?.reason,
             )
         }
 
         val completedByUser = freshCard.completedByUserId?.let { data.userMap[it] }
         return PanelCardDetailResponse(
-            id = freshCard.id.value,
-            projectId = freshCard.projectId.value,
-            code = freshCard.code,
-            title = freshCard.title,
-            kind = freshCard.kind,
-            status = freshCard.status.name.lowercase(),
-            priority = freshCard.priority,
-            splitDepth = freshCard.splitDepth,
-            description = freshCard.description,
-            ownedPaths = freshCard.ownedPaths,
-            notesPaths = freshCard.notesPaths,
-            targetPath = freshCard.targetPath,
-            createdBySplitId = freshCard.createdBySplitId?.value,
-            parentCard = parentCard,
-            siblings = siblings,
-            dependsOn = dependsOn,
-            dependents = dependents,
-            completedByUsername = completedByUser?.username,
-            completedByDisplayName = completedByUser?.displayName,
-            completedAt = freshCard.completedAt?.toString(),
-            completionDurationMs = freshCard.completionDurationMs,
-            reviewSummary = freshCard.reviewSummary,
+            id = freshCard.id.value, projectId = freshCard.projectId.value,
+            code = freshCard.code, title = freshCard.title, kind = freshCard.kind,
+            status = freshCard.status.name.lowercase(), priority = freshCard.priority,
+            splitDepth = freshCard.splitDepth, description = freshCard.description,
+            ownedPaths = freshCard.ownedPaths, notesPaths = freshCard.notesPaths, targetPath = freshCard.targetPath,
+            parentCard = parentCard, siblings = siblings, dependsOn = dependsOn, dependents = dependents,
+            completedByUsername = completedByUser?.username, completedByDisplayName = completedByUser?.displayName,
+            completedAt = freshCard.completedAt?.toString(), completionDurationMs = freshCard.completionDurationMs,
             updatedAt = freshCard.updatedAt.toString(),
             giveUpStats = CardGiveUpStats(
                 totalSessions = data.cardSessions.size,
-                activeSessions = activeSessions,
-                completedSessions = completedSessions,
-                givenUpSessions = givenUpSessions,
-                timedOutSessions = timedOutSessions,
-                rolledBackSessions = rolledBackSessions,
-                invalidStatementTotal = invalidStatementTotal,
-                invalidStatementUnresolved = invalidStatementUnresolved,
+                activeSessions = data.cardSessions.count { it.state.isActive() },
+                givenUpSessions = data.cardSessions.count { it.state == SessionState.GIVEN_UP },
+                timedOutSessions = data.cardSessions.count { it.state == SessionState.TIMED_OUT },
+                rolledBackSessions = data.cardSessions.count { it.state == SessionState.ROLLED_BACK },
+                invalidStatementUnresolved = countUnresolvedInvalid(data.rawFeedbacks, freshProject.config.deduplicateInvalidBySameUser),
                 invalidStatementThreshold = freshProject.config.invalidStatementThreshold,
-                deduplicateInvalidBySameUser = freshProject.config.deduplicateInvalidBySameUser,
-                tooHardCount = tooHardCount,
-                otherGiveUpCount = otherGiveUpCount,
             ),
             sessions = sessionItems,
             feedbacks = data.rawFeedbacks.map { it.toView(data.userMap) },
@@ -369,37 +231,19 @@ class CardService(
         val cancelEffects = mutableListOf<CancelJobEffect>()
 
         val affected = SqlDatabase.tx {
-            val lockedProject = projects.lockForUpdate(project.id)
-                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val fresh = cards.findById(card.id)
-                ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-            if (fresh.kind == CardKind.GENESIS) {
-                finishCall(HttpStatus.BadRequest.subStatus("GENESIS 初始元卡片不可标记为 ${req.status}"))
-            }
-            if (fresh.kind == CardKind.TERMINAL) {
-                finishCall(HttpStatus.BadRequest.subStatus("TERMINAL 终极卡请使用「退回 GENESIS」或审批驳回操作"))
-            }
-            if (fresh.status.isTerminalComplete()) {
-                finishCall(HttpStatus.Conflict.subStatus("已完成 (COMPLETED) 的卡片不可标记为 ${req.status}"))
-            }
-            if (fresh.status.isVoided()) {
-                finishCall(HttpStatus.Conflict.subStatus("卡片已处于终结状态 (${fresh.status})，无法重复标记"))
-            }
+            val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
+            if (fresh.kind == CardKind.GENESIS) finishCall(HttpStatus.BadRequest.subStatus("GENESIS 初始元卡片不可标记为 ${req.status}"))
+            if (fresh.kind == CardKind.TERMINAL) finishCall(HttpStatus.BadRequest.subStatus("TERMINAL 终极卡请使用「退回 GENESIS」或审批驳回操作"))
+            if (fresh.status.isTerminalComplete()) finishCall(HttpStatus.Conflict.subStatus("已完成 (COMPLETED) 的卡片不可标记为 ${req.status}"))
+            if (fresh.status.isVoided()) finishCall(HttpStatus.Conflict.subStatus("卡片已处于终结状态 (${fresh.status})，无法重复标记"))
 
             val split = if (req.status == CardStatus.ERROR) {
-                fresh.createdBySplitId
-                    ?.let { cardSplits.findById(it) }
-                    ?.takeIf { it.status == SplitStatus.APPLIED }
+                fresh.createdBySplitId?.let { cardSplits.findById(it) }?.takeIf { it.status == SplitStatus.APPLIED }
             } else null
             val feedbackReason = "ADMIN_MARK_${req.status.name}"
             val codes = if (split != null) {
-                val cascaded = cardSplitService.executeRollbackInTx(
-                    project = lockedProject,
-                    rootSplit = split,
-                    triggerCard = fresh,
-                    reason = reasonText,
-                    cancelEffects = cancelEffects,
-                )
+                val cascaded = cardSplitService.executeRollbackInTx(lockedProject, split, fresh, reasonText, cancelEffects)
                 cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, feedbackReason, reasonText)
                 cascaded
             } else {
@@ -418,34 +262,15 @@ class CardService(
 
         cardSplitService.dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(project.id)
-        if (cancelEffects.isNotEmpty()) {
-            snapshotService.notifyJobsChanged()
-        }
-        return AdminMarkCardStatusResponse(
-            id = card.id.value,
-            code = card.code,
-            status = req.status,
-            affectedCardCodes = affected,
-        )
+        if (cancelEffects.isNotEmpty()) snapshotService.notifyJobsChanged()
+        return AdminMarkCardStatusResponse(card.id.value, card.code, req.status, affected)
     }
 
-    private data class CreatedCardResult(
-        val card: CardRecord,
-        val project: ProjectRecord,
-        val allCards: List<CardRecord>,
-    )
-
-    private suspend fun createCardInternal(actor: AuthUser, req: AdminCreateCardRequest, isAdmin: Boolean): CreatedCardResult {
+    suspend fun createCard(actor: AuthUser, req: AdminCreateCardRequest, isAdmin: Boolean): CardSummary {
+        projectAdmins.requireProjectAdmin(actor, req.projectId)
+        if (!CARD_CODE_REGEX.matches(req.code)) finishCall(HttpStatus.BadRequest.subStatus("无效卡片代号: ${req.code}"))
         if (!isAdmin) {
-            projectAdmins.requireProjectAdmin(actor, req.projectId)
-        }
-        if (!CARD_CODE_REGEX.matches(req.code)) {
-            finishCall(HttpStatus.BadRequest.subStatus("无效卡片代号: ${req.code}"))
-        }
-        if (!isAdmin) {
-            if (req.code == "GENESIS" || req.code == "TERMINAL") {
-                finishCall(HttpStatus.BadRequest.subStatus("无效或保留卡片代号: ${req.code}"))
-            }
+            if (req.code == "GENESIS" || req.code == "TERMINAL") finishCall(HttpStatus.BadRequest.subStatus("无效或保留卡片代号: ${req.code}"))
             if (req.kind == CardKind.GENESIS || req.kind == CardKind.TERMINAL || req.kind == CardKind.SPEC) {
                 finishCall(HttpStatus.BadRequest.subStatus("GENESIS / TERMINAL / SPEC 卡片不允许通过此接口创建，请使用 split、submit_terminal 或管理员建卡"))
             }
@@ -456,12 +281,13 @@ class CardService(
 
         val normalizedTargetCode = req.targetCode?.takeIf { it.isNotBlank() }
         if (normalizedTargetCode != null) {
-            validateTargetCode(req.code, normalizedTargetCode)
+            CardGraphValidator.validateTargetCode(req.code, normalizedTargetCode)?.let {
+                finishCall(HttpStatus.BadRequest.subStatus(it))
+            }
         }
 
-        val result = SqlDatabase.tx {
-            val project = projects.lockForUpdate(req.projectId)
-                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${req.projectId}"))
+        val (created, project, allCards) = SqlDatabase.tx {
+            val project = projects.lockForUpdate(req.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${req.projectId}"))
             val cleanOwned = runCatching {
                 CardGraphValidator.validateOwnedPaths(req.ownedPaths, req.code, req.kind, project.moduleRoot)
             }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
@@ -470,90 +296,45 @@ class CardService(
             }
             val allCardsList = cards.listByProject(project.id)
             if (req.kind == CardKind.SPEC) {
-                val specsPfx = dev.voirilyn.voirilean.source.LeanImportsGenerator.specsPrefix(project.moduleRoot)
-                val mainlineFiles = sourceStore.currentManifest(project.id).keys
-                val specOwned = cleanOwned.filter { it.startsWith(specsPfx) }
+                val specsPfx = LeanImportsGenerator.specsPrefix(project.moduleRoot)
                 val existingSpecs = allCardsList.filter { !it.status.isVoided() }.flatMap { it.ownedPaths.filter { p -> p.startsWith(specsPfx) } }
-                CardGraphValidator.findSpecPathConflict(specOwned, mainlineFiles, existingSpecs)?.let { err ->
-                    finishCall(HttpStatus.Conflict.subStatus(err))
-                }
+                CardGraphValidator.findSpecPathConflict(cleanOwned.filter { it.startsWith(specsPfx) }, sourceStore.currentManifest(project.id).keys, existingSpecs)
+                    ?.let { finishCall(HttpStatus.Conflict.subStatus(it)) }
             }
-
             val allByCode = allCardsList.associateBy { it.code }
             if (req.kind == CardKind.MAINTENANCE) {
                 for (tc in CardGraphValidator.ownedTargetCodes(cleanOwned)) {
-                    val targetCard = allByCode[tc]
-                        ?: finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tc' 不存在"))
-                    if (targetCard.status.isVoided()) {
-                        finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tc' 已作废 (${targetCard.status})"))
-                    }
-                    if (!targetCard.hasTargetCode) {
-                        finishCall(HttpStatus.BadRequest.subStatus("目标卡片 '$tc' 没有锁定 targetCode，无法编辑 src/Targets/$tc.lean"))
-                    }
+                    val targetCard = allByCode[tc] ?: finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tc' 不存在"))
+                    if (targetCard.status.isVoided()) finishCall(HttpStatus.BadRequest.subStatus("待修复目标卡片 '$tc' 已作废 (${targetCard.status})"))
+                    if (!targetCard.hasTargetCode) finishCall(HttpStatus.BadRequest.subStatus("目标卡片 '$tc' 没有锁定 targetCode，无法编辑 src/Targets/$tc.lean"))
                 }
             }
             val normDeps = req.dependsOn.map { CardId(it.trim()).cardCode() }.distinct()
             val unknownDeps = normDeps.filter { it !in allByCode || allByCode[it]!!.status.isVoided() }
-            if (unknownDeps.isNotEmpty()) {
-                finishCall(HttpStatus.BadRequest.subStatus("未知或已作废前置依赖: ${unknownDeps.joinToString(", ")}"))
-            }
-            val depsDone = normDeps.all { allByCode[it]?.status?.isDependencySatisfied() == true }
-            val initialStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
+            if (unknownDeps.isNotEmpty()) finishCall(HttpStatus.BadRequest.subStatus("未知或已作废前置依赖: ${unknownDeps.joinToString(", ")}"))
+
             val created = cards.insertCard(
-                projectId = project.id,
-                code = req.code,
-                title = req.title,
-                kind = req.kind,
-                status = initialStatus,
-                priority = req.priority,
-                description = req.description,
-                dependsOn = normDeps,
-                ownedPaths = cleanOwned,
-                targetCode = normalizedTargetCode,
+                projectId = project.id, code = req.code, title = req.title, kind = req.kind,
+                status = CardGraphValidator.initialStatusForDeps(normDeps, allByCode),
+                priority = req.priority, description = req.description, dependsOn = normDeps,
+                ownedPaths = cleanOwned, targetCode = normalizedTargetCode,
             )
             projects.bumpStateVersion(project.id)
-            CreatedCardResult(created, project, allCardsList + created)
+            Triple(created, project, allCardsList + created)
         }
-        snapshotService.notifyChanged(result.project.id)
-        return result
-    }
-
-    suspend fun createCardSummaryForWork(actor: AuthUser, req: AdminCreateCardRequest): CardSummary {
-        val (created, project, projectCards) = createCardInternal(actor, req, isAdmin = false)
+        snapshotService.notifyChanged(project.id)
         val activeSessions = sessions.listActiveByProject(project.id)
         val activeUsers = users.findByIds(activeSessions.map { it.userId }.distinct())
-        val (claimable, _) = evaluateClaimability(
-            project,
-            created,
-            projectCards.associateBy { it.code },
-            projectCards.associateBy { it.id },
-            activeSessions,
-            activeUsers,
-        )
-        return toCardSummary(created, claimable)
+        val check = CardGraphValidator.checkClaimable(project, created, allCards.associateBy { it.code }, allCards.associateBy { it.id }, activeSessions, activeUsers)
+        return toCardSummary(created, check.claimable)
     }
 
-    suspend fun createCardDetailForAdmin(admin: AuthUser, req: AdminCreateCardRequest): CardDetail {
-        projectAdmins.requireProjectAdmin(admin, req.projectId)
-        val (created, project, projectCards) = createCardInternal(admin, req, isAdmin = true)
-        return buildCardDetail(project, created, allCards = projectCards)
-    }
-
-    suspend fun rollbackOrReopenCard(
-        admin: AuthUser,
-        rawId: String,
-        projectIdParam: String?,
-        req: AdminRollbackDecisionRequest,
-    ): AdminCardStateView {
+    suspend fun rollbackOrReopenCard(admin: AuthUser, rawId: String, projectIdParam: String?, req: AdminRollbackDecisionRequest) {
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         projectAdmins.requireProjectAdmin(admin, project.id)
-        val action = req.action.lowercase()
-
-        when (action) {
+        when (req.action.lowercase()) {
             "rollback_to_genesis" -> {
-                if (card.kind != CardKind.TERMINAL) {
-                    finishCall(HttpStatus.BadRequest.subStatus("仅 TERMINAL 卡片支持 rollback_to_genesis"))
-                }
+                if (card.kind != CardKind.TERMINAL) finishCall(HttpStatus.BadRequest.subStatus("仅 TERMINAL 卡片支持 rollback_to_genesis"))
                 cardSplitService.rollbackTerminalToGenesis(project, card, req.reason ?: "Admin rolled back to GENESIS")
             }
             "rollback_split" -> {
@@ -561,30 +342,20 @@ class CardService(
                 cardSplitService.adminRollbackSplit(project.id, sid, req.reason ?: "Admin rolled back split")
             }
             "reopen" -> {
-                val nextStatus = SqlDatabase.tx {
+                SqlDatabase.tx {
                     val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
                     val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-                    if (fresh.status.isVoided()) {
-                        finishCall(HttpStatus.InvalidSessionState.subStatus("已作废卡片 (${fresh.status}) 不可直接 reopen"))
-                    }
+                    if (fresh.status.isVoided()) finishCall(HttpStatus.InvalidSessionState.subStatus("已作废卡片 (${fresh.status}) 不可直接 reopen"))
                     if (fresh.kind == CardKind.GENESIS && cards.findActiveTerminal(project.id) != null) {
                         finishCall(HttpStatus.Conflict.subStatus("项目已存在活跃 TERMINAL 卡片，请先对 TERMINAL 执行 rollback_to_genesis"))
                     }
                     if (fresh.kind == CardKind.TERMINAL && cards.findActiveTerminal(project.id)?.let { it.id != fresh.id } == true) {
                         finishCall(HttpStatus.Conflict.subStatus("项目已存在另一张活跃 TERMINAL 卡片"))
                     }
-                    if (sessions.findActiveByCard(fresh.id) != null) {
-                        finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
-                    }
+                    if (sessions.findActiveByCard(fresh.id) != null) finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
                     cardFeedbacks.markResolvedForCard(fresh.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
-                    val depsDone = fresh.dependsOn.all { projectCards[it]?.status?.isDependencySatisfied() == true }
-                    val targetStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
-                    cards.updateStatus(
-                        id = fresh.id,
-                        status = targetStatus,
-                        clearCompletion = true,
-                    )
+                    cards.updateStatus(fresh.id, CardGraphValidator.initialStatusForDeps(fresh.dependsOn, projectCards), clearCompletion = true)
                     cards.refreshBlockedToReady(project.id)
                     if (fresh.kind == CardKind.TERMINAL && lockedProject.status == ProjectStatus.COMPLETED) {
                         projects.updateProject(project.id, status = ProjectStatus.ACTIVE)
@@ -592,133 +363,64 @@ class CardService(
                         projects.bumpStateVersion(project.id)
                     }
                     cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
-                    targetStatus
                 }
                 snapshotService.notifyChanged(project.id)
-                return AdminCardStateView(id = card.id.value, status = nextStatus.name)
             }
             else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
         }
-        return AdminCardStateView(id = card.id.value, status = (cards.findById(card.id)?.status ?: card.status).name)
     }
 
-    suspend fun getApprovalContext(
-        rawId: String,
-        projectIdParam: String?,
-    ): CardApprovalContextResponse {
+    suspend fun getApprovalContext(rawId: String, projectIdParam: String?): CardApprovalContextResponse {
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         val allCards = cards.listByProject(project.id)
         val manifest = sourceStore.currentManifest(project.id)
-        val feedbacks = sessionLifecycle.loadFeedbackViews(card.id)
-        val brief = ApprovalCardBrief(
-            description = card.description,
-            targetPath = card.targetPath,
-            feedbacks = feedbacks,
-        )
+        val rawFeedbacks = cardFeedbacks.listByCard(card.id)
+        val fbUsers = users.findByIds(rawFeedbacks.mapNotNull { it.byUserId }.distinct())
+        val brief = ApprovalCardBrief(card.description, card.targetPath, rawFeedbacks.map { it.toView(fbUsers) })
 
         val targetPath = card.targetPath
-        val targetFile = if (!targetPath.isNullOrBlank() && card.targetCode != null) {
-            ApprovalReviewFile(
-                path = targetPath,
-                content = card.targetCode,
-            )
-        } else null
-
-        val specsPfx = dev.voirilyn.voirilean.source.LeanImportsGenerator.specsPrefix(project.moduleRoot)
+        val targetFile = if (!targetPath.isNullOrBlank() && card.targetCode != null) ApprovalReviewFile(targetPath, card.targetCode) else null
+        val specsPfx = LeanImportsGenerator.specsPrefix(project.moduleRoot)
         val specFiles = manifest.entries
             .filter { (p, _) -> p.startsWith(specsPfx) && p.endsWith(".lean") }
             .sortedBy { it.key }
-            .map { (p, entry) ->
-                val bytes = sourceStore.readObjectBytes(entry.sha256)
-                ApprovalReviewFile(
-                    path = p,
-                    content = bytes.toString(Charsets.UTF_8),
-                )
-            }
-
+            .map { (p, entry) -> ApprovalReviewFile(p, sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)) }
         val specCards = allCards
             .filter { !it.status.isVoided() && it.kind == CardKind.SPEC }
             .sortedBy { it.code }
-            .map { sc ->
-                ApprovalSpecCardBrief(
-                    code = sc.code,
-                    status = sc.status,
-                    ownedPaths = sc.ownedPaths,
-                )
-            }
-
-        val genesisReview = allCards.firstOrNull { it.id == project.genesisCardId }?.reviewSummary
+            .map { ApprovalSpecCardBrief(it.code, it.status, it.ownedPaths) }
         return CardApprovalContextResponse(
-            card = brief,
-            targetFile = targetFile,
-            specFiles = specFiles,
-            specCards = specCards,
-            genesisReview = genesisReview,
+            card = brief, targetFile = targetFile, specFiles = specFiles, specCards = specCards,
+            genesisReview = allCards.firstOrNull { it.id == project.genesisCardId }?.reviewSummary,
         )
     }
 
-    suspend fun approveTerminal(
-        actor: AuthUser,
-        rawId: String,
-        projectIdParam: String?,
-        req: AdminApproveTerminalRequest,
-    ): CardDetail {
+    suspend fun approveTerminal(actor: AuthUser, rawId: String, projectIdParam: String?, req: AdminApproveTerminalRequest) {
         val (card, project) = resolveCardWithProject(rawId, projectIdParam)
         projectAdmins.requireProjectAdmin(actor, project.id)
-        if (card.kind != CardKind.TERMINAL) {
-            finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
-        }
+        if (card.kind != CardKind.TERMINAL) finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
 
-        data class ApproveOutcome(
-            val jobsAffected: Boolean,
-            val project: ProjectRecord,
-            val card: CardRecord,
-            val allCards: List<CardRecord>?,
-        )
         val cancelEffects = mutableListOf<CancelJobEffect>()
-        val outcome = SqlDatabase.tx {
+        val jobsAffected = SqlDatabase.tx {
             val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
             val freshCard = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (freshCard.status != CardStatus.PENDING_APPROVAL) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("TERMINAL 卡片当前状态为 ${freshCard.status}，无法审批"))
             }
             if (req.approved) {
-                val allCardsList = cards.listByProject(lockedProject.id)
-                val projectCards = allCardsList.associateBy { it.code }
-                val depsDone = freshCard.dependsOn.all { projectCards[it]?.status?.isDependencySatisfied() == true }
-                val nextStatus = if (depsDone) CardStatus.READY else CardStatus.BLOCKED
-                cards.updateStatus(freshCard.id, nextStatus)
-                if (!req.reason.isNullOrBlank()) {
-                    cardFeedbacks.create(freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
-                }
+                val projectCards = cards.listByProject(lockedProject.id).associateBy { it.code }
+                cards.updateStatus(freshCard.id, CardGraphValidator.initialStatusForDeps(freshCard.dependsOn, projectCards))
+                if (!req.reason.isNullOrBlank()) cardFeedbacks.create(freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 projects.bumpStateVersion(lockedProject.id)
-                val updated = freshCard.copy(status = nextStatus)
-                val nextList = allCardsList.map { if (it.id == freshCard.id) updated else it }
-                ApproveOutcome(false, lockedProject, updated, nextList)
+                false
             } else {
-                cardSplitService.rollbackTerminalInTx(
-                    lockedProject,
-                    freshCard,
-                    req.reason ?: "Rejected by ${actor.username}",
-                    cancelEffects,
-                )
-                val refreshedProject = projects.findById(lockedProject.id) ?: lockedProject
-                val refreshedCard = cards.findById(freshCard.id) ?: freshCard.copy(status = CardStatus.CANCELED)
-                ApproveOutcome(true, refreshedProject, refreshedCard, null)
+                cardSplitService.rollbackTerminalInTx(lockedProject, freshCard, req.reason ?: "Rejected by ${actor.username}", cancelEffects)
+                true
             }
         }
-        if (cancelEffects.isNotEmpty()) {
-            cardSplitService.dispatchCancelEffects(cancelEffects)
-        }
+        if (cancelEffects.isNotEmpty()) cardSplitService.dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(project.id)
-        if (!req.approved) {
-            gitMirrorService.syncAfterMainlineChange(project.id, "revert: reject ${outcome.card.code}", actor = actor)
-        }
-        if (outcome.jobsAffected) snapshotService.notifyJobsChanged()
-        return buildCardDetail(
-            project = outcome.project,
-            card = outcome.card,
-            allCards = outcome.allCards,
-        )
+        if (!req.approved) gitMirrorService.syncAfterMainlineChange(project.id, "revert: reject ${card.code}", actor = actor)
+        if (jobsAffected) snapshotService.notifyJobsChanged()
     }
 }

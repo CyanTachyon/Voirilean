@@ -7,6 +7,7 @@ import dev.voirilyn.voirilean.dataClass.ProjectRecord
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
+import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.LruCache
 import java.util.concurrent.ConcurrentHashMap
 
@@ -45,7 +46,7 @@ class ProjectCodeStatsService(
     private fun textLinesFor(sha256: String): Int =
         textLineCache.getOrPut(sha256) {
             val text = runCatching { sourceStore.readObjectBytes(sha256).toString(Charsets.UTF_8) }.getOrDefault("")
-            countTextLines(text)
+            FileUtils.countLines(text)
         }
 
     fun computeFromManifest(
@@ -58,15 +59,9 @@ class ProjectCodeStatsService(
         projectCache[projectId]?.takeIf { it.first == headRevisionSeq }?.second?.let { return it }
 
         val generatedPaths = LeanImportsGenerator.generatedPaths(moduleRoot)
-        val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
-        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
-
         var leanFiles = 0
         var leanTotalLines = 0
         var leanCodeLines = 0
-        var specLines = 0
-        var implLines = 0
-        var targetLines = 0
         var declarations = 0
         var theorems = 0
         var definitions = 0
@@ -86,11 +81,6 @@ class ProjectCodeStatsService(
                     declarations += m.declarations
                     theorems += m.theorems
                     definitions += m.definitions
-                    when {
-                        path.startsWith(specsPfx) -> specLines += m.totalLines
-                        path.startsWith(implPfx) -> implLines += m.totalLines
-                        path.startsWith("src/Targets/") -> targetLines += m.totalLines
-                    }
                 }
                 path.startsWith("notes/") && path.endsWith(".tex") -> {
                     noteFiles++
@@ -107,9 +97,6 @@ class ProjectCodeStatsService(
             leanFiles = leanFiles,
             leanTotalLines = leanTotalLines,
             leanCodeLines = leanCodeLines,
-            specLines = specLines,
-            implLines = implLines,
-            targetLines = targetLines,
             declarations = declarations,
             theorems = theorems,
             definitions = definitions,
@@ -130,23 +117,11 @@ class ProjectCodeStatsService(
     }
 
     companion object {
-        @JvmStatic
-        fun countTextLines(source: String): Int {
-            if (source.isEmpty()) return 0
-            var count = 0
-            for (ch in source) {
-                if (ch == '\n') count++
-            }
-            if (!source.endsWith('\n')) count++
-            return count
-        }
-
         /**
          * Lean 4 line counter returning `(totalLines, codeLines)`.
          * `codeLines` excludes blank lines and pure `--` / nested `/- ... -/` comment lines,
          * while respecting string literals `"..."` and raw strings `r#"..."#`.
          */
-        @JvmStatic
         fun countLeanLines(source: String): Pair<Int, Int> {
             if (source.isEmpty()) return 0 to 0
             val stripped = SourceChecks.stripLeanCommentsAndStrings(source, preserveStringPlaceholders = true)

@@ -45,7 +45,7 @@ object UserCommand : TreeCommand(Create, Promote, ResetUuid, ListCmd) {
                 sender.err("User not found: ${args[0]}")
                 return true
             }
-            users.updatePermission(user.id, perm)
+            users.updateUserAdmin(user.id, permission = perm)
             sender.out("Updated ${user.username} permission to $perm")
             return true
         }

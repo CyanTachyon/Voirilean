@@ -1,17 +1,14 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Projects
-import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
-import dev.voirilyn.voirilean.jobs.ProjectService
-import dev.voirilyn.voirilean.route.utils.finishCall
-import dev.voirilyn.voirilean.route.utils.loginUser
-import dev.voirilyn.voirilean.route.utils.requireAdmin
+import dev.voirilyn.voirilean.route.utils.*
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.server.auth.*
@@ -19,171 +16,98 @@ import io.ktor.server.request.*
 import io.ktor.server.routing.*
 import io.ktor.websocket.CloseReason
 
-fun Route.workerRoutes() = authenticate("auth-jwt") {
+fun Route.workerRoutes() {
     val workerNodes = getKoin().get<WorkerNodes>()
     val projects = getKoin().get<Projects>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
     val telemetryStore = getKoin().get<TelemetryStore>()
+    val operationsQueryService = getKoin().get<OperationsQueryService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
-    val users = getKoin().get<Users>()
-    val projectService = getKoin().get<ProjectService>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
 
-    fun toView(
-        rec: WorkerNodeRecord,
-        viewer: AuthUser,
-        ownerMap: Map<UserId, UserRecord>,
-        targetEnvHash: String?,
-    ): WorkerNodeView {
-        val ownerName = if (rec.isBuiltinCentral) {
-            "系统内置 (Central)"
-        } else {
-            rec.ownerUserId?.let { ownerMap[it]?.username ?: "user#${it.value}" } ?: "系统内置"
+    authenticate("auth-jwt", optional = true) {
+        get("api/monitor") {
+            call.requireDashboardRead()
+            val viewer = call.getLoginUser()
+            val range = call.request.queryParameters["range"] ?: "1h"
+            val targetEnv = projects.resolve(call.request.queryParameters["projectId"], allowDefaultFallback = false)?.runtimeEnvHash
+            val workload = operationsQueryService.getMonitorWorkload()
+            finishCall(HttpStatus.OK, telemetryStore.buildMonitorSnapshot(range, workerRegistry, workload, viewer, targetEnv))
         }
-        val live = workerRegistry.getLive(rec.id)
-        val online = WorkerRegistry.isOnline(rec, live)
-        val readyList = live?.readyEnvs?.toList()?.sorted() ?: rec.readyEnvs
-        val prepList = live?.preparingEnvs?.toList()?.sorted() ?: emptyList()
-        val failedMap = live?.failedEnvs?.toMap() ?: rec.failedEnvs
-        val versMap = live?.envVersions?.toMap() ?: rec.envVersions
-        val matched = targetEnvHash == null || targetEnvHash in readyList
-        return WorkerNodeView(
-            id = rec.id,
-            ownerUsername = ownerName,
-            nodeName = rec.nodeName,
-            label = rec.label,
-            isBuiltinCentral = rec.isBuiltinCentral,
-            online = online,
-            enabled = rec.enabled,
-            configuredSlots = rec.configuredSlots,
-            hardwareMaxSlots = rec.hardwareMaxSlots,
-            busySlots = live?.busySlotsCount ?: 0,
-            allowDiagnostic = rec.allowDiagnostic,
-            allowAcceptance = rec.allowAcceptance,
-            preferRemoteForDiagnostic = rec.preferRemoteForDiagnostic,
-            runtimeMatched = matched,
-            readyEnvs = readyList,
-            preparingEnvs = prepList,
-            failedEnvs = failedMap,
-            envVersions = versMap,
-            cpuCores = rec.cpuCores,
-            memoryTotalBytes = rec.memoryTotalBytes,
-            diskTotalBytes = rec.diskTotalBytes,
-            canEditSlots = viewer.permission.isAdmin() || (!rec.isBuiltinCentral && rec.ownerUserId == viewer.id),
-            canEditRoles = viewer.permission.isAdmin(),
-        )
     }
 
-    route("api/workers") {
-        get {
-            val viewer = call.loginUser
-            val scopeParam = call.request.queryParameters["scope"]
-            val showAll = when {
-                scopeParam == "mine" -> false
-                scopeParam == "all" -> true
-                else -> viewer.permission.isAdmin()
-            }
-            val targetProject = projectService.resolveProject(call.request.queryParameters["projectId"], allowDefaultFallback = false)
-            val targetEnv = targetProject?.runtimeEnvHash
+    authenticate("auth-jwt") {
+        route("api/workers/{id}") {
+            fun RoutingContext.workerIdParam(): WorkerNodeId = call.reqId("id", String::toWorkerNodeIdOrNull)
 
-            val records = if (showAll) {
-                workerNodes.listAll()
-            } else {
-                workerNodes.listByOwner(viewer.id)
-            }
-            val ownerMap = users.findByIds(records.mapNotNull { it.ownerUserId }.distinct())
-            val views = records.map { rec ->
-                toView(rec, viewer, ownerMap, targetEnv)
-            }
-            finishCall(HttpStatus.OK, views)
-        }
-
-        route("/{id}") {
-            fun RoutingContext.workerIdParam(): WorkerNodeId =
-                call.parameters["id"]?.toWorkerNodeIdOrNull() ?: finishCall(HttpStatus.BadRequest)
-
-            suspend fun RoutingContext.requireManagedWorker(): Pair<AuthUser, WorkerNodeRecord> {
+            suspend fun RoutingContext.requireManagedWorker(): WorkerNodeRecord {
                 val viewer = call.loginUser
                 val rec = workerNodes.findById(workerIdParam()) ?: finishCall(HttpStatus.NotFound)
                 if (!viewer.permission.isAdmin() && (rec.isBuiltinCentral || rec.ownerUserId != viewer.id)) {
                     finishCall(HttpStatus.NotOwner)
                 }
-                return viewer to rec
-            }
-
-            suspend fun RoutingContext.respondWorkerView(viewer: AuthUser, updated: WorkerNodeRecord) {
-                val ownerMap = updated.ownerUserId?.let { users.findByIds(listOf(it)) } ?: emptyMap()
-                val targetEnv = projectService.resolveProject(call.request.queryParameters["projectId"], allowDefaultFallback = false)?.runtimeEnvHash
-                finishCall(HttpStatus.OK, toView(updated, viewer, ownerMap, targetEnv))
+                return rec
             }
 
             post("/provision") {
-                val (_, rec) = requireManagedWorker()
+                val rec = requireManagedWorker()
                 val req = runCatching { call.receive<WorkerProvisionRequest>() }.getOrElse { WorkerProvisionRequest() }
                 if (workerRegistry.getLive(rec.id) == null) {
                     finishCall(HttpStatus.Conflict.subStatus("节点当前不在线，无法下发预热指令"))
                 }
                 if (req.projectId != null) {
                     val p = projects.findById(req.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                    if (p.headRevisionSeq <= 0L) {
-                        finishCall(HttpStatus.BadRequest.subStatus("项目尚未初始化主线，暂无法预热工具链"))
-                    }
+                    if (p.headRevisionSeq <= 0L) finishCall(HttpStatus.BadRequest.subStatus("项目尚未初始化主线，暂无法预热工具链"))
                 }
                 jobDispatcher.provisionNode(rec.id, targetProjectId = req.projectId, force = true)
                 finishCall(HttpStatus.Accepted, mapOf("status" to "provision_requested"))
             }
 
-            patch("/slots") {
-                val (viewer, rec) = requireManagedWorker()
-                val req = call.receive<UpdateWorkerSlotsRequest>()
-                if (req.configuredSlots !in 1..rec.hardwareMaxSlots) {
-                    finishCall(HttpStatus.BadRequest.subStatus("槽位数必须在 1..${rec.hardwareMaxSlots} 之间"))
+            patch {
+                val req = call.receive<UpdateWorkerConfigRequest>()
+                val editingRoles = req.allowDiagnostic != null || req.allowAcceptance != null ||
+                    req.preferRemoteForDiagnostic != null || req.enabled != null
+                val rec = if (editingRoles) {
+                    call.requireAdmin()
+                    workerNodes.findById(workerIdParam()) ?: finishCall(HttpStatus.NotFound)
+                } else {
+                    requireManagedWorker()
                 }
-                val updated = workerNodes.updateSlots(rec.id, req.configuredSlots) ?: finishCall(HttpStatus.NotFound)
-                workerRegistry.pushConfigUpdate(updated)
-                snapshotService.notifyWorkersChanged()
-                respondWorkerView(viewer, updated)
-            }
-
-            patch("/roles") {
-                val admin = call.requireAdmin()
-                val id = workerIdParam()
-                val req = call.receive<UpdateWorkerRolesRequest>()
-                val prevEnabled = workerNodes.findById(id)?.enabled ?: false
-                val updated = workerNodes.updateRoles(
-                    id = id,
+                req.configuredSlots?.let { slots ->
+                    if (slots !in 1..rec.hardwareMaxSlots) {
+                        finishCall(HttpStatus.BadRequest.subStatus("槽位数必须在 1..${rec.hardwareMaxSlots} 之间"))
+                    }
+                }
+                val updated = workerNodes.updateConfig(
+                    id = rec.id,
+                    configuredSlots = req.configuredSlots,
                     allowDiagnostic = req.allowDiagnostic,
                     allowAcceptance = req.allowAcceptance,
                     preferRemoteForDiagnostic = req.preferRemoteForDiagnostic,
                     enabled = req.enabled,
                 ) ?: finishCall(HttpStatus.NotFound)
                 workerRegistry.pushConfigUpdate(updated)
-                if (!prevEnabled && updated.enabled && workerRegistry.getLive(id) != null) {
-                    jobDispatcher.provisionNode(id, force = false)
+                if (!rec.enabled && updated.enabled && workerRegistry.getLive(rec.id) != null) {
+                    jobDispatcher.provisionNode(rec.id, force = false)
                 }
                 snapshotService.notifyWorkersChanged()
-                respondWorkerView(admin, updated)
+                finishCall(HttpStatus.OK)
             }
 
             delete {
-                val viewer = call.loginUser
-                val id = workerIdParam()
-                val rec = workerNodes.findById(id) ?: finishCall(HttpStatus.NotFound)
+                val rec = requireManagedWorker()
                 if (rec.isBuiltinCentral) {
                     finishCall(HttpStatus.BadRequest.subStatus("内置中央节点不可删除，可通过取消「启用调度」关闭本地算力"))
                 }
-                if (!viewer.permission.isAdmin() && rec.ownerUserId != viewer.id) {
-                    finishCall(HttpStatus.NotOwner)
-                }
-                workerRegistry.getLive(id)?.let { live ->
-                    workerRegistry.unregister(id, live)
+                workerRegistry.getLive(rec.id)?.let { live ->
+                    workerRegistry.unregister(rec.id, live)
                     live.transport.close(CloseReason(CloseReason.Codes.NORMAL, "Worker deleted"))
                 }
-                jobDispatcher.handleWorkerDisconnected(id, "Worker deleted")
-                val deleted = workerNodes.deleteById(id)
-                telemetryStore.removeNode(id)
+                jobDispatcher.handleWorkerDisconnected(rec.id, "Worker deleted")
+                workerNodes.deleteById(rec.id)
+                telemetryStore.removeNode(rec.id)
                 snapshotService.notifyWorkersChanged()
-                finishCall(HttpStatus.OK, WorkerDeleteResponse(id = id.value, deleted = deleted))
+                finishCall(HttpStatus.OK)
             }
         }
     }

@@ -25,17 +25,66 @@ object CardGraphValidator {
 
     private val ownedModuleCodeRegex = Regex("""^src/[^/]+/(?:Impl|Specs)(?:/.*)?$""")
 
-    @JvmStatic
     fun ownedCodePaths(ownedPaths: List<String>): List<String> =
         ownedPaths.filter { ownedModuleCodeRegex.matches(it) || it.startsWith("src/Targets/") }
 
-    @JvmStatic
     fun ownedTargetCodes(ownedPaths: List<String>): List<String> =
         ownedPaths.mapNotNull { path ->
             if (!path.startsWith("src/Targets/") || !path.endsWith(".lean")) return@mapNotNull null
             val inner = path.removePrefix("src/Targets/").removeSuffix(".lean")
             if (inner.isEmpty() || '/' in inner) null else inner
         }.distinct()
+
+    fun initialStatusForDeps(dependsOn: List<String>, byCode: Map<String, CardRecord>): CardStatus =
+        if (dependsOn.all { byCode[it]?.status?.isDependencySatisfied() == true }) CardStatus.READY else CardStatus.BLOCKED
+
+    fun validateTargetCode(code: String, targetCode: String): String? {
+        val scan = SourceChecks.scanTexts(mapOf("src/Targets/$code.lean" to targetCode), jobConfig.forbiddenTokens)
+        if (scan.passed) return null
+        val v = scan.violations.first()
+        return "targetCode 包含禁用符号 '${v.token}' (line ${v.line})"
+    }
+
+    fun validateStubFiles(
+        moduleRoot: String,
+        existingMainlinePaths: Set<String>,
+        stubFiles: Map<String, String>,
+        allowedSpecOwnedPaths: Set<String> = emptySet(),
+        forbidKeys: Set<String> = emptySet(),
+        forbidExistingMainline: Boolean = false,
+    ): Map<String, String> {
+        val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
+        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
+        val normStubs = linkedMapOf<String, String>()
+        for ((rawPath, content) in stubFiles) {
+            val norm = FileUtils.normalizeRelativePath(rawPath)
+            val validImplStub = norm.startsWith(implPfx) && norm.endsWith(".lean")
+            val validSpecStub = allowedSpecOwnedPaths.isNotEmpty() &&
+                norm.startsWith(specsPfx) &&
+                norm.endsWith(".lean") &&
+                norm in allowedSpecOwnedPaths &&
+                norm !in existingMainlinePaths &&
+                norm !in forbidKeys
+            require((validImplStub || validSpecStub) && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
+                if (allowedSpecOwnedPaths.isNotEmpty()) {
+                    "Stub 文件 '$norm' 必须位于 ${implPfx}*.lean，或匹配新建 SPEC 子卡的 ${specsPfx}*.lean"
+                } else {
+                    "Stub 文件必须位于 ${implPfx}*.lean 且不含非法字符: $norm"
+                }
+            }
+            if (forbidExistingMainline) {
+                require(norm !in existingMainlinePaths) { "临时 stub 文件不能覆盖已存在于主线的模块: $norm" }
+                require(norm !in forbidKeys) { "临时 stub 文件不能与当前会话修改的正式文件重叠: $norm" }
+            }
+            val reverseScan = SourceChecks.scanTexts(mapOf(norm to content), emptyList())
+            if (!reverseScan.passed) {
+                val v = reverseScan.violations.first()
+                throw IllegalArgumentException("Stub '$norm' 禁止包含 '${v.token}' (line ${v.line})")
+            }
+            normStubs[norm] = content
+        }
+        return normStubs
+    }
 
     fun validateSpecAndStubFiles(
         moduleRoot: String,
@@ -45,19 +94,14 @@ object CardGraphValidator {
         newSpecOwnedPaths: Set<String> = emptySet(),
     ): Pair<Map<String, String>, Map<String, String>> {
         val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
-        val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
         val normSpecs = linkedMapOf<String, String>()
         for ((rawPath, content) in specFiles) {
             val norm = FileUtils.normalizeRelativePath(rawPath)
             require(norm.startsWith(specsPfx) && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
                 "Spec 文件必须位于 ${specsPfx}*.lean 且不含非法字符: $norm"
             }
-            require(norm !in existingMainlinePaths) {
-                "Spec 文件已存在于主线且不可覆盖: $norm"
-            }
-            require(norm !in newSpecOwnedPaths) {
-                "Spec 文件 '$norm' 与子卡 SPEC ownedPaths 冲突（请使用 stubFiles 提供临时桩文件）"
-            }
+            require(norm !in existingMainlinePaths) { "Spec 文件已存在于主线且不可覆盖: $norm" }
+            require(norm !in newSpecOwnedPaths) { "Spec 文件 '$norm' 与子卡 SPEC ownedPaths 冲突（请使用 stubFiles 提供临时桩文件）" }
             val scan = SourceChecks.scanTexts(mapOf(norm to content), jobConfig.forbiddenTokens)
             if (!scan.passed) {
                 val v = scan.violations.first()
@@ -65,30 +109,13 @@ object CardGraphValidator {
             }
             normSpecs[norm] = content
         }
-        val normStubs = linkedMapOf<String, String>()
-        for ((rawPath, content) in stubFiles) {
-            val norm = FileUtils.normalizeRelativePath(rawPath)
-            val validImplStub = norm.startsWith(implPfx) && norm.endsWith(".lean")
-            val validSpecStub = newSpecOwnedPaths.isNotEmpty() &&
-                norm.startsWith(specsPfx) &&
-                norm.endsWith(".lean") &&
-                norm in newSpecOwnedPaths &&
-                norm !in existingMainlinePaths &&
-                norm !in normSpecs
-            require((validImplStub || validSpecStub) && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
-                if (newSpecOwnedPaths.isNotEmpty()) {
-                    "Stub 文件 '$norm' 必须位于 ${implPfx}*.lean，或匹配新建 SPEC 子卡的 ${specsPfx}*.lean"
-                } else {
-                    "Stub 文件必须位于 ${implPfx}*.lean 且不含非法字符: $norm"
-                }
-            }
-            val reverseScan = SourceChecks.scanTexts(mapOf(norm to content), emptyList())
-            if (!reverseScan.passed) {
-                val v = reverseScan.violations.first()
-                throw IllegalArgumentException("Stub '$norm' 禁止包含 '${v.token}' (line ${v.line})")
-            }
-            normStubs[norm] = content
-        }
+        val normStubs = validateStubFiles(
+            moduleRoot = moduleRoot,
+            existingMainlinePaths = existingMainlinePaths,
+            stubFiles = stubFiles,
+            allowedSpecOwnedPaths = newSpecOwnedPaths,
+            forbidKeys = normSpecs.keys,
+        )
         return normSpecs to normStubs
     }
 
@@ -99,17 +126,13 @@ object CardGraphValidator {
             if (node in visited) return null
             if (!visiting.add(node)) return node
             for (dep in edges[node].orEmpty()) {
-                if (dep in edges) {
-                    dfs(dep)?.let { return it }
-                }
+                if (dep in edges) dfs(dep)?.let { return it }
             }
             visiting.remove(node)
             visited.add(node)
             return null
         }
-        for (n in edges.keys) {
-            dfs(n)?.let { return it }
-        }
+        for (n in edges.keys) dfs(n)?.let { return it }
         return null
     }
 
@@ -119,12 +142,8 @@ object CardGraphValidator {
         existingSpecOwnedPaths: List<String>,
     ): String? {
         for (p in specPaths) {
-            if (p in existingMainlinePaths) {
-                return "Spec 文件 '$p' 已存在于主线，不能重复声明或覆盖"
-            }
-            if (pathsOverlap(listOf(p), existingSpecOwnedPaths)) {
-                return "Spec 路径 '$p' 与已有卡片的 spec ownedPaths 重叠"
-            }
+            if (p in existingMainlinePaths) return "Spec 文件 '$p' 已存在于主线，不能重复声明或覆盖"
+            if (pathsOverlap(listOf(p), existingSpecOwnedPaths)) return "Spec 路径 '$p' 与已有卡片的 spec ownedPaths 重叠"
         }
         return null
     }
@@ -137,41 +156,32 @@ object CardGraphValidator {
         activeSessions: List<SessionRecord>,
         activeUsers: Map<UserId, UserRecord> = emptyMap(),
     ): ClaimCheckResult {
-        if (project.status == ProjectStatus.ARCHIVED) {
-            return ClaimCheckResult(false, "项目已归档，禁止领取任务", ClaimBlockKind.UNAVAILABLE)
+        when (project.status) {
+            ProjectStatus.ARCHIVED -> return ClaimCheckResult(false, "项目已归档，禁止领取任务", ClaimBlockKind.UNAVAILABLE)
+            ProjectStatus.COMPLETED -> return ClaimCheckResult(false, "项目已完成，禁止领取任务", ClaimBlockKind.UNAVAILABLE)
+            else -> Unit
         }
-        if (project.status == ProjectStatus.COMPLETED) {
-            return ClaimCheckResult(false, "项目已完成，禁止领取任务", ClaimBlockKind.UNAVAILABLE)
+        val statusMsg = when {
+            card.status.isTerminalComplete() -> "任务已完成 (${card.status})"
+            card.status.isVoided() -> "任务已终结 (${card.status})"
+            card.status == CardStatus.PENDING_APPROVAL -> "TERMINAL 卡片等待审批 (PENDING_APPROVAL)"
+            card.status == CardStatus.NEEDS_HUMAN_REVIEW -> "卡片等待人工介入 (NEEDS_HUMAN_REVIEW)"
+            else -> null
         }
-        if (card.status.isTerminalComplete()) {
-            return ClaimCheckResult(false, "任务已完成 (${card.status})", ClaimBlockKind.UNAVAILABLE)
-        }
-        if (card.status.isVoided()) {
-            return ClaimCheckResult(false, "任务已终结 (${card.status})", ClaimBlockKind.UNAVAILABLE)
-        }
-        if (card.status == CardStatus.PENDING_APPROVAL) {
-            return ClaimCheckResult(false, "TERMINAL 卡片等待审批 (PENDING_APPROVAL)", ClaimBlockKind.UNAVAILABLE)
-        }
-        if (card.status == CardStatus.NEEDS_HUMAN_REVIEW) {
-            return ClaimCheckResult(false, "卡片等待人工介入 (NEEDS_HUMAN_REVIEW)", ClaimBlockKind.UNAVAILABLE)
-        }
+        if (statusMsg != null) return ClaimCheckResult(false, statusMsg, ClaimBlockKind.UNAVAILABLE)
+
         val act = activeSessions.firstOrNull { it.cardId == card.id }
         if (act != null || card.status == CardStatus.ACTIVE) {
             val ownerDesc = act?.let { activeUsers[it.userId]?.username ?: it.userId.toString() }
-            val msg = if (ownerDesc != null) "已被用户 $ownerDesc 领取" else "任务已被其他会话领取"
-            return ClaimCheckResult(false, msg, ClaimBlockKind.UNAVAILABLE)
+            return ClaimCheckResult(false, if (ownerDesc != null) "已被用户 $ownerDesc 领取" else "任务已被其他会话领取", ClaimBlockKind.UNAVAILABLE)
         }
-        val missingDeps = card.dependsOn.filter { code ->
-            allByCode[code]?.status?.isDependencySatisfied() != true
-        }
+        val missingDeps = card.dependsOn.filter { allByCode[it]?.status?.isDependencySatisfied() != true }
         if (missingDeps.isNotEmpty()) {
             return ClaimCheckResult(false, "前置依赖未完成: ${missingDeps.joinToString(", ")}", ClaimBlockKind.CONFLICT)
         }
         val myCodePaths = ownedCodePaths(card.ownedPaths)
         val pathConflict = activeSessions.firstOrNull { s ->
-            s.cardId != card.id && allById[s.cardId]?.let { other ->
-                pathsOverlap(myCodePaths, ownedCodePaths(other.ownedPaths))
-            } == true
+            s.cardId != card.id && allById[s.cardId]?.let { pathsOverlap(myCodePaths, ownedCodePaths(it.ownedPaths)) } == true
         }
         if (pathConflict != null) {
             val otherCode = allById[pathConflict.cardId]?.code ?: pathConflict.cardId.cardCode()
@@ -180,17 +190,13 @@ object CardGraphValidator {
         if (card.kind == CardKind.MAINTENANCE) {
             for (tc in ownedTargetCodes(card.ownedPaths)) {
                 val targetCard = allByCode[tc] ?: continue
-                val targetActive = targetCard.status == CardStatus.ACTIVE || activeSessions.any { it.cardId == targetCard.id }
-                if (targetActive) {
+                if (targetCard.status == CardStatus.ACTIVE || activeSessions.any { it.cardId == targetCard.id }) {
                     return ClaimCheckResult(false, "目标卡片 $tc 正在活跃会话中，无法并发领取维护卡", ClaimBlockKind.CONFLICT)
                 }
             }
         }
         val activeRepair = activeSessions.firstNotNullOfOrNull { s ->
-            val other = allById[s.cardId]
-            if (other != null && other.id != card.id && other.kind == CardKind.MAINTENANCE && card.code in ownedTargetCodes(other.ownedPaths)) {
-                other
-            } else null
+            allById[s.cardId]?.takeIf { it.id != card.id && it.kind == CardKind.MAINTENANCE && card.code in ownedTargetCodes(it.ownedPaths) }
         }
         if (activeRepair != null) {
             return ClaimCheckResult(false, "目标文件 src/Targets/${card.code}.lean 正在被维护卡 ${activeRepair.code} 修复中", ClaimBlockKind.CONFLICT)
@@ -271,22 +277,12 @@ object CardGraphValidator {
         return normalized.distinct()
     }
 
-    fun validateOwnedImplPaths(
-        paths: List<String>,
-        cardCode: String,
-        moduleRoot: String,
-        includeNote: Boolean = true,
-    ): List<String> =
-        validateOwnedPaths(paths, cardCode, CardKind.PROOF, moduleRoot, includeNote = includeNote)
-
     fun pathsOverlap(a: List<String>, b: List<String>): Boolean {
         for (pa in a) {
+            val na = pa.trimEnd('/')
             for (pb in b) {
-                val na = pa.trimEnd('/')
                 val nb = pb.trimEnd('/')
-                if (na == nb || nb.startsWith("$na/") || na.startsWith("$nb/")) {
-                    return true
-                }
+                if (na == nb || nb.startsWith("$na/") || na.startsWith("$nb/")) return true
             }
         }
         return false
@@ -302,9 +298,7 @@ object CardGraphValidator {
         require(!parentCard.status.isTerminalComplete() && !parentCard.status.isVoided()) {
             "Parent card ${parentCard.code} in status ${parentCard.status} cannot be split"
         }
-        require(parentCard.kind != CardKind.MAINTENANCE) {
-            "MAINTENANCE card ${parentCard.code} cannot be split"
-        }
+        require(parentCard.kind != CardKind.MAINTENANCE) { "MAINTENANCE card ${parentCard.code} cannot be split" }
         val cfg = project.config
         require(req.children.isNotEmpty()) { "split must create at least 1 child card" }
         require(req.children.size <= cfg.maxChildrenPerSplit) {
@@ -315,14 +309,11 @@ object CardGraphValidator {
             "split depth ($nextDepth) exceeds project maxSplitDepth (${cfg.maxSplitDepth})"
         }
 
-        val activeExistingByCode = allProjectCards
-            .filter { !it.status.isVoided() }
-            .associateBy { it.code }
+        val activeExistingByCode = allProjectCards.filter { !it.status.isVoided() }.associateBy { it.code }
         val allExistingCodes = allProjectCards.map { it.code }.toSet()
 
         val seenNewCodes = linkedSetOf<String>()
-        val normalizedChildren = mutableListOf<SplitChildSpec>()
-        for (child in req.children) {
+        val normalizedChildren = req.children.map { child ->
             val code = child.code.trim()
             require(CARD_CODE_REGEX.matches(code)) { "Invalid child card code: '$code'" }
             require(code != "GENESIS" && code != "TERMINAL") { "Reserved card code: '$code'" }
@@ -333,37 +324,21 @@ object CardGraphValidator {
                 "Child card $code cannot have kind ${child.kind}"
             }
             if (parentCard.kind == CardKind.GENESIS) {
-                require(child.kind == CardKind.SPEC) {
-                    "GENESIS split child '$code' must have kind SPEC"
-                }
+                require(child.kind == CardKind.SPEC) { "GENESIS split child '$code' must have kind SPEC" }
             } else if (parentCard.kind != CardKind.SPEC) {
-                require(child.kind != CardKind.SPEC) {
-                    "Only GENESIS or SPEC cards may split into SPEC child cards (child '$code')"
-                }
+                require(child.kind != CardKind.SPEC) { "Only GENESIS or SPEC cards may split into SPEC child cards (child '$code')" }
             }
             require(child.targetCode.isNotBlank()) { "Child card $code must specify non-blank Lean targetCode" }
-            val targetCheck = SourceChecks.scanTexts(
-                mapOf("src/Targets/$code.lean" to child.targetCode),
-                jobConfig.forbiddenTokens,
-            )
-            require(targetCheck.passed) {
-                val first = targetCheck.violations.first()
-                "Child targetCode for $code contains forbidden token '${first.token}' at line ${first.line}"
-            }
-            val cleanOwned = validateOwnedPaths(child.ownedPaths, code, child.kind, project.moduleRoot)
-            normalizedChildren.add(
-                child.copy(
-                    code = code,
-                    ownedPaths = cleanOwned,
-                    dependsOn = child.dependsOn.map { CardId(it.trim()).cardCode() }.distinct(),
-                )
+            validateTargetCode(code, child.targetCode)?.let { throw IllegalArgumentException("Child $code $it") }
+            child.copy(
+                code = code,
+                ownedPaths = validateOwnedPaths(child.ownedPaths, code, child.kind, project.moduleRoot),
+                dependsOn = child.dependsOn.map { CardId(it.trim()).cardCode() }.distinct(),
             )
         }
 
         val newCodeSet = seenNewCodes.toSet()
-        val existingParentDeps = parentCard.dependsOn
-            .filter { it.isNotEmpty() && it != parentCard.code }
-            .distinct()
+        val existingParentDeps = parentCard.dependsOn.filter { it.isNotEmpty() && it != parentCard.code }.distinct()
         val existingParentDepSet = existingParentDeps.toSet()
         val rewireDeps = req.rewireParentDependsOn.map { CardId(it.trim()).cardCode() }.distinct()
         require(rewireDeps.isNotEmpty()) { "rewireParentDependsOn must not be empty" }
@@ -373,86 +348,46 @@ object CardGraphValidator {
                 "Unknown dependency '$dep' in rewireParentDependsOn"
             }
         }
-        require(rewireDeps.any { it in newCodeSet }) {
-            "rewireParentDependsOn must include at least one newly created child card"
-        }
-        // Always retain parentCard's existing dependencies (including previously COMPLETED or ERROR/CANCELED
-        // split children) so re-splitting never disconnects historical dependencies into orphan nodes.
+        require(rewireDeps.any { it in newCodeSet }) { "rewireParentDependsOn must include at least one newly created child card" }
         val mergedParentDeps = (existingParentDeps + rewireDeps).distinct()
 
         for (child in normalizedChildren) {
             for (dep in child.dependsOn) {
-                require(dep != parentCard.code) {
-                    "Child ${child.code} cannot depend on parent ${parentCard.code}"
-                }
+                require(dep != parentCard.code) { "Child ${child.code} cannot depend on parent ${parentCard.code}" }
                 require(dep != child.code) { "Self-dependency on child ${child.code}" }
-                require(dep in newCodeSet || dep in activeExistingByCode) {
-                    "Child ${child.code} depends on unknown/voided card '$dep'"
-                }
+                require(dep in newCodeSet || dep in activeExistingByCode) { "Child ${child.code} depends on unknown/voided card '$dep'" }
             }
         }
 
-        // Cycle detection on full graph after rewiring
         val edges = linkedMapOf<String, Set<String>>()
         for (c in activeExistingByCode.values) {
-            if (c.code == parentCard.code) {
-                edges[c.code] = mergedParentDeps.toSet()
-            } else {
-                edges[c.code] = c.dependsOn.toSet()
-            }
+            edges[c.code] = if (c.code == parentCard.code) mergedParentDeps.toSet() else c.dependsOn.toSet()
         }
-        for (child in normalizedChildren) {
-            edges[child.code] = child.dependsOn.toSet()
-        }
+        for (child in normalizedChildren) edges[child.code] = child.dependsOn.toSet()
+        findCycleNode(edges)?.let { throw IllegalArgumentException("Cycle detected in dependency graph involving card '$it'") }
 
-        findCycleNode(edges)?.let { cycleNode ->
-            throw IllegalArgumentException("Cycle detected in dependency graph involving card '$cycleNode'")
-        }
-
-        // Single-sink verification: every new child C must have a directed path within (C -> dependents -> parentCard)
+        // Single-sink verification
         val newByCode = normalizedChildren.associateBy { it.code }
         val canReachParent = hashSetOf<String>()
         val queue = ArrayDeque<String>()
-        for (dep in rewireDeps) {
-            if (dep in newCodeSet && canReachParent.add(dep)) {
-                queue.addLast(dep)
-            }
-        }
+        for (dep in rewireDeps) if (dep in newCodeSet && canReachParent.add(dep)) queue.addLast(dep)
         while (queue.isNotEmpty()) {
-            val cur = queue.removeFirst()
-            val curSpec = newByCode[cur] ?: continue
-            for (d in curSpec.dependsOn) {
-                if (d in newCodeSet && canReachParent.add(d)) {
-                    queue.addLast(d)
-                }
+            for (d in newByCode[queue.removeFirst()]?.dependsOn.orEmpty()) {
+                if (d in newCodeSet && canReachParent.add(d)) queue.addLast(d)
             }
         }
-        val unreachableChildren = newCodeSet - canReachParent
-        require(unreachableChildren.isEmpty()) {
-            "Split DAG must have parent '${parentCard.code}' as its unique sink; unreachable/dangling children: ${unreachableChildren.sorted().joinToString(", ")}"
+        val unreachable = newCodeSet - canReachParent
+        require(unreachable.isEmpty()) {
+            "Split DAG must have parent '${parentCard.code}' as its unique sink; unreachable/dangling children: ${unreachable.sorted().joinToString(", ")}"
         }
 
-        // Compute transitive dependencies (ancestors) for path disjointness among concurrent unfinished cards
         val ancestorMemo = hashMapOf<String, Set<String>>()
-        fun ancestorsOf(code: String): Set<String> {
-            ancestorMemo[code]?.let { return it }
-            val res = hashSetOf<String>()
-            for (d in edges[code].orEmpty()) {
-                res.add(d)
-                res.addAll(ancestorsOf(d))
-            }
-            ancestorMemo[code] = res
-            return res
+        fun ancestorsOf(code: String): Set<String> = ancestorMemo.getOrPut(code) {
+            buildSet { for (d in edges[code].orEmpty()) { add(d); addAll(ancestorsOf(d)) } }
         }
+        fun comparable(a: String, b: String): Boolean = b in ancestorsOf(a) || a in ancestorsOf(b)
 
-        val unfinishedExisting = activeExistingByCode.values.filter {
-            !it.status.isTerminalComplete() && it.code != parentCard.code
-        }
-
-        fun comparable(a: String, b: String): Boolean =
-            b in ancestorsOf(a) || a in ancestorsOf(b)
-
-        // Check new children pairwise & vs other concurrent unfinished cards
+        val unfinishedExisting = activeExistingByCode.values.filter { !it.status.isTerminalComplete() && it.code != parentCard.code }
         val specsPfx = LeanImportsGenerator.specsPrefix(project.moduleRoot)
         val implPfx = LeanImportsGenerator.implPrefix(project.moduleRoot)
         val allNewSpecOwnedPaths = linkedSetOf<String>()
@@ -463,36 +398,27 @@ object CardGraphValidator {
         for (i in normalizedChildren.indices) {
             val a = normalizedChildren[i]
             val aSpec = a.ownedPaths.filter { it.startsWith(specsPfx) }
-            findSpecPathConflict(aSpec, existingMainlinePaths, allExistingSpecOwnedPaths)?.let { err ->
-                throw IllegalArgumentException("SPEC child '${a.code}': $err")
+            val aImpl = a.ownedPaths.filter { it.startsWith(implPfx) }
+            findSpecPathConflict(aSpec, existingMainlinePaths, allExistingSpecOwnedPaths)?.let {
+                throw IllegalArgumentException("SPEC child '${a.code}': $it")
             }
             for (p in aSpec) {
-                require(allNewSpecOwnedPaths.add(p)) {
-                    "SPEC child '${a.code}' spec path '$p' duplicates another child's spec path"
-                }
+                require(allNewSpecOwnedPaths.add(p)) { "SPEC child '${a.code}' spec path '$p' duplicates another child's spec path" }
             }
             for (j in i + 1 until normalizedChildren.size) {
                 val b = normalizedChildren[j]
-                val bSpec = b.ownedPaths.filter { it.startsWith(specsPfx) }
-                require(!pathsOverlap(aSpec, bSpec)) {
+                require(!pathsOverlap(aSpec, b.ownedPaths.filter { it.startsWith(specsPfx) })) {
                     "Split children '${a.code}' and '${b.code}' have overlapping $specsPfx ownedPaths"
                 }
-            }
-
-            val aImpl = a.ownedPaths.filter { it.startsWith(implPfx) }
-            for (j in i + 1 until normalizedChildren.size) {
-                val b = normalizedChildren[j]
                 if (!comparable(a.code, b.code)) {
-                    val bImpl = b.ownedPaths.filter { it.startsWith(implPfx) }
-                    require(!pathsOverlap(aImpl, bImpl)) {
+                    require(!pathsOverlap(aImpl, b.ownedPaths.filter { it.startsWith(implPfx) })) {
                         "Concurrent split children '${a.code}' and '${b.code}' have overlapping ownedPaths"
                     }
                 }
             }
             for (other in unfinishedExisting) {
                 if (!comparable(a.code, other.code)) {
-                    val otherImpl = other.ownedPaths.filter { it.startsWith(implPfx) }
-                    require(!pathsOverlap(aImpl, otherImpl)) {
+                    require(!pathsOverlap(aImpl, other.ownedPaths.filter { it.startsWith(implPfx) })) {
                         "Child '${a.code}' ownedPaths overlap concurrent unfinished card '${other.code}'"
                     }
                 }
@@ -506,12 +432,6 @@ object CardGraphValidator {
             stubFiles = req.stubFiles,
             newSpecOwnedPaths = allNewSpecOwnedPaths,
         )
-
-        return ValidatedSplit(
-            children = normalizedChildren,
-            rewireParentDependsOn = mergedParentDeps,
-            normalizedSpecFiles = normSpecs,
-            normalizedStubFiles = normStubs,
-        )
+        return ValidatedSplit(normalizedChildren, mergedParentDeps, normSpecs, normStubs)
     }
 }

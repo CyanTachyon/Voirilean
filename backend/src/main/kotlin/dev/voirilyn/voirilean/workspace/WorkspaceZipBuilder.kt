@@ -3,15 +3,14 @@ package dev.voirilyn.voirilean.workspace
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.plugin.contentNegotiation.showJson
+import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.workDir
 import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -26,35 +25,33 @@ private data class WorkspaceCredentials(
 
 class WorkspaceZipBuilder {
     private val logger = VoirileanLogger.getLogger<WorkspaceZipBuilder>()
-    private val json = Json { prettyPrint = true; encodeDefaults = true }
     private val templateInitLock = Any()
 
     private val embeddedFiles = listOf(
-        "AGENTS.md" to "AGENTS.md",
-        "CLAUDE.md" to "CLAUDE.md",
-        "GEMINI.md" to "GEMINI.md",
-        "README.md" to "README.md",
-        "gitignore.template" to ".gitignore",
-        "scripts/voirilean.py" to "scripts/voirilean.py",
-        "scripts/vl.sh" to "scripts/vl.sh",
-        "scripts/vl.ps1" to "scripts/vl.ps1",
-        "skills/voirilean-workflow/SKILL.md" to "skills/voirilean-workflow/SKILL.md",
-        "skills/literature-aligned-planning/SKILL.md" to "skills/literature-aligned-planning/SKILL.md",
-        "skills/genesis-formalization/SKILL.md" to "skills/genesis-formalization/SKILL.md",
-        "skills/card-splitting-dag/SKILL.md" to "skills/card-splitting-dag/SKILL.md",
-        "skills/lean-proof-and-notes/SKILL.md" to "skills/lean-proof-and-notes/SKILL.md",
-        "templates/submit-terminal.example.json" to "templates/submit-terminal.example.json",
-        "templates/genesis-split-spec.example.json" to "templates/genesis-split-spec.example.json",
-        "templates/split.example.json" to "templates/split.example.json",
-        "templates/create-card.example.json" to "templates/create-card.example.json",
-        "templates/create-maintenance-card.example.json" to "templates/create-maintenance-card.example.json",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        "README.md",
+        "gitignore.template",
+        "scripts/voirilean.py",
+        "scripts/vl.sh",
+        "scripts/vl.ps1",
+        "skills/voirilean-workflow/SKILL.md",
+        "skills/literature-aligned-planning/SKILL.md",
+        "skills/genesis-formalization/SKILL.md",
+        "skills/card-splitting-dag/SKILL.md",
+        "skills/lean-proof-and-notes/SKILL.md",
+        "templates/submit-terminal.example.json",
+        "templates/genesis-split-spec.example.json",
+        "templates/split.example.json",
+        "templates/create-card.example.json",
+        "templates/create-maintenance-card.example.json",
     )
 
     fun resolveTemplateDir(rawDir: String, baseWorkDir: File = workDir): File {
         val trimmed = rawDir.trim()
         require(trimmed.isNotEmpty()) { "system.workspaceTemplateDir must not be blank" }
-        val f = File(trimmed)
-        return (if (f.isAbsolute) f else File(baseWorkDir, trimmed)).canonicalFile
+        return FileUtils.resolvePath(baseWorkDir, trimmed)
     }
 
     /**
@@ -73,19 +70,12 @@ class WorkspaceZipBuilder {
             templateDir.mkdirs()
         }
 
-        for ((srcRel, outRel) in embeddedFiles) {
+        for (srcRel in embeddedFiles) {
+            val outRel = if (srcRel == "gitignore.template") ".gitignore" else srcRel
             val bytes = javaClass.getResourceAsStream("/agent-workspace/$srcRel")?.readAllBytes()
                 ?: error("Missing embedded agent-workspace resource: $srcRel")
             val outFile = File(templateDir, outRel)
-            outFile.parentFile?.mkdirs()
-            val tmpFile = File(outFile.parentFile, ".tmp-${outFile.name}-${System.nanoTime()}")
-            try {
-                tmpFile.writeBytes(bytes)
-                Files.move(tmpFile.toPath(), outFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            } catch (t: Throwable) {
-                runCatching { tmpFile.delete() }
-                throw t
-            }
+            FileUtils.atomicWriteBytes(outFile, bytes)
             if (outRel == "scripts/vl.sh" || outRel == "scripts/voirilean.py") {
                 runCatching { outFile.setExecutable(true, false) }
             }
@@ -111,7 +101,6 @@ class WorkspaceZipBuilder {
         )
     }
 
-    @JvmOverloads
     fun buildZipForCredentials(
         username: String,
         workUuid: String,
@@ -129,7 +118,7 @@ class WorkspaceZipBuilder {
             username = username,
             generatedAt = Clock.System.now().toString(),
         )
-        val credsBytes = (json.encodeToString(creds) + "\n").toByteArray(Charsets.UTF_8)
+        val credsBytes = (showJson.encodeToString(creds) + "\n").toByteArray(Charsets.UTF_8)
 
         val base = templateDir.toPath()
         val files = templateDir.walkTopDown()

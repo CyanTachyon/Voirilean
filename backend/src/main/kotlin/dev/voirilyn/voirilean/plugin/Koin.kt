@@ -58,19 +58,19 @@ fun Application.installCentralKoin() = install(Koin) {
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
         single { ProjectCodeStatsService(get(), get()) }
-        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get()) }
         single { ProjectDependencyService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceManager(get(), get(), get(), get(), get(), get()) }
         single { ProjectDocsService(get(), get(), get(), get(), get(), get()) }
-        single { OperationsQueryService(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { OperationsQueryService(get(), get(), get(), get(), get(), get(), get()) }
         single { QueueMetricsService(get(), get(), get()) }
         single { LeaderboardService(get(), get(), get()) }
         single { ProjectService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { SessionLifecycleService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { CardService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { JobDispatcher(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { BlobCache(fallbackReader = { sha -> runCatching { get<SourceStore>().readObjectBytes(sha) }.getOrNull() }) }
         single { BuildSeedCache() }
         single { ProjectDependencyCache() }
@@ -91,9 +91,9 @@ fun Application.installCentralKoin() = install(Koin) {
             )
         }
         single { WorkerEngine(get(), get(), get(), get(), get()) }
-        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get(), get()) }
+        single { CentralLocalExecutor(get(), get(), get(), get(), get(), get()) }
         single { WorkspaceZipBuilder() }
-        single { McpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { McpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { WorkerBundleService(onStateChanged = { get<PanelSnapshotService>().notifyWorkersChanged() }) }
         single { StorageJanitor(get(), get(), get(), get(), get(), get(), get()) }
     })

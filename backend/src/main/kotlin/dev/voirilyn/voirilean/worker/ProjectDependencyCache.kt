@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
  * `BuildArtifactStore`, verified/built once with `lake build <DepModuleRoot>`, promoted atomically,
  * and then mounted strictly read-only (`--ro-bind` in Bubblewrap) into downstream jobs.
  */
-class ProjectDependencyCache @JvmOverloads constructor(
+class ProjectDependencyCache(
     private val customRootDir: File? = null,
 ) {
     private val logger = VoirileanLogger.getLogger<ProjectDependencyCache>()
@@ -64,10 +64,6 @@ class ProjectDependencyCache @JvmOverloads constructor(
 
     private fun release(depCacheKey: String) = dirSupport.releaseRef(depCacheKey)
 
-    private fun hasCompiledOleanAndTrace(buildDir: File, srcPath: String): Boolean =
-        !BuildArtifactLayout.isCompilableSrcModule(srcPath) ||
-            BuildArtifactLayout.hasCompiledOlean(buildDir, srcPath, requireTrace = true)
-
     private fun isReadyDirValid(dir: File, dep: AssignedProjectDependency): Boolean {
         val marker = File(dir, ".ready.json")
         val buildDir = File(dir, ".lake/build")
@@ -75,7 +71,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
         if (!File(dir, "lakefile.toml").isFile || !File(dir, "lean-toolchain").isFile) return false
         return dep.manifest.keys
             .filter(BuildArtifactLayout::isCompilableSrcModule)
-            .all { hasCompiledOleanAndTrace(buildDir, it) }
+            .all { BuildArtifactLayout.hasCompiledOlean(buildDir, it, requireTrace = true) }
     }
 
     suspend fun acquireOrHydrate(
@@ -121,11 +117,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
             val tmpDir = File(root, ".tmp-$suffix").apply { mkdirs() }
             try {
                 stagingDir.mkdirs()
-                for ((relPath, entry) in dep.manifest) {
-                    val dst = FileUtils.resolveSafePath(stagingDir, relPath)
-                    dst.parentFile?.mkdirs()
-                    dst.writeBytes(blobCache.readBlob(entry.sha256))
-                }
+                blobCache.materializeFiles(stagingDir, dep.manifest)
                 toolchainManager.linkOrCopyPackages(runtimeEnvHash, stagingDir)
 
                 // Compute transitive subset of priorAcquired needed by `dep`
@@ -189,7 +181,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
                 val buildDir = File(stagingDir, ".lake/build")
                 val missingOlean = dep.manifest.keys
                     .filter(BuildArtifactLayout::isCompilableSrcModule)
-                    .filterNot { hasCompiledOleanAndTrace(buildDir, it) }
+                    .filterNot { BuildArtifactLayout.hasCompiledOlean(buildDir, it, requireTrace = true) }
                 if (missingOlean.isNotEmpty()) {
                     error("Upstream dep ${dep.projectId.value}@#${dep.leanRevisionSeq} missing compiled artifacts for: ${missingOlean.take(5).joinToString(", ")}")
                 }
@@ -265,9 +257,6 @@ class ProjectDependencyCache @JvmOverloads constructor(
                 buildDir = File(stagingDir, ".lake/build"),
                 artifactBlobCache = artifactBlobCache,
                 artifactTransport = artifactTransport,
-                skipAlreadyMaterialized = false,
-                cleanBeforeWrite = false,
-                verifyBatchCompleteness = false,
                 isCancelled = isCancelled,
             )?.appliedModules ?: 0
         } catch (e: CancellationException) {
@@ -308,8 +297,6 @@ class ProjectDependencyCache @JvmOverloads constructor(
     }
 
     companion object {
-        private val prettyJson = Json { prettyPrint = true }
-
         fun linkDependenciesIntoWorkDir(
             workDir: File,
             acquiredDeps: List<AcquiredDependency>,
@@ -353,12 +340,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
             val lakeDir = (existingRoot?.get("lakeDir") as? JsonPrimitive)?.content ?: ".lake"
 
             val externalPackages = (existingRoot?.get("packages") as? JsonArray)
-                ?.filterNot { el ->
-                    val obj = el as? JsonObject ?: return@filterNot false
-                    val type = (obj["type"] as? JsonPrimitive)?.content
-                    val dir = (obj["dir"] as? JsonPrimitive)?.content
-                    type == "path" && dir != null && LeanImportsGenerator.isInternalDepPath(dir)
-                }
+                ?.filterNot(dev.voirilyn.voirilean.source.SourceStore::isInternalManifestPathPackage)
                 .orEmpty()
 
             val localPackages = deps.map { dep ->
@@ -380,8 +362,7 @@ class ProjectDependencyCache @JvmOverloads constructor(
                 put("name", packageName)
                 put("lakeDir", lakeDir)
             }
-            val pretty = prettyJson.encodeToString(JsonObject.serializer(), merged) + "\n"
-            FileUtils.atomicWriteText(manifestFile, pretty)
+            FileUtils.atomicWriteText(manifestFile, dataJson.encodeToString(JsonObject.serializer(), merged) + "\n")
         }
     }
 }

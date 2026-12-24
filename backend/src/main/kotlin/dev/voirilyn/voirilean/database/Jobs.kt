@@ -85,6 +85,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     }
 
     private val activeStates = listOf(JobState.QUEUED, JobState.DISPATCHING, JobState.RUNNING)
+    private val inFlightStates = listOf(JobState.DISPATCHING, JobState.RUNNING)
 
     private val jobsWithSession: Join =
         JobTable.leftJoin(Sessions.SessionTable, { JobTable.sessionId }, { Sessions.SessionTable.id })
@@ -174,14 +175,14 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         )
     }
 
-    private fun deserializeRecordFromParts(
+    private fun deserializeRecord(
         jobRow: ResultRow,
-        projectId: ProjectId,
-        cardId: CardId?,
-        userId: UserId?,
+        cardId: CardId? = if (jobRow[JobTable.sessionId] != null) jobRow[Sessions.SessionTable.cardId] else null,
+        userId: UserId? = jobRow[JobTable.triggeredByUserId]
+            ?: if (jobRow[JobTable.sessionId] != null) jobRow[Sessions.SessionTable.userId] else null,
     ) = JobRecord(
         id = jobRow[JobTable.id].value,
-        projectId = projectId,
+        projectId = jobRow[JobTable.projectId],
         sessionId = jobRow[JobTable.sessionId],
         cardId = cardId,
         userId = userId,
@@ -196,20 +197,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         attempt = jobRow[JobTable.attempt],
         rebaseAttempt = jobRow[JobTable.rebaseAttempt],
     )
-
-    private fun deserialize(row: ResultRow): JobRecord {
-        val sessId = row[JobTable.sessionId]
-        val projectId = row[JobTable.projectId]
-        val cardId = if (sessId != null) row[Sessions.SessionTable.cardId] else null
-        val userId = row[JobTable.triggeredByUserId]
-            ?: if (sessId != null) row[Sessions.SessionTable.userId] else null
-        return deserializeRecordFromParts(
-            jobRow = row,
-            projectId = projectId,
-            cardId = cardId,
-            userId = userId,
-        )
-    }
 
     suspend fun create(
         id: JobId,
@@ -261,27 +248,22 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     }
 
     suspend fun findById(id: JobId): JobRecord? = query {
-        jobsWithSession.select(recordColumns).where { JobTable.id eq id }.singleOrNull()?.let(::deserialize)
+        jobsWithSession.select(recordColumns).where { JobTable.id eq id }.singleOrNull()?.let { deserializeRecord(it) }
     }
 
     /** Locks ONLY the `jobs` row (preserving `projects -> jobs -> sessions` lock order), then reads immutable session keys if present. */
     suspend fun lockForUpdate(id: JobId): JobRecord? = query {
         val jobRow = select(recordJobColumns).where { table.id eq id }.forUpdate().singleOrNull() ?: return@query null
-        val sessId = jobRow[JobTable.sessionId]
-        val sessRow = sessId?.let { sid ->
+        val sessRow = jobRow[JobTable.sessionId]?.let { sid ->
             Sessions.SessionTable
                 .select(Sessions.SessionTable.cardId, Sessions.SessionTable.userId)
                 .where { Sessions.SessionTable.id eq sid }
                 .singleOrNull()
         }
-        val projectId = jobRow[JobTable.projectId]
-        val cardId = sessRow?.get(Sessions.SessionTable.cardId)
-        val userId = jobRow[JobTable.triggeredByUserId] ?: sessRow?.get(Sessions.SessionTable.userId)
-        deserializeRecordFromParts(
+        deserializeRecord(
             jobRow = jobRow,
-            projectId = projectId,
-            cardId = cardId,
-            userId = userId,
+            cardId = sessRow?.get(Sessions.SessionTable.cardId),
+            userId = jobRow[JobTable.triggeredByUserId] ?: sessRow?.get(Sessions.SessionTable.userId),
         )
     }
 
@@ -289,29 +271,31 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         jobsWithSession.select(summaryColumns).where { JobTable.id eq id }.singleOrNull()?.let(::deserializeSummary)
     }
 
-    private suspend fun listSummariesByStates(states: List<JobState>): List<JobSummary> = query {
-        jobsWithSession.select(summaryColumns).where { JobTable.state inList states }
-            .map(::deserializeSummary)
-            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
+    private suspend fun listSummaries(
+        orderBy: Pair<Expression<*>, SortOrder>? = null,
+        limit: Int? = null,
+        where: SqlExpressionBuilder.() -> Op<Boolean>,
+    ): List<JobSummary> = query {
+        var q = jobsWithSession.select(summaryColumns).where(where)
+        if (orderBy != null) q = q.orderBy(orderBy)
+        if (limit != null) q = q.limit(limit)
+        q.map(::deserializeSummary)
     }
+
+    private suspend fun listSummariesByStates(states: List<JobState>): List<JobSummary> =
+        listSummaries { JobTable.state inList states }
+            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
 
     suspend fun listQueuedSummaries(): List<JobSummary> = listSummariesByStates(listOf(JobState.QUEUED))
 
-    suspend fun listInFlightSummaries(): List<JobSummary> =
-        listSummariesByStates(listOf(JobState.DISPATCHING, JobState.RUNNING))
+    suspend fun listInFlightSummaries(): List<JobSummary> = listSummariesByStates(inFlightStates)
 
-    suspend fun listInFlightSummariesByWorker(workerNodeId: WorkerNodeId): List<JobSummary> = query {
-        jobsWithSession.select(summaryColumns).where {
-            (JobTable.workerNodeId eq workerNodeId) and (JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
-        }.map(::deserializeSummary)
-    }
+    suspend fun listInFlightSummariesByWorker(workerNodeId: WorkerNodeId): List<JobSummary> =
+        listSummaries { (JobTable.workerNodeId eq workerNodeId) and (JobTable.state inList inFlightStates) }
 
     suspend fun listInFlightAcceptanceProjectIds(): Set<ProjectId> = query {
         select(JobTable.projectId)
-            .where {
-                (JobTable.kind eq JobKind.ACCEPTANCE) and
-                    (JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
-            }
+            .where { (JobTable.kind eq JobKind.ACCEPTANCE) and (JobTable.state inList inFlightStates) }
             .mapTo(hashSetOf()) { it[JobTable.projectId] }
     }
 
@@ -323,24 +307,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .where {
                 val base = (JobTable.projectId eq projectId) and
                     (JobTable.kind eq JobKind.ACCEPTANCE) and
-                    (JobTable.state inList listOf(JobState.DISPATCHING, JobState.RUNNING))
+                    (JobTable.state inList inFlightStates)
                 if (excludeJobId != null) base and (JobTable.id neq excludeJobId) else base
             }
             .limit(1)
             .any()
-    }
-
-    suspend fun findActiveRebuildForProject(projectId: ProjectId): JobSummary? = query {
-        jobsWithSession
-            .select(summaryColumns)
-            .where {
-                (JobTable.projectId eq projectId) and
-                    (JobTable.kind eq JobKind.REBUILD) and
-                    (JobTable.state inList activeStates)
-            }
-            .orderBy(JobTable.createdAt to SortOrder.DESC)
-            .singleOrNull()
-            ?.let(::deserializeSummary)
     }
 
     /**
@@ -448,18 +419,15 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             .any()
     }
 
-    suspend fun listActiveBySession(sessionId: SessionId): List<JobSummary> = query {
-        jobsWithSession.select(summaryColumns).where { (JobTable.sessionId eq sessionId) and (JobTable.state inList activeStates) }
-            .orderBy(JobTable.createdAt to SortOrder.ASC)
-            .map(::deserializeSummary)
-    }
+    suspend fun listActiveBySession(sessionId: SessionId): List<JobSummary> =
+        listSummaries(orderBy = JobTable.createdAt to SortOrder.ASC) {
+            (JobTable.sessionId eq sessionId) and (JobTable.state inList activeStates)
+        }
 
-    suspend fun listSummariesBySession(sessionId: SessionId, limit: Int = 30): List<JobSummary> = query {
-        jobsWithSession.select(summaryColumns).where { JobTable.sessionId eq sessionId }
-            .orderBy(JobTable.createdAt to SortOrder.DESC)
-            .limit(limit)
-            .map(::deserializeSummary)
-    }
+    suspend fun listSummariesBySession(sessionId: SessionId, limit: Int = 30): List<JobSummary> =
+        listSummaries(orderBy = JobTable.createdAt to SortOrder.DESC, limit = limit) {
+            JobTable.sessionId eq sessionId
+        }
 
     suspend fun findAttemptHistory(id: JobId): List<JobAttemptRecord> = query {
         select(table.attemptHistoryJson)
@@ -472,35 +440,22 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     private fun mutateCurrentAttemptInTx(
         id: JobId,
         appendNext: ((kind: JobKind, attemptNo: Int, rebaseNo: Int) -> JobAttemptRecord)? = null,
-        mutate: (kind: JobKind, current: JobAttemptRecord) -> JobAttemptRecord,
-    ): List<JobAttemptRecord>? {
-        val row = JobTable.select(JobTable.kind, JobTable.attempt, JobTable.rebaseAttempt, JobTable.createdAt, JobTable.attemptHistoryJson)
+        mutate: (kind: JobKind, startedAt: Instant?, current: JobAttemptRecord) -> JobAttemptRecord,
+    ): Pair<Instant?, List<JobAttemptRecord>>? {
+        val row = JobTable.select(JobTable.kind, JobTable.attempt, JobTable.rebaseAttempt, JobTable.startedAt, JobTable.attemptHistoryJson)
             .where { JobTable.id eq id }
             .singleOrNull() ?: return null
         val kind = row[JobTable.kind]
         val attemptNo = row[JobTable.attempt]
         val rebaseNo = row[JobTable.rebaseAttempt]
-        val createdAtSec = row[JobTable.createdAt].epochSeconds
+        val startedAt = row[JobTable.startedAt]
         val list = row[JobTable.attemptHistoryJson].toMutableList()
-        var idx = list.indexOfLast { it.attempt == attemptNo }
-        if (idx < 0) {
-            list.add(
-                JobAttemptRecord(
-                    attempt = attemptNo,
-                    rebaseAttempt = rebaseNo,
-                    state = "queued",
-                    phase = "queued",
-                    createdAt = createdAtSec,
-                    steps = JobAttemptProgressTracker.defaultStepsForKind(kind, createdAtSec),
-                )
-            )
-            idx = list.lastIndex
-        }
-        list[idx] = mutate(kind, list[idx])
+        val idx = list.indexOfLast { it.attempt == attemptNo }.takeIf { it >= 0 } ?: return startedAt to list
+        list[idx] = mutate(kind, startedAt, list[idx])
         if (appendNext != null) {
             list.add(appendNext(kind, attemptNo, rebaseNo))
         }
-        return list
+        return startedAt to list
     }
 
     suspend fun markDispatching(
@@ -512,14 +467,14 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         newPayloadJson: String? = null,
         updatePayload: Boolean = false,
     ): Boolean = query {
-        val updatedHistory = mutateCurrentAttemptInTx(id) { _, cur ->
+        val updatedHistory = mutateCurrentAttemptInTx(id) { _, _, cur ->
             cur.copy(
                 state = "dispatching",
                 phase = "syncing",
                 workerNodeId = workerNodeId.value,
                 workerNodeName = workerNodeName ?: cur.workerNodeName,
             )
-        }
+        }?.second
         update({ (table.id eq id) and (table.state eq JobState.QUEUED) }) {
             it[table.state] = JobState.DISPATCHING
             it[table.phase] = JobPhase.SYNCING
@@ -536,20 +491,10 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         workerNodeId: WorkerNodeId,
         workerNodeName: String? = null,
         logStartOffset: Long = 0L,
-        initialSteps: List<JobStepRecord>? = null,
+        initialSteps: List<JobStepRecord>,
     ): Boolean = query {
         val now = Clock.System.now()
-        val updatedHistory = mutateCurrentAttemptInTx(id) { _, cur ->
-            val nextSteps = initialSteps ?: cur.steps.map { step ->
-                if (step.key == "queue" && step.status != "passed") {
-                    val started = step.startedAt ?: cur.createdAt
-                    step.copy(
-                        status = "passed",
-                        finishedAt = now.epochSeconds,
-                        durationMs = ((now.epochSeconds - started) * 1000L).coerceAtLeast(0L),
-                    )
-                } else step
-            }
+        val updatedHistory = mutateCurrentAttemptInTx(id) { _, _, cur ->
             cur.copy(
                 state = "running",
                 phase = "syncing",
@@ -557,9 +502,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 workerNodeName = workerNodeName ?: cur.workerNodeName,
                 startedAt = now.epochSeconds,
                 logStartOffset = if (logStartOffset > 0L) logStartOffset else cur.logStartOffset,
-                steps = nextSteps,
+                steps = initialSteps,
             )
-        }
+        }?.second
         update({ (table.id eq id) and (table.state inList listOf(JobState.QUEUED, JobState.DISPATCHING)) }) {
             it[table.state] = JobState.RUNNING
             it[table.phase] = JobPhase.SYNCING
@@ -574,11 +519,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         phase: JobPhase,
         attemptSteps: List<JobStepRecord>? = null,
     ) = query {
-        val updatedHistory = if (attemptSteps != null) {
-            mutateCurrentAttemptInTx(id) { _, cur ->
-                cur.copy(phase = phase.name.lowercase(), steps = attemptSteps)
-            }
-        } else null
+        val updatedHistory = mutateCurrentAttemptInTx(id) { _, _, cur ->
+            cur.copy(phase = phase.name.lowercase(), steps = attemptSteps ?: cur.steps)
+        }?.second
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.phase] = phase
             if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
@@ -615,7 +558,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                     steps = JobAttemptProgressTracker.defaultStepsForKind(kind, now.epochSeconds),
                 )
             },
-        ) { _, cur ->
+        ) { _, _, cur ->
             val finalSteps = JobAttemptProgressTracker.finalizeRequeuedSteps(
                 steps = attemptSteps ?: cur.steps,
                 reason = effectiveReason,
@@ -631,7 +574,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 logEndOffset = logEndOffset ?: cur.logEndOffset,
                 steps = finalSteps,
             )
-        }
+        }?.second
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = JobState.QUEUED
             it[table.phase] = JobPhase.QUEUED
@@ -666,12 +609,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         attemptSteps: List<JobStepRecord>? = null,
     ): Boolean = query {
         val now = Clock.System.now()
-        val effectiveDurationMs = durationMs ?: select(table.startedAt)
-            .where { (table.id eq id) and (table.state inList activeStates) }
-            .singleOrNull()
-            ?.get(table.startedAt)
-            ?.let { start -> (now - start).inWholeMilliseconds.coerceAtLeast(0L) }
-        val updatedHistory = mutateCurrentAttemptInTx(id) { kind, cur ->
+        var effectiveDurationMs: Long? = durationMs
+        val updatedHistory = mutateCurrentAttemptInTx(id) { kind, startedAt, cur ->
+            if (effectiveDurationMs == null && startedAt != null) {
+                effectiveDurationMs = (now - startedAt).inWholeMilliseconds.coerceAtLeast(0L)
+            }
             val finalSteps = JobAttemptProgressTracker.finalizeSteps(
                 steps = attemptSteps ?: cur.steps,
                 finalState = state,
@@ -692,7 +634,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 auditMs = auditMs ?: cur.auditMs,
                 steps = finalSteps,
             )
-        }
+        }?.second
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = state
             it[table.phase] = JobPhase.FINISHED
@@ -727,18 +669,32 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         out
     }
 
+    private fun prepareWindowSqlArgs(
+        windowHours: List<Int>,
+        now: Instant,
+    ): Triple<List<Int>, String, List<Pair<IColumnType<*>, Any?>>>? {
+        val validWindows = windowHours.filter { it > 0 }.distinct()
+        if (validWindows.isEmpty()) return null
+        val winValuesSql = validWindows.joinToString(", ") { "(CAST(? AS INT), CAST(? AS TIMESTAMP))" }
+        val args = mutableListOf<Pair<IColumnType<*>, Any?>>(KotlinInstantColumnType() to (now - validWindows.max().hours))
+        for (h in validWindows) {
+            args += IntegerColumnType() to h
+            args += KotlinInstantColumnType() to (now - h.hours)
+        }
+        return Triple(validWindows, winValuesSql, args)
+    }
+
+    private fun java.sql.ResultSet.doubleOrNull(col: String): Double? =
+        getObject(col)?.let { (it as Number).toDouble() }
+
     /**
      * Single-scan PostgreSQL SQL aggregation for requested window wait/run/phase latency percentiles using app clock.
      * Raw SQL required: Exposed DSL cannot express PostgreSQL `WITH ... VALUES`, `COUNT(*) FILTER (WHERE ...)`,
      * or ordered-set `PERCENTILE_CONT(0.9) WITHIN GROUP`.
      */
     suspend fun queryWindowMetricsAll(windowHours: List<Int>, now: Instant = Clock.System.now()): Map<Int, Pair<JobWindowStatsRow, JobWindowStatsRow>> = transactionQuery {
-        val validWindows = windowHours.filter { it > 0 }.distinct()
+        val (validWindows, winValuesSql, args) = prepareWindowSqlArgs(windowHours, now) ?: return@transactionQuery emptyMap()
         val empty = JobWindowStatsRow(0, 0, 0, null, null, 0, null, null, null, null, null)
-        if (validWindows.isEmpty()) return@transactionQuery emptyMap()
-        val maxHours = validWindows.max()
-        val maxCutoff = now - maxHours.hours
-        val winValuesSql = validWindows.joinToString(", ") { "(CAST(? AS INT), CAST(? AS TIMESTAMP))" }
         val sql = """
             WITH base AS (
               SELECT
@@ -774,28 +730,22 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             JOIN base ON base.finished_at >= win.cutoff
             GROUP BY win.h, base.is_formal
         """.trimIndent()
-        val args = mutableListOf<Pair<IColumnType<*>, Any?>>(KotlinInstantColumnType() to maxCutoff)
-        for (h in validWindows) {
-            args += IntegerColumnType() to h
-            args += KotlinInstantColumnType() to (now - h.hours)
-        }
         val out = validWindows.associateWith { empty to empty }.toMutableMap()
         exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
                 val h = rs.getInt("h")
-                fun d(col: String): Double? = rs.getObject(col)?.let { (it as Number).toDouble() }
                 val row = JobWindowStatsRow(
                     total = rs.getInt("total"),
                     passed = rs.getInt("passed"),
                     waitCount = rs.getInt("wait_n"),
-                    waitMeanSec = d("wait_mean"),
-                    waitP90Sec = d("wait_p90"),
+                    waitMeanSec = rs.doubleOrNull("wait_mean"),
+                    waitP90Sec = rs.doubleOrNull("wait_p90"),
                     runCount = rs.getInt("run_n"),
-                    runMeanSec = d("run_mean"),
-                    runP90Sec = d("run_p90"),
-                    prepareMeanSec = d("prep_mean"),
-                    buildMeanSec = d("build_mean"),
-                    auditMeanSec = d("audit_mean"),
+                    runMeanSec = rs.doubleOrNull("run_mean"),
+                    runP90Sec = rs.doubleOrNull("run_p90"),
+                    prepareMeanSec = rs.doubleOrNull("prep_mean"),
+                    buildMeanSec = rs.doubleOrNull("build_mean"),
+                    auditMeanSec = rs.doubleOrNull("audit_mean"),
                 )
                 val prev = out[h]!!
                 out[h] = if (rs.getBoolean("is_formal")) row to prev.second else prev.first to row
@@ -810,11 +760,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
      * or ordered-set `PERCENTILE_CONT(0.9) WITHIN GROUP`.
      */
     suspend fun queryNodeThroughputAll(windowHours: List<Int>, now: Instant = Clock.System.now()): Map<Int, List<NodeJobThroughputRow>> = transactionQuery {
-        val validWindows = windowHours.filter { it > 0 }.distinct()
-        if (validWindows.isEmpty()) return@transactionQuery emptyMap()
-        val maxHours = validWindows.max()
-        val maxCutoff = now - maxHours.hours
-        val winValuesSql = validWindows.joinToString(", ") { "(CAST(? AS INT), CAST(? AS TIMESTAMP))" }
+        val (validWindows, winValuesSql, args) = prepareWindowSqlArgs(windowHours, now) ?: return@transactionQuery emptyMap()
         val sql = """
             WITH base AS (
               SELECT
@@ -839,24 +785,16 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             GROUP BY win.h, base.worker_node_id
             ORDER BY win.h, total DESC
         """.trimIndent()
-        val args = mutableListOf<Pair<IColumnType<*>, Any?>>(KotlinInstantColumnType() to maxCutoff)
-        for (h in validWindows) {
-            args += IntegerColumnType() to h
-            args += KotlinInstantColumnType() to (now - h.hours)
-        }
         val out = validWindows.associateWith { mutableListOf<NodeJobThroughputRow>() }
         exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
             while (rs.next()) {
-                val h = rs.getInt("h")
-                val bucket = out[h]!!
-                val wid = rs.getObject("worker_node_id")?.toString()?.let(::WorkerNodeId)
-                fun d(col: String): Double? = rs.getObject(col)?.let { (it as Number).toDouble() }
+                val bucket = out[rs.getInt("h")]!!
                 bucket += NodeJobThroughputRow(
-                    workerNodeId = wid,
+                    workerNodeId = rs.getObject("worker_node_id")?.toString()?.let(::WorkerNodeId),
                     total = rs.getInt("total"),
                     passed = rs.getInt("passed"),
-                    avgDurationSec = d("avg_s"),
-                    p90DurationSec = d("p90_s"),
+                    avgDurationSec = rs.doubleOrNull("avg_s"),
+                    p90DurationSec = rs.doubleOrNull("p90_s"),
                 )
             }
         }

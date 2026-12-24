@@ -23,16 +23,29 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.io.File
 import java.net.URLEncoder
 import java.security.MessageDigest
 
+@Serializable
+private data class McpJobLogResult(
+    val jobId: String,
+    val state: String,
+    val phase: String? = null,
+    val offset: Long,
+    val nextOffset: Long,
+    val eof: Boolean,
+    val content: String,
+    val activeStep: JobAttemptProgressTracker.ActiveStepBrief? = null,
+    val failureReason: String? = null,
+)
+
 class McpService(
     private val users: Users,
     private val cards: Cards,
-    private val projectAdmins: ProjectAdmins,
-    private val sessions: Sessions,
     private val jobs: Jobs,
     private val workspaceManager: WorkspaceManager,
     private val projectService: ProjectService,
@@ -54,22 +67,36 @@ class McpService(
         private const val GUIDE_URI_PREFIX = "voirilean://guide/"
         private val SECRET_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{32,64}$")
 
-        fun listGuideFilesInDir(templateDir: File): List<String> {
-            val base = templateDir.canonicalFile.toPath()
-            return templateDir.walkTopDown()
-                .filter { it.isFile && !it.name.startsWith(".") }
-                .map { base.relativize(it.canonicalFile.toPath()).toString().replace('\\', '/') }
-                .filter { isAllowedGuidePath(it) }
-                .sorted()
-                .toList()
+        @OptIn(ExperimentalSerializationApi::class)
+        val snakeMcpJson = Json(mcpJson) {
+            namingStrategy = JsonNamingStrategy.SnakeCase
+            decodeEnumsCaseInsensitive = true
         }
 
-        fun readGuideFileInDir(templateDir: File, rawPath: String, startLine: Int?, endLine: Int?): JsonObject {
+        private fun isAllowedGuidePath(relPath: String): Boolean =
+            (relPath.endsWith(".md") || relPath.endsWith(".json")) && !relPath.startsWith(".")
+
+        private fun resolveGuideFile(templateDir: File, rawPath: String): Pair<String, File> {
             val norm = FileUtils.normalizeRelativePath(rawPath.trim(), allowEmpty = false)
             if (!isAllowedGuidePath(norm)) throw IllegalArgumentException("仅允许读取内置 .md/.json 指南文件: $norm")
             val base = templateDir.canonicalFile.toPath()
             val target = File(templateDir, norm).canonicalFile
             if (!target.toPath().startsWith(base) || !target.isFile) throw IllegalArgumentException("指南文件不存在: $norm")
+            return norm to target
+        }
+
+        fun listGuideFilesInDir(templateDir: File): List<String> {
+            val base = templateDir.canonicalFile.toPath()
+            return templateDir.walkTopDown()
+                .filter { it.isFile && !it.name.startsWith(".") }
+                .map { base.relativize(it.canonicalFile.toPath()).toString().replace('\\', '/') }
+                .filter(::isAllowedGuidePath)
+                .sorted()
+                .toList()
+        }
+
+        fun readGuideFileInDir(templateDir: File, rawPath: String, startLine: Int?, endLine: Int?): JsonObject {
+            val (norm, target) = resolveGuideFile(templateDir, rawPath)
             val slice = FileUtils.sliceTextLines(target.readText(Charsets.UTF_8), startLine, endLine, maxLines = 1000)
             return buildJsonObject {
                 put("path", norm); put("content", slice.content)
@@ -77,9 +104,6 @@ class McpService(
                 put("totalLines", slice.totalLines); put("truncated", slice.truncated)
             }
         }
-
-        private fun isAllowedGuidePath(relPath: String): Boolean =
-            (relPath.endsWith(".md") || relPath.endsWith(".json")) && !relPath.startsWith(".")
 
         fun buildDocDownloadUrl(baseUrl: String, projectId: String, path: String, mcpToken: String?): String {
             val base = baseUrl.trim().trimEnd('/')
@@ -93,7 +117,7 @@ class McpService(
         if (!SECRET_TOKEN_REGEX.matches(candidate)) return null
         val user = users.findByMcpToken(candidate) ?: return null
         if (user.disabled || !MessageDigest.isEqual(user.mcpToken.toByteArray(Charsets.UTF_8), candidate.toByteArray(Charsets.UTF_8))) return null
-        return user.toAuthUser(projectAdmins.listProjectIdsByUser(user.id))
+        return user.toAuthUser()
     }
 
     suspend fun authenticateWorkHeader(call: ApplicationCall): AuthUser? {
@@ -102,8 +126,7 @@ class McpService(
             ?: return null
         val parsed = raw.toUUIDOrNull() ?: return null
         val user = users.findByWorkUuid(parsed.toString()) ?: return null
-        if (user.disabled) return null
-        return user.toAuthUser(projectAdmins.listProjectIdsByUser(user.id))
+        return if (user.disabled) null else user.toAuthUser()
     }
 
     fun serverInstructions(): String = """
@@ -129,12 +152,9 @@ class McpService(
 
     fun readResource(uri: String): McpReadResourceResult {
         if (!uri.startsWith(GUIDE_URI_PREFIX)) throw IllegalArgumentException("不支持的资源 URI: $uri")
-        val dir = zipBuilder.ensureDefaultTemplateInitialized()
-        val norm = FileUtils.normalizeRelativePath(uri.removePrefix(GUIDE_URI_PREFIX), allowEmpty = false)
-        if (!isAllowedGuidePath(norm)) throw IllegalArgumentException("仅允许读取 .md/.json 指南资源: $norm")
-        val target = File(dir, norm).canonicalFile
-        if (!target.toPath().startsWith(dir.canonicalFile.toPath()) || !target.isFile) throw IllegalArgumentException("资源不存在: $uri")
-        return McpReadResourceResult(listOf(McpResourceContents("$GUIDE_URI_PREFIX$norm", if (norm.endsWith(".json")) "application/json" else "text/markdown", target.readText(Charsets.UTF_8))))
+        val (norm, target) = resolveGuideFile(zipBuilder.ensureDefaultTemplateInitialized(), uri.removePrefix(GUIDE_URI_PREFIX))
+        val mime = if (norm.endsWith(".json")) "application/json" else "text/markdown"
+        return McpReadResourceResult(listOf(McpResourceContents("$GUIDE_URI_PREFIX$norm", mime, target.readText(Charsets.UTF_8))))
     }
 
     suspend fun callTool(user: AuthUser, name: String, args: JsonObject): McpCallToolResult {
@@ -152,18 +172,10 @@ class McpService(
     private fun errorResult(msg: String) =
         McpCallToolResult(listOf(McpContentBlock(text = msg)), buildJsonObject { put("error", msg) }, isError = true)
 
+    private inline fun <reified T> decodeSnake(args: JsonObject): T = snakeMcpJson.decodeFromJsonElement(args)
+
     private suspend fun executeTool(user: AuthUser, name: String, args: JsonObject): JsonElement = when (name) {
-        "whoami" -> mcpJson.encodeToJsonElement(
-            AgentWhoAmIResponse(
-                username = user.username,
-                displayName = user.displayName,
-                permission = user.permission,
-                canCreateProject = user.permission.isAdmin() || user.canCreateProject,
-                activeSessions = sessions.listActiveByUser(user.id).map { AgentActiveSessionBrief(it.id, it.projectId, it.cardId, it.cardId.cardCode(), it.state, it.expiresAt) },
-                projects = projectService.listProjectSummaries(),
-                adminProjectIds = projectAdmins.listProjectIdsByUser(user.id),
-            )
-        )
+        "whoami" -> mcpJson.encodeToJsonElement(sessionLifecycle.buildAgentWhoAmI(user))
 
         "read_guide" -> {
             val dir = zipBuilder.ensureDefaultTemplateInitialized()
@@ -201,14 +213,14 @@ class McpService(
         "session_read" -> when (args.reqStr("action").uppercase()) {
             "STATUS" -> mcpJson.encodeToJsonElement(sessionLifecycle.getSessionStatus(user, args.reqSessionId(), (args.optInt("limit") ?: 20).coerceIn(1, 100)))
             "LIST_FILES" -> withSessionCard(user, args, editable = false) { s, c ->
-                mcpJson.encodeToJsonElement(workspaceManager.listFiles(s, c, ListFilesRequest(args.optStr("path") ?: "", args.optBool("recursive") ?: false, args.optInt("max_depth"))))
+                mcpJson.encodeToJsonElement(workspaceManager.listFiles(s, c, decodeSnake<ListFilesRequest>(args)))
             }
             "READ_FILE" -> withSessionCard(user, args, editable = false) { s, c ->
-                val rawPath = args.reqStr("path")
-                if (FileUtils.normalizeRelativePath(rawPath).startsWith("docs/")) {
-                    readDocOrLink(user, s.projectId, rawPath, args.optInt("start_line"), args.optInt("end_line"))
+                val req = decodeSnake<ReadFileRequest>(args)
+                if (FileUtils.normalizeRelativePath(req.path).startsWith("docs/")) {
+                    readDocOrLink(user, s.projectId, req.path, req.startLine, req.endLine)
                 } else {
-                    mcpJson.encodeToJsonElement(workspaceManager.readFile(s, c, ReadFileRequest(rawPath, args.optInt("start_line"), args.optInt("end_line"))))
+                    mcpJson.encodeToJsonElement(workspaceManager.readFile(s, c, req))
                 }
             }
             else -> throw IllegalArgumentException("无效 action，应为 STATUS / LIST_FILES / READ_FILE")
@@ -220,24 +232,21 @@ class McpService(
 
         "edit_workspace" -> withSessionCard(user, args, editable = true) { s, c ->
             when (args.reqStr("action").uppercase()) {
-                "WRITE" -> mcpJson.encodeToJsonElement(workspaceManager.writeFile(s, c, WriteFileRequest(args.reqStr("path"), args.reqStr("content"), args.optStr("expected_sha256"))))
-                "REPLACE" -> mcpJson.encodeToJsonElement(workspaceManager.replaceFile(s, c, ReplaceFileRequest(
-                    path = args.reqStr("path"), oldText = args.reqStr("old_text"), newText = args.reqStr("new_text"),
-                    replaceAll = args.optBool("replace_all") ?: false, expectedOccurrences = args.optInt("expected_occurrences") ?: 1, expectedSha256 = args.optStr("expected_sha256"),
-                )))
-                "DELETE" -> mcpJson.encodeToJsonElement(workspaceManager.deleteFile(s, c, DeleteFileRequest(args.reqStr("path"), args.optStr("expected_sha256"))))
+                "WRITE" -> mcpJson.encodeToJsonElement(workspaceManager.writeFile(s, c, decodeSnake<WriteFileRequest>(args)))
+                "REPLACE" -> mcpJson.encodeToJsonElement(workspaceManager.replaceFile(s, c, decodeSnake<ReplaceFileRequest>(args)))
+                "DELETE" -> mcpJson.encodeToJsonElement(workspaceManager.deleteFile(s, c, decodeSnake<DeleteFileRequest>(args)))
                 else -> throw IllegalArgumentException("无效 action，应为 WRITE / REPLACE / DELETE")
             }
         }
 
         "submit_check" -> withActiveSession(user, args) { s ->
-            val res = jobService.submitCheck(s, CheckRequest(args.optStr("kind"), args.optStr("path"), args.optStrMap("stub_files")))
+            val res = jobService.submitCheck(s, decodeSnake<CheckRequest>(args))
             if (res.jobId != null) jobDispatcher.wake()
             mcpJson.encodeToJsonElement(res)
         }
 
         "submit_finish" -> withActiveSession(user, args, wake = true) { s ->
-            mcpJson.encodeToJsonElement(jobService.submitAcceptance(s, FinishRequest(args.reqStr("review"), args.optStrMap("stub_files"))))
+            mcpJson.encodeToJsonElement(jobService.submitAcceptance(s, decodeSnake<FinishRequest>(args)))
         }
 
         "submit_split" -> withActiveSession(user, args, wake = true) { s ->
@@ -245,19 +254,14 @@ class McpService(
             val req = SplitCardRequest(
                 children = mcpJson.decodeFromJsonElement<List<SplitChildSpec>>(childrenEl),
                 rewireParentDependsOn = args.reqStrList("rewire_parent_depends_on"),
-                specFiles = args.optStrMap("spec_files"), stubFiles = args.optStrMap("stub_files"),
+                specFiles = args.optStrMap("spec_files"),
+                stubFiles = args.optStrMap("stub_files"),
             )
             mcpJson.encodeToJsonElement(cardSplitService.submitSplit(s, req))
         }
 
         "submit_terminal" -> withActiveSession(user, args, wake = true) { s ->
-            val req = SubmitTerminalRequest(
-                title = args.optStr("title") ?: "Ultimate Formalization Target",
-                description = args.reqStr("description"), targetCode = args.reqStr("target_code"),
-                ownedPaths = args.optStrList("owned_paths"), specFiles = args.optStrMap("spec_files"),
-                stubFiles = args.optStrMap("stub_files"), review = args.optStr("review") ?: "Submit terminal target specification",
-            )
-            mcpJson.encodeToJsonElement(cardSplitService.submitTerminal(s, req))
+            mcpJson.encodeToJsonElement(cardSplitService.submitTerminal(s, decodeSnake<SubmitTerminalRequest>(args)))
         }
 
         "cancel_job" -> {
@@ -269,32 +273,20 @@ class McpService(
             mcpJson.encodeToJsonElement(res)
         }
 
-        "giveup_session" -> mcpJson.encodeToJsonElement(
-            sessionLifecycle.giveUp(user, args.reqSessionId(), GiveUpRequest(
-                reasonType = args.optStr("reason_type")?.toEnumOrNull<GiveUpReason>() ?: GiveUpReason.OTHER,
-                reason = args.optStr("reason"), evidence = args.optStr("evidence"),
-            ))
-        )
+        "giveup_session" -> mcpJson.encodeToJsonElement(sessionLifecycle.giveUp(user, args.reqSessionId(), decodeSnake<GiveUpRequest>(args)))
 
-        "create_card" -> mcpJson.encodeToJsonElement(
-            cardService.createCardSummaryForWork(user, AdminCreateCardRequest(
-                projectId = ProjectId(args.reqStr("project_id")), code = args.reqStr("code"), title = args.reqStr("title"),
-                kind = args.optStr("kind")?.toEnumOrNull<CardKind>() ?: CardKind.PROOF, priority = args.optInt("priority") ?: 0,
-                description = args.optStr("description") ?: "", dependsOn = args.optStrList("depends_on"),
-                ownedPaths = args.reqStrList("owned_paths"), targetCode = args.optStr("target_code"),
-            ))
-        )
+        "create_card" -> mcpJson.encodeToJsonElement(cardService.createCard(user, decodeSnake<AdminCreateCardRequest>(args), isAdmin = false))
 
         "manage_shared_docs" -> {
             val project = projectService.resolveProjectOrFail(args.reqStr("project_id"))
             if (project.status == ProjectStatus.ARCHIVED) throw IllegalArgumentException("项目已归档，禁止修改 docs/shared/ 共享文档")
             when (args.reqStr("action").uppercase()) {
-                "WRITE" -> projectDocsService.uploadTextDoc(project.id, args.reqStr("path"), args.reqStr("content"), ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
-                    .let { (p, r) -> mcpJson.encodeToJsonElement(DocUploadResponse(p, r.seq)) }
+                "WRITE" -> projectDocsService.uploadTextDoc(project.id, args.reqStr("path"), args.reqStr("content", allowEmpty = true), ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
+                    .let { (p, r) -> mcpJson.encodeToJsonElement(DocMutationResponse(path = p, revisionSeq = r.seq)) }
                 "RENAME" -> projectDocsService.renameDocs(project.id, args.reqStr("from_path"), args.reqStr("to_path"), ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
-                    .let { (f, t, r) -> mcpJson.encodeToJsonElement(DocRenameResponse(f, t, r.seq)) }
+                    .let { (f, t, r) -> mcpJson.encodeToJsonElement(DocMutationResponse(fromPath = f, toPath = t, revisionSeq = r.seq)) }
                 "DELETE" -> projectDocsService.deleteDocs(project.id, args.reqStr("path"), args.optBool("recursive") ?: false, ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
-                    .let { (n, r) -> mcpJson.encodeToJsonElement(DocDeleteResponse(n, r.seq)) }
+                    .let { (n, r) -> mcpJson.encodeToJsonElement(DocMutationResponse(deletedCount = n, revisionSeq = r.seq)) }
                 else -> throw IllegalArgumentException("无效 action，应为 WRITE / RENAME / DELETE")
             }
         }
@@ -367,20 +359,19 @@ class McpService(
             val slice = jobLogStore.readLogSlice(job, offset, limit)
             val nowMs = System.currentTimeMillis()
             if (slice.eof || job.state.isTerminal() || slice.content.toByteArray(Charsets.UTF_8).size >= limit || nowMs >= deadlineMs) {
-                val activeStep = if (!job.state.isTerminal()) progressTracker.getActiveStepBrief(job.id.value) else null
-                return buildJsonObject {
-                    put("jobId", slice.jobId); put("state", slice.state); slice.phase?.let { put("phase", it.name) }
-                    put("offset", slice.offset); put("nextOffset", slice.nextOffset); put("eof", slice.eof); put("content", slice.content)
-                    if (activeStep != null) {
-                        put("activeStep", buildJsonObject {
-                            put("label", activeStep.label)
-                            activeStep.progressCurrent?.let { put("progressCurrent", it) }
-                            activeStep.progressTotal?.let { put("progressTotal", it) }
-                            activeStep.progressUnit?.let { put("progressUnit", it) }
-                        })
-                    }
-                    if (job.state.isTerminal() && !job.failureReason.isNullOrBlank()) put("failureReason", job.failureReason)
-                }
+                return mcpJson.encodeToJsonElement(
+                    McpJobLogResult(
+                        jobId = slice.jobId,
+                        state = slice.state,
+                        phase = slice.phase?.name,
+                        offset = slice.offset,
+                        nextOffset = slice.nextOffset,
+                        eof = slice.eof,
+                        content = slice.content,
+                        activeStep = if (!job.state.isTerminal()) progressTracker.getActiveStepBrief(job.id.value) else null,
+                        failureReason = job.failureReason?.takeIf { job.state.isTerminal() && it.isNotBlank() },
+                    )
+                )
             }
             delay((deadlineMs - nowMs).coerceAtMost(1000L))
         }
@@ -417,12 +408,16 @@ class McpService(
         }
     }
 
-    private fun JsonObject.reqStr(key: String): String = optStr(key)?.takeIf { it.isNotEmpty() } ?: throw IllegalArgumentException("缺少必填字符串参数: $key")
+    private fun JsonObject.reqStr(key: String, allowEmpty: Boolean = false): String {
+        val prim = this[key] as? JsonPrimitive
+        val s = if (prim != null && prim.isString) prim.content else null
+        return if (s != null && (allowEmpty || s.isNotEmpty())) s
+        else throw IllegalArgumentException("缺少必填字符串参数: $key")
+    }
     private fun JsonObject.optStr(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { !it.isString || it.content.isNotEmpty() }?.contentOrNull
     private fun JsonObject.optInt(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
     private fun JsonObject.optLong(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
     private fun JsonObject.optBool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
-    private fun JsonObject.optStrList(key: String): List<String> = (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
     private fun JsonObject.reqStrList(key: String): List<String> = ((this[key] as? JsonArray) ?: throw IllegalArgumentException("缺少必填数组参数: $key"))
         .map { (it as? JsonPrimitive)?.contentOrNull ?: throw IllegalArgumentException("$key 仅允许字符串元素") }
     private fun JsonObject.optStrMap(key: String): Map<String, String> = ((this[key] as? JsonObject) ?: return emptyMap())

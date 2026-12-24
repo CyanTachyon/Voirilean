@@ -34,7 +34,7 @@ object FileUtils {
         require(requestedEnd >= start) { "endLine 不能小于 startLine" }
         var end = requestedEnd.coerceAtMost(totalLines)
         if (cap != null) end = end.coerceAtMost(start + cap - 1)
-        val content = if (totalLines == 0) "" else lines.subList(start - 1, end).joinToString("\n")
+        val content = lines.subList(start - 1, end).joinToString("\n")
         return TextLineSlice(
             content = content,
             startLine = start,
@@ -44,12 +44,17 @@ object FileUtils {
         )
     }
 
+    fun countLines(text: String): Int =
+        if (text.isEmpty()) 0 else text.count { it == '\n' } + if (text.endsWith('\n')) 0 else 1
+
+    fun resolvePath(baseDir: File, raw: String): File {
+        val f = File(raw)
+        return (if (f.isAbsolute) f else File(baseDir, raw)).canonicalFile
+    }
+
     private val HEX = "0123456789abcdef".toCharArray()
 
-    fun sha256Bytes(bytes: ByteArray): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-
-    fun sha256Hex(bytes: ByteArray): String = toHex(sha256Bytes(bytes))
+    fun sha256Hex(bytes: ByteArray): String = toHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
     fun sha256Hex(text: String): String = sha256Hex(text.toByteArray(Charsets.UTF_8))
 

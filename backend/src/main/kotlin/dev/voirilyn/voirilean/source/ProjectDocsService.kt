@@ -26,15 +26,20 @@ class ProjectDocsService(
     private val snapshotService: PanelSnapshotService,
     private val gitMirrorService: GitMirrorService,
 ) {
+    private suspend fun loadProjectFilesWithDeps(projectId: ProjectId): MutableMap<String, FileEntry>? {
+        val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return null
+        for ((depPath, depEntry) in projectDependencyService.buildVirtualDepFiles(projectId)) {
+            files.putIfAbsent(depPath, depEntry)
+        }
+        return files
+    }
+
     suspend fun listFilesInProject(
         projectId: ProjectId,
         relDir: String = "",
         recursive: Boolean = false,
     ): List<WorkspaceFileEntry> {
-        val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return emptyList()
-        for ((depPath, depEntry) in projectDependencyService.buildVirtualDepFiles(projectId)) {
-            files.putIfAbsent(depPath, depEntry)
-        }
+        val files = loadProjectFilesWithDeps(projectId) ?: return emptyList()
         return WorkspaceManager.listFilesFromMap(
             files = files,
             rawDir = relDir,
@@ -48,12 +53,9 @@ class ProjectDocsService(
         projectId: ProjectId,
         editableDocs: Boolean = true,
     ): List<WorkspaceFileEntry> {
-        val files = sourceStore.currentManifestOrNull(projectId)?.toMutableMap() ?: return emptyList()
+        val files = loadProjectFilesWithDeps(projectId) ?: return emptyList()
         for ((tp, size) in cards.listTargetSizesByProject(projectId)) {
             files[tp] = FileEntry(sha256 = "", size = size)
-        }
-        for ((depPath, depEntry) in projectDependencyService.buildVirtualDepFiles(projectId)) {
-            files.putIfAbsent(depPath, depEntry)
         }
         return WorkspaceManager.listFilesFromMap(
             files = files,
@@ -84,11 +86,8 @@ class ProjectDocsService(
                 return ResolvedBlob(norm, FileUtils.sha256Hex(bytes), bytes.size.toLong()) { bytes }
             }
         }
-        val entry = sourceStore.findMainlineFile(projectId, norm)
-        if (entry != null) {
-            return ResolvedBlob(norm, entry.sha256, entry.size) { sourceStore.readObjectBytes(entry.sha256) }
-        }
-        return null
+        val entry = sourceStore.findMainlineFile(projectId, norm) ?: return null
+        return ResolvedBlob(norm, entry.sha256, entry.size) { sourceStore.readObjectBytes(entry.sha256) }
     }
 
     suspend fun readProjectFile(
@@ -110,19 +109,7 @@ class ProjectDocsService(
             binaryMsg = binaryHint,
             checkBinaryExtBeforeSize = true,
         )
-        val slice = runCatching { FileUtils.sliceTextLines(text, startLine, endLine) }
-            .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
-        return ReadFileResponse(
-            projectId = projectId,
-            path = norm,
-            content = slice.content,
-            startLine = slice.startLine,
-            endLine = slice.endLine,
-            totalLines = slice.totalLines,
-            truncated = slice.truncated,
-            size = resolved.size,
-            sha256 = resolved.sha256,
-        )
+        return sliceToReadFileResponse(projectId, norm, text, resolved.size, resolved.sha256, startLine, endLine)
     }
 
     data class BinaryFileMeta(val path: String, val size: Long, val sha256: String)
@@ -141,9 +128,7 @@ class ProjectDocsService(
             if (resolved.size > fileConfig.maxDocUploadBytes) finishCall(HttpStatus.PayloadTooLarge.subStatus("文件大小超过下载上限 (${fileConfig.maxDocUploadBytes} bytes)"))
             return null to BinaryFileMeta(norm, resolved.size, resolved.sha256)
         }
-        val slice = runCatching { FileUtils.sliceTextLines(bytes.toString(Charsets.UTF_8), startLine, endLine) }
-            .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
-        return ReadFileResponse(projectId, norm, slice.content, slice.startLine, slice.endLine, slice.totalLines, slice.truncated, resolved.size, resolved.sha256) to null
+        return sliceToReadFileResponse(projectId, norm, bytes.toString(Charsets.UTF_8), resolved.size, resolved.sha256, startLine, endLine) to null
     }
 
     suspend fun readProjectFileRaw(
@@ -180,15 +165,37 @@ class ProjectDocsService(
             resolved.path.endsWith(".json") -> "json"
             else -> "markdown"
         }
-        val totalLines = content.split('\n').size
-        val doc = ProjectDocument(
-            path = resolved.path,
-            kind = kind,
-            content = content,
-            totalLines = totalLines,
-            contentHash = resolved.sha256,
-        )
-        return etag to doc
+        return etag to ProjectDocument(path = resolved.path, kind = kind, content = content)
+    }
+
+    private suspend fun <R> commitDocsMutation(
+        projectId: ProjectId,
+        requiredRoot: String,
+        gitMessage: String,
+        actor: AuthUser?,
+        buildChanges: (files: Map<String, FileEntry>) -> Triple<Map<String, FileEntry>, Set<String>, R>,
+    ): Pair<R, MainlineCommit> {
+        val result = SqlDatabase.tx {
+            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
+            }
+            val files = sourceStore.currentManifest(projectId)
+            val (copied, deleted, extra) = buildChanges(files)
+            val rev = sourceStore.commitDirectFiles(
+                projectId = projectId,
+                updatedTextFiles = emptyMap(),
+                copiedEntries = copied,
+                deletedPaths = deleted,
+                regenerateImports = false,
+                lockedProject = locked,
+                currentFiles = files,
+            )
+            extra to rev
+        }
+        snapshotService.notifyChanged(projectId)
+        gitMirrorService.syncAfterMainlineChange(projectId, gitMessage, actor = actor)
+        return result
     }
 
     suspend fun uploadTextDoc(
@@ -202,28 +209,14 @@ class ProjectDocsService(
         if (bytes.size.toLong() > fileConfig.maxDocUploadBytes) {
             finishCall(HttpStatus.PayloadTooLarge.subStatus("文档大小超出上限"))
         }
-        val docPath = normalizeDocsPath(rawPath, requiredRoot)
+        val docPath = if (requiredRoot == DOCS_ROOT && rawPath.trim() == "OVERVIEW.md") "OVERVIEW.md"
+        else normalizeDocsPath(rawPath, requiredRoot)
         ensureMutableDocsTarget(docPath, "覆写")
         val preEntry = sourceStore.putObjectBytes(bytes)
-        val rev = SqlDatabase.tx {
-            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-            }
-            val files = sourceStore.currentManifest(projectId)
-            // Overwriting an existing file is allowed, but cannot collide with an existing directory or ancestor file.
+        val (_, rev) = commitDocsMutation(projectId, requiredRoot, "docs: update $docPath", actor) { files ->
             ensureNoTreePathCollision(files.keys, docPath, allowOverwriteFile = true)
-            sourceStore.commitDirectFiles(
-                projectId = projectId,
-                updatedTextFiles = emptyMap(),
-                copiedEntries = mapOf(docPath to preEntry),
-                regenerateImports = false,
-                lockedProject = locked,
-                currentFiles = files,
-            )
+            Triple(mapOf(docPath to preEntry), emptySet(), Unit)
         }
-        snapshotService.notifyChanged(projectId)
-        gitMirrorService.syncAfterMainlineChange(projectId, "docs: update $docPath", actor = actor)
         return docPath to rev
     }
 
@@ -254,11 +247,9 @@ class ProjectDocsService(
         multipart.forEachPart { part ->
             try {
                 when (part) {
-                    is PartData.FormItem -> {
-                        when (part.name) {
-                            "dir" -> if (part.value.isNotBlank()) targetDir = part.value
-                            "path" -> pendingPath = part.value
-                        }
+                    is PartData.FormItem -> when (part.name) {
+                        "dir" -> if (part.value.isNotBlank()) targetDir = part.value
+                        "path" -> pendingPath = part.value
                     }
                     is PartData.FileItem -> {
                         val bytes = part.provider().readRemaining(fileConfig.maxDocUploadBytes + 1L).readByteArray()
@@ -268,7 +259,7 @@ class ProjectDocsService(
                         }
                         totalUploadedBytes += bytes.size.toLong()
                         if (totalUploadedBytes > maxBatchBytes) {
-                            finishCall(HttpStatus.PayloadTooLarge.subStatus("单次批量上传总大小超出限制 (${maxBatchBytes} bytes)"))
+                            finishCall(HttpStatus.PayloadTooLarge.subStatus("单次批量上传总大小超出限制 ($maxBatchBytes bytes)"))
                         }
                         collected.add(
                             PendingUploadFile(
@@ -286,9 +277,7 @@ class ProjectDocsService(
             }
         }
 
-        if (collected.isEmpty()) {
-            finishCall(HttpStatus.BadRequest.subStatus("未检测到上传文件"))
-        }
+        if (collected.isEmpty()) finishCall(HttpStatus.BadRequest.subStatus("未检测到上传文件"))
 
         // Resolve destination paths AFTER all FormItems have been read, so trailing `dir`/`path` fields work reliably.
         val normDir = normalizeDocsDir(targetDir, requiredRoot)
@@ -308,27 +297,11 @@ class ProjectDocsService(
         }
 
         val preEntries = uploaded.mapValues { (_, bytes) -> sourceStore.putObjectBytes(bytes) }
-        val rev = SqlDatabase.tx {
-            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-            }
-            val files = sourceStore.currentManifest(projectId)
+        val (_, rev) = commitDocsMutation(projectId, requiredRoot, "docs: upload ${uploaded.size} file(s)", actor) { files ->
             val allPaths = files.keys + preEntries.keys
-            for (destPath in preEntries.keys) {
-                ensureNoTreePathCollision(allPaths, destPath, allowOverwriteFile = true)
-            }
-            sourceStore.commitDirectFiles(
-                projectId = projectId,
-                updatedTextFiles = emptyMap(),
-                copiedEntries = preEntries,
-                regenerateImports = false,
-                lockedProject = locked,
-                currentFiles = files,
-            )
+            for (destPath in preEntries.keys) ensureNoTreePathCollision(allPaths, destPath, allowOverwriteFile = true)
+            Triple(preEntries, emptySet(), Unit)
         }
-        snapshotService.notifyChanged(projectId)
-        gitMirrorService.syncAfterMainlineChange(projectId, "docs: upload ${uploaded.size} file(s)", actor = actor)
         return uploaded.keys.toList() to rev
     }
 
@@ -346,15 +319,9 @@ class ProjectDocsService(
         if (fromNorm == toNorm) finishCall(HttpStatus.BadRequest.subStatus("源路径与目标路径相同"))
         if (toNorm.startsWith("$fromNorm/")) finishCall(HttpStatus.BadRequest.subStatus("不能移动到自身子目录"))
 
-        val rev = SqlDatabase.tx {
-            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-            }
-            val files = sourceStore.currentManifest(projectId)
+        val (_, rev) = commitDocsMutation(projectId, requiredRoot, "docs: rename $fromNorm -> $toNorm", actor) { files ->
             val copied = linkedMapOf<String, FileEntry>()
             val deleted = linkedSetOf<String>()
-
             val directEntry = files[fromNorm]
             if (directEntry != null) {
                 ensureNoTreePathCollision(files.keys, toNorm, ignorePath = { it == fromNorm })
@@ -363,35 +330,16 @@ class ProjectDocsService(
             } else {
                 val prefix = "$fromNorm/"
                 val matched = files.filterKeys { it.startsWith(prefix) }
-                if (matched.isEmpty()) {
-                    finishCall(HttpStatus.NotFound.subStatus("源文档或目录不存在: $fromNorm"))
-                }
-                ensureNoTreePathCollision(
-                    existingPaths = files.keys,
-                    targetPath = toNorm,
-                    checkDescendantDir = false,
-                    ignorePath = { it == fromNorm },
-                )
+                if (matched.isEmpty()) finishCall(HttpStatus.NotFound.subStatus("源文档或目录不存在: $fromNorm"))
                 for ((oldKey, entry) in matched) {
-                    val newKey = toNorm + "/" + oldKey.removePrefix(prefix)
+                    val newKey = "$toNorm/${oldKey.removePrefix(prefix)}"
                     ensureNoTreePathCollision(files.keys, newKey, ignorePath = { it.startsWith(prefix) })
                     copied[newKey] = entry
                     deleted += oldKey
                 }
             }
-
-            sourceStore.commitDirectFiles(
-                projectId = projectId,
-                updatedTextFiles = emptyMap(),
-                copiedEntries = copied,
-                deletedPaths = deleted,
-                regenerateImports = false,
-                lockedProject = locked,
-                currentFiles = files,
-            )
+            Triple(copied, deleted, Unit)
         }
-        snapshotService.notifyChanged(projectId)
-        gitMirrorService.syncAfterMainlineChange(projectId, "docs: rename $fromNorm -> $toNorm", actor = actor)
         return Triple(fromNorm, toNorm, rev)
     }
 
@@ -404,36 +352,13 @@ class ProjectDocsService(
     ): Pair<Int, MainlineCommit> {
         val norm = normalizeDocsPath(rawPath, requiredRoot).trimEnd('/')
         ensureMutableDocsTarget(norm, "删除")
-
-        val (deletedCount, rev) = SqlDatabase.tx {
-            val locked = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && locked.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.Conflict.subStatus("项目已归档，禁止修改 docs/shared/ 共享文档"))
-            }
-            val files = sourceStore.currentManifest(projectId)
+        return commitDocsMutation(projectId, requiredRoot, "docs: delete $norm", actor) { files ->
             val toDelete = linkedSetOf<String>()
-            if (norm in files) {
-                toDelete += norm
-            } else if (recursive) {
-                val prefix = "$norm/"
-                files.keys.filter { it.startsWith(prefix) }.forEach { toDelete += it }
-            }
-            if (toDelete.isEmpty()) {
-                finishCall(HttpStatus.NotFound.subStatus("文档或目录不存在: $norm"))
-            }
-            val r = sourceStore.commitDirectFiles(
-                projectId = projectId,
-                updatedTextFiles = emptyMap(),
-                deletedPaths = toDelete,
-                regenerateImports = false,
-                lockedProject = locked,
-                currentFiles = files,
-            )
-            toDelete.size to r
+            if (norm in files) toDelete += norm
+            else if (recursive) files.keys.filterTo(toDelete) { it.startsWith("$norm/") }
+            if (toDelete.isEmpty()) finishCall(HttpStatus.NotFound.subStatus("文档或目录不存在: $norm"))
+            Triple(emptyMap(), toDelete, toDelete.size)
         }
-        snapshotService.notifyChanged(projectId)
-        gitMirrorService.syncAfterMainlineChange(projectId, "docs: delete $norm", actor = actor)
-        return deletedCount to rev
     }
 
     companion object {
@@ -442,66 +367,38 @@ class ProjectDocsService(
         const val DOCS_KEEP_FILE = "docs/.keep"
         const val AGENT_SHARED_DOCS_KEEP_FILE = "docs/shared/.keep"
 
-        @JvmStatic
-        @JvmOverloads
-        fun normalizeDocsPath(raw: String, requiredRoot: String = DOCS_ROOT): String {
-            val cleaned = raw.replace('\\', '/').trim().trimStart('/').trimEnd('/')
-            if (cleaned.isEmpty()) {
-                finishCall(HttpStatus.BadRequest.subStatus("无效的文档路径: $raw"))
-            }
-            if (requiredRoot == AGENT_SHARED_DOCS_ROOT && cleaned == DOCS_ROOT) {
-                finishCall(HttpStatus.Forbidden.subStatus("仅允许编辑 $AGENT_SHARED_DOCS_ROOT/ 目录下的共享文档: $raw"))
-            }
-            if (cleaned == DOCS_ROOT || cleaned == requiredRoot) {
-                finishCall(HttpStatus.BadRequest.subStatus("无效的文档路径: $raw"))
-            }
-            val candidate = if (requiredRoot == DOCS_ROOT) {
-                if (cleaned.startsWith("$DOCS_ROOT/")) cleaned else "$DOCS_ROOT/$cleaned"
-            } else {
-                if (cleaned.startsWith("$DOCS_ROOT/")) {
-                    val norm = FileUtils.normalizeRelativePath(cleaned)
-                    if (!norm.startsWith("$AGENT_SHARED_DOCS_ROOT/") || norm == "$AGENT_SHARED_DOCS_ROOT/") {
-                        finishCall(HttpStatus.Forbidden.subStatus("仅允许编辑 $AGENT_SHARED_DOCS_ROOT/ 目录下的共享文档: $norm"))
-                    }
-                    return norm
-                }
-                "$AGENT_SHARED_DOCS_ROOT/$cleaned"
-            }
-            val norm = FileUtils.normalizeRelativePath(candidate)
-            if (!norm.startsWith("$requiredRoot/") || norm == "$requiredRoot/") {
-                if (requiredRoot == AGENT_SHARED_DOCS_ROOT) {
-                    finishCall(HttpStatus.Forbidden.subStatus("仅允许编辑 $AGENT_SHARED_DOCS_ROOT/ 目录下的共享文档: $norm"))
-                }
-                finishCall(HttpStatus.BadRequest.subStatus("文档路径必须位于 $requiredRoot/ 下: $norm"))
-            }
-            return norm
-        }
-
-        @JvmStatic
-        @JvmOverloads
-        fun normalizeDocsDir(raw: String?, requiredRoot: String = DOCS_ROOT): String {
+        private fun normalizeUnderRoot(raw: String?, requiredRoot: String, allowRoot: Boolean): String {
             val cleaned = (raw ?: "").replace('\\', '/').trim().trim('/')
-            if (cleaned.isEmpty() || cleaned == "." || cleaned == requiredRoot) return requiredRoot
-            if (requiredRoot == AGENT_SHARED_DOCS_ROOT &&
-                (cleaned == DOCS_ROOT ||
-                    (cleaned.startsWith("$DOCS_ROOT/") &&
-                        cleaned != AGENT_SHARED_DOCS_ROOT &&
-                        !cleaned.startsWith("$AGENT_SHARED_DOCS_ROOT/")))
-            ) {
-                finishCall(HttpStatus.Forbidden.subStatus("仅允许操作 $AGENT_SHARED_DOCS_ROOT/ 目录: $cleaned"))
+            val isShared = requiredRoot == AGENT_SHARED_DOCS_ROOT
+            if (cleaned.isEmpty() || cleaned == ".") {
+                if (allowRoot) return requiredRoot
+                finishCall(HttpStatus.BadRequest.subStatus("无效的文档路径: $raw"))
             }
-            val candidate = if (cleaned.startsWith("$requiredRoot/")) cleaned else "$requiredRoot/$cleaned"
+            if (cleaned == requiredRoot) {
+                if (allowRoot) return requiredRoot
+                finishCall(HttpStatus.BadRequest.subStatus("无效的文档路径: $raw"))
+            }
+            if (cleaned == DOCS_ROOT) {
+                if (isShared) finishCall(HttpStatus.Forbidden.subStatus("仅允许操作 $AGENT_SHARED_DOCS_ROOT/ 目录: $raw"))
+                finishCall(HttpStatus.BadRequest.subStatus("无效的文档路径: $raw"))
+            }
+            val candidate = if (cleaned.startsWith("$DOCS_ROOT/")) cleaned else "$requiredRoot/$cleaned"
             val norm = FileUtils.normalizeRelativePath(candidate)
-            if (norm != requiredRoot && !norm.startsWith("$requiredRoot/")) {
-                if (requiredRoot == AGENT_SHARED_DOCS_ROOT) {
-                    finishCall(HttpStatus.Forbidden.subStatus("目录路径必须位于 $AGENT_SHARED_DOCS_ROOT/ 下: $norm"))
-                }
-                finishCall(HttpStatus.BadRequest.subStatus("目录路径必须位于 $requiredRoot/ 下: $norm"))
+            val valid = (allowRoot && norm == requiredRoot) || norm.startsWith("$requiredRoot/")
+            if (!valid) {
+                val msg = if (isShared) "仅允许编辑 $AGENT_SHARED_DOCS_ROOT/ 目录下的共享文档: $norm"
+                else "路径必须位于 $requiredRoot/ 下: $norm"
+                finishCall((if (isShared) HttpStatus.Forbidden else HttpStatus.BadRequest).subStatus(msg))
             }
             return norm
         }
 
-        @JvmStatic
+        fun normalizeDocsPath(raw: String, requiredRoot: String = DOCS_ROOT): String =
+            normalizeUnderRoot(raw, requiredRoot, allowRoot = false)
+
+        fun normalizeDocsDir(raw: String?, requiredRoot: String = DOCS_ROOT): String =
+            normalizeUnderRoot(raw, requiredRoot, allowRoot = true)
+
         fun ensureMutableDocsTarget(norm: String, action: String) {
             if (norm == DOCS_KEEP_FILE || norm == AGENT_SHARED_DOCS_KEEP_FILE) {
                 finishCall(HttpStatus.BadRequest.subStatus("不能${action}根占位文件: $norm"))
@@ -519,34 +416,58 @@ class ProjectDocsService(
 
         fun hasBinaryExtension(path: String): Boolean {
             val dot = path.lastIndexOf('.')
-            val ext = if (dot >= 0) path.substring(dot).lowercase() else ""
-            return ext in BINARY_EXTENSIONS
+            return dot >= 0 && path.substring(dot).lowercase() in BINARY_EXTENSIONS
         }
 
         fun ensureNoTreePathCollision(
             existingPaths: Set<String>,
             targetPath: String,
             allowOverwriteFile: Boolean = false,
-            checkDescendantDir: Boolean = true,
             ignorePath: ((String) -> Boolean)? = null,
         ) {
-            if (!allowOverwriteFile && targetPath in existingPaths && (ignorePath == null || !ignorePath(targetPath))) {
+            fun active(p: String) = ignorePath == null || !ignorePath(p)
+            if (!allowOverwriteFile && targetPath in existingPaths && active(targetPath)) {
                 finishCall(HttpStatus.Conflict.subStatus("目标路径已存在冲突文件: $targetPath"))
             }
-            if (checkDescendantDir) {
-                val dirPrefix = "$targetPath/"
-                if (existingPaths.any { it.startsWith(dirPrefix) && (ignorePath == null || !ignorePath(it)) }) {
-                    finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $targetPath"))
-                }
+            val dirPrefix = "$targetPath/"
+            if (existingPaths.any { it.startsWith(dirPrefix) && active(it) }) {
+                finishCall(HttpStatus.Conflict.subStatus("目标路径与已有目录冲突: $targetPath"))
             }
             var slash = targetPath.lastIndexOf('/')
             while (slash > 0) {
                 val ancestor = targetPath.substring(0, slash)
-                if (ancestor in existingPaths && (ignorePath == null || !ignorePath(ancestor))) {
+                if (ancestor in existingPaths && active(ancestor)) {
                     finishCall(HttpStatus.Conflict.subStatus("父路径已是文件，无法作为目录使用: $ancestor"))
                 }
                 slash = targetPath.lastIndexOf('/', slash - 1)
             }
+        }
+
+        fun sliceToReadFileResponse(
+            projectId: ProjectId? = null,
+            path: String,
+            text: String,
+            size: Long,
+            sha256: String,
+            startLine: Int? = null,
+            endLine: Int? = null,
+            maxLines: Int = fileConfig.maxReadLines,
+            owned: Boolean = false,
+        ): ReadFileResponse {
+            val slice = runCatching { FileUtils.sliceTextLines(text, startLine, endLine, maxLines = maxLines) }
+                .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效行号范围")) }
+            return ReadFileResponse(
+                projectId = projectId,
+                path = path,
+                content = slice.content,
+                startLine = slice.startLine,
+                endLine = slice.endLine,
+                totalLines = slice.totalLines,
+                truncated = slice.truncated,
+                size = size,
+                sha256 = sha256,
+                owned = owned,
+            )
         }
 
         fun readUtf8TextOrReject(
@@ -569,13 +490,7 @@ class ProjectDocsService(
             return bytes.toString(Charsets.UTF_8)
         }
 
-        fun isLikelyBinary(path: String, bytes: ByteArray): Boolean {
-            if (hasBinaryExtension(path)) return true
-            val sampleLen = minOf(bytes.size, 4096)
-            for (i in 0 until sampleLen) {
-                if (bytes[i].toInt() == 0) return true
-            }
-            return false
-        }
+        fun isLikelyBinary(path: String, bytes: ByteArray): Boolean =
+            hasBinaryExtension(path) || (0 until minOf(bytes.size, 4096)).any { bytes[it].toInt() == 0 }
     }
 }

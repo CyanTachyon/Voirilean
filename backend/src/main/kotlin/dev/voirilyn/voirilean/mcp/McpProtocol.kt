@@ -1,17 +1,12 @@
 package dev.voirilyn.voirilean.mcp
 
-import kotlinx.serialization.ExperimentalSerializationApi
+import dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-@OptIn(ExperimentalSerializationApi::class)
-val mcpJson = Json {
-    encodeDefaults = true
-    explicitNulls = false
-    ignoreUnknownKeys = true
-    isLenient = true
+val mcpJson = Json(contentNegotiationJson) {
     prettyPrint = false
 }
 

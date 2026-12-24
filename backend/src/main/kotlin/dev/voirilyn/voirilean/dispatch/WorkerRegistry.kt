@@ -12,7 +12,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 
 interface CentralToWorkerTransport {
     suspend fun send(frame: WorkerFrame): Boolean
@@ -69,19 +68,15 @@ class WorkerRegistry {
             get() = maxOf(reportedBusySlotsCount, trackedJobs.size)
         val freeSlotsCount: Int
             get() = (configuredSlots - occupiedSlotsCount).coerceAtLeast(0)
-        val slotLoadRatio: Double
-            get() = occupiedSlotsCount.toDouble() / configuredSlots.coerceAtLeast(1).toDouble()
         fun hasReadyEnv(envHash: String): Boolean = envHash in readyEnvs
         fun runtimeSnapshot(): RuntimeEnvSnapshot =
             RuntimeEnvSnapshot(readyEnvs.toList(), preparingEnvs.toList(), failedEnvs.toMap(), envVersions.toMap())
     }
 
     private val byId = ConcurrentHashMap<WorkerNodeId, LiveWorker>()
-    private val cancelListeners = CopyOnWriteArrayList<(WorkerNodeId, String) -> Unit>()
 
-    fun registerCancelListener(listener: (WorkerNodeId, String) -> Unit) {
-        cancelListeners.add(listener)
-    }
+    @Volatile
+    var onJobCancelled: ((WorkerNodeId, String) -> Unit)? = null
 
     private fun wsTransport(session: WebSocketSession): CentralToWorkerTransport = object : CentralToWorkerTransport {
         private val sendMutex = Mutex()
@@ -197,13 +192,6 @@ class WorkerRegistry {
         return live
     }
 
-    fun unregisterLocal(nodeId: WorkerNodeId) {
-        val existing = byId[nodeId]
-        if (existing != null && existing.isBuiltinCentral && byId.remove(nodeId, existing)) {
-            logger.info("Built-in central executor unregistered: ${existing.record.nodeName} ($nodeId)")
-        }
-    }
-
     fun unregister(nodeId: WorkerNodeId, live: LiveWorker? = null): Boolean {
         val removed = if (live != null) byId.remove(nodeId, live) else byId.remove(nodeId) != null
         if (removed) {
@@ -231,9 +219,6 @@ class WorkerRegistry {
 
     fun listOnlineEnabledWorkers(nowSec: Long = Clock.System.now().epochSeconds): List<LiveWorker> =
         byId.values.filter { it.enabled && isOnline(it.record, it, nowSec) }
-
-    fun getJobNodeId(jobId: String): WorkerNodeId? =
-        byId.values.firstOrNull { it.trackedJobs.containsKey(jobId) }?.record?.id
 
     fun findOnlineByOwnerAndName(ownerUserId: UserId, nodeName: String): LiveWorker? {
         val nowSec = Clock.System.now().epochSeconds
@@ -271,39 +256,42 @@ class WorkerRegistry {
         }
         live.pendingResultDeadlines.entries.removeIf { (_, deadlineMs) -> nowMs > deadlineMs }
         live.lastMetrics = hb.metrics
-        return applyRuntimeSnapshot(live, hb.runtimeSnapshot(), preserveRecentPreparing = true)
+        return applyRuntimeSnapshot(live, hb.runtime, preserveRecentPreparing = true)
     }
 
-    fun markRuntimePreparing(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) {
-        val live = byId[nodeId] ?: return
-        live.preparingEnvs.add(envHash)
-        live.preparingMarkedAtMs[envHash] = System.currentTimeMillis()
-        live.failedEnvs.remove(envHash)
-        if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
-    }
-
-    fun clearRuntimePreparing(nodeId: WorkerNodeId, envHash: String) {
+    private inline fun updateRuntimeEnv(
+        nodeId: WorkerNodeId,
+        envHash: String,
+        leanToolchain: String = "",
+        block: (LiveWorker) -> Unit,
+    ) {
         val live = byId[nodeId] ?: return
         live.preparingEnvs.remove(envHash)
         live.preparingMarkedAtMs.remove(envHash)
-    }
-
-    fun markRuntimeReady(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) {
-        val live = byId[nodeId] ?: return
-        live.preparingEnvs.remove(envHash)
-        live.preparingMarkedAtMs.remove(envHash)
-        live.failedEnvs.remove(envHash)
-        live.readyEnvs.add(envHash)
+        block(live)
         if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
     }
 
-    fun markRuntimeFailed(nodeId: WorkerNodeId, envHash: String, leanToolchain: String, reason: String) {
-        val live = byId[nodeId] ?: return
-        live.preparingEnvs.remove(envHash)
-        live.preparingMarkedAtMs.remove(envHash)
-        live.failedEnvs[envHash] = reason
-        if (leanToolchain.isNotBlank()) live.envVersions[envHash] = leanToolchain
-    }
+    fun markRuntimePreparing(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) =
+        updateRuntimeEnv(nodeId, envHash, leanToolchain) { live ->
+            live.preparingEnvs.add(envHash)
+            live.preparingMarkedAtMs[envHash] = System.currentTimeMillis()
+            live.failedEnvs.remove(envHash)
+        }
+
+    fun clearRuntimePreparing(nodeId: WorkerNodeId, envHash: String) =
+        updateRuntimeEnv(nodeId, envHash) {}
+
+    fun markRuntimeReady(nodeId: WorkerNodeId, envHash: String, leanToolchain: String) =
+        updateRuntimeEnv(nodeId, envHash, leanToolchain) { live ->
+            live.failedEnvs.remove(envHash)
+            live.readyEnvs.add(envHash)
+        }
+
+    fun markRuntimeFailed(nodeId: WorkerNodeId, envHash: String, leanToolchain: String, reason: String) =
+        updateRuntimeEnv(nodeId, envHash, leanToolchain) { live ->
+            live.failedEnvs[envHash] = reason
+        }
 
     fun markJobDispatched(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId] ?: return
@@ -350,9 +338,7 @@ class WorkerRegistry {
         if (live != null) {
             live.trackedJobs.computeIfPresent(jobId) { _, existing -> existing.copy(cancelling = true) }
         }
-        for (listener in cancelListeners) {
-            runCatching { listener(nodeId, jobId) }
-        }
+        onJobCancelled?.let { runCatching { it(nodeId, jobId) } }
         val sent = sendFrame(nodeId, WorkerFrame.CentralJobCancel(jobId))
         if (!sent) {
             markJobFinished(nodeId, jobId)

@@ -119,17 +119,13 @@ class ProjectDependencyRequests :
             .any()
     }
 
-    suspend fun countPendingByProject(projectId: ProjectId): Int = query {
-        select(table.id)
-            .where { (table.projectId eq projectId) and (table.status eq DependencyRequestStatus.PENDING) }
-            .count()
-            .toInt()
-    }
-
-    suspend fun countPendingByProjectMap(): Map<ProjectId, Int> = query {
+    suspend fun countPendingByProject(projectId: ProjectId? = null): Map<ProjectId, Int> = query {
         val cnt = table.id.count()
         select(table.projectId, cnt)
-            .where { table.status eq DependencyRequestStatus.PENDING }
+            .where {
+                val base = table.status eq DependencyRequestStatus.PENDING
+                if (projectId != null) base and (table.projectId eq projectId) else base
+            }
             .groupBy(table.projectId)
             .associate { row -> row[table.projectId] to row[cnt].toInt() }
     }

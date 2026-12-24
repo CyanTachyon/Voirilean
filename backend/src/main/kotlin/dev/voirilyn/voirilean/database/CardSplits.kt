@@ -26,19 +26,13 @@ class CardSplits : SqlDao<CardSplits.CardSplitTable>(CardSplitTable) {
         parentCardId: CardId,
         sessionId: SessionId? = null,
         status: SplitStatus = SplitStatus.APPLIED,
-    ): CardSplitRecord = query {
+    ) = query {
         insert {
             it[table.id] = id
             it[table.parentCardId] = parentCardId
             it[table.sessionId] = sessionId
             it[table.status] = status
         }
-        CardSplitRecord(
-            id = id,
-            parentCardId = parentCardId,
-            sessionId = sessionId,
-            status = status,
-        )
     }
 
     suspend fun findById(id: SplitId): CardSplitRecord? = query {

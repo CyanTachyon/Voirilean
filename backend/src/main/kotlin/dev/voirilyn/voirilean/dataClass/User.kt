@@ -43,7 +43,6 @@ data class UserRecord(
 data class UserMcpProfile(
     val mcpUrl: String,
     val secretUrl: String,
-    val mcpToken: String,
 )
 
 @Serializable
@@ -106,22 +105,6 @@ data class ChangePasswordRequest(
 )
 
 @Serializable
-data class ChangePasswordResponse(
-    val token: String,
-)
-
-@Serializable
-data class ResetUuidResponse(
-    val workUuid: String,
-)
-
-@Serializable
-data class ResetMcpTokenResponse(
-    val mcpToken: String,
-    val secretUrl: String,
-)
-
-@Serializable
 data class AdminUpdateUserRequest(
     val permission: Permission? = null,
     val canCreateProject: Boolean? = null,
@@ -157,7 +140,6 @@ data class WorkerBundlePlatformView(
     val includesJre: Boolean,
     val status: String,
     val jreVersion: String? = null,
-    val jreSizeBytes: Long? = null,
     val estimatedBundleBytes: Long? = null,
     val error: String? = null,
 )
@@ -166,7 +148,6 @@ data class WorkerBundlePlatformView(
 data class WorkerBundleStatusResponse(
     val enabled: Boolean,
     val jarAvailable: Boolean,
-    val jarSizeBytes: Long? = null,
     val serverUrl: String,
     val suggestedNodeName: String,
     val platforms: List<WorkerBundlePlatformView>,

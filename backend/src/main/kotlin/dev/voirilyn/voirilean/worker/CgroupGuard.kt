@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.config.IsolationMode
 import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dataDir
+import dev.voirilyn.voirilean.utils.HostOs
 import dev.voirilyn.voirilean.workDir
 import java.io.File
 import java.util.UUID
@@ -15,8 +16,6 @@ class CgroupGuard {
             "/etc", "/var", "/opt", "/tmp", "/proc", "/dev", "/sys", "/run",
         )
 
-        @JvmStatic
-        @JvmOverloads
         fun resolveEffectiveMode(
             configured: IsolationMode,
             isLinux: Boolean,
@@ -44,7 +43,6 @@ class CgroupGuard {
         val maxSeconds: Long,
     )
 
-    @JvmOverloads
     fun computeBudget(
         configuredSlots: Int,
         totalMemoryBytes: Long,
@@ -70,11 +68,8 @@ class CgroupGuard {
         )
     }
 
-    private val isLinux: Boolean
-        get() = System.getProperty("os.name")?.lowercase().orEmpty().contains("linux")
-
     private val bwrapAvailable: Boolean by lazy {
-        if (!isLinux) return@lazy false
+        if (!HostOs.isLinux) return@lazy false
         val bwrapBin = File(runtimeConfig.bwrapPath)
         if (!bwrapBin.isFile || !bwrapBin.canExecute()) return@lazy false
         runCatching {
@@ -87,7 +82,7 @@ class CgroupGuard {
     }
 
     private val systemdAvailable: Boolean by lazy {
-        if (!isLinux) return@lazy false
+        if (!HostOs.isLinux) return@lazy false
         runCatching {
             val res = ProcessRunner.runQuick(listOf("systemd-run", "--user", "--wait", "--quiet", "true"), timeoutSeconds = 3)
             !res.timedOut && res.exitCode == 0
@@ -149,7 +144,6 @@ class CgroupGuard {
         return minimal
     }
 
-    @JvmOverloads
     fun wrapCommand(
         jobId: String,
         budget: SlotBudget,
@@ -161,13 +155,12 @@ class CgroupGuard {
     ): Pair<List<String>, String?> {
         val effectiveMode = resolveEffectiveMode(
             configured = runtimeConfig.isolationMode,
-            isLinux = isLinux,
+            isLinux = HostOs.isLinux,
             bwrapAvailable = bwrapAvailable,
             systemdAvailable = systemdAvailable,
             bwrapPath = runtimeConfig.bwrapPath,
         )
         return when (effectiveMode) {
-            IsolationMode.AUTO -> error("IsolationMode.AUTO must be resolved before wrapCommand")
             IsolationMode.SUBPROCESS -> command to null
 
             IsolationMode.SYSTEMD_CGROUP -> {
@@ -180,8 +173,7 @@ class CgroupGuard {
             }
 
             IsolationMode.BUBBLEWRAP -> {
-                val bwrapBin = File(runtimeConfig.bwrapPath)
-                if (!isLinux || !bwrapBin.isFile || !bwrapBin.canExecute()) {
+                if (!bwrapAvailable) {
                     throw IllegalStateException(
                         "isolationMode=BUBBLEWRAP requires Linux with executable bwrap at '${runtimeConfig.bwrapPath}', which is unavailable on this host"
                     )
@@ -223,6 +215,8 @@ class CgroupGuard {
                     bwrapCmd to null
                 }
             }
+
+            IsolationMode.AUTO -> error("Unreachable")
         }
     }
 }

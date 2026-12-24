@@ -9,7 +9,6 @@ import dev.voirilyn.voirilean.dataClass.AuthUser
 import dev.voirilyn.voirilean.dataClass.WorkerBundlePlatformView
 import dev.voirilyn.voirilean.dataClass.WorkerBundleStatusResponse
 import dev.voirilyn.voirilean.logger.VoirileanLogger
-import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.utils.ArchiveDownloader
 import dev.voirilyn.voirilean.utils.ArchiveKind
 import dev.voirilyn.voirilean.utils.FileUtils
@@ -24,8 +23,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.datetime.Clock
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.zip.UnixStat
@@ -35,6 +32,7 @@ import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream
 import org.apache.commons.compress.archivers.zip.ZipFile
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -61,7 +59,6 @@ enum class WorkerBundlePlatform(
     ;
 
     companion object {
-        @JvmStatic
         fun fromId(raw: String?): WorkerBundlePlatform? {
             val norm = raw?.trim()?.lowercase() ?: return null
             return entries.firstOrNull { it.id == norm }
@@ -74,18 +71,10 @@ class WorkerBundleService(
 ) {
     private val logger = VoirileanLogger.getLogger<WorkerBundleService>()
 
-    @Serializable
-    data class JreCacheMarker(
-        val platform: String,
-        val version: String? = null,
-        val sourceUrl: String,
-        val sizeBytes: Long,
-        val preparedAt: String,
-    )
-
     private data class PlatformState(
         val status: String, // READY, DOWNLOADING, PENDING, FAILED
-        val marker: JreCacheMarker? = null,
+        val jreVersion: String? = null,
+        val jreSizeBytes: Long? = null,
         val error: String? = null,
     )
 
@@ -97,11 +86,8 @@ class WorkerBundleService(
     )
 
     private data class JarMetaCache(
-        val canonicalPath: String,
-        val length: Long,
+        val info: WorkerJarInfo,
         val lastModified: Long,
-        val crc32: Long,
-        val sha256: String,
     )
 
     private val platformStates = ConcurrentHashMap<String, PlatformState>()
@@ -120,19 +106,11 @@ class WorkerBundleService(
     @Volatile
     private var cachedJarMeta: JarMetaCache? = null
 
-    private fun resolvePath(raw: String): File {
-        val f = File(raw)
-        return (if (f.isAbsolute) f else File(workDir, raw)).canonicalFile
-    }
-
     private val jreCacheRoot: File
-        get() = resolvePath(systemConfig.workerBundle.jreCacheDir).apply { mkdirs() }
+        get() = FileUtils.resolvePath(workDir, systemConfig.workerBundle.jreCacheDir).apply { mkdirs() }
 
     private fun cachedZipFile(platform: WorkerBundlePlatform): File =
         File(jreCacheRoot, "${platform.id}.zip")
-
-    private fun cachedMarkerFile(platform: WorkerBundlePlatform): File =
-        File(jreCacheRoot, "${platform.id}.ready.json")
 
     fun enabledPlatforms(): List<WorkerBundlePlatform> {
         val configured = systemConfig.workerBundle.platforms
@@ -142,29 +120,29 @@ class WorkerBundleService(
         return configured + WorkerBundlePlatform.JAR_ONLY
     }
 
-    fun isPlatformEnabled(platform: WorkerBundlePlatform): Boolean {
-        if (!platform.includesJre) return true
-        return systemConfig.workerBundle.platforms.any { it.trim().equals(platform.id, ignoreCase = true) }
-    }
+    fun isPlatformEnabled(platform: WorkerBundlePlatform): Boolean =
+        platform in enabledPlatforms()
 
     fun resolveWorkerJar(): File? {
         val explicit = systemConfig.workerBundle.workerJarPath?.trim()?.takeIf { it.isNotEmpty() }
         if (explicit != null) {
-            val f = resolvePath(explicit)
+            val f = FileUtils.resolvePath(workDir, explicit)
             if (f.isFile) return f
         }
-        val codeSourceFile = runCatching {
-            val loc = WorkerBundleService::class.java.protectionDomain?.codeSource?.location
-            loc?.toURI()?.let(::File)
-        }.getOrNull()
-        if (codeSourceFile != null && codeSourceFile.isFile && codeSourceFile.name.endsWith(".jar", ignoreCase = true)) {
-            return codeSourceFile.canonicalFile
-        }
+        WorkerSelfUpdate.resolveRunningWorkerJar()?.let { return it }
         for (rel in listOf("voirilean.jar", "build/libs/voirilean.jar")) {
             val candidate = File(workDir, rel)
             if (candidate.isFile) return candidate.canonicalFile
         }
         return null
+    }
+
+    private fun launchPrepare(scope: CoroutineScope, platform: WorkerBundlePlatform, allowNetwork: Boolean) {
+        scope.launch(Dispatchers.IO) {
+            downloadSemaphore.withPermit {
+                ensurePlatformPrepared(platform, allowNetwork = allowNetwork)
+            }
+        }
     }
 
     fun start(scope: CoroutineScope) {
@@ -177,17 +155,13 @@ class WorkerBundleService(
         preloadJob?.cancel()
         preloadJob = scope.launch(Dispatchers.IO) {
             for (platform in targets) {
-                val hasLocal = !localOverrides[platform.id].isNullOrBlank()
                 if (platformStates[platform.id]?.status == "READY") continue
+                val hasLocal = !localOverrides[platform.id].isNullOrBlank()
                 if (!hasLocal && !cfg.autoDownloadJreOnStartup) {
                     platformStates.putIfAbsent(platform.id, PlatformState("PENDING"))
                     continue
                 }
-                launch {
-                    downloadSemaphore.withPermit {
-                        ensurePlatformPrepared(platform, allowNetwork = cfg.autoDownloadJreOnStartup)
-                    }
-                }
+                launchPrepare(this, platform, allowNetwork = cfg.autoDownloadJreOnStartup)
             }
         }
     }
@@ -199,24 +173,27 @@ class WorkerBundleService(
     }
 
     private fun scanCachedJres() {
-        val root = jreCacheRoot
-        if (!root.isDirectory) return
+        if (!jreCacheRoot.isDirectory) return
         for (platform in WorkerBundlePlatform.entries) {
             if (!platform.includesJre) continue
-            val zipFile = File(root, "${platform.id}.zip")
-            val markerFile = File(root, "${platform.id}.ready.json")
-            if (zipFile.isFile && markerFile.isFile) {
-                val marker = runCatching {
-                    dataJson.decodeFromString<JreCacheMarker>(markerFile.readText())
-                }.getOrNull()
-                if (marker != null && marker.platform == platform.id && zipFile.length() == marker.sizeBytes && zipFile.length() > 0L) {
-                    platformStates[platform.id] = PlatformState("READY", marker)
+            val zipFile = cachedZipFile(platform)
+            if (zipFile.isFile && zipFile.length() > 0L) {
+                val ver = runCatching { readCachedJreVersion(zipFile) }.getOrNull()
+                if (ver != null) {
+                    platformStates[platform.id] = PlatformState("READY", jreVersion = ver.ifEmpty { null }, jreSizeBytes = zipFile.length())
                     continue
                 }
             }
             platformStates.putIfAbsent(platform.id, PlatformState("PENDING"))
         }
     }
+
+    private fun readCachedJreVersion(zipFile: File): String =
+        ZipFile.builder().setFile(zipFile).get().use { jf ->
+            val relEntry = jf.getEntry("jre/release") ?: jf.getEntry("jre/Contents/Home/release")
+            val text = relEntry?.let { jf.getInputStream(it).use { ins -> ins.readBytes().toString(Charsets.UTF_8) } }
+            parseAndValidateJava17Version(text) ?: ""
+        }
 
     fun triggerPrepare(platform: WorkerBundlePlatform? = null) {
         val scope = serviceScope ?: return
@@ -227,13 +204,8 @@ class WorkerBundleService(
         }
         for (target in targets) {
             val st = platformStates[target.id]?.status
-            if (st == "READY" && cachedZipFile(target).isFile) continue
-            if (st == "DOWNLOADING") continue
-            scope.launch(Dispatchers.IO) {
-                downloadSemaphore.withPermit {
-                    ensurePlatformPrepared(target, allowNetwork = true)
-                }
-            }
+            if ((st == "READY" && cachedZipFile(target).isFile) || st == "DOWNLOADING") continue
+            launchPrepare(scope, target, allowNetwork = true)
         }
     }
 
@@ -252,39 +224,22 @@ class WorkerBundleService(
         val wsUrl = runCatching { WorkerServerUrls.publicBaseUrlToWorkerWsUrl(systemConfig.publicBaseUrl) }
             .getOrElse { systemConfig.publicBaseUrl }
         val views = enabledPlatforms().map { p ->
-            if (!p.includesJre) {
-                WorkerBundlePlatformView(
-                    id = p.id,
-                    label = p.label,
-                    osFamily = p.osFamily,
-                    includesJre = false,
-                    status = if (jarFile != null) "READY" else "FAILED",
-                    jreVersion = null,
-                    jreSizeBytes = null,
-                    estimatedBundleBytes = jarSize,
-                    error = if (jarFile == null) "服务端未找到可打包的 voirilean.jar" else null,
-                )
-            } else {
-                val st = platformStates[p.id] ?: PlatformState("PENDING")
-                val jreSize = st.marker?.sizeBytes
-                val est = if (jarSize != null && jreSize != null) jarSize + jreSize else null
-                WorkerBundlePlatformView(
-                    id = p.id,
-                    label = p.label,
-                    osFamily = p.osFamily,
-                    includesJre = true,
-                    status = st.status,
-                    jreVersion = st.marker?.version,
-                    jreSizeBytes = jreSize,
-                    estimatedBundleBytes = est,
-                    error = st.error,
-                )
-            }
+            val st = if (p.includesJre) platformStates[p.id] ?: PlatformState("PENDING") else null
+            val jreSize = st?.jreSizeBytes
+            WorkerBundlePlatformView(
+                id = p.id,
+                label = p.label,
+                osFamily = p.osFamily,
+                includesJre = p.includesJre,
+                status = st?.status ?: if (jarFile != null) "READY" else "FAILED",
+                jreVersion = st?.jreVersion,
+                estimatedBundleBytes = if (!p.includesJre) jarSize else if (jarSize != null && jreSize != null) jarSize + jreSize else null,
+                error = if (p.includesJre) st?.error else if (jarFile == null) "服务端未找到可打包的 voirilean.jar" else null,
+            )
         }
         return WorkerBundleStatusResponse(
             enabled = cfg.enabled,
             jarAvailable = jarFile != null,
-            jarSizeBytes = jarSize,
             serverUrl = wsUrl,
             suggestedNodeName = suggestedNodeName,
             platforms = views,
@@ -296,7 +251,6 @@ class WorkerBundleService(
         val mutex = platformMutexes.computeIfAbsent(platform.id) { Mutex() }
         mutex.withLock {
             val zipOut = cachedZipFile(platform)
-            val markerOut = cachedMarkerFile(platform)
             if (platformStates[platform.id]?.status == "READY" && zipOut.isFile && zipOut.length() > 0L) {
                 return
             }
@@ -314,7 +268,7 @@ class WorkerBundleService(
                 val sourceDesc: String
                 val sourceFile: File
                 if (localOverride != null) {
-                    val f = resolvePath(localOverride)
+                    val f = FileUtils.resolvePath(workDir, localOverride)
                     require(f.exists()) { "Configured localJreOverrides[${platform.id}] does not exist: ${f.absolutePath}" }
                     sourceFile = f
                     sourceDesc = "local:${f.absolutePath}"
@@ -328,15 +282,7 @@ class WorkerBundleService(
                 logger.info("Normalizing OpenJDK 17 JRE for ${platform.id} from $sourceDesc")
                 val version = normalizeJreSourceToZip(sourceFile, platform, stageZip)
                 FileUtils.moveAtomically(stageZip, zipOut)
-                val marker = JreCacheMarker(
-                    platform = platform.id,
-                    version = version,
-                    sourceUrl = sourceDesc,
-                    sizeBytes = zipOut.length(),
-                    preparedAt = Clock.System.now().toString(),
-                )
-                FileUtils.atomicWriteText(markerOut, dataJson.encodeToString(marker))
-                setPlatformState(platform.id, PlatformState("READY", marker))
+                setPlatformState(platform.id, PlatformState("READY", jreVersion = version, jreSizeBytes = zipOut.length()))
                 logger.info(
                     "OpenJDK 17 JRE cached for ${platform.id} (version=${version ?: "17"}, size=${zipOut.length()} bytes)"
                 )
@@ -379,30 +325,20 @@ class WorkerBundleService(
         )
     }
 
-    fun resolveWorkerJarInfo(): WorkerJarInfo? {
-        val jarFile = resolveWorkerJar() ?: return null
-        val meta = computeOrGetJarMeta(jarFile)
-        return WorkerJarInfo(
-            file = jarFile,
-            sizeBytes = meta.length,
-            sha256 = meta.sha256,
-            crc32 = meta.crc32,
-        )
-    }
+    fun resolveWorkerJarInfo(): WorkerJarInfo? = resolveWorkerJar()?.let(::computeOrGetJarMeta)
 
     @Synchronized
-    private fun computeOrGetJarMeta(jarFile: File): JarMetaCache {
-        val path = jarFile.canonicalPath
-        val len = jarFile.length()
-        val mtime = jarFile.lastModified()
-        val existing = cachedJarMeta
-        if (existing != null && existing.canonicalPath == path && existing.length == len && existing.lastModified == mtime) {
-            return existing
-        }
+    private fun computeOrGetJarMeta(jarFile: File): WorkerJarInfo {
+        val canonical = jarFile.canonicalFile
+        val len = canonical.length()
+        val mtime = canonical.lastModified()
+        cachedJarMeta?.takeIf {
+            it.info.file.path == canonical.path && it.info.sizeBytes == len && it.lastModified == mtime
+        }?.let { return it.info }
         val crc = CRC32()
         val sha = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(64 * 1024)
-        jarFile.inputStream().use { ins ->
+        canonical.inputStream().use { ins ->
             while (true) {
                 val n = ins.read(buf)
                 if (n <= 0) break
@@ -410,22 +346,15 @@ class WorkerBundleService(
                 sha.update(buf, 0, n)
             }
         }
-        val meta = JarMetaCache(path, len, mtime, crc.value, FileUtils.toHex(sha.digest()))
-        cachedJarMeta = meta
-        return meta
+        val info = WorkerJarInfo(canonical, len, FileUtils.toHex(sha.digest()), crc.value)
+        cachedJarMeta = JarMetaCache(info, mtime)
+        return info
     }
-
-    private fun jarCrcFor(jarFile: File): Long = computeOrGetJarMeta(jarFile).crc32
 
     fun estimateBundleBytes(platform: WorkerBundlePlatform): Long? {
         val jarFile = resolveWorkerJar() ?: return null
         val jarSize = jarFile.length()
-        val jreSize = if (platform.includesJre) {
-            cachedJreZip(platform)?.length() ?: return null
-        } else {
-            0L
-        }
-        // Account for STORED voirilean.jar + raw-copied JRE entries + small compressed config/scripts & ZIP directory
+        val jreSize = if (platform.includesJre) cachedJreZip(platform)?.length() ?: return null else 0L
         return jarSize + jreSize + 8192L
     }
 
@@ -435,20 +364,16 @@ class WorkerBundleService(
         nodeName: String,
         outputStream: OutputStream,
     ) {
-        val jarFile = resolveWorkerJar() ?: error("Cannot locate voirilean.jar for worker bundle")
+        val jarInfo = resolveWorkerJarInfo() ?: error("Cannot locate voirilean.jar for worker bundle")
         val cachedJre = if (platform.includesJre) {
             cachedJreZip(platform) ?: error("OpenJDK 17 JRE for ${platform.id} is not ready yet")
-        } else {
-            null
-        }
-        val wsUrl = WorkerServerUrls.publicBaseUrlToWorkerWsUrl(systemConfig.publicBaseUrl)
-        val jarCrc = jarCrcFor(jarFile)
+        } else null
         streamBundleDirect(
-            jarFile = jarFile,
-            jarCrc = jarCrc,
+            jarFile = jarInfo.file,
+            jarCrc = jarInfo.crc32,
             cachedJreZip = cachedJre,
             platform = platform,
-            serverUrl = wsUrl,
+            serverUrl = WorkerServerUrls.publicBaseUrlToWorkerWsUrl(systemConfig.publicBaseUrl),
             userUuid = user.workUuid,
             nodeName = nodeName,
             outputStream = outputStream,
@@ -499,56 +424,6 @@ class WorkerBundleService(
             return ver
         }
 
-        private enum class JreEntryKind { SYMLINK, DIR, FILE }
-
-        private class JreNormalizeState(val platform: WorkerBundlePlatform) {
-            var hasJavaBin: Boolean = false
-            var releaseText: String? = null
-        }
-
-        private fun writeNormalizedJreEntry(
-            zos: ZipArchiveOutputStream,
-            state: JreNormalizeState,
-            jreRel: String,
-            kind: JreEntryKind,
-            rawPerm: Int = 0,
-            writePayload: ((OutputStream) -> Unit)? = null,
-            readAllBytes: (() -> ByteArray)? = null,
-        ) {
-            when (kind) {
-                JreEntryKind.SYMLINK -> {
-                    val entry = ZipArchiveEntry(jreRel)
-                    entry.unixMode = UnixStat.LINK_FLAG or MODE_0777
-                    zos.putArchiveEntry(entry)
-                    writePayload?.invoke(zos)
-                    zos.closeArchiveEntry()
-                }
-                JreEntryKind.DIR -> {
-                    val entry = ZipArchiveEntry("$jreRel/")
-                    val perm = (rawPerm and 0x0FFF).takeIf { it != 0 } ?: MODE_0755
-                    entry.unixMode = UnixStat.DIR_FLAG or perm
-                    zos.putArchiveEntry(entry)
-                    zos.closeArchiveEntry()
-                }
-                JreEntryKind.FILE -> {
-                    val entry = ZipArchiveEntry(jreRel)
-                    var perm = (rawPerm and 0x0FFF).takeIf { it != 0 } ?: MODE_0644
-                    if (shouldBeExecutable(jreRel)) perm = perm or MODE_0755
-                    entry.unixMode = UnixStat.FILE_FLAG or perm
-                    zos.putArchiveEntry(entry)
-                    if (jreRel == "jre/release" || jreRel == "jre/Contents/Home/release") {
-                        val bytes = readAllBytes!!.invoke()
-                        state.releaseText = bytes.toString(Charsets.UTF_8)
-                        zos.write(bytes)
-                    } else {
-                        writePayload!!.invoke(zos)
-                    }
-                    zos.closeArchiveEntry()
-                    if (isExpectedJavaBinary(state.platform, jreRel)) state.hasJavaBin = true
-                }
-            }
-        }
-
         private fun stripLeadingPrefix(clean: String, stripPrefix: String?): String? {
             if (stripPrefix == null) return clean.ifEmpty { null }
             if (clean == stripPrefix.removeSuffix("/")) return null
@@ -561,115 +436,108 @@ class WorkerBundleService(
          * and symlinks and verifying Java 17 + presence of the target platform's `java` binary.
          * Returns the parsed `JAVA_VERSION` (if a `release` file is present).
          */
-        @JvmStatic
         fun normalizeJreSourceToZip(source: File, platform: WorkerBundlePlatform, outputZip: File): String? {
             outputZip.parentFile?.mkdirs()
-            val state = JreNormalizeState(platform)
+            var hasJavaBin = false
+            var releaseText: String? = null
 
             ZipArchiveOutputStream(FileOutputStream(outputZip)).use { zos ->
                 zos.setUseZip64(Zip64Mode.AsNeeded)
                 zos.encoding = "UTF-8"
+
+                fun emitSymlink(jreRel: String, copyTo: (OutputStream) -> Unit) {
+                    zos.putArchiveEntry(ZipArchiveEntry(jreRel).apply { unixMode = UnixStat.LINK_FLAG or MODE_0777 })
+                    copyTo(zos)
+                    zos.closeArchiveEntry()
+                }
+
+                fun emitDir(jreRel: String, rawPerm: Int = 0) {
+                    val perm = (rawPerm and 0x0FFF).takeIf { it != 0 } ?: MODE_0755
+                    zos.putArchiveEntry(ZipArchiveEntry("$jreRel/").apply { unixMode = UnixStat.DIR_FLAG or perm })
+                    zos.closeArchiveEntry()
+                }
+
+                fun emitFile(jreRel: String, rawPerm: Int = 0, copyTo: (OutputStream) -> Unit) {
+                    var perm = (rawPerm and 0x0FFF).takeIf { it != 0 } ?: MODE_0644
+                    if (shouldBeExecutable(jreRel)) perm = perm or MODE_0755
+                    zos.putArchiveEntry(ZipArchiveEntry(jreRel).apply { unixMode = UnixStat.FILE_FLAG or perm })
+                    if (jreRel == "jre/release" || jreRel == "jre/Contents/Home/release") {
+                        val buf = ByteArrayOutputStream().also(copyTo).toByteArray()
+                        releaseText = buf.toString(Charsets.UTF_8)
+                        zos.write(buf)
+                    } else {
+                        copyTo(zos)
+                    }
+                    zos.closeArchiveEntry()
+                    if (isExpectedJavaBinary(platform, jreRel)) hasJavaBin = true
+                }
 
                 if (source.isDirectory) {
                     val base = source.toPath().toAbsolutePath().normalize()
                     val topChildren = source.listFiles()?.filter { !it.name.startsWith(".") }.orEmpty()
                     val stripRoot = if (topChildren.size == 1 && topChildren[0].isDirectory && topChildren[0].name !in JRE_ROOT_NAMES) {
                         topChildren[0].toPath().toAbsolutePath().normalize()
-                    } else {
-                        base
-                    }
+                    } else base
                     Files.walk(stripRoot).use { stream ->
                         stream.forEach { p ->
                             if (p == stripRoot) return@forEach
-                            val rel = sanitizeArchivePath(stripRoot.relativize(p).toString()) ?: return@forEach
-                            val jreRel = "jre/$rel"
+                            val jreRel = "jre/${sanitizeArchivePath(stripRoot.relativize(p).toString()) ?: return@forEach}"
                             when {
-                                Files.isSymbolicLink(p) -> writeNormalizedJreEntry(
-                                    zos, state, jreRel, JreEntryKind.SYMLINK,
-                                    writePayload = { out ->
-                                        out.write(Files.readSymbolicLink(p).toString().replace('\\', '/').toByteArray(Charsets.UTF_8))
-                                    },
-                                )
-                                Files.isDirectory(p) -> writeNormalizedJreEntry(zos, state, jreRel, JreEntryKind.DIR)
-                                Files.isRegularFile(p) -> writeNormalizedJreEntry(
-                                    zos, state, jreRel, JreEntryKind.FILE,
-                                    rawPerm = if (Files.isExecutable(p)) MODE_0755 else MODE_0644,
-                                    writePayload = { out -> Files.newInputStream(p).use { it.copyTo(out, 64 * 1024) } },
-                                    readAllBytes = { Files.readAllBytes(p) },
-                                )
+                                Files.isSymbolicLink(p) -> emitSymlink(jreRel) { out ->
+                                    out.write(Files.readSymbolicLink(p).toString().replace('\\', '/').toByteArray(Charsets.UTF_8))
+                                }
+                                Files.isDirectory(p) -> emitDir(jreRel)
+                                Files.isRegularFile(p) -> emitFile(
+                                    jreRel,
+                                    if (Files.isExecutable(p)) MODE_0755 else MODE_0644,
+                                ) { out -> Files.newInputStream(p).use { it.copyTo(out, 64 * 1024) } }
                             }
                         }
                     }
-                } else {
-                    when (ArchiveDownloader.detectArchiveKind(source)) {
-                        ArchiveKind.GZIP_TAR -> {
-                            var stripPrefix: String? = null
-                            var stripDecided = false
-                            TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(source.inputStream(), 64 * 1024))).use { tis ->
-                                while (true) {
-                                    val tarEntry = tis.nextEntry ?: break
-                                    val clean = sanitizeArchivePath(tarEntry.name) ?: continue
-                                    if (!stripDecided) {
-                                        stripDecided = true
-                                        val firstSeg = clean.substringBefore('/')
-                                        if (firstSeg !in JRE_ROOT_NAMES) stripPrefix = "$firstSeg/"
-                                    }
-                                    val stripped = stripLeadingPrefix(clean, stripPrefix) ?: continue
-                                    val jreRel = "jre/$stripped"
-                                    when {
-                                        tarEntry.isSymbolicLink -> writeNormalizedJreEntry(
-                                            zos, state, jreRel, JreEntryKind.SYMLINK,
-                                            writePayload = { out -> out.write(tarEntry.linkName.toByteArray(Charsets.UTF_8)) },
-                                        )
-                                        tarEntry.isDirectory -> writeNormalizedJreEntry(zos, state, jreRel, JreEntryKind.DIR, rawPerm = tarEntry.mode)
-                                        tarEntry.isFile -> writeNormalizedJreEntry(
-                                            zos, state, jreRel, JreEntryKind.FILE,
-                                            rawPerm = tarEntry.mode,
-                                            writePayload = { out -> tis.copyTo(out, 64 * 1024) },
-                                            readAllBytes = { tis.readBytes() },
-                                        )
-                                    }
+                } else when (ArchiveDownloader.detectArchiveKind(source)) {
+                    ArchiveKind.GZIP_TAR -> {
+                        var stripPrefix: String? = null
+                        var stripDecided = false
+                        TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(source.inputStream(), 64 * 1024))).use { tis ->
+                            while (true) {
+                                val tarEntry = tis.nextEntry ?: break
+                                val clean = sanitizeArchivePath(tarEntry.name) ?: continue
+                                if (!stripDecided) {
+                                    stripDecided = true
+                                    val firstSeg = clean.substringBefore('/')
+                                    if (firstSeg !in JRE_ROOT_NAMES) stripPrefix = "$firstSeg/"
+                                }
+                                val jreRel = "jre/${stripLeadingPrefix(clean, stripPrefix) ?: continue}"
+                                when {
+                                    tarEntry.isSymbolicLink -> emitSymlink(jreRel) { it.write(tarEntry.linkName.toByteArray(Charsets.UTF_8)) }
+                                    tarEntry.isDirectory -> emitDir(jreRel, tarEntry.mode)
+                                    tarEntry.isFile -> emitFile(jreRel, tarEntry.mode) { tis.copyTo(it, 64 * 1024) }
                                 }
                             }
                         }
-                        ArchiveKind.ZIP -> {
-                            ZipFile.builder().setFile(source).get().use { jf ->
-                                val cleaned = jf.entries.toList().mapNotNull { e ->
-                                    sanitizeArchivePath(e.name)?.let { e to it }
-                                }
-                                val topSegs = cleaned.map { it.second.substringBefore('/') }.toSet()
-                                val stripPrefix = if (topSegs.size == 1 && topSegs.first() !in JRE_ROOT_NAMES) {
-                                    "${topSegs.first()}/"
-                                } else null
-                                for ((srcEntry, clean) in cleaned) {
-                                    val stripped = stripLeadingPrefix(clean, stripPrefix) ?: continue
-                                    val jreRel = "jre/$stripped"
-                                    when {
-                                        srcEntry.isUnixSymlink -> writeNormalizedJreEntry(
-                                            zos, state, jreRel, JreEntryKind.SYMLINK,
-                                            writePayload = { out -> jf.getInputStream(srcEntry).use { it.copyTo(out) } },
-                                        )
-                                        srcEntry.isDirectory -> writeNormalizedJreEntry(zos, state, jreRel, JreEntryKind.DIR, rawPerm = srcEntry.unixMode)
-                                        else -> writeNormalizedJreEntry(
-                                            zos, state, jreRel, JreEntryKind.FILE,
-                                            rawPerm = srcEntry.unixMode,
-                                            writePayload = { out -> jf.getInputStream(srcEntry).use { it.copyTo(out, 64 * 1024) } },
-                                            readAllBytes = { jf.getInputStream(srcEntry).use { it.readBytes() } },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        else -> error("Unsupported JRE archive format (expected .tar.gz or .zip): ${source.name}")
                     }
+                    ArchiveKind.ZIP -> {
+                        ZipFile.builder().setFile(source).get().use { jf ->
+                            val cleaned = jf.entries.toList().mapNotNull { e -> sanitizeArchivePath(e.name)?.let { e to it } }
+                            val topSegs = cleaned.map { it.second.substringBefore('/') }.toSet()
+                            val stripPrefix = if (topSegs.size == 1 && topSegs.first() !in JRE_ROOT_NAMES) "${topSegs.first()}/" else null
+                            for ((srcEntry, clean) in cleaned) {
+                                val jreRel = "jre/${stripLeadingPrefix(clean, stripPrefix) ?: continue}"
+                                when {
+                                    srcEntry.isUnixSymlink -> emitSymlink(jreRel) { out -> jf.getInputStream(srcEntry).use { it.copyTo(out) } }
+                                    srcEntry.isDirectory -> emitDir(jreRel, srcEntry.unixMode)
+                                    else -> emitFile(jreRel, srcEntry.unixMode) { out -> jf.getInputStream(srcEntry).use { it.copyTo(out, 64 * 1024) } }
+                                }
+                            }
+                        }
+                    }
+                    else -> error("Unsupported JRE archive format (expected .tar.gz or .zip): ${source.name}")
                 }
                 zos.finish()
             }
 
-            val parsedVersion = parseAndValidateJava17Version(state.releaseText)
-            if (!state.hasJavaBin) {
-                error("Normalized JRE archive for ${platform.id} is missing expected Java binary")
-            }
+            val parsedVersion = parseAndValidateJava17Version(releaseText)
+            if (!hasJavaBin) error("Normalized JRE archive for ${platform.id} is missing expected Java binary")
             return parsedVersion
         }
 
@@ -678,7 +546,6 @@ class WorkerBundleService(
          * OS-appropriate startup script(s), `README.txt`, and (when `cachedJreZip != null`) raw-copied
          * normalized OpenJDK 17 JRE entries without recompression.
          */
-        @JvmStatic
         fun streamBundleDirect(
             jarFile: File,
             jarCrc: Long,
@@ -721,19 +588,13 @@ class WorkerBundleService(
                 writeDeflatedEntry(zos, "worker.yaml", workerYaml.toByteArray(Charsets.UTF_8), MODE_0644)
 
                 // 3. OS-specific startup script(s)
-                when (platform.osFamily) {
-                    "windows" -> {
-                        writeDeflatedEntry(zos, "start.ps1", buildStartPs1Bytes(), MODE_0644)
-                        writeDeflatedEntry(zos, "start.cmd", buildStartCmdBytes(), MODE_0644)
-                    }
-                    "linux", "macos" -> {
-                        writeDeflatedEntry(zos, "start.sh", buildStartShBytes(), MODE_0755)
-                    }
-                    else -> {
-                        writeDeflatedEntry(zos, "start.sh", buildStartShBytes(), MODE_0755)
-                        writeDeflatedEntry(zos, "start.ps1", buildStartPs1Bytes(), MODE_0644)
-                        writeDeflatedEntry(zos, "start.cmd", buildStartCmdBytes(), MODE_0644)
-                    }
+                if (platform.osFamily != "windows") {
+                    writeDeflatedEntry(zos, "start.sh", renderLauncherScript("start.sh", crlf = false), MODE_0755)
+                }
+                if (platform.osFamily == "windows" || platform.osFamily == "any") {
+                    // Prepend UTF-8 BOM so Windows PowerShell 5.1 renders Chinese output cleanly.
+                    writeDeflatedEntry(zos, "start.ps1", renderLauncherScript("start.ps1", crlf = true, utf8Bom = true), MODE_0644)
+                    writeDeflatedEntry(zos, "start.cmd", renderLauncherScript("start.cmd", crlf = true), MODE_0644)
                 }
 
                 // 4. Platform-tailored README.txt
@@ -787,13 +648,6 @@ class WorkerBundleService(
             val bytes = rendered.toByteArray(Charsets.UTF_8)
             return if (utf8Bom) byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + bytes else bytes
         }
-
-        private fun buildStartShBytes(): ByteArray = renderLauncherScript("start.sh", crlf = false)
-
-        // Prepend UTF-8 BOM so Windows PowerShell 5.1 renders Chinese output cleanly.
-        private fun buildStartPs1Bytes(): ByteArray = renderLauncherScript("start.ps1", crlf = true, utf8Bom = true)
-
-        private fun buildStartCmdBytes(): ByteArray = renderLauncherScript("start.cmd", crlf = true)
 
         private fun buildReadmeText(platform: WorkerBundlePlatform, serverUrl: String, nodeName: String): String = buildString {
             appendLine("Voirilean 算力节点部署包 (${platform.label})")

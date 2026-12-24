@@ -6,8 +6,9 @@ import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
-import dev.voirilyn.voirilean.utils.createWorkerHttpClient
-import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.*
+import io.ktor.client.engine.cio.*
+import io.ktor.client.plugins.*
 import io.ktor.client.plugins.websocket.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -21,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
 
 class WorkerWsClient(
     private val systemSampler: SystemSampler,
@@ -28,7 +30,25 @@ class WorkerWsClient(
     private val engine: WorkerEngine,
 ) {
     private val logger = VoirileanLogger.getLogger<WorkerWsClient>()
-    private val client = createWorkerHttpClient()
+    private val client = HttpClient(CIO) {
+        engine {
+            dispatcher = Dispatchers.IO
+            requestTimeout = 0
+            endpoint {
+                connectTimeout = 15_000
+                socketTimeout = 120_000
+                keepAliveTime = 5_000
+            }
+        }
+        install(HttpTimeout) {
+            connectTimeoutMillis = 15_000
+            socketTimeoutMillis = 120_000
+        }
+        install(WebSockets) {
+            pingInterval = 15.seconds
+            maxFrameSize = 8L * 1024 * 1024
+        }
+    }
     private val sendMutex = Mutex()
     private val localJarSha256: String? by lazy { WorkerSelfUpdate.computeRunningWorkerJarSha256() }
 
@@ -50,11 +70,9 @@ class WorkerWsClient(
         private const val HTTP_MAX_ATTEMPTS = 3
         private val HTTP_RETRY_DELAYS_MS = longArrayOf(250L, 750L)
 
-        @JvmStatic
         fun isTransientHttpStatus(statusCode: Int): Boolean =
             statusCode == 502 || statusCode == 503 || statusCode == 504
 
-        @JvmStatic
         fun isTransientHttpFailure(e: Throwable): Boolean {
             if (e is CancellationException) return false
             var cur: Throwable? = e
@@ -324,25 +342,11 @@ class WorkerWsClient(
             }
         ) {
             val hw = systemSampler.hardwareInfo()
-            val env = toolchainManager.runtimeSnapshot()
-            val hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost")
             val helloFrame = WorkerFrame.WorkerHello(
                 protocolVersion = 1,
                 nodeName = workerConfig.nodeName,
-                hostname = hostname,
-                readyEnvs = env.readyEnvs,
-                preparingEnvs = env.preparingEnvs,
-                failedEnvs = env.failedEnvs,
-                envVersions = env.envVersions,
-                hardware = WorkerFrame.HardwareProfile(
-                    cpuCores = hw.cpuCores,
-                    memoryTotalBytes = hw.memoryTotalBytes,
-                    diskTotalBytes = hw.diskTotalBytes,
-                    diskFreeBytes = hw.diskFreeBytes,
-                    recommendedSlots = hw.recommendedSlots,
-                    hardwareMaxSlots = hw.hardwareMaxSlots,
-                    osPlatform = hw.osPlatform,
-                ),
+                runtime = toolchainManager.runtimeSnapshot(),
+                hardware = hw,
                 runningJobIds = engine.runningJobIds(),
                 pendingResultJobIds = engine.pendingResultJobIds(),
                 jarSha256 = localJarSha256,

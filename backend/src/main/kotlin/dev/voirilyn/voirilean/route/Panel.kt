@@ -5,7 +5,8 @@ import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dashboard.QueueMetricsService
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.ProjectAdmins
+import dev.voirilyn.voirilean.database.Cards
+import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
@@ -13,12 +14,9 @@ import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
-import dev.voirilyn.voirilean.route.utils.finishCall
-import dev.voirilyn.voirilean.route.utils.getLoginUser
-import dev.voirilyn.voirilean.route.utils.getPage
-import dev.voirilyn.voirilean.route.utils.loginUser
-import dev.voirilyn.voirilean.route.utils.requireDashboardRead
+import dev.voirilyn.voirilean.route.utils.*
 import dev.voirilyn.voirilean.source.ProjectDocsService
+import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import dev.voirilyn.voirilean.utils.toEnumOrNull
@@ -58,12 +56,9 @@ internal suspend fun ApplicationCall.respondProjectDocRaw(
         "md", "tex", "txt", "lean", "toml", "bib", "yaml", "yml" -> ContentType.Text.Plain.withCharset(Charsets.UTF_8)
         else -> ContentType.Application.OctetStream
     }
-    val dispType = if (asAttachment) "attachment" else "inline"
     response.header("X-Content-Type-Options", "nosniff")
-    if (ext == "svg") {
-        response.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
-    }
-    response.header(HttpHeaders.ContentDisposition, """$dispType; filename="${fileName.replace("\"", "_")}"""")
+    if (ext == "svg") response.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+    response.header(HttpHeaders.ContentDisposition, """${if (asAttachment) "attachment" else "inline"}; filename="${fileName.replace("\"", "_")}"""")
     respondBytes(bytes, contentType)
 }
 
@@ -80,27 +75,24 @@ fun Route.panelRoutes() {
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val projects = getKoin().get<Projects>()
-    val projectAdmins = getKoin().get<ProjectAdmins>()
+    val cards = getKoin().get<Cards>()
+    val jobs = getKoin().get<Jobs>()
+    val jobLogStore = getKoin().get<JobLogStore>()
 
     authenticate("auth-jwt") {
-        route("api/cards") {
-            post("/{id}/approve") {
-                val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
-                val projectId = call.request.queryParameters["projectId"]
-                val req = runCatching { call.receive<AdminApproveTerminalRequest>() }.getOrElse { AdminApproveTerminalRequest() }
-                finishCall(HttpStatus.OK, cardService.approveTerminal(call.loginUser, rawId, projectId, req))
-            }
+        post("api/cards/{id}/approve") {
+            val (rawId, projectId) = call.cardLookupParams()
+            val req = runCatching { call.receive<AdminApproveTerminalRequest>() }.getOrElse { AdminApproveTerminalRequest() }
+            cardService.approveTerminal(call.loginUser, rawId, projectId, req)
+            finishCall(HttpStatus.OK)
         }
 
-        route("api/jobs") {
-            post("/{id}/cancel") {
-                val jobId = call.parameters["id"]?.toJobIdOrNull()
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效作业 UUID"))
-                val req = runCatching { call.receive<ReasonRequest>() }.getOrNull()
-                val res = jobService.cancelJob(call.loginUser, jobId, expectedSessionId = null, reason = req?.reason)
-                jobDispatcher.wake()
-                finishCall(HttpStatus.OK, res)
-            }
+        post("api/jobs/{id}/cancel") {
+            val jobId = call.reqId("id", String::toJobIdOrNull, "无效作业 UUID")
+            val req = runCatching { call.receive<ReasonRequest>() }.getOrNull()
+            val res = jobService.cancelJob(call.loginUser, jobId, expectedSessionId = null, reason = req?.reason)
+            jobDispatcher.wake()
+            finishCall(HttpStatus.OK, res)
         }
     }
 
@@ -114,104 +106,76 @@ fun Route.panelRoutes() {
             route("/projects/{id}") {
                 suspend fun RoutingContext.requireExistingProject(): ProjectRecord {
                     call.requireDashboardRead()
-                    val pid = call.parameters["id"]?.toProjectIdOrNull()
-                        ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId"))
-                    return projects.findById(pid)
-                        ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+                    val pid = call.reqId("id", String::toProjectIdOrNull, "无效 projectId")
+                    return projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
                 }
 
                 get("/cards") {
                     val project = requireExistingProject()
                     val rawStatus = call.request.queryParameters["status"]?.trim()?.takeIf { it.isNotEmpty() }
-                    val statusFilter = if (rawStatus != null) {
-                        rawStatus.toEnumOrNull<CardStatus>()
-                            ?: finishCall(HttpStatus.BadRequest.subStatus("无效 status 参数: $rawStatus"))
-                    } else null
-                    finishCall(HttpStatus.OK, snapshotService.listProjectCards(project.id, statusFilter))
+                    val statusFilter = rawStatus?.let {
+                        it.toEnumOrNull<CardStatus>() ?: finishCall(HttpStatus.BadRequest.subStatus("无效 status 参数: $it"))
+                    }
+                    finishCall(HttpStatus.OK, cards.listProjectCardItems(project.id, statusFilter))
                 }
 
                 get("/files") {
                     val project = requireExistingProject()
-                    val viewer = call.getLoginUser()
-                    val canManage = viewer != null && projectAdmins.canManageProject(viewer, project.id)
-                    finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(project.id, editableDocs = canManage))
+                    finishCall(HttpStatus.OK, projectDocsService.listAllProjectFilesWithTargets(project.id, editableDocs = true))
                 }
 
-                get("/admins") {
-                    val project = requireExistingProject()
-                    finishCall(HttpStatus.OK, projectService.listProjectAdmins(project.id))
-                }
-
-                get("/dependencies") {
-                    val project = requireExistingProject()
-                    finishCall(HttpStatus.OK, projectDependencyService.listProjectDependencies(project.id))
-                }
+                get("/admins") { finishCall(HttpStatus.OK, projectService.listProjectAdmins(requireExistingProject().id)) }
+                get("/dependencies") { finishCall(HttpStatus.OK, projectDependencyService.listProjectDependencies(requireExistingProject().id)) }
             }
 
             route("/cards/{id}") {
                 get("/approval-context") {
                     call.requireDashboardRead()
-                    val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
-                    val projectId = call.request.queryParameters["projectId"]
+                    val (rawId, projectId) = call.cardLookupParams()
                     finishCall(HttpStatus.OK, cardService.getApprovalContext(rawId, projectId))
                 }
 
                 get("/detail") {
                     call.requireDashboardRead()
-                    val rawId = call.parameters["id"] ?: finishCall(HttpStatus.BadRequest)
-                    val projectId = call.request.queryParameters["projectId"]
-                    val includePrivate = call.getLoginUser() != null
-                    finishCall(HttpStatus.OK, cardService.getPanelCardDetail(rawId, projectId, includePrivate))
+                    val (rawId, projectId) = call.cardLookupParams()
+                    finishCall(HttpStatus.OK, cardService.getPanelCardDetail(rawId, projectId))
                 }
             }
 
             get("/sessions/{id}") {
                 call.requireDashboardRead()
-                val sid = call.parameters["id"]?.toSessionIdOrNull()
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效会话 UUID"))
-                val includePrivate = call.getLoginUser() != null
-                finishCall(HttpStatus.OK, sessionLifecycle.getPanelSessionDetail(sid, includePrivate))
+                finishCall(HttpStatus.OK, sessionLifecycle.getPanelSessionDetail(call.reqId("id", String::toSessionIdOrNull, "无效会话 UUID")))
             }
 
             route("/jobs/{id}") {
                 fun RoutingContext.requireJobId(): JobId {
                     call.requireDashboardRead()
-                    return call.parameters["id"]?.toJobIdOrNull()
-                        ?: finishCall(HttpStatus.BadRequest.subStatus("无效作业 UUID"))
+                    return call.reqId("id", String::toJobIdOrNull, "无效作业 UUID")
                 }
 
-                get("/detail") {
-                    finishCall(HttpStatus.OK, operationsQueryService.getPanelJobDetail(requireJobId()))
-                }
+                get("/detail") { finishCall(HttpStatus.OK, operationsQueryService.getPanelJobDetail(requireJobId())) }
 
                 get("/log") {
                     val jobId = requireJobId()
+                    val summary = jobs.findSummaryById(jobId) ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
                     val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L
                     val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536
-                    finishCall(HttpStatus.OK, jobService.readPanelJobLog(jobId, offset, limit))
+                    finishCall(HttpStatus.OK, jobLogStore.readLogSlice(summary, offset, limit))
                 }
             }
 
             get("/snapshot") {
                 call.requireDashboardRead()
-                val overview = call.request.queryParameters["view"] == "overview"
                 val omitModules = call.request.queryParameters["omitModules"]?.let { it == "1" || it.equals("true", ignoreCase = true) } ?: false
-                val projectId = call.request.queryParameters["projectId"]
-                val ctx = snapshotService.resolveSnapshotContext(projectId, overview, omitModules)
+                val ctx = snapshotService.resolveSnapshotContext(call.request.queryParameters["projectId"], omitModules)
                 if (call.request.header(HttpHeaders.IfNoneMatch) == ctx.etag) {
                     call.response.header(HttpHeaders.ETag, ctx.etag)
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respond(HttpStatusCode.NotModified)
                     return@get
                 }
-                val snap = snapshotService.getSnapshot(ctx, overview, omitModules)
-                val responseEtag = snapshotService.formatEtag(
-                    projectId = ctx.project?.id?.value,
-                    stateVersion = snap.stateVersion,
-                    workerReadinessKey = ctx.workerReadinessKey,
-                    overview = overview,
-                    omitModules = omitModules,
-                )
+                val snap = snapshotService.getSnapshot(ctx, omitModules)
+                val responseEtag = snapshotService.formatEtag(ctx.project?.id?.value, snap.stateVersion, ctx.workerReadinessKey, omitModules)
                 call.response.header(HttpHeaders.ETag, responseEtag)
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 finishCall(HttpStatus.OK, snap)
@@ -220,8 +184,7 @@ fun Route.panelRoutes() {
             get("/module") {
                 call.requireDashboardRead()
                 val id = call.request.queryParameters["id"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 id"))
-                val projectId = call.request.queryParameters["projectId"]
-                val mod = snapshotService.getModuleDetail(projectId, id)
+                val mod = snapshotService.getModuleDetail(call.request.queryParameters["projectId"], id)
                     ?: finishCall(HttpStatus.NotFound.subStatus("模块未登记"))
                 finishCall(HttpStatus.OK, mod)
             }
@@ -230,8 +193,7 @@ fun Route.panelRoutes() {
                 call.requireDashboardRead()
                 val q = (call.request.queryParameters["q"] ?: "").trim()
                 if (q.length > 200) finishCall(HttpStatus.BadRequest.subStatus("搜索词过长"))
-                val projectId = call.request.queryParameters["projectId"]
-                finishCall(HttpStatus.OK, snapshotService.searchModules(projectId, q))
+                finishCall(HttpStatus.OK, snapshotService.searchModules(call.request.queryParameters["projectId"], q))
             }
 
             get("/document") {
@@ -239,14 +201,10 @@ fun Route.panelRoutes() {
                 val path = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path"))
                 val project = snapshotService.resolveProject(call.request.queryParameters["projectId"])
                     ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                val ifNoneMatch = call.request.header(HttpHeaders.IfNoneMatch)
-                val (etag, doc) = projectDocsService.readDocument(project, path, ifNoneMatch)
+                val (etag, doc) = projectDocsService.readDocument(project, path, call.request.header(HttpHeaders.IfNoneMatch))
                     ?: finishCall(HttpStatus.NotFound.subStatus("文档不存在"))
                 call.response.header(HttpHeaders.ETag, etag)
-                if (doc == null) {
-                    call.respond(HttpStatusCode.NotModified)
-                    return@get
-                }
+                if (doc == null) { call.respond(HttpStatusCode.NotModified); return@get }
                 finishCall(HttpStatus.OK, doc)
             }
 
@@ -266,23 +224,24 @@ fun Route.panelRoutes() {
 
             get("/leaderboard") {
                 call.requireDashboardRead()
-                val includePrivate = call.getLoginUser() != null
-                val projectId = call.request.queryParameters["projectId"]
-                val scope = call.request.queryParameters["scope"]
-                finishCall(HttpStatus.OK, leaderboardService.getLeaderboard(projectId, scope, includePrivate))
+                finishCall(
+                    HttpStatus.OK,
+                    leaderboardService.getLeaderboard(
+                        call.request.queryParameters["projectId"],
+                        call.request.queryParameters["scope"],
+                        call.getLoginUser() != null,
+                    ),
+                )
             }
 
             get("/leaderboard/{userId}/tasks") {
                 call.requireDashboardRead()
-                val userId = call.parameters["userId"]?.toUserIdOrNull()
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 userId"))
-                val projectId = call.request.queryParameters["projectId"]
-                val scope = call.request.queryParameters["scope"]
+                val userId = call.reqId("userId", String::toUserIdOrNull, "无效的 userId")
                 val (begin, count) = call.getPage(defaultCount = 20, maxCount = 100)
                 val result = leaderboardService.getLeaderboardUserTasks(
                     userId = userId,
-                    projectIdParam = projectId,
-                    scopeParam = scope,
+                    projectIdParam = call.request.queryParameters["projectId"],
+                    scopeParam = call.request.queryParameters["scope"],
                     begin = begin,
                     count = count,
                 ) ?: finishCall(HttpStatus.NotFound.subStatus("未找到该用户"))
@@ -296,9 +255,7 @@ fun Route.panelRoutes() {
 
             route("/events") {
                 install(createRouteScopedPlugin("RequireSseDashboardRead") {
-                    on(AuthenticationChecked) { call ->
-                        call.requireDashboardRead()
-                    }
+                    on(AuthenticationChecked) { call -> call.requireDashboardRead() }
                 })
                 sse {
                     val sendMutex = Mutex()
@@ -307,35 +264,22 @@ fun Route.panelRoutes() {
                     sendMutex.withLock {
                         send(ServerSentEvent(data = """{"revision":"$initRev"}""", event = "connected", id = initRev))
                     }
-
                     val keepAlive = launch {
                         while (isActive) {
                             delay(25_000)
-                            sendMutex.withLock {
-                                send(ServerSentEvent(comments = "keepalive"))
-                            }
+                            sendMutex.withLock { send(ServerSentEvent(comments = "keepalive")) }
                         }
                     }
                     try {
                         snapshotService.revisionUpdates.collect { ev ->
                             val matchesProject = ev.eventType != "project_changed" ||
-                                targetProjectId == null ||
-                                ev.projectId == null ||
-                                ev.projectId == targetProjectId
+                                targetProjectId == null || ev.projectId == null || ev.projectId == targetProjectId
                             if (matchesProject) {
                                 val data = ev.rawJson ?: run {
                                     val pidJson = ev.projectId?.let { ""","projectId":"$it"""" } ?: ""
                                     """{"revision":"${ev.revision}"$pidJson}"""
                                 }
-                                sendMutex.withLock {
-                                    send(
-                                        ServerSentEvent(
-                                            data = data,
-                                            event = ev.eventType,
-                                            id = ev.revision,
-                                        )
-                                    )
-                                }
+                                sendMutex.withLock { send(ServerSentEvent(data = data, event = ev.eventType, id = ev.revision)) }
                             }
                         }
                     } finally {

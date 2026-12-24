@@ -4,7 +4,6 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
-import kotlinx.datetime.Clock
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -12,7 +11,6 @@ import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.json.jsonb
-import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
 class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     object WorkerNodeTable : IdTable<WorkerNodeId>("worker_nodes") {
@@ -30,13 +28,11 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val readyEnvs = jsonb("ready_envs", dataJson, ListSerializer(String.serializer())).default(emptyList())
         val failedEnvs = jsonb("failed_envs", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
         val envVersions = jsonb("env_versions", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
-        val hostname = varchar("hostname", 128).nullable()
         val remoteAddress = varchar("remote_address", 64).nullable()
         val osPlatform = varchar("os_platform", 64).nullable()
         val cpuCores = integer("cpu_cores").nullable()
         val memoryTotalBytes = long("memory_total_bytes").nullable()
         val diskTotalBytes = long("disk_total_bytes").nullable()
-        val lastSeenAt = timestamp("last_seen_at").nullable()
         override val primaryKey = PrimaryKey(id)
 
         init {
@@ -62,13 +58,11 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         readyEnvs = row[WorkerNodeTable.readyEnvs],
         failedEnvs = row[WorkerNodeTable.failedEnvs],
         envVersions = row[WorkerNodeTable.envVersions],
-        hostname = row[WorkerNodeTable.hostname],
         remoteAddress = row[WorkerNodeTable.remoteAddress],
         osPlatform = row[WorkerNodeTable.osPlatform],
         cpuCores = row[WorkerNodeTable.cpuCores],
         memoryTotalBytes = row[WorkerNodeTable.memoryTotalBytes],
         diskTotalBytes = row[WorkerNodeTable.diskTotalBytes],
-        lastSeenAt = row[WorkerNodeTable.lastSeenAt],
     )
 
     private data class NodeRuntimeFields(
@@ -77,13 +71,11 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val readyEnvs: List<String>,
         val failedEnvs: Map<String, String>,
         val envVersions: Map<String, String>,
-        val hostname: String,
         val remoteAddress: String?,
         val osPlatform: String?,
         val cpuCores: Int,
         val memoryTotalBytes: Long,
         val diskTotalBytes: Long,
-        val lastSeenAt: kotlinx.datetime.Instant,
     )
 
     private fun org.jetbrains.exposed.sql.statements.UpdateBuilder<*>.writeRuntimeFields(f: NodeRuntimeFields) {
@@ -92,40 +84,85 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         this[WorkerNodeTable.readyEnvs] = f.readyEnvs
         this[WorkerNodeTable.failedEnvs] = f.failedEnvs
         this[WorkerNodeTable.envVersions] = f.envVersions
-        this[WorkerNodeTable.hostname] = f.hostname
         this[WorkerNodeTable.remoteAddress] = f.remoteAddress
         this[WorkerNodeTable.osPlatform] = f.osPlatform
         this[WorkerNodeTable.cpuCores] = f.cpuCores
         this[WorkerNodeTable.memoryTotalBytes] = f.memoryTotalBytes
         this[WorkerNodeTable.diskTotalBytes] = f.diskTotalBytes
-        this[WorkerNodeTable.lastSeenAt] = f.lastSeenAt
     }
 
-    private fun WorkerNodeRecord.withRuntimeFields(f: NodeRuntimeFields): WorkerNodeRecord = copy(
-        hardwareMaxSlots = f.hardwareMaxSlots,
-        configuredSlots = f.configuredSlots,
-        readyEnvs = f.readyEnvs,
-        failedEnvs = f.failedEnvs,
-        envVersions = f.envVersions,
-        hostname = f.hostname,
-        remoteAddress = f.remoteAddress,
-        osPlatform = f.osPlatform,
-        cpuCores = f.cpuCores,
-        memoryTotalBytes = f.memoryTotalBytes,
-        diskTotalBytes = f.diskTotalBytes,
-        lastSeenAt = f.lastSeenAt,
-    )
-
-    private fun WorkerNodeTable.updateExistingRuntime(
-        existing: ResultRow,
+    private suspend fun upsertNode(
+        lookup: SqlExpressionBuilder.() -> Op<Boolean>,
+        ownerUserId: UserId?,
+        nodeName: String,
+        label: String,
+        isBuiltinCentral: Boolean,
+        enabled: Boolean,
+        allowDiagnostic: Boolean,
+        allowAcceptance: Boolean,
+        preferRemoteForDiagnostic: Boolean,
         fields: NodeRuntimeFields,
-    ): WorkerNodeRecord {
-        val current = deserialize(existing)
-        val clamped = fields.copy(configuredSlots = current.configuredSlots.coerceIn(1, fields.hardwareMaxSlots))
-        update({ WorkerNodeTable.id eq current.id }) {
-            it.writeRuntimeFields(clamped)
+    ): WorkerNodeRecord = query {
+        fun updateExisting(row: ResultRow): WorkerNodeRecord {
+            val current = deserialize(row)
+            val clamped = fields.copy(configuredSlots = current.configuredSlots.coerceIn(1, fields.hardwareMaxSlots))
+            update({ WorkerNodeTable.id eq current.id }) { it.writeRuntimeFields(clamped) }
+            return current.copy(
+                hardwareMaxSlots = clamped.hardwareMaxSlots,
+                configuredSlots = clamped.configuredSlots,
+                readyEnvs = clamped.readyEnvs,
+                failedEnvs = clamped.failedEnvs,
+                envVersions = clamped.envVersions,
+                remoteAddress = clamped.remoteAddress,
+                osPlatform = clamped.osPlatform,
+                cpuCores = clamped.cpuCores,
+                memoryTotalBytes = clamped.memoryTotalBytes,
+                diskTotalBytes = clamped.diskTotalBytes,
+            )
         }
-        return current.withRuntimeFields(clamped)
+
+        val existing = selectAll().where(lookup).singleOrNull()
+        if (existing != null) return@query updateExisting(existing)
+
+        val newId = WorkerNodeId.random()
+        val trimmedLabel = label.take(128)
+        val inserted = insertIgnore {
+            it[table.id] = newId
+            it[table.ownerUserId] = ownerUserId
+            it[table.nodeName] = nodeName
+            it[table.label] = trimmedLabel
+            it[table.isBuiltinCentral] = isBuiltinCentral
+            it[table.enabled] = enabled
+            it[table.allowDiagnostic] = allowDiagnostic
+            it[table.allowAcceptance] = allowAcceptance
+            it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
+            it.writeRuntimeFields(fields)
+        }.insertedCount > 0
+        if (inserted) {
+            WorkerNodeRecord(
+                id = newId,
+                ownerUserId = ownerUserId,
+                nodeName = nodeName,
+                label = trimmedLabel,
+                isBuiltinCentral = isBuiltinCentral,
+                enabled = enabled,
+                configuredSlots = fields.configuredSlots,
+                hardwareMaxSlots = fields.hardwareMaxSlots,
+                allowDiagnostic = allowDiagnostic,
+                allowAcceptance = allowAcceptance,
+                preferRemoteForDiagnostic = preferRemoteForDiagnostic,
+                readyEnvs = fields.readyEnvs,
+                failedEnvs = fields.failedEnvs,
+                envVersions = fields.envVersions,
+                remoteAddress = fields.remoteAddress,
+                osPlatform = fields.osPlatform,
+                cpuCores = fields.cpuCores,
+                memoryTotalBytes = fields.memoryTotalBytes,
+                diskTotalBytes = fields.diskTotalBytes,
+            )
+        } else {
+            updateExisting(selectAll().where(lookup).single())
+        }
     }
 
     suspend fun upsertOnHello(
@@ -133,71 +170,31 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         nodeName: String,
         hello: WorkerFrame.WorkerHello,
         remoteAddress: String?,
-    ): WorkerNodeRecord = query {
-        val now = Clock.System.now()
-        val existing = selectAll()
-            .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) }
-            .singleOrNull()
+    ): WorkerNodeRecord {
         val hwMax = hello.hardware.hardwareMaxSlots.coerceIn(1, 64)
-        val recSlots = hello.hardware.recommendedSlots.coerceIn(1, hwMax)
-        val fields = NodeRuntimeFields(
-            hardwareMaxSlots = hwMax,
-            configuredSlots = recSlots,
-            readyEnvs = hello.readyEnvs.distinct().take(256),
-            failedEnvs = hello.failedEnvs.entries.take(256).associate { it.key to it.value.take(512) },
-            envVersions = hello.envVersions.entries.take(256).associate { it.key to it.value.take(128) },
-            hostname = hello.hostname.take(128),
-            remoteAddress = remoteAddress?.take(64),
-            osPlatform = hello.hardware.osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
-            cpuCores = hello.hardware.cpuCores,
-            memoryTotalBytes = hello.hardware.memoryTotalBytes,
-            diskTotalBytes = hello.hardware.diskTotalBytes,
-            lastSeenAt = now,
+        return upsertNode(
+            lookup = { (WorkerNodeTable.ownerUserId eq ownerUserId) and (WorkerNodeTable.nodeName eq nodeName) },
+            ownerUserId = ownerUserId,
+            nodeName = nodeName,
+            label = nodeName,
+            isBuiltinCentral = false,
+            enabled = true,
+            allowDiagnostic = true,
+            allowAcceptance = false,
+            preferRemoteForDiagnostic = true,
+            fields = NodeRuntimeFields(
+                hardwareMaxSlots = hwMax,
+                configuredSlots = hello.hardware.recommendedSlots.coerceIn(1, hwMax),
+                readyEnvs = hello.runtime.readyEnvs.distinct().take(256),
+                failedEnvs = hello.runtime.failedEnvs.entries.take(256).associate { it.key to it.value.take(512) },
+                envVersions = hello.runtime.envVersions.entries.take(256).associate { it.key to it.value.take(128) },
+                remoteAddress = remoteAddress?.take(64),
+                osPlatform = hello.hardware.osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
+                cpuCores = hello.hardware.cpuCores,
+                memoryTotalBytes = hello.hardware.memoryTotalBytes,
+                diskTotalBytes = hello.hardware.diskTotalBytes,
+            ),
         )
-        if (existing == null) {
-            val newId = WorkerNodeId.random()
-            val inserted = insertIgnore {
-                it[table.id] = newId
-                it[table.ownerUserId] = ownerUserId
-                it[table.nodeName] = nodeName
-                it[table.label] = nodeName
-                it[table.enabled] = true
-                it[table.allowDiagnostic] = true
-                it[table.allowAcceptance] = false
-                it.writeRuntimeFields(fields)
-            }.insertedCount > 0
-            if (inserted) {
-                return@query WorkerNodeRecord(
-                    id = newId,
-                    ownerUserId = ownerUserId,
-                    nodeName = nodeName,
-                    label = nodeName,
-                    isBuiltinCentral = false,
-                    enabled = true,
-                    configuredSlots = fields.configuredSlots,
-                    hardwareMaxSlots = fields.hardwareMaxSlots,
-                    allowDiagnostic = true,
-                    allowAcceptance = false,
-                    preferRemoteForDiagnostic = true,
-                    readyEnvs = fields.readyEnvs,
-                    failedEnvs = fields.failedEnvs,
-                    envVersions = fields.envVersions,
-                    hostname = fields.hostname,
-                    remoteAddress = fields.remoteAddress,
-                    osPlatform = fields.osPlatform,
-                    cpuCores = fields.cpuCores,
-                    memoryTotalBytes = fields.memoryTotalBytes,
-                    diskTotalBytes = fields.diskTotalBytes,
-                    lastSeenAt = now,
-                )
-            }
-            val raced = selectAll()
-                .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) }
-                .single()
-            updateExistingRuntime(raced, fields)
-        } else {
-            updateExistingRuntime(existing, fields)
-        }
     }
 
     suspend fun upsertBuiltinCentral(
@@ -208,7 +205,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         defaultPreferRemoteForDiagnostic: Boolean,
         configuredDefaultSlots: Int,
         hardwareMaxSlots: Int,
-        hostname: String,
         osPlatform: String? = null,
         cpuCores: Int,
         memoryTotalBytes: Long,
@@ -216,66 +212,31 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         readyEnvs: List<String>,
         failedEnvs: Map<String, String>,
         envVersions: Map<String, String>,
-    ): WorkerNodeRecord = query {
-        val now = Clock.System.now()
-        val existing = selectAll().where { table.isBuiltinCentral eq true }.singleOrNull()
+    ): WorkerNodeRecord {
         val hwMax = hardwareMaxSlots.coerceAtLeast(1)
-        val recSlots = configuredDefaultSlots.coerceIn(1, hwMax)
-        val fields = NodeRuntimeFields(
-            hardwareMaxSlots = hwMax,
-            configuredSlots = recSlots,
-            readyEnvs = readyEnvs,
-            failedEnvs = failedEnvs,
-            envVersions = envVersions,
-            hostname = hostname.take(128),
-            remoteAddress = "127.0.0.1",
-            osPlatform = osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
-            cpuCores = cpuCores,
-            memoryTotalBytes = memoryTotalBytes,
-            diskTotalBytes = diskTotalBytes,
-            lastSeenAt = now,
+        return upsertNode(
+            lookup = { WorkerNodeTable.isBuiltinCentral eq true },
+            ownerUserId = null,
+            nodeName = "central",
+            label = label,
+            isBuiltinCentral = true,
+            enabled = defaultEnabled,
+            allowDiagnostic = defaultAllowDiagnostic,
+            allowAcceptance = defaultAllowAcceptance,
+            preferRemoteForDiagnostic = defaultPreferRemoteForDiagnostic,
+            fields = NodeRuntimeFields(
+                hardwareMaxSlots = hwMax,
+                configuredSlots = configuredDefaultSlots.coerceIn(1, hwMax),
+                readyEnvs = readyEnvs,
+                failedEnvs = failedEnvs,
+                envVersions = envVersions,
+                remoteAddress = "127.0.0.1",
+                osPlatform = osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
+                cpuCores = cpuCores,
+                memoryTotalBytes = memoryTotalBytes,
+                diskTotalBytes = diskTotalBytes,
+            ),
         )
-        if (existing == null) {
-            val newId = WorkerNodeId.random()
-            val trimmedLabel = label.take(128)
-            insert {
-                it[table.id] = newId
-                it[table.ownerUserId] = null
-                it[table.nodeName] = "central"
-                it[table.label] = trimmedLabel
-                it[table.isBuiltinCentral] = true
-                it[table.enabled] = defaultEnabled
-                it[table.allowDiagnostic] = defaultAllowDiagnostic
-                it[table.allowAcceptance] = defaultAllowAcceptance
-                it[table.preferRemoteForDiagnostic] = defaultPreferRemoteForDiagnostic
-                it.writeRuntimeFields(fields)
-            }
-            WorkerNodeRecord(
-                id = newId,
-                ownerUserId = null,
-                nodeName = "central",
-                label = trimmedLabel,
-                isBuiltinCentral = true,
-                enabled = defaultEnabled,
-                configuredSlots = fields.configuredSlots,
-                hardwareMaxSlots = fields.hardwareMaxSlots,
-                allowDiagnostic = defaultAllowDiagnostic,
-                allowAcceptance = defaultAllowAcceptance,
-                preferRemoteForDiagnostic = defaultPreferRemoteForDiagnostic,
-                readyEnvs = fields.readyEnvs,
-                failedEnvs = fields.failedEnvs,
-                envVersions = fields.envVersions,
-                hostname = fields.hostname,
-                remoteAddress = fields.remoteAddress,
-                osPlatform = fields.osPlatform,
-                cpuCores = fields.cpuCores,
-                memoryTotalBytes = fields.memoryTotalBytes,
-                diskTotalBytes = fields.diskTotalBytes,
-                lastSeenAt = now,
-            )
-        } else {
-            updateExistingRuntime(existing, fields)
-        }
     }
 
     suspend fun findById(id: WorkerNodeId): WorkerNodeRecord? = query {
@@ -294,12 +255,6 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         if (uniq.isEmpty()) return emptyMap()
         return query {
             selectAll().where { table.id inList uniq }.map(::deserialize).associateBy { it.id }
-        }
-    }
-
-    suspend fun markDisconnected(id: WorkerNodeId, seenAt: kotlinx.datetime.Instant = Clock.System.now()) = query {
-        update({ table.id eq id }) {
-            it[table.lastSeenAt] = seenAt
         }
     }
 
@@ -323,35 +278,24 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         failedEnvs: Map<String, String>,
         envVersions: Map<String, String>,
     ) = query {
-        val now = Clock.System.now()
         update({ table.id eq id }) {
             it[table.readyEnvs] = readyEnvs.distinct().take(256)
             it[table.failedEnvs] = failedEnvs.entries.take(256).associate { e -> e.key to e.value.take(512) }
             it[table.envVersions] = envVersions.entries.take(256).associate { e -> e.key to e.value.take(128) }
-            it[table.lastSeenAt] = now
         }
     }
 
-    suspend fun updateSlots(id: WorkerNodeId, slots: Int): WorkerNodeRecord? = query {
-        update({ table.id eq id }) {
-            it[table.configuredSlots] = slots
-        }
-        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
-    }
-
-    suspend fun updateRoles(
+    suspend fun updateConfig(
         id: WorkerNodeId,
+        configuredSlots: Int? = null,
         allowDiagnostic: Boolean? = null,
         allowAcceptance: Boolean? = null,
         preferRemoteForDiagnostic: Boolean? = null,
         enabled: Boolean? = null,
     ): WorkerNodeRecord? = query {
-        val hasChange = allowDiagnostic != null ||
-            allowAcceptance != null ||
-            preferRemoteForDiagnostic != null ||
-            enabled != null
-        if (hasChange) {
+        if (configuredSlots != null || allowDiagnostic != null || allowAcceptance != null || preferRemoteForDiagnostic != null || enabled != null) {
             update({ table.id eq id }) {
+                if (configuredSlots != null) it[table.configuredSlots] = configuredSlots
                 if (allowDiagnostic != null) it[table.allowDiagnostic] = allowDiagnostic
                 if (allowAcceptance != null) it[table.allowAcceptance] = allowAcceptance
                 if (preferRemoteForDiagnostic != null) it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic

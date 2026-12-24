@@ -1,11 +1,13 @@
 package dev.voirilyn.voirilean.worker
 
 import dev.voirilyn.voirilean.config.capacityConfig
+import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.source.ContentAddressedStore
+import dev.voirilyn.voirilean.utils.FileUtils
 import java.io.File
 
-class BlobCache @JvmOverloads constructor(
+class BlobCache(
     private val customBlobsDir: File? = null,
     private val fallbackReader: ((String) -> ByteArray?)? = null,
     private val fallbackHas: ((String) -> Boolean)? = null,
@@ -13,9 +15,6 @@ class BlobCache @JvmOverloads constructor(
     val blobsDir: File get() = (customBlobsDir ?: File(dataDir, "blobs")).apply { mkdirs() }
     private val cas = ContentAddressedStore { blobsDir }
     private val pruneLock = Any()
-
-    private fun isHexSha256(name: String): Boolean =
-        name.length == 64 && name.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
     fun hasBlob(sha256: String): Boolean {
         if (fallbackReader != null) return fallbackHas?.invoke(sha256) ?: true
@@ -32,15 +31,20 @@ class BlobCache @JvmOverloads constructor(
     fun putVerified(expectedSha256: String, bytes: ByteArray): File =
         cas.putVerified(expectedSha256, bytes)
 
+    fun materializeFiles(targetDir: File, entries: Map<String, FileEntry>) {
+        for ((relPath, entry) in entries) {
+            val dst = FileUtils.resolveSafePath(targetDir, relPath)
+            dst.parentFile?.mkdirs()
+            dst.writeBytes(readBlob(entry.sha256))
+        }
+    }
+
     fun pruneIfNeeded() {
         if (fallbackReader != null) return
         synchronized(pruneLock) {
-            val now = System.currentTimeMillis()
-            val cutoffMs = now - 60_000L
+            val cutoffMs = System.currentTimeMillis() - 60_000L
             val maxBytes = capacityConfig.blobCacheMaxBytes
-            val all = blobsDir.walkTopDown()
-                .filter { it.isFile && !it.name.startsWith(".tmp-") && isHexSha256(it.name) }
-                .toList()
+            val all = cas.listBlobFiles().toList()
             var total = all.sumOf { it.length() }
             if (total <= maxBytes) return
             for (f in all.sortedBy { it.lastModified() }) {

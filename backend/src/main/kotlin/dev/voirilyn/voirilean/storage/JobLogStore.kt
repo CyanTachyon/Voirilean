@@ -64,6 +64,8 @@ class JobLogStore(
     }
 
     fun readLogSlice(job: JobSummary, offset: Long, limit: Int): JobLogSlice {
+        fun slice(off: Long, next: Long, eof: Boolean, content: String, expired: Boolean) =
+            JobLogSlice(job.id.value, job.state.name, job.phase, off, next, eof, content, expired)
         val file = logFile(job.id)
         val fileExists = file.isFile
         val total = if (fileExists) file.length() else 0L
@@ -74,16 +76,7 @@ class JobLogStore(
             val buf = readRangeOrNull(file, safeOff, toRead) ?: run {
                 val stillExists = file.isFile
                 val errOff = if (stillExists) safeOff else 0L
-                return JobLogSlice(
-                    jobId = job.id.value,
-                    state = job.state.name,
-                    phase = job.phase,
-                    offset = errOff,
-                    nextOffset = errOff,
-                    eof = job.state.isTerminal(),
-                    content = "",
-                    expired = !stillExists && job.state.isTerminal(),
-                )
+                return slice(errOff, errOff, job.state.isTerminal(), "", !stillExists && job.state.isTerminal())
             }
             val hasMore = (safeOff + toRead) < total || !job.state.isTerminal()
             val (startIdx, endIdx) = alignUtf8Bounds(buf, atFileStart = (safeOff == 0L), mayHaveMore = hasMore)
@@ -97,17 +90,7 @@ class JobLogStore(
             "" to 0
         }
         val nextOffset = safeOff + consumedBytes
-        val eof = job.state.isTerminal() && nextOffset >= total
-        return JobLogSlice(
-            jobId = job.id.value,
-            state = job.state.name,
-            phase = job.phase,
-            offset = safeOff,
-            nextOffset = nextOffset,
-            eof = eof,
-            content = content,
-            expired = !fileExists && job.state.isTerminal(),
-        )
+        return slice(safeOff, nextOffset, job.state.isTerminal() && nextOffset >= total, content, !fileExists && job.state.isTerminal())
     }
 
     fun gcExpiredLogs(activeJobIds: Set<String>, retentionMs: Long = DEFAULT_RETENTION_MS): Int {
@@ -136,7 +119,6 @@ class JobLogStore(
          * Returns `(startIdx, endIdx)` slice bounds inside [buf] that avoid splitting UTF-8 multi-byte
          * characters across chunk or tail boundaries.
          */
-        @JvmStatic
         fun alignUtf8Bounds(buf: ByteArray, atFileStart: Boolean, mayHaveMore: Boolean): Pair<Int, Int> {
             if (buf.isEmpty()) return 0 to 0
             var startIdx = 0

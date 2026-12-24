@@ -25,28 +25,37 @@ class TelemetryStore(
         private const val RETENTION_SECONDS = 4L * 86400L
         private const val FLUSH_INTERVAL_MS = 60_000L
 
-        @JvmStatic
+        private inline fun avgOrNull(pts: List<MonitorPoint>, sel: (MonitorPoint) -> Double?): Double? {
+            var sum = 0.0
+            var count = 0
+            for (p in pts) sel(p)?.let { sum += it; count++ }
+            return if (count > 0) sum / count else null
+        }
+
+        private fun pct(used: Long, total: Long): Double? =
+            if (total > 0L) used.toDouble() / total.toDouble() * 100.0 else null
+
         fun downsampleHistory(points: List<MonitorPoint>, fromSec: Long, bucketSec: Long): List<MonitorPoint> {
-            val filtered = points.filter { it.t >= fromSec }
+            val filtered = points.filter { (it.t ?: 0L) >= fromSec }
             if (filtered.isEmpty()) return emptyList()
-            val ordered = if (filtered.size > 1 && (1 until filtered.size).any { filtered[it].t < filtered[it - 1].t }) {
-                filtered.sortedBy { it.t }
+            val ordered = if (filtered.size > 1 && (1 until filtered.size).any { (filtered[it].t ?: 0L) < (filtered[it - 1].t ?: 0L) }) {
+                filtered.sortedBy { it.t ?: 0L }
             } else {
                 filtered
             }
             val b = bucketSec.coerceAtLeast(1L)
             return ordered
-                .groupBy { ((it.t - fromSec) / b) * b + fromSec }
+                .groupBy { (((it.t ?: 0L) - fromSec) / b) * b + fromSec }
                 .entries
                 .map { (_, pts) ->
                     if (pts.size == 1) pts[0]
                     else MonitorPoint(
-                        t = pts.sumOf { it.t } / pts.size,
-                        cpu = pts.mapNotNull { it.cpu }.takeIf { it.isNotEmpty() }?.average(),
-                        memory = pts.mapNotNull { it.memory }.takeIf { it.isNotEmpty() }?.average(),
-                        disk = pts.mapNotNull { it.disk }.takeIf { it.isNotEmpty() }?.average(),
-                        rx = pts.mapNotNull { it.rx }.takeIf { it.isNotEmpty() }?.average(),
-                        tx = pts.mapNotNull { it.tx }.takeIf { it.isNotEmpty() }?.average(),
+                        t = pts.sumOf { it.t ?: 0L } / pts.size,
+                        cpu = avgOrNull(pts) { it.cpu },
+                        memory = avgOrNull(pts) { it.memory },
+                        disk = avgOrNull(pts) { it.disk },
+                        rx = avgOrNull(pts) { it.rx },
+                        tx = avgOrNull(pts) { it.tx },
                     )
                 }
         }
@@ -99,7 +108,7 @@ class TelemetryStore(
         }.getOrNull() ?: return
 
         parsed.forEach { (nodeKey, list) ->
-            val fresh = list.filter { it.point.t >= cutoff }.sortedBy { it.point.t }
+            val fresh = list.filter { (it.point.t ?: 0L) >= cutoff }.sortedBy { it.point.t ?: 0L }
             if (fresh.isNotEmpty()) historyByNode[nodeKey] = ConcurrentLinkedDeque(fresh)
         }
     }
@@ -108,7 +117,7 @@ class TelemetryStore(
         if (!dirty.compareAndSet(true, false)) return
         synchronized(flushLock) {
             val cutoff = nowSec - RETENTION_SECONDS
-            val snapshot = historyByNode.mapValues { (_, q) -> q.filter { it.point.t >= cutoff } }
+            val snapshot = historyByNode.mapValues { (_, q) -> q.filter { (it.point.t ?: 0L) >= cutoff } }
                 .filterValues { it.isNotEmpty() }
             runCatching {
                 if (snapshot.isEmpty()) {
@@ -136,17 +145,11 @@ class TelemetryStore(
         metrics: WorkerFrame.TelemetryMetrics,
         timestampSec: Long = Clock.System.now().epochSeconds,
     ) {
-        val memPct = if (metrics.memoryTotalBytes > 0) {
-            metrics.memoryUsedBytes.toDouble() / metrics.memoryTotalBytes.toDouble() * 100.0
-        } else 0.0
-        val diskPct = if (metrics.diskTotalBytes > 0) {
-            metrics.diskUsedBytes.toDouble() / metrics.diskTotalBytes.toDouble() * 100.0
-        } else 0.0
         val point = MonitorPoint(
             t = timestampSec,
             cpu = metrics.cpuPercent,
-            memory = memPct,
-            disk = diskPct,
+            memory = pct(metrics.memoryUsedBytes, metrics.memoryTotalBytes) ?: 0.0,
+            disk = pct(metrics.diskUsedBytes, metrics.diskTotalBytes) ?: 0.0,
             rx = metrics.netRxBytesPerSec,
             tx = metrics.netTxBytesPerSec,
         )
@@ -163,10 +166,10 @@ class TelemetryStore(
     private fun appendSample(nodeKey: String, sample: StoredSample) {
         val deque = historyByNode.computeIfAbsent(nodeKey) { ConcurrentLinkedDeque() }
         deque.addLast(sample)
-        val cutoff = sample.point.t - RETENTION_SECONDS
+        val cutoff = (sample.point.t ?: 0L) - RETENTION_SECONDS
         while (true) {
             val head = deque.peekFirst() ?: break
-            if (head.point.t < cutoff) deque.pollFirst() else break
+            if ((head.point.t ?: 0L) < cutoff) deque.pollFirst() else break
         }
         dirty.set(true)
     }
@@ -176,7 +179,7 @@ class TelemetryStore(
         var txSum = 0L
         var count = 0
         for (s in samples) {
-            if (s.point.t < fromSec) continue
+            if ((s.point.t ?: 0L) < fromSec) continue
             val rxD = s.rxDeltaBytes
             val txD = s.txDeltaBytes
             if (rxD != null && txD != null && rxD >= 0L && txD >= 0L) {
@@ -194,6 +197,7 @@ class TelemetryStore(
         registry: WorkerRegistry,
         workload: MonitorWorkloadBundle,
         viewer: AuthUser? = null,
+        targetEnvHash: String? = null,
     ): MonitorSnapshot {
         val nowSec = Clock.System.now().epochSeconds
         val span = when (range) {
@@ -202,18 +206,16 @@ class TelemetryStore(
             "3d" -> 3L * 86400
             else -> 3600L
         }
-        val normalizedRange = if (range in setOf("1h", "6h", "24h", "3d")) range else "1h"
         val bucket = (span / 120L).coerceAtLeast(15L)
         val fromSec = nowSec - span
 
-        val allRecs = workload.nodes
         val liveList = registry.listLive()
         val liveMap = liveList.associateBy { it.record.id }
         val totalSlots = liveList
             .filter { it.enabled && WorkerRegistry.isOnline(it.record, it, nowSec) }
             .sumOf { it.configuredSlots }
 
-        val nodesList = allRecs.map { rec ->
+        val nodesList = workload.nodes.map { rec ->
             val live = liveMap[rec.id]
             val online = WorkerRegistry.isOnline(rec, live, nowSec)
             val metrics = live?.lastMetrics
@@ -222,18 +224,19 @@ class TelemetryStore(
             val netTotals = computeNetworkTotals(rawSamples, fromSec)
             val memTotal = metrics?.memoryTotalBytes ?: rec.memoryTotalBytes ?: 0L
             val memUsed = metrics?.memoryUsedBytes ?: 0L
-            val memPct = if (metrics != null && memTotal > 0L) memUsed.toDouble() / memTotal.toDouble() * 100.0 else null
+            val memPct = if (metrics != null) pct(memUsed, memTotal) else null
             val diskTotal = metrics?.diskTotalBytes ?: rec.diskTotalBytes ?: 0L
             val diskUsed = metrics?.diskUsedBytes ?: 0L
-            val diskPct = if (metrics != null && diskTotal > 0L) diskUsed.toDouble() / diskTotal.toDouble() * 100.0 else null
+            val diskPct = if (metrics != null) pct(diskUsed, diskTotal) else null
 
-            val canSeeNetInfo = WorkerRegistry.canSeeNetInfo(rec, viewer)
-            val resolvedIp = if (canSeeNetInfo) {
+            val resolvedIp = if (WorkerRegistry.canSeeNetInfo(rec, viewer)) {
                 if (rec.isBuiltinCentral) "127.0.0.1" else (rec.remoteAddress ?: "unknown")
-            } else {
-                null
-            }
+            } else null
             val owner = if (rec.isBuiltinCentral) null else rec.ownerUserId?.let { workload.ownerMap[it] }
+            val readyList = live?.readyEnvs?.toList()?.sorted() ?: rec.readyEnvs
+            val prepList = live?.preparingEnvs?.toList()?.sorted() ?: emptyList()
+            val failedMap = live?.failedEnvs?.toMap() ?: rec.failedEnvs
+            val versMap = live?.envVersions?.toMap() ?: rec.envVersions
             MonitorNode(
                 id = rec.id.value,
                 nodeName = rec.nodeName,
@@ -247,9 +250,18 @@ class TelemetryStore(
                 enabled = rec.enabled,
                 allowDiagnostic = rec.allowDiagnostic,
                 allowAcceptance = rec.allowAcceptance,
+                preferRemoteForDiagnostic = rec.preferRemoteForDiagnostic,
                 configuredSlots = rec.configuredSlots,
+                hardwareMaxSlots = rec.hardwareMaxSlots,
                 busySlots = live?.busySlotsCount ?: 0,
-                current = MonitorCurrent(
+                runtimeMatched = targetEnvHash == null || targetEnvHash in readyList,
+                readyEnvs = readyList,
+                preparingEnvs = prepList,
+                failedEnvs = failedMap,
+                envVersions = versMap,
+                canEditSlots = viewer != null && (viewer.permission.isAdmin() || (!rec.isBuiltinCentral && rec.ownerUserId == viewer.id)),
+                canEditRoles = viewer?.permission?.isAdmin() == true,
+                current = MonitorPoint(
                     cpu = metrics?.cpuPercent,
                     memory = memPct,
                     disk = diskPct,
@@ -271,7 +283,6 @@ class TelemetryStore(
 
         return MonitorSnapshot(
             now = nowSec,
-            range = normalizedRange,
             bucket = bucket,
             totalSlots = totalSlots,
             queuedAcceptanceCount = workload.queuedAcceptanceCount,

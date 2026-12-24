@@ -97,9 +97,6 @@ data class ProjectCodeStats(
     val leanFiles: Int = 0,
     val leanTotalLines: Int = 0,
     val leanCodeLines: Int = 0,
-    val specLines: Int = 0,
-    val implLines: Int = 0,
-    val targetLines: Int = 0,
     val declarations: Int = 0,
     val theorems: Int = 0,
     val definitions: Int = 0,
@@ -133,7 +130,6 @@ data class ProjectSummary(
     val goal: String,
     val status: ProjectStatus,
     val leanToolchain: String,
-    val runtimeEnvHash: String = "",
     val config: ProjectPolicyConfig,
     val headRevisionSeq: Long = 0,
     val headLeanRevisionSeq: Long = 0,
@@ -155,21 +151,13 @@ data class ProjectAdminMemberView(
     val username: String,
     val displayName: String,
     val grantedByUsername: String? = null,
-    val createdAt: String,
-)
-
-@Serializable
-data class ProjectAdminUserBrief(
-    val userId: UserId,
-    val username: String,
-    val displayName: String,
+    val createdAt: String? = null,
 )
 
 @Serializable
 data class ProjectAdminListResponse(
-    val projectId: ProjectId,
     val admins: List<ProjectAdminMemberView>,
-    val globalAdmins: List<ProjectAdminUserBrief>,
+    val globalAdmins: List<ProjectAdminMemberView>,
 )
 
 @Serializable
@@ -229,60 +217,26 @@ data class UpdateProjectConfigRequest(
 )
 
 @Serializable
-data class UpdateProjectOverviewRequest(
-    val content: String,
-)
-
-@Serializable
 data class ProjectListResponse(
     val projects: List<ProjectSummary>,
 )
 
 @Serializable
-data class RevisionCommitResponse(
+data class DocMutationResponse(
+    val path: String? = null,
+    val paths: List<String>? = null,
+    val count: Int? = null,
+    val fromPath: String? = null,
+    val toPath: String? = null,
+    val deletedCount: Int? = null,
     val revisionSeq: Long,
 )
 
 @Serializable
-data class DocUploadResponse(
-    val path: String,
-    val revisionSeq: Long,
-)
+enum class DependencyRequestAction { ADD, UPGRADE, REMOVE }
 
 @Serializable
-data class DocsBatchUploadResponse(
-    val count: Int,
-    val paths: List<String>,
-    val revisionSeq: Long,
-)
-
-@Serializable
-data class DocRenameResponse(
-    val fromPath: String,
-    val toPath: String,
-    val revisionSeq: Long,
-)
-
-@Serializable
-data class DocDeleteResponse(
-    val deletedCount: Int,
-    val revisionSeq: Long,
-)
-
-@Serializable
-enum class DependencyRequestAction {
-    ADD,
-    UPGRADE,
-    REMOVE,
-}
-
-@Serializable
-enum class DependencyRequestStatus {
-    PENDING,
-    APPROVED,
-    REJECTED,
-    CANCELED,
-}
+enum class DependencyRequestStatus { PENDING, APPROVED, REJECTED, CANCELED }
 
 @Serializable
 data class PinnedDependencyRef(
@@ -305,7 +259,6 @@ data class ProjectDependencyRecord(
     val projectId: ProjectId,
     val dependsOnProjectId: ProjectId,
     val pinnedLeanRevisionSeq: Long,
-    val addedByUserId: UserId? = null,
     val createdAt: Instant = Instant.fromEpochMilliseconds(0L),
     val updatedAt: Instant = Instant.fromEpochMilliseconds(0L),
 )
@@ -344,7 +297,6 @@ data class ProjectDependencyView(
     val pinnedLeanRevisionSeq: Long,
     val latestLeanRevisionSeq: Long,
     val updateAvailable: Boolean,
-    val direct: Boolean,
     val viaProjectIds: List<ProjectId> = emptyList(),
     val createdAt: String? = null,
     val updatedAt: String? = null,
@@ -371,23 +323,19 @@ data class ProjectDependencyRequestView(
     val appliedLeanRevisionSeq: Long? = null,
     val status: DependencyRequestStatus,
     val reason: String,
-    val requestedByUserId: UserId? = null,
     val requestedByUsername: String? = null,
     val requestedByDisplayName: String? = null,
     val sessionId: SessionId? = null,
     val cardCode: String? = null,
-    val reviewedByUserId: UserId? = null,
     val reviewedByUsername: String? = null,
     val reviewNote: String? = null,
     val createdAt: String,
-    val reviewedAt: String? = null,
 )
 
 @Serializable
 data class ProjectDependenciesResponse(
     val projectId: ProjectId,
     val moduleRoot: String,
-    val runtimeEnvHash: String,
     val headLeanRevisionSeq: Long,
     val dependencies: List<ProjectDependencyView>,
     val transitiveDependencies: List<ProjectDependencyView>,

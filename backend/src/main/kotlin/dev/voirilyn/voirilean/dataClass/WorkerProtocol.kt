@@ -3,7 +3,7 @@ package dev.voirilyn.voirilean.dataClass
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** Internal value object grouping a worker's runtime environment status maps (JSON wire format stays flat). */
+@Serializable
 data class RuntimeEnvSnapshot(
     val readyEnvs: List<String> = emptyList(),
     val preparingEnvs: List<String> = emptyList(),
@@ -44,36 +44,11 @@ sealed interface WorkerFrame {
     data class WorkerHello(
         val protocolVersion: Int,
         val nodeName: String,
-        val hostname: String,
-        val readyEnvs: List<String> = emptyList(),
-        val preparingEnvs: List<String> = emptyList(),
-        val failedEnvs: Map<String, String> = emptyMap(),
-        val envVersions: Map<String, String> = emptyMap(),
+        val runtime: RuntimeEnvSnapshot = RuntimeEnvSnapshot(),
         val hardware: HardwareProfile,
         val runningJobIds: List<String> = emptyList(),
         val pendingResultJobIds: List<String> = emptyList(),
         val jarSha256: String? = null,
-    ) : WorkerFrame {
-        fun runtimeSnapshot() = RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
-    }
-
-    @Serializable
-    @SerialName("central.welcome")
-    data class CentralWelcome(
-        val nodeId: String,
-        val requiredEnvs: List<RuntimeSourceSpec> = emptyList(),
-        val enabled: Boolean,
-        val configuredSlots: Int,
-        val allowDiagnostic: Boolean,
-        val allowAcceptance: Boolean,
-        val heartbeatIntervalSeconds: Long,
-    ) : WorkerFrame
-
-    @Serializable
-    @SerialName("central.update_required")
-    data class CentralUpdateRequired(
-        val expectedJarSha256: String,
-        val jarSizeBytes: Long,
     ) : WorkerFrame
 
     @Serializable
@@ -86,17 +61,28 @@ sealed interface WorkerFrame {
     ) : WorkerFrame
 
     @Serializable
+    @SerialName("central.welcome")
+    data class CentralWelcome(
+        val nodeId: String,
+        val requiredEnvs: List<RuntimeSourceSpec> = emptyList(),
+        val config: CentralConfigUpdate,
+        val heartbeatIntervalSeconds: Long,
+    ) : WorkerFrame
+
+    @Serializable
+    @SerialName("central.update_required")
+    data class CentralUpdateRequired(
+        val expectedJarSha256: String,
+        val jarSizeBytes: Long,
+    ) : WorkerFrame
+
+    @Serializable
     @SerialName("worker.heartbeat")
     data class WorkerHeartbeat(
         val metrics: TelemetryMetrics,
         val runningJobIds: List<String>,
-        val readyEnvs: List<String> = emptyList(),
-        val preparingEnvs: List<String> = emptyList(),
-        val failedEnvs: Map<String, String> = emptyMap(),
-        val envVersions: Map<String, String> = emptyMap(),
-    ) : WorkerFrame {
-        fun runtimeSnapshot() = RuntimeEnvSnapshot(readyEnvs, preparingEnvs, failedEnvs, envVersions)
-    }
+        val runtime: RuntimeEnvSnapshot = RuntimeEnvSnapshot(),
+    ) : WorkerFrame
 
     @Serializable
     @SerialName("central.prepare_runtime")
@@ -153,16 +139,11 @@ sealed interface WorkerFrame {
 
     @Serializable
     @SerialName("worker.job_accepted")
-    data class WorkerJobAccepted(
-        val jobId: String,
-    ) : WorkerFrame
+    data class WorkerJobAccepted(val jobId: String) : WorkerFrame
 
     @Serializable
     @SerialName("worker.job_rejected")
-    data class WorkerJobRejected(
-        val jobId: String,
-        val reason: String,
-    ) : WorkerFrame
+    data class WorkerJobRejected(val jobId: String, val reason: String) : WorkerFrame
 
     @Serializable
     @SerialName("worker.job_progress")
@@ -193,15 +174,11 @@ sealed interface WorkerFrame {
 
     @Serializable
     @SerialName("central.job_cancel")
-    data class CentralJobCancel(
-        val jobId: String,
-    ) : WorkerFrame
+    data class CentralJobCancel(val jobId: String) : WorkerFrame
 
     @Serializable
     @SerialName("worker.cancel_ack")
-    data class WorkerCancelAck(
-        val jobId: String,
-    ) : WorkerFrame
+    data class WorkerCancelAck(val jobId: String) : WorkerFrame
 }
 
 @Serializable

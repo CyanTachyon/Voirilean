@@ -9,7 +9,6 @@ data class LeanDeclaration(
     val kind: String,
     val signature: String,
     val line: Int,
-    val context: List<String> = emptyList(),
 )
 
 @Serializable
@@ -70,15 +69,8 @@ data class ActiveClaimRow(
 @Serializable
 data class SnapshotProject(
     val id: String,
-    val moduleRoot: String = "",
     val title: String,
-    val goal: String,
-    val status: ProjectStatus,
-    val leanToolchain: String,
-    val headRevisionSeq: Long,
-    val dependencyCount: Int = 0,
     val pendingDependencyRequests: Int = 0,
-    val dependencies: List<ProjectDependencyBrief> = emptyList(),
 )
 
 @Serializable
@@ -90,7 +82,6 @@ data class SnapshotEdge(
 @Serializable
 data class Snapshot(
     val stateVersion: Long,
-    val generatedAt: String,
     val project: SnapshotProject,
     val nodes: List<ProgressNode>,
     val edges: List<SnapshotEdge>,
@@ -104,8 +95,6 @@ data class ProjectDocument(
     val path: String,
     val kind: String,
     val content: String,
-    val totalLines: Int,
-    val contentHash: String,
 )
 
 @Serializable
@@ -125,7 +114,6 @@ data class OpsJobRow(
     val phase: String,
     val ownerUsername: String? = null,
     val ownerDisplayName: String? = null,
-    val workerNodeId: String? = null,
     val workerNodeName: String? = null,
     val targetPath: String? = null,
     val attempt: Int = 1,
@@ -151,7 +139,6 @@ data class OpsJobRow(
 @Serializable
 data class PanelJobDetailResponse(
     val job: OpsJobRow,
-    val projectTitle: String,
     val targetPaths: List<String> = emptyList(),
     val targetMainlineRevisionSeq: Long? = null,
     val attempts: List<JobAttemptRecord> = emptyList(),
@@ -182,17 +169,8 @@ data class OperationsSnapshot(
 )
 
 @Serializable
-data class MonitorPoint @JvmOverloads constructor(
-    val t: Long,
-    val cpu: Double? = null,
-    val memory: Double? = null,
-    val disk: Double? = null,
-    val rx: Double? = null,
-    val tx: Double? = null,
-)
-
-@Serializable
-data class MonitorCurrent(
+data class MonitorPoint(
+    val t: Long? = null,
     val cpu: Double? = null,
     val memory: Double? = null,
     val disk: Double? = null,
@@ -238,9 +216,18 @@ data class MonitorNode(
     val enabled: Boolean,
     val allowDiagnostic: Boolean,
     val allowAcceptance: Boolean,
+    val preferRemoteForDiagnostic: Boolean = true,
     val configuredSlots: Int,
+    val hardwareMaxSlots: Int,
     val busySlots: Int,
-    val current: MonitorCurrent,
+    val runtimeMatched: Boolean = true,
+    val readyEnvs: List<String> = emptyList(),
+    val preparingEnvs: List<String> = emptyList(),
+    val failedEnvs: Map<String, String> = emptyMap(),
+    val envVersions: Map<String, String> = emptyMap(),
+    val canEditSlots: Boolean = false,
+    val canEditRoles: Boolean = false,
+    val current: MonitorPoint,
     val capacity: MonitorCapacity,
     val networkTotals: MonitorNetworkTotals? = null,
     val history: List<MonitorPoint>,
@@ -250,18 +237,11 @@ data class MonitorNode(
 @Serializable
 data class MonitorSnapshot(
     val now: Long,
-    val range: String,
     val bucket: Long,
     val totalSlots: Int,
     val queuedAcceptanceCount: Int,
     val queuedDiagnosticCount: Int,
     val nodes: List<MonitorNode>,
-)
-
-@Serializable
-data class AdminCardStateView(
-    val id: String,
-    val status: String,
 )
 
 @Serializable
@@ -276,16 +256,11 @@ data class PanelCardRef(
 data class CardGiveUpStats(
     val totalSessions: Int = 0,
     val activeSessions: Int = 0,
-    val completedSessions: Int = 0,
     val givenUpSessions: Int = 0,
     val timedOutSessions: Int = 0,
     val rolledBackSessions: Int = 0,
-    val invalidStatementTotal: Int = 0,
     val invalidStatementUnresolved: Int = 0,
     val invalidStatementThreshold: Int = 3,
-    val deduplicateInvalidBySameUser: Boolean = false,
-    val tooHardCount: Int = 0,
-    val otherGiveUpCount: Int = 0,
 )
 
 @Serializable
@@ -294,7 +269,6 @@ data class PanelCardSessionItem(
     val state: String,
     val username: String? = null,
     val displayName: String? = null,
-    val email: String? = null,
     val failureReason: String? = null,
     val jobCount: Int = 0,
     val lastJobKind: String? = null,
@@ -309,32 +283,6 @@ data class PanelCardSessionItem(
 )
 
 @Serializable
-data class PanelSessionJobItem(
-    val id: String,
-    val kind: JobKind,
-    val state: String,
-    val phase: String,
-    val targetPaths: List<String> = emptyList(),
-    val workerNodeId: String? = null,
-    val workerNodeName: String? = null,
-    val buildSeedUsed: Boolean = false,
-    val publishedRevisionSeq: Long? = null,
-    val attempt: Int = 1,
-    val rebaseAttempt: Int = 0,
-    val exitCode: Int? = null,
-    val failureReason: String? = null,
-    val waitMs: Long? = null,
-    val prepareMs: Long? = null,
-    val buildMs: Long? = null,
-    val auditMs: Long? = null,
-    val durationMs: Long? = null,
-    val totalMs: Long? = null,
-    val createdAt: String,
-    val startedAt: String? = null,
-    val finishedAt: String? = null,
-)
-
-@Serializable
 data class PanelSessionDetailResponse(
     val id: String,
     val projectId: String,
@@ -344,13 +292,12 @@ data class PanelSessionDetailResponse(
     val state: String,
     val username: String? = null,
     val displayName: String? = null,
-    val email: String? = null,
     val failureReason: String? = null,
     val createdAt: String,
     val expiresAt: String,
     val endedAt: String? = null,
     val durationMs: Long? = null,
-    val jobs: List<PanelSessionJobItem> = emptyList(),
+    val jobs: List<OpsJobRow> = emptyList(),
 )
 
 @Serializable
@@ -367,7 +314,6 @@ data class PanelCardDetailResponse(
     val ownedPaths: List<String>,
     val notesPaths: List<String>,
     val targetPath: String? = null,
-    val createdBySplitId: String? = null,
     val parentCard: PanelCardRef? = null,
     val siblings: List<PanelCardRef> = emptyList(),
     val dependsOn: List<PanelCardRef> = emptyList(),
@@ -376,7 +322,6 @@ data class PanelCardDetailResponse(
     val completedByDisplayName: String? = null,
     val completedAt: String? = null,
     val completionDurationMs: Long? = null,
-    val reviewSummary: String? = null,
     val updatedAt: String,
     val giveUpStats: CardGiveUpStats,
     val sessions: List<PanelCardSessionItem> = emptyList(),
@@ -468,16 +413,6 @@ data class SlowJobEntry(
 )
 
 @Serializable
-data class ActiveJobBrief(
-    val projectId: String,
-    val cardCode: String,
-    val state: String,
-    val phase: String,
-    val createdAt: Long,
-    val startedAt: Long? = null,
-)
-
-@Serializable
 data class QueueMetricsWindow(
     val formal: QueueWindowSummary,
     val ordinary: QueueWindowSummary,
@@ -489,7 +424,5 @@ data class QueueMetricsWindow(
 @Serializable
 data class QueueMetricsResponse(
     val at: Long,
-    val formalActive: List<ActiveJobBrief>,
-    val ordinaryActive: List<ActiveJobBrief>,
     val windows: Map<String, QueueMetricsWindow>,
 )

@@ -13,7 +13,7 @@ import kotlinx.coroutines.*
 import java.io.File
 import java.util.Locale
 
-class LeanExecutor @JvmOverloads constructor(
+class LeanExecutor(
     private val blobCache: BlobCache,
     private val buildSeedCache: BuildSeedCache,
     private val toolchainManager: ToolchainManager,
@@ -78,16 +78,49 @@ class LeanExecutor @JvmOverloads constructor(
         val workDir = File(jobDir, "work")
         val tmpDir = File(jobDir, "tmp").apply { mkdirs() }
         val acquiredDeps = mutableListOf<ProjectDependencyCache.AcquiredDependency>()
+        var seeded = false
+        var prepareMs: Long? = null
+        var buildAccumMs = 0L
+        var hasBuild = false
+        var auditAccumMs = 0L
+        var hasAudit = false
+
+        fun finish(
+            state: String,
+            exitCode: Int?,
+            reason: String? = null,
+            retryable: Boolean = false,
+            decls: Int = 0,
+            prepOverride: Long? = prepareMs,
+            seedOverride: Boolean = seeded,
+        ) = ExecutionOutcome(
+            state = state,
+            exitCode = exitCode,
+            auditedDeclarations = decls,
+            buildSeedUsed = seedOverride,
+            retryable = retryable,
+            durationMs = System.currentTimeMillis() - startMs,
+            reason = reason,
+            prepareMs = prepOverride,
+            buildMs = if (hasBuild) buildAccumMs else null,
+            auditMs = if (hasAudit) auditAccumMs else null,
+        )
+
+        fun materializeStagedStubs(implPfx: String): String? {
+            for ((stubPath, _) in assign.stagedStubs) {
+                if (!stubPath.startsWith(implPfx) || !stubPath.endsWith(".lean") || stubPath in assign.manifest) {
+                    return "Unsafe or conflicting stub path: $stubPath"
+                }
+            }
+            blobCache.materializeFiles(workDir, assign.stagedStubs)
+            return null
+        }
 
         try {
             // 1. Materialize work tree from BlobCache
             FileUtils.deleteRecursivelySafe(workDir)
             workDir.mkdirs()
-            for ((relPath, entry) in assign.manifest) {
-                val dst = FileUtils.resolveSafePath(workDir, relPath)
-                dst.parentFile?.mkdirs()
-                dst.writeBytes(blobCache.readBlob(entry.sha256))
-            }
+            blobCache.materializeFiles(workDir, assign.manifest)
 
             // 2. Link/copy isolated Lake packages for this project's runtimeEnvHash
             toolchainManager.linkOrCopyPackages(assign.runtimeEnvHash, workDir)
@@ -95,18 +128,8 @@ class LeanExecutor @JvmOverloads constructor(
             // 2b. Verify runtime env & precompiled Mathlib cache integrity before invoking Lake
             val brokenEnvReason = toolchainManager.ensureReadyEnvHealthy(assign.runtimeEnvHash)
             if (brokenEnvReason != null) {
-                val logMsg = "[Voirilean] Aborting local build to prevent from-source Mathlib recompilation: $brokenEnvReason. Invalidating worker runtime env and re-queueing job...\n"
-                emit(JobPhase.FINISHED, logMsg)
-                return ExecutionOutcome(
-                    state = "RESOURCE_FAILED",
-                    exitCode = 125,
-                    auditedDeclarations = 0,
-                    buildSeedUsed = false,
-                    retryable = true,
-                    durationMs = System.currentTimeMillis() - startMs,
-                    reason = brokenEnvReason,
-                    prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-                )
+                emit(JobPhase.FINISHED, "[Voirilean] Aborting local build to prevent from-source Mathlib recompilation: $brokenEnvReason. Invalidating worker runtime env and re-queueing job...\n")
+                return finish("RESOURCE_FAILED", 125, brokenEnvReason, retryable = true, prepOverride = (System.currentTimeMillis() - startMs).coerceAtLeast(0L))
             }
 
             // 3. Lexical source checks (ACCEPTANCE is already scanned by Central before dispatch)
@@ -116,19 +139,10 @@ class LeanExecutor @JvmOverloads constructor(
                     "[Voirilean] Running source checks (project=${assign.projectId})...\n",
                     JobStepUpdate("source_check", "running", "词法与安全白名单检查"),
                 )
-                val sourceErrors = checkWorkspaceSources(workDir, assign)
+                val sourceErrors = checkWorkspaceSources(assign)
                 if (sourceErrors.isNotEmpty()) {
-                    val msg = sourceErrors.joinToString("\n", postfix = "\n")
-                    emit(JobPhase.FINISHED, msg)
-                    return ExecutionOutcome(
-                        state = "FAILED",
-                        exitCode = 1,
-                        auditedDeclarations = 0,
-                        buildSeedUsed = false,
-                        retryable = false,
-                        durationMs = System.currentTimeMillis() - startMs,
-                        reason = sourceErrors.first(),
-                    )
+                    emit(JobPhase.FINISHED, sourceErrors.joinToString("\n", postfix = "\n"))
+                    return finish("FAILED", 1, sourceErrors.first())
                 }
             }
 
@@ -208,7 +222,7 @@ class LeanExecutor @JvmOverloads constructor(
                     moduleRoot = assign.moduleRoot,
                 )
             }
-            var seeded = seedRes.restored
+            seeded = seedRes.restored
             if (!assign.forceClean) {
                 if (seedRes.restored) {
                     val seedInfo = "pool=${seedRes.pool}, matched=${seedRes.matchedModules}/${seedRes.seedModules} modules"
@@ -268,14 +282,7 @@ class LeanExecutor @JvmOverloads constructor(
                 JobKind.LEAN -> {
                     val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
                     if (assign.stagedStubs.isNotEmpty()) {
-                        for ((stubPath, stubEntry) in assign.stagedStubs) {
-                            require(stubPath.startsWith(implPfx) && stubPath.endsWith(".lean") && stubPath !in assign.manifest) {
-                                "Unsafe or conflicting stub path: $stubPath"
-                            }
-                            val dst = FileUtils.resolveSafePath(workDir, stubPath)
-                            dst.parentFile?.mkdirs()
-                            dst.writeBytes(blobCache.readBlob(stubEntry.sha256))
-                        }
+                        materializeStagedStubs(implPfx)?.let { error(it) }
                         val stubMods = assign.stagedStubs.keys.sorted()
                             .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
                         commands.add(ExecCommand(JobPhase.COMPILING, "build_lean", "lake build", isLakeBuild = true) { _ ->
@@ -327,16 +334,7 @@ class LeanExecutor @JvmOverloads constructor(
                         })
                     }
                     if (auditEntry == null || !File(workDir, auditPath).isFile) {
-                        return ExecutionOutcome(
-                            state = "FAILED",
-                            exitCode = 1,
-                            auditedDeclarations = 0,
-                            buildSeedUsed = seeded,
-                            retryable = false,
-                            durationMs = System.currentTimeMillis() - startMs,
-                            reason = "Missing mandatory explicit axiom audit file: $auditPath",
-                            prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-                        )
+                        return finish("FAILED", 1, "Missing mandatory explicit axiom audit file: $auditPath", prepOverride = (System.currentTimeMillis() - startMs).coerceAtLeast(0L))
                     }
                     commands.add(ExecCommand(JobPhase.AXIOM_AUDIT, "axiom_audit", "运行 VoirileanAxiomAudit.lean", isLakeBuild = false) { t ->
                         listOf(lakeExe, "env", "lean", "-j$t", freshAuditFile.canonicalPath)
@@ -350,159 +348,99 @@ class LeanExecutor @JvmOverloads constructor(
                 extraReadOnlyDirs = acquiredDeps.map { it.dir },
             )
 
-            val commandsStartMs = System.currentTimeMillis()
-            val prepareMs = (commandsStartMs - startMs).coerceAtLeast(0L)
-            var buildAccumMs = 0L
-            var hasBuild = false
-            var auditAccumMs = 0L
-            var hasAudit = false
-            var typecheckAccumMs = 0L
-
+            prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
             val auditOutput = StringBuilder()
-            var lastExit = 0
-            for (cmd in commands) {
-                if (isCancelled()) {
-                    return ExecutionOutcome(
-                        "CANCELLED", 143, 0, seeded, false,
-                        System.currentTimeMillis() - startMs, "Cancelled",
-                        prepareMs = prepareMs,
-                        buildMs = if (hasBuild) buildAccumMs else null,
-                        auditMs = if (hasAudit) auditAccumMs else null,
-                    )
-                }
-                if (cmd.phase == JobPhase.AXIOM_AUDIT && auditEntry != null) {
-                    // Materialize verified audit script bytes fresh into tmpDir right before execution,
-                    // preventing any compile-time macro/metaprogram from tampering with the audit driver.
-                    freshAuditFile.writeBytes(blobCache.readBlob(auditEntry.sha256))
-                }
-                val stepThreads = threadsProvider().coerceAtLeast(1)
-                val rawCmd = cmd.buildCmd(stepThreads)
-                val cmdStartMs = System.currentTimeMillis()
-                emit(
-                    cmd.phase,
-                    "\n+ ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$stepThreads]\n",
-                    JobStepUpdate(
-                        key = cmd.stepKey,
-                        status = "running",
-                        detail = cmd.stepDetail,
-                        progressCurrent = cmd.targetIdx,
-                        progressTotal = cmd.targetTotal,
-                        progressUnit = if (cmd.targetIdx != null) "files" else null,
-                        isLakeBuild = cmd.isLakeBuild,
-                    ),
-                )
-                val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
-                val procResult = LeanCommandRunner.runGuarded(
-                    jobId = assign.jobId,
-                    rawCommand = rawCmd,
-                    workDir = workDir,
-                    tmpDir = tmpDir,
-                    execs = execs,
-                    threads = stepThreads,
-                    budget = budget,
-                    cgroupGuard = cgroupGuard,
-                    roBindDirs = roBindDirs,
-                    timeoutMs = remainingMs,
-                    isCancelled = isCancelled,
-                    onLine = if (cmd.phase == JobPhase.AXIOM_AUDIT) {
-                        { line -> if (auditOutput.length < 1_048_576) auditOutput.append(line).append('\n') }
-                    } else null,
-                    onChunk = { chunk -> emit(cmd.phase, chunk) },
-                )
-                if (procResult.cancelled) {
-                    return ExecutionOutcome(
-                        "CANCELLED", 143, 0, seeded, false,
-                        System.currentTimeMillis() - startMs, "Cancelled",
-                        prepareMs = prepareMs,
-                        buildMs = if (hasBuild) buildAccumMs else null,
-                        auditMs = if (hasAudit) auditAccumMs else null,
-                    )
-                }
-                if (procResult.timedOut) {
-                    return ExecutionOutcome(
-                        "RESOURCE_FAILED", 124, 0, seeded, false,
-                        System.currentTimeMillis() - startMs, "Job runtime limit exceeded",
-                        prepareMs = prepareMs,
-                        buildMs = if (hasBuild) buildAccumMs else null,
-                        auditMs = if (hasAudit) auditAccumMs else null,
-                    )
-                }
-                val cmdElapsed = (System.currentTimeMillis() - cmdStartMs).coerceAtLeast(0L)
-                when (cmd.phase) {
-                    JobPhase.FULL_BUILD, JobPhase.COMPILING -> {
-                        hasBuild = true
-                        buildAccumMs += cmdElapsed
+
+            suspend fun runCommandSequence(
+                seq: List<ExecCommand>,
+                declsSoFar: Int = 0,
+            ): Pair<Int, ExecutionOutcome?> {
+                var exit = 0
+                var groupAccumMs = 0L
+                for (cmd in seq) {
+                    if (isCancelled()) return 143 to finish("CANCELLED", 143, "Cancelled", decls = declsSoFar)
+                    if (cmd.phase == JobPhase.AXIOM_AUDIT && auditEntry != null) {
+                        // Materialize verified audit script bytes fresh into tmpDir right before execution,
+                        // preventing any compile-time macro/metaprogram from tampering with the audit driver.
+                        freshAuditFile.writeBytes(blobCache.readBlob(auditEntry.sha256))
                     }
-                    JobPhase.AXIOM_AUDIT -> {
-                        hasAudit = true
-                        auditAccumMs += cmdElapsed
-                    }
-                    else -> Unit
-                }
-                if (cmd.stepKey == "typecheck_targets") {
-                    typecheckAccumMs += cmdElapsed
-                }
-                lastExit = procResult.exitCode
-                if (lastExit != 0) break
-                when {
-                    cmd.isLakeBuild -> emit(
-                        cmd.phase,
-                        "",
-                        JobStepUpdate(cmd.stepKey, "passed", durationMs = cmdElapsed, isLakeBuild = true),
-                    )
-                    cmd.stepKey == "axiom_audit" -> Unit // emitted below once declCount > 0 is verified
-                    cmd.targetIdx == null -> emit(
-                        cmd.phase,
-                        "",
-                        JobStepUpdate(cmd.stepKey, "passed", durationMs = cmdElapsed),
-                    )
-                    cmd.targetIdx == cmd.targetTotal -> emit(
-                        cmd.phase,
-                        "",
+                    val stepThreads = threadsProvider().coerceAtLeast(1)
+                    val rawCmd = cmd.buildCmd(stepThreads)
+                    val cmdStartMs = System.currentTimeMillis()
+                    val stepUpdate = cmd.stepKey.takeIf { it.isNotEmpty() }?.let { key ->
                         JobStepUpdate(
-                            key = cmd.stepKey,
-                            status = "passed",
-                            progressCurrent = cmd.targetTotal,
+                            key = key,
+                            status = "running",
+                            detail = cmd.stepDetail,
+                            progressCurrent = cmd.targetIdx,
                             progressTotal = cmd.targetTotal,
-                            progressUnit = "files",
-                            durationMs = typecheckAccumMs,
-                        ),
+                            progressUnit = if (cmd.targetIdx != null) "files" else null,
+                            isLakeBuild = cmd.isLakeBuild,
+                        )
+                    }
+                    val header = "\n+ ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$stepThreads]\n"
+                    if (stepUpdate != null) emit(cmd.phase, header, stepUpdate) else emit(cmd.phase, header)
+                    val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
+                    val procResult = LeanCommandRunner.runGuarded(
+                        jobId = assign.jobId,
+                        rawCommand = rawCmd,
+                        workDir = workDir,
+                        tmpDir = tmpDir,
+                        execs = execs,
+                        threads = stepThreads,
+                        budget = budget,
+                        cgroupGuard = cgroupGuard,
+                        roBindDirs = roBindDirs,
+                        timeoutMs = remainingMs,
+                        isCancelled = isCancelled,
+                        onLine = if (cmd.phase == JobPhase.AXIOM_AUDIT) {
+                            { line -> if (auditOutput.length < 1_048_576) auditOutput.append(line).append('\n') }
+                        } else null,
+                        onChunk = { chunk -> emit(cmd.phase, chunk) },
                     )
+                    if (procResult.cancelled) return 143 to finish("CANCELLED", 143, "Cancelled", decls = declsSoFar)
+                    if (procResult.timedOut) return 124 to finish("RESOURCE_FAILED", 124, "Job runtime limit exceeded", decls = declsSoFar)
+                    val cmdElapsed = (System.currentTimeMillis() - cmdStartMs).coerceAtLeast(0L)
+                    when (cmd.phase) {
+                        JobPhase.FULL_BUILD, JobPhase.COMPILING -> { hasBuild = true; buildAccumMs += cmdElapsed }
+                        JobPhase.AXIOM_AUDIT -> { hasAudit = true; auditAccumMs += cmdElapsed }
+                        else -> Unit
+                    }
+                    if (cmd.targetIdx != null) groupAccumMs += cmdElapsed
+                    exit = procResult.exitCode
+                    if (exit != 0) break
+                    if (cmd.stepKey.isEmpty() || cmd.stepKey == "axiom_audit") continue
+                    when {
+                        cmd.isLakeBuild -> emit(cmd.phase, "", JobStepUpdate(cmd.stepKey, "passed", durationMs = cmdElapsed, isLakeBuild = true))
+                        cmd.targetIdx == null -> emit(cmd.phase, "", JobStepUpdate(cmd.stepKey, "passed", durationMs = cmdElapsed))
+                        cmd.targetIdx == cmd.targetTotal -> emit(
+                            cmd.phase,
+                            "",
+                            JobStepUpdate(cmd.stepKey, "passed", progressCurrent = cmd.targetTotal, progressTotal = cmd.targetTotal, progressUnit = "files", durationMs = groupAccumMs),
+                        )
+                    }
                 }
+                return exit to null
             }
+
+            var (lastExit, earlyOutcome) = runCommandSequence(commands)
+            if (earlyOutcome != null) return earlyOutcome
 
             if (lastExit == 0 && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD)) {
                 val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha)
                 if (tamperErr != null) {
                     emit(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
-                    return ExecutionOutcome(
-                        state = "FAILED",
-                        exitCode = 1,
-                        auditedDeclarations = 0,
-                        buildSeedUsed = seeded,
-                        retryable = false,
-                        durationMs = System.currentTimeMillis() - startMs,
-                        reason = tamperErr,
-                        prepareMs = prepareMs,
-                        buildMs = if (hasBuild) buildAccumMs else null,
-                        auditMs = if (hasAudit) auditAccumMs else null,
-                    )
+                    return finish("FAILED", 1, tamperErr)
                 }
             }
 
             if (lastExit != 0) {
                 val isOom = lastExit == 137
-                return ExecutionOutcome(
+                return finish(
                     state = if (isOom) "RESOURCE_FAILED" else "FAILED",
                     exitCode = lastExit,
-                    auditedDeclarations = 0,
-                    buildSeedUsed = seeded,
-                    retryable = isOom,
-                    durationMs = System.currentTimeMillis() - startMs,
                     reason = if (isOom) "Lean/Lake terminated by OOM (exit 137)" else "Lean/Lake exited with code $lastExit",
-                    prepareMs = prepareMs,
-                    buildMs = if (hasBuild) buildAccumMs else null,
-                    auditMs = if (hasAudit) auditAccumMs else null,
+                    retryable = isOom,
                 )
             }
 
@@ -515,17 +453,13 @@ class LeanExecutor @JvmOverloads constructor(
                     auditOk = declCount > 0
                 }
                 if (auditOk) {
-                    emit(
-                        JobPhase.AXIOM_AUDIT,
-                        "",
-                        JobStepUpdate("axiom_audit", "passed", "通过 · $declCount 条声明", durationMs = auditAccumMs),
-                    )
+                    emit(JobPhase.AXIOM_AUDIT, "", JobStepUpdate("axiom_audit", "passed", "通过 · $declCount 条声明", durationMs = auditAccumMs))
                 }
             }
 
             val phase1Passed = lastExit == 0 && auditOk
             val hasPreSeedStubs = assign.kind == JobKind.LEAN && assign.stagedStubs.isNotEmpty()
-            var phase1BundleHashes: Map<String, String>? = null
+            var preScannedArtifacts: Map<String, BuildArtifactLayout.LocalModuleScan>? = null
             if (phase1Passed && !assign.kind.isTypecheck() && !hasPreSeedStubs) {
                 // Save build seed strictly from clean Phase 1 BEFORE any Phase 2 temporary stubs are materialized.
                 buildSeedCache.saveSeed(
@@ -535,152 +469,48 @@ class LeanExecutor @JvmOverloads constructor(
                     inputs = inputs,
                 )
                 if (canPublishVerifiedArtifacts && artifactTransport != null && assign.stagedStubs.isNotEmpty()) {
-                    phase1BundleHashes = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
-                        .mapValues { it.value.bundle.bundleHash }
+                    preScannedArtifacts = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
                 }
             }
 
             if (phase1Passed && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) && assign.stagedTargets.isNotEmpty()) {
-                val phase2StartMs = System.currentTimeMillis()
                 val stagedTargetTotal = assign.stagedTargets.size.toLong()
                 emit(
                     JobPhase.COMPILING,
                     "\n[Voirilean] Phase 2: Typechecking ${assign.stagedTargets.size} staged target(s) (${assign.stagedStubs.size} temporary stub(s))...\n",
-                    JobStepUpdate(
-                        key = "phase2_targets",
-                        status = "running",
-                        detail = "校验 ${assign.stagedTargets.size} 个暂存目标",
-                        progressCurrent = 0L,
-                        progressTotal = stagedTargetTotal,
-                        progressUnit = "files",
-                    ),
+                    JobStepUpdate("phase2_targets", "running", "校验 ${assign.stagedTargets.size} 个暂存目标", 0L, stagedTargetTotal, "files"),
                 )
-                for ((stubPath, stubEntry) in assign.stagedStubs) {
-                    if (!stubPath.startsWith(implPfx) || !stubPath.endsWith(".lean") || stubPath in assign.manifest) {
-                        val err = "Unsafe or conflicting temporary stub path in Phase 2: $stubPath"
-                        emit(JobPhase.FINISHED, "\n[Security Error] $err\n")
-                        return ExecutionOutcome(
-                            state = "FAILED",
-                            exitCode = 1,
-                            auditedDeclarations = declCount,
-                            buildSeedUsed = seeded,
-                            retryable = false,
-                            durationMs = System.currentTimeMillis() - startMs,
-                            reason = err,
-                            prepareMs = prepareMs,
-                            buildMs = if (hasBuild) buildAccumMs else null,
-                            auditMs = if (hasAudit) auditAccumMs else null,
-                        )
-                    }
-                    val dst = FileUtils.resolveSafePath(workDir, stubPath)
-                    dst.parentFile?.mkdirs()
-                    dst.writeBytes(blobCache.readBlob(stubEntry.sha256))
+                materializeStagedStubs(implPfx)?.let { err ->
+                    emit(JobPhase.FINISHED, "\n[Security Error] $err\n")
+                    return finish("FAILED", 1, err, decls = declCount)
                 }
-                for ((targetRel, targetEntry) in assign.stagedTargets) {
-                    val dst = FileUtils.resolveSafePath(workDir, targetRel)
-                    dst.parentFile?.mkdirs()
-                    dst.writeBytes(blobCache.readBlob(targetEntry.sha256))
-                }
-                val phase2Commands = mutableListOf<Pair<List<String>, JobStepUpdate?>>()
-                val stubMods = assign.stagedStubs.keys.sorted()
-                    .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
-                if (stubMods.isNotEmpty()) {
-                    // Do NOT set isLakeBuild = true on Phase 2 stub build so it never overwrites the files progress bar.
-                    phase2Commands.add((listOf(lakeExe, "build") + stubMods) to null)
-                }
-                assign.stagedTargets.keys.sorted().forEachIndexed { idx, tp ->
-                    phase2Commands.add(
-                        listOf(lakeExe, "env", "lean", "-j${budget.threads}", tp) to JobStepUpdate(
-                            key = "phase2_targets",
-                            status = "running",
-                            detail = tp,
-                            progressCurrent = (idx + 1).toLong(),
-                            progressTotal = stagedTargetTotal,
-                            progressUnit = "files",
-                        )
-                    )
-                }
-                for ((rawCmd, stepUpdate) in phase2Commands) {
-                    if (isCancelled()) {
-                        return ExecutionOutcome(
-                            "CANCELLED", 143, declCount, seeded, false,
-                            System.currentTimeMillis() - startMs, "Cancelled",
-                            prepareMs = prepareMs,
-                            buildMs = if (hasBuild) buildAccumMs else null,
-                            auditMs = if (hasAudit) auditAccumMs else null,
-                        )
+                blobCache.materializeFiles(workDir, assign.stagedTargets)
+                val phase2Commands = buildList {
+                    val stubMods = assign.stagedStubs.keys.sorted()
+                        .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
+                    if (stubMods.isNotEmpty()) {
+                        // Do NOT set isLakeBuild = true on Phase 2 stub build so it never overwrites the files progress bar.
+                        add(ExecCommand(JobPhase.COMPILING, "", "", isLakeBuild = false) { _ -> listOf(lakeExe, "build") + stubMods })
                     }
-                    val cmdStartMs = System.currentTimeMillis()
-                    if (stepUpdate != null) {
-                        emit(JobPhase.COMPILING, "\n+ ${rawCmd.joinToString(" ")}\n", stepUpdate)
-                    } else {
-                        emit(JobPhase.COMPILING, "\n+ ${rawCmd.joinToString(" ")}\n")
+                    assign.stagedTargets.keys.sorted().forEachIndexed { idx, tp ->
+                        add(ExecCommand(JobPhase.COMPILING, "phase2_targets", tp, isLakeBuild = false, (idx + 1).toLong(), stagedTargetTotal) { t ->
+                            listOf(lakeExe, "env", "lean", "-j$t", tp)
+                        })
                     }
-                    val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
-                    val procResult = LeanCommandRunner.runGuarded(
-                        jobId = assign.jobId,
-                        rawCommand = rawCmd,
-                        workDir = workDir,
-                        tmpDir = tmpDir,
-                        execs = execs,
-                        threads = budget.threads,
-                        budget = budget,
-                        cgroupGuard = cgroupGuard,
-                        roBindDirs = roBindDirs,
-                        timeoutMs = remainingMs,
-                        isCancelled = isCancelled,
-                        onChunk = { chunk -> emit(JobPhase.COMPILING, chunk) },
-                    )
-                    if (procResult.cancelled) {
-                        return ExecutionOutcome(
-                            "CANCELLED", 143, declCount, seeded, false,
-                            System.currentTimeMillis() - startMs, "Cancelled",
-                            prepareMs = prepareMs,
-                            buildMs = if (hasBuild) buildAccumMs else null,
-                            auditMs = if (hasAudit) auditAccumMs else null,
-                        )
-                    }
-                    if (procResult.timedOut) {
-                        return ExecutionOutcome(
-                            "RESOURCE_FAILED", 124, declCount, seeded, false,
-                            System.currentTimeMillis() - startMs, "Job runtime limit exceeded",
-                            prepareMs = prepareMs,
-                            buildMs = if (hasBuild) buildAccumMs else null,
-                            auditMs = if (hasAudit) auditAccumMs else null,
-                        )
-                    }
-                    hasBuild = true
-                    buildAccumMs += (System.currentTimeMillis() - cmdStartMs).coerceAtLeast(0L)
-                    lastExit = procResult.exitCode
-                    if (lastExit != 0) break
                 }
+                val (p2Exit, p2Early) = runCommandSequence(phase2Commands, declsSoFar = declCount)
+                if (p2Early != null) return p2Early
+                lastExit = p2Exit
                 if (lastExit != 0) {
                     val isOom = lastExit == 137
-                    return ExecutionOutcome(
+                    return finish(
                         state = if (isOom) "RESOURCE_FAILED" else "FAILED",
                         exitCode = lastExit,
-                        auditedDeclarations = declCount,
-                        buildSeedUsed = seeded,
-                        retryable = isOom,
-                        durationMs = System.currentTimeMillis() - startMs,
                         reason = if (isOom) "Staged target typecheck OOM (exit 137)" else "Staged target typecheck failed (exit $lastExit)",
-                        prepareMs = prepareMs,
-                        buildMs = if (hasBuild) buildAccumMs else null,
-                        auditMs = if (hasAudit) auditAccumMs else null,
+                        retryable = isOom,
+                        decls = declCount,
                     )
                 }
-                emit(
-                    JobPhase.COMPILING,
-                    "",
-                    JobStepUpdate(
-                        key = "phase2_targets",
-                        status = "passed",
-                        progressCurrent = stagedTargetTotal,
-                        progressTotal = stagedTargetTotal,
-                        progressUnit = "files",
-                        durationMs = (System.currentTimeMillis() - phase2StartMs).coerceAtLeast(0L),
-                    ),
-                )
             }
 
             val finalPassed = phase1Passed && lastExit == 0
@@ -690,39 +520,25 @@ class LeanExecutor @JvmOverloads constructor(
                     workDir = workDir,
                     portableCompatKey = portableCompatKey,
                     srcModuleShas = srcModuleShas,
-                    phase1BundleHashes = phase1BundleHashes,
+                    preScanned = preScannedArtifacts,
                     cachedRemoteManifest = cachedRemoteManifest,
                     artifactTransport = artifactTransport,
                     onProgress = onProgress,
                     isCancelled = isCancelled,
                 )
             }
-            return ExecutionOutcome(
+            return finish(
                 state = if (finalPassed) "PASSED" else "FAILED",
                 exitCode = lastExit,
-                auditedDeclarations = declCount,
-                buildSeedUsed = seeded,
-                retryable = false,
-                durationMs = System.currentTimeMillis() - startMs,
                 reason = if (finalPassed) null else "Explicit axiom audit failed or returned 0 declarations",
-                prepareMs = prepareMs,
-                buildMs = if (hasBuild) buildAccumMs else null,
-                auditMs = if (hasAudit) auditAccumMs else null,
+                decls = declCount,
             )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logger.warning("LeanExecutor error for job ${assign.jobId}", t)
             runCatching { emit(JobPhase.FINISHED, "\n[Worker Error] ${t.message}\n") }
-            return ExecutionOutcome(
-                state = "RESOURCE_FAILED",
-                exitCode = 125,
-                auditedDeclarations = 0,
-                buildSeedUsed = false,
-                retryable = true,
-                durationMs = System.currentTimeMillis() - startMs,
-                reason = t.message,
-            )
+            return finish("RESOURCE_FAILED", 125, t.message, retryable = true, prepOverride = null, seedOverride = false)
         } finally {
             for (acq in acquiredDeps) {
                 runCatching { acq.close() }
@@ -753,25 +569,13 @@ class LeanExecutor @JvmOverloads constructor(
                 buildDir = File(workDir, ".lake/build"),
                 artifactBlobCache = artifactBlobCache,
                 artifactTransport = artifactTransport,
-                skipAlreadyMaterialized = true,
-                cleanBeforeWrite = true,
-                verifyBatchCompleteness = true,
                 isCancelled = isCancelled,
                 onBatchProgress = { batchNum, batchCount, downloadedBlobs, totalMissing, fetchedBytes ->
+                    val sizeText = formatBytes(fetchedBytes)
                     onProgress(
                         JobPhase.SEEDING,
-                        "[Voirilean] Artifact cache sync progress: batch $batchNum/$batchCount " +
-                            "($downloadedBlobs/$totalMissing blobs, ${"%.1f".format(Locale.US, fetchedBytes / 1_048_576.0)} MiB)\n",
-                        listOf(
-                            JobStepUpdate(
-                                key = "sync_cache",
-                                status = "running",
-                                detail = "拉取中央缓存第 $batchNum/$batchCount 批 · ${formatBytes(fetchedBytes)}",
-                                progressCurrent = downloadedBlobs.toLong(),
-                                progressTotal = totalMissing.toLong(),
-                                progressUnit = "blobs",
-                            )
-                        ),
+                        "[Voirilean] Artifact cache sync progress: batch $batchNum/$batchCount ($downloadedBlobs/$totalMissing blobs, $sizeText)\n",
+                        listOf(JobStepUpdate("sync_cache", "running", "拉取中央缓存第 $batchNum/$batchCount 批 · $sizeText", downloadedBlobs.toLong(), totalMissing.toLong(), "blobs")),
                     )
                 },
             ) ?: return false to null
@@ -804,20 +608,28 @@ class LeanExecutor @JvmOverloads constructor(
         workDir: File,
         portableCompatKey: String,
         srcModuleShas: Map<String, String>,
-        phase1BundleHashes: Map<String, String>?,
+        preScanned: Map<String, BuildArtifactLayout.LocalModuleScan>?,
         cachedRemoteManifest: VerifiedArtifactManifestDto?,
         artifactTransport: WorkerTransport,
         onProgress: suspend (phase: JobPhase, logChunk: String, stepUpdates: List<JobStepUpdate>) -> Unit,
         isCancelled: () -> Boolean,
     ) {
         val publishStartMs = System.currentTimeMillis()
+        suspend fun emitPublish(
+            phase: JobPhase,
+            log: String,
+            status: String,
+            detail: String,
+            cur: Long? = null,
+            tot: Long? = null,
+            durMs: Long? = null,
+        ) = onProgress(
+            phase,
+            log,
+            listOf(JobStepUpdate("publish_cache", status, detail, cur, tot, if (cur != null) "blobs" else null, durMs)),
+        )
         try {
-            val scannedAll = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
-            val scanned = if (phase1BundleHashes != null) {
-                scannedAll.filter { (srcPath, scan) -> phase1BundleHashes[srcPath] == scan.bundle.bundleHash }
-            } else {
-                scannedAll
-            }
+            val scanned = preScanned ?: BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
             if (scanned.isEmpty()) return
 
             val remoteExisting = cachedRemoteManifest
@@ -845,50 +657,28 @@ class LeanExecutor @JvmOverloads constructor(
             }
             val candidateCount = filesToUpload.size
             val missingFilesToUpload = if (filesToUpload.isNotEmpty()) {
-                val missingList = artifactTransport.filterMissingArtifactBlobs(
-                    assign.jobId,
-                    filesToUpload.keys.toList(),
-                ) ?: error("Central rejected artifact blob preflight check")
+                val missingList = artifactTransport.filterMissingArtifactBlobs(assign.jobId, filesToUpload.keys.toList())
+                    ?: error("Central rejected artifact blob preflight check")
                 val missingSet = missingList.mapTo(hashSetOf()) { it.lowercase() }
                 filesToUpload.filterKeys { it in missingSet }
-            } else {
-                emptyMap()
-            }
+            } else emptyMap()
             val skippedExisting = candidateCount - missingFilesToUpload.size
-            val uploadBatches = ArtifactBatchCodec.chunkHashesBySize(
-                missingFilesToUpload.entries.map { it.key to it.value.first }
-            )
+            val uploadBatches = ArtifactBatchCodec.chunkHashesBySize(missingFilesToUpload.entries.map { it.key to it.value.first })
             val totalRawBytes = missingFilesToUpload.values.sumOf { it.first }
             if (candidateCount > 0) {
                 if (uploadBatches.isNotEmpty()) {
-                    val rawSize = "${String.format(Locale.US, "%.1f", totalRawBytes / 1_048_576.0)} MiB raw"
-                    onProgress(
+                    val rawSize = "${formatBytes(totalRawBytes)} raw"
+                    emitPublish(
                         JobPhase.AXIOM_AUDIT,
-                        "[Voirilean] Uploading verified build cache: ${missingFilesToUpload.size} new blob(s) " +
-                            "($rawSize, $skippedExisting already cached on central) " +
-                            "in ${uploadBatches.size} gzip batch(es)...\n",
-                        listOf(
-                            JobStepUpdate(
-                                key = "publish_cache",
-                                status = "running",
-                                detail = "$rawSize · 复用中枢 $skippedExisting 个 Blob · 共 ${uploadBatches.size} 批",
-                                progressCurrent = 0L,
-                                progressTotal = missingFilesToUpload.size.toLong(),
-                                progressUnit = "blobs",
-                            )
-                        ),
+                        "[Voirilean] Uploading verified build cache: ${missingFilesToUpload.size} new blob(s) ($rawSize, $skippedExisting already cached on central) in ${uploadBatches.size} ZIP batch(es)...\n",
+                        "running", "$rawSize · 复用中枢 $skippedExisting 个 Blob · 共 ${uploadBatches.size} 批",
+                        0L, missingFilesToUpload.size.toLong(),
                     )
                 } else if (skippedExisting > 0) {
-                    onProgress(
+                    emitPublish(
                         JobPhase.AXIOM_AUDIT,
                         "[Voirilean] All $skippedExisting changed artifact blob(s) already cached on central; staging manifest...\n",
-                        listOf(
-                            JobStepUpdate(
-                                key = "publish_cache",
-                                status = "passed",
-                                detail = "全部 $skippedExisting 个 Blob 已命中中枢缓存",
-                            )
-                        ),
+                        "passed", "全部 $skippedExisting 个 Blob 已命中中枢缓存",
                     )
                 }
             }
@@ -906,21 +696,12 @@ class LeanExecutor @JvmOverloads constructor(
                 val nowMs = System.currentTimeMillis()
                 if (idx == uploadBatches.lastIndex || (nowMs - lastProgressLogMs) >= 5_000L) {
                     lastProgressLogMs = nowMs
-                    val progressSize = "${String.format(Locale.US, "%.1f", uploadedRawBytes / 1_048_576.0)}/${String.format(Locale.US, "%.1f", totalRawBytes / 1_048_576.0)} MiB raw"
-                    onProgress(
+                    val progressSize = "${formatBytes(uploadedRawBytes)}/${formatBytes(totalRawBytes)} raw"
+                    emitPublish(
                         JobPhase.AXIOM_AUDIT,
-                        "[Voirilean] Artifact upload progress: batch ${idx + 1}/${uploadBatches.size} " +
-                            "($uploadedBlobs/${missingFilesToUpload.size} blobs, $progressSize)\n",
-                        listOf(
-                            JobStepUpdate(
-                                key = "publish_cache",
-                                status = "running",
-                                detail = "第 ${idx + 1}/${uploadBatches.size} 批 · $progressSize",
-                                progressCurrent = uploadedBlobs.toLong(),
-                                progressTotal = missingFilesToUpload.size.toLong(),
-                                progressUnit = "blobs",
-                            )
-                        ),
+                        "[Voirilean] Artifact upload progress: batch ${idx + 1}/${uploadBatches.size} ($uploadedBlobs/${missingFilesToUpload.size} blobs, $progressSize)\n",
+                        "running", "第 ${idx + 1}/${uploadBatches.size} 批 · $progressSize",
+                        uploadedBlobs.toLong(), missingFilesToUpload.size.toLong(),
                     )
                 }
             }
@@ -932,36 +713,18 @@ class LeanExecutor @JvmOverloads constructor(
             if (!artifactTransport.stageVerifiedArtifacts(assign.jobId, stageReq)) {
                 error("Central rejected staged artifact manifest")
             }
-            onProgress(
+            emitPublish(
                 JobPhase.FINISHED,
-                "[Voirilean] Published verified build cache delta: ${changedModules.size}/${scanned.size} changed module(s), " +
-                    "${missingFilesToUpload.size} new blob(s) uploaded ($skippedExisting reused)\n",
-                listOf(
-                    JobStepUpdate(
-                        key = "publish_cache",
-                        status = "passed",
-                        detail = "${changedModules.size}/${scanned.size} 个变化模块",
-                        durationMs = (System.currentTimeMillis() - publishStartMs).coerceAtLeast(0L),
-                    )
-                ),
+                "[Voirilean] Published verified build cache delta: ${changedModules.size}/${scanned.size} changed module(s), ${missingFilesToUpload.size} new blob(s) uploaded ($skippedExisting reused)\n",
+                "passed", "${changedModules.size}/${scanned.size} 个变化模块",
+                durMs = (System.currentTimeMillis() - publishStartMs).coerceAtLeast(0L),
             )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logger.warning("Failed publishing verified build artifacts for job ${assign.jobId}: ${t.message}")
             runCatching {
-                onProgress(
-                    JobPhase.FINISHED,
-                    "[Voirilean] Warning: skipped verified artifact upload (${t.message})\n",
-                    listOf(
-                        JobStepUpdate(
-                            key = "publish_cache",
-                            status = "skipped",
-                            detail = "跳过上传: ${t.message}",
-                            durationMs = 0L,
-                        )
-                    ),
-                )
+                emitPublish(JobPhase.FINISHED, "[Voirilean] Warning: skipped verified artifact upload (${t.message})\n", "skipped", "跳过上传: ${t.message}", durMs = 0L)
             }
         }
     }
@@ -1022,22 +785,13 @@ class LeanExecutor @JvmOverloads constructor(
         return null
     }
 
-    private fun checkWorkspaceSources(workDir: File, assign: WorkerFrame.CentralJobAssign): List<String> {
+    private fun checkWorkspaceSources(assign: WorkerFrame.CentralJobAssign): List<String> {
         val generated = LeanImportsGenerator.generatedPaths(assign.moduleRoot)
         val leanTexts = linkedMapOf<String, String>()
-        for ((relPath, _) in assign.manifest) {
-            if (!relPath.endsWith(".lean")) continue
-            if (relPath in generated) continue
-            val file = File(workDir, relPath)
-            if (file.isFile) {
-                leanTexts[relPath] = file.readText()
-            }
-        }
-        for ((relPath, entry) in assign.stagedTargets) {
-            if (!relPath.endsWith(".lean")) continue
-            leanTexts[relPath] = blobCache.readBlob(entry.sha256).toString(Charsets.UTF_8)
-        }
-        for ((relPath, entry) in assign.stagedStubs) {
+        for ((relPath, entry) in assign.manifest.asSequence().filter { it.key !in generated } +
+            assign.stagedTargets.asSequence() +
+            assign.stagedStubs.asSequence()
+        ) {
             if (!relPath.endsWith(".lean")) continue
             leanTexts[relPath] = blobCache.readBlob(entry.sha256).toString(Charsets.UTF_8)
         }

@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.worker
 
 import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.dataClass.ProjectId
+import dev.voirilyn.voirilean.source.ContentAddressedStore
 import dev.voirilyn.voirilean.utils.FileUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
@@ -89,16 +90,11 @@ object BuildArtifactLayout {
         val filesByRelPath: Map<String, File>,
     )
 
-    @JvmStatic
-    fun isHexSha256(sha: String): Boolean =
-        sha.length == 64 && sha.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    fun isHexSha256(sha: String): Boolean = ContentAddressedStore.isHexSha256(sha)
 
-    @JvmStatic
     fun isCompilableSrcModule(path: String): Boolean =
         path.startsWith("src/") && path.endsWith(".lean") && path.length > "src/.lean".length
 
-    @JvmStatic
-    @JvmOverloads
     fun hasCompiledOlean(buildDir: File, srcPath: String, requireTrace: Boolean = false): Boolean {
         if (!isCompilableSrcModule(srcPath)) return false
         val relBase = srcPath.removePrefix("src/").removeSuffix(".lean")
@@ -139,15 +135,12 @@ object BuildArtifactLayout {
      * OS/architecture-independent compatibility key for sharing portable Lean 4 `leanArts`
      * across 64-bit little-endian workers (`linux-x64`, `macos-arm64`, `windows-x64`).
      */
-    @JvmStatic
-    @JvmOverloads
     fun portableCompatibilityKey(
         manifest: Map<String, FileEntry>,
         runtimeEnvHash: String?,
         depsFingerprint: String = "",
     ): String = FileUtils.sha256Hex("portable-v2:${envFingerprintParts(manifest, runtimeEnvHash, depsFingerprint)}")
 
-    @JvmStatic
     fun isValidPortableArtifactPath(srcPath: String, relBuildPath: String): Boolean {
         if (!isCompilableSrcModule(srcPath)) return false
         val normSrc = runCatching { FileUtils.normalizeRelativePath(srcPath, allowEmpty = false) }.getOrNull() ?: return false
@@ -167,7 +160,6 @@ object BuildArtifactLayout {
         return '/' !in ext && ext in allowed
     }
 
-    @JvmStatic
     fun computeBundleHash(sourceSha256: String, files: List<ArtifactFileRef>): String {
         val sorted = files.sortedBy { it.relBuildPath }
         val payload = buildString {
@@ -181,7 +173,6 @@ object BuildArtifactLayout {
         return FileUtils.sha256Hex(payload)
     }
 
-    @JvmStatic
     fun isBundleComplete(srcPath: String, files: List<ArtifactFileRef>): Boolean {
         if (files.isEmpty() || files.size > MAX_FILES_PER_MODULE) return false
         val seenPaths = hashSetOf<String>()
@@ -202,7 +193,6 @@ object BuildArtifactLayout {
      * Single-pass `O(total_files)` scan of `.lake/build` collecting complete portable artifact bundles
      * for compilable `src/` `.lean` modules present in [inputs] (`srcPath -> sourceSha256`).
      */
-    @JvmStatic
     fun scanBuildDir(buildDir: File, inputs: Map<String, String>): Map<String, LocalModuleScan> {
         if (!buildDir.isDirectory) return emptyMap()
         val modBaseMap = hashMapOf<String, Pair<String, String>>()
@@ -270,7 +260,6 @@ object BuildArtifactLayout {
         return out
     }
 
-    @JvmStatic
     fun isBundleAlreadyMaterialized(buildDir: File, bundle: ModuleArtifactBundle): Boolean {
         for (ref in bundle.files) {
             val f = runCatching { FileUtils.resolveSafePath(buildDir, ref.relBuildPath) }.getOrNull() ?: return false
@@ -285,7 +274,6 @@ object BuildArtifactLayout {
      * Deletes any existing compiled artifacts (including stale native `.c.o`) for [srcPath]
      * under `lib/`, `lib/lean/`, and `ir/` before materializing a freshly synced bundle.
      */
-    @JvmStatic
     fun cleanModuleArtifactsInBuildDir(buildDir: File, srcPath: String) {
         if (!isCompilableSrcModule(srcPath)) return
         val modBase = srcPath.removePrefix("src/").removeSuffix(".lean")
@@ -407,26 +395,23 @@ object ArtifactBatchCodec {
         val batches = mutableListOf<List<String>>()
         var current = mutableListOf<String>()
         var currentBytes = 0L
+        fun flush() {
+            if (current.isNotEmpty()) {
+                batches.add(current)
+                current = mutableListOf()
+                currentBytes = 0L
+            }
+        }
         for ((rawSha, rawSize) in shasWithSizes) {
             val sha = rawSha.lowercase()
             if (!seen.add(sha)) continue
             val size = rawSize.coerceAtLeast(0L)
-            if (current.isNotEmpty() && (current.size >= maxBatchBlobs || currentBytes + size > maxBatchBytes)) {
-                batches.add(current)
-                current = mutableListOf()
-                currentBytes = 0L
-            }
+            if (current.isNotEmpty() && (current.size >= maxBatchBlobs || currentBytes + size > maxBatchBytes)) flush()
             current.add(sha)
             currentBytes += size
-            if (currentBytes >= maxBatchBytes || current.size >= maxBatchBlobs) {
-                batches.add(current)
-                current = mutableListOf()
-                currentBytes = 0L
-            }
+            if (currentBytes >= maxBatchBytes || current.size >= maxBatchBlobs) flush()
         }
-        if (current.isNotEmpty()) {
-            batches.add(current)
-        }
+        flush()
         return batches
     }
 }
@@ -450,9 +435,6 @@ object BuildArtifactSync {
         buildDir: File,
         artifactBlobCache: BlobCache,
         artifactTransport: WorkerTransport,
-        skipAlreadyMaterialized: Boolean,
-        cleanBeforeWrite: Boolean,
-        verifyBatchCompleteness: Boolean,
         isCancelled: () -> Boolean,
         onBatchProgress: (suspend (batchIndex: Int, batchCount: Int, downloadedBlobs: Int, totalMissing: Int, fetchedBytes: Long) -> Unit)? = null,
     ): SyncResult? {
@@ -464,7 +446,7 @@ object BuildArtifactSync {
             val bundle = remoteManifest.modules[srcPath] ?: continue
             if (!bundle.sourceSha256.equals(expectedSrcSha, ignoreCase = true)) continue
             if (!BuildArtifactLayout.isBundleComplete(srcPath, bundle.files)) continue
-            if (skipAlreadyMaterialized && BuildArtifactLayout.isBundleAlreadyMaterialized(buildDir, bundle)) continue
+            if (BuildArtifactLayout.isBundleAlreadyMaterialized(buildDir, bundle)) continue
             bundlesToApply.add(bundle)
         }
         if (bundlesToApply.isEmpty()) return SyncResult(0, 0, 0L)
@@ -486,17 +468,15 @@ object BuildArtifactSync {
         for ((idx, batchShas) in batches.withIndex()) {
             if (isCancelled()) throw CancellationException("Cancelled")
             val fetched = artifactTransport.fetchArtifactBlobs(jobId, batchShas)
-                ?: if (verifyBatchCompleteness) error("Central rejected artifact blob batch") else return null
+                ?: error("Central rejected artifact blob batch")
             val fetchedShas = hashSetOf<String>()
             for ((sha, bytes) in fetched) {
                 artifactBlobCache.putVerified(sha, bytes)
                 fetchedShas.add(sha.lowercase())
                 fetchedBytes += bytes.size.toLong()
             }
-            if (verifyBatchCompleteness) {
-                require(fetchedShas == batchShas.toSet()) {
-                    "Incomplete artifact blob batch from central (expected=${batchShas.size}, got=${fetchedShas.size})"
-                }
+            require(fetchedShas == batchShas.toSet()) {
+                "Incomplete artifact blob batch from central (expected=${batchShas.size}, got=${fetchedShas.size})"
             }
             downloadedBlobs += fetched.size
             if (onBatchProgress != null && batches.isNotEmpty()) {
@@ -511,18 +491,14 @@ object BuildArtifactSync {
         for (bundle in bundlesToApply) {
             if (isCancelled()) throw CancellationException("Cancelled")
             try {
-                if (cleanBeforeWrite) {
-                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
-                }
+                BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
                 for (ref in bundle.files) {
                     val dst = FileUtils.resolveSafePath(buildDir, ref.relBuildPath)
                     dst.parentFile?.mkdirs()
                     dst.writeBytes(artifactBlobCache.readBlob(ref.sha256))
                 }
             } catch (e: Throwable) {
-                if (cleanBeforeWrite) {
-                    BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
-                }
+                BuildArtifactLayout.cleanModuleArtifactsInBuildDir(buildDir, bundle.srcPath)
                 throw e
             }
         }

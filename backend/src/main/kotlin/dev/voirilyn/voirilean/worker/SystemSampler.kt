@@ -3,6 +3,7 @@ package dev.voirilyn.voirilean.worker
 import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataDir
+import dev.voirilyn.voirilean.utils.HostOs
 import java.io.File
 import java.lang.management.ManagementFactory
 
@@ -25,7 +26,6 @@ class SystemSampler {
          * Parses Linux `/proc/net/dev` into `interface -> (rxBytes, txBytes)`,
          * excluding loopback and common container/virtual bridge interfaces.
          */
-        @JvmStatic
         fun parseProcNetDev(content: String): Map<String, Pair<Long, Long>> {
             val out = linkedMapOf<String, Pair<Long, Long>>()
             val lines = content.lines()
@@ -48,7 +48,6 @@ class SystemSampler {
          * Parses macOS `netstat -ibn` `<Link#N>` rows into `interface -> (ibytes, obytes)`,
          * handling both rows with and without a link-layer address column.
          */
-        @JvmStatic
         fun parseMacNetstat(content: String): Map<String, Pair<Long, Long>> {
             val out = linkedMapOf<String, Pair<Long, Long>>()
             for (line in content.lineSequence()) {
@@ -64,7 +63,6 @@ class SystemSampler {
             return out
         }
 
-        @JvmStatic
         fun computeNetworkRates(
             prev: Map<String, Pair<Long, Long>>,
             curr: Map<String, Pair<Long, Long>>,
@@ -97,7 +95,6 @@ class SystemSampler {
          * Prefers `MemAvailable` (excludes reclaimable page cache/buffers/slab); falls back on older
          * kernels to `MemFree + Buffers + Cached + SReclaimable - Shmem`.
          */
-        @JvmStatic
         fun parseProcMemInfo(content: String): Pair<Long, Long>? {
             val values = hashMapOf<String, Long>()
             for (line in content.lineSequence()) {
@@ -135,7 +132,6 @@ class SystemSampler {
          * Computes Linux cgroup v2 working-set used bytes (`memory.current - inactive_file`),
          * matching `docker stats` and Kubernetes working-set semantics.
          */
-        @JvmStatic
         fun parseCgroupV2UsedBytes(currentText: String, statText: String?, limitBytes: Long): Long? {
             val current = currentText.trim().toLongOrNull() ?: return null
             val inactiveFile = parseStatField(statText, "inactive_file")
@@ -145,7 +141,6 @@ class SystemSampler {
         /**
          * Computes Linux cgroup v1 working-set used bytes (`memory.usage_in_bytes - total_inactive_file`).
          */
-        @JvmStatic
         fun parseCgroupV1UsedBytes(usageText: String, statText: String?, limitBytes: Long): Long? {
             val usage = usageText.trim().toLongOrNull() ?: return null
             val inactiveFile = parseStatField(statText, "total_inactive_file")
@@ -158,7 +153,6 @@ class SystemSampler {
          * Parses macOS `vm_stat` output and returns used memory bytes aligned with `btop`
          * (`(Pages active + Pages wired down) * pageSize`), clamped to `[0, totalBytes]`.
          */
-        @JvmStatic
         fun parseMacVmStatUsedBytes(content: String, totalBytes: Long): Long? {
             if (content.isBlank() || totalBytes <= 0L) return null
             var pageSize = 4096L
@@ -187,9 +181,8 @@ class SystemSampler {
             return ((active + wired) * pageSize).coerceIn(0L, totalBytes)
         }
 
-        @JvmStatic
         fun detectOsPlatform(
-            osName: String = System.getProperty("os.name").orEmpty(),
+            osName: String = HostOs.osName,
             osArch: String = System.getProperty("os.arch").orEmpty(),
         ): String {
             val osLower = osName.lowercase()
@@ -209,32 +202,19 @@ class SystemSampler {
         }
     }
 
-    data class HardwareInfo(
-        val cpuCores: Int,
-        val memoryTotalBytes: Long,
-        val diskTotalBytes: Long,
-        val diskFreeBytes: Long,
-        val recommendedSlots: Int,
-        val hardwareMaxSlots: Int,
-        val osPlatform: String,
-    )
-
-    private val isLinux: Boolean
-        get() = System.getProperty("os.name")?.lowercase().orEmpty().contains("linux")
-
-    private val isMac: Boolean
-        get() = System.getProperty("os.name")?.lowercase().orEmpty().let { it.contains("mac") || it.contains("darwin") }
+    private val sunOsBean: com.sun.management.OperatingSystemMXBean? =
+        ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean
 
     private var lastNetSample: Pair<Long, Map<String, Pair<Long, Long>>>? = null
 
     private fun readNetworkCounters(): Map<String, Pair<Long, Long>> {
-        if (isLinux) {
+        if (HostOs.isLinux) {
             return runCatching {
                 val f = File("/proc/net/dev")
                 if (f.isFile) parseProcNetDev(f.readText()) else emptyMap()
             }.getOrDefault(emptyMap())
         }
-        if (isMac) {
+        if (HostOs.isMac) {
             return runCatching {
                 val res = ProcessRunner.runQuick(listOf("netstat", "-ibn"), timeoutSeconds = 2, tailLimitChars = 65536)
                 if (!res.timedOut && res.exitCode == 0) parseMacNetstat(res.outputTail) else emptyMap()
@@ -256,7 +236,7 @@ class SystemSampler {
         return computeNetworkRates(prev.second, curr, elapsedSec)
     }
 
-    fun hardwareInfo(reserveMemoryBytes: Long = 0L, reserveCpuCores: Int = 0): HardwareInfo {
+    fun hardwareInfo(reserveMemoryBytes: Long = 0L, reserveCpuCores: Int = 0): WorkerFrame.HardwareProfile {
         sampleNetwork(seedOnly = true)
         val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
         val memTotal = readTotalPhysicalMemory()
@@ -272,7 +252,7 @@ class SystemSampler {
         } else {
             minOf(memSlots, cpuSlots, hwMax).coerceAtLeast(1)
         }
-        return HardwareInfo(
+        return WorkerFrame.HardwareProfile(
             cpuCores = cores,
             memoryTotalBytes = memTotal,
             diskTotalBytes = diskTotal,
@@ -284,12 +264,7 @@ class SystemSampler {
     }
 
     fun sampleMetrics(): WorkerFrame.TelemetryMetrics {
-        val osBean = ManagementFactory.getOperatingSystemMXBean()
-        val cpuPct = if (osBean is com.sun.management.OperatingSystemMXBean) {
-            (osBean.cpuLoad * 100.0).let { if (it.isNaN() || it < 0) 0.0 else it }
-        } else {
-            0.0
-        }
+        val cpuPct = sunOsBean?.cpuLoad?.times(100.0)?.takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
         val (memTotal, memUsed) = readMemoryUsage()
         val net = sampleNetwork(seedOnly = false)
         val diskTotal = dataDir.totalSpace.coerceAtLeast(1L)
@@ -311,7 +286,7 @@ class SystemSampler {
 
     private fun readMemoryUsage(): Pair<Long, Long> {
         val osTotal = readTotalPhysicalMemory()
-        if (isLinux) {
+        if (HostOs.isLinux) {
             val procMem = runCatching {
                 val f = File("/proc/meminfo")
                 if (f.isFile) parseProcMemInfo(f.readText()) else null
@@ -327,7 +302,7 @@ class SystemSampler {
                 return hostTotal to (hostTotal - hostAvailable).coerceIn(0L, hostTotal)
             }
         }
-        if (isMac && osTotal > 0L) {
+        if (HostOs.isMac && osTotal > 0L) {
             val macUsed = runCatching {
                 val res = ProcessRunner.runQuick(listOf("vm_stat"), timeoutSeconds = 2, tailLimitChars = 16384)
                 if (!res.timedOut && res.exitCode == 0) parseMacVmStatUsedBytes(res.outputTail, osTotal) else null
@@ -373,21 +348,9 @@ class SystemSampler {
         return null
     }
 
-    private fun readTotalPhysicalMemory(): Long {
-        val osBean = ManagementFactory.getOperatingSystemMXBean()
-        if (osBean is com.sun.management.OperatingSystemMXBean) {
-            val v = osBean.totalMemorySize
-            if (v > 0) return v
-        }
-        return Runtime.getRuntime().maxMemory()
-    }
+    private fun readTotalPhysicalMemory(): Long =
+        sunOsBean?.totalMemorySize?.takeIf { it > 0L } ?: Runtime.getRuntime().maxMemory()
 
-    private fun readFreePhysicalMemory(total: Long): Long {
-        val osBean = ManagementFactory.getOperatingSystemMXBean()
-        if (osBean is com.sun.management.OperatingSystemMXBean) {
-            val v = osBean.freeMemorySize
-            if (v >= 0) return v
-        }
-        return total / 2
-    }
+    private fun readFreePhysicalMemory(total: Long): Long =
+        sunOsBean?.freeMemorySize?.takeIf { it >= 0L } ?: (total / 2)
 }

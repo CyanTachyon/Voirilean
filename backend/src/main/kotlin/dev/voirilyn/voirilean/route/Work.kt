@@ -55,8 +55,6 @@ fun Route.requireWorkspaceVersion(
 
 fun Route.workRoutes() = authenticate("auth-agent") {
     val cards = getKoin().get<Cards>()
-    val projectAdmins = getKoin().get<ProjectAdmins>()
-    val sessions = getKoin().get<Sessions>()
     val jobs = getKoin().get<Jobs>()
     val workspaceManager = getKoin().get<WorkspaceManager>()
     val projectService = getKoin().get<ProjectService>()
@@ -90,31 +88,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
         requireWorkspaceVersion {
 
         get("/me") {
-            val user = call.agentUser
-            val projectList = projectService.listProjectSummaries()
-            val myActive = sessions.listActiveByUser(user.id).map { s ->
-                AgentActiveSessionBrief(
-                    sessionId = s.id,
-                    projectId = s.projectId,
-                    cardId = s.cardId,
-                    cardCode = s.cardId.cardCode(),
-                    state = s.state,
-                    expiresAt = s.expiresAt,
-                )
-            }
-            val adminProjects = projectAdmins.listProjectIdsByUser(user.id)
-            finishCall(
-                HttpStatus.OK,
-                AgentWhoAmIResponse(
-                    username = user.username,
-                    displayName = user.displayName,
-                    permission = user.permission,
-                    canCreateProject = user.permission.isAdmin() || user.canCreateProject,
-                    activeSessions = myActive,
-                    projects = projectList,
-                    adminProjectIds = adminProjects,
-                )
-            )
+            finishCall(HttpStatus.OK, sessionLifecycle.buildAgentWhoAmI(call.agentUser))
         }
 
         get("/projects") {
@@ -200,7 +174,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
         post("/cards") {
             val user = call.agentUser
             val req = call.receive<AdminCreateCardRequest>()
-            finishCall(HttpStatus.Created, cardService.createCardSummaryForWork(user, req))
+            finishCall(HttpStatus.Created, cardService.createCard(user, req, isAdmin = false))
         }
 
         get("/card/list") {

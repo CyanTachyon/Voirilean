@@ -21,37 +21,13 @@ object LeanImportsGenerator {
     const val INTERNAL_DEPS_END_MARKER = "# END VOIRILEAN INTERNAL DEPS"
 
     val RESERVED_MODULE_ROOTS: Set<String> = setOf(
-        "Specs",
-        "Impl",
-        "Targets",
-        "Main",
-        "Test",
-        "Lean",
-        "Init",
-        "Std",
-        "Lake",
-        "Mathlib",
-        "Batteries",
-        "Aesop",
-        "Qq",
-        "ProofWidgets",
-        "ImportGraph",
-        "Cli",
-        "Plausible",
-        "Archive",
-        "Counterexamples",
+        "Specs", "Impl", "Targets", "Main", "Test", "Lean", "Init", "Std", "Lake",
+        "Mathlib", "Batteries", "Aesop", "Qq", "ProofWidgets", "ImportGraph", "Cli",
+        "Plausible", "Archive", "Counterexamples",
     )
 
     val RESERVED_LAKE_PACKAGE_NAMES: Set<String> = setOf(
-        "mathlib",
-        "std",
-        "batteries",
-        "aesop",
-        "qq",
-        "proofwidgets",
-        "importgraph",
-        "cli",
-        "plausible",
+        "mathlib", "std", "batteries", "aesop", "qq", "proofwidgets", "importgraph", "cli", "plausible",
     )
 
     fun lakePackageName(projectId: ProjectId): String = lakePackageName(projectId.value)
@@ -62,22 +38,17 @@ object LeanImportsGenerator {
         val parts = slug.trim().split(Regex("[-_]+")).filter { it.isNotBlank() }
         var candidate = parts.joinToString("") { part ->
             part.replaceFirstChar { ch -> ch.uppercaseChar() }
-        }
-        candidate = candidate.filter { it.isLetterOrDigit() || it == '_' }
+        }.filter { it.isLetterOrDigit() || it == '_' }
         if (candidate.isEmpty()) candidate = "Project"
         if (!candidate.first().isLetter()) candidate = "P$candidate"
         if (candidate.first().isLowerCase()) candidate = candidate.replaceFirstChar { it.uppercaseChar() }
         if (candidate.length < 2) candidate += "Lib"
         if (candidate.length > 48) candidate = candidate.take(48)
-        if (candidate in RESERVED_MODULE_ROOTS) {
-            candidate = (candidate + "Proj").take(48)
-        }
+        if (candidate in RESERVED_MODULE_ROOTS) candidate = (candidate + "Proj").take(48)
         return candidate
     }
 
-    /**
-     * Returns null if valid, otherwise a human-readable validation error message.
-     */
+    /** Returns null if valid, otherwise a human-readable validation error message. */
     fun validateModuleRoot(raw: String): String? {
         val trimmed = raw.trim()
         if (!MODULE_ROOT_REGEX.matches(trimmed)) {
@@ -90,21 +61,13 @@ object LeanImportsGenerator {
     }
 
     fun specsPrefix(moduleRoot: String): String = "src/$moduleRoot/Specs/"
-
     fun implPrefix(moduleRoot: String): String = "src/$moduleRoot/Impl/"
-
     fun umbrellaPath(moduleRoot: String): String = "src/$moduleRoot.lean"
 
     fun generatedPaths(moduleRoot: String): Set<String> = setOf(
         umbrellaPath(moduleRoot),
         "test/Test/AxiomAudit.lean",
     )
-
-    fun isSpecsPath(path: String, moduleRoot: String): Boolean = path.startsWith(specsPrefix(moduleRoot))
-
-    fun isImplPath(path: String, moduleRoot: String): Boolean = path.startsWith(implPrefix(moduleRoot))
-
-    fun isTargetsPath(path: String): Boolean = path.startsWith(TARGETS_PREFIX)
 
     fun isInternalDepPath(rawPath: String): Boolean {
         val cleaned = rawPath.trim().removePrefix("./")
@@ -116,36 +79,20 @@ object LeanImportsGenerator {
             var skipping = false
             for (line in lakefileToml.lineSequence()) {
                 val trimmed = line.trim()
-                if (trimmed == INTERNAL_DEPS_START_MARKER) {
-                    skipping = true
-                    continue
-                }
-                if (trimmed == INTERNAL_DEPS_END_MARKER) {
-                    skipping = false
-                    continue
-                }
-                if (!skipping) {
-                    appendLine(line)
-                }
+                if (trimmed == INTERNAL_DEPS_START_MARKER) { skipping = true; continue }
+                if (trimmed == INTERNAL_DEPS_END_MARKER) { skipping = false; continue }
+                if (!skipping) appendLine(line)
             }
         }
-        val filtered = LakefileToml.parseBlocks(withoutMarked).filterNot(LakefileToml::isInternalRequireBlock)
-        return LakefileToml.renderBlocks(filtered)
+        return LakefileToml.renderBlocks(LakefileToml.parseBlocks(withoutMarked).filterNot(LakefileToml::isInternalRequireBlock))
     }
 
-    fun syncInternalRequires(
-        lakefileToml: String,
-        internalDeps: List<InternalDepSpec>,
-    ): String {
+    fun syncInternalRequires(lakefileToml: String, internalDeps: List<InternalDepSpec>): String {
         val base = stripInternalRequires(lakefileToml).trimEnd()
-        if (internalDeps.isEmpty()) {
-            return "$base\n"
-        }
+        if (internalDeps.isEmpty()) return "$base\n"
         val sorted = internalDeps.distinctBy { it.projectId }.sortedBy { it.projectId.value }
         return buildString {
-            append(base)
-            append("\n\n")
-            appendLine(INTERNAL_DEPS_START_MARKER)
+            append(base).append("\n\n").appendLine(INTERNAL_DEPS_START_MARKER)
             for (dep in sorted) {
                 appendLine("[[require]]")
                 appendLine("""name = "${dep.lakePackageName}"""")
@@ -161,16 +108,14 @@ object LeanImportsGenerator {
         moduleRoot: String,
         internalDeps: List<InternalDepSpec>,
     ): String {
-        val cleaned = stripInternalRequires(lakefileToml)
-        val blocks = LakefileToml.parseBlocks(cleaned)
+        val blocks = LakefileToml.parseBlocks(stripInternalRequires(lakefileToml))
         val kept = mutableListOf<LakefileToml.Block>()
         var hasModuleRootLib = false
         for (block in blocks) {
             if (block.header == null) {
-                val rewritten = block.rawLines.map { line ->
+                kept.add(block.copy(rawLines = block.rawLines.map { line ->
                     if (LakefileToml.isDefaultTargetsLine(line)) """defaultTargets = ["$moduleRoot"]""" else line
-                }
-                kept.add(block.copy(rawLines = rewritten))
+                }))
                 continue
             }
             if (LakefileToml.isLeanLibHeader(block.normalizedHeader)) {
@@ -197,14 +142,33 @@ object LeanImportsGenerator {
     private val EXTERNAL_DEP_SUBDIR_REGEX = Regex("^[A-Za-z0-9._/-]{1,128}$")
     private const val MAX_EXTERNAL_DEPS = 32
 
+    fun validateHttpsGitUrl(rawUrl: String, label: String, forbidUserInfo: Boolean = false): String {
+        val url = rawUrl.trim()
+        require(url.isNotEmpty() && url.length <= 512 && url.startsWith("https://")) {
+            "$label 的 Git 地址必须以 https:// 开头且长度不超过 512"
+        }
+        require(url.none { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' || it.code < 0x20 }) {
+            "$label 的 Git 地址包含非法字符"
+        }
+        val uri = runCatching { URI(url) }.getOrElse {
+            throw IllegalArgumentException("$label 的 Git 地址不是合法 URI: $url")
+        }
+        require(uri.scheme == "https" && !uri.host.isNullOrBlank()) {
+            "$label 的 Git 地址必须包含有效的 https 主机名"
+        }
+        if (forbidUserInfo) {
+            require(uri.userInfo == null) { "$label URL 禁止内嵌用户名/密码，请使用独立凭据栏位" }
+        }
+        return url
+    }
+
     fun validateExternalDependencies(
         rawDeps: List<ExternalLakeDependency>,
         lakePkgName: String,
     ): List<ExternalLakeDependency> {
         require(rawDeps.size <= MAX_EXTERNAL_DEPS) { "外部 Lean 依赖数量不能超过 $MAX_EXTERNAL_DEPS 个" }
         val seenNames = hashSetOf<String>()
-        val normalized = mutableListOf<ExternalLakeDependency>()
-        for (raw in rawDeps) {
+        return rawDeps.map { raw ->
             val name = raw.name.trim()
             require(EXTERNAL_DEP_NAME_REGEX.matches(name)) {
                 "无效外部依赖包名 '$name'（仅允许字母开头，含字母/数字/_/-，长度 1..64）"
@@ -215,25 +179,11 @@ object LeanImportsGenerator {
             }
             require(seenNames.add(lowerName)) { "存在重复的外部依赖包名: '$name'" }
 
-            val git = raw.git.trim()
-            require(git.isNotEmpty() && git.length <= 512 && git.startsWith("https://")) {
-                "外部依赖 '$name' 的 Git 地址必须以 https:// 开头且长度不超过 512"
-            }
-            require(git.none { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' || it.code < 0x20 }) {
-                "外部依赖 '$name' 的 Git 地址包含非法字符"
-            }
-            val uri = runCatching { URI(git) }.getOrElse {
-                throw IllegalArgumentException("外部依赖 '$name' 的 Git 地址不是合法 URI: $git")
-            }
-            require(uri.scheme == "https" && !uri.host.isNullOrBlank()) {
-                "外部依赖 '$name' 的 Git 地址必须包含有效的 https 主机名"
-            }
-
+            val git = validateHttpsGitUrl(raw.git, "外部依赖 '$name'")
             val rev = raw.rev.trim()
             require(EXTERNAL_DEP_REV_REGEX.matches(rev) && !rev.startsWith("-") && ".." !in rev) {
                 "外部依赖 '$name' 的版本 (rev) 无效: '$rev'"
             }
-
             val subDir = raw.subDir?.trim()?.takeIf { it.isNotEmpty() }?.let { rawSub ->
                 require(EXTERNAL_DEP_SUBDIR_REGEX.matches(rawSub)) {
                     "外部依赖 '$name' 的子目录 (subDir) 包含非法字符: '$rawSub'"
@@ -242,9 +192,8 @@ object LeanImportsGenerator {
                     throw IllegalArgumentException("外部依赖 '$name' 的子目录 (subDir) 无效: '$rawSub'")
                 }
             }
-            normalized.add(ExternalLakeDependency(name = name, git = git, rev = rev, subDir = subDir))
-        }
-        return normalized.sortedBy { it.name.lowercase() }
+            ExternalLakeDependency(name = name, git = git, rev = rev, subDir = subDir)
+        }.sortedBy { it.name.lowercase() }
     }
 
     fun defaultLakefileToml(
@@ -252,25 +201,17 @@ object LeanImportsGenerator {
         moduleRoot: String = defaultModuleRootFromSlug(projectId.value),
         externalDeps: List<ExternalLakeDependency> = emptyList(),
         internalDeps: List<InternalDepSpec> = emptyList(),
-        externalEnvSnippet: String? = null,
     ): String {
         val pkgName = lakePackageName(projectId)
-        val envSection = when {
-            !externalEnvSnippet.isNullOrBlank() -> "\n\n${externalEnvSnippet.trim()}"
-            externalDeps.isNotEmpty() -> buildString {
-                val sorted = externalDeps.sortedBy { it.name.lowercase() }
-                if (sorted.any { it.name.equals("mathlib", ignoreCase = true) }) {
-                    append("\n\n[leanOptions]\npp.unicode.fun = true\nrelaxedAutoImplicit = false")
-                }
-                for (dep in sorted) {
-                    append("\n\n[[require]]\n")
-                    append("name = \"${dep.name}\"\n")
-                    append("git = \"${dep.git}\"\n")
-                    append("rev = \"${dep.rev}\"")
-                    dep.subDir?.takeIf { it.isNotBlank() }?.let { append("\nsubDir = \"$it\"") }
-                }
+        val envSection = if (externalDeps.isEmpty()) "" else buildString {
+            val sorted = externalDeps.sortedBy { it.name.lowercase() }
+            if (sorted.any { it.name.equals("mathlib", ignoreCase = true) }) {
+                append("\n\n[leanOptions]\npp.unicode.fun = true\nrelaxedAutoImplicit = false")
             }
-            else -> ""
+            for (dep in sorted) {
+                append("\n\n[[require]]\nname = \"${dep.name}\"\ngit = \"${dep.git}\"\nrev = \"${dep.rev}\"")
+                dep.subDir?.takeIf { it.isNotBlank() }?.let { append("\nsubDir = \"$it\"") }
+            }
         }
         val base = """
             |name = "$pkgName"
@@ -311,24 +252,18 @@ object LeanImportsGenerator {
         """.trimMargin()
 
     fun generateUmbrellaLean(moduleRoot: String, files: Map<String, FileEntry>): String {
-        val specsPfx = specsPrefix(moduleRoot)
-        val implPfx = implPrefix(moduleRoot)
-        val specsMods = files.keys
-            .filter { it.startsWith(specsPfx) && it.endsWith(".lean") }
-            .map { toLeanModuleName("$moduleRoot.Specs", it, specsPfx) }
-        val implMods = files.keys
-            .filter { it.startsWith(implPfx) && it.endsWith(".lean") }
-            .map { toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
-        val all = (specsMods + implMods).distinct().sorted()
+        val prefixes = listOf(specsPrefix(moduleRoot) to "$moduleRoot.Specs", implPrefix(moduleRoot) to "$moduleRoot.Impl")
+        val all = prefixes.flatMap { (pfx, modPrefix) ->
+            files.keys.filter { it.startsWith(pfx) && it.endsWith(".lean") }.map { toLeanModuleName(modPrefix, it, pfx) }
+        }.distinct().sorted()
         return buildString {
             appendLine("-- Auto-generated by Voirilean. Do not edit manually.")
-            for (mod in all) {
-                appendLine("import $mod")
-            }
             if (all.isEmpty()) {
                 appendLine("namespace $moduleRoot")
                 appendLine("def voirileanModuleAnchor : Unit := ()")
                 appendLine("end $moduleRoot")
+            } else {
+                all.forEach { appendLine("import $it") }
             }
         }
     }
@@ -343,28 +278,15 @@ object LeanImportsGenerator {
         }
     }
 
-    private fun escapeLeanString(raw: String): String = buildString(raw.length + 4) {
-        append('"')
-        for (c in raw) {
-            when (c) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
-                else -> append(c)
-            }
-        }
-        append('"')
-    }
+    private fun escapeLeanString(raw: String): String =
+        "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
 
     private fun leanNameExpr(segments: List<String>): String =
         "voirileanMkName [${segments.joinToString(", ") { escapeLeanString(it) }}]"
 
     fun toLeanModuleName(prefix: String, relPath: String, rootPrefix: String): String {
         require(isSafeLeanModulePath(relPath)) { "Illegal characters in Lean module path: $relPath" }
-        val segments = relPath.removePrefix(rootPrefix).removeSuffix(".lean").split('/')
-        val formatted = segments.joinToString(".") { seg ->
+        val formatted = relPath.removePrefix(rootPrefix).removeSuffix(".lean").split('/').joinToString(".") { seg ->
             if (validLeanIdentSegment.matches(seg)) seg else "«$seg»"
         }
         return "$prefix.$formatted"
@@ -383,95 +305,82 @@ object LeanImportsGenerator {
                 listOf("Targets") + relPath.removePrefix(TARGETS_PREFIX).removeSuffix(".lean").split('/')
             }
             .distinct()
-        val importModulesList = listOf(listOf(moduleRoot)) + targetModules
-        val allowedNames = allowedAxioms
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .map { it.split('.').filter { seg -> seg.isNotEmpty() } }
-            .filter { it.isNotEmpty() }
+        val importsBlock = (listOf(listOf(moduleRoot)) + targetModules)
+            .joinToString(",\n") { "    { module := ${leanNameExpr(it)} }" }
+        val allowedNames = allowedAxioms.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .map { it.split('.').filter { seg -> seg.isNotEmpty() } }.filter { it.isNotEmpty() }
+        val allowedBlock = if (allowedNames.isEmpty()) "  let allowed : Array Name := #[]"
+        else "  let allowed : Array Name := #[\n" + allowedNames.joinToString(",\n") { "    ${leanNameExpr(it)}" } + "\n  ]"
         val escapedRoot = escapeLeanString(moduleRoot)
         val escapedRootDot = escapeLeanString("$moduleRoot.")
-        return buildString {
-            appendLine("-- Auto-generated by Voirilean. Do not edit manually.")
-            appendLine("import Lean")
-            appendLine()
-            appendLine("open Lean")
-            appendLine()
-            appendLine("private def voirileanMkName (segs : List String) : Name :=")
-            appendLine("  segs.foldl Name.str .anonymous")
-            appendLine()
-            appendLine("private def voirileanIsInternalModuloPrivate : Name → Bool")
-            appendLine("  | n@(.str p s) => (s.startsWith \"_\" && n != privateHeader) || voirileanIsInternalModuloPrivate p")
-            appendLine("  | .num p _ => voirileanIsInternalModuloPrivate p")
-            appendLine("  | _ => false")
-            appendLine()
-            appendLine("private def voirileanIsProjectModule (modName : Name) : Bool :=")
-            appendLine("  match modName.getRoot with")
-            appendLine("  | .str .anonymous root =>")
-            appendLine("    if root == $escapedRoot || root == \"Targets\" then")
-            appendLine("      let s := modName.toString")
-            appendLine("      s == $escapedRoot || s.startsWith $escapedRootDot || s.startsWith \"Targets.\"")
-            appendLine("    else")
-            appendLine("      false")
-            appendLine("  | _ => false")
-            appendLine()
-            appendLine("private def voirileanAuditMain : IO Unit := do")
-            appendLine("  initSearchPath (← findSysroot)")
-            appendLine("  let imports : Array Import := #[")
-            importModulesList.forEachIndexed { idx, segs ->
-                val comma = if (idx + 1 < importModulesList.size) "," else ""
-                appendLine("    { module := ${leanNameExpr(segs)} }$comma")
-            }
-            appendLine("  ]")
-            appendLine("  let env ← importModules imports {} (trustLevel := 0)")
-            if (allowedNames.isEmpty()) {
-                appendLine("  let allowed : Array Name := #[]")
-            } else {
-                appendLine("  let allowed : Array Name := #[")
-                allowedNames.forEachIndexed { idx, segs ->
-                    val comma = if (idx + 1 < allowedNames.size) "," else ""
-                    appendLine("    ${leanNameExpr(segs)}$comma")
-                }
-                appendLine("  ]")
-            }
-            appendLine("  let moduleNames := env.header.moduleNames")
-            appendLine("  let moduleData := env.header.moduleData")
-            appendLine("  let mut seen : NameHashSet := {}")
-            appendLine("  let mut cleanVisited : NameSet := {}")
-            appendLine("  let mut count : Nat := 0")
-            appendLine("  let mut modIdx : Nat := 0")
-            appendLine("  for modName in moduleNames do")
-            appendLine("    let curIdx := modIdx")
-            appendLine("    modIdx := modIdx + 1")
-            appendLine("    if voirileanIsProjectModule modName then")
-            appendLine("      let some md := moduleData[curIdx]? | continue")
-            appendLine("      for cinfo in md.constants do")
-            appendLine("        let name := cinfo.name")
-            appendLine("        if seen.contains name then")
-            appendLine("          continue")
-            appendLine("        seen := seen.insert name")
-            appendLine("        if cinfo.isUnsafe then")
-            appendLine("          if voirileanIsInternalModuloPrivate name then")
-            appendLine("            continue")
-            appendLine("          else")
-            appendLine("            throw <| IO.userError s!\"Unapproved unsafe declaration: {name}\"")
-            appendLine("        count := count + 1")
-            appendLine("        if cleanVisited.contains name then")
-            appendLine("          continue")
-            appendLine("        let (_, st) := (CollectAxioms.collect name).run env { visited := cleanVisited, axioms := #[] }")
-            appendLine("        let bad := st.axioms.filter fun ax => !allowed.contains ax")
-            appendLine("        unless bad.isEmpty do")
-            appendLine("          let (_, fullSt) := (CollectAxioms.collect name).run env {}")
-            appendLine("          let fullBad := fullSt.axioms.filter fun ax => !allowed.contains ax")
-            appendLine("          throw <| IO.userError s!\"Unapproved axioms in {name}: {fullBad.toList}\"")
-            appendLine("        cleanVisited := st.visited")
-            appendLine("  if count == 0 then")
-            appendLine("    throw <| IO.userError \"No project declarations were audited\"")
-            appendLine("  IO.println s!\"Axiom audit passed: {count} declarations.\"")
-            appendLine()
-            appendLine("#eval voirileanAuditMain")
-        }
+        return """
+-- Auto-generated by Voirilean. Do not edit manually.
+import Lean
+
+open Lean
+
+private def voirileanMkName (segs : List String) : Name :=
+  segs.foldl Name.str .anonymous
+
+private def voirileanIsInternalModuloPrivate : Name → Bool
+  | n@(.str p s) => (s.startsWith "_" && n != privateHeader) || voirileanIsInternalModuloPrivate p
+  | .num p _ => voirileanIsInternalModuloPrivate p
+  | _ => false
+
+private def voirileanIsProjectModule (modName : Name) : Bool :=
+  match modName.getRoot with
+  | .str .anonymous root =>
+    if root == $escapedRoot || root == "Targets" then
+      let s := modName.toString
+      s == $escapedRoot || s.startsWith $escapedRootDot || s.startsWith "Targets."
+    else
+      false
+  | _ => false
+
+private def voirileanAuditMain : IO Unit := do
+  initSearchPath (← findSysroot)
+  let imports : Array Import := #[
+$importsBlock
+  ]
+  let env ← importModules imports {} (trustLevel := 0)
+$allowedBlock
+  let moduleNames := env.header.moduleNames
+  let moduleData := env.header.moduleData
+  let mut seen : NameHashSet := {}
+  let mut cleanVisited : NameSet := {}
+  let mut count : Nat := 0
+  let mut modIdx : Nat := 0
+  for modName in moduleNames do
+    let curIdx := modIdx
+    modIdx := modIdx + 1
+    if voirileanIsProjectModule modName then
+      let some md := moduleData[curIdx]? | continue
+      for cinfo in md.constants do
+        let name := cinfo.name
+        if seen.contains name then
+          continue
+        seen := seen.insert name
+        if cinfo.isUnsafe then
+          if voirileanIsInternalModuloPrivate name then
+            continue
+          else
+            throw <| IO.userError s!"Unapproved unsafe declaration: {name}"
+        count := count + 1
+        if cleanVisited.contains name then
+          continue
+        let (_, st) := (CollectAxioms.collect name).run env { visited := cleanVisited, axioms := #[] }
+        let bad := st.axioms.filter fun ax => !allowed.contains ax
+        unless bad.isEmpty do
+          let (_, fullSt) := (CollectAxioms.collect name).run env {}
+          let fullBad := fullSt.axioms.filter fun ax => !allowed.contains ax
+          throw <| IO.userError s!"Unapproved axioms in {name}: {fullBad.toList}"
+        cleanVisited := st.visited
+  if count == 0 then
+    throw <| IO.userError "No project declarations were audited"
+  IO.println s!"Axiom audit passed: {count} declarations."
+
+#eval voirileanAuditMain
+""".trimStart('\n')
     }
 
     fun regenerateImports(
@@ -480,10 +389,8 @@ object LeanImportsGenerator {
         allowedAxioms: List<String>,
         sourceStore: SourceStore,
     ): Set<String> {
-        val umbrellaText = generateUmbrellaLean(moduleRoot, files)
-        val auditText = generateAxiomAuditLean(moduleRoot, files, allowedAxioms)
-        files[umbrellaPath(moduleRoot)] = sourceStore.putObjectBytes(umbrellaText.toByteArray(Charsets.UTF_8))
-        files["test/Test/AxiomAudit.lean"] = sourceStore.putObjectBytes(auditText.toByteArray(Charsets.UTF_8))
+        files[umbrellaPath(moduleRoot)] = sourceStore.putObjectBytes(generateUmbrellaLean(moduleRoot, files).toByteArray(Charsets.UTF_8))
+        files["test/Test/AxiomAudit.lean"] = sourceStore.putObjectBytes(generateAxiomAuditLean(moduleRoot, files, allowedAxioms).toByteArray(Charsets.UTF_8))
         return generatedPaths(moduleRoot)
     }
 }

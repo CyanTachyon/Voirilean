@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.ArchiveDownloader
 import dev.voirilyn.voirilean.utils.ArchiveKind
 import dev.voirilyn.voirilean.utils.FileUtils
+import dev.voirilyn.voirilean.utils.HostOs
 import dev.voirilyn.voirilean.workDir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -37,24 +38,6 @@ class ToolchainManager {
         val layoutVersion: Int,
     )
 
-    @Serializable
-    data class PackageStoreMarker(
-        val pkgKey: String,
-        val name: String,
-        val url: String,
-        val rev: String,
-        val leanToolchain: String,
-        val preparedAt: String,
-    )
-
-    data class PackageStoreKey(
-        val pkgKey: String,
-        val name: String,
-        val url: String,
-        val rev: String,
-        val subDir: String?,
-    )
-
     data class ResolvedExecutables(
         val lakeExe: String,
         val leanExe: String,
@@ -69,19 +52,14 @@ class ToolchainManager {
     private val failedReasons = ConcurrentHashMap<String, String>()
     private val versionsByEnv = ConcurrentHashMap<String, String>()
 
-    private fun resolvePath(raw: String): File {
-        val f = File(raw)
-        return (if (f.isAbsolute) f else File(workDir, raw)).canonicalFile
-    }
-
     private fun resolveExePath(raw: String): String {
         if (!raw.contains('/') && !raw.contains('\\')) return raw
         val f = File(raw)
         return if (f.isAbsolute) f.absolutePath else File(workDir, raw).canonicalPath
     }
 
-    private val toolchainsRoot: File get() = resolvePath(runtimeConfig.toolchainsDir).apply { mkdirs() }
-    private val packagesRoot: File get() = resolvePath(runtimeConfig.packagesDir).apply { mkdirs() }
+    private val toolchainsRoot: File get() = FileUtils.resolvePath(workDir, runtimeConfig.toolchainsDir).apply { mkdirs() }
+    private val packagesRoot: File get() = FileUtils.resolvePath(workDir, runtimeConfig.packagesDir).apply { mkdirs() }
     private val packageStoreRoot: File get() = File(packagesRoot, PACKAGE_STORE_DIR).apply { mkdirs() }
 
     fun scanExistingEnvs() {
@@ -96,10 +74,12 @@ class ToolchainManager {
                     if (dir.name == m.runtimeEnvHash && m.leanToolchain.isNotBlank()) {
                         versionsByEnv[m.runtimeEnvHash] = m.leanToolchain
                     }
-                    val err = if (dir.name != m.runtimeEnvHash) {
-                        "directory hash mismatch (${dir.name} != ${m.runtimeEnvHash})"
-                    } else {
-                        diagnoseEnvHealth(m.runtimeEnvHash, m)
+                    val err = when {
+                        m.layoutVersion != CURRENT_LAYOUT_VERSION ->
+                            "layout version mismatch (${m.layoutVersion} != $CURRENT_LAYOUT_VERSION)"
+                        dir.name != m.runtimeEnvHash ->
+                            "directory hash mismatch (${dir.name} != ${m.runtimeEnvHash})"
+                        else -> diagnoseEnvHealth(m.runtimeEnvHash, m)
                     }
                     if (err == null) {
                         readyMarkers[m.runtimeEnvHash] = m
@@ -122,10 +102,7 @@ class ToolchainManager {
         logger.info("Scanned existing runtime environments: ready=${readyMarkers.keys.size}")
     }
 
-    fun listReadyEnvs(): List<String> = readyMarkers.keys.sorted()
     fun listPreparingEnvs(): List<String> = preparing.toList().sorted()
-    fun listFailedEnvs(): Map<String, String> = failedReasons.toMap()
-    fun envVersions(): Map<String, String> = versionsByEnv.toMap()
     fun envVersion(envHash: String): String? = versionsByEnv[envHash] ?: readyMarkers[envHash]?.leanToolchain
 
     private fun diagnoseExecutableHealth(envHash: String, leanToolchain: String): String? {
@@ -142,12 +119,8 @@ class ToolchainManager {
     }
 
     private fun diagnoseEnvHealth(envHash: String, marker: ReadyMarker): String? =
-        if (marker.layoutVersion != PACKAGE_STORE_LAYOUT_VERSION) {
-            "Incompatible runtime layout version (${marker.layoutVersion} != $PACKAGE_STORE_LAYOUT_VERSION)"
-        } else {
-            diagnoseExecutableHealth(envHash, marker.leanToolchain)
-                ?: diagnosePackageEnvHealth(File(packagesRoot, envHash))
-        }
+        diagnoseExecutableHealth(envHash, marker.leanToolchain)
+            ?: diagnosePackageEnvHealth(File(packagesRoot, envHash))
 
     fun invalidateEnv(envHash: String, reason: String): Boolean {
         if (envHash in preparing) return false
@@ -169,7 +142,7 @@ class ToolchainManager {
     }
 
     fun runtimeSnapshot(): RuntimeEnvSnapshot =
-        RuntimeEnvSnapshot(listReadyEnvs(), listPreparingEnvs(), listFailedEnvs(), envVersions())
+        RuntimeEnvSnapshot(readyMarkers.keys.sorted(), listPreparingEnvs(), failedReasons.toMap(), versionsByEnv.toMap())
 
     fun isReady(envHash: String): Boolean = readyMarkers.containsKey(envHash)
 
@@ -183,48 +156,42 @@ class ToolchainManager {
             ?: runtimeConfig.offlineLocalToolchains["*"]
     }
 
-    private val isWindows: Boolean
-        get() = (System.getProperty("os.name") ?: "").lowercase().contains("win")
-
     private fun findBinExecutable(binDir: File, baseName: String): File? {
-        if (isWindows) {
-            val exe = File(binDir, "$baseName.exe")
-            if (exe.isFile) return exe
+        if (HostOs.isWindows) {
+            File(binDir, "$baseName.exe").takeIf { it.isFile }?.let { return it }
         }
-        val plain = File(binDir, baseName)
-        return if (plain.isFile) plain else null
+        return File(binDir, baseName).takeIf { it.isFile }
     }
 
-    fun resolveExecutables(envHash: String, leanToolchain: String): ResolvedExecutables {
-        offlineSpecFor(leanToolchain)?.let { spec ->
-            val lake = resolveExePath(spec.lakePath)
-            val lean = resolveExePath(spec.leanPath)
-            val tcDir = spec.toolchainDir.takeIf { it.isNotBlank() }?.let { resolvePath(it).canonicalPath }
-            return ResolvedExecutables(lakeExe = lake, leanExe = lean, toolchainDir = tcDir)
-        }
-        val dir = File(toolchainsRoot, sanitizedVersion(leanToolchain))
+    private fun findToolchainPair(dir: File): ResolvedExecutables? {
         val bin = File(dir, "bin")
-        val lake = findBinExecutable(bin, "lake")
-        val lean = findBinExecutable(bin, "lean")
-        if (lake != null && lean != null) {
-            return ResolvedExecutables(lake.absolutePath, lean.absolutePath, dir.absolutePath)
-        }
-        error("No local or cached toolchain available for '$leanToolchain' (env=${envHash.take(12)})")
+        val lake = findBinExecutable(bin, "lake") ?: return null
+        val lean = findBinExecutable(bin, "lean") ?: return null
+        return ResolvedExecutables(lake.absolutePath, lean.absolutePath, dir.absolutePath)
     }
+
+    private fun resolveExecutablesOrNull(leanToolchain: String): ResolvedExecutables? {
+        offlineSpecFor(leanToolchain)?.let { spec ->
+            val tcDir = spec.toolchainDir.takeIf { it.isNotBlank() }?.let { FileUtils.resolvePath(workDir, it).canonicalPath }
+            return ResolvedExecutables(resolveExePath(spec.lakePath), resolveExePath(spec.leanPath), tcDir)
+        }
+        return findToolchainPair(File(toolchainsRoot, sanitizedVersion(leanToolchain)))
+    }
+
+    fun resolveExecutables(envHash: String, leanToolchain: String): ResolvedExecutables =
+        resolveExecutablesOrNull(leanToolchain)
+            ?: error("No local or cached toolchain available for '$leanToolchain' (env=${envHash.take(12)})")
 
     companion object {
-        const val PACKAGE_STORE_LAYOUT_VERSION = 2
+        const val CURRENT_LAYOUT_VERSION = 2
         const val PACKAGE_STORE_DIR = ".store"
         const val PKG_READY_FILE = ".pkg-ready.json"
 
-        @JvmStatic
         fun hasExternalPackages(lakefileToml: String, lakeManifestJson: String?): Boolean {
             return SourceStore.extractCanonicalLakeRequires(lakefileToml).isNotBlank() ||
                 SourceStore.extractCanonicalManifestPackages(lakeManifestJson).isNotBlank()
         }
 
-        @JvmStatic
-        @JvmOverloads
         fun requiresMathlibCache(
             lakefileToml: String,
             lakeManifestJson: String?,
@@ -249,7 +216,6 @@ class ToolchainManager {
             }
         }
 
-        @JvmStatic
         fun isMathlibCacheHealthy(pkgOrWorkDir: File): Boolean =
             isMathlibDirHealthy(File(pkgOrWorkDir, ".lake/packages/mathlib"))
 
@@ -258,7 +224,7 @@ class ToolchainManager {
                 File(storeDir, PKG_READY_FILE).isFile &&
                 (pkgName != "mathlib" || isMathlibDirHealthy(storeDir))
 
-        fun computePackageStoreKeys(leanToolchain: String, pkgWorkDir: File): Map<String, PackageStoreKey> {
+        fun computePackageStoreKeys(leanToolchain: String, pkgWorkDir: File): Map<String, String> {
             val rootManifestFile = File(pkgWorkDir, "lake-manifest.json")
             if (!rootManifestFile.isFile) return emptyMap()
             val rootObj = runCatching { dataJson.parseToJsonElement(rootManifestFile.readText()) as? JsonObject }.getOrNull()
@@ -280,7 +246,7 @@ class ToolchainManager {
             if (gitPkgs.isEmpty()) return emptyMap()
 
             val tc = leanToolchain.trim()
-            val result = linkedMapOf<String, PackageStoreKey>()
+            val result = linkedMapOf<String, String>()
             for (pkg in gitPkgs.values) {
                 val pkgDir = File(pkgWorkDir, ".lake/packages/${pkg.name}")
                 if (!pkgDir.isDirectory) continue
@@ -306,13 +272,7 @@ class ToolchainManager {
                         append(dep).append('=').append(gitPkgs[dep]?.rev ?: "missing").append('\n')
                     }
                 }
-                result[pkg.name] = PackageStoreKey(
-                    pkgKey = FileUtils.sha256Hex(payload),
-                    name = pkg.name,
-                    url = pkg.url,
-                    rev = pkg.rev,
-                    subDir = pkg.subDir,
-                )
+                result[pkg.name] = FileUtils.sha256Hex(payload)
             }
             return result
         }
@@ -335,13 +295,13 @@ class ToolchainManager {
         fun reuseHealthyStorePackages(
             pkgWorkDir: File,
             storeRoot: File,
-            storeKeys: Map<String, PackageStoreKey>,
+            storeKeys: Map<String, String>,
         ): Set<String> {
             val reused = linkedSetOf<String>()
-            for ((pkgName, entry) in storeKeys) {
+            for ((pkgName, pkgKey) in storeKeys) {
                 val pkgDir = File(pkgWorkDir, ".lake/packages/$pkgName")
                 if (!pkgDir.exists() || Files.isSymbolicLink(pkgDir.toPath())) continue
-                val storeDir = File(storeRoot, entry.pkgKey)
+                val storeDir = File(storeRoot, pkgKey)
                 if (isStorePackageHealthy(storeDir, pkgName) && replaceDirWithSymlink(pkgDir, storeDir)) {
                     reused.add(pkgName)
                 }
@@ -350,21 +310,20 @@ class ToolchainManager {
         }
 
         suspend fun promotePackagesToStore(
-            leanToolchain: String,
             pkgWorkDir: File,
             storeRoot: File,
-            storeKeys: Map<String, PackageStoreKey>,
+            storeKeys: Map<String, String>,
             pkgMutexes: ConcurrentHashMap<String, Mutex>,
         ) {
             storeRoot.mkdirs()
-            for ((pkgName, entry) in storeKeys) {
+            for ((pkgName, pkgKey) in storeKeys) {
                 val pkgDir = File(pkgWorkDir, ".lake/packages/$pkgName")
                 if (!pkgDir.isDirectory || Files.isSymbolicLink(pkgDir.toPath())) continue
                 if (pkgName == "mathlib" && !isMathlibDirHealthy(pkgDir)) continue
-                val mutex = pkgMutexes.computeIfAbsent(entry.pkgKey) { Mutex() }
+                val mutex = pkgMutexes.computeIfAbsent(pkgKey) { Mutex() }
                 mutex.withLock {
                     if (!pkgDir.isDirectory || Files.isSymbolicLink(pkgDir.toPath())) return@withLock
-                    val storeDir = File(storeRoot, entry.pkgKey)
+                    val storeDir = File(storeRoot, pkgKey)
                     if (isStorePackageHealthy(storeDir, pkgName)) {
                         replaceDirWithSymlink(pkgDir, storeDir)
                         return@withLock
@@ -378,15 +337,7 @@ class ToolchainManager {
 
                     if (storeDir.exists()) FileUtils.deleteRecursivelySafe(storeDir)
                     val markerFile = File(pkgDir, PKG_READY_FILE)
-                    val marker = PackageStoreMarker(
-                        pkgKey = entry.pkgKey,
-                        name = entry.name,
-                        url = entry.url,
-                        rev = entry.rev,
-                        leanToolchain = leanToolchain.trim(),
-                        preparedAt = Clock.System.now().toString(),
-                    )
-                    FileUtils.atomicWriteText(markerFile, dataJson.encodeToString(marker))
+                    FileUtils.atomicWriteText(markerFile, "ok\n")
                     if (pkgDir.renameTo(storeDir)) {
                         runCatching { Files.createSymbolicLink(pkgDir.toPath(), storeDir.canonicalFile.toPath()) }
                             .onFailure { storeDir.renameTo(pkgDir) }
@@ -429,8 +380,6 @@ class ToolchainManager {
             return deleted
         }
 
-        @JvmStatic
-        @JvmOverloads
         fun diagnosePackageEnvHealth(
             pkgWorkDir: File,
             lakefileToml: String? = null,
@@ -459,30 +408,6 @@ class ToolchainManager {
             return null
         }
 
-        @JvmStatic
-        fun cleanPartialMathlibArtifacts(pkgWorkDir: File) {
-            val mathlibPkg = File(pkgWorkDir, ".lake/packages/mathlib")
-            if (Files.isSymbolicLink(mathlibPkg.toPath())) return
-            val mathlibBuild = File(mathlibPkg, ".lake/build")
-            if (!mathlibBuild.isDirectory) return
-            val targetRoots = listOf(
-                File(mathlibBuild, "lib"),
-                File(mathlibBuild, "lib/lean"),
-                File(mathlibBuild, "ir"),
-            )
-            val prefixes = listOf("Mathlib", "Archive", "Counterexamples")
-            for (dir in targetRoots) {
-                if (!dir.isDirectory) continue
-                dir.listFiles()?.forEach { entry ->
-                    val name = entry.name
-                    if (prefixes.any { p -> name == p || name.startsWith("$p.") }) {
-                        runCatching { FileUtils.deleteRecursivelySafe(entry) }
-                    }
-                }
-            }
-        }
-
-        @JvmStatic
         fun linkOrCopyPackagesFromRoot(packagesRootDir: File, lockSha: String, targetWorkDir: File) {
             val lockBase = File(packagesRootDir, lockSha)
             val manifestInLock = File(lockBase, "lake-manifest.json")
@@ -508,11 +433,9 @@ class ToolchainManager {
 
         const val DEFAULT_MACOS_DEPLOYMENT_TARGET = "14.0"
 
-        @JvmStatic
-        @JvmOverloads
         fun applyPlatformLeanEnv(
             env: MutableMap<String, String>,
-            osName: String = System.getProperty("os.name").orEmpty(),
+            osName: String = HostOs.osName,
             hostTarget: String? = System.getenv("MACOSX_DEPLOYMENT_TARGET"),
         ) {
             if (env["MATHLIB_NO_CACHE_ON_UPDATE"].isNullOrBlank()) {
@@ -527,7 +450,6 @@ class ToolchainManager {
             }
         }
 
-        @JvmStatic
         fun buildDownloadCandidates(mirrors: List<String>, tag: String, platformSuffix: String): List<String> {
             val cleanVer = tag.removePrefix("v")
             return mirrors.flatMap { base ->
@@ -547,7 +469,6 @@ class ToolchainManager {
             }
         }
 
-        @JvmStatic
         fun extractZipStrippingTopLevel(zipFile: File, targetDir: File) {
             targetDir.mkdirs()
             val targetCanonical = targetDir.canonicalPath
@@ -593,9 +514,7 @@ class ToolchainManager {
         }
     }
 
-    fun packagesEnvDir(envHash: String): File = File(packagesRoot, envHash).canonicalFile
-
-    fun roBindDirsForEnv(envHash: String): List<File> = roBindDirsForEnvDir(packagesEnvDir(envHash))
+    fun roBindDirsForEnv(envHash: String): List<File> = roBindDirsForEnvDir(File(packagesRoot, envHash).canonicalFile)
 
     fun linkOrCopyPackages(envHash: String, targetWorkDir: File) {
         linkOrCopyPackagesFromRoot(packagesRoot, envHash, targetWorkDir)
@@ -688,43 +607,18 @@ class ToolchainManager {
                     if (Files.isSymbolicLink(mathlibLink.toPath()) && isMathlibCacheHealthy(pkgWorkDir)) {
                         onProgress("cache", "Reused shared Mathlib cache from package store for env ${envHash.take(12)}")
                     } else {
-                        val hadHealthyMathlib = isMathlibCacheHealthy(pkgWorkDir)
-                        if (force || !hadHealthyMathlib) {
-                            cleanPartialMathlibArtifacts(pkgWorkDir)
-                        }
-                        val hadPrebuiltCacheBin = File(pkgWorkDir, ".lake/packages/mathlib/.lake/build/bin").exists()
                         onProgress("cache", "Downloading Mathlib precompiled cache (lake exe cache get) for env ${envHash.take(12)}")
-                        try {
-                            runCommand(
-                                listOf(execs.lakeExe, "exe", "cache", "get"),
-                                pkgWorkDir,
-                                execs.toolchainDir,
-                                onOutputLine = { line -> onProgress("cache", line) },
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (firstErr: Throwable) {
-                            cleanPackageNativeBins(pkgWorkDir)
-                            cleanPartialMathlibArtifacts(pkgWorkDir)
-                            if (!hadPrebuiltCacheBin) throw firstErr
-                            onProgress("cache", "Cleaned stale cache executable artifacts; retrying lake exe cache get for env ${envHash.take(12)}")
-                            try {
-                                runCommand(
-                                    listOf(execs.lakeExe, "exe", "cache", "get"),
-                                    pkgWorkDir,
-                                    execs.toolchainDir,
-                                    onOutputLine = { line -> onProgress("cache", line) },
-                                )
-                            } catch (retryErr: Throwable) {
-                                cleanPackageNativeBins(pkgWorkDir)
-                                throw retryErr
-                            }
-                        }
+                        runCommand(
+                            listOf(execs.lakeExe, "exe", "cache", "get"),
+                            pkgWorkDir,
+                            execs.toolchainDir,
+                            onOutputLine = { line -> onProgress("cache", line) },
+                        )
                     }
                 }
 
                 if (storeKeys.isNotEmpty()) {
-                    promotePackagesToStore(spec.leanToolchain, pkgWorkDir, packageStoreRoot, storeKeys, pkgMutexes)
+                    promotePackagesToStore(pkgWorkDir, packageStoreRoot, storeKeys, pkgMutexes)
                 }
 
                 val postHealthErr = diagnosePackageEnvHealth(pkgWorkDir, spec.lakefileToml, spec.lakeManifestJson)
@@ -736,7 +630,7 @@ class ToolchainManager {
                     runtimeEnvHash = envHash,
                     leanToolchain = spec.leanToolchain,
                     preparedAt = Clock.System.now().toString(),
-                    layoutVersion = PACKAGE_STORE_LAYOUT_VERSION,
+                    layoutVersion = CURRENT_LAYOUT_VERSION,
                 )
                 FileUtils.atomicWriteText(File(pkgWorkDir, ".ready.json"), dataJson.encodeToString(marker))
                 readyMarkers[envHash] = marker
@@ -762,21 +656,13 @@ class ToolchainManager {
         force: Boolean,
         onProgress: suspend (stage: String, message: String) -> Unit,
     ): ResolvedExecutables {
-        offlineSpecFor(spec.leanToolchain)?.let { local ->
-            val lake = resolveExePath(local.lakePath)
-            val lean = resolveExePath(local.leanPath)
-            val tcDir = local.toolchainDir.takeIf { it.isNotBlank() }?.let { resolvePath(it).canonicalPath }
-            onProgress("toolchain", "Using offline local toolchain for ${spec.leanToolchain}")
-            return ResolvedExecutables(lake, lean, tcDir)
+        resolveExecutablesOrNull(spec.leanToolchain)?.let {
+            if (offlineSpecFor(spec.leanToolchain) != null) {
+                onProgress("toolchain", "Using offline local toolchain for ${spec.leanToolchain}")
+            }
+            return it
         }
-
         val targetDir = File(toolchainsRoot, sanitizedVersion(spec.leanToolchain))
-        val binDir = File(targetDir, "bin")
-        val existingLake = findBinExecutable(binDir, "lake")
-        val existingLean = findBinExecutable(binDir, "lean")
-        if (existingLake != null && existingLean != null) {
-            return ResolvedExecutables(existingLake.absolutePath, existingLean.absolutePath, targetDir.absolutePath)
-        }
 
         if (!force && !runtimeConfig.autoProvision) {
             error("autoProvision=false and no offlineLocalToolchains entry matched '${spec.leanToolchain}'")
@@ -838,26 +724,21 @@ class ToolchainManager {
             archive.delete()
             FileUtils.deleteRecursivelySafe(extractStage)
         }
-        val finalBin = File(targetDir, "bin")
-        val finalLake = findBinExecutable(finalBin, "lake")
-        val finalLean = findBinExecutable(finalBin, "lean")
-        if (finalLake == null || finalLean == null) {
-            error("Extracted toolchain missing bin/lake or bin/lean")
-        }
-        finalLake.setExecutable(true)
-        finalLean.setExecutable(true)
-        return ResolvedExecutables(finalLake.absolutePath, finalLean.absolutePath, targetDir.absolutePath)
+        val pair = findToolchainPair(targetDir)
+            ?: error("Extracted toolchain missing bin/lake or bin/lean")
+        File(pair.lakeExe).setExecutable(true)
+        File(pair.leanExe).setExecutable(true)
+        return pair
     }
 
     private fun detectLeanReleasePlatform(): String {
-        val os = (System.getProperty("os.name") ?: "").lowercase()
         val arch = (System.getProperty("os.arch") ?: "").lowercase()
         val isArm = arch.contains("aarch64") || arch.contains("arm64")
         return when {
-            os.contains("mac") || os.contains("darwin") -> if (isArm) "darwin_aarch64" else "darwin"
-            os.contains("linux") -> if (isArm) "linux_aarch64" else "linux"
-            os.contains("win") -> "windows"
-            else -> error("Unsupported OS for Lean auto-provision: $os/$arch")
+            HostOs.isMac -> if (isArm) "darwin_aarch64" else "darwin"
+            HostOs.isLinux -> if (isArm) "linux_aarch64" else "linux"
+            HostOs.isWindows -> "windows"
+            else -> error("Unsupported OS for Lean auto-provision: ${HostOs.osName}/$arch")
         }
     }
 
@@ -865,26 +746,6 @@ class ToolchainManager {
         val res = ProcessRunner.runQuick(listOf(exe, arg), timeoutSeconds = 30)
         if (res.timedOut) error("Executable probe timed out after 30s for $exe $arg")
         if (res.exitCode != 0) error("Executable probe failed for $exe $arg: ${res.outputTail}")
-    }
-
-    private fun cleanPackageNativeBins(pkgWorkDir: File) {
-        val pkgsDir = File(pkgWorkDir, ".lake/packages")
-        if (!pkgsDir.isDirectory) return
-        pkgsDir.listFiles()?.forEach { pkg ->
-            if (Files.isSymbolicLink(pkg.toPath())) return@forEach
-            val binDir = File(pkg, ".lake/build/bin")
-            if (binDir.exists()) {
-                runCatching { FileUtils.deleteRecursivelySafe(binDir) }
-            }
-            if (pkg.name == "mathlib") {
-                val irDir = File(pkg, ".lake/build/ir")
-                irDir.listFiles()?.forEach { f ->
-                    if (f.name == "Cache" || f.name.startsWith("Cache.")) {
-                        runCatching { FileUtils.deleteRecursivelySafe(f) }
-                    }
-                }
-            }
-        }
     }
 
     private suspend fun runCommand(
@@ -895,7 +756,6 @@ class ToolchainManager {
     ) {
         val env = linkedMapOf(
             "XDG_CACHE_HOME" to File(packagesRoot, ".cache").apply { mkdirs() }.absolutePath,
-            "MATHLIB_NO_CACHE_ON_UPDATE" to "1",
         )
         applyPlatformLeanEnv(env)
         if (!toolchainDir.isNullOrBlank()) {

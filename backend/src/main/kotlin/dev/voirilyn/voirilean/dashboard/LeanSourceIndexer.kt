@@ -17,7 +17,7 @@ class LeanSourceIndexer {
     private val boundaryRegex = Regex("""[ \t]*(?:@\[[^\]]*\]\s*)*(?:namespace|end|variable|theorem|lemma|def|abbrev|structure|class|inductive|instance)\b""")
     private val importRegex = Regex("""^\s*(?:public\s+)?import\s+([\w.]+)""", RegexOption.MULTILINE)
     private val commandRegex = Regex(
-        """^[ \t]*(?:@\[[^\]]*\]\s*)*(?:(private|protected|noncomputable|unsafe|partial)\s+)*(namespace|section|end|variable|universe|theorem|lemma|def|abbrev|structure|class|inductive|instance|opaque|constant)\b[ \t]*([^\n]*)""",
+        """^[ \t]*(?:@\[[^\]]*\]\s*)*(?:(private|protected|noncomputable|unsafe|partial)\s+)*(namespace|section|end|theorem|lemma|def|abbrev|structure|class|inductive|instance|opaque|constant)\b[ \t]*([^\n]*)""",
         RegexOption.MULTILINE
     )
     private val nameRegex = Regex("""^([\p{L}\p{N}_'.]+)""")
@@ -52,10 +52,8 @@ class LeanSourceIndexer {
         val masked = SourceChecks.stripLeanCommentsAndStrings(source)
         val imports = importRegex.findAll(masked).map { it.groupValues[1] }.toList()
         val declarations = mutableListOf<LeanDeclaration>()
-        data class Scope(val name: String, val before: String, val context: List<String>)
-        val scopes = ArrayDeque<Scope>()
+        val scopes = ArrayDeque<String>()
         var namespace = ""
-        var context = mutableListOf<String>()
 
         // Precompute newline offsets once for O(log L) line number lookup instead of O(N) substring count per declaration
         val lineStarts = mutableListOf(0)
@@ -72,28 +70,16 @@ class LeanSourceIndexer {
             val tail = match.groupValues[3]
             if (kind == "namespace") {
                 val n = tail.trim().split(whitespaceRegex).firstOrNull().orEmpty()
-                scopes.addLast(Scope(n, namespace, context.toList()))
+                scopes.addLast(namespace)
                 namespace = if (n.startsWith("_root_.")) n.removePrefix("_root_.") else listOf(namespace, n).filter { it.isNotEmpty() }.joinToString(".")
                 continue
             }
             if (kind == "section") {
-                val n = tail.trim().split(whitespaceRegex).firstOrNull().orEmpty()
-                scopes.addLast(Scope(n, namespace, context.toList()))
+                scopes.addLast(namespace)
                 continue
             }
             if (kind == "end") {
-                if (scopes.isNotEmpty()) {
-                    val s = scopes.removeLast()
-                    namespace = s.before
-                    context = s.context.toMutableList()
-                }
-                continue
-            }
-            if (kind == "variable" || kind == "universe") {
-                val from = match.range.first
-                val lineEnd = source.indexOf('\n', from).let { if (it < 0) source.length else it }
-                val text = source.substring(from, lineEnd).trim()
-                if (text.isNotEmpty()) context.add(text)
+                if (scopes.isNotEmpty()) namespace = scopes.removeLast()
                 continue
             }
 
@@ -113,7 +99,6 @@ class LeanSourceIndexer {
                     kind = kind,
                     signature = sig,
                     line = lineNum,
-                    context = context.toList(),
                 )
             )
         }

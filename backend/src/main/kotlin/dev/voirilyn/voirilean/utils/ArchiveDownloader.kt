@@ -14,7 +14,7 @@ enum class ArchiveKind { GZIP_TAR, ZSTD_TAR, ZIP }
  * `ToolchainManager` (Lean 4 release tarballs/zips) and `WorkerBundleService` (OpenJDK 17 JREs).
  */
 object ArchiveDownloader {
-    val sharedHttpClient: HttpClient by lazy {
+    private val sharedHttpClient: HttpClient by lazy {
         HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.ALWAYS)
             .connectTimeout(Duration.ofSeconds(30))

@@ -14,10 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import java.io.File
-import java.net.URI
 import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermissions
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /** One-way PG mainline -> local Git mirror (`dataDir/git-mirrors/<projectId>/`) -> multi-remote async push. */
@@ -34,7 +31,15 @@ class GitMirrorService(
     private var supervisorJob: Job? = null
     private var bgScope: CoroutineScope? = null
 
-    private fun repoDirFor(projectId: ProjectId) = File((customMirrorsRoot ?: File(dataDir, "git-mirrors")).apply { mkdirs() }, projectId.value)
+    private fun repoDirFor(projectId: ProjectId) =
+        File((customMirrorsRoot ?: File(dataDir, "git-mirrors")).apply { mkdirs() }, projectId.value)
+
+    private fun isBehind(p: ProjectRecord): Boolean =
+        p.headRevisionSeq > p.gitState.lastCommittedRevisionSeq || p.gitState.lastCommitSha.isNullOrBlank()
+
+    private fun schedulePushIfEnabled(projectId: ProjectId, cfg: ProjectGitConfig) {
+        if (cfg.remotes.any { it.enabled }) schedulePush(projectId)
+    }
 
     fun start(parentScope: CoroutineScope) {
         stop()
@@ -52,7 +57,7 @@ class GitMirrorService(
 
     private suspend fun catchUpAllEnabledOnStartup() {
         for (p in projects.listAll().filter { it.gitConfig.enabled }) {
-            if (p.headRevisionSeq > p.gitState.lastCommittedRevisionSeq || p.gitState.lastCommitSha.isNullOrBlank()) {
+            if (isBehind(p)) {
                 commitNow(p.id, "chore: catch-up git mirror snapshot (rev #${p.headRevisionSeq})", null, null, null)
             }
             val latest = projects.findById(p.id) ?: continue
@@ -72,13 +77,11 @@ class GitMirrorService(
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效的 Git 配置")) }
         projects.updateGitConfig(projectId, merged)
         if (merged.enabled) {
-            if (!existing.gitConfig.enabled || existing.headRevisionSeq > existing.gitState.lastCommittedRevisionSeq ||
-                existing.gitState.lastCommitSha.isNullOrBlank() || existing.gitConfig.branch != merged.branch
-            ) {
+            if (!existing.gitConfig.enabled || isBehind(existing) || existing.gitConfig.branch != merged.branch) {
                 val action = if (!existing.gitConfig.enabled) "enable git mirror snapshot" else "sync git mirror"
                 commitNow(projectId, "chore: $action (rev #${existing.headRevisionSeq})", null, null, null)
             }
-            if (merged.remotes.any { it.enabled }) schedulePush(projectId)
+            schedulePushIfEnabled(projectId, merged)
         }
         return getGitView(projectId)
     }
@@ -86,10 +89,10 @@ class GitMirrorService(
     suspend fun manualSync(projectId: ProjectId): ProjectGitView {
         val p = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         if (!p.gitConfig.enabled) finishCall(HttpStatus.BadRequest.subStatus("该项目尚未启用 Git 同步"))
-        if (p.headRevisionSeq > p.gitState.lastCommittedRevisionSeq || p.gitState.lastCommitSha.isNullOrBlank()) {
+        if (isBehind(p)) {
             commitNow(projectId, "chore: manual git mirror sync (rev #${p.headRevisionSeq})", null, null, null)
         }
-        if (p.gitConfig.remotes.any { it.enabled }) schedulePush(projectId)
+        schedulePushIfEnabled(projectId, p.gitConfig)
         return getGitView(projectId)
     }
 
@@ -103,7 +106,7 @@ class GitMirrorService(
         val p = projects.findById(projectId) ?: return
         if (!p.gitConfig.enabled) return
         commitNow(projectId, "$subject (rev #${p.headRevisionSeq})", body, actor, actorUserId)
-        if (p.gitConfig.remotes.any { it.enabled }) schedulePush(projectId)
+        schedulePushIfEnabled(projectId, p.gitConfig)
     }
 
     private suspend fun resolveAuthor(cfg: ProjectGitConfig, actor: AuthUser?, actorUserId: UserId?): Pair<String, String> {
@@ -180,6 +183,8 @@ class GitMirrorService(
         private val REMOTE_NAME_REGEX = Regex("^[A-Za-z0-9._-]{1,64}$")
         private const val COMMIT_TIMEOUT_MS = 30_000L
         private const val PUSH_TIMEOUT_MS = 120_000L
+        private const val INLINE_CREDENTIAL_HELPER =
+            "!f() { test \"\$1\" != get || printf 'username=%s\\npassword=%s\\n' \"\$VOIRILEAN_GIT_USERNAME\" \"\$VOIRILEAN_GIT_TOKEN\"; }; f"
 
         private fun baseGitEnv() = linkedMapOf(
             "GIT_TERMINAL_PROMPT" to "0", "GIT_CONFIG_NOSYSTEM" to "1", "GIT_CONFIG_GLOBAL" to "/dev/null",
@@ -211,14 +216,13 @@ class GitMirrorService(
                 val name = inp.name.trim()
                 require(REMOTE_NAME_REGEX.matches(name) && !name.startsWith("-")) { "无效 Remote 名称: '$name'" }
                 require(seen.add(name.lowercase())) { "存在重复的 Remote 名称: '$name'" }
-                val url = inp.url.trim()
-                require(url.isNotEmpty() && url.length <= 512 && !url.startsWith("-") &&
-                    url.none { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' || it.code < 0x20 }) { "Remote '$name' URL 无效" }
-                if (!allowLocalBareRemote) {
-                    require(url.startsWith("https://")) { "Remote '$name' URL 仅允许 https:// 协议" }
-                    val uri = runCatching { URI(url) }.getOrElse { throw IllegalArgumentException("Remote '$name' URL 不是合法 URI") }
-                    require(uri.scheme == "https" && !uri.host.isNullOrBlank()) { "Remote '$name' 必须包含有效 HTTPS 主机名" }
-                    require(uri.userInfo == null) { "Remote '$name' URL 禁止内嵌用户名/密码，请使用独立凭据栏位" }
+                val url = if (!allowLocalBareRemote) {
+                    LeanImportsGenerator.validateHttpsGitUrl(inp.url, "Remote '$name'", forbidUserInfo = true)
+                } else {
+                    inp.url.trim().also { u ->
+                        require(u.isNotEmpty() && u.length <= 512 && !u.startsWith("-") &&
+                            u.none { it.isWhitespace() || it == '"' || it == '\'' || it == '\\' || it.code < 0x20 }) { "Remote '$name' URL 无效" }
+                    }
                 }
                 val targetBranch = inp.branch?.trim()?.takeIf { it.isNotEmpty() }?.let { validateBranch(it, "Remote '$name' 分支名") }
                 val token = when {
@@ -264,17 +268,22 @@ class GitMirrorService(
         private suspend fun runGit(repoDir: File, args: List<String>, env: Map<String, String> = baseGitEnv(), timeoutMs: Long = COMMIT_TIMEOUT_MS) =
             ProcessRunner.runStreaming(command = listOf("git") + args, workDir = repoDir, env = env, timeoutMs = timeoutMs, tailLimitChars = 4000)
 
+        private suspend fun runGitChecked(repoDir: File, args: List<String>, label: String, env: Map<String, String> = baseGitEnv()) {
+            val res = runGit(repoDir, args, env)
+            if (res.exitCode != 0) error("$label failed: ${res.outputTail.trim()}")
+        }
+
         private suspend fun readHeadSha(repoDir: File): String? =
             runGit(repoDir, listOf("rev-parse", "--verify", "HEAD")).takeIf { it.exitCode == 0 }?.outputTail?.trim()?.takeIf { it.length >= 7 }
 
         suspend fun commitWorktree(repoDir: File, cfg: ProjectGitConfig, subject: String, body: String?, authorName: String, authorEmail: String): String? {
             if (!File(repoDir, ".git").isDirectory) {
-                runGit(repoDir, listOf("init", "-b", cfg.branch)).also { if (it.exitCode != 0) error("git init failed: ${it.outputTail.trim()}") }
+                runGitChecked(repoDir, listOf("init", "-b", cfg.branch), "git init")
             } else if (runGit(repoDir, listOf("symbolic-ref", "--short", "HEAD")).outputTail.trim() != cfg.branch) {
                 val cmd = if (readHeadSha(repoDir) != null) listOf("checkout", "-B", cfg.branch) else listOf("symbolic-ref", "HEAD", "refs/heads/${cfg.branch}")
-                runGit(repoDir, cmd).also { if (it.exitCode != 0) error("git switch branch failed: ${it.outputTail.trim()}") }
+                runGitChecked(repoDir, cmd, "git switch branch")
             }
-            runGit(repoDir, listOf("add", "-A")).also { if (it.exitCode != 0) error("git add failed: ${it.outputTail.trim()}") }
+            runGitChecked(repoDir, listOf("add", "-A"), "git add")
             if (runGit(repoDir, listOf("diff", "--cached", "--quiet")).exitCode == 0) return readHeadSha(repoDir)
 
             val env = baseGitEnv().apply {
@@ -285,36 +294,28 @@ class GitMirrorService(
                 add("commit"); add("-m"); add(subject.trim().take(200))
                 body?.trim()?.takeIf { it.isNotEmpty() }?.let { add("-m"); add(it.take(4000)) }
             }
-            runGit(repoDir, args, env).also { if (it.exitCode != 0) error("git commit failed: ${it.outputTail.trim()}") }
+            runGitChecked(repoDir, args, "git commit", env)
             return readHeadSha(repoDir) ?: error("git rev-parse HEAD failed after commit")
         }
 
         suspend fun pushRemote(repoDir: File, cfg: ProjectGitConfig, remote: GitRemoteConfig): Result<String> {
             val targetBranch = remote.branch?.takeIf { it.isNotBlank() } ?: cfg.branch
             val env = baseGitEnv()
-            var askPass: File? = null
-            return try {
+            val args = buildList {
                 if (!remote.token.isNullOrBlank()) {
-                    val f = File(repoDir, ".git/voirilean-askpass-${UUID.randomUUID()}.sh")
-                    f.writeText("#!/bin/sh\ncase \"\$1\" in\n  *[Uu]sername*) printf '%s\\n' \"\$VOIRILEAN_GIT_USERNAME\" ;;\n  *) printf '%s\\n' \"\$VOIRILEAN_GIT_TOKEN\" ;;\nesac\n")
-                    runCatching { Files.setPosixFilePermissions(f.toPath(), PosixFilePermissions.fromString("rwx------")) }.onFailure { f.setExecutable(true, true) }
-                    askPass = f
-                    env["GIT_ASKPASS"] = f.absolutePath
+                    add("-c"); add("credential.helper=")
+                    add("-c"); add("credential.helper=$INLINE_CREDENTIAL_HELPER")
                     env["VOIRILEAN_GIT_USERNAME"] = remote.username.ifBlank { "git" }
                     env["VOIRILEAN_GIT_TOKEN"] = remote.token
                 }
-                val args = buildList {
-                    add("push"); if (remote.forcePush) add("--force")
-                    add("--"); add(remote.url); add("HEAD:refs/heads/$targetBranch")
-                }
-                val res = runGit(repoDir, args, env, PUSH_TIMEOUT_MS)
-                when {
-                    res.timedOut -> Result.failure(IllegalStateException("git push timed out after ${PUSH_TIMEOUT_MS / 1000}s"))
-                    res.exitCode != 0 -> Result.failure(IllegalStateException("git push exited ${res.exitCode}: ${res.outputTail.trim()}"))
-                    else -> Result.success(readHeadSha(repoDir) ?: "")
-                }
-            } finally {
-                askPass?.delete()
+                add("push"); if (remote.forcePush) add("--force")
+                add("--"); add(remote.url); add("HEAD:refs/heads/$targetBranch")
+            }
+            val res = runGit(repoDir, args, env, PUSH_TIMEOUT_MS)
+            return when {
+                res.timedOut -> Result.failure(IllegalStateException("git push timed out after ${PUSH_TIMEOUT_MS / 1000}s"))
+                res.exitCode != 0 -> Result.failure(IllegalStateException("git push exited ${res.exitCode}: ${res.outputTail.trim()}"))
+                else -> Result.success(readHeadSha(repoDir) ?: "")
             }
         }
     }

@@ -68,17 +68,12 @@ class WorkerEngine(
 
     fun pendingResultJobIds(): List<String> = pendingResults.map { it.jobId }.distinct()
 
-    fun buildHeartbeat(metrics: WorkerFrame.TelemetryMetrics = systemSampler.sampleMetrics()): WorkerFrame.WorkerHeartbeat {
-        val env = toolchainManager.runtimeSnapshot()
-        return WorkerFrame.WorkerHeartbeat(
+    fun buildHeartbeat(metrics: WorkerFrame.TelemetryMetrics = systemSampler.sampleMetrics()): WorkerFrame.WorkerHeartbeat =
+        WorkerFrame.WorkerHeartbeat(
             metrics = metrics,
             runningJobIds = runningJobIds.toList(),
-            readyEnvs = env.readyEnvs,
-            preparingEnvs = env.preparingEnvs,
-            failedEnvs = env.failedEnvs,
-            envVersions = env.envVersions,
+            runtime = toolchainManager.runtimeSnapshot(),
         )
-    }
 
     suspend fun flushPendingResults(transport: WorkerTransport) {
         while (true) {
@@ -95,10 +90,10 @@ class WorkerEngine(
     ) {
         when (frame) {
             is WorkerFrame.CentralWelcome -> {
-                initConfig(frame.configuredSlots, frame.enabled, frame.allowDiagnostic, frame.allowAcceptance)
+                initConfig(frame.config.configuredSlots, frame.config.enabled, frame.config.allowDiagnostic, frame.config.allowAcceptance)
                 onHeartbeatInterval?.invoke(frame.heartbeatIntervalSeconds)
                 logger.info("Central welcome: nodeId=${frame.nodeId}, slots=$configuredSlots, requiredEnvs=${frame.requiredEnvs.size}")
-                if (frame.enabled) {
+                if (frame.config.enabled) {
                     for (spec in frame.requiredEnvs) {
                         triggerPrepareRuntime(scope, transport, spec)
                     }
@@ -190,18 +185,19 @@ class WorkerEngine(
             return
         }
 
-        val hw: SystemSampler.HardwareInfo
+        val hw: WorkerFrame.HardwareProfile
         val budget: CgroupGuard.SlotBudget
         val missing: List<String>
+        fun currentBudget(h: WorkerFrame.HardwareProfile) = cgroupGuard.computeBudget(
+            configuredSlots = configuredSlots,
+            totalMemoryBytes = h.memoryTotalBytes,
+            cpuCores = h.cpuCores,
+            maxSeconds = assign.maxSeconds,
+            activeBusySlots = currentBusySlotCount(),
+        )
         try {
             hw = systemSampler.hardwareInfo()
-            budget = cgroupGuard.computeBudget(
-                configuredSlots = configuredSlots,
-                totalMemoryBytes = hw.memoryTotalBytes,
-                cpuCores = hw.cpuCores,
-                maxSeconds = assign.maxSeconds,
-                activeBusySlots = currentBusySlotCount(),
-            )
+            budget = currentBudget(hw)
             missing = (
                 assign.manifest.values +
                     assign.stagedTargets.values +
@@ -219,25 +215,24 @@ class WorkerEngine(
         val acceptedFrame = WorkerFrame.WorkerJobAccepted(jobId = assign.jobId)
 
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            suspend fun reportSourceSync(fetched: Int, log: String) {
+                transport.send(
+                    WorkerFrame.WorkerJobProgress(
+                        jobId = assign.jobId,
+                        phase = JobPhase.SYNCING,
+                        logChunk = log,
+                        stepUpdates = listOf(
+                            JobStepUpdate("sync_source", "running", "拉取缺失源码 Blob", fetched.toLong(), missing.size.toLong(), "blobs")
+                        ),
+                    )
+                )
+            }
+            suspend fun sendOrQueueResult(frame: WorkerFrame.WorkerJobResult) {
+                if (!transport.send(frame)) pendingResults.offer(frame)
+            }
             try {
                 if (missing.isNotEmpty()) {
-                    transport.send(
-                        WorkerFrame.WorkerJobProgress(
-                            jobId = assign.jobId,
-                            phase = JobPhase.SYNCING,
-                            logChunk = "[Voirilean] Fetching ${missing.size} missing blob(s) over HTTP...\n",
-                            stepUpdates = listOf(
-                                JobStepUpdate(
-                                    key = "sync_source",
-                                    status = "running",
-                                    detail = "拉取缺失源码 Blob",
-                                    progressCurrent = 0L,
-                                    progressTotal = missing.size.toLong(),
-                                    progressUnit = "blobs",
-                                )
-                            ),
-                        )
-                    )
+                    reportSourceSync(0, "[Voirilean] Fetching ${missing.size} missing blob(s) over HTTP...\n")
                     var fetched = 0
                     var lastReportMs = System.currentTimeMillis()
                     for (sha in missing) {
@@ -253,23 +248,7 @@ class WorkerEngine(
                         val nowMs = System.currentTimeMillis()
                         if (missing.size > 1 && (fetched == missing.size || nowMs - lastReportMs >= 1500L)) {
                             lastReportMs = nowMs
-                            transport.send(
-                                WorkerFrame.WorkerJobProgress(
-                                    jobId = assign.jobId,
-                                    phase = JobPhase.SYNCING,
-                                    logChunk = "[Voirilean] Source blob sync: $fetched/${missing.size} blob(s)\n",
-                                    stepUpdates = listOf(
-                                        JobStepUpdate(
-                                            key = "sync_source",
-                                            status = "running",
-                                            detail = "拉取缺失源码 Blob",
-                                            progressCurrent = fetched.toLong(),
-                                            progressTotal = missing.size.toLong(),
-                                            progressUnit = "blobs",
-                                        )
-                                    ),
-                                )
-                            )
+                            reportSourceSync(fetched, "[Voirilean] Source blob sync: $fetched/${missing.size} blob(s)\n")
                         }
                     }
                 }
@@ -281,15 +260,7 @@ class WorkerEngine(
                         transport.send(WorkerFrame.WorkerJobProgress(assign.jobId, phase, chunk, stepUpdates))
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
-                    threadsProvider = {
-                        cgroupGuard.computeBudget(
-                            configuredSlots = configuredSlots,
-                            totalMemoryBytes = hw.memoryTotalBytes,
-                            cpuCores = hw.cpuCores,
-                            maxSeconds = assign.maxSeconds,
-                            activeBusySlots = currentBusySlotCount(),
-                        ).threads
-                    },
+                    threadsProvider = { currentBudget(hw).threads },
                     artifactTransport = transport,
                     canPublishVerifiedArtifacts = allowAcceptance && assign.kind.canPublishArtifacts(),
                 )
@@ -297,40 +268,42 @@ class WorkerEngine(
                     if (!toolchainManager.isReady(assign.runtimeEnvHash)) {
                         transport.send(buildHeartbeat())
                     }
-                    val resultFrame = WorkerFrame.WorkerJobResult(
-                        jobId = assign.jobId,
-                        attempt = assign.attempt,
-                        state = outcome.state,
-                        exitCode = outcome.exitCode,
-                        runtimeEnvHash = assign.runtimeEnvHash,
-                        auditedDeclarations = outcome.auditedDeclarations,
-                        buildSeedUsed = outcome.buildSeedUsed,
-                        retryable = outcome.retryable,
-                        durationMs = outcome.durationMs,
-                        reason = outcome.reason,
-                        prepareMs = outcome.prepareMs,
-                        buildMs = outcome.buildMs,
-                        auditMs = outcome.auditMs,
+                    sendOrQueueResult(
+                        WorkerFrame.WorkerJobResult(
+                            jobId = assign.jobId,
+                            attempt = assign.attempt,
+                            state = outcome.state,
+                            exitCode = outcome.exitCode,
+                            runtimeEnvHash = assign.runtimeEnvHash,
+                            auditedDeclarations = outcome.auditedDeclarations,
+                            buildSeedUsed = outcome.buildSeedUsed,
+                            retryable = outcome.retryable,
+                            durationMs = outcome.durationMs,
+                            reason = outcome.reason,
+                            prepareMs = outcome.prepareMs,
+                            buildMs = outcome.buildMs,
+                            auditMs = outcome.auditMs,
+                        )
                     )
-                    if (!transport.send(resultFrame)) pendingResults.offer(resultFrame)
                 }
             } catch (e: CancellationException) {
                 if (!cancelledJobs.contains(assign.jobId)) throw e
             } catch (t: Throwable) {
                 logger.warning("Worker job ${assign.jobId} execution error: ${t.message}", t)
-                val errFrame = WorkerFrame.WorkerJobResult(
-                    jobId = assign.jobId,
-                    attempt = assign.attempt,
-                    state = "RESOURCE_FAILED",
-                    exitCode = 125,
-                    runtimeEnvHash = assign.runtimeEnvHash,
-                    auditedDeclarations = 0,
-                    buildSeedUsed = false,
-                    retryable = true,
-                    durationMs = 0L,
-                    reason = t.message,
+                sendOrQueueResult(
+                    WorkerFrame.WorkerJobResult(
+                        jobId = assign.jobId,
+                        attempt = assign.attempt,
+                        state = "RESOURCE_FAILED",
+                        exitCode = 125,
+                        runtimeEnvHash = assign.runtimeEnvHash,
+                        auditedDeclarations = 0,
+                        buildSeedUsed = false,
+                        retryable = true,
+                        durationMs = 0L,
+                        reason = t.message,
+                    )
                 )
-                if (!transport.send(errFrame)) pendingResults.offer(errFrame)
             } finally {
                 activeJobs.remove(assign.jobId)
                 val wasCancelled = cancelledJobs.remove(assign.jobId)

@@ -57,14 +57,6 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
         selectAll().where { table.id eq id }.forUpdate().singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun lockGlobalClaim() = transactionQuery {
-        advisoryXactLock(AdvisoryLockKey.GLOBAL_CLAIM)
-    }
-
-    suspend fun lockDependencyGraph() = transactionQuery {
-        advisoryXactLock(AdvisoryLockKey.DEPENDENCY_GRAPH)
-    }
-
     suspend fun create(
         id: ProjectId,
         moduleRoot: String,
@@ -172,11 +164,11 @@ class Projects : SqlDao<Projects.ProjectTable>(ProjectTable) {
     suspend fun transformGitState(
         id: ProjectId,
         transform: (ProjectGitState) -> ProjectGitState,
-    ): ProjectGitState? = SqlDatabase.tx {
-        val current = table.select(table.gitState).where { table.id eq id }.forUpdate().singleOrNull()
-            ?.get(table.gitState) ?: return@tx null
+    ): ProjectGitState? = query {
+        val current = select(table.gitState).where { table.id eq id }.forUpdate().singleOrNull()
+            ?.get(table.gitState) ?: return@query null
         val next = transform(current)
-        table.update({ table.id eq id }) { it[table.gitState] = next }
+        update({ table.id eq id }) { it[table.gitState] = next }
         next
     }
 }

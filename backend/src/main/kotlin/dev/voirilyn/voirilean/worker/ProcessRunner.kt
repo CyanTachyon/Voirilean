@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.worker
 
+import dev.voirilyn.voirilean.utils.HostOs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
@@ -20,9 +21,6 @@ data class ProcessResult(
  * cooperative cancellation, and full process-tree + optional systemd unit cleanup.
  */
 object ProcessRunner {
-    private val isWindows: Boolean
-        get() = (System.getProperty("os.name") ?: "").lowercase().contains("win")
-
     /**
      * Merges [env] into [target] and removes [removeEnv]. On Windows, OpenJDK's
      * `ProcessBuilder.environment()` is a case-sensitive `HashMap<String, String>` (typically
@@ -30,13 +28,11 @@ object ProcessRunner {
      * `process.cpp` break when both `Path` and `PATH` coexist. Deduplicating keys
      * case-insensitively before `putAll` ensures a single canonical key (e.g. `PATH`).
      */
-    @JvmStatic
-    @JvmOverloads
     fun mergeEnvironment(
         target: MutableMap<String, String>,
         env: Map<String, String>,
         removeEnv: Collection<String> = emptyList(),
-        caseInsensitiveKeys: Boolean = isWindows,
+        caseInsensitiveKeys: Boolean = HostOs.isWindows,
     ) {
         if (caseInsensitiveKeys) {
             if (removeEnv.isNotEmpty() || env.isNotEmpty()) {
@@ -112,16 +108,9 @@ object ProcessRunner {
                     }
                 }
                 while (!proc.waitFor(250, TimeUnit.MILLISECONDS)) {
-                    if (isCancelled() || !isActive) {
-                        cancelled = true
-                        killed = true
-                        killProcessTree(proc, systemdUnit)
-                        runCatching { proc.inputStream.close() }
-                        readerJob.cancel()
-                        break
-                    }
-                    if (System.currentTimeMillis() - startMs > timeoutMs) {
-                        timedOut = true
+                    cancelled = isCancelled() || !isActive
+                    timedOut = !cancelled && System.currentTimeMillis() - startMs > timeoutMs
+                    if (cancelled || timedOut) {
                         killed = true
                         killProcessTree(proc, systemdUnit)
                         runCatching { proc.inputStream.close() }
@@ -188,30 +177,24 @@ object ProcessRunner {
  * and buffered streaming log flush) used by `LeanExecutor` (Phase 1 & 2) and `ProjectDependencyCache`.
  */
 object LeanCommandRunner {
+    private fun execDirs(execs: ToolchainManager.ResolvedExecutables, binSubdir: Boolean): List<File> = buildList {
+        execs.toolchainDir?.let { add(if (binSubdir) File(it, "bin") else File(it)) }
+        File(execs.lakeExe).parentFile?.let(::add)
+        File(execs.leanExe).parentFile?.let(::add)
+    }
+
     fun buildRoBindDirs(
         execs: ToolchainManager.ResolvedExecutables,
         pkgEnvDirs: Collection<File>,
         extraReadOnlyDirs: Collection<File> = emptyList(),
-    ): List<File> = buildList {
-        execs.toolchainDir?.let { add(File(it)) }
-        File(execs.lakeExe).parentFile?.let { add(it) }
-        File(execs.leanExe).parentFile?.let { add(it) }
-        for (dir in pkgEnvDirs) {
-            if (dir.isDirectory) add(dir)
-        }
-        addAll(extraReadOnlyDirs)
-    }
+    ): List<File> = execDirs(execs, binSubdir = false) + pkgEnvDirs.filter { it.isDirectory } + extraReadOnlyDirs
 
     fun buildEnv(
         execs: ToolchainManager.ResolvedExecutables,
         tmpDir: File,
         threads: Int,
     ): MutableMap<String, String> {
-        val extraBins = buildList {
-            execs.toolchainDir?.let { add(File(it, "bin")) }
-            File(execs.lakeExe).parentFile?.let { add(it) }
-            File(execs.leanExe).parentFile?.let { add(it) }
-        }.filter { it.isDirectory }.map { it.canonicalPath }.distinct()
+        val extraBins = execDirs(execs, binSubdir = true).filter { it.isDirectory }.map { it.canonicalPath }.distinct()
         val existingPath = System.getenv("PATH").orEmpty()
         val effectivePath = if (extraBins.isNotEmpty()) {
             (extraBins + listOf(existingPath).filter { it.isNotBlank() }).joinToString(File.pathSeparator)

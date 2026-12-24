@@ -47,70 +47,38 @@ class ProjectDependencyService(
     )
 
     companion object {
-        fun computeDepCacheKey(
-            snapshot: ProjectRevisionSnapshotRecord,
-            childDepsFingerprint: String,
-        ): String {
+        fun computeDepCacheKey(snapshot: ProjectRevisionSnapshotRecord, childDepsFingerprint: String): String {
             val payload = buildString {
-                append("dep-v1:")
-                append(snapshot.projectId.value)
-                append(':')
-                append(snapshot.leanRevisionSeq)
-                append(':')
-                append(snapshot.runtimeEnvHash)
-                append(':')
-                append(childDepsFingerprint)
+                append("dep-v1:").append(snapshot.projectId.value).append(':').append(snapshot.leanRevisionSeq)
+                    .append(':').append(snapshot.runtimeEnvHash).append(':').append(childDepsFingerprint)
                 for ((path, entry) in snapshot.exportedManifest.toSortedMap()) {
-                    append('\n')
-                    append(path)
-                    append('=')
-                    append(entry.sha256)
+                    append('\n').append(path).append('=').append(entry.sha256)
                 }
             }
             return FileUtils.sha256Hex(payload)
         }
 
-        fun computeDirectChildrenDepsFingerprint(
-            sortedChildren: List<PinnedDependencyRef>,
-            cacheKeyByProject: Map<ProjectId, String>,
-        ): String {
-            if (sortedChildren.isEmpty()) return ""
-            val payload = "deps-v1:" + sortedChildren.joinToString(";") { c ->
-                "${c.projectId.value}@${c.leanRevisionSeq}:${cacheKeyByProject.getValue(c.projectId)}"
-            }
-            return FileUtils.sha256Hex(payload)
-        }
+        private fun computeDepsFingerprint(entries: List<Triple<ProjectId, Long, String>>): String =
+            if (entries.isEmpty()) ""
+            else FileUtils.sha256Hex("deps-v1:" + entries.joinToString(";") { (pid, rev, key) -> "${pid.value}@$rev:$key" })
 
-        fun computeDepsFingerprint(ordered: List<ResolvedUpstreamSnapshot>): String {
-            if (ordered.isEmpty()) return ""
-            val payload = "deps-v1:" + ordered.joinToString(";") {
-                "${it.snapshot.projectId.value}@${it.snapshot.leanRevisionSeq}:${it.depCacheKey}"
-            }
-            return FileUtils.sha256Hex(payload)
-        }
-
-        fun toDependencyBrief(
-            row: ProjectDependencyRecord,
-            projectById: Map<ProjectId, ProjectRecord>,
-        ): ProjectDependencyBrief = ProjectDependencyBrief(
-            dependsOnProjectId = row.dependsOnProjectId,
-            dependsOnModuleRoot = projectById[row.dependsOnProjectId]?.moduleRoot
-                ?: LeanImportsGenerator.defaultModuleRootFromSlug(row.dependsOnProjectId.value),
-            pinnedLeanRevisionSeq = row.pinnedLeanRevisionSeq,
-        )
+        fun toDependencyBrief(row: ProjectDependencyRecord, projectById: Map<ProjectId, ProjectRecord>) =
+            ProjectDependencyBrief(
+                dependsOnProjectId = row.dependsOnProjectId,
+                dependsOnModuleRoot = projectById[row.dependsOnProjectId]?.moduleRoot
+                    ?: LeanImportsGenerator.defaultModuleRootFromSlug(row.dependsOnProjectId.value),
+                pinnedLeanRevisionSeq = row.pinnedLeanRevisionSeq,
+            )
     }
 
-    private suspend fun lockProjectPairInTx(
-        projectId: ProjectId,
-        upstreamId: ProjectId,
-    ): Pair<ProjectRecord, ProjectRecord> {
-        val lockedMap = listOf(projectId, upstreamId).distinct().sorted().associateWith { pid ->
-            projects.lockForUpdate(pid)
-        }
-        val lockedProject = lockedMap[projectId]
-            ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
-        val lockedUpstream = lockedMap[upstreamId]
-            ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖项目不存在: ${upstreamId.value}"))
+    private fun readLakefileOrDefault(project: ProjectRecord, files: Map<String, FileEntry>): String =
+        files["lakefile.toml"]?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
+            ?: LeanImportsGenerator.defaultLakefileToml(project.id, project.moduleRoot)
+
+    private suspend fun lockProjectPairInTx(projectId: ProjectId, upstreamId: ProjectId): Pair<ProjectRecord, ProjectRecord> {
+        val lockedMap = listOf(projectId, upstreamId).distinct().sorted().associateWith { projects.lockForUpdate(it) }
+        val lockedProject = lockedMap[projectId] ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
+        val lockedUpstream = lockedMap[upstreamId] ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖项目不存在: ${upstreamId.value}"))
         return lockedProject to lockedUpstream
     }
 
@@ -121,14 +89,10 @@ class ProjectDependencyService(
         projectFiles: Map<String, FileEntry>? = null,
     ) {
         if (upstream.status == ProjectStatus.ARCHIVED) {
-            finishCall(HttpStatus.Conflict.subStatus("上游项目 '${upstream.id.value}' 已归档 (ARCHIVED)，不能${actionDesc}"))
+            finishCall(HttpStatus.Conflict.subStatus("上游项目 '${upstream.id.value}' 已归档 (ARCHIVED)，不能$actionDesc"))
         }
         if (upstream.leanToolchain.trim() != project.leanToolchain.trim()) {
-            finishCall(
-                HttpStatus.Conflict.subStatus(
-                    "上游项目 '${upstream.id.value}' 的 Lean 工具链 (${upstream.leanToolchain}) 与当前项目 (${project.leanToolchain}) 不一致"
-                )
-            )
+            finishCall(HttpStatus.Conflict.subStatus("上游项目 '${upstream.id.value}' 的 Lean 工具链 (${upstream.leanToolchain}) 与当前项目 (${project.leanToolchain}) 不一致"))
         }
         if (upstream.runtimeEnvHash == project.runtimeEnvHash) return
         val downLakefile = (projectFiles ?: sourceStore.currentManifestOrNull(project.id))
@@ -136,11 +100,7 @@ class ProjectDependencyService(
         val upLakefile = sourceStore.currentManifestOrNull(upstream.id)
             ?.get("lakefile.toml")?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) } ?: ""
         if (!LakefileToml.isExternalEnvSuperset(upLakefile, downLakefile)) {
-            finishCall(
-                HttpStatus.Conflict.subStatus(
-                    "上游项目 '${upstream.id.value}' 的外部 Lean 依赖未被当前项目完整兼容（同名外部包版本必须一致且不得缺失）"
-                )
-            )
+            finishCall(HttpStatus.Conflict.subStatus("上游项目 '${upstream.id.value}' 的外部 Lean 依赖未被当前项目完整兼容（同名外部包版本必须一致且不得缺失）"))
         }
     }
 
@@ -151,22 +111,16 @@ class ProjectDependencyService(
             val modRoot = depProjectMap[row.dependsOnProjectId]?.moduleRoot
                 ?: projectRevisionSnapshots.find(row.dependsOnProjectId, row.pinnedLeanRevisionSeq)?.moduleRoot
                 ?: LeanImportsGenerator.defaultModuleRootFromSlug(row.dependsOnProjectId.value)
-            InternalDepSpec(
-                projectId = row.dependsOnProjectId,
-                lakePackageName = LeanImportsGenerator.lakePackageName(row.dependsOnProjectId),
-                moduleRoot = modRoot,
-            )
+            InternalDepSpec(row.dependsOnProjectId, LeanImportsGenerator.lakePackageName(row.dependsOnProjectId), modRoot)
         }
     }
 
     private suspend fun pinSnapshotArtifactsBestEffort(snapshot: ProjectRevisionSnapshotRecord): Boolean {
         val sortedChildren = snapshot.directDependencies.sortedBy { it.projectId.value }
-        val childDepsFp = if (sortedChildren.isEmpty()) {
-            ""
-        } else {
-            val childClosure = resolveTransitiveSnapshotsForDirect(snapshot.projectId, sortedChildren)
-            val cacheKeyMap = childClosure.ordered.associate { it.snapshot.projectId to it.depCacheKey }
-            computeDirectChildrenDepsFingerprint(sortedChildren, cacheKeyMap)
+        val childDepsFp = if (sortedChildren.isEmpty()) "" else {
+            val cacheKeyMap = resolveTransitiveSnapshotsForDirect(snapshot.projectId, sortedChildren).ordered
+                .associate { it.snapshot.projectId to it.depCacheKey }
+            computeDepsFingerprint(sortedChildren.map { Triple(it.projectId, it.leanRevisionSeq, cacheKeyMap.getValue(it.projectId)) })
         }
         val exportedPortableCompatKey = BuildArtifactLayout.portableCompatibilityKey(
             manifest = snapshot.exportedManifest,
@@ -181,60 +135,35 @@ class ProjectDependencyService(
         )
     }
 
-    suspend fun pinSnapshotArtifactsForRevisionIfExists(
-        projectId: ProjectId,
-        leanRevisionSeq: Long,
-    ): Boolean {
+    suspend fun pinSnapshotArtifactsForRevisionIfExists(projectId: ProjectId, leanRevisionSeq: Long): Boolean {
         val snapshot = projectRevisionSnapshots.find(projectId, leanRevisionSeq) ?: return false
         return runCatching { pinSnapshotArtifactsBestEffort(snapshot) }.getOrDefault(false)
     }
 
-    /**
-     * Ensures an immutable snapshot exists for `(upstream.id, targetLeanRevSeq)`.
-     * Must be called inside an active transaction where `upstream` is locked (or read consistently).
-     */
-    suspend fun ensureSnapshotInTx(
-        upstream: ProjectRecord,
-        targetLeanRevSeq: Long,
-    ): ProjectRevisionSnapshotRecord {
+    suspend fun ensureSnapshotInTx(upstream: ProjectRecord, targetLeanRevSeq: Long): ProjectRevisionSnapshotRecord {
         projectRevisionSnapshots.find(upstream.id, targetLeanRevSeq)?.let { existing ->
             runCatching { pinSnapshotArtifactsBestEffort(existing) }
             return existing
         }
         if (targetLeanRevSeq != upstream.headLeanRevisionSeq) {
-            finishCall(
-                HttpStatus.BadRequest.subStatus(
-                    "上游项目 '${upstream.id.value}' 的历史 Lean 版本 #$targetLeanRevSeq 不存在快照，当前最新 Lean 版本为 #${upstream.headLeanRevisionSeq}"
-                )
-            )
+            finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${upstream.id.value}' 的历史 Lean 版本 #$targetLeanRevSeq 不存在快照，当前最新 Lean 版本为 #${upstream.headLeanRevisionSeq}"))
         }
         val mainlineFiles = sourceStore.currentManifest(upstream.id)
         val directDepRows = projectDependencies.listByProject(upstream.id)
-        val internalSpecs = buildInternalDepSpecs(directDepRows)
-        val rawLakefile = mainlineFiles["lakefile.toml"]
-            ?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-            ?: LeanImportsGenerator.defaultLakefileToml(upstream.id, upstream.moduleRoot)
         val cleanExportedLakefile = LeanImportsGenerator.buildExportedUpstreamLakefileToml(
-            lakefileToml = rawLakefile,
+            lakefileToml = readLakefileOrDefault(upstream, mainlineFiles),
             moduleRoot = upstream.moduleRoot,
-            internalDeps = internalSpecs,
+            internalDeps = buildInternalDepSpecs(directDepRows),
         )
         val cleanLakefileEntry = sourceStore.putObjectBytes(cleanExportedLakefile.toByteArray(Charsets.UTF_8))
-        val exportedManifest = SourceStore.filterExportedUpstreamLeanFiles(
-            moduleRoot = upstream.moduleRoot,
-            files = mainlineFiles,
-            cleanExportedLakefileEntry = cleanLakefileEntry,
-        )
         val snapshot = ProjectRevisionSnapshotRecord(
             projectId = upstream.id,
             leanRevisionSeq = targetLeanRevSeq,
             moduleRoot = upstream.moduleRoot,
             runtimeEnvHash = upstream.runtimeEnvHash,
-            exportedManifest = exportedManifest,
+            exportedManifest = SourceStore.filterExportedUpstreamLeanFiles(upstream.moduleRoot, mainlineFiles, cleanLakefileEntry),
             overviewEntry = mainlineFiles["OVERVIEW.md"],
-            directDependencies = directDepRows.map {
-                PinnedDependencyRef(it.dependsOnProjectId, it.pinnedLeanRevisionSeq)
-            },
+            directDependencies = directDepRows.map { PinnedDependencyRef(it.dependsOnProjectId, it.pinnedLeanRevisionSeq) },
             createdAt = Clock.System.now(),
         )
         projectRevisionSnapshots.upsertSnapshot(snapshot)
@@ -242,13 +171,8 @@ class ProjectDependencyService(
         return snapshot
     }
 
-    /**
-     * Resolves the full transitive closure of pinned upstream snapshots in topological order
-     * (deepest upstream first), enforcing DAG acyclicity and diamond revision consistency.
-     */
     suspend fun resolveTransitiveSnapshots(projectId: ProjectId): ResolvedDependencyClosure {
-        val direct = projectDependencies.listByProject(projectId)
-        val directRefs = direct.map { PinnedDependencyRef(it.dependsOnProjectId, it.pinnedLeanRevisionSeq) }
+        val directRefs = projectDependencies.listByProject(projectId).map { PinnedDependencyRef(it.dependsOnProjectId, it.pinnedLeanRevisionSeq) }
         return resolveTransitiveSnapshotsForDirect(rootProjectId = projectId, directRefs = directRefs)
     }
 
@@ -257,10 +181,7 @@ class ProjectDependencyService(
         directRefs: List<PinnedDependencyRef>,
         overrideSnapshots: Map<Pair<ProjectId, Long>, ProjectRevisionSnapshotRecord> = emptyMap(),
     ): ResolvedDependencyClosure {
-        if (directRefs.isEmpty()) {
-            return ResolvedDependencyClosure(emptyList(), "")
-        }
-
+        if (directRefs.isEmpty()) return ResolvedDependencyClosure(emptyList(), "")
         val directSet = directRefs.map { it.projectId }.toSet()
         val pinnedRevByProject = linkedMapOf<ProjectId, Long>()
         val viaByProject = linkedMapOf<ProjectId, LinkedHashSet<ProjectId>>()
@@ -269,73 +190,46 @@ class ProjectDependencyService(
         val orderedSnapshots = mutableListOf<ProjectRevisionSnapshotRecord>()
         val cacheKeyByProject = hashMapOf<ProjectId, String>()
 
-        suspend fun loadSnapshot(ref: PinnedDependencyRef): ProjectRevisionSnapshotRecord {
-            val key = ref.projectId to ref.leanRevisionSeq
-            return overrideSnapshots[key]
-                ?: projectRevisionSnapshots.find(ref.projectId, ref.leanRevisionSeq)
-                ?: throw IllegalStateException("缺少上游项目快照 ${ref.projectId.value}@#${ref.leanRevisionSeq}")
-        }
-
         suspend fun dfs(ref: PinnedDependencyRef, viaParent: ProjectId?) {
             val pid = ref.projectId
-            if (rootProjectId != null && pid == rootProjectId) {
-                throw IllegalArgumentException("检测到项目间循环依赖: 路径回环至 '${rootProjectId.value}'")
-            }
-            if (pid in visiting) {
-                throw IllegalArgumentException("检测到项目间循环依赖: 涉及项目 '${pid.value}'")
-            }
+            if (rootProjectId != null && pid == rootProjectId) throw IllegalArgumentException("检测到项目间循环依赖: 路径回环至 '${rootProjectId.value}'")
+            if (pid in visiting) throw IllegalArgumentException("检测到项目间循环依赖: 涉及项目 '${pid.value}'")
             val prevRev = pinnedRevByProject[pid]
             if (prevRev != null && prevRev != ref.leanRevisionSeq) {
-                throw IllegalArgumentException(
-                    "检测到菱形依赖版本冲突: 项目 '${pid.value}' 同时被锁定到版本 #$prevRev 与 #${ref.leanRevisionSeq}，请先统一上游依赖版本"
-                )
+                throw IllegalArgumentException("检测到菱形依赖版本冲突: 项目 '${pid.value}' 同时被锁定到版本 #$prevRev 与 #${ref.leanRevisionSeq}，请先统一上游依赖版本")
             }
             pinnedRevByProject[pid] = ref.leanRevisionSeq
-            if (viaParent != null) {
-                viaByProject.getOrPut(pid) { linkedSetOf() }.add(viaParent)
-            }
+            if (viaParent != null) viaByProject.getOrPut(pid) { linkedSetOf() }.add(viaParent)
             if (pid in visited) return
-
             visiting.add(pid)
-            val snap = loadSnapshot(ref)
-            val sortedChildren = snap.directDependencies.sortedBy { it.projectId.value }
-            for (child in sortedChildren) {
-                dfs(child, pid)
-            }
+            val snap = overrideSnapshots[pid to ref.leanRevisionSeq]
+                ?: projectRevisionSnapshots.find(pid, ref.leanRevisionSeq)
+                ?: throw IllegalStateException("缺少上游项目快照 ${pid.value}@#${ref.leanRevisionSeq}")
+            for (child in snap.directDependencies.sortedBy { it.projectId.value }) dfs(child, pid)
             visiting.remove(pid)
             visited.add(pid)
             orderedSnapshots.add(snap)
         }
 
-        for (ref in directRefs.sortedBy { it.projectId.value }) {
-            dfs(ref, viaParent = null)
-        }
+        for (ref in directRefs.sortedBy { it.projectId.value }) dfs(ref, viaParent = null)
 
-        val ordered = mutableListOf<ResolvedUpstreamSnapshot>()
-        for (snap in orderedSnapshots) {
+        val ordered = orderedSnapshots.map { snap ->
             val sortedChildren = snap.directDependencies.sortedBy { it.projectId.value }
-            val childDepsFp = computeDirectChildrenDepsFingerprint(sortedChildren, cacheKeyByProject)
+            val childDepsFp = computeDepsFingerprint(sortedChildren.map { Triple(it.projectId, it.leanRevisionSeq, cacheKeyByProject.getValue(it.projectId)) })
             val depCacheKey = computeDepCacheKey(snap, childDepsFp)
             cacheKeyByProject[snap.projectId] = depCacheKey
-            val portableCompatKey = BuildArtifactLayout.portableCompatibilityKey(
-                manifest = snap.exportedManifest,
-                runtimeEnvHash = snap.runtimeEnvHash,
-                depsFingerprint = childDepsFp,
-            )
-            val item = ResolvedUpstreamSnapshot(
+            ResolvedUpstreamSnapshot(
                 snapshot = snap,
                 depCacheKey = depCacheKey,
-                portableCompatKey = portableCompatKey,
+                portableCompatKey = BuildArtifactLayout.portableCompatibilityKey(snap.exportedManifest, snap.runtimeEnvHash, childDepsFp),
                 directDepSlugs = sortedChildren.map { it.projectId.value },
                 direct = snap.projectId in directSet,
                 viaProjectIds = viaByProject[snap.projectId]?.toList().orEmpty(),
             )
-            ordered.add(item)
         }
-
         return ResolvedDependencyClosure(
             ordered = ordered,
-            depsFingerprint = computeDepsFingerprint(ordered),
+            depsFingerprint = computeDepsFingerprint(ordered.map { Triple(it.snapshot.projectId, it.snapshot.leanRevisionSeq, it.depCacheKey) }),
         )
     }
 
@@ -344,63 +238,30 @@ class ProjectDependencyService(
             val snap = item.snapshot
             val cachedArtifactCompat = buildArtifactStore
                 .getManifestForRevision(snap.projectId, snap.leanRevisionSeq)
-                ?.portableCompatKey
-                ?.takeIf { it == item.portableCompatKey }
+                ?.portableCompatKey?.takeIf { it == item.portableCompatKey }
             AssignedProjectDependency(
-                projectId = snap.projectId,
-                moduleRoot = snap.moduleRoot,
+                projectId = snap.projectId, moduleRoot = snap.moduleRoot,
                 lakePackageName = LeanImportsGenerator.lakePackageName(snap.projectId),
-                leanRevisionSeq = snap.leanRevisionSeq,
-                directDepSlugs = item.directDepSlugs,
-                depCacheKey = item.depCacheKey,
-                portableCompatKey = item.portableCompatKey,
-                artifactCacheCompatibilityKey = cachedArtifactCompat,
-                manifest = snap.exportedManifest,
+                leanRevisionSeq = snap.leanRevisionSeq, directDepSlugs = item.directDepSlugs,
+                depCacheKey = item.depCacheKey, portableCompatKey = item.portableCompatKey,
+                artifactCacheCompatibilityKey = cachedArtifactCompat, manifest = snap.exportedManifest,
             )
         }
 
-    /**
-     * Checks live `project_dependencies` adjacency graph with proposed edges for [projectId] to prevent cycles.
-     */
-    private suspend fun assertNoLiveGraphCycleInTx(
-        projectId: ProjectId,
-        proposedDirectUpstreams: Set<ProjectId>,
-    ) {
-        val allEdges = projectDependencies.listAll()
-        val adj = hashMapOf<ProjectId, MutableSet<ProjectId>>()
-        for (edge in allEdges) {
+    private suspend fun assertNoLiveGraphCycleInTx(projectId: ProjectId, proposedDirectUpstreams: Set<ProjectId>) {
+        if (projectId in proposedDirectUpstreams) finishCall(HttpStatus.Conflict.subStatus("项目不能依赖自身"))
+        val edges = hashMapOf<String, MutableSet<String>>()
+        for (edge in projectDependencies.listAll()) {
             if (edge.projectId == projectId) continue
-            adj.getOrPut(edge.projectId) { linkedSetOf() }.add(edge.dependsOnProjectId)
+            edges.getOrPut(edge.projectId.value) { linkedSetOf() }.add(edge.dependsOnProjectId.value)
         }
-        adj[projectId] = proposedDirectUpstreams.toMutableSet()
-
-        // Verify projectId cannot reach itself in live graph
-        val visited = hashSetOf<ProjectId>()
-        val queue = ArrayDeque<ProjectId>()
-        for (u in proposedDirectUpstreams) {
-            if (u == projectId) {
-                finishCall(HttpStatus.Conflict.subStatus("项目不能依赖自身"))
-            }
-            if (visited.add(u)) queue.addLast(u)
-        }
-        while (queue.isNotEmpty()) {
-            val cur = queue.removeFirst()
-            for (next in adj[cur].orEmpty()) {
-                if (next == projectId) {
-                    finishCall(HttpStatus.Conflict.subStatus("检测到项目间循环依赖: '${cur.value}' 已直接或间接依赖 '${projectId.value}'"))
-                }
-                if (visited.add(next)) queue.addLast(next)
-            }
+        edges[projectId.value] = proposedDirectUpstreams.mapTo(linkedSetOf()) { it.value }
+        CardGraphValidator.findCycleNode(edges)?.let { cycle ->
+            finishCall(HttpStatus.Conflict.subStatus("检测到项目间循环依赖: 涉及项目 '$cycle'"))
         }
     }
 
-    /**
-     * Applies initial dependencies during atomic project creation.
-     * Caller MUST hold `projects.lockDependencyGraph()` and have already inserted `project` into `projects`.
-     * Returns the updated initial manifest (with synced internal `[[require]]`s in `lakefile.toml`).
-     */
     suspend fun applyInitialDependenciesInTx(
-        actor: AuthUser,
         project: ProjectRecord,
         rawInputs: List<ProjectDependencyInput>,
         baseFiles: Map<String, FileEntry>,
@@ -408,24 +269,17 @@ class ProjectDependencyService(
         if (rawInputs.isEmpty()) return baseFiles
         val deduped = linkedMapOf<ProjectId, Long?>()
         for (inp in rawInputs) {
-            if (inp.dependsOnProjectId == project.id) {
-                finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
-            }
+            if (inp.dependsOnProjectId == project.id) finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
             if (deduped.containsKey(inp.dependsOnProjectId)) {
                 finishCall(HttpStatus.BadRequest.subStatus("重复声明了上游依赖 '${inp.dependsOnProjectId.value}'"))
             }
             deduped[inp.dependsOnProjectId] = inp.pinnedLeanRevisionSeq
         }
-
-        val upstreamIds = deduped.keys.sorted()
-        val upstreams = linkedMapOf<ProjectId, ProjectRecord>()
-        for (uid in upstreamIds) {
-            val up = projects.lockForUpdate(uid)
-                ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖项目不存在: ${uid.value}"))
+        val upstreams = deduped.keys.sorted().associateWith { uid ->
+            val up = projects.lockForUpdate(uid) ?: finishCall(HttpStatus.NotFound.subStatus("上游依赖项目不存在: ${uid.value}"))
             validateUpstreamEdgeInTx(project, up, "新增为依赖", projectFiles = baseFiles)
-            upstreams[uid] = up
+            up
         }
-
         assertNoLiveGraphCycleInTx(project.id, upstreams.keys)
 
         val directRefs = mutableListOf<PinnedDependencyRef>()
@@ -433,56 +287,28 @@ class ProjectDependencyService(
         for ((uid, requestedSeq) in deduped) {
             val up = upstreams.getValue(uid)
             val effectiveSeq = requestedSeq ?: up.headLeanRevisionSeq
-            if (effectiveSeq <= 0L) {
-                finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${up.id.value}' 尚未初始化 Lean 主线版本"))
-            }
-            val snap = ensureSnapshotInTx(up, effectiveSeq)
+            if (effectiveSeq <= 0L) finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${up.id.value}' 尚未初始化 Lean 主线版本"))
+            overrideSnapshots[uid to effectiveSeq] = ensureSnapshotInTx(up, effectiveSeq)
             directRefs.add(PinnedDependencyRef(uid, effectiveSeq))
-            overrideSnapshots[uid to effectiveSeq] = snap
         }
+        runCatching { resolveTransitiveSnapshotsForDirect(project.id, directRefs, overrideSnapshots) }
+            .getOrElse { finishCall(HttpStatus.Conflict.subStatus(it.message ?: "依赖闭包校验失败")) }
 
-        runCatching {
-            resolveTransitiveSnapshotsForDirect(project.id, directRefs, overrideSnapshots)
-        }.getOrElse { err ->
-            finishCall(HttpStatus.Conflict.subStatus(err.message ?: "依赖闭包校验失败"))
-        }
-
-        for (ref in directRefs) {
-            projectDependencies.upsert(
-                projectId = project.id,
-                dependsOnProjectId = ref.projectId,
-                pinnedLeanRevisionSeq = ref.leanRevisionSeq,
-                addedByUserId = actor.id,
-            )
-        }
-
+        for (ref in directRefs) projectDependencies.upsert(project.id, ref.projectId, ref.leanRevisionSeq)
         val internalSpecs = directRefs.map { ref ->
             val up = upstreams.getValue(ref.projectId)
-            InternalDepSpec(
-                projectId = up.id,
-                lakePackageName = LeanImportsGenerator.lakePackageName(up.id),
-                moduleRoot = up.moduleRoot,
-            )
+            InternalDepSpec(up.id, LeanImportsGenerator.lakePackageName(up.id), up.moduleRoot)
         }
-        val rawLakefile = baseFiles["lakefile.toml"]
-            ?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-            ?: LeanImportsGenerator.defaultLakefileToml(project.id, project.moduleRoot)
-        val syncedLakefile = LeanImportsGenerator.syncInternalRequires(rawLakefile, internalSpecs)
-        val updated = baseFiles.toMutableMap()
-        updated["lakefile.toml"] = sourceStore.putObjectBytes(syncedLakefile.toByteArray(Charsets.UTF_8))
-        return updated.toSortedMap()
+        val syncedLakefile = LeanImportsGenerator.syncInternalRequires(readLakefileOrDefault(project, baseFiles), internalSpecs)
+        return baseFiles.toMutableMap().apply {
+            put("lakefile.toml", sourceStore.putObjectBytes(syncedLakefile.toByteArray(Charsets.UTF_8)))
+        }.toSortedMap()
     }
 
-    private suspend fun syncDownstreamLakefileAndAdvanceInTx(
-        lockedProject: ProjectRecord,
-    ) {
-        val directRows = projectDependencies.listByProject(lockedProject.id)
-        val internalSpecs = buildInternalDepSpecs(directRows)
+    private suspend fun syncDownstreamLakefileAndAdvanceInTx(lockedProject: ProjectRecord) {
+        val internalSpecs = buildInternalDepSpecs(projectDependencies.listByProject(lockedProject.id))
         val headFiles = sourceStore.currentManifest(lockedProject.id)
-        val rawLakefile = headFiles["lakefile.toml"]
-            ?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-            ?: LeanImportsGenerator.defaultLakefileToml(lockedProject.id, lockedProject.moduleRoot)
-        val syncedLakefile = LeanImportsGenerator.syncInternalRequires(rawLakefile, internalSpecs)
+        val syncedLakefile = LeanImportsGenerator.syncInternalRequires(readLakefileOrDefault(lockedProject, headFiles), internalSpecs)
         val commit = sourceStore.commitDirectFiles(
             projectId = lockedProject.id,
             updatedTextFiles = mapOf("lakefile.toml" to syncedLakefile),
@@ -490,65 +316,43 @@ class ProjectDependencyService(
             lockedProject = lockedProject,
             currentFiles = headFiles,
         )
-        // Even if lakefile.toml bytes didn't change (e.g. upgrading pinnedLeanRevisionSeq on an existing dep),
-        // we MUST advance headLeanRevisionSeq so in-flight ACCEPTANCE jobs rebase against the new dependency snapshot!
-        if (commit.seq == lockedProject.headRevisionSeq) {
-            projects.advanceRevision(lockedProject.id, leanChanged = true)
-        }
+        // Always advance headLeanRevisionSeq so in-flight ACCEPTANCE jobs rebase against the new dependency snapshot.
+        if (commit.seq == lockedProject.headRevisionSeq) projects.advanceRevision(lockedProject.id, leanChanged = true)
     }
 
     private suspend fun applyUpsertInTx(
-        actor: AuthUser,
         lockedProject: ProjectRecord,
         lockedUpstream: ProjectRecord,
         requestedSeq: Long?,
     ): Long {
-        if (lockedProject.id == lockedUpstream.id) {
-            finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
-        }
+        if (lockedProject.id == lockedUpstream.id) finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
         if (lockedProject.status == ProjectStatus.ARCHIVED) {
             finishCall(HttpStatus.Conflict.subStatus("项目 '${lockedProject.id.value}' 已归档，禁止修改依赖"))
         }
         validateUpstreamEdgeInTx(lockedProject, lockedUpstream, "新增或升级依赖")
-
         val targetSeq = requestedSeq ?: lockedUpstream.headLeanRevisionSeq
-        if (targetSeq <= 0L) {
-            finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${lockedUpstream.id.value}' 尚无可用的 Lean 主线版本"))
-        }
+        if (targetSeq <= 0L) finishCall(HttpStatus.BadRequest.subStatus("上游项目 '${lockedUpstream.id.value}' 尚无可用的 Lean 主线版本"))
 
-        val currentDirect = projectDependencies.listByProject(lockedProject.id)
-        val proposedDirectMap = currentDirect.associate { it.dependsOnProjectId to it.pinnedLeanRevisionSeq }.toMutableMap()
+        val proposedDirectMap = projectDependencies.listByProject(lockedProject.id)
+            .associate { it.dependsOnProjectId to it.pinnedLeanRevisionSeq }.toMutableMap()
         proposedDirectMap[lockedUpstream.id] = targetSeq
-
         assertNoLiveGraphCycleInTx(lockedProject.id, proposedDirectMap.keys)
 
         val snap = ensureSnapshotInTx(lockedUpstream, targetSeq)
-        val proposedRefs = proposedDirectMap.map { (k, v) -> PinnedDependencyRef(k, v) }
         runCatching {
             resolveTransitiveSnapshotsForDirect(
                 rootProjectId = lockedProject.id,
-                directRefs = proposedRefs,
+                directRefs = proposedDirectMap.map { (k, v) -> PinnedDependencyRef(k, v) },
                 overrideSnapshots = mapOf((lockedUpstream.id to targetSeq) to snap),
             )
-        }.getOrElse { err ->
-            finishCall(HttpStatus.Conflict.subStatus(err.message ?: "依赖闭包校验失败"))
-        }
+        }.getOrElse { finishCall(HttpStatus.Conflict.subStatus(it.message ?: "依赖闭包校验失败")) }
 
-        projectDependencies.upsert(
-            projectId = lockedProject.id,
-            dependsOnProjectId = lockedUpstream.id,
-            pinnedLeanRevisionSeq = targetSeq,
-            addedByUserId = actor.id,
-        )
+        projectDependencies.upsert(lockedProject.id, lockedUpstream.id, targetSeq)
         syncDownstreamLakefileAndAdvanceInTx(lockedProject)
         return targetSeq
     }
 
-    private suspend fun applyRemoveInTx(
-        lockedProject: ProjectRecord,
-        lockedUpstream: ProjectRecord,
-        force: Boolean,
-    ) {
+    private suspend fun applyRemoveInTx(lockedProject: ProjectRecord, lockedUpstream: ProjectRecord, force: Boolean) {
         if (lockedProject.status == ProjectStatus.ARCHIVED) {
             finishCall(HttpStatus.Conflict.subStatus("项目 '${lockedProject.id.value}' 已归档，禁止修改依赖"))
         }
@@ -556,123 +360,88 @@ class ProjectDependencyService(
             ?: finishCall(HttpStatus.NotFound.subStatus("项目 '${lockedProject.id.value}' 当前未直接依赖 '${lockedUpstream.id.value}'"))
 
         if (!force) {
-            val headFiles = sourceStore.currentManifest(lockedProject.id)
             val leanTexts = linkedMapOf<String, String>()
-            for ((path, entry) in headFiles) {
-                if (!path.endsWith(".lean")) continue
-                if (path == "test/Test/AxiomAudit.lean") continue
-                leanTexts[path] = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+            for ((path, entry) in sourceStore.currentManifest(lockedProject.id)) {
+                if (path.endsWith(".lean") && path != "test/Test/AxiomAudit.lean") {
+                    leanTexts[path] = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+                }
             }
             for (c in cards.listByProject(lockedProject.id)) {
-                if (c.status.isVoided() || c.targetCode.isNullOrBlank()) continue
-                val tp = "src/Targets/${c.code}.lean"
-                leanTexts.putIfAbsent(tp, c.targetCode)
+                if (!c.status.isVoided() && !c.targetCode.isNullOrBlank()) {
+                    leanTexts.putIfAbsent("src/Targets/${c.code}.lean", c.targetCode)
+                }
             }
             val hits = SourceChecks.findImportsOfModuleRoot(leanTexts, lockedUpstream.moduleRoot)
             if (hits.isNotEmpty()) {
                 val preview = hits.take(10).joinToString(", ") { "${it.first}:${it.second}" }
                 val more = if (hits.size > 10) " 等共 ${hits.size} 处" else ""
-                finishCall(
-                    HttpStatus.Conflict.subStatus(
-                        "项目代码中仍存在对上游模块 '${lockedUpstream.moduleRoot}' 的 import 引用 ($preview$more)；请先清理引用，或传入 force=true 强制移除"
-                    )
-                )
+                finishCall(HttpStatus.Conflict.subStatus("项目代码中仍存在对上游模块 '${lockedUpstream.moduleRoot}' 的 import 引用 ($preview$more)；请先清理引用，或传入 force=true 强制移除"))
             }
         }
-
         projectDependencies.delete(lockedProject.id, lockedUpstream.id)
         syncDownstreamLakefileAndAdvanceInTx(lockedProject)
     }
 
-    suspend fun adminUpsertDependency(
-        actor: AuthUser,
-        projectId: ProjectId,
-        req: ProjectDependencyInput,
-    ): ProjectDependenciesResponse {
-        if (projectId == req.dependsOnProjectId) {
-            finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
-        }
-        SqlDatabase.tx {
-            projects.lockDependencyGraph()
-            val (lockedProject, lockedUpstream) = lockProjectPairInTx(projectId, req.dependsOnProjectId)
-            applyUpsertInTx(actor, lockedProject, lockedUpstream, req.pinnedLeanRevisionSeq)
-        }
-        snapshotService.notifyChanged(projectId)
-        snapshotService.notifyChanged(req.dependsOnProjectId)
-        gitMirrorService.syncAfterMainlineChange(projectId, "chore: update dependency ${req.dependsOnProjectId.value}", actor = actor)
-        return listProjectDependencies(projectId)
-    }
-
-    suspend fun adminRemoveDependency(
+    private suspend fun mutateDependencyAndSync(
         actor: AuthUser,
         projectId: ProjectId,
         depProjectId: ProjectId,
-        force: Boolean = false,
+        gitMessage: String,
+        action: suspend (ProjectRecord, ProjectRecord) -> Unit,
     ): ProjectDependenciesResponse {
         SqlDatabase.tx {
-            projects.lockDependencyGraph()
+            advisoryXactLock(AdvisoryLockKey.DEPENDENCY_GRAPH)
             val (lockedProject, lockedUpstream) = lockProjectPairInTx(projectId, depProjectId)
-            applyRemoveInTx(lockedProject, lockedUpstream, force = force)
+            action(lockedProject, lockedUpstream)
         }
         snapshotService.notifyChanged(projectId)
         snapshotService.notifyChanged(depProjectId)
-        gitMirrorService.syncAfterMainlineChange(projectId, "chore: remove dependency ${depProjectId.value}", actor = actor)
+        gitMirrorService.syncAfterMainlineChange(projectId, gitMessage, actor = actor)
         return listProjectDependencies(projectId)
     }
 
-    suspend fun submitDependencyRequest(
-        actor: AuthUser,
-        projectId: ProjectId,
-        req: SubmitDependencyRequestBody,
-    ): ProjectDependencyRequestView {
-        val reason = req.reason.trim()
-        if (reason.length < 10) {
-            finishCall(HttpStatus.BadRequest.subStatus("依赖变更申请说明 reason 至少需要 10 个字符"))
+    suspend fun adminUpsertDependency(actor: AuthUser, projectId: ProjectId, req: ProjectDependencyInput): ProjectDependenciesResponse {
+        if (projectId == req.dependsOnProjectId) finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
+        return mutateDependencyAndSync(actor, projectId, req.dependsOnProjectId, "chore: update dependency ${req.dependsOnProjectId.value}") { p, u ->
+            applyUpsertInTx(p, u, req.pinnedLeanRevisionSeq)
         }
-        if (projectId == req.dependsOnProjectId) {
-            finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
+    }
+
+    suspend fun adminRemoveDependency(actor: AuthUser, projectId: ProjectId, depProjectId: ProjectId, force: Boolean = false): ProjectDependenciesResponse =
+        mutateDependencyAndSync(actor, projectId, depProjectId, "chore: remove dependency ${depProjectId.value}") { p, u ->
+            applyRemoveInTx(p, u, force = force)
         }
 
+    suspend fun submitDependencyRequest(actor: AuthUser, projectId: ProjectId, req: SubmitDependencyRequestBody): ProjectDependencyRequestView {
+        val reason = req.reason.trim()
+        if (reason.length < 10) finishCall(HttpStatus.BadRequest.subStatus("依赖变更申请说明 reason 至少需要 10 个字符"))
+        if (projectId == req.dependsOnProjectId) finishCall(HttpStatus.BadRequest.subStatus("项目不能依赖自身"))
+
         val created = SqlDatabase.tx {
-            projects.lockDependencyGraph()
+            advisoryXactLock(AdvisoryLockKey.DEPENDENCY_GRAPH)
             val (project, upstream) = lockProjectPairInTx(projectId, req.dependsOnProjectId)
             if (project.status == ProjectStatus.ARCHIVED) {
                 finishCall(HttpStatus.Conflict.subStatus("项目 '${project.id.value}' 已归档，禁止提交依赖变更申请"))
             }
             if (projectDependencyRequests.hasPending(projectId, upstream.id, req.action)) {
-                finishCall(
-                    HttpStatus.Conflict.subStatus(
-                        "已存在针对上游 '${upstream.id.value}' 的待审批 ${req.action.name} 申请，请等待审批或先取消原申请"
-                    )
-                )
+                finishCall(HttpStatus.Conflict.subStatus("已存在针对上游 '${upstream.id.value}' 的待审批 ${req.action.name} 申请，请等待审批或先取消原申请"))
             }
-
             if (req.sessionId != null) {
-                val sess = sessions.findById(req.sessionId)
-                    ?: finishCall(HttpStatus.BadRequest.subStatus("关联的会话不存在: ${req.sessionId.value}"))
-                if (sess.projectId != projectId) {
-                    finishCall(HttpStatus.BadRequest.subStatus("关联会话不属于项目 '${project.id.value}'"))
-                }
+                val sess = sessions.findById(req.sessionId) ?: finishCall(HttpStatus.BadRequest.subStatus("关联的会话不存在: ${req.sessionId.value}"))
+                if (sess.projectId != projectId) finishCall(HttpStatus.BadRequest.subStatus("关联会话不属于项目 '${project.id.value}'"))
             }
 
             val existingDep = projectDependencies.find(projectId, upstream.id)
             var resolvedRequestedSeq = req.targetLeanRevisionSeq
             when (req.action) {
                 DependencyRequestAction.ADD -> {
-                    if (existingDep != null) {
-                        finishCall(HttpStatus.Conflict.subStatus("项目已直接依赖 '${upstream.id.value}' (Rev #${existingDep.pinnedLeanRevisionSeq})，如需更新请提交 UPGRADE 申请"))
-                    }
+                    if (existingDep != null) finishCall(HttpStatus.Conflict.subStatus("项目已直接依赖 '${upstream.id.value}' (Rev #${existingDep.pinnedLeanRevisionSeq})，如需更新请提交 UPGRADE 申请"))
                     validateUpstreamEdgeInTx(project, upstream, "申请新增依赖")
-                    val currentDirect = projectDependencies.listByProject(projectId).map { it.dependsOnProjectId }.toSet()
-                    assertNoLiveGraphCycleInTx(projectId, currentDirect + upstream.id)
-                    if (resolvedRequestedSeq != null) {
-                        ensureSnapshotInTx(upstream, resolvedRequestedSeq)
-                    }
+                    assertNoLiveGraphCycleInTx(projectId, projectDependencies.listByProject(projectId).mapTo(hashSetOf()) { it.dependsOnProjectId } + upstream.id)
+                    if (resolvedRequestedSeq != null) ensureSnapshotInTx(upstream, resolvedRequestedSeq)
                 }
                 DependencyRequestAction.UPGRADE -> {
-                    if (existingDep == null) {
-                        finishCall(HttpStatus.NotFound.subStatus("项目尚未依赖 '${upstream.id.value}'，请提交 ADD 申请"))
-                    }
+                    if (existingDep == null) finishCall(HttpStatus.NotFound.subStatus("项目尚未依赖 '${upstream.id.value}'，请提交 ADD 申请"))
                     validateUpstreamEdgeInTx(project, upstream, "申请升级依赖")
                     val targetSeq = resolvedRequestedSeq ?: upstream.headLeanRevisionSeq
                     if (targetSeq == existingDep.pinnedLeanRevisionSeq) {
@@ -682,35 +451,22 @@ class ProjectDependencyService(
                     resolvedRequestedSeq = targetSeq
                 }
                 DependencyRequestAction.REMOVE -> {
-                    if (existingDep == null) {
-                        finishCall(HttpStatus.NotFound.subStatus("项目当前未直接依赖 '${upstream.id.value}'，无需移除"))
-                    }
+                    if (existingDep == null) finishCall(HttpStatus.NotFound.subStatus("项目当前未直接依赖 '${upstream.id.value}'，无需移除"))
                     resolvedRequestedSeq = null
                 }
             }
 
             val rec = ProjectDependencyRequestRecord(
-                id = DependencyRequestId.random(),
-                projectId = projectId,
-                dependsOnProjectId = upstream.id,
-                action = req.action,
-                requestedLeanRevisionSeq = resolvedRequestedSeq,
-                appliedLeanRevisionSeq = null,
-                status = DependencyRequestStatus.PENDING,
-                reason = reason,
-                requestedByUserId = actor.id,
-                sessionId = req.sessionId,
-                cardCode = req.cardCode?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
-                reviewedByUserId = null,
-                reviewNote = null,
-                createdAt = Clock.System.now(),
-                reviewedAt = null,
+                id = DependencyRequestId.random(), projectId = projectId, dependsOnProjectId = upstream.id,
+                action = req.action, requestedLeanRevisionSeq = resolvedRequestedSeq, appliedLeanRevisionSeq = null,
+                status = DependencyRequestStatus.PENDING, reason = reason, requestedByUserId = actor.id,
+                sessionId = req.sessionId, cardCode = req.cardCode?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
+                reviewedByUserId = null, reviewNote = null, createdAt = Clock.System.now(), reviewedAt = null,
             )
             projectDependencyRequests.create(rec)
             projects.bumpStateVersion(projectId)
             rec
         }
-
         snapshotService.notifyChanged(projectId)
         return buildRequestViews(listOf(created)).first()
     }
@@ -722,72 +478,42 @@ class ProjectDependencyService(
         req: ReviewDependencyRequestBody,
     ): ProjectDependencyRequestView {
         val (updatedRecord, upstreamId) = SqlDatabase.tx {
-            projects.lockDependencyGraph()
+            advisoryXactLock(AdvisoryLockKey.DEPENDENCY_GRAPH)
             val lockedReq = projectDependencyRequests.lockForUpdate(reqId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不存在: ${reqId.value}"))
-            if (lockedReq.projectId != projectId) {
-                finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不属于项目 '${projectId.value}'"))
-            }
-            if (lockedReq.status != DependencyRequestStatus.PENDING) {
-                finishCall(HttpStatus.Conflict.subStatus("该依赖变更申请已处理 (${lockedReq.status})"))
-            }
+            if (lockedReq.projectId != projectId) finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不属于项目 '${projectId.value}'"))
+            if (lockedReq.status != DependencyRequestStatus.PENDING) finishCall(HttpStatus.Conflict.subStatus("该依赖变更申请已处理 (${lockedReq.status})"))
             val (lockedProject, lockedUpstream) = lockProjectPairInTx(projectId, lockedReq.dependsOnProjectId)
-
             val cleanNote = req.reviewNote?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
+
             if (!req.approved) {
-                projectDependencyRequests.updateReview(
-                    id = lockedReq.id,
-                    status = DependencyRequestStatus.REJECTED,
-                    appliedLeanRevisionSeq = null,
-                    reviewedByUserId = admin.id,
-                    reviewNote = cleanNote,
-                )
+                projectDependencyRequests.updateReview(lockedReq.id, DependencyRequestStatus.REJECTED, null, admin.id, cleanNote)
                 projects.bumpStateVersion(projectId)
             } else {
                 val appliedSeq: Long? = when (lockedReq.action) {
-                    DependencyRequestAction.ADD, DependencyRequestAction.UPGRADE -> {
-                        val desiredSeq = req.overrideLeanRevisionSeq ?: lockedReq.requestedLeanRevisionSeq
-                        applyUpsertInTx(admin, lockedProject, lockedUpstream, desiredSeq)
-                    }
+                    DependencyRequestAction.ADD, DependencyRequestAction.UPGRADE ->
+                        applyUpsertInTx(lockedProject, lockedUpstream, req.overrideLeanRevisionSeq ?: lockedReq.requestedLeanRevisionSeq)
                     DependencyRequestAction.REMOVE -> {
-                        applyRemoveInTx(lockedProject, lockedUpstream, force = req.force)
-                        null
+                        applyRemoveInTx(lockedProject, lockedUpstream, force = req.force); null
                     }
                 }
-                projectDependencyRequests.updateReview(
-                    id = lockedReq.id,
-                    status = DependencyRequestStatus.APPROVED,
-                    appliedLeanRevisionSeq = appliedSeq,
-                    reviewedByUserId = admin.id,
-                    reviewNote = cleanNote,
-                )
+                projectDependencyRequests.updateReview(lockedReq.id, DependencyRequestStatus.APPROVED, appliedSeq, admin.id, cleanNote)
             }
-            val refreshed = projectDependencyRequests.findById(lockedReq.id) ?: lockedReq
-            refreshed to lockedUpstream.id
+            (projectDependencyRequests.findById(lockedReq.id) ?: lockedReq) to lockedUpstream.id
         }
-
         snapshotService.notifyChanged(projectId)
         snapshotService.notifyChanged(upstreamId)
-        if (req.approved) {
-            gitMirrorService.syncAfterMainlineChange(projectId, "chore: apply dependency change ${upstreamId.value}", actor = admin)
-        }
+        if (req.approved) gitMirrorService.syncAfterMainlineChange(projectId, "chore: apply dependency change ${upstreamId.value}", actor = admin)
         return buildRequestViews(listOf(updatedRecord)).first()
     }
 
-    suspend fun cancelDependencyRequest(
-        actor: AuthUser,
-        projectId: ProjectId,
-        reqId: DependencyRequestId,
-    ): ProjectDependencyRequestView {
+    suspend fun cancelDependencyRequest(actor: AuthUser, projectId: ProjectId, reqId: DependencyRequestId): ProjectDependencyRequestView {
         val isProjectAdmin = projectAdmins.canManageProject(actor, projectId)
         val updated = SqlDatabase.tx {
-            projects.lockForUpdate(projectId)
-                ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
+            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
             val lockedReq = projectDependencyRequests.lockForUpdate(reqId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不存在: ${reqId.value}"))
-            if (lockedReq.projectId != projectId) {
-                finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不属于项目 '${projectId.value}'"))
-            }
+            if (lockedReq.projectId != projectId) finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不属于项目 '${projectId.value}'"))
             if (lockedReq.requestedByUserId != actor.id && !isProjectAdmin) {
                 finishCall(HttpStatus.Forbidden.subStatus("仅申请人本人或项目管理员可取消该依赖申请"))
             }
@@ -802,135 +528,84 @@ class ProjectDependencyService(
         return buildRequestViews(listOf(updated)).first()
     }
 
-    suspend fun listDependencyRequests(
-        projectId: ProjectId,
-        status: DependencyRequestStatus? = null,
-    ): List<ProjectDependencyRequestView> {
-        projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
-        val records = projectDependencyRequests.listByProject(projectId, status)
-        return buildRequestViews(records)
-    }
-
-    private suspend fun buildRequestViews(
-        records: List<ProjectDependencyRequestRecord>,
-    ): List<ProjectDependencyRequestView> {
+    private suspend fun buildRequestViews(records: List<ProjectDependencyRequestRecord>): List<ProjectDependencyRequestView> {
         if (records.isEmpty()) return emptyList()
-        val projIds = records.map { it.dependsOnProjectId }.distinct()
-        val projMap = projects.findByIds(projIds)
-        val userIds = (records.mapNotNull { it.requestedByUserId } + records.mapNotNull { it.reviewedByUserId }).distinct()
-        val userMap = users.findByIds(userIds)
+        val projMap = projects.findByIds(records.map { it.dependsOnProjectId }.distinct())
+        val userMap = users.findByIds((records.mapNotNull { it.requestedByUserId } + records.mapNotNull { it.reviewedByUserId }).distinct())
         return records.map { r ->
             val up = projMap[r.dependsOnProjectId]
             val reqUser = r.requestedByUserId?.let { userMap[it] }
-            val revUser = r.reviewedByUserId?.let { userMap[it] }
             ProjectDependencyRequestView(
-                id = r.id,
-                projectId = r.projectId,
-                dependsOnProjectId = r.dependsOnProjectId,
+                id = r.id, projectId = r.projectId, dependsOnProjectId = r.dependsOnProjectId,
                 dependsOnTitle = up?.title ?: r.dependsOnProjectId.value,
                 dependsOnModuleRoot = up?.moduleRoot ?: LeanImportsGenerator.defaultModuleRootFromSlug(r.dependsOnProjectId.value),
-                action = r.action,
-                requestedLeanRevisionSeq = r.requestedLeanRevisionSeq,
-                appliedLeanRevisionSeq = r.appliedLeanRevisionSeq,
-                status = r.status,
-                reason = r.reason,
-                requestedByUserId = r.requestedByUserId,
-                requestedByUsername = reqUser?.username,
-                requestedByDisplayName = reqUser?.displayName,
-                sessionId = r.sessionId,
-                cardCode = r.cardCode,
-                reviewedByUserId = r.reviewedByUserId,
-                reviewedByUsername = revUser?.username,
-                reviewNote = r.reviewNote,
-                createdAt = r.createdAt.toString(),
-                reviewedAt = r.reviewedAt?.toString(),
+                action = r.action, requestedLeanRevisionSeq = r.requestedLeanRevisionSeq,
+                appliedLeanRevisionSeq = r.appliedLeanRevisionSeq, status = r.status, reason = r.reason,
+                requestedByUsername = reqUser?.username, requestedByDisplayName = reqUser?.displayName,
+                sessionId = r.sessionId, cardCode = r.cardCode,
+                reviewedByUsername = r.reviewedByUserId?.let { userMap[it]?.username },
+                reviewNote = r.reviewNote, createdAt = r.createdAt.toString(),
             )
         }
     }
 
-    suspend fun listProjectDependencies(projectId: ProjectId): ProjectDependenciesResponse {
-        val project = projects.findById(projectId)
-            ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
-        val directRows = projectDependencies.listByProject(projectId)
-        val dependentRows = projectDependencies.listByUpstream(projectId)
-        val requestRows = projectDependencyRequests.listByProject(projectId)
-        val closure = runCatching { resolveTransitiveSnapshots(projectId) }
-            .getOrDefault(ResolvedDependencyClosure(emptyList(), ""))
-
-        val relatedProjectIds = (
-            directRows.map { it.dependsOnProjectId } +
-                closure.ordered.map { it.snapshot.projectId } +
-                dependentRows.map { it.projectId }
-            ).distinct()
-        val projMap = projects.findByIds(relatedProjectIds)
-        val directRowByUpstream = directRows.associateBy { it.dependsOnProjectId }
-
-        val directViews = directRows.map { row ->
-            val up = projMap[row.dependsOnProjectId]
-            val latest = up?.headLeanRevisionSeq ?: row.pinnedLeanRevisionSeq
-            ProjectDependencyView(
-                dependsOnProjectId = row.dependsOnProjectId,
-                dependsOnTitle = up?.title ?: row.dependsOnProjectId.value,
-                dependsOnModuleRoot = up?.moduleRoot ?: LeanImportsGenerator.defaultModuleRootFromSlug(row.dependsOnProjectId.value),
-                dependsOnStatus = up?.status ?: ProjectStatus.ARCHIVED,
-                pinnedLeanRevisionSeq = row.pinnedLeanRevisionSeq,
-                latestLeanRevisionSeq = latest,
-                updateAvailable = latest > row.pinnedLeanRevisionSeq && up?.status != ProjectStatus.ARCHIVED,
-                direct = true,
-                viaProjectIds = emptyList(),
-                createdAt = row.createdAt.toString(),
-                updatedAt = row.updatedAt.toString(),
-            )
-        }
-
-        val transitiveViews = closure.ordered
-            .filter { !it.direct }
-            .map { item ->
-                val snap = item.snapshot
-                val up = projMap[snap.projectId]
-                val latest = up?.headLeanRevisionSeq ?: snap.leanRevisionSeq
-                ProjectDependencyView(
-                    dependsOnProjectId = snap.projectId,
-                    dependsOnTitle = up?.title ?: snap.projectId.value,
-                    dependsOnModuleRoot = snap.moduleRoot,
-                    dependsOnStatus = up?.status ?: ProjectStatus.ARCHIVED,
-                    pinnedLeanRevisionSeq = snap.leanRevisionSeq,
-                    latestLeanRevisionSeq = latest,
-                    updateAvailable = latest > snap.leanRevisionSeq && up?.status != ProjectStatus.ARCHIVED,
-                    direct = false,
-                    viaProjectIds = item.viaProjectIds,
-                    createdAt = null,
-                    updatedAt = null,
-                )
-            }
-
-        val dependents = dependentRows.mapNotNull { row ->
-            val down = projMap[row.projectId] ?: return@mapNotNull null
-            ProjectDependentBrief(
-                projectId = down.id,
-                title = down.title,
-                moduleRoot = down.moduleRoot,
-                status = down.status,
-                pinnedLeanRevisionSeq = row.pinnedLeanRevisionSeq,
-            )
-        }
-
-        return ProjectDependenciesResponse(
-            projectId = project.id,
-            moduleRoot = project.moduleRoot,
-            runtimeEnvHash = project.runtimeEnvHash,
-            headLeanRevisionSeq = project.headLeanRevisionSeq,
-            dependencies = directViews,
-            transitiveDependencies = transitiveViews,
-            dependents = dependents,
-            requests = buildRequestViews(requestRows),
+    private fun toDependencyView(
+        depId: ProjectId,
+        pinnedRev: Long,
+        fallbackModuleRoot: String,
+        projMap: Map<ProjectId, ProjectRecord>,
+        viaProjectIds: List<ProjectId> = emptyList(),
+        createdAt: String? = null,
+        updatedAt: String? = null,
+    ): ProjectDependencyView {
+        val up = projMap[depId]
+        val latest = up?.headLeanRevisionSeq ?: pinnedRev
+        return ProjectDependencyView(
+            dependsOnProjectId = depId,
+            dependsOnTitle = up?.title ?: depId.value,
+            dependsOnModuleRoot = up?.moduleRoot ?: fallbackModuleRoot,
+            dependsOnStatus = up?.status ?: ProjectStatus.ARCHIVED,
+            pinnedLeanRevisionSeq = pinnedRev,
+            latestLeanRevisionSeq = latest,
+            updateAvailable = latest > pinnedRev && up?.status != ProjectStatus.ARCHIVED,
+            viaProjectIds = viaProjectIds,
+            createdAt = createdAt,
+            updatedAt = updatedAt,
         )
     }
 
-    /**
-     * Builds the read-only virtual `.deps/<upstream-slug>/...` tree from frozen transitive snapshots.
-     * NEVER write these paths into `session_files` or `jobs.manifest_json`!
-     */
+    suspend fun listProjectDependencies(projectId: ProjectId): ProjectDependenciesResponse {
+        val project = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
+        val directRows = projectDependencies.listByProject(projectId)
+        val dependentRows = projectDependencies.listByUpstream(projectId)
+        val requestRows = projectDependencyRequests.listByProject(projectId)
+        val closure = runCatching { resolveTransitiveSnapshots(projectId) }.getOrDefault(ResolvedDependencyClosure(emptyList(), ""))
+        val projMap = projects.findByIds((directRows.map { it.dependsOnProjectId } + closure.ordered.map { it.snapshot.projectId } + dependentRows.map { it.projectId }).distinct())
+
+        val directViews = directRows.map { row ->
+            toDependencyView(
+                depId = row.dependsOnProjectId, pinnedRev = row.pinnedLeanRevisionSeq,
+                fallbackModuleRoot = LeanImportsGenerator.defaultModuleRootFromSlug(row.dependsOnProjectId.value),
+                projMap = projMap, createdAt = row.createdAt.toString(), updatedAt = row.updatedAt.toString(),
+            )
+        }
+        val transitiveViews = closure.ordered.filterNot { it.direct }.map { item ->
+            toDependencyView(
+                depId = item.snapshot.projectId, pinnedRev = item.snapshot.leanRevisionSeq,
+                fallbackModuleRoot = item.snapshot.moduleRoot, projMap = projMap, viaProjectIds = item.viaProjectIds,
+            )
+        }
+        val dependents = dependentRows.mapNotNull { row ->
+            projMap[row.projectId]?.let { ProjectDependentBrief(it.id, it.title, it.moduleRoot, it.status, row.pinnedLeanRevisionSeq) }
+        }
+        return ProjectDependenciesResponse(
+            projectId = project.id, moduleRoot = project.moduleRoot, headLeanRevisionSeq = project.headLeanRevisionSeq,
+            dependencies = directViews, transitiveDependencies = transitiveViews,
+            dependents = dependents, requests = buildRequestViews(requestRows),
+        )
+    }
+
+    /** Builds the read-only virtual `.deps/<upstream-slug>/...` tree from frozen transitive snapshots. */
     suspend fun buildVirtualDepFiles(projectId: ProjectId): Map<String, FileEntry> {
         val closure = runCatching { resolveTransitiveSnapshots(projectId) }.getOrNull() ?: return emptyMap()
         if (closure.ordered.isEmpty()) return emptyMap()
@@ -938,34 +613,22 @@ class ProjectDependencyService(
         for (item in closure.ordered) {
             val snap = item.snapshot
             val slug = snap.projectId.value
-            val modRoot = snap.moduleRoot
-            val umbrella = LeanImportsGenerator.umbrellaPath(modRoot)
-            val specsPfx = LeanImportsGenerator.specsPrefix(modRoot)
-            val implPfx = LeanImportsGenerator.implPrefix(modRoot)
-            snap.overviewEntry?.let { ov ->
-                out[".deps/$slug/OVERVIEW.md"] = ov
-            }
+            val umbrella = LeanImportsGenerator.umbrellaPath(snap.moduleRoot)
+            val specsPfx = LeanImportsGenerator.specsPrefix(snap.moduleRoot)
+            val implPfx = LeanImportsGenerator.implPrefix(snap.moduleRoot)
+            snap.overviewEntry?.let { out[".deps/$slug/OVERVIEW.md"] = it }
             for ((path, entry) in snap.exportedManifest) {
-                if (path == umbrella || path.startsWith(specsPfx) || path.startsWith(implPfx)) {
-                    out[".deps/$slug/$path"] = entry
-                }
+                if (path == umbrella || path.startsWith(specsPfx) || path.startsWith(implPfx)) out[".deps/$slug/$path"] = entry
             }
         }
         return out
     }
 
-    suspend fun resolveVirtualDepFile(projectId: ProjectId, normPath: String): FileEntry? {
-        if (!normPath.startsWith(".deps/")) return null
-        return buildVirtualDepFiles(projectId)[normPath]
-    }
+    suspend fun resolveVirtualDepFile(projectId: ProjectId, normPath: String): FileEntry? =
+        if (normPath.startsWith(".deps/")) buildVirtualDepFiles(projectId)[normPath] else null
 
-    suspend fun searchDeclarations(
-        projectId: ProjectId,
-        rawQuery: String,
-        limit: Int = 60,
-    ): ProjectDeclarationSearchResponse {
-        val project = projects.findById(projectId)
-            ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
+    suspend fun searchDeclarations(projectId: ProjectId, rawQuery: String, limit: Int = 60): ProjectDeclarationSearchResponse {
+        val project = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
         val q = rawQuery.trim()
         if (q.isEmpty()) return ProjectDeclarationSearchResponse(query = "", hits = emptyList())
         val qLower = q.lowercase()
@@ -974,48 +637,31 @@ class ProjectDependencyService(
         data class ScoredHit(val score: Int, val hit: DeclarationSearchHit)
         val scored = mutableListOf<ScoredHit>()
 
-        fun scanEntries(
-            targetProjectId: ProjectId,
-            moduleRoot: String,
-            entries: Map<String, FileEntry>,
-            pathPrefix: String,
-            isDependency: Boolean,
-        ) {
+        fun scanEntries(targetProjectId: ProjectId, moduleRoot: String, entries: Map<String, FileEntry>, pathPrefix: String, isDependency: Boolean) {
             val umbrella = LeanImportsGenerator.umbrellaPath(moduleRoot)
             for ((relPath, entry) in entries) {
-                if (!relPath.endsWith(".lean")) continue
-                if (relPath == "test/Test/AxiomAudit.lean" || relPath == umbrella) continue
+                if (!relPath.endsWith(".lean") || relPath == "test/Test/AxiomAudit.lean" || relPath == umbrella) continue
                 if (isDependency && relPath.startsWith("src/Targets/")) continue
-                val parsed = indexer.indexLeanCached(relPath, entry.sha256) {
-                    sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
-                }
+                val parsed = indexer.indexLeanCached(relPath, entry.sha256) { sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) }
                 for (decl in parsed.declarations) {
                     val shortLow = decl.shortName.lowercase()
                     val fullLow = decl.name.lowercase()
-                    val sigLow = decl.signature.lowercase()
-                    val modLow = parsed.id.lowercase()
                     val score = when {
                         shortLow == qLower || fullLow == qLower -> 0
                         shortLow.startsWith(qLower) || fullLow.endsWith(".$qLower") -> 1
                         fullLow.contains(qLower) -> 2
-                        modLow.contains(qLower) -> 3
-                        sigLow.contains(qLower) -> 4
+                        parsed.id.lowercase().contains(qLower) -> 3
+                        decl.signature.lowercase().contains(qLower) -> 4
                         else -> continue
                     }
                     scored.add(
                         ScoredHit(
                             score = score * 2 + if (isDependency) 1 else 0,
                             hit = DeclarationSearchHit(
-                                projectId = targetProjectId,
-                                moduleRoot = moduleRoot,
-                                moduleId = parsed.id,
+                                projectId = targetProjectId, moduleRoot = moduleRoot, moduleId = parsed.id,
                                 path = if (pathPrefix.isEmpty()) relPath else "$pathPrefix/$relPath",
-                                declarationName = decl.name,
-                                shortName = decl.shortName,
-                                kind = decl.kind,
-                                signature = decl.signature.take(320),
-                                line = decl.line,
-                                isDependency = isDependency,
+                                declarationName = decl.name, shortName = decl.shortName, kind = decl.kind,
+                                signature = decl.signature.take(320), line = decl.line, isDependency = isDependency,
                             ),
                         )
                     )
@@ -1023,28 +669,15 @@ class ProjectDependencyService(
             }
         }
 
-        val mainline = sourceStore.currentManifestOrNull(project.id).orEmpty()
-        scanEntries(project.id, project.moduleRoot, mainline, pathPrefix = "", isDependency = false)
-
-        val closure = runCatching { resolveTransitiveSnapshots(project.id) }.getOrNull()
-        if (closure != null) {
-            for (item in closure.ordered) {
-                val snap = item.snapshot
-                scanEntries(
-                    targetProjectId = snap.projectId,
-                    moduleRoot = snap.moduleRoot,
-                    entries = snap.exportedManifest,
-                    pathPrefix = ".deps/${snap.projectId.value}",
-                    isDependency = true,
-                )
-            }
+        scanEntries(project.id, project.moduleRoot, sourceStore.currentManifestOrNull(project.id).orEmpty(), "", false)
+        runCatching { resolveTransitiveSnapshots(project.id) }.getOrNull()?.ordered?.forEach { item ->
+            val snap = item.snapshot
+            scanEntries(snap.projectId, snap.moduleRoot, snap.exportedManifest, ".deps/${snap.projectId.value}", true)
         }
-
-        val hits = scored
-            .sortedWith(compareBy<ScoredHit>({ it.score }, { it.hit.declarationName }, { it.hit.path }))
-            .take(maxHits)
-            .map { it.hit }
-        return ProjectDeclarationSearchResponse(query = q, hits = hits)
+        return ProjectDeclarationSearchResponse(
+            query = q,
+            hits = scored.sortedWith(compareBy<ScoredHit>({ it.score }, { it.hit.declarationName }, { it.hit.path })).take(maxHits).map { it.hit },
+        )
     }
 
     suspend fun listDirectDependencyBriefs(projectId: ProjectId): List<ProjectDependencyBrief> {

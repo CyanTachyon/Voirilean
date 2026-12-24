@@ -9,6 +9,11 @@ import java.io.File
  * used by both central [SourceStore] and worker [dev.voirilyn.voirilean.worker.BlobCache].
  */
 class ContentAddressedStore(private val rootDirProvider: () -> File) {
+    companion object {
+        fun isHexSha256(s: String): Boolean =
+            s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    }
+
     constructor(rootDir: File) : this({ rootDir })
 
     val rootDir: File get() = rootDirProvider()
@@ -22,15 +27,14 @@ class ContentAddressedStore(private val rootDirProvider: () -> File) {
     }
 
     fun blobFile(sha256: String): File {
-        require(sha256.length == 64 && sha256.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-            "Invalid sha256: $sha256"
-        }
+        require(isHexSha256(sha256)) { "Invalid sha256: $sha256" }
         val lower = sha256.lowercase()
         return File(File(rootDir, lower.substring(0, 2)), lower)
     }
 
-    fun has(sha256: String): Boolean =
-        runCatching { blobFile(sha256).isFile }.getOrDefault(false)
+    fun listBlobFiles(): Sequence<File> =
+        if (!rootDir.isDirectory) emptySequence()
+        else rootDir.walkTopDown().filter { it.isFile && !it.name.startsWith(".tmp-") && isHexSha256(it.name) }
 
     private fun writeOrTouchLocked(dst: File, bytes: ByteArray) {
         if (dst.isFile) {

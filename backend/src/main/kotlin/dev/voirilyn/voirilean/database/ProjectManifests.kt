@@ -9,7 +9,6 @@ import kotlinx.serialization.builtins.serializer
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.json.jsonb
-import org.jetbrains.exposed.sql.statements.StatementType
 
 class ProjectManifests : SqlDao<ProjectManifests.ProjectManifestTable>(ProjectManifestTable) {
     object ProjectManifestTable : IdTable<ProjectId>("project_manifests") {
@@ -70,19 +69,11 @@ class ProjectManifests : SqlDao<ProjectManifests.ProjectManifestTable>(ProjectMa
         out
     }
 
-    /** Raw SQL required: Exposed DSL cannot express PostgreSQL lateral set-returning `jsonb_each(...)`. */
-    suspend fun listAllReferencedBlobs(): Set<String> = transactionQuery {
-        val out = hashSetOf<String>()
-        val sql = """
-            SELECT DISTINCT e.value->>'sha256' AS sha
-            FROM project_manifests, jsonb_each(manifest_json) AS e
-            WHERE e.value->>'sha256' IS NOT NULL
-        """.trimIndent()
-        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                rs.getString("sha")?.let { out.add(it) }
+    suspend fun listAllReferencedBlobs(): Set<String> = query {
+        buildSet {
+            select(table.manifestJson).forEach { row ->
+                row[table.manifestJson].values.forEach { add(it.sha256) }
             }
         }
-        out
     }
 }

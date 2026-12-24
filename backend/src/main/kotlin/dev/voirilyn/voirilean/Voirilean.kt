@@ -54,8 +54,13 @@ enum class ServerMode {
     WORKER,
 }
 
-lateinit var version: String
-    private set
+const val version: String = "0.1.0"
+
+inline fun printLogo(out: (String) -> Unit) {
+    ServerMode::class.java.getResourceAsStream("/logo/Voirilean.logo.txt")
+        ?.bufferedReader()
+        ?.useLines { lines -> lines.forEach { out("${SimpleAnsiColor.CYAN}${AnsiEffect.BOLD}$it") } }
+}
 lateinit var workDir: File
     private set
 lateinit var dataDir: File
@@ -87,12 +92,13 @@ private fun parseCommandLineArgs(args: Array<String>): CliOptions {
                 println(CLI_USAGE)
                 exitProcess(0)
             }
-            arg.startsWith("--") -> {
-                val eq = arg.indexOf('=')
+            arg.startsWith("-") -> {
+                val body = if (arg.startsWith("--")) arg.substring(2) else arg.substring(1)
+                val eq = body.indexOf('=')
                 if (eq != -1) {
-                    argsMap["-" + arg.substring(2, eq)] = arg.substring(eq + 1)
+                    argsMap["-" + body.take(eq)] = body.drop(eq + 1)
                 } else {
-                    val key = "-" + arg.substring(2)
+                    val key = "-$body"
                     val next = args.getOrNull(i + 1)
                     if (next != null && !next.startsWith("-")) {
                         argsMap[key] = next
@@ -100,19 +106,6 @@ private fun parseCommandLineArgs(args: Array<String>): CliOptions {
                     } else {
                         argsMap[key] = "true"
                     }
-                }
-            }
-            arg.startsWith("-") && '=' in arg -> {
-                val eq = arg.indexOf('=')
-                argsMap[arg.take(eq)] = arg.drop(eq + 1)
-            }
-            arg.startsWith("-") -> {
-                val next = args.getOrNull(i + 1)
-                if (next != null && !next.startsWith("-")) {
-                    argsMap[arg] = next
-                    i++
-                } else {
-                    argsMap[arg] = "true"
                 }
             }
             else -> positionalArgs.add(arg)
@@ -176,11 +169,7 @@ fun main(args: Array<String>) {
     }
 
     Power.init()
-    version = "0.1.0"
-
-    Loader.getResource(Loader.VOIRILEAN_LOGO)
-        ?.bufferedReader()
-        ?.forEachLine { println("${SimpleAnsiColor.CYAN}${AnsiEffect.BOLD}$it${dev.voirilyn.voirilean.console.AnsiStyle.RESET}") }
+    printLogo { println("$it${dev.voirilyn.voirilean.console.AnsiStyle.RESET}") }
 
     if (mode == ServerMode.WORKER) {
         Power.acquireInstanceLock(File(dataDir, ".worker.lock"))
@@ -229,7 +218,7 @@ fun main(args: Array<String>) {
     if (options.migrateOnly || options.bootstrapAdmin != null) {
         val koinApp = org.koin.core.context.startKoin { }
         try {
-            SqlDatabase.initStandalone(koinApp.koin)
+            SqlDatabase.init(koinApp.koin)
             if (options.bootstrapAdmin != null) {
                 val password = System.getenv("VOIRILEAN_ADMIN_PASSWORD")
                     ?.takeIf { it.isNotBlank() }
@@ -247,7 +236,7 @@ fun main(args: Array<String>) {
                         )
                         VoirileanLogger.getLogger().info("Bootstrapped ADMIN user '${created.username}' (id=${created.id}, workUuid=${created.workUuid})")
                     } else {
-                        users.updatePermission(existing.id, Permission.ADMIN)
+                        users.updateUserAdmin(existing.id, permission = Permission.ADMIN)
                         users.changePassword(existing.id, password)
                         VoirileanLogger.getLogger().info("Updated existing user '${existing.username}' to ADMIN")
                     }

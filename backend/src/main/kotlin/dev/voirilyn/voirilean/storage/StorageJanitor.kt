@@ -6,6 +6,7 @@ import dev.voirilyn.voirilean.database.ProjectRevisionSnapshots
 import dev.voirilyn.voirilean.database.SessionFiles
 import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.source.ContentAddressedStore
 import dev.voirilyn.voirilean.source.SourceStore
 import kotlinx.coroutines.*
 import kotlin.time.Duration.Companion.hours
@@ -30,17 +31,14 @@ class StorageJanitor(
     fun start(scope: CoroutineScope) {
         job?.cancel()
         job = scope.launch(Dispatchers.IO) {
+            suspend fun runGc(label: String, block: suspend () -> Unit) {
+                runCatching { block() }.onFailure { logger.warning("Storage janitor $label GC failed", it) }
+            }
             delay(5.minutes)
             while (isActive) {
-                runCatching { gcUnreferencedBlobs() }.onFailure {
-                    logger.warning("Storage janitor blob GC failed", it)
-                }
-                runCatching { gcExpiredJobLogs() }.onFailure {
-                    logger.warning("Storage janitor job log GC failed", it)
-                }
-                runCatching { gcBuildArtifacts() }.onFailure {
-                    logger.warning("Storage janitor build artifact GC failed", it)
-                }
+                runGc("blob", ::gcUnreferencedBlobs)
+                runGc("job log", ::gcExpiredJobLogs)
+                runGc("build artifact", ::gcBuildArtifacts)
                 delay(1.hours)
             }
         }
@@ -71,7 +69,7 @@ class StorageJanitor(
             refs
         }
         var removed = 0
-        objectsDir.walkTopDown().filter { it.isFile }.forEach { f ->
+        ContentAddressedStore(objectsDir).listBlobFiles().forEach { f ->
             if (f.name !in referenced && sourceStore.deleteUnreferencedBlobIfOlderThan(f.name, cutoffMs)) {
                 removed++
             }

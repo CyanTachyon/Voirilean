@@ -1,7 +1,6 @@
 package dev.voirilyn.voirilean.database
 
 import dev.voirilyn.voirilean.dataClass.*
-import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
@@ -157,16 +156,15 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         selectAll().where { (table.state eq SessionState.ACTIVE) and (table.expiresAt less now) }.map(::deserialize)
     }
 
-    suspend fun countActiveByProject(): Map<ProjectId, Int> = query {
+    suspend fun countActiveByProject(projectId: ProjectId? = null): Map<ProjectId, Int> = query {
         val cnt = table.id.count()
         select(table.projectId, cnt)
-            .where { table.state inList activeStates }
+            .where {
+                val base = table.state inList activeStates
+                if (projectId != null) base and (table.projectId eq projectId) else base
+            }
             .groupBy(table.projectId)
             .associate { row -> row[table.projectId] to row[cnt].toInt() }
-    }
-
-    suspend fun countActiveByProject(projectId: ProjectId): Int = query {
-        selectAll().where { (table.projectId eq projectId) and (table.state inList activeStates) }.count().toInt()
     }
 
     suspend fun listActiveWithDetails(): List<ActiveClaimRow> = query {

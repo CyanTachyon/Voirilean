@@ -13,14 +13,22 @@ inline fun <reified T : Enum<T>> String?.toEnumOrNull(): T? =
 
 fun getKoin() = KoinPlatformTools.defaultContext().get()
 
+object HostOs {
+    val osName: String = System.getProperty("os.name").orEmpty()
+    private val lower = osName.lowercase()
+    val isLinux: Boolean = lower.contains("linux")
+    val isMac: Boolean = lower.contains("mac") || lower.contains("darwin")
+    val isWindows: Boolean = lower.contains("win")
+}
+
 open class LineOutputStream(private val line: (String) -> Unit) : OutputStream() {
     private val arrayOutputStream = ByteArrayOutputStream()
     override fun write(b: Int) {
         if (b == '\n'.code) {
-            val str: String
-            synchronized(arrayOutputStream) {
-                str = arrayOutputStream.toString(Charsets.UTF_8)
+            val str = synchronized(arrayOutputStream) {
+                val raw = arrayOutputStream.toString(Charsets.UTF_8)
                 arrayOutputStream.reset()
+                raw.removeSuffix("\r")
             }
             runCatching { line(str) }
         } else {
@@ -31,15 +39,4 @@ open class LineOutputStream(private val line: (String) -> Unit) : OutputStream()
     }
 }
 
-open class LinePrintStream(private val line: (String) -> Unit) : PrintStream(LineOutputStream(line)) {
-    override fun println(x: Any?) = x.toString().split('\n').forEach(line)
-    override fun println() = println("" as Any?)
-    override fun println(x: Boolean) = println(x as Any?)
-    override fun println(x: Char) = println(x as Any?)
-    override fun println(x: Int) = println(x as Any?)
-    override fun println(x: Long) = println(x as Any?)
-    override fun println(x: Float) = println(x as Any?)
-    override fun println(x: Double) = println(x as Any?)
-    override fun println(x: CharArray) = println(x.joinToString("") as Any?)
-    override fun println(x: String?) = println(x as Any?)
-}
+open class LinePrintStream(line: (String) -> Unit) : PrintStream(LineOutputStream(line), true, Charsets.UTF_8)

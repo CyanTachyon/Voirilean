@@ -38,15 +38,13 @@ class ProjectAdmins : SqlDao<ProjectAdmins.ProjectAdminTable>(ProjectAdminTable)
         createdAt = row[ProjectAdminTable.createdAt],
     )
 
-    suspend fun isProjectAdmin(projectId: ProjectId, userId: UserId): Boolean = query {
-        select(table.userId)
-            .where { (table.projectId eq projectId) and (table.userId eq userId) }
-            .limit(1)
-            .any()
-    }
-
     suspend fun canManageProject(user: AuthUser, projectId: ProjectId): Boolean =
-        user.permission.isAdmin() || isProjectAdmin(projectId, user.id)
+        user.permission.isAdmin() || query {
+            select(table.userId)
+                .where { (table.projectId eq projectId) and (table.userId eq user.id) }
+                .limit(1)
+                .any()
+        }
 
     suspend fun requireProjectAdmin(user: AuthUser, projectId: ProjectId) {
         if (!canManageProject(user, projectId)) {

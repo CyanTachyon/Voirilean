@@ -6,15 +6,25 @@ import com.charleskorn.kaml.Yaml
 import com.charleskorn.kaml.YamlComment
 import com.charleskorn.kaml.YamlConfiguration
 import dev.voirilyn.voirilean.ServerMode
+import dev.voirilyn.voirilean.console.ColorDisplayMode
 import dev.voirilyn.voirilean.console.Console
 import dev.voirilyn.voirilean.console.EffectDisplayMode
+import dev.voirilyn.voirilean.dataClass.ProjectPolicyConfig
 import dev.voirilyn.voirilean.logger.ToFileHandler
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.utils.FileUtils
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.net.URI
+import java.util.logging.Level
+import java.util.logging.LogRecord
+import java.util.regex.Pattern
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
 
 @Serializable
 data class KtorDeploymentConfig(
@@ -41,7 +51,6 @@ data class SqlDbConfig(
     val user: String = "voirilean",
     val password: String = "CHANGE_ME",
     val url: String = "jdbc:postgresql://127.0.0.1:5432/voirilean",
-    val driver: String? = null,
     val poolSize: Int = 10,
 )
 
@@ -49,6 +58,304 @@ data class SqlDbConfig(
 data class DatabaseRootConfig(
     val sql: SqlDbConfig = SqlDbConfig(),
 )
+
+@Serializable
+data class AuthConfig(
+    @YamlComment("是否开启注册邀请码限制")
+    val inviteCodeEnabled: Boolean = true,
+    @YamlComment("主邀请码（inviteCodeEnabled=true 时生效）")
+    val inviteCode: String = "CHANGE_ME_INVITE",
+    @YamlComment("额外的可用邀请码列表")
+    val inviteCodes: List<String> = emptyList(),
+    @YamlComment("JWT 登录令牌有效期（天）")
+    val tokenValidityDays: Long = 30,
+    @YamlComment("是否允许未登录用户只读查看进度面板")
+    val publicDashboardRead: Boolean = true,
+    @YamlComment("是否允许自主注册新用户")
+    val allowSelfRegister: Boolean = true,
+) {
+    fun isInviteCodeValid(code: String?): Boolean {
+        if (!inviteCodeEnabled) return true
+        if (code.isNullOrBlank()) return false
+        return code == inviteCode || code in inviteCodes
+    }
+}
+
+@Serializable
+data class CapacityConfig(
+    @YamlComment("默认槽位数（0 表示按可用内存与 CPU 自动计算）")
+    val defaultSlots: Int = 0,
+    @YamlComment("本节点硬件允许的槽位上限")
+    val hardwareMaxSlots: Int = 8,
+    @YamlComment("可分配给作业的总内存比例")
+    val memoryFraction: Double = 0.90,
+    @YamlComment("为宿主机保留的最低内存（字节，默认 512 MiB）")
+    val hostMemoryFloorBytes: Long = 512L * 1024 * 1024,
+    @YamlComment("单作业最大 CPU 核数配额（0 表示按权重共享不限配额）")
+    val maxCpuCores: Int = 0,
+    @YamlComment("单作业默认最长执行秒数")
+    val maxJobSeconds: Long = 7200,
+    @YamlComment("诊断暖构建缓存保留条数")
+    val diagnosticCacheEntries: Int = 3,
+    @YamlComment("诊断暖构建缓存最大总字节数")
+    val diagnosticCacheMaxBytes: Long = 4L * 1024 * 1024 * 1024,
+    @YamlComment("正式验收 Verified Seed 保留条数")
+    val verifiedSeedEntries: Int = 2,
+    @YamlComment("正式验收 Verified Seed 最大总字节数")
+    val verifiedSeedMaxBytes: Long = 4L * 1024 * 1024 * 1024,
+    @YamlComment("本地内容寻址 Blob 缓存最大总字节数")
+    val blobCacheMaxBytes: Long = 2L * 1024 * 1024 * 1024,
+    @YamlComment("本地项目间依赖水合产物缓存最大总字节数（默认 8 GiB）")
+    val dependencyCacheMaxBytes: Long = 8L * 1024 * 1024 * 1024,
+    @YamlComment("本地暖缓存缺失或变更模块数达到该阈值（K）时，执行前从中央增量拉取已验收编译产物（0 表示关闭远程增量拉取）")
+    val remoteCacheSyncMinGapModules: Int = 5,
+)
+
+@Serializable
+data class FileConfig(
+    @YamlComment("单次写入文件最大字节数（默认 2 MiB）")
+    val maxWriteBytes: Long = 2L * 1024 * 1024,
+    @YamlComment("参考文档（docs/，含 PDF 等二进制文件）单文件最大上传/下载字节数（默认 32 MiB）")
+    val maxDocUploadBytes: Long = 32L * 1024 * 1024,
+    @YamlComment("单次读取文件最大字节数（默认 1 MiB）")
+    val maxReadBytes: Long = 1L * 1024 * 1024,
+    @YamlComment("单次 read_file 默认/最大返回行数")
+    val maxReadLines: Int = 2000,
+    @YamlComment("单次 list_files 最大返回条目数")
+    val maxListEntries: Int = 2000,
+    @YamlComment("受保护路径（普通任务永远不允许修改或删除）")
+    val protectedPaths: List<String> = listOf(
+        "lean-toolchain",
+        "lakefile.toml",
+        "lakefile.lean",
+        "lake-manifest.json",
+        "test/Test/AxiomAudit.lean",
+    ),
+    @YamlComment("允许自由读写的实验目录前缀")
+    val scratchPrefix: String = "scratch/",
+)
+
+@Serializable
+data class JobConfig(
+    @YamlComment("诊断作业最大执行超时（秒）")
+    val diagnosticTimeoutSeconds: Long = 3600,
+    @YamlComment("SPLIT_TYPECHECK 预检最大执行超时（秒）")
+    val splitTypecheckTimeoutSeconds: Long = 600,
+    @YamlComment("正式验收最大执行超时（秒）")
+    val acceptanceTimeoutSeconds: Long = 7200,
+    @YamlComment("验收期间因主线 Lean 代码前进触发的自动重验最大次数")
+    val maxRebaseAttempts: Int = 3,
+    @YamlComment("节点资源失败时自动重新入队最大次数")
+    val maxDiagnosticRetries: Int = 2,
+    @YamlComment("从属节点心跳超时判定（秒）")
+    val workerHeartbeatTimeoutSeconds: Long = 45,
+    @YamlComment("中央已验收编译产物（.olean/.trace/.c）共享缓存最大总字节数（0 表示关闭中央编译产物共享缓存）")
+    val artifactCacheMaxBytes: Long = 8L * 1024 * 1024 * 1024,
+    @YamlComment("允许的 Lean 标准公理列表")
+    val allowedAxioms: List<String> = listOf("propext", "Classical.choice", "Quot.sound"),
+    @YamlComment("源码静态词法检查禁止出现的关键字")
+    val forbiddenTokens: List<String> = listOf(
+        "sorry",
+        "sorryAx",
+        "admit",
+        "axiom",
+        "native_decide",
+        "implemented_by",
+        "unsafe",
+        "extern",
+        "Lean.ofReduceBool",
+        "Lean.trustCompiler",
+    ),
+)
+
+@Serializable
+data class LocalExecutorConfig(
+    val enabled: Boolean = true,
+    val allowDiagnostic: Boolean = true,
+    val allowAcceptance: Boolean = true,
+    val preferRemoteForDiagnostic: Boolean = true,
+    val label: String = "中央服务器 (Central)",
+)
+
+@Serializable
+data class LoggerConfig(
+    @YamlComment("过滤器，根据 whiteList 决定符合哪些条件的 log 会被打印/过滤")
+    val matchers: List<String> = emptyList(),
+    @YamlComment("是否为白名单模式，true 表示仅打印匹配 matchers 的日志")
+    val whiteList: Boolean = true,
+    @YamlComment("日志等级 (OFF, SEVERE, WARNING, INFO, CONFIG, FINE, FINER, FINEST, ALL)")
+    @SerialName("level")
+    val levelName: String = "INFO",
+    @YamlComment("是否在日志中显示日志名称")
+    val showLoggerName: Boolean = false,
+    @YamlComment("日志颜色样式，可选值: RGB, SIMPLE, NONE")
+    val color: ColorDisplayMode = ColorDisplayMode.RGB,
+    @YamlComment("是否在日志中使用样式")
+    val effect: Boolean = true,
+    @YamlComment("日志文件保存时间，格式为 ISO8601")
+    val logFileSaveTime: Duration = 7.days,
+) {
+    @Transient
+    val level: Level = Level.parse(levelName)
+
+    @Transient
+    val pattern: Pattern = Pattern.compile(matchers.joinToString("|") { "($it)" })
+
+    fun check(record: LogRecord): Boolean =
+        matchers.isEmpty() || pattern.matcher(record.message ?: "").find() == whiteList
+}
+
+@Serializable
+enum class IsolationMode {
+    AUTO,
+    SUBPROCESS,
+    SYSTEMD_CGROUP,
+    BUBBLEWRAP,
+}
+
+@Serializable
+data class LocalToolchainSpec(
+    val toolchainDir: String = "",
+    val lakePath: String = "lake",
+    val leanPath: String = "lean",
+)
+
+@Serializable
+data class RuntimeConfig(
+    @YamlComment("Worker 多版本隔离工具链缓存目录")
+    val toolchainsDir: String = "./runtime/toolchains",
+    @YamlComment("Worker 按环境哈希隔离的 Lake 包缓存根目录")
+    val packagesDir: String = "./runtime/packages",
+    @YamlComment("是否允许从中央按需自动下载并准备缺失的 Lean 工具链与依赖")
+    val autoProvision: Boolean = true,
+    @YamlComment("官方 Lean release / 镜像站前缀列表")
+    val toolchainDownloadMirrors: List<String> = listOf(
+        "https://releases.lean-lang.org/lean4",
+        "https://github.com/leanprover/lean4/releases/download",
+    ),
+    @YamlComment("单次工具链下载、lake update 与 Mathlib cache 拉取超时（秒，默认 1800）")
+    val packageDownloadTimeoutSeconds: Long = 1800,
+    @YamlComment("离线/预装本地工具链映射，键为 leanVersion（如 leanprover/lean4:v4.16.0）")
+    val offlineLocalToolchains: Map<String, LocalToolchainSpec> = emptyMap(),
+    @YamlComment("触发自动下发工具链前要求的最小可用磁盘空间（字节，默认 2 GiB）")
+    val minFreeDiskBytesForProvision: Long = 2L * 1024 * 1024 * 1024,
+    @YamlComment(
+        "Worker 执行 Lean 构建的隔离模式（默认 AUTO；Linux 下 fail-closed，绝不静默降级为无隔离）：",
+        "  - AUTO: 默认模式；在 Linux 上自动启用 BUBBLEWRAP（若可用并自动叠加 systemd-run --user cgroup 硬限制），若无 bwrap 则自动回退至 SYSTEMD_CGROUP，若两者均不可用则直接报错（需安装 bubblewrap 或显式设为 SUBPROCESS）；在 Windows / macOS 上自动使用 SUBPROCESS",
+        "  - SUBPROCESS: 跨平台普通子进程模式（无内核内存/网络/文件系统隔离，仅靠进程树超时清理）",
+        "  - SYSTEMD_CGROUP: Linux 专用；通过 systemd-run --user 施加 cgroup 硬限制（MemoryMax/MemorySwapMax=0/TasksMax/CPUQuota/RuntimeMaxSec/KillMode=control-group），共享宿主机文件系统与网络；systemd-run 不可用时直接报错",
+        "  - BUBBLEWRAP: Linux 强隔离模式；使用 bwrap 只读挂载根文件系统、--tmpfs 遮蔽工作目录/数据目录/宿主 HOME 与 /root、仅按需只读挂载 Lean 工具链与包缓存并读写挂载当前作业目录，同时 --unshare-net 断网、--die-with-parent 防孤儿；若宿主机支持 systemd-run --user 则自动在外层叠加 cgroup 资源硬限制；bwrap 不可用时直接报错",
+    )
+    val isolationMode: IsolationMode = IsolationMode.AUTO,
+    @YamlComment("bwrap 可执行文件路径（仅 Linux 且 isolationMode=AUTO/BUBBLEWRAP 生效）")
+    val bwrapPath: String = "/usr/bin/bwrap",
+)
+
+@Serializable
+data class SessionConfig(
+    @YamlComment("会话无活动自动超时时长（秒），超时后自动标记 TIMED_OUT 并清理虚拟覆写")
+    val inactivityTimeoutSeconds: Long = 7200,
+    @YamlComment("超时回收后台扫描间隔（秒）")
+    val sweepIntervalSeconds: Long = 30,
+    @YamlComment("全局最大同时活跃会话数")
+    val maxActiveSessionsGlobal: Int = 32,
+    @YamlComment("单个用户最大同时活跃会话数")
+    val maxActiveSessionsPerUser: Int = 4,
+    @YamlComment("是否允许同一会话同时存在多个在途作业")
+    val allowConcurrentJobsPerSession: Boolean = false,
+)
+
+@Serializable
+data class WorkerBundleConfig(
+    @YamlComment("是否启用面板「参与协作」算力节点部署包下载")
+    val enabled: Boolean = true,
+    @YamlComment("中央服务器启动后是否在后台自动预下载各平台 OpenJDK 17 JRE 用于后续打包")
+    val autoDownloadJreOnStartup: Boolean = true,
+    @YamlComment("支持打包与预下载的目标平台列表（可选：linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64）")
+    val platforms: List<String> = listOf("linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"),
+    @YamlComment("缓存已下载与标准化后的 OpenJDK 17 JRE 包目录（相对 workDir 或绝对路径）")
+    val jreCacheDir: String = "./data/worker-jres",
+    @YamlComment("可选：显式指定打包进算力节点 ZIP 的 voirilean.jar 路径（留空时自动定位当前运行中的服务端 JAR）")
+    val workerJarPath: String? = null,
+    @YamlComment(
+        "OpenJDK 17 JRE 下载源模板列表（按顺序尝试；支持占位符 {os}=linux/mac/windows, {arch}=x64/aarch64）。",
+        "默认使用 Eclipse Temurin OpenJDK 17 LTS（基于上游 OpenJDK jdk17u 构建并通过 TCK 认证，提供全平台 JRE 17 独立归档）；",
+        "管理员可在前置位置添加内网镜像或通过 localJreOverrides 指定本地 OpenJDK 17 JRE 包。"
+    )
+    val jreDownloadUrls: List<String> = listOf(
+        "https://api.adoptium.net/v3/binary/latest/17/ga/{os}/{arch}/jre/hotspot/normal/eclipse",
+    ),
+    @YamlComment("可选：为指定平台覆盖本地已准备好的 OpenJDK 17 JRE 压缩包（.tar.gz/.zip）或目录，优先于联网下载")
+    val localJreOverrides: Map<String, String> = emptyMap(),
+    @YamlComment("单次 JRE 下载超时（秒，默认 600）")
+    val downloadTimeoutSeconds: Long = 600,
+)
+
+@Serializable
+data class SystemConfig(
+    @YamlComment("前端构建静态资源目录（留空则不托管前端静态文件，仅提供 API）")
+    val frontendDir: String = "../frontend/dist",
+    @YamlComment("Agent 工作区模板目录（相对 workDir 或绝对路径，默认 data/workspaceTemplate；目录不存在或为空时自动将 JAR 内置默认模板写入该目录，打包始终从此目录读取）")
+    val workspaceTemplateDir: String = "data/workspaceTemplate",
+    @YamlComment("当前 Agent 工作区版本号（默认 1；下载新工作区时原样写入 credentials.json，与该值不一致的工作区请求 /work/** 无论高于或低于均返回 426 提示重新下载；修改工作区模板后调整该值即可强制全体刷新）")
+    val workspaceVersion: Int = 1,
+    @YamlComment("对外公开基础 URL（写入下载工作区 credentials.json，并自动转换为算力节点 worker.yaml 的 ws/wss 地址，末尾不带 /）")
+    val publicBaseUrl: String = "http://127.0.0.1:8080",
+    @YamlComment("算力节点一键打包与 OpenJDK 17 JRE 预缓存配置")
+    val workerBundle: WorkerBundleConfig = WorkerBundleConfig(),
+    @YamlComment("新项目默认治理策略")
+    val defaultProjectPolicy: ProjectPolicyConfig = ProjectPolicyConfig(),
+)
+
+@Serializable
+data class WorkerConfig(
+    @YamlComment("中央服务器接入地址（支持 ws:// 或 wss://；亦可填写 http:// 或 https://，将自动转换为对应 WebSocket 地址并补全 /ws/worker）")
+    val serverUrl: String = "ws://127.0.0.1:8080/ws/worker",
+    @YamlComment("所属用户的 workUuid（在面板「参与协作」弹窗中查看）")
+    val userUuid: String = "00000000-0000-0000-0000-000000000000",
+    @YamlComment("本从属服务器节点名称（同一用户下唯一）")
+    val nodeName: String = "worker-1",
+    @YamlComment("断线重连初始退避（毫秒）")
+    val reconnectInitialMs: Long = 1000,
+    @YamlComment("断线重连最大退避（毫秒）")
+    val reconnectMaxMs: Long = 30000,
+)
+
+object WorkerServerUrls {
+    private const val DEFAULT_WS_PATH = "/ws/worker"
+
+    private fun parseNormalized(rawUrl: String): Triple<Boolean, String, String> {
+        val trimmed = rawUrl.trim()
+        require(trimmed.isNotEmpty()) { "Worker serverUrl cannot be blank" }
+        val uri = try {
+            URI(trimmed)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("Invalid worker serverUrl '$rawUrl': ${e.message}", e)
+        }
+        val secure = when (uri.scheme?.lowercase()) {
+            "https", "wss" -> true
+            "http", "ws" -> false
+            else -> throw IllegalArgumentException("Unsupported worker serverUrl scheme '${uri.scheme}': $rawUrl")
+        }
+        val authority = uri.rawAuthority?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("Missing host/authority in worker serverUrl: $rawUrl")
+        require(!uri.host.isNullOrBlank()) { "Missing host in worker serverUrl: $rawUrl" }
+        val basePath = uri.rawPath.orEmpty().trimEnd('/').removeSuffix(DEFAULT_WS_PATH).trimEnd('/')
+        return Triple(secure, authority, basePath)
+    }
+
+    fun publicBaseUrlToWorkerWsUrl(rawUrl: String): String {
+        val (secure, authority, basePath) = parseNormalized(rawUrl)
+        return "${if (secure) "wss" else "ws"}://$authority$basePath$DEFAULT_WS_PATH"
+    }
+
+    fun resolveEndpoints(rawUrl: String): Pair<String, String> {
+        val (secure, authority, basePath) = parseNormalized(rawUrl)
+        val wsUrl = "${if (secure) "wss" else "ws"}://$authority$basePath$DEFAULT_WS_PATH"
+        val httpBaseUrl = "${if (secure) "https" else "http"}://$authority$basePath"
+        return wsUrl to httpBaseUrl
+    }
+}
 
 @Serializable
 data class CentralYamlConfig(
@@ -131,80 +438,101 @@ object ConfigLoader {
     val capacity: CapacityConfig
         get() = if (activeMode == ServerMode.WORKER) worker.capacity else central.capacity
 
-    var loggerCfg: LoggerConfig
-        get() = if (activeMode == ServerMode.WORKER) worker.logger else central.logger
-        set(value) {
-            if (activeMode == ServerMode.WORKER) {
-                worker = worker.copy(logger = value)
-            } else {
-                central = central.copy(logger = value)
-            }
-            applyLoggerConfig(value)
+    private inline fun <reified T> initConfigFile(
+        mode: ServerMode,
+        file: File,
+        defaults: T,
+        setCfg: (T) -> Unit,
+        loggerOf: (T) -> LoggerConfig,
+    ): Boolean {
+        val targetFile = file.absoluteFile
+        activeMode = mode
+        activeConfigFile = targetFile
+        if (!targetFile.exists()) {
+            FileUtils.atomicWriteText(targetFile, configSerializer.encodeToString(defaults) + "\n")
+            setCfg(defaults)
+            applyLoggerConfig(loggerOf(defaults))
+            return true
         }
+        reloadAll()
+        return false
+    }
+
+    private inline fun <reified T> loadOrUpgrade(
+        file: File,
+        text: String,
+        label: String,
+        versionOf: (T) -> Int,
+        upgrade: (T) -> T,
+        setCfg: (T) -> Unit,
+        loggerOf: (T) -> LoggerConfig,
+    ) {
+        val parsed = configSerializer.decodeFromString<T>(text)
+        val oldVersion = versionOf(parsed)
+        val effective = if (oldVersion < CURRENT_CONFIG_VERSION) {
+            upgrade(parsed).also { upgraded ->
+                FileUtils.atomicWriteText(file, configSerializer.encodeToString(upgraded) + "\n")
+                logger.info("Auto-upgraded $label config ${file.absolutePath} from configVersion=$oldVersion to $CURRENT_CONFIG_VERSION")
+            }
+        } else {
+            parsed
+        }
+        setCfg(effective)
+        applyLoggerConfig(loggerOf(effective))
+    }
 
     /** Initializes central config from a single YAML file. Returns true if the file was newly generated. */
-    fun initCentral(file: File): Boolean {
-        val targetFile = file.absoluteFile
-        activeMode = ServerMode.CENTRAL
-        activeConfigFile = targetFile
-        if (!targetFile.exists()) {
-            val defaults = CentralYamlConfig(configVersion = CURRENT_CONFIG_VERSION)
-            FileUtils.atomicWriteText(targetFile, configSerializer.encodeToString(defaults) + "\n")
-            central = defaults
-            applyLoggerConfig(defaults.logger)
-            return true
-        }
-        reloadAll()
-        return false
-    }
+    fun initCentral(file: File): Boolean = initConfigFile(
+        mode = ServerMode.CENTRAL,
+        file = file,
+        defaults = CentralYamlConfig(configVersion = CURRENT_CONFIG_VERSION),
+        setCfg = { central = it },
+        loggerOf = { it.logger },
+    )
 
     /** Initializes worker config from a single YAML file. Returns true if the file was newly generated. */
-    fun initWorker(file: File): Boolean {
-        val targetFile = file.absoluteFile
-        activeMode = ServerMode.WORKER
-        activeConfigFile = targetFile
-        if (!targetFile.exists()) {
-            val defaults = WorkerYamlConfig(configVersion = CURRENT_CONFIG_VERSION)
-            FileUtils.atomicWriteText(targetFile, configSerializer.encodeToString(defaults) + "\n")
-            worker = defaults
-            applyLoggerConfig(defaults.logger)
-            return true
-        }
-        reloadAll()
-        return false
-    }
+    fun initWorker(file: File): Boolean = initConfigFile(
+        mode = ServerMode.WORKER,
+        file = file,
+        defaults = WorkerYamlConfig(configVersion = CURRENT_CONFIG_VERSION),
+        setCfg = { worker = it },
+        loggerOf = { it.logger },
+    )
 
     fun reloadAll() {
         val file = activeConfigFile?.absoluteFile ?: return
         val text = file.readText()
         if (activeMode == ServerMode.WORKER) {
-            val parsed = configSerializer.decodeFromString<WorkerYamlConfig>(text)
-            if (parsed.configVersion < CURRENT_CONFIG_VERSION) {
-                val oldVersion = parsed.configVersion
-                val upgraded = parsed.copy(configVersion = CURRENT_CONFIG_VERSION)
-                FileUtils.atomicWriteText(file, configSerializer.encodeToString(upgraded) + "\n")
-                worker = upgraded
-                applyLoggerConfig(upgraded.logger)
-                logger.info("Auto-upgraded worker config ${file.absolutePath} from configVersion=$oldVersion to $CURRENT_CONFIG_VERSION")
-            } else {
-                worker = parsed
-                applyLoggerConfig(parsed.logger)
-            }
+            loadOrUpgrade<WorkerYamlConfig>(
+                file = file,
+                text = text,
+                label = "worker",
+                versionOf = { it.configVersion },
+                upgrade = { it.copy(configVersion = CURRENT_CONFIG_VERSION) },
+                setCfg = { worker = it },
+                loggerOf = { it.logger },
+            )
         } else {
-            val parsed = configSerializer.decodeFromString<CentralYamlConfig>(text)
-            if (parsed.configVersion < CURRENT_CONFIG_VERSION) {
-                val oldVersion = parsed.configVersion
-                val upgraded = parsed.copy(configVersion = CURRENT_CONFIG_VERSION)
-                FileUtils.atomicWriteText(file, configSerializer.encodeToString(upgraded) + "\n")
-                central = upgraded
-                applyLoggerConfig(upgraded.logger)
-                logger.info("Auto-upgraded central config ${file.absolutePath} from configVersion=$oldVersion to $CURRENT_CONFIG_VERSION")
-            } else {
-                central = parsed
-                applyLoggerConfig(parsed.logger)
-            }
+            loadOrUpgrade<CentralYamlConfig>(
+                file = file,
+                text = text,
+                label = "central",
+                versionOf = { it.configVersion },
+                upgrade = { it.copy(configVersion = CURRENT_CONFIG_VERSION) },
+                setCfg = { central = it },
+                loggerOf = { it.logger },
+            )
         }
         logger.config("Reloaded config from ${file.absolutePath}")
+    }
+
+    internal fun setLoggerConfig(value: LoggerConfig) {
+        if (activeMode == ServerMode.WORKER) {
+            worker = worker.copy(logger = value)
+        } else {
+            central = central.copy(logger = value)
+        }
+        applyLoggerConfig(value)
     }
 
     private fun applyLoggerConfig(new: LoggerConfig) {
@@ -216,3 +544,17 @@ object ConfigLoader {
         }
     }
 }
+
+val authConfig: AuthConfig get() = ConfigLoader.central.auth
+val capacityConfig: CapacityConfig get() = ConfigLoader.capacity
+val fileConfig: FileConfig get() = ConfigLoader.central.files
+val jobConfig: JobConfig get() = ConfigLoader.central.jobs
+val localExecutorConfig: LocalExecutorConfig get() = ConfigLoader.central.localExecutor
+val runtimeConfig: RuntimeConfig get() = ConfigLoader.runtime
+val sessionConfig: SessionConfig get() = ConfigLoader.central.sessions
+val systemConfig: SystemConfig get() = ConfigLoader.central.system
+val workerConfig: WorkerConfig get() = ConfigLoader.worker.worker
+
+var loggerConfig: LoggerConfig
+    get() = if (ConfigLoader.activeMode == ServerMode.WORKER) ConfigLoader.worker.logger else ConfigLoader.central.logger
+    set(value) = ConfigLoader.setLoggerConfig(value)

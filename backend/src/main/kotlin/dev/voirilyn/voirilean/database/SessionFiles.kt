@@ -38,14 +38,13 @@ class SessionFiles : SqlDao<SessionFiles.SessionFileTable>(SessionFileTable) {
         path: String,
         blobSha256: String?,
         size: Long,
-    ): SessionFileRecord = query {
+    ) = query {
         upsert(table.sessionId, table.path) {
             it[table.sessionId] = sessionId
             it[table.path] = path
             it[table.blobSha256] = blobSha256
             it[table.size] = size
         }
-        SessionFileRecord(path, blobSha256, size)
     }
 
     suspend fun delete(sessionId: SessionId, path: String): Int = query {

@@ -5,7 +5,6 @@ import io.ktor.server.application.*
 import io.ktor.server.response.*
 import kotlinx.serialization.Serializable
 
-@Suppress("unused")
 data class HttpStatus(val code: HttpStatusCode, val message: String, val subStatus: Int = 0) {
     companion object {
         val OK = HttpStatus(HttpStatusCode.OK, "操作成功")

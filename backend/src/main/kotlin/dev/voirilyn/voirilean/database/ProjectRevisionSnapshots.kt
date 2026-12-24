@@ -13,7 +13,6 @@ import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
 import org.jetbrains.exposed.sql.json.jsonb
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
-import org.jetbrains.exposed.sql.statements.StatementType
 
 class ProjectRevisionSnapshots :
     SqlDao<ProjectRevisionSnapshots.ProjectRevisionSnapshotTable>(ProjectRevisionSnapshotTable) {
@@ -74,27 +73,13 @@ class ProjectRevisionSnapshots :
         }
     }
 
-    /** Raw SQL required: Exposed DSL cannot express PostgreSQL lateral set-returning `jsonb_each(...)` with `UNION`. */
-    suspend fun listAllReferencedBlobs(): Set<String> = transactionQuery {
-        val out = hashSetOf<String>()
-        val sql = """
-            SELECT DISTINCT sha FROM (
-                SELECT e.value->>'sha256' AS sha
-                FROM project_revision_snapshots, jsonb_each(exported_manifest_json) AS e
-                WHERE e.value->>'sha256' IS NOT NULL
-                UNION
-                SELECT overview_entry_json->>'sha256' AS sha
-                FROM project_revision_snapshots
-                WHERE overview_entry_json IS NOT NULL
-                  AND overview_entry_json->>'sha256' IS NOT NULL
-            ) t
-        """.trimIndent()
-        exec(sql, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                rs.getString("sha")?.let { out.add(it) }
+    suspend fun listAllReferencedBlobs(): Set<String> = query {
+        buildSet {
+            select(table.exportedManifestJson, table.overviewEntryJson).forEach { row ->
+                row[table.exportedManifestJson].values.forEach { add(it.sha256) }
+                row[table.overviewEntryJson]?.sha256?.let(::add)
             }
         }
-        out
     }
 
     /**

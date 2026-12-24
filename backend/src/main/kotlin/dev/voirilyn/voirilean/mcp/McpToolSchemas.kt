@@ -48,28 +48,30 @@ object McpToolSchemas {
     private fun strArr(desc: String) = buildJsonObject { put("type", "array"); put("description", desc); put("items", buildJsonObject { put("type", "string") }) }
     private fun strMap(desc: String) = buildJsonObject { put("type", "object"); put("description", desc); put("additionalProperties", buildJsonObject { put("type", "string") }) }
 
+    private val P_PROJECT_ID = "project_id" to str("项目 slug")
+    private val P_SESSION_ID = "session_id" to str("会话 UUID")
+    private val P_START_LINE = "start_line" to int("起始行(1-based)", 1)
+    private val P_END_LINE = "end_line" to int("结束行(1-based)", 1)
+    private val P_STUB_FILES = "stub_files" to strMap("可选临时桩文件映射（仅预检，绝不入主线）")
+    private val P_SPEC_FILES = "spec_files" to strMap("可选新增 src/<ModuleRoot>/Specs/*.lean 契约文件")
+
     val ALL_SPECS: List<McpToolSpec> = listOf(
         // 1..5 Read-only tools (batchReadAllowed = true)
         McpToolSpec("whoami", "查询当前用户身份、权限、活跃会话、全部项目摘要及管理员项目。", obj(), lowRisk = true, batchReadAllowed = true),
         McpToolSpec(
             "read_guide",
             "读取内置协作协议、skills/*/SKILL.md 与 JSON 模板（留空 path 列出全部可读指南）。",
-            obj(mapOf("path" to str("模板相对路径（仅 .md/.json）"), "start_line" to int("起始行(1-based)", 1), "end_line" to int("结束行(1-based)", 1))),
+            obj(mapOf("path" to str("模板相对路径（仅 .md/.json）"), P_START_LINE, P_END_LINE)),
             lowRisk = true, batchReadAllowed = true,
         ),
         McpToolSpec(
             "project_read",
             "无会话项目探索：LIST_DOCS 列主线文件/文档，READ_DOC 读主线或 .deps/<slug>/ 文件（UTF-8 文本直接返回内容；PDF/Word/图片等二进制或超大文件返回 downloadUrl 下载链接），DEPS 查依赖关系，SEARCH 跨项目搜 Lean 声明。",
             obj(mapOf(
-                "project_id" to str("项目 slug"),
-                "action" to str("操作", listOf("LIST_DOCS", "READ_DOC", "DEPS", "SEARCH")),
-                "dir" to str("LIST_DOCS 相对目录"),
-                "recursive" to bool("LIST_DOCS 是否递归，默认 true"),
-                "path" to str("READ_DOC 相对路径"),
-                "start_line" to int("READ_DOC 起始行(1-based)", 1),
-                "end_line" to int("READ_DOC 结束行(1-based)", 1),
-                "query" to str("SEARCH 关键词"),
-                "limit" to int("SEARCH 上限，默认 60", 1, 200),
+                P_PROJECT_ID, "action" to str("操作", listOf("LIST_DOCS", "READ_DOC", "DEPS", "SEARCH")),
+                "dir" to str("LIST_DOCS 相对目录"), "recursive" to bool("LIST_DOCS 是否递归，默认 true"),
+                "path" to str("READ_DOC 相对路径"), P_START_LINE, P_END_LINE,
+                "query" to str("SEARCH 关键词"), "limit" to int("SEARCH 上限，默认 60", 1, 200),
             ), listOf("project_id", "action")),
             lowRisk = true, batchReadAllowed = true,
         ),
@@ -77,16 +79,12 @@ object McpToolSchemas {
             "card_read",
             "查询任务卡：LIST 分页筛选列表（支持 ready_only/status/kind/q），GET 查单张卡片完整详情与锁定目标。",
             obj(mapOf(
-                "action" to str("操作", listOf("LIST", "GET")),
-                "project_id" to str("项目 slug"),
+                "action" to str("操作", listOf("LIST", "GET")), P_PROJECT_ID,
                 "card_id" to str("GET 必填：卡片编号或 <slug>:<code>"),
                 "status" to str("LIST 逗号分隔状态，如 READY,ACTIVE"),
                 "kind" to str("LIST 类型", listOf("GENESIS", "TERMINAL", "SPEC", "PROOF", "MAINTENANCE")),
-                "group" to str("LIST 分组"),
-                "ready_only" to bool("LIST 仅 READY 卡片"),
-                "q" to str("LIST 关键词"),
-                "begin" to int("LIST 起始偏移", 0),
-                "count" to int("LIST 每页数量", 1, 100),
+                "group" to str("LIST 分组"), "ready_only" to bool("LIST 仅 READY 卡片"),
+                "q" to str("LIST 关键词"), "begin" to int("LIST 起始偏移", 0), "count" to int("LIST 每页数量", 1, 100),
             ), listOf("action")),
             lowRisk = true, batchReadAllowed = true,
         ),
@@ -94,14 +92,11 @@ object McpToolSchemas {
             "session_read",
             "只读查询会话：STATUS 查状态/改动/最近作业，LIST_FILES 列虚拟叠加工作区文件，READ_FILE 读文件内容与 sha256（docs/ 二进制或超大文件返回 downloadUrl 下载链接）。",
             obj(mapOf(
-                "session_id" to str("会话 UUID"),
-                "action" to str("操作", listOf("STATUS", "LIST_FILES", "READ_FILE")),
+                P_SESSION_ID, "action" to str("操作", listOf("STATUS", "LIST_FILES", "READ_FILE")),
                 "limit" to int("STATUS 作业条数上限，默认 20", 1, 100),
                 "path" to str("LIST_FILES 目录或 READ_FILE 文件路径"),
-                "recursive" to bool("LIST_FILES 是否递归"),
-                "max_depth" to int("LIST_FILES 最大深度", 1),
-                "start_line" to int("READ_FILE 起始行(1-based)", 1),
-                "end_line" to int("READ_FILE 结束行(1-based)", 1),
+                "recursive" to bool("LIST_FILES 是否递归"), "max_depth" to int("LIST_FILES 最大深度", 1),
+                P_START_LINE, P_END_LINE,
             ), listOf("session_id", "action")),
             lowRisk = true, batchReadAllowed = true,
         ),
@@ -120,7 +115,7 @@ object McpToolSchemas {
             "read_job_log",
             "读取作业增量日志与实时步骤进度；传入 wait_seconds(<=25) 可安全等待作业终态或缓冲满后返回。",
             obj(mapOf(
-                "session_id" to str("会话 UUID"), "job_id" to str("作业 UUID"),
+                P_SESSION_ID, "job_id" to str("作业 UUID"),
                 "offset" to int("字节偏移，默认 0", 0), "limit" to int("最大字节，默认 65536", 1, 262144),
                 "wait_seconds" to int("可选等待秒数(0~25)", 0, McpService.MAX_WAIT_JOB_SECONDS),
             ), listOf("session_id", "job_id")),
@@ -131,19 +126,16 @@ object McpToolSchemas {
         McpToolSpec(
             "start_session",
             "领取指定项目的 READY 任务卡并开启独立会话，返回 sessionId、ownedPaths 与 targetCode。",
-            obj(mapOf("project_id" to str("项目 slug"), "card_id" to str("卡片编号或 <slug>:<code>")), listOf("project_id", "card_id")),
+            obj(mapOf(P_PROJECT_ID, "card_id" to str("卡片编号或 <slug>:<code>")), listOf("project_id", "card_id")),
             lowRisk = true,
         ),
         McpToolSpec(
             "edit_workspace",
             "编辑会话虚拟工作区（限 ownedPaths 或 scratch/）：WRITE 覆写、REPLACE 精准替换、DELETE 删除。",
             obj(mapOf(
-                "session_id" to str("会话 UUID"),
-                "action" to str("操作", listOf("WRITE", "REPLACE", "DELETE")),
-                "path" to str("文件路径"),
-                "content" to str("WRITE 完整 UTF-8 内容"),
-                "old_text" to str("REPLACE 原文本"),
-                "new_text" to str("REPLACE 新文本"),
+                P_SESSION_ID, "action" to str("操作", listOf("WRITE", "REPLACE", "DELETE")),
+                "path" to str("文件路径"), "content" to str("WRITE 完整 UTF-8 内容"),
+                "old_text" to str("REPLACE 原文本"), "new_text" to str("REPLACE 新文本"),
                 "replace_all" to bool("REPLACE 是否全部替换"),
                 "expected_occurrences" to int("REPLACE 预期匹配次数，默认 1", 1),
                 "expected_sha256" to str("乐观锁预期 SHA-256（可选）"),
@@ -154,28 +146,24 @@ object McpToolSchemas {
             "submit_check",
             "提交诊断检查：SOURCE 同步即时返回；LEAN（单文件）与 CHECK（目标检查）异步入队返回 jobId。",
             obj(mapOf(
-                "session_id" to str("会话 UUID"),
-                "kind" to str("诊断类型，默认 CHECK", listOf("SOURCE", "LEAN", "CHECK")),
-                "path" to str("LEAN 目标 .lean 路径（支持 scratch/*.lean）"),
-                "stub_files" to strMap("可选临时桩映射（仅维护卡预检，绝不入主线）"),
+                P_SESSION_ID, "kind" to str("诊断类型，默认 CHECK", listOf("SOURCE", "LEAN", "CHECK")),
+                "path" to str("LEAN 目标 .lean 路径（支持 scratch/*.lean）"), P_STUB_FILES,
             ), listOf("session_id")),
             lowRisk = true,
         ),
         McpToolSpec(
             "submit_finish",
             "提交正式验收作业（全量构建与公理审计），返回 jobId 后用 read_job_log(wait_seconds=25) 跟进。",
-            obj(mapOf("session_id" to str("会话 UUID"), "review" to str("本次证明与改动总结"), "stub_files" to strMap("可选临时桩映射（仅维护卡）")), listOf("session_id", "review")),
+            obj(mapOf(P_SESSION_ID, "review" to str("本次证明与改动总结"), P_STUB_FILES), listOf("session_id", "review")),
             lowRisk = true,
         ),
         McpToolSpec(
             "submit_split",
             "将大卡拆解为单汇点前置子卡 DAG 并提交类型预检作业。",
             obj(mapOf(
-                "session_id" to str("会话 UUID"),
+                P_SESSION_ID,
                 "children" to buildJsonObject { put("type", "array"); put("description", "子卡数组 SplitChildSpec(code,title,kind,priority,description,dependsOn,ownedPaths,targetCode)"); put("items", buildJsonObject { put("type", "object") }) },
-                "rewire_parent_depends_on" to strArr("父卡改连的新依赖子卡编号列表"),
-                "spec_files" to strMap("可选新增 src/<ModuleRoot>/Specs/*.lean 契约文件"),
-                "stub_files" to strMap("可选临时桩文件用于拆卡类型预检"),
+                "rewire_parent_depends_on" to strArr("父卡改连的新依赖子卡编号列表"), P_SPEC_FILES, P_STUB_FILES,
             ), listOf("session_id", "children", "rewire_parent_depends_on")),
             lowRisk = true,
         ),
@@ -183,26 +171,24 @@ object McpToolSchemas {
             "submit_terminal",
             "在 GENESIS 会话中提交终极目标卡片规格与类型预检。",
             obj(mapOf(
-                "session_id" to str("会话 UUID"), "title" to str("终极卡标题"), "description" to str("终极命题描述"),
+                P_SESSION_ID, "title" to str("终极卡标题"), "description" to str("终极命题描述"),
                 "target_code" to str("终极锁定目标 Lean 代码"),
                 "owned_paths" to strArr("终极卡实现路径（src/<ModuleRoot>/Impl/...）"),
-                "spec_files" to strMap("可选 src/<ModuleRoot>/Specs/*.lean 契约文件"),
-                "stub_files" to strMap("可选临时桩文件"), "review" to str("提交说明"),
+                P_SPEC_FILES, P_STUB_FILES, "review" to str("提交说明"),
             ), listOf("session_id", "description", "target_code")),
             lowRisk = true,
         ),
         McpToolSpec(
             "cancel_job",
             "取消当前会话中排队或运行中的作业。",
-            obj(mapOf("session_id" to str("会话 UUID"), "job_id" to str("作业 UUID"), "reason" to str("取消原因（可选）")), listOf("session_id", "job_id")),
+            obj(mapOf(P_SESSION_ID, "job_id" to str("作业 UUID"), "reason" to str("取消原因（可选）")), listOf("session_id", "job_id")),
             lowRisk = true,
         ),
         McpToolSpec(
             "giveup_session",
             "放弃当前会话，将卡片退回任务池或上报命题错误（INVALID_STATEMENT 需 >=20 字符具体证据）。",
             obj(mapOf(
-                "session_id" to str("会话 UUID"),
-                "reason_type" to str("原因分类", listOf("TOO_HARD", "INVALID_STATEMENT", "OTHER")),
+                P_SESSION_ID, "reason_type" to str("原因分类", listOf("TOO_HARD", "INVALID_STATEMENT", "OTHER")),
                 "reason" to str("原因说明"), "evidence" to str("反例或缺失条件说明（INVALID_STATEMENT 必填）"),
             ), listOf("session_id")),
             lowRisk = true,
@@ -213,7 +199,7 @@ object McpToolSchemas {
             "create_card",
             "独立新建 PROOF/SPEC/MAINTENANCE 任务卡（需全局或项目管理员权限；创建 MAINTENANCE 维护卡前必须先征得用户明确同意）。",
             obj(mapOf(
-                "project_id" to str("项目 slug"), "code" to str("卡片编号"), "title" to str("标题"),
+                P_PROJECT_ID, "code" to str("卡片编号"), "title" to str("标题"),
                 "kind" to str("类型，默认 PROOF", listOf("PROOF", "SPEC", "MAINTENANCE")),
                 "priority" to int("优先级，默认 0"), "description" to str("描述"),
                 "depends_on" to strArr("前置依赖编号列表"), "owned_paths" to strArr("允许修改路径列表"), "target_code" to str("锁定目标 Lean 代码（可选）"),
@@ -224,7 +210,7 @@ object McpToolSchemas {
             "manage_shared_docs",
             "管理项目 docs/shared/ 公共共享文档（action: WRITE 写入、RENAME 移动重命名、DELETE 删除）。",
             obj(mapOf(
-                "project_id" to str("项目 slug"), "action" to str("操作", listOf("WRITE", "RENAME", "DELETE")),
+                P_PROJECT_ID, "action" to str("操作", listOf("WRITE", "RENAME", "DELETE")),
                 "path" to str("WRITE/DELETE 目标路径（限定 docs/shared/）"), "content" to str("WRITE UTF-8 文本"),
                 "from_path" to str("RENAME 原路径"), "to_path" to str("RENAME 新路径"), "recursive" to bool("DELETE 是否递归"),
             ), listOf("project_id", "action")),
@@ -234,10 +220,10 @@ object McpToolSchemas {
             "manage_dependencies",
             "提交或撤回项目间上游依赖变更申请（action: SUBMIT 提交 ADD/UPGRADE/REMOVE，CANCEL 撤回待审申请）。",
             obj(mapOf(
-                "project_id" to str("目标项目 slug"), "action" to str("操作", listOf("SUBMIT", "CANCEL")),
+                P_PROJECT_ID, "action" to str("操作", listOf("SUBMIT", "CANCEL")),
                 "change_action" to str("SUBMIT 依赖变更类型", listOf("ADD", "UPGRADE", "REMOVE")),
                 "depends_on_project_id" to str("SUBMIT 上游项目 slug"), "target_lean_revision_seq" to int("SUBMIT 可选钉选修订序号", 1),
-                "reason" to str("SUBMIT 申请理由 >=10 字"), "session_id" to str("可选会话 UUID"), "card_code" to str("可选卡号"),
+                "reason" to str("SUBMIT 申请理由 >=10 字"), P_SESSION_ID, "card_code" to str("可选卡号"),
                 "request_id" to str("CANCEL 依赖申请 UUID"),
             ), listOf("project_id", "action")),
             lowRisk = false, destructive = true,

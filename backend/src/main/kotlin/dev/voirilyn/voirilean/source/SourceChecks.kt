@@ -17,8 +17,10 @@ data class SourceCheckResult(
 )
 
 object SourceChecks {
+    private val moduleSpecsOrImplRegex = Regex("""^src/[^/]+/(?:Specs|Impl)/.*\.lean$""")
+    private val leanImportLineRegex = Regex("""^\s*(?:public\s+)?import\s+(.+)$""")
+    private val whitespaceRegex = Regex("""\s+""")
 
-    @JvmOverloads
     fun stripLeanCommentsAndStrings(
         source: String,
         preserveStringPlaceholders: Boolean = false,
@@ -35,215 +37,124 @@ object SourceChecks {
         var inGuillemet = false
         val interpBraceStack = ArrayDeque<Int>()
 
+        fun isIdentPrev(idx: Int, includeGuillemet: Boolean = true): Boolean {
+            if (idx <= 0) return false
+            val prev = source[idx - 1]
+            return prev.isLetterOrDigit() || prev == '_' || prev == '\'' || (includeGuillemet && prev == '»')
+        }
+
+        fun emitMask(ch: Char) {
+            out.append(when {
+                ch == '\n' -> '\n'
+                ch.isWhitespace() -> ' '
+                else -> strMark
+            })
+        }
+
         while (i < source.length) {
             val c = source[i]
             val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
 
             when {
                 inLineComment -> {
-                    if (c == '\n') {
-                        inLineComment = false
-                        out.append('\n')
-                    } else {
-                        out.append(' ')
-                    }
+                    if (c == '\n') { inLineComment = false; out.append('\n') } else out.append(' ')
                     i++
                 }
-                blockDepth > 0 -> {
-                    when {
-                        c == '/' && next == '-' -> {
-                            blockDepth++
-                            out.append("  ")
-                            i += 2
-                        }
-                        c == '-' && next == '/' -> {
-                            blockDepth--
-                            out.append("  ")
-                            i += 2
-                        }
-                        c == '\n' -> {
-                            out.append('\n')
-                            i++
-                        }
-                        else -> {
-                            out.append(' ')
-                            i++
-                        }
-                    }
+                blockDepth > 0 -> when {
+                    c == '/' && next == '-' -> { blockDepth++; out.append("  "); i += 2 }
+                    c == '-' && next == '/' -> { blockDepth--; out.append("  "); i += 2 }
+                    c == '\n' -> { out.append('\n'); i++ }
+                    else -> { out.append(' '); i++ }
                 }
                 inGuillemet -> {
                     when {
-                        c == '»' -> {
-                            inGuillemet = false
-                            out.append(strMark)
-                        }
-                        c == '\n' -> out.append('\n')
+                        c == '»' -> { inGuillemet = false; out.append(strMark) }
                         c.isLetterOrDigit() || c == '_' -> out.append(c)
-                        else -> out.append(if (c.isWhitespace()) ' ' else strMark)
+                        else -> emitMask(c)
                     }
                     i++
                 }
                 inRawString -> {
-                    if (c == '"') {
-                        var matches = true
-                        if (i + rawStringHashes < source.length) {
-                            for (h in 1..rawStringHashes) {
-                                if (source[i + h] != '#') {
-                                    matches = false
-                                    break
-                                }
-                            }
-                        } else {
-                            matches = false
-                        }
-                        if (matches) {
-                            inRawString = false
-                            repeat(1 + rawStringHashes) { out.append(strMark) }
-                            i += 1 + rawStringHashes
-                        } else {
-                            out.append(strMark)
-                            i++
-                        }
-                    } else if (c == '\n') {
-                        out.append('\n')
-                        i++
+                    if (c == '"' && i + rawStringHashes < source.length && (1..rawStringHashes).all { source[i + it] == '#' }) {
+                        inRawString = false
+                        repeat(1 + rawStringHashes) { out.append(strMark) }
+                        i += 1 + rawStringHashes
                     } else {
-                        out.append(if (c.isWhitespace()) ' ' else strMark)
+                        emitMask(c)
                         i++
                     }
                 }
-                inString -> {
-                    when {
-                        c == '\\' && i + 1 < source.length -> {
-                            if (source[i + 1] == '\n') {
-                                out.append(' ')
-                                out.append('\n')
-                            } else {
-                                out.append(strMark)
-                                out.append(strMark)
-                            }
-                            i += 2
-                        }
-                        inInterpolatedString && c == '{' -> {
-                            interpBraceStack.addLast(0)
-                            inString = false
-                            inInterpolatedString = false
-                            out.append('{')
-                            i++
-                        }
-                        c == '"' -> {
-                            inString = false
-                            inInterpolatedString = false
-                            out.append(strMark)
-                            i++
-                        }
-                        c == '\n' -> {
-                            out.append('\n')
-                            i++
-                        }
-                        else -> {
-                            out.append(if (c.isWhitespace()) ' ' else strMark)
-                            i++
-                        }
+                inString -> when {
+                    c == '\\' && i + 1 < source.length -> {
+                        if (source[i + 1] == '\n') out.append(" \n") else { out.append(strMark); out.append(strMark) }
+                        i += 2
+                    }
+                    inInterpolatedString && c == '{' -> {
+                        interpBraceStack.addLast(0)
+                        inString = false; inInterpolatedString = false
+                        out.append('{'); i++
+                    }
+                    c == '"' -> { inString = false; inInterpolatedString = false; out.append(strMark); i++ }
+                    else -> { emitMask(c); i++ }
+                }
+                c == '-' && next == '-' -> { inLineComment = true; out.append("  "); i += 2 }
+                c == '/' && next == '-' -> { blockDepth = 1; out.append("  "); i += 2 }
+                c == '«' -> { inGuillemet = true; out.append(strMark); i++ }
+                c == 'r' && !isIdentPrev(i) -> {
+                    var k = i + 1
+                    while (k < source.length && source[k] == '#') k++
+                    if (k < source.length && source[k] == '"') {
+                        rawStringHashes = k - (i + 1)
+                        inRawString = true
+                        repeat(k - i + 1) { out.append(strMark) }
+                        i = k + 1
+                    } else {
+                        out.append(c); i++
                     }
                 }
-                c == '-' && next == '-' -> {
-                    inLineComment = true
-                    out.append("  ")
-                    i += 2
-                }
-                c == '/' && next == '-' -> {
-                    blockDepth = 1
-                    out.append("  ")
-                    i += 2
-                }
-                c == '«' -> {
-                    inGuillemet = true
-                    out.append(strMark)
-                    i++
-                }
-                c == 'r' && (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'' || source[i - 1] == '»')) && run {
-                    var k = i + 1
-                    while (k < source.length && source[k] == '#') k++
-                    k < source.length && source[k] == '"'
-                } -> {
-                    var k = i + 1
-                    while (k < source.length && source[k] == '#') k++
-                    rawStringHashes = k - (i + 1)
-                    inRawString = true
-                    repeat(k - i + 1) { out.append(strMark) }
-                    i = k + 1
-                }
-                (c == 's' || c == 'm' || c == 'f') && next == '!' && i + 2 < source.length && source[i + 2] == '"' &&
-                    (i == 0 || !(source[i - 1].isLetterOrDigit() || source[i - 1] == '_' || source[i - 1] == '\'')) -> {
-                    inString = true
-                    inInterpolatedString = true
+                (c == 's' || c == 'm' || c == 'f') && next == '!' && i + 2 < source.length && source[i + 2] == '"' && !isIdentPrev(i, includeGuillemet = false) -> {
+                    inString = true; inInterpolatedString = true
                     repeat(3) { out.append(strMark) }
                     i += 3
                 }
-                c == '"' -> {
-                    inString = true
-                    inInterpolatedString = false
-                    out.append(strMark)
-                    i++
-                }
+                c == '"' -> { inString = true; inInterpolatedString = false; out.append(strMark); i++ }
                 c == '{' && interpBraceStack.isNotEmpty() -> {
                     interpBraceStack[interpBraceStack.lastIndex] = interpBraceStack.last() + 1
-                    out.append('{')
-                    i++
+                    out.append('{'); i++
                 }
                 c == '}' && interpBraceStack.isNotEmpty() -> {
                     val depth = interpBraceStack.last()
-                    if (depth > 0) {
-                        interpBraceStack[interpBraceStack.lastIndex] = depth - 1
-                    } else {
-                        interpBraceStack.removeLast()
-                        inString = true
-                        inInterpolatedString = true
-                    }
-                    out.append('}')
-                    i++
+                    if (depth > 0) interpBraceStack[interpBraceStack.lastIndex] = depth - 1
+                    else { interpBraceStack.removeLast(); inString = true; inInterpolatedString = true }
+                    out.append('}'); i++
                 }
-                c == '\'' -> {
-                    val prev = if (i > 0) source[i - 1] else ' '
-                    val afterIdent = i > 0 && (prev.isLetterOrDigit() || prev == '_' || prev == '\'' || prev == '»')
+                c == '\'' && !isIdentPrev(i) -> {
                     var charLitEnd = -1
-                    if (!afterIdent) {
-                        if (i + 2 < source.length &&
-                            source[i + 1] != '\\' &&
-                            source[i + 1] != '\'' &&
-                            source[i + 1] != '\n' &&
-                            source[i + 1] != '\r' &&
-                            source[i + 2] == '\''
-                        ) {
-                            charLitEnd = i + 3
-                        } else if (i + 3 < source.length && source[i + 1] == '\\') {
-                            val maxScan = minOf(source.length, i + 10)
-                            for (j in (i + 3) until maxScan) {
-                                val cj = source[j]
-                                if (cj == '\n' || cj == '\r') break
-                                if (cj == '\'') {
-                                    charLitEnd = j + 1
-                                    break
-                                }
-                            }
+                    if (i + 2 < source.length && source[i + 1] !in "\\'\n\r" && source[i + 2] == '\'') {
+                        charLitEnd = i + 3
+                    } else if (i + 3 < source.length && source[i + 1] == '\\') {
+                        for (j in (i + 3) until minOf(source.length, i + 10)) {
+                            val cj = source[j]
+                            if (cj == '\n' || cj == '\r') break
+                            if (cj == '\'') { charLitEnd = j + 1; break }
                         }
                     }
-                    if (charLitEnd > i) {
-                        repeat(charLitEnd - i) { out.append(strMark) }
-                        i = charLitEnd
-                    } else {
-                        out.append(c)
-                        i++
-                    }
+                    if (charLitEnd > i) { repeat(charLitEnd - i) { out.append(strMark) }; i = charLitEnd }
+                    else { out.append(c); i++ }
                 }
-                else -> {
-                    out.append(c)
-                    i++
-                }
+                else -> { out.append(c); i++ }
             }
         }
         return out.toString()
+    }
+
+    private inline fun forEachImportedModule(strippedLines: List<String>, action: (lineIdx: Int, module: String) -> Unit) {
+        for (idx in strippedLines.indices) {
+            val match = leanImportLineRegex.matchEntire(strippedLines[idx]) ?: continue
+            for (mod in match.groupValues[1].trim().split(whitespaceRegex)) {
+                if (mod.isNotEmpty()) action(idx, mod)
+            }
+        }
     }
 
     fun scanManifest(
@@ -255,17 +166,11 @@ object SourceChecks {
     ): SourceCheckResult {
         val leanTexts = linkedMapOf<String, String>()
         for ((relPath, entry) in files) {
-            if (!relPath.endsWith(".lean")) continue
-            if (relPath == "test/Test/AxiomAudit.lean") continue
-            if (relPath.startsWith(".lake/")) continue
-            val text = inlineTexts[relPath] ?: sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
-            leanTexts[relPath] = text
+            if (!relPath.endsWith(".lean") || relPath == "test/Test/AxiomAudit.lean" || relPath.startsWith(".lake/")) continue
+            leanTexts[relPath] = inlineTexts[relPath] ?: sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
         }
         return scanTexts(leanTexts, forbiddenTokens, exemptPaths)
     }
-
-    private val moduleSpecsOrImplRegex = Regex("""^src/[^/]+/(?:Specs|Impl)/.*\.lean$""")
-    private val leanImportLineRegex = Regex("""^\s*(?:public\s+)?import\s+(.+)$""")
 
     fun findForbiddenTargetImports(
         normPath: String,
@@ -274,20 +179,9 @@ object SourceChecks {
     ): List<SourceViolation> {
         if (!moduleSpecsOrImplRegex.matches(normPath)) return emptyList()
         val out = mutableListOf<SourceViolation>()
-        for (idx in strippedLines.indices) {
-            val match = leanImportLineRegex.matchEntire(strippedLines[idx]) ?: continue
-            val importedModules = match.groupValues[1].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            for (mod in importedModules) {
-                if (mod == "Targets" || mod.startsWith("Targets.")) {
-                    out.add(
-                        SourceViolation(
-                            path = normPath,
-                            line = idx + 1,
-                            token = "import Targets",
-                            excerpt = rawLines.getOrElse(idx) { "" }.trim().take(160),
-                        )
-                    )
-                }
+        forEachImportedModule(strippedLines) { idx, mod ->
+            if (mod == "Targets" || mod.startsWith("Targets.")) {
+                out.add(SourceViolation(normPath, idx + 1, "import Targets", rawLines.getOrElse(idx) { "" }.trim().take(160)))
             }
         }
         return out
@@ -297,19 +191,14 @@ object SourceChecks {
      * Scans Lean source texts for any `import <moduleRoot>` or `import <moduleRoot>.*` statement
      * (after stripping Lean comments and string literals).
      */
-    fun findImportsOfModuleRoot(
-        leanTexts: Map<String, String>,
-        moduleRoot: String,
-    ): List<Pair<String, Int>> {
+    fun findImportsOfModuleRoot(leanTexts: Map<String, String>, moduleRoot: String): List<Pair<String, Int>> {
         val prefix = "$moduleRoot."
         val hits = mutableListOf<Pair<String, Int>>()
         for ((relPath, raw) in leanTexts.toSortedMap()) {
             val norm = FileUtils.normalizeRelativePath(relPath)
-            val strippedLines = stripLeanCommentsAndStrings(raw).split('\n')
-            for (idx in strippedLines.indices) {
-                val match = leanImportLineRegex.matchEntire(strippedLines[idx]) ?: continue
-                val importedModules = match.groupValues[1].trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-                if (importedModules.any { it == moduleRoot || it.startsWith(prefix) }) {
+            val seenLines = hashSetOf<Int>()
+            forEachImportedModule(stripLeanCommentsAndStrings(raw).split('\n')) { idx, mod ->
+                if ((mod == moduleRoot || mod.startsWith(prefix)) && seenLines.add(idx)) {
                     hits.add(norm to (idx + 1))
                 }
             }
@@ -331,19 +220,15 @@ object SourceChecks {
         var checkedFiles = 0
         for ((relPath, raw) in leanTexts.toSortedMap()) {
             val norm = FileUtils.normalizeRelativePath(relPath)
-            val stripped = stripLeanCommentsAndStrings(raw)
             val rawLines = raw.split('\n')
-            val strippedLines = stripped.split('\n')
+            val strippedLines = stripLeanCommentsAndStrings(raw).split('\n')
 
             // Reverse-import ban (Specs/Impl importing Targets) is ALWAYS enforced, even on exemptPaths (stubs)!
             val targetImportViolations = findForbiddenTargetImports(norm, rawLines, strippedLines)
-            if (targetImportViolations.isNotEmpty()) {
-                violations.addAll(targetImportViolations)
-            }
+            violations.addAll(targetImportViolations)
 
             // Target files are NEVER exempt from sorry/axiom checks
-            val isTarget = norm.startsWith("src/Targets/")
-            if (!isTarget && norm in normalizedExempt) {
+            if (!norm.startsWith("src/Targets/") && norm in normalizedExempt) {
                 if (targetImportViolations.isNotEmpty()) checkedFiles++
                 continue
             }
@@ -353,22 +238,11 @@ object SourceChecks {
                 val cleanLine = strippedLines[idx]
                 for ((token, regex) in tokenRegexes) {
                     if (regex.containsMatchIn(cleanLine)) {
-                        violations.add(
-                            SourceViolation(
-                                path = norm,
-                                line = idx + 1,
-                                token = token,
-                                excerpt = rawLines.getOrElse(idx) { "" }.trim().take(160),
-                            )
-                        )
+                        violations.add(SourceViolation(norm, idx + 1, token, rawLines.getOrElse(idx) { "" }.trim().take(160)))
                     }
                 }
             }
         }
-        return SourceCheckResult(
-            passed = violations.isEmpty(),
-            checkedFiles = checkedFiles,
-            violations = violations,
-        )
+        return SourceCheckResult(passed = violations.isEmpty(), checkedFiles = checkedFiles, violations = violations)
     }
 }

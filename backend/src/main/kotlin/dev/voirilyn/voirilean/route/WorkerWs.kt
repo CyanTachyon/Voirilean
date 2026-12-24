@@ -1,16 +1,11 @@
 package dev.voirilyn.voirilean.route
 
-import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
-import dev.voirilyn.voirilean.dataClass.NODE_NAME_REGEX
-import dev.voirilyn.voirilean.dataClass.WorkerFrame
-import dev.voirilyn.voirilean.dataClass.toJobIdOrNull
-import dev.voirilyn.voirilean.dataClass.toProjectIdOrNull
+import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
-import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
@@ -35,16 +30,15 @@ fun Route.workerWsRoutes() {
     val jobs = getKoin().get<Jobs>()
     val workerNodes = getKoin().get<WorkerNodes>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
-    val telemetryStore = getKoin().get<TelemetryStore>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val sourceStore = getKoin().get<SourceStore>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
 
-    suspend fun authenticateOnlineWorker(call: ApplicationCall): WorkerRegistry.LiveWorker? {
+    suspend fun authenticateWorkerUser(call: ApplicationCall, validateNodeName: Boolean = false): Pair<UserRecord, String>? {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
         val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
-        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank()) {
+        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || (validateNodeName && !NODE_NAME_REGEX.matches(nodeNameHeader))) {
             call.respond(HttpStatusCode.BadRequest)
             return null
         }
@@ -53,37 +47,14 @@ fun Route.workerWsRoutes() {
             call.respond(HttpStatusCode.Unauthorized)
             return null
         }
-        val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeNameHeader)
-        if (live == null) {
-            call.respond(HttpStatusCode.Forbidden)
-            return null
-        }
-        return live
+        return owner to nodeNameHeader
     }
 
-    /**
-     * Authenticated worker JAR download for automatic self-update.
-     * Deliberately authenticates by active user `X-User-UUID` + valid `X-Node-Name` without
-     * requiring the node to be registered online, since outdated workers are sent
-     * `CentralUpdateRequired` before online registration.
-     */
+    /** Authenticated worker JAR download for automatic self-update (does not require node online). */
     get("/api/worker/jar") {
-        val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
-        val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
-        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || !NODE_NAME_REGEX.matches(nodeNameHeader)) {
-            call.respond(HttpStatusCode.BadRequest)
-            return@get
-        }
-        val owner = users.findByWorkUuid(uuidHeader)
-        if (owner == null || owner.disabled) {
-            call.respond(HttpStatusCode.Unauthorized)
-            return@get
-        }
+        authenticateWorkerUser(call, validateNodeName = true) ?: return@get
         val jarInfo = workerBundleService.resolveWorkerJarInfo()
-        if (jarInfo == null || !jarInfo.file.isFile) {
-            call.respond(HttpStatusCode.ServiceUnavailable)
-            return@get
-        }
+        if (jarInfo == null || !jarInfo.file.isFile) { call.respond(HttpStatusCode.ServiceUnavailable); return@get }
         call.response.header(HttpHeaders.CacheControl, "no-store")
         call.response.header("X-Voirilean-Jar-Sha256", jarInfo.sha256)
         call.respondFile(jarInfo.file)
@@ -92,128 +63,88 @@ fun Route.workerWsRoutes() {
     route("/api/worker/jobs/{jobId}") {
         suspend fun RoutingContext.authenticateJobWorker(requireAcceptance: Boolean = false): Pair<String, WorkerRegistry.LiveWorker>? {
             val jobId = call.parameters["jobId"]?.trim()
-            if (jobId.isNullOrBlank()) {
-                call.respond(HttpStatusCode.BadRequest)
-                return null
-            }
-            val live = authenticateOnlineWorker(call) ?: return null
-            if (requireAcceptance && !live.allowAcceptance) {
+            if (jobId.isNullOrBlank()) { call.respond(HttpStatusCode.BadRequest); return null }
+            val (owner, nodeName) = authenticateWorkerUser(call) ?: return null
+            val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeName)
+            if (live == null || (requireAcceptance && !live.allowAcceptance)) {
                 call.respond(HttpStatusCode.Forbidden)
                 return null
             }
             return jobId to live
         }
 
-        /** Authorized HTTP Blob Pull for remote workers (replaces WS binary chunk streaming). */
         get("/blobs/{sha256}") {
             val sha = call.parameters["sha256"]?.trim()?.lowercase()
-            if (sha.isNullOrBlank()) {
-                call.respond(HttpStatusCode.BadRequest)
-                return@get
-            }
+            if (sha.isNullOrBlank()) { call.respond(HttpStatusCode.BadRequest); return@get }
             val (jobId, live) = authenticateJobWorker() ?: return@get
-            if (!jobDispatcher.isBlobAllowedForWorker(jobId, live.record.id, sha)) {
-                call.respond(HttpStatusCode.Forbidden)
-                return@get
-            }
+            if (!jobDispatcher.isBlobAllowedForWorker(jobId, live.record.id, sha)) { call.respond(HttpStatusCode.Forbidden); return@get }
             val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrNull()
-            if (bytes == null) {
-                call.respond(HttpStatusCode.NotFound)
-                return@get
-            }
+            if (bytes == null) { call.respond(HttpStatusCode.NotFound); return@get }
             call.respondBytes(bytes, ContentType.Application.OctetStream)
         }
 
-        /** Authorized verified build artifact manifest pull for incremental pre-build cache sync (project or pinned upstream dep). */
         get("/artifacts/manifest") {
             val (jobId, live) = authenticateJobWorker() ?: return@get
             val rawDepProjectId = call.request.queryParameters["depProjectId"]?.trim()?.takeIf { it.isNotEmpty() }
             val depProjectId = if (rawDepProjectId != null) {
-                rawDepProjectId.toProjectIdOrNull()
-                    ?: run {
-                        call.respond(HttpStatusCode.BadRequest)
-                        return@get
-                    }
+                rawDepProjectId.toProjectIdOrNull() ?: run { call.respond(HttpStatusCode.BadRequest); return@get }
             } else null
             val depLeanRev = call.request.queryParameters["depLeanRev"]?.trim()?.toLongOrNull()
             val manifest = jobDispatcher.getAuthorizedArtifactManifest(live.record.id, jobId, depProjectId, depLeanRev)
-            if (manifest == null) {
-                call.respond(HttpStatusCode.NotFound)
-                return@get
-            }
+            if (manifest == null) { call.respond(HttpStatusCode.NotFound); return@get }
             call.respond(manifest)
         }
 
-        /** Authorized batched download of verified build artifact blobs (standard ZIP batch archive). */
         post("/artifacts/blobs/batch") {
             val (jobId, live) = authenticateJobWorker() ?: return@post
             val req = runCatching { call.receive<ArtifactBlobBatchRequest>() }.getOrNull()
-            if (req == null) {
-                call.respond(HttpStatusCode.BadRequest)
-                return@post
-            }
+                ?: run { call.respond(HttpStatusCode.BadRequest); return@post }
             val blobs = jobDispatcher.readAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s)
-            if (blobs == null) {
-                call.respond(HttpStatusCode.Forbidden)
-                return@post
-            }
+                ?: run { call.respond(HttpStatusCode.Forbidden); return@post }
             call.respondBytes(ArtifactBatchCodec.encode(blobs), ContentType.Application.OctetStream)
         }
 
-        /** Trusted-worker-only preflight check returning missing artifact blob SHA-256s while pinning existing blobs in-flight. */
         post("/artifacts/blobs/missing") {
             val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
             val req = runCatching { call.receive<ArtifactBlobBatchRequest>() }.getOrNull()
-            if (req == null || req.sha256s.size > 4096) {
-                call.respond(HttpStatusCode.BadRequest)
-                return@post
-            }
-            val res = jobDispatcher.filterMissingAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s)
-            if (res.isSuccess) {
-                call.respond(ArtifactBlobBatchRequest(res.getOrThrow()))
-            } else {
-                logger.warning("Rejected artifact blob preflight for job $jobId from ${live.record.nodeName}: ${res.exceptionOrNull()?.message}")
-                call.respond(HttpStatusCode.Forbidden)
-            }
+            if (req == null || req.sha256s.size > 4096) { call.respond(HttpStatusCode.BadRequest); return@post }
+            jobDispatcher.filterMissingAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s).fold(
+                onSuccess = { call.respond(ArtifactBlobBatchRequest(it)) },
+                onFailure = {
+                    logger.warning("Rejected artifact blob preflight for job $jobId from ${live.record.nodeName}: ${it.message}")
+                    call.respond(HttpStatusCode.Forbidden)
+                },
+            )
         }
 
-        /** Trusted-worker-only batched upload of changed ACCEPTANCE/REBUILD artifact blobs (standard ZIP batch archive). */
         post("/artifacts/blobs") {
             val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
-            val contentLen = call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
-            if (contentLen != null && contentLen > 70L * 1024 * 1024) {
-                call.respond(HttpStatusCode.PayloadTooLarge)
-                return@post
+            val maxBytes = 70L * 1024 * 1024
+            if ((call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L) > maxBytes) {
+                call.respond(HttpStatusCode.PayloadTooLarge); return@post
             }
             val raw = runCatching { call.receive<ByteArray>() }.getOrNull()
-            if (raw == null || raw.size.toLong() > 70L * 1024 * 1024) {
-                call.respond(HttpStatusCode.BadRequest)
-                return@post
-            }
-            val res = jobDispatcher.uploadAuthorizedArtifactBlobs(live.record.id, jobId, raw)
-            if (res.isSuccess) {
-                call.respond(HttpStatusCode.OK)
-            } else {
-                logger.warning("Rejected artifact blob upload for job $jobId from ${live.record.nodeName}: ${res.exceptionOrNull()?.message}")
-                call.respond(HttpStatusCode.Forbidden)
-            }
+            if (raw == null || raw.size.toLong() > maxBytes) { call.respond(HttpStatusCode.BadRequest); return@post }
+            jobDispatcher.uploadAuthorizedArtifactBlobs(live.record.id, jobId, raw).fold(
+                onSuccess = { call.respond(HttpStatusCode.OK) },
+                onFailure = {
+                    logger.warning("Rejected artifact blob upload for job $jobId from ${live.record.nodeName}: ${it.message}")
+                    call.respond(HttpStatusCode.Forbidden)
+                },
+            )
         }
 
-        /** Trusted-worker-only staging of a verified ACCEPTANCE/REBUILD artifact manifest (promoted only on PASSED). */
         post("/artifacts/stage") {
             val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
             val req = runCatching { call.receive<VerifiedArtifactStageRequest>() }.getOrNull()
-            if (req == null) {
-                call.respond(HttpStatusCode.BadRequest)
-                return@post
-            }
-            val res = jobDispatcher.stageAuthorizedJobArtifacts(live.record.id, jobId, req)
-            if (res.isSuccess) {
-                call.respond(HttpStatusCode.OK)
-            } else {
-                logger.warning("Rejected artifact manifest stage for job $jobId from ${live.record.nodeName}: ${res.exceptionOrNull()?.message}")
-                call.respond(HttpStatusCode.BadRequest)
-            }
+                ?: run { call.respond(HttpStatusCode.BadRequest); return@post }
+            jobDispatcher.stageAuthorizedJobArtifacts(live.record.id, jobId, req).fold(
+                onSuccess = { call.respond(HttpStatusCode.OK) },
+                onFailure = {
+                    logger.warning("Rejected artifact manifest stage for job $jobId from ${live.record.nodeName}: ${it.message}")
+                    call.respond(HttpStatusCode.BadRequest)
+                },
+            )
         }
     }
 
@@ -248,70 +179,41 @@ fun Route.workerWsRoutes() {
             workerNodes.findByOwnerAndName(owner.id, nodeNameHeader)?.let { existing ->
                 jobDispatcher.reconcileReconnectedWorker(existing.id, emptySet())
             }
-            logger.info(
-                "Worker $nodeNameHeader jarSha256=${hello.jarSha256?.take(12) ?: "missing"} differs from central " +
-                    "${centralJar.sha256.take(12)}; requesting self-update before registration"
-            )
-            send(
-                Frame.Text(
-                    wsJson.encodeToString(
-                        WorkerFrame.serializer(),
-                        WorkerFrame.CentralUpdateRequired(
-                            expectedJarSha256 = centralJar.sha256,
-                            jarSizeBytes = centralJar.sizeBytes,
-                        ),
-                    )
-                )
-            )
+            logger.info("Worker $nodeNameHeader jarSha256=${hello.jarSha256?.take(12) ?: "missing"} differs from central ${centralJar.sha256.take(12)}; requesting self-update")
+            send(Frame.Text(wsJson.encodeToString(WorkerFrame.serializer(), WorkerFrame.CentralUpdateRequired(centralJar.sha256, centralJar.sizeBytes))))
             close(CloseReason(CloseReason.Codes.NORMAL, "Worker JAR update required"))
             return@webSocket
         }
 
-        val remoteIp = call.request.origin.remoteHost
-        val record = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, remoteIp)
-        val live = workerRegistry.register(record, this, hello.runtimeSnapshot(), hello.runningJobIds, hello.pendingResultJobIds)
+        val record = workerNodes.upsertOnHello(owner.id, nodeNameHeader, hello, call.request.origin.remoteHost)
+        val live = workerRegistry.register(record, this, hello.runtime, hello.runningJobIds, hello.pendingResultJobIds)
         snapshotService.notifyWorkersChanged()
 
-        val keepJobIds = (hello.runningJobIds + hello.pendingResultJobIds).toHashSet()
-        // Reconcile DB jobs still marked DISPATCHING/RUNNING on this node that the restarted worker no longer runs or holds pending results for.
-        jobDispatcher.reconcileReconnectedWorker(record.id, keepJobIds)
+        jobDispatcher.reconcileReconnectedWorker(record.id, (hello.runningJobIds + hello.pendingResultJobIds).toHashSet())
 
-        // Cancel any orphaned jobs still running on the reconnecting worker that Central no longer assigns to it.
         for (rawJobId in hello.runningJobIds) {
-            val jid = rawJobId.toJobIdOrNull()
-            val summary = jid?.let { jobs.findSummaryById(it) }
+            val summary = rawJobId.toJobIdOrNull()?.let { jobs.findSummaryById(it) }
             if (summary == null || summary.state.isTerminal() || summary.workerNodeId != record.id) {
                 workerRegistry.cancelJob(record.id, rawJobId)
             }
         }
 
         val requiredSpecs = jobDispatcher.eligibleProvisionSpecs(
-            live = live,
-            specs = jobDispatcher.collectActiveRuntimeSpecs(),
-            force = false,
-            diskFreeBytes = hello.hardware.diskFreeBytes,
-        ).onEach { spec ->
-            workerRegistry.markRuntimePreparing(record.id, spec.runtimeEnvHash, spec.leanToolchain)
-        }
+            live = live, specs = jobDispatcher.collectActiveRuntimeSpecs(),
+            force = false, diskFreeBytes = hello.hardware.diskFreeBytes,
+        ).onEach { workerRegistry.markRuntimePreparing(record.id, it.runtimeEnvHash, it.leanToolchain) }
+
         val welcomeSent = workerRegistry.sendFrame(
             record.id,
             WorkerFrame.CentralWelcome(
                 nodeId = record.id.value,
                 requiredEnvs = requiredSpecs,
-                enabled = live.enabled,
-                configuredSlots = live.configuredSlots,
-                allowDiagnostic = live.allowDiagnostic,
-                allowAcceptance = live.allowAcceptance,
+                config = WorkerFrame.CentralConfigUpdate(live.enabled, live.configuredSlots, live.allowDiagnostic, live.allowAcceptance),
                 heartbeatIntervalSeconds = 15L,
-            )
+            ),
         )
-        if (!welcomeSent) {
-            for (spec in requiredSpecs) {
-                workerRegistry.clearRuntimePreparing(record.id, spec.runtimeEnvHash)
-            }
-        } else {
-            jobDispatcher.wake()
-        }
+        if (!welcomeSent) requiredSpecs.forEach { workerRegistry.clearRuntimePreparing(record.id, it.runtimeEnvHash) }
+        else jobDispatcher.wake()
 
         try {
             for (frame in incoming) {
@@ -322,33 +224,17 @@ fun Route.workerWsRoutes() {
                 }
                 if (frame !is Frame.Text) continue
                 val msg = runCatching { wsJson.decodeFromString(WorkerFrame.serializer(), frame.readText()) }.getOrNull()
-                if (msg == null) {
-                    logger.warning("Failed decoding frame from ${live.record.nodeName}")
-                    continue
-                }
-                runCatching {
-                    when (msg) {
-                        is WorkerFrame.WorkerHeartbeat -> {
-                            telemetryStore.recordWorkerHeartbeat(record.id, msg.metrics)
-                            jobDispatcher.onWorkerRuntimeHeartbeat(record.id, msg)
-                        }
-                        else -> jobDispatcher.onWorkerFrame(live.record, msg)
-                    }
-                }.onFailure { err ->
+                if (msg == null) { logger.warning("Failed decoding frame from ${live.record.nodeName}"); continue }
+                runCatching { jobDispatcher.onWorkerFrame(live.record, msg) }.onFailure { err ->
                     logger.warning("Error handling frame ${msg.javaClass.simpleName} from ${live.record.nodeName}: ${err.message}", err)
                 }
             }
         } finally {
-            val removed = workerRegistry.unregister(record.id, live)
-            if (removed) {
-                runCatching { workerNodes.markDisconnected(record.id, live.lastHeartbeatAt) }
+            if (workerRegistry.unregister(record.id, live)) {
                 snapshotService.notifyWorkersChanged()
                 if (workerRegistry.getLive(record.id) == null) {
-                    runCatching {
-                        jobDispatcher.handleWorkerDisconnected(record.id, "Worker WebSocket disconnected")
-                    }.onFailure { err ->
-                        logger.warning("Failed recovering jobs after disconnect of ${live.record.nodeName}: ${err.message}", err)
-                    }
+                    runCatching { jobDispatcher.handleWorkerDisconnected(record.id, "Worker WebSocket disconnected") }
+                        .onFailure { logger.warning("Failed recovering jobs after disconnect of ${live.record.nodeName}: ${it.message}", it) }
                 }
             }
         }

@@ -9,10 +9,27 @@ import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.plugin.authentication.AgentPrincipal
 import dev.voirilyn.voirilean.source.ProjectDocsService
 import dev.voirilyn.voirilean.utils.HttpStatus
+import dev.voirilyn.voirilean.utils.respond
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.request.*
 import io.ktor.server.routing.*
+
+class CallFinish(message: String, val block: suspend ApplicationCall.() -> Unit) : RuntimeException(message) {
+    companion object
+}
+
+inline fun finishCall(httpStatus: HttpStatus): Nothing =
+    throw CallFinish(httpStatus.toString()) { respond(httpStatus) }
+
+inline fun <reified T> finishCall(httpStatus: HttpStatus, body: T): Nothing =
+    throw CallFinish(httpStatus.toString()) { respond<T>(httpStatus, body) }
+
+inline fun <T> ApplicationCall.reqId(name: String, parse: (String) -> T?, invalidMsg: String? = null): T =
+    parameters[name]?.let(parse) ?: finishCall(if (invalidMsg != null) HttpStatus.BadRequest.subStatus(invalidMsg) else HttpStatus.BadRequest)
+
+inline fun ApplicationCall.cardLookupParams(): Pair<String, String?> =
+    (parameters["id"] ?: finishCall(HttpStatus.BadRequest)) to request.queryParameters["projectId"]
 
 inline fun ApplicationCall.getPage(defaultCount: Int = 20, maxCount: Int = 100): Pair<Long, Int> {
     val begin = request.queryParameters["begin"]?.toLongOrNull() ?: 0L
@@ -44,10 +61,7 @@ inline fun ApplicationCall.requireAdmin(): AuthUser {
     return user
 }
 
-suspend fun ApplicationCall.requireProjectAdmin(
-    projectId: ProjectId,
-    projectAdmins: ProjectAdmins,
-): AuthUser {
+suspend fun ApplicationCall.requireProjectAdmin(projectId: ProjectId, projectAdmins: ProjectAdmins): AuthUser {
     val user = loginUser
     projectAdmins.requireProjectAdmin(user, projectId)
     return user
@@ -65,7 +79,7 @@ fun Route.registerProjectDocMutationRoutes(
         val pid = resolveProjectId()
         val req = call.receive<ProjectDocUploadRequest>()
         val (docPath, rev) = projectDocsService.uploadTextDoc(pid, req.path, req.content, requiredRoot, actor = call.docActor())
-        finishCall(HttpStatus.Created, DocUploadResponse(path = docPath, revisionSeq = rev.seq))
+        finishCall(HttpStatus.Created, DocMutationResponse(path = docPath, revisionSeq = rev.seq))
     }
 
     post("$prefix/upload") {
@@ -78,17 +92,14 @@ fun Route.registerProjectDocMutationRoutes(
             requiredRoot = requiredRoot,
             actor = call.docActor(),
         )
-        finishCall(
-            HttpStatus.Created,
-            DocsBatchUploadResponse(count = paths.size, paths = paths, revisionSeq = rev.seq),
-        )
+        finishCall(HttpStatus.Created, DocMutationResponse(paths = paths, count = paths.size, revisionSeq = rev.seq))
     }
 
     post("$prefix/rename") {
         val pid = resolveProjectId()
         val req = call.receive<ProjectDocRenameRequest>()
         val (fromNorm, toNorm, rev) = projectDocsService.renameDocs(pid, req.fromPath, req.toPath, requiredRoot, actor = call.docActor())
-        finishCall(HttpStatus.OK, DocRenameResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
+        finishCall(HttpStatus.OK, DocMutationResponse(fromPath = fromNorm, toPath = toNorm, revisionSeq = rev.seq))
     }
 
     delete(prefix) {
@@ -96,6 +107,6 @@ fun Route.registerProjectDocMutationRoutes(
         val rawPath = call.request.queryParameters["path"] ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 path 参数"))
         val recursive = call.request.queryParameters["recursive"]?.toBooleanStrictOrNull() ?: false
         val (deletedCount, rev) = projectDocsService.deleteDocs(pid, rawPath, recursive, requiredRoot, actor = call.docActor())
-        finishCall(HttpStatus.OK, DocDeleteResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
+        finishCall(HttpStatus.OK, DocMutationResponse(deletedCount = deletedCount, revisionSeq = rev.seq))
     }
 }

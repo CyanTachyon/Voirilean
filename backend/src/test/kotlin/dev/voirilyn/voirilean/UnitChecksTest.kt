@@ -142,11 +142,9 @@ private fun sampleWorkerNode(
     nodeName: String = "node",
     label: String = nodeName,
     isBuiltinCentral: Boolean = false,
-    hostname: String? = nodeName,
     remoteAddress: String? = "127.0.0.1",
     osPlatform: String? = "Linux x86_64",
     cpuCores: Int = 8,
-    lastSeenAt: Instant? = null,
 ): WorkerNodeRecord = WorkerNodeRecord(
     id = id,
     ownerUserId = ownerUserId,
@@ -162,13 +160,11 @@ private fun sampleWorkerNode(
     readyEnvs = emptyList(),
     failedEnvs = emptyMap(),
     envVersions = emptyMap(),
-    hostname = hostname,
     remoteAddress = remoteAddress,
     osPlatform = osPlatform,
     cpuCores = cpuCores,
     memoryTotalBytes = 32L * 1024 * 1024 * 1024,
     diskTotalBytes = 200L * 1024 * 1024 * 1024,
-    lastSeenAt = lastSeenAt,
 )
 
 private fun validateSplitHelper(
@@ -334,7 +330,7 @@ private fun testContentAddressedStore() {
         val payload = "Hello Voirilean Content-Addressed Store!".toByteArray(StandardCharsets.UTF_8)
         val entry = cas.put(payload)
         assertTrue(entry.size == payload.size.toLong(), "CAS entry size mismatch")
-        assertTrue(cas.has(entry.sha256), "CAS must report blob present after put")
+        assertTrue(cas.blobFile(entry.sha256).isFile, "CAS must report blob present after put")
         assertTrue(payload.contentEquals(cas.readBytes(entry.sha256)), "CAS readBytes mismatch")
         val second = cas.put(payload)
         assertTrue(entry.sha256 == second.sha256, "CAS dedup sha mismatch")
@@ -515,20 +511,20 @@ private fun testRuntimeEnvHashAndLeanOnlyFilter() {
     """.trimIndent()
     val manifestEmptyA = """{"version": "1.1.0", "packagesDir": ".lake/packages", "packages": [], "name": "test1", "lakeDir": ".lake"}"""
 
-    val shaA = SourceStore.computeRuntimeEnvHashCanonical("leanprover/lean4:v4.16.0", lakefileA, null)
-    val shaB = SourceStore.computeRuntimeEnvHashCanonical("leanprover/lean4:v4.16.0", lakefileB, manifestEmptyA)
+    val shaA = SourceStore.computeRuntimeEnvHash("leanprover/lean4:v4.16.0", lakefileA, null)
+    val shaB = SourceStore.computeRuntimeEnvHash("leanprover/lean4:v4.16.0", lakefileB, manifestEmptyA)
     assertTrue(shaA == shaB, "Different project name/libs/empty manifest with same Lean toolchain must share runtimeEnvHash")
 
     val withReqA = lakefileA + "\n[[require]]\nname = \"mathlib\"\ngit = \"https://github.com/leanprover-community/mathlib4.git\"\nrev = \"v4.16.0\"\n"
     val withReqB = lakefileB + "\n[[require]]\nname = \"mathlib\"\ngit = \"https://github.com/leanprover-community/mathlib4.git\"\nrev = \"v4.16.0\"\n"
     val manifestPkgA = """{"name": "p1", "packages": [{"type": "git", "name": "mathlib", "rev": "abc123"}]}"""
     val manifestPkgB = """{"name": "p2", "packages": [{"rev": "abc123", "name": "mathlib", "type": "git"}]}"""
-    val reqShaA = SourceStore.computeRuntimeEnvHashCanonical("leanprover/lean4:v4.16.0", withReqA, manifestPkgA)
-    val reqShaB = SourceStore.computeRuntimeEnvHashCanonical("leanprover/lean4:v4.16.0", withReqB, manifestPkgB)
+    val reqShaA = SourceStore.computeRuntimeEnvHash("leanprover/lean4:v4.16.0", withReqA, manifestPkgA)
+    val reqShaB = SourceStore.computeRuntimeEnvHash("leanprover/lean4:v4.16.0", withReqB, manifestPkgB)
     assertTrue(reqShaA == reqShaB, "Same [[require]] and manifest packages with different project names must share runtimeEnvHash")
 
     assertTrue(shaA != reqShaA, "Adding external [[require]] / manifest packages must change runtimeEnvHash")
-    val diffVer = SourceStore.computeRuntimeEnvHashCanonical("leanprover/lean4:v4.17.0", lakefileA, null)
+    val diffVer = SourceStore.computeRuntimeEnvHash("leanprover/lean4:v4.17.0", lakefileA, null)
     assertTrue(shaA != diffVer, "Different leanToolchain must change runtimeEnvHash")
 
     val dummy = FileEntry("a".repeat(64), 10L)
@@ -934,7 +930,7 @@ private fun testTelemetryStoreDownsampling() {
     try {
         val nowSec = Clock.System.now().epochSeconds
         val nodeId = WorkerNodeId("33333333-2222-3333-4444-555555555555")
-        val nodeRec = sampleWorkerNode(nodeId, nodeName = "central", label = "Central", isBuiltinCentral = true, lastSeenAt = Instant.fromEpochSeconds(nowSec))
+        val nodeRec = sampleWorkerNode(nodeId, nodeName = "central", label = "Central", isBuiltinCentral = true)
         val telemetryFile = File(tmpDir, "telemetry.json.gz")
         val writer = TelemetryStore(telemetryFile)
         val m1 = WorkerFrame.TelemetryMetrics(25.0, 4L shl 30, 16L shl 30, 20L shl 30, 80L shl 30, 100L shl 30, 1000.0, 500.0, 15_000L, 7_500L)
@@ -1148,24 +1144,25 @@ private fun testSourceChecksRawStringAndGuillemet() {
 }
 
 private fun testValidateOwnedImplPathsRejectsNotesOnly() {
-    assertThrows<IllegalArgumentException>("validateOwnedImplPaths must reject ownedPaths containing only notes/<CODE>.tex") {
-        CardGraphValidator.validateOwnedImplPaths(listOf("notes/C1.tex"), "C1", "Demo")
+    assertThrows<IllegalArgumentException>("validateOwnedPaths must reject ownedPaths containing only notes/<CODE>.tex") {
+        CardGraphValidator.validateOwnedPaths(listOf("notes/C1.tex"), "C1", CardKind.PROOF, "Demo")
     }
-    assertThrows<IllegalArgumentException>("validateOwnedImplPaths(includeNote=false) must reject notes-only paths") {
-        CardGraphValidator.validateOwnedImplPaths(listOf("notes/TERMINAL.tex"), "TERMINAL", "Demo", includeNote = false)
+    assertThrows<IllegalArgumentException>("validateOwnedPaths(includeNote=false) must reject notes-only paths") {
+        CardGraphValidator.validateOwnedPaths(listOf("notes/TERMINAL.tex"), "TERMINAL", CardKind.PROOF, "Demo", includeNote = false)
     }
-    val valid = CardGraphValidator.validateOwnedImplPaths(listOf("src/Demo/Impl/Foo.lean"), "C1", "Demo")
-    assertTrue("src/Demo/Impl/Foo.lean" in valid && "notes/C1.tex" in valid, "validateOwnedImplPaths must preserve Impl path and append notes path")
-    val pureImpl = CardGraphValidator.validateOwnedImplPaths(
+    val valid = CardGraphValidator.validateOwnedPaths(listOf("src/Demo/Impl/Foo.lean"), "C1", CardKind.PROOF, "Demo")
+    assertTrue("src/Demo/Impl/Foo.lean" in valid && "notes/C1.tex" in valid, "validateOwnedPaths must preserve Impl path and append notes path")
+    val pureImpl = CardGraphValidator.validateOwnedPaths(
         listOf("src/Demo/Impl/Main.lean", "notes/TERMINAL.tex"),
         "TERMINAL",
+        CardKind.PROOF,
         "Demo",
         includeNote = false,
     )
     assertTrue(pureImpl == listOf("src/Demo/Impl/Main.lean"), "includeNote=false must store pure Impl paths only: $pureImpl")
-    val revalidated = CardGraphValidator.validateOwnedImplPaths(pureImpl, "TERMINAL-2", "Demo")
+    val revalidated = CardGraphValidator.validateOwnedPaths(pureImpl, "TERMINAL-2", CardKind.PROOF, "Demo")
     assertTrue(revalidated == listOf("src/Demo/Impl/Main.lean", "notes/TERMINAL-2.tex"), "revalidating pure Impl paths with TERMINAL-2 must attach notes/TERMINAL-2.tex: $revalidated")
-    println("[PASS] CardGraphValidator.validateOwnedImplPaths requires Impl path & supports includeNote=false")
+    println("[PASS] CardGraphValidator.validateOwnedPaths requires Impl path & supports includeNote=false")
 }
 
 private fun testStaticResolveFrontendRootDir() {
@@ -1208,11 +1205,11 @@ private fun testContentAddressedStoreDeleteIfOlderThan() {
         val cutoff = System.currentTimeMillis() - 3600_000L
         cas.put(payload)
         assertTrue(!cas.deleteIfOlderThan(entry.sha256, cutoff), "recently re-put blob must survive deleteIfOlderThan")
-        assertTrue(cas.has(entry.sha256), "blob must remain readable after failed deleteIfOlderThan")
+        assertTrue(cas.blobFile(entry.sha256).isFile, "blob must remain readable after failed deleteIfOlderThan")
 
         assertTrue(blob.setLastModified(oldTime), "setLastModified oldTime again")
         assertTrue(cas.deleteIfOlderThan(entry.sha256, cutoff), "stale unreferenced blob must be deleted")
-        assertTrue(!cas.has(entry.sha256), "deleted blob must no longer exist")
+        assertTrue(!cas.blobFile(entry.sha256).isFile, "deleted blob must no longer exist")
     } finally {
         FileUtils.deleteRecursivelySafe(casDir.toFile())
     }
@@ -1629,9 +1626,9 @@ private fun testProjectCodeStatsLineCounter() {
     val (totalLines, codeLines) = ProjectCodeStatsService.countLeanLines(sample)
     assertTrue(totalLines == 8, "expected 8 total lines, got $totalLines")
     assertTrue(codeLines == 3, "expected 3 net code lines, got $codeLines")
-    assertTrue(ProjectCodeStatsService.countTextLines("a\nb\n") == 2, "countTextLines trailing newline")
-    assertTrue(ProjectCodeStatsService.countTextLines("a\nb") == 2, "countTextLines no trailing newline")
-    assertTrue(ProjectCodeStatsService.countTextLines("") == 0, "countTextLines empty")
+    assertTrue(FileUtils.countLines("a\nb\n") == 2, "countLines trailing newline")
+    assertTrue(FileUtils.countLines("a\nb") == 2, "countLines no trailing newline")
+    assertTrue(FileUtils.countLines("") == 0, "countLines empty")
     println("[PASS] ProjectCodeStatsService.countLeanLines handles comments, nested blocks & strings")
 }
 
@@ -1727,25 +1724,10 @@ private fun testToolchainManagerMathlibCacheHealthAndSelfHeal() {
         File(initDir417, "Init.trace").writeText("ok")
         assertTrue(ToolchainManager.isMathlibCacheHealthy(mathlib417), "Lean 4.17+ layout must be healthy")
         assertTrue(ToolchainManager.diagnosePackageEnvHealth(mathlib417) == null, "Lean 4.17+ manifest mathlib env must pass")
-
-        val cacheLib = File(lib416, "Cache").apply { assertTrue(mkdirs(), "mkdir cacheLib") }
-        val cacheIr = File(mathlib416, ".lake/packages/mathlib/.lake/build/ir/Cache").apply { assertTrue(mkdirs(), "mkdir cacheIr") }
-        val mathlibIr = File(mathlib416, ".lake/packages/mathlib/.lake/build/ir/Mathlib").apply { assertTrue(mkdirs(), "mkdir mathlibIr") }
-        val cacheBin = File(mathlib416, ".lake/packages/mathlib/.lake/build/bin").apply { assertTrue(mkdirs(), "mkdir cacheBin") }
-        val pwJs = File(mathlib416, ".lake/packages/proofwidgets/.lake/build/js").apply { assertTrue(mkdirs(), "mkdir pwJs") }
-        File(cacheLib, "Main.olean").writeText("keep")
-        File(cacheIr, "Main.c").writeText("keep")
-        File(mathlibIr, "Init.c").writeText("delete")
-        File(cacheBin, "cache").writeText("keep")
-        File(pwJs, "widget.js").writeText("keep")
-
-        ToolchainManager.cleanPartialMathlibArtifacts(mathlib416)
-        assertTrue(!initDir416.exists() && !File(lib416, "Mathlib.olean").exists() && !File(lib416, "Mathlib.trace").exists() && !mathlibIr.exists(), "Mathlib partial artifacts must be removed")
-        assertTrue(File(cacheLib, "Main.olean").isFile && File(cacheIr, "Main.c").isFile && File(cacheBin, "cache").isFile && File(pwJs, "widget.js").isFile, "Cache & proofwidgets artifacts must be preserved")
     } finally {
         FileUtils.deleteRecursivelySafe(tmpRoot)
     }
-    println("[PASS] ToolchainManager Mathlib cache health validation & partial artifact cleanup")
+    println("[PASS] ToolchainManager Mathlib cache health validation")
 }
 
 private fun testToolchainPackageStoreDeduplication() {
@@ -1803,15 +1785,15 @@ private fun testToolchainPackageStoreDeduplication() {
         val keysC = ToolchainManager.computePackageStoreKeys(tc16, envBatOverride)
         val keysA17 = ToolchainManager.computePackageStoreKeys(tc17, envA)
 
-        assertTrue(keysA["mathlib"]?.pkgKey == keysB["mathlib"]?.pkgKey, "mathlib+foo and mathlib+bar must share mathlib pkgKey")
-        assertTrue(keysA["batteries"]?.pkgKey == keysB["batteries"]?.pkgKey, "mathlib+foo and mathlib+bar must share batteries pkgKey")
-        assertTrue(keysA["mathlib"]?.pkgKey != keysC["mathlib"]?.pkgKey, "overriding batteries rev must change mathlib pkgKey")
-        assertTrue(keysA["mathlib"]?.pkgKey != keysA17["mathlib"]?.pkgKey, "different leanToolchain must change mathlib pkgKey")
+        assertTrue(keysA["mathlib"] == keysB["mathlib"], "mathlib+foo and mathlib+bar must share mathlib pkgKey")
+        assertTrue(keysA["batteries"] == keysB["batteries"], "mathlib+foo and mathlib+bar must share batteries pkgKey")
+        assertTrue(keysA["mathlib"] != keysC["mathlib"], "overriding batteries rev must change mathlib pkgKey")
+        assertTrue(keysA["mathlib"] != keysA17["mathlib"], "different leanToolchain must change mathlib pkgKey")
 
         // 2. Promote Env A into .store/, then Env B reuses mathlib & batteries via symlinks without needing cache download.
         val mutexes = ConcurrentHashMap<String, Mutex>()
         runBlocking {
-            ToolchainManager.promotePackagesToStore(tc16, envA, storeRoot, keysA, mutexes)
+            ToolchainManager.promotePackagesToStore(envA, storeRoot, keysA, mutexes)
         }
         val mathLinkA = File(envA, ".lake/packages/mathlib")
         assertTrue(Files.isSymbolicLink(mathLinkA.toPath()), "Env A mathlib must be symlinked into .store/")
@@ -1825,10 +1807,6 @@ private fun testToolchainPackageStoreDeduplication() {
             "Env A and Env B mathlib symlinks must resolve to the exact same .store/ directory",
         )
         assertTrue(ToolchainManager.isMathlibCacheHealthy(envB), "Env B must immediately have healthy Mathlib cache after store hit")
-
-        // Guard: cleanPartialMathlibArtifacts must NOT mutate symlinked .store/ mathlib.
-        ToolchainManager.cleanPartialMathlibArtifacts(envB)
-        assertTrue(ToolchainManager.isMathlibCacheHealthy(envB), "cleanPartialMathlibArtifacts must skip symlinked .store/ mathlib")
 
         // 3. Direct single-hop job symlink + minimal per-env roBindDirsForEnvDir.
         val jobDir = File(tmpRoot, "job-ws").apply { mkdirs() }
@@ -1942,7 +1920,7 @@ private fun testActiveSlotLoadBalancingAndThreadBudget() {
 private fun testWorkerHeartbeatTimeoutUnregisterAndClose() {
     val registry = WorkerRegistry()
     val nodeId = WorkerNodeId("11111111-2222-3333-4444-555555555555")
-    val rec = sampleWorkerNode(nodeId, nodeName = "mac-test", hostname = "mac.local", cpuCores = 14)
+    val rec = sampleWorkerNode(nodeId, nodeName = "mac-test", cpuCores = 14)
     val emptyEnv = RuntimeEnvSnapshot(emptyList(), emptyList(), emptyMap(), emptyMap())
     val live1 = registry.registerLocal(rec, { _ -> }, emptyEnv)
     live1.lastHeartbeatAt = Instant.fromEpochSeconds(1000L, 0)
@@ -2620,12 +2598,12 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     val telemetry = TelemetryStore()
     val registry = WorkerRegistry()
     val emptyWorkload = MonitorWorkloadBundle(emptyList(), emptyMap(), emptyMap(), 0, 0)
-    for (expected in listOf("1h", "6h", "24h", "3d")) {
-        val snap = telemetry.buildMonitorSnapshot(expected, registry, emptyWorkload, null)
-        assertTrue(snap.range == expected, "MonitorSnapshot range mismatch for $expected: ${snap.range}")
+    for ((rangeKey, expectedBucket) in listOf("1h" to 30L, "6h" to 180L, "24h" to 720L, "3d" to 2160L)) {
+        val snap = telemetry.buildMonitorSnapshot(rangeKey, registry, emptyWorkload, null)
+        assertTrue(snap.bucket == expectedBucket, "MonitorSnapshot bucket mismatch for $rangeKey: ${snap.bucket}")
     }
     val fallbackSnap = telemetry.buildMonitorSnapshot("5h", registry, emptyWorkload, null)
-    assertTrue(fallbackSnap.range == "1h", "Unknown range '5h' must normalize to '1h', got: ${fallbackSnap.range}")
+    assertTrue(fallbackSnap.bucket == 30L, "Unknown range '5h' must normalize to '1h' (bucket=30), got: ${fallbackSnap.bucket}")
 
     val ownerId = UserId(7)
     val ownerRec = UserRecord(
@@ -2647,11 +2625,9 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         ownerUserId = ownerId,
         nodeName = "gpu-1",
         label = "GPU-1",
-        hostname = "secret-host",
         remoteAddress = "10.0.0.9",
         osPlatform = "Linux x86_64",
         cpuCores = 16,
-        lastSeenAt = Instant.fromEpochSeconds(1700000000L),
     )
     val sampleWorkload = MonitorWorkloadBundle(
         nodes = listOf(nodeRec),
@@ -2690,7 +2666,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     val opsRow = OpsJobRow(
         "job-1", "demo", "P01A", "Child Lemma", "sess-1",
         JobKind.ACCEPTANCE, "SUCCEEDED", "DONE",
-        "alice", "Alice", "worker-1", "mac",
+        "alice", "Alice", "worker-1",
         "src/Targets/P01A.lean", 1, 0, 0, null, true, 12L,
         1200L, 450L, 9800L, 620L, 10870L,
         1700000000L, 1700000001L, 1700000012L,
@@ -2704,16 +2680,15 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         "OpsJobRow serialization",
     )
 
-    // PanelJobDetailResponse embeds job: OpsJobRow without projectSlug
+    // PanelJobDetailResponse embeds job: OpsJobRow without projectSlug or projectTitle
     val jobDetail = PanelJobDetailResponse(
         job = opsRow,
-        projectTitle = "Demo Project",
         targetPaths = listOf("src/Targets/P01A.lean"),
         targetMainlineRevisionSeq = 11L,
         attempts = emptyList(),
     )
     val jobDetailJson = dataJson.encodeToString(jobDetail)
-    assertTrue(""""job":{""" in jobDetailJson && """"projectTitle":"Demo Project"""" in jobDetailJson && "projectSlug" !in jobDetailJson, "PanelJobDetailResponse serialization: $jobDetailJson")
+    assertTrue(""""job":{""" in jobDetailJson && "projectSlug" !in jobDetailJson && "projectTitle" !in jobDetailJson, "PanelJobDetailResponse serialization: $jobDetailJson")
 
     // SlowJobEntry includes sessionId
     val slowEntry = SlowJobEntry(id = "job-1", projectId = "demo", cardCode = "P01A", sessionId = "sess-1", state = "passed", finishedAt = 1700000012L)
@@ -2745,7 +2720,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     assertTrue(""""updatedAt":1700000456""" in cardItemJson && "description" !in cardItemJson, "ProjectCardItem serialization")
 
     val cardSession = PanelCardSessionItem(
-        "sess-1", "COMPLETED", "alice", "Alice", null, null,
+        "sess-1", "COMPLETED", "alice", "Alice", null,
         2, "ACCEPTANCE", "SUCCEEDED",
         "2026-12-18T10:00:00Z", "2026-12-18T12:00:00Z",
         "2026-12-18T10:15:00Z", 900000L,
@@ -2754,20 +2729,14 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     val cardSessJson = dataJson.encodeToString(cardSession)
     assertTrue(""""endedAt":"2026-12-18T10:15:00Z"""" in cardSessJson && """"durationMs":900000""" in cardSessJson && """"feedbackId":"fb-1"""" in cardSessJson && """"feedbackKind":"INVALID_STATEMENT"""" in cardSessJson, "PanelCardSessionItem serialization")
 
-    val sessJob = PanelSessionJobItem(
-        "job-1", JobKind.CHECK, "SUCCEEDED", "DONE", listOf("src/Impl/P01A.lean"),
-        "worker-1", "mac", true, null, 1, 0, 0, null,
-        500L, 300L, 2100L, 400L, 2800L, 3300L,
-        "2026-12-18T10:01:00Z", "2026-12-18T10:01:01Z", "2026-12-18T10:01:04Z",
-    )
     val sessDetail = PanelSessionDetailResponse(
         "sess-1", "demo", "P01A", "Child Lemma", CardKind.PROOF, "COMPLETED",
-        "alice", "Alice", null, null,
+        "alice", "Alice", null,
         "2026-12-18T10:00:00Z", "2026-12-18T12:00:00Z", "2026-12-18T10:15:00Z", 900000L,
-        listOf(sessJob),
+        listOf(opsRow),
     )
     val sessDetailJson = dataJson.encodeToString(sessDetail)
-    assertTrue(""""jobs":[""" in sessDetailJson && """"totalMs":3300""" in sessDetailJson && """"auditMs":400""" in sessDetailJson, "PanelSessionDetailResponse serialization")
+    assertTrue(""""jobs":[""" in sessDetailJson && """"auditMs":620""" in sessDetailJson && """"durationMs":10870""" in sessDetailJson, "PanelSessionDetailResponse serialization")
 
     // 3. JobLogStore incremental offset streaming to EOF
     val logRoot = Files.createTempDirectory("vl-unit-joblog-stream")
@@ -2869,8 +2838,8 @@ private fun testInterProjectDependenciesUnitChecks() {
 
     val manifestPlain = """{"version":"1.1.0","packagesDir":".lake/packages","packages":[],"lakeDir":".lake"}"""
     val manifestWithInternalPath = """{"version":"1.1.0","packagesDir":".lake/packages","packages":[{"type":"path","name":"dep_a","dir":".voirilean-deps/dep-a"}],"lakeDir":".lake"}"""
-    val envBase = SourceStore.computeRuntimeEnvHashCanonical("leanprover/lean4:v4.16.0", ok2Lib, manifestPlain)
-    val envWithInternal = SourceStore.computeRuntimeEnvHashCanonical("leanprover/lean4:v4.16.0", synced, manifestWithInternalPath)
+    val envBase = SourceStore.computeRuntimeEnvHash("leanprover/lean4:v4.16.0", ok2Lib, manifestPlain)
+    val envWithInternal = SourceStore.computeRuntimeEnvHash("leanprover/lean4:v4.16.0", synced, manifestWithInternalPath)
     assertTrue(envBase == envWithInternal, "Internal .voirilean-deps must NOT alter runtimeEnvHash")
 
     val revImpl = SourceChecks.scanTexts(mapOf("src/Demo/Impl/Bad.lean" to "import Targets.C01\ntheorem x : True := sorry\n"), listOf("sorry"), setOf("src/Demo/Impl/Bad.lean"))
@@ -3003,7 +2972,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
         attempt = 1,
-        phase = JobPhase.SYNCING,
         stepUpdates = listOf(
             JobStepUpdate("sync_source", "running", "拉取缺失源码 Blob", 0L, 500L, "blobs"),
             JobStepUpdate("sync_source", "running", "拉取缺失源码 Blob", 120L, 500L, "blobs"),
@@ -3017,7 +2985,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
         attempt = 1,
-        phase = JobPhase.FULL_BUILD,
         logChunk = "✔ [6075/7426] Built SelbergSieve.Impl.",
         stepUpdates = listOf(
             JobStepUpdate("source_check", "running", "词法与安全白名单检查"),
@@ -3032,7 +2999,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
         attempt = 1,
-        phase = JobPhase.FULL_BUILD,
         logChunk = "GreenTao.Main\nBuild completed successfully.\n",
         nowSec = 1020L,
     )
@@ -3040,7 +3006,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
         attempt = 1,
-        phase = JobPhase.FULL_BUILD,
         stepUpdates = listOf(JobStepUpdate("build_lib", "passed", durationMs = 4321L, isLakeBuild = true)),
         nowSec = 1021L,
     )
@@ -3048,7 +3013,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
         attempt = 1,
-        phase = JobPhase.COMPILING,
         logChunk = "✔ [8595/8687] Built Targets.TERMINAL\nBuild completed successfully.\n",
         stepUpdates = listOf(JobStepUpdate("build_targets", "running", "lake build Targets", isLakeBuild = true)),
         nowSec = 1030L,
@@ -3057,7 +3021,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
         attempt = 1,
-        phase = JobPhase.AXIOM_AUDIT,
         stepUpdates = listOf(
             JobStepUpdate("build_targets", "passed", durationMs = 8900L, isLakeBuild = true),
             JobStepUpdate("axiom_audit", "running", "运行 VoirileanAxiomAudit.lean"),
@@ -3080,7 +3043,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-clean",
         kind = JobKind.REBUILD,
         attempt = 1,
-        phase = JobPhase.SEEDING,
         stepUpdates = listOf(
             JobStepUpdate("sync_cache", "skipped", "强制全量重编，跳过缓存", durationMs = 0L),
             JobStepUpdate("sync_cache", "running", "未命中本地种子"),
@@ -3096,23 +3058,22 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-inc",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
-        phase = JobPhase.COMPILING,
         logChunk = "⚠ [8500/8687] Replayed Targets.P01\n✔ [8600/8687] Fetched Mathlib.Foo\n",
         stepUpdates = listOf(JobStepUpdate("build_targets", "running", "lake build Targets", isLakeBuild = true)),
         nowSec = 2005L,
     ).first { it.key == "build_targets" }
     assertTrue(incTargets0.status == "running" && incTargets0.progressCurrent == null && incTargets0.progressTotal == null, "indeterminate before first Built")
 
-    val incTargets1 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, JobPhase.COMPILING, "✔ [8683/8687] Built Targets.P51\n", nowSec = 2008L).first { it.key == "build_targets" }
+    val incTargets1 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "✔ [8683/8687] Built Targets.P51\n", nowSec = 2008L).first { it.key == "build_targets" }
     assertTrue(incTargets1.progressCurrent == 1L && incTargets1.progressTotal == 5L && incTargets1.progressUnit == "modules" && incTargets1.detail?.contains("已跳过 8,682 个缓存") == true, "1/5 modules")
 
-    val incTargetsReplay = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, JobPhase.COMPILING, "⚠ [8684/8687] Replayed Targets.P52\n", nowSec = 2009L).first { it.key == "build_targets" }
+    val incTargetsReplay = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "⚠ [8684/8687] Replayed Targets.P52\n", nowSec = 2009L).first { it.key == "build_targets" }
     assertTrue(incTargetsReplay.progressCurrent == 1L && incTargetsReplay.progressTotal == 5L, "Replayed keeps 1/5")
 
-    val incTargets2 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, JobPhase.COMPILING, "✔ [8685/8687] Built Targets.P53\n✖ [8686/8687] Building Targets.P54\n", nowSec = 2012L).first { it.key == "build_targets" }
+    val incTargets2 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "✔ [8685/8687] Built Targets.P53\n✖ [8686/8687] Building Targets.P54\n", nowSec = 2012L).first { it.key == "build_targets" }
     assertTrue(incTargets2.progressCurrent == 2L && incTargets2.progressTotal == 4L && incTargets2.detail?.contains("已跳过 8,683 个缓存") == true, "2/4 modules")
 
-    val incTargetsDone = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, JobPhase.COMPILING, "Build completed successfully.\n", nowSec = 2015L).first { it.key == "build_targets" }
+    val incTargetsDone = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "Build completed successfully.\n", nowSec = 2015L).first { it.key == "build_targets" }
     assertTrue(incTargetsDone.status == "passed" && incTargetsDone.progressCurrent == 2L && incTargetsDone.progressTotal == 2L, "partial-cache tail freezes at 2/2")
 
     // 2c. 100% cache hit
@@ -3121,7 +3082,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-cached",
         kind = JobKind.CHECK,
         attempt = 1,
-        phase = JobPhase.FULL_BUILD,
         logChunk = "Build completed successfully.\n",
         stepUpdates = listOf(JobStepUpdate("build_lib", "running", "lake build 主库", isLakeBuild = true)),
         nowSec = 3005L,
@@ -3130,7 +3090,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-cached",
         kind = JobKind.CHECK,
         attempt = 1,
-        phase = JobPhase.COMPILING,
         logChunk = "⚠ [8685/8687] Replayed Targets.C01\nBuild completed successfully.\n",
         stepUpdates = listOf(
             JobStepUpdate("build_lib", "passed", durationMs = 200L, isLakeBuild = true),
@@ -3142,7 +3101,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-cached",
         kind = JobKind.CHECK,
         attempt = 1,
-        phase = JobPhase.COMPILING,
         stepUpdates = listOf(JobStepUpdate("build_targets", "passed", durationMs = 300L, isLakeBuild = true)),
         nowSec = 3011L,
     )
@@ -3157,7 +3115,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-p2",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
-        phase = JobPhase.FULL_BUILD,
         logChunk = "Build completed successfully.\n",
         stepUpdates = listOf(JobStepUpdate("build_lib", "running", "lake build 主库", isLakeBuild = true)),
         nowSec = 4005L,
@@ -3166,7 +3123,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-p2",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
-        phase = JobPhase.COMPILING,
         logChunk = "✔ [7427/7428] Built Demo.Impl.Stub1\nBuild completed successfully.\n",
         stepUpdates = listOf(
             JobStepUpdate("build_lib", "passed", durationMs = 500L, isLakeBuild = true),
@@ -3185,7 +3141,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-p2",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
-        phase = JobPhase.COMPILING,
         stepUpdates = listOf(JobStepUpdate("phase2_targets", "running", "src/Targets/P02.lean", 1L, 2L, "files")),
         nowSec = 4025L,
     ).first { it.key == "phase2_targets" }
@@ -3194,7 +3149,6 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-p2",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
-        phase = JobPhase.COMPILING,
         stepUpdates = listOf(JobStepUpdate("phase2_targets", "passed", progressCurrent = 2L, progressTotal = 2L, progressUnit = "files", durationMs = 700L)),
         nowSec = 4026L,
     ).first { it.key == "phase2_targets" }
@@ -3297,6 +3251,8 @@ class UnitChecksTest {
     @Test fun workspaceVersionRouteIsolation() = testWorkspaceVersionRouteIsolation()
     @Test fun gitMirrorEndToEnd() = testGitMirrorEndToEnd()
     @Test fun sessionEndedAtUsesJdbcParameterBinding() = testSessionEndedAtUsesJdbcParameterBinding()
+    @Test fun bug1MaintenanceStubValidationDoesNotThrowCallFinish() = testBug1MaintenanceStubValidation()
+    @Test fun bug2McpSnakeCaseEmptyStringAndEnumDecoding() = testBug2McpSnakeCaseDecoding()
 }
 
 private fun testMcpServerBasics() {
@@ -3516,4 +3472,69 @@ private fun testSessionEndedAtUsesJdbcParameterBinding() {
         "bound JDBC argument must match (endedAt.columnType, now): (${qb.args[0].first::class.simpleName}, ${qb.args[0].second})",
     )
     println("[PASS] Sessions.endedAt uses JDBC QueryParameter binding (same TZ path as createdAt)")
+}
+
+private fun testBug1MaintenanceStubValidation() {
+    val existing = setOf("src/Demo/Impl/Existing.lean", "src/Demo/Specs/Base.lean")
+    val overlay = setOf("src/Demo/Impl/Edited.lean")
+    val ok = CardGraphValidator.validateStubFiles(
+        moduleRoot = "Demo",
+        existingMainlinePaths = existing,
+        stubFiles = mapOf("src/Demo/Impl/NewStub.lean" to "theorem t : True := trivial\n"),
+        forbidKeys = overlay,
+        forbidExistingMainline = true,
+    )
+    assertTrue(ok.keys == setOf("src/Demo/Impl/NewStub.lean"), "valid maintenance stub must pass")
+
+    assertThrows<IllegalArgumentException>("existing mainline stub must throw IllegalArgumentException (not CallFinish)") {
+        CardGraphValidator.validateStubFiles(
+            moduleRoot = "Demo",
+            existingMainlinePaths = existing,
+            stubFiles = mapOf("src/Demo/Impl/Existing.lean" to "theorem x : True := trivial\n"),
+            forbidKeys = overlay,
+            forbidExistingMainline = true,
+        )
+    }
+    assertThrows<IllegalArgumentException>("overlay-colliding stub must throw IllegalArgumentException (not CallFinish)") {
+        CardGraphValidator.validateStubFiles(
+            moduleRoot = "Demo",
+            existingMainlinePaths = existing,
+            stubFiles = mapOf("src/Demo/Impl/Edited.lean" to "theorem x : True := trivial\n"),
+            forbidKeys = overlay,
+            forbidExistingMainline = true,
+        )
+    }
+    println("[PASS] Bug #1: maintenance stub validation uses IllegalArgumentException/Result instead of HTTP CallFinish")
+}
+
+private fun testBug2McpSnakeCaseDecoding() {
+    val emptyWrite = McpService.snakeMcpJson.decodeFromString<WriteFileRequest>(
+        """{"path":"src/Demo/Impl/Empty.lean","content":"","expected_sha256":"abc123"}""",
+    )
+    assertTrue(
+        emptyWrite.path == "src/Demo/Impl/Empty.lean" && emptyWrite.content == "" && emptyWrite.expectedSha256 == "abc123",
+        "write_file must allow empty content and decode expected_sha256",
+    )
+
+    val emptyReplace = McpService.snakeMcpJson.decodeFromString<ReplaceFileRequest>(
+        """{"path":"src/Demo/Impl/A.lean","old_text":"-- remove me\n","new_text":"","replace_all":true}""",
+    )
+    assertTrue(emptyReplace.oldText == "-- remove me\n" && emptyReplace.newText == "" && emptyReplace.replaceAll, "replace_in_file must allow empty new_text")
+
+    val giveUp = McpService.snakeMcpJson.decodeFromString<GiveUpRequest>(
+        """{"reason_type":"invalid_statement","reason":"missing hypothesis","evidence":"counterexample n=0"}""",
+    )
+    assertTrue(giveUp.reasonType == GiveUpReason.INVALID_STATEMENT && giveUp.evidence == "counterexample n=0", "give_up must decode lowercase snake_case enum")
+
+    val createCard = McpService.snakeMcpJson.decodeFromString<AdminCreateCardRequest>(
+        """{"project_id":"demo","code":"FIX_1","title":"Fix","kind":"maintenance","owned_paths":["src/Targets/C01.lean"],"depends_on":["C00"]}""",
+    )
+    assertTrue(
+        createCard.projectId == ProjectId("demo") &&
+            createCard.kind == CardKind.MAINTENANCE &&
+            createCard.ownedPaths == listOf("src/Targets/C01.lean") &&
+            createCard.dependsOn == listOf("C00"),
+        "admin create card snake_case decoding mismatch: $createCard",
+    )
+    println("[PASS] Bug #2: McpService.snakeMcpJson decodes empty content/new_text & case-insensitive enums")
 }

@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.worker
 
 import dev.voirilyn.voirilean.utils.FileUtils
+import dev.voirilyn.voirilean.utils.HostOs
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.timeout
@@ -38,16 +39,9 @@ object WorkerSelfUpdate {
         val output: String,
     )
 
-    @JvmStatic
-    @JvmOverloads
     fun isLaunchedByWrapperScript(env: Map<String, String> = System.getenv()): Boolean =
         env[WORKER_LAUNCHER_ENV]?.trim() == "1"
 
-    @JvmStatic
-    fun sha256File(file: File): String = FileUtils.sha256File(file)
-
-    @JvmStatic
-    @JvmOverloads
     fun resolveRunningWorkerJar(env: Map<String, String> = System.getenv()): File? {
         val fromEnv = env[WORKER_JAR_ENV]?.trim()?.takeIf { it.isNotEmpty() }?.let(::File)
         if (fromEnv != null && fromEnv.isFile) {
@@ -62,18 +56,15 @@ object WorkerSelfUpdate {
         return null
     }
 
-    @JvmStatic
     fun computeRunningWorkerJarSha256(): String? =
-        resolveRunningWorkerJar()?.let { jar -> runCatching { sha256File(jar) }.getOrNull() }
+        resolveRunningWorkerJar()?.let { jar -> runCatching { FileUtils.sha256File(jar) }.getOrNull() }
 
-    @JvmStatic
     fun resolveCurrentJavaBinary(): String {
         val fromHandle = runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull()
         if (!fromHandle.isNullOrBlank() && File(fromHandle).isFile) {
             return fromHandle
         }
-        val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
-        val exeName = if (isWindows) "java.exe" else "java"
+        val exeName = if (HostOs.isWindows) "java.exe" else "java"
         val fromHome = File(System.getProperty("java.home"), "bin/$exeName")
         if (fromHome.isFile) {
             return fromHome.absolutePath
@@ -81,8 +72,6 @@ object WorkerSelfUpdate {
         return exeName
     }
 
-    @JvmStatic
-    @JvmOverloads
     fun verifyStagedJarBootable(
         candidateJar: File,
         javaBin: String = resolveCurrentJavaBinary(),
@@ -111,8 +100,6 @@ object WorkerSelfUpdate {
         }
     }
 
-    @JvmStatic
-    @JvmOverloads
     fun isRecentDuplicateUpdateAttempt(
         markerFile: File,
         expectedSha256: String,
@@ -129,8 +116,6 @@ object WorkerSelfUpdate {
             (nowMs - prevTs) < LOOP_GUARD_WINDOW_MS
     }
 
-    @JvmStatic
-    @JvmOverloads
     fun recordUpdateAttempt(
         markerFile: File,
         expectedSha256: String,
@@ -158,11 +143,7 @@ object WorkerSelfUpdate {
             client.prepareGet(downloadUrl) {
                 header("X-User-UUID", userUuid)
                 header("X-Node-Name", nodeName)
-                timeout {
-                    connectTimeoutMillis = 15_000L
-                    socketTimeoutMillis = 120_000L
-                    requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS
-                }
+                timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
             }.execute { resp ->
                 if (!resp.status.isSuccess()) {
                     error("HTTP ${resp.status.value} downloading worker JAR from central")

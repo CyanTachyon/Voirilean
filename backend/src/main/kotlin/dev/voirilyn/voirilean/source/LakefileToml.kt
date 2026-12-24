@@ -9,11 +9,7 @@ import dev.voirilyn.voirilean.dataClass.ExternalLakeDependency
 object LakefileToml {
     private val headerRegex =
         Regex("""^(?:\[\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*]]|\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*])$""")
-    private val nameAssignRegex = Regex("""^name\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-    private val pathAssignRegex = Regex("""^path\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-    private val gitAssignRegex = Regex("""^git\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-    private val revAssignRegex = Regex("""^rev\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
-    private val subDirAssignRegex = Regex("""^subDir\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
+    private val stringAssignRegex = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]+)"|'([^']+)')\s*$""")
     private val defaultTargetsRegex = Regex("""^defaultTargets\s*=\s*.*$""")
 
     data class Block(
@@ -32,21 +28,13 @@ object LakefileToml {
         var escaped = false
         for (i in line.indices) {
             val ch = line[i]
-            if (escaped) {
-                escaped = false
-                continue
-            }
-            if (inDouble) {
-                if (ch == '\\') escaped = true
-                else if (ch == '"') inDouble = false
-            } else if (inSingle) {
-                if (ch == '\'') inSingle = false
-            } else {
-                when (ch) {
-                    '"' -> inDouble = true
-                    '\'' -> inSingle = true
-                    '#' -> return line.substring(0, i)
-                }
+            if (escaped) { escaped = false; continue }
+            when {
+                inDouble -> if (ch == '\\') escaped = true else if (ch == '"') inDouble = false
+                inSingle -> if (ch == '\'') inSingle = false
+                ch == '"' -> inDouble = true
+                ch == '\'' -> inSingle = true
+                ch == '#' -> return line.substring(0, i)
             }
         }
         return line
@@ -80,10 +68,7 @@ object LakefileToml {
     }
 
     fun parseTables(toml: String): List<Pair<String, List<String>>> =
-        parseBlocks(toml).mapNotNull { block ->
-            val hdr = block.normalizedHeader ?: return@mapNotNull null
-            hdr to block.cleanedLines
-        }
+        parseBlocks(toml).mapNotNull { block -> block.normalizedHeader?.let { it to block.cleanedLines } }
 
     fun isRequireHeader(normalizedHeader: String?): Boolean =
         normalizedHeader == "[[require]]" || normalizedHeader == "[require]"
@@ -94,47 +79,42 @@ object LakefileToml {
     fun isDefaultTargetsLine(rawLine: String): Boolean =
         defaultTargetsRegex.matches(stripLineComment(rawLine).trim())
 
-    private fun extractField(lines: List<String>, regex: Regex): String? {
+    private fun stringFields(lines: List<String>): Map<String, String> = buildMap {
         for (rawLine in lines) {
-            val line = stripLineComment(rawLine).trim()
-            if (line.isEmpty()) continue
-            val m = regex.matchEntire(line) ?: continue
-            val value = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim()
-            if (value.isNotEmpty()) return value
+            val m = stringAssignRegex.matchEntire(stripLineComment(rawLine).trim()) ?: continue
+            val value = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+            if (value.isNotEmpty()) putIfAbsent(m.groupValues[1], value)
         }
-        return null
     }
 
-    fun nameField(lines: List<String>): String? = extractField(lines, nameAssignRegex)
+    fun nameField(lines: List<String>): String? = stringFields(lines)["name"]
 
-    fun pathField(lines: List<String>): String? = extractField(lines, pathAssignRegex)
+    fun pathField(lines: List<String>): String? = stringFields(lines)["path"]
 
-    fun isInternalRequireLines(lines: List<String>): Boolean {
-        val p = pathField(lines) ?: return false
-        return LeanImportsGenerator.isInternalDepPath(p)
-    }
+    fun isInternalRequireLines(lines: List<String>): Boolean =
+        pathField(lines)?.let(LeanImportsGenerator::isInternalDepPath) == true
 
     fun isInternalRequireBlock(block: Block): Boolean =
         isRequireHeader(block.normalizedHeader) && isInternalRequireLines(block.rawLines)
 
-    fun extractExternalDependencies(lakefileToml: String): List<ExternalLakeDependency> =
+    fun externalRequireTables(lakefileToml: String): List<List<String>> =
         parseTables(lakefileToml).mapNotNull { (header, lines) ->
-            if (!isRequireHeader(header) || isInternalRequireLines(lines)) return@mapNotNull null
-            val name = nameField(lines) ?: return@mapNotNull null
-            val git = extractField(lines, gitAssignRegex) ?: return@mapNotNull null
-            val rev = extractField(lines, revAssignRegex) ?: ""
-            val subDir = extractField(lines, subDirAssignRegex)
-            ExternalLakeDependency(name = name, git = git, rev = rev, subDir = subDir)
+            lines.takeIf { isRequireHeader(header) && !isInternalRequireLines(lines) }
+        }
+
+    fun extractExternalDependencies(lakefileToml: String): List<ExternalLakeDependency> =
+        externalRequireTables(lakefileToml).mapNotNull { lines ->
+            val fields = stringFields(lines)
+            val name = fields["name"] ?: return@mapNotNull null
+            val git = fields["git"] ?: return@mapNotNull null
+            ExternalLakeDependency(name = name, git = git, rev = fields["rev"] ?: "", subDir = fields["subDir"])
         }.sortedBy { it.name.lowercase() }
 
-    fun extractExternalRequireMap(lakefileToml: String): Map<String, List<String>>? {
-        val out = linkedMapOf<String, List<String>>()
-        for ((header, lines) in parseTables(lakefileToml)) {
-            if (!isRequireHeader(header) || isInternalRequireLines(lines)) continue
+    fun extractExternalRequireMap(lakefileToml: String): Map<String, List<String>>? = buildMap {
+        for (lines in externalRequireTables(lakefileToml)) {
             val name = nameField(lines)?.lowercase() ?: return null
-            out[name] = lines.sorted()
+            put(name, lines.sorted())
         }
-        return out
     }
 
     fun isExternalEnvSuperset(upstreamLakefile: String, downstreamLakefile: String): Boolean {
@@ -145,16 +125,16 @@ object LakefileToml {
 
     fun extractDirectDepSlugs(lakefileToml: String): Set<String> {
         val prefix = "${LeanImportsGenerator.INTERNAL_DEPS_DIR}/"
-        val out = linkedSetOf<String>()
-        for ((header, lines) in parseTables(lakefileToml)) {
-            if (!isRequireHeader(header)) continue
-            val p = pathField(lines)?.removePrefix("./") ?: continue
-            if (p.startsWith(prefix)) {
-                val slug = p.removePrefix(prefix).trimEnd('/')
-                if (slug.isNotEmpty() && '/' !in slug) out.add(slug)
+        return buildSet {
+            for ((header, lines) in parseTables(lakefileToml)) {
+                if (!isRequireHeader(header)) continue
+                val p = pathField(lines)?.removePrefix("./") ?: continue
+                if (p.startsWith(prefix)) {
+                    val slug = p.removePrefix(prefix).trimEnd('/')
+                    if (slug.isNotEmpty() && '/' !in slug) add(slug)
+                }
             }
         }
-        return out
     }
 
     fun renderBlocks(blocks: List<Block>): String {
@@ -170,9 +150,7 @@ object LakefileToml {
                 val trimmedBody = block.rawLines
                     .dropWhile { idx == 0 && block.header == null && it.isBlank() }
                     .dropLastWhile { it.isBlank() }
-                for (line in trimmedBody) {
-                    appendLine(line.trimEnd())
-                }
+                for (line in trimmedBody) appendLine(line.trimEnd())
             }
         }
         return joined.trimEnd() + "\n"

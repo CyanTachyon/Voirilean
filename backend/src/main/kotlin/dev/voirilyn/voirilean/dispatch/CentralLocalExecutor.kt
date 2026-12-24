@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.dispatch
 
 import dev.voirilyn.voirilean.config.localExecutorConfig
 import dev.voirilyn.voirilean.config.runtimeConfig
+import dev.voirilyn.voirilean.dataClass.ProjectId
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataClass.WorkerNodeId
 import dev.voirilyn.voirilean.database.WorkerNodes
@@ -22,7 +23,6 @@ class CentralLocalExecutor(
     private val workerNodes: WorkerNodes,
     private val workerRegistry: WorkerRegistry,
     private val jobDispatcher: JobDispatcher,
-    private val telemetryStore: TelemetryStore,
     private val toolchainManager: ToolchainManager,
     private val systemSampler: SystemSampler,
     private val engine: WorkerEngine,
@@ -41,47 +41,30 @@ class CentralLocalExecutor(
     private var heartbeatJob: Job? = null
 
     private val localTransport = object : WorkerTransport {
-        override suspend fun send(frame: WorkerFrame): Boolean {
-            if (nodeId == null) return false
-            return outboundFrames?.trySend(frame)?.isSuccess == true
-        }
+        override suspend fun send(frame: WorkerFrame): Boolean =
+            nodeId != null && outboundFrames?.trySend(frame)?.isSuccess == true
 
-        override suspend fun fetchArtifactManifest(
-            jobId: String,
-            depProjectId: String?,
-            depLeanRev: Long?,
-        ): VerifiedArtifactManifestDto? {
-            val id = nodeId ?: return null
-            val depPid = depProjectId?.let { dev.voirilyn.voirilean.dataClass.ProjectId(it) }
-            return jobDispatcher.getAuthorizedArtifactManifest(id, jobId, depPid, depLeanRev)
-        }
+        override suspend fun fetchArtifactManifest(jobId: String, depProjectId: String?, depLeanRev: Long?): VerifiedArtifactManifestDto? =
+            nodeId?.let { jobDispatcher.getAuthorizedArtifactManifest(it, jobId, depProjectId?.let(::ProjectId), depLeanRev) }
 
-        override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
-            val id = nodeId ?: return null
-            return jobDispatcher.readAuthorizedArtifactBlobs(id, jobId, sha256s)
-        }
+        override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? =
+            nodeId?.let { jobDispatcher.readAuthorizedArtifactBlobs(it, jobId, sha256s) }
 
         override suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? {
             val id = nodeId ?: return null
             if (sha256s.isEmpty()) return emptyList()
             val missing = ArrayList<String>()
             for (chunk in sha256s.map { it.lowercase() }.distinct().chunked(2000)) {
-                val part = jobDispatcher.filterMissingAuthorizedArtifactBlobs(id, jobId, chunk).getOrNull()
-                    ?: return null
-                missing.addAll(part)
+                missing.addAll(jobDispatcher.filterMissingAuthorizedArtifactBlobs(id, jobId, chunk).getOrNull() ?: return null)
             }
             return missing
         }
 
-        override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean {
-            val id = nodeId ?: return false
-            return jobDispatcher.uploadAuthorizedArtifactBlobPairs(id, jobId, blobs).isSuccess
-        }
+        override suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean =
+            nodeId?.let { jobDispatcher.uploadAuthorizedArtifactBlobPairs(it, jobId, blobs).isSuccess } == true
 
-        override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean {
-            val id = nodeId ?: return false
-            return jobDispatcher.stageAuthorizedJobArtifacts(id, jobId, req).isSuccess
-        }
+        override suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean =
+            nodeId?.let { jobDispatcher.stageAuthorizedJobArtifacts(it, jobId, req).isSuccess } == true
     }
 
     suspend fun start() {
@@ -92,7 +75,6 @@ class CentralLocalExecutor(
             reserveCpuCores = 1,
         )
         val env = toolchainManager.runtimeSnapshot()
-        val hostname = runCatching { java.net.InetAddress.getLocalHost().hostName }.getOrDefault("localhost")
         val rec = workerNodes.upsertBuiltinCentral(
             label = localExecutorConfig.label,
             defaultEnabled = localExecutorConfig.enabled,
@@ -101,7 +83,6 @@ class CentralLocalExecutor(
             defaultPreferRemoteForDiagnostic = localExecutorConfig.preferRemoteForDiagnostic,
             configuredDefaultSlots = hw.recommendedSlots,
             hardwareMaxSlots = hw.hardwareMaxSlots,
-            hostname = hostname,
             osPlatform = hw.osPlatform,
             cpuCores = hw.cpuCores,
             memoryTotalBytes = hw.memoryTotalBytes,
@@ -148,34 +129,19 @@ class CentralLocalExecutor(
     }
 
     fun stop() {
-        heartbeatJob?.cancel()
         heartbeatJob = null
-        outboundPumpJob?.cancel()
         outboundPumpJob = null
         outboundFrames?.close()
         outboundFrames = null
-        nodeId?.let { id ->
-            workerRegistry.unregisterLocal(id)
-            runCatching {
-                runBlocking { workerNodes.markDisconnected(id, kotlinx.datetime.Clock.System.now()) }
-            }
-        }
-        val parentJob = scope.coroutineContext[Job]
-        scope.cancel()
-        if (parentJob != null) {
-            runCatching {
-                runBlocking {
-                    withTimeoutOrNull(2000L) { parentJob.join() }
-                }
-            }
+        nodeId?.let { workerRegistry.unregister(it) }
+        runCatching {
+            runBlocking { withTimeoutOrNull(2000L) { scope.coroutineContext[Job]?.cancelAndJoin() } }
         }
     }
 
     private suspend fun emitHeartbeat() {
-        val id = nodeId ?: return
-        val metrics = systemSampler.sampleMetrics()
-        telemetryStore.recordWorkerHeartbeat(id, metrics)
-        jobDispatcher.onWorkerRuntimeHeartbeat(id, engine.buildHeartbeat(metrics))
+        val rec = nodeId?.let { workerRegistry.getLive(it)?.record } ?: return
+        jobDispatcher.onWorkerFrame(rec, engine.buildHeartbeat(systemSampler.sampleMetrics()))
     }
 
     private suspend fun handleFrame(frame: WorkerFrame) = inboundMutex.withLock {

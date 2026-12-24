@@ -2,7 +2,6 @@ package dev.voirilyn.voirilean.database
 
 import dev.voirilyn.voirilean.dataClass.ProjectDependencyRecord
 import dev.voirilyn.voirilean.dataClass.ProjectId
-import dev.voirilyn.voirilean.dataClass.UserId
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import kotlinx.datetime.Clock
 import org.jetbrains.exposed.sql.*
@@ -17,9 +16,6 @@ class ProjectDependencies : SqlDao<ProjectDependencies.ProjectDependencyTable>(P
         val dependsOnProjectId = projectId("depends_on_project_id")
             .references(Projects.ProjectTable.id, onDelete = ReferenceOption.CASCADE)
         val pinnedLeanRevisionSeq = long("pinned_lean_revision_seq")
-        val addedByUserId = userId("added_by_user_id")
-            .references(Users.UserTable.id, onDelete = ReferenceOption.SET_NULL)
-            .nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
         override val primaryKey = PrimaryKey(projectId, dependsOnProjectId)
@@ -33,7 +29,6 @@ class ProjectDependencies : SqlDao<ProjectDependencies.ProjectDependencyTable>(P
         projectId = row[ProjectDependencyTable.projectId],
         dependsOnProjectId = row[ProjectDependencyTable.dependsOnProjectId],
         pinnedLeanRevisionSeq = row[ProjectDependencyTable.pinnedLeanRevisionSeq],
-        addedByUserId = row[ProjectDependencyTable.addedByUserId],
         createdAt = row[ProjectDependencyTable.createdAt],
         updatedAt = row[ProjectDependencyTable.updatedAt],
     )
@@ -69,7 +64,6 @@ class ProjectDependencies : SqlDao<ProjectDependencies.ProjectDependencyTable>(P
         projectId: ProjectId,
         dependsOnProjectId: ProjectId,
         pinnedLeanRevisionSeq: Long,
-        addedByUserId: UserId?,
     ) = query {
         val now = Clock.System.now()
         upsert(
@@ -77,14 +71,12 @@ class ProjectDependencies : SqlDao<ProjectDependencies.ProjectDependencyTable>(P
             table.dependsOnProjectId,
             onUpdate = {
                 it[table.pinnedLeanRevisionSeq] = pinnedLeanRevisionSeq
-                it[table.addedByUserId] = addedByUserId
                 it[table.updatedAt] = now
             },
         ) {
             it[table.projectId] = projectId
             it[table.dependsOnProjectId] = dependsOnProjectId
             it[table.pinnedLeanRevisionSeq] = pinnedLeanRevisionSeq
-            it[table.addedByUserId] = addedByUserId
             it[table.createdAt] = now
             it[table.updatedAt] = now
         }
@@ -92,16 +84,5 @@ class ProjectDependencies : SqlDao<ProjectDependencies.ProjectDependencyTable>(P
 
     suspend fun delete(projectId: ProjectId, dependsOnProjectId: ProjectId): Boolean = query {
         deleteWhere { (table.projectId eq projectId) and (table.dependsOnProjectId eq dependsOnProjectId) } > 0
-    }
-
-    suspend fun listByProjectMap(): Map<ProjectId, List<ProjectDependencyRecord>> = query {
-        val out = linkedMapOf<ProjectId, MutableList<ProjectDependencyRecord>>()
-        selectAll()
-            .orderBy(table.projectId to SortOrder.ASC, table.dependsOnProjectId to SortOrder.ASC)
-            .forEach { row ->
-                val rec = deserialize(row)
-                out.getOrPut(rec.projectId) { mutableListOf() }.add(rec)
-            }
-        out
     }
 }

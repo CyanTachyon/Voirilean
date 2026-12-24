@@ -56,7 +56,14 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         }
     }
 
-    private fun deserialize(row: ResultRow) = CardRecord(
+    private val hasTargetCodeExpr = Case()
+        .When(with(SqlExpressionBuilder) { CardTable.targetCode.isNotNull() }, booleanLiteral(true))
+        .Else(booleanLiteral(false))
+
+    private val lightColumns: List<Expression<*>> =
+        CardTable.columns.filter { it != CardTable.targetCode } + hasTargetCodeExpr
+
+    private fun deserialize(row: ResultRow, includeTargetCode: Boolean = true) = CardRecord(
         id = row[CardTable.id].value,
         projectId = row[CardTable.projectId],
         code = row[CardTable.code],
@@ -67,12 +74,13 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         description = row[CardTable.description],
         dependsOn = row[CardTable.dependsOn],
         ownedPaths = row[CardTable.ownedPaths],
-        targetCode = row[CardTable.targetCode],
+        targetCode = if (includeTargetCode) row[CardTable.targetCode] else null,
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
         reviewSummary = row[CardTable.reviewSummary],
         completedAt = row[CardTable.completedAt],
         updatedAt = row[CardTable.updatedAt],
+        hasTargetCode = if (includeTargetCode) row[CardTable.targetCode] != null else row[hasTargetCodeExpr],
         completedByUserId = row[CardTable.completedByUserId],
         completionDurationMs = row[CardTable.completionDurationMs],
     )
@@ -170,57 +178,10 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         return parsed
     }
 
-    private val hasTargetCodeExpr = Case()
-        .When(with(SqlExpressionBuilder) { CardTable.targetCode.isNotNull() }, booleanLiteral(true))
-        .Else(booleanLiteral(false))
-
-    private val lightColumns: List<Expression<*>> = listOf(
-        CardTable.id,
-        CardTable.projectId,
-        CardTable.code,
-        CardTable.title,
-        CardTable.kind,
-        CardTable.status,
-        CardTable.priority,
-        CardTable.description,
-        CardTable.dependsOn,
-        CardTable.ownedPaths,
-        CardTable.splitDepth,
-        CardTable.createdBySplitId,
-        CardTable.reviewSummary,
-        CardTable.completedByUserId,
-        CardTable.completedAt,
-        CardTable.completionDurationMs,
-        CardTable.updatedAt,
-        hasTargetCodeExpr,
-    )
-
-    private fun deserializeLight(row: ResultRow) = CardRecord(
-        id = row[CardTable.id].value,
-        projectId = row[CardTable.projectId],
-        code = row[CardTable.code],
-        title = row[CardTable.title],
-        kind = row[CardTable.kind],
-        status = row[CardTable.status],
-        priority = row[CardTable.priority],
-        description = row[CardTable.description],
-        dependsOn = row[CardTable.dependsOn],
-        ownedPaths = row[CardTable.ownedPaths],
-        targetCode = null,
-        splitDepth = row[CardTable.splitDepth],
-        createdBySplitId = row[CardTable.createdBySplitId],
-        reviewSummary = row[CardTable.reviewSummary],
-        completedAt = row[CardTable.completedAt],
-        updatedAt = row[CardTable.updatedAt],
-        hasTargetCode = row[hasTargetCodeExpr],
-        completedByUserId = row[CardTable.completedByUserId],
-        completionDurationMs = row[CardTable.completionDurationMs],
-    )
-
     suspend fun listByProject(projectId: ProjectId): List<CardRecord> = query {
         select(lightColumns).where { table.projectId eq projectId }
             .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
-            .map(::deserializeLight)
+            .map { deserialize(it, includeTargetCode = false) }
     }
 
     suspend fun listGraphNodesByProject(projectId: ProjectId): List<CardGraphRow> = query {
@@ -308,7 +269,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             .where { table.status notInList CardStatus.voidedStatuses }
             .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
             .asSlice(0, limit)
-            .map(::deserializeLight)
+            .map { deserialize(it, includeTargetCode = false) }
     }
 
     suspend fun updateStatus(
