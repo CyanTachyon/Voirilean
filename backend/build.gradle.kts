@@ -97,6 +97,42 @@ ktor {
     }
 }
 
+val generatedAgentResourcesDir = layout.buildDirectory.dir("generated-agent-resources")
+
+val bundleAgentSidecar by tasks.registering(Exec::class) {
+    val sidecarDir = rootProject.projectDir.parentFile.resolve("agent-sidecar")
+    val outFile = generatedAgentResourcesDir.map { it.file("agent-sidecar/server.js") }
+    workingDir = sidecarDir
+    inputs.dir(sidecarDir.resolve("src"))
+    inputs.file(sidecarDir.resolve("package.json"))
+    inputs.file(sidecarDir.resolve("bun.lock"))
+    outputs.file(outFile)
+    doFirst {
+        outFile.get().asFile.parentFile.mkdirs()
+        val isWin = System.getProperty("os.name").lowercase().contains("win")
+        val bunCmd = if (isWin) "bun.exe" else "bun"
+        val installPrefix = if (!sidecarDir.resolve("node_modules").isDirectory) "$bunCmd install --frozen-lockfile && " else ""
+        val buildCmd = "$installPrefix$bunCmd build src/server.ts --target=bun --minify --outfile \"${outFile.get().asFile.absolutePath}\""
+        if (isWin) commandLine("cmd", "/c", buildCmd)
+        else commandLine("sh", "-c", "export PATH=\"\$HOME/.bun/bin:\$PATH\"; $buildCmd")
+    }
+}
+
+val copyAgentSandboxDockerfile by tasks.registering(Copy::class) {
+    from(rootProject.projectDir.parentFile.resolve("agent-sandbox/Dockerfile"))
+    into(generatedAgentResourcesDir.map { it.dir("agent-sandbox") })
+}
+
+sourceSets {
+    main {
+        resources.srcDir(generatedAgentResourcesDir)
+    }
+}
+
+tasks.named("processResources") {
+    dependsOn(bundleAgentSidecar, copyAgentSandboxDockerfile)
+}
+
 tasks.test {
     dependsOn("shadowJar")
     systemProperty(
