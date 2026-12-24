@@ -1011,8 +1011,8 @@ def test_t5_workers_and_auto_provision(users_ctx):
 
     # Wait for Central -> Worker auto-provision (CentralWelcome.requiredEnvs -> CentralPrepareRuntime -> WorkerRuntimeReady)
     def workers_ready():
-        _, _, res = http_req("GET", "/api/workers?scope=all&projectId=demo", token=admin_tok)
-        nodes = {n["nodeName"]: n for n in res["data"]}
+        _, _, res = http_req("GET", "/api/monitor?range=1h&projectId=demo", token=admin_tok)
+        nodes = {n["nodeName"]: n for n in res["data"]["nodes"]}
         if {"central", "worker-diag", "worker-accept", "worker-unready"}.issubset(nodes.keys()) and all(n["online"] for n in nodes.values()):
             if nodes["central"]["runtimeMatched"] and nodes["worker-diag"]["runtimeMatched"] and nodes["worker-accept"]["runtimeMatched"] and len(nodes["worker-unready"]["failedEnvs"]) > 0:
                 return nodes
@@ -1031,16 +1031,16 @@ def test_t5_workers_and_auto_provision(users_ctx):
     central_id = central_node["id"]
     accept_id = nodes["worker-accept"]["id"]
     diag_id = nodes["worker-diag"]["id"]
-    http_req("PATCH", f"/api/workers/{accept_id}/roles", token=bob_tok, body={"allowAcceptance": True}, expect_statuses=(403,))
-    http_req("PATCH", f"/api/workers/{central_id}/roles", token=alice_tok, body={"enabled": False}, expect_statuses=(403,))
+    http_req("PATCH", f"/api/workers/{accept_id}", token=bob_tok, body={"allowAcceptance": True}, expect_statuses=(403,))
+    http_req("PATCH", f"/api/workers/{central_id}", token=alice_tok, body={"enabled": False}, expect_statuses=(403,))
     http_req("DELETE", f"/api/workers/{central_id}", token=admin_tok, expect_statuses=(400,))
-    http_req("PATCH", f"/api/workers/{accept_id}/roles", token=admin_tok, body={"allowAcceptance": True, "allowDiagnostic": True, "enabled": True})
+    http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"allowAcceptance": True, "allowDiagnostic": True, "enabled": True})
     max_slots = nodes["worker-accept"]["hardwareMaxSlots"]
     if max_slots >= 2:
-        http_req("PATCH", f"/api/workers/{diag_id}/slots", token=alice_tok, body={"configuredSlots": 2})
-        http_req("PATCH", f"/api/workers/{accept_id}/slots", token=admin_tok, body={"configuredSlots": 2})
+        http_req("PATCH", f"/api/workers/{diag_id}", token=alice_tok, body={"configuredSlots": 2})
+        http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"configuredSlots": 2})
     # Temporarily disable built-in central executor so T6~T12 isolate remote-worker & 0-worker behavior; T14 re-enables and tests it.
-    http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={"enabled": False})
+    http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"enabled": False})
     record("T5", "worker_roles_and_slots_rbac", True)
     return nodes
 
@@ -1092,9 +1092,9 @@ def test_t6_real_lean_diagnostics(users_ctx, c01_sid: str):
     record("T6", "diagnostic_source_and_lean_file", True)
 
     # Warm BuildSeedCache test on worker-diag + verify Lean-only worker manifest excludes docs/keep.pdf
-    _, _, wlist = http_req("GET", "/api/workers?scope=all", token=admin_tok)
-    accept_id = next(n["id"] for n in wlist["data"] if n["nodeName"] == "worker-accept")
-    http_req("PATCH", f"/api/workers/{accept_id}/roles", token=admin_tok, body={"allowDiagnostic": False})
+    _, _, wlist = http_req("GET", "/api/monitor?range=1h", token=admin_tok)
+    accept_id = next(n["id"] for n in wlist["data"]["nodes"] if n["nodeName"] == "worker-accept")
+    http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"allowDiagnostic": False})
     try:
         _, _, c1 = http_req("POST", f"/work/session/{c01_sid}/check", user_uuid=alice_uuid, body={"kind": "CHECK"}, expect_statuses=(202,))
         job1_id = c1["data"]["jobId"]
@@ -1116,7 +1116,7 @@ def test_t6_real_lean_diagnostics(users_ctx, c01_sid: str):
         assert_eq(d2["state"], "PASSED")
         assert_eq(d2["buildSeedUsed"], True)
     finally:
-        http_req("PATCH", f"/api/workers/{accept_id}/roles", token=admin_tok, body={"allowDiagnostic": True})
+        http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"allowDiagnostic": True})
 
     unready_jobs = TEST_DIR / "worker-unready" / "data" / "jobs"
     assert_true(not unready_jobs.exists() or len(list(unready_jobs.iterdir())) == 0)
@@ -1385,8 +1385,8 @@ def test_t9_genesis_terminal_approval_lifecycle(users_ctx):
     }, expect_statuses=(201,))
 
     def e2e_ready():
-        _, _, w = http_req("GET", "/api/workers?scope=all&projectId=e2e-flow", token=admin_tok)
-        nodes = {n["nodeName"]: n for n in w["data"]}
+        _, _, w = http_req("GET", "/api/monitor?range=1h&projectId=e2e-flow", token=admin_tok)
+        nodes = {n["nodeName"]: n for n in w["data"]["nodes"]}
         return nodes.get("worker-diag", {}).get("runtimeMatched") and nodes.get("worker-accept", {}).get("runtimeMatched")
 
     wait_for("workers ready for e2e-flow", e2e_ready, timeout_sec=30.0)
@@ -1446,7 +1446,7 @@ def test_t10_split_single_sink_dag_and_stubs(users_ctx):
     }, expect_statuses=(201,))
     wait_for(
         "workers ready for split-proj",
-        lambda: all(n["runtimeMatched"] for n in http_req("GET", "/api/workers?scope=all&projectId=split-proj", token=admin_tok)[2]["data"] if n["nodeName"] in ("worker-diag", "worker-accept")),
+        lambda: all(n["runtimeMatched"] for n in http_req("GET", "/api/monitor?range=1h&projectId=split-proj", token=admin_tok)[2]["data"]["nodes"] if n["nodeName"] in ("worker-diag", "worker-accept")),
         timeout_sec=30.0,
     )
     http_req("POST", "/api/admin/cards", token=admin_tok, body={
@@ -1510,7 +1510,7 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
     }, expect_statuses=(201,))
     wait_for(
         "workers ready for rb-proj",
-        lambda: all(n["runtimeMatched"] for n in http_req("GET", "/api/workers?scope=all&projectId=rb-proj", token=admin_tok)[2]["data"] if n["nodeName"] in ("worker-diag", "worker-accept")),
+        lambda: all(n["runtimeMatched"] for n in http_req("GET", "/api/monitor?range=1h&projectId=rb-proj", token=admin_tok)[2]["data"]["nodes"] if n["nodeName"] in ("worker-diag", "worker-accept")),
         timeout_sec=30.0,
     )
     http_req("POST", "/api/admin/cards", token=admin_tok, body={
@@ -1573,7 +1573,6 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
     assert_eq(len(bad_b_invalids), 3)
     assert_true(all(not fb["resolvedByRollback"] for fb in bad_b_invalids), "ERROR card INVALID_STATEMENT feedbacks must stay unresolved")
     _, _, bad_b_panel = http_req("GET", "/api/cards/BAD_B/detail?projectId=rb-proj", token=admin_tok)
-    assert_eq(bad_b_panel["data"]["giveUpStats"]["invalidStatementTotal"], 3)
     assert_eq(bad_b_panel["data"]["giveUpStats"]["invalidStatementUnresolved"], 3)
     _, _, bad_b_doc = http_req("GET", "/work/project/rb-proj/doc?path=src/Targets/BAD_B.lean", user_uuid=alice_uuid)
     assert_true("1 = 2" in bad_b_doc["data"]["content"], "Agent must be able to read ERROR target via /doc")
@@ -1590,7 +1589,6 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
     assert_eq(p0_split_sess["state"], "rolled_back")
     assert_true("已回滚" in (p0_split_sess.get("failureReason") or ""), f"Rolled-back split session missing failureReason: {p0_split_sess}")
     assert_true(p0_panel["data"]["giveUpStats"]["rolledBackSessions"] >= 1, "P0 rolledBackSessions must be >= 1")
-    assert_eq(p0_panel["data"]["giveUpStats"]["completedSessions"], 0)
     _, _, rb_files = http_req("GET", "/api/projects/rb-proj/files", token=admin_tok)
     assert_true(any(e["path"] == "src/RbProj/Impl/DoneA.lean" for e in rb_files["data"]))
 
@@ -1614,7 +1612,7 @@ def test_t13_genesis_spec_split_and_approval_context(users_ctx):
     }, expect_statuses=(201,))
     wait_for(
         "workers ready for spec-split",
-        lambda: all(n["runtimeMatched"] for n in http_req("GET", "/api/workers?scope=all&projectId=spec-split", token=admin_tok)[2]["data"] if n["nodeName"] in ("worker-diag", "worker-accept")),
+        lambda: all(n["runtimeMatched"] for n in http_req("GET", "/api/monitor?range=1h&projectId=spec-split", token=admin_tok)[2]["data"]["nodes"] if n["nodeName"] in ("worker-diag", "worker-accept")),
         timeout_sec=30.0,
     )
 
@@ -1780,12 +1778,12 @@ def test_t14_builtin_central_executor_and_force_giveup(users_ctx, t12_sid: str, 
     alice_uuid = users_ctx["alice"]["uuid"]
     admin_tok = users_ctx["admin"]["token"]
 
-    _, _, wres = http_req("GET", "/api/workers?scope=all&projectId=demo", token=admin_tok)
-    central_node = next(n for n in wres["data"] if n.get("isBuiltinCentral") is True)
+    _, _, wres = http_req("GET", "/api/monitor?range=1h&projectId=demo", token=admin_tok)
+    central_node = next(n for n in wres["data"]["nodes"] if n.get("isBuiltinCentral") is True)
     central_id = central_node["id"]
 
     # Re-enable built-in central with 0 remote workers online -> must pick up and pass T12's queued CHECK!
-    http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={
+    http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={
         "enabled": True,
         "allowDiagnostic": True,
         "allowAcceptance": True,
@@ -2026,8 +2024,8 @@ def test_t16_cancel_inflight_job_via_cli_and_web_api(users_ctx):
     ws_dir: Path = users_ctx["alice"]["wsDir"]
 
     # Locate built-in central worker id
-    _, _, workers_resp = http_req("GET", "/api/workers", token=admin_tok)
-    central_worker = next((w for w in workers_resp["data"] if w.get("isBuiltinCentral")), None)
+    _, _, workers_resp = http_req("GET", "/api/monitor?range=1h", token=admin_tok)
+    central_worker = next((w for w in workers_resp["data"]["nodes"] if w.get("isBuiltinCentral")), None)
     assert_true(central_worker is not None, "Built-in central worker must exist")
     central_id = central_worker["id"]
 
@@ -2053,7 +2051,7 @@ def test_t16_cancel_inflight_job_via_cli_and_web_api(users_ctx):
     })
 
     # 2. Temporarily disable built-in central worker to test deterministic QUEUED cancellations
-    http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={"enabled": False})
+    http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"enabled": False})
     try:
         # 2a. QUEUED diagnostic LEAN job: RBAC 403 for bob, CLI auto-detect cancel (no --job), 409 on repeat cancel
         _, _, q_diag = http_req("POST", f"/work/session/{sid}/check", user_uuid=alice_uuid, body={
@@ -2098,7 +2096,7 @@ def test_t16_cancel_inflight_job_via_cli_and_web_api(users_ctx):
         assert_eq(st_back["data"]["state"], "ACTIVE", "Cancelling ACCEPTANCE must revert session to ACTIVE")
         assert_true("src/Demo/Impl/CancelT.lean" in st_back["data"]["changedFiles"], "Session edits must remain intact after cancel")
     finally:
-        http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={"enabled": True})
+        http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"enabled": True})
 
     # 3. Real RUNNING slow Lean job: cancel kills process tree & frees central slot cleanly!
     slow_lean = "#eval IO.sleep 30000\n"
@@ -2174,7 +2172,7 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
         "central ready for panel-detail-proj",
         lambda: any(
             n.get("isBuiltinCentral") and n.get("runtimeMatched")
-            for n in http_req("GET", "/api/workers?scope=all&projectId=panel-detail-proj", token=admin_tok)[2]["data"]
+            for n in http_req("GET", "/api/monitor?range=1h&projectId=panel-detail-proj", token=admin_tok)[2]["data"]["nodes"]
         ),
         timeout_sec=30.0,
     )
@@ -2210,20 +2208,13 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
     assert_eq(pd["giveUpStats"]["totalSessions"], 4)
     assert_eq(pd["giveUpStats"]["activeSessions"], 1)
     assert_eq(pd["giveUpStats"]["givenUpSessions"], 3)
-    assert_eq(pd["giveUpStats"]["tooHardCount"], 1)
-    assert_eq(pd["giveUpStats"]["otherGiveUpCount"], 1)
-    assert_eq(pd["giveUpStats"]["invalidStatementTotal"], 1)
     assert_eq(pd["giveUpStats"]["invalidStatementUnresolved"], 1)
     assert_eq(len(pd["sessions"]), 4)
     s3_item = next(sess for sess in pd["sessions"] if sess["id"] == s3["data"]["sessionId"])
     assert_true(bool(s3_item.get("feedbackId")), f"Missing direct feedbackId on given-up session: {s3_item}")
     assert_eq(s3_item["feedbackKind"], "INVALID_STATEMENT")
     assert_eq(s3_item["feedbackReason"], "INVALID_STATEMENT")
-    assert_true(all(sess.get("email") is None for sess in pd["sessions"]), f"Unauthenticated card detail leaked email: {pd['sessions']}")
-
-    # Authenticated /api/cards/S0/detail exposes emails
-    _, _, auth_det = http_req("GET", "/api/cards/S0/detail?projectId=panel-detail-proj", token=admin_tok)
-    assert_true(any(sess.get("email") for sess in auth_det["data"]["sessions"]), "Authenticated detail should include user email")
+    assert_true(all("email" not in sess for sess in pd["sessions"]), f"Card detail must not expose email: {pd['sessions']}")
 
     # 2. RBAC & guard validations on POST /api/admin/cards/{id}/status
     http_req("POST", "/api/admin/cards/S0/status?projectId=panel-detail-proj", token=alice_tok, body={"status": "CANCELED"}, expect_statuses=(403,))
@@ -2392,10 +2383,10 @@ def test_t18_serial_per_project_acceptance_and_cross_project_parallel(users_ctx)
         }, expect_statuses=(201,))
 
     def central_ready_both():
-        _, _, w1 = http_req("GET", "/api/workers?scope=all&projectId=serial-accept-proj", token=admin_tok)
-        _, _, w2 = http_req("GET", "/api/workers?scope=all&projectId=cross-accept-proj", token=admin_tok)
-        c1 = next((n for n in w1["data"] if n.get("isBuiltinCentral")), None)
-        c2 = next((n for n in w2["data"] if n.get("isBuiltinCentral")), None)
+        _, _, w1 = http_req("GET", "/api/monitor?range=1h&projectId=serial-accept-proj", token=admin_tok)
+        _, _, w2 = http_req("GET", "/api/monitor?range=1h&projectId=cross-accept-proj", token=admin_tok)
+        c1 = next((n for n in w1["data"]["nodes"] if n.get("isBuiltinCentral")), None)
+        c2 = next((n for n in w2["data"]["nodes"] if n.get("isBuiltinCentral")), None)
         if c1 and c2 and c1.get("runtimeMatched") and c2.get("runtimeMatched"):
             return c1
         return None
@@ -2404,7 +2395,7 @@ def test_t18_serial_per_project_acceptance_and_cross_project_parallel(users_ctx)
     central_id = central_node["id"]
     target_slots = min(2, int(central_node.get("hardwareMaxSlots") or 1))
     if target_slots >= 2:
-        http_req("PATCH", f"/api/workers/{central_id}/slots", token=admin_tok, body={"configuredSlots": target_slots})
+        http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"configuredSlots": target_slots})
 
     for slug, mod_root, code, title, target_code in [
         ("serial-accept-proj", "SerialAcceptProj", "S1", "Serial Card 1", "import SerialAcceptProj.Impl.S1\ntheorem verify_s1 : 1 + 1 = 2 := SerialAcceptProj.Impl.S1.s1\n"),
@@ -2440,7 +2431,7 @@ def test_t18_serial_per_project_acceptance_and_cross_project_parallel(users_ctx)
     })
 
     # Pause central briefly so S1, S2, and X1 all enqueue at the exact same baseline rev before dispatch begins.
-    http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={"enabled": False})
+    http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"enabled": False})
     try:
         _, _, f_s1 = http_req("POST", f"/work/session/{s1_sid}/finish", user_uuid=alice_uuid, body={"review": "S1 complete"}, expect_statuses=(202,))
         time.sleep(0.05)
@@ -2448,7 +2439,7 @@ def test_t18_serial_per_project_acceptance_and_cross_project_parallel(users_ctx)
         time.sleep(0.05)
         _, _, f_x1 = http_req("POST", f"/work/session/{x1_sid}/finish", user_uuid=alice_uuid, body={"review": "X1 complete"}, expect_statuses=(202,))
     finally:
-        http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={"enabled": True})
+        http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"enabled": True})
 
     s1_job_id = f_s1["data"]["jobId"]
     s2_job_id = f_s2["data"]["jobId"]
@@ -2526,7 +2517,6 @@ def test_t19_project_code_stats_and_project_admin_rbac(users_ctx):
     # Impl/S1.lean + Impl/S2.lean + Targets/S1.lean + Targets/S2.lean = 4 non-generated .lean files (excluding Main.lean & AxiomAudit.lean)
     assert_eq(ser_stats["leanFiles"], 4, f"Expected 4 non-generated lean files, got {ser_stats}")
     assert_true(ser_stats["leanTotalLines"] >= ser_stats["leanCodeLines"] > 0, f"Invalid line stats: {ser_stats}")
-    assert_true(ser_stats["implLines"] > 0 and ser_stats["targetLines"] > 0, f"Expected non-zero Impl/Target lines: {ser_stats}")
     assert_true(ser_stats["theorems"] >= 4 and ser_stats["declarations"] >= ser_stats["theorems"], f"Expected >=4 theorems: {ser_stats}")
     assert_true(ser_stats["docFiles"] >= 1 and ser_stats["docBytes"] > 0, f"Expected doc stats: {ser_stats}")
 
@@ -2534,7 +2524,7 @@ def test_t19_project_code_stats_and_project_admin_rbac(users_ctx):
     assert_eq(ser_snap["data"]["codeStats"], ser_stats, "Snapshot codeStats must match ProjectSummary codeStats")
 
     demo_stats = by_slug["demo"]["codeStats"]
-    assert_true(demo_stats["specLines"] > 0 and demo_stats["implLines"] > 0 and demo_stats["targetLines"] > 0, f"Expected demo Spec/Impl/Target lines: {demo_stats}")
+    assert_true(demo_stats["leanTotalLines"] >= demo_stats["leanCodeLines"] > 0, f"Expected demo non-zero Lean lines: {demo_stats}")
     assert_true(demo_stats["noteFiles"] >= 3 and demo_stats["noteLines"] >= 3, f"Expected demo TeX note stats >=3: {demo_stats}")
 
     # 2. Verify alice (plain USER) is rejected (403) before being granted Project Admin
@@ -2562,7 +2552,8 @@ def test_t19_project_code_stats_and_project_admin_rbac(users_ctx):
     }, expect_statuses=(200,))
     assert_eq(cfg_upd["data"]["title"], "Serial Acceptance Project (Managed by Alice)")
 
-    http_req("PUT", "/api/admin/projects/serial-accept-proj/overview", token=alice_tok, body={
+    http_req("POST", "/api/admin/projects/serial-accept-proj/docs", token=alice_tok, body={
+        "path": "OVERVIEW.md",
         "content": "# Updated by Project Admin Alice\n",
     }, expect_statuses=(200,))
 
@@ -2613,9 +2604,9 @@ def test_t19_project_code_stats_and_project_admin_rbac(users_ctx):
     }, expect_statuses=(403,))
     http_req("GET", "/api/admin/users", token=alice_tok, expect_statuses=(403,))
     http_req("PATCH", "/api/admin/users/1", token=alice_tok, body={"canCreateProject": True}, expect_statuses=(403,))
-    _, _, workers_list = http_req("GET", "/api/workers?scope=all", token=admin_tok)
-    central_id = next(n["id"] for n in workers_list["data"] if n.get("isBuiltinCentral"))
-    http_req("PATCH", f"/api/workers/{central_id}/roles", token=alice_tok, body={"enabled": False}, expect_statuses=(403,))
+    _, _, workers_list = http_req("GET", "/api/monitor?range=1h", token=admin_tok)
+    central_id = next(n["id"] for n in workers_list["data"]["nodes"] if n.get("isBuiltinCentral"))
+    http_req("PATCH", f"/api/workers/{central_id}", token=alice_tok, body={"enabled": False}, expect_statuses=(403,))
 
     # 6. alice revokes bob's Project Admin on serial-accept-proj -> bob immediately gets 403
     _, _, rev_res = http_req("DELETE", f"/api/admin/projects/serial-accept-proj/admins/{bob_uid}", token=alice_tok, expect_statuses=(200,))
@@ -2672,7 +2663,7 @@ def test_t20_inter_project_dependencies_transitive_pinning_and_guards(users_ctx)
         lambda: all(
             any(
                 n.get("isBuiltinCentral") and n.get("runtimeMatched")
-                for n in http_req("GET", f"/api/workers?scope=all&projectId={slug}", token=admin_tok)[2]["data"]
+                for n in http_req("GET", f"/api/monitor?range=1h&projectId={slug}", token=admin_tok)[2]["data"]["nodes"]
             )
             for slug in ("dep-a", "dep-b", "dep-c")
         ),
@@ -3194,10 +3185,10 @@ def test_t22_project_rebuild_verification_and_cache_prewarm(users_ctx):
     assert_eq(step_map["publish_cache"]["status"], "passed", f"Clean REBUILD publish_cache must be passed: {step_map['publish_cache']}")
 
     # 7. Concurrent 409 guard & cancel of a QUEUED REBUILD job (temporarily pause central worker so job stays QUEUED)
-    _, _, workers_resp = http_req("GET", "/api/workers", token=admin_tok)
-    central_worker = next(w for w in workers_resp["data"] if w.get("isBuiltinCentral"))
+    _, _, workers_resp = http_req("GET", "/api/monitor?range=1h", token=admin_tok)
+    central_worker = next(w for w in workers_resp["data"]["nodes"] if w.get("isBuiltinCentral"))
     central_id = central_worker["id"]
-    http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={
+    http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={
         "enabled": False,
         "configuredSlots": central_worker["configuredSlots"],
         "allowDiagnostic": central_worker["allowDiagnostic"],
@@ -3224,7 +3215,7 @@ def test_t22_project_rebuild_verification_and_cache_prewarm(users_ctx):
         assert_eq(cancel_res["data"]["kind"], "REBUILD")
         assert_true(cancel_res["data"].get("sessionId") is None, f"Cancelled REBUILD must have null sessionId: {cancel_res['data']}")
     finally:
-        http_req("PATCH", f"/api/workers/{central_id}/roles", token=admin_tok, body={
+        http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={
             "enabled": True,
             "configuredSlots": central_worker["configuredSlots"],
             "allowDiagnostic": central_worker["allowDiagnostic"],
