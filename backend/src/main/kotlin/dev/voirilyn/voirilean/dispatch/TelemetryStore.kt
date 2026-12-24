@@ -2,12 +2,29 @@ package dev.voirilyn.voirilean.dispatch
 
 import dev.voirilyn.voirilean.dashboard.MonitorWorkloadBundle
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.dataDir
+import dev.voirilyn.voirilean.logger.VoirileanLogger
+import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import dev.voirilyn.voirilean.utils.FileUtils
+import kotlinx.coroutines.*
 import kotlinx.datetime.Clock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
-class TelemetryStore {
+class TelemetryStore(
+    private val customFile: File? = null,
+) {
     companion object {
+        private const val RETENTION_SECONDS = 4L * 86400L
+        private const val FLUSH_INTERVAL_MS = 60_000L
+
         @JvmStatic
         fun downsampleHistory(points: List<MonitorPoint>, fromSec: Long, bucketSec: Long): List<MonitorPoint> {
             val filtered = points.filter { it.t >= fromSec }
@@ -35,19 +52,90 @@ class TelemetryStore {
         }
     }
 
+    @Serializable
     private data class StoredSample(
         val point: MonitorPoint,
-        val rxDeltaBytes: Long?,
-        val txDeltaBytes: Long?,
+        val rxDeltaBytes: Long? = null,
+        val txDeltaBytes: Long? = null,
     )
 
+    private val logger = VoirileanLogger.getLogger<TelemetryStore>()
+    private val storageFile: File get() = customFile ?: File(dataDir, "telemetry.json.gz")
     private val historyByNode = ConcurrentHashMap<String, ConcurrentLinkedDeque<StoredSample>>()
+    private val dirty = AtomicBoolean(false)
+    private val flushLock = Any()
+
+    @Volatile
+    private var flushJob: Job? = null
+
+    fun start(scope: CoroutineScope) {
+        loadFromDisk()
+        flushJob?.cancel()
+        flushJob = scope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(FLUSH_INTERVAL_MS)
+                flushDirty()
+            }
+        }
+    }
+
+    fun stopAndFlush() {
+        flushJob?.cancel()
+        flushJob = null
+        flushDirty()
+    }
+
+    fun loadFromDisk(nowSec: Long = Clock.System.now().epochSeconds) {
+        val file = storageFile
+        if (!file.isFile) return
+        val cutoff = nowSec - RETENTION_SECONDS
+        val parsed = runCatching {
+            GZIPInputStream(file.inputStream().buffered()).use { ins ->
+                dataJson.decodeFromString<Map<String, List<StoredSample>>>(ins.readBytes().toString(Charsets.UTF_8))
+            }
+        }.onFailure { err ->
+            logger.warning("Removing unreadable telemetry file ${file.name}: ${err.message}")
+            runCatching { file.delete() }
+        }.getOrNull() ?: return
+
+        parsed.forEach { (nodeKey, list) ->
+            val fresh = list.filter { it.point.t >= cutoff }.sortedBy { it.point.t }
+            if (fresh.isNotEmpty()) historyByNode[nodeKey] = ConcurrentLinkedDeque(fresh)
+        }
+    }
+
+    fun flushDirty(nowSec: Long = Clock.System.now().epochSeconds) {
+        if (!dirty.compareAndSet(true, false)) return
+        synchronized(flushLock) {
+            val cutoff = nowSec - RETENTION_SECONDS
+            val snapshot = historyByNode.mapValues { (_, q) -> q.filter { it.point.t >= cutoff } }
+                .filterValues { it.isNotEmpty() }
+            runCatching {
+                if (snapshot.isEmpty()) {
+                    storageFile.delete()
+                } else {
+                    val bytes = ByteArrayOutputStream().apply {
+                        GZIPOutputStream(this).use { it.write(dataJson.encodeToString(snapshot).toByteArray()) }
+                    }.toByteArray()
+                    FileUtils.atomicWriteBytes(storageFile, bytes)
+                }
+            }.onFailure { err ->
+                dirty.set(true)
+                logger.warning("Failed persisting telemetry: ${err.message}")
+            }
+        }
+    }
 
     fun removeNode(nodeId: WorkerNodeId) {
         historyByNode.remove(nodeId.value)
+        dirty.set(true)
     }
 
-    fun recordWorkerHeartbeat(nodeId: WorkerNodeId, metrics: WorkerFrame.TelemetryMetrics) {
+    fun recordWorkerHeartbeat(
+        nodeId: WorkerNodeId,
+        metrics: WorkerFrame.TelemetryMetrics,
+        timestampSec: Long = Clock.System.now().epochSeconds,
+    ) {
         val memPct = if (metrics.memoryTotalBytes > 0) {
             metrics.memoryUsedBytes.toDouble() / metrics.memoryTotalBytes.toDouble() * 100.0
         } else 0.0
@@ -55,7 +143,7 @@ class TelemetryStore {
             metrics.diskUsedBytes.toDouble() / metrics.diskTotalBytes.toDouble() * 100.0
         } else 0.0
         val point = MonitorPoint(
-            t = Clock.System.now().epochSeconds,
+            t = timestampSec,
             cpu = metrics.cpuPercent,
             memory = memPct,
             disk = diskPct,
@@ -75,44 +163,30 @@ class TelemetryStore {
     private fun appendSample(nodeKey: String, sample: StoredSample) {
         val deque = historyByNode.computeIfAbsent(nodeKey) { ConcurrentLinkedDeque() }
         deque.addLast(sample)
-        val cutoff = sample.point.t - 4L * 86400L
+        val cutoff = sample.point.t - RETENTION_SECONDS
         while (true) {
             val head = deque.peekFirst() ?: break
             if (head.point.t < cutoff) deque.pollFirst() else break
         }
+        dirty.set(true)
     }
 
-    private fun computeNetworkTotals(samples: List<StoredSample>, fromSec: Long, spanSec: Long): MonitorNetworkTotals? {
+    private fun computeNetworkTotals(samples: List<StoredSample>, fromSec: Long): MonitorNetworkTotals? {
         var rxSum = 0L
         var txSum = 0L
-        var covered = 0L
         var count = 0
-        var prevT: Long? = null
         for (s in samples) {
-            val t = s.point.t
-            if (t < fromSec) {
-                if (s.rxDeltaBytes != null && s.txDeltaBytes != null) prevT = t
-                continue
-            }
+            if (s.point.t < fromSec) continue
             val rxD = s.rxDeltaBytes
             val txD = s.txDeltaBytes
             if (rxD != null && txD != null && rxD >= 0L && txD >= 0L) {
                 rxSum += rxD
                 txSum += txD
-                val step = prevT?.let { (t - it).coerceIn(1L, 60L) } ?: 15L
-                covered += step
                 count++
-                prevT = t
             }
         }
         if (count == 0) return null
-        return MonitorNetworkTotals(
-            rxBytes = rxSum,
-            txBytes = txSum,
-            totalBytes = rxSum + txSum,
-            coveredSeconds = covered.coerceAtMost(spanSec),
-            periodSeconds = spanSec,
-        )
+        return MonitorNetworkTotals(rxBytes = rxSum, txBytes = txSum)
     }
 
     fun buildMonitorSnapshot(
@@ -145,7 +219,7 @@ class TelemetryStore {
             val metrics = live?.lastMetrics
             val rawSamples = historyByNode[rec.id.value]?.toList() ?: emptyList()
             val hist = downsampleHistory(rawSamples.map { it.point }, fromSec, bucket)
-            val netTotals = computeNetworkTotals(rawSamples, fromSec, span)
+            val netTotals = computeNetworkTotals(rawSamples, fromSec)
             val memTotal = metrics?.memoryTotalBytes ?: rec.memoryTotalBytes ?: 0L
             val memUsed = metrics?.memoryUsedBytes ?: 0L
             val memPct = if (metrics != null && memTotal > 0L) memUsed.toDouble() / memTotal.toDouble() * 100.0 else null
@@ -159,20 +233,22 @@ class TelemetryStore {
             } else {
                 null
             }
+            val owner = if (rec.isBuiltinCentral) null else rec.ownerUserId?.let { workload.ownerMap[it] }
             MonitorNode(
                 id = rec.id.value,
                 nodeName = rec.nodeName,
                 label = rec.label,
                 isBuiltinCentral = rec.isBuiltinCentral,
+                ownerUsername = owner?.username,
+                ownerDisplayName = owner?.displayName,
+                osPlatform = rec.osPlatform,
                 ip = resolvedIp,
-                hostname = if (canSeeNetInfo) rec.hostname else null,
                 online = online,
                 enabled = rec.enabled,
                 allowDiagnostic = rec.allowDiagnostic,
                 allowAcceptance = rec.allowAcceptance,
                 configuredSlots = rec.configuredSlots,
                 busySlots = live?.busySlotsCount ?: 0,
-                lastSeenAt = live?.lastHeartbeatAt?.epochSeconds ?: rec.lastSeenAt?.epochSeconds,
                 current = MonitorCurrent(
                     cpu = metrics?.cpuPercent,
                     memory = memPct,
@@ -190,7 +266,6 @@ class TelemetryStore {
                 networkTotals = netTotals,
                 history = hist,
                 activeJobs = workload.activeByNode[rec.id.value].orEmpty(),
-                recentJobs = workload.recentByNode[rec.id.value].orEmpty(),
             )
         }
 
@@ -202,8 +277,6 @@ class TelemetryStore {
             queuedAcceptanceCount = workload.queuedAcceptanceCount,
             queuedDiagnosticCount = workload.queuedDiagnosticCount,
             nodes = nodesList,
-            unassignedJobs = workload.unassignedJobs,
-            idleClaims = workload.idleClaims,
         )
     }
 }

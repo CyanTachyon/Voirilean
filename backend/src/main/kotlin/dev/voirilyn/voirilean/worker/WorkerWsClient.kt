@@ -341,6 +341,7 @@ class WorkerWsClient(
                     diskFreeBytes = hw.diskFreeBytes,
                     recommendedSlots = hw.recommendedSlots,
                     hardwareMaxSlots = hw.hardwareMaxSlots,
+                    osPlatform = hw.osPlatform,
                 ),
                 runningJobIds = engine.runningJobIds(),
                 pendingResultJobIds = engine.pendingResultJobIds(),

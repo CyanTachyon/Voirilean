@@ -22,6 +22,7 @@ sealed interface WorkerFrame {
         val diskFreeBytes: Long? = null,
         val recommendedSlots: Int,
         val hardwareMaxSlots: Int,
+        val osPlatform: String? = null,
     )
 
     @Serializable

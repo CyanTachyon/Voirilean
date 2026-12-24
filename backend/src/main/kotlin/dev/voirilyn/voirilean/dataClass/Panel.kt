@@ -205,9 +205,6 @@ data class MonitorCurrent(
 data class MonitorNetworkTotals(
     val rxBytes: Long,
     val txBytes: Long,
-    val totalBytes: Long,
-    val coveredSeconds: Long,
-    val periodSeconds: Long,
 )
 
 @Serializable
@@ -220,26 +217,35 @@ data class MonitorCapacity(
 )
 
 @Serializable
+data class MonitorActiveJob(
+    val id: String,
+    val projectId: String,
+    val cardCode: String,
+    val kind: JobKind,
+    val phase: String,
+)
+
+@Serializable
 data class MonitorNode(
     val id: String,
     val nodeName: String,
     val label: String,
     val isBuiltinCentral: Boolean,
+    val ownerUsername: String? = null,
+    val ownerDisplayName: String? = null,
+    val osPlatform: String? = null,
     val ip: String? = null,
-    val hostname: String? = null,
     val online: Boolean,
     val enabled: Boolean,
     val allowDiagnostic: Boolean,
     val allowAcceptance: Boolean,
     val configuredSlots: Int,
     val busySlots: Int,
-    val lastSeenAt: Long? = null,
     val current: MonitorCurrent,
     val capacity: MonitorCapacity,
     val networkTotals: MonitorNetworkTotals? = null,
     val history: List<MonitorPoint>,
-    val activeJobs: List<OpsJobRow> = emptyList(),
-    val recentJobs: List<OpsJobRow> = emptyList(),
+    val activeJobs: List<MonitorActiveJob> = emptyList(),
 )
 
 @Serializable
@@ -251,8 +257,6 @@ data class MonitorSnapshot(
     val queuedAcceptanceCount: Int,
     val queuedDiagnosticCount: Int,
     val nodes: List<MonitorNode>,
-    val unassignedJobs: List<OpsJobRow> = emptyList(),
-    val idleClaims: List<ActiveClaimRow> = emptyList(),
 )
 
 @Serializable

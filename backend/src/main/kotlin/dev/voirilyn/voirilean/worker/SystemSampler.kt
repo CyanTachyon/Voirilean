@@ -186,6 +186,27 @@ class SystemSampler {
             if (active < 0L || wired < 0L) return null
             return ((active + wired) * pageSize).coerceIn(0L, totalBytes)
         }
+
+        @JvmStatic
+        fun detectOsPlatform(
+            osName: String = System.getProperty("os.name").orEmpty(),
+            osArch: String = System.getProperty("os.arch").orEmpty(),
+        ): String {
+            val osLower = osName.lowercase()
+            val osLabel = when {
+                osLower.contains("linux") -> "Linux"
+                osLower.contains("mac") || osLower.contains("darwin") -> "macOS"
+                osLower.contains("win") -> "Windows"
+                else -> osName.trim().ifEmpty { "Unknown" }
+            }
+            val archLower = osArch.lowercase()
+            val archLabel = when (archLower) {
+                "amd64", "x86_64", "x64" -> "x86_64"
+                "aarch64", "arm64" -> "arm64"
+                else -> osArch.trim().ifEmpty { "unknown" }
+            }
+            return "$osLabel $archLabel"
+        }
     }
 
     data class HardwareInfo(
@@ -195,6 +216,7 @@ class SystemSampler {
         val diskFreeBytes: Long,
         val recommendedSlots: Int,
         val hardwareMaxSlots: Int,
+        val osPlatform: String,
     )
 
     private val isLinux: Boolean
@@ -257,6 +279,7 @@ class SystemSampler {
             diskFreeBytes = diskFree,
             recommendedSlots = recommended,
             hardwareMaxSlots = hwMax,
+            osPlatform = detectOsPlatform(),
         )
     }
 

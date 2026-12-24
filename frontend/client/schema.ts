@@ -542,15 +542,25 @@ export interface MonitorPoint extends MonitorCurrent { t: number; }
 export interface MonitorNetworkTotals {
   rxBytes: number;
   txBytes: number;
-  totalBytes: number;
 }
 export interface MonitorCapacity { cpus: number; memoryTotal: number; memoryAvailable: number; diskUsed: number; diskTotal: number; }
+
+export interface MonitorActiveJob {
+  id: string;
+  projectId: string;
+  cardCode: string;
+  kind: JobKind;
+  phase: string;
+}
 
 export interface MonitorNode {
   id: string;
   nodeName: string;
   label: string;
   isBuiltinCentral: boolean;
+  ownerUsername?: string | null;
+  ownerDisplayName?: string | null;
+  osPlatform?: string | null;
   ip?: string | null;
   online: boolean;
   enabled: boolean;
@@ -562,8 +572,7 @@ export interface MonitorNode {
   capacity: MonitorCapacity;
   networkTotals?: MonitorNetworkTotals | null;
   history: MonitorPoint[];
-  activeJobs: OpsJobRow[];
-  recentJobs: OpsJobRow[];
+  activeJobs: MonitorActiveJob[];
 }
 
 export interface MonitorSnapshot {

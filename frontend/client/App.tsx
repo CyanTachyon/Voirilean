@@ -713,7 +713,7 @@ export default function App() {
               projects={projects}
               user={user}
               authVersion={authVersion}
-              onOpenJobDetail={(jobId, fallbackJob) => openJobDetail(jobId, "overview", fallbackJob ?? null)}
+              onOpenJobDetail={jobId => openJobDetail(jobId, "overview", null)}
               onOpenWorkerBundle={() => {
                 setWorkspaceTab("worker");
                 setWorkspaceOpen(true);

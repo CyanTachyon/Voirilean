@@ -3,9 +3,11 @@ import {
   Cpu,
   Download,
   DownloadCloud,
+  Monitor,
   RefreshCw,
   Settings2,
   Trash2,
+  User,
 } from "lucide-react";
 import { ApiError, apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
@@ -16,7 +18,6 @@ import type {
   MonitorNode,
   MonitorPoint,
   MonitorSnapshot,
-  OpsJobRow,
   ProjectSummary,
   UserProfile,
   WorkerNodeView,
@@ -37,7 +38,7 @@ interface ComputeGridViewProps {
   projects: ProjectSummary[];
   user: UserProfile | null;
   authVersion: number;
-  onOpenJobDetail: (jobId: string, fallbackJob?: OpsJobRow | null) => void;
+  onOpenJobDetail: (jobId: string) => void;
   onOpenWorkerBundle: () => void;
 }
 
@@ -524,6 +525,25 @@ export function ComputeGridView({
                         {wView.runtimeMatched ? "目标项目就绪" : "缺少项目工具链"}
                       </span>
                     )}
+                    {node.osPlatform && (
+                      <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }} title="操作系统与架构">
+                        <Monitor size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+                        {node.osPlatform}
+                      </span>
+                    )}
+                    {!node.isBuiltinCentral && (node.ownerDisplayName || node.ownerUsername) && (
+                      <span
+                        style={{ fontSize: 12, color: "var(--text-3)" }}
+                        title={
+                          node.ownerUsername
+                            ? `所属用户：${node.ownerDisplayName || node.ownerUsername} (@${node.ownerUsername})`
+                            : "所属用户"
+                        }
+                      >
+                        <User size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
+                        {node.ownerDisplayName || node.ownerUsername}
+                      </span>
+                    )}
                     <span className="mono" style={{ fontSize: 12, color: "var(--text-3)" }}>
                       <Cpu size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
                       {node.capacity.cpus || wView?.cpuCores || "—"} 核
@@ -670,7 +690,7 @@ export function ComputeGridView({
                         type="button"
                         className="slot-capsule busy"
                         title={`${jobLabel} · ${job.kind} (${phaseText}) · 点击查看步骤详情与日志`}
-                        onClick={() => onOpenJobDetail(job.id, job)}
+                        onClick={() => onOpenJobDetail(job.id)}
                       >
                         <span className={`vl-dot ${dotCls}`} />
                         <span>{kindShort}</span>

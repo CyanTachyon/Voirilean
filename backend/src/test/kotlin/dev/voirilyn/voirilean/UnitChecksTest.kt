@@ -136,6 +136,41 @@ private fun sampleProject(
     createdAt = createdAt,
 )
 
+private fun sampleWorkerNode(
+    id: WorkerNodeId,
+    ownerUserId: UserId? = null,
+    nodeName: String = "node",
+    label: String = nodeName,
+    isBuiltinCentral: Boolean = false,
+    hostname: String? = nodeName,
+    remoteAddress: String? = "127.0.0.1",
+    osPlatform: String? = "Linux x86_64",
+    cpuCores: Int = 8,
+    lastSeenAt: Instant? = null,
+): WorkerNodeRecord = WorkerNodeRecord(
+    id = id,
+    ownerUserId = ownerUserId,
+    nodeName = nodeName,
+    label = label,
+    isBuiltinCentral = isBuiltinCentral,
+    enabled = true,
+    configuredSlots = 4,
+    hardwareMaxSlots = 4,
+    allowDiagnostic = true,
+    allowAcceptance = true,
+    preferRemoteForDiagnostic = true,
+    readyEnvs = emptyList(),
+    failedEnvs = emptyMap(),
+    envVersions = emptyMap(),
+    hostname = hostname,
+    remoteAddress = remoteAddress,
+    osPlatform = osPlatform,
+    cpuCores = cpuCores,
+    memoryTotalBytes = 32L * 1024 * 1024 * 1024,
+    diskTotalBytes = 200L * 1024 * 1024 * 1024,
+    lastSeenAt = lastSeenAt,
+)
+
 private fun validateSplitHelper(
     projectId: String,
     parentCode: String,
@@ -894,7 +929,38 @@ private fun testTelemetryStoreDownsampling() {
     assertTrue(abs(downsampled[0].tx!! - 600.0) < 1e-6, "bucket 0 TX mean should be 600.0")
     assertTrue(abs(downsampled[1].cpu!! - 50.0) < 1e-6, "bucket 1 CPU should be 50.0")
     assertTrue(abs(downsampled[1].rx!! - 5000.0) < 1e-6, "bucket 1 RX should be 5000.0")
-    println("[PASS] TelemetryStore downsampleHistory (CPU/Memory/Disk/Network RX+TX)")
+
+    val tmpDir = Files.createTempDirectory("vl-unit-telemetry").toFile()
+    try {
+        val nowSec = Clock.System.now().epochSeconds
+        val nodeId = WorkerNodeId("33333333-2222-3333-4444-555555555555")
+        val nodeRec = sampleWorkerNode(nodeId, nodeName = "central", label = "Central", isBuiltinCentral = true, lastSeenAt = Instant.fromEpochSeconds(nowSec))
+        val telemetryFile = File(tmpDir, "telemetry.json.gz")
+        val writer = TelemetryStore(telemetryFile)
+        val m1 = WorkerFrame.TelemetryMetrics(25.0, 4L shl 30, 16L shl 30, 20L shl 30, 80L shl 30, 100L shl 30, 1000.0, 500.0, 15_000L, 7_500L)
+        val m2 = m1.copy(cpuPercent = 45.0, netRxDeltaBytes = 20_000L, netTxDeltaBytes = 2_500L)
+        writer.recordWorkerHeartbeat(nodeId, m1, timestampSec = nowSec - 5L * 86400L)
+        writer.recordWorkerHeartbeat(nodeId, m1, timestampSec = nowSec - 90L)
+        writer.recordWorkerHeartbeat(nodeId, m2, timestampSec = nowSec - 30L)
+        writer.stopAndFlush()
+        assertTrue(telemetryFile.isFile && telemetryFile.length() > 0L, "telemetry.json.gz must be written")
+
+        val reloaded = TelemetryStore(telemetryFile).apply { loadFromDisk(nowSec) }
+        val restoredNode = reloaded.buildMonitorSnapshot("1h", WorkerRegistry(), MonitorWorkloadBundle(listOf(nodeRec), emptyMap(), emptyMap(), 0, 0), null).nodes.single()
+        assertTrue(restoredNode.history.size == 2, "expected 2 restored samples after pruning 5d-old point, got ${restoredNode.history.size}")
+        assertTrue(restoredNode.networkTotals?.rxBytes == 35_000L && restoredNode.networkTotals.txBytes == 10_000L, "networkTotals mismatch: ${restoredNode.networkTotals}")
+
+        reloaded.removeNode(nodeId)
+        reloaded.stopAndFlush()
+        assertTrue(!telemetryFile.exists(), "removing last node and flushing must delete telemetry.json.gz")
+
+        telemetryFile.writeText("not-gzip-data")
+        TelemetryStore(telemetryFile).loadFromDisk(nowSec)
+        assertTrue(!telemetryFile.exists(), "corrupt telemetry.json.gz must be removed on load")
+    } finally {
+        FileUtils.deleteRecursivelySafe(tmpDir)
+    }
+    println("[PASS] TelemetryStore downsampleHistory & single-file Gzip disk persistence round-trip")
 }
 
 private fun testSourceChecksPrimeIdentifier() {
@@ -1876,28 +1942,7 @@ private fun testActiveSlotLoadBalancingAndThreadBudget() {
 private fun testWorkerHeartbeatTimeoutUnregisterAndClose() {
     val registry = WorkerRegistry()
     val nodeId = WorkerNodeId("11111111-2222-3333-4444-555555555555")
-    val rec = WorkerNodeRecord(
-        id = nodeId,
-        ownerUserId = null,
-        nodeName = "mac-test",
-        label = "mac-test",
-        isBuiltinCentral = false,
-        enabled = true,
-        configuredSlots = 4,
-        hardwareMaxSlots = 4,
-        allowDiagnostic = true,
-        allowAcceptance = true,
-        preferRemoteForDiagnostic = true,
-        readyEnvs = emptyList(),
-        failedEnvs = emptyMap(),
-        envVersions = emptyMap(),
-        hostname = "mac.local",
-        remoteAddress = "127.0.0.1",
-        cpuCores = 14,
-        memoryTotalBytes = 36L * 1024 * 1024 * 1024,
-        diskTotalBytes = 512L * 1024 * 1024 * 1024,
-        lastSeenAt = null,
-    )
+    val rec = sampleWorkerNode(nodeId, nodeName = "mac-test", hostname = "mac.local", cpuCores = 14)
     val emptyEnv = RuntimeEnvSnapshot(emptyList(), emptyList(), emptyMap(), emptyMap())
     val live1 = registry.registerLocal(rec, { _ -> }, emptyEnv)
     live1.lastHeartbeatAt = Instant.fromEpochSeconds(1000L, 0)
@@ -2567,15 +2612,72 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
 }
 
 private fun testPanelRedesignDtosAndMonitorRanges() {
+    assertTrue(SystemSampler.detectOsPlatform("Linux", "amd64") == "Linux x86_64", "Linux amd64")
+    assertTrue(SystemSampler.detectOsPlatform("Linux", "aarch64") == "Linux arm64", "Linux aarch64")
+    assertTrue(SystemSampler.detectOsPlatform("Mac OS X", "aarch64") == "macOS arm64", "macOS aarch64")
+    assertTrue(SystemSampler.detectOsPlatform("Windows 11", "amd64") == "Windows x86_64", "Windows amd64")
+
     val telemetry = TelemetryStore()
     val registry = WorkerRegistry()
-    val emptyWorkload = MonitorWorkloadBundle(emptyList(), emptyMap(), emptyMap(), emptyList(), emptyList(), 0, 0)
+    val emptyWorkload = MonitorWorkloadBundle(emptyList(), emptyMap(), emptyMap(), 0, 0)
     for (expected in listOf("1h", "6h", "24h", "3d")) {
         val snap = telemetry.buildMonitorSnapshot(expected, registry, emptyWorkload, null)
         assertTrue(snap.range == expected, "MonitorSnapshot range mismatch for $expected: ${snap.range}")
     }
     val fallbackSnap = telemetry.buildMonitorSnapshot("5h", registry, emptyWorkload, null)
     assertTrue(fallbackSnap.range == "1h", "Unknown range '5h' must normalize to '1h', got: ${fallbackSnap.range}")
+
+    val ownerId = UserId(7)
+    val ownerRec = UserRecord(
+        id = ownerId,
+        username = "alice",
+        displayName = "Alice",
+        email = "alice@example.com",
+        passwordHash = "x",
+        workUuid = "u-1",
+        mcpToken = "m-1",
+        permission = Permission.USER,
+        disabled = false,
+        lastPasswordChange = Instant.fromEpochSeconds(0),
+        createdAt = Instant.fromEpochSeconds(0),
+    )
+    val nodeId = WorkerNodeId("22222222-2222-3333-4444-555555555555")
+    val nodeRec = sampleWorkerNode(
+        id = nodeId,
+        ownerUserId = ownerId,
+        nodeName = "gpu-1",
+        label = "GPU-1",
+        hostname = "secret-host",
+        remoteAddress = "10.0.0.9",
+        osPlatform = "Linux x86_64",
+        cpuCores = 16,
+        lastSeenAt = Instant.fromEpochSeconds(1700000000L),
+    )
+    val sampleWorkload = MonitorWorkloadBundle(
+        nodes = listOf(nodeRec),
+        ownerMap = mapOf(ownerId to ownerRec),
+        activeByNode = mapOf(
+            nodeId.value to listOf(MonitorActiveJob("job-9", "demo", "P01", JobKind.ACCEPTANCE, "compiling")),
+        ),
+        queuedAcceptanceCount = 1,
+        queuedDiagnosticCount = 2,
+    )
+    val monitorJson = dataJson.encodeToString(telemetry.buildMonitorSnapshot("1h", registry, sampleWorkload, null))
+    assertTrue(
+        """"osPlatform":"Linux x86_64"""" in monitorJson &&
+            """"ownerUsername":"alice"""" in monitorJson &&
+            """"ownerDisplayName":"Alice"""" in monitorJson &&
+            """"cardCode":"P01"""" in monitorJson &&
+            "alice@example.com" !in monitorJson &&
+            "secret-host" !in monitorJson &&
+            "10.0.0.9" !in monitorJson &&
+            "recentJobs" !in monitorJson &&
+            "unassignedJobs" !in monitorJson &&
+            "idleClaims" !in monitorJson &&
+            "hostname" !in monitorJson &&
+            "lastSeenAt" !in monitorJson,
+        "Slimmed MonitorSnapshot JSON mismatch: $monitorJson",
+    )
 
     val progressNode = ProgressNode("P01A", "Child Lemma", CardKind.PROOF, "completed", 10, 2, "P01", true)
     val nodeJson = dataJson.encodeToString(progressNode)

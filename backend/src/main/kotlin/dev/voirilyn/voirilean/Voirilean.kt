@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.database.SqlDatabase
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.dispatch.CentralLocalExecutor
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.dispatch.TelemetryStore
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.authentication.installAuthentication
@@ -304,6 +305,7 @@ fun Application.init() {
     val sessionLifecycle by inject<SessionLifecycleService>()
     val jobDispatcher by inject<JobDispatcher>()
     val centralLocalExecutor by inject<CentralLocalExecutor>()
+    val telemetryStore by inject<TelemetryStore>()
     val storageJanitor by inject<StorageJanitor>()
     val workerBundleService by inject<WorkerBundleService>()
     val workspaceZipBuilder by inject<WorkspaceZipBuilder>()
@@ -313,6 +315,7 @@ fun Application.init() {
     runBlocking { jobDispatcher.recoverOrphanedJobsOnStartup() }
     sessionLifecycle.start(this)
     jobDispatcher.start(this)
+    telemetryStore.start(this)
     runBlocking { centralLocalExecutor.start() }
     storageJanitor.start(this)
     workerBundleService.start(this)
@@ -322,6 +325,7 @@ fun Application.init() {
         gitMirrorService.stop()
         workerBundleService.stop()
         centralLocalExecutor.stop()
+        telemetryStore.stopAndFlush()
         jobDispatcher.stop()
         sessionLifecycle.stop()
         storageJanitor.stop()

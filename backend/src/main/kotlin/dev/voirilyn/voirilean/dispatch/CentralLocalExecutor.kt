@@ -102,6 +102,7 @@ class CentralLocalExecutor(
             configuredDefaultSlots = hw.recommendedSlots,
             hardwareMaxSlots = hw.hardwareMaxSlots,
             hostname = hostname,
+            osPlatform = hw.osPlatform,
             cpuCores = hw.cpuCores,
             memoryTotalBytes = hw.memoryTotalBytes,
             diskTotalBytes = hw.diskTotalBytes,

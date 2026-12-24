@@ -32,6 +32,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val envVersions = jsonb("env_versions", dataJson, MapSerializer(String.serializer(), String.serializer())).default(emptyMap())
         val hostname = varchar("hostname", 128).nullable()
         val remoteAddress = varchar("remote_address", 64).nullable()
+        val osPlatform = varchar("os_platform", 64).nullable()
         val cpuCores = integer("cpu_cores").nullable()
         val memoryTotalBytes = long("memory_total_bytes").nullable()
         val diskTotalBytes = long("disk_total_bytes").nullable()
@@ -63,6 +64,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         envVersions = row[WorkerNodeTable.envVersions],
         hostname = row[WorkerNodeTable.hostname],
         remoteAddress = row[WorkerNodeTable.remoteAddress],
+        osPlatform = row[WorkerNodeTable.osPlatform],
         cpuCores = row[WorkerNodeTable.cpuCores],
         memoryTotalBytes = row[WorkerNodeTable.memoryTotalBytes],
         diskTotalBytes = row[WorkerNodeTable.diskTotalBytes],
@@ -77,6 +79,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val envVersions: Map<String, String>,
         val hostname: String,
         val remoteAddress: String?,
+        val osPlatform: String?,
         val cpuCores: Int,
         val memoryTotalBytes: Long,
         val diskTotalBytes: Long,
@@ -91,6 +94,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         this[WorkerNodeTable.envVersions] = f.envVersions
         this[WorkerNodeTable.hostname] = f.hostname
         this[WorkerNodeTable.remoteAddress] = f.remoteAddress
+        this[WorkerNodeTable.osPlatform] = f.osPlatform
         this[WorkerNodeTable.cpuCores] = f.cpuCores
         this[WorkerNodeTable.memoryTotalBytes] = f.memoryTotalBytes
         this[WorkerNodeTable.diskTotalBytes] = f.diskTotalBytes
@@ -105,6 +109,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         envVersions = f.envVersions,
         hostname = f.hostname,
         remoteAddress = f.remoteAddress,
+        osPlatform = f.osPlatform,
         cpuCores = f.cpuCores,
         memoryTotalBytes = f.memoryTotalBytes,
         diskTotalBytes = f.diskTotalBytes,
@@ -143,6 +148,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             envVersions = hello.envVersions.entries.take(256).associate { it.key to it.value.take(128) },
             hostname = hello.hostname.take(128),
             remoteAddress = remoteAddress?.take(64),
+            osPlatform = hello.hardware.osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
             cpuCores = hello.hardware.cpuCores,
             memoryTotalBytes = hello.hardware.memoryTotalBytes,
             diskTotalBytes = hello.hardware.diskTotalBytes,
@@ -178,6 +184,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                     envVersions = fields.envVersions,
                     hostname = fields.hostname,
                     remoteAddress = fields.remoteAddress,
+                    osPlatform = fields.osPlatform,
                     cpuCores = fields.cpuCores,
                     memoryTotalBytes = fields.memoryTotalBytes,
                     diskTotalBytes = fields.diskTotalBytes,
@@ -202,6 +209,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         configuredDefaultSlots: Int,
         hardwareMaxSlots: Int,
         hostname: String,
+        osPlatform: String? = null,
         cpuCores: Int,
         memoryTotalBytes: Long,
         diskTotalBytes: Long,
@@ -221,6 +229,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             envVersions = envVersions,
             hostname = hostname.take(128),
             remoteAddress = "127.0.0.1",
+            osPlatform = osPlatform?.trim()?.takeIf { it.isNotEmpty() }?.take(64),
             cpuCores = cpuCores,
             memoryTotalBytes = memoryTotalBytes,
             diskTotalBytes = diskTotalBytes,
@@ -258,6 +267,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 envVersions = fields.envVersions,
                 hostname = fields.hostname,
                 remoteAddress = fields.remoteAddress,
+                osPlatform = fields.osPlatform,
                 cpuCores = fields.cpuCores,
                 memoryTotalBytes = fields.memoryTotalBytes,
                 diskTotalBytes = fields.diskTotalBytes,

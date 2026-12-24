@@ -20,10 +20,8 @@ private data class ActiveWorkload(
 
 data class MonitorWorkloadBundle(
     val nodes: List<WorkerNodeRecord>,
-    val activeByNode: Map<String, List<OpsJobRow>>,
-    val recentByNode: Map<String, List<OpsJobRow>>,
-    val unassignedJobs: List<OpsJobRow>,
-    val idleClaims: List<ActiveClaimRow>,
+    val ownerMap: Map<UserId, UserRecord>,
+    val activeByNode: Map<String, List<MonitorActiveJob>>,
     val queuedAcceptanceCount: Int,
     val queuedDiagnosticCount: Int,
 )
@@ -175,27 +173,32 @@ class OperationsQueryService(
         )
     }
 
-    /** Lightweight per-node workload view for `/api/monitor` without bundling the full `OperationsSnapshot`. */
+    /** Lightweight per-node workload view for `/api/monitor` (3 minimal queries, no finished-job or session JOINs). */
     suspend fun getMonitorWorkload(): MonitorWorkloadBundle {
-        val w = loadActiveWorkload()
-        val activeClaims = sessions.listActiveWithDetails()
-
-        val recentByNode = w.recentJobs.list
+        val allNodes = workerNodes.listAll()
+        val ownerMap = users.findByIds(allNodes.mapNotNull { it.ownerUserId }.distinct())
+        val activeJobs = jobs.listActiveSummaries(includeLog = false)
+        val activeByNode = activeJobs
             .filter { it.workerNodeId != null }
-            .groupBy { it.workerNodeId!!.value }
-            .mapValues { (_, list) -> list.take(12).map { toOpsJobRow(it, w.nodes, w.userMap, w.cardMap) } }
-
-        val (assignedActive, unassignedActive) = w.activeRows.partition { it.workerNodeId != null }
-        val activeJobSessionIds = w.activeRows.mapNotNull { it.sessionId }.toSet()
-
+            .sortedBy { it.createdAt }
+            .groupBy(
+                keySelector = { it.workerNodeId!!.value },
+                valueTransform = { j ->
+                    MonitorActiveJob(
+                        id = j.id.value,
+                        projectId = j.projectId.value,
+                        cardCode = j.cardId?.cardCode() ?: if (j.kind.isRebuild()) "REBUILD" else "",
+                        kind = j.kind,
+                        phase = j.phase.name.lowercase(),
+                    )
+                },
+            )
         return MonitorWorkloadBundle(
-            nodes = w.nodes.values.toList(),
-            activeByNode = assignedActive.groupBy { it.workerNodeId!! },
-            recentByNode = recentByNode,
-            unassignedJobs = unassignedActive,
-            idleClaims = activeClaims.filter { it.sessionId !in activeJobSessionIds },
-            queuedAcceptanceCount = w.activeJobs.count { it.kind.isFormalAcceptance() && it.state == JobState.QUEUED },
-            queuedDiagnosticCount = w.activeJobs.count { !it.kind.isFormalAcceptance() && it.state == JobState.QUEUED },
+            nodes = allNodes,
+            ownerMap = ownerMap,
+            activeByNode = activeByNode,
+            queuedAcceptanceCount = activeJobs.count { it.kind.isFormalAcceptance() && it.state == JobState.QUEUED },
+            queuedDiagnosticCount = activeJobs.count { !it.kind.isFormalAcceptance() && it.state == JobState.QUEUED },
         )
     }
 

@@ -20,6 +20,7 @@ data class WorkerNodeRecord(
     val envVersions: Map<String, String>,
     val hostname: String?,
     val remoteAddress: String?,
+    val osPlatform: String? = null,
     val cpuCores: Int?,
     val memoryTotalBytes: Long?,
     val diskTotalBytes: Long?,

@@ -1347,8 +1347,12 @@ def test_t8_panel_sse_monitor_and_static():
         f"Invalid network telemetry in /api/monitor: {cur0}"
     )
     assert_true(
-        all(n.get("ip") is None and n.get("hostname") is None for n in mon_data["nodes"]),
-        f"Unauthenticated /api/monitor must mask node ip/hostname: {mon_data['nodes']}"
+        "unassignedJobs" not in mon_data and "idleClaims" not in mon_data,
+        f"Slimmed /api/monitor must omit unassignedJobs/idleClaims: {list(mon_data.keys())}",
+    )
+    assert_true(
+        all(n.get("ip") is None and "hostname" not in n and "recentJobs" not in n for n in mon_data["nodes"]),
+        f"Unauthenticated /api/monitor must mask ip and omit hostname/recentJobs: {mon_data['nodes']}",
     )
 
     with urllib.request.urlopen(urllib.request.Request(BASE_URL + "/api/events?projectId=demo"), timeout=5) as sse_resp:
