@@ -640,6 +640,9 @@ def test_t2_auth_and_workspace_zip():
     _, doc_out, _ = run_vl(ws_dir, ["doctor"])
     assert_eq(doc_out["ok"], True)
     assert_eq(doc_out["account"]["username"], "alice")
+    assert_true("activeSessionsCount" in doc_out["account"], f"doctor account missing activeSessionsCount: {doc_out['account']}")
+    assert_true("activeSessions" not in doc_out["account"], f"default doctor must omit activeSessions list: {doc_out['account']}")
+    assert_true(all("codeStats" not in p and "buildCache" not in p for p in doc_out["account"]["projects"]), f"doctor projects must be slim AgentProjectBrief: {doc_out['account']['projects']}")
     assert_eq(Path(doc_out["sessionsDir"]).resolve(), (ws_dir / "sessions").resolve())
 
     # Simulate stale workspaceVersion (426 on /work/**) and verify `vl.sh update` recovers via UUID while preserving local state
@@ -957,33 +960,36 @@ def test_t4_work_apis_cli_and_timeout(users_ctx):
     admin_tok = users_ctx["admin"]["token"]
 
     _, projs_out, _ = run_vl(ws_dir, ["projects"])
-    assert_true(any(p["id"] == "demo" for p in projs_out["data"]["projects"]))
+    assert_true(isinstance(projs_out, str) and "demo [ACTIVE]" in projs_out, f"vl.sh projects text output mismatch: {projs_out}")
 
     _, docs_out, _ = run_vl(ws_dir, ["docs", "--project", "demo", ""])
-    assert_true(any(d["path"] == "OVERVIEW.md" for d in docs_out["data"]))
+    assert_true(isinstance(docs_out, str) and "OVERVIEW.md" in docs_out, f"vl.sh docs output mismatch: {docs_out}")
     _, ov_doc, _ = run_vl(ws_dir, ["doc", "--project", "demo", "OVERVIEW.md"])
-    assert_true("Sample Formalization Demo" in ov_doc["data"]["content"])
+    assert_true(isinstance(ov_doc, str) and "Sample Formalization Demo" in ov_doc, f"vl.sh doc OVERVIEW.md mismatch: {ov_doc}")
     _, c01_target_doc, _ = run_vl(ws_dir, ["doc", "--project", "demo", "src/Targets/C01.lean"])
-    assert_true("verify_c01" in c01_target_doc["data"]["content"], "vl.sh doc must resolve authoritative src/Targets/<Code>.lean on uncompleted card")
+    assert_true(isinstance(c01_target_doc, str) and "verify_c01" in c01_target_doc, "vl.sh doc must resolve authoritative src/Targets/<Code>.lean on uncompleted card")
 
     _, cards_out, _ = run_vl(ws_dir, ["cards", "--project", "demo", "--ready"])
-    ready_codes = {c["code"] for c in cards_out["data"]["list"]}
+    ready_codes = {c["code"] for c in cards_out["list"]}
     assert_true("C01" in ready_codes and "C02" in ready_codes and "C03" not in ready_codes)
 
     # Claim C01
     _, claim_res, claim_err = run_vl(ws_dir, ["start", "--project", "demo", "C01"])
-    sid = claim_res["data"]["sessionId"]
-    assert_eq(claim_res["data"]["targetPath"], "src/Targets/C01.lean")
+    sid = claim_res["sessionId"]
+    assert_eq(claim_res["targetPath"], "src/Targets/C01.lean")
     expected_sess_dir = (ws_dir / "sessions" / sid).resolve()
     assert_true(expected_sess_dir.is_dir(), f"vl.sh start must auto-create session temp dir: {expected_sess_dir}")
-    assert_eq(Path(claim_res["data"]["localSessionDir"]).resolve(), expected_sess_dir)
-    assert_eq(claim_res["data"]["localSessionRelDir"], f"sessions/{sid}")
-    assert_true(f"sessions/{sid}/" in claim_res["data"].get("localSessionHint", ""), f"Missing localSessionHint: {claim_res['data']}")
+    assert_eq(Path(claim_res["localSessionDir"]).resolve(), expected_sess_dir)
+    assert_eq(claim_res["localSessionRelDir"], f"sessions/{sid}")
+    assert_true("localSessionHint" not in claim_res, f"start JSON must omit redundant localSessionHint: {claim_res}")
     assert_true(f"sessions/{sid}/" in claim_err, f"vl.sh start must prompt session temp dir on stderr: {claim_err}")
     saved_sess = json.loads((ws_dir / ".voirilean" / "session.json").read_text(encoding="utf-8"))
     assert_eq(Path(saved_sess["sessionDir"]).resolve(), expected_sess_dir)
     _, doc_after_start, _ = run_vl(ws_dir, ["doctor"])
     assert_eq(Path(doc_after_start["localSession"]["sessionDir"]).resolve(), expected_sess_dir)
+    assert_true("activeSessions" not in doc_after_start["account"] and doc_after_start["account"]["activeSessionsCount"] >= 1)
+    _, doc_with_sess, _ = run_vl(ws_dir, ["doctor", "--sessions"])
+    assert_true(any(s["sessionId"] == sid for s in (doc_with_sess["account"].get("activeSessions") or [])))
 
     # Cannot claim C01 again (409) or overlapping C_TMO across different project: WAIT proj2 P2_C01 uses same src/Impl/FeatureA.lean and SUCCEEDS!
     http_req("POST", "/work/session", user_uuid=bob_uuid, body={"projectId": "demo", "cardId": "C01"}, expect_statuses=(409,))
@@ -1115,7 +1121,7 @@ def test_t6_real_lean_diagnostics(users_ctx, c01_sid: str):
     assert_eq(src_http["data"].get("jobId"), None, "Synchronous SOURCE check must not create a DB jobId")
 
     _, src_res, _ = run_vl(ws_dir, ["check", "--kind", "SOURCE"])
-    assert_eq(src_res["data"]["state"], "PASSED")
+    assert_eq(src_res["state"], "PASSED")
 
     run_vl(ws_dir, ["write", "src/Demo/Impl/FeatureA.lean", "--content", "import Demo.Specs.Basic\n\ntheorem broken : 1 = 2 := by decide\n"])
     rc_fail, _, _ = run_vl(ws_dir, ["check", "--kind", "LEAN", "--path", "src/Demo/Impl/FeatureA.lean", "--wait"], expect_ok=False)
@@ -2128,7 +2134,7 @@ def test_t16_cancel_inflight_job_via_cli_and_web_api(users_ctx):
             timeout=30,
         )
         assert_eq(cli_cancel.returncode, 0, f"CLI cancel failed: {cli_cancel.stderr}\n{cli_cancel.stdout}")
-        cli_data = json.loads(cli_cancel.stdout)["data"]
+        cli_data = json.loads(cli_cancel.stdout)
         assert_eq(cli_data["jobId"], q_diag_id)
         assert_eq(cli_data["state"], "CANCELLED")
         assert_eq(cli_data["sessionState"], "ACTIVE")
@@ -2908,16 +2914,15 @@ def test_t20_inter_project_dependencies_transitive_pinning_and_guards(users_ctx)
 
     # 8. Verify virtual .deps/ read-only exploration (via vl.sh docs & doc) and vl.sh search across deps
     _, dep_c_docs, _ = run_vl(ws_dir, ["docs", "--project", "dep-c", ".deps"])
-    dep_c_doc_paths = {e["path"] for e in dep_c_docs["data"]}
-    assert_true(".deps/dep-a/src/DepA/Impl/Base.lean" in dep_c_doc_paths, f"Missing transitive .deps/dep-a file: {dep_c_doc_paths}")
-    assert_true(".deps/dep-b/src/DepB/Impl/Mid.lean" in dep_c_doc_paths, f"Missing direct .deps/dep-b file: {dep_c_doc_paths}")
-    assert_true(not any("/src/Targets/" in p for p in dep_c_doc_paths), f"Upstream private Targets/ MUST NEVER be exposed under .deps/: {dep_c_doc_paths}")
+    assert_true(isinstance(dep_c_docs, str) and ".deps/dep-a/src/DepA/Impl/Base.lean" in dep_c_docs, f"Missing transitive .deps/dep-a file: {dep_c_docs}")
+    assert_true(".deps/dep-b/src/DepB/Impl/Mid.lean" in dep_c_docs, f"Missing direct .deps/dep-b file: {dep_c_docs}")
+    assert_true("/src/Targets/" not in dep_c_docs, f"Upstream private Targets/ MUST NEVER be exposed under .deps/: {dep_c_docs}")
 
     _, dep_a_base_doc, _ = run_vl(ws_dir, ["doc", "--project", "dep-c", ".deps/dep-a/src/DepA/Impl/Base.lean"])
-    assert_true("def baseVal : Nat := 10" in dep_a_base_doc["data"]["content"])
+    assert_true(isinstance(dep_a_base_doc, str) and "def baseVal : Nat := 10" in dep_a_base_doc)
 
     _, search_out, _ = run_vl(ws_dir, ["search", "--project", "dep-c", "baseValV2"])
-    search_hits = search_out["data"]["hits"]
+    search_hits = search_out["hits"]
     assert_true(any(h["isDependency"] is True and h["projectId"] == "dep-a" and h["path"] == ".deps/dep-a/src/DepA/Impl/Extra.lean" for h in search_hits),
                 f"vl.sh search must find transitive dep-a declaration: {search_hits}")
 
@@ -3019,7 +3024,7 @@ def test_t21_agent_dependency_request_approval_workflow(users_ctx):
 
     # 1. Agent (non-admin alice, NO active session!) runs vl.sh deps
     _, deps_out, _ = run_vl(ws_dir, ["deps", "--project", "dep-req-proj"])
-    assert_eq(deps_out["data"]["dependencies"], [])
+    assert_eq(deps_out["dependencies"], [])
 
     # 2. Short reason (<10 chars) rejected with 400
     http_req("POST", "/work/project/dep-req-proj/dependency-requests", user_uuid=alice_uuid, body={
@@ -3034,9 +3039,9 @@ def test_t21_agent_dependency_request_approval_workflow(users_ctx):
         "--action", "ADD", "--upstream", "dep-a",
         "--reason", "Need DepA foundational definitions and lemmas for proofs",
     ])
-    req1_id = req1_out["data"]["id"]
-    assert_eq(req1_out["data"]["status"], "PENDING")
-    assert_eq(req1_out["data"]["action"], "ADD")
+    req1_id = req1_out["id"]
+    assert_eq(req1_out["status"], "PENDING")
+    assert_eq(req1_out["action"], "ADD")
 
     # 4. Duplicate PENDING request for same (project, upstream, action) rejected with 409
     http_req("POST", "/work/project/dep-req-proj/dependency-requests", user_uuid=alice_uuid, body={
@@ -3051,7 +3056,7 @@ def test_t21_agent_dependency_request_approval_workflow(users_ctx):
     }, expect_statuses=(403,))
     http_req("DELETE", f"/work/project/dep-req-proj/dependency-requests/{req1_id}", user_uuid=bob_uuid, expect_statuses=(403,))
     _, cancel_out, _ = run_vl(ws_dir, ["cancel-dep-request", "--project", "dep-req-proj", req1_id])
-    assert_eq(cancel_out["data"]["status"], "CANCELED")
+    assert_eq(cancel_out["status"], "CANCELED")
 
     # 6. Resubmit ADD -> admin REJECTS with reviewNote -> status REJECTED & dependency NOT added
     _, _, req2 = http_req("POST", "/work/project/dep-req-proj/dependency-requests", user_uuid=alice_uuid, body={

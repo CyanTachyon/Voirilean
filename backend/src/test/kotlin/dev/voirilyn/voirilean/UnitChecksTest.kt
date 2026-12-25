@@ -2432,10 +2432,10 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
 
         val entries = readZipEntries(zipBytes)
         assertTrue(entries["skills/literature-aligned-planning/SKILL.md"]?.let { "docs/shared/" in it && "doc-upload" in it } == true, "litSkill check")
-        assertTrue(entries["AGENTS.md"]?.let { "docs/shared/" in it && "literature-aligned-planning" in it && "doc-upload" in it && "取得用户明确同意" in it && "create-maintenance-card.example.json" in it && "vl.sh update" in it } == true, "AGENTS.md check")
+        assertTrue(entries["AGENTS.md"]?.let { "docs/shared/" in it && "literature-aligned-planning" in it && "doc-upload" in it && "取得用户明确同意" in it && "create-maintenance-card.example.json" in it && "vl.sh update" in it && "MILESTONE" in it && "genesis-split-milestone.example.json" in it } == true, "AGENTS.md check")
         assertTrue(entries["README.md"]?.contains("vl.sh update") == true, "README.md check")
         assertTrue(entries["templates/create-maintenance-card.example.json"]?.let { "\"kind\": \"MAINTENANCE\"" in it && "取得用户明确同意" in it } == true, "maintTpl check")
-        assertTrue(entries["skills/voirilean-workflow/SKILL.md"]?.let { "MAINTENANCE" in it && "取得明确同意" in it && "vl.sh update" in it } == true, "workflowSkill check")
+        assertTrue(entries["skills/voirilean-workflow/SKILL.md"]?.let { "MAINTENANCE" in it && "取得明确同意" in it && "vl.sh update" in it && "MILESTONE" in it && "语法预检" !in it } == true, "workflowSkill check")
         assertTrue(entries["skills/lean-proof-and-notes/SKILL.md"]?.let { "MAINTENANCE" in it && "取得用户明确同意" in it } == true, "leanSkill check")
         assertTrue(entries["skills/card-splitting-dag/SKILL.md"]?.contains("literature-aligned-planning") == true, "splitSkill check")
         assertTrue(entries["scripts/voirilean.py"]?.let { "doc-write" in it && "doc-upload" in it && "doc-rename" in it && "doc-delete" in it && "MAINTENANCE" in it && "取得用户明确同意" in it && "def cmd_update(" in it && "/work/workspace.zip" in it } == true, "voirilean.py check")
@@ -2550,7 +2550,15 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
             val (rc1, out1, err1) = runVlUpdate()
             assertTrue(rc1 == 0, "vl.sh update v1->v2 must exit 0, rc=$rc1 stdout=$out1 stderr=$err1")
             assertTrue(seenUuidRef.get() == expectedUuid && seenAuthRef.get() == null, "must auth strictly with X-User-UUID")
-            assertTrue("\"ok\": true" in out1 && "\"oldWorkspaceVersion\": 1" in out1 && "\"newWorkspaceVersion\": 2" in out1 && "\"changed\": true" in out1 && "\"skills/v2-new/SKILL.md\"" in out1, "update JSON mismatch: $out1")
+            val upd1 = dataJson.parseToJsonElement(out1) as kotlinx.serialization.json.JsonObject
+            assertTrue(
+                upd1["ok"]?.toString() == "true" &&
+                    upd1["oldWorkspaceVersion"]?.toString() == "1" &&
+                    upd1["newWorkspaceVersion"]?.toString() == "2" &&
+                    upd1["changed"]?.toString() == "true" &&
+                    "\"skills/v2-new/SKILL.md\"" in (upd1["updatedFiles"]?.toString() ?: ""),
+                "update JSON mismatch: $out1",
+            )
             assertTrue("V2_UPDATED_MARKER" in Files.readString(wsSelfUpdate.resolve("AGENTS.md")), "AGENTS.md updated")
             assertTrue(Files.isRegularFile(wsSelfUpdate.resolve("skills/v2-new/SKILL.md")), "new v2 skill extracted")
             assertTrue("\"workspaceVersion\": 2" in Files.readString(wsSelfUpdate.resolve(".voirilean/credentials.json")), "credentials v2")
@@ -2566,7 +2574,8 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
             // 2) Second run idempotency
             val (rc2, out2, err2) = runVlUpdate()
             assertTrue(rc2 == 0, "second vl.sh update must exit 0, stderr=$err2")
-            assertTrue("\"changed\": false" in out2 && "\"updatedFiles\": []" in out2, "second update must be no-op: $out2")
+            val upd2 = dataJson.parseToJsonElement(out2) as kotlinx.serialization.json.JsonObject
+            assertTrue(upd2["changed"]?.toString() == "false" && upd2["updatedFiles"]?.toString() == "[]", "second update must be no-op: $out2")
 
             // 3) Path traversal / protected path guard in incoming ZIP
             val evilBaos = ByteArrayOutputStream()
@@ -3262,6 +3271,7 @@ class UnitChecksTest {
     @Test fun milestoneCardWorkflowAndIsolation() = testMilestoneCardWorkflowAndIsolation()
     @Test fun builtInAgentCryptoGuardSandboxAndProtocol() = checkBuiltInAgentCryptoGuardSandboxAndProtocol()
     @Test fun emailServiceAndVerificationCodeFlow() = testEmailServiceAndVerificationCodeFlow()
+    @Test fun agentWhoAmIAndOptimizedCliOutputs() = testAgentWhoAmIAndOptimizedCliOutputs()
 }
 
 private fun testMcpServerBasics() {
@@ -3861,4 +3871,91 @@ private fun testEmailServiceAndVerificationCodeFlow() {
         assertTrue(zf.getEntry("META-INF/services/jakarta.mail.Provider") != null || zf.getEntry("META-INF/javamail.default.providers") != null, "voirilean.jar must preserve Jakarta Mail providers")
     }
     println("[PASS] EmailService normalization, HMAC isolation, local SMTP delivery & Fat JAR Jakarta Mail providers")
+}
+
+private fun testAgentWhoAmIAndOptimizedCliOutputs() {
+    val mcpWhoamiJson = dev.voirilyn.voirilean.mcp.mcpJson.encodeToString(
+        AgentWhoAmIResponse("alice", "Alice", Permission.USER, false, 2, null, listOf(AgentProjectBrief(ProjectId("demo"), "Demo", "Demo Project", ProjectStatus.ACTIVE, 3, 10))),
+    )
+    assertTrue(""""activeSessionsCount":2""" in mcpWhoamiJson && """"moduleRoot":"Demo"""" in mcpWhoamiJson && "activeSessions\"" !in mcpWhoamiJson && "codeStats" !in mcpWhoamiJson, "MCP whoami mismatch: $mcpWhoamiJson")
+
+    val tmp = Files.createTempDirectory("vl-unit-cli-opt")
+    val httpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    try {
+        val lastMeQuery = AtomicReference("")
+        val longLogText = (1..90).joinToString("\n") { if (it == 85) "src/Demo/Impl/A.lean:12:4: error: type mismatch" else "info: compiling step $it / 90" } + "\n"
+        fun reply(ex: com.sun.net.httpserver.HttpExchange, dataJsonStr: String) {
+            val b = """{"code":200,"subStatus":0,"message":"OK","data":$dataJsonStr}""".toByteArray(StandardCharsets.UTF_8)
+            ex.responseHeaders.set("Content-Type", "application/json; charset=utf-8")
+            ex.sendResponseHeaders(200, b.size.toLong())
+            ex.responseBody.use { it.write(b) }
+        }
+        httpServer.createContext("/work/me") { ex ->
+            val q = ex.requestURI.rawQuery ?: ""
+            lastMeQuery.set(q)
+            val sess = if ("includeSessions=true" in q) listOf(AgentActiveSessionBrief(SessionId("sess-other"), ProjectId("demo"), CardId.of(ProjectId("demo"), "C02"), "C02", SessionState.ACTIVE, Instant.fromEpochSeconds(1800000000L))) else null
+            reply(ex, contentNegotiationJson.encodeToString(AgentWhoAmIResponse("alice", "Alice", Permission.USER, false, 1, sess, listOf(AgentProjectBrief(ProjectId("demo"), "Demo", "Demo Project", ProjectStatus.ACTIVE, 1, 4)))))
+        }
+        httpServer.createContext("/work/project/demo/docs") { reply(it, """[{"path":"docs/shared","name":"shared","type":"DIRECTORY","size":0,"owned":true},{"path":"OVERVIEW.md","name":"OVERVIEW.md","type":"FILE","size":18,"owned":false}]""") }
+        httpServer.createContext("/work/project/demo/doc") { reply(it, """{"projectId":"demo","path":"OVERVIEW.md","content":"line one \"quoted\"\nline two","startLine":1,"endLine":2,"totalLines":2,"truncated":false,"size":27,"sha256":"abc123","owned":false}""") }
+        httpServer.createContext("/work/session") { ex ->
+            val p = ex.requestURI.path
+            reply(ex, when {
+                p == "/work/session" -> """{"sessionId":"sess-cli-1","projectId":"demo","cardId":"demo:C01","cardCode":"C01","targetPath":"src/Targets/C01.lean"}"""
+                p.endsWith("/list_files") -> """{"path":"src","truncated":false,"entries":[{"path":"src/Demo/Impl/A.lean","name":"A.lean","type":"FILE","size":42,"owned":true}]}"""
+                p.endsWith("/job/job-long-1/log") -> """{"jobId":"job-long-1","state":"FAILED","phase":"COMPILING","offset":0,"nextOffset":${longLogText.toByteArray().size},"eof":true,"content":${contentNegotiationJson.encodeToString(longLogText)}}"""
+                else -> "{}"
+            })
+        }
+        httpServer.start()
+
+        val wsDir = tmp.resolve("ws")
+        val zipBytes = WorkspaceZipBuilder().buildZipForCredentials("alice", "55555555-6666-7777-8888-999999999999", "http://127.0.0.1:${httpServer.address.port}", tmp.resolve("tpl").toFile(), 1)
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            generateSequence { zis.nextEntry }.forEach { ze ->
+                wsDir.resolve(ze.name).also { Files.createDirectories(it.parent); Files.write(it, zis.readAllBytes()) }
+            }
+        }
+        listOf("scripts/vl.sh", "scripts/voirilean.py").forEach { wsDir.resolve(it).toFile().setExecutable(true, false) }
+
+        fun runCli(vararg cliArgs: String): Triple<Int, String, String> {
+            val proc = ProcessBuilder("bash", "scripts/vl.sh", *cliArgs).directory(wsDir.toFile()).apply {
+                environment()["NO_PROXY"] = "127.0.0.1,localhost"; environment()["no_proxy"] = "127.0.0.1,localhost"
+            }.start()
+            val out = proc.inputStream.readAllBytes().toString(StandardCharsets.UTF_8)
+            val err = proc.errorStream.readAllBytes().toString(StandardCharsets.UTF_8)
+            assertTrue(proc.waitFor(30, TimeUnit.SECONDS), "vl.sh timed out")
+            return Triple(proc.exitValue(), out, err)
+        }
+
+        val (rc1, out1, _) = runCli("doctor")
+        assertTrue(rc1 == 0 && lastMeQuery.get().isEmpty() && "\"activeSessions\"" !in out1 && "\"activeSessionsCount\":1" in out1, "doctor default: $out1")
+        val (rc2, out2, _) = runCli("doctor", "--all", "--sessions")
+        assertTrue(rc2 == 0 && "allProjects=true" in lastMeQuery.get() && "includeSessions=true" in lastMeQuery.get() && "sess-other" in out2, "doctor flags: $out2")
+
+        val (rcDoc, outDoc, _) = runCli("doc", "--project", "demo", "OVERVIEW.md")
+        assertTrue(rcDoc == 0 && outDoc.startsWith("# OVERVIEW.md (lines 1-2/2, 27B, sha256=abc123)") && "1: line one \"quoted\"" in outDoc, "doc text: $outDoc")
+        val (rcDocJ, outDocJ, _) = runCli("doc", "--project", "demo", "OVERVIEW.md", "--json")
+        val docObj = dataJson.parseToJsonElement(outDocJ) as kotlinx.serialization.json.JsonObject
+        assertTrue(rcDocJ == 0 && "code" !in docObj && docObj["path"]?.toString() == "\"OVERVIEW.md\"", "doc --json: $outDocJ")
+
+        val (rcDocs, outDocs, _) = runCli("docs", "--project", "demo", ".")
+        assertTrue(rcDocs == 0 && "D docs/shared [owned]" in outDocs && "F OVERVIEW.md (18B)" in outDocs && "\"name\"" !in outDocs, "docs text: $outDocs")
+
+        val (rcStart, outStart, errStart) = runCli("start", "--project", "demo", "C01")
+        val startObj = dataJson.parseToJsonElement(outStart) as kotlinx.serialization.json.JsonObject
+        assertTrue(rcStart == 0 && "code" !in startObj && "localSessionHint" !in startObj && "sessions/sess-cli-1/" in errStart, "start: $outStart / $errStart")
+        val (rcLs, outLs, _) = runCli("ls", "--session", "sess-cli-1", "src")
+        assertTrue(rcLs == 0 && "# src (1 entries)" in outLs && "F src/Demo/Impl/A.lean (42B) [owned]" in outLs, "ls text: $outLs")
+
+        val (rcLog1, outLog1, errLog1) = runCli("log", "--session", "sess-cli-1", "--job", "job-long-1", "--follow")
+        val archivedLog = wsDir.resolve("sessions/sess-cli-1/job-job-long-1.log")
+        assertTrue(rcLog1 == 1 && Files.readString(archivedLog) == longLogText && "50 earlier lines omitted" in outLog1 && "error: type mismatch" in outLog1 && "step 1 / 90" !in outLog1 && "job-job-long-1.log" in errLog1, "tail summary: $outLog1")
+        val (rcLog2, outLog2, _) = runCli("log", "--session", "sess-cli-1", "--job", "job-long-1", "--follow", "--full-log")
+        assertTrue(rcLog2 == 1 && "step 1 / 90" in outLog2 && "step 90 / 90" in outLog2, "--full-log: $outLog2")
+        println("[PASS] Slimmed AgentWhoAmIResponse & voirilean.py compact outputs + 40-line tail summary")
+    } finally {
+        httpServer.stop(0)
+        FileUtils.deleteRecursivelySafe(tmp.toFile())
+    }
 }
