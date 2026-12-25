@@ -259,7 +259,6 @@ fun Route.panelRoutes() {
                 })
                 sse {
                     val sendMutex = Mutex()
-                    val viewer = call.getLoginUser()
                     val targetProjectId = call.request.queryParameters["projectId"]?.takeIf { it.isNotBlank() }
                     val initRev = snapshotService.currentRevisionSeq()
                     sendMutex.withLock {
@@ -273,10 +272,6 @@ fun Route.panelRoutes() {
                     }
                     try {
                         snapshotService.revisionUpdates.collect { ev ->
-                            if (ev.targetUserId != null) {
-                                val allowed = viewer != null && (viewer.id == ev.targetUserId || (ev.adminVisible && viewer.permission.isAdmin()))
-                                if (!allowed) return@collect
-                            }
                             val matchesProject = ev.eventType != "project_changed" ||
                                 targetProjectId == null || ev.projectId == null || ev.projectId == targetProjectId
                             if (matchesProject) {

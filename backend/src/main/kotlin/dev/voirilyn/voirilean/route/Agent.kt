@@ -3,7 +3,9 @@ package dev.voirilyn.voirilean.route
 import dev.voirilyn.voirilean.agent.*
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.route.utils.finishCall
+import dev.voirilyn.voirilean.route.utils.getLoginUser
 import dev.voirilyn.voirilean.route.utils.loginUser
+import dev.voirilyn.voirilean.route.utils.requireDashboardRead
 import dev.voirilyn.voirilean.utils.HttpStatus
 import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.http.*
@@ -52,7 +54,36 @@ fun Route.agentRoutes() {
         }
     }
 
-    // Authenticated user endpoints for Built-in Agent
+    // Read-only global Agent run observation endpoints (respects publicDashboardRead)
+    authenticate("auth-jwt", optional = true) {
+        route("/api/agent/runs") {
+            get {
+                call.requireDashboardRead()
+                val q = call.request.queryParameters
+                val pid = q["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.toProjectIdOrNull()
+                val onlyMine = q["onlyMine"]?.toBooleanStrictOrNull() == true
+                finishCall(HttpStatus.OK, svc.listRuns(call.getLoginUser(), onlyMine, pid, q["limit"]?.toIntOrNull() ?: 50))
+            }
+            get("/{id}") {
+                call.requireDashboardRead()
+                finishCall(HttpStatus.OK, svc.getRun(reqParam("id")))
+            }
+            get("/{id}/events") {
+                call.requireDashboardRead()
+                val q = call.request.queryParameters
+                finishCall(
+                    HttpStatus.OK,
+                    svc.readEventsSlice(
+                        reqParam("id"),
+                        q["offset"]?.toLongOrNull(), q["before"]?.toLongOrNull(),
+                        q["limit"]?.toIntOrNull() ?: 80, q["round"]?.toIntOrNull(),
+                    ),
+                )
+            }
+        }
+    }
+
+    // Authenticated user endpoints for Built-in Agent configuration & owner-only run control
     authenticate("auth-jwt") {
         route("/api/agent") {
             get("/providers") { finishCall(HttpStatus.OK, svc.listProviders()) }
@@ -69,23 +100,7 @@ fun Route.agentRoutes() {
             }
             post("/oauth/{flowId}/cancel") { svc.cancelOAuthFlow(call.loginUser, reqParam("flowId")); finishCall(HttpStatus.OK) }
             get("/sandboxes") { call.loginUser; finishCall(HttpStatus.OK, svc.listAvailableSandboxes()) }
-            get("/runs") {
-                val pid = call.request.queryParameters["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.toProjectIdOrNull()
-                finishCall(HttpStatus.OK, svc.listRuns(call.loginUser, pid, call.request.queryParameters["limit"]?.toIntOrNull() ?: 50))
-            }
             post("/runs") { finishCall(HttpStatus.Created, svc.startRun(call.loginUser, call.receive())) }
-            get("/runs/{id}") { finishCall(HttpStatus.OK, svc.getRun(call.loginUser, reqParam("id"))) }
-            get("/runs/{id}/events") {
-                val q = call.request.queryParameters
-                finishCall(
-                    HttpStatus.OK,
-                    svc.readEventsSlice(
-                        call.loginUser, reqParam("id"),
-                        q["offset"]?.toLongOrNull(), q["before"]?.toLongOrNull(),
-                        q["limit"]?.toIntOrNull() ?: 80, q["round"]?.toIntOrNull(),
-                    ),
-                )
-            }
             post("/runs/{id}/stop") {
                 val req = runCatching { call.receive<StopAgentRunRequest>() }.getOrElse { StopAgentRunRequest() }
                 finishCall(HttpStatus.OK, svc.stopRun(call.loginUser, reqParam("id"), req))

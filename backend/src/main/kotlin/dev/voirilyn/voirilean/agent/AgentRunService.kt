@@ -187,9 +187,12 @@ class AgentRunService(
         return rec
     }
 
-    private suspend fun requireRunAccess(viewer: AuthUser, runId: String): AgentRunSummary {
-        val rec = runs.findById(runId) ?: finishCall(HttpStatus.NotFound.subStatus("Agent 运行记录不存在"))
-        if (rec.userId != viewer.id && !viewer.permission.isAdmin()) finishCall(HttpStatus.NotOwner)
+    private suspend fun requireRunExists(runId: String): AgentRunSummary =
+        runs.findById(runId) ?: finishCall(HttpStatus.NotFound.subStatus("Agent 运行记录不存在"))
+
+    private suspend fun requireRunOwner(user: AuthUser, runId: String): AgentRunSummary {
+        val rec = requireRunExists(runId)
+        if (rec.userId != user.id) finishCall(HttpStatus.NotOwner)
         return rec
     }
 
@@ -236,7 +239,6 @@ class AgentRunService(
 
     private fun emitStepSse(rec: AgentRunSummary, ev: AgentRunEventDto?) {
         snapshotService.notifyAgentRunStep(
-            rec.userId,
             AgentRunStepSseEvent(
                 rec.id, rec.status, rec.stepCount, rec.cardsCompleted,
                 rec.promptTokens, rec.completionTokens, rec.cachedTokens,
@@ -446,11 +448,11 @@ class AgentRunService(
         }
     }
 
-    suspend fun listRuns(viewer: AuthUser, projectId: ProjectId? = null, limit: Int = 50): List<AgentRunSummary> =
-        hydrateSummaries(runs.list(if (viewer.permission.isAdmin()) null else viewer.id, projectId, limit))
+    suspend fun listRuns(viewer: AuthUser?, onlyMine: Boolean = false, projectId: ProjectId? = null, limit: Int = 50): List<AgentRunSummary> =
+        hydrateSummaries(runs.list(if (onlyMine && viewer != null) viewer.id else null, projectId, limit))
 
-    suspend fun getRun(viewer: AuthUser, runId: String): AgentRunSummary =
-        hydrateSummaries(listOf(requireRunAccess(viewer, runId))).first()
+    suspend fun getRun(runId: String): AgentRunSummary =
+        hydrateSummaries(listOf(requireRunExists(runId))).first()
 
     private suspend fun claimNextCardForRun(
         user: AuthUser, scopedProjectId: ProjectId?, attemptedKeys: MutableSet<String>,
@@ -585,7 +587,7 @@ class AgentRunService(
             contextTokens = 0, rounds = nextRounds,
         )
         val ev = appendEvent(rec.id, AgentRunEventDto(type = "system", text = bannerText), binding)
-        snapshotService.notifyAgentRunsChanged(rec.userId)
+        snapshotService.notifyAgentRunsChanged()
         runs.findById(rec.id)?.let { emitStepSse(it, ev) }
         val launchBlock: suspend () -> Unit = {
             ensureSandboxOpenAndLaunch(
@@ -678,12 +680,12 @@ class AgentRunService(
         }
         if (target == null) {
             appendEvent(runRec.id, AgentRunEventDto(type = "system", text = "${scopeLabel(scopedProjectId)}当前暂无可领取的 READY 任务卡，已进入等待状态（有新卡时将自动领取并在节点 ${chosenNode.nodeName} 启动沙箱）…"), binding)
-            snapshotService.notifyAgentRunsChanged(user.id)
-            return getRun(user, runRec.id)
+            snapshotService.notifyAgentRunsChanged()
+            return getRun(runRec.id)
         }
         val (claimedProj, activeSid, activeCode) = target
         appendEvent(runRec.id, AgentRunEventDto(type = "system", text = "已为本次运行领取卡片 ${claimedProj.id.value}/$activeCode（会话 ${activeSid.value.take(8)}），正在节点 ${chosenNode.nodeName} 创建云电脑沙箱…"), binding)
-        snapshotService.notifyAgentRunsChanged(user.id)
+        snapshotService.notifyAgentRunsChanged()
         scope.launch {
             ensureSandboxOpenAndLaunch(
                 runRec.id, binding, claimedProj, activeCode, activeSid,
@@ -691,7 +693,7 @@ class AgentRunService(
                 isResume = resumeSid != null, isFreshClaim = resumeSid == null,
             )
         }
-        return getRun(user, runRec.id)
+        return getRun(runRec.id)
     }
 
     private suspend fun launchSidecarPrompt(
@@ -724,9 +726,9 @@ class AgentRunService(
         )
     }
 
-    suspend fun stopRun(viewer: AuthUser, runId: String, req: StopAgentRunRequest): AgentRunSummary {
-        val rec = requireRunAccess(viewer, runId)
-        if (!rec.status.isActive()) return getRun(viewer, runId)
+    suspend fun stopRun(user: AuthUser, runId: String, req: StopAgentRunRequest): AgentRunSummary {
+        val rec = requireRunOwner(user, runId)
+        if (!rec.status.isActive()) return getRun(runId)
         val binding = activeRuns[runId]?.apply { userStopped = true; waitingForCard = false }
         sidecarClient.stopRun(runId)
         val reason = req.reason?.trim()?.takeIf { it.isNotEmpty() } ?: "user_stopped"
@@ -735,11 +737,11 @@ class AgentRunService(
         }
         appendEvent(runId, AgentRunEventDto(type = "system", text = "收到停止指令：$reason"), binding)
         finalizeRun(runId, AgentRunStatus.STOPPED, reason, skipAutoGiveUp = !req.giveUpSession)
-        return getRun(viewer, runId)
+        return getRun(runId)
     }
 
-    suspend fun steerRun(viewer: AuthUser, runId: String, req: SteerAgentRunRequest) {
-        val rec = requireRunAccess(viewer, runId)
+    suspend fun steerRun(user: AuthUser, runId: String, req: SteerAgentRunRequest) {
+        val rec = requireRunOwner(user, runId)
         if (!rec.status.isActive()) finishCall(HttpStatus.InvalidSessionState.subStatus("该运行已结束，无法插话引导"))
         if (rec.status == AgentRunStatus.WAITING) finishCall(HttpStatus.InvalidSessionState.subStatus("当前正在等待新任务卡，暂不可发送引导消息"))
         val msg = req.message.trim().take(4000).ifBlank { finishCall(HttpStatus.BadRequest.subStatus("引导消息不能为空")) }
@@ -878,7 +880,7 @@ class AgentRunService(
                         contextTokens = 0, rounds = closedRounds,
                     )
                     val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "AUTO_LOOP：${scopeLabel(rec.projectId)}当前暂无更多未尝试的可领取 READY 卡片，已进入等待状态（有新卡时将自动领取恢复）…"), binding)
-                    snapshotService.notifyAgentRunsChanged(rec.userId)
+                    snapshotService.notifyAgentRunsChanged()
                     runs.findById(runId)?.let { emitStepSse(it, ev) }
                     return
                 }
@@ -987,7 +989,7 @@ class AgentRunService(
         }
         runs.markFinished(runId, status, stopReason)
         runs.findById(runId)?.let { finalRec ->
-            snapshotService.notifyAgentRunsChanged(finalRec.userId)
+            snapshotService.notifyAgentRunsChanged()
             emitStepSse(finalRec, null)
         }
     }
@@ -1003,9 +1005,9 @@ class AgentRunService(
     }
 
     suspend fun readEventsSlice(
-        viewer: AuthUser, runId: String, offset: Long? = null, before: Long? = null, limit: Int = 80, round: Int? = null,
+        runId: String, offset: Long? = null, before: Long? = null, limit: Int = 80, round: Int? = null,
     ): AgentRunEventsSlice {
-        val rec = requireRunAccess(viewer, runId)
+        val rec = requireRunExists(runId)
         val roundMeta = round?.let { r -> rec.rounds.firstOrNull { it.round == r } }
         if (round != null && roundMeta == null) return AgentRunEventsSlice(runId, emptyList(), 0L, 0L, false, true)
         val sliceActive = rec.status.isActive() && (roundMeta == null || roundMeta.endOffset == null)
