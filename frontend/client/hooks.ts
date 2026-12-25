@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { adminCardRollbackAction, cancelJob, forceCloseSession, isAbortError } from "./api";
 import { acquireBodyScrollLock } from "./browser";
 import { promptDialog } from "./DialogHost";
@@ -71,6 +71,23 @@ export function useMediaQuery(query: string): boolean {
 
 export function useCoarsePointer(): boolean {
   return useMediaQuery("(pointer: coarse)");
+}
+
+export function useBackdropDismiss(onDismiss: (e: ReactMouseEvent) => void) {
+  const startedOnBackdropRef = useRef(false);
+  return {
+    onPointerDown: (e: ReactPointerEvent) => {
+      startedOnBackdropRef.current = (e.button === 0 || e.pointerType !== "mouse") && e.target === e.currentTarget;
+    },
+    onPointerUp: (e: ReactPointerEvent) => {
+      if (e.target !== e.currentTarget) startedOnBackdropRef.current = false;
+    },
+    onClick: (e: ReactMouseEvent) => {
+      const ok = startedOnBackdropRef.current && e.target === e.currentTarget;
+      startedOnBackdropRef.current = false;
+      if (ok) onDismiss(e);
+    },
+  };
 }
 
 export function useDialogEscapeAndScrollLock(open: boolean, onClose: () => void, captureEscape = false) {

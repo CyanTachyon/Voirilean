@@ -3,7 +3,7 @@ import { Activity, Code2, Cpu, Download, Moon, Orbit, Search, Shield, Sun, Users
 import { apiFetch } from "./api";
 import { CARD_STATUS_META } from "./domain";
 import { matchesQuery } from "./format";
-import { useDialogEscapeAndScrollLock } from "./hooks";
+import { useBackdropDismiss, useDialogEscapeAndScrollLock } from "./hooks";
 import type { DomainId } from "./navigation";
 import type { ModuleSearchResponse, ProjectSummary, Snapshot } from "./schema";
 
@@ -58,6 +58,7 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useDialogEscapeAndScrollLock(open, onClose);
+  const backdropProps = useBackdropDismiss(onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -161,7 +162,7 @@ export function CommandPalette({
   });
 
   return (
-    <div className="cmdk-backdrop" role="dialog" aria-modal="true" aria-label="全局命令与检索面板" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="cmdk-backdrop" role="dialog" aria-modal="true" aria-label="全局命令与检索面板" {...backdropProps}>
       <div
         className="cmdk-modal"
         onKeyDown={e => {

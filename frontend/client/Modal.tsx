@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { useDialogEscapeAndScrollLock } from "./hooks";
+import { useBackdropDismiss, useDialogEscapeAndScrollLock } from "./hooks";
 
 export function Modal({
   open,
@@ -29,6 +29,7 @@ export function Modal({
   children: ReactNode;
 }) {
   useDialogEscapeAndScrollLock(open, onClose, captureEscape);
+  const backdropProps = useBackdropDismiss(onClose);
   if (!open) return null;
 
   return createPortal(
@@ -37,7 +38,7 @@ export function Modal({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel || title}
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      {...backdropProps}
     >
       <div className={`vl-modal${wide ? " vl-modal-wide" : ""}${modalClassName ? ` ${modalClassName}` : ""}`}>
         <div className="vl-modal-head">

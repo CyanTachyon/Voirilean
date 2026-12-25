@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Maximize2, Minimize2, X } from "lucide-react";
-import { useDialogEscapeAndScrollLock } from "./hooks";
+import { useBackdropDismiss, useDialogEscapeAndScrollLock } from "./hooks";
 
 export function SlideOverDrawer({
   open,
@@ -29,6 +29,7 @@ export function SlideOverDrawer({
 }) {
   const [maximized, setMaximized] = useState(false);
   useDialogEscapeAndScrollLock(open, onClose);
+  const backdropProps = useBackdropDismiss(onClose);
   if (!open) return null;
 
   return (
@@ -37,7 +38,7 @@ export function SlideOverDrawer({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
-      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}
+      {...backdropProps}
     >
       <aside className={`dossier-panel${panelClassName ? ` ${panelClassName}` : ""}${maximized ? " maximized" : ""}`}>
         <header className="dossier-head">

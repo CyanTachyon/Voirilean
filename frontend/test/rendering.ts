@@ -1087,6 +1087,10 @@ assert(
 );
 const popoverZ = Number(stylesCss.match(/\.vl-select-popover\s*\{[^}]*z-index:\s*(\d+)/)?.[1] || 0);
 assert(popoverZ >= 300, `vl-select-popover must define z-index >= 300 to stay above modals (got ${popoverZ})`);
+for (const overlayFile of ["Modal.tsx", "SlideOverDrawer.tsx", "CommandPalette.tsx", "FormControls.tsx"]) {
+  const src = readFileSync(resolve(clientDir, overlayFile), "utf8");
+  assert(src.includes("useBackdropDismiss"), `${overlayFile} must use useBackdropDismiss to prevent drag-out backdrop dismissal`);
+}
 
 // 15. Verify MILESTONE vertical slices anchor to main spiral arm around centerId (even pre-TERMINAL)
 const msNodes: ProgressNode[] = [

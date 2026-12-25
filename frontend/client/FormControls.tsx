@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Maximize2, Minus, Plus, Search, X } from "lucide-react";
 import { acquireBodyScrollLock } from "./browser";
-import { useMediaQuery } from "./hooks";
+import { useBackdropDismiss, useMediaQuery } from "./hooks";
 
 export type VlSelectOption<T extends string = string> = {
   value: T;
@@ -318,6 +318,7 @@ export function VlSelect<T extends string = string>({
     event.stopPropagation();
     closeMenu(true);
   };
+  const sheetBackdropProps = useBackdropDismiss(dismissFromEvent);
 
   const portalMenu = open
     ? createPortal(
@@ -327,7 +328,7 @@ export function VlSelect<T extends string = string>({
           role="dialog"
           aria-modal="true"
           aria-label={sheetTitle}
-          onClick={event => { if (event.target === event.currentTarget) dismissFromEvent(event); }}
+          {...sheetBackdropProps}
         >
           <div ref={menuRef} className="vl-select-sheet">
             <div className="mobile-sheet-handle" aria-hidden="true" />
