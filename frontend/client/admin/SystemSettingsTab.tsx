@@ -278,9 +278,7 @@ export function SystemSettingsTab({
                 <div className="vl-stat-row">
                   {numInput("单用户并发上限", d.agent.maxConcurrentRunsPerUser, maxConcurrentRunsPerUser => setSec("agent", { maxConcurrentRunsPerUser }), 1)}
                   {numInput("全平台并发上限", d.agent.maxGlobalRuns, maxGlobalRuns => setSec("agent", { maxGlobalRuns }), 1)}
-                  {numInput("默认步数上限 (0 不限)", d.agent.defaultMaxSteps, defaultMaxSteps => setSec("agent", { defaultMaxSteps }), 0)}
-                  {numInput("默认 Token 预算 (M, 0 不限)", Math.round(d.agent.defaultMaxTotalTokens / 1e6), v => setSec("agent", { defaultMaxTotalTokens: Math.max(0, Math.round(v * 1e6)) }), 0)}
-                  {numInput("默认时长上限 (分钟)", d.agent.defaultMaxDurationMinutes, defaultMaxDurationMinutes => setSec("agent", { defaultMaxDurationMinutes }), 1)}
+                  {numInput("最大时间上限 (分钟)", d.agent.maxDurationMinutes, maxDurationMinutes => setSec("agent", { maxDurationMinutes }), 1)}
                 </div>
                 <div className="vl-stat-row">
                   <label>

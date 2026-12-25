@@ -26,7 +26,7 @@ import { SYNTHETIC_TERMINAL_ID } from "./cosmos/cosmosLayout";
 import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
 import { compareProjects } from "./domain";
 import { SlidingTabs } from "./FormControls";
-import { AgentRunDrawer, StartAgentModal } from "./mission/AgentRunDrawer";
+import { AgentRunDrawer, StartAgentModal, type ResumeAgentTarget } from "./mission/AgentRunDrawer";
 import { JobDetailDrawer, type JobDrawerView } from "./mission/JobDetailDrawer";
 import { SessionJobsDrawer } from "./mission/SessionJobsDrawer";
 import {
@@ -148,7 +148,7 @@ export default function App() {
   );
   const [repairModalCard, setRepairModalCard] = useState<ProjectCardItem | null>(null);
   const [agentRunId, setAgentRunId] = useState<string | null>(null);
-  const [startAgentModal, setStartAgentModal] = useState<{ projectId: string; cardCode?: string | null } | null>(null);
+  const [startAgentModal, setStartAgentModal] = useState<{ projectId: string; cardCode?: string | null; resumeTarget?: ResumeAgentTarget | null } | null>(null);
   const [leaderboardRefresh, setLeaderboardRefresh] = useState(0);
 
   // Apply theme attribute to document root
@@ -412,6 +412,10 @@ export default function App() {
     },
     [user, selectedProjectId, projects],
   );
+
+  const openResumeAgent = useCallback((t: ResumeAgentTarget) => {
+    setStartAgentModal({ projectId: t.projectId, cardCode: t.cardCode, resumeTarget: t });
+  }, []);
 
   const openLeanPath = useCallback((path: string, line?: number) => {
     setDomain("cosmos");
@@ -737,6 +741,7 @@ export default function App() {
               onOpenCardDossier={(code, pid, opts) => openCardDossier(code, pid, opts)}
               onOpenAgentRun={openAgentRun}
               onLaunchAgent={launchAgent}
+              onResumeSession={openResumeAgent}
             />
           )}
 
@@ -941,7 +946,7 @@ export default function App() {
         currentUserId={user?.id ?? null}
         onClose={() => setAgentRunId(null)}
         onOpenCardDossier={(code, pid) => openCardDossier(code, pid)}
-        onResumed={newRunId => setAgentRunId(newRunId)}
+        onRequestResume={openResumeAgent}
       />
 
       {/* Start Built-in Agent Modal */}
@@ -950,6 +955,7 @@ export default function App() {
         projects={projects}
         initialProjectId={startAgentModal?.projectId ?? ""}
         initialCardCode={startAgentModal?.cardCode}
+        resumeTarget={startAgentModal?.resumeTarget ?? null}
         onClose={() => setStartAgentModal(null)}
         onStarted={run => {
           setStartAgentModal(null);

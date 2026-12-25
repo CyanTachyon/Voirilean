@@ -13,6 +13,7 @@ import { SlideOverDrawer } from "../SlideOverDrawer";
 import { useSseEvents } from "../useSseEvents";
 
 const RUN_EVENTS = ["agent_runs_changed"] as const;
+const RESUME_WATCH_EVENTS = ["agent_runs_changed", "project_changed", "jobs_changed"] as const;
 const LAUNCH_PREFS_KEY = "vl:agentLaunchPrefs";
 const FALLBACK_THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh", "max"];
 const PAGE_EVENTS_LIMIT = 80;
@@ -132,12 +133,27 @@ function TokenBreakdownBody({ run, includeContext }: { run: AgentRunSummary; inc
   );
 }
 
+export interface ResumeAgentTarget {
+  projectId: string;
+  cardCode: string;
+  resumeSessionId: string;
+  profileId?: string;
+  model?: string;
+  reasoningEffort?: string;
+  workerNodeId?: string;
+  autoGiveUpOnFailure?: boolean;
+  maxSteps?: number;
+  maxTotalTokens?: number;
+}
+
 export function StartAgentModal({
-  open, projects, initialProjectId, initialCardCode, onClose, onStarted, onOpenAgentProfiles,
+  open, projects, initialProjectId, initialCardCode, resumeTarget = null, onClose, onStarted, onOpenAgentProfiles,
 }: {
   open: boolean; projects: ProjectSummary[]; initialProjectId?: string | null; initialCardCode?: string | null;
+  resumeTarget?: ResumeAgentTarget | null;
   onClose: () => void; onStarted: (run: AgentRunSummary) => void; onOpenAgentProfiles: () => void;
 }) {
+  const isResume = Boolean(resumeTarget);
   const [profiles, setProfiles] = useState<UserLlmProfileView[]>([]);
   const [providers, setProviders] = useState<CatalogProviderView[]>([]);
   const [sandboxes, setSandboxes] = useState<AgentSandboxNodeView[]>([]);
@@ -153,21 +169,39 @@ export function StartAgentModal({
     waitWhenIdle: true, autoGiveUpOnFailure: true, maxCards: "10", maxSteps: "0", maxTokensM: "0", maxDurationMinutes: "360", extraInstruction: "",
   });
 
-  const pickProfileDefaults = useCallback((pid: string, pList: UserLlmProfileView[], catList: CatalogProviderView[]) => {
+  const pickProfileDefaults = useCallback((
+    pid: string, pList: UserLlmProfileView[], catList: CatalogProviderView[],
+    override?: { model?: string; reasoningEffort?: string },
+  ) => {
     const cat = catList.find(c => c.id === pList.find(x => x.id === pid)?.provider);
     const saved = readLaunchPrefs()[pid];
-    const model = saved?.model || cat?.defaultModelId || cat?.models[0]?.id || "";
+    const model = override?.model || saved?.model || cat?.defaultModelId || cat?.models[0]?.id || "";
     const levels = levelsFor(cat, model);
-    const effort = saved?.reasoningEffort && levels.includes(saved.reasoningEffort) ? saved.reasoningEffort : (levels.includes("medium") ? "medium" : "");
+    const wantEffort = override?.model ? override.reasoningEffort : saved?.reasoningEffort;
+    const effort = wantEffort && levels.includes(wantEffort) ? wantEffort : (!override?.model && levels.includes("medium") ? "medium" : "");
     setCustomModelMode(Boolean(cat && cat.models.length > 0 && model && !cat.models.some(m => m.id === model)));
     return { profileId: pid, model, reasoningEffort: effort };
   }, []);
 
   useEffect(() => {
     if (!open) return;
-    const nextMode: AgentRunMode = initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP";
-    const nextProject = nextMode === "SINGLE_CARD" ? (initialProjectId || activeProjects[0]?.id || "") : (initialProjectId || "");
-    setForm(f => ({ ...f, mode: nextMode, projectId: nextProject, cardCode: initialCardCode || "" }));
+    const nextMode: AgentRunMode = resumeTarget || initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP";
+    const nextProject = resumeTarget
+      ? resumeTarget.projectId
+      : nextMode === "SINGLE_CARD" ? (initialProjectId || activeProjects[0]?.id || "") : (initialProjectId || "");
+    setForm(f => ({
+      ...f,
+      mode: nextMode,
+      projectId: nextProject,
+      cardCode: resumeTarget ? resumeTarget.cardCode : (initialCardCode || ""),
+      waitWhenIdle: true,
+      autoGiveUpOnFailure: resumeTarget?.autoGiveUpOnFailure ?? true,
+      maxCards: "10",
+      maxSteps: resumeTarget?.maxSteps != null ? String(resumeTarget.maxSteps) : "0",
+      maxTokensM: resumeTarget?.maxTotalTokens != null ? String(resumeTarget.maxTotalTokens > 0 ? +(resumeTarget.maxTotalTokens / 1e6).toFixed(2) : 0) : "0",
+      maxDurationMinutes: "360",
+      extraInstruction: "",
+    }));
     setError(""); setLoading(true);
     const ac = new AbortController();
     void Promise.all([
@@ -179,15 +213,17 @@ export function StartAgentModal({
       const ps = pList || [], cs = catList || [], ss = sList || [];
       setProfiles(ps); setProviders(cs); setSandboxes(ss);
       setForm(f => {
-        const workerNodeId = f.workerNodeId && ss.some(s => s.id === f.workerNodeId && isSandboxSelectable(s)) ? f.workerNodeId : "";
+        const preferredWorker = resumeTarget?.workerNodeId ?? f.workerNodeId;
+        const workerNodeId = preferredWorker && ss.some(s => s.id === preferredWorker && isSandboxSelectable(s)) ? preferredWorker : "";
         if (!ps.length) return { ...f, workerNodeId };
-        const nextPid = ps.some(x => x.id === f.profileId) ? f.profileId : ps[0].id;
-        return { ...f, workerNodeId, ...pickProfileDefaults(nextPid, ps, cs) };
+        const hasResumeProfile = Boolean(resumeTarget?.profileId && ps.some(x => x.id === resumeTarget.profileId));
+        const nextPid = hasResumeProfile ? resumeTarget!.profileId! : (ps.some(x => x.id === f.profileId) ? f.profileId : ps[0].id);
+        return { ...f, workerNodeId, ...pickProfileDefaults(nextPid, ps, cs, hasResumeProfile ? resumeTarget! : undefined) };
       });
     }).catch(err => { if (!isAbortError(err, ac.signal)) setError(errorMessage(err)); })
       .finally(() => { if (!ac.signal.aborted) setLoading(false); });
     return () => ac.abort();
-  }, [open, initialProjectId, initialCardCode, activeProjects, pickProfileDefaults]);
+  }, [open, initialProjectId, initialCardCode, resumeTarget, activeProjects, pickProfileDefaults]);
 
   const selectedProvider = useMemo(() => providers.find(c => c.id === profiles.find(p => p.id === form.profileId)?.provider) || null, [providers, profiles, form.profileId]);
   const modelOptions = useMemo(() => selectedProvider?.models.map(m => ({
@@ -245,13 +281,14 @@ export function StartAgentModal({
           projectId: form.projectId || null, profileId: form.profileId,
           model: form.model.trim(), reasoningEffort: effectiveEffort, mode: form.mode,
           targetCardCode: form.mode === "SINGLE_CARD" ? form.cardCode.trim() : null,
+          resumeSessionId: resumeTarget?.resumeSessionId || null,
           workerNodeId: form.workerNodeId || null,
           waitWhenIdle: form.mode === "AUTO_LOOP" ? form.waitWhenIdle : false,
           autoGiveUpOnFailure: form.autoGiveUpOnFailure,
           maxCards: form.mode === "AUTO_LOOP" ? Number(form.maxCards) || 10 : 1,
-          maxSteps: Math.max(0, Number(form.maxSteps) || 0),
-          maxTotalTokens: Math.max(0, Math.round((Number(form.maxTokensM) || 0) * 1_000_000)),
-          maxDurationMinutes: Number(form.maxDurationMinutes) || 360,
+          maxSteps: form.maxSteps.trim() === "" ? 0 : Number(form.maxSteps),
+          maxTotalTokens: form.maxTokensM.trim() === "" ? 0 : Math.round(Number(form.maxTokensM) * 1_000_000),
+          maxDurationMinutes: form.maxDurationMinutes.trim() === "" ? null : Number(form.maxDurationMinutes),
           extraInstruction: form.extraInstruction.trim() || null,
         }),
       });
@@ -260,7 +297,7 @@ export function StartAgentModal({
   };
 
   return (
-    <Modal open={open} wide title={initialCardCode ? `派内置 Agent 攻克 ${initialCardCode}` : "启动内置云电脑 Agent"} ariaLabel="启动内置 Agent" onClose={onClose}>
+    <Modal open={open} wide title={resumeTarget ? `续跑会话 · ${resumeTarget.cardCode}` : initialCardCode ? `派内置 Agent 攻克 ${initialCardCode}` : "启动内置云电脑 Agent"} ariaLabel="启动内置 Agent" onClose={onClose}>
       <form className="vl-form" onSubmit={handleSubmit}>
         {loading ? <p className="muted">正在加载厂商账号、模型目录与可用云电脑节点…</p> : profiles.length === 0 ? (
           <div className="vl-dep-box">
@@ -269,16 +306,21 @@ export function StartAgentModal({
           </div>
         ) : (
           <>
+            {resumeTarget && (
+              <p className="vl-dep-hint" style={{ margin: 0 }}>
+                基于活跃会话 <code>{resumeTarget.resumeSessionId.slice(0, 8)}</code> 续跑（仅继承云端虚拟层已有改动，本地未上传草稿不会带入沙箱），可按需调整模型、节点与预算。
+              </p>
+            )}
             <div className="vl-stat-row">
               <label>
                 <span>运行模式</span>
-                <VlSelect value={form.mode} onChange={v => {
+                <VlSelect disabled={isResume} value={form.mode} onChange={v => {
                   const m = v as AgentRunMode;
                   setForm(f => ({ ...f, mode: m, projectId: m === "SINGLE_CARD" && !f.projectId ? (initialProjectId || activeProjects[0]?.id || "") : f.projectId }));
                 }} options={[{ value: "AUTO_LOOP", label: "连续托管 (AUTO_LOOP)" }, { value: "SINGLE_CARD", label: "单卡定点攻克" }]} />
               </label>
-              <label><span>目标项目</span><VlSelect value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} /></label>
-              {form.mode === "SINGLE_CARD" && <label><span>目标卡号</span><input required value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="如 P01 / GENESIS" /></label>}
+              <label><span>目标项目</span><VlSelect disabled={isResume} value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} /></label>
+              {form.mode === "SINGLE_CARD" && <label><span>目标卡号</span><input required disabled={isResume} value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="如 P01 / GENESIS" /></label>}
             </div>
             <div className="vl-stat-row">
               <label><span>厂商账号</span><VlSelect value={form.profileId} onChange={pid => setForm(f => ({ ...f, ...pickProfileDefaults(pid, profiles, providers) }))} options={profiles.map(p => ({ value: p.id, label: `${p.name} (${p.provider})` }))} /></label>
@@ -350,9 +392,9 @@ export function StartAgentModal({
               </div>
             </div>
             <div className="vl-stat-row">
-              <label><span>总步数上限（0 = 不限）</span><input type="number" min={0} max={2000} value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} /></label>
-              <label><span>总 Token 预算 (M，0 = 不限)</span><input type="number" min={0} max={500} value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
-              <label><span>总时长上限 (分钟)</span><input type="number" min={10} max={1440} value={form.maxDurationMinutes} onChange={e => setForm(f => ({ ...f, maxDurationMinutes: e.target.value }))} /></label>
+              <label><span>总步数上限（0 = 不限）</span><input type="number" min={0} value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} /></label>
+              <label><span>总 Token 预算 (M，0 = 不限)</span><input type="number" min={0} step="any" value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
+              <label><span>总时长上限 (分钟)</span><input type="number" min={1} value={form.maxDurationMinutes} onChange={e => setForm(f => ({ ...f, maxDurationMinutes: e.target.value }))} /></label>
               {form.mode === "AUTO_LOOP" && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
             </div>
             {form.mode === "AUTO_LOOP" && (
@@ -366,7 +408,7 @@ export function StartAgentModal({
             {error && <p className="vl-error" role="alert">{error}</p>}
             <div className="vl-form-actions">
               <button type="button" className="vl-btn" onClick={onClose} disabled={submitting}>取消</button>
-              <button type="submit" className="vl-btn primary" disabled={submitting || availSandboxes.length === 0}><Bot size={14} /> {submitting ? "启动中…" : "启动内置 Agent"}</button>
+              <button type="submit" className="vl-btn primary" disabled={submitting || availSandboxes.length === 0}><Bot size={14} /> {submitting ? (isResume ? "续跑中…" : "启动中…") : (isResume ? "确认续跑" : "启动内置 Agent")}</button>
             </div>
           </>
         )}
@@ -426,10 +468,10 @@ function buildChatItems(events: AgentRunEventDto[]): ChatItem[] {
 }
 
 export function AgentRunDrawer({
-  runId, authVersion, currentUserId = null, onClose, onOpenCardDossier, onResumed,
+  runId, authVersion, currentUserId = null, onClose, onOpenCardDossier, onRequestResume,
 }: {
   runId: string | null; authVersion: number; currentUserId?: number | null; onClose: () => void;
-  onOpenCardDossier: (cardCode: string, projectId?: string) => void; onResumed?: (newRunId: string) => void;
+  onOpenCardDossier: (cardCode: string, projectId?: string) => void; onRequestResume?: (target: ResumeAgentTarget) => void;
 }) {
   const [run, setRun] = useState<AgentRunSummary | null>(null);
   const [events, setEvents] = useState<AgentRunEventDto[]>([]);
@@ -548,14 +590,20 @@ export function AgentRunDrawer({
     }
   }, [runId]);
 
-  useSseEvents({ enabled: Boolean(runId), events: RUN_EVENTS, authVersion, onRefresh: async s => { await loadRunAndEvents(s, false); }, onAgentRunStep: handleStep });
+  const isActive = run ? isAgentRunActive(run.status) : false;
+  useSseEvents({
+    enabled: Boolean(runId),
+    events: !isActive && run?.resumable ? RESUME_WATCH_EVENTS : RUN_EVENTS,
+    authVersion,
+    onRefresh: async s => { await loadRunAndEvents(s, false); },
+    onAgentRunStep: handleStep,
+  });
 
   const chatItems = useMemo(() => buildChatItems(events), [events]);
 
   useEffect(() => { if (scrollRef.current && stickToBottomRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [chatItems.length, run?.status]);
   useEffect(() => { const ta = textareaRef.current; if (ta) { ta.style.height = "auto"; ta.style.height = `${Math.min(144, Math.max(24, ta.scrollHeight))}px`; } }, [steerText]);
 
-  const isActive = run ? isAgentRunActive(run.status) : false;
   const nowSec = useNowSec(Boolean(runId && isActive));
   if (!runId) return null;
 
@@ -568,6 +616,7 @@ export function AgentRunDrawer({
   const latestRoundNum = rounds.length ? rounds[rounds.length - 1].round : null;
   const activeRoundTab = selectedRound ?? latestRoundNum;
   const activeCardProjectId = (rounds.find(r => r.round === activeRoundTab) || rounds[rounds.length - 1])?.projectId || run?.projectId || undefined;
+  const currentCardProjectId = rounds[rounds.length - 1]?.projectId || run?.projectId || "";
   const ctxWin = run?.contextWindow && run.contextWindow > 0 ? run.contextWindow : null;
   const ctxRatio = ctxWin ? Math.min(1, Math.max(0, (run?.contextTokens || 0) / ctxWin)) : null;
   const ctxTone = ctxRatio == null ? "" : ctxRatio >= 0.85 ? "tone-danger" : ctxRatio >= 0.65 ? "tone-warn" : "";
@@ -711,20 +760,15 @@ export function AgentRunDrawer({
             <div className="job-failure-banner"><strong>终止原因</strong><div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.stopReason}</div></div>
           ) : <div className="agent-sys-pill"><span>终止原因：<code>{run.stopReason}</code></span></div>)}
 
-          {!isActive && isOwner && run?.currentSessionId && run.profileId && run.model && run.status !== "COMPLETED" && (
+          {!isActive && isOwner && run?.resumable && run.currentSessionId && run.targetCardCode && (
             <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 14, background: "var(--surface-2)" }}>
               <div className="vl-dep-head">
                 <span className="vl-dep-hint">检测到未结束的活跃会话 <code>{run.currentSessionId.slice(0, 8)}</code>（改动保存在云端虚拟层）</span>
-                <button type="button" className="vl-btn sm primary" disabled={busy} onClick={() => void runAction(async () => {
-                  const next = await apiFetch<AgentRunSummary>("/api/agent/runs", {
-                    method: "POST",
-                    body: JSON.stringify({
-                      projectId: activeCardProjectId || null, profileId: run.profileId, model: run.model,
-                      reasoningEffort: run.reasoningEffort || null, mode: "SINGLE_CARD",
-                      targetCardCode: run.targetCardCode, resumeSessionId: run.currentSessionId, autoGiveUpOnFailure: run.autoGiveUpOnFailure,
-                    }),
-                  });
-                  onResumed?.(next.id);
+                <button type="button" className="vl-btn sm primary" disabled={busy} onClick={() => onRequestResume?.({
+                  projectId: currentCardProjectId, cardCode: run.targetCardCode!, resumeSessionId: run.currentSessionId!,
+                  profileId: run.profileId || "", model: run.model || "", reasoningEffort: run.reasoningEffort || "",
+                  workerNodeId: run.workerNodeId || "", autoGiveUpOnFailure: run.autoGiveUpOnFailure,
+                  maxSteps: run.maxSteps, maxTotalTokens: run.maxTotalTokens,
                 })}><Play size={12} /> 基于此会话续跑</button>
               </div>
             </div>

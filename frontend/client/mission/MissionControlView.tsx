@@ -37,12 +37,13 @@ import type {
   UserProfile,
 } from "../schema";
 import { useSseEvents, useSseResource } from "../useSseEvents";
-import { agentRunElapsedSec, agentStatusBadge, applyAgentRunStep, formatTokens, isAgentRunActive, roundOutcomeMeta, totalRunTokens } from "./AgentRunDrawer";
+import { agentRunElapsedSec, agentStatusBadge, applyAgentRunStep, formatTokens, isAgentRunActive, roundOutcomeMeta, totalRunTokens, type ResumeAgentTarget } from "./AgentRunDrawer";
 import type { JobDrawerView } from "./JobDetailDrawer";
 import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 
-const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed"] as const;
+const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed", "agent_runs_changed"] as const;
 const AGENT_EVENTS = ["agent_runs_changed"] as const;
+const FORMAL_JOB_KINDS = new Set(["ACCEPTANCE", "SPLIT_TYPECHECK", "TERMINAL_TYPECHECK"]);
 const HISTORY_PAGE_SIZE = 50;
 const MAX_AUTO_FILL_PAGES = 8;
 
@@ -61,6 +62,7 @@ interface MissionControlViewProps {
   ) => void;
   onOpenAgentRun?: (runId: string) => void;
   onLaunchAgent?: (projectId: string, cardCode?: string | null) => void;
+  onResumeSession?: (target: ResumeAgentTarget) => void;
 }
 
 type MissionTab = "live" | "analytics";
@@ -148,6 +150,7 @@ export function MissionControlView({
   onOpenCardDossier,
   onOpenAgentRun,
   onLaunchAgent,
+  onResumeSession,
 }: MissionControlViewProps) {
   const [tab, setTab] = useState<MissionTab>("live");
   const [listFilter, setListFilter] = useState<ListFilter>("live_focus");
@@ -483,6 +486,7 @@ export function MissionControlView({
         j.workerNodeName,
         j.ownerUsername,
         j.ownerDisplayName,
+        j.agentModel,
       ),
     [normalizedQuery],
   );
@@ -518,6 +522,7 @@ export function MissionControlView({
               c.ownerUsername,
               c.ownerDisplayName,
               c.sessionId,
+              c.agentModel,
             ),
         )
         .sort((a, b) => a.createdAt - b.createdAt || a.sessionId.localeCompare(b.sessionId)),
@@ -614,6 +619,25 @@ export function MissionControlView({
   const liveNowSec = localNowSec + serverOffsetSecRef.current;
   const activeCount = activeJobsAll.length;
 
+  const renderAgentBadge = (runId?: string | null, model?: string | null) =>
+    runId ? (
+      <button
+        type="button"
+        className="vl-btn sm"
+        style={{ height: 20, padding: "0 6px", fontSize: 11, maxWidth: 140 }}
+        title={`内置托管 Agent (${model || "Agent"}) · 点击查看实时轨迹`}
+        onClick={e => {
+          e.stopPropagation();
+          onOpenAgentRun?.(runId);
+        }}
+      >
+        <Bot size={11} style={{ flexShrink: 0 }} />
+        <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {model || "Agent"}
+        </span>
+      </button>
+    ) : null;
+
   const renderJobCard = (j: OpsJobRow) => {
     const st = j.state.toLowerCase();
     const ph = (j.phase || "").toLowerCase();
@@ -646,6 +670,7 @@ export function MissionControlView({
                 ×{j.attempt}
               </span>
             )}
+            {active && renderAgentBadge(j.agentRunId, j.agentModel)}
           </div>
           <span className={badgeToneClass(jobStateTone(st))} style={{ flexShrink: 0 }}>
             {stateText}
@@ -739,6 +764,13 @@ export function MissionControlView({
       typeof c.createdAt === "number" && Number.isFinite(c.createdAt) && c.createdAt > 0
         ? Math.max(0, liveNowSec - c.createdAt)
         : null;
+    const canResume = Boolean(
+      user &&
+        user.id === c.ownerUserId &&
+        cState === "active" &&
+        !c.agentRunId &&
+        !(activeSessJob && FORMAL_JOB_KINDS.has(activeSessJob.kind)),
+    );
     return (
       <article
         key={c.sessionId}
@@ -749,6 +781,7 @@ export function MissionControlView({
           <div className="mission-card-id-group">
             <span className={`vl-dot dot-${cState}`} />
             <code className="mission-card-code">{c.projectId}:{c.cardCode}</code>
+            {renderAgentBadge(c.agentRunId, c.agentModel)}
           </div>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
             <span
@@ -775,6 +808,20 @@ export function MissionControlView({
               : ` · ${c.sessionId.slice(0, 8)}`}
           </span>
           <div className="mission-card-actions">
+            {canResume && onResumeSession && (
+              <button
+                type="button"
+                className="vl-btn sm primary"
+                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
+                title="派内置 Agent 接管此活跃会话续跑"
+                onClick={e => {
+                  e.stopPropagation();
+                  onResumeSession({ projectId: c.projectId, cardCode: c.cardCode, resumeSessionId: c.sessionId });
+                }}
+              >
+                <Bot size={11} /> 续跑
+              </button>
+            )}
             <button
               type="button"
               className="vl-btn sm"

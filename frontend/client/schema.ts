@@ -48,7 +48,7 @@ export interface AdminSystemSettings {
   sessions: { inactivityTimeoutSeconds: number; sweepIntervalSeconds: number; maxActiveSessionsGlobal: number; maxActiveSessionsPerUser: number; allowConcurrentJobsPerSession: boolean };
   jobs: { diagnosticTimeoutSeconds: number; splitTypecheckTimeoutSeconds: number; acceptanceTimeoutSeconds: number; maxRebaseAttempts: number; maxDiagnosticRetries: number; workerHeartbeatTimeoutSeconds: number; artifactCacheMaxBytes: number; allowedAxioms: string[]; forbiddenTokens: string[] };
   files: { maxWriteBytes: number; maxDocUploadBytes: number; maxReadBytes: number; maxReadLines: number; maxListEntries: number; protectedPaths: string[]; scratchPrefix: string };
-  agent: { enabled: boolean; maxConcurrentRunsPerUser: number; maxGlobalRuns: number; defaultMaxSteps: number; defaultMaxTotalTokens: number; defaultMaxDurationMinutes: number; allowPrivateBaseUrl: boolean; webSearch: { provider: "NONE" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string } };
+  agent: { enabled: boolean; maxConcurrentRunsPerUser: number; maxGlobalRuns: number; maxDurationMinutes: number; allowPrivateBaseUrl: boolean; webSearch: { provider: "NONE" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string } };
   logger: { matchers: string[]; whiteList: boolean; level: string; showLoggerName: boolean; logFileSaveTime: string };
   hasMailPassword: boolean;
   hasWebSearchApiKey: boolean;
@@ -444,9 +444,12 @@ export interface ActiveClaimRow {
   cardCode: string;
   cardTitle: string;
   state: string;
+  ownerUserId: number;
   ownerUsername: string;
   ownerDisplayName: string;
   createdAt: number;
+  agentRunId?: string | null;
+  agentModel?: string | null;
 }
 
 export interface Snapshot {
@@ -487,6 +490,8 @@ export interface OpsJobRow extends JobExecutionFields {
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
+  agentRunId?: string | null;
+  agentModel?: string | null;
 }
 
 export interface ReadyCardRow {
@@ -802,6 +807,7 @@ export interface AgentRunSummary {
   workerNodeName?: string | null;
   sandboxId?: string | null;
   currentSessionId?: string | null;
+  resumable?: boolean;
   status: AgentRunStatus;
   cardsCompleted: number;
   maxCards: number;
