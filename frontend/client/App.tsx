@@ -922,6 +922,7 @@ export default function App() {
       <AgentRunDrawer
         runId={agentRunId}
         authVersion={authVersion}
+        currentUserId={user?.id ?? null}
         onClose={() => setAgentRunId(null)}
         onOpenCardDossier={(code, pid) => openCardDossier(code, pid)}
         onResumed={newRunId => setAgentRunId(newRunId)}

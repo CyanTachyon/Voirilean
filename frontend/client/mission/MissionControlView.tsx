@@ -22,7 +22,7 @@ import {
   liveDuration,
   matchesQuery,
 } from "../format";
-import { SearchInput, SlidingTabs, VlSelect } from "../FormControls";
+import { SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
 import { clickableProps, promptCancelJob, promptForceCloseSession, useNowSec } from "../hooks";
 import { TimingGanttBar } from "../TimingGanttBar";
 import type {
@@ -37,7 +37,7 @@ import type {
   UserProfile,
 } from "../schema";
 import { useSseEvents, useSseResource } from "../useSseEvents";
-import { agentStatusBadge, applyAgentRunStep, formatTokens, isAgentRunActive, roundOutcomeMeta, totalRunTokens } from "./AgentRunDrawer";
+import { agentRunElapsedSec, agentStatusBadge, applyAgentRunStep, formatTokens, isAgentRunActive, roundOutcomeMeta, totalRunTokens } from "./AgentRunDrawer";
 import type { JobDrawerView } from "./JobDetailDrawer";
 import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 
@@ -153,6 +153,7 @@ export function MissionControlView({
   const [listFilter, setListFilter] = useState<ListFilter>("live_focus");
   const [historySub, setHistorySub] = useState<HistorySubFilter>("all");
   const [projectFilter, setProjectFilter] = useState("");
+  const [onlyMyAgents, setOnlyMyAgents] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
 
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
@@ -253,18 +254,16 @@ export function MissionControlView({
   const [agentRunsLoading, setAgentRunsLoading] = useState(false);
 
   const loadAgentRuns = useCallback(async (signal?: AbortSignal) => {
-    if (!user) { setAgentRuns([]); return; }
     setAgentRunsLoading(true);
     try {
-      const q = projectFilter ? `?projectId=${encodeURIComponent(projectFilter)}&limit=50` : "?limit=50";
-      const list = await apiFetch<AgentRunSummary[]>(`/api/agent/runs${q}`, { signal });
+      const list = await apiFetch<AgentRunSummary[]>("/api/agent/runs?limit=50", { signal });
       if (!signal?.aborted) setAgentRuns(list || []);
     } catch {
       if (!signal?.aborted) setAgentRuns([]);
     } finally {
       if (!signal?.aborted) setAgentRunsLoading(false);
     }
-  }, [user, projectFilter]);
+  }, []);
 
   const handleAgentRunStep = useCallback((ev: AgentRunStepSseEvent) => {
     setAgentRuns(prev => {
@@ -277,7 +276,7 @@ export function MissionControlView({
   }, []);
 
   useSseEvents({
-    enabled: Boolean(user) && tab === "live",
+    enabled: tab === "live",
     events: AGENT_EVENTS,
     authVersion,
     onRefresh: async signal => { await loadAgentRuns(signal); },
@@ -547,7 +546,8 @@ export function MissionControlView({
     tab === "live" &&
     (activeJobsAll.length > 0 ||
       (ops?.claims.length || 0) > 0 ||
-      (listFilter === "ready" && readyCardsAll.length > 0));
+      (listFilter === "ready" && readyCardsAll.length > 0) ||
+      (listFilter === "agents" && agentRuns.some(r => isAgentRunActive(r.status))));
   const localNowSec = useNowSec(hasLiveTimers);
 
   // Reset auto-fill streak when filter/search/tab changes or on manual window scroll
@@ -901,7 +901,7 @@ export function MissionControlView({
                 items={[
                   { value: "live_focus", label: `进行中 (${filteredActiveJobs.length + filteredClaims.length})` },
                   { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
-                  ...(user ? [{ value: "agents" as const, label: `托管 Agent (${agentRuns.filter(r => isAgentRunActive(r.status)).length})` }] : []),
+                  { value: "agents", label: `托管 Agent (${agentRuns.filter(r => isAgentRunActive(r.status) && (!onlyMyAgents || !user || r.userId === user.id)).length})` },
                   { value: "history", label: `历史 (${historyTabCountText})` },
                 ]}
               />
@@ -932,7 +932,9 @@ export function MissionControlView({
             </div>
 
             <div className="mission-board-toolbar-right">
-              {projects.length > 0 && (
+              {listFilter === "agents" ? (
+                user && <VlCheckbox checked={onlyMyAgents} onChange={setOnlyMyAgents} label="仅看我的" />
+              ) : projects.length > 0 ? (
                 <VlSelect
                   size="sm"
                   ariaLabel="按项目筛选运行台作业"
@@ -943,7 +945,7 @@ export function MissionControlView({
                   ]}
                   onChange={setProjectFilter}
                 />
-              )}
+              ) : null}
               <SearchInput
                 className="mission-board-search"
                 iconSize={13}
@@ -991,9 +993,11 @@ export function MissionControlView({
 
           {listFilter === "agents" && (() => {
             const filteredAgentRuns = agentRuns.filter(run =>
+              (!onlyMyAgents || !user || run.userId === user.id) &&
               matchesQuery(
                 normalizedQuery,
                 run.projectId || "全部项目",
+                run.username,
                 run.targetCardCode,
                 ...(run.rounds || []).flatMap(r => [r.cardCode, r.projectId]),
                 run.model, run.workerNodeName, run.status, run.stopReason,
@@ -1012,53 +1016,106 @@ export function MissionControlView({
                 {filteredAgentRuns.map(run => {
                   const badge = agentStatusBadge(run.status);
                   const isRunning = isAgentRunActive(run.status);
+                  const isMine = Boolean(user && run.userId === user.id);
+                  const elapsedSec = agentRunElapsedSec(run, liveNowSec);
                   const rounds = run.rounds || [];
-                  const visibleRounds = rounds.length > 4 ? rounds.slice(-4) : rounds;
-                  const hiddenCount = rounds.length - visibleRounds.length;
+                  const recentRounds = [...rounds].reverse().slice(0, 3);
+                  const hiddenCount = Math.max(0, rounds.length - recentRounds.length);
+                  const showReason = Boolean(run.stopReason && !(run.status === "COMPLETED" && run.stopReason === "completed"));
                   return (
-                    <article key={run.id} className="vl-card-box" style={{ cursor: "pointer", display: "flex", flexDirection: "column", gap: 10 }} onClick={() => onOpenAgentRun?.(run.id)}>
-                      <div className="vl-dep-head">
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><Bot size={14} /><strong>{run.projectId || "全部项目"}</strong></div>
-                        <span className={badge.cls}>{badge.label}</span>
+                    <article
+                      key={run.id}
+                      className="mission-card agent-run-card"
+                      {...clickableProps(() => onOpenAgentRun?.(run.id))}
+                    >
+                      <div className="mission-card-head">
+                        <div className="mission-card-id-group">
+                          <Bot size={14} style={{ flexShrink: 0, color: "var(--text-2)" }} />
+                          <strong className="agent-run-scope" title={run.projectId || "全部项目"}>{run.projectId || "全部项目"}</strong>
+                          <span className="vl-badge">{run.mode === "AUTO_LOOP" ? "连续托管" : "单卡"}</span>
+                        </div>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                          {elapsedSec != null && (
+                            <span
+                              className={`mono mission-elapsed${isRunning ? " is-live" : ""}`}
+                              title={run.startedAt ? `开始于 ${new Date(run.startedAt).toLocaleString()}` : undefined}
+                            >
+                              {liveDuration(elapsedSec)}
+                            </span>
+                          )}
+                          <span className={badge.cls}>{badge.label}</span>
+                        </div>
                       </div>
-                      <div className="agent-run-card-claim">
-                        <span className="muted" style={{ fontSize: 12, flexShrink: 0 }}>
-                          {run.status === "WAITING" ? (rounds.length > 0 ? `等待新卡 · 已跑 ${rounds.length} 轮` : "等待新卡") : rounds.length > 1 ? `任务卡片 (${rounds.length})` : isRunning ? "当前领取" : "关联卡片"}
-                        </span>
-                        {visibleRounds.length > 0 ? (
-                          <div className="agent-run-card-pills">
-                            {hiddenCount > 0 && <span className="vl-badge tone-muted mono">+{hiddenCount}</span>}
-                            {visibleRounds.map(r => {
+
+                      <div className="agent-run-rounds">
+                        <div className="agent-run-rounds-head">
+                          <span>
+                            {run.status === "WAITING"
+                              ? (rounds.length > 0 ? `等待新卡 · 已跑 ${rounds.length} 轮` : "等待新卡")
+                              : rounds.length > 0 ? `任务轮次 (${rounds.length})` : "关联卡片"}
+                          </span>
+                          {hiddenCount > 0 && <span className="mono">+{hiddenCount} 更早</span>}
+                        </div>
+                        {recentRounds.length > 0 ? (
+                          <div className="agent-run-round-list">
+                            {recentRounds.map(r => {
                               const meta = roundOutcomeMeta(r.status);
                               const cardPid = r.projectId || run.projectId || undefined;
+                              const label = !run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode;
                               return (
-                                <button key={r.round} type="button" className="agent-run-card-pill" title={`#${r.round} ${cardPid ? `${cardPid}/` : ""}${r.cardCode} · ${meta.label}`} onClick={e => { e.stopPropagation(); handleOpenCardFromMission(r.cardCode, cardPid); }}>
+                                <button
+                                  key={r.round}
+                                  type="button"
+                                  className="agent-run-round-row"
+                                  title={`#${r.round} ${cardPid ? `${cardPid}/` : ""}${r.cardCode} · ${meta.label}`}
+                                  onClick={e => { e.stopPropagation(); handleOpenCardFromMission(r.cardCode, cardPid); }}
+                                >
                                   <span className={r.status === "RUNNING" && isRunning ? "vl-dot dot-active" : `agent-round-dot tone-${meta.tone}`} />
-                                  <span className="mono">{!run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode}</span>
+                                  <span className="agent-run-round-idx mono">#{r.round}</span>
+                                  <span className="agent-run-round-code mono">{label}</span>
+                                  <span className={`agent-run-round-state tone-${meta.tone}`}>{meta.label}</span>
                                 </button>
                               );
                             })}
                           </div>
                         ) : run.targetCardCode ? (
-                          <button type="button" className="vl-btn sm" onClick={e => { e.stopPropagation(); handleOpenCardFromMission(run.targetCardCode!, run.projectId || undefined); }}>
-                            {isRunning && run.currentSessionId && <span className="vl-dot dot-active" />}
-                            <span className="mono">{run.targetCardCode}</span>
+                          <button
+                            type="button"
+                            className="agent-run-round-row"
+                            title={run.targetCardCode}
+                            onClick={e => { e.stopPropagation(); handleOpenCardFromMission(run.targetCardCode!, run.projectId || undefined); }}
+                          >
+                            <span className={isRunning && run.currentSessionId ? "vl-dot dot-active" : "agent-round-dot"} />
+                            <span className="agent-run-round-code mono">{run.targetCardCode}</span>
                           </button>
                         ) : (
-                          <span className="muted" style={{ fontSize: 12 }}>{run.status === "WAITING" ? "暂无可领卡，有新卡自动续领" : isRunning ? "准备中…" : "未领取卡片"}</span>
+                          <div className="agent-run-round-empty">
+                            {run.status === "WAITING" ? "暂无可领卡，有新卡自动续领" : isRunning ? "正在准备沙箱与卡片…" : "未领取卡片"}
+                          </div>
                         )}
                       </div>
-                      <div className="vl-project-meta">
-                        <span>模式：{run.mode === "AUTO_LOOP" ? (run.waitWhenIdle ? "连续托管 · 挂起等待" : "连续托管") : "单卡"}</span>
-                        <span>模型：<code>{run.model || "—"}{run.reasoningEffort ? ` (${run.reasoningEffort})` : ""}</code></span>
-                        <span>节点：<code>{run.workerNodeName || "—"}</code></span>
+
+                      <div className="agent-run-metrics mono">
+                        <div><span>步数</span><strong>{run.stepCount}/{run.maxSteps <= 0 ? "∞" : run.maxSteps}</strong></div>
+                        <div><span>Token</span><strong>{formatTokens(totalRunTokens(run))}</strong></div>
+                        <div><span>完成</span><strong>{run.cardsCompleted}/{run.maxCards}</strong></div>
                       </div>
-                      <div className="vl-project-meta">
-                        <span>步数：{run.stepCount} / {run.maxSteps <= 0 ? "∞" : run.maxSteps}</span>
-                        <span>Token：{formatTokens(totalRunTokens(run))}</span>
-                        <span>完成卡数：{run.cardsCompleted} / {run.maxCards}</span>
+
+                      {showReason && (
+                        <div className={`agent-run-reason mono${run.status === "FAILED" ? " is-error" : ""}`} title={run.stopReason!}>
+                          {run.stopReason}
+                        </div>
+                      )}
+
+                      <div className="mission-card-foot mono">
+                        <span className="mission-card-owner" title={`${run.model || "—"} · ${run.workerNodeName || "—"}`}>
+                          {run.model || "—"}{run.reasoningEffort ? ` (${run.reasoningEffort})` : ""}
+                          {run.workerNodeName ? ` · ${run.workerNodeName}` : ""}
+                        </span>
+                        <span style={{ flexShrink: 0, color: isMine ? "var(--text-2)" : "var(--text-3)" }}>
+                          {run.username ? `@${run.username}` : "—"}
+                        </span>
                       </div>
-                      {run.stopReason && <div className="vl-dep-hint">原因：{run.stopReason}</div>}
                     </article>
                   );
                 })}

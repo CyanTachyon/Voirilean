@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { ArrowUp, Bot, Brain, Check, ChevronRight, Eye, Play, Sparkles, Square, Terminal, XCircle } from "lucide-react";
+import { ArrowUp, Bot, Brain, Check, ChevronRight, Cpu, Eye, MemoryStick, Play, Sparkles, Square, Terminal, XCircle } from "lucide-react";
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
-import { errorMessage } from "../format";
+import { errorMessage, liveDuration } from "../format";
 import { VlCheckbox, VlSelect } from "../FormControls";
+import { useNowSec } from "../hooks";
 import { Modal } from "../Modal";
 import type {
   AgentRunEventDto, AgentRunEventsSlice, AgentRunMode, AgentRunStepSseEvent,
@@ -70,6 +71,14 @@ export function totalRunTokens(r?: Pick<AgentRunSummary, "promptTokens" | "compl
 export function formatTokens(n: number): string {
   const v = Math.max(0, n || 0);
   return v >= 1_000_000 ? `${(v / 1e6).toFixed(2)}M` : v >= 1_000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v));
+}
+
+export function agentRunElapsedSec(run: Pick<AgentRunSummary, "status" | "startedAt" | "finishedAt" | "createdAt">, nowSec: number): number | null {
+  const startMs = Date.parse(run.startedAt || run.createdAt);
+  if (!Number.isFinite(startMs)) return null;
+  if (isAgentRunActive(run.status)) return Math.max(0, Math.floor(nowSec - startMs / 1000));
+  const endMs = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
+  return Number.isFinite(endMs) ? Math.max(0, Math.round((endMs - startMs) / 1000)) : null;
 }
 
 const fmtCpu = (n: number) => (Number.isInteger(n) ? String(n) : String(+n.toFixed(2)));
@@ -141,7 +150,7 @@ export function StartAgentModal({
     mode: (initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP") as AgentRunMode,
     projectId: initialCardCode ? (initialProjectId || "") : "",
     cardCode: initialCardCode || "", profileId: "", model: "", reasoningEffort: "", workerNodeId: "",
-    waitWhenIdle: true, autoGiveUpOnFailure: true, maxCards: "10", maxSteps: "300", maxTokensM: "50", maxDurationMinutes: "360", extraInstruction: "",
+    waitWhenIdle: true, autoGiveUpOnFailure: true, maxCards: "10", maxSteps: "0", maxTokensM: "0", maxDurationMinutes: "360", extraInstruction: "",
   });
 
   const pickProfileDefaults = useCallback((pid: string, pList: UserLlmProfileView[], catList: CatalogProviderView[]) => {
@@ -310,8 +319,8 @@ export function StartAgentModal({
                     <span className={`vl-badge ${autoStats ? "tone-ok" : "tone-danger"}`}>{autoStats ? `空闲 ${autoStats.totalFree}/${autoStats.totalSlots}` : "暂无可用"}</span>
                   </div>
                   <div className="agent-sandbox-card-specs mono">
-                    <span>{autoStats ? `${autoStats.cpuText} CPU` : "—"}</span>
-                    <span>{autoStats ? `${autoStats.memText} 内存` : "—"}</span>
+                    <span><Cpu size={12} /> {autoStats ? `${autoStats.cpuText} CPU` : "—"}</span>
+                    <span><MemoryStick size={12} /> {autoStats ? `${autoStats.memText} 内存` : "—"}</span>
                   </div>
                   <div className="agent-sandbox-card-foot mono">
                     <span>{autoStats ? `${autoStats.count} 台可用` : "请在算力网开启沙箱"}</span>
@@ -330,7 +339,10 @@ export function StartAgentModal({
                       onClick={() => setForm(f => ({ ...f, workerNodeId: s.id }))}
                     >
                       <div className="agent-sandbox-card-head"><strong title={s.nodeName}>{s.nodeName}</strong><span className={`vl-badge ${badge[1]}`}>{badge[0]}</span></div>
-                      <div className="agent-sandbox-card-specs mono"><span>{fmtCpu(s.cpuCores)} 核 CPU</span><span>{fmtMem(s.memoryMb)} 内存</span></div>
+                      <div className="agent-sandbox-card-specs mono">
+                        <span><Cpu size={12} /> {fmtCpu(s.cpuCores)} 核 CPU</span>
+                        <span><MemoryStick size={12} /> {fmtMem(s.memoryMb)} 内存</span>
+                      </div>
                       <div className="agent-sandbox-card-foot mono"><span>{s.pidsLimit} pids</span></div>
                     </button>
                   );
@@ -414,9 +426,9 @@ function buildChatItems(events: AgentRunEventDto[]): ChatItem[] {
 }
 
 export function AgentRunDrawer({
-  runId, authVersion, onClose, onOpenCardDossier, onResumed,
+  runId, authVersion, currentUserId = null, onClose, onOpenCardDossier, onResumed,
 }: {
-  runId: string | null; authVersion: number; onClose: () => void;
+  runId: string | null; authVersion: number; currentUserId?: number | null; onClose: () => void;
   onOpenCardDossier: (cardCode: string, projectId?: string) => void; onResumed?: (newRunId: string) => void;
 }) {
   const [run, setRun] = useState<AgentRunSummary | null>(null);
@@ -543,10 +555,13 @@ export function AgentRunDrawer({
   useEffect(() => { if (scrollRef.current && stickToBottomRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [chatItems.length, run?.status]);
   useEffect(() => { const ta = textareaRef.current; if (ta) { ta.style.height = "auto"; ta.style.height = `${Math.min(144, Math.max(24, ta.scrollHeight))}px`; } }, [steerText]);
 
+  const isActive = run ? isAgentRunActive(run.status) : false;
+  const nowSec = useNowSec(Boolean(runId && isActive));
   if (!runId) return null;
 
-  const isActive = run ? isAgentRunActive(run.status) : false;
+  const isOwner = Boolean(run && currentUserId != null && run.userId === currentUserId);
   const isWaiting = run?.status === "WAITING";
+  const elapsedSec = run ? agentRunElapsedSec(run, nowSec) : null;
   const badge = run ? agentStatusBadge(run.status) : { label: "加载中", cls: "vl-badge" };
   const totalTok = totalRunTokens(run);
   const rounds = run?.rounds || [];
@@ -586,11 +601,13 @@ export function AgentRunDrawer({
               </button>
             )}
             <span className={badge.cls}>{badge.label}</span>
+            {elapsedSec != null && <span className={`vl-badge mono${isActive ? " tone-info" : ""}`}>{liveDuration(elapsedSec)}</span>}
             {run?.model && <span className="vl-badge mono">{run.model}</span>}
             {run?.reasoningEffort && <span className="vl-badge tone-muted mono">{run.reasoningEffort}</span>}
+            {run?.username && <span className="vl-badge tone-muted mono">@{run.username}</span>}
           </div>
         )}
-        headerActions={isActive ? (
+        headerActions={isActive && isOwner ? (
           <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
         ) : undefined}
         headerExtra={run && (
@@ -694,7 +711,7 @@ export function AgentRunDrawer({
             <div className="job-failure-banner"><strong>终止原因</strong><div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.stopReason}</div></div>
           ) : <div className="agent-sys-pill"><span>终止原因：<code>{run.stopReason}</code></span></div>)}
 
-          {!isActive && run?.currentSessionId && run.profileId && run.model && run.status !== "COMPLETED" && (
+          {!isActive && isOwner && run?.currentSessionId && run.profileId && run.model && run.status !== "COMPLETED" && (
             <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 14, background: "var(--surface-2)" }}>
               <div className="vl-dep-head">
                 <span className="vl-dep-hint">检测到未结束的活跃会话 <code>{run.currentSessionId.slice(0, 8)}</code>（改动保存在云端虚拟层）</span>
@@ -714,7 +731,7 @@ export function AgentRunDrawer({
           )}
         </div>
 
-        {isActive && !isWaiting && (
+        {isActive && !isWaiting && isOwner && (
           <div className="agent-composer-wrap">
             <form className="agent-composer" onSubmit={e => { e.preventDefault(); submitSteer(); }}>
               <textarea

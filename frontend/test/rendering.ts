@@ -1137,7 +1137,8 @@ assert(
     agentDrawerSrc.includes("waitWhenIdle: true") &&
     !agentDrawerSrc.includes("allowSplit") &&
     missionSrc.includes("applyAgentRunStep") &&
-    missionSrc.includes("agent-run-card-pills") &&
+    missionSrc.includes("agent-run-rounds") &&
+    missionSrc.includes("onlyMyAgents") &&
     cardDossierSrc.includes("onLaunchAgent") &&
     appSrc.includes("<AgentRunDrawer") &&
     computeGridSrc.includes("Lean 作业并发槽位") &&
