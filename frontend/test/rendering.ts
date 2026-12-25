@@ -16,6 +16,7 @@ import {
   sessionStateTone,
 } from "../client/domain";
 import { detectRenderableDocKind } from "../client/RenderedMathView";
+import { parseAccountTab, parseInitialLocation, viewURL } from "../client/navigation";
 import {
   bodyVisualExtent,
   buildCardDagLayout,
@@ -1112,12 +1113,22 @@ assert(msById.get("MS01")?.parentId === "M01" && msById.get("MS01")?.tier === 2,
 assert(CARD_KIND_LABELS.MILESTONE === "里程碑", "CARD_KIND_LABELS must include MILESTONE");
 assert(feedbackReasonTone("MILESTONE_ROLLED_BACK") === "danger", "MILESTONE_ROLLED_BACK must render danger tone");
 
-// 16. Verify Built-in Agent DTOs, WorkspaceModal tab, drawers, ComputeGrid modal & mergeEventsBySeq
-const workspaceModalSrc = readFileSync(resolve(clientDir, "WorkspaceModal.tsx"), "utf8");
+// 16. Verify Built-in Agent DTOs, AccountView/AuthModal/UsersTab wiring, navigation URLs, drawers & mergeEventsBySeq
+const accountViewSrc = readFileSync(resolve(clientDir, "AccountView.tsx"), "utf8");
+const authModalSrc = readFileSync(resolve(clientDir, "AuthModal.tsx"), "utf8");
+const usersTabSrc = readFileSync(resolve(clientDir, "admin/UsersTab.tsx"), "utf8");
 const agentDrawerSrc = readFileSync(resolve(clientDir, "mission/AgentRunDrawer.tsx"), "utf8");
 const computeGridSrc = readFileSync(resolve(clientDir, "grid/ComputeGridView.tsx"), "utf8");
 const agentProfilesSrc = readFileSync(resolve(clientDir, "AgentProfilesTab.tsx"), "utf8");
 const appSrc = readFileSync(resolve(clientDir, "App.tsx"), "utf8");
+assert(
+  parseAccountTab("agent") === "agent" &&
+    parseAccountTab("unknown") === "profile" &&
+    viewURL("account", { tab: "worker" }) === "/?view=account&tab=worker" &&
+    parseInitialLocation("?view=account&tab=mcp").view === "account" &&
+    parseInitialLocation("?view=account&tab=mcp").accountTab === "mcp",
+  "navigation helpers must parse and format account view & tabs cleanly",
+);
 assert(
   schemaSrc.includes("interface UserLlmProfileView") &&
     schemaSrc.includes("interface CatalogProviderView") &&
@@ -1126,7 +1137,15 @@ assert(
     schemaSrc.includes("interface AgentRunSummary") &&
     schemaSrc.includes("interface AgentRunStepSseEvent") &&
     schemaSrc.includes("interface AgentSandboxNodeView") &&
-    workspaceModalSrc.includes("AgentProfilesTab") &&
+    accountViewSrc.includes("AgentProfilesTab") &&
+    accountViewSrc.includes("/api/user/profile") &&
+    accountViewSrc.includes("/api/user/email/send-code") &&
+    authModalSrc.includes("/api/auth/email/send-code") &&
+    authModalSrc.includes("/api/auth/password/reset") &&
+    usersTabSrc.includes("/api/admin/mail/test") &&
+    usersTabSrc.includes("兜底修改") &&
+    !appSrc.includes("WorkspaceModal") &&
+    !appSrc.includes("参与协作") &&
     agentProfilesSrc.includes("/api/agent/providers") &&
     agentProfilesSrc.includes("/api/agent/oauth/start") &&
     agentDrawerSrc.includes("export function StartAgentModal") &&
@@ -1141,10 +1160,11 @@ assert(
     missionSrc.includes("onlyMyAgents") &&
     cardDossierSrc.includes("onLaunchAgent") &&
     appSrc.includes("<AgentRunDrawer") &&
+    appSrc.includes("<AccountView") &&
     computeGridSrc.includes("Lean 作业并发槽位") &&
     computeGridSrc.includes("<Modal") &&
     stylesCss.includes(".agent-chat-scroll > * { flex-shrink: 0;"),
-  "Built-in Agent frontend wiring, modals, drawers, and CSS must stay intact",
+  "Built-in Agent, AccountView, AuthModal, UsersTab fallback, drawers, and CSS must stay intact",
 );
 const mkEv = (seq: number): AgentRunEventDto => ({ seq, ts: 1000 + seq, type: "assistant", isError: false });
 const mergedOutOfOrder = mergeEventsBySeq([mkEv(104), mkEv(105), mkEv(106)], [mkEv(100), mkEv(101), mkEv(104), mkEv(105)]);

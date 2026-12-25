@@ -361,7 +361,7 @@ export function AdminPanel({
       )}
 
       {isGlobalAdmin && section === "users" && (
-        <UsersTab onError={setError} />
+        <UsersTab currentUser={user} onError={setError} />
       )}
 
       {canCreateProject && (

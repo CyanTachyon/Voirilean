@@ -461,7 +461,7 @@ export function SlidingTabs<T extends string = string>({
   role = "tablist",
   className = "",
 }: {
-  value: T;
+  value: T | null;
   items: readonly SlidingTabItem<T>[];
   onChange: (value: T) => void;
   variant?: SlidingTabsVariant;
@@ -485,7 +485,7 @@ export function SlidingTabs<T extends string = string>({
 
   const measure = useCallback(() => {
     const track = trackRef.current;
-    const btn = btnMapRef.current.get(value);
+    const btn = value != null ? btnMapRef.current.get(value) : undefined;
     if (!track || !btn) {
       setInset(prev => (prev.ready ? { ...prev, ready: false } : prev));
       return;
@@ -522,7 +522,7 @@ export function SlidingTabs<T extends string = string>({
   // Keep active tab visible when track overflows horizontally without scrolling the window
   useEffect(() => {
     const track = trackRef.current;
-    const btn = btnMapRef.current.get(value);
+    const btn = value != null ? btnMapRef.current.get(value) : undefined;
     if (!track || !btn || track.scrollWidth <= track.clientWidth + 1) return;
     const btnLeft = btn.offsetLeft;
     const btnRight = btnLeft + btn.offsetWidth;
@@ -707,6 +707,34 @@ export function SearchInput({
         </button>
       )}
     </div>
+  );
+}
+
+export function EmailCodeField({
+  label = "邮箱验证码",
+  value,
+  onChange,
+  sending,
+  cooldownSeconds,
+  onSend,
+}: {
+  label?: string;
+  value: string;
+  onChange: (value: string) => void;
+  sending: boolean;
+  cooldownSeconds: number;
+  onSend: () => void;
+}) {
+  return (
+    <label>
+      <span>{label}</span>
+      <div className="vl-code-row">
+        <input required inputMode="numeric" maxLength={6} value={value} onChange={e => onChange(e.target.value)} placeholder="6 位数字验证码" />
+        <button type="button" className="vl-btn" disabled={sending || cooldownSeconds > 0} onClick={onSend}>
+          {sending ? "发送中…" : cooldownSeconds > 0 ? `${cooldownSeconds}s 后重发` : "发送验证码"}
+        </button>
+      </div>
+    </label>
   );
 }
 

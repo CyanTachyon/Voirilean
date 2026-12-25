@@ -9,12 +9,17 @@ export const domains = [
 ] as const;
 
 export type DomainId = (typeof domains)[number]["id"];
+export type ViewId = DomainId | "account";
+export type AccountTab = "profile" | "workspace" | "worker" | "mcp" | "agent";
 export type ProjectSubview = "cards" | "lean" | "overview";
 export type CardViewMode = "cosmos" | "dag" | "table";
 export type LeanViewMode = "constellation" | "spectral" | "treemap" | "reader";
 
+const ACCOUNT_TABS: readonly AccountTab[] = ["profile", "workspace", "worker", "mcp", "agent"];
+
 export interface ParsedLocation {
-  domain: DomainId;
+  view: ViewId;
+  accountTab: AccountTab;
   projectId: string;
   sub: ProjectSubview;
   cardMode: CardViewMode;
@@ -25,14 +30,21 @@ export interface ParsedLocation {
   line?: number;
 }
 
-export function currentDomain(): DomainId {
-  const raw = new URLSearchParams(location.search).get("view");
+export function parseAccountTab(raw: string | null | undefined): AccountTab {
+  const trimmed = raw?.trim();
+  return ACCOUNT_TABS.find(t => t === trimmed) || "profile";
+}
+
+export function currentView(search = location.search): ViewId {
+  const raw = new URLSearchParams(search).get("view")?.trim();
+  if (raw === "account") return "account";
   return domains.find(d => d.id === raw)?.id || "cosmos";
 }
 
-export function parseInitialLocation(): ParsedLocation {
-  const qs = new URLSearchParams(location.search);
-  const domain = currentDomain();
+export function parseInitialLocation(search = location.search): ParsedLocation {
+  const qs = new URLSearchParams(search);
+  const view = currentView(search);
+  const accountTab = parseAccountTab(qs.get("tab"));
   const projectId = qs.get("projectId")?.trim() || "";
   const rawSub = qs.get("sub")?.trim();
   const sub: ProjectSubview =
@@ -50,12 +62,12 @@ export function parseInitialLocation(): ParsedLocation {
   const doc = qs.get("doc")?.trim() || undefined;
   const rawLine = Number.parseInt(qs.get("line") || "", 10);
   const line = Number.isFinite(rawLine) && rawLine > 0 ? rawLine : undefined;
-  return { domain, projectId, sub, cardMode, leanMode, card, job, doc, line };
+  return { view, accountTab, projectId, sub, cardMode, leanMode, card, job, doc, line };
 }
 
-export function domainURL(domain: DomainId, params?: Record<string, string | undefined>): string {
+export function viewURL(view: ViewId, params?: Record<string, string | undefined>): string {
   const qs = new URLSearchParams();
-  if (domain !== "cosmos") qs.set("view", domain);
+  if (view !== "cosmos") qs.set("view", view);
   if (params) {
     for (const [k, v] of Object.entries(params)) {
       if (v) qs.set(k, v);

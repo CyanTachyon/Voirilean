@@ -141,7 +141,7 @@ export function CommandPalette({
       {
         id: "act:collab",
         group: "快捷操作",
-        label: "打开 参与协作 (下载工作区 / 算力节点 ZIP)",
+        label: "打开 个人中心 (工作区 / 算力节点 / MCP / 内置 Agent)",
         icon: <Download size={14} />,
         run: runAndClose(onOpenCollaborate),
       },

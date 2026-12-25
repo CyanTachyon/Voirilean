@@ -10,7 +10,7 @@ export interface UserProfile {
   id: number;
   username: string;
   displayName: string;
-  email: string | null;
+  email: string;
   permission: "USER" | "ADMIN";
   canCreateProject: boolean;
   workUuid: string;
@@ -36,8 +36,9 @@ export interface WorkerBundleStatusResponse {
   suggestedNodeName: string;
   platforms: WorkerBundlePlatformView[];
 }
-export interface AdminUserView extends Omit<UserProfile, "workUuid" | "email" | "activeSessionsCount" | "workerNodesCount"> { disabled: boolean; }
+export interface AdminUserView extends Omit<UserProfile, "workUuid" | "activeSessionsCount" | "workerNodesCount" | "mcp"> { disabled: boolean; }
 export interface AuthSiteConfig { allowSelfRegister: boolean; inviteCodeRequired: boolean; }
+export interface EmailCodeSentResponse { cooldownSeconds: number; message: string; }
 export interface AuthResponse { token: string; user: UserProfile; }
 
 export interface ProjectPolicyConfig {

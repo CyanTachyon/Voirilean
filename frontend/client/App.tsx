@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   BookOpen,
   Code2,
-  Download,
   Grid2x2,
   Layers,
   LogIn,
@@ -31,15 +30,17 @@ import { AgentRunDrawer, StartAgentModal } from "./mission/AgentRunDrawer";
 import { JobDetailDrawer, type JobDrawerView } from "./mission/JobDetailDrawer";
 import { SessionJobsDrawer } from "./mission/SessionJobsDrawer";
 import {
-  currentDomain,
+  currentView,
   domains,
-  domainURL,
   parseInitialLocation,
   replaceQueryParams,
+  viewURL,
+  type AccountTab,
   type CardViewMode,
   type DomainId,
   type LeanViewMode,
   type ProjectSubview,
+  type ViewId,
 } from "./navigation";
 import type {
   ActiveClaimRow,
@@ -51,7 +52,8 @@ import type {
   UserProfile,
 } from "./schema";
 import { useSnapshot, useUniverseCardGraphs } from "./useSnapshot";
-import { WorkspaceModal, type CollaborateTab } from "./WorkspaceModal";
+
+const AccountView = lazy(() => import("./AccountView").then(m => ({ default: m.AccountView })));
 
 const CosmosCanvas = lazy(() => import("./cosmos/CosmosCanvas").then(m => ({ default: m.CosmosCanvas })));
 const CardPracticalViews = lazy(() => import("./cosmos/CardPracticalViews").then(m => ({ default: m.CardPracticalViews })));
@@ -96,7 +98,8 @@ export default function App() {
   );
 
   const [theme, setTheme] = useState<"dark" | "light">(readInitialTheme);
-  const [domain, setDomain] = useState<DomainId>(initial.domain);
+  const [domain, setDomain] = useState<ViewId>(initial.view);
+  const [accountTab, setAccountTab] = useState<AccountTab>(initial.accountTab);
   const [subview, setSubview] = useState<ProjectSubview>(initial.sub);
   const [cardMode, setCardMode] = useState<CardViewMode>(initial.cardMode);
   const [leanMode, setLeanMode] = useState<LeanViewMode>(initial.leanMode);
@@ -124,8 +127,6 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authVersion, setAuthVersion] = useState(0);
   const [authOpen, setAuthOpen] = useState(false);
-  const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [workspaceTab, setWorkspaceTab] = useState<CollaborateTab>("workspace");
   const [cmdkOpen, setCmdkOpen] = useState(false);
 
   // Cross-view deep links
@@ -248,18 +249,20 @@ export default function App() {
   useEffect(() => {
     replaceQueryParams({
       view: domain === "cosmos" ? null : domain,
+      tab: domain === "account" && accountTab !== "profile" ? accountTab : null,
       projectId: inProjectView ? selectedProjectId || null : null,
       sub: inProjectView && subview !== "cards" ? subview : null,
       cardMode: inProjectView && subview === "cards" && cardMode !== "cosmos" ? cardMode : null,
       leanMode: inProjectView && subview === "lean" && leanMode !== "constellation" ? leanMode : null,
       card: dossierCard?.cardCode || null,
     });
-  }, [domain, inProjectView, selectedProjectId, subview, cardMode, leanMode, dossierCard?.cardCode]);
+  }, [domain, accountTab, inProjectView, selectedProjectId, subview, cardMode, leanMode, dossierCard?.cardCode]);
 
   useEffect(() => {
     const onPop = () => {
       const next = parseInitialLocation();
-      setDomain(currentDomain());
+      setDomain(currentView());
+      setAccountTab(next.accountTab);
       if (next.projectId) {
         setSelectedProjectId(next.projectId);
         setCosmosScope("galaxy");
@@ -275,10 +278,21 @@ export default function App() {
   }, []);
 
   const navigateDomain = useCallback((next: DomainId) => {
-    history.pushState(null, "", domainURL(next));
+    history.pushState(null, "", viewURL(next));
     setDomain(next);
     window.scrollTo?.(0, 0);
   }, []);
+
+  const openAccount = useCallback((tab: AccountTab = "profile") => {
+    if (!user) {
+      setAuthOpen(true);
+      return;
+    }
+    history.pushState(null, "", viewURL("account", tab === "profile" ? undefined : { tab }));
+    setDomain("account");
+    setAccountTab(tab);
+    window.scrollTo?.(0, 0);
+  }, [user]);
 
   const goToUniverseCluster = useCallback(() => {
     setDomain("cosmos");
@@ -430,6 +444,10 @@ export default function App() {
     setToken(null);
     setUser(null);
     setAuthVersion(v => v + 1);
+    if (domain === "account") {
+      history.pushState(null, "", viewURL("cosmos"));
+      setDomain("cosmos");
+    }
     void loadProjects();
   };
 
@@ -562,7 +580,7 @@ export default function App() {
             <>
               <span className="vl-crumb-sep">/</span>
               <span className="vl-crumb-btn active">
-                {domains.find(d => d.id === domain)?.title}
+                {domain === "account" ? "个人中心" : domains.find(d => d.id === domain)?.title}
               </span>
             </>
           )}
@@ -574,7 +592,7 @@ export default function App() {
             variant="domain"
             role="navigation"
             ariaLabel="主领域切换"
-            value={domain}
+            value={domain === "account" ? null : domain}
             onChange={navigateDomain}
             items={domains.map(d => ({
               value: d.id,
@@ -620,20 +638,9 @@ export default function App() {
               <>
                 <button
                   type="button"
-                  className="vl-btn primary sm vl-topbar-cta"
-                  onClick={() => {
-                    setWorkspaceTab("workspace");
-                    setWorkspaceOpen(true);
-                  }}
-                >
-                  <Download size={13} />
-                  <span className="vl-collab-label">参与协作</span>
-                </button>
-                <button
-                  type="button"
-                  className="vl-btn ghost sm vl-topbar-user"
-                  onClick={() => setAuthOpen(true)}
-                  title={`${user.username} (${user.permission})`}
+                  className={`vl-btn ghost sm vl-topbar-user${domain === "account" ? " active" : ""}`}
+                  onClick={() => openAccount("profile")}
+                  title={`个人中心 · ${user.username} (${user.permission})`}
                 >
                   <UserIcon size={13} />
                   <span className="vl-user-name">{user.username}</span>
@@ -655,7 +662,7 @@ export default function App() {
                 onClick={() => setAuthOpen(true)}
               >
                 <LogIn size={13} />
-                <span className="vl-login-full">登录 / 参与</span>
+                <span className="vl-login-full">登录 / 注册</span>
                 <span className="vl-login-short">登录</span>
               </button>
             )}
@@ -739,10 +746,7 @@ export default function App() {
               user={user}
               authVersion={authVersion}
               onOpenJobDetail={jobId => openJobDetail(jobId, "overview", null)}
-              onOpenWorkerBundle={() => {
-                setWorkspaceTab("worker");
-                setWorkspaceOpen(true);
-              }}
+              onOpenWorkerBundle={() => openAccount("worker")}
             />
           )}
 
@@ -772,6 +776,18 @@ export default function App() {
                 onOpenJobLog={openJobLog}
               />
             </div>
+          )}
+
+          {domain === "account" && (
+            <AccountView
+              user={user}
+              authVersion={authVersion}
+              tab={accountTab}
+              onChangeTab={setAccountTab}
+              onUserUpdated={() => void loadUser()}
+              onLogout={handleLogout}
+              onRequestLogin={() => setAuthOpen(true)}
+            />
           )}
         </Suspense>
 
@@ -941,8 +957,7 @@ export default function App() {
         }}
         onOpenAgentProfiles={() => {
           setStartAgentModal(null);
-          setWorkspaceTab("agent");
-          setWorkspaceOpen(true);
+          openAccount("agent");
         }}
       />
 
@@ -970,30 +985,14 @@ export default function App() {
         onSelectProject={pid => goToGalaxyOverview(pid)}
         onOpenCard={code => openCardDossier(code)}
         onOpenLeanModule={path => openLeanPath(path)}
-        onOpenCollaborate={() => {
-          if (user) {
-            setWorkspaceTab("workspace");
-            setWorkspaceOpen(true);
-          } else {
-            setAuthOpen(true);
-          }
-        }}
+        onOpenCollaborate={() => openAccount("workspace")}
       />
 
-      {/* Auth & Collaborate Modals */}
+      {/* Auth Modal (unauthenticated only) */}
       <AuthModal
         open={authOpen}
-        user={user}
         onClose={() => setAuthOpen(false)}
         onSuccess={handleAuthSuccess}
-      />
-      <WorkspaceModal
-        open={workspaceOpen}
-        user={user}
-        authVersion={authVersion}
-        initialTab={workspaceTab}
-        onClose={() => setWorkspaceOpen(false)}
-        onUserUpdated={() => void loadUser()}
       />
 
       <DialogHost />

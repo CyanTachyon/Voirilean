@@ -264,7 +264,7 @@ export function StartAgentModal({
       <form className="vl-form" onSubmit={handleSubmit}>
         {loading ? <p className="muted">正在加载厂商账号、模型目录与可用云电脑节点…</p> : profiles.length === 0 ? (
           <div className="vl-dep-box">
-            <p className="vl-dep-hint" style={{ margin: 0 }}>尚未配置厂商账号，请先在「参与协作 → 内置 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
+            <p className="vl-dep-hint" style={{ margin: 0 }}>尚未配置厂商账号，请先在「个人中心 → 内置 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
             <div className="vl-form-actions"><button type="button" className="vl-btn primary" onClick={() => { onClose(); onOpenAgentProfiles(); }}>前往配置厂商账号</button></div>
           </div>
         ) : (

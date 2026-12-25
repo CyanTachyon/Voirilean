@@ -24,6 +24,39 @@ export function useNowSec(active: boolean): number {
   return nowSec;
 }
 
+export function useCooldown() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (seconds <= 0) return;
+    const timer = window.setTimeout(() => setSeconds(s => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [seconds]);
+  const start = useCallback((sec = 60) => setSeconds(Math.max(0, Math.ceil(sec))), []);
+  const reset = useCallback(() => setSeconds(0), []);
+  return { seconds, start, reset };
+}
+
+export function useAsyncStatus() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const clear = useCallback(() => { setError(""); setNotice(""); }, []);
+  const run = useCallback(async <T,>(work: () => Promise<T>, okMsg?: string): Promise<T | undefined> => {
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const res = await work();
+      if (okMsg) setNotice(okMsg);
+      return res;
+    } catch (err) {
+      setError(errorMessage(err));
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+  return { busy, error, notice, setError, setNotice, clear, run };
+}
+
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {
