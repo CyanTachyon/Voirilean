@@ -1393,7 +1393,8 @@ stateDiagram-v2
 | `POST /api/admin/cards/{id}/status?projectId=...` | 项目级 | 在面板直接将未完成且非 `GENESIS`/`TERMINAL` 卡片标记为 `ERROR`（完整拆卡级联）或 `CANCELED`（单卡隔离），随后执行出边全作废不动点传播（`propagateDeadOutgoingEdgesInTx`）自动将下游全作废的未完成上游卡标为 `CANCELED` | `{ "status": "ERROR\|CANCELED", "reason": "..." }` | `AdminMarkCardStatusResponse` |
 | `GET /api/admin/users?begin=0&count=20` | 全局 `ADMIN` | 分页查看全部用户（含 `email`、`canCreateProject` 与 `adminProjectIds`，**不下发他人 `workUuid`**） | Query | `Slice<AdminUserView>` |
 | `PATCH /api/admin/users/{id}` | 全局 `ADMIN` | 修改用户全局角色、禁用/启用、新建项目权限开关，以及管理员兜底直接覆盖 `email` 与重置 `newPassword`（BCrypt 于事务外计算，改密自动刷新 `last_password_change` 吊销旧 JWT；禁止取消最后一个全局 `ADMIN`；禁用用户时断开其在线 Worker） | `{ "permission": "USER", "disabled": false, "canCreateProject": true, "email": "new@example.com", "newPassword": "..." }` | `AdminUserView` |
-| `POST /api/admin/mail/test` | 全局 `ADMIN` | 同步发送系统 SMTP 连通性测试邮件，直接回传详细 SMTP 报错以便排查 `central.yaml` `mail` 配置 | `{ "to": "admin@example.com" }` | `null` |
+| `POST /api/admin/mail/test` | 全局 `ADMIN` | 同步发送系统 SMTP 连通性测试邮件，直接回传详细 SMTP 报错以便排查 `central.yaml` `mail` 配置（内嵌于治理页「系统设置 → 系统邮箱」） | `{ "to": "admin@example.com" }` | `null` |
+| `GET/PUT /api/admin/settings` | 全局 `ADMIN` | 查看与热更新 `central.yaml` 运维白名单配置（`auth`、`mail`、`system`、`sessions`、`jobs`、`files`、`agent`、`logger`；复用现有配置类直接抹除密码/密钥/宿主机路径字段并附 `has*`/`clear*` 标记，写入磁盘后即时内存热重载并刷新日志配置，变更 `publicBaseUrl`/`workerBundle` 时广播 `workers_changed`；`ktor`/`serverHost`/`jwt`/`database`/`runtime`/`capacity`/`localExecutor`/宿主机路径/`agent.encryptionKey` 不可读写） | `AdminSettingsView` | `AdminSettingsView` |
 | `POST /api/admin/sessions/{id}/force_close` | 项目级 | 强制关闭所属管理项目内的异常会话、取消关联活跃作业、清空 `session_files` 并释放卡片 | `{ "reason": "管理员手动释放" }` | `GiveUpResponse` |
 
 ---
@@ -1729,7 +1730,7 @@ stateDiagram-v2
   - 顶层壳层与基础：`main.tsx`, `App.tsx`（顶栏已移除独立「参与协作」按钮，仅保留用户名直达 `?view=account` 个人中心与退出按钮）, `styles.css`, `navigation.ts`（支持 `view=account&tab=profile|workspace|worker|mcp|agent`）, `api.ts`, `schema.ts`, `domain.ts`, `format.ts`, `browser.ts`, `hooks.ts`, `pointerGestures.ts`, `usePanZoom2D.ts`, `useSseEvents.ts`, `useSnapshot.ts`, `CommandPalette.tsx`, `FormControls.tsx`, `Modal.tsx`, `DialogHost.tsx`, `SlideOverDrawer.tsx`, `TimingGanttBar.tsx`, `ProjectOverviewEditor.tsx`, `AuthModal.tsx`（纯粹未登录弹窗：支持用户名/邮箱登录、强验邮注册与邮箱找回密码）, `AccountView.tsx`（独立全页个人中心，左侧 5 分区：`账号与安全`（改显示名 / 验码换绑邮箱 / 改密）、`工作区`、`算力节点`、`MCP 接入`、`内置 Agent`）、`AgentProfilesTab.tsx`, `CodeViewer.tsx`, `prismInit.ts`, `highlight.ts`, `math.ts`, `RenderedMathView.tsx`
   - 宇宙与卡片视图：`cosmos/cosmosShaders.ts`, `cosmos/cosmosLayout.ts`, `cosmos/CosmosCanvas.tsx`, `cosmos/CardPracticalViews.tsx`
   - Lean 图谱、档案、任务与算力网：`lean/{LeanAtlasView,LeanShared,LeanConstellation3D,LeanSpectralGraph2D,LeanTreemapView,LeanSourceReader}.tsx`, `dossier/CardDossierDrawer.tsx`（含 `READY` 卡「派内置 Agent」入口）, `mission/MissionControlView.tsx`（含全局可见「托管 Agent」标签、实时 SSE 刷新、顶栏隐藏项目下拉并替换为「仅看我的」开关、单行截断倒序轮次清单与实时/总耗时计时器、3 列精简指标条及所属用户标注，以及「启动连续托管」入口）, `mission/AgentRunDrawer.tsx`（`StartAgentModal` 先选运行模式「连续托管 (AUTO_LOOP)」/「单卡定点攻克」再选目标项目（连续托管默认「全部项目」全局自动选卡且默认勾选「无卡可领时挂起等待」）、厂商账号/可搜索模型（推理与视觉以靠左紧跟模型名的 `Brain`/`Eye` 小图标展示，选「自定义模型 ID…」才展开输入框）与按模型动态联动的思考强度同行排布并记忆偏好、横向滚动的云电脑沙箱节点规格卡片（首位默认「自动选择」展示全部可用节点的 CPU/内存/pids 区间，不可用节点排在末尾置灰禁选），默认 0 步（不限）/ 0M Token（不限）/ 360m / 10 卡；`AgentRunDrawer` 采用现代 AI 对话交互布局：顶栏展示状态、实时/总耗时、模型与 `@username` 所属者，顶部 KPI 显示含缓存真实总 Token 并支持 Hover/点击展开分类明细与缓存命中率浮层、`AUTO_LOOP` 多轮时展示每轮标签页按 `?round=` 独立尾部分页加载最新 80 条记录并支持顶部「加载更早记录」保持滚动位置，停止运行/插话引导/基于活跃会话续跑严格仅对本人开放（他人运行自动进入实时只读围观态），对话流自动配对默认折叠工具调用与思考过程、右对齐人工引导气泡，底部悬浮固定多行自适应胶囊输入框在发送按钮左侧内嵌 20×20px 上下文占用圆环与 Hover/点击明细浮层，支持 `Enter` 发送 / `Shift+Enter` 换行与中文输入法防误触）, `mission/MissionAnalyticsTab.tsx`, `mission/SessionJobsDrawer.tsx`, `mission/JobDetailDrawer.tsx`, `grid/ComputeGridView.tsx`（含云电脑沙箱状态/构建中/Docker 可用徽章与独立「节点配置」弹窗，分「Lean 计算与调度（含 Lean 作业并发槽位与角色开关）」和「内置 Agent 云电脑沙箱（含开关、并发槽位 `1–32` 及单容器内存/CPU/pids 配额）」两区原子提交）
-  - 榜单与治理中心：`Leaderboard.tsx`, `AdminPanel.tsx`, `ProjectDocsDrive.tsx`, `admin/{ProjectListView,CreateProjectModal,ProjectSettingsTab,ProjectPolicyFields,ProjectAdminsTab,ProjectDependenciesTab,ProjectGitTab,ApprovalReviewPanel,CardsTab,CreateCardModal,UsersTab}.tsx`
+  - 榜单与治理中心：`Leaderboard.tsx`, `AdminPanel.tsx`（全局 `ADMIN` 顶栏含 `项目管理` / `用户与权限` / `系统设置` 三分区）, `ProjectDocsDrive.tsx`, `admin/{ProjectListView,CreateProjectModal,ProjectSettingsTab,ProjectPolicyFields,ProjectAdminsTab,ProjectDependenciesTab,ProjectGitTab,ApprovalReviewPanel,CardsTab,CreateCardModal,UsersTab,SystemSettingsTab}.tsx`（`SystemSettingsTab.tsx` 默认纯只读展示 5 分组热重载配置，点击「编辑设置」解锁表单，并在「系统邮箱」内嵌 SMTP 连通性测试）
 
 ---
 
@@ -1742,11 +1743,11 @@ stateDiagram-v2
 ```text
 Voirilean/
 ├── backend/src/test/kotlin/dev/voirilyn/voirilean/
-│   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（51 个 @Test 用例，经 `./gradlew test` 运行，含内置 Agent 加密/SSRF/临时 agt_ 令牌工作区/6 类帧/防 Docker 泄露参数与 JAR 内嵌资产验证、本地 Mock SMTP 真实发信与邮箱验证码 HMAC/Fat JAR Jakarta Mail 校验，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
+│   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（53 个 @Test 用例，经 `./gradlew test` 运行，含内置 Agent 加密/SSRF/临时 agt_ 令牌工作区/6 类帧/防 Docker 泄露参数与 JAR 内嵌资产验证、本地 Mock SMTP 真实发信与邮箱验证码 HMAC/Fat JAR Jakarta Mail 校验、系统设置脱敏与热重载校验，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
 ├── agent-sidecar/test/
 │   └── sidecar.test.ts                 # [Git 跟踪 + CI] 内置 Agent Sidecar 单元测试（`bun test`，覆盖 Bearer 鉴权、SSRF 防护、6 大 LLM 协议映射、沙箱多模态回调与 AUTO_LOOP 同 runId 连续续跑/累计统计）
 ├── frontend/test/
-│   └── rendering.ts                    # [Git 跟踪 + CI] 前端单元测试（`bun run test`，覆盖语法高亮、TeX/KaTeX/Markdown 渲染、不可变星系群/幂律星等双旋臂涡旋星系深度 17 链及 1,282 卡偏斜压力测试、四象限均衡与分级零碰撞校验、300 节点 2D DAG 均衡布局、全部 9 支 GLSL 着色器语法与零背景白点门禁、全量 TSX↔styles.css 零缺失类门禁与纯中性设计系统/生产构建产物检查）
+│   └── rendering.ts                    # [Git 跟踪 + CI] 前端单元测试（`bun run test`，覆盖语法高亮、TeX/KaTeX/Markdown 渲染、不可变星系群/幂律星等双旋臂涡旋星系深度 17 链及 1,282 卡偏斜压力测试、四象限均衡与分级零碰撞校验、300 节点 2D DAG 均衡布局、全部 9 支 GLSL 着色器语法与零背景白点门禁、全量 TSX↔styles.css 零缺失类门禁与纯中性设计系统/生产构建产物检查，含 `dist/index.html` 入口脚本挂载 `#root` 硬校验防 Bun 入口错指黑屏）
 └── test/
     ├── docker-compose.yml              # [Git 跟踪] 独立 PostgreSQL 16 容器编排（本地 bind mount ./pgdata，端口 127.0.0.1:15432）
     ├── scripts/                        # [Git 跟踪] 跨栈 E2E 自动化测试脚本
