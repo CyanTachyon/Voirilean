@@ -1,4 +1,4 @@
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { browserBuildOptions, externalizeFonts } from "./build-options";
@@ -53,11 +53,18 @@ for (const output of result.outputs) {
   }
 }
 
+const jsEntry = result.outputs.find((o) => o.kind === "entry-point" && o.path.endsWith(".js"));
+if (!jsEntry || !(await Bun.file(jsEntry.path).text()).includes('getElementById("root")')) {
+  console.error("Missing valid #root-mounting JS entry-point in Bun.build outputs");
+  process.exit(1);
+}
+const jsEntryHref = "/" + relative(distDir, jsEntry.path).replaceAll("\\", "/");
+
 for (const [path, rawHtml] of htmlTexts) {
-  let html = rawHtml
-    .replaceAll('href="./', 'href="/')
-    .replaceAll('src="./', 'src="/');
+  let html = rawHtml.replaceAll('href="./', 'href="/').replaceAll('src="./', 'src="/');
   for (const [before, after] of styles) html = html.replaceAll(before, after);
+  // Guard against Bun HTML bundler referencing a non-entry shared chunk instead of the true JS entry-point.
+  html = html.replace(/(<script\b[^>]*type="module"[^>]*\bsrc=")[^"]+(")/i, `$1${jsEntryHref}$2`);
   await Bun.write(path, html);
 }
 
