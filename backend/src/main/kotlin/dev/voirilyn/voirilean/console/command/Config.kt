@@ -17,11 +17,16 @@ object Config : TreeCommand(Get, Reload) {
         val raw = if (ConfigLoader.activeMode == ServerMode.WORKER) {
             showJson.encodeToJsonElement(ConfigLoader.worker)
         } else {
-            // Redact jwt.secret in console output
-            val redacted = ConfigLoader.central.copy(
-                jwt = ConfigLoader.central.jwt.copy(secret = if (ConfigLoader.central.jwt.secret.isBlank()) "" else "***"),
-                database = ConfigLoader.central.database.copy(
-                    sql = ConfigLoader.central.database.sql.copy(password = "***")
+            // Redact sensitive secrets in console output
+            val c = ConfigLoader.central
+            val mask = { s: String -> if (s.isBlank()) "" else "***" }
+            val redacted = c.copy(
+                jwt = c.jwt.copy(secret = mask(c.jwt.secret)),
+                database = c.database.copy(sql = c.database.sql.copy(password = "***")),
+                mail = c.mail.copy(password = mask(c.mail.password)),
+                agent = c.agent.copy(
+                    encryptionKey = mask(c.agent.encryptionKey),
+                    webSearch = c.agent.webSearch.copy(apiKey = mask(c.agent.webSearch.apiKey)),
                 ),
             )
             showJson.encodeToJsonElement(redacted)

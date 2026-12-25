@@ -3272,6 +3272,7 @@ class UnitChecksTest {
     @Test fun builtInAgentCryptoGuardSandboxAndProtocol() = checkBuiltInAgentCryptoGuardSandboxAndProtocol()
     @Test fun emailServiceAndVerificationCodeFlow() = testEmailServiceAndVerificationCodeFlow()
     @Test fun agentWhoAmIAndOptimizedCliOutputs() = testAgentWhoAmIAndOptimizedCliOutputs()
+    @Test fun adminSystemSettingsHotReloadAndRedaction() = testAdminSystemSettingsHotReloadAndRedaction()
 }
 
 private fun testMcpServerBasics() {
@@ -3871,6 +3872,55 @@ private fun testEmailServiceAndVerificationCodeFlow() {
         assertTrue(zf.getEntry("META-INF/services/jakarta.mail.Provider") != null || zf.getEntry("META-INF/javamail.default.providers") != null, "voirilean.jar must preserve Jakarta Mail providers")
     }
     println("[PASS] EmailService normalization, HMAC isolation, local SMTP delivery & Fat JAR Jakarta Mail providers")
+}
+
+private fun testAdminSystemSettingsHotReloadAndRedaction() {
+    val tmp = Files.createTempDirectory("voirilean-settings-test-").toFile()
+    try {
+        val yamlFile = File(tmp, "central.yaml")
+        val initial = dev.voirilyn.voirilean.config.CentralYamlConfig(
+            configVersion = ConfigLoader.CURRENT_CONFIG_VERSION, serverHost = listOf("api.example.com"),
+            jwt = dev.voirilyn.voirilean.config.JwtConfig("super-secret-jwt"),
+            database = dev.voirilyn.voirilean.config.DatabaseRootConfig(dev.voirilyn.voirilean.config.SqlDbConfig(password = "pg-secret-pw")),
+            system = dev.voirilyn.voirilean.config.SystemConfig(frontendDir = "/srv/frontend", workspaceTemplateDir = "/srv/tpl", publicBaseUrl = "https://old.example.com", workerBundle = dev.voirilyn.voirilean.config.WorkerBundleConfig(workerJarPath = "/srv/app.jar")),
+            mail = dev.voirilyn.voirilean.config.MailConfig(host = "smtp.old.com", port = 465, username = "u@old.com", password = "mail-secret-pw", fromAddress = "u@old.com"),
+            agent = dev.voirilyn.voirilean.config.AgentCentralConfig(enabled = true, encryptionKey = "enc-key-secret", sidecarUrl = "http://127.0.0.1:18765", webSearch = dev.voirilyn.voirilean.config.WebSearchConfig("TAVILY", "tvly-secret", "")),
+        )
+        FileUtils.atomicWriteText(yamlFile, ConfigLoader.configSerializer.encodeToString(dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(), initial))
+        ConfigLoader.initCentral(yamlFile)
+
+        val view = ConfigLoader.central.toAdminSettingsView()
+        assertTrue(view.mail.password == "" && view.hasMailPassword && view.agent.encryptionKey == "" && view.hasAgentEncryptionKey && view.agent.webSearch.apiKey == "" && view.hasWebSearchApiKey, "secrets redacted with has* flags")
+        assertTrue(view.system.frontendDir == "" && view.system.workspaceTemplateDir == "" && view.system.workerBundle.workerJarPath == null, "host paths scrubbed")
+        val httpJson = dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
+        val jsonText = httpJson.encodeToString(dev.voirilyn.voirilean.config.AdminSettingsView.serializer(), view)
+        assertTrue(listOf("mail-secret-pw", "enc-key-secret", "tvly-secret", "pg-secret-pw", "super-secret-jwt").none { it in jsonText }, "JSON leaks zero secrets")
+        val rt = httpJson.decodeFromString(dev.voirilyn.voirilean.config.AdminSettingsView.serializer(), jsonText.replace("\"PT168H\"", "\"P14D\""))
+        assertTrue(rt.logger.logFileSaveTime.inWholeDays == 14L, "LoggerConfig P14D duration round-trip")
+
+        val updated = ConfigLoader.updateCentral {
+            it.applyAdminSettings(rt.copy(
+                auth = rt.auth.copy(allowSelfRegister = false, tokenValidityDays = 14),
+                mail = rt.mail.copy(host = "smtp.new.com", password = ""),
+                system = rt.system.copy(publicBaseUrl = "https://new.example.com/", workspaceVersion = 9, frontendDir = "/etc/passwd"),
+                agent = rt.agent.copy(encryptionKey = "evil", defaultMaxSteps = 120),
+                clearWebSearchApiKey = true,
+            ))
+        }
+        assertTrue(!updated.auth.allowSelfRegister && updated.auth.tokenValidityDays == 14L && updated.mail.host == "smtp.new.com" && updated.mail.password == "mail-secret-pw" && updated.agent.webSearch.apiKey == "", "whitelisted fields & secret merge")
+        assertTrue(updated.system.publicBaseUrl == "https://new.example.com" && updated.system.workspaceVersion == 9 && updated.system.frontendDir == "/srv/frontend" && updated.system.workerBundle.workerJarPath == "/srv/app.jar", "host paths preserved")
+        assertTrue(updated.jwt.secret == "super-secret-jwt" && updated.database.sql.password == "pg-secret-pw" && updated.agent.encryptionKey == "enc-key-secret" && updated.agent.sidecarUrl == "http://127.0.0.1:18765" && "smtp.new.com" in yamlFile.readText(), "unexposed secrets preserved & persisted")
+
+        val cleared = ConfigLoader.updateCentral { it.applyAdminSettings(updated.toAdminSettingsView().copy(clearMailPassword = true)) }
+        assertTrue(cleared.mail.password == "", "clearMailPassword clears secret")
+        assertTrue(
+            runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(system = cleared.system.copy(publicBaseUrl = "ftp://bad"))) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(files = cleared.files.copy(scratchPrefix = "../escape"))) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(webSearch = dev.voirilyn.voirilean.config.WebSearchConfig("GOOGLE", "", "")))) }.exceptionOrNull() is IllegalArgumentException,
+            "invalid settings rejected",
+        )
+    } finally { FileUtils.deleteRecursivelySafe(tmp) }
+    println("[PASS] Admin system settings hot reload, redaction & validation")
 }
 
 private fun testAgentWhoAmIAndOptimizedCliOutputs() {

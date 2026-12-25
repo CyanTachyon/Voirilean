@@ -1,6 +1,9 @@
 package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.JwtAuth
+import dev.voirilyn.voirilean.config.AdminSettingsView
+import dev.voirilyn.voirilean.config.ConfigLoader
+import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.AdvisoryLockKey
 import dev.voirilyn.voirilean.database.ProjectAdmins
@@ -38,6 +41,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val emailService = getKoin().get<EmailService>()
+    val panelSnapshotService = getKoin().get<PanelSnapshotService>()
 
     route("api/admin") {
         post("/projects") {
@@ -168,6 +172,22 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 finishCall(HttpStatus.ServiceUnavailable.subStatus("测试邮件发送失败：${e.message ?: e::class.simpleName}"))
             }
             finishCall(HttpStatus.OK)
+        }
+
+        get("/settings") {
+            call.requireAdmin()
+            finishCall(HttpStatus.OK, ConfigLoader.central.toAdminSettingsView())
+        }
+
+        put("/settings") {
+            call.requireAdmin()
+            val req = call.receive<AdminSettingsView>()
+            val prevSys = ConfigLoader.central.system
+            val updated = ConfigLoader.updateCentral { it.applyAdminSettings(req) }
+            if (prevSys.publicBaseUrl != updated.system.publicBaseUrl || prevSys.workerBundle != updated.system.workerBundle) {
+                panelSnapshotService.notifyWorkersChanged()
+            }
+            finishCall(HttpStatus.OK, updated.toAdminSettingsView())
         }
 
         post("/sessions/{id}/force_close") {

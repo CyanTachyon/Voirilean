@@ -461,6 +461,91 @@ data class CentralYamlConfig(
     val agent: AgentCentralConfig = AgentCentralConfig(),
     @YamlComment("日志过滤与落盘配置")
     val logger: LoggerConfig = LoggerConfig(),
+) {
+    fun toAdminSettingsView() = AdminSettingsView(
+        auth = auth,
+        mail = mail.copy(password = ""),
+        system = system.copy(
+            frontendDir = "", workspaceTemplateDir = "",
+            workerBundle = system.workerBundle.copy(jreCacheDir = "", workerJarPath = null, jreDownloadUrls = emptyList(), localJreOverrides = emptyMap()),
+        ),
+        sessions = sessions, jobs = jobs, files = files,
+        agent = agent.copy(encryptionKey = "", sidecarUrl = "", sidecarBindPort = 0, bunDownloadUrls = emptyList(), webSearch = agent.webSearch.copy(apiKey = "")),
+        logger = logger,
+        hasMailPassword = mail.password.isNotBlank(),
+        hasWebSearchApiKey = agent.webSearch.apiKey.isNotBlank(),
+        hasAgentEncryptionKey = agent.encryptionKey.isNotBlank(),
+    )
+
+    fun applyAdminSettings(req: AdminSettingsView): CentralYamlConfig {
+        fun cleanList(xs: List<String>) = xs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        fun requireHttpUrl(raw: String, label: String): String = raw.trim().trimEnd('/').also { s ->
+            val u = runCatching { URI(s) }.getOrNull()
+            require(u != null && u.scheme?.lowercase() in setOf("http", "https") && !u.host.isNullOrBlank()) { "$label 必须为合法的 http:// 或 https:// 地址" }
+        }
+        fun mergeSecret(incoming: String, clear: Boolean, existing: String) = when {
+            clear -> ""; incoming.isNotEmpty() -> incoming; else -> existing
+        }
+
+        val wb = req.system.workerBundle; val pol = req.system.defaultProjectPolicy
+        val ses = req.sessions; val j = req.jobs; val f = req.files; val ag = req.agent
+        val baseUrl = requireHttpUrl(req.system.publicBaseUrl, "publicBaseUrl")
+        val cleanPlatforms = cleanList(wb.platforms)
+        val rawScratch = f.scratchPrefix.trim().trimStart('/')
+        val searchProvider = ag.webSearch.provider.trim().uppercase()
+        val searchBaseUrl = ag.webSearch.baseUrl.trim().let { if (it.isEmpty()) "" else requireHttpUrl(it, "webSearch.baseUrl") }
+
+        require(req.mail.port in 1..65535) { "mail.port 须在 1..65535 之间" }
+        require(cleanPlatforms.all { it in setOf("linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64") }) { "存在不支持的算力节点平台" }
+        require(rawScratch.isNotEmpty() && !rawScratch.contains("..") && !rawScratch.contains('\\')) { "scratchPrefix 不合法" }
+        require(searchProvider in setOf("NONE", "TAVILY", "BRAVE", "SEARXNG")) { "不支持的 webSearch.provider: $searchProvider" }
+        require(
+            req.auth.tokenValidityDays >= 1L && req.mail.timeoutSeconds >= 1 && req.system.workspaceVersion >= 1 &&
+                wb.downloadTimeoutSeconds >= 1L && pol.maxChildrenPerSplit >= 1 && pol.maxSplitDepth >= 1 && pol.invalidStatementThreshold >= 1 &&
+                ses.inactivityTimeoutSeconds >= 1L && ses.sweepIntervalSeconds >= 1L && ses.maxActiveSessionsGlobal >= 1 && ses.maxActiveSessionsPerUser >= 1 &&
+                j.diagnosticTimeoutSeconds >= 1L && j.splitTypecheckTimeoutSeconds >= 1L && j.acceptanceTimeoutSeconds >= 1L &&
+                j.maxRebaseAttempts >= 0 && j.maxDiagnosticRetries >= 0 && j.workerHeartbeatTimeoutSeconds >= 1L && j.artifactCacheMaxBytes >= 0L &&
+                f.maxWriteBytes >= 1L && f.maxDocUploadBytes >= 1L && f.maxReadBytes >= 1L && f.maxReadLines >= 1 && f.maxListEntries >= 1 &&
+                ag.maxConcurrentRunsPerUser >= 1 && ag.maxGlobalRuns >= 1 && ag.defaultMaxSteps >= 0 && ag.defaultMaxTotalTokens >= 0L &&
+                ag.defaultMaxDurationMinutes >= 1 && req.logger.logFileSaveTime.inWholeDays >= 1L
+        ) { "数值配置项不能小于允许的最小值（正数项须 >= 1，可选上限项须 >= 0）" }
+
+        return copy(
+            auth = req.auth.copy(inviteCode = req.auth.inviteCode.trim(), inviteCodes = cleanList(req.auth.inviteCodes)),
+            mail = req.mail.copy(
+                host = req.mail.host.trim(), username = req.mail.username.trim(),
+                password = mergeSecret(req.mail.password, req.clearMailPassword, mail.password),
+                fromAddress = req.mail.fromAddress.trim(), fromName = req.mail.fromName.trim().ifEmpty { "Voirilean" },
+            ),
+            system = system.copy(
+                workspaceVersion = req.system.workspaceVersion, publicBaseUrl = baseUrl,
+                workerBundle = system.workerBundle.copy(enabled = wb.enabled, platforms = cleanPlatforms, downloadTimeoutSeconds = wb.downloadTimeoutSeconds),
+                defaultProjectPolicy = pol,
+            ),
+            sessions = ses,
+            jobs = j.copy(allowedAxioms = cleanList(j.allowedAxioms), forbiddenTokens = cleanList(j.forbiddenTokens)),
+            files = f.copy(protectedPaths = cleanList(f.protectedPaths), scratchPrefix = if (rawScratch.endsWith("/")) rawScratch else "$rawScratch/"),
+            agent = agent.copy(
+                enabled = ag.enabled, maxConcurrentRunsPerUser = ag.maxConcurrentRunsPerUser, maxGlobalRuns = ag.maxGlobalRuns,
+                defaultMaxSteps = ag.defaultMaxSteps, defaultMaxTotalTokens = ag.defaultMaxTotalTokens,
+                defaultMaxDurationMinutes = ag.defaultMaxDurationMinutes, allowPrivateBaseUrl = ag.allowPrivateBaseUrl,
+                webSearch = WebSearchConfig(searchProvider, mergeSecret(ag.webSearch.apiKey, req.clearWebSearchApiKey, agent.webSearch.apiKey), searchBaseUrl),
+            ),
+            logger = LoggerConfig(
+                matchers = cleanList(req.logger.matchers), whiteList = req.logger.whiteList,
+                levelName = req.logger.levelName.trim().uppercase(), showLoggerName = req.logger.showLoggerName,
+                color = logger.color, effect = logger.effect, logFileSaveTime = req.logger.logFileSaveTime,
+            ),
+        )
+    }
+}
+
+@Serializable
+data class AdminSettingsView(
+    val auth: AuthConfig, val mail: MailConfig, val system: SystemConfig, val sessions: SessionConfig,
+    val jobs: JobConfig, val files: FileConfig, val agent: AgentCentralConfig, val logger: LoggerConfig,
+    val hasMailPassword: Boolean = false, val hasWebSearchApiKey: Boolean = false, val hasAgentEncryptionKey: Boolean = false,
+    val clearMailPassword: Boolean = false, val clearWebSearchApiKey: Boolean = false,
 )
 
 @Serializable
@@ -598,6 +683,23 @@ object ConfigLoader {
             )
         }
         logger.config("Reloaded config from ${file.absolutePath}")
+    }
+
+    fun updateCentral(transform: (CentralYamlConfig) -> CentralYamlConfig): CentralYamlConfig {
+        val file = activeConfigFile?.absoluteFile
+        val base = if (file != null && file.isFile) {
+            configSerializer.decodeFromString<CentralYamlConfig>(file.readText())
+        } else {
+            central
+        }
+        val updated = transform(base).copy(configVersion = CURRENT_CONFIG_VERSION)
+        if (file != null) {
+            FileUtils.atomicWriteText(file, configSerializer.encodeToString(updated) + "\n")
+        }
+        central = updated
+        applyLoggerConfig(updated.logger)
+        logger.info("Updated and hot-reloaded central config${file?.let { " at ${it.absolutePath}" }.orEmpty()}")
+        return updated
     }
 
     internal fun setLoggerConfig(value: LoggerConfig) {
