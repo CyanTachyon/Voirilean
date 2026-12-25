@@ -41,6 +41,22 @@ export interface AuthSiteConfig { allowSelfRegister: boolean; inviteCodeRequired
 export interface EmailCodeSentResponse { cooldownSeconds: number; message: string; }
 export interface AuthResponse { token: string; user: UserProfile; }
 
+export interface AdminSystemSettings {
+  auth: { inviteCodeEnabled: boolean; inviteCode: string; inviteCodes: string[]; tokenValidityDays: number; publicDashboardRead: boolean; allowSelfRegister: boolean };
+  mail: { host: string; port: number; security: "SSL" | "STARTTLS" | "NONE"; username: string; password: string; fromAddress: string; fromName: string; timeoutSeconds: number };
+  system: { workspaceVersion: number; publicBaseUrl: string; workerBundle: { enabled: boolean; platforms: string[]; downloadTimeoutSeconds: number }; defaultProjectPolicy: ProjectPolicyConfig };
+  sessions: { inactivityTimeoutSeconds: number; sweepIntervalSeconds: number; maxActiveSessionsGlobal: number; maxActiveSessionsPerUser: number; allowConcurrentJobsPerSession: boolean };
+  jobs: { diagnosticTimeoutSeconds: number; splitTypecheckTimeoutSeconds: number; acceptanceTimeoutSeconds: number; maxRebaseAttempts: number; maxDiagnosticRetries: number; workerHeartbeatTimeoutSeconds: number; artifactCacheMaxBytes: number; allowedAxioms: string[]; forbiddenTokens: string[] };
+  files: { maxWriteBytes: number; maxDocUploadBytes: number; maxReadBytes: number; maxReadLines: number; maxListEntries: number; protectedPaths: string[]; scratchPrefix: string };
+  agent: { enabled: boolean; maxConcurrentRunsPerUser: number; maxGlobalRuns: number; defaultMaxSteps: number; defaultMaxTotalTokens: number; defaultMaxDurationMinutes: number; allowPrivateBaseUrl: boolean; webSearch: { provider: "NONE" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string } };
+  logger: { matchers: string[]; whiteList: boolean; level: string; showLoggerName: boolean; logFileSaveTime: string };
+  hasMailPassword: boolean;
+  hasWebSearchApiKey: boolean;
+  hasAgentEncryptionKey: boolean;
+  clearMailPassword?: boolean;
+  clearWebSearchApiKey?: boolean;
+}
+
 export interface ProjectPolicyConfig {
   maxChildrenPerSplit: number;
   maxSplitDepth: number;

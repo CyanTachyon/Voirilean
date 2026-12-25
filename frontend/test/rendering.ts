@@ -1121,6 +1121,7 @@ assert(feedbackReasonTone("MILESTONE_ROLLED_BACK") === "danger", "MILESTONE_ROLL
 const accountViewSrc = readFileSync(resolve(clientDir, "AccountView.tsx"), "utf8");
 const authModalSrc = readFileSync(resolve(clientDir, "AuthModal.tsx"), "utf8");
 const usersTabSrc = readFileSync(resolve(clientDir, "admin/UsersTab.tsx"), "utf8");
+const systemSettingsSrc = readFileSync(resolve(clientDir, "admin/SystemSettingsTab.tsx"), "utf8");
 const agentDrawerSrc = readFileSync(resolve(clientDir, "mission/AgentRunDrawer.tsx"), "utf8");
 const computeGridSrc = readFileSync(resolve(clientDir, "grid/ComputeGridView.tsx"), "utf8");
 const agentProfilesSrc = readFileSync(resolve(clientDir, "AgentProfilesTab.tsx"), "utf8");
@@ -1146,8 +1147,12 @@ assert(
     accountViewSrc.includes("/api/user/email/send-code") &&
     authModalSrc.includes("/api/auth/email/send-code") &&
     authModalSrc.includes("/api/auth/password/reset") &&
-    usersTabSrc.includes("/api/admin/mail/test") &&
     usersTabSrc.includes("兜底修改") &&
+    systemSettingsSrc.includes("/api/admin/settings") &&
+    systemSettingsSrc.includes("/api/admin/mail/test") &&
+    systemSettingsSrc.includes("编辑设置") &&
+    systemSettingsSrc.includes("ProjectPolicyFields") &&
+    adminPanelSrc.includes("SystemSettingsTab") &&
     !appSrc.includes("WorkspaceModal") &&
     !appSrc.includes("参与协作") &&
     agentProfilesSrc.includes("/api/agent/providers") &&
@@ -1179,5 +1184,12 @@ assert(
     agentDrawerSrc.includes("FAILED:"),
   "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, and explicit FAILED round mapping",
 );
+
+// 17. Verify production dist/index.html points to the true #root-mounting JS entry-point
+if (existsSync(distIndexPath)) {
+  const m = /<script\b[^>]*type="module"[^>]*\bsrc="\/?([^"]+)"/i.exec(readFileSync(distIndexPath, "utf8"));
+  const p = m?.[1] ? resolve(clientDir, "../dist", m[1]) : "";
+  assert(Boolean(p && existsSync(p) && readFileSync(p, "utf8").includes('getElementById("root")')), "dist/index.html must mount React onto #root");
+}
 
 console.log("ALL FRONTEND RENDERING & HIGHLIGHTING CHECKS PASSED");

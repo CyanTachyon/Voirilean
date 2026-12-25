@@ -15,9 +15,10 @@ import { ProjectDependenciesTab } from "./admin/ProjectDependenciesTab";
 import { ProjectGitTab } from "./admin/ProjectGitTab";
 import { ProjectListView } from "./admin/ProjectListView";
 import { ProjectSettingsTab } from "./admin/ProjectSettingsTab";
+import { SystemSettingsTab } from "./admin/SystemSettingsTab";
 import { UsersTab } from "./admin/UsersTab";
 
-type AdminSection = "projects" | "users";
+type AdminSection = "projects" | "users" | "settings";
 type ProjectConfigTab = "docs" | "cards" | "dependencies" | "overview" | "git" | "admins" | "settings";
 
 export function AdminPanel({
@@ -58,7 +59,7 @@ export function AdminPanel({
   const readOnlyActive = !canManageActive;
 
   useEffect(() => {
-    if (!isGlobalAdmin && section === "users") {
+    if (!isGlobalAdmin && section !== "projects") {
       setSection("projects");
     }
   }, [isGlobalAdmin, section]);
@@ -159,6 +160,7 @@ export function AdminPanel({
               items={[
                 { value: "projects", label: <><FolderKanban size={14} /> 项目管理</> },
                 { value: "users", label: <><UsersIcon size={14} /> 用户与权限</> },
+                { value: "settings", label: <><Settings size={14} /> 系统设置</> },
               ]}
             />
           </div>
@@ -361,7 +363,11 @@ export function AdminPanel({
       )}
 
       {isGlobalAdmin && section === "users" && (
-        <UsersTab currentUser={user} onError={setError} />
+        <UsersTab onError={setError} />
+      )}
+
+      {isGlobalAdmin && section === "settings" && (
+        <SystemSettingsTab currentUser={user} onMessage={setMessage} onError={setError} />
       )}
 
       {canCreateProject && (
