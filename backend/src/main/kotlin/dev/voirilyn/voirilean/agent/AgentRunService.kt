@@ -464,9 +464,7 @@ class AgentRunService(
         return if (canResume) summary.copy(resumable = true) else summary
     }
 
-    private suspend fun claimNextCardForRun(
-        user: AuthUser, scopedProjectId: ProjectId?, attemptedKeys: MutableSet<String>,
-    ): Pair<ProjectRecord, SessionView>? {
+    private suspend fun listClaimableCandidates(scopedProjectId: ProjectId?): MutableList<Pair<ProjectRecord, CardRecord>> {
         val targetProjects = if (scopedProjectId != null) {
             listOfNotNull(projects.findById(scopedProjectId)?.takeIf { it.status == ProjectStatus.ACTIVE })
         } else {
@@ -474,23 +472,43 @@ class AgentRunService(
         }
         val candidates = ArrayList<Pair<ProjectRecord, CardRecord>>()
         for (proj in targetProjects) {
-            val allCards = cards.listByProject(proj.id)
+            val allCards = cards.listByProject(proj.id, includeText = false)
+            if (allCards.none { it.status == CardStatus.READY }) continue
             val byCode = allCards.associateBy { it.code }
             val byId = allCards.associateBy { it.id }
             val activeSessions = sessions.listActiveByProject(proj.id)
             for (c in allCards) {
-                if (c.status == CardStatus.READY && "${proj.id.value}:${c.code}" !in attemptedKeys &&
-                    CardGraphValidator.checkClaimable(proj, c, byCode, byId, activeSessions).claimable
-                ) candidates.add(proj to c)
+                if (c.status == CardStatus.READY && CardGraphValidator.checkClaimable(proj, c, byCode, byId, activeSessions).claimable) {
+                    candidates.add(proj to c)
+                }
             }
         }
         candidates.sortWith(compareByDescending<Pair<ProjectRecord, CardRecord>> { it.second.priority }.thenBy { it.first.id.value }.thenBy { it.second.code })
-        for ((proj, card) in candidates) {
-            attemptedKeys.add("${proj.id.value}:${card.code}")
-            runCatching { sessionLifecycle.createSession(user, proj.id, card.code) }.getOrNull()?.let { return proj to it }
+        return candidates
+    }
+
+    private suspend fun claimFromCandidates(
+        user: AuthUser, candidates: MutableList<Pair<ProjectRecord, CardRecord>>,
+        scopedProjectId: ProjectId?, attemptedKeys: MutableSet<String>,
+    ): Pair<ProjectRecord, SessionView>? {
+        val it = candidates.iterator()
+        while (it.hasNext()) {
+            val (proj, card) = it.next()
+            if (scopedProjectId != null && proj.id != scopedProjectId) continue
+            val key = "${proj.id.value}:${card.code}"
+            if (key in attemptedKeys) continue
+            val claimed = runCatching { sessionLifecycle.createSession(user, proj.id, card.code) }.getOrNull() ?: continue
+            it.remove()
+            attemptedKeys.add(key)
+            return proj to claimed
         }
         return null
     }
+
+    private suspend fun claimNextCardForRun(
+        user: AuthUser, scopedProjectId: ProjectId?, attemptedKeys: MutableSet<String>,
+    ): Pair<ProjectRecord, SessionView>? =
+        claimFromCandidates(user, listClaimableCandidates(scopedProjectId), scopedProjectId, attemptedKeys)
 
     private suspend fun resolveInitialTarget(
         user: AuthUser, req: StartAgentRunRequest, resumeSid: SessionRecord?, scopedProject: ProjectRecord?,
@@ -923,8 +941,14 @@ class AgentRunService(
 
     private suspend fun wakeWaitingRuns(changedProjectId: String?) = wakeMutex.withLock {
         if (serviceScope == null) return@withLock
-        for (binding in activeRuns.values.filter { it.waitingForCard && !it.userStopped }) {
-            if (binding.projectId != null && changedProjectId != null && binding.projectId.value != changedProjectId) continue
+        val waiters = activeRuns.values.filter {
+            it.waitingForCard && !it.userStopped && (changedProjectId == null || it.projectId == null || it.projectId.value == changedProjectId)
+        }
+        if (waiters.isEmpty()) return@withLock
+        val candidates = listClaimableCandidates(changedProjectId?.let(::ProjectId))
+        if (candidates.isEmpty()) return@withLock
+        for (binding in waiters) {
+            if (candidates.isEmpty()) break
             val rec = runs.findById(binding.runId) ?: continue
             if (rec.status != AgentRunStatus.WAITING) { binding.waitingForCard = false; continue }
             if (rec.cardsCompleted >= rec.maxCards || !rec.withinBudget()) {
@@ -933,7 +957,7 @@ class AgentRunService(
                 continue
             }
             val (owner, prof, cred) = loadRunCredentials(rec) ?: continue
-            val (nextProj, nextSess) = claimNextCardForRun(owner, rec.projectId, binding.attemptedCardKeys) ?: continue
+            val (nextProj, nextSess) = claimFromCandidates(owner, candidates, rec.projectId, binding.attemptedCardKeys) ?: continue
             advanceToClaimedCard(
                 rec, binding, rec.rounds, nextProj, nextSess, currentEventsFileLength(rec.id), prof, cred,
                 "检测到新的可领取卡片 ${nextProj.id.value}/${nextSess.cardCode}（会话 ${nextSess.sessionId.value.take(8)}），自动恢复执行…",

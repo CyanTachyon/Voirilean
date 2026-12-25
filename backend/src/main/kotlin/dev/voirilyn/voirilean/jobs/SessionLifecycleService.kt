@@ -152,7 +152,7 @@ class SessionLifecycleService(
             }
             val project = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: $projectId"))
             val card = cards.resolveCard(projectId, cardKey.trim()) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在: $cardKey"))
-            val projectCardsList = cards.listByProject(projectId)
+            val projectCardsList = cards.listByProject(projectId, includeText = false)
             val check = CardGraphValidator.checkClaimable(
                 project = project, card = card,
                 allByCode = projectCardsList.associateBy { it.code },

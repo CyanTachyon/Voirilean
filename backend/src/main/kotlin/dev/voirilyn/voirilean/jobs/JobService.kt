@@ -927,9 +927,9 @@ class JobService(
         }
         if (!handled) return
         progressTracker.clear(job.id.value)
+        if (notifyProject != null) snapshotService.notifyChanged(notifyProject)
         finalizeArtifactPromotion(job.id, job.projectId, result.attempt, promotedLeanRevSeq, "ACCEPTANCE")
         if (notifyProject != null) {
-            snapshotService.notifyChanged(notifyProject)
             val c = job.cardId?.let { cards.findById(it) }
             val code = c?.code ?: job.cardId?.cardCode() ?: "card"
             val title = c?.title?.takeIf { it.isNotBlank() } ?: "complete card"

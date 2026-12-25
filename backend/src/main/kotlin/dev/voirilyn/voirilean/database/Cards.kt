@@ -63,7 +63,10 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
     private val lightColumns: List<Expression<*>> =
         CardTable.columns.filter { it != CardTable.targetCode } + hasTargetCodeExpr
 
-    private fun deserialize(row: ResultRow, includeTargetCode: Boolean = true) = CardRecord(
+    private val compactColumns: List<Expression<*>> =
+        CardTable.columns.filter { it != CardTable.targetCode && it != CardTable.description && it != CardTable.reviewSummary } + hasTargetCodeExpr
+
+    private fun deserialize(row: ResultRow, includeTargetCode: Boolean = true, includeText: Boolean = true) = CardRecord(
         id = row[CardTable.id].value,
         projectId = row[CardTable.projectId],
         code = row[CardTable.code],
@@ -71,13 +74,13 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         kind = row[CardTable.kind],
         status = row[CardTable.status],
         priority = row[CardTable.priority],
-        description = row[CardTable.description],
+        description = if (includeText) row[CardTable.description] else "",
         dependsOn = row[CardTable.dependsOn],
         ownedPaths = row[CardTable.ownedPaths],
         targetCode = if (includeTargetCode) row[CardTable.targetCode] else null,
         splitDepth = row[CardTable.splitDepth],
         createdBySplitId = row[CardTable.createdBySplitId],
-        reviewSummary = row[CardTable.reviewSummary],
+        reviewSummary = if (includeText) row[CardTable.reviewSummary] else null,
         completedAt = row[CardTable.completedAt],
         updatedAt = row[CardTable.updatedAt],
         hasTargetCode = if (includeTargetCode) row[CardTable.targetCode] != null else row[hasTargetCodeExpr],
@@ -178,10 +181,10 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         return parsed
     }
 
-    suspend fun listByProject(projectId: ProjectId): List<CardRecord> = query {
-        select(lightColumns).where { table.projectId eq projectId }
+    suspend fun listByProject(projectId: ProjectId, includeText: Boolean = true): List<CardRecord> = query {
+        select(if (includeText) lightColumns else compactColumns).where { table.projectId eq projectId }
             .orderBy(table.priority to SortOrder.DESC, table.code to SortOrder.ASC)
-            .map { deserialize(it, includeTargetCode = false) }
+            .map { deserialize(it, includeTargetCode = false, includeText = includeText) }
     }
 
     suspend fun listGraphNodesByProject(projectId: ProjectId): List<CardGraphRow> = query {
