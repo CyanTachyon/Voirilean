@@ -39,7 +39,7 @@ Voirilean 在运行时由四个核心逻辑组件协作完成（后端单一 Fat
    - 通过 `ToolchainManager` 与 `ProjectDependencyCache` 在本地隔离 `toolchainsDir`、`packagesDir` 与 `dataDir/project-deps/` 中维护按 `leanToolchain` / `runtimeEnvHash` 隔离的多版本 Lean/Lake 工具链、只读 `.lake/packages`、按上游钉选修订内容寻址的本地项目依赖构建缓存（支持拉取中央钉选已验收便携产物与 `bwrap` `--ro-bind` 只读挂载）、内容寻址 Blob 缓存与引用计数防竞态的暖构建种子缓存（`BuildSeedCache`），不触碰宿主机 `~/.elan`。
    - 按槽位与项目环境命中（`runtimeEnvHash in readyEnvs`）并发执行中央派发的统一作业（`LEAN` / `CHECK` / `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` / `ACCEPTANCE`；派发清单经 `SourceStore.filterLeanBuildFiles` 过滤，绝不向 Worker 传输 `docs/` PDF 或 `notes/`），通过 Linux `systemd-run --user` + cgroup v2 / `bwrap` 实施内存/进程/超时与文件系统硬隔离，以 `(jobId, attempt)` 代际校验防陈旧回执，并持续上报主机 CPU/内存/磁盘指标与增量日志。
 3. **数据库（PostgreSQL）**
-   - 使用 Exposed + HikariCP 管理 **16 张表**：`users`、`projects`、`project_admins`、`project_revision_snapshots`、`project_dependencies`、`project_dependency_requests`、`cards`、`card_splits`、`card_feedbacks`、`worker_nodes`、`sessions`、`session_files`、`jobs`、`project_manifests`、`user_llm_profiles`、`agent_runs`（统一作业队列 `jobs`、每项目 1 行的主线清单 `project_manifests`、不可变修订快照 `project_revision_snapshots`、钉选项目间依赖 `project_dependencies`、Agent 依赖变更申请 `project_dependency_requests`、虚拟叠加表 `session_files`，以及内置托管 Agent 加密 LLM 配置 `user_llm_profiles` 与运行记录 `agent_runs`）。
+   - 使用 Exposed + HikariCP 管理 **17 张表**：`users`、`email_verification_codes`、`projects`、`project_admins`、`project_revision_snapshots`、`project_dependencies`、`project_dependency_requests`、`cards`、`card_splits`、`card_feedbacks`、`worker_nodes`、`sessions`、`session_files`、`jobs`、`project_manifests`、`user_llm_profiles`、`agent_runs`（统一作业队列 `jobs`、邮箱验证码防刷表 `email_verification_codes`、每项目 1 行的主线清单 `project_manifests`、不可变修订快照 `project_revision_snapshots`、钉选项目间依赖 `project_dependencies`、Agent 依赖变更申请 `project_dependency_requests`、虚拟叠加表 `session_files`，以及内置托管 Agent 加密 LLM 配置 `user_llm_profiles` 与运行记录 `agent_runs`）。
 4. **面板前端（React + Bun）、内置托管 Agent Sidecar（`agent-sidecar/`）与云电脑沙箱（`agent-sandbox/`）**
    - 适配并扩展 React 面板前端（移除原 Bun 服务端，统一接入 Kotlin 中央 `/api/**`），支持多项目切换、`OVERVIEW.md`「全项目计划」预览、SPA 无刷新跨页跳转、类型化 SSE 实时更新、登录/注册、个人工作区 ZIP 下载、内置托管 Agent 配置/一键派单/连续托管/实时轨迹与插话引导、`GENESIS`/`TERMINAL` 审批与回滚历史展示、多环境算力节点监控与工具链/沙箱治理控制。
    - 中央节点按需托管本地回环 Bun Sidecar（`agent-sidecar/` 由 Gradle 在构建期通过 `bun build --target=bun --minify` 打包进 `voirilean.jar` 内 `/agent-sidecar/server.js`，启动时按 SHA-256 自动释放并自动探测或按 `bunDownloadUrls` 便携下载 Bun，无需额外拷贝目录或预装 Bun；基于 `@earendil-works/pi-agent-core` + `@earendil-works/pi-ai` + `@earendil-works/pi-schema`），LLM API Key 与 OAuth 凭证严格留在中央侧加密存储与本地 Sidecar 内、永不进入算力节点或沙箱；Worker 侧云电脑沙箱完全通过网页「算力网 → 节点配置」弹窗配置并持久化于数据库 `worker_nodes.{allow_agent_sandbox,agent_sandbox_slots,agent_sandbox_memory_mb,agent_sandbox_cpu_cores,agent_sandbox_pids_limit}`（不再存在于 YAML 配置文件），启用后 Worker 通过 `AgentSandboxManager` 自动释放 `voirilean.jar` 内嵌的 `/agent-sandbox/Dockerfile` 并在后台 `docker build` 构建只读云电脑镜像（`--read-only`、`--cap-drop=ALL`、`--security-opt=no-new-privileges`），直接复用标准 `/work/workspace.zip` 与 `voirilean.py`（仅将 `.voirilean/credentials.json` 的 `userUuid` 替换为单次运行、单项目作用域、结束即吊销的临时 `agt_...` 令牌）并配 6 层防 Docker 泄露治理。
@@ -135,7 +135,7 @@ GitHub Actions 自动构建与测试工作流（`.github/workflows/build.yml`）
 | **包名与坐标** | `cn.org.subit` / `moe.tachyon.quiz` | **统一改为 `dev.voirilyn.voirilean`**（企划要求） |
 | **API 文档** | `ktor-swagger-ui` + `schema-kenerator` + `plugin/ApiDocs.kt` | **完全移除 Swagger/OpenAPI 相关依赖、插件、配置与路由 DSL**，使用原生 Ktor `Routing`（企划要求） |
 | **技术栈版本** | Kotlin `2.3.10`、Ktor `3.4.0`、JDK `17`、Exposed `0.61.0`、HikariCP `5.1.0`、PostgreSQL `42.7.8`、Koin `3.5.6`、`kaml 0.80.0`、`bcrypt 0.10.2`、Logback `1.5.13`、JLine `3.30.3`、Jansi `2.4.1`、`BluestarAPI-kotlin 4.3.7` | 完全沿用；移除邮件/腾讯 COS/PDFBox/Selenium/POI/MCP 等无关依赖，新增 `ktor-client-websockets` 与 `ktor-server-compression-jvm` |
-| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件直读启动 + 结构版本自动升级**：中央模式直接由 `ConfigLoader.initCentral` 解析 `central.yaml` 并以 Ktor `embeddedServer(Netty, serverConfig { ... })` 启动（彻底移除 `application.yaml`、`EngineMain`、`/tmp/voirilean-resConfig*.yaml` 临时文件与三重 YAML 序列化）；从属模式仅读写 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载；两者顶层均内置 `configVersion`（代码常量 `ConfigLoader.CURRENT_CONFIG_VERSION = 4`），读取时若文件中版本号低于当前代码常量，则在保留用户全部配置值的前提下仅更新 `configVersion` 并重新原子序列化写回磁盘，从而自动同步新增/删除的配置项 |
+| **配置系统** | `Loader.mergeConfigs` 合并 `application.yaml` 与外部 `config.yaml`；`ConfigLoader` 托管 `configs/*.yml` | **单文件直读启动 + 结构版本自动升级**：中央模式直接由 `ConfigLoader.initCentral` 解析 `central.yaml` 并以 Ktor `embeddedServer(Netty, serverConfig { ... })` 启动（彻底移除 `application.yaml`、`EngineMain`、`/tmp/voirilean-resConfig*.yaml` 临时文件与三重 YAML 序列化）；从属模式仅读写 `worker.yaml`（`ConfigLoader.initWorker`），保留控制台 `config reload` 热重载；两者顶层均内置 `configVersion`（代码常量 `ConfigLoader.CURRENT_CONFIG_VERSION = 5`），读取时若文件中版本号低于当前代码常量，则在保留用户全部配置值的前提下仅更新 `configVersion` 并重新原子序列化写回磁盘，从而自动同步新增/删除的配置项 |
 | **数据库访问** | `SqlDao<T : Table>` 基类 + `newSuspendedTransaction(Dispatchers.IO, database)` + `SqlDatabase` 自动 Koin 注册与 `SchemaUtils.createMissingTablesAndColumns` + `WrapColumnType` + `Query.asSlice(begin, count)` | 升级为 `TRANSACTION_READ_COMMITTED` 与可组合多 DAO 事务 `SqlDatabase.tx { ... }`（通过协程上下文 `ActiveTxElement` 自动复用外层活跃事务）；所有主键/外键封装为 `@JvmInline value class`（`UserId`、`CardId`、`SessionId`、`JobId` 等） |
 | **统一响应格式** | `HttpStatus(code, message, subStatus)` + `Response<T>(code, subStatus, message, data)` + `finishCall(...)` 抛 `CallFinish` 由 `StatusPages` 捕获写出 | 所有 JSON HTTP 接口（`/api/**`、`/work/**`）统一使用 `camelCase` 字段与 `Response<T>`；分页接口统一使用 `Slice<T>(totalSize, begin, count, list)` |
 | **认证与密码** | `JwtAuth`（HMAC512 + BCrypt 2B cost=12 + `lastPasswordChange` 失效校验）+ `plugin/Authentication.kt` | 保留 JWT Bearer（面板 `/api/**`），新增 `auth-agent`（`X-User-UUID` 请求头，用于 `/work/**`） |
@@ -187,10 +187,11 @@ java -jar voirilean.jar.new -verifyJar
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `configVersion` | `CentralYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `4`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
+| `configVersion` | `CentralYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `5`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
 | `ktor` / `serverHost` / `jwt` / `database` | `CentralYamlConfig`（直接由 `Voirilean.kt`、`CORS.kt`、`JwtAuth.kt`、`SqlDatabase.kt` 读取，无 `/tmp` 临时配置） | `ktor.deployment.{host: "0.0.0.0", port: 8080, rootPath: ""}`、`serverHost`（CORS 域名白名单）、`jwt.secret`（留空自动生成临时高熵 32 字节密钥并告警；缓存线程安全 `JWTVerifier`）、`database.sql.{url, user, password, driver, poolSize}` |
 | `system` | `SystemConfig` | `frontendDir: "../frontend/dist"`、`workspaceTemplateDir: "data/workspaceTemplate"`（非空，相对 `workDir` 或绝对路径；不存在或为空时自动释放 JAR 内置默认工作区模板，打包始终从此目录读取）、`workspaceVersion: 1`（当前 Agent 工作区版本号；下载新工作区时原样写入 `.voirilean/credentials.json`，与该值不一致的工作区请求 `/work/**` 无论高于或低于均返回 `426` 提示重新下载）、`publicBaseUrl: "http://127.0.0.1:8080"`、`workerBundle: WorkerBundleConfig(enabled=true, autoDownloadJreOnStartup=true, platforms=["linux-x64","linux-arm64","macos-arm64","macos-x64","windows-x64"], jreCacheDir="./data/worker-jres", workerJarPath=null, jreDownloadUrls=[Adoptium OpenJDK 17 LTS JRE], localJreOverrides={}, downloadTimeoutSeconds=600)`、`defaultProjectPolicy: ProjectPolicyConfig(...)`（内嵌新项目默认治理策略） |
 | `auth` | `AuthConfig` | `inviteCodeEnabled: true`、`inviteCode: "CHANGE_ME_INVITE"`、`inviteCodes: []`、`tokenValidityDays: 30`、`publicDashboardRead: true`、`allowSelfRegister: true` |
+| `mail` | `MailConfig` | 系统 SMTP 发信配置（强制启用，无 `enabled` 开关）：`host: ""`、`port: 465`、`security: SSL`（`SSL`/`STARTTLS`/`NONE`）、`username: ""`、`password: ""`、`fromAddress: ""`、`fromName: "Voirilean"`、`timeoutSeconds: 15` |
 | `sessions` | `SessionConfig` | `inactivityTimeoutSeconds: 7200`、`sweepIntervalSeconds: 30`、`maxActiveSessionsGlobal: 32`、`maxActiveSessionsPerUser: 4`、`allowConcurrentJobsPerSession: false` |
 | `jobs` | `JobConfig` | `diagnosticTimeoutSeconds: 3600`、`splitTypecheckTimeoutSeconds: 600`、`acceptanceTimeoutSeconds: 7200`、`maxRebaseAttempts: 3`、`maxDiagnosticRetries: 2`、`workerHeartbeatTimeoutSeconds: 45`、`artifactCacheMaxBytes: 8589934592`（8 GiB，中央跨节点已验收编译产物缓存上限）、`allowedAxioms: ["propext", "Classical.choice", "Quot.sound"]`、`forbiddenTokens: ["sorry", "sorryAx", "admit", "axiom", "native_decide", "implemented_by", "unsafe", "extern", "Lean.ofReduceBool", "Lean.trustCompiler"]` |
 | `files` | `FileConfig` | `maxWriteBytes: 2097152`（2 MiB）、`maxDocUploadBytes: 33554432`（32 MiB）、`maxReadBytes: 1048576`、`maxReadLines: 2000`、`maxListEntries: 2000`、`protectedPaths`、`scratchPrefix: "scratch/"` |
@@ -206,7 +207,7 @@ java -jar voirilean.jar.new -verifyJar
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `configVersion` | `WorkerYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `4`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
+| `configVersion` | `WorkerYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `5`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
 | `worker` | `WorkerConfig` | `serverUrl: "ws://127.0.0.1:8080/ws/worker"`（单一接入 URL，支持 `ws://`/`wss://` 亦可宽容转换 `http://`/`https://` 并保留反向代理子路径前缀、自动推导 HTTP Blob 拉取基址）、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`（心跳周期由中央在 `central.welcome` 下发） |
 | `runtime` | `RuntimeConfig` | `toolchainsDir: "./runtime/toolchains"`、`packagesDir: "./runtime/packages"`、`autoProvision: true`、`toolchainDownloadMirrors: ["https://releases.lean-lang.org/lean4", "https://github.com/leanprover/lean4/releases/download"]`、`packageDownloadTimeoutSeconds: 1800`、`offlineLocalToolchains: {}`、`minFreeDiskBytesForProvision: 2 GiB`、`isolationMode: "AUTO"`（默认 `AUTO`：Linux 上自动优先使用 `BUBBLEWRAP` 并在支持时叠加 `systemd-run --user` cgroup 硬限制，缺少 `bwrap` 时自动回退 `SYSTEMD_CGROUP`，两者皆不可用则 fail-closed 报错拒绝无隔离执行；Windows / macOS 上自动使用 `SUBPROCESS`。同时保留显式 `SUBPROCESS` / `SYSTEMD_CGROUP` / `BUBBLEWRAP` 选项，显式 Linux 隔离模式同样 fail-closed）、`bwrapPath: "/usr/bin/bwrap"` |
 | `capacity` | `CapacityConfig` | `defaultSlots: 0`（`0` 按硬件自动推荐 $\max(1, \min(\lfloor\text{availMem}/3\text{GiB}\rfloor, \lfloor\text{cpus}/2\rfloor, 8))$）、`hardwareMaxSlots: 8`、`memoryFraction: 0.90`、`hostMemoryFloorBytes: 536870912`、`maxCpuCores: 0`、`maxJobSeconds: 7200`、`diagnosticCacheEntries: 3`、`diagnosticCacheMaxBytes: 4294967296`、`verifiedSeedEntries: 2`、`verifiedSeedMaxBytes: 4294967296`、`blobCacheMaxBytes: 2147483648`、`dependencyCacheMaxBytes: 8589934592`（8 GiB，上游项目依赖构建缓存上限）、`remoteCacheSyncMinGapModules: 5`（落后模块数 $\ge 5$ 时编译前增量拉取中央已验收产物） |
@@ -384,7 +385,8 @@ backend/
     │       │   └── WorkerProtocol.kt           # 中央↔从属 WebSocket sealed interface WorkerFrame（含 `JobStepUpdate` 结构化步骤上报、`AgentSandboxSnapshot`、`CentralWelcome.activeSandboxIds` 与 6 类云电脑沙箱帧 `CentralSandbox{Open,ToolReq,Close}` / `WorkerSandbox{OpenAck,ToolResp,Closed}`）、RuntimeEnvSnapshot 与 AssignedProjectDependency
     │       │
     │       ├── database/
-    │       │   ├── SqlDatabase.kt              # SqlDao 基类、HikariCP、SqlDatabase.tx 事务复用、UuidIdColumnType/Table.uuidId、AdvisoryLockKey + Transaction.advisoryXactLock、Exposed 16 表与声明式部分索引自动建表
+    │       │   ├── SqlDatabase.kt              # SqlDao 基类、HikariCP、SqlDatabase.tx 事务复用、UuidIdColumnType/Table.uuidId、AdvisoryLockKey + Transaction.advisoryXactLock、Exposed 17 表与声明式部分索引自动建表
+    │       │   ├── EmailVerificationCodes.kt   # email_verification_codes 表 DAO（HMAC-SHA256 验证码、60s 冷却/小时频控、行锁核销与失败计数）
     │       │   ├── UserLlmProfiles.kt          # user_llm_profiles 表 DAO（用户级 AES-256-GCM 加密 LLM API Key 配置）
     │       │   ├── AgentRuns.kt                # agent_runs 表 DAO（内置托管 Agent 运行记录、实时步数/Token/sessionId 统计与启动孤儿恢复）
     │       │   ├── Users.kt                    # users 表 DAO（含全局管理员列表与项目管理员候选用户搜索）
@@ -467,6 +469,9 @@ backend/
     │       │   ├── AgentSidecarClient.kt       # 本地 127.0.0.1 Bun agent-sidecar 子进程托管、环境变量注入共享密钥与 HTTP 通信
     │       │   └── AgentRunService.kt          # 内置托管 Agent 编排中心（Profile CRUD/联通测试、双轨云电脑节点选择、SINGLE_CARD/AUTO_LOOP 调度、零凭据 /work/** 回环透明代理、JSONL 事件流与断连宽限止损）
     │       │
+    │       ├── mail/
+    │       │   └── EmailService.kt             # Jakarta Mail + Angus Mail SMTP 发信、邮箱严格归一化、HMAC-SHA256 6 位验证码（10m 有效/60s 冷却/10 次每小时/5 次输错作废）与测试发信
+    │       │
     │       ├── mcp/
     │       │   ├── McpProtocol.kt              # 无状态 Streamable HTTP JSON-RPC 2.0 协议模型与版本协商（2025-06-18 / 2025-03-26 / 2024-11-05）
     │       │   ├── McpToolSchemas.kt           # 18 个精简高内聚 MCP 工具 Schema 与分级注解（15 个只读与受控日常证明工具标记低风险，仅 `create_card`/`manage_shared_docs`/`manage_dependencies` 保留非只读注解）
@@ -474,8 +479,8 @@ backend/
     │       │
     │       ├── route/
     │       │   ├── Router.kt                   # 总路由装配（/work、/ws/worker、/api（含 /api/mcp）、/ 静态前端）
-    │       │   ├── Auth.kt                     # /api/auth/**（配置查询、注册、登录）
-    │       │   ├── User.kt                     # /api/user/**（整体 auth-jwt 鉴权：个人资料含 MCP 接入信息、改密、重置 UUID、独立重置 MCP 密钥 `/mcp-token/reset`、算力节点包状态/预热/流式下载 worker-bundle.zip）
+    │       │   ├── Auth.kt                     # /api/auth/**（配置查询、发注册/找回验证码、强验邮注册、用户名/邮箱双通道登录、邮箱重置密码）
+    │       │   ├── User.kt                     # /api/user/**（整体 auth-jwt 鉴权：个人资料含 MCP 接入信息、改显示名、发码换绑邮箱、改密、重置 UUID、独立重置 MCP 密钥 `/mcp-token/reset`、算力节点包状态/预热/流式下载 worker-bundle.zip）
     │       │   ├── Work.kt                     # /work/**（整体 auth-agent `X-User-UUID` 鉴权：含豁免版本检查的 GET /work/workspace.zip 两用下载/自更新，以及薄路由层委托 Project/ProjectDocs/Card/Session/Job/Workspace 服务）
     │       │   ├── Panel.kt                    # /api/projects、/api/projects/{id}/cards、/api/cards/{id}/{detail,approval-context,approve}、/api/snapshot、module/document、operations、queue-metrics、leaderboard、typed SSE /api/events
     │       │   ├── Worker.kt                   # /api/monitor（统一算力网遥测与节点视图）与 /api/workers/{id}（槽位/角色/启停统一 PATCH、预热、删除）
@@ -512,9 +517,9 @@ backend/
 
 ### 5.1 表总览
 
-PostgreSQL 共创建 **16 张表**（由 `SqlDatabase` 启动时统一以 `SchemaUtils.createMissingTablesAndColumns` 自动建表，时间列通过 Exposed `timestamp(...)` 映射为存储 UTC 时间的 `TIMESTAMP`；全部部分索引与组合索引均直接在各 `Table.init {}` 中以 Exposed DSL `index`/`uniqueIndex` + `filterCondition` 声明）：
+PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `SchemaUtils.createMissingTablesAndColumns` 自动建表，时间列通过 Exposed `timestamp(...)` 映射为存储 UTC 时间的 `TIMESTAMP`；全部部分索引与组合索引均直接在各 `Table.init {}` 中以 Exposed DSL `index`/`uniqueIndex` + `filterCondition` 声明）：
 
-- **核心业务表**：`users`、`projects`、`project_admins`、`project_dependencies`、`project_dependency_requests`、`cards`、`card_splits`、`card_feedbacks`、`sessions`、`session_files`、`jobs`
+- **核心业务表**：`users`、`email_verification_codes`、`projects`、`project_admins`、`project_dependencies`、`project_dependency_requests`、`cards`、`card_splits`、`card_feedbacks`、`sessions`、`session_files`、`jobs`
 - **内置托管 Agent 表**：`user_llm_profiles`、`agent_runs`
 - **运行与清单支撑表**：`worker_nodes`、`project_manifests`、`project_revision_snapshots`
 
@@ -527,7 +532,7 @@ PostgreSQL 共创建 **16 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `id` | `SERIAL` | `PRIMARY KEY` | 自增整数，对应 `UserId` |
 | `username` | `VARCHAR(64)` | `NOT NULL UNIQUE` | 登录用户名（正则 `[A-Za-z0-9_.-]{3,64}`） |
 | `display_name` | `VARCHAR(128)` | `NOT NULL` | 面板/榜单显示名（默认同 `username`） |
-| `email` | `VARCHAR(255)` | `NULL UNIQUE` | 可选邮箱 |
+| `email` | `VARCHAR(255)` | `NOT NULL UNIQUE` | 已验证邮箱（统一小写归一化存储；注册强制验码，支持邮箱登录与找回密码） |
 | `password_hash` | `TEXT` | `NOT NULL` | BCrypt 2B（cost=12）密码哈希 |
 | `permission` | `VARCHAR(16)` | `NOT NULL DEFAULT 'USER'` | `USER` 或 `ADMIN` |
 | `can_create_project` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否允许新建形式化项目（`ADMIN` 默认允许；非全局管理员建项目时自动写入 `project_admins` 成为该项目管理员） |
@@ -538,6 +543,22 @@ PostgreSQL 共创建 **16 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 
 索引：唯一索引 `username`、`email`、`work_uuid`、`mcp_token`。
+
+#### 1a) `email_verification_codes` — 邮箱验证码表
+
+| 列名 | PostgreSQL 类型 | 约束 / 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `id` | `BIGSERIAL` | `PRIMARY KEY` | 自增主键 |
+| `email` | `VARCHAR(255)` | `NOT NULL` | 归一化小写邮箱 |
+| `purpose` | `VARCHAR(24)` | `NOT NULL` | `REGISTER` / `RESET_PASSWORD` / `CHANGE_EMAIL` |
+| `user_id` | `INTEGER` | `NULL REFERENCES users(id) ON DELETE CASCADE` | 关联用户（`RESET_PASSWORD`/`CHANGE_EMAIL` 绑定目标用户） |
+| `code_hash` | `VARCHAR(64)` | `NOT NULL` | 6 位数字验证码的 HMAC-SHA256 十六进制摘要 |
+| `attempts` | `INTEGER` | `NOT NULL DEFAULT 0` | 校验失败次数（达 5 次自动作废） |
+| `consumed` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否已消费或作废 |
+| `expires_at` | `TIMESTAMPTZ` | `NOT NULL` | 过期时间（默认签发后 10 分钟） |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 签发时间（由 `StorageJanitor` 每小时清理 2 小时前旧记录） |
+
+索引：`ix_email_codes_lookup (email, purpose, created_at)`、`ix_email_codes_expires (expires_at)`。
 
 #### 2) `projects` — 形式化项目表
 
@@ -895,7 +916,14 @@ stateDiagram-v2
 }
 ```
 
-#### 2) `POST /api/auth/register` — 用户注册
+#### 2) `POST /api/auth/email/send-code` — 发送注册或找回密码邮箱验证码
+- **认证**：无（受 `RateLimit.EmailSend` 每分钟 6 次 + 同邮箱 60 秒冷却 + 1 小时最多 10 次保护）
+- **Request Body**：`{ "email": "alice@example.com", "purpose": "REGISTER" | "RESET_PASSWORD", "inviteCode": "INVITE-2026" }`
+  - `REGISTER`：校验开放注册、邀请码有效与邮箱未占用后同步发信（SMTP 失败时自动回滚本条记录不卡冷却）。
+  - `RESET_PASSWORD`：检查 `mail` 已配置后，无论邮箱是否已注册均立刻返回统一 `200 OK`（已注册且未禁用账号在后台异步发信），消除时序与枚举泄露。
+- **Response (`200`)**：`EmailCodeSentResponse(cooldownSeconds = 60, message)`。
+
+#### 2a) `POST /api/auth/register` — 用户注册（强制邮箱验证码）
 - **认证**：无（限流：同 IP 每分钟最多 10 次）
 - **Request Body**：
 ```json
@@ -904,11 +932,12 @@ stateDiagram-v2
   "password": "StrongPassword123",
   "displayName": "Alice",
   "email": "alice@example.com",
+  "emailCode": "482913",
   "inviteCode": "INVITE-2026"
 }
 ```
-  - `displayName`、`email` 可选；当 `central.yaml` 中 `auth.inviteCodeEnabled = true` 时 `inviteCode` 必填且须匹配配置的邀请码。
-  - 注册成功后自动分配唯一 `workUuid` 与默认权限 `USER`。
+  - `email` 与 `emailCode` 均必填；`displayName` 可选；当 `central.yaml` 中 `auth.inviteCodeEnabled = true` 时 `inviteCode` 必填且须匹配配置的邀请码。消费验证码前先预检用户名与邮箱唯一性，避免冲突浪费有效验证码。
+  - 注册成功后自动分配唯一 `workUuid`、`mcpToken` 与默认权限 `USER`。
 - **Response (`201`)**：
 ```json
 {
@@ -929,23 +958,33 @@ stateDiagram-v2
   }
 }
 ```
-- **典型错误**：`403/2004`（邀请码无效或关闭注册）、`409/3001`（用户名或邮箱已存在）、`400`（用户名或密码格式不合规）。
+- **典型错误**：`403/2004`（邀请码无效或关闭注册）、`409/3001`（用户名或邮箱已存在）、`400`（用户名/邮箱/验证码/密码不合规）。
 
-#### 3) `POST /api/auth/login` — JWT 登录
+#### 3) `POST /api/auth/login` — JWT 登录（支持用户名或邮箱）
 - **认证**：无（限流）
 - **Request Body**：
 ```json
 {
-  "username": "alice",
+  "username": "alice 或 alice@example.com",
   "password": "StrongPassword123"
 }
 ```
 - **Response (`200`)**：同注册响应 `data`（`token`, `user`）。
-- **典型错误**：`401/1003`（用户名或密码错误 / 账号已禁用）。
+- **典型错误**：`401/1003`（用户名/邮箱或密码错误 / 账号已禁用）。
 
-#### 4) `GET /api/user/me` — 获取当前用户信息
+#### 3a) `POST /api/auth/password/reset` — 邮箱验证码重置密码
+- **认证**：无（限流）
+- **Request Body**：`{ "email": "alice@example.com", "code": "482913", "newPassword": "NewStrongPassword456" }`
+- **说明**：核销 `RESET_PASSWORD` 验证码后调用 `users.changePassword` 更新 `last_password_change`，所有旧 JWT 立即全端失效。
+
+#### 4) `GET /api/user/me` & `PATCH /api/user/profile` — 获取资料与修改显示名
 - **认证**：JWT Bearer
-- **Response (`200`)**：`data` 为 `AuthUser`（含 `workUuid`、`permission`、`activeSessionsCount`、`workerNodesCount`、`adminProjectIds` 与 `mcp: UserMcpProfile(mcpUrl, secretUrl, mcpToken)`）。
+- **`GET /api/user/me`**：`data` 为 `AuthUser`（含非空 `email`、`workUuid`、`permission`、`activeSessionsCount`、`workerNodesCount`、`adminProjectIds` 与 `mcp: UserMcpProfile(mcpUrl, secretUrl)`）。
+- **`PATCH /api/user/profile`**：提交 `{ "displayName": "New Name" }`（1–64 字符），更新展示名称并返回 `AuthUser`。
+
+#### 4a) `POST /api/user/email/send-code` & `POST /api/user/email` — 校验密码并换绑邮箱
+- **认证**：JWT Bearer（发码接口挂 `RateLimit.EmailSend`）
+- **说明**：均须校验当前登录密码、新邮箱格式与未被他人占用；通过新邮箱 `CHANGE_EMAIL` 验证码核销后原子更新 `users.email`。
 
 #### 5) `POST /api/user/password` — 修改密码
 - **认证**：JWT Bearer
@@ -982,7 +1021,7 @@ stateDiagram-v2
 - **认证**：JWT Bearer（面板右上角「参与协作」弹窗与「从属计算节点」页快捷入口调用）
 - **`GET /api/user/worker-bundle/status`**：返回 `WorkerBundleStatusResponse`（`enabled`, `jarAvailable`, `jarSizeBytes`, 自动转换好的 `serverUrl`, 自动去重的 `suggestedNodeName` 及各目标平台 `linux-x64` / `linux-arm64` / `macos-arm64` / `macos-x64` / `windows-x64` / `jar-only` 的 OpenJDK 17 JRE 缓存状态、版本号与估算体积）。
 - **`POST /api/user/worker-bundle/prepare?platform=<id>`**：对失败或待准备的平台立即触发后台 OpenJDK 17 JRE 预缓存并返回 `202 Accepted` 及最新状态。
-- **`GET /api/user/worker-bundle.zip?platform=<id>&nodeName=<name>`**：流式返回统一 `.zip` 归档（`Compression` 插件已排除 `application/zip` 二次压缩；`voirilean.jar` 以 `STORED` 零重压写入；标准化 JRE 通过 `commons-compress` `addRawArchiveEntry` 零重压原样拷贝并保留 POSIX `+x` 权限与符号链接），并在响应头附带 `X-Estimated-Content-Length`（由 `WorkerBundleService.estimateBundleBytes` 预估，且由 `CORS.kt` `exposeHeader` 暴露 `Content-Length` / `Content-Disposition` / `X-Estimated-Content-Length`）；前端 `WorkspaceModal` 通过 `ReadableStream` 读取 `/work/workspace.zip` 与 `/api/user/worker-bundle.zip` 响应流，实时渲染下载进度条（已下载/总字节、实时速率、预计剩余时间与取消下载按钮）：
+- **`GET /api/user/worker-bundle.zip?platform=<id>&nodeName=<name>`**：流式返回统一 `.zip` 归档（`Compression` 插件已排除 `application/zip` 二次压缩；`voirilean.jar` 以 `STORED` 零重压写入；标准化 JRE 通过 `commons-compress` `addRawArchiveEntry` 零重压原样拷贝并保留 POSIX `+x` 权限与符号链接），并在响应头附带 `X-Estimated-Content-Length`（由 `WorkerBundleService.estimateBundleBytes` 预估，且由 `CORS.kt` `exposeHeader` 暴露 `Content-Length` / `Content-Disposition` / `X-Estimated-Content-Length`）；前端 `AccountView` 通过 `ReadableStream` 读取 `/work/workspace.zip` 与 `/api/user/worker-bundle.zip` 响应流，实时渲染下载进度条（已下载/总字节、实时速率、预计剩余时间与取消下载按钮）：
   - **必含**：当前正在运行的服务端 `voirilean.jar`、预填好 `worker.serverUrl`（由 `system.publicBaseUrl` 自动 `https→wss` / `http→ws` 转换并补全 `/ws/worker`）、`worker.userUuid`、`worker.nodeName` 的 `worker.yaml`，以及对应平台的 `README.txt`；
   - **分平台启动脚本（含 `exit 75` 自动更新循环）与内置 OpenJDK 17 JRE**：Windows 平台包仅含 `start.ps1`（UTF-8 BOM，`-workDir (Join-Path $ScriptDir ".")` 兼容盘符根目录）与 `start.cmd`（`chcp 65001`，`-workDir "%SCRIPT_DIR%."` 规避 `%~dp0` 末尾反斜杠转义双引号）及 `jre/`；Linux / macOS 平台包仅含 `start.sh`（POSIX `0755` 权限，同时探测 `jre/bin/java` 与 macOS `jre/Contents/Home/bin/java` 并自动兜底 `chmod +x`）及 `jre/`；`jar-only` 通用精简版不含 `jre/` 并同时打包三套启动脚本。三套脚本统一注入 `VOIRILEAN_WORKER_LAUNCHER=1` 与 `VOIRILEAN_WORKER_JAR`，并在启动循环中监听退出码 `75`：当 Worker 校验并暂存好 `voirilean.jar.new` 后以 `exit 75` 优雅退出，脚本在旧 JVM 彻底释放文件锁与 `.worker.lock` 后备份旧包为 `voirilean.jar.bak`、原子覆盖 `voirilean.jar.new -> voirilean.jar`（Windows 内置防杀软占用重试）并自动重新拉起新版 Worker（非 `75` 退出码则原样退出）。若所选平台 JRE 仍在下载中，返回 `409 Conflict` 并自动续传准备。
 
@@ -1352,8 +1391,9 @@ stateDiagram-v2
 | `POST /api/cards/{id}/approve` | 项目级（全局 `ADMIN` 或本项目管理员） | 审批或驳回 `PENDING_APPROVAL` 终极卡（统一注册于 `Panel.kt`，驳回在单一 PG 事务内回滚至 `GENESIS`；只读上下文 `GET /api/cards/{id}/approval-context` 对面板只读开放） | `{ "approved": true, "reason": "..." }` | `CardDetail` |
 | `POST /api/admin/cards/{id}/rollback` | 项目级 | 按目标子卡手动触发树形拆卡回滚、退回 `GENESIS` 或重开（先解析真实所属项目并校验项目管理员权限） | `{ "action": "reopen|rollback_split|rollback_to_genesis", "reason": "..." }` | `AdminCardStateView` |
 | `POST /api/admin/cards/{id}/status?projectId=...` | 项目级 | 在面板直接将未完成且非 `GENESIS`/`TERMINAL` 卡片标记为 `ERROR`（完整拆卡级联）或 `CANCELED`（单卡隔离），随后执行出边全作废不动点传播（`propagateDeadOutgoingEdgesInTx`）自动将下游全作废的未完成上游卡标为 `CANCELED` | `{ "status": "ERROR\|CANCELED", "reason": "..." }` | `AdminMarkCardStatusResponse` |
-| `GET /api/admin/users?begin=0&count=20` | 全局 `ADMIN` | 分页查看全部用户（含 `canCreateProject` 与 `adminProjectIds`，**不下发他人 `workUuid`**） | Query | `Slice<AdminUserView>` |
-| `PATCH /api/admin/users/{id}` | 全局 `ADMIN` | 修改用户全局角色、禁用/启用及新建项目权限开关（禁止取消最后一个全局 `ADMIN`；禁用用户时断开其在线 Worker） | `{ "permission": "USER", "disabled": false, "canCreateProject": true }` | `AdminUserView` |
+| `GET /api/admin/users?begin=0&count=20` | 全局 `ADMIN` | 分页查看全部用户（含 `email`、`canCreateProject` 与 `adminProjectIds`，**不下发他人 `workUuid`**） | Query | `Slice<AdminUserView>` |
+| `PATCH /api/admin/users/{id}` | 全局 `ADMIN` | 修改用户全局角色、禁用/启用、新建项目权限开关，以及管理员兜底直接覆盖 `email` 与重置 `newPassword`（BCrypt 于事务外计算，改密自动刷新 `last_password_change` 吊销旧 JWT；禁止取消最后一个全局 `ADMIN`；禁用用户时断开其在线 Worker） | `{ "permission": "USER", "disabled": false, "canCreateProject": true, "email": "new@example.com", "newPassword": "..." }` | `AdminUserView` |
+| `POST /api/admin/mail/test` | 全局 `ADMIN` | 同步发送系统 SMTP 连通性测试邮件，直接回传详细 SMTP 报错以便排查 `central.yaml` `mail` 配置 | `{ "to": "admin@example.com" }` | `null` |
 | `POST /api/admin/sessions/{id}/force_close` | 项目级 | 强制关闭所属管理项目内的异常会话、取消关联活跃作业、清空 `session_files` 并释放卡片 | `{ "reason": "管理员手动释放" }` | `GiveUpResponse` |
 
 ---
@@ -1647,13 +1687,13 @@ stateDiagram-v2
 
 以 React 19 + TypeScript + 原生 WebGL2 重构全部展示与协作界面，彻底删除原 DQ 遗留组件与样式，全面采用 `camelCase` API、SPA 无刷新路由、`React.lazy` + `<Suspense>` 分块按需加载、类型化 SSE 实时驱动，以及**全站纯中性黑曜石暗色（Obsidian Dark，默认）+ 浅色编辑纸面（Editorial Light）双主题系统**：
 
-- **视觉系统与顶层壳层（`styles.css`, `App.tsx`, `navigation.ts`, `CommandPalette.tsx`, `AuthModal.tsx`, `WorkspaceModal.tsx`）**：
+- **视觉系统与顶层壳层（`styles.css`, `App.tsx`, `navigation.ts`, `CommandPalette.tsx`, `AuthModal.tsx`, `AccountView.tsx`）**：
   - 全站严格采用纯中性灰阶表面（暗色 `#09090B` / `#111113` / `#18181B`、浅色 `#FAFAFA` / `#FFFFFF` / `#F4F4F5`）、克制 1px 半透明细描边、黑白反色主按钮、主题自适应极细滚动条（`--scrollbar-thumb` / `--scrollbar-thumb-hover`、`scrollbar-width: thin` 与 `6px` 透明轨道胶囊滑块，圆角壳层外框 `overflow: hidden` 与内层滚动体解耦以防圆角裁切）以及高对比图表/图谱连线令牌（`--chart-tx`、`--graph-edge`），零荧光青/霓虹渐变/AI 模板光晕；全站设置 `html { overflow-y: auto; scrollbar-gutter: stable; }` 与 `acquireBodyScrollLock()` 的 `paddingRight` + `--vl-scroll-lock-pad` 滚动条宽度补偿，彻底消除路由切换与弹窗开合引发的水平抖动；全局禁用移动触控高亮闪烁（`-webkit-tap-highlight-color: transparent`，保留键盘 `:focus-visible` 焦点环）并对 3D/2D 交互画布启用 `user-select: none`、`-webkit-touch-callout: none`、`overscroll-behavior: contain` 与 `touch-action: none`；3D 宇宙画布（`3D 星系` 与 `Lean 3D 星群`）恒定处于全视口 `100dvh` 深空黑底（`#050507`，`html:has(.vl-shell.is-cosmos)` 同步深空底色），悬浮控件及移动端底栏（`.vl-mobile-nav.cosmos-hud-dark`）统一呈现深空毛玻璃胶囊。
   - **顶部单行三列网格悬浮顶栏（`.vl-topbar`）** 取代旧左侧栏与浮动 `50vw` 叠加层：采用 `display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)` 与 `right: calc(16px + var(--vl-scroll-lock-pad, 0px))` 彻底杜绝三胶囊在 `769px–1200px` 窄桌面下的物理重叠，并配套 `<= 1200px` / `<= 960px` 紧凑响应规则；左侧胶囊（`.vl-topbar-left`）仅保留 `Voirilean` 品牌按钮（一键退回星系群全景）与**实时层级面包屑**（宇宙尺度显示 `/ 星系群全景`，进入星系后显示 `/ 星系群 / <slug> [/ <聚焦卡号或子视图>]` + SSE 状态点，**不放置冗余项目下拉框**）；居中胶囊（`.vl-domain-nav-capsule`）统一收容全部 **5 大顶层领域**（`宇宙` / `运行台` / `算力网` / `荣誉榜` / `治理`，`治理` 附待审批黄点）；右侧胶囊仅保留全局工具（`⌘K` 检索、暗/亮主题切换、`参与协作` 与账号入口）；移动端（`<= 768px`）隐藏品牌文字保留 `<Orbit />` 图标、精简登录 CTA 为 `登录` 并仅展示叶级面包屑（`← <slug>` / 当前分区），彻底避免半字截断，同时固定底部 5 格导航栏并在 3D 沉浸态自动切换深空毛玻璃。
   - **全站唯一底部居中 `<ProjectDock />`（位于 `<Suspense>` 之外、以 `left: calc(50% - var(--vl-scroll-lock-pad, 0px) / 2)` 居中、零闪烁零晃动）**：
     - 首次打开 `/` 默认处于 **多项目星系群全景**（保持 URL 为 `/` 不污染 `?projectId=`），**星系群全景不渲染底部 Dock**，避免出现无意义默认进入按钮或多余控件遮挡视野；
     - 进入任意项目后，底栏独立挂载于 `<Suspense>` 之外（首次切入未加载懒块页面绝不消失闪烁），以 `50%` 布局视口居中且等字重防抖动，分为上下对称双胶囊：下层主视角胶囊并行提供 `← 星系群 | 任务卡 | Lean 代码 | 总纲` 三个平等维度（文件浏览与上传统一归口在「治理」中心 `ProjectDocsDrive`；移动端自动精简返回按钮为图标并缩写 `Lean` 且满足 `>= 36px` 触控高度，确保在 `375px` 屏幕内 0px 溢出、0px 位移）；上层模式子胶囊严格对称承载当前维度的切换——`任务卡` 仅含 `✦ 3D 星系 · ⬡ 2D 拓扑 · ≡ 卡片清单`，`Lean 代码` 仅含 `✦ 3D 星群 · ⬡ 2D 模块图 · ⊞ 热力图 · ◫ 源码阅读`；`CardPracticalViews` 与 `LeanAtlasView` 顶栏不再出现任何重复模式切换器。
-  - **弹窗顶部锚定、全端触控与输入防护**：`.vl-modal-backdrop` 采用顶部固定锚定（`align-items: flex-start; padding-top: clamp(28px, 8dvh, 92px)`）确保带标签页弹窗（`AuthModal` / `WorkspaceModal`）切换页签时零垂直跳动；`.vl-modal` 拆分为 `overflow: hidden` 外壳 + 固定 `.vl-modal-head` + 内层 `.vl-modal-scroll`（`scrollbar-gutter: stable`），避免标题栏滚走与滚动条裁切圆角；移动端（`<= 768px`）统一覆盖全部文本/搜索/密码/邮箱/数字 `<input>` 与 `<textarea>` 为 `font-size: 16px` 防 iOS 自动缩放，所有紧凑交互控件最小触控高度 `>= 36px`，窄屏 `SlidingTabs` 自动转为单行横向滑动条且 `PaginationBar` 在 `<= 640px` 收敛为三列单行对称网格。
+  - **弹窗顶部锚定、全端触控与输入防护**：`.vl-modal-backdrop` 采用顶部固定锚定（`align-items: flex-start; padding-top: clamp(28px, 8dvh, 92px)`）确保带标签页弹窗（`AuthModal` 等）切换页签时零垂直跳动；`.vl-modal` 拆分为 `overflow: hidden` 外壳 + 固定 `.vl-modal-head` + 内层 `.vl-modal-scroll`（`scrollbar-gutter: stable`），避免标题栏滚走与滚动条裁切圆角；移动端（`<= 768px`）统一覆盖全部文本/搜索/密码/邮箱/数字 `<input>` 与 `<textarea>` 为 `font-size: 16px` 防 iOS 自动缩放，所有紧凑交互控件最小触控高度 `>= 36px`，窄屏 `SlidingTabs` 自动转为单行横向滑动条且 `PaginationBar` 在 `<= 640px` 收敛为三列单行对称网格。
   - **`CommandPalette.tsx`**（`⌘K` / `Ctrl+K`）支持跨项目、当前项目全部任务卡、Lean 模块与按需 `/api/module-search` 声明的键盘即时检索与跳转，以及快速切换主题与视图。
   - 共享基础层保留精简模块化工具：`api.ts`（单一 `rawRequest` + `postJson` / `cardEndpoint` / `readStorage` / `writeStorage`，支持 `fetchDocument` / `cancelJob` / `forceCloseSession` / `fetchPanelSessionDetail` / `fetchPanelJobLog` / `approveTerminalCard` / 流式下载进度）、`schema.ts`（复用 `JobExecutionFields` 等共享字段接口）、`domain.ts`（含 `sessionStatusLabel` / `buildCacheBadgeMeta` 共享状态元数据映射）、`format.ts`（含 `errorMessage` / `finishedJobDurationMs` / `matchesQuery`）、`browser.ts`（含 `acquireBodyScrollLock` 与 `copyTextToClipboard`）、`hooks.ts`（共享 `useMediaQuery` / `useDeclarationLinks` / `useNowSec` / `useCoarsePointer` / `useDialogEscapeAndScrollLock` / `useAbortableLoader` / `clickableProps` 与统一 `promptDangerAction` 取消作业/强制释放/回滚 GENESIS 确认弹窗动作）、`pointerGestures.ts`（跨 2D 与 3D 共享的 `createPanZoom2DController` / `computeZoomAround` / `createDoubleTapDetector` / 多指触控与轨道指针防滚动手势内核，复用于 `usePanZoom2D.ts`、`CardDagCanvas.tsx`、`CosmosCanvas.tsx` 与 `LeanConstellation3D.tsx`）、`usePanZoom2D.ts`（`LeanSpectralGraph2D` 共用 2D 平移缩放与自适应居中 Hook）、`useSseEvents.ts`（全局单连接共享 SSE Hub 与 `useSseResource<T>`，复用单一 `EventSource("/api/events")` 监听 `project_changed`/`jobs_changed`/`workers_changed`/`job_progress` 并按 `document.hidden` 脏标记切回补刷，彻底移除内置定时轮询）、`useSnapshot.ts`（非 `lean` 子视图仅传 `omitModules=1` 拉取极简 8 字段卡片拓扑与依赖边且按 `(projectId, stateVersion)` 缓存已加载模块并在切入 `lean` 视图时自动触发含 `modules` 的全量拉取、跨顶层领域保留快照并按 `ETag` 轻量复检，并含按 3 并发小批次拉取且跳过当前活跃项目的多项目轻量卡片图缓存 `useUniverseCardGraphs`）、`FormControls.tsx`（全手写零原生浏览器 `<select>` 的自定义 WAI-ARIA `VlSelect`（支持 `searchable` 实时关键词检索，用于 47 厂商与内置模型下拉选择）/`VlCheckbox`/`SearchInput`/`SlidingTabs`/`PaginationBar`/`DagZoomControls`）、`Modal.tsx`（Portal 挂载，复用于 `DialogHost.tsx`）、`DialogHost.tsx`（全站统一自定义确认/输入模态对话框服务，彻底取代所有浏览器原生 `window.confirm`/`window.prompt`/`window.alert`）、`SlideOverDrawer.tsx`（`CardDossierDrawer` 与 `JobDetailDrawer` 共用宽幅右侧滑出抽屉壳）、`TimingGanttBar.tsx`（共用 4 段作业耗时甘特条）、`ProjectOverviewEditor.tsx`（统一项目总纲预览与管理中心编辑）、`prismInit.ts` + `highlight.ts`（按需加载 `prismjs` 负责 LaTeX/Markdown/TOML/JSON/YAML/Python/Bash 7 门语言 + 保留精简 Lean 4 嵌套注释/禁用词高亮器与共享 `escapeHtml`）、`CodeViewer.tsx`（支持 `targetLine` 行高亮与滚动定位）、`math.ts` 与 `RenderedMathView.tsx`；全部 8 处数据表格统一经 `.vl-resp-table` 单一 JSX 树与 `@media (max-width: 768px)` 响应式卡片变形渲染。
 - **原生 WebGL2 3D 宇宙展示引擎与对称双视图（`cosmos/cosmosShaders.ts`, `cosmos/cosmosLayout.ts`, `cosmos/CosmosCanvas.tsx`, `cosmos/CardDagCanvas.tsx`, `cosmos/CardPracticalViews.tsx`, `ProjectOverviewEditor.tsx`）**：
@@ -1686,7 +1726,7 @@ stateDiagram-v2
 - **协作者榜单与治理中心（`Leaderboard.tsx`, `AdminPanel.tsx`, `admin/*`, `ProjectDocsDrive.tsx`）**：
   - 沿用现有权限边界与接口契约并全面适配黑曜石/浅色纯中性视觉体系：`Leaderboard.tsx` 按项目/全平台聚合完成排名（前三名采用金/银/铜专属金属色阶徽章标记）并懒加载单人任务明细；`AdminPanel.tsx`（含 `admin/*` 11 个子组件 + 共享 `ProjectOverviewEditor.tsx`，其中 `ProjectDependenciesTab.tsx` 供项目管理员与观测用户查看/配置直接与传递项目间依赖、一键升级钉选修订、强制或安全移除依赖并审批/驳回 Agent 依赖变更申请，`ProjectGitTab.tsx` 默认以纯只读视图展示同步状态、分支与各 Remote 推送状态，需点击「编辑配置」显式进入编辑态修改并保存，`CreateProjectModal.tsx` 支持配置全局唯一 `moduleRoot` 与初始依赖，`ProjectSettingsTab.tsx` 直接复用全局 `JobDetailDrawer` 查看重建日志，默认打开项目根目录 `""` 的 `ProjectDocsDrive.tsx` 同步适配 `src/<ModuleRoot>/{Specs,Impl}/` 提示）保持所有人只读可进、项目管理员管理本项目、全局管理员管理用户/建项目权限与全局节点的严格分权，并将「项目管理 / 用户与权限」顶层切换胶囊独立锚定于页眉、将「新建项目」操作下沉至项目列表区以彻底消除切换水平位移（3D 宇宙画布暂保持原样，待后续视觉专项设计）。
 - **前端核心文件目录清单（`frontend/client/`）**：
-  - 顶层壳层与基础：`main.tsx`, `App.tsx`, `styles.css`, `navigation.ts`, `api.ts`, `schema.ts`, `domain.ts`, `format.ts`, `browser.ts`, `hooks.ts`, `pointerGestures.ts`, `usePanZoom2D.ts`, `useSseEvents.ts`, `useSnapshot.ts`, `CommandPalette.tsx`, `FormControls.tsx`, `Modal.tsx`, `DialogHost.tsx`, `SlideOverDrawer.tsx`, `TimingGanttBar.tsx`, `ProjectOverviewEditor.tsx`, `AuthModal.tsx`, `WorkspaceModal.tsx`（含 4 页签：`下载工作区` / `算力节点` / `MCP 接入` / `内置 Agent`）、`AgentProfilesTab.tsx`, `CodeViewer.tsx`, `prismInit.ts`, `highlight.ts`, `math.ts`, `RenderedMathView.tsx`
+  - 顶层壳层与基础：`main.tsx`, `App.tsx`（顶栏已移除独立「参与协作」按钮，仅保留用户名直达 `?view=account` 个人中心与退出按钮）, `styles.css`, `navigation.ts`（支持 `view=account&tab=profile|workspace|worker|mcp|agent`）, `api.ts`, `schema.ts`, `domain.ts`, `format.ts`, `browser.ts`, `hooks.ts`, `pointerGestures.ts`, `usePanZoom2D.ts`, `useSseEvents.ts`, `useSnapshot.ts`, `CommandPalette.tsx`, `FormControls.tsx`, `Modal.tsx`, `DialogHost.tsx`, `SlideOverDrawer.tsx`, `TimingGanttBar.tsx`, `ProjectOverviewEditor.tsx`, `AuthModal.tsx`（纯粹未登录弹窗：支持用户名/邮箱登录、强验邮注册与邮箱找回密码）, `AccountView.tsx`（独立全页个人中心，左侧 5 分区：`账号与安全`（改显示名 / 验码换绑邮箱 / 改密）、`工作区`、`算力节点`、`MCP 接入`、`内置 Agent`）、`AgentProfilesTab.tsx`, `CodeViewer.tsx`, `prismInit.ts`, `highlight.ts`, `math.ts`, `RenderedMathView.tsx`
   - 宇宙与卡片视图：`cosmos/cosmosShaders.ts`, `cosmos/cosmosLayout.ts`, `cosmos/CosmosCanvas.tsx`, `cosmos/CardPracticalViews.tsx`
   - Lean 图谱、档案、任务与算力网：`lean/{LeanAtlasView,LeanShared,LeanConstellation3D,LeanSpectralGraph2D,LeanTreemapView,LeanSourceReader}.tsx`, `dossier/CardDossierDrawer.tsx`（含 `READY` 卡「派内置 Agent」入口）, `mission/MissionControlView.tsx`（含全局可见「托管 Agent」标签、实时 SSE 刷新、顶栏隐藏项目下拉并替换为「仅看我的」开关、单行截断倒序轮次清单与实时/总耗时计时器、3 列精简指标条及所属用户标注，以及「启动连续托管」入口）, `mission/AgentRunDrawer.tsx`（`StartAgentModal` 先选运行模式「连续托管 (AUTO_LOOP)」/「单卡定点攻克」再选目标项目（连续托管默认「全部项目」全局自动选卡且默认勾选「无卡可领时挂起等待」）、厂商账号/可搜索模型（推理与视觉以靠左紧跟模型名的 `Brain`/`Eye` 小图标展示，选「自定义模型 ID…」才展开输入框）与按模型动态联动的思考强度同行排布并记忆偏好、横向滚动的云电脑沙箱节点规格卡片（首位默认「自动选择」展示全部可用节点的 CPU/内存/pids 区间，不可用节点排在末尾置灰禁选），默认 0 步（不限）/ 0M Token（不限）/ 360m / 10 卡；`AgentRunDrawer` 采用现代 AI 对话交互布局：顶栏展示状态、实时/总耗时、模型与 `@username` 所属者，顶部 KPI 显示含缓存真实总 Token 并支持 Hover/点击展开分类明细与缓存命中率浮层、`AUTO_LOOP` 多轮时展示每轮标签页按 `?round=` 独立尾部分页加载最新 80 条记录并支持顶部「加载更早记录」保持滚动位置，停止运行/插话引导/基于活跃会话续跑严格仅对本人开放（他人运行自动进入实时只读围观态），对话流自动配对默认折叠工具调用与思考过程、右对齐人工引导气泡，底部悬浮固定多行自适应胶囊输入框在发送按钮左侧内嵌 20×20px 上下文占用圆环与 Hover/点击明细浮层，支持 `Enter` 发送 / `Shift+Enter` 换行与中文输入法防误触）, `mission/MissionAnalyticsTab.tsx`, `mission/SessionJobsDrawer.tsx`, `mission/JobDetailDrawer.tsx`, `grid/ComputeGridView.tsx`（含云电脑沙箱状态/构建中/Docker 可用徽章与独立「节点配置」弹窗，分「Lean 计算与调度（含 Lean 作业并发槽位与角色开关）」和「内置 Agent 云电脑沙箱（含开关、并发槽位 `1–32` 及单容器内存/CPU/pids 配额）」两区原子提交）
   - 榜单与治理中心：`Leaderboard.tsx`, `AdminPanel.tsx`, `ProjectDocsDrive.tsx`, `admin/{ProjectListView,CreateProjectModal,ProjectSettingsTab,ProjectPolicyFields,ProjectAdminsTab,ProjectDependenciesTab,ProjectGitTab,ApprovalReviewPanel,CardsTab,CreateCardModal,UsersTab}.tsx`
@@ -1702,7 +1742,7 @@ stateDiagram-v2
 ```text
 Voirilean/
 ├── backend/src/test/kotlin/dev/voirilyn/voirilean/
-│   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（50 个 @Test 用例，经 `./gradlew test` 运行，含内置 Agent 加密/SSRF/临时 agt_ 令牌工作区/6 类帧/防 Docker 泄露参数与 JAR 内嵌资产验证，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
+│   └── UnitChecksTest.kt               # [Git 跟踪 + CI] 标准 JUnit/kotlin.test 后端核心单元测试（51 个 @Test 用例，经 `./gradlew test` 运行，含内置 Agent 加密/SSRF/临时 agt_ 令牌工作区/6 类帧/防 Docker 泄露参数与 JAR 内嵌资产验证、本地 Mock SMTP 真实发信与邮箱验证码 HMAC/Fat JAR Jakarta Mail 校验，自动依赖 shadowJar 验证真实 voirilean.jar 自更新并可选探测本地 test/toolchain，零侵入生产 JAR）
 ├── agent-sidecar/test/
 │   └── sidecar.test.ts                 # [Git 跟踪 + CI] 内置 Agent Sidecar 单元测试（`bun test`，覆盖 Bearer 鉴权、SSRF 防护、6 大 LLM 协议映射、沙箱多模态回调与 AUTO_LOOP 同 runId 连续续跑/累计统计）
 ├── frontend/test/
