@@ -175,7 +175,13 @@ class McpService(
     private inline fun <reified T> decodeSnake(args: JsonObject): T = snakeMcpJson.decodeFromJsonElement(args)
 
     private suspend fun executeTool(user: AuthUser, name: String, args: JsonObject): JsonElement = when (name) {
-        "whoami" -> mcpJson.encodeToJsonElement(sessionLifecycle.buildAgentWhoAmI(user))
+        "whoami" -> mcpJson.encodeToJsonElement(
+            sessionLifecycle.buildAgentWhoAmI(
+                user,
+                includeAllProjects = args.optBool("all_projects") ?: false,
+                includeSessions = args.optBool("include_sessions") ?: false,
+            )
+        )
 
         "read_guide" -> {
             val dir = zipBuilder.ensureDefaultTemplateInitialized()

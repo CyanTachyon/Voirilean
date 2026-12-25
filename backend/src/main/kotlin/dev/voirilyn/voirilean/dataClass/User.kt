@@ -104,13 +104,24 @@ data class AgentActiveSessionBrief(
 )
 
 @Serializable
+data class AgentProjectBrief(
+    val id: ProjectId,
+    val moduleRoot: String,
+    val title: String,
+    val status: ProjectStatus,
+    val completedCards: Int = 0,
+    val totalCards: Int = 0,
+)
+
+@Serializable
 data class AgentWhoAmIResponse(
     val username: String,
     val displayName: String,
     val permission: Permission,
     val canCreateProject: Boolean = false,
-    val activeSessions: List<AgentActiveSessionBrief>,
-    val projects: List<ProjectSummary>,
+    val activeSessionsCount: Int = 0,
+    val activeSessions: List<AgentActiveSessionBrief>? = null,
+    val projects: List<AgentProjectBrief>,
     val adminProjectIds: List<ProjectId> = emptyList(),
 )
 

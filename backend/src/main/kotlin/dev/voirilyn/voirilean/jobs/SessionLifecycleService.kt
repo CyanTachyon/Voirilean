@@ -18,7 +18,6 @@ import kotlin.time.Duration.Companion.seconds
 class SessionLifecycleService(
     private val projects: Projects,
     private val projectAdmins: ProjectAdmins,
-    private val projectService: ProjectService,
     private val projectDependencyService: ProjectDependencyService,
     private val cards: Cards,
     private val cardFeedbacks: CardFeedbacks,
@@ -56,17 +55,28 @@ class SessionLifecycleService(
         sweeperJob = null
     }
 
-    suspend fun buildAgentWhoAmI(user: AuthUser): AgentWhoAmIResponse = AgentWhoAmIResponse(
-        username = user.username,
-        displayName = user.displayName,
-        permission = user.permission,
-        canCreateProject = user.permission.isAdmin() || user.canCreateProject,
-        activeSessions = sessions.listActiveByUser(user.id).map { s ->
-            AgentActiveSessionBrief(s.id, s.projectId, s.cardId, s.cardId.cardCode(), s.state, s.expiresAt)
-        },
-        projects = projectService.listProjectSummaries(),
-        adminProjectIds = projectAdmins.listProjectIdsByUser(user.id),
-    )
+    suspend fun buildAgentWhoAmI(
+        user: AuthUser,
+        includeAllProjects: Boolean = false,
+        includeSessions: Boolean = false,
+    ): AgentWhoAmIResponse {
+        val selected = projects.listAll().let { all -> if (includeAllProjects) all else all.filter { it.status == ProjectStatus.ACTIVE } }
+        val cardCounts = if (selected.isNotEmpty()) cards.countSummaryByProject(null) else emptyMap()
+        val active = sessions.listActiveByUser(user.id)
+        return AgentWhoAmIResponse(
+            username = user.username,
+            displayName = user.displayName,
+            permission = user.permission,
+            canCreateProject = user.permission.isAdmin() || user.canCreateProject,
+            activeSessionsCount = active.size,
+            activeSessions = if (includeSessions) active.map { AgentActiveSessionBrief(it.id, it.projectId, it.cardId, it.cardId.cardCode(), it.state, it.expiresAt) } else null,
+            projects = selected.map { p ->
+                val (total, done) = cardCounts[p.id] ?: (0 to 0)
+                AgentProjectBrief(p.id, p.moduleRoot, p.title, p.status, done, total)
+            },
+            adminProjectIds = projectAdmins.listProjectIdsByUser(user.id),
+        )
+    }
 
     private suspend fun sweepExpiredSessions() {
         for (sess in sessions.findExpiredSessions(Clock.System.now())) {

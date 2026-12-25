@@ -89,7 +89,9 @@ fun Route.workRoutes() = authenticate("auth-agent") {
         requireWorkspaceVersion {
 
         get("/me") {
-            finishCall(HttpStatus.OK, sessionLifecycle.buildAgentWhoAmI(call.agentUser))
+            val includeAll = call.request.queryParameters["allProjects"]?.toBooleanStrictOrNull() ?: false
+            val includeSessions = call.request.queryParameters["includeSessions"]?.toBooleanStrictOrNull() ?: false
+            finishCall(HttpStatus.OK, sessionLifecycle.buildAgentWhoAmI(call.agentUser, includeAll, includeSessions))
         }
 
         get("/projects") {

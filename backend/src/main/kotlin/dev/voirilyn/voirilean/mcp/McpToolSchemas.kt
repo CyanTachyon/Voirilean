@@ -57,7 +57,15 @@ object McpToolSchemas {
 
     val ALL_SPECS: List<McpToolSpec> = listOf(
         // 1..5 Read-only tools (batchReadAllowed = true)
-        McpToolSpec("whoami", "查询当前用户身份、权限、活跃会话、全部项目摘要及管理员项目。", obj(), lowRisk = true, batchReadAllowed = true),
+        McpToolSpec(
+            "whoami",
+            "查询当前用户身份、权限、活跃会话计数、精简项目列表（默认仅 ACTIVE）及管理员项目。",
+            obj(mapOf(
+                "all_projects" to bool("是否返回全部状态项目（含 COMPLETED/ARCHIVED），默认 false 仅返回 ACTIVE"),
+                "include_sessions" to bool("是否展开 activeSessions 列表（排查失联会话用），默认 false 仅返回 activeSessionsCount"),
+            )),
+            lowRisk = true, batchReadAllowed = true,
+        ),
         McpToolSpec(
             "read_guide",
             "读取内置协作协议、skills/*/SKILL.md 与 JSON 模板（留空 path 列出全部可读指南）。",
