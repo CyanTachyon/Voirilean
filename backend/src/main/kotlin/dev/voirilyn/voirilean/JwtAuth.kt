@@ -16,6 +16,7 @@ import kotlinx.datetime.Instant
 import kotlinx.datetime.toJavaInstant
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Date
 import kotlin.time.Duration.Companion.days
@@ -26,15 +27,26 @@ object JwtAuth : KoinComponent {
 
     private lateinit var algorithm: Algorithm
     private lateinit var jwtVerifier: JWTVerifier
+    @Volatile
+    private var secretBytes: ByteArray = ByteArray(32).also(SecureRandom()::nextBytes)
 
     fun initJwtAuth() {
         val secret = ConfigLoader.central.jwt.secret.ifBlank {
             logger.warning("jwt.secret is blank, generating ephemeral secret for this run")
             ByteArray(32).also(SecureRandom()::nextBytes).let(FileUtils::toHex)
         }
+        secretBytes = secret.toByteArray(Charsets.UTF_8)
         algorithm = Algorithm.HMAC512(secret)
         jwtVerifier = JWT.require(algorithm).withIssuer("Voirilean").build()
     }
+
+    fun deriveHmacKey(purpose: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").run {
+            update(purpose.toByteArray(Charsets.UTF_8))
+            update(':'.code.toByte())
+            update(secretBytes)
+            digest()
+        }
 
     fun makeToken(userId: UserId): Pair<String, Instant> {
         val now = Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())

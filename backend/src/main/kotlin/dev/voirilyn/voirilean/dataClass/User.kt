@@ -7,7 +7,7 @@ data class UserRecord(
     val id: UserId,
     val username: String,
     val displayName: String,
-    val email: String?,
+    val email: String,
     val passwordHash: String,
     val permission: Permission,
     val canCreateProject: Boolean = false,
@@ -32,6 +32,7 @@ data class UserRecord(
         id = id,
         username = username,
         displayName = displayName,
+        email = email,
         permission = permission,
         canCreateProject = permission.isAdmin() || canCreateProject,
         disabled = disabled,
@@ -50,7 +51,7 @@ data class AuthUser(
     val id: UserId,
     val username: String,
     val displayName: String,
-    val email: String?,
+    val email: String,
     val permission: Permission,
     val canCreateProject: Boolean = false,
     val workUuid: String,
@@ -65,6 +66,7 @@ data class AdminUserView(
     val id: UserId,
     val username: String,
     val displayName: String,
+    val email: String,
     val permission: Permission,
     val canCreateProject: Boolean = false,
     val disabled: Boolean,
@@ -77,39 +79,19 @@ data class AuthSiteConfig(
     val inviteCodeRequired: Boolean,
 )
 
-@Serializable
-data class RegisterRequest(
-    val username: String,
-    val password: String,
-    val displayName: String? = null,
-    val email: String? = null,
-    val inviteCode: String? = null,
-)
-
-@Serializable
-data class LoginRequest(
-    val username: String,
-    val password: String,
-)
-
-@Serializable
-data class AuthResponse(
-    val token: String,
-    val user: AuthUser,
-)
-
-@Serializable
-data class ChangePasswordRequest(
-    val oldPassword: String,
-    val newPassword: String,
-)
-
-@Serializable
-data class AdminUpdateUserRequest(
-    val permission: Permission? = null,
-    val canCreateProject: Boolean? = null,
-    val disabled: Boolean? = null,
-)
+@Serializable enum class EmailCodePurpose { REGISTER, RESET_PASSWORD, CHANGE_EMAIL }
+@Serializable data class SendAuthEmailCodeRequest(val email: String, val purpose: EmailCodePurpose, val inviteCode: String? = null)
+@Serializable data class EmailCodeSentResponse(val cooldownSeconds: Int, val message: String)
+@Serializable data class RegisterRequest(val username: String, val password: String, val email: String, val emailCode: String, val displayName: String? = null, val inviteCode: String? = null)
+@Serializable data class LoginRequest(val username: String, val password: String)
+@Serializable data class ResetPasswordRequest(val email: String, val code: String, val newPassword: String)
+@Serializable data class UpdateProfileRequest(val displayName: String)
+@Serializable data class SendChangeEmailCodeRequest(val newEmail: String, val password: String)
+@Serializable data class ChangeEmailRequest(val newEmail: String, val code: String, val password: String)
+@Serializable data class AuthResponse(val token: String, val user: AuthUser)
+@Serializable data class ChangePasswordRequest(val oldPassword: String, val newPassword: String)
+@Serializable data class AdminUpdateUserRequest(val permission: Permission? = null, val canCreateProject: Boolean? = null, val disabled: Boolean? = null, val email: String? = null, val newPassword: String? = null)
+@Serializable data class AdminTestMailRequest(val to: String)
 
 @Serializable
 data class AgentActiveSessionBrief(

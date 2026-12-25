@@ -21,6 +21,7 @@ import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
+import dev.voirilyn.voirilean.mail.EmailService
 import dev.voirilyn.voirilean.mcp.McpService
 import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.ProjectDocsService
@@ -100,8 +101,9 @@ fun Application.installCentralKoin() = install(Koin) {
         single { AgentSidecarClient() }
         single { AgentRunService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { McpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { EmailService(get()) }
         single { WorkerBundleService(onStateChanged = { get<PanelSnapshotService>().notifyWorkersChanged() }) }
-        single { StorageJanitor(get(), get(), get(), get(), get(), get(), get()) }
+        single { StorageJanitor(get(), get(), get(), get(), get(), get(), get(), get()) }
     })
 }
 

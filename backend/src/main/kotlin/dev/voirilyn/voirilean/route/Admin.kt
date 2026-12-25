@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.route
 
+import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.AdvisoryLockKey
 import dev.voirilyn.voirilean.database.ProjectAdmins
@@ -12,6 +13,8 @@ import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
 import dev.voirilyn.voirilean.jobs.SessionLifecycleService
+import dev.voirilyn.voirilean.mail.EmailService
+import dev.voirilyn.voirilean.mail.EmailServiceException
 import dev.voirilyn.voirilean.route.utils.*
 import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.ProjectDocsService
@@ -20,6 +23,8 @@ import dev.voirilyn.voirilean.utils.getKoin
 import io.ktor.server.auth.*
 import io.ktor.server.request.*
 import io.ktor.server.routing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 fun Route.adminRoutes() = authenticate("auth-jwt") {
     val projectAdmins = getKoin().get<ProjectAdmins>()
@@ -32,6 +37,7 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
     val jobService = getKoin().get<JobService>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
+    val emailService = getKoin().get<EmailService>()
 
     route("api/admin") {
         post("/projects") {
@@ -130,16 +136,38 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             val targetId = call.reqId("id", String::toUserIdOrNull)
             val req = call.receive<AdminUpdateUserRequest>()
             if (admin.id == targetId && req.disabled == true) finishCall(HttpStatus.BadRequest.subStatus("不能禁用自己"))
-            val updated = SqlDatabase.tx {
-                advisoryXactLock(AdvisoryLockKey.USER_ADMIN_UPDATE)
-                val target = users.findById(targetId) ?: finishCall(HttpStatus.NotFound)
-                val removingAdmin = target.permission == Permission.ADMIN && !target.disabled &&
-                    ((req.permission != null && req.permission != Permission.ADMIN) || req.disabled == true)
-                if (removingAdmin && users.countAdmins() <= 1) finishCall(HttpStatus.Conflict.subStatus("不能降级或禁用最后一个管理员账号"))
-                users.updateUserAdmin(targetId, req.permission, req.disabled, req.canCreateProject) ?: finishCall(HttpStatus.NotFound)
+            val normalizedEmail = req.email?.let { EmailService.normalizeEmail(it) ?: finishCall(HttpStatus.BadRequest.subStatus("邮箱格式不合法")) }
+            val hashedPassword = req.newPassword?.let { pwd ->
+                if (pwd.length < 6) finishCall(HttpStatus.BadRequest.subStatus("新密码长度至少 6 位"))
+                withContext(Dispatchers.Default) { JwtAuth.encryptPassword(pwd) }
+            }
+            val updated = catchUniqueViolation("该邮箱已被其他账号使用") {
+                SqlDatabase.tx {
+                    advisoryXactLock(AdvisoryLockKey.USER_ADMIN_UPDATE)
+                    val target = users.findById(targetId) ?: finishCall(HttpStatus.NotFound)
+                    val removingAdmin = target.permission == Permission.ADMIN && !target.disabled &&
+                        ((req.permission != null && req.permission != Permission.ADMIN) || req.disabled == true)
+                    if (removingAdmin && users.countAdmins() <= 1) finishCall(HttpStatus.Conflict.subStatus("不能降级或禁用最后一个管理员账号"))
+                    users.updateUserAdmin(targetId, req.permission, req.disabled, req.canCreateProject, normalizedEmail, hashedPassword)
+                        ?: finishCall(HttpStatus.NotFound)
+                }
             }
             if (updated.disabled) jobDispatcher.disconnectOwnerWorkers(targetId, "User disabled by admin")
             finishCall(HttpStatus.OK, updated.toAdminView(projectAdmins.listProjectIdsByUser(updated.id)))
+        }
+
+        post("/mail/test") {
+            call.requireAdmin()
+            val to = EmailService.normalizeEmail(call.receive<AdminTestMailRequest>().to)
+                ?: finishCall(HttpStatus.BadRequest.subStatus("收件邮箱格式不合法"))
+            try {
+                emailService.sendTestEmail(to)
+            } catch (e: EmailServiceException) {
+                finishCall(e.status.subStatus(e.message))
+            } catch (e: Exception) {
+                finishCall(HttpStatus.ServiceUnavailable.subStatus("测试邮件发送失败：${e.message ?: e::class.simpleName}"))
+            }
+            finishCall(HttpStatus.OK)
         }
 
         post("/sessions/{id}/force_close") {

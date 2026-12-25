@@ -63,6 +63,8 @@ dependencies {
     implementation("org.fusesource.jansi:jansi:2.4.1")
     implementation("org.jline:jline:$jline_version")
     implementation("at.favre.lib:bcrypt:0.10.2")
+    implementation("jakarta.mail:jakarta.mail-api:2.1.3")
+    implementation("org.eclipse.angus:angus-mail:2.0.3")
 
     // postgresql & exposed
     implementation("org.postgresql:postgresql:$postgresql_version")

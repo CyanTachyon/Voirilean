@@ -111,9 +111,9 @@ class GitMirrorService(
 
     private suspend fun resolveAuthor(cfg: ProjectGitConfig, actor: AuthUser?, actorUserId: UserId?): Pair<String, String> {
         val (name, email) = when {
-            actor != null && !actor.email.isNullOrBlank() -> actor.displayName.ifBlank { actor.username } to actor.email
-            actorUserId != null -> users.findById(actorUserId)?.takeIf { !it.email.isNullOrBlank() }
-                ?.let { it.displayName.ifBlank { it.username } to it.email!! } ?: return cfg.systemUserName to cfg.systemUserEmail
+            actor != null && actor.email.isNotBlank() -> actor.displayName.ifBlank { actor.username } to actor.email
+            actorUserId != null -> users.findById(actorUserId)?.takeIf { it.email.isNotBlank() }
+                ?.let { it.displayName.ifBlank { it.username } to it.email } ?: return cfg.systemUserName to cfg.systemUserEmail
             else -> return cfg.systemUserName to cfg.systemUserEmail
         }
         return sanitizeName(name, cfg.systemUserName) to sanitizeEmail(email, cfg.systemUserEmail)

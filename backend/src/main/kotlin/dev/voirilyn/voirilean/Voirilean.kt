@@ -224,6 +224,10 @@ fun main(args: Array<String>) {
                 val password = System.getenv("VOIRILEAN_ADMIN_PASSWORD")
                     ?.takeIf { it.isNotBlank() }
                     ?: error("VOIRILEAN_ADMIN_PASSWORD env var is required for -bootstrapAdmin")
+                val email = dev.voirilyn.voirilean.mail.EmailService.normalizeEmail(
+                    System.getenv("VOIRILEAN_ADMIN_EMAIL")?.takeIf { it.isNotBlank() }
+                        ?: "${options.bootstrapAdmin.trim().lowercase()}@voirilean.local"
+                ) ?: error("Invalid VOIRILEAN_ADMIN_EMAIL for -bootstrapAdmin")
                 val users = koinApp.koin.get<Users>()
                 runBlocking {
                     val existing = users.findByUsername(options.bootstrapAdmin)
@@ -231,11 +235,11 @@ fun main(args: Array<String>) {
                         val created = users.createUser(
                             username = options.bootstrapAdmin,
                             displayName = options.bootstrapAdmin,
-                            email = null,
+                            email = email,
                             password = password,
                             permission = Permission.ADMIN,
                         )
-                        VoirileanLogger.getLogger().info("Bootstrapped ADMIN user '${created.username}' (id=${created.id}, workUuid=${created.workUuid})")
+                        VoirileanLogger.getLogger().info("Bootstrapped ADMIN user '${created.username}' (id=${created.id}, email=${created.email}, workUuid=${created.workUuid})")
                     } else {
                         users.updateUserAdmin(existing.id, permission = Permission.ADMIN)
                         users.changePassword(existing.id, password)

@@ -3,11 +3,14 @@ package dev.voirilyn.voirilean.route
 import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.EmailCodeVerifyResult
 import dev.voirilyn.voirilean.database.ProjectAdmins
 import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.Users
 import dev.voirilyn.voirilean.database.WorkerNodes
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
+import dev.voirilyn.voirilean.mail.EmailService
+import dev.voirilyn.voirilean.plugin.rateLimit.RateLimit
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -16,6 +19,7 @@ import dev.voirilyn.voirilean.workspace.WorkerBundlePlatform
 import dev.voirilyn.voirilean.workspace.WorkerBundleService
 import io.ktor.http.*
 import io.ktor.server.auth.*
+import io.ktor.server.plugins.ratelimit.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
@@ -29,6 +33,7 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
     val workerNodes = getKoin().get<WorkerNodes>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
+    val emailService = getKoin().get<EmailService>()
 
     suspend fun suggestUniqueNodeName(userId: UserId): String {
         val existing = workerNodes.listByOwner(userId).map { it.nodeName }.toHashSet()
@@ -59,6 +64,56 @@ fun Route.userRoutes() = authenticate("auth-jwt") {
                     mcp = mcpProfile,
                 )
             )
+        }
+
+        patch("/profile") {
+            val u = call.loginUser
+            val req = call.receive<UpdateProfileRequest>()
+            val displayName = req.displayName.trim()
+            if (displayName.isEmpty() || displayName.length > 64) {
+                finishCall(HttpStatus.BadRequest.subStatus("显示名称长度须在 1-64 个字符之间"))
+            }
+            val updated = users.updateDisplayName(u.id, displayName) ?: finishCall(HttpStatus.NotFound)
+            val adminProjects = projectAdmins.listProjectIdsByUser(u.id)
+            finishCall(HttpStatus.OK, updated.toAuthUser(adminProjects))
+        }
+
+        suspend fun validateChangeEmail(userId: UserId, rawNewEmail: String, password: String): String {
+            val newEmail = EmailService.normalizeEmail(rawNewEmail)
+                ?: finishCall(HttpStatus.BadRequest.subStatus("新邮箱格式不合法"))
+            val rec = users.findById(userId) ?: finishCall(HttpStatus.NotFound)
+            if (newEmail == rec.email) {
+                finishCall(HttpStatus.BadRequest.subStatus("新邮箱与当前邮箱相同"))
+            }
+            val passwordOk = withContext(Dispatchers.Default) { JwtAuth.verifyPassword(password, rec.passwordHash) }
+            if (!passwordOk) {
+                finishCall(HttpStatus.PasswordError.subStatus("当前密码不正确"))
+            }
+            if (users.findByEmail(newEmail) != null) {
+                finishCall(HttpStatus.DuplicateAccount.subStatus("该邮箱已被其他账号使用"))
+            }
+            return newEmail
+        }
+
+        rateLimit(RateLimit.EmailSend.rateLimitName) {
+            post("/email/send-code") {
+                val u = call.loginUser
+                val req = call.receive<SendChangeEmailCodeRequest>()
+                val newEmail = validateChangeEmail(u.id, req.newEmail, req.password)
+                val cooldown = mapEmailErrors { emailService.issueAndSendCode(newEmail, EmailCodePurpose.CHANGE_EMAIL, u.id) }
+                finishCall(HttpStatus.OK, EmailCodeSentResponse(cooldown, "验证码已发送至新邮箱，10 分钟内有效"))
+            }
+        }
+
+        post("/email") {
+            val u = call.loginUser
+            val req = call.receive<ChangeEmailRequest>()
+            val code = req.code.trim().ifEmpty { finishCall(HttpStatus.BadRequest.subStatus("请输入邮箱验证码")) }
+            val newEmail = validateChangeEmail(u.id, req.newEmail, req.password)
+            val verified = emailService.verifyAndConsume(newEmail, EmailCodePurpose.CHANGE_EMAIL, code, u.id)
+            if (verified !is EmailCodeVerifyResult.Verified) finishCall(HttpStatus.BadRequest.subStatus(verified.errorMessage()))
+            catchUniqueViolation("该邮箱已被其他账号使用") { users.updateEmail(u.id, newEmail) ?: finishCall(HttpStatus.NotFound) }
+            finishCall(HttpStatus.OK, mapOf("email" to newEmail))
         }
 
         post("/password") {

@@ -3261,6 +3261,7 @@ class UnitChecksTest {
     @Test fun bug2McpSnakeCaseEmptyStringAndEnumDecoding() = testBug2McpSnakeCaseDecoding()
     @Test fun milestoneCardWorkflowAndIsolation() = testMilestoneCardWorkflowAndIsolation()
     @Test fun builtInAgentCryptoGuardSandboxAndProtocol() = checkBuiltInAgentCryptoGuardSandboxAndProtocol()
+    @Test fun emailServiceAndVerificationCodeFlow() = testEmailServiceAndVerificationCodeFlow()
 }
 
 private fun testMcpServerBasics() {
@@ -3795,4 +3796,69 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
         FileUtils.deleteRecursivelySafe(tmp)
     }
     println("[PASS] Built-in Agent crypto, SSRF guard, ephemeral agt_ workspace ZIP, 6-frame protocol, anti-leak Docker flags & JAR-embedded assets")
+}
+
+private fun testEmailServiceAndVerificationCodeFlow() {
+    val svc = dev.voirilyn.voirilean.mail.EmailService
+    assertTrue(svc.normalizeEmail("  Alice.Test+1@Example.COM ") == "alice.test+1@example.com", "normalizeEmail trims & lowercases")
+    assertTrue(svc.normalizeEmail("admin@voirilean.local") == "admin@voirilean.local", "local TLD accepted")
+    assertTrue(svc.normalizeEmail("not-an-email") == null && svc.normalizeEmail("alice@localhost") == null && svc.normalizeEmail("a@b.com\r\nBcc:x@y.com") == null, "invalid/CRLF emails rejected")
+
+    val key = dev.voirilyn.voirilean.JwtAuth.deriveHmacKey("email-verification-code")
+    val hReg = svc.computeCodeHash(key, "alice@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
+    val hReset = svc.computeCodeHash(key, "alice@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.RESET_PASSWORD, "123456")
+    val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
+    assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
+
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 5, "blank MailConfig unconfigured & configVersion=5")
+    val yamlText = ConfigLoader.configSerializer.encodeToString(
+        dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
+        dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),
+    )
+    assertTrue("\nmail:\n" in yamlText && "fromAddress:" in yamlText && !yamlText.substringAfter("\nmail:\n").substringBefore("\nsessions:").contains("enabled:"), "central.yaml mail block must exist without mail.enabled")
+
+    val receivedRcpt = mutableListOf<String>()
+    val receivedData = StringBuilder()
+    val server = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+    val thread = Thread {
+        runCatching {
+            server.soTimeout = 10_000
+            server.accept().use { sock ->
+                sock.soTimeout = 10_000
+                val reader = sock.getInputStream().bufferedReader(Charsets.UTF_8)
+                val writer = sock.getOutputStream().bufferedWriter(Charsets.UTF_8)
+                fun reply(s: String) { writer.write("$s\r\n"); writer.flush() }
+                reply("220 localhost MockSMTP")
+                var inData = false
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (inData) { if (line == ".") { inData = false; reply("250 OK") } else receivedData.append(line).append('\n'); continue }
+                    val up = line.uppercase()
+                    when {
+                        up.startsWith("EHLO") || up.startsWith("HELO") -> reply("250-localhost\r\n250 SIZE 10485760")
+                        up.startsWith("RCPT TO:") -> { receivedRcpt += line; reply("250 OK") }
+                        up == "DATA" -> { inData = true; reply("354 End data with <CR><LF>.<CR><LF>") }
+                        up == "QUIT" -> { reply("221 Bye"); break }
+                        else -> reply("250 OK")
+                    }
+                }
+            }
+        }
+    }.apply { isDaemon = true; start() }
+
+    try {
+        val cfg = dev.voirilyn.voirilean.config.MailConfig(host = "127.0.0.1", port = server.localPort, security = dev.voirilyn.voirilean.config.MailSecurity.NONE, fromAddress = "noreply@voirilean.test")
+        assertTrue(cfg.isConfigured(), "populated MailConfig must be configured")
+        kotlinx.coroutines.runBlocking { svc.sendViaSmtp(cfg, svc.buildCodeEmail("alice@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "482913")) }
+        thread.join(5000)
+        assertTrue(receivedRcpt.any { "alice@example.com" in it.lowercase() } && receivedData.isNotBlank(), "SMTP server must receive message for alice@example.com")
+    } finally { runCatching { server.close() } }
+
+    val fatJarPath = System.getProperty("voirilean.fatJar")
+    assertTrue(!fatJarPath.isNullOrBlank() && File(fatJarPath).isFile, "voirilean.fatJar must exist")
+    java.util.zip.ZipFile(File(fatJarPath!!)).use { zf ->
+        assertTrue(zf.getEntry("org/eclipse/angus/mail/smtp/SMTPTransport.class") != null, "voirilean.jar must bundle Angus SMTPTransport")
+        assertTrue(zf.getEntry("META-INF/services/jakarta.mail.Provider") != null || zf.getEntry("META-INF/javamail.default.providers") != null, "voirilean.jar must preserve Jakarta Mail providers")
+    }
+    println("[PASS] EmailService normalization, HMAC isolation, local SMTP delivery & Fat JAR Jakarta Mail providers")
 }

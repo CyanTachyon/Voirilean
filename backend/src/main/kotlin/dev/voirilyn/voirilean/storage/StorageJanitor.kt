@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.storage
 
+import dev.voirilyn.voirilean.database.EmailVerificationCodes
 import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.ProjectManifests
 import dev.voirilyn.voirilean.database.ProjectRevisionSnapshots
@@ -9,6 +10,7 @@ import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.source.ContentAddressedStore
 import dev.voirilyn.voirilean.source.SourceStore
 import kotlinx.coroutines.*
+import kotlinx.datetime.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
@@ -24,6 +26,7 @@ class StorageJanitor(
     private val sourceStore: SourceStore,
     private val jobLogStore: JobLogStore,
     private val buildArtifactStore: BuildArtifactStore,
+    private val emailVerificationCodes: EmailVerificationCodes,
 ) {
     private val logger = VoirileanLogger.getLogger<StorageJanitor>()
     private var job: Job? = null
@@ -39,6 +42,10 @@ class StorageJanitor(
                 runGc("blob", ::gcUnreferencedBlobs)
                 runGc("job log", ::gcExpiredJobLogs)
                 runGc("build artifact", ::gcBuildArtifacts)
+                runGc("email verification code") {
+                    val removed = emailVerificationCodes.deleteOlderThan(Clock.System.now() - 2.hours)
+                    if (removed > 0) logger.info("Storage janitor pruned $removed expired email verification code(s)")
+                }
                 delay(1.hours)
             }
         }

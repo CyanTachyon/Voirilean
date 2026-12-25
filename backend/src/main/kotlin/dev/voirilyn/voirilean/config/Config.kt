@@ -82,6 +82,36 @@ data class AuthConfig(
 }
 
 @Serializable
+enum class MailSecurity {
+    SSL,
+    STARTTLS,
+    NONE,
+}
+
+@Serializable
+data class MailConfig(
+    @YamlComment("SMTP 服务器主机名（如 smtp.qq.com / smtp.gmail.com / smtp.resend.com；留空时无法发信）")
+    val host: String = "",
+    @YamlComment("SMTP 端口（SSL 常用 465，STARTTLS 常用 587，明文测试常用 25/1025）")
+    val port: Int = 465,
+    @YamlComment("传输加密方式：SSL（隐式 TLS，通常配合 465）、STARTTLS（显式升级，通常配合 587）、NONE（明文，仅限本机测试）")
+    val security: MailSecurity = MailSecurity.SSL,
+    @YamlComment("SMTP 认证用户名（多数邮局为完整发件邮箱；无需认证时留空）")
+    val username: String = "",
+    @YamlComment("SMTP 认证密码或授权码")
+    val password: String = "",
+    @YamlComment("发件人邮箱地址（留空时回退使用 username）")
+    val fromAddress: String = "",
+    @YamlComment("发件人显示名称")
+    val fromName: String = "Voirilean",
+    @YamlComment("SMTP 连接与读写超时（秒）")
+    val timeoutSeconds: Int = 15,
+) {
+    fun effectiveFromAddress(): String = fromAddress.trim().ifEmpty { username.trim() }
+    fun isConfigured(): Boolean = host.isNotBlank() && effectiveFromAddress().isNotBlank()
+}
+
+@Serializable
 data class CapacityConfig(
     @YamlComment("默认槽位数（0 表示按可用内存与 CPU 自动计算）")
     val defaultSlots: Int = 0,
@@ -267,7 +297,7 @@ data class SessionConfig(
 
 @Serializable
 data class WorkerBundleConfig(
-    @YamlComment("是否启用面板「参与协作」算力节点部署包下载")
+    @YamlComment("是否启用面板「个人中心」算力节点部署包下载")
     val enabled: Boolean = true,
     @YamlComment("中央服务器启动后是否在后台自动预下载各平台 OpenJDK 17 JRE 用于后续打包")
     val autoDownloadJreOnStartup: Boolean = true,
@@ -311,7 +341,7 @@ data class SystemConfig(
 data class WorkerConfig(
     @YamlComment("中央服务器接入地址（支持 ws:// 或 wss://；亦可填写 http:// 或 https://，将自动转换为对应 WebSocket 地址并补全 /ws/worker）")
     val serverUrl: String = "ws://127.0.0.1:8080/ws/worker",
-    @YamlComment("所属用户的 workUuid（在面板「参与协作」弹窗中查看）")
+    @YamlComment("所属用户的 workUuid（在面板「个人中心 → 工作区」中查看）")
     val userUuid: String = "00000000-0000-0000-0000-000000000000",
     @YamlComment("本从属服务器节点名称（同一用户下唯一）")
     val nodeName: String = "worker-1",
@@ -413,6 +443,8 @@ data class CentralYamlConfig(
     val system: SystemConfig = SystemConfig(),
     @YamlComment("注册、邀请码与看板读权限配置")
     val auth: AuthConfig = AuthConfig(),
+    @YamlComment("系统发信 SMTP 邮件配置（注册验证码、找回密码、换绑邮箱必需）")
+    val mail: MailConfig = MailConfig(),
     @YamlComment("Agent 会话并发与超时回收策略")
     val sessions: SessionConfig = SessionConfig(),
     @YamlComment("Lean 诊断与正式验收作业配置")
@@ -446,7 +478,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 4
+    const val CURRENT_CONFIG_VERSION: Int = 5
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 
@@ -588,6 +620,7 @@ object ConfigLoader {
 }
 
 val authConfig: AuthConfig get() = ConfigLoader.central.auth
+val mailConfig: MailConfig get() = ConfigLoader.central.mail
 val agentCentralConfig: AgentCentralConfig get() = ConfigLoader.central.agent
 val capacityConfig: CapacityConfig get() = ConfigLoader.capacity
 val fileConfig: FileConfig get() = ConfigLoader.central.files

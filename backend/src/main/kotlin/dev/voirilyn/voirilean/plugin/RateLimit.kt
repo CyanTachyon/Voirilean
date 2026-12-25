@@ -26,7 +26,7 @@ sealed interface RateLimit {
     suspend fun getKey(call: ApplicationCall): Any
 
     companion object {
-        val list = listOf<RateLimit>(AuthRegister, AuthLogin, WorkWrite)
+        val list = listOf<RateLimit>(AuthRegister, AuthLogin, EmailSend, WorkWrite)
     }
 
     data object AuthRegister : RateLimit {
@@ -49,6 +49,17 @@ sealed interface RateLimit {
         }
         override suspend fun getKey(call: ApplicationCall): Any =
             call.request.origin.remoteHost
+    }
+
+    data object EmailSend : RateLimit {
+        override val rawRateLimitName = "EmailSend"
+        override val limit = 6
+        override val duration = 1.minutes
+        override suspend fun customResponse(call: ApplicationCall, duration: Duration) {
+            call.respond(HttpStatus.TooManyRequests.copy(message = "验证码请求过于频繁，请${duration}后再试"))
+        }
+        override suspend fun getKey(call: ApplicationCall): Any =
+            call.getLoginUser()?.id ?: call.request.origin.remoteHost
     }
 
     data object WorkWrite : RateLimit {

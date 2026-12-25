@@ -14,7 +14,7 @@ data class HttpStatus(val code: HttpStatusCode, val message: String, val subStat
         val BadRequest = HttpStatus(HttpStatusCode.BadRequest, "不合法的请求")
         val Unauthorized = HttpStatus(HttpStatusCode.Unauthorized, "未授权")
         val InvalidUserUuid = HttpStatus(HttpStatusCode.Unauthorized, "X-User-UUID 无效或已禁用", 1002)
-        val PasswordError = HttpStatus(HttpStatusCode.Unauthorized, "用户名或密码错误", 1003)
+        val PasswordError = HttpStatus(HttpStatusCode.Unauthorized, "用户名/邮箱或密码错误", 1003)
 
         val Forbidden = HttpStatus(HttpStatusCode.Forbidden, "权限不足")
         val AdminRequired = HttpStatus(HttpStatusCode.Forbidden, "需要管理员权限", 2001)

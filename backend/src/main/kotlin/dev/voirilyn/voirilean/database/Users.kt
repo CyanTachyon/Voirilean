@@ -29,7 +29,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         override val id = userId("id").autoIncrement().entityId()
         val username = varchar("username", 64).uniqueIndex()
         val displayName = varchar("display_name", 128)
-        val email = varchar("email", 255).nullable().uniqueIndex()
+        val email = varchar("email", 255).uniqueIndex()
         val passwordHash = text("password_hash")
         val permission = enumerationByName<Permission>("permission", 16).default(Permission.USER)
         val canCreateProject = bool("can_create_project").default(false)
@@ -59,11 +59,12 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
     suspend fun createUser(
         username: String,
         displayName: String,
-        email: String?,
+        email: String,
         password: String,
         permission: Permission = Permission.USER,
         canCreateProject: Boolean = permission == Permission.ADMIN,
     ): UserRecord {
+        val normalizedEmail = email.trim().lowercase()
         val hashed = withContext(Dispatchers.Default) { JwtAuth.encryptPassword(password) }
         return query {
             val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
@@ -72,7 +73,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
             val newId = insertAndGetId {
                 it[table.username] = username
                 it[table.displayName] = displayName
-                it[table.email] = email
+                it[table.email] = normalizedEmail
                 it[table.passwordHash] = hashed
                 it[table.permission] = permission
                 it[table.canCreateProject] = canCreateProject
@@ -86,7 +87,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
                 id = newId,
                 username = username,
                 displayName = displayName,
-                email = email,
+                email = normalizedEmail,
                 passwordHash = hashed,
                 permission = permission,
                 canCreateProject = canCreateProject,
@@ -115,6 +116,24 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
 
     suspend fun findByUsername(username: String): UserRecord? = query {
         selectAll().where { table.username eq username }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun findByEmail(email: String): UserRecord? =
+        email.trim().lowercase().takeIf { it.isNotEmpty() }?.let { norm ->
+            query { selectAll().where { table.email eq norm }.singleOrNull()?.let(::deserialize) }
+        }
+
+    suspend fun findByUsernameOrEmail(identifier: String): UserRecord? =
+        identifier.trim().takeIf { it.isNotEmpty() }?.let { if ('@' in it) findByEmail(it) else findByUsername(it) }
+
+    suspend fun updateDisplayName(userId: UserId, displayName: String): UserRecord? = query {
+        update({ table.id eq userId }) { it[table.displayName] = displayName }
+        selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)
+    }
+
+    suspend fun updateEmail(userId: UserId, email: String): UserRecord? = query {
+        update({ table.id eq userId }) { it[table.email] = email.trim().lowercase() }
+        selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)
     }
 
     suspend fun findByWorkUuid(workUuid: String): UserRecord? {
@@ -164,15 +183,26 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         permission: Permission? = null,
         disabled: Boolean? = null,
         canCreateProject: Boolean? = null,
+        email: String? = null,
+        newPasswordHash: String? = null,
     ): UserRecord? = query {
+        val normalizedEmail = email?.trim()?.lowercase()
         val hasChange = permission != null ||
             disabled != null ||
-            canCreateProject != null
+            canCreateProject != null ||
+            normalizedEmail != null ||
+            newPasswordHash != null
         if (hasChange) {
+            val now = kotlinx.datetime.Instant.fromEpochMilliseconds(Clock.System.now().toEpochMilliseconds())
             update({ table.id eq userId }) {
                 if (permission != null) it[table.permission] = permission
                 if (disabled != null) it[table.disabled] = disabled
                 if (canCreateProject != null) it[table.canCreateProject] = canCreateProject
+                if (normalizedEmail != null) it[table.email] = normalizedEmail
+                if (newPasswordHash != null) {
+                    it[table.passwordHash] = newPasswordHash
+                    it[table.lastPasswordChange] = now
+                }
             }
         }
         selectAll().where { table.id eq userId }.singleOrNull()?.let(::deserialize)

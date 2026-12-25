@@ -109,6 +109,7 @@ object SqlDatabase : KoinComponent {
         koin.loadModules(listOf(module(createdAtStart = true) {
             single { db }.bind<Database>()
             regDao(daos, Users())
+            regDao(daos, EmailVerificationCodes())
             regDao(daos, Projects())
             regDao(daos, ProjectAdmins())
             regDao(daos, Cards())
