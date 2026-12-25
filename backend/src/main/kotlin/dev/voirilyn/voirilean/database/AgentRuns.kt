@@ -96,6 +96,14 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
             .limit(limit.coerceIn(1, 200)).map(::deserialize)
     }
 
+    suspend fun listActive(): List<AgentRunSummary> = query {
+        selectAll().where { table.status inList activeStatuses }.map(::deserialize)
+    }
+
+    suspend fun hasActiveForSession(sessionId: SessionId): Boolean = query {
+        selectAll().where { (table.currentSessionId eq sessionId) and (table.status inList activeStatuses) }.limit(1).any()
+    }
+
     suspend fun countActive(userId: UserId? = null): Int = query {
         selectAll().where {
             val base = table.status inList activeStatuses

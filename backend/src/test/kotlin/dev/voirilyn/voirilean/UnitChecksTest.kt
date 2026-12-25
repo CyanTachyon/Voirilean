@@ -2722,8 +2722,9 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     val docReadJson = contentNegotiationJson.encodeToString(docRead)
     assertTrue(""""projectId":"demo"""" in docReadJson && """"owned":false""" in docReadJson, "ReadFileResponse serialization: $docReadJson")
 
-    val claimRow = ActiveClaimRow("sess-1", "demo", "P01A", "Child Lemma", "active", "alice", "Alice", 1700000123L)
-    assertTrue(""""createdAt":1700000123""" in dataJson.encodeToString(claimRow), "ActiveClaimRow serialization")
+    val claimRow = ActiveClaimRow("sess-1", "demo", "P01A", "Child Lemma", "active", 1, "alice", "Alice", 1700000123L, "run-1", "glm-5.4")
+    val claimJson = dataJson.encodeToString(claimRow)
+    assertTrue(""""createdAt":1700000123""" in claimJson && """"ownerUserId":1""" in claimJson && """"agentRunId":"run-1"""" in claimJson && """"agentModel":"glm-5.4"""" in claimJson, "ActiveClaimRow serialization: $claimJson")
 
     val readyRow = ReadyCardRow("demo", "P02", "Next Lemma", CardKind.PROOF, "src/Targets/P02.lean", listOf("src/Demo/Impl/P02.lean"), 1, 1700000456L)
     val opsSnap = OperationsSnapshot(1700000500L, 8, 2, emptyList(), emptyList(), Slice(120L, 50L, listOf(opsRow)), listOf(claimRow), listOf(readyRow))
@@ -3783,15 +3784,32 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
             ),
         )
         assertTrue("\"status\":\"RUNNING\"" in sseSample && "\"contextTokens\":0" in sseSample && "\"projectId\":\"p1\"" in sseSample, "dataJson must always encode round status=RUNNING, projectId and contextTokens=0: $sseSample")
+        val resumableRunJson = contentNegotiationJson.encodeToString(
+            dev.voirilyn.voirilean.dataClass.AgentRunSummary(
+                id = "run-r", userId = UserId(1), mode = dev.voirilyn.voirilean.dataClass.AgentRunMode.SINGLE_CARD,
+                currentSessionId = SessionId("sess-r"), resumable = true,
+                status = dev.voirilyn.voirilean.dataClass.AgentRunStatus.STOPPED,
+                createdAt = Instant.fromEpochSeconds(1700000000L),
+            ),
+        )
+        assertTrue(""""resumable":true""" in resumableRunJson, "AgentRunSummary must encode resumable flag: $resumableRunJson")
         assertTrue(dev.voirilyn.voirilean.dataClass.AgentRunStatus.WAITING.isActive(), "WAITING must be treated as an active status")
 
-        // 7. Embedded agent-sidecar bundle & agent-sandbox Dockerfile inside voirilean.jar + realistic defaults
+        // 7. Embedded agent-sidecar bundle & agent-sandbox Dockerfile inside voirilean.jar + budget validation
         val agentDefaults = dev.voirilyn.voirilean.config.AgentCentralConfig()
+        assertTrue(agentDefaults.maxDurationMinutes == 1440, "AgentCentralConfig.maxDurationMinutes must default to 1440")
+        val resolveBudgets = dev.voirilyn.voirilean.agent.AgentRunService.Companion::resolveRunBudgets
+        assertTrue(resolveBudgets(null, null, null, 1440) == Triple(0, 0L, 360), "null budgets default to unlimited steps/tokens and 360m")
+        assertTrue(resolveBudgets(null, null, null, 120) == Triple(0, 0L, 120), "null duration defaults to min(360, maxDurationMinutes)")
+        assertTrue(resolveBudgets(5, 1_000_000_000L, 2000, 2880) == Triple(5, 1_000_000_000L, 2000), "positive steps/tokens are unclamped and duration within cap succeeds")
+        assertTrue(resolveBudgets(50_000, 0L, 1, 1440) == Triple(50_000, 0L, 1), "large steps and 1m duration accepted without clamping")
         assertTrue(
-            agentDefaults.defaultMaxSteps == 0 &&
-                agentDefaults.defaultMaxTotalTokens == 0L &&
-                agentDefaults.defaultMaxDurationMinutes == 360,
-            "AgentCentralConfig defaults must match Lean 4 budgets",
+            runCatching { resolveBudgets(-1, 0L, 60, 1440) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveBudgets(0, -1L, 60, 1440) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveBudgets(0, 0L, 0, 1440) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveBudgets(0, 0L, -5, 1440) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveBudgets(0, 0L, 1441, 1440) }.exceptionOrNull() is IllegalArgumentException,
+            "negative steps/tokens, non-positive duration, and duration above maxDurationMinutes must fail",
         )
         val fatJarPath = System.getProperty("voirilean.fatJar")
         assertTrue(!fatJarPath.isNullOrBlank() && File(fatJarPath).isFile, "voirilean.fatJar must exist for embedded asset verification")
@@ -3821,7 +3839,7 @@ private fun testEmailServiceAndVerificationCodeFlow() {
     val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
     assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
 
-    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 5, "blank MailConfig unconfigured & configVersion=5")
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 6, "blank MailConfig unconfigured & configVersion=6")
     val yamlText = ConfigLoader.configSerializer.encodeToString(
         dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
         dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),
@@ -3903,11 +3921,11 @@ private fun testAdminSystemSettingsHotReloadAndRedaction() {
                 auth = rt.auth.copy(allowSelfRegister = false, tokenValidityDays = 14),
                 mail = rt.mail.copy(host = "smtp.new.com", password = ""),
                 system = rt.system.copy(publicBaseUrl = "https://new.example.com/", workspaceVersion = 9, frontendDir = "/etc/passwd"),
-                agent = rt.agent.copy(encryptionKey = "evil", defaultMaxSteps = 120),
+                agent = rt.agent.copy(encryptionKey = "evil", maxDurationMinutes = 720),
                 clearWebSearchApiKey = true,
             ))
         }
-        assertTrue(!updated.auth.allowSelfRegister && updated.auth.tokenValidityDays == 14L && updated.mail.host == "smtp.new.com" && updated.mail.password == "mail-secret-pw" && updated.agent.webSearch.apiKey == "", "whitelisted fields & secret merge")
+        assertTrue(!updated.auth.allowSelfRegister && updated.auth.tokenValidityDays == 14L && updated.mail.host == "smtp.new.com" && updated.mail.password == "mail-secret-pw" && updated.agent.webSearch.apiKey == "" && updated.agent.maxDurationMinutes == 720, "whitelisted fields & secret merge")
         assertTrue(updated.system.publicBaseUrl == "https://new.example.com" && updated.system.workspaceVersion == 9 && updated.system.frontendDir == "/srv/frontend" && updated.system.workerBundle.workerJarPath == "/srv/app.jar", "host paths preserved")
         assertTrue(updated.jwt.secret == "super-secret-jwt" && updated.database.sql.password == "pg-secret-pw" && updated.agent.encryptionKey == "enc-key-secret" && updated.agent.sidecarUrl == "http://127.0.0.1:18765" && "smtp.new.com" in yamlFile.readText(), "unexposed secrets preserved & persisted")
 
@@ -3916,7 +3934,8 @@ private fun testAdminSystemSettingsHotReloadAndRedaction() {
         assertTrue(
             runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(system = cleared.system.copy(publicBaseUrl = "ftp://bad"))) }.exceptionOrNull() is IllegalArgumentException &&
                 runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(files = cleared.files.copy(scratchPrefix = "../escape"))) }.exceptionOrNull() is IllegalArgumentException &&
-                runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(webSearch = dev.voirilyn.voirilean.config.WebSearchConfig("GOOGLE", "", "")))) }.exceptionOrNull() is IllegalArgumentException,
+                runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(webSearch = dev.voirilyn.voirilean.config.WebSearchConfig("GOOGLE", "", "")))) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(maxDurationMinutes = 0))) }.exceptionOrNull() is IllegalArgumentException,
             "invalid settings rejected",
         )
     } finally { FileUtils.deleteRecursivelySafe(tmp) }

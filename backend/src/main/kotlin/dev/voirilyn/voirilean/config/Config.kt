@@ -415,12 +415,8 @@ data class AgentCentralConfig(
     val maxConcurrentRunsPerUser: Int = 2,
     @YamlComment("全平台同时运行的托管 Agent 上限")
     val maxGlobalRuns: Int = 8,
-    @YamlComment("单次运行默认最大步数预算（默认 0 表示不限制）")
-    val defaultMaxSteps: Int = 0,
-    @YamlComment("单次运行默认最大总 Token 预算（含缓存输入，默认 0 表示不限制）")
-    val defaultMaxTotalTokens: Long = 0L,
-    @YamlComment("单次运行默认最大墙钟时长（分钟，默认 360 即 6 小时，最高可设 1440 即 24 小时）")
-    val defaultMaxDurationMinutes: Int = 360,
+    @YamlComment("单次运行允许设置的最大墙钟时长上限（分钟，默认 1440 即 24 小时）")
+    val maxDurationMinutes: Int = 1440,
     @YamlComment("是否允许用户配置内网/本地 LLM baseUrl（如 Ollama / vLLM）；默认 false 防 SSRF")
     val allowPrivateBaseUrl: Boolean = false,
     @YamlComment("沙箱外联网搜索工具配置")
@@ -506,8 +502,8 @@ data class CentralYamlConfig(
                 j.diagnosticTimeoutSeconds >= 1L && j.splitTypecheckTimeoutSeconds >= 1L && j.acceptanceTimeoutSeconds >= 1L &&
                 j.maxRebaseAttempts >= 0 && j.maxDiagnosticRetries >= 0 && j.workerHeartbeatTimeoutSeconds >= 1L && j.artifactCacheMaxBytes >= 0L &&
                 f.maxWriteBytes >= 1L && f.maxDocUploadBytes >= 1L && f.maxReadBytes >= 1L && f.maxReadLines >= 1 && f.maxListEntries >= 1 &&
-                ag.maxConcurrentRunsPerUser >= 1 && ag.maxGlobalRuns >= 1 && ag.defaultMaxSteps >= 0 && ag.defaultMaxTotalTokens >= 0L &&
-                ag.defaultMaxDurationMinutes >= 1 && req.logger.logFileSaveTime.inWholeDays >= 1L
+                ag.maxConcurrentRunsPerUser >= 1 && ag.maxGlobalRuns >= 1 && ag.maxDurationMinutes >= 1 &&
+                req.logger.logFileSaveTime.inWholeDays >= 1L
         ) { "数值配置项不能小于允许的最小值（正数项须 >= 1，可选上限项须 >= 0）" }
 
         return copy(
@@ -527,8 +523,7 @@ data class CentralYamlConfig(
             files = f.copy(protectedPaths = cleanList(f.protectedPaths), scratchPrefix = if (rawScratch.endsWith("/")) rawScratch else "$rawScratch/"),
             agent = agent.copy(
                 enabled = ag.enabled, maxConcurrentRunsPerUser = ag.maxConcurrentRunsPerUser, maxGlobalRuns = ag.maxGlobalRuns,
-                defaultMaxSteps = ag.defaultMaxSteps, defaultMaxTotalTokens = ag.defaultMaxTotalTokens,
-                defaultMaxDurationMinutes = ag.defaultMaxDurationMinutes, allowPrivateBaseUrl = ag.allowPrivateBaseUrl,
+                maxDurationMinutes = ag.maxDurationMinutes, allowPrivateBaseUrl = ag.allowPrivateBaseUrl,
                 webSearch = WebSearchConfig(searchProvider, mergeSecret(ag.webSearch.apiKey, req.clearWebSearchApiKey, agent.webSearch.apiKey), searchBaseUrl),
             ),
             logger = LoggerConfig(
@@ -563,7 +558,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 5
+    const val CURRENT_CONFIG_VERSION: Int = 6
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

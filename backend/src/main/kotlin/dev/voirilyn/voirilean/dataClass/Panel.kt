@@ -61,9 +61,12 @@ data class ActiveClaimRow(
     val cardCode: String,
     val cardTitle: String,
     val state: String,
+    val ownerUserId: Int,
     val ownerUsername: String,
     val ownerDisplayName: String,
     val createdAt: Long,
+    val agentRunId: String? = null,
+    val agentModel: String? = null,
 )
 
 @Serializable
@@ -134,6 +137,8 @@ data class OpsJobRow(
     val activeStepProgressCurrent: Long? = null,
     val activeStepProgressTotal: Long? = null,
     val activeStepProgressUnit: String? = null,
+    val agentRunId: String? = null,
+    val agentModel: String? = null,
 )
 
 @Serializable

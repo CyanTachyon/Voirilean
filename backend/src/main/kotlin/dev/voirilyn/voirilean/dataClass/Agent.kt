@@ -153,6 +153,7 @@ data class AgentRunSummary(
     val workerNodeName: String? = null,
     val sandboxId: String? = null,
     val currentSessionId: SessionId? = null,
+    val resumable: Boolean = false,
     val status: AgentRunStatus,
     val cardsCompleted: Int = 0,
     val maxCards: Int = 1,

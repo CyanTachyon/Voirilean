@@ -91,6 +91,7 @@ class AgentRunService(
     )
 
     private val activeRuns = ConcurrentHashMap<String, ActiveSandboxBinding>()
+    private val startingResumeSessions = ConcurrentHashMap.newKeySet<SessionId>()
     private val pendingReplies = ConcurrentHashMap<String, CompletableDeferred<WorkerFrame>>()
     private val pendingOAuthFlows = ConcurrentHashMap<String, PendingOAuthFlow>()
     private val disconnectGraceJobs = ConcurrentHashMap<WorkerNodeId, Job>()
@@ -451,8 +452,17 @@ class AgentRunService(
     suspend fun listRuns(viewer: AuthUser?, onlyMine: Boolean = false, projectId: ProjectId? = null, limit: Int = 50): List<AgentRunSummary> =
         hydrateSummaries(runs.list(if (onlyMine && viewer != null) viewer.id else null, projectId, limit))
 
-    suspend fun getRun(runId: String): AgentRunSummary =
-        hydrateSummaries(listOf(requireRunExists(runId))).first()
+    private suspend fun isSessionResumable(sid: SessionId?): Boolean {
+        if (sid == null || sid in startingResumeSessions) return false
+        val (_, activeIdle) = isSessionActiveWithoutFormalJob(sid)
+        return activeIdle && !runs.hasActiveForSession(sid)
+    }
+
+    suspend fun getRun(runId: String): AgentRunSummary {
+        val summary = hydrateSummaries(listOf(requireRunExists(runId))).first()
+        val canResume = !summary.status.isActive() && isSessionResumable(summary.currentSessionId)
+        return if (canResume) summary.copy(resumable = true) else summary
+    }
 
     private suspend fun claimNextCardForRun(
         user: AuthUser, scopedProjectId: ProjectId?, attemptedKeys: MutableSet<String>,
@@ -604,6 +614,9 @@ class AgentRunService(
         val profile = requireProfileOwner(user, req.profileId)
         val chosenModel = req.model.trim().take(128).ifBlank { finishCall(HttpStatus.BadRequest.subStatus("请选择模型")) }
         val chosenEffort = validateEffort(req.reasoningEffort)
+        val (maxSteps, maxTokens, maxDurMin) = runCatching {
+            resolveRunBudgets(req.maxSteps, req.maxTotalTokens, req.maxDurationMinutes, cfg.maxDurationMinutes)
+        }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "运行预算参数不合法")) }
         if (runs.countActive(user.id) >= cfg.maxConcurrentRunsPerUser) {
             finishCall(HttpStatus.TooManyRequests.subStatus("当前活跃托管 Agent 数已达个人上限 (${cfg.maxConcurrentRunsPerUser})"))
         }
@@ -617,83 +630,99 @@ class AgentRunService(
             if (sess.userId != user.id) finishCall(HttpStatus.NotOwner)
             if (req.projectId != null && sess.projectId != req.projectId) finishCall(HttpStatus.BadRequest.subStatus("待续跑会话不属于当前项目"))
             if (sess.state != SessionState.ACTIVE) finishCall(HttpStatus.InvalidSessionState.subStatus("会话当前状态为 ${sess.state}，无法续跑"))
+            if (jobs.listActiveBySession(sid).any { it.kind in formalJobKinds }) {
+                finishCall(HttpStatus.Conflict.subStatus("该会话当前存在进行中的正式验收/拆卡/终检作业，无法续跑"))
+            }
             sess
         }
 
-        val scopedProjectId: ProjectId? = resumeSid?.projectId ?: req.projectId
-        val scopedProject: ProjectRecord? = scopedProjectId?.let { pid ->
-            val p = projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (p.status == ProjectStatus.ARCHIVED) finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，无法启动托管 Agent"))
-            p
+        if (resumeSid != null && !startingResumeSessions.add(resumeSid.id)) {
+            finishCall(HttpStatus.Conflict.subStatus("该会话正在启动续跑，请勿重复提交"))
         }
-        if (req.mode == AgentRunMode.SINGLE_CARD && scopedProject == null) {
-            finishCall(HttpStatus.BadRequest.subStatus("单卡模式必须指定目标项目"))
-        }
+        return try {
+            if (resumeSid != null && runs.hasActiveForSession(resumeSid.id)) {
+                finishCall(HttpStatus.Conflict.subStatus("该会话已由另一个运行中的内置 Agent 托管，无法重复续跑"))
+            }
 
-        val waitWhenIdle = req.mode == AgentRunMode.AUTO_LOOP && req.waitWhenIdle
-        val credential = decryptSecret(profile.apiKeyEnc)
-        val chosenNode = pickSandboxNode(req.workerNodeId)
-        val workerNodeId = WorkerNodeId(chosenNode.id)
-        val attempted = ConcurrentHashMap.newKeySet<String>()
-        val target = resolveInitialTarget(user, req, resumeSid, scopedProject, waitWhenIdle, attempted)
-        target?.let { (p, _, code) -> attempted.add("${p.id.value}:$code") }
+            val scopedProjectId: ProjectId? = resumeSid?.projectId ?: req.projectId
+            val scopedProject: ProjectRecord? = scopedProjectId?.let { pid ->
+                val p = projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+                if (p.status == ProjectStatus.ARCHIVED) finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，无法启动托管 Agent"))
+                p
+            }
+            if (req.mode == AgentRunMode.SINGLE_CARD && scopedProject == null) {
+                finishCall(HttpStatus.BadRequest.subStatus("单卡模式必须指定目标项目"))
+            }
 
-        val sandboxId = UUID.randomUUID().toString().replace("-", "").take(20)
-        val runToken = "agt_" + ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-        val maxCards = (req.maxCards ?: if (req.mode == AgentRunMode.SINGLE_CARD) 1 else 10).coerceIn(1, 100)
-        val maxSteps = (req.maxSteps ?: cfg.defaultMaxSteps).let { if (it <= 0) 0 else it.coerceIn(10, 2000) }
-        val maxTokens = (req.maxTotalTokens ?: cfg.defaultMaxTotalTokens).let { if (it <= 0L) 0L else it.coerceIn(100_000L, 500_000_000L) }
-        val maxDurMin = (req.maxDurationMinutes ?: cfg.defaultMaxDurationMinutes).coerceIn(10, 1440)
-        val contextWindow = runCatching {
-            listProviders().firstOrNull { it.id == profile.provider }?.models?.firstOrNull { it.id == chosenModel }?.contextWindow
-        }.getOrNull()
+            val waitWhenIdle = req.mode == AgentRunMode.AUTO_LOOP && req.waitWhenIdle
+            val credential = decryptSecret(profile.apiKeyEnc)
+            val chosenNode = pickSandboxNode(req.workerNodeId)
+            val workerNodeId = WorkerNodeId(chosenNode.id)
+            val attempted = ConcurrentHashMap.newKeySet<String>()
+            val target = resolveInitialTarget(user, req, resumeSid, scopedProject, waitWhenIdle, attempted)
+            target?.let { (p, _, code) -> attempted.add("${p.id.value}:$code") }
 
-        val now = Clock.System.now()
-        val initialRounds = target?.let { (p, sid, code) ->
-            listOf(AgentRunRoundMeta(1, p.id.value, code, sid.value, "RUNNING", 0L, startedAt = now.toString()))
-        } ?: emptyList()
-        val runRec = runs.create(
-            AgentRunSummary(
-                id = UUID.randomUUID().toString(), userId = user.id, projectId = scopedProjectId,
-                profileId = profile.id, model = chosenModel, reasoningEffort = chosenEffort,
-                mode = req.mode, targetCardCode = target?.third, waitWhenIdle = waitWhenIdle,
-                autoGiveUpOnFailure = req.autoGiveUpOnFailure, workerNodeId = workerNodeId, sandboxId = sandboxId,
-                currentSessionId = target?.second,
-                status = if (target == null) AgentRunStatus.WAITING else AgentRunStatus.STARTING,
-                maxCards = maxCards, maxSteps = maxSteps, maxTotalTokens = maxTokens,
-                contextWindow = contextWindow, rounds = initialRounds, startedAt = now, createdAt = now,
+            val sandboxId = UUID.randomUUID().toString().replace("-", "").take(20)
+            val runToken = "agt_" + ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+            val maxCards = (req.maxCards ?: if (req.mode == AgentRunMode.SINGLE_CARD) 1 else 10).coerceIn(1, 100)
+            val contextWindow = runCatching {
+                listProviders().firstOrNull { it.id == profile.provider }?.models?.firstOrNull { it.id == chosenModel }?.contextWindow
+            }.getOrNull()
+
+            val now = Clock.System.now()
+            val initialRounds = target?.let { (p, sid, code) ->
+                listOf(AgentRunRoundMeta(1, p.id.value, code, sid.value, "RUNNING", 0L, startedAt = now.toString()))
+            } ?: emptyList()
+            val runRec = runs.create(
+                AgentRunSummary(
+                    id = UUID.randomUUID().toString(), userId = user.id, projectId = scopedProjectId,
+                    profileId = profile.id, model = chosenModel, reasoningEffort = chosenEffort,
+                    mode = req.mode, targetCardCode = target?.third, waitWhenIdle = waitWhenIdle,
+                    autoGiveUpOnFailure = req.autoGiveUpOnFailure, workerNodeId = workerNodeId, sandboxId = sandboxId,
+                    currentSessionId = target?.second,
+                    status = if (target == null) AgentRunStatus.WAITING else AgentRunStatus.STARTING,
+                    maxCards = maxCards, maxSteps = maxSteps, maxTotalTokens = maxTokens,
+                    contextWindow = contextWindow, rounds = initialRounds, startedAt = now, createdAt = now,
+                )
             )
-        )
-        val binding = ActiveSandboxBinding(
-            sandboxId, runRec.id, runToken, workerNodeId, chosenNode.nodeName, user.id, scopedProjectId,
-            maxDurMin, listOf(credential, runToken), req.extraInstruction?.trim()?.takeIf { it.isNotEmpty() }, attempted,
-            currentRound = if (target == null) 0 else 1, waitingForCard = target == null,
-        )
-        activeRuns[runRec.id] = binding
+            val binding = ActiveSandboxBinding(
+                sandboxId, runRec.id, runToken, workerNodeId, chosenNode.nodeName, user.id, scopedProjectId,
+                maxDurMin, listOf(credential, runToken), req.extraInstruction?.trim()?.takeIf { it.isNotEmpty() }, attempted,
+                currentRound = if (target == null) 0 else 1, waitingForCard = target == null,
+            )
+            activeRuns[runRec.id] = binding
 
-        val scope = serviceScope ?: finishCall(HttpStatus.InternalServerError.subStatus("AgentRunService 未启动"))
-        binding.runTimer = scope.launch {
-            delay(maxDurMin * 60_000L)
-            logger.warning("Agent run ${runRec.id} reached maxDurationMinutes=$maxDurMin; stopping")
-            sidecarClient.stopRun(runRec.id)
-            finalizeRun(runRec.id, AgentRunStatus.STOPPED, "max_duration_reached (${maxDurMin}m)")
-        }
-        if (target == null) {
-            appendEvent(runRec.id, AgentRunEventDto(type = "system", text = "${scopeLabel(scopedProjectId)}当前暂无可领取的 READY 任务卡，已进入等待状态（有新卡时将自动领取并在节点 ${chosenNode.nodeName} 启动沙箱）…"), binding)
+            val scope = serviceScope ?: finishCall(HttpStatus.InternalServerError.subStatus("AgentRunService 未启动"))
+            binding.runTimer = scope.launch {
+                delay(maxDurMin * 60_000L)
+                logger.warning("Agent run ${runRec.id} reached maxDurationMinutes=$maxDurMin; stopping")
+                sidecarClient.stopRun(runRec.id)
+                finalizeRun(runRec.id, AgentRunStatus.STOPPED, "max_duration_reached (${maxDurMin}m)")
+            }
+            if (target == null) {
+                appendEvent(runRec.id, AgentRunEventDto(type = "system", text = "${scopeLabel(scopedProjectId)}当前暂无可领取的 READY 任务卡，已进入等待状态（有新卡时将自动领取并在节点 ${chosenNode.nodeName} 启动沙箱）…"), binding)
+                snapshotService.notifyAgentRunsChanged()
+                return getRun(runRec.id)
+            }
+            val (claimedProj, activeSid, activeCode) = target
+            val startMsg = if (resumeSid != null) {
+                "已接管活跃会话 ${activeSid.value.take(8)} 续跑卡片 ${claimedProj.id.value}/$activeCode，正在节点 ${chosenNode.nodeName} 创建云电脑沙箱…"
+            } else {
+                "已为本次运行领取卡片 ${claimedProj.id.value}/$activeCode（会话 ${activeSid.value.take(8)}），正在节点 ${chosenNode.nodeName} 创建云电脑沙箱…"
+            }
+            appendEvent(runRec.id, AgentRunEventDto(type = "system", text = startMsg), binding)
             snapshotService.notifyAgentRunsChanged()
-            return getRun(runRec.id)
+            scope.launch {
+                ensureSandboxOpenAndLaunch(
+                    runRec.id, binding, claimedProj, activeCode, activeSid,
+                    profile, chosenModel, chosenEffort, credential,
+                    isResume = resumeSid != null, isFreshClaim = resumeSid == null,
+                )
+            }
+            getRun(runRec.id)
+        } finally {
+            resumeSid?.let { startingResumeSessions.remove(it.id) }
         }
-        val (claimedProj, activeSid, activeCode) = target
-        appendEvent(runRec.id, AgentRunEventDto(type = "system", text = "已为本次运行领取卡片 ${claimedProj.id.value}/$activeCode（会话 ${activeSid.value.take(8)}），正在节点 ${chosenNode.nodeName} 创建云电脑沙箱…"), binding)
-        snapshotService.notifyAgentRunsChanged()
-        scope.launch {
-            ensureSandboxOpenAndLaunch(
-                runRec.id, binding, claimedProj, activeCode, activeSid,
-                profile, chosenModel, chosenEffort, credential,
-                isResume = resumeSid != null, isFreshClaim = resumeSid == null,
-            )
-        }
-        return getRun(runRec.id)
     }
 
     private suspend fun launchSidecarPrompt(
@@ -1017,6 +1046,20 @@ class AgentRunService(
     }
 
     companion object {
+        internal fun resolveRunBudgets(
+            maxSteps: Int?, maxTotalTokens: Long?, maxDurationMinutes: Int?, maxAllowedDurationMinutes: Int,
+        ): Triple<Int, Long, Int> {
+            val steps = maxSteps ?: 0
+            require(steps >= 0) { "总步数上限不能小于 0" }
+            val tokens = maxTotalTokens ?: 0L
+            require(tokens >= 0L) { "总 Token 预算不能小于 0" }
+            val maxAllowed = maxAllowedDurationMinutes.coerceAtLeast(1)
+            val durMin = maxDurationMinutes ?: minOf(360, maxAllowed)
+            require(durMin >= 1) { "总时长上限必须大于等于 1 分钟" }
+            require(durMin <= maxAllowed) { "总时长上限（${durMin} 分钟）超过系统允许的最大时间上限（${maxAllowed} 分钟）" }
+            return Triple(steps, tokens, durMin)
+        }
+
         internal fun readJsonlSlice(
             file: File, runId: String, offset: Long?, before: Long?, limit: Int, isActive: Boolean,
             minOffset: Long = 0L, maxOffset: Long = Long.MAX_VALUE,

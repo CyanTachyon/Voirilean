@@ -220,7 +220,7 @@ class AgentSandboxManager(private val customRoot: File? = null) {
         cancelledBeforeOpen.remove(sandboxId)
 
         val containerName = containerNameFor(instanceKey, sandboxId)
-        val ttlSec = (maxLifetimeSec ?: DEFAULT_MAX_LIFETIME_SEC).coerceIn(300, 86_400)
+        val ttlSec = (maxLifetimeSec ?: DEFAULT_MAX_LIFETIME_SEC).coerceAtLeast(300)
         var watchdogJob: Job? = null
         try {
             extractWorkspaceZip(workspaceZipBytes, workspaceDir)

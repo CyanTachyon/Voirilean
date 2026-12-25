@@ -24,6 +24,7 @@ class OperationsQueryService(
     private val cards: Cards,
     private val users: Users,
     private val progressTracker: JobAttemptProgressTracker,
+    private val agentRuns: AgentRuns,
 ) {
     suspend fun getPanelJobDetail(jobId: JobId): PanelJobDetailResponse {
         val summary = jobs.findSummaryById(jobId)
@@ -86,10 +87,14 @@ class OperationsQueryService(
         val nodes = workerNodes.listAll().associateBy { it.id }
         val userMap = users.findByIds((activeJobs.mapNotNull { it.userId } + recentJobs.list.mapNotNull { it.userId }).distinct())
         val cardMap = cards.findBriefMapByIds((activeJobs.mapNotNull { it.cardId } + recentJobs.list.mapNotNull { it.cardId }).distinct())
+        val activeAgentBySession = agentRuns.listActive().mapNotNull { r -> r.currentSessionId?.value?.let { it to r } }.toMap()
         val activeRows = activeJobs
             .sortedBy { it.createdAt }
-            .map { toOpsJobRow(it, nodes, userMap, cardMap, progressTracker.getActiveStepBrief(it.id.value)) }
-        val activeClaims = sessions.listActiveWithDetails()
+            .map { toOpsJobRow(it, nodes, userMap, cardMap, progressTracker.getActiveStepBrief(it.id.value), activeAgentBySession[it.sessionId?.value]) }
+        val activeClaims = sessions.listActiveWithDetails().map { c ->
+            val run = activeAgentBySession[c.sessionId]
+            if (run != null) c.copy(agentRunId = run.id, agentModel = run.model) else c
+        }
 
         val liveNodes = workerRegistry.listOnlineEnabledWorkers(nowSec)
         val warnings = mutableListOf<String>()
@@ -144,6 +149,7 @@ class OperationsQueryService(
             userMap: Map<UserId, UserRecord>,
             cardMap: Map<CardId, CardBrief>,
             activeStep: JobAttemptProgressTracker.ActiveStepBrief? = null,
+            agentRun: AgentRunSummary? = null,
         ): OpsJobRow {
             val owner = j.userId?.let { userMap[it] }
             val card = j.cardId?.let { cardMap[it] }
@@ -182,6 +188,8 @@ class OperationsQueryService(
                 activeStepProgressCurrent = activeStep?.progressCurrent,
                 activeStepProgressTotal = activeStep?.progressTotal,
                 activeStepProgressUnit = activeStep?.progressUnit,
+                agentRunId = agentRun?.id,
+                agentModel = agentRun?.model,
             )
         }
     }
