@@ -3776,8 +3776,8 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
         // 7. Embedded agent-sidecar bundle & agent-sandbox Dockerfile inside voirilean.jar + realistic defaults
         val agentDefaults = dev.voirilyn.voirilean.config.AgentCentralConfig()
         assertTrue(
-            agentDefaults.defaultMaxSteps == 300 &&
-                agentDefaults.defaultMaxTotalTokens == 50_000_000L &&
+            agentDefaults.defaultMaxSteps == 0 &&
+                agentDefaults.defaultMaxTotalTokens == 0L &&
                 agentDefaults.defaultMaxDurationMinutes == 360,
             "AgentCentralConfig defaults must match Lean 4 budgets",
         )

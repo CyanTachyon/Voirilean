@@ -385,10 +385,10 @@ data class AgentCentralConfig(
     val maxConcurrentRunsPerUser: Int = 2,
     @YamlComment("全平台同时运行的托管 Agent 上限")
     val maxGlobalRuns: Int = 8,
-    @YamlComment("单次运行默认最大步数预算（0 表示不限制）")
-    val defaultMaxSteps: Int = 300,
-    @YamlComment("单次运行默认最大总 Token 预算（含缓存输入，默认 50M；0 表示不限制）")
-    val defaultMaxTotalTokens: Long = 50_000_000L,
+    @YamlComment("单次运行默认最大步数预算（默认 0 表示不限制）")
+    val defaultMaxSteps: Int = 0,
+    @YamlComment("单次运行默认最大总 Token 预算（含缓存输入，默认 0 表示不限制）")
+    val defaultMaxTotalTokens: Long = 0L,
     @YamlComment("单次运行默认最大墙钟时长（分钟，默认 360 即 6 小时，最高可设 1440 即 24 小时）")
     val defaultMaxDurationMinutes: Int = 360,
     @YamlComment("是否允许用户配置内网/本地 LLM baseUrl（如 Ollama / vLLM）；默认 false 防 SSRF")
