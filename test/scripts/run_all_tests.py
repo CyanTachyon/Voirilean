@@ -458,6 +458,10 @@ def configure_central_and_t1():
         f'      lakePath: "{TOOLCHAIN_BIN / "lake"}"\n'
         f'      leanPath: "{TOOLCHAIN_BIN / "lean"}"'
     )
+    # 1b. Start lightweight local mock SMTP server for email verification codes in E2E
+    mock_smtp_port, mock_smtp_codes = start_mock_smtp_server()
+    globals()["MOCK_SMTP_CODES"] = mock_smtp_codes
+
     replace_regex_in_file(central_yaml, [
         (r"^(\s*port:\s*)8080\b", rf"\g<1>{CENTRAL_PORT}"),
         (r'^(\s*secret:\s*)["\']?["\']?\s*$', rf'\g<1>"{JWT_SECRET}"'),
@@ -468,6 +472,10 @@ def configure_central_and_t1():
         (r"^(\s*autoDownloadJreOnStartup:\s*)true\b", r"\g<1>false"),
         (r"^    localJreOverrides:\s*\{\}", local_jre_block),
         (r'^(\s*inviteCode:\s*)["\']?CHANGE_ME_INVITE["\']?', r'\g<1>"TEST_INVITE_2026"'),
+        (r'(?ms)(^mail:\n.*?^\s*host:\s*)""', r'\g<1>"127.0.0.1"'),
+        (r'(?ms)(^mail:\n.*?^\s*port:\s*)465\b', rf'\g<1>{mock_smtp_port}'),
+        (r'(?ms)(^mail:\n.*?^\s*security:\s*)["\']?SSL["\']?', r'\g<1>"NONE"'),
+        (r'(?ms)(^mail:\n.*?^\s*fromAddress:\s*)""', r'\g<1>"noreply@test.local"'),
         (r"^(\s*inactivityTimeoutSeconds:\s*)7200\b", r"\g<1>12"),
         (r"^(\s*sweepIntervalSeconds:\s*)30\b", r"\g<1>2"),
         (r"^  offlineLocalToolchains:\s*\{\}", offline_block),
@@ -480,14 +488,15 @@ def configure_central_and_t1():
     assert_true("isolationMode: \"AUTO\"" in (w_diag / "worker.yaml").read_text(encoding="utf-8") or "isolationMode: AUTO" in (w_diag / "worker.yaml").read_text(encoding="utf-8"), "Default worker.yaml isolationMode must be AUTO")
     record("T1", "first_run_worker_config_generation", True)
 
-    # 3. DB schema check: exact 14 tables + partial indexes
+    # 3. DB schema check: exact 17 tables + partial indexes
     run_jar_sync(["center", f"-workDir={central_dir}", f"-dataDir={central_data}", "-migrate=true"])
     tables = set(psql_query("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename;").splitlines())
     expected_tables = {
-        "users", "projects", "project_admins",
+        "users", "email_verification_codes", "projects", "project_admins",
         "project_revision_snapshots", "project_dependencies", "project_dependency_requests",
         "cards", "card_splits", "card_feedbacks",
         "worker_nodes", "sessions", "session_files", "jobs", "project_manifests",
+        "user_llm_profiles", "agent_runs",
     }
     assert_eq(tables, expected_tables, f"Unexpected DB tables: {tables}")
     idx_check = psql_query("SELECT indexname FROM pg_indexes WHERE schemaname='public' AND indexname='ux_sessions_active_card';")
@@ -511,24 +520,74 @@ def configure_central_and_t1():
     record("T1", "central_startup_and_empty_projects", True)
 
 
+def start_mock_smtp_server():
+    import email as py_email, socket as py_socket, threading as py_threading
+    codes: dict[str, str] = {}
+    srv = py_socket.socket(py_socket.AF_INET, py_socket.SOCK_STREAM)
+    srv.setsockopt(py_socket.SOL_SOCKET, py_socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+
+    def handle(conn):
+        with conn:
+            f, rcpts, data, in_data = conn.makefile("rwb", buffering=0), [], [], False
+            f.write(b"220 localhost MockSMTP\r\n")
+            for raw in f:
+                line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                if in_data:
+                    if line == ".":
+                        in_data = False
+                        parsed = py_email.message_from_string("\n".join(data))
+                        plain = next((p.get_payload(decode=True).decode("utf-8", "replace") for p in parsed.walk() if p.get_content_type() == "text/plain" and p.get_payload(decode=True)), "\n".join(data))
+                        m = re.search(r"\b(\d{6})\b", plain)
+                        if m:
+                            for r in rcpts: codes[r.lower()] = m.group(1)
+                        data.clear(); f.write(b"250 OK\r\n")
+                    else: data.append(line)
+                    continue
+                up = line.upper()
+                if up.startswith(("EHLO", "HELO")): f.write(b"250-localhost\r\n250 SIZE 10485760\r\n")
+                elif up.startswith("RCPT TO:"):
+                    m_addr = re.search(r"<([^>]+)>", line)
+                    rcpts.append((m_addr.group(1) if m_addr else line.split(":", 1)[1]).strip()); f.write(b"250 OK\r\n")
+                elif up == "DATA": in_data = True; f.write(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                elif up == "QUIT": f.write(b"221 Bye\r\n"); break
+                else: f.write(b"250 OK\r\n")
+
+    def loop():
+        while True:
+            try: py_threading.Thread(target=handle, args=(srv.accept()[0],), daemon=True).start()
+            except OSError: break
+
+    py_threading.Thread(target=loop, daemon=True).start()
+    return srv.getsockname()[1], codes
+
+
 def test_t2_auth_and_workspace_zip():
     _, _, cfg = http_req("GET", "/api/auth/config")
     assert_eq(cfg["data"]["inviteCodeRequired"], True)
 
-    http_req("POST", "/api/auth/register", body={"username": "alice", "password": "Password123!", "inviteCode": "WRONG"}, expect_statuses=(403,))
+    http_req("POST", "/api/auth/register", body={"username": "alice", "password": "Password123!", "email": "alice@test.local", "emailCode": "000000", "inviteCode": "WRONG"}, expect_statuses=(403,))
 
+    http_req("POST", "/api/auth/email/send-code", body={"email": "alice@test.local", "purpose": "REGISTER", "inviteCode": "TEST_INVITE_2026"}, expect_statuses=(200,))
+    alice_code = globals()["MOCK_SMTP_CODES"]["alice@test.local"]
     _, _, reg_alice = http_req("POST", "/api/auth/register", body={
-        "username": "alice", "password": "Password123!", "displayName": "Alice", "email": "alice@test.local", "inviteCode": "TEST_INVITE_2026"
+        "username": "alice", "password": "Password123!", "displayName": "Alice", "email": "alice@test.local", "emailCode": alice_code, "inviteCode": "TEST_INVITE_2026"
     }, expect_statuses=(201,))
     alice_tok = reg_alice["data"]["token"]
     alice_uuid = reg_alice["data"]["user"]["workUuid"]
     assert_eq(reg_alice["data"]["user"]["canCreateProject"], False)
 
+    http_req("POST", "/api/auth/email/send-code", body={"email": "bob@test.local", "purpose": "REGISTER", "inviteCode": "TEST_INVITE_2026"}, expect_statuses=(200,))
+    bob_code = globals()["MOCK_SMTP_CODES"]["bob@test.local"]
     _, _, reg_bob = http_req("POST", "/api/auth/register", body={
-        "username": "bob", "password": "Password123!", "displayName": "Bob", "email": "bob@test.local", "inviteCode": "TEST_INVITE_2026"
+        "username": "bob", "password": "Password123!", "displayName": "Bob", "email": "bob@test.local", "emailCode": bob_code, "inviteCode": "TEST_INVITE_2026"
     }, expect_statuses=(201,))
     bob_tok = reg_bob["data"]["token"]
     bob_uuid = reg_bob["data"]["user"]["workUuid"]
+
+    # Email login works interchangeably with username login
+    http_req("POST", "/api/auth/login", body={"username": "alice@test.local", "password": "Password123!"}, expect_statuses=(200,))
 
     _, _, adm = http_req("POST", "/api/auth/login", body={"username": "admin", "password": "AdminPassword123!"})
     admin_tok = adm["data"]["token"]
