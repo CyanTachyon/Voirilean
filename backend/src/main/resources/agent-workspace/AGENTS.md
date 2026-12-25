@@ -1,123 +1,71 @@
 # Voirilean Agent 协作总协议
 
-> **最高优先级铁律（必读，违反将直接导致任务失败）**：
-> 1. **本目录只是“遥控器”，不是源码仓库！** 这里**没有** `src/`、`lakefile.toml`、`lean-toolchain`、`lean`、`lake`、`elan` 或 `git`。
-> 2. **严禁在本机寻找、安装或运行 `lean` / `lake` / `elan` / `git`**，也不要在本地创建 `src/<ModuleRoot>/Impl/*.lean` 充当正式代码——所有文件读写、编译诊断、类型预检、公理审计都通过 `bash scripts/vl.sh`（Windows 用 `.\scripts\vl.ps1`）在**中央服务器和远程计算节点**执行！
-> 3. **第一步必须先执行**：`bash scripts/vl.sh doctor` 检查连通性、当前账号角色（`permission` / `canCreateProject` / `adminProjectIds`）与项目列表。
-> 4. **如果 `docs/` 里包含 `.pdf`、图片等二进制参考文献**：不要用文本接口直接读它，先用 `bash scripts/vl.sh download --project <slug> <path>` 下载到 `downloads/` 再本地阅读参考；如需上传搜集到的论文或共享资料，使用 `vl.sh doc-upload` / `vl.sh doc-write` 写入 Agent 可编辑的 **`docs/shared/`** 目录；写 Lean 代码一律仍走 `vl.sh write` / `vl.sh replace` 到远程会话工作区！
-> 5. **所有会话临时文件必须放在 `sessions/<SID>/`**：执行 `vl.sh start` 成功后会自动在工作区创建 `sessions/<SESSION_ID>/` 目录（同时输出在返回的 `localSessionDir` / `localSessionRelDir` 与提示信息中）。凡是需要先写本地再上传的文件（待上传的 `.lean`/`.tex` 草稿、`split.json`、`terminal.json`、`stubs.json`、`review.md`、待上传至 `docs/shared/` 的论文 PDF 等）以及本会话产生的其他本地临时内容，**一律写入本会话的 `sessions/<SESSION_ID>/` 目录，严禁写入 `/tmp` 或工作区外部路径**，也不要改动其他并发会话的 `sessions/<OTHER_SID>/` 目录（会话结束后目录会保留供事后查阅）。
-> 6. **严格论文对齐铁律（拆卡/定义/证明前必读 [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md)）**：规划证明路线、设计 `Specs/` 定义尤其是**拆卡（`split`）**时，**必须尽可能与论文严格对齐，不要自行规划证明方式**——若 `docs/`（含 `docs/shared/`）已有相关论文，严格按论文定义与引理结构拆解（严禁拆出比论文更强或缺失前提的引理）；若 `docs/` 尚无相关论文，先上网搜索权威论文并经 `vl.sh doc-upload` 上传到 `docs/shared/` 后再按论文走；只有确实找不到任何现有参考时，才允许自行设计证明路线！
+> **六条最高优先级铁律（违反将直接导致任务失败）**
+> 1. **远端遥控器，非本地仓库**：本目录没有 `src/`、`lakefile.toml`、`lean`/`lake`/`elan`/`git`。**严禁**在本机查找、安装或运行 `lean`/`lake`/`elan`/`git`；全部读写、诊断与验收一律通过 `bash scripts/vl.sh`（Windows：`.\scripts\vl.ps1`）在远端执行。
+> 2. **先自检、严禁接管他人会话**：第一步运行 `bash scripts/vl.sh doctor`（HTTP `426` 时运行 `bash scripts/vl.sh update` 原地自更新）。`doctor` 默认仅返回 `ACTIVE` 项目与 `activeSessionsCount`；**严禁接管同账号其他并发 `activeSessions`**，除非用户明确指定了 `--session <SID>`。
+> 3. **单卡边界 + 硬停止（One Session = One Card）**：每次任务只领一张新 `READY` 卡（`vl.sh start --project <slug> <CODE>`），后续所有会话命令显式传 `--session <SID>`（或 `export VOIRILEAN_SESSION=<SID>`）。大卡优先主动 `split` 拆卡（拆卡是一等完成，不要硬扛）。一旦达到以下任一终态，**立刻向用户汇报并停止**，严禁自领拆出的子卡或第二张卡：
+>    - `finish --wait` / `split --wait` / `submit-terminal --wait` 返回 `PASSED`；或 `giveup` 完成放弃。
+> 4. **临时文件一律放 `sessions/<SID>/`**：`vl.sh start` 会自动创建 `sessions/<SID>/`（CLI 也会把完整作业日志自动落盘为 `sessions/<SID>/job-<jobId>.log`）。所有待上传草稿、JSON、`review.md`、待上传论文 PDF 均写入本会话的 `sessions/<SID>/`，**严禁写入 `/tmp` 或工作区外**，也勿触碰其他 `sessions/<OTHER_SID>/`。
+> 5. **论文优先对齐**：定义（`GENESIS`/`SPEC`）、拆卡（`split`）或证明前必先读 [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md)——严格对齐 `docs/` 与 `docs/shared/` 中的论文（缺文献时先联网检索并用 `vl.sh doc-upload` 上传至 `docs/shared/`，严禁凭空改路线或拆出比论文更强/缺前提的子引理）。
+> 6. **证明与权限红线**：正式交付与 `targetCode` 严禁 `sorry`/`admit`/`axiom`/`native_decide`/`implemented_by`/`unsafe`/`sorryAx`；严禁在 `Specs/`、`Impl/` 或临时 `stubFiles` 中反向 `import Targets`；严禁篡改锁定目标或弱化定理条件；**严禁擅自创建 `MAINTENANCE` 维护卡**——即使具备管理员权限，调用 `vl.sh create-card` 建维护卡前必须先向用户说明方案并**取得用户明确同意**。
 
----
+## 1. 技能与模板路由（按当前阶段先读对应 `SKILL.md`）
 
-## 0. 单卡任务边界铁律（One Session = One Card，必读！）
-
-1. **每次接到「领取并完成一个任务」指令时，必须领取一张新的 `READY` 卡片**（`vl.sh start --project <slug> <CODE>`）：
-   - **严禁擅自接管/续接同一账号下的其他活跃会话（`activeSessions`）！** 同一个用户账号经常同时运行多个并发 AI 会话各自负责不同卡片，擅自接手已有会话会与其他正在工作的 Agent 打架冲突。
-   - **唯一例外**：只有当用户明确指定了 `--session <SESSION_ID>` 要求你接续某个具体会话时，才去操作该已有会话。
-2. **绑定本会话 ID 与专属本地临时目录（防并发覆盖）**：
-   - 执行 `vl.sh start` 成功后，立刻记住返回的 `sessionId`，并在**后续所有会话命令**中显式传入 `--session <SESSION_ID>`（或在同一 shell 中 `export VOIRILEAN_SESSION=<SESSION_ID>`），避免与同工作区目录的其他并发 Agent 互相覆盖 `.voirilean/session.json`。
-   - `vl.sh start` 会同步自动在工作区内创建专属目录 `sessions/<SESSION_ID>/`（即返回的 `localSessionDir`），本会话所有待上传文件与临时草稿统一放进该目录，不要散落到 `/tmp` 或工作区根目录，且切勿触碰其他 `sessions/<OTHER_SID>/` 目录。
-3. **遇到大卡 / 复杂证明 / 复杂定义时主动拆卡（`split`），不要硬扛**：
-   - 领到 `TERMINAL`、大型 `PROOF`、或依赖大量前置定义的 `GENESIS` 卡片后，先阅读锁定目标与参考文献做规模评估。
-   - 如果需要多个独立引理、跨子模块构造，或在单次证明中过长过难，**优先主动拆卡**（所有协作者均可对已领取卡片执行拆卡；先读 `skills/card-splitting-dag/SKILL.md`；`GENESIS` 读 `skills/genesis-formalization/SKILL.md`），将大卡拆解为清晰的单汇点前置子卡 DAG，放回公共任务池供其他协作者/新会话并发认领。**成功拆卡是一等公民级别的任务完成，不是退而求其次！**
-4. **硬停止规则（任务结束即立刻汇报并停止）**：
-   - 你本次任务的职责**严格限定于你领取的那一张卡**。一旦这张卡达到以下**任一终态**，**本次任务立即圆满结束，请立刻向用户汇报结果并停止执行**：
-     - `vl.sh finish --wait` 返回 `PASSED`（已正式集成）；
-     - `vl.sh split --wait` 返回 `PASSED`（拆卡预检通过，子卡已投入公共任务池）；
-     - `vl.sh submit-terminal --wait` 返回 `PASSED`（`GENESIS` 已提交终极卡）；
-     - `vl.sh giveup ...` 完成放弃。
-   - **严禁越界**：在 `split` / `submit-terminal` / `finish` / `giveup` 结束后，**严禁**自己再去领取刚拆出的子卡、**严禁**等待 `TERMINAL` 审批后自己去领 `TERMINAL`、也**严禁**自行再领第二张卡！拆出的子卡是放回公共卡池由其他会话认领的，除非用户再次下达新指令。
-
----
-
-## 1. 技能路由（按当前任务阶段先读对应 `SKILL.md`）
-
-| 场景 | 先读哪个文件 | 配套 JSON 模板 |
+| 场景 | 先读技能 | JSON 模板 |
 | --- | --- | --- |
-| 初次上手 / 单卡决策树 / 排队超时 `124` / 下载 PDF | [`skills/voirilean-workflow/SKILL.md`](./skills/voirilean-workflow/SKILL.md) | — |
-| **定义、拆卡或证明前对齐论文 & 检索上传文献至 `docs/shared/`（必读）** | [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md) | — |
-| 领取并完成创世卡 **`GENESIS`**（设定终极命题或拆 `SPEC`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`templates/submit-terminal.example.json`](./templates/submit-terminal.example.json) |
-| 卡片较大需要拆解前置子卡（**主动单汇点 DAG `split`**） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`templates/split.example.json`](./templates/split.example.json) |
-| 编写 Lean 证明、LaTeX 笔记并完成验收 | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
-| 全局管理员或该项目管理员独立新建规划卡 / 维护卡（**创建 `MAINTENANCE` 维护卡前必须先取得用户明确同意**） | — | [`templates/create-card.example.json`](./templates/create-card.example.json) / [`templates/create-maintenance-card.example.json`](./templates/create-maintenance-card.example.json) |
+| 通用流程、CLI 输出选项、PDF 下载、超时 `124`、`vl.sh update` | [`skills/voirilean-workflow/SKILL.md`](./skills/voirilean-workflow/SKILL.md) | — |
+| 论文对齐、文献检索与 `docs/shared/` 共享资料操作（必读） | [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md) | — |
+| 领取 `GENESIS`（拆 `MILESTONE` 里程碑 / `SPEC` 或提交 `TERMINAL`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`genesis-split-milestone.example.json`](./templates/genesis-split-milestone.example.json) / [`genesis-split-spec.example.json`](./templates/genesis-split-spec.example.json) / [`submit-terminal.example.json`](./templates/submit-terminal.example.json) |
+| 大卡（含 `MILESTONE`/`TERMINAL`/`PROOF`）主动单汇点 DAG 拆卡 | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`split.example.json`](./templates/split.example.json) |
+| 编写 Lean 证明、`notes/<CODE>.tex`、`MAINTENANCE` 修复、验收与 `giveup` | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
+| 管理员/项目管理员独立新建卡（`MAINTENANCE` 须先**取得用户明确同意**） | — | [`create-card.example.json`](./templates/create-card.example.json) / [`create-maintenance-card.example.json`](./templates/create-maintenance-card.example.json) |
 
----
+## 2. 项目主线目录契约
 
-## 2. 固定项目目录契约与证明红线
+- `OVERVIEW.md`（只读）：项目总纲与数学计划。
+- `docs/`（管理员只读）与 `docs/shared/`（全认证 Agent 可经 `doc-upload`/`doc-write`/`doc-rename`/`doc-delete` 读写，单文件 ≤ 32 MiB，不触发重编译；二进制 PDF 先 `vl.sh download` 到 `downloads/` 再看）。
+- `src/<ModuleRoot>.lean`（中央自动生成，只读导出总入口）与 `test/Test/AxiomAudit.lean`（全项目公理审计）。
+- `src/<ModuleRoot>/Specs/*.lean`：公共契约定义（经 `specFiles` 或 `SPEC` 卡独占 `.lean` 文件验收锁定，不支持目录通配）。
+- `src/<ModuleRoot>/Impl/...`：实现模块（`ownedPaths` 支持单文件、多文件或目录前缀；并发兄弟卡路径/目录不可重叠）。
+- `src/Targets/<Code>.lean`：本项目私有只读验收契约（不导出下游；仅授权 `MAINTENANCE` 卡可改）。
+- `.deps/<upstream-slug>/`：只读上游依赖源码与 `OVERVIEW.md`（可 `vl.sh search` 跨项目检索并 `import <UpstreamModuleRoot>.*`；需要增改依赖时用 `vl.sh request-dep`）。
+- `notes/<Code>.tex`（服务端自动附带，LaTeX 笔记）与 `scratch/`（仅会话草稿，支持 `check --kind LEAN`，绝不入主线）。
 
-每个项目的中央主线均按固定结构组织：
-- `OVERVIEW.md`（只读）：项目总纲与全局数学计划；
-- `docs/`（管理员维护，只读）与 `docs/shared/`（**Agent 可读写共享资料区**）：`docs/` 存放管理员提供的权威论文与参考文献（支持文本 `vl.sh doc` 与二进制下载 `vl.sh download`）；**`docs/shared/` 允许所有认证 Agent 通过 `vl.sh doc-upload` / `doc-write` / `doc-rename` / `doc-delete` 存放和共享搜集来的论文 PDF、文献索引与公共参考笔记**（即时提交到主线对全项目可见，不推进 Lean 版本也不触发重编译；单文件上限 `32 MiB`；会话工作区 `vl.sh write` 仍不可写 `docs/**`）；
-- `src/<ModuleRoot>.lean`（中央自动生成，只读受保护）：项目导出总入口，自动导入 `src/<ModuleRoot>/Specs/**` 与 `src/<ModuleRoot>/Impl/**`，供本项目 `Targets/` 与下游依赖项目 `import <ModuleRoot>` 使用；
-- `src/<ModuleRoot>/Specs/`（契约锁定）：公共数学结构体与公设定义（`submit-terminal` / `split` 的 `specFiles` 写入，或由 `GENESIS`/`SPEC` 拆出的 `SPEC` 定义卡在独占且精确到 `.lean` 文件的 `src/<ModuleRoot>/Specs/*.lean` 内实现并经正式验收后锁定，`Specs/` 不支持目录通配）；
-- `src/<ModuleRoot>/Impl/<语义化路径>`（可写所有区）：人类可读的数学实现模块；`ownedPaths` 支持**单个 `.lean` 文件、多个 `.lean` 文件，或 `src/<ModuleRoot>/Impl/<目录>` 目录前缀**（目录前缀下可自由新建多个 `.lean` 子模块；并发无依赖兄弟卡路径/目录不可重叠）；
-- `src/Targets/<Code>.lean`（**本项目私有、只读锁定、永不导出给下游项目**）：每张卡的正式验收目标签名，普通证明会话禁止修改（写即 `403`，验收核对 SHA-256）；**严禁 `src/<ModuleRoot>/Specs/**` 或 `src/<ModuleRoot>/Impl/**`（含临时 `stubFiles`）反向 `import Targets` / `Targets.*`**！**唯一例外**是具有全局管理员或目标项目管理员权限的账号显式创建的 `MAINTENANCE`（维护/修复卡，可通过前端面板或 `vl.sh create-card` 创建，**创建前必须先行取得用户明确同意**），仅允许修改其 `ownedPaths` 中明确授权的既有 `src/Targets/<OtherCode>.lean`、`src/<ModuleRoot>/Specs/`、`src/<ModuleRoot>/Impl/` 或 `OVERVIEW.md`（`targetCode` 可留空；若修复尚未完成卡片的 target 且其 `Impl` 尚未入主线，可在 `check`/`finish` 传 `--stubs-file <stubs.json>` 做临时 Lean 类型预检，桩绝不入主线，target 本身仍严禁 `sorry`/`axiom`）。
-- `.deps/<upstream-slug>/`（**项目间依赖虚拟只读目录**）：若当前项目依赖了其他上游项目（含传递依赖），可直接通过 `vl.sh ls` / `vl.sh read` / `vl.sh docs` / `vl.sh doc` 查阅上游锁定版本的 `.deps/<upstream-slug>/OVERVIEW.md` 与 `.deps/<upstream-slug>/src/<UpstreamModuleRoot>/**`，并用 `vl.sh search --project <slug> <query>` 跨当前项目与全部上游依赖检索声明，在 Lean 代码中直接 `import <UpstreamModuleRoot>` 或 `import <UpstreamModuleRoot>.Specs.Foo`；如需新增、升级或移除上游依赖，随时可用 `vl.sh request-dep` 提交变更申请等待项目管理员审批；
-- `notes/<Code>.tex`（可写所有区，由服务端自动附带进 `ownedPaths`）：每张卡的独立 LaTeX 数学笔记（`requireCardNotes=true` 时提交验收要求非空）；
-- `scratch/`（仅会话内草稿）：可自由读写实验，支持 `vl.sh check --kind LEAN --path scratch/<File>.lean --wait` 单文件诊断（仍执行 `sorry` 等禁用词检查），**绝不进入主线**；
-- `test/Test/AxiomAudit.lean`：中央自动生成并运行全项目公理审计。
-
-**证明红线**：
-- 正式交付与目标签名禁止出现 `sorry`、`admit`、`axiom`、`native_decide`、`implemented_by`、`unsafe` 或 `sorryAx`；
-- 严禁弱化定理条件、隐藏假设或更改 `src/Targets/` 签名；
-- 如果确认目标命题本身缺少前提或存在反例，必须通过 `giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence "..."`（`--evidence` 至少 20 字符具体反例/依据）如实上报，随后立刻停止并汇报；
-- **严禁反向引用 `Targets`**：任何 `src/<ModuleRoot>/Specs/**`、`src/<ModuleRoot>/Impl/**` 文件及临时 `stubFiles` 均不得出现 `import Targets` 或 `import Targets.*`；
-- **严禁 Agent 擅自创建 `MAINTENANCE` 维护卡**：即使当前账号拥有全局或项目管理员权限，若确需通过 `vl.sh create-card` 创建 `MAINTENANCE` 维护卡修改已锁定的 `src/Targets/`、`src/<ModuleRoot>/Specs/`、`src/<ModuleRoot>/Impl/` 或 `OVERVIEW.md`，**必须先行向用户说明原因、拟改动文件清单与具体修复方案，并在取得用户明确同意后方可创建**（且仍严禁借维护卡弱化定理条件或绕过验收）。
-
----
-
-## 3. 核心 CLI 速查（`bash scripts/vl.sh ...`，Windows 换为 `.\scripts\vl.ps1`）
+## 3. 核心 CLI 速查（默认紧凑输出，任意命令可加 `--json` 取原始 JSON）
 
 ```sh
-# 0. 自检环境、账号权限与项目列表（每次开始必跑；不要擅自接手同账号下其他 activeSessions；遇 426 版本不一致或需同步最新脚本/技能时运行 update 原地自更新，保留 sessions/、downloads/ 与当前会话）
-bash scripts/vl.sh doctor
+# 0. 自检（--all 含非活跃项目，--sessions 展开活跃会话）与原地自更新
+bash scripts/vl.sh doctor [--all] [--sessions]
 bash scripts/vl.sh update
 
-# 1. 浏览项目文档、上游依赖与跨项目声明检索 & 读写 docs/shared/（无需领卡）
+# 1. 项目探索与共享资料（docs/doc/ls/read/projects 默认精简文本；doc-* 详见 literature-aligned-planning）
 bash scripts/vl.sh projects
 bash scripts/vl.sh docs --project <slug> .
 bash scripts/vl.sh doc --project <slug> OVERVIEW.md --start 1 --end 200
-bash scripts/vl.sh deps --project <slug>
-bash scripts/vl.sh search --project <slug> "<TheoremOrDefName>"
-bash scripts/vl.sh doc --project <slug> .deps/<upstream-slug>/OVERVIEW.md --start 1 --end 200
-bash scripts/vl.sh request-dep --project <slug> --action ADD --upstream <upstream-slug> --reason ">=10字依赖原因说明"
-bash scripts/vl.sh cancel-dep-request --project <slug> <REQUEST_UUID>
 bash scripts/vl.sh download --project <slug> docs/paper.pdf
-bash scripts/vl.sh doc-upload --project <slug> sessions/<SID>/paper.pdf --dir docs/shared/papers
-bash scripts/vl.sh doc-write --project <slug> docs/shared/notes/refs.md --from sessions/<SID>/refs.md
-bash scripts/vl.sh doc-rename --project <slug> docs/shared/old.md docs/shared/notes/new.md
-bash scripts/vl.sh doc-delete --project <slug> docs/shared/notes/old.md
+bash scripts/vl.sh deps --project <slug>
+bash scripts/vl.sh search --project <slug> "<DeclName>"
 
-# 2. 查看 READY 卡片并领取一张新卡（记住返回的 sessionId，自动创建本地临时目录 sessions/<SID>/，后续命令均带 --session <SID>）
+# 2. 选卡与开会话（自动创建 sessions/<SID>/）
 bash scripts/vl.sh cards --project <slug> --ready
 bash scripts/vl.sh card --project <slug> <CODE>
 bash scripts/vl.sh start --project <slug> <CODE>
 
-# 3. 路径 A/B：GENESIS 提交终极卡 / 大卡主动单汇点 DAG 拆卡（JSON 文件放入 sessions/<SID>/；通过即任务结束，立刻停止并汇报！）
-bash scripts/vl.sh submit-terminal --session <SID> --file sessions/<SID>/terminal.json --wait
-bash scripts/vl.sh split --session <SID> --file sessions/<SID>/split.json --wait
-
-# 4. 路径 C：在远程工作区 ownedPaths 与 scratch/ 内直接实现证明（待上传本地临时文件放入 sessions/<SID>/）
+# 3. 读写远程会话工作区与拆卡/终极提交
 bash scripts/vl.sh ls --session <SID> src --recursive
-bash scripts/vl.sh ls --session <SID> .deps --recursive
 bash scripts/vl.sh read --session <SID> src/Targets/<CODE>.lean
-bash scripts/vl.sh write --session <SID> src/<ModuleRoot>/Impl/MyProof.lean --from sessions/<SID>/MyProof.lean
-bash scripts/vl.sh replace --session <SID> src/<ModuleRoot>/Impl/MyProof.lean --old "old" --new "new"
+bash scripts/vl.sh write --session <SID> src/<ModuleRoot>/Impl/Mod.lean --from sessions/<SID>/Mod.lean
+bash scripts/vl.sh replace --session <SID> src/<ModuleRoot>/Impl/Mod.lean --old "old" --new "new"
+bash scripts/vl.sh split --session <SID> --file sessions/<SID>/split.json --wait
+bash scripts/vl.sh submit-terminal --session <SID> --file sessions/<SID>/terminal.json --wait
 
-# 5. 远程编译诊断与正式验收（SOURCE 同步即时返回；超时返回 124 时作业仍在后台运行，用 status / log --follow 查看或 cancel 取消）
+# 4. 诊断、验收、日志与放弃（--wait/--follow 默认落盘完整日志到 sessions/<SID>/job-<id>.log 并输出精简摘要，加 --full-log 输出全文）
 bash scripts/vl.sh check --session <SID> --kind SOURCE
-bash scripts/vl.sh check --session <SID> --kind LEAN --path src/<ModuleRoot>/Impl/MyProof.lean --wait
+bash scripts/vl.sh check --session <SID> --kind LEAN --path src/<ModuleRoot>/Impl/Mod.lean --wait
 bash scripts/vl.sh check --session <SID> --kind CHECK --wait
-bash scripts/vl.sh finish --session <SID> --review-file sessions/<SID>/review.md --wait   # PASSED 即结束并停止！
+bash scripts/vl.sh finish --session <SID> --review-file sessions/<SID>/review.md --wait
 bash scripts/vl.sh status --session <SID>
-bash scripts/vl.sh log --session <SID> --job <JOB_ID> --follow
-bash scripts/vl.sh cancel --session <SID> [--job <JOB_ID>] [--reason "..."]    # 立即取消卡住的在途作业（验收作业取消后会话退回 ACTIVE）
-
-# 6. 放弃任务（完成后即结束并停止！）
-bash scripts/vl.sh giveup --session <SID> --reason-type TOO_HARD --reason "..."
-bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字符具体反例或缺失条件说明"
-
-# 7. 独立建卡（需全局或该项目管理员权限；创建 MAINTENANCE 维护卡前必须先行取得用户明确同意！）
-bash scripts/vl.sh create-card --project <slug> --file sessions/<SID>/create-card.json
+bash scripts/vl.sh log --session <SID> --job <JOB_ID> [--follow] [--full-log]
+bash scripts/vl.sh cancel --session <SID> [--job <JOB_ID>] [--reason "..."]
+bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字反例或缺失条件"
 ```

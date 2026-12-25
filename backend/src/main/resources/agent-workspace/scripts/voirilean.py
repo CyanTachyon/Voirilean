@@ -234,10 +234,67 @@ def api_request(method, path, *, query=None, body=None, raw_body=None, content_t
         return json.loads(resp.read().decode("utf-8"))
 
 
-def print_json(data):
-    print(json.dumps(data, ensure_ascii=False, indent=2))
-    if isinstance(data, dict) and isinstance(data.get("data"), dict) and data["data"].get("warning"):
-        print(f"[WARNING] {data['data']['warning']}", file=sys.stderr)
+def unwrap_data(resp):
+    data = resp["data"] if isinstance(resp, dict) and "data" in resp and "code" in resp else resp
+    if isinstance(data, dict) and data.get("warning"):
+        print(f"[WARNING] {data['warning']}", file=sys.stderr)
+    return data
+
+
+def emit_json(payload, *, pretty=False):
+    print(json.dumps(payload, ensure_ascii=False, **({"indent": 2} if pretty else {"separators": (",", ":")})))
+
+
+def print_data(resp, *, pretty=False):
+    emit_json(unwrap_data(resp), pretty=pretty)
+
+
+def format_file_read(data):
+    start = int(data.get("startLine") or 1)
+    sha = data.get("sha256") or ""
+    flags = "".join(f", {k}" for k in ("owned", "truncated") if data.get(k))
+    print(f"# {data.get('path', '')} (lines {start}-{data.get('endLine') or start}/{data.get('totalLines') or 0}, "
+          f"{data.get('size') or 0}B{f', sha256={sha}' if sha else ''}{flags})")
+    content = data.get("content") or ""
+    print("\n".join(f"{i}: {ln}" for i, ln in enumerate(content.split("\n"), start=start)) if content else "(empty)")
+
+
+def format_entries(entries, *, header=None):
+    if header:
+        print(header)
+    if not entries:
+        print("(empty)")
+        return
+    for e in entries:
+        tag = "D" if str(e.get("type") or "FILE").upper() == "DIRECTORY" else "F"
+        sz = f" ({e.get('size', 0)}B)" if tag == "F" else ""
+        print(f"{tag} {e.get('path') or e.get('name') or ''}{sz}{' [owned]' if e.get('owned') else ''}")
+
+
+def format_projects(data):
+    items = data.get("projects") if isinstance(data, dict) else data
+    if not items:
+        print("(no projects)")
+        return
+    for p in items:
+        print(f"{p.get('id', '')} [{p.get('status', '')}] root={p.get('moduleRoot', '')} "
+              f"cards={p.get('completedCards', 0)}/{p.get('totalCards', 0)} "
+              f"workers={p.get('readyWorkers', 0)} tc={p.get('leanToolchain', '')} | {p.get('title', '')}")
+        goal = " ".join(str(p.get("goal") or "").split())
+        if goal:
+            print(f"  goal: {goal[:200]}{'…' if len(goal) > 200 else ''}")
+        if p.get("dependencies"):
+            print("  deps: " + ", ".join(f"{d.get('dependsOnProjectId')}@{d.get('pinnedLeanRevisionSeq')}" for d in p["dependencies"]))
+
+
+def summarize_job_log(text, rel_log_path, tail_lines=40):
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    if len(lines) <= tail_lines:
+        return text if text.endswith("\n") else text + "\n"
+    return (f"... ({len(lines) - tail_lines} earlier lines omitted; full log: {rel_log_path}, pass --full-log for all) ...\n"
+            + "\n".join(lines[-tail_lines:]) + "\n")
 
 
 def bounded_timeout(requested, default_val, max_val):
@@ -250,69 +307,98 @@ def bounded_timeout(requested, default_val, max_val):
     return t
 
 
-def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limit=65536, output_stream=None, raise_on_fail=True):
+def open_job_log_archive(sid, job_id, append=False):
+    safe_jid = "".join(c if c.isalnum() or c in "_.-" else "_" for c in str(job_id).strip()) or "job"
+    rel = f"sessions/{sid}/job-{safe_jid}.log"
+    try:
+        return (ensure_session_dir(sid) / f"job-{safe_jid}.log").open("a" if append else "w", encoding="utf-8"), rel
+    except Exception:
+        return None, rel
+
+
+def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limit=65536, output_stream=None, raise_on_fail=True, full_log=False):
     if interval <= 0:
         raise RuntimeError("--interval must be > 0")
     out = output_stream or sys.stdout
     log_path = session_path(sid, f"/job/{urllib.parse.quote(str(job_id), safe='')}/log")
-    offset, queued_since, warned_queued, net_errors = max(0, int(initial_offset)), None, False, 0
-    chunk_limit = max(1, int(limit))
-    deadline = time.monotonic() + max_timeout
-    while True:
-        try:
-            resp = api_request("GET", log_path, query={"offset": offset, "limit": chunk_limit})
-            net_errors = 0
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            net_errors += 1
-            if net_errors > 5 or time.monotonic() >= deadline:
-                raise RuntimeError(f"Network error polling job {job_id}: {exc}") from exc
-            wait = min(float(2 ** (net_errors - 1)), 10.0, max(0.2, deadline - time.monotonic()))
-            print(f"[WARNING] transient network error polling job {job_id} ({exc}); retrying in {wait:.1f}s", file=sys.stderr)
-            time.sleep(wait)
-            continue
+    offset, queued_since, warned_queued, net_errors, last_status = max(0, int(initial_offset)), None, False, 0, None
+    chunk_limit, deadline, chunks = max(1, int(limit)), time.monotonic() + max_timeout, []
+    log_fh, rel_log_path = open_job_log_archive(sid, job_id, append=(offset > 0))
+    try:
+        while True:
+            try:
+                resp = api_request("GET", log_path, query={"offset": offset, "limit": chunk_limit})
+                net_errors = 0
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                net_errors += 1
+                if net_errors > 5 or time.monotonic() >= deadline:
+                    raise RuntimeError(f"Network error polling job {job_id}: {exc}") from exc
+                wait = min(float(2 ** (net_errors - 1)), 10.0, max(0.2, deadline - time.monotonic()))
+                print(f"[WARNING] transient network error polling job {job_id} ({exc}); retrying in {wait:.1f}s", file=sys.stderr)
+                time.sleep(wait)
+                continue
 
-        data = resp.get("data") or {}
-        content = data.get("content") or ""
-        if content:
-            out.write(content)
-            out.flush()
-        offset = int(data.get("nextOffset", offset))
-        state = str(data.get("state") or "")
+            data = resp.get("data") or {}
+            content = data.get("content") or ""
+            if content:
+                if log_fh is not None:
+                    log_fh.write(content)
+                    log_fh.flush()
+                if full_log:
+                    out.write(content)
+                    out.flush()
+                else:
+                    chunks.append(content)
+            offset, state, phase = int(data.get("nextOffset", offset)), str(data.get("state") or ""), str(data.get("phase") or "")
 
-        if state == "QUEUED":
-            queued_since = queued_since or time.monotonic()
-            if not warned_queued and time.monotonic() - queued_since > 30:
-                print(f"[WARNING] job {job_id} has been QUEUED for >30s (check online workers / runtime provisioning).", file=sys.stderr)
-                warned_queued = True
-        else:
-            queued_since = None
+            if not full_log and (state, phase) != last_status and (state or phase):
+                last_status = (state, phase)
+                print(f"[job {str(job_id)[:8]}] state={state}{f' phase={phase}' if phase else ''}", file=sys.stderr)
 
-        if bool(data.get("eof")) or (state in TERMINAL_JOB_STATES and not content):
-            print(f"\n[job {job_id}] finished with state={state}", file=sys.stderr)
-            if raise_on_fail and state != "PASSED":
-                raise SystemExit(1)
-            return state
+            if state == "QUEUED":
+                queued_since = queued_since or time.monotonic()
+                if not warned_queued and time.monotonic() - queued_since > 30:
+                    print(f"[WARNING] job {job_id} has been QUEUED for >30s (check online workers / runtime provisioning).", file=sys.stderr)
+                    warned_queued = True
+            else:
+                queued_since = None
 
-        if time.monotonic() >= deadline:
-            print(
-                f"\n[TIMEOUT] Timed out after {max_timeout}s waiting for job {job_id} (last state={state}). "
-                f"Backend job remains queued/running; resume with: bash scripts/vl.sh log --session {sid} --job {job_id} --follow "
-                f"or cancel with: bash scripts/vl.sh cancel --session {sid} --job {job_id}",
-                file=sys.stderr,
-            )
-            raise SystemExit(124)
+            if bool(data.get("eof")) or (state in TERMINAL_JOB_STATES and not content):
+                if not full_log and chunks:
+                    out.write(summarize_job_log("".join(chunks), rel_log_path))
+                    out.flush()
+                print(f"\n[job {job_id}] finished with state={state} | log: {rel_log_path}", file=sys.stderr)
+                if raise_on_fail and state != "PASSED":
+                    raise SystemExit(1)
+                return state
 
-        time.sleep(min(0.2 if content else interval, max(0.2, deadline - time.monotonic())))
+            if time.monotonic() >= deadline:
+                if not full_log and chunks:
+                    out.write(summarize_job_log("".join(chunks), rel_log_path))
+                    out.flush()
+                print(
+                    f"\n[TIMEOUT] Timed out after {max_timeout}s waiting for job {job_id} (last state={state}) | log: {rel_log_path}. "
+                    f"Backend job remains queued/running; resume with: bash scripts/vl.sh log --session {sid} --job {job_id} --follow "
+                    f"or cancel with: bash scripts/vl.sh cancel --session {sid} --job {job_id}",
+                    file=sys.stderr,
+                )
+                raise SystemExit(124)
+
+            time.sleep(min(0.2 if content else interval, max(0.2, deadline - time.monotonic())))
+    finally:
+        if log_fh is not None:
+            log_fh.close()
 
 
 def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200, max_timeout=3600, clear_on_pass=True):
     sid = resolve_session_id(args.session)
     resp = api_request("POST", session_path(sid, suffix), body=body)
-    print_json(resp)
-    data = resp.get("data") or {}
-    job_id = data.get(job_key)
+    data = unwrap_data(resp)
+    emit_json(data, pretty=args.json)
+    job_id = data.get(job_key) if isinstance(data, dict) else None
     if args.wait and job_id:
-        stream_job_log(sid, job_id, args.interval, bounded_timeout(args.timeout, default_timeout, max_timeout), output_stream=sys.stderr)
+        stream_job_log(sid, job_id, args.interval, bounded_timeout(args.timeout, default_timeout, max_timeout),
+                       output_stream=sys.stderr, full_log=bool(getattr(args, "full_log", False)))
         if clear_on_pass:
             clear_session_if_matches(sid)
     return resp
@@ -457,7 +543,7 @@ def cmd_update(args):
         _CACHED_CREDENTIALS = None
 
         changed = bool(updated_files or old_version != new_version)
-        print(json.dumps({
+        emit_json({
             "ok": True,
             "serverUrl": new_server_url,
             "oldWorkspaceVersion": old_version,
@@ -466,7 +552,7 @@ def cmd_update(args):
             "updatedFiles": updated_files,
             "unchangedCount": unchanged_count,
             "preserved": ["sessions/", "downloads/", ".voirilean/session.json"],
-        }, ensure_ascii=False, indent=2))
+        }, pretty=args.json)
         ver_label = f"v{old_version} -> v{new_version}" if old_version != new_version else f"v{new_version}"
         print(
             f"[INFO] Workspace {'updated' if changed else 'already up to date'} ({ver_label}): "
@@ -481,52 +567,51 @@ def cmd_update(args):
             pass
 
 
-def cmd_doctor(_args):
+def cmd_doctor(args):
     server_url, user_uuid, workspace_version = load_credentials()
-    me = api_request("GET", "/work/me")
+    me = api_request("GET", "/work/me", query={"allProjects": "true" if args.all else None, "includeSessions": "true" if args.sessions else None})
+    account = unwrap_data(me)
     local_sess = load_session_data()
-    print(json.dumps({
-        "ok": True,
-        "workspaceRoot": str(WORKSPACE_ROOT),
-        "sessionsDir": str(SESSIONS_DIR),
-        "serverUrl": server_url,
-        "workspaceVersion": workspace_version,
-        "userUuidPrefix": user_uuid[:8] + "...",
-        "localSession": {
-            "sessionId": local_sess.get("sessionId"),
-            "projectId": local_sess.get("projectId"),
-            "cardCode": local_sess.get("cardCode"),
-            "sessionDir": local_sess.get("sessionDir"),
-        } if local_sess else None,
-        "account": me.get("data") if isinstance(me, dict) else {},
-    }, ensure_ascii=False, indent=2))
+    emit_json({
+        "ok": True, "workspaceRoot": str(WORKSPACE_ROOT), "sessionsDir": str(SESSIONS_DIR),
+        "serverUrl": server_url, "workspaceVersion": workspace_version, "userUuidPrefix": user_uuid[:8] + "...",
+        "localSession": {k: local_sess.get(k) for k in ("sessionId", "projectId", "cardCode", "sessionDir")} if local_sess else None,
+        "account": compact(account) if isinstance(account, dict) else {},
+    }, pretty=args.json)
 
 
-def passthrough(method, path_fn, *, query_fn=None, body_fn=None):
+def passthrough(method, path_fn, *, query_fn=None, body_fn=None, formatter=None):
     def _handler(args):
-        print_json(api_request(
+        resp = api_request(
             method,
             path_fn(args),
             query=query_fn(args) if query_fn else None,
             body=body_fn(args) if body_fn else None,
-        ))
+        )
+        data = unwrap_data(resp)
+        if formatter is not None and not args.json:
+            formatter(data)
+        else:
+            emit_json(data, pretty=args.json)
     return _handler
 
 
-def project_passthrough(method, suffix_fn, *, query_fn=None, body_fn=None):
+def project_passthrough(method, suffix_fn, *, query_fn=None, body_fn=None, formatter=None):
     return passthrough(
         method,
         lambda a: project_path(resolve_project_id(a.project, required=True), suffix_fn(a) if callable(suffix_fn) else suffix_fn),
         query_fn=query_fn,
         body_fn=body_fn,
+        formatter=formatter,
     )
 
 
-def session_passthrough(method, suffix, *, body_fn):
+def session_passthrough(method, suffix, *, body_fn, formatter=None):
     return passthrough(
         method,
         lambda a: session_path(resolve_session_id(a.session), suffix),
         body_fn=body_fn,
+        formatter=formatter,
     )
 
 
@@ -549,8 +634,8 @@ def cmd_download(args):
             return total
 
         total_bytes = atomic_write(out_path, write_stream, mode="wb", prefix=".dl.")
-    print(json.dumps({"ok": True, "projectId": pid, "remotePath": remote_path,
-                      "localPath": str(out_path), "bytes": total_bytes}, ensure_ascii=False, indent=2))
+    emit_json({"ok": True, "projectId": pid, "remotePath": remote_path,
+               "localPath": str(out_path), "bytes": total_bytes}, pretty=args.json)
 
 
 def cmd_doc_upload(args):
@@ -570,13 +655,13 @@ def cmd_doc_upload(args):
     if args.path:
         fields.append(("path", args.path))
     content_type, payload = encode_multipart_form_data(fields, file_parts)
-    print_json(api_request(
+    print_data(api_request(
         "POST",
         project_path(pid, "/shared-docs/upload"),
         raw_body=payload,
         content_type=content_type,
         timeout=180,
-    ))
+    ), pretty=args.json)
 
 
 def cmd_create_card(args):
@@ -590,14 +675,13 @@ def cmd_create_card(args):
             "[NOTICE] 正在通过 /work/cards 创建 MAINTENANCE 维护卡（需全局管理员或目标项目管理员权限；请确保已先行取得用户明确同意）。",
             file=sys.stderr,
         )
-    print_json(api_request("POST", "/work/cards", body=payload))
+    print_data(api_request("POST", "/work/cards", body=payload), pretty=args.json)
 
 
 def cmd_start(args):
     pid = resolve_project_id(args.project, required=True)
     resp = api_request("POST", "/work/session", body={"projectId": pid, "cardId": args.card_id})
-    data = resp.get("data")
-    session_dir = None
+    data = unwrap_data(resp)
     rel_dir = None
     if isinstance(data, dict) and data.get("sessionId"):
         sid = str(data["sessionId"])
@@ -612,26 +696,18 @@ def cmd_start(args):
         }))
         data["localSessionDir"] = str(session_dir)
         data["localSessionRelDir"] = rel_dir
-        data["localSessionHint"] = (
-            f"请将该会话的所有本地临时文件（如待上传的 .lean/.tex 草稿、review.md、split.json、terminal.json、stubs.json 等）"
-            f"统一放入工作区目录 `{rel_dir}/`（{session_dir}），禁止写入 /tmp 或工作区外部路径；会话结束后目录会保留。"
-        )
-    print_json(resp)
-    if session_dir is not None and rel_dir is not None:
-        print(
-            f"[INFO] 已在工作区自动创建本会话临时目录: {session_dir} ({rel_dir}/)\n"
-            f"[INFO] 请将该会话的全部临时内容（待上传的 .lean/.tex 草稿、review.md、split.json、terminal.json、stubs.json 等）"
-            f"放在 {rel_dir}/ 中，不要写入 /tmp 或工作区外部路径（会话结束后目录会保留）。",
-            file=sys.stderr,
-        )
+    emit_json(data, pretty=args.json)
+    if rel_dir is not None:
+        print(f"[INFO] Session dir: {rel_dir}/ (put all local temp files here; never use /tmp)", file=sys.stderr)
 
 
 def cmd_status(args):
     sid = resolve_session_id(args.session)
     resp = api_request("GET", session_path(sid, "/status"), query={"limit": args.limit})
-    if isinstance(resp.get("data"), dict) and resp["data"].get("state") in TERMINAL_SESSION_STATES:
+    data = unwrap_data(resp)
+    if isinstance(data, dict) and data.get("state") in TERMINAL_SESSION_STATES:
         clear_session_if_matches(sid)
-    print_json(resp)
+    emit_json(data, pretty=args.json)
 
 
 def cmd_giveup(args):
@@ -639,7 +715,7 @@ def cmd_giveup(args):
     resp = api_request("POST", session_path(sid, "/giveup"),
                        body=compact({"reasonType": args.reason_type, "reason": args.reason, "evidence": args.evidence}))
     clear_session_if_matches(sid)
-    print_json(resp)
+    print_data(resp, pretty=args.json)
 
 
 def load_stubs_file(stubs_file):
@@ -669,28 +745,28 @@ def cmd_finish(args):
 def cmd_log(args):
     sid = resolve_session_id(args.session)
     if args.follow:
-        state = stream_job_log(
-            sid,
-            args.job,
-            args.interval,
-            bounded_timeout(args.timeout, 600, 3600),
-            initial_offset=args.offset,
-            limit=args.limit,
-            raise_on_fail=False,
-        )
+        state = stream_job_log(sid, args.job, args.interval, bounded_timeout(args.timeout, 600, 3600),
+                               initial_offset=args.offset, limit=args.limit, raise_on_fail=False, full_log=bool(args.full_log))
         if state in TERMINAL_JOB_STATES:
             try:
-                st = api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}
-                if st.get("state") in TERMINAL_SESSION_STATES:
+                if (api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}).get("state") in TERMINAL_SESSION_STATES:
                     clear_session_if_matches(sid)
             except BaseException:
                 pass
         if state != "PASSED":
             raise SystemExit(1)
-    else:
-        q_job = urllib.parse.quote(str(args.job), safe="")
-        print_json(api_request("GET", session_path(sid, f"/job/{q_job}/log"),
-                               query={"offset": args.offset, "limit": args.limit}))
+        return
+    data = unwrap_data(api_request("GET", session_path(sid, f"/job/{urllib.parse.quote(str(args.job), safe='')}/log"),
+                                   query={"offset": args.offset, "limit": args.limit}))
+    if args.json:
+        emit_json(data, pretty=True)
+        return
+    phase = data.get("phase") or ""
+    print(f"# job {data.get('jobId', args.job)} state={data.get('state', '')}{f' phase={phase}' if phase else ''} "
+          f"offset={data.get('offset', 0)}..{data.get('nextOffset', 0)} eof={bool(data.get('eof'))}")
+    content = data.get("content") or ""
+    if content:
+        sys.stdout.write(content if content.endswith("\n") else content + "\n")
 
 
 def cmd_cancel(args):
@@ -706,58 +782,70 @@ def cmd_cancel(args):
             raise RuntimeError(f"Multiple active jobs in session {sid}; specify --job <JOB_ID>: {ids}")
         job_id = str(active[0]["id"])
     q_job = urllib.parse.quote(job_id, safe="")
-    print_json(api_request("POST", session_path(sid, f"/job/{q_job}/cancel"),
-                           body=compact({"reason": args.reason})))
+    print_data(api_request("POST", session_path(sid, f"/job/{q_job}/cancel"),
+                           body=compact({"reason": args.reason})), pretty=args.json)
 
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Voirilean workspace CLI")
     parser.add_argument("--session", help="Override active session UUID")
+    parser.add_argument("--json", action="store_true", default=False, help="Output pretty unwrapped JSON")
+    json_p = argparse.ArgumentParser(add_help=False)
+    json_p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Output pretty unwrapped JSON")
     session_p = argparse.ArgumentParser(add_help=False)
     session_p.add_argument("--session", default=argparse.SUPPRESS, help="Override active session UUID")
     project_p = argparse.ArgumentParser(add_help=False)
     project_p.add_argument("--project", required=False)
     wait_p = argparse.ArgumentParser(add_help=False)
     wait_p.add_argument("--wait", action="store_true")
+    wait_p.add_argument("--full-log", dest="full_log", action="store_true", help="Stream full job log instead of bounded summary")
     wait_p.add_argument("--timeout", type=int)
     wait_p.add_argument("--interval", type=float, default=2.0)
 
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("doctor", help="Check connectivity, permissions, sessions, and projects").set_defaults(func=cmd_doctor)
+    p = sub.add_parser("doctor", parents=[json_p], help="Check connectivity, permissions, and active projects")
+    p.add_argument("--all", action="store_true", help="Include COMPLETED and ARCHIVED projects")
+    p.add_argument("--sessions", action="store_true", help="Expand activeSessions list for troubleshooting")
+    p.set_defaults(func=cmd_doctor)
+
     p = sub.add_parser(
         "update",
+        parents=[json_p],
         help="Self-update workspace scripts/skills/docs/credentials from central server (preserves sessions/, downloads/, and active session.json)",
     )
     p.add_argument("--timeout", type=int, help="Download timeout in seconds (default: 120, max: 600)")
     p.set_defaults(func=cmd_update)
-    sub.add_parser("projects", help="List available formalization projects").set_defaults(
-        func=passthrough("GET", lambda _: "/work/projects")
+
+    sub.add_parser("projects", parents=[json_p], help="List available formalization projects").set_defaults(
+        func=passthrough("GET", lambda _: "/work/projects", formatter=format_projects)
     )
 
-    p = sub.add_parser("docs", parents=[project_p], help="List project mainline files/docs")
+    p = sub.add_parser("docs", parents=[json_p, project_p], help="List project mainline files/docs")
     p.add_argument("dir", nargs="?", default="docs")
     p.add_argument("--recursive", dest="recursive", action="store_true", default=True)
     p.add_argument("--non-recursive", dest="recursive", action="store_false")
     p.set_defaults(func=project_passthrough(
         "GET", "/docs",
         query_fn=lambda a: {"dir": "" if a.dir in (".", "/", None) else a.dir, "recursive": "true" if a.recursive else "false"},
+        formatter=lambda d: format_entries(d if isinstance(d, list) else []),
     ))
 
-    p = sub.add_parser("doc", parents=[project_p], help="Read UTF-8 text file on project mainline")
+    p = sub.add_parser("doc", parents=[json_p, project_p], help="Read UTF-8 text file on project mainline")
     p.add_argument("path")
     p.add_argument("--start", type=int)
     p.add_argument("--end", type=int)
     p.set_defaults(func=project_passthrough(
         "GET", "/doc",
         query_fn=lambda a: {"path": a.path, "startLine": a.start, "endLine": a.end},
+        formatter=format_file_read,
     ))
 
-    p = sub.add_parser("download", parents=[project_p], help="Download binary/large file from project mainline")
+    p = sub.add_parser("download", parents=[json_p, project_p], help="Download binary/large file from project mainline")
     p.add_argument("path")
     p.add_argument("--out", required=False)
     p.set_defaults(func=cmd_download)
 
-    p = sub.add_parser("doc-write", parents=[project_p], help="Write/update UTF-8 text doc inside Agent-writable docs/shared/")
+    p = sub.add_parser("doc-write", parents=[json_p, project_p], help="Write/update UTF-8 text doc inside Agent-writable docs/shared/")
     p.add_argument("path", help="Destination path under docs/shared/ (relative paths default under docs/shared/)")
     p.add_argument("--from", dest="from_file", help="Read UTF-8 text content from local file")
     p.add_argument("--stdin", action="store_true", help="Read UTF-8 text content from stdin")
@@ -771,13 +859,13 @@ def build_parser():
         },
     ))
 
-    p = sub.add_parser("doc-upload", parents=[project_p], help="Upload binary/text file(s) (e.g. paper PDFs) into docs/shared/")
+    p = sub.add_parser("doc-upload", parents=[json_p, project_p], help="Upload binary/text file(s) (e.g. paper PDFs) into docs/shared/")
     p.add_argument("files", nargs="+", help="Local file path(s) to upload (max 32 MiB per file)")
     p.add_argument("--dir", help="Target directory under docs/shared/ (default: docs/shared)")
     p.add_argument("--path", help="Explicit destination path under docs/shared/ (single file upload only)")
     p.set_defaults(func=cmd_doc_upload)
 
-    p = sub.add_parser("doc-rename", parents=[project_p], help="Rename/move file or directory inside docs/shared/")
+    p = sub.add_parser("doc-rename", parents=[json_p, project_p], help="Rename/move file or directory inside docs/shared/")
     p.add_argument("from_path")
     p.add_argument("to_path")
     p.set_defaults(func=project_passthrough(
@@ -785,7 +873,7 @@ def build_parser():
         body_fn=lambda a: {"fromPath": a.from_path, "toPath": a.to_path},
     ))
 
-    p = sub.add_parser("doc-delete", parents=[project_p], help="Delete file or directory inside docs/shared/")
+    p = sub.add_parser("doc-delete", parents=[json_p, project_p], help="Delete file or directory inside docs/shared/")
     p.add_argument("path")
     p.add_argument("--recursive", action="store_true", help="Recursively delete a subdirectory inside docs/shared/")
     p.set_defaults(func=project_passthrough(
@@ -793,10 +881,10 @@ def build_parser():
         query_fn=lambda a: {"path": a.path, "recursive": "true" if a.recursive else "false"},
     ))
 
-    p = sub.add_parser("deps", parents=[project_p], help="List project direct/transitive dependencies, dependents, and dependency requests")
+    p = sub.add_parser("deps", parents=[json_p, project_p], help="List project direct/transitive dependencies, dependents, and dependency requests")
     p.set_defaults(func=project_passthrough("GET", "/dependencies"))
 
-    p = sub.add_parser("request-dep", parents=[project_p, session_p], help="Submit an inter-project dependency change request (ADD/UPGRADE/REMOVE) for admin approval")
+    p = sub.add_parser("request-dep", parents=[json_p, project_p, session_p], help="Submit an inter-project dependency change request (ADD/UPGRADE/REMOVE) for admin approval")
     p.add_argument("--action", choices=["ADD", "UPGRADE", "REMOVE"], required=True)
     p.add_argument("--upstream", required=True, help="Upstream project slug (dependsOnProjectId)")
     p.add_argument("--rev", type=int, help="Optional pinned upstream Lean revision seq (defaults to latest)")
@@ -814,19 +902,19 @@ def build_parser():
         }),
     ))
 
-    p = sub.add_parser("cancel-dep-request", parents=[project_p], help="Cancel a PENDING dependency request")
+    p = sub.add_parser("cancel-dep-request", parents=[json_p, project_p], help="Cancel a PENDING dependency request")
     p.add_argument("request_id", help="Dependency request UUID")
     p.set_defaults(func=project_passthrough(
         "DELETE",
         lambda a: f"/dependency-requests/{urllib.parse.quote(str(a.request_id), safe='')}",
     ))
 
-    p = sub.add_parser("search", parents=[project_p], help="Search Lean declarations across this project and all pinned upstream dependencies")
+    p = sub.add_parser("search", parents=[json_p, project_p], help="Search Lean declarations across this project and all pinned upstream dependencies")
     p.add_argument("query", help="Declaration name or signature substring")
     p.add_argument("--limit", type=int, default=60)
     p.set_defaults(func=project_passthrough("GET", "/search", query_fn=lambda a: {"q": a.query, "limit": a.limit}))
 
-    p = sub.add_parser("cards", parents=[project_p], help="List cards in a project")
+    p = sub.add_parser("cards", parents=[json_p, project_p], help="List cards in a project")
     p.add_argument("--status")
     p.add_argument("--kind")
     p.add_argument("--group")
@@ -843,7 +931,7 @@ def build_parser():
         },
     ))
 
-    p = sub.add_parser("card", parents=[project_p], help="Get card details")
+    p = sub.add_parser("card", parents=[json_p, project_p], help="Get card details")
     p.add_argument("card_id")
     p.set_defaults(func=passthrough(
         "GET", lambda a: f"/work/card/{urllib.parse.quote(a.card_id, safe='')}",
@@ -852,65 +940,70 @@ def build_parser():
 
     p = sub.add_parser(
         "create-card",
-        parents=[project_p],
+        parents=[json_p, project_p],
         help="Create a standalone PROOF or MAINTENANCE card (requires global or project admin; MUST obtain explicit user consent before creating a MAINTENANCE card)",
     )
     p.add_argument("--file", required=True)
     p.set_defaults(func=cmd_create_card)
 
-    p = sub.add_parser("start", parents=[project_p], help="Claim card, create session, and create sessions/<sessionId>/ temp dir")
+    p = sub.add_parser("start", parents=[json_p, project_p], help="Claim card, create session, and create sessions/<sessionId>/ temp dir")
     p.add_argument("card_id")
     p.set_defaults(func=cmd_start)
 
-    p = sub.add_parser("status", parents=[session_p], help="Get session status")
+    p = sub.add_parser("status", parents=[json_p, session_p], help="Get session status")
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("giveup", parents=[session_p], help="Give up current session with structured reason")
+    p = sub.add_parser("giveup", parents=[json_p, session_p], help="Give up current session with structured reason")
     p.add_argument("--reason-type", choices=["TOO_HARD", "INVALID_STATEMENT", "OTHER"], default="OTHER")
     p.add_argument("--reason")
     p.add_argument("--evidence")
     p.set_defaults(func=cmd_giveup)
 
-    p = sub.add_parser("split", parents=[session_p, wait_p], help="Split current card into a single-sink child DAG")
+    p = sub.add_parser("split", parents=[json_p, session_p, wait_p], help="Split current card into a single-sink child DAG")
     p.add_argument("--file", required=True)
     p.set_defaults(func=lambda a: submit_and_wait(a, "/split", json.loads(Path(a.file).read_text(encoding="utf-8")), job_key="typecheckJobId"))
 
-    p = sub.add_parser("submit-terminal", parents=[session_p, wait_p], help="Complete GENESIS by submitting TERMINAL target")
+    p = sub.add_parser("submit-terminal", parents=[json_p, session_p, wait_p], help="Complete GENESIS by submitting TERMINAL target")
     p.add_argument("--file", required=True)
     p.set_defaults(func=lambda a: submit_and_wait(a, "/submit_terminal", json.loads(Path(a.file).read_text(encoding="utf-8")), job_key="typecheckJobId"))
 
-    p = sub.add_parser("check", parents=[session_p, wait_p], help="Run diagnostic check")
+    p = sub.add_parser("check", parents=[json_p, session_p, wait_p], help="Run diagnostic check")
     p.add_argument("--kind", choices=["LEAN", "CHECK", "SOURCE"])
     p.add_argument("--path")
     p.add_argument("--stubs-file", help="Optional JSON map of temporary src/<ModuleRoot>/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_check)
 
-    p = sub.add_parser("finish", parents=[session_p, wait_p], help="Submit central acceptance")
+    p = sub.add_parser("finish", parents=[json_p, session_p, wait_p], help="Submit central acceptance")
     p.add_argument("--review-file")
     p.add_argument("--review")
     p.add_argument("--stubs-file", help="Optional JSON map of temporary src/<ModuleRoot>/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_finish)
 
-    p = sub.add_parser("ls", parents=[session_p], help="List workspace files")
+    p = sub.add_parser("ls", parents=[json_p, session_p], help="List workspace files")
     p.add_argument("path", nargs="?", default="")
     p.add_argument("--recursive", action="store_true")
     p.add_argument("--max-depth", type=int, default=None)
     p.set_defaults(func=session_passthrough(
         "POST", "/list_files",
         body_fn=lambda a: compact({"path": a.path or "", "recursive": bool(a.recursive), "maxDepth": a.max_depth}),
+        formatter=lambda d: format_entries(
+            d.get("entries") or [],
+            header=f"# {d.get('path') or '.'} ({len(d.get('entries') or [])} entries{', truncated' if d.get('truncated') else ''})",
+        ),
     ))
 
-    p = sub.add_parser("read", parents=[session_p], help="Read workspace file")
+    p = sub.add_parser("read", parents=[json_p, session_p], help="Read workspace file")
     p.add_argument("path")
     p.add_argument("--start", type=int)
     p.add_argument("--end", type=int)
     p.set_defaults(func=session_passthrough(
         "POST", "/read_file",
         body_fn=lambda a: compact({"path": a.path, "startLine": a.start, "endLine": a.end}),
+        formatter=format_file_read,
     ))
 
-    p = sub.add_parser("write", parents=[session_p], help="Write workspace file")
+    p = sub.add_parser("write", parents=[json_p, session_p], help="Write workspace file")
     p.add_argument("path")
     p.add_argument("--from", dest="from_file")
     p.add_argument("--stdin", action="store_true")
@@ -926,7 +1019,7 @@ def build_parser():
         }),
     ))
 
-    p = sub.add_parser("delete", parents=[session_p], help="Delete workspace file")
+    p = sub.add_parser("delete", parents=[json_p, session_p], help="Delete workspace file")
     p.add_argument("path")
     p.add_argument("--expected-sha256")
     p.set_defaults(func=session_passthrough(
@@ -934,7 +1027,7 @@ def build_parser():
         body_fn=lambda a: compact({"path": a.path, "expectedSha256": a.expected_sha256}),
     ))
 
-    p = sub.add_parser("replace", parents=[session_p], help="Replace text in workspace file")
+    p = sub.add_parser("replace", parents=[json_p, session_p], help="Replace text in workspace file")
     p.add_argument("path")
     p.add_argument("--old")
     p.add_argument("--old-file")
@@ -955,16 +1048,17 @@ def build_parser():
         }),
     ))
 
-    p = sub.add_parser("log", parents=[session_p], help="Read job log (diagnostic, typecheck, or acceptance)")
+    p = sub.add_parser("log", parents=[json_p, session_p], help="Read job log (diagnostic, typecheck, or acceptance)")
     p.add_argument("--job", required=True)
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--limit", type=int, default=65536)
     p.add_argument("--follow", action="store_true")
+    p.add_argument("--full-log", dest="full_log", action="store_true", help="Stream full job log instead of bounded summary when --follow")
     p.add_argument("--timeout", type=int)
     p.add_argument("--interval", type=float, default=2.0)
     p.set_defaults(func=cmd_log)
 
-    p = sub.add_parser("cancel", parents=[session_p], help="Cancel an active in-flight job in the session")
+    p = sub.add_parser("cancel", parents=[json_p, session_p], help="Cancel an active in-flight job in the session")
     p.add_argument("--job", help="Optional job UUID (defaults to the single active job in the session)")
     p.add_argument("--reason", help="Optional cancellation reason")
     p.set_defaults(func=cmd_cancel)
