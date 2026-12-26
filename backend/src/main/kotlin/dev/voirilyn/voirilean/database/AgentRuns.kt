@@ -20,7 +20,6 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         val profileId = varchar("profile_id", 36).nullable()
         val model = varchar("model", 128).nullable()
         val reasoningEffort = varchar("reasoning_effort", 16).nullable()
-        val mode = enumerationByName<AgentRunMode>("mode", 24)
         val targetCardCode = varchar("target_card_code", 64).nullable()
         val waitWhenIdle = bool("wait_when_idle").default(false)
         val autoGiveUpOnFailure = bool("auto_give_up_on_failure").default(true)
@@ -56,7 +55,7 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
 
     private fun deserialize(r: ResultRow) = AgentRunSummary(
         id = r[table.id], userId = r[table.userId], projectId = r[table.projectId], profileId = r[table.profileId],
-        model = r[table.model], reasoningEffort = r[table.reasoningEffort], mode = r[table.mode],
+        model = r[table.model], reasoningEffort = r[table.reasoningEffort],
         targetCardCode = r[table.targetCardCode], waitWhenIdle = r[table.waitWhenIdle],
         autoGiveUpOnFailure = r[table.autoGiveUpOnFailure], workerNodeId = r[table.workerNodeId],
         sandboxId = r[table.sandboxId], currentSessionId = r[table.currentSessionId], status = r[table.status],
@@ -73,7 +72,7 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         insert {
             it[table.id] = run.id; it[table.userId] = run.userId; it[table.projectId] = run.projectId
             it[table.profileId] = run.profileId; it[table.model] = run.model; it[table.reasoningEffort] = run.reasoningEffort
-            it[table.mode] = run.mode; it[table.targetCardCode] = run.targetCardCode
+            it[table.targetCardCode] = run.targetCardCode
             it[table.waitWhenIdle] = run.waitWhenIdle; it[table.autoGiveUpOnFailure] = run.autoGiveUpOnFailure
             it[table.workerNodeId] = run.workerNodeId; it[table.sandboxId] = run.sandboxId
             it[table.currentSessionId] = run.currentSessionId; it[table.status] = run.status

@@ -9,9 +9,6 @@ import kotlinx.serialization.Serializable
 enum class LlmAuthType { API_KEY, OAUTH }
 
 @Serializable
-enum class AgentRunMode { SINGLE_CARD, AUTO_LOOP }
-
-@Serializable
 enum class AgentRunStatus {
     QUEUED, STARTING, RUNNING, WAITING, COMPLETED, STOPPED, FAILED;
     fun isActive(): Boolean = this == QUEUED || this == STARTING || this == RUNNING || this == WAITING
@@ -145,7 +142,6 @@ data class AgentRunSummary(
     val profileName: String? = null,
     val model: String? = null,
     val reasoningEffort: String? = null,
-    val mode: AgentRunMode,
     val targetCardCode: String? = null,
     val waitWhenIdle: Boolean = false,
     val autoGiveUpOnFailure: Boolean = true,
@@ -183,7 +179,6 @@ data class StartAgentRunRequest(
     val profileId: String,
     val model: String,
     val reasoningEffort: String? = null,
-    val mode: AgentRunMode = AgentRunMode.SINGLE_CARD,
     val targetCardCode: String? = null,
     val resumeSessionId: String? = null,
     val workerNodeId: String? = null,

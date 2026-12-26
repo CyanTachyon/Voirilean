@@ -100,7 +100,7 @@ fun Route.agentRoutes() {
             }
             post("/oauth/{flowId}/cancel") { svc.cancelOAuthFlow(call.loginUser, reqParam("flowId")); finishCall(HttpStatus.OK) }
             get("/sandboxes") { call.loginUser; finishCall(HttpStatus.OK, svc.listAvailableSandboxes()) }
-            post("/runs") { finishCall(HttpStatus.Created, svc.startRun(call.loginUser, call.receive())) }
+            post("/runs") { finishCall(HttpStatus.OK, svc.startRun(call.loginUser, call.receive())) }
             post("/runs/{id}/stop") {
                 val req = runCatching { call.receive<StopAgentRunRequest>() }.getOrElse { StopAgentRunRequest() }
                 finishCall(HttpStatus.OK, svc.stopRun(call.loginUser, reqParam("id"), req))

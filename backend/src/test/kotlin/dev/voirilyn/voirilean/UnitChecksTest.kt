@@ -3827,7 +3827,7 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
         assertTrue("\"status\":\"RUNNING\"" in sseSample && "\"contextTokens\":0" in sseSample && "\"projectId\":\"p1\"" in sseSample, "dataJson must always encode round status=RUNNING, projectId and contextTokens=0: $sseSample")
         val resumableRunJson = contentNegotiationJson.encodeToString(
             dev.voirilyn.voirilean.dataClass.AgentRunSummary(
-                id = "run-r", userId = UserId(1), mode = dev.voirilyn.voirilean.dataClass.AgentRunMode.SINGLE_CARD,
+                id = "run-r", userId = UserId(1),
                 currentSessionId = SessionId("sess-r"), resumable = true,
                 status = dev.voirilyn.voirilean.dataClass.AgentRunStatus.STOPPED,
                 createdAt = Instant.fromEpochSeconds(1700000000L),
@@ -3839,6 +3839,23 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
         // 7. Embedded agent-sidecar bundle & agent-sandbox Dockerfile inside voirilean.jar + budget validation
         val agentDefaults = dev.voirilyn.voirilean.config.AgentCentralConfig()
         assertTrue(agentDefaults.maxDurationMinutes == 1440, "AgentCentralConfig.maxDurationMinutes must default to 1440")
+        val resolveTargeting = dev.voirilyn.voirilean.agent.AgentRunService.Companion::resolveRunTargeting
+        assertTrue(resolveTargeting(ProjectId("p1"), "P01", false, null, false) == (1 to false), "targeted card defaults to maxCards=1 and waitWhenIdle=false")
+        assertTrue(resolveTargeting(ProjectId("p1"), "P01", false, 1, false) == (1 to false), "targeted card accepts maxCards=1")
+        assertTrue(resolveTargeting(ProjectId("p1"), null, true, null, false) == (1 to false), "resumeSessionId defaults to maxCards=1 and waitWhenIdle=false")
+        assertTrue(resolveTargeting(null, null, false, null, true) == (10 to true), "untargeted global run defaults to maxCards=10 and preserves waitWhenIdle")
+        assertTrue(resolveTargeting(ProjectId("p1"), null, false, 1, false) == (1 to false), "untargeted scoped run accepts maxCards=1")
+        assertTrue(
+            runCatching { resolveTargeting(null, "P01", false, 1, false) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveTargeting(ProjectId("p1"), "P01", false, 2, false) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveTargeting(ProjectId("p1"), "P01", false, 0, false) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveTargeting(ProjectId("p1"), "P01", false, 1, true) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveTargeting(ProjectId("p1"), null, true, 5, false) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveTargeting(ProjectId("p1"), null, true, 1, true) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveTargeting(null, null, false, 0, false) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { resolveTargeting(null, null, false, 101, false) }.exceptionOrNull() is IllegalArgumentException,
+            "targeted runs must reject missing project, maxCards!=1, and waitWhenIdle=true; untargeted runs must reject maxCards outside 1..100",
+        )
         val resolveBudgets = dev.voirilyn.voirilean.agent.AgentRunService.Companion::resolveRunBudgets
         assertTrue(resolveBudgets(null, null, null, 1440) == Triple(0, 0L, 360), "null budgets default to unlimited steps/tokens and 360m")
         assertTrue(resolveBudgets(null, null, null, 120) == Triple(0, 0L, 120), "null duration defaults to min(360, maxDurationMinutes)")

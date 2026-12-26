@@ -14,8 +14,9 @@ import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.datetime.Clock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -58,6 +59,9 @@ class AgentRunService(
 ) {
     private val logger = VoirileanLogger.getLogger<AgentRunService>()
 
+    private data class StopSignal(val status: AgentRunStatus, val reason: String, val giveUpSession: Boolean? = null)
+    private data class AcquiredTarget(val project: ProjectRecord, val sessionId: SessionId, val cardCode: String, val isResume: Boolean)
+
     private data class ActiveSandboxBinding(
         val sandboxId: String,
         val runId: String,
@@ -71,15 +75,20 @@ class AgentRunService(
         val extraInstruction: String? = null,
         val attemptedCardKeys: MutableSet<String> = ConcurrentHashMap.newKeySet(),
         val eventSeq: AtomicLong = AtomicLong(0L),
-        @Volatile var runTimer: Job? = null,
-        @Volatile var currentRound: Int = 1,
+        @Volatile var loopJob: Job? = null,
+        @Volatile var currentRound: Int = 0,
         @Volatile var roundBaseSteps: Int = 0,
         @Volatile var roundBaseTokens: Long = 0L,
         @Volatile var sandboxOpened: Boolean = false,
-        @Volatile var waitingForCard: Boolean = false,
-        @Volatile var userStopped: Boolean = false,
         @Volatile var nudgeCount: Int = 0,
-    )
+        @Volatile var stopSignal: StopSignal? = null,
+        @Volatile var roundDone: CompletableDeferred<SidecarMetricsCallback>? = null,
+    ) {
+        fun stop(signal: StopSignal) {
+            if (stopSignal == null) stopSignal = signal
+            loopJob?.cancel(CancellationException(signal.reason))
+        }
+    }
 
     private data class PendingOAuthFlow(
         val userId: UserId,
@@ -96,7 +105,7 @@ class AgentRunService(
     private val pendingOAuthFlows = ConcurrentHashMap<String, PendingOAuthFlow>()
     private val disconnectGraceJobs = ConcurrentHashMap<WorkerNodeId, Job>()
     private val eventLocks = ConcurrentHashMap<String, Any>()
-    private val wakeMutex = Mutex()
+    private val cardChangeSeq = MutableStateFlow(0L)
     private var serviceScope: CoroutineScope? = null
 
     @Volatile private var cachedProviders: List<CatalogProviderView>? = null
@@ -113,16 +122,10 @@ class AgentRunService(
     fun start(parentScope: CoroutineScope) {
         val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + Dispatchers.IO)
         serviceScope = scope
-        suspend fun tryWake(pid: String?) {
-            if (activeRuns.values.any { it.waitingForCard && !it.userStopped }) {
-                runCatching { wakeWaitingRuns(pid) }.onFailure { logger.warning("wakeWaitingRuns failed: ${it.message}") }
+        scope.launch {
+            snapshotService.revisionUpdates.collect { ev ->
+                if (ev.eventType == "project_changed") cardChangeSeq.update { it + 1 }
             }
-        }
-        scope.launch {
-            snapshotService.revisionUpdates.collect { ev -> if (ev.eventType == "project_changed") tryWake(ev.projectId) }
-        }
-        scope.launch {
-            while (isActive) { delay(30_000L); tryWake(null) }
         }
     }
 
@@ -130,7 +133,7 @@ class AgentRunService(
         disconnectGraceJobs.values.forEach { it.cancel() }; disconnectGraceJobs.clear()
         val bindings = activeRuns.values.toList()
         activeRuns.clear()
-        bindings.forEach { it.runTimer?.cancel() }
+        bindings.forEach { it.loopJob?.cancel() }
         if (bindings.isNotEmpty()) {
             runCatching {
                 runBlocking {
@@ -261,14 +264,6 @@ class AgentRunService(
         } finally {
             pendingReplies.remove(requestId)
         }
-    }
-
-    private suspend fun loadRunCredentials(rec: AgentRunSummary): Triple<AuthUser, UserLlmProfileRecord, String>? {
-        val owner = users.findById(rec.userId)?.toAuthUser() ?: return null
-        val prof = rec.profileId?.let { profiles.findById(it) } ?: return null
-        val cred = runCatching { AgentCrypto.decrypt(prof.apiKeyEnc, agentCentralConfig.encryptionKey) }.getOrNull() ?: return null
-        if (rec.model.isNullOrBlank()) return null
-        return Triple(owner, prof, cred)
     }
 
     // ---- Provider Catalog, Profiles & OAuth Flows ----
@@ -464,166 +459,64 @@ class AgentRunService(
         return if (canResume) summary.copy(resumable = true) else summary
     }
 
-    private suspend fun listClaimableCandidates(scopedProjectId: ProjectId?): MutableList<Pair<ProjectRecord, CardRecord>> {
-        val targetProjects = if (scopedProjectId != null) {
-            listOfNotNull(projects.findById(scopedProjectId)?.takeIf { it.status == ProjectStatus.ACTIVE })
-        } else {
-            projects.listAll().filter { it.status == ProjectStatus.ACTIVE }
+    private suspend fun acquireNextTarget(
+        user: AuthUser, scopedProjectId: ProjectId?, resumeSid: SessionRecord?, resumeCardCode: String?,
+        requestedCode: String?, attemptedKeys: MutableSet<String>,
+    ): AcquiredTarget? {
+        if (resumeSid != null && resumeCardCode != null) {
+            val key = "${resumeSid.projectId.value}:$resumeCardCode"
+            if (key in attemptedKeys || sessions.findById(resumeSid.id)?.state != SessionState.ACTIVE) return null
+            val proj = projects.findById(resumeSid.projectId)?.takeIf { it.status == ProjectStatus.ACTIVE } ?: return null
+            attemptedKeys.add(key)
+            return AcquiredTarget(proj, resumeSid.id, resumeCardCode, isResume = true)
         }
-        val candidates = ArrayList<Pair<ProjectRecord, CardRecord>>()
-        for (proj in targetProjects) {
+        if (requestedCode != null) {
+            val pid = scopedProjectId ?: return null
+            val key = "${pid.value}:$requestedCode"
+            if (key in attemptedKeys) return null
+            val proj = projects.findById(pid)?.takeIf { it.status == ProjectStatus.ACTIVE } ?: error("项目 ${pid.value} 不存在或已归档")
+            val claimed = runCatching { sessionLifecycle.createSession(user, pid, requestedCode) }
+                .getOrElse { error("无法领取指定卡片 ${pid.value}/$requestedCode：${it.message ?: it.javaClass.simpleName}") }
+            attemptedKeys.add(key)
+            return AcquiredTarget(proj, claimed.sessionId, claimed.cardCode, isResume = false)
+        }
+        val targetProjects = scopedProjectId?.let { listOfNotNull(projects.findById(it)?.takeIf { p -> p.status == ProjectStatus.ACTIVE }) }
+            ?: projects.listAll().filter { it.status == ProjectStatus.ACTIVE }
+        val candidates = targetProjects.flatMap { proj ->
             val allCards = cards.listByProject(proj.id, includeText = false)
-            if (allCards.none { it.status == CardStatus.READY }) continue
-            val byCode = allCards.associateBy { it.code }
-            val byId = allCards.associateBy { it.id }
+            if (allCards.none { it.status == CardStatus.READY }) return@flatMap emptyList()
+            val byCode = allCards.associateBy { it.code }; val byId = allCards.associateBy { it.id }
             val activeSessions = sessions.listActiveByProject(proj.id)
-            for (c in allCards) {
-                if (c.status == CardStatus.READY && CardGraphValidator.checkClaimable(proj, c, byCode, byId, activeSessions).claimable) {
-                    candidates.add(proj to c)
-                }
-            }
-        }
-        candidates.sortWith(compareByDescending<Pair<ProjectRecord, CardRecord>> { it.second.priority }.thenBy { it.first.id.value }.thenBy { it.second.code })
-        return candidates
-    }
-
-    private suspend fun claimFromCandidates(
-        user: AuthUser, candidates: MutableList<Pair<ProjectRecord, CardRecord>>,
-        scopedProjectId: ProjectId?, attemptedKeys: MutableSet<String>,
-    ): Pair<ProjectRecord, SessionView>? {
-        val it = candidates.iterator()
-        while (it.hasNext()) {
-            val (proj, card) = it.next()
-            if (scopedProjectId != null && proj.id != scopedProjectId) continue
+            allCards.filter { it.status == CardStatus.READY && CardGraphValidator.checkClaimable(proj, it, byCode, byId, activeSessions).claimable }
+                .map { proj to it }
+        }.sortedWith(compareByDescending<Pair<ProjectRecord, CardRecord>> { it.second.priority }.thenBy { it.first.id.value }.thenBy { it.second.code })
+        for ((proj, card) in candidates) {
             val key = "${proj.id.value}:${card.code}"
             if (key in attemptedKeys) continue
             val claimed = runCatching { sessionLifecycle.createSession(user, proj.id, card.code) }.getOrNull() ?: continue
-            it.remove()
             attemptedKeys.add(key)
-            return proj to claimed
+            return AcquiredTarget(proj, claimed.sessionId, claimed.cardCode, isResume = false)
         }
         return null
     }
 
-    private suspend fun claimNextCardForRun(
-        user: AuthUser, scopedProjectId: ProjectId?, attemptedKeys: MutableSet<String>,
-    ): Pair<ProjectRecord, SessionView>? =
-        claimFromCandidates(user, listClaimableCandidates(scopedProjectId), scopedProjectId, attemptedKeys)
-
-    private suspend fun resolveInitialTarget(
-        user: AuthUser, req: StartAgentRunRequest, resumeSid: SessionRecord?, scopedProject: ProjectRecord?,
-        waitWhenIdle: Boolean, attempted: MutableSet<String>,
-    ): Triple<ProjectRecord, SessionId, String>? {
-        if (resumeSid != null) {
-            val code = cards.findById(resumeSid.cardId)?.code ?: req.targetCardCode?.trim()?.takeIf { it.isNotEmpty() }
-                ?: finishCall(HttpStatus.NotFound.subStatus("待续跑会话的卡片不存在"))
-            return Triple(scopedProject!!, resumeSid.id, code)
+    private suspend fun openSandboxIfNeeded(runId: String, binding: ActiveSandboxBinding, payload: SidecarProfilePayload) {
+        if (binding.sandboxOpened) return
+        val reqId = UUID.randomUUID().toString()
+        val ack = sendAndAwait<WorkerFrame.WorkerSandboxOpenAck>(
+            binding.workerNodeId, reqId,
+            WorkerFrame.CentralSandboxOpen(binding.sandboxId, reqId, binding.runToken, maxLifetimeSec = binding.maxDurationMinutes * 60 + 300),
+            60_000L,
+        ).getOrElse {
+            error(if (it.message == "offline") "无法向节点 ${binding.workerNodeName} 发送开启沙箱指令" else "等待节点 ${binding.workerNodeName} 启动云电脑沙箱超时 (60s)")
         }
-        val requestedCode = req.targetCardCode?.trim()?.takeIf { it.isNotEmpty() }
-        return when {
-            req.mode == AgentRunMode.SINGLE_CARD -> {
-                val code = requestedCode ?: finishCall(HttpStatus.BadRequest.subStatus("单卡模式必须指定 targetCardCode"))
-                val claimed = sessionLifecycle.createSession(user, scopedProject!!.id, code)
-                Triple(scopedProject, claimed.sessionId, claimed.cardCode)
-            }
-            requestedCode != null -> {
-                val p = scopedProject ?: finishCall(HttpStatus.BadRequest.subStatus("指定目标卡号时必须同时选择目标项目"))
-                val claimed = sessionLifecycle.createSession(user, p.id, requestedCode)
-                Triple(p, claimed.sessionId, claimed.cardCode)
-            }
-            else -> {
-                val found = claimNextCardForRun(user, scopedProject?.id, attempted)
-                if (found != null) Triple(found.first, found.second.sessionId, found.second.cardCode)
-                else if (waitWhenIdle) null
-                else finishCall(HttpStatus.Conflict.subStatus("${scopeLabel(scopedProject?.id)}当前没有可领取的 READY 任务卡"))
-            }
+        if (!ack.ok) error("启动云电脑沙箱失败: ${ack.error ?: "unknown"}")
+        binding.sandboxOpened = true
+        if (binding.stopSignal != null || !activeRuns.containsKey(runId)) {
+            runCatching { workerRegistry.sendFrame(binding.workerNodeId, WorkerFrame.CentralSandboxClose(binding.sandboxId, "stopped_during_open")) }
+            throw CancellationException("stopped_during_open")
         }
-    }
-
-    private suspend fun seedSandboxSession(runId: String, projectId: String, sessionId: String, cardCode: String) {
-        val sessJson = """{"sessionId":"$sessionId","projectId":"$projectId","cardCode":"$cardCode"}"""
-        handleSidecarSandboxTool(runId, WorkerFrame.CentralSandboxToolReq(op = "WRITE", path = ".voirilean/session.json", content = "$sessJson\n"))
-        handleSidecarSandboxTool(runId, WorkerFrame.CentralSandboxToolReq(op = "EXEC", command = "mkdir -p sessions/$sessionId"))
-    }
-
-    private suspend fun ensureSandboxOpenAndLaunch(
-        runId: String, binding: ActiveSandboxBinding, proj: ProjectRecord,
-        cardCode: String, sessionId: SessionId,
-        profile: UserLlmProfileRecord, modelName: String, reasoningEffort: String?, credential: String,
-        isResume: Boolean, isFreshClaim: Boolean,
-    ) {
-        var startedPrompt = false
-        try {
-            if (!binding.sandboxOpened) {
-                val reqId = UUID.randomUUID().toString()
-                val res = sendAndAwait<WorkerFrame.WorkerSandboxOpenAck>(
-                    binding.workerNodeId, reqId,
-                    WorkerFrame.CentralSandboxOpen(binding.sandboxId, reqId, binding.runToken, maxLifetimeSec = binding.maxDurationMinutes * 60 + 300),
-                    60_000L,
-                )
-                val ack = res.getOrElse {
-                    error(if (it.message == "offline") "无法向节点 ${binding.workerNodeName} 发送开启沙箱指令" else "等待节点 ${binding.workerNodeName} 启动云电脑沙箱超时 (60s)")
-                }
-                if (!ack.ok) error("启动云电脑沙箱失败: ${ack.error ?: "unknown"}")
-                binding.sandboxOpened = true
-                if (binding.userStopped || !activeRuns.containsKey(runId)) {
-                    runCatching { workerRegistry.sendFrame(binding.workerNodeId, WorkerFrame.CentralSandboxClose(binding.sandboxId, "stopped_during_open")) }
-                    return
-                }
-                appendEvent(runId, AgentRunEventDto(type = "system", text = "云电脑沙箱已就绪，开始调用 ${profile.provider}/$modelName${reasoningEffort?.let { " [$it]" } ?: ""}…"))
-            }
-            seedSandboxSession(runId, proj.id.value, sessionId.value, cardCode)
-            runs.updateRuntime(runId, status = AgentRunStatus.RUNNING)
-            val currentRec = runs.findById(runId) ?: return
-            emitStepSse(currentRec, null)
-            startedPrompt = true
-            launchSidecarPrompt(
-                currentRec, proj,
-                SidecarProfilePayload(profile.id, profile.provider, profile.authType, profile.baseUrl, modelName, credential, reasoningEffort),
-                cardCode, sessionId.value, isResume, binding.extraInstruction,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            val cleanErr = AgentCrypto.redactSecrets(t.message ?: t.javaClass.simpleName, binding.secrets)
-            logger.warning("Agent run $runId failed during startup: $cleanErr")
-            appendEvent(runId, AgentRunEventDto(type = "error", text = cleanErr, isError = true), binding)
-            finalizeRun(runId, AgentRunStatus.FAILED, cleanErr, forceGiveUp = !startedPrompt && isFreshClaim)
-        }
-    }
-
-    private suspend fun advanceToClaimedCard(
-        rec: AgentRunSummary, binding: ActiveSandboxBinding, baseRounds: List<AgentRunRoundMeta>,
-        nextProj: ProjectRecord, nextSess: SessionView, startOff: Long,
-        prof: UserLlmProfileRecord, cred: String, bannerText: String, asyncLaunch: Boolean,
-    ) {
-        val nextRoundNum = (baseRounds.maxOfOrNull { it.round } ?: 0) + 1
-        val nextRounds = baseRounds + AgentRunRoundMeta(
-            round = nextRoundNum, projectId = nextProj.id.value, cardCode = nextSess.cardCode,
-            sessionId = nextSess.sessionId.value, status = "RUNNING", startOffset = startOff,
-            startedAt = Clock.System.now().toString(),
-        )
-        binding.waitingForCard = false
-        binding.currentRound = nextRoundNum
-        binding.roundBaseSteps = rec.stepCount
-        binding.roundBaseTokens = rec.totalTokens()
-        binding.nudgeCount = 0
-        runs.updateRuntime(
-            rec.id,
-            status = if (binding.sandboxOpened) AgentRunStatus.RUNNING else AgentRunStatus.STARTING,
-            currentSessionId = nextSess.sessionId, targetCardCode = nextSess.cardCode,
-            contextTokens = 0, rounds = nextRounds,
-        )
-        val ev = appendEvent(rec.id, AgentRunEventDto(type = "system", text = bannerText), binding)
-        snapshotService.notifyAgentRunsChanged()
-        runs.findById(rec.id)?.let { emitStepSse(it, ev) }
-        val launchBlock: suspend () -> Unit = {
-            ensureSandboxOpenAndLaunch(
-                rec.id, binding, nextProj, nextSess.cardCode, nextSess.sessionId,
-                prof, rec.model!!, rec.reasoningEffort, cred, isResume = false, isFreshClaim = true,
-            )
-        }
-        if (asyncLaunch) serviceScope?.launch { launchBlock() } else launchBlock()
+        appendEvent(runId, AgentRunEventDto(type = "system", text = "云电脑沙箱已就绪，开始调用 ${payload.provider}/${payload.model}${payload.reasoningEffort?.let { " [$it]" } ?: ""}…"), binding)
     }
 
     suspend fun startRun(user: AuthUser, req: StartAgentRunRequest): AgentRunSummary {
@@ -653,6 +546,19 @@ class AgentRunService(
             }
             sess
         }
+        val resumeCardCode = resumeSid?.let {
+            cards.findById(it.cardId)?.code ?: finishCall(HttpStatus.NotFound.subStatus("待续跑会话的卡片不存在"))
+        }
+        val requestedCode = req.targetCardCode?.trim()?.takeIf { it.isNotEmpty() }
+        val scopedProjectId: ProjectId? = resumeSid?.projectId ?: req.projectId
+        val (maxCards, waitWhenIdle) = runCatching {
+            resolveRunTargeting(scopedProjectId, requestedCode, resumeSid != null, req.maxCards, req.waitWhenIdle)
+        }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "运行目标参数不合法")) }
+
+        scopedProjectId?.let { pid ->
+            val p = projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (p.status == ProjectStatus.ARCHIVED) finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，无法启动托管 Agent"))
+        }
 
         if (resumeSid != null && !startingResumeSessions.add(resumeSid.id)) {
             finishCall(HttpStatus.Conflict.subStatus("该会话正在启动续跑，请勿重复提交"))
@@ -662,84 +568,206 @@ class AgentRunService(
                 finishCall(HttpStatus.Conflict.subStatus("该会话已由另一个运行中的内置 Agent 托管，无法重复续跑"))
             }
 
-            val scopedProjectId: ProjectId? = resumeSid?.projectId ?: req.projectId
-            val scopedProject: ProjectRecord? = scopedProjectId?.let { pid ->
-                val p = projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-                if (p.status == ProjectStatus.ARCHIVED) finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，无法启动托管 Agent"))
-                p
-            }
-            if (req.mode == AgentRunMode.SINGLE_CARD && scopedProject == null) {
-                finishCall(HttpStatus.BadRequest.subStatus("单卡模式必须指定目标项目"))
-            }
-
-            val waitWhenIdle = req.mode == AgentRunMode.AUTO_LOOP && req.waitWhenIdle
             val credential = decryptSecret(profile.apiKeyEnc)
             val chosenNode = pickSandboxNode(req.workerNodeId)
             val workerNodeId = WorkerNodeId(chosenNode.id)
-            val attempted = ConcurrentHashMap.newKeySet<String>()
-            val target = resolveInitialTarget(user, req, resumeSid, scopedProject, waitWhenIdle, attempted)
-            target?.let { (p, _, code) -> attempted.add("${p.id.value}:$code") }
-
             val sandboxId = UUID.randomUUID().toString().replace("-", "").take(20)
             val runToken = "agt_" + ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-            val maxCards = (req.maxCards ?: if (req.mode == AgentRunMode.SINGLE_CARD) 1 else 10).coerceIn(1, 100)
             val contextWindow = runCatching {
                 listProviders().firstOrNull { it.id == profile.provider }?.models?.firstOrNull { it.id == chosenModel }?.contextWindow
             }.getOrNull()
 
             val now = Clock.System.now()
-            val initialRounds = target?.let { (p, sid, code) ->
-                listOf(AgentRunRoundMeta(1, p.id.value, code, sid.value, "RUNNING", 0L, startedAt = now.toString()))
-            } ?: emptyList()
             val runRec = runs.create(
                 AgentRunSummary(
                     id = UUID.randomUUID().toString(), userId = user.id, projectId = scopedProjectId,
                     profileId = profile.id, model = chosenModel, reasoningEffort = chosenEffort,
-                    mode = req.mode, targetCardCode = target?.third, waitWhenIdle = waitWhenIdle,
+                    targetCardCode = resumeCardCode ?: requestedCode, waitWhenIdle = waitWhenIdle,
                     autoGiveUpOnFailure = req.autoGiveUpOnFailure, workerNodeId = workerNodeId, sandboxId = sandboxId,
-                    currentSessionId = target?.second,
-                    status = if (target == null) AgentRunStatus.WAITING else AgentRunStatus.STARTING,
+                    currentSessionId = resumeSid?.id, status = AgentRunStatus.STARTING,
                     maxCards = maxCards, maxSteps = maxSteps, maxTotalTokens = maxTokens,
-                    contextWindow = contextWindow, rounds = initialRounds, startedAt = now, createdAt = now,
+                    contextWindow = contextWindow, rounds = emptyList(), startedAt = now, createdAt = now,
                 )
             )
             val binding = ActiveSandboxBinding(
                 sandboxId, runRec.id, runToken, workerNodeId, chosenNode.nodeName, user.id, scopedProjectId,
-                maxDurMin, listOf(credential, runToken), req.extraInstruction?.trim()?.takeIf { it.isNotEmpty() }, attempted,
-                currentRound = if (target == null) 0 else 1, waitingForCard = target == null,
+                maxDurMin, listOf(credential, runToken), req.extraInstruction?.trim()?.takeIf { it.isNotEmpty() },
             )
             activeRuns[runRec.id] = binding
 
             val scope = serviceScope ?: finishCall(HttpStatus.InternalServerError.subStatus("AgentRunService 未启动"))
-            binding.runTimer = scope.launch {
-                delay(maxDurMin * 60_000L)
-                logger.warning("Agent run ${runRec.id} reached maxDurationMinutes=$maxDurMin; stopping")
-                sidecarClient.stopRun(runRec.id)
-                finalizeRun(runRec.id, AgentRunStatus.STOPPED, "max_duration_reached (${maxDurMin}m)")
-            }
-            if (target == null) {
-                appendEvent(runRec.id, AgentRunEventDto(type = "system", text = "${scopeLabel(scopedProjectId)}当前暂无可领取的 READY 任务卡，已进入等待状态（有新卡时将自动领取并在节点 ${chosenNode.nodeName} 启动沙箱）…"), binding)
-                snapshotService.notifyAgentRunsChanged()
-                return getRun(runRec.id)
-            }
-            val (claimedProj, activeSid, activeCode) = target
-            val startMsg = if (resumeSid != null) {
-                "已接管活跃会话 ${activeSid.value.take(8)} 续跑卡片 ${claimedProj.id.value}/$activeCode，正在节点 ${chosenNode.nodeName} 创建云电脑沙箱…"
-            } else {
-                "已为本次运行领取卡片 ${claimedProj.id.value}/$activeCode（会话 ${activeSid.value.take(8)}），正在节点 ${chosenNode.nodeName} 创建云电脑沙箱…"
-            }
-            appendEvent(runRec.id, AgentRunEventDto(type = "system", text = startMsg), binding)
+            val profilePayload = SidecarProfilePayload(profile.id, profile.provider, profile.authType, profile.baseUrl, chosenModel, credential, chosenEffort)
             snapshotService.notifyAgentRunsChanged()
-            scope.launch {
-                ensureSandboxOpenAndLaunch(
-                    runRec.id, binding, claimedProj, activeCode, activeSid,
-                    profile, chosenModel, chosenEffort, credential,
-                    isResume = resumeSid != null, isFreshClaim = resumeSid == null,
-                )
+            binding.loopJob = scope.launch {
+                runAgentLoop(binding, user, resumeSid, resumeCardCode, requestedCode, waitWhenIdle, profilePayload)
             }
             getRun(runRec.id)
         } finally {
             resumeSid?.let { startingResumeSessions.remove(it.id) }
+        }
+    }
+
+    private suspend fun runAgentLoop(
+        binding: ActiveSandboxBinding, user: AuthUser, resumeSid: SessionRecord?, resumeCardCode: String?,
+        requestedCode: String?, waitWhenIdle: Boolean, profilePayload: SidecarProfilePayload,
+    ) {
+        val runId = binding.runId
+        val scopedProjectId = binding.projectId
+        var loopStatus = AgentRunStatus.COMPLETED
+        var loopStopReason: String? = "completed"
+        var finalRoundOutcome: String? = null
+        var pendingFreshClaim = false
+        var inWaiting = false
+
+        try {
+            val timedOut = withTimeoutOrNull(binding.maxDurationMinutes * 60_000L) {
+                while (true) {
+                    val cur = runs.findById(runId) ?: break
+                    if (cur.cardsCompleted >= cur.maxCards || !cur.withinBudget()) break
+                    if (scopedProjectId != null && projects.findById(scopedProjectId)?.status != ProjectStatus.ACTIVE) {
+                        appendEvent(runId, AgentRunEventDto(type = "system", text = "项目 ${scopedProjectId.value} 已归档或不存在，运行结束。"), binding)
+                        loopStopReason = "project_unavailable"; break
+                    }
+
+                    val seqBefore = cardChangeSeq.value
+                    val target = acquireNextTarget(user, scopedProjectId, resumeSid, resumeCardCode, requestedCode, binding.attemptedCardKeys)
+                    if (target == null) {
+                        if (waitWhenIdle) {
+                            if (!inWaiting) {
+                                inWaiting = true
+                                runs.updateRuntime(runId, status = AgentRunStatus.WAITING, clearSessionId = true, clearTargetCardCode = true, contextTokens = 0)
+                                val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "${scopeLabel(scopedProjectId)}当前暂无可领取 READY 卡片，已挂起等待新卡…"), binding)
+                                snapshotService.notifyAgentRunsChanged()
+                                runs.findById(runId)?.let { emitStepSse(it, ev) }
+                            }
+                            withTimeoutOrNull(30_000L) { cardChangeSeq.first { it != seqBefore } }
+                            continue
+                        }
+                        if (requestedCode == null && resumeSid == null) {
+                            appendEvent(runId, AgentRunEventDto(type = "system", text = "${scopeLabel(scopedProjectId)}暂无更多未尝试的可领取 READY 卡片，运行结束。"), binding)
+                            if (cur.rounds.isEmpty()) loopStopReason = "no_claimable_cards"
+                        }
+                        break
+                    }
+
+                    inWaiting = false
+                    val roundNum = binding.currentRound + 1
+                    val nextRounds = cur.rounds + AgentRunRoundMeta(
+                        round = roundNum, projectId = target.project.id.value, cardCode = target.cardCode,
+                        sessionId = target.sessionId.value, status = "RUNNING", startOffset = currentEventsFileLength(runId),
+                        startedAt = Clock.System.now().toString(),
+                    )
+                    binding.currentRound = roundNum; binding.roundBaseSteps = cur.stepCount
+                    binding.roundBaseTokens = cur.totalTokens(); binding.nudgeCount = 0
+                    runs.updateRuntime(
+                        runId, status = if (binding.sandboxOpened) AgentRunStatus.RUNNING else AgentRunStatus.STARTING,
+                        currentSessionId = target.sessionId, targetCardCode = target.cardCode, contextTokens = 0, rounds = nextRounds,
+                    )
+                    val ev = appendEvent(
+                        runId,
+                        AgentRunEventDto(type = "system", text = "第 $roundNum 轮：${if (target.isResume) "接管活跃会话" else "领取卡片"} ${target.project.id.value}/${target.cardCode}（会话 ${target.sessionId.value.take(8)}）"),
+                        binding,
+                    )
+                    snapshotService.notifyAgentRunsChanged()
+                    runs.findById(runId)?.let { emitStepSse(it, ev) }
+
+                    pendingFreshClaim = !target.isResume
+                    openSandboxIfNeeded(runId, binding, profilePayload)
+                    val sid = target.sessionId.value
+                    val sessJson = """{"sessionId":"$sid","projectId":"${target.project.id.value}","cardCode":"${target.cardCode}"}"""
+                    handleSidecarSandboxTool(runId, WorkerFrame.CentralSandboxToolReq(op = "WRITE", path = ".voirilean/session.json", content = "$sessJson\n"))
+                    handleSidecarSandboxTool(runId, WorkerFrame.CentralSandboxToolReq(op = "EXEC", command = "mkdir -p sessions/$sid"))
+                    runs.updateRuntime(runId, status = AgentRunStatus.RUNNING)
+                    val runningRec = runs.findById(runId) ?: break
+                    emitStepSse(runningRec, null)
+                    val done = CompletableDeferred<SidecarMetricsCallback>()
+                    binding.roundDone = done
+                    pendingFreshClaim = false
+                    launchSidecarPrompt(runningRec, target.project, profilePayload, target.cardCode, sid, target.isResume, binding.extraInstruction)
+                    val cb = try { done.await() } finally { binding.roundDone = null }
+
+                    val latestRec = (runs.findById(runId) ?: runningRec)
+                        .withUsage(cb.stepCount, cb.promptTokens, cb.completionTokens, cb.cachedTokens, cb.cacheWriteTokens, cb.contextTokens)
+                    var roundStatus = runCatching { AgentRunStatus.valueOf(cb.status.uppercase()) }.getOrDefault(AgentRunStatus.FAILED)
+                    var roundReason = cb.stopReason
+                    val (sess, incompleteActive) = isSessionActiveWithoutFormalJob(target.sessionId)
+                    if (roundStatus == AgentRunStatus.COMPLETED && incompleteActive) {
+                        roundStatus = AgentRunStatus.FAILED
+                        roundReason = "incomplete_session: 模型提前结束但会话 ${sid.take(8)} 仍处于 ACTIVE 未提交验收/拆分/放弃"
+                    }
+                    val (roundOutcome, countedComplete) = when {
+                        roundStatus != AgentRunStatus.COMPLETED -> roundStatus.name to false
+                        sess?.state == SessionState.GIVEN_UP -> {
+                            val fb = cardFeedbacks.findLatestBySession(sess.id)
+                            when {
+                                fb?.kind == FeedbackKind.INVALID_STATEMENT -> "INVALID_STATEMENT" to true
+                                fb?.reason == GiveUpReason.TOO_HARD.name -> "TOO_HARD" to false
+                                else -> "GIVEN_UP" to false
+                            }
+                        }
+                        else -> {
+                            val isSplit = sess != null && jobs.listSummariesBySession(sess.id, 10)
+                                .any { it.kind == JobKind.SPLIT_TYPECHECK && it.state == JobState.PASSED }
+                            (if (isSplit) "SPLIT" else "COMPLETED") to true
+                        }
+                    }
+                    val closedRounds = closeRound(latestRec.rounds, binding, latestRec, roundOutcome, currentEventsFileLength(runId))
+                    runs.updateRuntime(
+                        runId, clearSessionId = sess == null || sess.state != SessionState.ACTIVE,
+                        cardsCompleted = latestRec.cardsCompleted + if (countedComplete) 1 else 0,
+                        stepCount = latestRec.stepCount, promptTokens = latestRec.promptTokens, completionTokens = latestRec.completionTokens,
+                        cachedTokens = latestRec.cachedTokens, cacheWriteTokens = latestRec.cacheWriteTokens, contextTokens = latestRec.contextTokens,
+                        rounds = closedRounds,
+                    )
+                    finalRoundOutcome = roundOutcome
+                    if (roundStatus != AgentRunStatus.COMPLETED) { loopStatus = roundStatus; loopStopReason = roundReason; break }
+                    loopStopReason = roundReason ?: "completed"
+                }
+                true
+            } == null
+            if (timedOut && binding.stopSignal == null) {
+                logger.warning("Agent run $runId reached maxDurationMinutes=${binding.maxDurationMinutes}; stopping")
+                sidecarClient.stopRun(runId)
+                loopStatus = AgentRunStatus.STOPPED
+                loopStopReason = "max_duration_reached (${binding.maxDurationMinutes}m)"
+            }
+        } catch (_: CancellationException) {
+            // Cancelled via stopRun, worker disconnect, sandbox closed, or service shutdown
+        } catch (t: Throwable) {
+            val cleanErr = AgentCrypto.redactSecrets(t.message ?: t.javaClass.simpleName, binding.secrets)
+            logger.warning("Agent run $runId failed: $cleanErr")
+            appendEvent(runId, AgentRunEventDto(type = "error", text = cleanErr, isError = true), binding)
+            loopStatus = AgentRunStatus.FAILED; loopStopReason = cleanErr
+        } finally {
+            withContext(NonCancellable) {
+                activeRuns.remove(runId)
+                val finalStatus = binding.stopSignal?.status ?: loopStatus
+                val cleanReason = (binding.stopSignal?.reason ?: loopStopReason)?.let { AgentCrypto.redactSecrets(it, binding.secrets) }
+                if (binding.sandboxOpened) {
+                    runCatching { workerRegistry.sendFrame(binding.workerNodeId, WorkerFrame.CentralSandboxClose(binding.sandboxId, cleanReason ?: finalStatus.name)) }
+                }
+                val recBefore = runs.findById(runId)
+                if (recBefore != null && finalStatus != AgentRunStatus.COMPLETED && recBefore.currentSessionId != null) {
+                    val (sess, incompleteActive) = isSessionActiveWithoutFormalJob(recBefore.currentSessionId)
+                    if (incompleteActive && sess != null) {
+                        if (pendingFreshClaim || (binding.stopSignal?.giveUpSession ?: recBefore.autoGiveUpOnFailure)) {
+                            releaseActiveSessionIfIdle(recBefore.userId, sess.id, runId, "内置 Agent 异常/超限终止自动释放: ${cleanReason ?: finalStatus.name}", binding)
+                        } else {
+                            appendEvent(runId, AgentRunEventDto(type = "system", round = binding.currentRound.takeIf { it > 0 }, text = "已保留活跃会话 ${sess.id.value.take(8)}（代码改动已保存至云端虚拟层，可点击「基于此会话续跑」接管或手动放弃）。"), binding)
+                        }
+                    }
+                }
+                if (recBefore != null && recBefore.rounds.isNotEmpty()) {
+                    val outcome = finalRoundOutcome ?: when (finalStatus) {
+                        AgentRunStatus.COMPLETED -> "COMPLETED"; AgentRunStatus.STOPPED -> "STOPPED"; else -> "FAILED"
+                    }
+                    val closedRounds = closeRound(recBefore.rounds, binding, recBefore, outcome, currentEventsFileLength(runId), onlyIfOpen = true)
+                    if (closedRounds != recBefore.rounds) runs.updateRuntime(runId, rounds = closedRounds)
+                }
+                appendEvent(runId, AgentRunEventDto(type = "complete", text = "运行结束 (${finalStatus.name}): ${cleanReason ?: "done"}", isError = finalStatus == AgentRunStatus.FAILED), binding)
+                runs.markFinished(runId, finalStatus, cleanReason)
+                runs.findById(runId)?.let { snapshotService.notifyAgentRunsChanged(); emitStepSse(it, null) }
+            }
         }
     }
 
@@ -776,21 +804,27 @@ class AgentRunService(
     suspend fun stopRun(user: AuthUser, runId: String, req: StopAgentRunRequest): AgentRunSummary {
         val rec = requireRunOwner(user, runId)
         if (!rec.status.isActive()) return getRun(runId)
-        val binding = activeRuns[runId]?.apply { userStopped = true; waitingForCard = false }
-        sidecarClient.stopRun(runId)
         val reason = req.reason?.trim()?.takeIf { it.isNotEmpty() } ?: "user_stopped"
-        if (req.giveUpSession && rec.currentSessionId != null) {
-            releaseActiveSessionIfIdle(rec.userId, rec.currentSessionId, runId, "手动停止并放弃: $reason", binding)
+        val binding = activeRuns[runId]
+        if (binding != null) {
+            appendEvent(runId, AgentRunEventDto(type = "system", text = "收到停止指令：$reason"), binding)
+            binding.stop(StopSignal(AgentRunStatus.STOPPED, reason, giveUpSession = req.giveUpSession))
+            sidecarClient.stopRun(runId)
+            withTimeoutOrNull(5_000L) { binding.loopJob?.join() }
+        } else {
+            runs.markFinished(runId, AgentRunStatus.STOPPED, reason)
+            snapshotService.notifyAgentRunsChanged()
         }
-        appendEvent(runId, AgentRunEventDto(type = "system", text = "收到停止指令：$reason"), binding)
-        finalizeRun(runId, AgentRunStatus.STOPPED, reason, skipAutoGiveUp = !req.giveUpSession)
         return getRun(runId)
     }
 
     suspend fun steerRun(user: AuthUser, runId: String, req: SteerAgentRunRequest) {
         val rec = requireRunOwner(user, runId)
-        if (!rec.status.isActive()) finishCall(HttpStatus.InvalidSessionState.subStatus("该运行已结束，无法插话引导"))
-        if (rec.status == AgentRunStatus.WAITING) finishCall(HttpStatus.InvalidSessionState.subStatus("当前正在等待新任务卡，暂不可发送引导消息"))
+        when (rec.status) {
+            AgentRunStatus.RUNNING -> Unit
+            AgentRunStatus.WAITING -> finishCall(HttpStatus.InvalidSessionState.subStatus("当前正在等待新任务卡，暂不可发送引导消息"))
+            else -> finishCall(HttpStatus.InvalidSessionState.subStatus(if (rec.status.isActive()) "Agent 正在启动或领取任务卡，请稍候再发送引导消息" else "该运行已结束，无法插话引导"))
+        }
         val msg = req.message.trim().take(4000).ifBlank { finishCall(HttpStatus.BadRequest.subStatus("引导消息不能为空")) }
         if (!sidecarClient.steerRun(runId, msg)) finishCall(HttpStatus.Conflict.subStatus("Agent 当前不可接收引导消息"))
         appendEvent(runId, AgentRunEventDto(type = "steer", text = msg))
@@ -849,7 +883,7 @@ class AgentRunService(
 
     suspend fun handleSidecarBeforeComplete(runId: String, cb: SidecarMetricsCallback): SidecarBeforeCompleteResponse {
         val rec = runs.findById(runId) ?: return SidecarBeforeCompleteResponse("finish")
-        val binding = activeRuns[runId]?.takeIf { !it.userStopped } ?: return SidecarBeforeCompleteResponse("finish")
+        val binding = activeRuns[runId]?.takeIf { it.stopSignal == null } ?: return SidecarBeforeCompleteResponse("finish")
         val (sess, incomplete) = isSessionActiveWithoutFormalJob(rec.currentSessionId)
         val totalTok = cb.promptTokens + cb.completionTokens + cb.cachedTokens + cb.cacheWriteTokens
         if (incomplete && sess != null && binding.nudgeCount < 2 && rec.withinBudget(cb.stepCount, totalTok)) {
@@ -862,108 +896,8 @@ class AgentRunService(
         return SidecarBeforeCompleteResponse("finish")
     }
 
-    suspend fun handleSidecarComplete(runId: String, cb: SidecarMetricsCallback) {
-        val rawRec = runs.findById(runId)?.takeIf { it.status.isActive() } ?: return
-        val binding = activeRuns[runId]
-        val rec = rawRec.withUsage(cb.stepCount, cb.promptTokens, cb.completionTokens, cb.cachedTokens, cb.cacheWriteTokens, cb.contextTokens)
-        var finalStatus = runCatching { AgentRunStatus.valueOf(cb.status.uppercase()) }.getOrDefault(AgentRunStatus.FAILED)
-        var stopReason = cb.stopReason
-
-        val (sess, incompleteActive) = isSessionActiveWithoutFormalJob(rec.currentSessionId)
-        if (finalStatus == AgentRunStatus.COMPLETED && incompleteActive) {
-            finalStatus = AgentRunStatus.FAILED
-            stopReason = "incomplete_session: 模型提前结束但会话 ${rec.currentSessionId?.value?.take(8)} 仍处于 ACTIVE 未提交验收/拆分/放弃"
-        }
-        val (roundOutcome, countedComplete) = when {
-            finalStatus != AgentRunStatus.COMPLETED -> finalStatus.name to false
-            sess?.state == SessionState.GIVEN_UP -> {
-                val fb = cardFeedbacks.findLatestBySession(sess.id)
-                when {
-                    fb?.kind == FeedbackKind.INVALID_STATEMENT -> "INVALID_STATEMENT" to true
-                    fb?.reason == GiveUpReason.TOO_HARD.name -> "TOO_HARD" to false
-                    else -> "GIVEN_UP" to false
-                }
-            }
-            else -> {
-                val isSplit = sess != null && jobs.listSummariesBySession(sess.id, 10)
-                    .any { it.kind == JobKind.SPLIT_TYPECHECK && it.state == JobState.PASSED }
-                (if (isSplit) "SPLIT" else "COMPLETED") to true
-            }
-        }
-        val nextCards = if (countedComplete) rec.cardsCompleted + 1 else rec.cardsCompleted
-        runs.updateRuntime(
-            runId, clearSessionId = sess == null || sess.state != SessionState.ACTIVE, cardsCompleted = nextCards,
-            stepCount = rec.stepCount, promptTokens = rec.promptTokens, completionTokens = rec.completionTokens,
-            cachedTokens = rec.cachedTokens, cacheWriteTokens = rec.cacheWriteTokens, contextTokens = rec.contextTokens,
-        )
-
-        val curRoundPid = rec.rounds.firstOrNull { it.round == binding?.currentRound }?.projectId ?: rec.projectId?.value
-        if (curRoundPid != null && !rec.targetCardCode.isNullOrBlank()) binding?.attemptedCardKeys?.add("$curRoundPid:${rec.targetCardCode}")
-
-        if (rec.mode == AgentRunMode.AUTO_LOOP && finalStatus == AgentRunStatus.COMPLETED &&
-            binding != null && !binding.userStopped && nextCards < rec.maxCards && rec.withinBudget()
-        ) {
-            val scopeOk = rec.projectId == null || projects.findById(rec.projectId)?.status == ProjectStatus.ACTIVE
-            val creds = if (scopeOk) loadRunCredentials(rec) else null
-            if (creds != null) {
-                val (owner, prof, cred) = creds
-                val endOff = currentEventsFileLength(runId)
-                val closedRounds = closeRound(rec.rounds, binding, rec, roundOutcome, endOff)
-                val claimedNext = claimNextCardForRun(owner, rec.projectId, binding.attemptedCardKeys)
-                if (claimedNext != null) {
-                    val (nextProj, nextSess) = claimedNext
-                    advanceToClaimedCard(
-                        rec, binding, closedRounds, nextProj, nextSess, endOff, prof, cred,
-                        "AUTO_LOOP 第 ${nextCards + 1}/${rec.maxCards} 轮：已自动领取卡片 ${nextProj.id.value}/${nextSess.cardCode}（会话 ${nextSess.sessionId.value.take(8)}）",
-                        asyncLaunch = false,
-                    )
-                    return
-                }
-                if (rec.waitWhenIdle) {
-                    binding.waitingForCard = true; binding.roundBaseSteps = rec.stepCount
-                    binding.roundBaseTokens = rec.totalTokens(); binding.nudgeCount = 0
-                    runs.updateRuntime(
-                        runId, status = AgentRunStatus.WAITING, clearSessionId = true, clearTargetCardCode = true,
-                        contextTokens = 0, rounds = closedRounds,
-                    )
-                    val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "AUTO_LOOP：${scopeLabel(rec.projectId)}当前暂无更多未尝试的可领取 READY 卡片，已进入等待状态（有新卡时将自动领取恢复）…"), binding)
-                    snapshotService.notifyAgentRunsChanged()
-                    runs.findById(runId)?.let { emitStepSse(it, ev) }
-                    return
-                }
-                appendEvent(runId, AgentRunEventDto(type = "system", text = "AUTO_LOOP：${scopeLabel(rec.projectId)}已无更多未尝试的可领取 READY 卡片，运行结束。"), binding)
-            }
-        }
-        val cleanReason = stopReason?.let { AgentCrypto.redactSecrets(it, binding?.secrets.orEmpty()) }
-        appendEvent(runId, AgentRunEventDto(type = "complete", text = "运行结束 (${finalStatus.name}): ${cleanReason ?: "done"}", isError = finalStatus == AgentRunStatus.FAILED), binding)
-        finalizeRun(runId, finalStatus, cleanReason, finalRoundOutcome = roundOutcome)
-    }
-
-    private suspend fun wakeWaitingRuns(changedProjectId: String?) = wakeMutex.withLock {
-        if (serviceScope == null) return@withLock
-        val waiters = activeRuns.values.filter {
-            it.waitingForCard && !it.userStopped && (changedProjectId == null || it.projectId == null || it.projectId.value == changedProjectId)
-        }
-        if (waiters.isEmpty()) return@withLock
-        val candidates = listClaimableCandidates(changedProjectId?.let(::ProjectId))
-        if (candidates.isEmpty()) return@withLock
-        for (binding in waiters) {
-            if (candidates.isEmpty()) break
-            val rec = runs.findById(binding.runId) ?: continue
-            if (rec.status != AgentRunStatus.WAITING) { binding.waitingForCard = false; continue }
-            if (rec.cardsCompleted >= rec.maxCards || !rec.withinBudget()) {
-                binding.waitingForCard = false
-                finalizeRun(rec.id, AgentRunStatus.COMPLETED, "budget_reached_while_waiting")
-                continue
-            }
-            val (owner, prof, cred) = loadRunCredentials(rec) ?: continue
-            val (nextProj, nextSess) = claimFromCandidates(owner, candidates, rec.projectId, binding.attemptedCardKeys) ?: continue
-            advanceToClaimedCard(
-                rec, binding, rec.rounds, nextProj, nextSess, currentEventsFileLength(rec.id), prof, cred,
-                "检测到新的可领取卡片 ${nextProj.id.value}/${nextSess.cardCode}（会话 ${nextSess.sessionId.value.take(8)}），自动恢复执行…",
-                asyncLaunch = true,
-            )
-        }
+    fun handleSidecarComplete(runId: String, cb: SidecarMetricsCallback) {
+        activeRuns[runId]?.roundDone?.complete(cb)
     }
 
     suspend fun onWorkerFrame(node: WorkerNodeRecord, frame: WorkerFrame) {
@@ -974,7 +908,7 @@ class AgentRunService(
                 val b = activeRuns.values.firstOrNull { it.sandboxId == frame.sandboxId && it.workerNodeId == node.id } ?: return
                 logger.warning("Worker ${node.nodeName} reported sandbox ${frame.sandboxId} closed (${frame.reason})")
                 sidecarClient.stopRun(b.runId)
-                finalizeRun(b.runId, AgentRunStatus.FAILED, "sandbox_closed: ${frame.reason ?: "unexpected"}")
+                b.stop(StopSignal(AgentRunStatus.FAILED, "sandbox_closed: ${frame.reason ?: "unexpected"}"))
             }
             else -> Unit
         }
@@ -991,7 +925,7 @@ class AgentRunService(
                 logger.warning("Worker $nodeId did not reconnect within 30s; aborting agent run ${b.runId}")
                 sidecarClient.stopRun(b.runId)
                 appendEvent(b.runId, AgentRunEventDto(type = "error", text = "云电脑节点断连超过 30 秒，已自动止损停机。", isError = true), b)
-                finalizeRun(b.runId, AgentRunStatus.FAILED, "worker_disconnected")
+                b.stop(StopSignal(AgentRunStatus.FAILED, "worker_disconnected"))
             }
         }
     }
@@ -1010,47 +944,11 @@ class AgentRunService(
         }
     }
 
-    private suspend fun finalizeRun(
-        runId: String, status: AgentRunStatus, stopReason: String?,
-        skipAutoGiveUp: Boolean = false, forceGiveUp: Boolean = false, finalRoundOutcome: String? = null,
-    ) {
-        val binding = activeRuns.remove(runId)
-        binding?.let { b ->
-            b.runTimer?.cancel()
-            b.waitingForCard = false
-            if (b.sandboxOpened) {
-                runCatching { workerRegistry.sendFrame(b.workerNodeId, WorkerFrame.CentralSandboxClose(b.sandboxId, stopReason ?: status.name)) }
-            }
-        }
-        val recBefore = runs.findById(runId)
-        if (recBefore != null && status != AgentRunStatus.COMPLETED && recBefore.currentSessionId != null) {
-            val (sess, incompleteActive) = isSessionActiveWithoutFormalJob(recBefore.currentSessionId)
-            if (incompleteActive && sess != null) {
-                if (forceGiveUp || (!skipAutoGiveUp && recBefore.autoGiveUpOnFailure)) {
-                    releaseActiveSessionIfIdle(recBefore.userId, sess.id, runId, "内置 Agent 异常/超限终止自动释放: ${stopReason ?: status.name}", binding)
-                } else {
-                    appendEvent(runId, AgentRunEventDto(type = "system", round = binding?.currentRound, text = "已保留活跃会话 ${sess.id.value.take(8)}（代码改动已保存至云端虚拟层，可点击「基于此会话续跑」接管或手动放弃）。"), binding)
-                }
-            }
-        }
-        if (recBefore != null && recBefore.rounds.isNotEmpty()) {
-            val outcome = finalRoundOutcome ?: when (status) {
-                AgentRunStatus.COMPLETED -> "COMPLETED"; AgentRunStatus.STOPPED -> "STOPPED"; else -> "FAILED"
-            }
-            val closedRounds = closeRound(recBefore.rounds, binding, recBefore, outcome, currentEventsFileLength(runId), onlyIfOpen = true)
-            if (closedRounds != recBefore.rounds) runs.updateRuntime(runId, rounds = closedRounds)
-        }
-        runs.markFinished(runId, status, stopReason)
-        runs.findById(runId)?.let { finalRec ->
-            snapshotService.notifyAgentRunsChanged()
-            emitStepSse(finalRec, null)
-        }
-    }
-
     // ---- JSONL Event Trace Persistence (Forward + Tail/Reverse + Bounded Round Pagination) ----
 
     private fun appendEvent(runId: String, ev: AgentRunEventDto, binding: ActiveSandboxBinding? = activeRuns[runId]): AgentRunEventDto {
-        val dto = ev.copy(seq = binding?.eventSeq?.incrementAndGet() ?: 0L, round = ev.round ?: binding?.currentRound)
+        val roundNum = ev.round ?: binding?.currentRound?.takeIf { it > 0 }
+        val dto = ev.copy(seq = binding?.eventSeq?.incrementAndGet() ?: 0L, round = roundNum)
         synchronized(eventLocks.computeIfAbsent(runId) { Any() }) {
             eventsFile(runId).appendText(dataJson.encodeToString(dto) + "\n", Charsets.UTF_8)
         }
@@ -1070,6 +968,25 @@ class AgentRunService(
     }
 
     companion object {
+        internal fun resolveRunTargeting(
+            scopedProjectId: ProjectId?,
+            targetCardCode: String?,
+            hasResumeSession: Boolean,
+            reqMaxCards: Int?,
+            reqWaitWhenIdle: Boolean,
+        ): Pair<Int, Boolean> {
+            val targeted = hasResumeSession || !targetCardCode.isNullOrBlank()
+            if (targeted) {
+                require(scopedProjectId != null) { "指定目标卡片或续跑会话时必须指定目标项目" }
+                require(reqMaxCards == null || reqMaxCards == 1) { "指定目标卡片或续跑会话时最大连续卡数只能为 1" }
+                require(!reqWaitWhenIdle) { "指定目标卡片或续跑会话时不能开启无卡挂起等待" }
+                return 1 to false
+            }
+            val maxCards = reqMaxCards ?: 10
+            require(maxCards in 1..100) { "最大连续卡数必须在 1 到 100 之间" }
+            return maxCards to reqWaitWhenIdle
+        }
+
         internal fun resolveRunBudgets(
             maxSteps: Int?, maxTotalTokens: Long?, maxDurationMinutes: Int?, maxAllowedDurationMinutes: Int,
         ): Triple<Int, Long, Int> {
