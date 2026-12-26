@@ -2,6 +2,34 @@ package dev.voirilyn.voirilean.dataClass
 
 import kotlinx.serialization.Serializable
 
+@Serializable
+data class WorkerCapacityConfig(
+    val memoryFraction: Double = 0.90,
+    val hostMemoryFloorBytes: Long = 512L * 1024 * 1024,
+    val maxCpuCores: Int = 0,
+    val maxJobSeconds: Long = 7200,
+    val diagnosticCacheEntries: Int = 3,
+    val diagnosticCacheMaxBytes: Long = 4L * 1024 * 1024 * 1024,
+    val verifiedSeedEntries: Int = 2,
+    val verifiedSeedMaxBytes: Long = 4L * 1024 * 1024 * 1024,
+    val blobCacheMaxBytes: Long = 2L * 1024 * 1024 * 1024,
+    val dependencyCacheMaxBytes: Long = 8L * 1024 * 1024 * 1024,
+    val remoteCacheSyncMinGapModules: Int = 5,
+) {
+    fun validate() {
+        require(memoryFraction.isFinite() && memoryFraction > 0.0 && memoryFraction <= 1.0) {
+            "memoryFraction 必须在 (0, 1] 之间"
+        }
+        require(
+            hostMemoryFloorBytes >= 0L && maxCpuCores >= 0 && maxJobSeconds >= 1L &&
+                diagnosticCacheEntries >= 0 && diagnosticCacheMaxBytes >= 0L &&
+                verifiedSeedEntries >= 0 && verifiedSeedMaxBytes >= 0L &&
+                blobCacheMaxBytes >= 0L && dependencyCacheMaxBytes >= 0L &&
+                remoteCacheSyncMinGapModules >= 0,
+        ) { "节点容量配置数值不能小于允许的最小值" }
+    }
+}
+
 data class WorkerNodeRecord(
     val id: WorkerNodeId,
     val ownerUserId: UserId?,
@@ -10,7 +38,6 @@ data class WorkerNodeRecord(
     val isBuiltinCentral: Boolean = false,
     val enabled: Boolean,
     val configuredSlots: Int,
-    val hardwareMaxSlots: Int,
     val allowDiagnostic: Boolean,
     val allowAcceptance: Boolean,
     val preferRemoteForDiagnostic: Boolean = true,
@@ -19,6 +46,7 @@ data class WorkerNodeRecord(
     val agentSandboxMemoryMb: Int = 1536,
     val agentSandboxCpuCores: Double = 1.5,
     val agentSandboxPidsLimit: Int = 256,
+    val capacity: WorkerCapacityConfig = WorkerCapacityConfig(),
     val readyEnvs: List<String>,
     val failedEnvs: Map<String, String>,
     val envVersions: Map<String, String>,
@@ -31,6 +59,7 @@ data class WorkerNodeRecord(
     fun toConfigUpdate() = WorkerFrame.CentralConfigUpdate(
         enabled, configuredSlots, allowDiagnostic, allowAcceptance,
         allowAgentSandbox, agentSandboxSlots, agentSandboxMemoryMb, agentSandboxCpuCores, agentSandboxPidsLimit,
+        capacity,
     )
 }
 
@@ -46,6 +75,7 @@ data class UpdateWorkerConfigRequest(
     val agentSandboxMemoryMb: Int? = null,
     val agentSandboxCpuCores: Double? = null,
     val agentSandboxPidsLimit: Int? = null,
+    val capacity: WorkerCapacityConfig? = null,
 )
 
 @Serializable

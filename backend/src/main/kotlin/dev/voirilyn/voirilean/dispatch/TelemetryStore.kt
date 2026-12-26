@@ -258,7 +258,7 @@ class TelemetryStore(
                 agentSandboxPidsLimit = rec.agentSandboxPidsLimit,
                 sandbox = if (online) live?.sandbox else null,
                 configuredSlots = rec.configuredSlots,
-                hardwareMaxSlots = rec.hardwareMaxSlots,
+                capacityConfig = rec.capacity,
                 busySlots = live?.busySlotsCount ?: 0,
                 runtimeMatched = targetEnvHash == null || targetEnvHash in readyList,
                 readyEnvs = readyList,

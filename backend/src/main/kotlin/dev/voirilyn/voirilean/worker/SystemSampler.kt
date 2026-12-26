@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.worker
 
-import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.utils.HostOs
@@ -246,19 +245,13 @@ class SystemSampler {
         val usableCores = (cores - reserveCpuCores).coerceAtLeast(1)
         val memSlots = (usableMem / (3L * 1024 * 1024 * 1024)).toInt().coerceAtLeast(1)
         val cpuSlots = (usableCores / 2).coerceAtLeast(1)
-        val hwMax = capacityConfig.hardwareMaxSlots.coerceAtLeast(1)
-        val recommended = if (capacityConfig.defaultSlots > 0) {
-            capacityConfig.defaultSlots.coerceIn(1, hwMax)
-        } else {
-            minOf(memSlots, cpuSlots, hwMax).coerceAtLeast(1)
-        }
+        val recommended = minOf(memSlots, cpuSlots).coerceIn(1, 64)
         return WorkerFrame.HardwareProfile(
             cpuCores = cores,
             memoryTotalBytes = memTotal,
             diskTotalBytes = diskTotal,
             diskFreeBytes = diskFree,
             recommendedSlots = recommended,
-            hardwareMaxSlots = hwMax,
             osPlatform = detectOsPlatform(),
         )
     }

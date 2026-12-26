@@ -77,8 +77,13 @@ fun Route.workerRoutes() {
                     requireManagedWorker()
                 }
                 req.configuredSlots?.let { slots ->
-                    if (slots !in 1..rec.hardwareMaxSlots) {
-                        finishCall(HttpStatus.BadRequest.subStatus("槽位数必须在 1..${rec.hardwareMaxSlots} 之间"))
+                    if (slots < 1) {
+                        finishCall(HttpStatus.BadRequest.subStatus("槽位数必须 >= 1"))
+                    }
+                }
+                req.capacity?.let { cap ->
+                    runCatching { cap.validate() }.getOrElse { e ->
+                        finishCall(HttpStatus.BadRequest.subStatus(e.message ?: "节点容量配置不合法"))
                     }
                 }
                 req.agentSandboxSlots?.let { if (it !in 1..32) finishCall(HttpStatus.BadRequest.subStatus("沙箱槽位数必须在 1..32 之间")) }

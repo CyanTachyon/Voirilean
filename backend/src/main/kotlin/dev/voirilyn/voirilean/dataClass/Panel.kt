@@ -242,7 +242,7 @@ data class MonitorNode(
     val agentSandboxPidsLimit: Int = 256,
     val sandbox: AgentSandboxSnapshot? = null,
     val configuredSlots: Int,
-    val hardwareMaxSlots: Int,
+    val capacityConfig: WorkerCapacityConfig = WorkerCapacityConfig(),
     val busySlots: Int,
     val runtimeMatched: Boolean = true,
     val readyEnvs: List<String> = emptyList(),

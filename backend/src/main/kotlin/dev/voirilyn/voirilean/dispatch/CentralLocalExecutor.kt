@@ -92,7 +92,6 @@ class CentralLocalExecutor(
             defaultAllowAcceptance = localExecutorConfig.allowAcceptance,
             defaultPreferRemoteForDiagnostic = localExecutorConfig.preferRemoteForDiagnostic,
             configuredDefaultSlots = hw.recommendedSlots,
-            hardwareMaxSlots = hw.hardwareMaxSlots,
             osPlatform = hw.osPlatform,
             cpuCores = hw.cpuCores,
             memoryTotalBytes = hw.memoryTotalBytes,

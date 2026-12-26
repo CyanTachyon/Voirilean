@@ -30,7 +30,6 @@ sealed interface WorkerFrame {
         val diskTotalBytes: Long,
         val diskFreeBytes: Long? = null,
         val recommendedSlots: Int,
-        val hardwareMaxSlots: Int,
         val osPlatform: String? = null,
     )
 
@@ -73,6 +72,7 @@ sealed interface WorkerFrame {
         val agentSandboxMemoryMb: Int = 1536,
         val agentSandboxCpuCores: Double = 1.5,
         val agentSandboxPidsLimit: Int = 256,
+        val capacity: WorkerCapacityConfig = WorkerCapacityConfig(),
     ) : WorkerFrame
 
     @Serializable

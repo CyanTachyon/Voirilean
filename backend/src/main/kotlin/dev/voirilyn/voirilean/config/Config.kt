@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.console.ColorDisplayMode
 import dev.voirilyn.voirilean.console.Console
 import dev.voirilyn.voirilean.console.EffectDisplayMode
 import dev.voirilyn.voirilean.dataClass.ProjectPolicyConfig
+import dev.voirilyn.voirilean.dataClass.WorkerCapacityConfig
 import dev.voirilyn.voirilean.logger.ToFileHandler
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.utils.FileUtils
@@ -110,36 +111,6 @@ data class MailConfig(
     fun effectiveFromAddress(): String = fromAddress.trim().ifEmpty { username.trim() }
     fun isConfigured(): Boolean = host.isNotBlank() && effectiveFromAddress().isNotBlank()
 }
-
-@Serializable
-data class CapacityConfig(
-    @YamlComment("默认槽位数（0 表示按可用内存与 CPU 自动计算）")
-    val defaultSlots: Int = 0,
-    @YamlComment("本节点硬件允许的槽位上限")
-    val hardwareMaxSlots: Int = 8,
-    @YamlComment("可分配给作业的总内存比例")
-    val memoryFraction: Double = 0.90,
-    @YamlComment("为宿主机保留的最低内存（字节，默认 512 MiB）")
-    val hostMemoryFloorBytes: Long = 512L * 1024 * 1024,
-    @YamlComment("单作业最大 CPU 核数配额（0 表示按权重共享不限配额）")
-    val maxCpuCores: Int = 0,
-    @YamlComment("单作业默认最长执行秒数")
-    val maxJobSeconds: Long = 7200,
-    @YamlComment("诊断暖构建缓存保留条数")
-    val diagnosticCacheEntries: Int = 3,
-    @YamlComment("诊断暖构建缓存最大总字节数")
-    val diagnosticCacheMaxBytes: Long = 4L * 1024 * 1024 * 1024,
-    @YamlComment("正式验收 Verified Seed 保留条数")
-    val verifiedSeedEntries: Int = 2,
-    @YamlComment("正式验收 Verified Seed 最大总字节数")
-    val verifiedSeedMaxBytes: Long = 4L * 1024 * 1024 * 1024,
-    @YamlComment("本地内容寻址 Blob 缓存最大总字节数")
-    val blobCacheMaxBytes: Long = 2L * 1024 * 1024 * 1024,
-    @YamlComment("本地项目间依赖水合产物缓存最大总字节数（默认 8 GiB）")
-    val dependencyCacheMaxBytes: Long = 8L * 1024 * 1024 * 1024,
-    @YamlComment("本地暖缓存缺失或变更模块数达到该阈值（K）时，执行前从中央增量拉取已验收编译产物（0 表示关闭远程增量拉取）")
-    val remoteCacheSyncMinGapModules: Int = 5,
-)
 
 @Serializable
 data class FileConfig(
@@ -451,8 +422,6 @@ data class CentralYamlConfig(
     val localExecutor: LocalExecutorConfig = LocalExecutorConfig(),
     @YamlComment("多版本 Lean 工具链与隔离模式配置（供内置本地执行器使用）")
     val runtime: RuntimeConfig = RuntimeConfig(),
-    @YamlComment("算力槽位、内存配额与暖缓存容量配置（供内置本地执行器使用）")
-    val capacity: CapacityConfig = CapacityConfig(),
     @YamlComment("内置托管 Agent 中央编排、API Key 加密与 Sidecar 配置")
     val agent: AgentCentralConfig = AgentCentralConfig(),
     @YamlComment("日志过滤与落盘配置")
@@ -551,14 +520,12 @@ data class WorkerYamlConfig(
     val worker: WorkerConfig = WorkerConfig(),
     @YamlComment("多版本 Lean 工具链自动供给与隔离模式配置")
     val runtime: RuntimeConfig = RuntimeConfig(),
-    @YamlComment("本节点算力槽位、内存配额与暖缓存容量配置")
-    val capacity: CapacityConfig = CapacityConfig(),
     @YamlComment("日志过滤与落盘配置")
     val logger: LoggerConfig = LoggerConfig(),
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 6
+    const val CURRENT_CONFIG_VERSION: Int = 7
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 
@@ -589,8 +556,13 @@ object ConfigLoader {
     val runtime: RuntimeConfig
         get() = if (activeMode == ServerMode.WORKER) worker.runtime else central.runtime
 
-    val capacity: CapacityConfig
-        get() = if (activeMode == ServerMode.WORKER) worker.capacity else central.capacity
+    @Volatile
+    var activeCapacity: WorkerCapacityConfig = WorkerCapacityConfig()
+        private set
+
+    fun applyWorkerCapacity(value: WorkerCapacityConfig) {
+        activeCapacity = value
+    }
 
     private inline fun <reified T> initConfigFile(
         mode: ServerMode,
@@ -719,7 +691,7 @@ object ConfigLoader {
 val authConfig: AuthConfig get() = ConfigLoader.central.auth
 val mailConfig: MailConfig get() = ConfigLoader.central.mail
 val agentCentralConfig: AgentCentralConfig get() = ConfigLoader.central.agent
-val capacityConfig: CapacityConfig get() = ConfigLoader.capacity
+val capacityConfig: WorkerCapacityConfig get() = ConfigLoader.activeCapacity
 val fileConfig: FileConfig get() = ConfigLoader.central.files
 val jobConfig: JobConfig get() = ConfigLoader.central.jobs
 val localExecutorConfig: LocalExecutorConfig get() = ConfigLoader.central.localExecutor

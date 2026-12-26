@@ -159,7 +159,6 @@ private fun sampleWorkerNode(
     isBuiltinCentral = isBuiltinCentral,
     enabled = true,
     configuredSlots = 4,
-    hardwareMaxSlots = 4,
     allowDiagnostic = true,
     allowAcceptance = true,
     preferRemoteForDiagnostic = true,
@@ -605,7 +604,7 @@ private fun testConfigLoaderSingleFileRoundTrip() {
         val legacyWorkerFile = tmp.resolve("worker-legacy.yaml").toFile()
         Files.writeString(
             legacyWorkerFile.toPath(),
-            "configVersion: 0\nworker:\n  nodeName: \"my-mac-node\"\nremovedWorkerFlag: 42\n",
+            "configVersion: 0\nworker:\n  nodeName: \"my-mac-node\"\ncapacity:\n  hardwareMaxSlots: 16\nremovedWorkerFlag: 42\n",
             StandardCharsets.UTF_8,
         )
         assertTrue(!ConfigLoader.initWorker(legacyWorkerFile), "loading legacy worker.yaml must return false")
@@ -613,9 +612,16 @@ private fun testConfigLoaderSingleFileRoundTrip() {
         assertTrue(ConfigLoader.worker.worker.nodeName == "my-mac-node", "legacy worker custom nodeName must be preserved")
         val upgradedWorkerText = Files.readString(legacyWorkerFile.toPath(), StandardCharsets.UTF_8)
         assertTrue("configVersion: ${ConfigLoader.CURRENT_CONFIG_VERSION}" in upgradedWorkerText, "rewritten worker.yaml must persist upgraded configVersion")
-        assertTrue("remoteCacheSyncMinGapModules:" in upgradedWorkerText, "rewritten worker.yaml must backfill newly added fields")
+        assertTrue("packageDownloadTimeoutSeconds:" in upgradedWorkerText, "rewritten worker.yaml must backfill newly added fields")
         assertTrue("my-mac-node" in upgradedWorkerText, "rewritten worker.yaml must keep custom values")
-        assertTrue("removedWorkerFlag" !in upgradedWorkerText, "rewritten worker.yaml must strip removed obsolete fields")
+        assertTrue("removedWorkerFlag" !in upgradedWorkerText && "capacity:" !in upgradedWorkerText, "rewritten worker.yaml must strip obsolete capacity and removed fields")
+        assertTrue("capacity:" !in upgradedCentralText, "rewritten central.yaml must strip obsolete capacity section")
+
+        WorkerCapacityConfig().validate()
+        assertTrue(runCatching { WorkerCapacityConfig(memoryFraction = 0.0).validate() }.isFailure, "memoryFraction=0 must fail validate()")
+        assertTrue(runCatching { WorkerCapacityConfig(memoryFraction = 1.5).validate() }.isFailure, "memoryFraction>1 must fail validate()")
+        assertTrue(runCatching { WorkerCapacityConfig(maxJobSeconds = 0).validate() }.isFailure, "maxJobSeconds<1 must fail validate()")
+        assertTrue(runCatching { WorkerCapacityConfig(blobCacheMaxBytes = -1).validate() }.isFailure, "negative cache bytes must fail validate()")
 
         val markerComment = "# keep-untouched-when-current\n"
         Files.writeString(legacyWorkerFile.toPath(), markerComment + upgradedWorkerText, StandardCharsets.UTF_8)
@@ -1101,7 +1107,7 @@ private fun testWsJsonSealedPolymorphicRoundTrip() {
 
     val helloDecoded = wsJson.decodeFromString(
         WorkerFrame.serializer(),
-        """{"type":"worker.hello","protocolVersion":1,"nodeName":"w1","hostname":"h1","hardware":{"cpuCores":4,"memoryTotalBytes":8589934592,"diskTotalBytes":107374182400,"recommendedSlots":2,"hardwareMaxSlots":4},"runningJobIds":["j-run"],"pendingResultJobIds":["j-pend"]}""",
+        """{"type":"worker.hello","protocolVersion":1,"nodeName":"w1","hostname":"h1","hardware":{"cpuCores":4,"memoryTotalBytes":8589934592,"diskTotalBytes":107374182400,"recommendedSlots":2},"runningJobIds":["j-run"],"pendingResultJobIds":["j-pend"]}""",
     )
     assertTrue(helloDecoded is WorkerFrame.WorkerHello, "wsJson must decode worker.hello")
     val hello = helloDecoded as WorkerFrame.WorkerHello
@@ -3745,7 +3751,10 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
         val frames: List<WorkerFrame> = listOf(
             WorkerFrame.CentralWelcome(
                 nodeId = "n1",
-                config = WorkerFrame.CentralConfigUpdate(true, 2, true, false, allowAgentSandbox = true, agentSandboxSlots = 2),
+                config = WorkerFrame.CentralConfigUpdate(
+                    true, 2, true, false, allowAgentSandbox = true, agentSandboxSlots = 2,
+                    capacity = WorkerCapacityConfig(memoryFraction = 0.85, remoteCacheSyncMinGapModules = 3),
+                ),
                 heartbeatIntervalSeconds = 15L,
                 activeSandboxIds = listOf("sbx1", "sbx2"),
             ),
@@ -3902,7 +3911,7 @@ private fun testEmailServiceAndVerificationCodeFlow() {
     val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
     assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
 
-    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 6, "blank MailConfig unconfigured & configVersion=6")
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 7, "blank MailConfig unconfigured & configVersion=7")
     val yamlText = ConfigLoader.configSerializer.encodeToString(
         dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
         dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),

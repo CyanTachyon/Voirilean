@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.worker
 
+import dev.voirilyn.voirilean.config.ConfigLoader
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import kotlinx.coroutines.*
@@ -68,6 +69,7 @@ class WorkerEngine(
         this.enabled = cfg.enabled
         this.allowDiagnostic = cfg.allowDiagnostic
         this.allowAcceptance = cfg.allowAcceptance
+        ConfigLoader.applyWorkerCapacity(cfg.capacity)
         sandboxManager.configure(
             cfg.allowAgentSandbox,
             if (cfg.agentSandboxSlots > 0) cfg.agentSandboxSlots else 2,
