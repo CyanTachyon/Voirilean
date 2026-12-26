@@ -83,3 +83,32 @@ export function finishedJobDurationMs(j: {
 export function matchesQuery(normalizedQuery: string, ...fields: Array<string | null | undefined>): boolean {
   return !normalizedQuery || fields.some(f => Boolean(f && f.toLowerCase().includes(normalizedQuery)));
 }
+
+export function maskEmail(email: string): string {
+  const at = email.indexOf("@");
+  if (at <= 0) return email;
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  if (domain.toLowerCase() === "localhost") return email;
+  const shown = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${shown}•••@${domain}`;
+}
+
+export function middleTruncate(text: string, max = 32): string {
+  if (text.length <= max) return text;
+  const tail = Math.max(8, Math.floor((max - 1) * 0.48));
+  const head = Math.max(6, max - 1 - tail);
+  return `${text.slice(0, head)}…${text.slice(-tail)}`;
+}
+
+export function middleTruncatePath(path: string, max = 46): string {
+  if (path.length <= max) return path;
+  const parts = path.split("/");
+  if (parts.length <= 2) return `${path.slice(0, Math.max(6, max - 14))}…${path.slice(-13)}`;
+  const tail = parts.slice(-2).join("/");
+  if (tail.length + 6 >= max) {
+    const file = parts[parts.length - 1]!;
+    return file.length + 2 <= max ? `…/${file}` : `…/${middleTruncate(file, Math.max(12, max - 2))}`;
+  }
+  return `${parts[0]}/…/${tail}`;
+}

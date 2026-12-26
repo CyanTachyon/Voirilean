@@ -13,6 +13,7 @@ export function Modal({
   modalClassName = "",
   closeLabel = "关闭",
   noScrollWrapper = false,
+  footer,
   onClose,
   children,
 }: {
@@ -25,6 +26,7 @@ export function Modal({
   modalClassName?: string;
   closeLabel?: string;
   noScrollWrapper?: boolean;
+  footer?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -46,6 +48,7 @@ export function Modal({
           <button type="button" className="icon-button" onClick={onClose} aria-label={closeLabel}><X size={16} /></button>
         </div>
         {noScrollWrapper ? children : <div className="vl-modal-scroll">{children}</div>}
+        {footer && <div className="vl-modal-foot">{footer}</div>}
       </div>
     </div>,
     document.body,

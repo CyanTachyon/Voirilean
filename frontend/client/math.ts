@@ -34,7 +34,12 @@ function validDeclarationTarget(link: DeclarationLink): boolean {
 }
 
 /** Link actual indexed declarations without changing any mathematical prose. */
-export function linkDeclarationCodes(html: string, links: readonly DeclarationLink[], document: Pick<Document, "createElement">): string {
+export function linkDeclarationCodes(
+  html: string,
+  links: readonly DeclarationLink[],
+  document: Pick<Document, "createElement">,
+  projectId?: string,
+): string {
   const exact = new Map<string, DeclarationLink | null>();
   const suffixes = new Map<string, DeclarationLink | null>();
   const put = (map: Map<string, DeclarationLink | null>, key: string, link: DeclarationLink) => {
@@ -58,11 +63,44 @@ export function linkDeclarationCodes(html: string, links: readonly DeclarationLi
     const target = exact.has(identifier) ? exact.get(identifier) : suffixes.get(identifier);
     if (!target) continue;
     const anchor = document.createElement("a");
-    anchor.setAttribute("href", `/${target.path}#L${target.line}`);
+    const href = projectId
+      ? `/?projectId=${encodeURIComponent(projectId)}&sub=lean&leanMode=reader&doc=${encodeURIComponent(target.path)}&line=${target.line}`
+      : `/${target.path}#L${target.line}`;
+    anchor.setAttribute("href", href);
     anchor.setAttribute("title", `${target.name} · ${target.path}:${target.line}`);
     anchor.className = "declaration-link";
     while (code.firstChild) anchor.appendChild(code.firstChild);
     code.appendChild(anchor);
+  }
+  return template.innerHTML;
+}
+
+/** Insert <wbr> hints after path separators so long inline code paths never split file extensions. */
+export function insertCodePathBreaks(html: string, document: Pick<Document, "createElement">): string {
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const breakTextNode = (node: Text) => {
+    const text = node.nodeValue || "";
+    if (!text.includes("/") && (text.match(/\./g)?.length ?? 0) <= 1) return;
+    const parts = text.split(/([./])/);
+    if (parts.length <= 1) return;
+    const frag = document.createElement("template").content;
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (part) frag.appendChild(node.ownerDocument!.createTextNode(part));
+      const canBreak =
+        part === "/" ||
+        (part === "." && !/^(lean|tex|md|json|toml|lake|txt)$/i.test(parts[i + 1] || ""));
+      if (canBreak) frag.appendChild(document.createElement("wbr"));
+    }
+    node.parentNode?.replaceChild(frag, node);
+  };
+  for (const code of template.content.querySelectorAll("code")) {
+    if (code.closest("pre, .katex")) continue;
+    const target = code.querySelector("a") || code;
+    for (const child of [...target.childNodes]) {
+      if (child.nodeType === 3) breakTextNode(child as Text);
+    }
   }
   return template.innerHTML;
 }
@@ -143,6 +181,17 @@ interface RenderContext {
 
 function labelId(label: string): string { return `tex-${encodeURIComponent(label.trim())}`; }
 
+const DEFAULT_KATEX_MACROS: Record<string, string> = {
+  "\\varprojlim": "\\operatorname*{\\underleftarrow{\\lim}}",
+  "\\varinjlim": "\\operatorname*{\\underrightarrow{\\lim}}",
+  "\\colim": "\\operatorname*{colim}",
+  "\\Spec": "\\operatorname{Spec}",
+  "\\Hom": "\\operatorname{Hom}",
+  "\\End": "\\operatorname{End}",
+  "\\Aut": "\\operatorname{Aut}",
+  "\\id": "\\operatorname{id}",
+};
+
 function mathHtml(source: string, display: boolean, context: RenderContext): string {
   const labels: string[] = [];
   const equation = source.replace(/\\label\{([^{}]+)\}/g, (_, label: string) => {
@@ -155,15 +204,16 @@ function mathHtml(source: string, display: boolean, context: RenderContext): str
       displayMode: display, throwOnError: false, trust: false, strict: "ignore",
       maxExpand: 1000, maxSize: 20, output: "htmlAndMathml",
       // An equation cannot mutate the macro definitions used by another equation.
-      macros: { ...context.macros },
+      macros: { ...DEFAULT_KATEX_MACROS, ...context.macros },
     });
-    if (html.includes('class="katex-error"')) context.warnings.add("部分公式包含 KaTeX 不支持的命令，已保留公式原文。");
+    if (html.includes('class="katex-error"')) context.warnings.add("部分公式包含扩展 TeX 宏或非标准语法，已保留对应片段原文。");
   } catch {
     context.warnings.add("部分公式无法预览，已保留公式原文。");
     html = `<code class="math-error">${escapeHtml(source)}</code>`;
   }
   const anchors = labels.map((label) => `<span id="${escapeHtml(labelId(label))}"></span>`).join("");
-  return `${anchors}<${display ? "div" : "span"} class="${display ? "math-block" : "math-inline"}">${html}</${display ? "div" : "span"}>`;
+  const ariaAttr = equation.trim() ? ` role="math" aria-label="${escapeHtml(equation.trim())}"` : "";
+  return `${anchors}<${display ? "div" : "span"} class="${display ? "math-block" : "math-inline"}"${ariaAttr}>${html}</${display ? "div" : "span"}>`;
 }
 
 interface MathMatch { content: string; display: boolean; end: number }
@@ -178,6 +228,25 @@ const MATH_DELIMITERS: readonly [string, string, boolean][] = [
 function mathAt(source: string, index: number): MathMatch | null {
   for (const [open, close, display] of MATH_DELIMITERS) {
     if (!source.startsWith(open, index) || (open === "$" && escapedAt(source, index))) continue;
+    if (open === "\\[") {
+      // Balance Pandoc-escaped inner \[...\] brackets inside display math \[ ... \]
+      let depth = 1;
+      let pos = index + open.length;
+      while (pos < source.length) {
+        const nextOpen = closing(source, "\\[", pos);
+        const nextClose = closing(source, "\\]", pos);
+        if (nextClose < 0) return null;
+        if (nextOpen >= 0 && nextOpen < nextClose) {
+          depth++;
+          pos = nextOpen + 2;
+        } else {
+          depth--;
+          if (depth === 0) return { content: source.slice(index + open.length, nextClose), display, end: nextClose + 2 };
+          pos = nextClose + 2;
+        }
+      }
+      return null;
+    }
     const end = closing(source, close, index + open.length);
     return end < 0 ? null : { content: source.slice(index + open.length, end), display, end: end + close.length };
   }
@@ -237,7 +306,8 @@ const HEADING_LEVELS: Record<string, number> = {
   chapter: 1, section: 2, subsection: 3, subsubsection: 4, paragraph: 4, subparagraph: 5,
 };
 const INLINE_FORMATS: Record<string, string> = {
-  texttt: "code", emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", textsc: "span", underline: "u",
+  texttt: "code", code: "code", lean: "code", nolinkurl: "code",
+  emph: "em", textit: "em", textbf: "strong", textrm: "span", textsf: "span", textsc: "span", underline: "u",
 };
 const IGNORED_TEX_COMMANDS = new Set(["noindent", "centering", "small", "footnotesize", "normalfont", "qedhere"]);
 const FLUSH_TEX_COMMANDS = new Set(["par", "medskip", "bigskip", "smallskip"]);
@@ -252,6 +322,101 @@ const GATHERED_MATH_ENVS = new Set(["gather", "multline"]);
 
 const BLANK_LINE_RE = /\n\s*\n/y;
 const TEX_COMMAND_RE = /\\([a-zA-Z]+\*?|[^a-zA-Z])/y;
+const TEX_ACCENTS: Record<string, Record<string, string>> = {
+  "'": { a: "á", e: "é", i: "í", o: "ó", u: "ú", c: "ć", n: "ń", y: "ý", A: "Á", E: "É", I: "Í", O: "Ó", U: "Ú" },
+  "`": { a: "à", e: "è", i: "ì", o: "ò", u: "ù", A: "À", E: "È", I: "Ì", O: "Ò", U: "Ù" },
+  "^": { a: "â", e: "ê", i: "î", o: "ô", u: "û", A: "Â", E: "Ê", I: "Î", O: "Ô", U: "Û" },
+  "\"": { a: "ä", e: "ë", i: "ï", o: "ö", u: "ü", y: "ÿ", A: "Ä", E: "Ë", I: "Ï", O: "Ö", U: "Ü" },
+  "~": { a: "ã", n: "ñ", o: "õ", A: "Ã", N: "Ñ", O: "Õ" },
+  c: { c: "ç", C: "Ç", s: "ş", S: "Ş" },
+  v: { c: "č", C: "Č", s: "š", S: "Š", z: "ž", Z: "Ž", r: "ř", R: "Ř", e: "ě", E: "Ě", n: "ň", N: "Ň", d: "ď", D: "Ď", t: "ť", T: "Ť" },
+  H: { o: "ő", O: "Ő", u: "ű", U: "Ű" },
+  u: { a: "ă", A: "Ă", g: "ğ", G: "Ğ" },
+};
+
+function splitTexDelimited(source: string, mode: "row" | "cell"): string[] {
+  const parts: string[] = [];
+  let braceDepth = 0;
+  let inMath = false;
+  let start = 0;
+  for (let i = 0; i < source.length;) {
+    const ch = source[i]!;
+    if (ch === "$" && !escapedAt(source, i)) {
+      if (source[i + 1] === "$") i += 2;
+      else { inMath = !inMath; i++; }
+      continue;
+    }
+    if (!inMath) {
+      if (ch === "{" && !escapedAt(source, i)) { braceDepth++; i++; continue; }
+      if (ch === "}" && !escapedAt(source, i) && braceDepth > 0) { braceDepth--; i++; continue; }
+      if (braceDepth === 0) {
+        if (mode === "row" && ch === "\\" && source[i + 1] === "\\" && !escapedAt(source, i)) {
+          parts.push(source.slice(start, i));
+          i += 2;
+          if (source[i] === "*") i++;
+          const opt = group(source, i, "[", "]");
+          if (opt) i = opt.end;
+          start = i;
+          continue;
+        }
+        if (mode === "cell" && ch === "&" && !escapedAt(source, i)) {
+          parts.push(source.slice(start, i));
+          i++;
+          start = i;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  parts.push(source.slice(start));
+  return parts;
+}
+
+function renderTexTabular(rawBody: string, hasWidthArg: boolean, context: RenderContext): string {
+  let pos = 0;
+  const optPos = group(rawBody, pos, "[", "]");
+  if (optPos) pos = optPos.end;
+  if (hasWidthArg) {
+    const wArg = group(rawBody, pos);
+    if (wArg) pos = wArg.end;
+  }
+  const specArg = group(rawBody, pos);
+  const aligns: string[] = [];
+  if (specArg) {
+    pos = specArg.end;
+    for (const ch of specArg.text) {
+      if (ch === "l") aligns.push("left");
+      else if (ch === "c") aligns.push("center");
+      else if (ch === "r") aligns.push("right");
+    }
+  }
+  const ruleRe = /\\(?:hline|toprule|midrule|bottomrule)\b|\\(?:cline|cmidrule)(?:\([^)]*\))?\{[^{}]*\}/g;
+  const rawRows = splitTexDelimited(rawBody.slice(pos), "row");
+  const rows: { cells: string[]; hadLeadingRule: boolean }[] = [];
+  for (const rawRow of rawRows) {
+    const trimmed = rawRow.trim();
+    if (!trimmed) continue;
+    const hadLeadingRule = /^\\(?:hline|midrule)\b/.test(trimmed);
+    const cleaned = trimmed.replace(ruleRe, "").trim();
+    if (!cleaned) continue;
+    rows.push({
+      cells: splitTexDelimited(cleaned, "cell").map(c => renderTexFragment(c.trim(), context, true)),
+      hadLeadingRule,
+    });
+  }
+  if (rows.length === 0) return "";
+  const hasHeader = rows.length >= 2 && rows[1]!.hadLeadingRule;
+  const renderRow = (cells: string[], cellTag: "th" | "td") =>
+    `<tr>${cells.map((html, ci) => {
+      const al = aligns[ci];
+      const attr = al && al !== "left" ? ` style="text-align:${al}"` : "";
+      return `<${cellTag}${attr}>${html}</${cellTag}>`;
+    }).join("")}</tr>`;
+  const thead = hasHeader ? `<thead>${renderRow(rows[0]!.cells, "th")}</thead>` : "";
+  const bodyRows = (hasHeader ? rows.slice(1) : rows).map(r => renderRow(r.cells, "td")).join("");
+  return `<div class="tex-table-wrap"><table class="tex-table">${thead}<tbody>${bodyRows}</tbody></table></div>`;
+}
 
 function renderTexFragment(source: string, context: RenderContext, inlineOnly = false): string {
   const outputParts: string[] = [];
@@ -260,7 +425,10 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
     if (textParts.length === 0) return;
     const joined = textParts.join("");
     textParts.length = 0;
-    if (joined.trim()) outputParts.push(inlineOnly ? joined : `<p>${joined.trim()}</p>`);
+    const trimmed = joined.trim();
+    if (!trimmed) return;
+    if (inlineOnly || /^(?:<span id="[^"]+"><\/span>\s*)+$/.test(trimmed)) outputParts.push(trimmed);
+    else outputParts.push(`<p>${trimmed}</p>`);
   };
   for (let index = 0; index < source.length;) {
     const math = mathAt(source, index);
@@ -276,6 +444,12 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
         BLANK_LINE_RE.lastIndex = index;
         if (BLANK_LINE_RE.exec(source)) { flush(); index = BLANK_LINE_RE.lastIndex; continue; }
       }
+      if (ch === "-") {
+        if (source.startsWith("---", index)) { textParts.push("—"); index += 3; continue; }
+        if (source.startsWith("--", index)) { textParts.push("–"); index += 2; continue; }
+      }
+      if (ch === "`" && source.startsWith("``", index)) { textParts.push("“"); index += 2; continue; }
+      if (ch === "'" && source.startsWith("''", index)) { textParts.push("”"); index += 2; continue; }
       textParts.push(ch === "~" ? "&nbsp;" : escapeHtml(ch));
       index++; continue;
     }
@@ -302,10 +476,18 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
         index = verbEnd + 1; continue;
       }
     }
+    if ((name === "title" || name === "author" || name === "date") && argument) {
+      index = argument.end; continue;
+    }
     if (name === "maketitle") {
       flush();
+      const rawTitle = (context.title || "数学笔记").trim();
+      const breakMatch = /\\\\(?:\s*\[[^\]]*\])?/.exec(rawTitle);
+      const mainTitle = breakMatch ? rawTitle.slice(0, breakMatch.index).trim() : rawTitle;
+      const subTitle = breakMatch ? rawTitle.slice(breakMatch.index + breakMatch[0].length).trim() : "";
       outputParts.push(
-        `<header class="tex-title"><h1>${renderTexFragment(context.title || "数学笔记", context, true)}</h1>`
+        `<header class="tex-title"><h1>${renderTexFragment(mainTitle || "数学笔记", context, true)}</h1>`
+        + (subTitle ? `<p class="tex-subtitle">${renderTexFragment(subTitle, context, true)}</p>` : "")
         + (context.author ? `<p>${renderTexFragment(context.author, context, true)}</p>` : "")
         + (context.date ? `<p>${renderTexFragment(context.date, context, true)}</p>` : "")
         + "</header>",
@@ -332,6 +514,8 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
           outputParts.push(`<section class="${environment === "proof" ? "tex-proof" : "tex-theorem"}"><h4>${escapeHtml(title)}${subtitle ? ` · ${renderTexFragment(subtitle.text, context, true)}` : ""}</h4>${renderTexFragment(subtitle ? content.text.slice(subtitle.end) : content.text, context)}${environment === "proof" ? '<span class="tex-qed" aria-label="end of proof">□</span>' : ""}</section>`);
         } else if (SECTION_ENVS.has(environment)) {
           outputParts.push(`<section class="tex-${escapeHtml(environment)}">${environment === "abstract" ? "<h2>Abstract</h2>" : ""}${renderTexFragment(content.text, context)}</section>`);
+        } else if (environment === "tabular" || environment === "tabular*" || environment === "tabularx") {
+          outputParts.push(renderTexTabular(content.text, environment !== "tabular", context));
         } else if (CODE_ENVS.has(environment)) {
           let codeBody = content.text;
           let codeLang = "";
@@ -348,14 +532,14 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
           outputParts.push(highlightCodeBlockHtml(codeBody.replace(/^\r?\n/, ""), codeLang));
         } else {
           context.warnings.add(`环境 ${environment} 使用原文展示。`);
-          outputParts.push(`<details class="tex-fallback"><summary>未支持的 TeX 环境：${escapeHtml(environment)}</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
+          outputParts.push(`<details class="tex-fallback"><summary>TeX 原始环境：${escapeHtml(environment)}（点击展开源码）</summary><pre>${escapeHtml(source.slice(index, content.end))}</pre></details>`);
         }
         index = content.end; continue;
       }
     }
     const formatTag = INLINE_FORMATS[name];
     if (formatTag && argument) {
-      const inner = name === "texttt" ? escapeHtml(argument.text.replace(/\\([_{}%&#$])/g, "$1")) : renderTexFragment(argument.text, context, true);
+      const inner = formatTag === "code" ? escapeHtml(argument.text.replace(/\\([_{}%&#$])/g, "$1")) : renderTexFragment(argument.text, context, true);
       textParts.push(`<${formatTag}>${inner}</${formatTag}>`);
       index = argument.end; continue;
     }
@@ -380,10 +564,26 @@ function renderTexFragment(source: string, context: RenderContext, inlineOnly = 
       index = argument.end; continue;
     }
     if (name === "footnote" && argument) { textParts.push(`<small class="tex-footnote"> (${renderTexFragment(argument.text, context, true)})</small>`); index = argument.end; continue; }
+    if (name === "text" && argument) { textParts.push(renderTexFragment(argument.text, context, true)); index = argument.end; continue; }
+    if (name === "S") { textParts.push("§"); index = end; continue; }
+    if (name === "P") { textParts.push("¶"); index = end; continue; }
+    if (name === "today") { textParts.push(new Date().toISOString().slice(0, 10)); index = end; continue; }
+    if (name === "dots" || name === "ldots") { textParts.push("…"); index = end; continue; }
+    if (name === "cdots") { textParts.push("⋯"); index = end; continue; }
+    if (name === "LaTeX" || name === "TeX") { textParts.push(name); index = end; continue; }
+    if (name === "quad" || name === "qquad") { textParts.push("&emsp;"); index = end; continue; }
     if (IGNORED_TEX_COMMANDS.has(name)) { index = end; continue; }
     if (FLUSH_TEX_COMMANDS.has(name)) { flush(); index = end; continue; }
     if (name === "\\" || name === "newline") { textParts.push("<br>"); index = end; continue; }
     if (/^[_{}%&#$]$/.test(name)) { textParts.push(escapeHtml(name)); index = end; continue; }
+    if (TEX_ACCENTS[name]) {
+      const targetChar = argument ? argument.text.trim() : source[end];
+      if (targetChar && TEX_ACCENTS[name]![targetChar]) {
+        textParts.push(TEX_ACCENTS[name]![targetChar]!);
+        index = argument ? argument.end : end + 1;
+        continue;
+      }
+    }
     if (SPACE_TEX_COMMANDS.has(name)) { textParts.push(name === "!" ? "" : " "); index = end; continue; }
     // Filesystem, package, and shell commands are always literal text.
     context.warnings.add("部分 TeX 命令以原文保留；本视图不进行完整 TeX 排版。");
@@ -440,29 +640,150 @@ const markdown = new Marked({ gfm: true, breaks: false, renderer: {
   code({ text, lang }) { return highlightCodeBlockHtml(text, lang); },
 } });
 
+const PANDOC_RAW_TEX_RE = /`([^`]+)`\{=tex\}/g;
+const PANDOC_NESTED_PAREN_RE = /\(\s*((?:[^()\n]|\([^()\n]*\))+)\s*\)/g;
+const PANDOC_SIMPLE_VAR_PAREN_RE = /(?<![A-Za-z0-9_\\])\(([A-Za-z](?:[_^](?:\{[^{}]+\}|[A-Za-z0-9]+))?(?:\s*[=<>+-]\s*[A-Za-z0-9_^+\-*/(){}]+)*)\)(?![A-Za-z0-9])/g;
+
+function unwrapPandocTex(s: string): string {
+  return s
+    .replace(PANDOC_RAW_TEX_RE, "$1")
+    .replace(/\\([_^<>])/g, "$1")
+    .replace(/(\\left|\\right|\\middle)\s*([{}])/g, "$1\\$2")
+    .replace(/\\middle\s*\\\|(?:\\(?=\s|$))?/g, "\\middle|")
+    .replace(/\\\|(?=[_*])/g, "|")
+    .replace(/([A-Za-z0-9})|])\*(?=(?:\{|\\[a-zA-Z]+|[A-Za-z](?![A-Za-z])))/g, "$1_");
+}
+
+function normalizePandocProse(text: string, isPandocDoc: boolean): string {
+  if (!isPandocDoc && !text.includes("{=tex}") && !text.includes("\\^") && !text.includes("\\_")) return text;
+  let out = text
+    .replace(PANDOC_NESTED_PAREN_RE, (full, inner: string) => {
+      if (inner.includes("{=tex}")) return `\\(${unwrapPandocTex(inner)}\\)`;
+      if (/\\[\^_]/.test(inner) && /^[A-Za-z0-9{}=+\-.,;:\s()\\^_]+$/.test(inner)) {
+        return `\\(${unwrapPandocTex(inner)}\\)`;
+      }
+      return full;
+    })
+    .replace(PANDOC_RAW_TEX_RE, (_, inner: string) => `\\(${inner}\\)`);
+  if (isPandocDoc) {
+    out = out.replace(PANDOC_SIMPLE_VAR_PAREN_RE, (_, inner: string) => `\\(${inner}\\)`);
+  }
+  return out;
+}
+
+function normalizePandocRawTex(source: string): string {
+  if (
+    !source.includes("{=tex}") &&
+    !source.includes("\\^") &&
+    !source.includes("\\_") &&
+    !source.includes("\\\\(") &&
+    !source.includes("\\\\[")
+  ) return source;
+  // Pass 1: outside fenced/inline code, unescape Pandoc double-escaped \( \) \[ \] delimiters
+  let prepared = source;
+  if (source.includes("\\\\(") || source.includes("\\\\[")) {
+    const chunks: string[] = [];
+    for (let i = 0; i < source.length;) {
+      if ((i === 0 || source[i - 1] === "\n") && (source.startsWith("```", i) || source.startsWith("~~~", i))) {
+        const ch = source[i]!;
+        let n = 0;
+        while (source[i + n] === ch) n++;
+        const fence = ch.repeat(n);
+        const end = source.indexOf(`\n${fence}`, i + n);
+        const stop = end >= 0 ? end + 1 + n : source.length;
+        chunks.push(source.slice(i, stop));
+        i = stop;
+        continue;
+      }
+      if (source[i] === "`") {
+        let n = 1;
+        while (source[i + n] === "`") n++;
+        const delim = "`".repeat(n);
+        const end = source.indexOf(delim, i + n);
+        if (end >= 0) {
+          chunks.push(source.slice(i, end + n));
+          i = end + n;
+          continue;
+        }
+      }
+      if (source[i] === "\\" && source[i + 1] === "\\" && "()[]".includes(source[i + 2] || "")) {
+        chunks.push("\\" + source[i + 2]);
+        i += 3;
+        continue;
+      }
+      chunks.push(source[i]!);
+      i++;
+    }
+    prepared = chunks.join("");
+  }
+  // Pass 2: token-level scan so mid-line \[ ... \] blocks are unwrapped cleanly without injecting nested \(...\)
+  const isPandocDoc = source.includes("{=tex}");
+  const out: string[] = [];
+  let proseStart = 0;
+  const flushProse = (end: number) => {
+    if (end <= proseStart) return;
+    out.push(normalizePandocProse(prepared.slice(proseStart, end), isPandocDoc));
+    proseStart = end;
+  };
+  for (let i = 0; i < prepared.length;) {
+    // Preserve fenced code blocks untouched
+    if ((i === 0 || prepared[i - 1] === "\n") && (prepared.startsWith("```", i) || prepared.startsWith("~~~", i))) {
+      flushProse(i);
+      const ch = prepared[i]!;
+      let n = 0;
+      while (prepared[i + n] === ch) n++;
+      const fence = ch.repeat(n);
+      const end = prepared.indexOf(`\n${fence}`, i + n);
+      const stop = end >= 0 ? end + 1 + n : prepared.length;
+      out.push(prepared.slice(i, stop));
+      i = stop;
+      proseStart = stop;
+      continue;
+    }
+    const math = mathAt(prepared, i);
+    if (math) {
+      flushProse(i);
+      const raw = prepared.slice(i, math.end);
+      if (raw.startsWith("\\[") && raw.endsWith("\\]")) {
+        const inner = unwrapPandocTex(raw.slice(2, -2)).replace(/\\([[\]])/g, "$1");
+        out.push(`\\[${inner}\\]`);
+      } else {
+        out.push(raw.includes("{=tex}") ? unwrapPandocTex(raw) : raw);
+      }
+      i = math.end;
+      proseStart = math.end;
+      continue;
+    }
+    i++;
+  }
+  flushProse(prepared.length);
+  return out.join("");
+}
+
 export function renderMarkdownMath(source: string): RenderedMathDocument {
+  const normalized = normalizePandocRawTex(source);
   const context = createRenderContext();
   let prefix = "VLMATHTOKEN";
-  while (source.includes(prefix)) prefix += "Q";
+  while (normalized.includes(prefix)) prefix += "Q";
   const pieces: Array<{ key: string; html: string; display: boolean }> = [];
   const protectedParts: string[] = [];
-  for (let index = 0; index < source.length;) {
+  for (let index = 0; index < normalized.length;) {
     // Code fences and inline code retain their dollar signs as source.
-    if (source[index] === "`" || (source[index] === "~" && source.startsWith("~~~", index))) {
-      const character = source[index]!;
+    if (normalized[index] === "`" || (normalized[index] === "~" && normalized.startsWith("~~~", index))) {
+      const character = normalized[index]!;
       let size = 1;
-      while (source[index + size] === character) size++;
+      while (normalized[index + size] === character) size++;
       const delimiter = character.repeat(size);
-      const end = source.indexOf(delimiter, index + size);
-      if (end >= 0) { protectedParts.push(source.slice(index, end + size)); index = end + size; continue; }
+      const end = normalized.indexOf(delimiter, index + size);
+      if (end >= 0) { protectedParts.push(normalized.slice(index, end + size)); index = end + size; continue; }
     }
-    const math = mathAt(source, index);
+    const math = mathAt(normalized, index);
     if (math) {
       const key = `${prefix}${pieces.length}END`;
       pieces.push({ key, html: mathHtml(math.content, math.display, context), display: math.display });
       protectedParts.push(math.display ? `\n\n${key}\n\n` : key);
       index = math.end;
-    } else { protectedParts.push(source[index]!); index++; }
+    } else { protectedParts.push(normalized[index]!); index++; }
   }
   let html = markdown.parse(protectedParts.join(""), { async: false }) as string;
   for (const piece of pieces) {
@@ -472,10 +793,61 @@ export function renderMarkdownMath(source: string): RenderedMathDocument {
   return { html, warnings: [...context.warnings], mathCount: context.mathCount };
 }
 
+export function renderInlineMathHtml(text: string): string {
+  if (!/[$\\^_]/.test(text)) return escapeHtml(text);
+  const renderFormula = (src: string): string => {
+    try {
+      return katex.renderToString(src, {
+        displayMode: false, throwOnError: false, trust: false, strict: "ignore",
+        maxExpand: 1000, maxSize: 12, output: "htmlAndMathml",
+        macros: DEFAULT_KATEX_MACROS,
+      });
+    } catch {
+      return escapeHtml(src);
+    }
+  };
+  if (text.includes("$") || text.includes("\\(")) {
+    const out: string[] = [];
+    for (let i = 0; i < text.length;) {
+      const m = mathAt(text, i);
+      if (m) {
+        out.push(renderFormula(m.content));
+        i = m.end;
+      } else {
+        let j = i + 1;
+        while (j < text.length && text[j] !== "$" && !(text[j] === "\\" && text[j + 1] === "(")) j++;
+        out.push(escapeHtml(text.slice(i, j)));
+        i = j;
+      }
+    }
+    return out.join("");
+  }
+  if (/\.lean\b|\//.test(text) && !text.includes("\\")) return escapeHtml(text);
+  const tokenRe = /\\[A-Za-z]+(?:\{[^{}]*\})*|\b[A-Za-z](?:\^\{[^{}]+\}|\^[A-Za-z0-9•*+-]|_\{[^{}]+\}|_[0-9!•*+-])+(?![A-Za-z_])/g;
+  const out: string[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text))) {
+    if (match.index > last) out.push(escapeHtml(text.slice(last, match.index)));
+    const raw = match[0].replace(/•/g, "\\bullet ");
+    out.push(renderFormula(raw));
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) out.push(escapeHtml(text.slice(last)));
+  return out.join("");
+}
+
 /** Only readable project documents are resolved; the API checks authoritative access. */
 export function resolveDocumentLink(href: string, currentPath: string): { path: string; line?: number } | null {
   const safe = safeNavigationUrl(href);
   if (!safe || safe.startsWith("#") || /^(https?:|mailto:)/i.test(safe)) return null;
+  if (safe.startsWith("/?")) {
+    const qs = new URLSearchParams(safe.slice(2));
+    const doc = qs.get("doc")?.trim();
+    if (!doc || !/\.(lean|tex|latex|md|markdown|json|toml|yaml|yml|bib|txt|py|sh)$/i.test(doc)) return null;
+    const rawLine = Number.parseInt(qs.get("line") || "", 10);
+    return { path: doc, ...(Number.isFinite(rawLine) && rawLine > 0 ? { line: rawLine } : {}) };
+  }
   let decoded: string;
   try { decoded = decodeURIComponent(safe); } catch { return null; }
   const [pathname, fragment] = decoded.split("#", 2);

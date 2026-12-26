@@ -37,7 +37,7 @@ const FENCE_LANG_MAP: Record<string, CodeLanguage> = {
 const EXT_LANG_MAP: Record<string, CodeLanguage> = { ...BASE_LANG_MAP, sty: "tex", cls: "tex" };
 const plainLines = (rawLines: string[]): HighlightToken[][] => rawLines.map(text => (text ? [{ kind: "plain", text }] : []));
 
-export function normalizeFenceLanguage(lang?: string | null): CodeLanguage {
+function normalizeFenceLanguage(lang?: string | null): CodeLanguage {
   return FENCE_LANG_MAP[(lang || "").trim().toLowerCase().split(/[\s,{]/, 1)[0] || ""] ?? "plain";
 }
 
@@ -113,6 +113,19 @@ function scanStr(line: string, pos: number, state: LeanState): number {
   return pos;
 }
 
+function pushDocWithBackticks(out: HighlightToken[], text: string) {
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf("`", i);
+    if (start < 0) { pushToken(out, "doc", text.slice(i)); break; }
+    const end = text.indexOf("`", start + 1);
+    if (end < 0) { pushToken(out, "doc", text.slice(i)); break; }
+    if (start > i) pushToken(out, "doc", text.slice(i, start));
+    pushToken(out, "type", text.slice(start, end + 1));
+    i = end + 1;
+  }
+}
+
 function tokenizeLeanLine(line: string, state: LeanState): HighlightToken[] {
   const tokens: HighlightToken[] = [];
   const n = line.length;
@@ -121,7 +134,9 @@ function tokenizeLeanLine(line: string, state: LeanState): HighlightToken[] {
   while (pos < n) {
     if (state.blockDepth > 0) {
       const end = scanBlock(line, pos, state);
-      pushToken(tokens, state.blockIsDoc ? "doc" : "comment", line.slice(pos, end));
+      const chunk = line.slice(pos, end);
+      if (state.blockIsDoc) pushDocWithBackticks(tokens, chunk);
+      else pushToken(tokens, "comment", chunk);
       pos = end;
       continue;
     }
@@ -143,7 +158,9 @@ function tokenizeLeanLine(line: string, state: LeanState): HighlightToken[] {
       state.blockIsDoc = line[pos + 2] === "-" || line[pos + 2] === "!";
       state.blockDepth = 1;
       const end = scanBlock(line, pos + 2, state);
-      pushToken(tokens, state.blockIsDoc ? "doc" : "comment", line.slice(pos, end));
+      const chunk = line.slice(pos, end);
+      if (state.blockIsDoc) pushDocWithBackticks(tokens, chunk);
+      else pushToken(tokens, "comment", chunk);
       pos = end;
       continue;
     }

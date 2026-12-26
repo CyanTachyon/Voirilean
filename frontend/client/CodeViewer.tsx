@@ -8,6 +8,7 @@ export function CodeViewer({
   path,
   language,
   targetLine,
+  wrapLines = false,
   ariaLabel,
   className = "",
 }: {
@@ -15,6 +16,7 @@ export function CodeViewer({
   path?: string;
   language?: CodeLanguage;
   targetLine?: number;
+  wrapLines?: boolean;
   ariaLabel?: string;
   className?: string;
 }) {
@@ -33,7 +35,7 @@ export function CodeViewer({
 
   return (
     <div
-      className={`vl-code-viewer${className ? ` ${className}` : ""}`}
+      className={`vl-code-viewer${wrapLines ? " is-wrapped" : ""}${className ? ` ${className}` : ""}`}
       role="region"
       aria-label={ariaLabel}
       data-lang={resolvedLanguage}
@@ -120,10 +122,14 @@ export function FileImportButton({
   label?: string;
   onText: (text: string) => void;
 }) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
   return (
-    <label className="vl-btn" style={{ cursor: "pointer" }}>
-      {label}
+    <>
+      <button type="button" className="vl-btn" onClick={() => inputRef.current?.click()}>
+        {label}
+      </button>
       <input
+        ref={inputRef}
         type="file"
         accept={accept}
         style={{ display: "none" }}
@@ -135,6 +141,6 @@ export function FileImportButton({
           }
         }}
       />
-    </label>
+    </>
   );
 }

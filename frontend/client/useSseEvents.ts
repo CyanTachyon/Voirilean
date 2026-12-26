@@ -16,11 +16,13 @@ interface SseSubscriber {
 }
 
 const subscribers = new Set<SseSubscriber>();
+const connectionListeners = new Set<(state: SseConnectionState) => void>();
 let hubSource: EventSource | null = null;
 let hubAuthVersion: number | null = null;
 let hubConnection: SseConnectionState = "connecting";
 let hubLastConnectedRev: string | undefined = undefined;
 let visibilityBound = false;
+let unloadBound = false;
 
 function parseSseJson(event: Event): Record<string, unknown> | null {
   try {
@@ -38,6 +40,19 @@ function setHubConnection(next: SseConnectionState) {
   for (const sub of subscribers) {
     sub.onConnection(next);
   }
+  for (const listener of connectionListeners) {
+    listener(next);
+  }
+}
+
+export function useSseConnectionState(): SseConnectionState {
+  const [state, setState] = useState<SseConnectionState>(hubConnection);
+  useEffect(() => {
+    setState(hubConnection);
+    connectionListeners.add(setState);
+    return () => { connectionListeners.delete(setState); };
+  }, []);
+  return state;
 }
 
 function notifySubscriber(sub: SseSubscriber, fn: () => void) {
@@ -85,13 +100,14 @@ function closeHub() {
 }
 
 function syncHub() {
-  if (subscribers.size === 0) {
-    closeHub();
-    return;
-  }
+  if (subscribers.size === 0) return;
   if (!visibilityBound) {
     document.addEventListener("visibilitychange", onVisibilityChange);
     visibilityBound = true;
+  }
+  if (!unloadBound && typeof window !== "undefined") {
+    window.addEventListener("pagehide", closeHub, { once: true });
+    unloadBound = true;
   }
   let targetAuthVersion = 0;
   for (const sub of subscribers) {
@@ -162,6 +178,7 @@ interface UseSseEventsOptions {
   projectId?: string;
   events: readonly string[];
   authVersion?: number;
+  sseDebounceMs?: number;
   onRefresh: (signal: AbortSignal, force: boolean) => Promise<void>;
   onJobProgress?: (event: JobProgressSseEvent) => void;
   onAgentRunStep?: (event: AgentRunStepSseEvent) => void;
@@ -176,6 +193,7 @@ export function useSseEvents({
   projectId,
   events,
   authVersion = 0,
+  sseDebounceMs = 350,
   onRefresh,
   onJobProgress,
   onAgentRunStep,
@@ -189,19 +207,27 @@ export function useSseEvents({
   onAgentRunStepRef.current = onAgentRunStep;
 
   const eventsKey = events.join(",");
-  const activeAbort = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const inflight = useRef(false);
   const again = useRef(false);
   const reqSeq = useRef(0);
+  const debounceTimerRef = useRef<number | null>(null);
+
+  const clearDebounce = () => {
+    if (debounceTimerRef.current != null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  };
 
   const triggerRefresh = useCallback(async (force = false): Promise<void> => {
-    if (inflight.current && !force) {
+    if (force) {
+      clearDebounce();
+    } else if (inflight.current) {
       again.current = true;
       return;
     }
-    if (force) activeAbort.current?.abort();
     const ac = new AbortController();
-    activeAbort.current = ac;
     const seq = ++reqSeq.current;
     inflight.current = true;
     again.current = false;
@@ -210,15 +236,40 @@ export function useSseEvents({
     } finally {
       if (seq === reqSeq.current) {
         inflight.current = false;
-        if (again.current && !ac.signal.aborted) {
+        if (again.current && mountedRef.current && !ac.signal.aborted) {
           again.current = false;
-          void triggerRefresh(false);
+          if (sseDebounceMs > 0) {
+            clearDebounce();
+            debounceTimerRef.current = window.setTimeout(() => {
+              debounceTimerRef.current = null;
+              void triggerRefresh(false);
+            }, sseDebounceMs);
+          } else {
+            void triggerRefresh(false);
+          }
         }
       }
     }
-  }, []);
+  }, [sseDebounceMs]);
+
+  const scheduleSseRefresh = useCallback(() => {
+    if (sseDebounceMs <= 0) {
+      void triggerRefresh(false);
+      return;
+    }
+    if (inflight.current) {
+      again.current = true;
+      return;
+    }
+    clearDebounce();
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void triggerRefresh(false);
+    }, sseDebounceMs);
+  }, [sseDebounceMs, triggerRefresh]);
 
   useEffect(() => {
+    mountedRef.current = true;
     if (!enabled) {
       setConnection("offline");
       return;
@@ -229,7 +280,7 @@ export function useSseEvents({
       events: eventSet,
       projectId,
       dirtyWhileHidden: false,
-      onRefresh: () => void triggerRefresh(false),
+      onRefresh: scheduleSseRefresh,
       onJobProgress: onJobProgressRef.current
         ? ev => onJobProgressRef.current?.(ev)
         : undefined,
@@ -244,16 +295,20 @@ export function useSseEvents({
     void triggerRefresh(true);
 
     return () => {
+      mountedRef.current = false;
+      clearDebounce();
       subscribers.delete(sub);
       syncHub();
-      activeAbort.current?.abort();
+      reqSeq.current++;
       inflight.current = false;
       again.current = false;
     };
-  }, [enabled, projectId, eventsKey, authVersion, triggerRefresh]);
+  }, [enabled, projectId, eventsKey, authVersion, triggerRefresh, scheduleSseRefresh]);
 
   return { connection, refresh: triggerRefresh };
 }
+
+const sseResourceCache = new Map<string, unknown>();
 
 export function useSseResource<T>({
   url,
@@ -262,6 +317,7 @@ export function useSseResource<T>({
   enabled = true,
   authVersion = 0,
   timeoutMs = 25_000,
+  sseDebounceMs = 350,
   errorMessage = "数据暂时无法更新。",
   validate,
   onJobProgress,
@@ -272,6 +328,7 @@ export function useSseResource<T>({
   enabled?: boolean;
   authVersion?: number;
   timeoutMs?: number;
+  sseDebounceMs?: number;
   errorMessage?: string;
   validate?: (value: T) => boolean;
   onJobProgress?: (event: JobProgressSseEvent, setData: Dispatch<SetStateAction<T | undefined>>) => void;
@@ -285,18 +342,29 @@ export function useSseResource<T>({
   connection: SseConnectionState;
   refresh: (force?: boolean) => Promise<void>;
 } {
-  const [data, setData] = useState<T>();
-  const [dataUrl, setDataUrl] = useState<string>("");
+  const cacheKey = `${authVersion}:${url}`;
+  const [data, setData] = useState<T | undefined>(() => sseResourceCache.get(cacheKey) as T | undefined);
+  const [dataUrl, setDataUrl] = useState<string>(() => (sseResourceCache.has(cacheKey) ? url : ""));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const validateRef = useRef(validate);
   validateRef.current = validate;
 
+  const resSeqRef = useRef(0);
   useEffect(() => {
-    if (!enabled) setBusy(false);
-  }, [enabled]);
+    if (sseResourceCache.has(cacheKey)) {
+      setData(sseResourceCache.get(cacheKey) as T);
+      setDataUrl(url);
+    }
+    if (!enabled) {
+      resSeqRef.current++;
+      setBusy(false);
+    }
+    return () => { resSeqRef.current++; };
+  }, [enabled, url, cacheKey]);
 
   const onRefresh = useCallback(async (signal: AbortSignal) => {
+    const seq = ++resSeqRef.current;
     setBusy(true);
     try {
       const next = await apiFetch<T>(url, {
@@ -304,23 +372,26 @@ export function useSseResource<T>({
         signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       });
       if (validateRef.current && !validateRef.current(next)) throw new Error(errorMessage);
-      if (!signal.aborted) {
+      if (seq === resSeqRef.current && !signal.aborted) {
+        if (sseResourceCache.size >= 32) sseResourceCache.delete(sseResourceCache.keys().next().value!);
+        sseResourceCache.set(cacheKey, next);
         setData(next);
         setDataUrl(url);
         setError("");
       }
     } catch (err) {
-      if (!signal.aborted) {
+      if (seq === resSeqRef.current && !signal.aborted) {
         if (err instanceof ApiError && err.status === 401) {
+          sseResourceCache.delete(cacheKey);
           setData(undefined);
           setDataUrl("");
         }
         setError(err instanceof Error && err.message ? err.message : errorMessage);
       }
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (seq === resSeqRef.current && !signal.aborted) setBusy(false);
     }
-  }, [url, timeoutMs, errorMessage]);
+  }, [url, cacheKey, timeoutMs, errorMessage]);
 
   const onJobProgressRef = useRef(onJobProgress);
   onJobProgressRef.current = onJobProgress;
@@ -336,6 +407,7 @@ export function useSseResource<T>({
     projectId,
     events,
     authVersion,
+    sseDebounceMs,
     onRefresh,
     onJobProgress: onJobProgress ? wrappedJobProgress : undefined,
   });

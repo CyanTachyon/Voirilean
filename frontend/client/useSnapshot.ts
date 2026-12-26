@@ -32,6 +32,7 @@ function tryHydrateModules(
 export function useSnapshot(enabled = true, projectId?: string, authVersion = 0, omitModules = false) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadedModulesKey, setLoadedModulesKey] = useState("");
   const [error, setError] = useState("");
   const etag = useRef<string | undefined>(undefined);
   const etagOmitRef = useRef<boolean>(omitModules);
@@ -39,9 +40,15 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
   snapshotRef.current = snapshot;
   const modulesCacheRef = useRef<{ projectId: string; stateVersion: number; modules: LeanModule[] } | null>(null);
 
+  const prevAuthRef = useRef(authVersion);
   useEffect(() => {
-    etag.current = undefined;
-    etagOmitRef.current = omitModules;
+    const authChanged = prevAuthRef.current !== authVersion;
+    prevAuthRef.current = authVersion;
+    const sameLoaded = !authChanged && Boolean(projectId && snapshotRef.current?.project.id === projectId);
+    if (!sameLoaded) {
+      etag.current = undefined;
+      etagOmitRef.current = omitModules;
+    }
     setError("");
   }, [projectId, authVersion]);
 
@@ -50,7 +57,13 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
     if (projectId) qs.set("projectId", projectId);
     if (omitModules) qs.set("omitModules", "1");
     const sendEtag = etagOmitRef.current === omitModules ? etag.current : undefined;
-    setLoading(true);
+    const cur = snapshotRef.current;
+    const hasWarmData = Boolean(
+      cur &&
+      (!projectId || cur.project.id === projectId) &&
+      (omitModules || cur.modules.length > 0),
+    );
+    if (!hasWarmData) setLoading(true);
     try {
       let attempt = 0;
       while (true) {
@@ -62,12 +75,16 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
           });
           if (signal.aborted) return;
           if (res.status === 304) {
+            if (!omitModules && cur) {
+              setLoadedModulesKey(`${cur.project.id}:${cur.stateVersion}`);
+            }
             setError("");
             return;
           }
           let data = res.data!;
           if (!omitModules) {
             modulesCacheRef.current = { projectId: data.project.id, stateVersion: data.stateVersion, modules: data.modules };
+            setLoadedModulesKey(`${data.project.id}:${data.stateVersion}`);
           } else {
             data = tryHydrateModules(data, modulesCacheRef.current) || data;
           }
@@ -120,7 +137,11 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
     const cur = snapshotRef.current;
     if (cur && (!projectId || cur.project.id === projectId)) {
       const hydrated = tryHydrateModules(cur, modulesCacheRef.current);
-      if (hydrated) { setSnapshot(hydrated); return; }
+      if (hydrated) {
+        setSnapshot(hydrated);
+        setLoadedModulesKey(`${hydrated.project.id}:${hydrated.stateVersion}`);
+        return;
+      }
     }
     const missingModulesForTarget =
       !cur ||
@@ -132,7 +153,16 @@ export function useSnapshot(enabled = true, projectId?: string, authVersion = 0,
     }
   }, [enabled, projectId, omitModules, refresh]);
 
-  return { snapshot, loading, connection, error, refresh };
+  const modulesPending = Boolean(
+    !omitModules &&
+      enabled &&
+      snapshot &&
+      (!projectId || snapshot.project.id === projectId) &&
+      snapshot.modules.length === 0 &&
+      loadedModulesKey !== `${snapshot.project.id}:${snapshot.stateVersion}`,
+  );
+
+  return { snapshot, loading: loading || modulesPending, connection, error, refresh };
 }
 
 /**
@@ -147,9 +177,13 @@ export function useUniverseCardGraphs(
   skipActiveProjectId?: string,
 ): Record<string, UniverseCardGraph> {
   const [graphs, setGraphs] = useState<Record<string, UniverseCardGraph>>({});
+  const graphsRef = useRef(graphs);
+  graphsRef.current = graphs;
   const etagsRef = useRef<Record<string, string>>({});
   const skipActiveRef = useRef<string | undefined>(skipActiveProjectId);
   skipActiveRef.current = skipActiveProjectId;
+  const projectCardsByIdRef = useRef<Record<string, number>>({});
+  projectCardsByIdRef.current = Object.fromEntries(projects.map(p => [p.id, p.totalCards]));
   const projectIdsKey = useMemo(() => projects.map(p => p.id).join(","), [projects]);
 
   useEffect(() => {
@@ -178,11 +212,25 @@ export function useUniverseCardGraphs(
   }, [activeSnapshot]);
 
   const onRefresh = useCallback(
-    async (signal: AbortSignal) => {
+    async (signal: AbortSignal, force: boolean) => {
       const ids = projectIdsKey ? projectIdsKey.split(",").filter(Boolean) : [];
       if (!ids.length) return;
-      const targets = ids.filter(pid => !skipActiveRef.current || pid !== skipActiveRef.current);
-      const BATCH_SIZE = 3;
+      const delayMs = force && Object.keys(graphsRef.current).length === 0 ? 0 : 160;
+      if (delayMs > 0) {
+        await new Promise<void>(resolve => {
+          const t = window.setTimeout(resolve, delayMs);
+          signal.addEventListener("abort", () => { window.clearTimeout(t); resolve(); }, { once: true });
+        });
+        if (signal.aborted) return;
+      }
+      const targets = ids
+        .filter(
+          pid =>
+            (!skipActiveRef.current || pid !== skipActiveRef.current) &&
+            (!force || !graphsRef.current[pid]),
+        )
+        .sort((a, b) => (projectCardsByIdRef.current[b] ?? 0) - (projectCardsByIdRef.current[a] ?? 0));
+      const BATCH_SIZE = 6;
       for (let i = 0; i < targets.length; i += BATCH_SIZE) {
         if (signal.aborted) return;
         const batch = targets.slice(i, i + BATCH_SIZE);
@@ -252,23 +300,23 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: LeanModul
       setError("");
       return;
     }
-    const controller = new AbortController();
+    let active = true;
     setError("");
     void (async () => {
       try {
         const qs = new URLSearchParams({ id: target.id });
         if (projectId) qs.set("projectId", projectId);
-        const value = await apiFetch<LeanModule>(`/api/module?${qs}`, { signal: controller.signal });
+        const value = await apiFetch<LeanModule>(`/api/module?${qs}`);
         if (value.id !== target.id || !Array.isArray(value.declarations)) throw new Error("声明接口返回无效数据");
         if (value.blobHash !== target.blobHash) throw new Error("源码正在更新，稍后重新选择节点");
         if (cache.current.size >= 32) cache.current.delete(cache.current.keys().next().value!);
         cache.current.set(cacheKey, value);
-        if (!controller.signal.aborted) setLoaded(value);
+        if (active) setLoaded(value);
       } catch (cause) {
-        if (!controller.signal.aborted) setError(String(cause));
+        if (active) setError(String(cause));
       }
     })();
-    return () => controller.abort();
+    return () => { active = false; };
   }, [key]);
 
   const modules = useMemo(() => {

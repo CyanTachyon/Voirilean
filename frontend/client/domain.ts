@@ -6,6 +6,12 @@ export const PROJECT_STATUS_ORDER: Record<ProjectSummary["status"], number> = {
   ARCHIVED: 2,
 };
 
+export const PROJECT_STATUS_LABELS: Record<string, string> = {
+  ACTIVE: "进行中",
+  COMPLETED: "已完成",
+  ARCHIVED: "已归档",
+};
+
 export function compareProjects(
   a: Pick<ProjectSummary, "status" | "createdAt" | "id">,
   b: Pick<ProjectSummary, "status" | "createdAt" | "id">,
@@ -25,8 +31,8 @@ export function compareProjects(
 export const CARD_STATUS_META: Record<NodeStatus, { label: string; graphLabel: string; color: string }> = {
   completed: { label: "已完成", graphLabel: "已完成", color: "#10B981" },
   active: { label: "进行中", graphLabel: "进行中", color: "#3B82F6" },
-  ready: { label: "依赖就绪", graphLabel: "就绪", color: "#D4D4D8" },
-  blocked: { label: "等待依赖", graphLabel: "待依赖", color: "#71717A" },
+  ready: { label: "就绪", graphLabel: "就绪", color: "#D4D4D8" },
+  blocked: { label: "待依赖", graphLabel: "待依赖", color: "#71717A" },
   pending_approval: { label: "待审批", graphLabel: "待审批", color: "#F59E0B" },
   needs_human_review: { label: "需复核", graphLabel: "需复核", color: "#F59E0B" },
   error: { label: "命题错误", graphLabel: "错误", color: "#EF4444" },
@@ -42,9 +48,18 @@ export const CARD_KIND_LABELS: Record<string, string> = {
 };
 
 export const JOB_STATE_LABELS: Record<string, string> = {
-  queued: "排队", dispatching: "派发中", running: "处理中", passed: "诊断通过",
-  integrated: "已集成", failed: "失败", resource_failed: "资源失败", cancelled: "已取消",
+  queued: "排队", dispatching: "派发中", running: "处理中", passed: "已通过",
+  failed: "失败", resource_failed: "资源失败", cancelled: "已取消",
 };
+
+export function jobStateLabel(state: string, kind?: string | null): string {
+  const s = state.toLowerCase();
+  if (s === "passed") {
+    if (!kind) return "已通过";
+    return kind.toUpperCase() === "ACCEPTANCE" ? "已集成" : "诊断通过";
+  }
+  return JOB_STATE_LABELS[s] || state;
+}
 
 export const JOB_PHASE_PROGRESS: Record<string, [number, string]> = {
   queued: [8, "排队等待"],
@@ -100,7 +115,7 @@ export const GIVE_UP_REASON_LABELS: Record<string, string> = {
   OUTGOING_ALL_VOIDED: "下游出边全作废",
 };
 
-export type BadgeTone = "danger" | "warn" | "ok" | "info" | "muted" | "neutral";
+export type BadgeTone = "danger" | "warn" | "ok" | "info" | "violet" | "muted" | "neutral";
 
 export function badgeToneClass(tone: BadgeTone): string {
   return tone === "neutral" ? "vl-badge" : `vl-badge tone-${tone}`;
@@ -163,10 +178,22 @@ export function sessionStateTone(state: string): BadgeTone {
   }
 }
 
+export function projectStatusTone(status: string): BadgeTone {
+  switch (status.toUpperCase()) {
+    case "ACTIVE":
+      return "info";
+    case "COMPLETED":
+      return "ok";
+    case "ARCHIVED":
+      return "muted";
+    default:
+      return "neutral";
+  }
+}
+
 export function jobStateTone(state: string): BadgeTone {
   switch (state.toLowerCase()) {
     case "passed":
-    case "integrated":
       return "ok";
     case "failed":
     case "resource_failed":
@@ -192,12 +219,46 @@ export function isProjectAdmin(
   return Boolean(projectId && user.adminProjectIds.includes(projectId));
 }
 
-export function sessionStatusLabel(state: string, activeJobKind?: string | null): string {
+export function sessionStatusTone(
+  state: string,
+  activeJobKind?: string | null,
+  activeJobState?: string | null,
+): BadgeTone {
   const s = state.toLowerCase();
-  if (s === "active") {
-    const k = (activeJobKind || "").toUpperCase();
-    if (k === "SPLIT_TYPECHECK") return "拆卡检查中";
-    if (k === "TERMINAL_TYPECHECK") return "终极预检中";
+  const k = (activeJobKind || "").toUpperCase();
+  const js = (activeJobState || "").toLowerCase();
+  if ((s === "active" || s === "review") && k) {
+    if (js === "queued") return "warn";
+    if (k === "ACCEPTANCE") return "ok";
+    return "violet";
+  }
+  if (s === "review") return "ok";
+  if (s === "active") return "info";
+  return sessionStateTone(s);
+}
+
+export function sessionStatusLabel(
+  state: string,
+  activeJobKind?: string | null,
+  activeJobState?: string | null,
+): string {
+  const s = state.toLowerCase();
+  const k = (activeJobKind || "").toUpperCase();
+  const js = (activeJobState || "").toLowerCase();
+  if ((s === "active" || s === "review") && k) {
+    const prefix =
+      k === "ACCEPTANCE"
+        ? "验收"
+        : k === "SPLIT_TYPECHECK"
+          ? "拆卡检查"
+          : k === "TERMINAL_TYPECHECK"
+            ? "终极预检"
+            : k === "REBUILD"
+              ? "重建"
+              : "诊断";
+    if (js === "queued") return `${prefix}排队中`;
+    if (js === "dispatching") return `${prefix}派发中`;
+    return k === "ACCEPTANCE" ? "正式验收中" : `${prefix}中`;
   }
   return SESSION_STATE_LABELS[s] || state;
 }
@@ -221,11 +282,15 @@ export function buildCacheBadgeMeta(
     const rebuildLabel = JOB_PHASE_LABELS[key] || JOB_STATE_LABELS[key] || key;
     return { label: `预热中 · ${rebuildLabel}`, tone: "info", rebuildLabel };
   }
+  const modLabel =
+    (bc?.totalModules ?? 0) > 0
+      ? `${(bc?.cachedModules ?? 0).toLocaleString()}/${bc!.totalModules!.toLocaleString()}`
+      : `${(bc?.cachedModules ?? 0).toLocaleString()} .olean`;
   if (bc?.upToDate) {
-    return { label: `缓存就绪 (${bc.cachedModules ?? 0}/${bc.totalModules ?? 0})`, tone: "ok", rebuildLabel: null };
+    return { label: `缓存就绪 (${modLabel})`, tone: "ok", rebuildLabel: null };
   }
   if (bc?.cached) {
-    return { label: `缓存过期 (${bc.cachedModules ?? 0}/${bc.totalModules ?? 0})`, tone: "warn", rebuildLabel: null };
+    return { label: `缓存过期 (${modLabel})`, tone: "warn", rebuildLabel: null };
   }
   return { label: "未预热缓存", tone: "muted", rebuildLabel: null };
 }
