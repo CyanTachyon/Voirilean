@@ -280,9 +280,7 @@ data class PanelCardRef(
 data class CardGiveUpStats(
     val totalSessions: Int = 0,
     val activeSessions: Int = 0,
-    val givenUpSessions: Int = 0,
-    val timedOutSessions: Int = 0,
-    val rolledBackSessions: Int = 0,
+    val abortedSessions: Int = 0,
     val invalidStatementUnresolved: Int = 0,
     val invalidStatementThreshold: Int = 3,
 )
@@ -298,7 +296,6 @@ data class PanelCardSessionItem(
     val lastJobKind: String? = null,
     val lastJobState: String? = null,
     val createdAt: String,
-    val expiresAt: String,
     val endedAt: String? = null,
     val durationMs: Long? = null,
     val feedbackId: String? = null,
@@ -318,7 +315,6 @@ data class PanelSessionDetailResponse(
     val displayName: String? = null,
     val failureReason: String? = null,
     val createdAt: String,
-    val expiresAt: String,
     val endedAt: String? = null,
     val durationMs: Long? = null,
     val jobs: List<OpsJobRow> = emptyList(),

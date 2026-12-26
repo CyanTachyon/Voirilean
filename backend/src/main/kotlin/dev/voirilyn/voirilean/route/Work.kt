@@ -279,17 +279,10 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 finishCall(HttpStatus.Accepted, res)
             }
 
-            suspend fun RoutingContext.withSessionCard(
-                editable: Boolean = false,
-                editBlockedMsg: String = "正在正式验收中，禁止修改文件",
-                block: suspend (SessionRecord, CardRecord) -> Unit,
-            ) {
+            suspend fun RoutingContext.withSessionCard(block: suspend (SessionRecord, CardRecord) -> Unit) {
                 val user = call.agentUser
                 val sid = sessionIdParam()
                 val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-                if (editable && !sess.state.isEditable()) {
-                    finishCall(HttpStatus.InvalidSessionState.subStatus(editBlockedMsg))
-                }
                 sessionLifecycle.touchSession(sid)
                 val card = cards.findById(sess.cardId) ?: finishCall(HttpStatus.NotFound)
                 block(sess, card)
@@ -308,23 +301,17 @@ fun Route.workRoutes() = authenticate("auth-agent") {
 
                 post("/write_file") {
                     val req = call.receive<WriteFileRequest>()
-                    withSessionCard(editable = true, editBlockedMsg = "正在正式验收中，禁止修改文件") { sess, card ->
-                        finishCall(HttpStatus.OK, workspaceManager.writeFile(sess, card, req))
-                    }
+                    withSessionCard { sess, card -> finishCall(HttpStatus.OK, workspaceManager.writeFile(sess, card, req)) }
                 }
 
                 post("/delete_file") {
                     val req = call.receive<DeleteFileRequest>()
-                    withSessionCard(editable = true, editBlockedMsg = "正在正式验收中，禁止删除文件") { sess, card ->
-                        finishCall(HttpStatus.OK, workspaceManager.deleteFile(sess, card, req))
-                    }
+                    withSessionCard { sess, card -> finishCall(HttpStatus.OK, workspaceManager.deleteFile(sess, card, req)) }
                 }
 
                 post("/replace_file") {
                     val req = call.receive<ReplaceFileRequest>()
-                    withSessionCard(editable = true, editBlockedMsg = "正在正式验收中，禁止替换文件") { sess, card ->
-                        finishCall(HttpStatus.OK, workspaceManager.replaceFile(sess, card, req))
-                    }
+                    withSessionCard { sess, card -> finishCall(HttpStatus.OK, workspaceManager.replaceFile(sess, card, req)) }
                 }
             }
 

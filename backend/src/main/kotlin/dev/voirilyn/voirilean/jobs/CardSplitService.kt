@@ -65,7 +65,7 @@ class CardSplitService(
     }
 
     private suspend fun requireEditableSplitContext(session: SessionRecord, action: String): Pair<ProjectRecord, CardRecord> {
-        if (!session.state.isEditable()) {
+        if (!session.state.isActive()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许$action"))
         }
         val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
@@ -105,7 +105,7 @@ class CardSplitService(
                 finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止提交拆卡或终极卡预检"))
             }
             val freshSess = sessions.lockForUpdate(session.id) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!freshSess.state.isEditable()) {
+            if (!freshSess.state.isActive()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许提交预检"))
             }
             if (!sessionConfig.allowConcurrentJobsPerSession && jobs.hasActiveBySession(freshSess.id)) {
@@ -235,7 +235,7 @@ class CardSplitService(
         val jobSessionId = job.sessionId ?: return "Missing session for ${job.kind}"
         val jobCardId = job.cardId ?: return "Missing card for ${job.kind}"
         val liveSession = sessions.lockForUpdate(jobSessionId)
-        if (liveSession == null || !liveSession.state.isEditable()) return "Session is no longer editable (${liveSession?.state})"
+        if (liveSession == null || !liveSession.state.isActive()) return "Session is no longer active (${liveSession?.state})"
         val sourceCard = cards.findById(jobCardId) ?: return "Source card no longer exists"
         val mainlineFiles = sourceStore.currentManifest(lockedProject.id)
 
@@ -479,7 +479,7 @@ class CardSplitService(
         cancelSessionJobsInTx(sess.id, reason, cancelEffects)
         sessions.lockForUpdate(sess.id)
         workspaceManager.deleteWorkspace(sess.id)
-        sessions.updateState(sess.id, SessionState.ROLLED_BACK, failureReason = reason)
+        sessions.updateState(sess.id, SessionState.ABORTED, failureReason = reason)
     }
 
     internal suspend fun propagateDeadOutgoingEdgesInTx(
@@ -559,11 +559,6 @@ class CardSplitService(
 
         for (sp in splitsToRollback.values) {
             cardSplits.markRolledBack(sp.id)
-            sp.sessionId?.let { sid ->
-                if (sessions.lockForUpdate(sid)?.state == SessionState.COMPLETED) {
-                    sessions.updateState(sid, SessionState.ROLLED_BACK, failureReason = "拆卡 ${sp.id} 已回滚：$reason")
-                }
-            }
         }
 
         val parentCard = allProjectCards[rootSplit.parentCardId.value] ?: cards.findById(rootSplit.parentCardId)

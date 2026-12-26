@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.jobs
 
+import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
@@ -9,6 +10,7 @@ import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Unified domain service for card queries, claimability evaluation, creation,
@@ -50,7 +52,10 @@ class CardService(
     }
 
     private fun toActiveBrief(s: SessionRecord, userMap: Map<UserId, UserRecord>) =
-        ActiveSessionBrief(s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state, s.expiresAt)
+        ActiveSessionBrief(
+            s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state,
+            sessions.expiresAtOf(s.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds),
+        )
 
     private fun toCardSummary(
         card: CardRecord,
@@ -184,7 +189,7 @@ class CardService(
                 failureReason = s.failureReason,
                 jobCount = rollup?.count ?: 0,
                 lastJobKind = rollup?.lastKind?.name, lastJobState = rollup?.lastState?.name?.lowercase(),
-                createdAt = s.createdAt.toString(), expiresAt = s.expiresAt.toString(), endedAt = s.endedAt?.toString(),
+                createdAt = s.createdAt.toString(), endedAt = s.endedAt?.toString(),
                 durationMs = SessionLifecycleService.sessionDurationMs(s, now),
                 feedbackId = fb?.id, feedbackKind = fb?.kind?.name, feedbackReason = fb?.reason,
             )
@@ -204,9 +209,7 @@ class CardService(
             giveUpStats = CardGiveUpStats(
                 totalSessions = data.cardSessions.size,
                 activeSessions = data.cardSessions.count { it.state.isActive() },
-                givenUpSessions = data.cardSessions.count { it.state == SessionState.GIVEN_UP },
-                timedOutSessions = data.cardSessions.count { it.state == SessionState.TIMED_OUT },
-                rolledBackSessions = data.cardSessions.count { it.state == SessionState.ROLLED_BACK },
+                abortedSessions = data.cardSessions.count { it.state == SessionState.ABORTED },
                 invalidStatementUnresolved = countUnresolvedInvalid(data.rawFeedbacks, freshProject.config.deduplicateInvalidBySameUser),
                 invalidStatementThreshold = freshProject.config.invalidStatementThreshold,
             ),

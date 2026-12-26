@@ -6,14 +6,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class SessionState {
     ACTIVE,
-    REVIEW,
     COMPLETED,
-    GIVEN_UP,
-    TIMED_OUT,
-    ROLLED_BACK;
+    ABORTED;
 
-    fun isActive(): Boolean = this == ACTIVE || this == REVIEW
-    fun isEditable(): Boolean = this == ACTIVE
+    fun isActive(): Boolean = this == ACTIVE
 }
 
 @Serializable
@@ -34,7 +30,6 @@ data class SessionRecord(
     val cardId: CardId,
     val userId: UserId,
     val state: SessionState,
-    val expiresAt: Instant,
     val failureReason: String?,
     val createdAt: Instant,
     val endedAt: Instant? = null,
@@ -76,7 +71,7 @@ data class SessionView(
     val changedFiles: List<String> = emptyList(),
     val feedbacks: List<CardFeedbackView> = emptyList(),
     val inactivityTimeoutSeconds: Long? = null,
-    val expiresAt: Instant,
+    val expiresAt: Instant? = null,
     val remainingSeconds: Long? = null,
     val failureReason: String? = null,
     val createdAt: Instant,

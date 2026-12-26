@@ -218,10 +218,10 @@ class McpService(
 
         "session_read" -> when (args.reqStr("action").uppercase()) {
             "STATUS" -> mcpJson.encodeToJsonElement(sessionLifecycle.getSessionStatus(user, args.reqSessionId(), (args.optInt("limit") ?: 20).coerceIn(1, 100)))
-            "LIST_FILES" -> withSessionCard(user, args, editable = false) { s, c ->
+            "LIST_FILES" -> withSessionCard(user, args) { s, c ->
                 mcpJson.encodeToJsonElement(workspaceManager.listFiles(s, c, decodeSnake<ListFilesRequest>(args)))
             }
-            "READ_FILE" -> withSessionCard(user, args, editable = false) { s, c ->
+            "READ_FILE" -> withSessionCard(user, args) { s, c ->
                 val req = decodeSnake<ReadFileRequest>(args)
                 if (FileUtils.normalizeRelativePath(req.path).startsWith("docs/")) {
                     readDocOrLink(user, s.projectId, req.path, req.startLine, req.endLine)
@@ -236,7 +236,7 @@ class McpService(
         "read_job_log" -> handleReadJobLog(user, args)
         "start_session" -> mcpJson.encodeToJsonElement(sessionLifecycle.createSession(user, ProjectId(args.reqStr("project_id")), args.reqStr("card_id").trim()))
 
-        "edit_workspace" -> withSessionCard(user, args, editable = true) { s, c ->
+        "edit_workspace" -> withSessionCard(user, args) { s, c ->
             when (args.reqStr("action").uppercase()) {
                 "WRITE" -> mcpJson.encodeToJsonElement(workspaceManager.writeFile(s, c, decodeSnake<WriteFileRequest>(args)))
                 "REPLACE" -> mcpJson.encodeToJsonElement(workspaceManager.replaceFile(s, c, decodeSnake<ReplaceFileRequest>(args)))
@@ -342,10 +342,9 @@ class McpService(
         }
     }
 
-    private suspend fun <R> withSessionCard(user: AuthUser, args: JsonObject, editable: Boolean, block: suspend (SessionRecord, CardRecord) -> R): R {
+    private suspend fun <R> withSessionCard(user: AuthUser, args: JsonObject, block: suspend (SessionRecord, CardRecord) -> R): R {
         val sid = args.reqSessionId()
         val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
-        if (editable && !sess.state.isEditable()) throw IllegalArgumentException("当前会话状态（${sess.state}）禁止修改文件")
         sessionLifecycle.touchSession(sid)
         val card = cards.findById(sess.cardId) ?: throw IllegalArgumentException("未找到会话关联卡片: ${sess.cardId}")
         return block(sess, card)

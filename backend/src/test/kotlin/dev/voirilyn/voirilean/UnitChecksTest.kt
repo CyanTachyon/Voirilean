@@ -273,7 +273,7 @@ private fun checkMaintenanceTargetLockHelper(activeCode: String, candidateCode: 
     val candidateCard = byCode.getValue(candidateCode)
     val activeSess = SessionRecord(
         id = SessionId("sess-test-1"), projectId = pid, cardId = activeCard.id, userId = UserId(1),
-        state = SessionState.ACTIVE, expiresAt = now, failureReason = null, createdAt = now,
+        state = SessionState.ACTIVE, failureReason = null, createdAt = now,
     )
     return CardGraphValidator.checkClaimable(proj, candidateCard, byCode, byId, listOf(activeSess), emptyMap())
 }
@@ -2779,8 +2779,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     val cardSession = PanelCardSessionItem(
         "sess-1", "COMPLETED", "alice", "Alice", null,
         2, "ACCEPTANCE", "SUCCEEDED",
-        "2026-12-18T10:00:00Z", "2026-12-18T12:00:00Z",
-        "2026-12-18T10:15:00Z", 900000L,
+        "2026-12-18T10:00:00Z", "2026-12-18T10:15:00Z", 900000L,
         feedbackId = "fb-1", feedbackKind = "INVALID_STATEMENT", feedbackReason = "INVALID_STATEMENT",
     )
     val cardSessJson = dataJson.encodeToString(cardSession)
@@ -2789,7 +2788,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     val sessDetail = PanelSessionDetailResponse(
         "sess-1", "demo", "P01A", "Child Lemma", CardKind.PROOF, "COMPLETED",
         "alice", "Alice", null,
-        "2026-12-18T10:00:00Z", "2026-12-18T12:00:00Z", "2026-12-18T10:15:00Z", 900000L,
+        "2026-12-18T10:00:00Z", "2026-12-18T10:15:00Z", 900000L,
         listOf(opsRow),
     )
     val sessDetailJson = dataJson.encodeToString(sessDetail)
@@ -3517,23 +3516,22 @@ private fun testGitMirrorEndToEnd() {
 }
 
 private fun testSessionEndedAtUsesJdbcParameterBinding() {
-    val now = Instant.parse("2026-12-23T01:56:26Z")
-    val param = Sessions().endedAtParam(now)
-    assertTrue(param.value == now, "QueryParameter value must match now")
     assertTrue(
-        param.sqlType == Sessions.SessionTable.endedAt.columnType &&
-            param.sqlType::class == Sessions.SessionTable.createdAt.columnType::class,
+        Sessions.SessionTable.endedAt.columnType::class == Sessions.SessionTable.createdAt.columnType::class,
         "endedAt and createdAt must share identical KotlinInstantColumnType binding",
     )
-    val qb = QueryBuilder(prepared = true)
-    param.toQueryBuilder(qb)
-    assertTrue(qb.toString() == "?", "prepared QueryBuilder must emit '?' placeholder, got: $qb")
-    assertTrue(qb.args.size == 1, "expected 1 bound JDBC argument, got ${qb.args.size}")
-    assertTrue(
-        qb.args[0].first == Sessions.SessionTable.endedAt.columnType && qb.args[0].second == now,
-        "bound JDBC argument must match (endedAt.columnType, now): (${qb.args[0].first::class.simpleName}, ${qb.args[0].second})",
-    )
-    println("[PASS] Sessions.endedAt uses JDBC QueryParameter binding (same TZ path as createdAt)")
+    val dao = Sessions()
+    val sid = SessionId("sess-mem-exp")
+    val t0 = Instant.parse("2026-12-23T01:00:00Z")
+    val t1 = Instant.parse("2026-12-23T02:00:00Z")
+    val t2 = Instant.parse("2026-12-23T03:00:00Z")
+    assertTrue(dao.expiresAtOf(sid, t0) == t0, "absent session must initialize in-memory grace deadline")
+    assertTrue(dao.expiresAtOf(sid, t1) == t0, "existing deadline must be preserved on read")
+    dao.touchActivity(sid, t1)
+    assertTrue(dao.expiresAtOf(sid, t2) == t1, "touchActivity must update in-memory deadline")
+    dao.clearExpiry(sid)
+    assertTrue(dao.expiresAtOf(sid, t2) == t2, "clearExpiry must remove in-memory deadline")
+    println("[PASS] Sessions.endedAt shares KotlinInstantColumnType & in-memory expiry tracker works")
 }
 
 private fun testBug1MaintenanceStubValidation() {

@@ -697,7 +697,7 @@ class AgentRunService(
                     }
                     val (roundOutcome, countedComplete) = when {
                         roundStatus != AgentRunStatus.COMPLETED -> roundStatus.name to false
-                        sess?.state == SessionState.GIVEN_UP -> {
+                        sess?.state == SessionState.ABORTED -> {
                             val fb = cardFeedbacks.findLatestBySession(sess.id)
                             when {
                                 fb?.kind == FeedbackKind.INVALID_STATEMENT -> "INVALID_STATEMENT" to true

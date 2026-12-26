@@ -8,6 +8,8 @@ import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.kotlin.datetime.CurrentTimestamp
 import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.Duration
 
 class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     object SessionTable : IdTable<SessionId>("sessions") {
@@ -16,7 +18,6 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val cardId = cardId("card_id").references(Cards.CardTable.id)
         val userId = userId("user_id").references(Users.UserTable.id)
         val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE)
-        val expiresAt = timestamp("expires_at")
         val failureReason = text("failure_reason").nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val endedAt = timestamp("ended_at").nullable()
@@ -24,19 +25,29 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
 
         init {
             uniqueIndex("ux_sessions_active_card", cardId) {
-                state inList listOf(SessionState.ACTIVE, SessionState.REVIEW)
-            }
-            index("ix_sessions_expiring", false, expiresAt) {
                 state eq SessionState.ACTIVE
             }
             index("ix_sessions_active_project", false, projectId) {
-                state inList listOf(SessionState.ACTIVE, SessionState.REVIEW)
+                state eq SessionState.ACTIVE
             }
             index("ix_sessions_active_user", false, userId) {
-                state inList listOf(SessionState.ACTIVE, SessionState.REVIEW)
+                state eq SessionState.ACTIVE
             }
             index("ix_sessions_card_created", false, cardId, createdAt)
         }
+    }
+
+    private val expiresAtById = ConcurrentHashMap<SessionId, Instant>()
+
+    fun expiresAtOf(id: SessionId, defaultExpiresAt: Instant): Instant =
+        expiresAtById.computeIfAbsent(id) { defaultExpiresAt }
+
+    fun touchActivity(id: SessionId, expiresAt: Instant) {
+        expiresAtById[id] = expiresAt
+    }
+
+    internal fun clearExpiry(id: SessionId) {
+        expiresAtById.remove(id)
     }
 
     private fun deserialize(row: ResultRow) = SessionRecord(
@@ -45,15 +56,9 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         cardId = row[SessionTable.cardId],
         userId = row[SessionTable.userId],
         state = row[SessionTable.state],
-        expiresAt = row[SessionTable.expiresAt],
         failureReason = row[SessionTable.failureReason],
         createdAt = row[SessionTable.createdAt],
         endedAt = row[SessionTable.endedAt],
-    )
-
-    private val activeStates = listOf(
-        SessionState.ACTIVE,
-        SessionState.REVIEW,
     )
 
     suspend fun createSession(
@@ -70,16 +75,15 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             it[table.cardId] = cardId
             it[table.userId] = userId
             it[table.state] = SessionState.ACTIVE
-            it[table.expiresAt] = expiresAt
             it[table.createdAt] = now
         }
+        expiresAtById[id] = expiresAt
         SessionRecord(
             id = id,
             projectId = projectId,
             cardId = cardId,
             userId = userId,
             state = SessionState.ACTIVE,
-            expiresAt = expiresAt,
             failureReason = null,
             createdAt = now,
         )
@@ -94,27 +98,27 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
     }
 
     suspend fun listActiveByUser(userId: UserId): List<SessionRecord> = query {
-        selectAll().where { (table.userId eq userId) and (table.state inList activeStates) }
-            .orderBy(table.expiresAt to SortOrder.DESC, table.id to SortOrder.ASC)
+        selectAll().where { (table.userId eq userId) and (table.state eq SessionState.ACTIVE) }
+            .orderBy(table.createdAt to SortOrder.DESC, table.id to SortOrder.ASC)
             .map(::deserialize)
     }
 
     suspend fun listActiveByProject(projectId: ProjectId): List<SessionRecord> = query {
-        selectAll().where { (table.projectId eq projectId) and (table.state inList activeStates) }
-            .orderBy(table.expiresAt to SortOrder.DESC, table.id to SortOrder.ASC)
+        selectAll().where { (table.projectId eq projectId) and (table.state eq SessionState.ACTIVE) }
+            .orderBy(table.createdAt to SortOrder.DESC, table.id to SortOrder.ASC)
             .map(::deserialize)
     }
 
     suspend fun countActiveByUser(userId: UserId): Int = query {
-        selectAll().where { (table.userId eq userId) and (table.state inList activeStates) }.count().toInt()
+        selectAll().where { (table.userId eq userId) and (table.state eq SessionState.ACTIVE) }.count().toInt()
     }
 
     suspend fun countActiveGlobal(): Int = query {
-        selectAll().where { table.state inList activeStates }.count().toInt()
+        selectAll().where { table.state eq SessionState.ACTIVE }.count().toInt()
     }
 
     suspend fun findActiveByCard(cardId: CardId): SessionRecord? = query {
-        selectAll().where { (table.cardId eq cardId) and (table.state inList activeStates) }.singleOrNull()?.let(::deserialize)
+        selectAll().where { (table.cardId eq cardId) and (table.state eq SessionState.ACTIVE) }.singleOrNull()?.let(::deserialize)
     }
 
     suspend fun listByCard(cardId: CardId, limit: Int = 100): List<SessionRecord> = query {
@@ -124,43 +128,33 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
             .map(::deserialize)
     }
 
-    suspend fun touchActivity(id: SessionId, expiresAt: Instant) {
-        query {
-            update({ table.id eq id }) {
-                it[table.expiresAt] = expiresAt
-            }
-        }
-    }
-
-    internal fun endedAtParam(now: Instant): QueryParameter<Instant?> =
-        QueryParameter(now, SessionTable.endedAt.columnType)
-
     suspend fun updateState(
         id: SessionId,
         state: SessionState,
         failureReason: String? = null,
     ): Boolean = query {
         val now = Clock.System.now()
-        update({ table.id eq id }) {
+        val updated = update({ table.id eq id }) {
             it[table.state] = state
             it[table.failureReason] = failureReason
-            if (state.isActive()) {
-                it[table.endedAt] = null
-            } else {
-                it[table.endedAt] = Coalesce(table.endedAt, endedAtParam(now))
-            }
+            if (!state.isActive()) it[table.endedAt] = now
         } > 0
+        if (!state.isActive()) expiresAtById.remove(id)
+        updated
     }
 
-    suspend fun findExpiredSessions(now: Instant): List<SessionRecord> = query {
-        selectAll().where { (table.state eq SessionState.ACTIVE) and (table.expiresAt less now) }.map(::deserialize)
+    suspend fun findExpiredSessions(now: Instant, inactivityTimeout: Duration): List<SessionRecord> {
+        val active = query { selectAll().where { table.state eq SessionState.ACTIVE }.map(::deserialize) }
+        val activeIds = active.mapTo(HashSet(active.size)) { it.id }
+        expiresAtById.keys.retainAll(activeIds)
+        return active.filter { expiresAtOf(it.id, now + inactivityTimeout) < now }
     }
 
     suspend fun countActiveByProject(projectId: ProjectId? = null): Map<ProjectId, Int> = query {
         val cnt = table.id.count()
         select(table.projectId, cnt)
             .where {
-                val base = table.state inList activeStates
+                val base = table.state eq SessionState.ACTIVE
                 if (projectId != null) base and (table.projectId eq projectId) else base
             }
             .groupBy(table.projectId)
@@ -182,7 +176,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
                 Users.UserTable.username,
                 Users.UserTable.displayName,
             )
-            .where { SessionTable.state inList activeStates }
+            .where { SessionTable.state eq SessionState.ACTIVE }
             .orderBy(SessionTable.createdAt to SortOrder.ASC, SessionTable.id to SortOrder.ASC)
             .map { row ->
                 ActiveClaimRow(

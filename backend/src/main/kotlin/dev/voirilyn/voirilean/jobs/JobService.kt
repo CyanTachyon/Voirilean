@@ -314,43 +314,27 @@ class JobService(
 
     private suspend fun onJobStoppedInTx(
         kind: JobKind,
-        projectId: ProjectId,
         sessionId: SessionId?,
-        reason: String?,
         lockedSession: SessionRecord? = null,
-    ): Pair<SessionState?, Boolean> = when (kind) {
-        JobKind.ACCEPTANCE -> {
-            val sess = lockedSession ?: sessionId?.let { sessions.findById(it) }
-            val reverted = sess?.let { revertAcceptanceSessionInTx(it.id, projectId, reason, lockedSession = it) } ?: false
-            (if (reverted) SessionState.ACTIVE else sess?.state) to reverted
+    ): Pair<SessionState?, Boolean> {
+        if (kind == JobKind.REBUILD) return null to true
+        val sess = lockedSession ?: sessionId?.let { sessions.findById(it) }
+        if (sess != null && sess.state.isActive()) {
+            sessions.touchActivity(sess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
         }
-        JobKind.REBUILD -> null to true
-        else -> {
-            val sess = lockedSession ?: sessionId?.let { sessions.findById(it) }
-            if (sess != null && sess.state.isActive()) {
-                sessions.touchActivity(sess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
-            }
-            sess?.state to false
-        }
+        return sess?.state to false
     }
 
     private suspend fun abortAcceptanceInTx(
         job: JobRecord,
         state: JobState,
         reason: String?,
-        session: SessionRecord? = null,
-        revertSession: Boolean = true,
-        bumpOnNoRevert: Boolean = false,
         result: WorkerFrame.WorkerJobResult? = null,
         exitCodeOverride: Int? = result?.exitCode,
     ): Boolean {
-        val marked = finishJobInTx(job.id, job.attempt, state, exitCodeOverride, reason, result = result)
-        if (!marked) return false
-        if (!revertSession) return false
-        val sid = session?.id ?: job.sessionId
-        val reverted = sid?.let { revertAcceptanceSessionInTx(it, job.projectId, reason, lockedSession = session) } ?: false
-        if (!reverted && bumpOnNoRevert) projects.bumpStateVersion(job.projectId)
-        return reverted || bumpOnNoRevert
+        if (!finishJobInTx(job.id, job.attempt, state, exitCodeOverride, reason, result = result)) return false
+        onJobStoppedInTx(job.kind, job.sessionId)
+        return true
     }
 
     private suspend fun finishJobSimple(
@@ -360,25 +344,19 @@ class JobService(
         exitCode: Int?,
         reason: String?,
         result: WorkerFrame.WorkerJobResult,
-        revertAcceptanceSession: Boolean = false,
-        bumpProjectOnNoRevert: Boolean = false,
     ) {
         buildArtifactStore.discardStagedArtifacts(job.id)
-        val handled = SqlDatabase.tx {
+        val (handled, projectChanged) = SqlDatabase.tx {
             projects.lockForUpdate(job.projectId)
-            val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
-            if (!isJobResultFresh(freshJob, nodeId, result.attempt)) return@tx false
-            val marked = finishJobInTx(freshJob.id, freshJob.attempt, state, exitCode, reason, result = result)
-            if (!marked) return@tx false
-            if (revertAcceptanceSession) {
-                val reverted = freshJob.sessionId?.let { revertAcceptanceSessionInTx(it, freshJob.projectId, reason) } ?: false
-                if (!reverted && bumpProjectOnNoRevert) projects.bumpStateVersion(freshJob.projectId)
-            }
-            true
+            val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
+            if (!isJobResultFresh(freshJob, nodeId, result.attempt)) return@tx (false to false)
+            if (!finishJobInTx(freshJob.id, freshJob.attempt, state, exitCode, reason, result = result)) return@tx (false to false)
+            val (_, changed) = onJobStoppedInTx(freshJob.kind, freshJob.sessionId)
+            true to changed
         }
         if (handled) {
             progressTracker.clear(job.id.value)
-            snapshotService.notifyChanged(job.projectId)
+            if (projectChanged) snapshotService.notifyChanged(job.projectId)
             snapshotService.notifyJobsChanged()
         }
     }
@@ -391,17 +369,13 @@ class JobService(
         stateUpper: String,
         unauthorizedMsg: String,
         defaultFailPrefix: String,
-        revertAcceptanceSession: Boolean,
     ): Boolean {
         if (!node.allowAcceptance) {
-            finishJobSimple(
-                job, node.id, JobState.FAILED, if (revertAcceptanceSession) null else result.exitCode,
-                unauthorizedMsg, result, revertAcceptanceSession, bumpProjectOnNoRevert = revertAcceptanceSession,
-            )
+            finishJobSimple(job, node.id, JobState.FAILED, result.exitCode, unauthorizedMsg, result)
             return true
         }
         if (stateUpper == "CANCELLED") {
-            finishJobSimple(job, node.id, JobState.CANCELLED, result.exitCode, result.reason, result, revertAcceptanceSession)
+            finishJobSimple(job, node.id, JobState.CANCELLED, result.exitCode, result.reason, result)
             return true
         }
         if (stateUpper != "PASSED" || result.exitCode != 0 || result.auditedDeclarations <= 0) {
@@ -410,10 +384,7 @@ class JobService(
             } else {
                 "$defaultFailPrefix (exitCode=${result.exitCode})"
             }
-            finishJobSimple(
-                job, node.id, JobState.FAILED, result.exitCode, reason, result,
-                revertAcceptanceSession, bumpProjectOnNoRevert = revertAcceptanceSession,
-            )
+            finishJobSimple(job, node.id, JobState.FAILED, result.exitCode, reason, result)
             return true
         }
         return false
@@ -461,7 +432,7 @@ class JobService(
     }
 
     suspend fun submitCheck(session: SessionRecord, req: CheckRequest): CheckResponse {
-        if (!session.state.isEditable()) {
+        if (!session.state.isActive()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许发起诊断"))
         }
         val rawKind = req.kind?.trim()?.uppercase() ?: if (req.path != null) "LEAN" else "CHECK"
@@ -502,7 +473,7 @@ class JobService(
         val rec = SqlDatabase.tx {
             val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val freshSess = sessions.lockForUpdate(session.id) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!freshSess.state.isEditable()) {
+            if (!freshSess.state.isActive()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起诊断"))
             }
             if (!sessionConfig.allowConcurrentJobsPerSession && jobs.hasActiveBySession(freshSess.id)) {
@@ -561,7 +532,7 @@ class JobService(
                 finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止发起正式验收"))
             }
             val freshSess = sessions.lockForUpdate(session.id) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!freshSess.state.isEditable()) {
+            if (!freshSess.state.isActive()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起验收"))
             }
             if (jobs.hasActiveBySession(freshSess.id)) {
@@ -594,19 +565,16 @@ class JobService(
                     activeMsg = { tc -> "目标卡片 $tc 当前正处于活跃会话中，无法提交目标修复验收" },
                 )?.let { finishCall(HttpStatus.DependencyOrPathConflict.subStatus(it)) }
             }
-            sessions.updateState(freshSess.id, SessionState.REVIEW, failureReason = null)
             val rec = jobs.create(
                 id = jobId, projectId = project.id, sessionId = freshSess.id, userId = freshSess.userId,
                 kind = JobKind.ACCEPTANCE, targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
                 targetMainlineRevisionSeq = project.headRevisionSeq, manifestFiles = cand.candidateFiles,
                 payloadJson = cand.payload?.let { dataJson.encodeToString(it) }, reviewText = req.review,
             )
-            projects.bumpStateVersion(project.id)
             Triple(project, rec, cand.changed)
         }
 
         jobLogStore.ensureLogFile(jobId)
-        snapshotService.notifyChanged(project.id)
         snapshotService.notifyJobsChanged()
         val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
             "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
@@ -635,29 +603,29 @@ class JobService(
             if (jobs.hasInFlightAcceptanceForProject(lockedProject.id, excludeJobId = freshJob.id)) return@tx AcceptanceDispatchClaim.Deferred
 
             val freshSession = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
-            if (freshSession == null || freshSession.state != SessionState.REVIEW) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "会话已不在验收状态 (${freshSession?.state})", revertSession = false)
+            if (freshSession == null || !freshSession.state.isActive()) {
+                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "会话已结束 (${freshSession?.state})")
                 return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
             }
             if (lockedProject.status == ProjectStatus.ARCHIVED) {
-                val changed = abortAcceptanceInTx(freshJob, JobState.CANCELLED, "项目已归档，无法执行正式验收", session = freshSession)
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = changed)
+                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "项目已归档，无法执行正式验收")
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
             }
             val card = freshJob.cardId?.let { cards.findById(it) }
             if (card == null || card.status.isVoided() || card.status.isTerminalComplete()) {
-                val changed = abortAcceptanceInTx(freshJob, JobState.CANCELLED, "任务卡已不存在或已处于终态 (${card?.status})", session = freshSession)
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = changed)
+                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "任务卡已不存在或已处于终态 (${card?.status})")
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
             }
             val allProjectCards = cards.listByProject(lockedProject.id).associateBy { it.code }
             val missingDeps = card.dependsOn.filter { allProjectCards[it]?.status?.isDependencySatisfied() != true }
             if (missingDeps.isNotEmpty()) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, "依赖任务尚未完成: ${missingDeps.joinToString(", ")}", session = freshSession)
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+                abortAcceptanceInTx(freshJob, JobState.FAILED, "依赖任务尚未完成: ${missingDeps.joinToString(", ")}")
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
             }
             val drift = inspectAcceptanceDriftInTx(lockedProject, freshJob, card, allProjectCards, stageLabel = "排队")
             if (drift.abortReason != null) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, drift.abortReason, session = freshSession)
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+                abortAcceptanceInTx(freshJob, JobState.FAILED, drift.abortReason)
+                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
             }
 
             val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: 0L
@@ -669,8 +637,8 @@ class JobService(
                 val headFiles = sourceStore.currentManifest(lockedProject.id)
                 when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload)) {
                     is CandidateBuildResult.Err -> {
-                        abortAcceptanceInTx(freshJob, JobState.FAILED, rebuilt.reason, session = freshSession)
-                        return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = true)
+                        abortAcceptanceInTx(freshJob, JobState.FAILED, rebuilt.reason)
+                        return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
                     }
                     is CandidateBuildResult.Ok -> {
                         nextManifest = rebuilt.candidateFiles
@@ -783,7 +751,7 @@ class JobService(
             if (!finishJobInTx(job.id, result.attempt, appliedState, reason = appliedReason, result = result)) {
                 return@tx (false to null)
             }
-            onJobStoppedInTx(freshJob.kind, freshJob.projectId, freshJob.sessionId, appliedReason)
+            onJobStoppedInTx(freshJob.kind, freshJob.sessionId)
             true to changedProject
         }
         if (!applied) return
@@ -810,7 +778,6 @@ class JobService(
                 job, node, result, stateUpper,
                 unauthorizedMsg = "节点 ${node.nodeName} 未获得管理员验收授权",
                 defaultFailPrefix = "正式验收构建失败",
-                revertAcceptanceSession = true,
             )
         ) return
 
@@ -820,24 +787,24 @@ class JobService(
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx Triple(false, null, null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 abortAcceptanceInTx(freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致", result = result)
-                return@tx Triple(true, freshJob.projectId, null)
+                return@tx Triple(true, null, null)
             }
             val freshSession = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
-            if (freshSession == null || freshSession.state != SessionState.REVIEW) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "会话已不在验收状态 (${freshSession?.state})", revertSession = false, result = result)
-                return@tx Triple(true, freshJob.projectId, null)
+            if (freshSession == null || !freshSession.state.isActive()) {
+                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "会话已结束 (${freshSession?.state})", result = result)
+                return@tx Triple(true, null, null)
             }
             if (lockedProject.status == ProjectStatus.ARCHIVED) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "项目已归档，无法合并验收结果", session = freshSession, result = result)
-                return@tx Triple(true, freshJob.projectId, null)
+                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "项目已归档，无法合并验收结果", result = result)
+                return@tx Triple(true, null, null)
             }
 
             val headFiles = sourceStore.currentManifest(freshJob.projectId)
             val card = freshJob.cardId?.let { cards.findById(it) }!!
             val drift = inspectAcceptanceDriftInTx(lockedProject, freshJob, card, allProjectCards = null, stageLabel = "验收")
             if (drift.abortReason != null) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, drift.abortReason, session = freshSession, result = result)
-                return@tx Triple(true, freshJob.projectId, null)
+                abortAcceptanceInTx(freshJob, JobState.FAILED, drift.abortReason, result = result)
+                return@tx Triple(true, null, null)
             }
 
             if (drift.needsRefresh) {
@@ -847,13 +814,13 @@ class JobService(
                     } else {
                         "验收期间主线 Lean 代码多次推进，超过最大自动重验次数，请重新提交 finish"
                     }
-                    abortAcceptanceInTx(freshJob, JobState.FAILED, rebaseReason, session = freshSession, result = result)
-                    return@tx Triple(true, freshJob.projectId, null)
+                    abortAcceptanceInTx(freshJob, JobState.FAILED, rebaseReason, result = result)
+                    return@tx Triple(true, null, null)
                 }
                 when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload)) {
                     is CandidateBuildResult.Err -> {
-                        abortAcceptanceInTx(freshJob, JobState.FAILED, rebuilt.reason, session = freshSession, result = result)
-                        return@tx Triple(true, freshJob.projectId, null)
+                        abortAcceptanceInTx(freshJob, JobState.FAILED, rebuilt.reason, result = result)
+                        return@tx Triple(true, null, null)
                     }
                     is CandidateBuildResult.Ok -> {
                         jobs.requeue(
@@ -873,8 +840,8 @@ class JobService(
             val currentTargetPath = card.targetPath
             val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.generatedPaths(lockedProject.moduleRoot), headFiles, card)
             val part = partitionMaintenanceTargetsResult(freshJob.projectId, headFiles, overlay, card).getOrElse { err ->
-                abortAcceptanceInTx(freshJob, JobState.FAILED, err.message ?: "维护卡目标校验失败", session = freshSession, result = result)
-                return@tx Triple(true, freshJob.projectId, null)
+                abortAcceptanceInTx(freshJob, JobState.FAILED, err.message ?: "维护卡目标校验失败", result = result)
+                return@tx Triple(true, null, null)
             }
 
             val publishedSeq = if (part.mainlineOverlay.isNotEmpty() || (!currentTargetPath.isNullOrBlank() && card.targetCode != null)) {
@@ -987,7 +954,6 @@ class JobService(
                 job, node, result, stateUpper,
                 unauthorizedMsg = "节点 ${node.nodeName} 未获得管理员验收授权，拒绝接收重编译缓存产物",
                 defaultFailPrefix = "项目全量重编译校验失败",
-                revertAcceptanceSession = false,
             )
         ) return
 
@@ -996,7 +962,7 @@ class JobService(
             val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to null)
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致", revertSession = false, result = result)
+                abortAcceptanceInTx(freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致", result = result)
                 return@tx (true to null)
             }
             val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: lockedProject.headLeanRevisionSeq
@@ -1014,27 +980,13 @@ class JobService(
         snapshotService.notifyJobsChanged()
     }
 
-    private suspend fun revertAcceptanceSessionInTx(
-        sessionId: SessionId,
-        projectId: ProjectId,
-        reason: String?,
-        lockedSession: SessionRecord? = null,
-    ): Boolean {
-        val sess = lockedSession ?: sessions.findById(sessionId) ?: return false
-        if (sess.state != SessionState.REVIEW) return false
-        sessions.updateState(sessionId, SessionState.ACTIVE, failureReason = reason)
-        sessions.touchActivity(sessionId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
-        projects.bumpStateVersion(projectId)
-        return true
-    }
-
     /** Marks a single job `RESOURCE_FAILED` inside a transaction (used by worker disconnect/reconnect cleanup). */
     suspend fun terminateActiveJobInTx(job: JobSummary, reason: String): Pair<Boolean, Boolean> {
         if (!finishJobInTx(job.id, job.attempt, JobState.RESOURCE_FAILED, exitCode = 125, reason = reason, buildSeedUsed = job.buildSeedUsed)) {
             return false to false
         }
         progressTracker.clear(job.id.value)
-        val (_, projectChanged) = onJobStoppedInTx(job.kind, job.projectId, job.sessionId, reason)
+        val (_, projectChanged) = onJobStoppedInTx(job.kind, job.sessionId)
         return true to projectChanged
     }
 
@@ -1072,7 +1024,7 @@ class JobService(
             if (!marked) finishCall(HttpStatus.Conflict.subStatus("作业已结束，无法取消"))
 
             val freshSess = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
-            val (sessState, changed) = onJobStoppedInTx(freshJob.kind, freshJob.projectId, freshJob.sessionId, resolvedReason, lockedSession = freshSess)
+            val (sessState, changed) = onJobStoppedInTx(freshJob.kind, freshJob.sessionId, lockedSession = freshSess)
             CancelTxResult(freshJob, resolvedReason, sessState, changed)
         }
 

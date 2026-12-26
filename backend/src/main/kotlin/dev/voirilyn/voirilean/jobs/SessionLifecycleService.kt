@@ -69,7 +69,10 @@ class SessionLifecycleService(
             permission = user.permission,
             canCreateProject = user.permission.isAdmin() || user.canCreateProject,
             activeSessionsCount = active.size,
-            activeSessions = if (includeSessions) active.map { AgentActiveSessionBrief(it.id, it.projectId, it.cardId, it.cardId.cardCode(), it.state, it.expiresAt) } else null,
+            activeSessions = if (includeSessions) {
+                val defaultExp = Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds
+                active.map { AgentActiveSessionBrief(it.id, it.projectId, it.cardId, it.cardId.cardCode(), it.state, sessions.expiresAtOf(it.id, defaultExp)) }
+            } else null,
             projects = selected.map { p ->
                 val (total, done) = cardCounts[p.id] ?: (0 to 0)
                 AgentProjectBrief(p.id, p.moduleRoot, p.title, p.status, done, total)
@@ -79,16 +82,18 @@ class SessionLifecycleService(
     }
 
     private suspend fun sweepExpiredSessions() {
-        for (sess in sessions.findExpiredSessions(Clock.System.now())) {
+        val timeout = sessionConfig.inactivityTimeoutSeconds.seconds
+        for (sess in sessions.findExpiredSessions(Clock.System.now(), timeout)) {
             val changedProject = SqlDatabase.tx {
                 projects.lockForUpdate(sess.projectId) ?: return@tx null
                 val fresh = sessions.lockForUpdate(sess.id) ?: return@tx null
-                if (fresh.state != SessionState.ACTIVE || fresh.expiresAt >= Clock.System.now() || jobs.hasActiveBySession(fresh.id)) {
+                val now = Clock.System.now()
+                if (fresh.state != SessionState.ACTIVE || sessions.expiresAtOf(fresh.id, now + timeout) >= now || jobs.hasActiveBySession(fresh.id)) {
                     return@tx null
                 }
                 logger.info("Session ${fresh.id} (card=${fresh.cardId}) timed out; clearing virtual overlay")
                 workspaceManager.deleteWorkspace(fresh.id)
-                sessions.updateState(fresh.id, SessionState.TIMED_OUT, failureReason = "Inactivity timeout exceeded")
+                sessions.updateState(fresh.id, SessionState.ABORTED, failureReason = "Inactivity timeout exceeded")
                 val card = cards.findById(fresh.cardId)
                 if (card != null && card.status == CardStatus.ACTIVE) cards.updateStatus(card.id, CardStatus.READY)
                 projects.bumpStateVersion(fresh.projectId)
@@ -103,7 +108,7 @@ class SessionLifecycleService(
         project: ProjectRecord?,
         card: CardRecord?,
         username: String,
-        expiresAt: Instant,
+        expiresAt: Instant? = null,
         includeTargetCode: Boolean = false,
         inactivityTimeoutSeconds: Long? = null,
         changedFiles: List<String> = emptyList(),
@@ -142,6 +147,7 @@ class SessionLifecycleService(
     }
 
     suspend fun createSession(user: AuthUser, projectId: ProjectId, cardKey: String): SessionView {
+        val expiresAt = Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds
         val (project, sess, card) = SqlDatabase.tx {
             advisoryXactLock(AdvisoryLockKey.GLOBAL_CLAIM)
             if (sessions.countActiveByUser(user.id) >= sessionConfig.maxActiveSessionsPerUser) {
@@ -163,7 +169,6 @@ class SessionLifecycleService(
                 val status = if (check.blockKind == CardGraphValidator.ClaimBlockKind.CONFLICT) HttpStatus.DependencyOrPathConflict else HttpStatus.CardUnavailable
                 finishCall(status.subStatus(check.reason ?: "任务不可领取"))
             }
-            val expiresAt = Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds
             val sess = sessions.createSession(SessionId.random(), projectId, card.id, user.id, expiresAt)
             cards.updateStatus(card.id, CardStatus.ACTIVE)
             projects.bumpStateVersion(projectId)
@@ -172,7 +177,7 @@ class SessionLifecycleService(
         snapshotService.notifyChanged(projectId)
         return buildSessionView(
             sess = sess, project = project, card = card, username = user.username,
-            expiresAt = sess.expiresAt, includeTargetCode = true,
+            expiresAt = expiresAt, includeTargetCode = true,
             inactivityTimeoutSeconds = sessionConfig.inactivityTimeoutSeconds,
         )
     }
@@ -190,7 +195,7 @@ class SessionLifecycleService(
         return session
     }
 
-    suspend fun touchSession(sessionId: SessionId): Instant {
+    fun touchSession(sessionId: SessionId): Instant {
         val expires = Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds
         sessions.touchActivity(sessionId, expires)
         return expires
@@ -200,14 +205,14 @@ class SessionLifecycleService(
         val initialSess = requireOwnedSession(sessionId, user, requireActive = false)
         val jobViews = jobService.listViewsForSession(sessionId, limit)
         val sess = if (initialSess.state.isActive()) sessions.findById(sessionId) ?: initialSess else initialSess
-        val effectiveExpiresAt = if (sess.state.isActive()) touchSession(sessionId) else sess.expiresAt
+        val effectiveExpiresAt = if (sess.state.isActive()) touchSession(sessionId) else null
         val card = cards.findById(sess.cardId)
         val project = projects.findById(sess.projectId)
         val owner = users.findById(sess.userId)
         val changed = if (sess.state.isActive()) {
             workspaceManager.listChangedFiles(sess, card?.targetPath?.let(::setOf) ?: emptySet(), card)
         } else emptyList()
-        val remaining = if (sess.state.isActive()) (effectiveExpiresAt - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) else 0L
+        val remaining = effectiveExpiresAt?.let { (it - Clock.System.now()).inWholeSeconds.coerceAtLeast(0) } ?: 0L
         return buildSessionView(
             sess = sess, project = project, card = card,
             username = owner?.username ?: "user#${sess.userId}",
@@ -237,7 +242,6 @@ class SessionLifecycleService(
             displayName = owner?.displayName ?: owner?.username,
             failureReason = sess.failureReason,
             createdAt = sess.createdAt.toString(),
-            expiresAt = sess.expiresAt.toString(),
             endedAt = sess.endedAt?.toString(),
             durationMs = sessionDurationMs(sess, Clock.System.now()),
             jobs = jobRows,
@@ -274,7 +278,7 @@ class SessionLifecycleService(
                 finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
             }
             workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
-            sessions.updateState(session.id, SessionState.GIVEN_UP, failureReason = reasonText)
+            sessions.updateState(session.id, SessionState.ABORTED, failureReason = reasonText)
 
             val card = cards.findById(session.cardId)!!
             if (card.status == CardStatus.ACTIVE) cards.updateStatus(card.id, CardStatus.READY)
@@ -302,7 +306,7 @@ class SessionLifecycleService(
 
         return GiveUpResponse(
             sessionId = session.id, projectId = session.projectId, cardId = session.cardId,
-            state = SessionState.GIVEN_UP, reasonType = req.reasonType,
+            state = SessionState.ABORTED, reasonType = req.reasonType,
             workspaceDeleted = workspaceDeleted, cancelledJobs = cancelledJobs,
             rollbackTriggered = rollbackOutcome.rollbackTriggered,
             rolledBackSplitId = rollbackOutcome.rolledBackSplitId,

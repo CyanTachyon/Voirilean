@@ -283,7 +283,7 @@ data class RuntimeConfig(
 
 @Serializable
 data class SessionConfig(
-    @YamlComment("会话无活动自动超时时长（秒），超时后自动标记 TIMED_OUT 并清理虚拟覆写")
+    @YamlComment("会话无活动自动超时时长（秒），超时后自动标记 ABORTED 并清理虚拟覆写")
     val inactivityTimeoutSeconds: Long = 7200,
     @YamlComment("超时回收后台扫描间隔（秒）")
     val sweepIntervalSeconds: Long = 30,

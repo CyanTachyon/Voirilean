@@ -101,7 +101,7 @@ class WorkspaceManager(
     ): R = SqlDatabase.tx {
         val freshSession = sessions.lockForUpdate(sessionId)
             ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-        if (!freshSession.state.isEditable()) {
+        if (!freshSession.state.isActive()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSession.state}) 禁止${action}文件"))
         }
         block(freshSession)
