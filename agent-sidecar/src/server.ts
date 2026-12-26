@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { testMcpServer, type McpServerConfigDto } from "./mcpTools.ts";
 import { OAuthFlowManager } from "./oauthManager.ts";
 import { listCatalogProviders } from "./providers.ts";
 import { SidecarRunManager, testLlmProfile, type ProfilePayload, type StartRunPayload } from "./runController.ts";
@@ -29,6 +30,11 @@ export function createSidecarApp(opts: { centralCallbackUrl: string; sharedSecre
       if (req.method === "POST" && pathname === "/test-profile") {
         const body = (await req.json()) as ProfilePayload;
         return Response.json(await testLlmProfile(body, (c) => manager.notifyOAuthRefresh(body.profileId, c)));
+      }
+      if (req.method === "POST" && pathname === "/test-mcp") {
+        const body = (await req.json()) as { server?: McpServerConfigDto; allowPrivateBaseUrl?: boolean };
+        if (!body.server?.url?.trim()) return Response.json({ ok: false, latencyMs: 0, tools: [], error: "Missing MCP server url" }, { status: 400 });
+        return Response.json(await testMcpServer(body.server, Boolean(body.allowPrivateBaseUrl)));
       }
       if (req.method === "POST" && pathname === "/oauth/start") {
         try {

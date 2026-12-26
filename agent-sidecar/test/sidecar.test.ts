@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { assertSafePublicUrl, createExternalTools, isRestrictedIp } from "../src/externalTools.ts";
+import { connectMcpServers, testMcpServer } from "../src/mcpTools.ts";
 import { createScopedModels, listCatalogProviders, resolveProfileModel } from "../src/providers.ts";
 import {
   classifyLlmError, computeRetryDelayMs, DEFAULT_RETRY_DELAYS_MS,
@@ -256,5 +257,127 @@ describe("agent-sidecar", () => {
       expect(seenSessionHeader).toBeTruthy();
       expect(seenSessionHeader!).toMatch(/^vl-test-/);
     } finally { mockOpenCode.stop(true); }
+  });
+
+  test("web_search tool schema, description, and execution adapt per search provider (including DeepSeek)", async () => {
+    let seenAuth: string | null = null;
+    let seenBody: Record<string, unknown> | null = null;
+    const mockDs = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        seenAuth = req.headers.get("authorization");
+        seenBody = (await req.json()) as Record<string, unknown>;
+        return Response.json({
+          type: "text",
+          results: [{
+            title: "DeepSeek Search Guide",
+            url: "https://api-docs.deepseek.com/zh-cn/guides/search/",
+            site_name: "DeepSeek Docs",
+            date: "2026-06-01T08:00:00+08:00",
+            rerank_score: 2.6,
+            authority: 4,
+            snippet: "short snippet",
+            summary: "A".repeat(450),
+            content: "Full page markdown content",
+          }],
+        });
+      },
+    });
+    try {
+      const dsTools = createExternalTools({ provider: "DEEPSEEK", apiKey: "ds-key", baseUrl: `http://127.0.0.1:${mockDs.port}` });
+      const dsSearch = dsTools.find((t) => t.name === "web_search")!;
+      expect(dsSearch).toBeDefined();
+      expect(dsSearch.description).toContain("site:domain");
+      expect(dsSearch.description).toContain("after:");
+      const props = (dsSearch.parameters as any).properties;
+      expect(Object.keys(props)).toEqual(expect.arrayContaining(["query", "count", "ori_question", "need_content", "type", "localization"]));
+      const res = await dsSearch.execute("c1", { query: "Lean4 site:arxiv.org", count: 5, ori_question: "Find Lean4 papers", need_content: true });
+      expect(seenAuth as string | null).toBe("Bearer ds-key");
+      expect(seenBody).toMatchObject({ type: "text", query: "Lean4 site:arxiv.org", count: 5, ori_question: "Find Lean4 papers", need_content: true });
+      const txt = (res.content[0] as any).text as string;
+      expect(txt).toContain("DeepSeek Docs | 2026-06-01 | score=2.6 | auth=4");
+      expect(txt).toContain("A".repeat(450));
+      expect(txt).toContain("Full page markdown content");
+
+      const tavilyProps = (createExternalTools({ provider: "TAVILY", apiKey: "k" }).find((t) => t.name === "web_search")!.parameters as any).properties;
+      expect(Object.keys(tavilyProps)).toEqual(expect.arrayContaining(["query", "max_results", "search_depth", "topic", "include_domains", "include_raw_content"]));
+      const braveProps = (createExternalTools({ provider: "BRAVE", apiKey: "k" }).find((t) => t.name === "web_search")!.parameters as any).properties;
+      expect(Object.keys(braveProps)).toEqual(expect.arrayContaining(["query", "count", "freshness"]));
+      const searxProps = (createExternalTools({ provider: "SEARXNG", baseUrl: "https://s.example.com" }).find((t) => t.name === "web_search")!.parameters as any).properties;
+      expect(Object.keys(searxProps)).toEqual(expect.arrayContaining(["query", "limit", "categories", "time_range", "language"]));
+    } finally { mockDs.stop(true); }
+  });
+
+  test("external Streamable HTTP MCP connects via pi-mcp, respects SSRF/whitelist, and serves /test-mcp", async () => {
+    let seenHeader: string | null = null;
+    const mockMcp = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        if (req.method === "DELETE") return new Response(null, { status: 204 });
+        if (req.method === "GET") return new Response(null, { status: 405 });
+        seenHeader = req.headers.get("x-api-key");
+        const rpc = (await req.json()) as { id?: number | string; method: string; params?: any };
+        if (rpc.id === undefined) return new Response(null, { status: 202 });
+        if (rpc.method === "initialize") {
+          return Response.json({
+            jsonrpc: "2.0", id: rpc.id,
+            result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "mock-mcp", version: "1.0.0" } },
+          });
+        }
+        if (rpc.method === "tools/list") {
+          return Response.json({
+            jsonrpc: "2.0", id: rpc.id,
+            result: {
+              tools: [
+                { name: "echo", description: "Echo input text", inputSchema: { type: "object", properties: { msg: { type: "string" } }, required: ["msg"] } },
+                { name: "hidden", description: "Should be filtered", inputSchema: { type: "object", properties: {} } },
+              ],
+            },
+          });
+        }
+        if (rpc.method === "tools/call") {
+          return Response.json({
+            jsonrpc: "2.0", id: rpc.id,
+            result: { content: [{ type: "text", text: `echoed:${rpc.params?.arguments?.msg}` }] },
+          });
+        }
+        return Response.json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Unknown method" } });
+      },
+    });
+    try {
+      const mcpUrl = `http://127.0.0.1:${mockMcp.port}/mcp`;
+      const blocked = await connectMcpServers([{ name: "demo", url: mcpUrl }], { allowPrivate: false });
+      expect(blocked.tools.length).toBe(0);
+      expect(blocked.warnings.length).toBe(1);
+      expect(blocked.warnings[0]).toContain("SSRF");
+
+      const okBundle = await connectMcpServers(
+        [{ name: "demo", url: mcpUrl, headers: { "X-Api-Key": "secret-123" }, allowedTools: ["echo"] }],
+        { allowPrivate: true, reservedToolNames: ["bash", "read"] },
+      );
+      try {
+        expect(okBundle.warnings).toEqual([]);
+        expect(okBundle.connectedServers).toBe(1);
+        expect(okBundle.tools.map((t) => t.name)).toEqual(["mcp__demo__echo"]);
+        expect(seenHeader as string | null).toBe("secret-123");
+        const callRes = await okBundle.tools[0]!.execute("tc1", { msg: "hello" });
+        expect((callRes.content[0] as any).text).toBe("echoed:hello");
+      } finally { await okBundle.closeAll(); }
+
+      const testRes = await testMcpServer({ name: "demo", url: mcpUrl, allowedTools: ["echo"] }, true);
+      expect(testRes.ok).toBe(true);
+      expect(testRes.tools.map((t) => t.name)).toEqual(["echo"]);
+
+      const app = createSidecarApp({ centralCallbackUrl: "http://127.0.0.1:9", sharedSecret: "sec" });
+      const httpTest = await app.fetch(new Request("http://127.0.0.1/test-mcp", {
+        method: "POST",
+        headers: { Authorization: "Bearer sec", "Content-Type": "application/json" },
+        body: JSON.stringify({ server: { name: "demo", url: mcpUrl }, allowPrivateBaseUrl: true }),
+      }));
+      expect(httpTest.status).toBe(200);
+      const httpBody = (await httpTest.json()) as { ok: boolean; tools: Array<{ name: string }> };
+      expect(httpBody.ok).toBe(true);
+      expect(httpBody.tools.length).toBe(2);
+    } finally { mockMcp.stop(true); }
   });
 });

@@ -1,6 +1,7 @@
 import { Agent, type AgentEvent, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { normalizeContext, type AssistantMessage } from "@earendil-works/pi-ai";
 import { createExternalTools, type WebSearchConfigDto } from "./externalTools.ts";
+import { connectMcpServers, type ConnectedMcpBundle, type McpServerConfigDto } from "./mcpTools.ts";
 import { createScopedModels, resolveProfileModel, type ProfilePayload } from "./providers.ts";
 import { createSandboxTools } from "./sandboxTools.ts";
 
@@ -20,6 +21,8 @@ export interface StartRunPayload {
   initialCachedTokens?: number;
   initialCacheWriteTokens?: number;
   webSearch?: WebSearchConfigDto;
+  mcpServers?: McpServerConfigDto[];
+  allowPrivateBaseUrl?: boolean;
 }
 
 const VALID_THINKING = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -116,14 +119,15 @@ export class SidecarRunManager {
     const models = createScopedModels(payload.profile, (u) => this.notifyOAuthRefresh(payload.profile.profileId, JSON.stringify(u)));
     const model = resolveProfileModel(models, payload.profile);
     const abortCtrl = new AbortController();
+    const baseTools = [
+      ...createSandboxTools({ centralCallbackUrl: this.centralCallbackUrl, secret: this.sharedSecret, runId: payload.runId }),
+      ...createExternalTools(payload.webSearch),
+    ];
     const agent = new Agent({
       initialState: {
         systemPrompt: payload.systemPrompt, model,
         thinkingLevel: resolveThinkingLevel(payload.profile.reasoningEffort),
-        tools: [
-          ...createSandboxTools({ centralCallbackUrl: this.centralCallbackUrl, secret: this.sharedSecret, runId: payload.runId }),
-          ...createExternalTools(payload.webSearch),
-        ],
+        tools: baseTools,
       },
       streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, { ...opts, sessionId: opts?.sessionId || payload.runId }),
       toolExecution: "sequential",
@@ -170,7 +174,20 @@ export class SidecarRunManager {
 
     void (async () => {
       let done: Record<string, unknown>;
+      let mcp: ConnectedMcpBundle | null = null;
       try {
+        if (payload.mcpServers?.length && !entry.abortedBy) {
+          mcp = await connectMcpServers(payload.mcpServers, {
+            allowPrivate: payload.allowPrivateBaseUrl,
+            reservedToolNames: baseTools.map((t) => t.name),
+            signal: abortCtrl.signal,
+          });
+          for (const warn of mcp.warnings) await emit({ type: "system", step: stepCount, text: warn, isError: true });
+          if (mcp.tools.length > 0) {
+            agent.state.tools = [...baseTools, ...mcp.tools];
+            await emit({ type: "system", step: stepCount, text: `已挂载 ${mcp.tools.length} 个外部 MCP 工具（来自 ${mcp.connectedServers} 个服务器）` });
+          }
+        }
         let nextPrompt: string | null = payload.userPrompt;
         while (true) {
           errState.text = null;
@@ -211,6 +228,7 @@ export class SidecarRunManager {
       } catch (err) {
         done = { attemptId: payload.attemptId ?? null, status: entry.abortedBy === "user_stopped" ? "STOPPED" : "FAILED", stopReason: entry.abortedBy || (err instanceof Error ? err.message : String(err)), ...metrics() };
       } finally {
+        await mcp?.closeAll().catch(() => {});
         if (this.runs.get(payload.runId) === entry) this.runs.delete(payload.runId);
       }
       await this.postCallback(`${runPath}/complete`, done);
