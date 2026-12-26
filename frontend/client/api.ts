@@ -1,15 +1,17 @@
 import { triggerBlobDownload } from "./browser";
 import type {
   AdminMarkCardStatusResponse,
+  AgentRunsPageResponse,
   ApiResponse,
   JobLogSlice,
-  OperationsSnapshot,
+  OpsJobRow,
   PanelCardDetailResponse,
   PanelJobDetailResponse,
   PanelSessionDetailResponse,
   ProjectAdminListResponse,
   ProjectAdminMemberView,
   ProjectDocument,
+  Slice,
 } from "./schema";
 
 const TOKEN_KEY = "voirilean_jwt";
@@ -340,13 +342,34 @@ export const addProjectAdmin = (projectId: string, payload: { userId?: number; u
 export const removeProjectAdmin = (projectId: string, userId: number): Promise<ProjectAdminListResponse> =>
   apiFetch<ProjectAdminListResponse>(`/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`, { method: "DELETE" });
 
-export function fetchOperationsPage(opts: { begin?: number; count?: number; projectId?: string } = {}, signal?: AbortSignal): Promise<OperationsSnapshot> {
+export function fetchOperationsHistory(
+  opts: { begin?: number; count?: number; projectId?: string; lane?: string; state?: string; q?: string } = {},
+  signal?: AbortSignal,
+): Promise<Slice<OpsJobRow>> {
   const qs = new URLSearchParams();
   if (opts.begin != null && opts.begin > 0) qs.set("begin", String(opts.begin));
   if (opts.count != null && opts.count > 0) qs.set("count", String(opts.count));
   if (opts.projectId) qs.set("projectId", opts.projectId);
+  if (opts.lane && opts.lane !== "all") qs.set("lane", opts.lane);
+  if (opts.state && opts.state !== "all") qs.set("state", opts.state);
+  if (opts.q?.trim()) qs.set("q", opts.q.trim());
   const suffix = qs.toString() ? `?${qs}` : "";
-  return apiFetch<OperationsSnapshot>(`/api/operations${suffix}`, { cache: "no-store", signal });
+  return apiFetch<Slice<OpsJobRow>>(`/api/operations/history${suffix}`, { cache: "no-store", signal });
+}
+
+export function fetchAgentRunsPage(
+  opts: { begin?: number; count?: number; onlyMine?: boolean; onlyActive?: boolean; projectId?: string; q?: string } = {},
+  signal?: AbortSignal,
+): Promise<AgentRunsPageResponse> {
+  const qs = new URLSearchParams();
+  if (opts.begin != null && opts.begin > 0) qs.set("begin", String(opts.begin));
+  if (opts.count != null && opts.count > 0) qs.set("count", String(opts.count));
+  if (opts.onlyMine) qs.set("onlyMine", "true");
+  if (opts.onlyActive) qs.set("onlyActive", "true");
+  if (opts.projectId) qs.set("projectId", opts.projectId);
+  if (opts.q?.trim()) qs.set("q", opts.q.trim());
+  const suffix = qs.toString() ? `?${qs}` : "";
+  return apiFetch<AgentRunsPageResponse>(`/api/agent/runs${suffix}`, { cache: "no-store", signal });
 }
 
 export const fetchDocument = (projectId: string, path: string, signal?: AbortSignal): Promise<ProjectDocument> =>

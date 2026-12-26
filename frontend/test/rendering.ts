@@ -1114,18 +1114,25 @@ assert(
   "CardPracticalViews must show all card statuses (including canceled/rolled-back) by default when '全部' is selected",
 );
 
-// 13. Verify unified Slice-paginated /api/operations DTO (no legacy shims) & infinite-scroll wiring in MissionControlView
+// 13. Verify decoupled live /api/operations + server-filtered Slice /api/operations/history & /api/agent/runs infinite-scroll wiring
 assert(
   schemaSrc.includes("activeJobs: OpsJobRow[];") &&
-    schemaSrc.includes("recentJobs: Slice<OpsJobRow>;") &&
+    schemaSrc.includes("finishedJobsCount: number;") &&
+    schemaSrc.includes("interface AgentRunsPageResponse") &&
+    !schemaSrc.includes("recentJobs: Slice<OpsJobRow>") &&
     !schemaSrc.includes("formalRecent") &&
     !missionSrc.includes("formalRecent") &&
-    !missionSrc.includes("ordinaryRecent"),
-  "OperationsSnapshot and MissionControlView must use Slice<OpsJobRow> with zero legacy lane shims",
+    !missionSrc.includes("ordinaryRecent") &&
+    !missionSrc.includes("MAX_AUTO_FILL_PAGES"),
+  "OperationsSnapshot, AgentRunsPageResponse, and MissionControlView must use decoupled server-filtered Slice endpoints without legacy shims",
 );
 assert(
-  missionSrc.includes("fetchOperationsPage") && missionSrc.includes("IntersectionObserver") && missionSrc.includes("mission-history-footer"),
-  "MissionControlView must implement bottom IntersectionObserver infinite scroll via fetchOperationsPage",
+  missionSrc.includes("fetchOperationsHistory") &&
+    missionSrc.includes("fetchAgentRunsPage") &&
+    missionSrc.includes("useInfiniteSlice") &&
+    missionSrc.includes("IntersectionObserver") &&
+    missionSrc.includes("mission-history-footer"),
+  "MissionControlView must implement bottom IntersectionObserver infinite scroll via fetchOperationsHistory and fetchAgentRunsPage",
 );
 
 // 14. Verify Batch 3A DTO consolidation, Slice leaderboard, direct session lookup & Cosmos file view removal
@@ -1239,7 +1246,7 @@ assert(
     missionSrc.includes("applyAgentRunStep") &&
     missionSrc.includes("agent-run-rounds") &&
     missionSrc.includes("onlyMyAgents") &&
-    missionSrc.includes('st === "passed"') &&
+    missionSrc.includes("state: historyStateFilter") &&
     !missionSrc.includes('st === "succeeded"') &&
     !missionSrc.includes('"integrated"') &&
     cardDossierSrc.includes("onLaunchAgent") &&

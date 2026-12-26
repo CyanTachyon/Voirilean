@@ -509,9 +509,9 @@ export interface OperationsSnapshot {
   onlineWorkers: number;
   warnings: string[];
   activeJobs: OpsJobRow[];
-  recentJobs: Slice<OpsJobRow>;
   claims: ActiveClaimRow[];
   readyCards: ReadyCardRow[];
+  finishedJobsCount: number;
 }
 
 export interface MonitorPoint {
@@ -821,6 +821,12 @@ export interface AgentRunSummary {
   startedAt?: string | null;
   finishedAt?: string | null;
   createdAt: string;
+}
+
+export interface AgentRunsPageResponse {
+  runs: Slice<AgentRunSummary>;
+  activeCount: number;
+  totalCount: number;
 }
 
 export interface AgentRunEventDto {

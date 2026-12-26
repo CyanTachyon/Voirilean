@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { BarChart3, Bot, MoreHorizontal, Terminal } from "lucide-react";
-import { apiFetch, fetchOperationsPage } from "../api";
+import { fetchAgentRunsPage, fetchOperationsHistory } from "../api";
 import {
   badgeToneClass,
   CARD_KIND_LABELS,
@@ -38,6 +38,7 @@ import type {
   OpsJobRow,
   ProjectSummary,
   ReadyCardRow,
+  Slice,
   UserProfile,
 } from "../schema";
 import { useSseEvents, useSseResource } from "../useSseEvents";
@@ -46,10 +47,11 @@ import type { JobDrawerView } from "./JobDetailDrawer";
 import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed", "agent_runs_changed"] as const;
+const HISTORY_EVENTS = ["jobs_changed"] as const;
 const AGENT_EVENTS = ["agent_runs_changed"] as const;
 const FORMAL_JOB_KINDS = new Set(["ACCEPTANCE", "SPLIT_TYPECHECK", "TERMINAL_TYPECHECK"]);
 const HISTORY_PAGE_SIZE = 50;
-const MAX_AUTO_FILL_PAGES = 8;
+const AGENT_PAGE_SIZE = 30;
 
 interface MissionControlViewProps {
   projects: ProjectSummary[];
@@ -165,6 +167,225 @@ function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number |
   return { label: jobStateLabel(j.state, j.kind), pct: null };
 }
 
+function useInfiniteSlice<T extends { id: string }>({
+  enabled,
+  scopeKey,
+  pageSize,
+  events,
+  authVersion,
+  fetchPage,
+  errorFallback,
+  onAgentRunStep,
+}: {
+  enabled: boolean;
+  scopeKey: string;
+  pageSize: number;
+  events: readonly string[];
+  authVersion: number;
+  fetchPage: (begin: number, count: number, signal: AbortSignal) => Promise<Slice<T>>;
+  errorFallback: string;
+  onAgentRunStep?: (event: AgentRunStepSseEvent) => void;
+}) {
+  const [items, setItems] = useState<T[]>([]);
+  const [totalSize, setTotalSize] = useState<number | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState("");
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const fetchPageRef = useRef(fetchPage);
+  fetchPageRef.current = fetchPage;
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const loadedScopeRef = useRef<string | null>(null);
+  const nextBeginRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
+
+  const refreshFirstPage = useCallback(async (signal: AbortSignal) => {
+    const scopeAtStart = scopeKeyRef.current;
+    if (loadedScopeRef.current !== scopeAtStart) setInitialLoading(true);
+    try {
+      const slice = await fetchPageRef.current(0, pageSize, signal);
+      if (signal.aborted || scopeKeyRef.current !== scopeAtStart) return;
+      const rows = slice.list;
+      setItems(prev => {
+        if (nextBeginRef.current <= pageSize || prev.length === 0) return rows;
+        const firstIds = new Set(rows.map(r => r.id));
+        return [...rows, ...prev.filter(r => !firstIds.has(r.id))];
+      });
+      if (nextBeginRef.current < rows.length) nextBeginRef.current = rows.length;
+      setTotalSize(slice.totalSize);
+      setHasMore(rows.length > 0 && nextBeginRef.current < slice.totalSize);
+      setError("");
+      loadedScopeRef.current = scopeAtStart;
+      setLoadedScope(scopeAtStart);
+    } catch (err) {
+      if (!signal.aborted && scopeKeyRef.current === scopeAtStart) {
+        setError(errorMessage(err) || errorFallback);
+      }
+    } finally {
+      if (scopeKeyRef.current === scopeAtStart) setInitialLoading(false);
+    }
+  }, [pageSize, errorFallback]);
+
+  const sse = useSseEvents({
+    enabled,
+    events,
+    authVersion,
+    onRefresh: refreshFirstPage,
+    onAgentRunStep,
+  });
+
+  const prevScopeRef = useRef(scopeKey);
+  useEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    loadMoreAbortRef.current?.abort();
+    loadMoreAbortRef.current = null;
+    loadingMoreRef.current = false;
+    nextBeginRef.current = 0;
+    setItems([]);
+    setTotalSize(null);
+    setHasMore(false);
+    setLoadingMore(false);
+    setError("");
+    if (enabled) void sse.refresh(true);
+  }, [scopeKey, enabled, sse.refresh]);
+
+  useEffect(() => () => { loadMoreAbortRef.current?.abort(); }, []);
+
+  const loadMore = useCallback(async () => {
+    if (!enabled || loadingMoreRef.current || !hasMore) return;
+    const scopeAtStart = scopeKeyRef.current;
+    const reqBegin = nextBeginRef.current;
+    loadMoreAbortRef.current?.abort();
+    const ac = new AbortController();
+    loadMoreAbortRef.current = ac;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const slice = await fetchPageRef.current(reqBegin, pageSize, ac.signal);
+      if (ac.signal.aborted || scopeKeyRef.current !== scopeAtStart) return;
+      const rows = slice.list;
+      setItems(prev => {
+        if (rows.length === 0) return prev;
+        const seen = new Set(prev.map(r => r.id));
+        const merged = [...prev];
+        for (const r of rows) {
+          if (!seen.has(r.id)) {
+            seen.add(r.id);
+            merged.push(r);
+          }
+        }
+        return merged;
+      });
+      const nextBegin = slice.begin + rows.length;
+      nextBeginRef.current = nextBegin;
+      setTotalSize(slice.totalSize);
+      setHasMore(rows.length > 0 && nextBegin < slice.totalSize);
+    } catch (err) {
+      if (!ac.signal.aborted && scopeKeyRef.current === scopeAtStart) {
+        setError(errorMessage(err) || errorFallback);
+      }
+    } finally {
+      if (scopeKeyRef.current === scopeAtStart) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [enabled, hasMore, pageSize, errorFallback]);
+
+  useEffect(() => {
+    if (!enabled || !hasMore || error) return;
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting) && !loadingMoreRef.current) {
+          void loadMore();
+        }
+      },
+      { root: null, rootMargin: "280px 0px", threshold: 0 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [enabled, hasMore, error, loadMore, items.length]);
+
+  return {
+    items,
+    setItems,
+    totalSize,
+    hasMore,
+    initialLoading,
+    loadingMore,
+    error,
+    loaded: loadedScope === scopeKey,
+    sentinelRef,
+    loadMore,
+    retry: () => {
+      if (items.length === 0) void sse.refresh(true);
+      else void loadMore();
+    },
+  };
+}
+
+function InfiniteListFooter({
+  sentinelRef,
+  loadedCount,
+  totalSize,
+  hasMore,
+  loadingMore,
+  error,
+  unit,
+  onLoadMore,
+  onRetry,
+}: {
+  sentinelRef: RefObject<HTMLDivElement | null>;
+  loadedCount: number;
+  totalSize: number | null;
+  hasMore: boolean;
+  loadingMore: boolean;
+  error: string;
+  unit: string;
+  onLoadMore: () => void;
+  onRetry: () => void;
+}) {
+  if (!hasMore && !loadingMore && !error && loadedCount === 0) return null;
+  return (
+    <div ref={sentinelRef} className="mission-history-footer mono">
+      {error ? (
+        <>
+          <span style={{ color: "var(--danger-text)" }}>加载失败：{error}</span>
+          <button type="button" className="vl-btn sm" onClick={onRetry}>
+            重试加载
+          </button>
+        </>
+      ) : loadingMore ? (
+        <span>
+          正在加载更多{unit}…（已加载 {loadedCount.toLocaleString()}
+          {totalSize != null ? ` / ${totalSize.toLocaleString()}` : ""} 条）
+        </span>
+      ) : hasMore ? (
+        <>
+          <span>
+            已加载 {loadedCount.toLocaleString()}
+            {totalSize != null ? ` / ${totalSize.toLocaleString()}` : ""} 条 · 滚动到底部自动加载更多
+          </span>
+          <button type="button" className="vl-btn sm" onClick={onLoadMore}>
+            加载更多
+          </button>
+        </>
+      ) : loadedCount > 0 ? (
+        <span>已加载全部 {(totalSize ?? loadedCount).toLocaleString()} 条{unit}</span>
+      ) : null}
+    </div>
+  );
+}
+
 export function MissionControlView({
   projects,
   user,
@@ -193,6 +414,13 @@ export function MissionControlView({
   const initialHasQuery = useMemo(() => Boolean(initQs.get("q")?.trim()), [initQs]);
   const autoTabCheckedRef = useRef(false);
   const [searchQuery, setSearchQuery] = useState(() => initQs.get("q") || "");
+  const [debouncedQuery, setDebouncedQuery] = useState(() => (initQs.get("q") || "").trim());
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), trimmed ? 250 : 0);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     replaceQueryParams({
@@ -220,11 +448,10 @@ export function MissionControlView({
     };
   }, [openMenuKey]);
 
-  const opsUrl = useMemo(() => {
-    const qs = new URLSearchParams({ count: String(HISTORY_PAGE_SIZE) });
-    if (projectFilter) qs.set("projectId", projectFilter);
-    return `/api/operations?${qs.toString()}`;
-  }, [projectFilter]);
+  const opsUrl = useMemo(
+    () => (projectFilter ? `/api/operations?projectId=${encodeURIComponent(projectFilter)}` : "/api/operations"),
+    [projectFilter],
+  );
 
   const handleJobProgress = useCallback(
     (
@@ -266,7 +493,7 @@ export function MissionControlView({
     [],
   );
 
-  const { data: ops, dataUrl: opsDataUrl, error: opsError, setError: setOpsError, refresh: refreshOps } =
+  const { data: ops, error: opsError, setError: setOpsError, refresh: refreshOps } =
     useSseResource<OperationsSnapshot>({
       url: opsUrl,
       events: OPS_EVENTS,
@@ -276,57 +503,36 @@ export function MissionControlView({
       onJobProgress: handleJobProgress,
     });
 
-  // Infinite-scroll pagination state for history pages beyond page 1 (begin >= 50)
-  const [extraHistoryJobs, setExtraHistoryJobs] = useState<OpsJobRow[]>([]);
-  const [historyNextBegin, setHistoryNextBegin] = useState<number | null>(null);
-  const [historyHasMoreOverride, setHistoryHasMoreOverride] = useState<boolean | null>(null);
-  const [historyTotalOverride, setHistoryTotalOverride] = useState<number | null>(null);
-  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
-  const [historyLoadError, setHistoryLoadError] = useState("");
-  const historySentinelRef = useRef<HTMLDivElement | null>(null);
-  const historyAbortRef = useRef<AbortController | null>(null);
-  const historyLoadingRef = useRef(false);
-  const autoFillStreakRef = useRef(0);
-  const historyScopeKey = `${projectFilter}:${authVersion}`;
-  const historyScopeKeyRef = useRef(historyScopeKey);
-  historyScopeKeyRef.current = historyScopeKey;
+  const historyScopeKey = `${projectFilter}:${historySub}:${historyStateFilter}:${debouncedQuery}:${authVersion}`;
+  const historyList = useInfiniteSlice<OpsJobRow>({
+    enabled: tab === "live" && listFilter === "history",
+    scopeKey: historyScopeKey,
+    pageSize: HISTORY_PAGE_SIZE,
+    events: HISTORY_EVENTS,
+    authVersion,
+    errorFallback: "加载历史作业失败",
+    fetchPage: useCallback(
+      (begin, count, signal) =>
+        fetchOperationsHistory(
+          {
+            begin,
+            count,
+            projectId: projectFilter || undefined,
+            lane: historySub,
+            state: historyStateFilter,
+            q: debouncedQuery || undefined,
+          },
+          signal,
+        ),
+      [projectFilter, historySub, historyStateFilter, debouncedQuery],
+    ),
+  });
 
-  useEffect(() => {
-    historyAbortRef.current?.abort();
-    historyAbortRef.current = null;
-    historyLoadingRef.current = false;
-    autoFillStreakRef.current = 0;
-    setExtraHistoryJobs([]);
-    setHistoryNextBegin(null);
-    setHistoryHasMoreOverride(null);
-    setHistoryTotalOverride(null);
-    setHistoryLoadingMore(false);
-    setHistoryLoadError("");
-  }, [historyScopeKey]);
-
-  useEffect(() => {
-    return () => {
-      historyAbortRef.current?.abort();
-    };
-  }, []);
-
-  const [agentRuns, setAgentRuns] = useState<AgentRunSummary[]>([]);
-  const [agentRunsLoading, setAgentRunsLoading] = useState(false);
-
-  const loadAgentRuns = useCallback(async (signal?: AbortSignal) => {
-    setAgentRunsLoading(true);
-    try {
-      const list = await apiFetch<AgentRunSummary[]>("/api/agent/runs?limit=50", { signal });
-      if (!signal?.aborted) setAgentRuns(list || []);
-    } catch {
-      if (!signal?.aborted) setAgentRuns([]);
-    } finally {
-      if (!signal?.aborted) setAgentRunsLoading(false);
-    }
-  }, []);
+  const [agentCounts, setAgentCounts] = useState<{ activeCount: number; totalCount: number } | null>(null);
+  const agentRunsSetItemsRef = useRef<Dispatch<SetStateAction<AgentRunSummary[]>> | null>(null);
 
   const handleAgentRunStep = useCallback((ev: AgentRunStepSseEvent) => {
-    setAgentRuns(prev => {
+    agentRunsSetItemsRef.current?.(prev => {
       const idx = prev.findIndex(r => r.id === ev.runId);
       if (idx < 0) return prev;
       const next = prev.slice();
@@ -335,13 +541,36 @@ export function MissionControlView({
     });
   }, []);
 
-  useSseEvents({
+  const agentScopeKey = `${onlyMyAgents ? "mine" : "all"}:${onlyActiveAgents ? "active" : "all"}:${debouncedQuery}:${authVersion}`;
+  const agentList = useInfiniteSlice<AgentRunSummary>({
     enabled: tab === "live",
+    scopeKey: agentScopeKey,
+    pageSize: AGENT_PAGE_SIZE,
     events: AGENT_EVENTS,
     authVersion,
-    onRefresh: async signal => { await loadAgentRuns(signal); },
+    errorFallback: "加载托管 Agent 运行记录失败",
     onAgentRunStep: handleAgentRunStep,
+    fetchPage: useCallback(
+      async (begin, count, signal) => {
+        const res = await fetchAgentRunsPage(
+          {
+            begin,
+            count,
+            onlyMine: onlyMyAgents,
+            onlyActive: onlyActiveAgents,
+            q: debouncedQuery || undefined,
+          },
+          signal,
+        );
+        if (!signal.aborted) {
+          setAgentCounts({ activeCount: res.activeCount, totalCount: res.totalCount });
+        }
+        return res.runs;
+      },
+      [onlyMyAgents, onlyActiveAgents, debouncedQuery],
+    ),
   });
+  agentRunsSetItemsRef.current = agentList.setItems;
 
   const handleOpenCardFromMission = useCallback(
     (
@@ -354,102 +583,11 @@ export function MissionControlView({
     [onOpenCardDossier],
   );
 
-  const opsMatchesScope = Boolean(ops && opsDataUrl === opsUrl);
-
   const activeJobsAll = ops?.activeJobs || [];
 
-  const page1RecentSlice = ops && opsMatchesScope ? ops.recentJobs : null;
-  const page1RecentJobs = page1RecentSlice ? page1RecentSlice.list : [];
-
-  const recentJobsAll = useMemo<OpsJobRow[]>(() => {
-    const seen = new Set<string>(activeJobsAll.map(j => j.id));
-    const list: OpsJobRow[] = [];
-    for (const row of [...page1RecentJobs, ...extraHistoryJobs]) {
-      if (!seen.has(row.id)) {
-        seen.add(row.id);
-        list.push(row);
-      }
-    }
-    list.sort(
-      (a, b) =>
-        (b.finishedAt ?? b.createdAt) - (a.finishedAt ?? a.createdAt) ||
-        b.createdAt - a.createdAt ||
-        b.id.localeCompare(a.id),
-    );
-    return list;
-  }, [page1RecentJobs, extraHistoryJobs, activeJobsAll]);
-
-  const effectiveHasMore =
-    opsMatchesScope &&
-    (historyHasMoreOverride !== null
-      ? historyHasMoreOverride
-      : Boolean(page1RecentSlice && page1RecentSlice.begin + page1RecentSlice.list.length < page1RecentSlice.totalSize));
-  const effectiveNextBegin =
-    historyNextBegin !== null
-      ? historyNextBegin
-      : page1RecentSlice
-        ? page1RecentSlice.begin + page1RecentSlice.list.length
-        : 0;
-  const backendRecentTotal =
-    historyTotalOverride ?? (page1RecentSlice ? page1RecentSlice.totalSize : null);
-
-  const loadMoreHistory = useCallback(
-    async (manual = false) => {
-      if (historyLoadingRef.current || !effectiveHasMore || !opsMatchesScope) return;
-      if (manual) autoFillStreakRef.current = 0;
-      const scopeAtStart = historyScopeKeyRef.current;
-      const requestBegin = effectiveNextBegin;
-      historyAbortRef.current?.abort();
-      const ac = new AbortController();
-      historyAbortRef.current = ac;
-      historyLoadingRef.current = true;
-      setHistoryLoadingMore(true);
-      setHistoryLoadError("");
-      try {
-        const res = await fetchOperationsPage(
-          {
-            begin: requestBegin,
-            count: HISTORY_PAGE_SIZE,
-            projectId: projectFilter || undefined,
-          },
-          ac.signal,
-        );
-        if (ac.signal.aborted || historyScopeKeyRef.current !== scopeAtStart) return;
-        const slice = res.recentJobs;
-        const rows = slice.list;
-        setExtraHistoryJobs(prev => {
-          if (rows.length === 0) return prev;
-          const seen = new Set(prev.map(j => j.id));
-          const merged = [...prev];
-          for (const r of rows) {
-            if (!seen.has(r.id)) {
-              seen.add(r.id);
-              merged.push(r);
-            }
-          }
-          return merged;
-        });
-        const nextBegin = slice.begin + rows.length;
-        setHistoryNextBegin(nextBegin);
-        setHistoryHasMoreOverride(rows.length > 0 && nextBegin < slice.totalSize);
-        setHistoryTotalOverride(slice.totalSize);
-      } catch (err) {
-        if (!ac.signal.aborted && historyScopeKeyRef.current === scopeAtStart) {
-          setHistoryLoadError(err instanceof Error ? err.message : "加载更多历史作业失败");
-        }
-      } finally {
-        if (historyScopeKeyRef.current === scopeAtStart) {
-          historyLoadingRef.current = false;
-          setHistoryLoadingMore(false);
-        }
-      }
-    },
-    [effectiveHasMore, opsMatchesScope, effectiveNextBegin, projectFilter],
-  );
-
   const allJobs = useMemo<OpsJobRow[]>(
-    () => [...activeJobsAll, ...recentJobsAll],
-    [activeJobsAll, recentJobsAll],
+    () => [...activeJobsAll, ...historyList.items],
+    [activeJobsAll, historyList.items],
   );
 
   const openJobDrawer = useCallback(
@@ -547,26 +685,6 @@ export function MissionControlView({
     [activeJobsAll, projectFilter, matchesJobSearch],
   );
 
-  const filteredRecentJobs = useMemo(
-    () =>
-      recentJobsAll.filter(j => {
-        const st = j.state.toLowerCase();
-        const matchesState =
-          historyStateFilter === "all" ||
-          (historyStateFilter === "succeeded" && st === "passed") ||
-          (historyStateFilter === "failed" && (st === "failed" || st === "resource_failed")) ||
-          (historyStateFilter === "cancelled" && st === "cancelled");
-        return (
-          (!projectFilter || j.projectId === projectFilter) &&
-          (historySub !== "formal" || j.kind === "ACCEPTANCE") &&
-          (historySub !== "ordinary" || j.kind !== "ACCEPTANCE") &&
-          matchesState &&
-          matchesJobSearch(j)
-        );
-      }),
-    [recentJobsAll, projectFilter, historySub, historyStateFilter, matchesJobSearch],
-  );
-
   const filteredClaims = useMemo(
     () =>
       (ops?.claims || [])
@@ -619,69 +737,8 @@ export function MissionControlView({
     (activeJobsAll.length > 0 ||
       (ops?.claims.length || 0) > 0 ||
       (listFilter === "ready" && readyCardsAll.length > 0) ||
-      (listFilter === "agents" && agentRuns.some(r => isAgentRunActive(r.status))));
+      (listFilter === "agents" && agentList.items.some(r => isAgentRunActive(r.status))));
   const localNowSec = useNowSec(hasLiveTimers);
-
-  // Reset auto-fill streak when filter/search/tab changes or on manual window scroll
-  useEffect(() => {
-    autoFillStreakRef.current = 0;
-  }, [listFilter, historySub, historyStateFilter, projectFilter, normalizedQuery]);
-
-  useEffect(() => {
-    if (tab !== "live" || listFilter !== "history") return;
-    const onScroll = () => {
-      autoFillStreakRef.current = 0;
-    };
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [tab, listFilter]);
-
-  // Auto-load next history page when bottom sentinel enters viewport
-  useEffect(() => {
-    if (tab !== "live" || listFilter !== "history" || !effectiveHasMore || historyLoadError) return;
-    const el = historySentinelRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(
-      entries => {
-        if (entries.some(e => e.isIntersecting) && !historyLoadingRef.current) {
-          void loadMoreHistory(false);
-        }
-      },
-      { root: null, rootMargin: "280px 0px", threshold: 0 },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [tab, listFilter, effectiveHasMore, historyLoadError, loadMoreHistory]);
-
-  // If frontend lane/keyword filtering leaves the sentinel still inside the viewport after a page loads,
-  // auto-continue up to MAX_AUTO_FILL_PAGES batches so filtered views don't stall.
-  useEffect(() => {
-    if (
-      tab !== "live" ||
-      listFilter !== "history" ||
-      !effectiveHasMore ||
-      historyLoadingMore ||
-      historyLoadError
-    ) {
-      return;
-    }
-    const el = historySentinelRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.top <= window.innerHeight + 260 && autoFillStreakRef.current < MAX_AUTO_FILL_PAGES) {
-      autoFillStreakRef.current += 1;
-      void loadMoreHistory(false);
-    }
-  }, [
-    tab,
-    listFilter,
-    effectiveHasMore,
-    historyLoadingMore,
-    historyLoadError,
-    filteredRecentJobs.length,
-    recentJobsAll.length,
-    loadMoreHistory,
-  ]);
 
   const liveNowSec = localNowSec + serverOffsetSecRef.current;
   const activeCount = activeJobsAll.length;
@@ -689,22 +746,11 @@ export function MissionControlView({
   // When deep-linked with a search query (e.g. AccountView "我的活跃会话") and live_focus has 0 matches,
   // auto-switch to "托管 Agent" if matching agent runs exist so the user lands directly on live sessions.
   useEffect(() => {
-    if (autoTabCheckedRef.current || !initialHasQuery || listFilter !== "live_focus" || !ops || agentRunsLoading) return;
+    if (autoTabCheckedRef.current || !initialHasQuery || listFilter !== "live_focus" || !ops || !agentList.loaded) return;
     autoTabCheckedRef.current = true;
     if (filteredActiveJobs.length > 0 || filteredClaims.length > 0) return;
-    const hasMatchingAgents = agentRuns.some(run =>
-      matchesQuery(
-        normalizedQuery,
-        run.projectId || "全部项目",
-        run.username,
-        run.targetCardCode,
-        ...(run.rounds || []).flatMap(r => [r.cardCode, r.projectId]),
-        run.model,
-        run.workerNodeName,
-      ),
-    );
-    if (hasMatchingAgents) setListFilter("agents");
-  }, [initialHasQuery, listFilter, ops, agentRunsLoading, filteredActiveJobs.length, filteredClaims.length, agentRuns, normalizedQuery]);
+    if (agentList.items.length > 0) setListFilter("agents");
+  }, [initialHasQuery, listFilter, ops, agentList.loaded, agentList.items.length, filteredActiveJobs.length, filteredClaims.length]);
 
   const renderAgentBadge = (runId?: string | null, model?: string | null) =>
     runId ? (
@@ -1050,17 +1096,10 @@ export function MissionControlView({
   const scopedActiveCount = activeJobsAll.filter(j => !projectFilter || j.projectId === projectFilter).length;
   const scopedClaimsCount = (ops?.claims || []).filter(c => !projectFilter || c.projectId === projectFilter).length;
   const scopedReadyCount = readyCardsAll.filter(item => !projectFilter || item.projectId === projectFilter).length;
-  const scopedAgentTotal = agentRuns.filter(r => !onlyMyAgents || !user || r.userId === user.id).length;
-  const scopedActiveAgentCount = agentRuns.filter(
-    r => isAgentRunActive(r.status) && (!onlyMyAgents || !user || r.userId === user.id),
-  ).length;
-  const totalHistoryFiltered = recentJobsAll.filter(
-    j => (!projectFilter || j.projectId === projectFilter) && matchesJobSearch(j),
-  ).length;
-  const historyTabCountText =
-    backendRecentTotal != null
-      ? backendRecentTotal.toLocaleString()
-      : `${totalHistoryFiltered.toLocaleString()}${effectiveHasMore ? "+" : ""}`;
+  const scopedAgentTotal = agentCounts?.totalCount ?? 0;
+  const scopedActiveAgentCount = agentCounts?.activeCount ?? 0;
+  const backendRecentTotal = ops?.finishedJobsCount ?? null;
+  const historyTabCountText = backendRecentTotal != null ? backendRecentTotal.toLocaleString() : "";
   const compactHistoryTabCountText =
     backendRecentTotal != null && backendRecentTotal >= 10000
       ? `${(backendRecentTotal / 1000).toFixed(1)}k`
@@ -1116,7 +1155,7 @@ export function MissionControlView({
                   {
                     value: "agents",
                     title: `托管 Agent（${scopedActiveAgentCount.toLocaleString()} 活跃 / 共 ${scopedAgentTotal.toLocaleString()} 条）`,
-                    label: !agentRunsLoading || agentRuns.length > 0
+                    label: agentCounts != null
                       ? isCompact
                         ? `托管 Agent (${(scopedActiveAgentCount > 0 ? scopedActiveAgentCount : scopedAgentTotal).toLocaleString()})`
                         : scopedActiveAgentCount > 0
@@ -1254,36 +1293,24 @@ export function MissionControlView({
             )
           )}
 
-          {listFilter === "agents" && (() => {
-            const scopedRuns = agentRuns.filter(run => !onlyMyAgents || !user || run.userId === user.id);
-            const filteredAgentRuns = scopedRuns
-              .filter(run =>
-                (!onlyActiveAgents || isAgentRunActive(run.status)) &&
-                matchesQuery(
-                  normalizedQuery,
-                  run.projectId || "全部项目",
-                  run.username,
-                  run.targetCardCode,
-                  ...(run.rounds || []).flatMap(r => [r.cardCode, r.projectId]),
-                  run.model, run.workerNodeName, run.status, run.stopReason,
-                ),
-              )
-              .sort((a, b) => Number(isAgentRunActive(b.status)) - Number(isAgentRunActive(a.status)));
-            return agentRunsLoading && agentRuns.length === 0 ? (
+          {listFilter === "agents" && (
+            agentList.initialLoading && agentList.items.length === 0 ? (
               <MissionCardsSkeleton label="正在加载托管 Agent 运行记录…" />
             ) : (
               <div className="mission-board-section">
-                {filteredAgentRuns.length === 0 ? (
-                  <div className="mission-empty-inline">
-                    {agentRuns.length === 0
-                      ? "暂无内置托管 Agent 运行记录。点击上方「启动托管 Agent」或打开任意 READY 卡片档案派单。"
-                      : onlyActiveAgents && scopedAgentTotal > 0 && !normalizedQuery
-                        ? "当前暂无运行中的托管 Agent，可切换「全部」查看历史记录。"
-                        : "当前筛选条件下暂无匹配的托管 Agent 运行记录。"}
-                  </div>
+                {agentList.items.length === 0 ? (
+                  !agentList.error && (
+                    <div className="mission-empty-inline">
+                      {scopedAgentTotal === 0 && !debouncedQuery
+                        ? "暂无内置托管 Agent 运行记录。点击上方「启动托管 Agent」或打开任意 READY 卡片档案派单。"
+                        : onlyActiveAgents && scopedAgentTotal > 0 && !debouncedQuery
+                          ? "当前暂无运行中的托管 Agent，可切换「全部」查看历史记录。"
+                          : "当前筛选条件下暂无匹配的托管 Agent 运行记录。"}
+                    </div>
+                  )
                 ) : (
                   <div className="mission-card-grid">
-                    {filteredAgentRuns.map(run => {
+                    {agentList.items.map(run => {
                   const badge = agentStatusBadge(run.status);
                   const isRunning = isAgentRunActive(run.status);
                   const isMine = Boolean(user && run.userId === user.id);
@@ -1406,64 +1433,49 @@ export function MissionControlView({
                 })}
                   </div>
                 )}
+
+                <InfiniteListFooter
+                  sentinelRef={agentList.sentinelRef}
+                  loadedCount={agentList.items.length}
+                  totalSize={agentList.totalSize}
+                  hasMore={agentList.hasMore}
+                  loadingMore={agentList.loadingMore}
+                  error={agentList.error}
+                  unit="托管记录"
+                  onLoadMore={() => void agentList.loadMore()}
+                  onRetry={agentList.retry}
+                />
               </div>
-            );
-          })()}
+            )
+          )}
 
           {listFilter === "history" && (
-            !ops && !opsError ? (
+            historyList.initialLoading && historyList.items.length === 0 ? (
               <MissionCardsSkeleton label="正在加载运行台历史作业数据…" />
             ) : (
-            <div className="mission-board-section">
-              {filteredRecentJobs.length === 0 ? (
-                !historyLoadingMore && (
-                  <div className="mission-empty-inline">
-                    {ops && !opsMatchesScope
-                      ? "正在加载历史作业记录…"
-                      : effectiveHasMore
-                        ? `已加载的 ${recentJobsAll.length.toLocaleString()} 条记录中暂无匹配项，可继续向下滚动或点击下方按钮加载更早历史。`
-                        : "当前筛选条件下暂无历史作业记录。"}
-                  </div>
-                )
-              ) : (
-                <div className="mission-card-grid">{filteredRecentJobs.map(renderJobCard)}</div>
-              )}
+              <div className="mission-board-section">
+                {historyList.items.length === 0 ? (
+                  !historyList.error && (
+                    <div className="mission-empty-inline">
+                      当前筛选条件下暂无历史作业记录。
+                    </div>
+                  )
+                ) : (
+                  <div className="mission-card-grid">{historyList.items.map(renderJobCard)}</div>
+                )}
 
-              {(effectiveHasMore || historyLoadingMore || historyLoadError || recentJobsAll.length > 0) && (
-                <div ref={historySentinelRef} className="mission-history-footer mono">
-                  {historyLoadError ? (
-                    <>
-                      <span style={{ color: "var(--danger-text)" }}>加载失败：{historyLoadError}</span>
-                      <button
-                        type="button"
-                        className="vl-btn sm"
-                        onClick={() => void loadMoreHistory(true)}
-                      >
-                        重试加载
-                      </button>
-                    </>
-                  ) : historyLoadingMore ? (
-                    <span>正在加载更多历史作业…（已加载 {recentJobsAll.length.toLocaleString()}{backendRecentTotal != null ? ` / ${backendRecentTotal.toLocaleString()}` : ""} 条）</span>
-                  ) : effectiveHasMore ? (
-                    <>
-                      <span>
-                        已加载 {recentJobsAll.length.toLocaleString()}
-                        {backendRecentTotal != null ? ` / ${backendRecentTotal.toLocaleString()}` : ""} 条 · 滚动到底部自动加载更多
-                      </span>
-                      <button
-                        type="button"
-                        className="vl-btn sm"
-                        onClick={() => void loadMoreHistory(true)}
-                      >
-                        加载更多
-                      </button>
-                    </>
-                  ) : recentJobsAll.length > 0 ? (
-                    <span>已加载全部 {(backendRecentTotal ?? recentJobsAll.length).toLocaleString()} 条历史作业</span>
-                  ) : null}
-                </div>
-              )}
-            </div>
+                <InfiniteListFooter
+                  sentinelRef={historyList.sentinelRef}
+                  loadedCount={historyList.items.length}
+                  totalSize={historyList.totalSize}
+                  hasMore={historyList.hasMore}
+                  loadingMore={historyList.loadingMore}
+                  error={historyList.error}
+                  unit="历史作业"
+                  onLoadMore={() => void historyList.loadMore()}
+                  onRetry={historyList.retry}
+                />
+              </div>
             )
           )}
         </div>
