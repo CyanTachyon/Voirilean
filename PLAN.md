@@ -196,21 +196,19 @@ java -jar voirilean.jar.new -verifyJar
 | `jobs` | `JobConfig` | `diagnosticTimeoutSeconds: 3600`、`splitTypecheckTimeoutSeconds: 600`、`acceptanceTimeoutSeconds: 7200`、`maxRebaseAttempts: 3`、`maxDiagnosticRetries: 2`、`workerHeartbeatTimeoutSeconds: 45`、`artifactCacheMaxBytes: 8589934592`（8 GiB，中央跨节点已验收编译产物缓存上限）、`allowedAxioms: ["propext", "Classical.choice", "Quot.sound"]`、`forbiddenTokens: ["sorry", "sorryAx", "admit", "axiom", "native_decide", "implemented_by", "unsafe", "extern", "Lean.ofReduceBool", "Lean.trustCompiler"]` |
 | `files` | `FileConfig` | `maxWriteBytes: 2097152`（2 MiB）、`maxDocUploadBytes: 33554432`（32 MiB）、`maxReadBytes: 1048576`、`maxReadLines: 2000`、`maxListEntries: 2000`、`protectedPaths`、`scratchPrefix: "scratch/"` |
 | `localExecutor` | `LocalExecutorConfig` | `enabled: true`、`allowDiagnostic: true`、`allowAcceptance: true`、`preferRemoteForDiagnostic: true`、`label: "中央服务器 (Central)"` |
-| `runtime` | `RuntimeConfig` | 中央内置执行器与从属节点共用的工具链/隔离配置（见 3.3） |
-| `capacity` | `CapacityConfig` | 中央内置执行器与从属节点共用的槽位/内存/暖缓存配额配置（见 3.3） |
+| `runtime` | `RuntimeConfig` | 中央内置执行器与从属节点共用的工具链/隔离配置（见 3.3；原 `capacity` 配额配置已迁入数据库 `worker_nodes.capacity_json` 由网站「算力网 → 节点配置」集中下发） |
 | `agent` | `AgentCentralConfig` | 中央侧内置托管 Agent 配置：`enabled: false`、`encryptionKey: ""`（32 字节 Base64 AES-256-GCM 主密钥）、`sidecarUrl: ""`（留空则自动释放 `voirilean.jar` 内嵌 `/agent-sidecar/server.js` 并自动探测/便携下载 Bun 拉起本地回环子进程）、`sidecarBindPort: 0`（0 自动分配空闲端口）、`bunDownloadUrls`（Linux/macOS/Windows 官方 Bun 压缩包下载镜像列表）、`allowPrivateBaseUrl: false`（SSRF 防护默认拒绝内网/明文 HTTP baseUrl）、`maxConcurrentRunsPerUser: 2`、`maxGlobalRuns: 8`、`maxDurationMinutes: 1440`（单次运行允许设置的最大墙钟时长硬上限，超过返回 `400`；步数与 Token 上限取消硬夹断、`< 0` 返回 `400`、`0` 不限）、`webSearch: WebSearchConfig(provider="NONE", apiKey="", baseUrl="")` |
 | `logger` | `LoggerConfig` | `matchers`、`whiteList`、`level`、`showLoggerName`、`color`、`effect`、`logFileSaveTime` |
 
 ### 3.3 从属模式单文件配置：`worker.yaml`
 
-从属模式 **不读取** 数据库配置，首次运行自动生成单个 `<workDir>/worker.yaml`（由 `WorkerBundleService` 打包分发的 `worker.yaml` 同样写入当前 `configVersion`），加载时执行与 `central.yaml` 一致的 `configVersion < CURRENT_CONFIG_VERSION` 自动重新序列化升级，包含 `configVersion` 及 4 个配置节（云电脑沙箱开关与并发槽位由管理员在网站「算力网」配置并通过数据库与 WebSocket 在线下发，不再写入 `worker.yaml`）：
+从属模式 **不读取** 数据库配置，首次运行自动生成单个 `<workDir>/worker.yaml`（由 `WorkerBundleService` 打包分发的 `worker.yaml` 同样写入当前 `configVersion`），加载时执行与 `central.yaml` 一致的 `configVersion < CURRENT_CONFIG_VERSION` 自动重新序列化升级，包含 `configVersion` 及 3 个配置节（算力配额/本地缓存上限 `capacity_json` 与云电脑沙箱配置统一持久化于中央数据库 `worker_nodes`，通过 WebSocket `CentralWelcome` / `CentralConfigUpdate` 实时下发，不再写入 `worker.yaml`）：
 
 | 顶层配置节 | 对应配置类 | 核心字段与默认值 |
 | --- | --- | --- |
-| `configVersion` | `WorkerYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `6`，缺省反序列化为 `0`；低于当前常量时自动升级回写） |
+| `configVersion` | `WorkerYamlConfig` / `ConfigLoader.CURRENT_CONFIG_VERSION` | 配置文件结构版本号（当前常量 `7`，缺省反序列化为 `0`；低于当前常量时自动升级回写并自动移除旧 `capacity` 配置节） |
 | `worker` | `WorkerConfig` | `serverUrl: "ws://127.0.0.1:8080/ws/worker"`（单一接入 URL，支持 `ws://`/`wss://` 亦可宽容转换 `http://`/`https://` 并保留反向代理子路径前缀、自动推导 HTTP Blob 拉取基址）、`userUuid: "00000000-0000-0000-0000-000000000000"`、`nodeName: "worker-1"`、`reconnectInitialMs: 1000`、`reconnectMaxMs: 30000`（心跳周期由中央在 `central.welcome` 下发） |
 | `runtime` | `RuntimeConfig` | `toolchainsDir: "./runtime/toolchains"`、`packagesDir: "./runtime/packages"`、`autoProvision: true`、`toolchainDownloadMirrors: ["https://releases.lean-lang.org/lean4", "https://github.com/leanprover/lean4/releases/download"]`、`packageDownloadTimeoutSeconds: 1800`、`offlineLocalToolchains: {}`、`minFreeDiskBytesForProvision: 2 GiB`、`isolationMode: "AUTO"`（默认 `AUTO`：Linux 上自动优先使用 `BUBBLEWRAP` 并在支持时叠加 `systemd-run --user` cgroup 硬限制，缺少 `bwrap` 时自动回退 `SYSTEMD_CGROUP`，两者皆不可用则 fail-closed 报错拒绝无隔离执行；Windows / macOS 上自动使用 `SUBPROCESS`。同时保留显式 `SUBPROCESS` / `SYSTEMD_CGROUP` / `BUBBLEWRAP` 选项，显式 Linux 隔离模式同样 fail-closed）、`bwrapPath: "/usr/bin/bwrap"` |
-| `capacity` | `CapacityConfig` | `defaultSlots: 0`（`0` 按硬件自动推荐 $\max(1, \min(\lfloor\text{availMem}/3\text{GiB}\rfloor, \lfloor\text{cpus}/2\rfloor, 8))$）、`hardwareMaxSlots: 8`、`memoryFraction: 0.90`、`hostMemoryFloorBytes: 536870912`、`maxCpuCores: 0`、`maxJobSeconds: 7200`、`diagnosticCacheEntries: 3`、`diagnosticCacheMaxBytes: 4294967296`、`verifiedSeedEntries: 2`、`verifiedSeedMaxBytes: 4294967296`、`blobCacheMaxBytes: 2147483648`、`dependencyCacheMaxBytes: 8589934592`（8 GiB，上游项目依赖构建缓存上限）、`remoteCacheSyncMinGapModules: 5`（落后模块数 $\ge 5$ 时编译前增量拉取中央已验收产物） |
 | `logger` | `LoggerConfig` | 同上 |
 
 ### 3.4 磁盘数据目录布局与固定多项目源码结构
@@ -697,8 +695,8 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `label` | `VARCHAR(128)` | `NOT NULL` | 面板展示名称 |
 | `is_builtin_central` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否为中央服务器内置系统算力节点（不可删除） |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | 管理员可停用/启用 |
-| `configured_slots` | `INTEGER` | `NOT NULL DEFAULT 1` | 面板可调槽位数（受 `hardware_max_slots` 约束） |
-| `hardware_max_slots` | `INTEGER` | `NOT NULL DEFAULT 1` | 节点上报硬件允许最大槽数 |
+| `configured_slots` | `INTEGER` | `NOT NULL DEFAULT 1` | 面板可调 Lean 并发槽位数（`>= 1`，首次注册取硬件推荐值） |
+| `capacity_json` | `JSONB` | `NOT NULL DEFAULT '{}'` | `WorkerCapacityConfig`（内存比例、宿主机保留内存、CPU 核数/单作业秒数上限、各类暖缓存/Blob/依赖缓存上限与远程产物同步阈值 K），由节点所有者或管理员在线/离线配置并经 `CentralWelcome`/`CentralConfigUpdate` 热下发 |
 | `allow_diagnostic` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | 是否负责诊断/预检 |
 | `allow_acceptance` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否负责正式验收（内置节点默认读 `localExecutor`；远程默认 `FALSE`） |
 | `allow_agent_sandbox` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否在该节点启用云电脑 Docker 沙箱并向认证用户开放（网页「算力网」在线开关，经 `CentralWelcome`/`CentralConfigUpdate` 实时推送给节点，开启后若宿主机 Docker 可用则自动触发内嵌镜像构建） |
@@ -1323,7 +1321,7 @@ stateDiagram-v2
 | `GET /api/operations?projectId=` | 同上 | 实时运行台快照（统一 `camelCase`，与历史作业彻底解耦，避免实时 SSE 刷新时重复扫描历史表）：返回全部排队/运行中作业 `activeJobs`（按 `createdAt ASC` 排序，每条附带 `waitMs`/`prepareMs`/`buildMs`/`auditMs`/`durationMs` 四段耗时与活跃托管 Agent 关联）、全局活跃领取任务 `claims`（精简 `ActiveClaimRow`，按 `createdAt ASC, id ASC` 即已工作时长降序排列，含 `createdAt` 领取时间戳、不含隐私邮箱）、全局非归档项目的可领取卡片 `readyCards: List<ReadyCardRow>`、已结束作业总数 `finishedJobsCount`、总槽位 `totalSlots` 及零算力告警 `warnings` | `OperationsSnapshot` |
 | `GET /api/operations/history?begin=&count=&projectId=&lane=&state=&q=` | 同上 | 历史作业服务端筛选与分页接口（纯 Exposed DSL + `call.getPage(50, 200)` + `Query.asSlice` 按 `finishedAt DESC, id DESC` 排序，命中部分复合索引 `ix_jobs_history_state_kind_finished`/`ix_jobs_history_project_finished`）：支持按 `projectId`、`lane`（`all\|formal\|ordinary`，区分 `ACCEPTANCE` 与诊断预检）、`state`（`all\|succeeded\|failed\|cancelled`）与关键词 `q`（非空时按需 `LEFT JOIN` 卡片/节点/用户表模糊匹配）过滤，仅对本页命中的作业水合节点、用户与卡片摘要 | `Slice<OpsJobRow>` |
 | `GET /api/events?projectId=...` | 同上（支持 `?token=<jwt>`） | 类型化 SSE 事件流：推送 4 类事件 + 25s keepalive——`project_changed`（按 `projectId` 过滤）、`jobs_changed`、`workers_changed`（含 `WorkerBundleService` OpenJDK 17 JRE 预热状态变更）与内存直推的 `job_progress`（携带 `jobId`/`attempt`/`phase`/`activeStep*`/`steps`/`hasNewLog`，阶段/步骤/进度变更立即推送，纯日志增量按单作业 300ms 节流 + 350ms 尾包兜底，0 数据库查询）；前端全局共享单条 `EventSource("/api/events")` 连接并按事件原地 patch 进度与触发日志增量拉取，除算力网 15s 遥测曲线刷新外全站零定时轮询 | `text/event-stream` |
-| `GET /api/monitor?range=1h\|6h\|24h\|3d[&projectId=<slug>]` | 同上 | 统一算力网遥测与节点控制快照（合并原 `GET /api/workers`）：仅执行 3 次轻量查询（节点表、节点所属用户、活跃作业），返回集群 CPU/内存/磁盘/网络收发（含 `rxBytes`/`txBytes` 周期累计）4 维历史曲线、各节点系统平台 `osPlatform`、所属用户公开名 `ownerUsername`/`ownerDisplayName`（中央内置节点为 `null`）、工具链环境状态（`runtimeMatched`/`readyEnvs`/`preparingEnvs`/`failedEnvs`/`envVersions`）、槽位/角色与操作权限（`hardwareMaxSlots`/`preferRemoteForDiagnostic`/`canEditSlots`/`canEditRoles`）及 5 字段轻量在途作业 `activeJobs: List<MonitorActiveJob>`（`id`/`projectId`/`cardCode`/`kind`/`phase`）；`ip` 仅向管理员或节点所有者返回 | `MonitorSnapshot` |
+| `GET /api/monitor?range=1h\|6h\|24h\|3d[&projectId=<slug>]` | 同上 | 统一算力网遥测与节点控制快照（合并原 `GET /api/workers`）：仅执行 3 次轻量查询（节点表、节点所属用户、活跃作业），返回集群 CPU/内存/磁盘/网络收发（含 `rxBytes`/`txBytes` 周期累计）4 维历史曲线、各节点系统平台 `osPlatform`、所属用户公开名 `ownerUsername`/`ownerDisplayName`（中央内置节点为 `null`）、工具链环境状态（`runtimeMatched`/`readyEnvs`/`preparingEnvs`/`failedEnvs`/`envVersions`）、槽位/容量配额/角色与操作权限（`capacityConfig`/`preferRemoteForDiagnostic`/`canEditSlots`/`canEditRoles`）及 5 字段轻量在途作业 `activeJobs: List<MonitorActiveJob>`（`id`/`projectId`/`cardCode`/`kind`/`phase`）；`ip` 仅向管理员或节点所有者返回 | `MonitorSnapshot` |
 | `GET /api/leaderboard?scope=project\|all&projectId=...` | 同上 | 通过 `Cards` 单表纯 Exposed DSL 实时汇总处于 `COMPLETED` 状态的卡片及 `completed_by_user_id` 归属排名（支持按单项目或全平台聚合，不一次性下发任务明细） | `LeaderboardResponse` |
 | `GET /api/leaderboard/{userId}/tasks?scope=...&projectId=...&begin=0&count=20` | 同上 | 通过 `Cards` 单表纯 Exposed DSL（`call.getPage` + `Query.asSlice`）懒加载分页查询指定协作者在当前项目或全平台下已完成的卡片清单与耗时明细 | `Slice<LeaderboardTaskItem>` (`totalSize`, `begin`, `count`, `list`) |
 | `GET /api/queue-metrics` | 同上 | 单扫 CTE SQL 汇总 `jobs` 表的 `1h`/`24h`/`168h` 正式/普通排队与执行分位统计（`AVG`/`PERCENTILE_CONT(0.9)`）、实测落库的 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、单次 Exposed 查询分桶汇总的慢作业榜（`SlowJobEntry` 含 `sessionId` 供卡片档案精确直达单会话）、精简在途摘要（`ActiveJobBrief`）与节点吞吐表现 | `QueueMetricsResponse` |
@@ -1340,23 +1338,24 @@ stateDiagram-v2
 #### 1) `POST /api/workers/{id}/provision` — 手动触发工具链供给
 - `POST /api/workers/{id}/provision`（`ADMIN` 或节点所有者）：指定 `projectId`（或默认全部活跃项目），通过 `JobDispatcher.provisionNode(..., force = true)` 立即重试失败环境并下发 `central.prepare_runtime`（对内置 `central` 节点直接异步调用本地 `ToolchainManager`）。
 
-#### 2) `PATCH /api/workers/{id}` — 统一修改算力节点槽位、角色与启停
+#### 2) `PATCH /api/workers/{id}` — 统一修改算力节点槽位、容量配额、角色与启停
 - **认证**：JWT Bearer
 - **权限**：
-  - 仅修改 `configuredSlots`：**节点所有者（`worker.ownerUserId == loginUser.id`）或 `ADMIN`**（其他人返回 `403/2002`；内置 `central` 仅限 `ADMIN`）。
-  - 含 `allowDiagnostic` / `allowAcceptance` / `preferRemoteForDiagnostic` / `enabled` 任一角色或启停字段：**仅 `ADMIN`**。
+  - 修改 `configuredSlots` 与 `capacity`（`WorkerCapacityConfig` 算力配额与本地缓存上限）：**节点所有者（`worker.ownerUserId == loginUser.id`）或 `ADMIN`**（其他人返回 `403/2002`；内置 `central` 仅限 `ADMIN`）。
+  - 含 `allowDiagnostic` / `allowAcceptance` / `preferRemoteForDiagnostic` / `enabled` / `allowAgentSandbox` / `agentSandbox*` 任一角色、沙箱或启停字段：**仅 `ADMIN`**。
 - **Request Body**（`UpdateWorkerConfigRequest`，所有字段可选，局部更新）：
 ```json
 {
   "configuredSlots": 3,
+  "capacity": { "memoryFraction": 0.9, "remoteCacheSyncMinGapModules": 5 },
   "allowDiagnostic": true,
   "allowAcceptance": true,
   "preferRemoteForDiagnostic": true,
   "enabled": true
 }
 ```
-  - 校验：`configuredSlots` 须满足 `1 <= configuredSlots <= worker.hardwareMaxSlots`（超限返回 `400`）。
-  - 落库后若节点在线，中央立即推送 `central.config_update`（内置节点即时更新 `WorkerEngine`）并广播 `workers_changed` SSE 事件；若节点从停用切为启用且在线则自动触发工具链预热。
+  - 校验：`configuredSlots >= 1`、`capacity.validate()`（`memoryFraction` 在 `(0, 1]`，各上限/计数不小于允许最小值，无硬性小上限）；不合法返回 `400`。
+  - 落库后若节点在线，中央立即推送 `central.config_update`（含最新 `capacity`，内置节点与远程 Worker 均即时热更新 `ConfigLoader.activeCapacity`；离线节点在下次重连 `central.welcome` 时自动下发）并广播 `workers_changed` SSE 事件；若节点从停用切为启用且在线则自动触发工具链预热。
 - **Response (`200`)**：`HttpStatus.OK`。
 
 #### 3) `DELETE /api/workers/{id}` — 删除从属节点记录
@@ -1410,7 +1409,7 @@ stateDiagram-v2
 ##### A. 注册与配置同步
 
 **`worker.hello`（Worker -> Central，连接建立后必发）**：
-上报 `protocolVersion`、`nodeName`、当前运行 JAR 摘要 `jarSha256`（由 `WorkerSelfUpdate` 基于 `VOIRILEAN_WORKER_JAR` 或 `codeSource` 流式计算）、嵌套多环境就绪快照 `runtime: RuntimeEnvSnapshot`（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, 可选 `diskFreeBytes`, `recommendedSlots`, `hardwareMaxSlots`）、`runningJobIds` 与 `pendingResultJobIds`（断线期间已完工待回传结果 ID）。中央在正式注册前先以 `WorkerBundleService.resolveWorkerJarInfo()` 缓存的当前服务端 JAR SHA-256 比对 `hello.jarSha256`：若不一致，则**不注册进在线调度池**（同时即时对账清理该节点在 DB 中的残留 `DISPATCHING`/`RUNNING` 作业），立即下发 `central.update_required` 并正常关闭 WebSocket；一致时才继续对账 `runningJobIds ∪ pendingResultJobIds` 并下发 `central.welcome` 唤醒 `JobDispatcher` 派单。
+上报 `protocolVersion`、`nodeName`、当前运行 JAR 摘要 `jarSha256`（由 `WorkerSelfUpdate` 基于 `VOIRILEAN_WORKER_JAR` 或 `codeSource` 流式计算）、嵌套多环境就绪快照 `runtime: RuntimeEnvSnapshot`（`readyEnvs`、`preparingEnvs`、`failedEnvs`、`envVersions`）、`hardware`（含 `cpuCores`, `memoryTotalBytes`, `diskTotalBytes`, 可选 `diskFreeBytes`, `recommendedSlots`）、`runningJobIds` 与 `pendingResultJobIds`（断线期间已完工待回传结果 ID）。中央在正式注册前先以 `WorkerBundleService.resolveWorkerJarInfo()` 缓存的当前服务端 JAR SHA-256 比对 `hello.jarSha256`：若不一致，则**不注册进在线调度池**（同时即时对账清理该节点在 DB 中的残留 `DISPATCHING`/`RUNNING` 作业），立即下发 `central.update_required` 并正常关闭 WebSocket；一致时才继续对账 `runningJobIds ∪ pendingResultJobIds` 并下发 `central.welcome` 唤醒 `JobDispatcher` 派单。
 
 **`central.update_required`（Central -> Worker，握手发现 JAR 哈希不一致时下发）**：
 携带 `expectedJarSha256` 与 `jarSizeBytes`。Worker 收到后关闭当前 WebSocket 会话，先经 `dataDir/.last-self-update.txt` 核验 60 秒内是否已对同一哈希退出过（防外层脚本异常导致的死循环重启），随后流式请求 `GET /api/worker/jar`（仅校验有效未禁用用户的 `X-User-UUID` 与合法 `X-Node-Name`，不要求节点已在线注册；响应附 `Cache-Control: no-store`，中央 Netty 配置 `responseWriteTimeoutSeconds = 0` + `tcpKeepAlive = true` 且 `Compression` 排除 `application/java-archive` 与 `application/octet-stream`，Worker `KtorClient` 安装 `HttpTimeout`、置 `engine.requestTimeout = 0` 并对 JAR 下载启用 `INFINITE_TIMEOUT_MS` 总时长 + `120s` 静默读超时以兼容低速广域网）写入同目录临时文件、逐字节核验体积与 `SHA-256`，再用当前 Java 17 运行时拉起子进程执行 `java -jar <tmp> -verifyJar` 防变砖预检（必须 `exit 0` 且输出 `VOIRILEAN_JAR_OK`）；全部通过后原子重命名为 `voirilean.jar.new`、取消残留本地子进程，由主循环返回退出码 `75` 交由 `Power.shutdown(75)` 释放 `.worker.lock` 并通知外层启动脚本完成替换重启（任一校验失败则删除临时文件、保持旧 JAR 存活并按退避重试）。
@@ -1560,7 +1559,7 @@ stateDiagram-v2
   - `POST /api/agent/runs`（提交运行并返回 `200 OK`，语义为托管任务提交成功；不再区分 `mode` 枚举，直接按是否传入 `targetCardCode`/`resumeSessionId` 决定目标：指定二者之一时强制要求指定项目、`maxCards == 1` 且 `waitWhenIdle == false`，否则返回 `400 BadRequest`；领卡、开启沙箱、轮次流转与 `WAITING` 挂起唤醒均统一在每条 Run 专属的 `runAgentLoop` 协程 `while` 循环中完成，每轮先经 `acquireNextTarget` 领卡/接管并写入 `.voirilean/session.json` + `sessions/<sid>/`）、`POST /api/agent/runs/{id}/stop`（支持 `giveUpSession`）、`POST /api/agent/runs/{id}/steer`（运行中插话引导）：严格校验 JWT 且仅限运行所属用户本人操作；
   - **全局实时 SSE 广播**：`GET /api/events` 向所有已通过 `requireDashboardRead` 的订阅者广播 `agent_runs_changed` 与 `agent_run_step`，所有用户均可在运行台与抽屉中零延迟围观进行中的托管 Agent。
 - **Worker 云电脑沙箱帧与标准 Workspace 临时令牌直连**：
-  - WebSocket `/ws/worker` 扩展 `CentralWelcome.activeSandboxIds`、`WorkerHello.sandbox`、`WorkerHeartbeat.sandbox`、`CentralConfigUpdate.{allowAgentSandbox,agentSandboxSlots,agentSandboxMemoryMb,agentSandboxCpuCores,agentSandboxPidsLimit}` 及 6 类帧：`central.sandbox_open`（含单次运行临时 `runToken = agt_...`） / `worker.sandbox_open_ack` / `central.sandbox_tool_req` / `worker.sandbox_tool_resp` / `central.sandbox_close` / `worker.sandbox_closed`；
+  - WebSocket `/ws/worker` 扩展 `CentralWelcome.activeSandboxIds`、`WorkerHello.sandbox`、`WorkerHeartbeat.sandbox`、`CentralConfigUpdate.{allowAgentSandbox,agentSandboxSlots,agentSandboxMemoryMb,agentSandboxCpuCores,agentSandboxPidsLimit,capacity}` 及 6 类帧：`central.sandbox_open`（含单次运行临时 `runToken = agt_...`） / `worker.sandbox_open_ack` / `central.sandbox_tool_req` / `worker.sandbox_tool_resp` / `central.sandbox_close` / `worker.sandbox_closed`；
   - Worker 直接以 `X-User-UUID: agt_...` 拉取标准 `GET /work/workspace.zip`（内置中央节点走内存直打），标准 `.voirilean/credentials.json` 中仅写入该临时 `agt_...` 令牌（永不含用户真 `workUuid`），容器内直接运行未修改的 `scripts/vl.sh` 与中央 `/work/**` 单跳通信；`auth-agent` 识别 `agt_...` 映射为带 `agentRunToken` 的 `AgentPrincipal`，除 `POST /work/session`（`vl.sh start`）对托管 Agent 返回 `403` 硬禁止手动领卡外，其余 `/work/**` 接口与本地 Workspace 完全等价（单项目/全局模式仅影响中央自动选卡范围），运行结束立刻吊销该令牌；
   - 回环内部回调 `POST /internal/agent-callback/oauth-refresh/{profileId}` 与 `POST /internal/agent-callback/{runId}/{sandbox-tool,event,before-complete,complete}`：校验来源 IP 为 `127.0.0.1`/`::1` 且 `X-Sidecar-Secret` 常量时间匹配子进程环境变量随机密钥。
 

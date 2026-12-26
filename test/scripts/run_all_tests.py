@@ -417,7 +417,7 @@ def configure_central_and_t1():
     central_yaml = central_dir / "central.yaml"
     assert_true(central_yaml.is_file(), "central.yaml must be generated")
     cy_txt = central_yaml.read_text(encoding="utf-8")
-    for section in ["ktor:", "database:", "system:", "auth:", "sessions:", "jobs:", "files:", "localExecutor:", "runtime:", "capacity:", "logger:"]:
+    for section in ["ktor:", "database:", "system:", "auth:", "sessions:", "jobs:", "files:", "localExecutor:", "runtime:", "logger:"]:
         assert_true(section in cy_txt, f"central.yaml missing section {section}")
     for k in ["enabled: true", "allowDiagnostic: true", "allowAcceptance: true", "preferRemoteForDiagnostic: true"]:
         assert_true(k in cy_txt, f"central.yaml localExecutor must default {k}")
@@ -1100,10 +1100,8 @@ def test_t5_workers_and_auto_provision(users_ctx):
     http_req("PATCH", f"/api/workers/{central_id}", token=alice_tok, body={"enabled": False}, expect_statuses=(403,))
     http_req("DELETE", f"/api/workers/{central_id}", token=admin_tok, expect_statuses=(400,))
     http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"allowAcceptance": True, "allowDiagnostic": True, "enabled": True})
-    max_slots = nodes["worker-accept"]["hardwareMaxSlots"]
-    if max_slots >= 2:
-        http_req("PATCH", f"/api/workers/{diag_id}", token=alice_tok, body={"configuredSlots": 2})
-        http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"configuredSlots": 2})
+    http_req("PATCH", f"/api/workers/{diag_id}", token=alice_tok, body={"configuredSlots": 2, "capacity": {"remoteCacheSyncMinGapModules": 3}})
+    http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"configuredSlots": 2})
     # Temporarily disable built-in central executor so T6~T12 isolate remote-worker & 0-worker behavior; T14 re-enables and tests it.
     http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"enabled": False})
     record("T5", "worker_roles_and_slots_rbac", True)
@@ -2462,9 +2460,7 @@ def test_t18_serial_per_project_acceptance_and_cross_project_parallel(users_ctx)
 
     central_node = wait_for("central ready for T18 projects", central_ready_both, timeout_sec=30.0)
     central_id = central_node["id"]
-    target_slots = min(2, int(central_node.get("hardwareMaxSlots") or 1))
-    if target_slots >= 2:
-        http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"configuredSlots": target_slots})
+    http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={"configuredSlots": 2})
 
     for slug, mod_root, code, title, target_code in [
         ("serial-accept-proj", "SerialAcceptProj", "S1", "Serial Card 1", "import SerialAcceptProj.Impl.S1\ntheorem verify_s1 : 1 + 1 = 2 := SerialAcceptProj.Impl.S1.s1\n"),
