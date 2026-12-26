@@ -1,6 +1,7 @@
 package dev.voirilyn.voirilean.agent
 
 import dev.voirilyn.voirilean.config.ConfigLoader
+import dev.voirilyn.voirilean.config.McpServerConfig
 import dev.voirilyn.voirilean.config.WebSearchConfig
 import dev.voirilyn.voirilean.config.agentCentralConfig
 import dev.voirilyn.voirilean.dataClass.*
@@ -60,7 +61,23 @@ data class SidecarStartRunRequest(
     val initialCachedTokens: Long = 0L,
     val initialCacheWriteTokens: Long = 0L,
     val webSearch: WebSearchConfig? = null,
+    val mcpServers: List<McpServerConfig> = emptyList(),
+    val allowPrivateBaseUrl: Boolean = false,
 )
+
+@Serializable
+data class McpDiscoveredToolView(val name: String, val description: String = "")
+
+@Serializable
+data class TestMcpServerResponse(
+    val ok: Boolean,
+    val latencyMs: Long = 0L,
+    val tools: List<McpDiscoveredToolView> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+private data class SidecarTestMcpRequest(val server: McpServerConfig, val allowPrivateBaseUrl: Boolean)
 
 /**
  * Supervises and communicates with the local Bun `agent-sidecar` process over 127.0.0.1.
@@ -217,6 +234,13 @@ class AgentSidecarClient {
         val text = resp.bodyAsText()
         return runCatching { dataJson.decodeFromString<TestLlmProfileResponse>(text) }
             .getOrElse { TestLlmProfileResponse(ok = false, error = "Sidecar HTTP ${resp.status.value}: ${text.take(400)}") }
+    }
+
+    suspend fun testMcpServer(server: McpServerConfig, allowPrivateBaseUrl: Boolean): TestMcpServerResponse {
+        val resp = call(HttpMethod.Post, "/test-mcp", dataJson.encodeToString(SidecarTestMcpRequest(server, allowPrivateBaseUrl)))
+        val text = resp.bodyAsText()
+        return runCatching { dataJson.decodeFromString<TestMcpServerResponse>(text) }
+            .getOrElse { TestMcpServerResponse(ok = false, error = "Sidecar HTTP ${resp.status.value}: ${text.take(400)}") }
     }
 
     suspend fun startRun(payload: SidecarStartRunRequest) {

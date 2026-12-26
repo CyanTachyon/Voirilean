@@ -1,8 +1,11 @@
 package dev.voirilyn.voirilean.route
 
 import dev.voirilyn.voirilean.JwtAuth
+import dev.voirilyn.voirilean.agent.AgentSidecarClient
 import dev.voirilyn.voirilean.config.AdminSettingsView
 import dev.voirilyn.voirilean.config.ConfigLoader
+import dev.voirilyn.voirilean.config.McpServerConfig
+import dev.voirilyn.voirilean.config.agentCentralConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.AdvisoryLockKey
@@ -188,6 +191,20 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
                 panelSnapshotService.notifyWorkersChanged()
             }
             finishCall(HttpStatus.OK, updated.toAdminSettingsView())
+        }
+
+        post("/mcp/test") {
+            call.requireAdmin()
+            val raw = call.receive<McpServerConfig>()
+            val url = raw.url.trim()
+            val parsed = runCatching { java.net.URI(url) }.getOrNull()
+            if (parsed == null || parsed.scheme?.lowercase() !in setOf("http", "https") || parsed.host.isNullOrBlank()) {
+                finishCall(HttpStatus.BadRequest.subStatus("MCP 地址必须为合法的 http:// 或 https:// URL"))
+            }
+            val storedHeaders = agentCentralConfig.mcpServers.firstOrNull { it.name == raw.name.trim() }?.headers.orEmpty()
+            val merged = raw.copy(name = raw.name.trim().ifEmpty { "test" }, url = url, headers = raw.mergeStoredHeaders(storedHeaders))
+            val res = getKoin().get<AgentSidecarClient>().testMcpServer(merged, agentCentralConfig.allowPrivateBaseUrl)
+            finishCall(HttpStatus.OK, res)
         }
 
         post("/sessions/{id}/force_close") {

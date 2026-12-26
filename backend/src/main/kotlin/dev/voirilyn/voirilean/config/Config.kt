@@ -360,13 +360,38 @@ object WorkerServerUrls {
 
 @Serializable
 data class WebSearchConfig(
-    @YamlComment("外部联网搜索后端：NONE / TAVILY / BRAVE / SEARXNG")
+    @YamlComment("外部联网搜索后端：NONE / DEEPSEEK / TAVILY / BRAVE / SEARXNG")
     val provider: String = "NONE",
-    @YamlComment("Tavily 或 Brave Search API Key（留空时不可用）")
+    @YamlComment("DeepSeek / Tavily / Brave Search API Key（留空时不可用）")
     val apiKey: String = "",
-    @YamlComment("SearXNG 或自定义搜索端点基础 URL")
+    @YamlComment("SearXNG 或自定义搜索端点基础 URL（DeepSeek 默认 https://api.deepseek.com）")
     val baseUrl: String = "",
 )
+
+@Serializable
+data class McpServerConfig(
+    @YamlComment("MCP 服务器唯一标识（仅允许字母/数字/下划线/短横线，工具名前缀为 mcp__<name>__<tool>）")
+    val name: String = "",
+    @YamlComment("是否启用该 MCP 服务器")
+    val enabled: Boolean = true,
+    @YamlComment("远程 Streamable HTTP MCP 地址（如 https://mcp.tavily.com/mcp/）")
+    val url: String = "",
+    @YamlComment("可选：自定义 HTTP 请求头（如 Authorization: Bearer xxx；落盘视图自动脱敏）")
+    val headers: Map<String, String> = emptyMap(),
+    @YamlComment("可选：仅暴露白名单中的工具名（留空表示暴露该 MCP 的全部工具）")
+    val allowedTools: List<String> = emptyList(),
+    @YamlComment("单次连接与工具调用超时时间（秒，默认 30）")
+    val timeoutSeconds: Int = 30,
+) {
+    fun mergeStoredHeaders(stored: Map<String, String>): Map<String, String> = buildMap {
+        for ((kRaw, v) in headers) {
+            val k = kRaw.trim()
+            if (k.isEmpty()) continue
+            val resolved = if (v.isEmpty() && stored.containsKey(k)) stored.getValue(k) else v
+            if (resolved.isNotEmpty()) put(k, resolved)
+        }
+    }
+}
 
 @Serializable
 data class AgentCentralConfig(
@@ -394,6 +419,8 @@ data class AgentCentralConfig(
     val autoResumeOnRestart: Boolean = true,
     @YamlComment("沙箱外联网搜索工具配置")
     val webSearch: WebSearchConfig = WebSearchConfig(),
+    @YamlComment("平台统一外接远程 HTTP MCP 服务器列表（供所有内置托管 Agent 使用）")
+    val mcpServers: List<McpServerConfig> = emptyList(),
 )
 
 @Serializable
@@ -437,7 +464,11 @@ data class CentralYamlConfig(
             workerBundle = system.workerBundle.copy(jreCacheDir = "", workerJarPath = null, jreDownloadUrls = emptyList(), localJreOverrides = emptyMap()),
         ),
         sessions = sessions, jobs = jobs, files = files,
-        agent = agent.copy(encryptionKey = "", sidecarUrl = "", sidecarBindPort = 0, bunDownloadUrls = emptyList(), webSearch = agent.webSearch.copy(apiKey = "")),
+        agent = agent.copy(
+            encryptionKey = "", sidecarUrl = "", sidecarBindPort = 0, bunDownloadUrls = emptyList(),
+            webSearch = agent.webSearch.copy(apiKey = ""),
+            mcpServers = agent.mcpServers.map { s -> s.copy(headers = s.headers.mapValues { "" }) },
+        ),
         logger = logger,
         hasMailPassword = mail.password.isNotBlank(),
         hasWebSearchApiKey = agent.webSearch.apiKey.isNotBlank(),
@@ -461,11 +492,25 @@ data class CentralYamlConfig(
         val rawScratch = f.scratchPrefix.trim().trimStart('/')
         val searchProvider = ag.webSearch.provider.trim().uppercase()
         val searchBaseUrl = ag.webSearch.baseUrl.trim().let { if (it.isEmpty()) "" else requireHttpUrl(it, "webSearch.baseUrl") }
+        val existingMcpByName = agent.mcpServers.associateBy { it.name }
+        val mcpNameRegex = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+        val cleanMcpServers = ag.mcpServers.map { raw ->
+            val name = raw.name.trim()
+            require(mcpNameRegex.matches(name)) { "MCP 服务器标识名不合法（仅允许 1~32 位字母/数字/下划线/短横线且须字母数字开头）: '$name'" }
+            val url = raw.url.trim().also { s ->
+                val u = runCatching { URI(s) }.getOrNull()
+                require(u != null && u.scheme?.lowercase() in setOf("http", "https") && !u.host.isNullOrBlank()) { "MCP[$name].url 必须为合法的 http:// 或 https:// 地址" }
+            }
+            require(raw.timeoutSeconds in 5..300) { "MCP[$name].timeoutSeconds 须在 5..300 秒之间" }
+            val mergedHeaders = raw.mergeStoredHeaders(existingMcpByName[name]?.headers.orEmpty())
+            McpServerConfig(name, raw.enabled, url, mergedHeaders, cleanList(raw.allowedTools), raw.timeoutSeconds)
+        }
+        require(cleanMcpServers.map { it.name }.distinct().size == cleanMcpServers.size) { "MCP 服务器标识名不能重复" }
 
         require(req.mail.port in 1..65535) { "mail.port 须在 1..65535 之间" }
         require(cleanPlatforms.all { it in setOf("linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64") }) { "存在不支持的算力节点平台" }
         require(rawScratch.isNotEmpty() && !rawScratch.contains("..") && !rawScratch.contains('\\')) { "scratchPrefix 不合法" }
-        require(searchProvider in setOf("NONE", "TAVILY", "BRAVE", "SEARXNG")) { "不支持的 webSearch.provider: $searchProvider" }
+        require(searchProvider in setOf("NONE", "DEEPSEEK", "TAVILY", "BRAVE", "SEARXNG")) { "不支持的 webSearch.provider: $searchProvider" }
         require(
             req.auth.tokenValidityDays >= 1L && req.mail.timeoutSeconds >= 1 && req.system.workspaceVersion >= 1 &&
                 wb.downloadTimeoutSeconds >= 1L && pol.maxChildrenPerSplit >= 1 && pol.maxSplitDepth >= 1 && pol.invalidStatementThreshold >= 1 &&
@@ -497,6 +542,7 @@ data class CentralYamlConfig(
                 maxDurationMinutes = ag.maxDurationMinutes, allowPrivateBaseUrl = ag.allowPrivateBaseUrl,
                 autoResumeOnRestart = ag.autoResumeOnRestart,
                 webSearch = WebSearchConfig(searchProvider, mergeSecret(ag.webSearch.apiKey, req.clearWebSearchApiKey, agent.webSearch.apiKey), searchBaseUrl),
+                mcpServers = cleanMcpServers,
             ),
             logger = LoggerConfig(
                 matchers = cleanList(req.logger.matchers), whiteList = req.logger.whiteList,
@@ -528,7 +574,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 8
+    const val CURRENT_CONFIG_VERSION: Int = 9
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

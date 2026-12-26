@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.agent
 
+import dev.voirilyn.voirilean.config.McpServerConfig
 import dev.voirilyn.voirilean.config.agentCentralConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
@@ -715,6 +716,16 @@ class AgentRunService(
         if (!m.ok) throw InfraRetryableException("初始化沙箱会话目录失败: ${m.error ?: "unknown"}")
     }
 
+    private fun collectMcpSecrets(servers: List<McpServerConfig>): List<String> = buildList {
+        for (s in servers) {
+            s.headers.values.filter { it.isNotBlank() }.forEach(::add)
+            runCatching { java.net.URI(s.url).rawQuery }.getOrNull()?.split('&')?.forEach { pair ->
+                val v = pair.substringAfter('=', "").trim()
+                if (v.length >= 6) add(v)
+            }
+        }
+    }
+
     private fun spawnLoop(
         run: AgentRunSummary,
         user: AuthUser,
@@ -739,7 +750,7 @@ class AgentRunService(
             maxDurationMinutes = run.maxDurationMinutes,
             baseElapsedMs = run.elapsedMs,
             segmentStartedAt = run.startedAt ?: Clock.System.now(),
-            secrets = CopyOnWriteArrayList(listOf(profilePayload.credential, runToken)),
+            secrets = CopyOnWriteArrayList(listOf(profilePayload.credential, runToken) + collectMcpSecrets(agentCentralConfig.mcpServers)),
             extraInstruction = run.extraInstruction,
             eventSeq = AtomicLong(readLastEventSeq(run.id)),
             currentRound = run.rounds.lastOrNull()?.round ?: 0,
@@ -1017,7 +1028,7 @@ class AgentRunService(
                             binding.activeAttemptId = attemptId
                             binding.roundDone = done
                             pendingFreshClaim = false
-                            launchSidecarPrompt(runningRec, target.project, profilePayload, target.cardCode, target.sessionId.value, isRoundResume, binding.extraInstruction, attemptId)
+                            launchSidecarPrompt(binding, runningRec, target.project, profilePayload, target.cardCode, target.sessionId.value, isRoundResume, binding.extraInstruction, attemptId)
                             when (val roundRes = try { done.await() } finally { binding.roundDone = null; binding.activeAttemptId = null }) {
                                 is RoundResult.SidecarDone -> { cb = roundRes.metrics; break }
                                 is RoundResult.InfraLost -> throw InfraRetryableException(roundRes.reason)
@@ -1132,7 +1143,7 @@ class AgentRunService(
     }
 
     private suspend fun launchSidecarPrompt(
-        runRec: AgentRunSummary, project: ProjectRecord, profilePayload: SidecarProfilePayload,
+        binding: ActiveSandboxBinding, runRec: AgentRunSummary, project: ProjectRecord, profilePayload: SidecarProfilePayload,
         targetCardCode: String, sessionId: String, isResume: Boolean, extraInstruction: String?,
         attemptId: String,
     ) {
@@ -1151,13 +1162,16 @@ class AgentRunService(
             "Voirilean session `$sessionId` on project `${project.id.value}` (${project.title}), card `$targetCardCode` has ALREADY been claimed for you and saved to `.voirilean/session.json` (temp dir `sessions/$sessionId/`). Do NOT call `vl.sh start` again. Read AGENTS.md, inspect OVERVIEW.md, `bash scripts/vl.sh card --project ${project.id.value} $targetCardCode`, and `bash scripts/vl.sh status --session $sessionId`, then complete this card cleanly."
         }
         val userPrompt = if (extraInstruction.isNullOrBlank()) taskLine else "$taskLine\n\nUser extra instruction:\n$extraInstruction"
-        val wsCfg = agentCentralConfig.webSearch.takeIf { it.provider.uppercase() != "NONE" }
+        val cfg = agentCentralConfig
+        val wsCfg = cfg.webSearch.takeIf { it.provider.uppercase() != "NONE" }
+        val activeMcp = cfg.mcpServers.filter { it.enabled && it.name.isNotBlank() && it.url.isNotBlank() }
+        collectMcpSecrets(activeMcp).forEach { if (it !in binding.secrets) binding.secrets.add(it) }
         sidecarClient.startRun(
             SidecarStartRunRequest(
                 runRec.id, attemptId, profilePayload, sysPrompt, userPrompt,
                 runRec.maxSteps, runRec.maxTotalTokens,
                 runRec.stepCount, runRec.promptTokens, runRec.completionTokens, runRec.cachedTokens,
-                runRec.cacheWriteTokens, wsCfg,
+                runRec.cacheWriteTokens, wsCfg, activeMcp, cfg.allowPrivateBaseUrl,
             )
         )
     }

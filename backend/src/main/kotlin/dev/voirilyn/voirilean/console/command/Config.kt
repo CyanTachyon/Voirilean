@@ -27,6 +27,7 @@ object Config : TreeCommand(Get, Reload) {
                 agent = c.agent.copy(
                     encryptionKey = mask(c.agent.encryptionKey),
                     webSearch = c.agent.webSearch.copy(apiKey = mask(c.agent.webSearch.apiKey)),
+                    mcpServers = c.agent.mcpServers.map { s -> s.copy(headers = s.headers.mapValues { mask(it.value) }) },
                 ),
             )
             showJson.encodeToJsonElement(redacted)
