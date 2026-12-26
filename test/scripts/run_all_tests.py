@@ -1348,18 +1348,22 @@ def test_t8_panel_sse_monitor_and_static():
     _, _, ops_res = http_req("GET", "/api/operations")
     ops_data = ops_res["data"]
     assert_true(
-        "claims" in ops_data and "activeJobs" in ops_data
-        and isinstance(ops_data.get("recentJobs"), dict)
-        and {"totalSize", "begin", "count", "list"}.issubset(ops_data["recentJobs"].keys()),
-        f"Expected unified activeJobs & Slice recentJobs in /api/operations: {ops_data}",
+        "claims" in ops_data and "activeJobs" in ops_data and "recentJobs" not in ops_data
+        and isinstance(ops_data.get("finishedJobsCount"), int),
+        f"Expected live activeJobs & finishedJobsCount in /api/operations: {ops_data}",
     )
     assert_true(ops_data.get("observedAt", 0) > 0, f"Expected observedAt > 0 in /api/operations: {ops_data}")
     assert_true(all("ownerEmail" not in c for c in ops_data["claims"]), "ActiveClaimRow must not expose ownerEmail")
-    _, _, ops_page_res = http_req("GET", "/api/operations?begin=0&count=1")
-    ops_slice = ops_page_res["data"]["recentJobs"]
+    _, _, ops_page_res = http_req("GET", "/api/operations/history?begin=0&count=1&lane=formal&state=succeeded")
+    ops_slice = ops_page_res["data"]
+    assert_true(
+        isinstance(ops_slice, dict) and {"totalSize", "begin", "count", "list"}.issubset(ops_slice.keys()),
+        f"Expected Slice in /api/operations/history: {ops_slice}",
+    )
     assert_eq(ops_slice.get("begin"), 0)
     assert_true(len(ops_slice.get("list", [])) <= 1 and ops_slice.get("count") == len(ops_slice.get("list", [])))
     assert_true(ops_slice.get("totalSize", 0) >= len(ops_slice.get("list", [])))
+    assert_true(all(r["kind"] == "ACCEPTANCE" and r["state"] == "passed" for r in ops_slice.get("list", [])))
 
     _, _, qm = http_req("GET", "/api/queue-metrics")
     w24 = qm["data"]["windows"]["24"]
@@ -3210,10 +3214,10 @@ def test_t22_project_rebuild_verification_and_cache_prewarm(users_ctx):
     assert_true((TEST_DIR / "central" / "data" / "build-artifacts" / "projects" / "e2e-flow.json").is_file(),
                 "Central build-artifacts/projects/e2e-flow.json must exist after REBUILD")
 
-    # 5. Verify operations / monitor / queue-metrics handle session-less REBUILD jobs cleanly
-    _, _, ops_resp = http_req("GET", "/api/operations", token=admin_tok)
-    rb_rows = [r for r in ops_resp["data"]["recentJobs"]["list"] if r["id"] == rb1_id]
-    assert_eq(len(rb_rows), 1, "REBUILD job must appear in /api/operations recentJobs.list")
+    # 5. Verify operations / history / monitor / queue-metrics handle session-less REBUILD jobs cleanly
+    _, _, hist_resp = http_req("GET", "/api/operations/history?projectId=e2e-flow&lane=ordinary", token=admin_tok)
+    rb_rows = [r for r in hist_resp["data"]["list"] if r["id"] == rb1_id]
+    assert_eq(len(rb_rows), 1, "REBUILD job must appear in /api/operations/history list")
     assert_eq(rb_rows[0]["kind"], "REBUILD")
     assert_eq(rb_rows[0]["cardCode"], "REBUILD")
     assert_true(rb_rows[0].get("sessionId") is None, f"REBUILD OpsJobRow sessionId must be null, got: {rb_rows[0]}")
