@@ -215,11 +215,36 @@ fun Route.panelRoutes() {
 
             get("/operations") {
                 call.requireDashboardRead()
-                val (begin, count) = call.getPage(defaultCount = 50, maxCount = 200)
                 val projectId = call.request.queryParameters["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
                     raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
                 }
-                finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot(begin, count, projectId))
+                finishCall(HttpStatus.OK, operationsQueryService.getOperationsSnapshot(projectId))
+            }
+
+            get("/operations/history") {
+                call.requireDashboardRead()
+                val q = call.request.queryParameters
+                val (begin, count) = call.getPage(defaultCount = 50, maxCount = 200)
+                val projectId = q["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
+                }
+                val lane = (q["lane"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all").also {
+                    if (it !in setOf("all", "formal", "ordinary")) {
+                        finishCall(HttpStatus.BadRequest.subStatus("无效的 lane 参数: $it"))
+                    }
+                }
+                val state = (q["state"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all").also {
+                    if (it !in setOf("all", "succeeded", "failed", "cancelled")) {
+                        finishCall(HttpStatus.BadRequest.subStatus("无效的 state 参数: $it"))
+                    }
+                }
+                val search = q["q"]?.trim()?.takeIf { it.isNotEmpty() }?.also {
+                    if (it.length > 200) finishCall(HttpStatus.BadRequest.subStatus("搜索词过长"))
+                }
+                finishCall(
+                    HttpStatus.OK,
+                    operationsQueryService.getOperationsHistory(begin, count, projectId, lane, state, search),
+                )
             }
 
             get("/leaderboard") {

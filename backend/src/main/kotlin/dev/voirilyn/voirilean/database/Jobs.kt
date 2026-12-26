@@ -3,6 +3,8 @@ package dev.voirilyn.voirilean.database
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.Slice
 import dev.voirilyn.voirilean.database.utils.asSlice
+import dev.voirilyn.voirilean.database.utils.likePattern
+import dev.voirilyn.voirilean.database.utils.lowerTextLike
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.jobs.JobAttemptProgressTracker
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
@@ -81,6 +83,12 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             }
             index("ix_jobs_session_created", false, sessionId, createdAt)
             index("ix_jobs_project_kind_created", false, projectId, kind, createdAt)
+            index("ix_jobs_history_state_kind_finished", false, state, kind, finishedAt, id) {
+                finishedAt.isNotNull()
+            }
+            index("ix_jobs_history_project_finished", false, projectId, finishedAt, id) {
+                finishedAt.isNotNull()
+            }
         }
     }
 
@@ -364,15 +372,62 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     suspend fun listActiveSummaries(): List<JobSummary> =
         listSummariesByStates(activeStates)
 
+    suspend fun countFinished(projectId: ProjectId? = null): Long = query {
+        select(JobTable.id).where {
+            val base = (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull()
+            if (projectId != null) base and (JobTable.projectId eq projectId) else base
+        }.count()
+    }
+
     suspend fun listFinishedSummariesSlice(
         begin: Long = 0L,
         count: Int = 50,
         projectId: ProjectId? = null,
+        lane: String = "all",
+        stateFilter: String = "all",
+        searchQuery: String? = null,
     ): Slice<JobSummary> = query {
-        jobsWithSession.select(summaryColumns)
+        val pattern = likePattern(searchQuery)
+        val trigUser = if (pattern != null) Users.UserTable.alias("tu") else null
+        val sessUser = if (pattern != null) Users.UserTable.alias("su") else null
+        val source: ColumnSet = if (pattern != null && trigUser != null && sessUser != null) {
+            jobsWithSession
+                .leftJoin(Cards.CardTable, { Sessions.SessionTable.cardId }, { Cards.CardTable.id })
+                .leftJoin(WorkerNodes.WorkerNodeTable, { JobTable.workerNodeId }, { WorkerNodes.WorkerNodeTable.id })
+                .join(trigUser, JoinType.LEFT, JobTable.triggeredByUserId, trigUser[Users.UserTable.id])
+                .join(sessUser, JoinType.LEFT, Sessions.SessionTable.userId, sessUser[Users.UserTable.id])
+        } else {
+            jobsWithSession
+        }
+        source.select(summaryColumns)
             .where {
-                val base = (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull()
-                if (projectId != null) base and (JobTable.projectId eq projectId) else base
+                var cond: Op<Boolean> = (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull()
+                if (projectId != null) cond = cond and (JobTable.projectId eq projectId)
+                when (lane) {
+                    "formal" -> cond = cond and (JobTable.kind eq JobKind.ACCEPTANCE)
+                    "ordinary" -> cond = cond and (JobTable.kind neq JobKind.ACCEPTANCE)
+                }
+                when (stateFilter) {
+                    "succeeded" -> cond = cond and (JobTable.state eq JobState.PASSED)
+                    "failed" -> cond = cond and (JobTable.state inList listOf(JobState.FAILED, JobState.RESOURCE_FAILED))
+                    "cancelled" -> cond = cond and (JobTable.state eq JobState.CANCELLED)
+                }
+                if (pattern != null && trigUser != null && sessUser != null) {
+                    cond = cond and (
+                        JobTable.id.lowerTextLike(pattern) or
+                            JobTable.projectId.lowerTextLike(pattern) or
+                            JobTable.kind.lowerTextLike(pattern) or
+                            JobTable.targetPaths.lowerTextLike(pattern) or
+                            (Cards.CardTable.code.lowerCase() like pattern) or
+                            (Cards.CardTable.title.lowerCase() like pattern) or
+                            (WorkerNodes.WorkerNodeTable.nodeName.lowerCase() like pattern) or
+                            (trigUser[Users.UserTable.username].lowerCase() like pattern) or
+                            (trigUser[Users.UserTable.displayName].lowerCase() like pattern) or
+                            (sessUser[Users.UserTable.username].lowerCase() like pattern) or
+                            (sessUser[Users.UserTable.displayName].lowerCase() like pattern)
+                    )
+                }
+                cond
             }
             .orderBy(JobTable.finishedAt to SortOrder.DESC, JobTable.id to SortOrder.DESC)
             .asSlice(begin, count)

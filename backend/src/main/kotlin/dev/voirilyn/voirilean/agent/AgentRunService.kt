@@ -444,8 +444,24 @@ class AgentRunService(
         }
     }
 
-    suspend fun listRuns(viewer: AuthUser?, onlyMine: Boolean = false, projectId: ProjectId? = null, limit: Int = 50): List<AgentRunSummary> =
-        hydrateSummaries(runs.list(if (onlyMine && viewer != null) viewer.id else null, projectId, limit))
+    suspend fun listRunsPage(
+        viewer: AuthUser?,
+        begin: Long = 0L,
+        count: Int = 30,
+        onlyMine: Boolean = false,
+        onlyActive: Boolean = false,
+        projectId: ProjectId? = null,
+        searchQuery: String? = null,
+    ): AgentRunsPageResponse {
+        val scopedUserId = if (onlyMine && viewer != null) viewer.id else null
+        val slice = runs.listSlice(begin, count, scopedUserId, projectId, onlyActive, searchQuery)
+        val (activeCount, totalCount) = runs.countScope(scopedUserId, projectId)
+        return AgentRunsPageResponse(
+            runs = Slice(slice.totalSize, slice.begin, hydrateSummaries(slice.list)),
+            activeCount = activeCount,
+            totalCount = totalCount,
+        )
+    }
 
     private suspend fun isSessionResumable(sid: SessionId?): Boolean {
         if (sid == null || sid in startingResumeSessions) return false

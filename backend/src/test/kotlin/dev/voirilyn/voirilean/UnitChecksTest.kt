@@ -15,6 +15,7 @@ import dev.voirilyn.voirilean.dashboard.ProjectCodeStatsService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.Sessions
+import dev.voirilyn.voirilean.database.utils.likePattern
 import org.jetbrains.exposed.sql.QueryBuilder
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.TelemetryStore
@@ -2768,9 +2769,15 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
     assertTrue(""""createdAt":1700000123""" in claimJson && """"ownerUserId":1""" in claimJson && """"agentRunId":"run-1"""" in claimJson && """"agentModel":"glm-5.4"""" in claimJson, "ActiveClaimRow serialization: $claimJson")
 
     val readyRow = ReadyCardRow("demo", "P02", "Next Lemma", CardKind.PROOF, "src/Targets/P02.lean", listOf("src/Demo/Impl/P02.lean"), 1, 1700000456L)
-    val opsSnap = OperationsSnapshot(1700000500L, 8, 2, emptyList(), emptyList(), Slice(120L, 50L, listOf(opsRow)), listOf(claimRow), listOf(readyRow))
+    val opsSnap = OperationsSnapshot(1700000500L, 8, 2, emptyList(), emptyList(), listOf(claimRow), listOf(readyRow), finishedJobsCount = 120L)
     val opsSnapJson = dataJson.encodeToString(opsSnap)
-    assertTrue(""""activeJobs":[]""" in opsSnapJson && """"recentJobs":{"totalSize":120,"begin":50,"count":1,"list":[""" in opsSnapJson && """"readyCards":[""" in opsSnapJson && "formalRecent" !in opsSnapJson && "ordinaryRecent" !in opsSnapJson, "OperationsSnapshot serialization")
+    assertTrue(""""activeJobs":[]""" in opsSnapJson && """"finishedJobsCount":120""" in opsSnapJson && """"readyCards":[""" in opsSnapJson && "recentJobs" !in opsSnapJson && "formalRecent" !in opsSnapJson && "ordinaryRecent" !in opsSnapJson, "OperationsSnapshot serialization")
+
+    val runsPage = AgentRunsPageResponse(Slice(42L, 0L, emptyList()), activeCount = 2, totalCount = 42)
+    val runsPageJson = dataJson.encodeToString(runsPage)
+    assertTrue(""""activeCount":2""" in runsPageJson && """"totalCount":42""" in runsPageJson && """"totalSize":42""" in runsPageJson, "AgentRunsPageResponse serialization")
+    assertTrue(likePattern("   ") == null, "blank search produces null LIKE pattern")
+    assertTrue(likePattern("  Foo%Bar_Baz\\Qux ") == """%foo\%bar\_baz\\qux%""", "likePattern trims, lowercases, and escapes SQL wildcards")
 
     val cardItem = ProjectCardItem("P01A", "Child Lemma", CardKind.PROOF, "ready", listOf("P01"), listOf("src/Demo/Impl/P01A.lean"), "src/Targets/P01A.lean", 1700000456L)
     val cardItemJson = dataJson.encodeToString(cardItem)

@@ -181,9 +181,9 @@ data class OperationsSnapshot(
     val onlineWorkers: Int,
     val warnings: List<String>,
     val activeJobs: List<OpsJobRow>,
-    val recentJobs: Slice<OpsJobRow>,
     val claims: List<ActiveClaimRow>,
     val readyCards: List<ReadyCardRow> = emptyList(),
+    val finishedJobsCount: Long = 0L,
 )
 
 @Serializable

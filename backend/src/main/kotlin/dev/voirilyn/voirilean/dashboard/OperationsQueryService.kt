@@ -77,16 +77,13 @@ class OperationsQueryService(
     }
 
     suspend fun getOperationsSnapshot(
-        begin: Long = 0L,
-        count: Int = 50,
         projectId: ProjectId? = null,
     ): OperationsSnapshot {
         val nowSec = Clock.System.now().epochSeconds
         val activeJobs = jobs.listActiveSummaries()
-        val recentJobs = jobs.listFinishedSummariesSlice(begin, count, projectId)
-        val nodes = workerNodes.listAll().associateBy { it.id }
-        val userMap = users.findByIds((activeJobs.mapNotNull { it.userId } + recentJobs.list.mapNotNull { it.userId }).distinct())
-        val cardMap = cards.findBriefMapByIds((activeJobs.mapNotNull { it.cardId } + recentJobs.list.mapNotNull { it.cardId }).distinct())
+        val nodes = workerNodes.findByIds(activeJobs.mapNotNull { it.workerNodeId }.distinct())
+        val userMap = users.findByIds(activeJobs.mapNotNull { it.userId }.distinct())
+        val cardMap = cards.findBriefMapByIds(activeJobs.mapNotNull { it.cardId }.distinct())
         val activeAgentBySession = agentRuns.listActive().mapNotNull { r -> r.currentSessionId?.value?.let { it to r } }.toMap()
         val activeRows = activeJobs
             .sortedBy { it.createdAt }
@@ -107,10 +104,25 @@ class OperationsQueryService(
             onlineWorkers = liveNodes.size,
             warnings = warnings,
             activeJobs = activeRows,
-            recentJobs = recentJobs.map { toOpsJobRow(it, nodes, userMap, cardMap) },
             claims = activeClaims,
-            readyCards = if (begin == 0L) cards.listReadyCardRows(projectId) else emptyList(),
+            readyCards = cards.listReadyCardRows(projectId),
+            finishedJobsCount = jobs.countFinished(projectId),
         )
+    }
+
+    suspend fun getOperationsHistory(
+        begin: Long = 0L,
+        count: Int = 50,
+        projectId: ProjectId? = null,
+        lane: String = "all",
+        state: String = "all",
+        searchQuery: String? = null,
+    ): Slice<OpsJobRow> {
+        val slice = jobs.listFinishedSummariesSlice(begin, count, projectId, lane, state, searchQuery)
+        val nodes = workerNodes.findByIds(slice.list.mapNotNull { it.workerNodeId }.distinct())
+        val userMap = users.findByIds(slice.list.mapNotNull { it.userId }.distinct())
+        val cardMap = cards.findBriefMapByIds(slice.list.mapNotNull { it.cardId }.distinct())
+        return slice.map { toOpsJobRow(it, nodes, userMap, cardMap) }
     }
 
     /** Lightweight per-node workload view for `/api/monitor` (3 minimal queries, no finished-job or session JOINs). */

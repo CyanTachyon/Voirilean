@@ -1,6 +1,10 @@
 package dev.voirilyn.voirilean.database
 
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.dataClass.Slice
+import dev.voirilyn.voirilean.database.utils.asSlice
+import dev.voirilyn.voirilean.database.utils.likePattern
+import dev.voirilyn.voirilean.database.utils.lowerTextLike
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import kotlinx.datetime.Clock
@@ -48,6 +52,7 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         init {
             index("ix_agent_runs_user_created", false, userId, createdAt)
             index("ix_agent_runs_project_status", false, projectId, status)
+            index("ix_agent_runs_created", false, createdAt, id)
         }
     }
 
@@ -87,12 +92,73 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
     }
 
-    suspend fun list(userId: UserId? = null, projectId: ProjectId? = null, limit: Int = 50): List<AgentRunSummary> = query {
-        var cond: Op<Boolean> = Op.TRUE
-        if (userId != null) cond = cond and (table.userId eq userId)
-        if (projectId != null) cond = cond and ((table.projectId eq projectId) or table.projectId.isNull())
-        selectAll().where { cond }.orderBy(table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
-            .limit(limit.coerceIn(1, 200)).map(::deserialize)
+    suspend fun listSlice(
+        begin: Long = 0L,
+        count: Int = 30,
+        userId: UserId? = null,
+        projectId: ProjectId? = null,
+        onlyActive: Boolean = false,
+        searchQuery: String? = null,
+    ): Slice<AgentRunSummary> = query {
+        val pattern = likePattern(searchQuery)
+        val source: ColumnSet = if (pattern != null) {
+            AgentRunTable
+                .leftJoin(Users.UserTable, { AgentRunTable.userId }, { Users.UserTable.id })
+                .leftJoin(WorkerNodes.WorkerNodeTable, { AgentRunTable.workerNodeId }, { WorkerNodes.WorkerNodeTable.id })
+        } else {
+            AgentRunTable
+        }
+        val query = source.select(table.columns).where {
+            var cond: Op<Boolean> = Op.TRUE
+            if (userId != null) cond = cond and (table.userId eq userId)
+            if (projectId != null) cond = cond and ((table.projectId eq projectId) or table.projectId.isNull())
+            if (onlyActive) cond = cond and (table.status inList activeStatuses)
+            if (pattern != null) {
+                var searchCond: Op<Boolean> =
+                    table.projectId.lowerTextLike(pattern) or
+                        (table.targetCardCode.lowerCase() like pattern) or
+                        (table.model.lowerCase() like pattern) or
+                        table.status.lowerTextLike(pattern) or
+                        (table.stopReason.lowerCase() like pattern) or
+                        table.roundsJson.lowerTextLike(pattern) or
+                        (Users.UserTable.username.lowerCase() like pattern) or
+                        (WorkerNodes.WorkerNodeTable.nodeName.lowerCase() like pattern)
+                if (searchQuery!!.trim().lowercase() in "全部项目") {
+                    searchCond = searchCond or table.projectId.isNull()
+                }
+                cond = cond and searchCond
+            }
+            cond
+        }
+        val ordered = if (onlyActive) {
+            query.orderBy(table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
+        } else {
+            val activeOrder = Case()
+                .When(Op.build { table.status inList activeStatuses }, intLiteral(0))
+                .Else(intLiteral(1))
+            query.orderBy(activeOrder to SortOrder.ASC, table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
+        }
+        ordered.asSlice(begin, count).map(::deserialize)
+    }
+
+    suspend fun countScope(userId: UserId? = null, projectId: ProjectId? = null): Pair<Int, Int> = query {
+        val cntExpr = table.id.count()
+        var active = 0
+        var total = 0
+        select(table.status, cntExpr)
+            .where {
+                var cond: Op<Boolean> = Op.TRUE
+                if (userId != null) cond = cond and (table.userId eq userId)
+                if (projectId != null) cond = cond and ((table.projectId eq projectId) or table.projectId.isNull())
+                cond
+            }
+            .groupBy(table.status)
+            .forEach { row ->
+                val c = row[cntExpr].toInt()
+                total += c
+                if (row[table.status].isActive()) active += c
+            }
+        active to total
     }
 
     suspend fun listActive(): List<AgentRunSummary> = query {

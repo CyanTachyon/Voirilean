@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.agent.*
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.route.utils.getLoginUser
+import dev.voirilyn.voirilean.route.utils.getPage
 import dev.voirilyn.voirilean.route.utils.loginUser
 import dev.voirilyn.voirilean.route.utils.requireDashboardRead
 import dev.voirilyn.voirilean.utils.HttpStatus
@@ -60,9 +61,16 @@ fun Route.agentRoutes() {
             get {
                 call.requireDashboardRead()
                 val q = call.request.queryParameters
-                val pid = q["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.toProjectIdOrNull()
+                val (begin, count) = call.getPage(defaultCount = 30, maxCount = 100)
+                val pid = q["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
+                }
                 val onlyMine = q["onlyMine"]?.toBooleanStrictOrNull() == true
-                finishCall(HttpStatus.OK, svc.listRuns(call.getLoginUser(), onlyMine, pid, q["limit"]?.toIntOrNull() ?: 50))
+                val onlyActive = q["onlyActive"]?.toBooleanStrictOrNull() == true
+                val search = q["q"]?.trim()?.takeIf { it.isNotEmpty() }?.also {
+                    if (it.length > 200) finishCall(HttpStatus.BadRequest.subStatus("搜索词过长"))
+                }
+                finishCall(HttpStatus.OK, svc.listRunsPage(call.getLoginUser(), begin, count, onlyMine, onlyActive, pid, search))
             }
             get("/{id}") {
                 call.requireDashboardRead()

@@ -174,6 +174,13 @@ data class AgentRunSummary(
 }
 
 @Serializable
+data class AgentRunsPageResponse(
+    val runs: Slice<AgentRunSummary>,
+    val activeCount: Int = 0,
+    val totalCount: Int = 0,
+)
+
+@Serializable
 data class StartAgentRunRequest(
     val projectId: ProjectId? = null,
     val profileId: String,
