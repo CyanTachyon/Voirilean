@@ -48,7 +48,7 @@ export interface AdminSystemSettings {
   sessions: { inactivityTimeoutSeconds: number; sweepIntervalSeconds: number; maxActiveSessionsGlobal: number; maxActiveSessionsPerUser: number; allowConcurrentJobsPerSession: boolean };
   jobs: { diagnosticTimeoutSeconds: number; splitTypecheckTimeoutSeconds: number; acceptanceTimeoutSeconds: number; maxRebaseAttempts: number; maxDiagnosticRetries: number; workerHeartbeatTimeoutSeconds: number; artifactCacheMaxBytes: number; allowedAxioms: string[]; forbiddenTokens: string[] };
   files: { maxWriteBytes: number; maxDocUploadBytes: number; maxReadBytes: number; maxReadLines: number; maxListEntries: number; protectedPaths: string[]; scratchPrefix: string };
-  agent: { enabled: boolean; maxConcurrentRunsPerUser: number; maxGlobalRuns: number; maxDurationMinutes: number; allowPrivateBaseUrl: boolean; webSearch: { provider: "NONE" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string } };
+  agent: { enabled: boolean; maxConcurrentRunsPerUser: number; maxGlobalRuns: number; maxDurationMinutes: number; allowPrivateBaseUrl: boolean; autoResumeOnRestart: boolean; webSearch: { provider: "NONE" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string } };
   logger: { matchers: string[]; whiteList: boolean; level: string; showLoggerName: boolean; logFileSaveTime: string };
   hasMailPassword: boolean;
   hasWebSearchApiKey: boolean;
@@ -792,6 +792,7 @@ export interface AgentRunRoundMeta {
   projectId?: string | null;
   cardCode: string;
   sessionId?: string | null;
+  workerNodeId?: string | null;
   status: string;
   startOffset: number;
   endOffset?: number | null;
@@ -830,6 +831,9 @@ export interface AgentRunSummary {
   contextTokens: number;
   contextWindow?: number | null;
   maxTotalTokens: number;
+  maxDurationMinutes?: number;
+  elapsedMs?: number;
+  extraInstruction?: string | null;
   rounds: AgentRunRoundMeta[];
   stopReason?: string | null;
   startedAt?: string | null;
@@ -884,6 +888,10 @@ export interface AgentRunStepSseEvent {
   contextTokens: number;
   currentSessionId?: string | null;
   targetCardCode?: string | null;
+  workerNodeId?: string | null;
+  workerNodeName?: string | null;
+  elapsedMs?: number | null;
+  startedAt?: string | null;
   stopReason?: string | null;
   rounds?: AgentRunRoundMeta[] | null;
   event?: AgentRunEventDto | null;

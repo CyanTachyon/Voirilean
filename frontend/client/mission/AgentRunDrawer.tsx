@@ -30,6 +30,7 @@ type LaunchPrefMap = Record<string, { model: string; reasoningEffort: string }>;
 
 const ROUND_OUTCOME_META: Record<string, { label: string; tone: string; dotColor: string }> = {
   RUNNING: { label: "运行中", tone: "info", dotColor: "var(--dot-active)" },
+  INTERRUPTED: { label: "已中断", tone: "warn", dotColor: "var(--dot-pending)" },
   COMPLETED: { label: "完成", tone: "ok", dotColor: "var(--dot-completed)" },
   SPLIT: { label: "已拆卡", tone: "ok", dotColor: "var(--dot-completed)" },
   INVALID_STATEMENT: { label: "命题错误", tone: "warn", dotColor: "var(--dot-pending)" },
@@ -83,6 +84,10 @@ export function applyAgentRunStep(prev: AgentRunSummary, ev: AgentRunStepSseEven
     cacheWriteTokens: ev.cacheWriteTokens, contextTokens: ev.contextTokens,
     currentSessionId: ev.currentSessionId !== undefined ? ev.currentSessionId : prev.currentSessionId,
     targetCardCode: ev.targetCardCode !== undefined ? ev.targetCardCode : prev.targetCardCode,
+    workerNodeId: ev.workerNodeId !== undefined ? ev.workerNodeId : prev.workerNodeId,
+    workerNodeName: ev.workerNodeName !== undefined ? ev.workerNodeName : prev.workerNodeName,
+    elapsedMs: ev.elapsedMs !== undefined && ev.elapsedMs !== null ? ev.elapsedMs : prev.elapsedMs,
+    startedAt: ev.startedAt !== undefined && ev.startedAt !== null ? ev.startedAt : prev.startedAt,
     stopReason: ev.stopReason !== undefined ? ev.stopReason : prev.stopReason,
     rounds: ev.rounds ?? prev.rounds,
   };
@@ -97,10 +102,15 @@ export function formatTokens(n: number): string {
   return v >= 1_000_000 ? `${(v / 1e6).toFixed(2)}M` : v >= 1_000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v));
 }
 
-export function agentRunElapsedSec(run: Pick<AgentRunSummary, "status" | "startedAt" | "finishedAt" | "createdAt">, nowSec: number): number | null {
+export function agentRunElapsedSec(run: Pick<AgentRunSummary, "status" | "startedAt" | "finishedAt" | "createdAt" | "elapsedMs">, nowSec: number): number | null {
+  const baseSec = Math.max(0, Math.round((run.elapsedMs || 0) / 1000));
   const startMs = Date.parse(run.startedAt || run.createdAt);
+  if (isAgentRunActive(run.status)) {
+    const segSec = Number.isFinite(startMs) ? Math.max(0, Math.floor(nowSec - startMs / 1000)) : 0;
+    return baseSec + segSec;
+  }
+  if (baseSec > 0) return baseSec;
   if (!Number.isFinite(startMs)) return null;
-  if (isAgentRunActive(run.status)) return Math.max(0, Math.floor(nowSec - startMs / 1000));
   const endMs = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
   return Number.isFinite(endMs) ? Math.max(0, Math.round((endMs - startMs) / 1000)) : null;
 }
@@ -534,10 +544,10 @@ function buildChatItems(events: AgentRunEventDto[]): ChatItem[] {
 }
 
 export function AgentRunDrawer({
-  runId, authVersion, currentUserId = null, onClose, onOpenCardDossier, onRequestResume,
+  runId, authVersion, currentUserId = null, onClose, onOpenCardDossier,
 }: {
   runId: string | null; authVersion: number; currentUserId?: number | null; onClose: () => void;
-  onOpenCardDossier: (cardCode: string, projectId?: string) => void; onRequestResume?: (target: ResumeAgentTarget) => void;
+  onOpenCardDossier: (cardCode: string, projectId?: string) => void;
 }) {
   const [run, setRun] = useState<AgentRunSummary | null>(null);
   const [events, setEvents] = useState<AgentRunEventDto[]>([]);
@@ -549,6 +559,9 @@ export function AgentRunDrawer({
   const [steerText, setSteerText] = useState("");
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
   const [giveUpOnStop, setGiveUpOnStop] = useState(true);
+  const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false);
+  const [resumeSandboxes, setResumeSandboxes] = useState<AgentSandboxNodeView[]>([]);
+  const [resumeNodeId, setResumeNodeId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const nextOffsetRef = useRef(0), earliestOffsetRef = useRef(0), initializedRef = useRef(false), loadGenRef = useRef(0);
@@ -602,11 +615,19 @@ export function AgentRunDrawer({
   }, [loadRunAndEvents]);
 
   useEffect(() => {
-    setLoadingEarlier(false); setPinnedPopover(null); setRun(null); setError(""); setStopConfirmOpen(false);
+    setLoadingEarlier(false); setPinnedPopover(null); setRun(null); setError(""); setStopConfirmOpen(false); setResumeConfirmOpen(false);
     if (!runId) { resetAbortRef.current?.abort(); return; }
     const ac = resetAndLoad(null, null);
     return () => { ac.abort(); if (resetAbortRef.current === ac) resetAbortRef.current = null; };
   }, [runId, resetAndLoad]);
+
+  const openResumeModal = () => {
+    setResumeNodeId("");
+    setResumeConfirmOpen(true);
+    void apiFetch<AgentSandboxNodeView[]>("/api/agent/sandboxes")
+      .then(list => setResumeSandboxes((list || []).filter(isSandboxSelectable)))
+      .catch(() => setResumeSandboxes([]));
+  };
 
   useEffect(() => {
     if (!pinnedPopover) return;
@@ -688,7 +709,6 @@ export function AgentRunDrawer({
   const activeRoundTab = selectedRound ?? latestRoundNum;
   const activeRoundMeta = rounds.find(r => r.round === activeRoundTab) ?? null;
   const activeCardProjectId = activeRoundMeta?.projectId || run?.projectId || undefined;
-  const currentCardProjectId = rounds[rounds.length - 1]?.projectId || run?.projectId || "";
   const isViewingLatest = rounds.length === 0 || activeRoundTab === latestRoundNum;
   const isViewingRunningRound = isActive && !isWaiting && (rounds.length === 0 || activeRoundMeta?.status === "RUNNING");
   const ctxWin = run?.contextWindow && run.contextWindow > 0 ? run.contextWindow : null;
@@ -727,8 +747,12 @@ export function AgentRunDrawer({
             {run?.username && <span className="vl-badge tone-muted mono" style={{ whiteSpace: "nowrap" }}>@{run.username}</span>}
           </div>
         )}
-        headerActions={isActive && isOwner ? (
-          <button type="button" className="vl-btn sm danger" style={{ marginRight: 8 }} disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
+        headerActions={isOwner ? (
+          isActive ? (
+            <button type="button" className="vl-btn sm danger" style={{ marginRight: 8 }} disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
+          ) : run?.resumable ? (
+            <button type="button" className="vl-btn sm primary" style={{ marginRight: 8 }} disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
+          ) : undefined
         ) : undefined}
         headerExtra={run ? (
           <>
@@ -869,16 +893,14 @@ export function AgentRunDrawer({
             <div className="job-failure-banner"><strong>终止原因</strong><div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{run.stopReason}</div></div>
           ) : <div className="agent-sys-pill"><span>终止原因：<code>{run.stopReason}</code></span></div>)}
 
-          {!isActive && isOwner && run?.resumable && run.currentSessionId && run.targetCardCode && (
+          {!isActive && isOwner && run?.resumable && (
             <div className="vl-dep-box" style={{ padding: "12px 14px", borderRadius: 14, background: "var(--surface-2)" }}>
               <div className="vl-dep-head">
-                <span className="vl-dep-hint">检测到未结束的活跃会话 <code>{run.currentSessionId.slice(0, 8)}</code>（改动保存在云端虚拟层）</span>
-                <button type="button" className="vl-btn sm primary" disabled={busy} onClick={() => onRequestResume?.({
-                  projectId: currentCardProjectId, cardCode: run.targetCardCode!, resumeSessionId: run.currentSessionId!,
-                  profileId: run.profileId || "", model: run.model || "", reasoningEffort: run.reasoningEffort || "",
-                  workerNodeId: run.workerNodeId || "", autoGiveUpOnFailure: run.autoGiveUpOnFailure,
-                  maxSteps: run.maxSteps, maxTotalTokens: run.maxTotalTokens,
-                })}><Play size={12} /> 基于此会话续跑</button>
+                <span className="vl-dep-hint">
+                  当前运行尚未完成目标（已完成 {run.cardsCompleted}/{run.maxCards}），可原地接续、延续步数与 Token 累计
+                  {run.currentSessionId ? <>（将自动接管活跃会话 <code>{run.currentSessionId.slice(0, 8)}</code>）</> : null}
+                </span>
+                <button type="button" className="vl-btn sm primary" disabled={busy} onClick={openResumeModal}><Play size={12} /> 继续运行</button>
               </div>
             </div>
           )}
@@ -927,6 +949,37 @@ export function AgentRunDrawer({
               setRun(await apiFetch<AgentRunSummary>(`/api/agent/runs/${encodeURIComponent(runId)}/stop`, { method: "POST", body: JSON.stringify({ giveUpSession: giveUpOnStop }) }));
               setStopConfirmOpen(false);
             })}>{busy ? "停止中…" : "确认停止"}</button>
+          </div>
+        </div>
+      </Modal>
+      <Modal open={resumeConfirmOpen} title="继续运行当前托管 Agent" captureEscape backdropClassName="vl-dialog-backdrop" modalClassName="vl-dialog-modal" closeLabel="关闭恢复确认对话框" noScrollWrapper onClose={() => { if (!busy) setResumeConfirmOpen(false); }}>
+        <div className="vl-modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <p className="vl-dialog-message">
+            将沿用当前运行记录继续执行（已完成 {run?.cardsCompleted ?? 0}/{run?.maxCards ?? 1} 张卡，步数、Token 与累计时长将继续累加；若存在未结束的活跃会话将自动接续当前轮次）。
+          </p>
+          <label className="vl-form" style={{ gap: 6 }}>
+            <span style={{ fontSize: 12.5, color: "var(--text-2)" }}>云电脑沙箱节点</span>
+            <VlSelect
+              ariaLabel="选择恢复使用的云电脑沙箱节点"
+              value={resumeNodeId}
+              onChange={setResumeNodeId}
+              options={[
+                { value: "", label: run?.workerNodeName ? `自动选择（优先原节点 ${run.workerNodeName}）` : "自动选择可用节点" },
+                ...resumeSandboxes.map(s => ({ value: s.id, label: `${s.nodeName}（空闲 ${s.freeSlots}/${s.configuredSlots}）` })),
+              ]}
+            />
+          </label>
+          <div className="vl-dialog-actions">
+            <button type="button" className="vl-btn" disabled={busy} onClick={() => setResumeConfirmOpen(false)}>取消</button>
+            <button type="button" className="vl-btn primary" disabled={busy} onClick={() => void runAction(async () => {
+              const updated = await apiFetch<AgentRunSummary>(`/api/agent/runs/${encodeURIComponent(runId)}/resume`, {
+                method: "POST",
+                body: JSON.stringify({ workerNodeId: resumeNodeId || null }),
+              });
+              setRun(updated);
+              setResumeConfirmOpen(false);
+              stickToBottomRef.current = true;
+            })}>{busy ? "恢复中…" : "确认继续运行"}</button>
           </div>
         </div>
       </Modal>

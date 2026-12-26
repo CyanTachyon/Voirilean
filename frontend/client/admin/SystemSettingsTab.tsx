@@ -305,6 +305,7 @@ export function SystemSettingsTab({
                 <div className="vl-policy-checks">
                   <VlCheckbox disabled={dis} checked={d.agent.enabled} onChange={enabled => setSec("agent", { enabled })} label="启用内置托管 Agent" />
                   <VlCheckbox disabled={dis} checked={d.agent.allowPrivateBaseUrl} onChange={allowPrivateBaseUrl => setSec("agent", { allowPrivateBaseUrl })} label="允许内网或本地模型接口地址（关闭内网访问限制）" />
+                  <VlCheckbox disabled={dis} checked={d.agent.autoResumeOnRestart} onChange={autoResumeOnRestart => setSec("agent", { autoResumeOnRestart })} label="服务端重启后自动接续运行中的托管 Agent" />
                 </div>
                 <div className="vl-stat-row">
                   {numInput("单用户并发上限", d.agent.maxConcurrentRunsPerUser, maxConcurrentRunsPerUser => setSec("agent", { maxConcurrentRunsPerUser }), 1)}

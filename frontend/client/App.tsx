@@ -1234,7 +1234,6 @@ export default function App() {
         currentUserId={user?.id ?? null}
         onClose={() => setAgentRunId(null)}
         onOpenCardDossier={(code, pid) => openCardDossier(code, pid)}
-        onRequestResume={openResumeAgent}
       />
 
       {/* Start Built-in Agent Modal */}

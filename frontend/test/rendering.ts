@@ -34,7 +34,7 @@ import {
   SYNTHETIC_TERMINAL_ID,
 } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
-import { mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
+import { agentRunElapsedSec, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
 import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -1230,6 +1230,7 @@ assert(
     systemSettingsSrc.includes("/api/admin/settings") &&
     systemSettingsSrc.includes("/api/admin/mail/test") &&
     systemSettingsSrc.includes("编辑设置") &&
+    systemSettingsSrc.includes("autoResumeOnRestart") &&
     systemSettingsSrc.includes("ProjectPolicyFields") &&
     adminPanelSrc.includes("SystemSettingsTab") &&
     !appSrc.includes("WorkspaceModal") &&
@@ -1271,8 +1272,12 @@ assert(
   mergedOutOfOrder.map((e) => e.seq).join(",") === "100,101,104,105,106" &&
     agentDrawerSrc.includes("initializedRef.current") &&
     agentDrawerSrc.includes("Math.max(nextOffsetRef.current") &&
-    agentDrawerSrc.includes("FAILED:"),
-  "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, and explicit FAILED round mapping",
+    agentDrawerSrc.includes("FAILED:") &&
+    agentDrawerSrc.includes("INTERRUPTED:") &&
+    agentDrawerSrc.includes("/resume") &&
+    agentRunElapsedSec({ status: "STOPPED", elapsedMs: 125_000, startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T05:00:00Z", createdAt: "2026-01-01T00:00:00Z" }, 1_800_000_000) === 125 &&
+    agentRunElapsedSec({ status: "RUNNING", elapsedMs: 120_000, startedAt: "2026-01-01T00:00:00Z", finishedAt: null, createdAt: "2026-01-01T00:00:00Z" }, Math.floor(Date.parse("2026-01-01T00:01:30Z") / 1000)) === 210,
+  "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, explicit FAILED/INTERRUPTED mapping, same-run /resume, and cumulative elapsedMs timer",
 );
 
 // 17. Verify inline math card titles & uniform path truncation
