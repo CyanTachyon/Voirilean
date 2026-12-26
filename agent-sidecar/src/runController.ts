@@ -8,6 +8,7 @@ export type { ProfilePayload } from "./providers.ts";
 
 export interface StartRunPayload {
   runId: string;
+  attemptId?: string;
   profile: ProfilePayload;
   systemPrompt: string;
   userPrompt: string;
@@ -109,7 +110,8 @@ export class SidecarRunManager {
   startRun(payload: StartRunPayload): void {
     if (this.runs.has(payload.runId)) throw new Error(`Run ${payload.runId} is already active in sidecar`);
     const runPath = `/internal/agent-callback/${encodeURIComponent(payload.runId)}`;
-    const emit = (ev: Record<string, unknown>) => this.postCallback(`${runPath}/event`, { ts: Date.now(), ...ev });
+    const emit = (ev: Record<string, unknown>) =>
+      this.runs.get(payload.runId) === entry ? this.postCallback(`${runPath}/event`, { ts: Date.now(), ...ev }) : Promise.resolve(null);
 
     const models = createScopedModels(payload.profile, (u) => this.notifyOAuthRefresh(payload.profile.profileId, JSON.stringify(u)));
     const model = resolveProfileModel(models, payload.profile);
@@ -194,9 +196,10 @@ export class SidecarRunManager {
             break;
           }
 
+          if (this.runs.get(payload.runId) !== entry) break;
           const checkResp = await this.postCallback(`${runPath}/before-complete`, metrics());
           const decision = checkResp?.ok ? ((await checkResp.json().catch(() => null)) as { action?: string; message?: string } | null) : null;
-          if (decision?.action === "nudge" && decision.message && !entry.abortedBy) {
+          if (decision?.action === "nudge" && decision.message && !entry.abortedBy && this.runs.get(payload.runId) === entry) {
             await emit({ type: "system", step: stepCount, text: "检测到会话仍处于 ACTIVE 未提交验收，自动续推引导模型继续完成…" });
             nextPrompt = decision.message;
             continue;
@@ -204,9 +207,9 @@ export class SidecarRunManager {
           break;
         }
         const status = entry.abortedBy ? (entry.abortedBy === "user_stopped" ? "STOPPED" : "FAILED") : errState.text ? "FAILED" : "COMPLETED";
-        done = { status, stopReason: entry.abortedBy || errState.text || "completed", ...metrics() };
+        done = { attemptId: payload.attemptId ?? null, status, stopReason: entry.abortedBy || errState.text || "completed", ...metrics() };
       } catch (err) {
-        done = { status: entry.abortedBy === "user_stopped" ? "STOPPED" : "FAILED", stopReason: entry.abortedBy || (err instanceof Error ? err.message : String(err)), ...metrics() };
+        done = { attemptId: payload.attemptId ?? null, status: entry.abortedBy === "user_stopped" ? "STOPPED" : "FAILED", stopReason: entry.abortedBy || (err instanceof Error ? err.message : String(err)), ...metrics() };
       } finally {
         if (this.runs.get(payload.runId) === entry) this.runs.delete(payload.runId);
       }
@@ -218,6 +221,7 @@ export class SidecarRunManager {
     const entry = this.runs.get(runId);
     if (!entry) return false;
     entry.abortedBy = reason; entry.abortCtrl.abort(); entry.agent.abort();
+    this.runs.delete(runId);
     return true;
   }
 

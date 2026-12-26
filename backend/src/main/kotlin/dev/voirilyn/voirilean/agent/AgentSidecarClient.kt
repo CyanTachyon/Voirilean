@@ -48,6 +48,7 @@ data class SidecarProfilePayload(
 @Serializable
 data class SidecarStartRunRequest(
     val runId: String,
+    val attemptId: String? = null,
     val profile: SidecarProfilePayload,
     val systemPrompt: String,
     val userPrompt: String,

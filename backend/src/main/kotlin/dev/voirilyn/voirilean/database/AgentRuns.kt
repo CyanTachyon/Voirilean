@@ -8,6 +8,7 @@ import dev.voirilyn.voirilean.database.utils.lowerTextLike
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
 import kotlinx.serialization.builtins.ListSerializer
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
@@ -42,6 +43,9 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         val contextTokens = integer("context_tokens").default(0)
         val contextWindow = integer("context_window").nullable()
         val maxTotalTokens = long("max_total_tokens").default(0L)
+        val maxDurationMinutes = integer("max_duration_minutes").default(360)
+        val elapsedMs = long("elapsed_ms").default(0L)
+        val extraInstruction = text("extra_instruction").nullable()
         val roundsJson = jsonb("rounds_json", dataJson, ListSerializer(AgentRunRoundMeta.serializer())).default(emptyList())
         val stopReason = text("stop_reason").nullable()
         val startedAt = timestamp("started_at").nullable()
@@ -69,7 +73,9 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         promptTokens = r[table.promptTokens], completionTokens = r[table.completionTokens],
         cachedTokens = r[table.cachedTokens], cacheWriteTokens = r[table.cacheWriteTokens],
         contextTokens = r[table.contextTokens], contextWindow = r[table.contextWindow],
-        maxTotalTokens = r[table.maxTotalTokens], rounds = r[table.roundsJson], stopReason = r[table.stopReason],
+        maxTotalTokens = r[table.maxTotalTokens], maxDurationMinutes = r[table.maxDurationMinutes],
+        elapsedMs = r[table.elapsedMs], extraInstruction = r[table.extraInstruction],
+        rounds = r[table.roundsJson], stopReason = r[table.stopReason],
         startedAt = r[table.startedAt], finishedAt = r[table.finishedAt], createdAt = r[table.createdAt],
     )
 
@@ -82,7 +88,9 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
             it[table.workerNodeId] = run.workerNodeId; it[table.sandboxId] = run.sandboxId
             it[table.currentSessionId] = run.currentSessionId; it[table.status] = run.status
             it[table.maxCards] = run.maxCards; it[table.maxSteps] = run.maxSteps
-            it[table.maxTotalTokens] = run.maxTotalTokens; it[table.contextWindow] = run.contextWindow
+            it[table.maxTotalTokens] = run.maxTotalTokens; it[table.maxDurationMinutes] = run.maxDurationMinutes
+            it[table.elapsedMs] = run.elapsedMs; it[table.extraInstruction] = run.extraInstruction
+            it[table.contextWindow] = run.contextWindow
             it[table.roundsJson] = run.rounds; it[table.startedAt] = run.startedAt; it[table.createdAt] = run.createdAt
         }
         run
@@ -177,14 +185,18 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
     }
 
     suspend fun updateRuntime(
-        id: String, status: AgentRunStatus? = null, currentSessionId: SessionId? = null,
-        clearSessionId: Boolean = false, targetCardCode: String? = null, clearTargetCardCode: Boolean = false,
+        id: String, status: AgentRunStatus? = null, workerNodeId: WorkerNodeId? = null, sandboxId: String? = null,
+        currentSessionId: SessionId? = null, clearSessionId: Boolean = false,
+        targetCardCode: String? = null, clearTargetCardCode: Boolean = false,
         cardsCompleted: Int? = null, stepCount: Int? = null,
         promptTokens: Long? = null, completionTokens: Long? = null, cachedTokens: Long? = null,
-        cacheWriteTokens: Long? = null, contextTokens: Int? = null, rounds: List<AgentRunRoundMeta>? = null,
+        cacheWriteTokens: Long? = null, contextTokens: Int? = null, elapsedMs: Long? = null,
+        startedAt: Instant? = null, rounds: List<AgentRunRoundMeta>? = null,
     ) = query {
         update({ table.id eq id }) {
             status?.let { v -> it[table.status] = v }
+            workerNodeId?.let { v -> it[table.workerNodeId] = v }
+            sandboxId?.let { v -> it[table.sandboxId] = v }
             if (clearSessionId) it[table.currentSessionId] = null else currentSessionId?.let { v -> it[table.currentSessionId] = v }
             if (clearTargetCardCode) it[table.targetCardCode] = null else targetCardCode?.let { v -> it[table.targetCardCode] = v }
             cardsCompleted?.let { v -> it[table.cardsCompleted] = v }
@@ -194,19 +206,70 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
             cachedTokens?.let { v -> it[table.cachedTokens] = v }
             cacheWriteTokens?.let { v -> it[table.cacheWriteTokens] = v }
             contextTokens?.let { v -> it[table.contextTokens] = v }
+            elapsedMs?.let { v -> it[table.elapsedMs] = v }
+            startedAt?.let { v -> it[table.startedAt] = v }
             rounds?.let { v -> it[table.roundsJson] = v }
         }
     }
 
-    suspend fun markFinished(id: String, status: AgentRunStatus, stopReason: String?): Boolean = query {
+    suspend fun markFinished(
+        id: String,
+        status: AgentRunStatus,
+        stopReason: String?,
+        elapsedMs: Long? = null,
+        rounds: List<AgentRunRoundMeta>? = null,
+    ): Boolean = query {
         update({ (table.id eq id) and (table.status inList activeStatuses) }) {
-            it[table.status] = status; it[table.stopReason] = stopReason?.take(1000); it[table.finishedAt] = Clock.System.now()
+            it[table.status] = status
+            it[table.stopReason] = stopReason?.take(1000)
+            it[table.finishedAt] = Clock.System.now()
+            elapsedMs?.let { v -> it[table.elapsedMs] = v }
+            rounds?.let { v -> it[table.roundsJson] = v }
         } > 0
     }
 
-    suspend fun recoverOrphanedRunsOnStartup(): Int = query {
-        update({ table.status inList activeStatuses }) {
-            it[table.status] = AgentRunStatus.STOPPED; it[table.stopReason] = "server_restarted"; it[table.finishedAt] = Clock.System.now()
+    suspend fun casReopenForResume(
+        id: String,
+        workerNodeId: WorkerNodeId? = null,
+        now: Instant = Clock.System.now(),
+    ): Boolean = query {
+        update({ (table.id eq id) and (table.status inList listOf(AgentRunStatus.STOPPED, AgentRunStatus.FAILED)) }) {
+            it[table.status] = AgentRunStatus.STARTING
+            it[table.stopReason] = null
+            it[table.finishedAt] = null
+            it[table.startedAt] = now
+            workerNodeId?.let { v -> it[table.workerNodeId] = v }
+        } > 0
+    }
+
+    suspend fun prepareStartupRecovery(
+        autoResume: Boolean,
+        now: Instant = Clock.System.now(),
+    ): List<AgentRunSummary> = query {
+        val orphaned = selectAll().where { table.status inList activeStatuses }.map(::deserialize)
+        if (orphaned.isEmpty()) return@query emptyList()
+        val updated = mutableListOf<AgentRunSummary>()
+        for (r in orphaned) {
+            val segMs = r.startedAt?.let { (now - it).inWholeMilliseconds.coerceAtLeast(0L) } ?: 0L
+            val nextElapsed = r.elapsedMs + segMs
+            if (autoResume) {
+                update({ table.id eq r.id }) {
+                    it[table.status] = AgentRunStatus.STARTING
+                    it[table.elapsedMs] = nextElapsed
+                    it[table.startedAt] = now
+                }
+                updated += r.copy(status = AgentRunStatus.STARTING, elapsedMs = nextElapsed, startedAt = now)
+            } else {
+                val nextRounds = r.rounds.map { if (it.endOffset == null) it.copy(status = "INTERRUPTED") else it }
+                update({ table.id eq r.id }) {
+                    it[table.status] = AgentRunStatus.STOPPED
+                    it[table.stopReason] = "server_restarted"
+                    it[table.finishedAt] = now
+                    it[table.elapsedMs] = nextElapsed
+                    if (nextRounds != r.rounds) it[table.roundsJson] = nextRounds
+                }
+            }
         }
+        updated
     }
 }

@@ -390,6 +390,8 @@ data class AgentCentralConfig(
     val maxDurationMinutes: Int = 1440,
     @YamlComment("是否允许用户配置内网/本地 LLM baseUrl（如 Ollama / vLLM）；默认 false 防 SSRF")
     val allowPrivateBaseUrl: Boolean = false,
+    @YamlComment("服务端重启后是否自动接续重启前处于运行中的托管 Agent")
+    val autoResumeOnRestart: Boolean = true,
     @YamlComment("沙箱外联网搜索工具配置")
     val webSearch: WebSearchConfig = WebSearchConfig(),
 )
@@ -493,6 +495,7 @@ data class CentralYamlConfig(
             agent = agent.copy(
                 enabled = ag.enabled, maxConcurrentRunsPerUser = ag.maxConcurrentRunsPerUser, maxGlobalRuns = ag.maxGlobalRuns,
                 maxDurationMinutes = ag.maxDurationMinutes, allowPrivateBaseUrl = ag.allowPrivateBaseUrl,
+                autoResumeOnRestart = ag.autoResumeOnRestart,
                 webSearch = WebSearchConfig(searchProvider, mergeSecret(ag.webSearch.apiKey, req.clearWebSearchApiKey, agent.webSearch.apiKey), searchBaseUrl),
             ),
             logger = LoggerConfig(
@@ -525,7 +528,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 7
+    const val CURRENT_CONFIG_VERSION: Int = 8
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

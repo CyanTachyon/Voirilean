@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.dataClass
 
+import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -123,6 +124,7 @@ data class AgentRunRoundMeta(
     val projectId: String? = null,
     val cardCode: String,
     val sessionId: String? = null,
+    val workerNodeId: String? = null,
     @EncodeDefault val status: String = "RUNNING",
     @EncodeDefault val startOffset: Long = 0L,
     val endOffset: Long? = null,
@@ -162,6 +164,9 @@ data class AgentRunSummary(
     val contextTokens: Int = 0,
     val contextWindow: Int? = null,
     val maxTotalTokens: Long = 0L,
+    val maxDurationMinutes: Int = 360,
+    val elapsedMs: Long = 0L,
+    val extraInstruction: String? = null,
     val rounds: List<AgentRunRoundMeta> = emptyList(),
     val stopReason: String? = null,
     val startedAt: Instant? = null,
@@ -171,6 +176,11 @@ data class AgentRunSummary(
     fun totalTokens(): Long = promptTokens + completionTokens + cachedTokens + cacheWriteTokens
     fun withinBudget(steps: Int = stepCount, totalTok: Long = totalTokens()): Boolean =
         (maxSteps <= 0 || steps < maxSteps) && (maxTotalTokens <= 0L || totalTok < maxTotalTokens)
+    fun remainingDurationMs(now: Instant = Clock.System.now()): Long {
+        val budgetMs = maxDurationMinutes.coerceAtLeast(1) * 60_000L
+        val segMs = if (status.isActive() && startedAt != null) (now - startedAt).inWholeMilliseconds.coerceAtLeast(0L) else 0L
+        return (budgetMs - elapsedMs - segMs).coerceAtLeast(0L)
+    }
 }
 
 @Serializable
@@ -200,6 +210,9 @@ data class StartAgentRunRequest(
 
 @Serializable
 data class StopAgentRunRequest(val giveUpSession: Boolean = false, val reason: String? = null)
+
+@Serializable
+data class ResumeAgentRunRequest(val workerNodeId: String? = null)
 
 @Serializable
 data class SteerAgentRunRequest(val message: String)
@@ -262,6 +275,10 @@ data class AgentRunStepSseEvent(
     @EncodeDefault val contextTokens: Int = 0,
     val currentSessionId: String? = null,
     val targetCardCode: String? = null,
+    val workerNodeId: String? = null,
+    val workerNodeName: String? = null,
+    val elapsedMs: Long? = null,
+    val startedAt: Instant? = null,
     val stopReason: String? = null,
     val rounds: List<AgentRunRoundMeta>? = null,
     val event: AgentRunEventDto? = null,

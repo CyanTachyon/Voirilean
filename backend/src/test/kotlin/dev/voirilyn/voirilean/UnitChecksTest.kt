@@ -3747,6 +3747,23 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
         assertTrue("agt_testtoken123" in (entries[".voirilean/credentials.json"] ?: ""), "sandbox ZIP credentials.json must embed ephemeral agt_ run token")
         assertTrue("scripts/voirilean.py" in entries, "sandbox ZIP must include standard voirilean.py")
 
+        // 3b. Same-run resume DTOs, remainingDurationMs & autoResumeOnRestart config default
+        val baseNow = kotlinx.datetime.Instant.fromEpochSeconds(1_700_000_000L)
+        val pausedRun = AgentRunSummary(
+            id = "run-1", userId = UserId(1), status = AgentRunStatus.STOPPED,
+            maxCards = 10, cardsCompleted = 4, maxDurationMinutes = 60, elapsedMs = 20 * 60_000L,
+            startedAt = baseNow, createdAt = baseNow,
+            rounds = listOf(AgentRunRoundMeta(round = 5, cardCode = "C05", workerNodeId = "node-a", status = "INTERRUPTED")),
+        )
+        assertTrue(pausedRun.remainingDurationMs(baseNow) == 40 * 60_000L, "paused run remainingDurationMs must deduct elapsedMs only")
+        val activeRun = pausedRun.copy(status = AgentRunStatus.RUNNING, startedAt = baseNow)
+        assertTrue(activeRun.remainingDurationMs(kotlinx.datetime.Instant.fromEpochSeconds(1_700_000_600L)) == 30 * 60_000L, "active run remainingDurationMs must deduct elapsedMs + live segment")
+        assertTrue(dev.voirilyn.voirilean.config.AgentCentralConfig().autoResumeOnRestart, "autoResumeOnRestart must default true")
+        val resumeReqJson = dataJson.encodeToString(ResumeAgentRunRequest(workerNodeId = "node-b"))
+        assertTrue(""""workerNodeId":"node-b"""" in resumeReqJson, "ResumeAgentRunRequest serialization")
+        val roundJson = dataJson.encodeToString(pausedRun.rounds.first())
+        assertTrue(""""workerNodeId":"node-a"""" in roundJson && """"status":"INTERRUPTED"""" in roundJson, "AgentRunRoundMeta workerNodeId & INTERRUPTED serialization")
+
         // 4. All 6 new sandbox WorkerFrames + CentralWelcome.activeSandboxIds serialization round-trip
         val frames: List<WorkerFrame> = listOf(
             WorkerFrame.CentralWelcome(
@@ -3911,7 +3928,7 @@ private fun testEmailServiceAndVerificationCodeFlow() {
     val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
     assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
 
-    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 7, "blank MailConfig unconfigured & configVersion=7")
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 8, "blank MailConfig unconfigured & configVersion=8")
     val yamlText = ConfigLoader.configSerializer.encodeToString(
         dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
         dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),
