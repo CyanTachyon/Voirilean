@@ -28,6 +28,7 @@ import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
@@ -124,6 +125,7 @@ class AgentRunService(
     @Volatile private var cachedProviders: List<CatalogProviderView>? = null
     @Volatile private var cachedProvidersAtMs: Long = 0L
     @Volatile private var shuttingDown: Boolean = false
+    private val stopped = AtomicBoolean(false)
     @Volatile private var pendingStartupRuns: List<AgentRunSummary> = emptyList()
 
     private val formalJobKinds = setOf(JobKind.ACCEPTANCE, JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK)
@@ -154,9 +156,10 @@ class AgentRunService(
         }.getOrDefault(0L)
     }
 
-    fun start(parentScope: CoroutineScope) {
+    fun start() {
+        stopped.set(false)
         shuttingDown = false
-        val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         serviceScope = scope
         scope.launch {
             snapshotService.revisionUpdates.collect { ev ->
@@ -170,6 +173,7 @@ class AgentRunService(
     }
 
     fun stop() {
+        if (!stopped.compareAndSet(false, true)) return
         shuttingDown = true
         disconnectGraceJobs.values.forEach { it.cancel() }; disconnectGraceJobs.clear()
         val bindings = activeRuns.values.toList()
@@ -178,10 +182,11 @@ class AgentRunService(
         if (bindings.isNotEmpty()) {
             runCatching {
                 runBlocking {
-                    withTimeoutOrNull(2_000L) {
+                    withTimeoutOrNull(2_500L) {
                         bindings.forEach { b ->
                             runCatching { workerRegistry.sendFrame(b.workerNodeId, WorkerFrame.CentralSandboxClose(b.sandboxId, "central_shutdown")) }
                         }
+                        bindings.forEach { b -> runCatching { b.loopJob?.join() } }
                     }
                 }
             }
@@ -881,8 +886,8 @@ class AgentRunService(
     ) {
         val runId = binding.runId
         val scopedProjectId = binding.projectId
-        var loopStatus = AgentRunStatus.COMPLETED
-        var loopStopReason: String? = "completed"
+        var loopStatus: AgentRunStatus? = null
+        var loopStopReason: String? = null
         var finalRoundOutcome: String? = null
         var pendingFreshClaim = false
         var preserveSessionOnExit = false
@@ -1073,6 +1078,10 @@ class AgentRunService(
                     if (roundStatus != AgentRunStatus.COMPLETED) { loopStatus = roundStatus; loopStopReason = roundReason; break }
                     loopStopReason = roundReason ?: "completed"
                 }
+                if (loopStatus == null) {
+                    loopStatus = AgentRunStatus.COMPLETED
+                    if (loopStopReason == null) loopStopReason = "completed"
+                }
                 true
             } == null
             if (timedOut && binding.stopSignal == null) {
@@ -1082,7 +1091,11 @@ class AgentRunService(
                 loopStopReason = "max_duration_reached (${binding.maxDurationMinutes}m)"
             }
         } catch (_: CancellationException) {
-            // Cancelled via stopRun or service shutdown
+            if (!shuttingDown && binding.stopSignal == null) {
+                preserveSessionOnExit = true
+                loopStatus = AgentRunStatus.STOPPED
+                loopStopReason = "interrupted_by_shutdown"
+            }
         } catch (s: SuspendRunException) {
             preserveSessionOnExit = true
             val cleanErr = AgentCrypto.redactSecrets(s.message ?: "suspended", binding.secrets)
@@ -1103,7 +1116,7 @@ class AgentRunService(
                     runCatching { runs.updateRuntime(runId, elapsedMs = totalElapsedMs) }
                     return@withContext
                 }
-                val finalStatus = binding.stopSignal?.status ?: loopStatus
+                val finalStatus = binding.stopSignal?.status ?: loopStatus ?: AgentRunStatus.STOPPED
                 val cleanReason = (binding.stopSignal?.reason ?: loopStopReason)?.let { AgentCrypto.redactSecrets(it, binding.secrets) }
                 closeSandboxQuietly(binding, cleanReason ?: finalStatus.name)
                 val recBefore = runs.findById(runId)

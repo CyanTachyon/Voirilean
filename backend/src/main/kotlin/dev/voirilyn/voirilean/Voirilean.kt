@@ -320,7 +320,9 @@ fun Application.init() {
     storageJanitor.start(this)
     workerBundleService.start(this)
     gitMirrorService.start(this)
-    agentRunService.start(this)
+    agentRunService.start()
+    monitor.subscribe(ApplicationStopPreparing) { agentRunService.stop() }
+    monitor.subscribe(ApplicationStopping) { agentRunService.stop() }
 
     Power.registerShutdownCallback {
         agentRunService.stop()
