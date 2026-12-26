@@ -164,7 +164,7 @@ class OperationsQueryService(
                 cardTitle = card?.title ?: defaultCardTitle,
                 sessionId = j.sessionId?.value,
                 kind = j.kind,
-                state = j.state.toPanelState(j.kind),
+                state = j.state.name.lowercase(),
                 phase = j.phase.name.lowercase(),
                 ownerUsername = defaultOwnerUser,
                 ownerDisplayName = defaultOwnerDisplay,

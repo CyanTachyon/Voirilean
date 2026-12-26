@@ -37,11 +37,6 @@ enum class JobState {
 
     fun isTerminal(): Boolean =
         this == PASSED || this == FAILED || this == RESOURCE_FAILED || this == CANCELLED
-
-    fun toPanelState(kind: JobKind): String = when (this) {
-        PASSED -> if (kind.isFormalAcceptance()) "integrated" else "passed"
-        else -> name.lowercase()
-    }
 }
 
 @Serializable
@@ -246,7 +241,7 @@ data class JobStepRecord(
 data class JobAttemptRecord(
     val attempt: Int,
     val rebaseAttempt: Int = 0,
-    val state: String, // "queued" | "dispatching" | "running" | "passed" | "integrated" | "failed" | "resource_failed" | "cancelled" | "requeued"
+    val state: String, // "queued" | "dispatching" | "running" | "passed" | "failed" | "resource_failed" | "cancelled" | "requeued"
     val phase: String,
     val workerNodeId: String? = null,
     val workerNodeName: String? = null,

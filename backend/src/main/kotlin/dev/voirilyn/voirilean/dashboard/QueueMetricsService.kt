@@ -38,7 +38,7 @@ class QueueMetricsService(
             projectId = j.projectId.value,
             cardCode = j.cardId?.cardCode() ?: if (j.kind.isRebuild()) "REBUILD" else "",
             sessionId = j.sessionId?.value,
-            state = j.state.toPanelState(j.kind),
+            state = j.state.name.lowercase(),
             ownerUsername = j.userId?.let { userMap[it]?.username } ?: if (j.kind.isRebuild()) "console" else null,
             workerNodeName = j.workerNodeId?.let { nodes[it]?.nodeName },
             targetPath = j.targetPaths.firstOrNull(),

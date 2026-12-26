@@ -621,7 +621,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 nowSec = now.epochSeconds,
             )
             cur.copy(
-                state = state.toPanelState(kind),
+                state = state.name.lowercase(),
                 phase = "finished",
                 buildSeedUsed = buildSeedUsed,
                 exitCode = exitCode,

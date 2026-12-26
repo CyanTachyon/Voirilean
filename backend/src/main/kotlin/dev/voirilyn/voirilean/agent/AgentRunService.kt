@@ -392,7 +392,7 @@ class AgentRunService(
     fun listAvailableSandboxes(): List<AgentSandboxNodeView> {
         val nowSec = Clock.System.now().epochSeconds
         return workerRegistry.listLive()
-            .filter { WorkerRegistry.isOnline(it.record, it, nowSec) && it.record.enabled && it.record.allowAgentSandbox }
+            .filter { WorkerRegistry.isOnline(it.record, it, nowSec) && it.record.allowAgentSandbox }
             .map { live ->
                 val rec = live.record; val sb = live.sandbox
                 val slots = (if (rec.agentSandboxSlots > 0) rec.agentSandboxSlots else 2).coerceIn(1, 32)
