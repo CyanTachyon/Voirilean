@@ -1255,7 +1255,11 @@ assert(
     appSrc.includes("type ProjectViewMode") &&
     appSrc.includes("onConsumeCameraCmd") &&
     computeGridSrc.includes("Lean 作业并发槽位") &&
+    computeGridSrc.includes("算力配额与本地缓存") &&
     computeGridSrc.includes("<Modal") &&
+    schemaSrc.includes("interface WorkerCapacityConfig") &&
+    schemaSrc.includes("capacityConfig: WorkerCapacityConfig;") &&
+    !schemaSrc.includes("hardwareMaxSlots") &&
     !stylesCss.includes(".vl-main-workspace.is-dag-view { padding-top: 8px") &&
     stylesCss.includes(".dossier-body > * { flex-shrink: 0; }") &&
     stylesCss.includes(".agent-chat-scroll > * { flex-shrink: 0;"),

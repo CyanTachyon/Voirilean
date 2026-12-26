@@ -536,6 +536,20 @@ export interface MonitorActiveJob {
   phase: string;
 }
 
+export interface WorkerCapacityConfig {
+  memoryFraction: number;
+  hostMemoryFloorBytes: number;
+  maxCpuCores: number;
+  maxJobSeconds: number;
+  diagnosticCacheEntries: number;
+  diagnosticCacheMaxBytes: number;
+  verifiedSeedEntries: number;
+  verifiedSeedMaxBytes: number;
+  blobCacheMaxBytes: number;
+  dependencyCacheMaxBytes: number;
+  remoteCacheSyncMinGapModules: number;
+}
+
 export interface MonitorNode {
   id: string;
   nodeName: string;
@@ -557,7 +571,7 @@ export interface MonitorNode {
   agentSandboxPidsLimit: number;
   sandbox?: AgentSandboxSnapshot | null;
   configuredSlots: number;
-  hardwareMaxSlots: number;
+  capacityConfig: WorkerCapacityConfig;
   busySlots: number;
   runtimeMatched: boolean;
   readyEnvs: string[];

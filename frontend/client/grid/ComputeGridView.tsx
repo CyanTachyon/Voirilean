@@ -24,6 +24,7 @@ import type {
   MonitorSnapshot,
   ProjectSummary,
   UserProfile,
+  WorkerCapacityConfig,
 } from "../schema";
 import { useSseEvents } from "../useSseEvents";
 
@@ -286,6 +287,8 @@ function MetricCurveCard({
   );
 }
 
+type CapacityDraft = Record<keyof WorkerCapacityConfig, string>;
+
 type NodeConfigDraft = {
   configuredSlots: string;
   enabled: boolean;
@@ -297,6 +300,42 @@ type NodeConfigDraft = {
   agentSandboxMemoryMb: string;
   agentSandboxCpuCores: string;
   agentSandboxPidsLimit: string;
+  capacity: CapacityDraft;
+};
+
+const MIB = 1024 * 1024;
+const GIB = 1024 * MIB;
+
+const CAPACITY_FIELDS: readonly {
+  key: keyof WorkerCapacityConfig;
+  label: string;
+  unit: number;
+  min: number;
+  max?: number;
+  step: number | "any";
+  int: boolean;
+  err: string;
+}[] = [
+  { key: "memoryFraction", label: "内存分配比例 (0–1)", unit: 1, min: 0.01, max: 1, step: 0.05, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
+  { key: "hostMemoryFloorBytes", label: "宿主机最低保留内存 (MiB)", unit: MIB, min: 0, step: 64, int: false, err: "宿主机最低保留内存不能小于 0" },
+  { key: "maxCpuCores", label: "单作业最大 CPU 核数 (0=不限)", unit: 1, min: 0, step: 1, int: true, err: "单作业最大 CPU 核数必须为 >= 0 的整数" },
+  { key: "maxJobSeconds", label: "单作业本地最长秒数", unit: 1, min: 1, step: 60, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
+  { key: "diagnosticCacheEntries", label: "诊断暖缓存条数", unit: 1, min: 0, step: 1, int: true, err: "诊断暖缓存条数必须为 >= 0 的整数" },
+  { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "诊断暖缓存上限不能小于 0" },
+  { key: "verifiedSeedEntries", label: "验收种子保留条数", unit: 1, min: 0, step: 1, int: true, err: "验收种子保留条数必须为 >= 0 的整数" },
+  { key: "verifiedSeedMaxBytes", label: "验收种子上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "验收种子上限不能小于 0" },
+  { key: "blobCacheMaxBytes", label: "本地 Blob 缓存上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "本地 Blob 缓存上限不能小于 0" },
+  { key: "dependencyCacheMaxBytes", label: "项目依赖缓存上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "项目依赖缓存上限不能小于 0" },
+  { key: "remoteCacheSyncMinGapModules", label: "远程产物同步缺口阈值 K (0=关闭)", unit: 1, min: 0, step: 1, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
+];
+
+const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
+  const out = {} as CapacityDraft;
+  for (const f of CAPACITY_FIELDS) {
+    const raw = cfg[f.key];
+    out[f.key] = f.unit === 1 ? String(raw) : String(+(raw / f.unit).toFixed(2));
+  }
+  return out;
 };
 
 const SANDBOX_NUM_FIELDS = [
@@ -409,6 +448,7 @@ export function ComputeGridView({
       agentSandboxMemoryMb: String(node.agentSandboxMemoryMb),
       agentSandboxCpuCores: String(node.agentSandboxCpuCores),
       agentSandboxPidsLimit: String(node.agentSandboxPidsLimit),
+      capacity: formatCapacityDraft(node.capacityConfig),
     });
   };
 
@@ -449,11 +489,27 @@ export function ComputeGridView({
     const patch: Record<string, unknown> = {};
     if (managingNode.canEditSlots && (draft.enabled || !managingNode.canEditRoles)) {
       const slots = Number(draft.configuredSlots.trim());
-      if (!Number.isInteger(slots) || slots < 1 || slots > managingNode.hardwareMaxSlots) {
-        setModalError(`Lean 作业并发槽位必须为 1–${managingNode.hardwareMaxSlots} 的整数`);
+      if (!Number.isInteger(slots) || slots < 1) {
+        setModalError("Lean 作业并发槽位必须为 >= 1 的整数");
         return;
       }
       patch.configuredSlots = slots;
+    }
+    if (managingNode.canEditSlots) {
+      const cap = {} as WorkerCapacityConfig;
+      for (const f of CAPACITY_FIELDS) {
+        const v = Number(draft.capacity[f.key].trim());
+        const bad =
+          !Number.isFinite(v) ||
+          (f.int && !Number.isInteger(v)) ||
+          (f.key === "memoryFraction" ? v <= 0 || v > 1 : v < f.min || (f.max != null && v > f.max));
+        if (bad) {
+          setModalError(f.err);
+          return;
+        }
+        cap[f.key] = f.unit === 1 ? v : Math.round(v * f.unit);
+      }
+      patch.capacity = cap;
     }
     if (managingNode.canEditRoles) {
       patch.enabled = draft.enabled;
@@ -519,6 +575,10 @@ export function ComputeGridView({
     );
   };
 
+  const origCapDraft = useMemo(
+    () => (managingNode ? formatCapacityDraft(managingNode.capacityConfig) : null),
+    [managingNode],
+  );
   const isDraftDirty = Boolean(
     managingNode &&
       draft &&
@@ -532,7 +592,8 @@ export function ComputeGridView({
           (draft.agentSandboxSlots !== String(managingNode.agentSandboxSlots) ||
             draft.agentSandboxMemoryMb !== String(managingNode.agentSandboxMemoryMb) ||
             draft.agentSandboxCpuCores !== String(managingNode.agentSandboxCpuCores) ||
-            draft.agentSandboxPidsLimit !== String(managingNode.agentSandboxPidsLimit)))),
+            draft.agentSandboxPidsLimit !== String(managingNode.agentSandboxPidsLimit))) ||
+        (origCapDraft && CAPACITY_FIELDS.some(f => draft.capacity[f.key] !== origCapDraft[f.key]))),
   );
 
   const nowSec = monitor?.now || Math.floor(Date.now() / 1000);
@@ -994,6 +1055,7 @@ export function ComputeGridView({
 
       <Modal
         open={Boolean(managingNode && draft)}
+        wide
         title={managingNode ? `节点配置 · ${managingNode.nodeName}` : "节点配置"}
         ariaLabel="节点配置"
         onClose={closeConfigModal}
@@ -1023,11 +1085,10 @@ export function ComputeGridView({
               {(draft.enabled || !managingNode.canEditRoles) && (
                 <>
                   <label>
-                    <span>Lean 作业并发槽位 (1–{managingNode.hardwareMaxSlots})</span>
+                    <span>Lean 作业并发槽位</span>
                     <input
                       type="number"
                       min={1}
-                      max={managingNode.hardwareMaxSlots}
                       disabled={!managingNode.canEditSlots || busyId === managingNode.id}
                       value={draft.configuredSlots}
                       onChange={e => setDraft(d => (d ? { ...d, configuredSlots: e.target.value } : d))}
@@ -1070,6 +1131,36 @@ export function ComputeGridView({
                     <p className="vl-dep-hint" style={{ margin: 0 }}>保存后配置即时下发至节点，后续新建的云电脑沙箱容器立即按新配额生效。</p>
                   </>
                 )}
+              </div>
+            )}
+
+            {managingNode.canEditSlots && (
+              <div className="vl-dep-box">
+                <div className="vl-dep-head">
+                  <strong>算力配额与本地缓存</strong>
+                  <span className="muted mono" style={{ fontSize: 12 }}>数据库集中管理 · 离线可配</span>
+                </div>
+                {Array.from({ length: Math.ceil(CAPACITY_FIELDS.length / 2) }, (_, idx) => CAPACITY_FIELDS.slice(idx * 2, idx * 2 + 2)).map((pair, idx) => (
+                  <div key={idx} className="vl-stat-row">
+                    {pair.map(f => (
+                      <label key={f.key}>
+                        <span>{f.label}</span>
+                        <input
+                          type="number"
+                          min={f.min}
+                          max={f.max}
+                          step={f.step}
+                          disabled={busyId === managingNode.id}
+                          value={draft.capacity[f.key]}
+                          onChange={e =>
+                            setDraft(d => (d ? { ...d, capacity: { ...d.capacity, [f.key]: e.target.value } } : d))
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                ))}
+                <p className="vl-dep-hint" style={{ margin: 0 }}>保存后即时下发至在线节点（离线节点在下次重连时自动生效），立即作用于后续作业与本地缓存淘汰。</p>
               </div>
             )}
 
