@@ -41,6 +41,22 @@ export interface AuthSiteConfig { allowSelfRegister: boolean; inviteCodeRequired
 export interface EmailCodeSentResponse { cooldownSeconds: number; message: string; }
 export interface AuthResponse { token: string; user: UserProfile; }
 
+export interface McpServerConfig {
+  name: string;
+  enabled: boolean;
+  url: string;
+  headers: Record<string, string>;
+  allowedTools: string[];
+  timeoutSeconds: number;
+}
+
+export interface TestMcpServerResponse {
+  ok: boolean;
+  latencyMs: number;
+  tools: Array<{ name: string; description?: string }>;
+  error?: string | null;
+}
+
 export interface AdminSystemSettings {
   auth: { inviteCodeEnabled: boolean; inviteCode: string; inviteCodes: string[]; tokenValidityDays: number; publicDashboardRead: boolean; allowSelfRegister: boolean };
   mail: { host: string; port: number; security: "SSL" | "STARTTLS" | "NONE"; username: string; password: string; fromAddress: string; fromName: string; timeoutSeconds: number };
@@ -48,7 +64,16 @@ export interface AdminSystemSettings {
   sessions: { inactivityTimeoutSeconds: number; sweepIntervalSeconds: number; maxActiveSessionsGlobal: number; maxActiveSessionsPerUser: number; allowConcurrentJobsPerSession: boolean };
   jobs: { diagnosticTimeoutSeconds: number; splitTypecheckTimeoutSeconds: number; acceptanceTimeoutSeconds: number; maxRebaseAttempts: number; maxDiagnosticRetries: number; workerHeartbeatTimeoutSeconds: number; artifactCacheMaxBytes: number; allowedAxioms: string[]; forbiddenTokens: string[] };
   files: { maxWriteBytes: number; maxDocUploadBytes: number; maxReadBytes: number; maxReadLines: number; maxListEntries: number; protectedPaths: string[]; scratchPrefix: string };
-  agent: { enabled: boolean; maxConcurrentRunsPerUser: number; maxGlobalRuns: number; maxDurationMinutes: number; allowPrivateBaseUrl: boolean; autoResumeOnRestart: boolean; webSearch: { provider: "NONE" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string } };
+  agent: {
+    enabled: boolean;
+    maxConcurrentRunsPerUser: number;
+    maxGlobalRuns: number;
+    maxDurationMinutes: number;
+    allowPrivateBaseUrl: boolean;
+    autoResumeOnRestart: boolean;
+    webSearch: { provider: "NONE" | "DEEPSEEK" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string };
+    mcpServers: McpServerConfig[];
+  };
   logger: { matchers: string[]; whiteList: boolean; level: string; showLoggerName: boolean; logFileSaveTime: string };
   hasMailPassword: boolean;
   hasWebSearchApiKey: boolean;

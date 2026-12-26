@@ -1,10 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Bot, Cpu, Eye, EyeOff, KeyRound, Mail, Pencil, RefreshCw, Save, Sliders, X } from "lucide-react";
+import { Bot, Cpu, Eye, EyeOff, KeyRound, Mail, Pencil, Plug, Plus, RefreshCw, Save, Sliders, Trash2, X } from "lucide-react";
 import { apiFetch } from "../api";
 import { errorMessage } from "../format";
 import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
 import { useAbortableLoader, useAsyncStatus } from "../hooks";
-import type { AdminSystemSettings, UserProfile } from "../schema";
+import type { AdminSystemSettings, McpServerConfig, TestMcpServerResponse, UserProfile } from "../schema";
 import { ProjectPolicyFields } from "./ProjectPolicyFields";
 
 type SettingsGroup = "auth" | "mail" | "system" | "runtime" | "agent";
@@ -14,7 +14,7 @@ const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
 const ALL_PLATFORMS = ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64", "windows-x64"] as const;
 const LOG_LEVELS = ["OFF", "SEVERE", "WARNING", "INFO", "CONFIG", "FINE", "FINER", "FINEST", "ALL"] as const;
-const SEARCH_PROVIDERS = ["NONE", "TAVILY", "BRAVE", "SEARXNG"] as const;
+const SEARCH_PROVIDERS = ["NONE", "DEEPSEEK", "TAVILY", "BRAVE", "SEARXNG"] as const;
 const splitLines = (s: string) => s.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
 const numOr = (raw: string, fallback: number) => { const n = Number(raw); return Number.isFinite(n) ? n : fallback; };
 
@@ -28,7 +28,11 @@ function durationToDays(iso: string): number {
 const hydrate = (s: AdminSystemSettings): AdminSystemSettings => ({
   ...s,
   mail: { ...s.mail, password: "" },
-  agent: { ...s.agent, webSearch: { ...s.agent.webSearch, apiKey: "" } },
+  agent: {
+    ...s.agent,
+    webSearch: { ...s.agent.webSearch, apiKey: "" },
+    mcpServers: (s.agent.mcpServers || []).map(m => ({ ...m, headers: { ...(m.headers || {}) }, allowedTools: [...(m.allowedTools || [])] })),
+  },
   clearMailPassword: false,
   clearWebSearchApiKey: false,
 });
@@ -59,6 +63,8 @@ export function SystemSettingsTab({
   const [saving, setSaving] = useState(false);
   const [testMailTo, setTestMailTo] = useState(currentUser?.email || "");
   const mailSt = useAsyncStatus();
+  const [mcpNewHeaders, setMcpNewHeaders] = useState<Record<number, { key: string; value: string }>>({});
+  const [mcpTests, setMcpTests] = useState<Record<number, { busy?: boolean; res?: TestMcpServerResponse; error?: string }>>({});
 
   const { loading, load } = useAbortableLoader(
     signal => apiFetch<AdminSystemSettings>("/api/admin/settings", { signal }),
@@ -78,9 +84,24 @@ export function SystemSettingsTab({
   }
   if (!live || !draft) return null;
 
-  const setEditMode = (next: boolean) => { setDraft(hydrate(live)); onError(""); if (!next) setShowInviteCode(false); setEditing(next); };
+  const setEditMode = (next: boolean) => { setDraft(hydrate(live)); setMcpNewHeaders({}); setMcpTests({}); onError(""); if (!next) setShowInviteCode(false); setEditing(next); };
   const setSec = <K extends SectionKey>(k: K, p: Partial<AdminSystemSettings[K]>) =>
     setDraft(c => (c ? { ...c, [k]: { ...c[k], ...p } } : c));
+  const updateMcp = (idx: number, patch: Partial<McpServerConfig>) =>
+    setDraft(c => (c ? { ...c, agent: { ...c.agent, mcpServers: c.agent.mcpServers.map((m, i) => (i === idx ? { ...m, ...patch } : m)) } } : c));
+  const removeMcp = (idx: number) => {
+    setDraft(c => (c ? { ...c, agent: { ...c.agent, mcpServers: c.agent.mcpServers.filter((_, i) => i !== idx) } } : c));
+    setMcpNewHeaders({}); setMcpTests({});
+  };
+  const testMcpAt = async (idx: number, server: McpServerConfig) => {
+    setMcpTests(p => ({ ...p, [idx]: { busy: true } }));
+    try {
+      const res = await apiFetch<TestMcpServerResponse>("/api/admin/mcp/test", { method: "POST", body: JSON.stringify(server) });
+      setMcpTests(p => ({ ...p, [idx]: { res } }));
+    } catch (e) {
+      setMcpTests(p => ({ ...p, [idx]: { error: errorMessage(e) } }));
+    }
+  };
   const numInput = (label: string, val: number, onChange: (n: number) => void, min = 0, max?: number, step?: number | "any") => (
     <label>
       <span>{label}</span>
@@ -328,8 +349,103 @@ export function SystemSettingsTab({
                       )}
                     </div>
                   </label>
-                  <label><span>自建搜索服务地址（如 SearXNG）</span><input value={d.agent.webSearch.baseUrl} onChange={e => setSec("agent", { webSearch: { ...d.agent.webSearch, baseUrl: e.target.value } })} placeholder="https://searx.example.com" /></label>
+                  <label><span>搜索接口地址（SearXNG 必填，DeepSeek/中转可选）</span><input value={d.agent.webSearch.baseUrl} onChange={e => setSec("agent", { webSearch: { ...d.agent.webSearch, baseUrl: e.target.value } })} placeholder={d.agent.webSearch.provider === "DEEPSEEK" ? "默认 https://api.deepseek.com" : "https://searx.example.com"} /></label>
                 </div>
+              </div>
+
+              <div className="vl-card-box vl-form">
+                <div className="vl-account-card-head">
+                  <h3><Plug size={15} /> 平台外接 MCP 服务器（Streamable HTTP）</h3>
+                  {editing && (
+                    <button type="button" className="vl-btn sm" onClick={() => setSec("agent", { mcpServers: [...d.agent.mcpServers, { name: "", enabled: true, url: "", headers: {}, allowedTools: [], timeoutSeconds: 30 }] })}>
+                      <Plus size={13} /> 添加 MCP
+                    </button>
+                  )}
+                </div>
+                <p className="muted" style={{ margin: "0 0 8px", fontSize: 12 }}>
+                  配置远程 Streamable HTTP MCP 后，全平台所有内置托管 Agent 启动时自动挂载对应工具（工具名为 <code>mcp__&lt;标识名&gt;__&lt;工具名&gt;</code>）；单个 MCP 连接失败仅跳过，不影响 Agent 运行。
+                </p>
+                {d.agent.mcpServers.length === 0 ? (
+                  <p className="muted" style={{ margin: 0, fontSize: 13 }}>暂未配置外接 MCP 服务器。</p>
+                ) : (
+                  <div className="vl-account-stack" style={{ gap: 10 }}>
+                    {d.agent.mcpServers.map((srv, idx) => {
+                      const storedKeys = new Set(Object.keys(live.agent.mcpServers.find(x => x.name === srv.name)?.headers || {}));
+                      const nh = mcpNewHeaders[idx] || { key: "", value: "" };
+                      const t = mcpTests[idx];
+                      return (
+                        <div key={idx} className="vl-card-box" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+                          <div className="vl-account-card-head" style={{ gap: 8, flexWrap: "wrap" }}>
+                            <VlCheckbox disabled={dis} checked={srv.enabled} onChange={enabled => updateMcp(idx, { enabled })} label="启用" />
+                            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                              {editing && (
+                                <button type="button" className="vl-btn sm" disabled={Boolean(t?.busy) || !srv.url.trim()} onClick={() => void testMcpAt(idx, srv)}>
+                                  {t?.busy ? "测试中…" : "测试连接"}
+                                </button>
+                              )}
+                              {editing && (
+                                <button type="button" className="vl-btn sm danger" onClick={() => removeMcp(idx)} title="删除该 MCP">
+                                  <Trash2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="vl-stat-row">
+                            <label>
+                              <span>标识名（字母/数字/下划线/短横线）</span>
+                              <input value={srv.name} onChange={e => updateMcp(idx, { name: e.target.value })} placeholder="如 tavily、context7" />
+                            </label>
+                            <label style={{ flex: 2 }}>
+                              <span>MCP 地址（Streamable HTTP URL）</span>
+                              <input value={srv.url} onChange={e => updateMcp(idx, { url: e.target.value })} placeholder="https://mcp.tavily.com/mcp/" />
+                            </label>
+                            {numInput("超时 (秒)", srv.timeoutSeconds, timeoutSeconds => updateMcp(idx, { timeoutSeconds }), 5, 300)}
+                          </div>
+                          <label>
+                            <span>工具白名单（可选，留空全部暴露，每行或逗号分隔）</span>
+                            <input value={srv.allowedTools.join(", ")} onChange={e => updateMcp(idx, { allowedTools: splitLines(e.target.value) })} placeholder="如 tavily-search, tavily-extract" />
+                          </label>
+                          <div>
+                            <span style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>自定义 HTTP 请求头（敏感值保存后脱敏）</span>
+                            {Object.entries(srv.headers).map(([hk, hv]) => (
+                              <div key={hk} className="vl-code-row" style={{ marginBottom: 4 }}>
+                                <code style={{ minWidth: 120, fontSize: 12 }}>{hk}</code>
+                                <input type="password" value={hv} placeholder={storedKeys.has(hk) ? "已配置（留空保持不变）" : "请求头值"}
+                                  onChange={e => updateMcp(idx, { headers: { ...srv.headers, [hk]: e.target.value } })} />
+                                {editing && (
+                                  <button type="button" className="vl-btn sm" onClick={() => {
+                                    const next = { ...srv.headers }; delete next[hk]; updateMcp(idx, { headers: next });
+                                  }}><X size={12} /></button>
+                                )}
+                              </div>
+                            ))}
+                            {editing && (
+                              <div className="vl-code-row">
+                                <input value={nh.key} onChange={e => setMcpNewHeaders(p => ({ ...p, [idx]: { ...nh, key: e.target.value } }))} placeholder="Header 名，如 Authorization" />
+                                <input type="password" value={nh.value} onChange={e => setMcpNewHeaders(p => ({ ...p, [idx]: { ...nh, value: e.target.value } }))} placeholder="Header 值，如 Bearer xxx" />
+                                <button type="button" className="vl-btn sm" disabled={!nh.key.trim() || !nh.value} onClick={() => {
+                                  updateMcp(idx, { headers: { ...srv.headers, [nh.key.trim()]: nh.value } });
+                                  setMcpNewHeaders(p => ({ ...p, [idx]: { key: "", value: "" } }));
+                                }}><Plus size={12} /> 添加</button>
+                              </div>
+                            )}
+                          </div>
+                          {t?.error && <p className="vl-error" style={{ margin: 0, fontSize: 12 }}>{t.error}</p>}
+                          {t?.res && (
+                            t.res.ok ? (
+                              <p className="vl-success" style={{ margin: 0, fontSize: 12 }}>
+                                连接成功（{t.res.latencyMs}ms）· 发现 {t.res.tools.length} 个工具
+                                {t.res.tools.length > 0 ? `：${t.res.tools.slice(0, 8).map(x => x.name).join(", ")}${t.res.tools.length > 8 ? " …" : ""}` : ""}
+                              </p>
+                            ) : (
+                              <p className="vl-error" style={{ margin: 0, fontSize: 12 }}>连接失败（{t.res.latencyMs}ms）：{t.res.error || "未知错误"}</p>
+                            )
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="vl-card-box vl-form">

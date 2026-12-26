@@ -1338,7 +1338,14 @@ assert(
   `TeX tabular must render natively as HTML table with 0 warnings (got warnings=${JSON.stringify(texTabularRendered.warnings)})`,
 );
 
-// 18. Verify production dist/index.html points to the true #root-mounting JS entry-point
+// 18. Verify DeepSeek search provider & platform MCP settings UI wiring
+const sysSettingsTabSrc = readFileSync(resolve(clientDir, "admin/SystemSettingsTab.tsx"), "utf8");
+assert(
+  sysSettingsTabSrc.includes('"DEEPSEEK"') && sysSettingsTabSrc.includes("mcpServers") && sysSettingsTabSrc.includes("/api/admin/mcp/test"),
+  "SystemSettingsTab must expose DEEPSEEK webSearch provider, mcpServers editor, and /api/admin/mcp/test",
+);
+
+// 19. Verify production dist/index.html points to the true #root-mounting JS entry-point
 if (existsSync(distIndexPath)) {
   const m = /<script\b[^>]*type="module"[^>]*\bsrc="\/?([^"]+)"/i.exec(readFileSync(distIndexPath, "utf8"));
   const p = m?.[1] ? resolve(clientDir, "../dist", m[1]) : "";
