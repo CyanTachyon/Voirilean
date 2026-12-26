@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ExternalLink, KeyRound, Pencil, PlugZap, Plus, Save, Trash2, X } from "lucide-react";
-import { apiFetch, isAbortError } from "./api";
+import { apiFetch } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
 import { errorMessage } from "./format";
@@ -29,25 +29,27 @@ export function AgentProfilesTab() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const loadSeqRef = useRef(0);
+  const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true); setCatalogError("");
     try {
       const [pRes, catRes] = await Promise.allSettled([
-        apiFetch<UserLlmProfileView[]>("/api/agent/profiles", { signal }),
-        apiFetch<CatalogProviderView[]>("/api/agent/providers", { signal }),
+        apiFetch<UserLlmProfileView[]>("/api/agent/profiles"),
+        apiFetch<CatalogProviderView[]>("/api/agent/providers"),
       ]);
-      if (signal?.aborted) return;
+      if (seq !== loadSeqRef.current) return;
       if (pRes.status === "fulfilled") setProfiles(pRes.value || []);
-      else if (!isAbortError(pRes.reason, signal)) setError(errorMessage(pRes.reason));
+      else setError(errorMessage(pRes.reason));
       if (catRes.status === "fulfilled") setProviders(catRes.value || []);
-      else if (!isAbortError(catRes.reason, signal)) {
+      else {
         setProviders([]);
-        setCatalogError(errorMessage(catRes.reason) || "无法加载内置厂商目录（请确认后端已升级并在 central.yaml 启用 agent.enabled: true）");
+        setCatalogError(errorMessage(catRes.reason) || "无法加载托管 Agent 厂商目录（请确认后端已升级并在 central.yaml 启用 agent.enabled: true）");
       }
-    } finally { if (!signal?.aborted) setLoading(false); }
+    } finally { if (seq === loadSeqRef.current) setLoading(false); }
   }, []);
 
-  useEffect(() => { const ac = new AbortController(); void load(ac.signal); return () => ac.abort(); }, [load]);
+  useEffect(() => { void load(); return () => { loadSeqRef.current += 1; }; }, [load]);
 
   useEffect(() => {
     if (!oauthFlow || !["STARTING", "PENDING_DEVICE", "AWAITING_INPUT"].includes(oauthFlow.status)) return;
@@ -120,7 +122,7 @@ export function AgentProfilesTab() {
       <div className="vl-dep-box">
         <div className="vl-dep-head">
           <div>
-            <strong>内置云电脑 Agent 厂商账号{providers.length > 0 ? `（${providers.length} 厂商 · 支持 OAuth 订阅）` : ""}</strong>
+            <strong>托管云电脑 Agent 厂商账号{providers.length > 0 ? `（${providers.length} 厂商 · 支持 OAuth 订阅）` : ""}</strong>
             <p className="vl-dep-hint">仅配置厂商与鉴权凭据（AES-256-GCM 加密存于中央，永不下发至 Worker）；具体模型与思考强度在启动 Agent 时按需选择。</p>
           </div>
           {!draft && (
@@ -128,10 +130,10 @@ export function AgentProfilesTab() {
               const first = providers[0]; if (!first) return;
               setError(""); setNotice("");
               setDraft({ id: null, name: "", provider: first.id, authMode: !first.supportsApiKey && first.supportsOAuth ? "OAUTH" : "API_KEY", baseUrl: "", apiKey: "", testModel: "" });
-            }}><Plus size={13} /> 新增厂商账号</button>
+            }}><Plus size={13} /> {loading && providers.length === 0 ? "加载目录…" : "新增厂商账号"}</button>
           )}
         </div>
-        {catalogError && <p className="vl-error" role="alert" style={{ margin: 0 }}>内置 Agent 厂商目录未就绪：{catalogError}（请确认中央服务端已升级并在 central.yaml 设置 agent.enabled: true）</p>}
+        {catalogError && <p className="vl-error" role="alert" style={{ margin: 0 }}>托管 Agent 厂商目录未就绪：{catalogError}（请确认中央服务端已升级并在 central.yaml 设置 agent.enabled: true）</p>}
         {notice && <p className="vl-success" style={{ margin: 0 }}>{notice}</p>}
         {error && <p className="vl-error" role="alert" style={{ margin: 0 }}>{error}</p>}
 

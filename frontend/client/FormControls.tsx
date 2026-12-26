@@ -131,7 +131,8 @@ export function VlSelect<T extends string = string>({
     const availSpace = Math.max(120, Math.floor(openAbove ? spaceAbove : spaceBelow));
     const maxHeight = Math.min(304, availSpace);
 
-    const maxAllowedWidth = Math.max(160, Math.min(360, vw - margin * 2));
+    const capWidth = Math.min(Math.max(360, Math.ceil(rect.width)), vw - margin * 2);
+    const maxAllowedWidth = Math.max(160, capWidth);
     const desiredMinWidth = Math.min(Math.max(Math.ceil(rect.width), 160), maxAllowedWidth);
     const preferRight = rect.left + Math.max(rect.width, 220) > vw - margin && rect.right > vw / 2;
 
@@ -144,11 +145,11 @@ export function VlSelect<T extends string = string>({
     if (preferRight) {
       const rightOffset = Math.max(margin, Math.round(vw - rect.right));
       style.right = `${rightOffset}px`;
-      style.maxWidth = `${Math.max(desiredMinWidth, Math.min(360, vw - rightOffset - margin))}px`;
+      style.maxWidth = `${Math.max(desiredMinWidth, Math.min(capWidth, vw - rightOffset - margin))}px`;
     } else {
       const leftOffset = Math.max(margin, Math.min(Math.round(rect.left), vw - desiredMinWidth - margin));
       style.left = `${leftOffset}px`;
-      style.maxWidth = `${Math.max(desiredMinWidth, Math.min(360, vw - leftOffset - margin))}px`;
+      style.maxWidth = `${Math.max(desiredMinWidth, Math.min(capWidth, vw - leftOffset - margin))}px`;
     }
 
     if (openAbove) {
@@ -360,7 +361,7 @@ export function VlSelect<T extends string = string>({
         ref={triggerRef}
         type="button"
         role="combobox"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel || placeholder || undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}
@@ -437,11 +438,11 @@ export interface SlidingTabItem<T extends string = string> {
   disabled?: boolean;
 }
 
-export type SlidingTabsVariant = "domain" | "dock" | "dock-inline" | "seg" | "tabs" | "sm";
+export type SlidingTabsVariant = "domain" | "rail" | "dock-inline" | "seg" | "tabs" | "sm";
 
 const VARIANT_CLASSES: Record<SlidingTabsVariant, string> = {
   domain: "vl-slide-domain",
-  dock: "vl-slide-dock",
+  rail: "vl-slide-rail",
   "dock-inline": "vl-slide-dock-inline",
   seg: "vl-slide-seg",
   tabs: "vl-slide-tabs",
@@ -476,11 +477,10 @@ export function SlidingTabs<T extends string = string>({
   const [inset, setInset] = useState<{
     ready: boolean;
     top: number;
-    right: number;
-    bottom: number;
     left: number;
-    overlayWidth: number | null;
-  }>({ ready: false, top: 0, right: 0, bottom: 0, left: 0, overlayWidth: null });
+    width: number;
+    height: number;
+  }>({ ready: false, top: 0, left: 0, width: 0, height: 0 });
 
   const itemsSig = items.map(i => i.value).join("|");
 
@@ -491,33 +491,29 @@ export function SlidingTabs<T extends string = string>({
       setInset(prev => (prev.ready ? { ...prev, ready: false } : prev));
       return;
     }
-    const cw = track.clientWidth;
-    const sw = track.scrollWidth;
-    const tw = Math.max(cw, sw);
-    const th = Math.max(track.clientHeight, track.scrollHeight);
-    if (tw <= 0 || th <= 0) return;
     const left = btn.offsetLeft;
     const top = btn.offsetTop;
-    const right = Math.max(0, tw - (left + btn.offsetWidth));
-    const bottom = Math.max(0, th - (top + btn.offsetHeight));
-    const overlayWidth = sw > cw + 1 ? sw : null;
+    const width = btn.offsetWidth;
+    const height = btn.offsetHeight;
+    if (width <= 0 || height <= 0) return;
     setInset(prev => {
       if (
         prev.ready &&
         Math.abs(prev.top - top) < 0.25 &&
-        Math.abs(prev.right - right) < 0.25 &&
-        Math.abs(prev.bottom - bottom) < 0.25 &&
         Math.abs(prev.left - left) < 0.25 &&
-        prev.overlayWidth === overlayWidth
+        Math.abs(prev.width - width) < 0.25 &&
+        Math.abs(prev.height - height) < 0.25
       ) {
         return prev;
       }
-      return { ready: true, top, right, bottom, left, overlayWidth };
+      return { ready: true, top, left, width, height };
     });
   }, [value]);
 
   useLayoutEffect(() => {
     measure();
+    const raf = window.requestAnimationFrame(measure);
+    return () => window.cancelAnimationFrame(raf);
   }, [measure, items]);
 
   // Keep active tab visible when track overflows horizontally without scrolling the window
@@ -555,7 +551,9 @@ export function SlidingTabs<T extends string = string>({
     if (!track) return;
     const ro = new ResizeObserver(measure);
     ro.observe(track);
-    btnMapRef.current.forEach(el => ro.observe(el));
+    btnMapRef.current.forEach(el => {
+      try { ro.observe(el, { box: "border-box" }); } catch { ro.observe(el); }
+    });
     window.addEventListener("resize", measure);
     track.addEventListener("scroll", measure, { passive: true });
     let cancelled = false;
@@ -571,8 +569,6 @@ export function SlidingTabs<T extends string = string>({
       track.removeEventListener("scroll", measure);
     };
   }, [measure, itemsSig]);
-
-  const clipPath = `inset(${inset.top.toFixed(2)}px ${inset.right.toFixed(2)}px ${inset.bottom.toFixed(2)}px ${inset.left.toFixed(2)}px round 9999px)`;
 
   return (
     <div
@@ -593,6 +589,7 @@ export function SlidingTabs<T extends string = string>({
             type="button"
             role={role === "tablist" ? "tab" : undefined}
             aria-selected={role === "tablist" ? isActive : undefined}
+            aria-label={item.title || undefined}
             title={item.title}
             disabled={item.disabled}
             className={`vl-slide-btn${isActive ? " is-active" : ""}`}
@@ -607,23 +604,28 @@ export function SlidingTabs<T extends string = string>({
         className={`vl-slide-overlay${animated ? " is-animated" : ""}`}
         aria-hidden="true"
         style={{
-          clipPath,
-          WebkitClipPath: clipPath,
+          transform: `translate3d(${inset.left.toFixed(2)}px, ${inset.top.toFixed(2)}px, 0)`,
+          width: `${inset.width.toFixed(2)}px`,
+          height: `${inset.height.toFixed(2)}px`,
           opacity: inset.ready ? 1 : 0,
-          width: inset.overlayWidth != null ? `${inset.overlayWidth}px` : undefined,
         }}
-      >
-        {items.map(item => (
-          <span
-            key={item.value}
-            className={`vl-slide-btn vl-slide-btn-inv${item.disabled ? " is-disabled" : ""}`}
-          >
-            {item.label}
-          </span>
-        ))}
-      </div>
+      />
     </div>
   );
+}
+
+function buildPageNumbers(page: number, totalPages: number): Array<number | "ellipsis"> {
+  if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
+  const nums = new Set<number>([1, totalPages, page, page - 1, page + 1].filter(p => p >= 1 && p <= totalPages));
+  if (page <= 3) { nums.add(2); nums.add(3); nums.add(4); }
+  if (page >= totalPages - 2) { nums.add(totalPages - 1); nums.add(totalPages - 2); nums.add(totalPages - 3); }
+  const sorted = [...nums].sort((a, b) => a - b);
+  const out: Array<number | "ellipsis"> = [];
+  for (let i = 0; i < sorted.length; i++) {
+    if (i > 0 && sorted[i]! - sorted[i - 1]! > 1) out.push("ellipsis");
+    out.push(sorted[i]!);
+  }
+  return out;
 }
 
 export function PaginationBar({
@@ -643,6 +645,16 @@ export function PaginationBar({
   onPageChange: (nextPage: number) => void;
   style?: React.CSSProperties;
 }) {
+  const [jumpVal, setJumpVal] = useState("");
+  const pageNums = totalPages > 2 ? buildPageNumbers(page, totalPages) : null;
+  const submitJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number.parseInt(jumpVal.trim(), 10);
+    if (Number.isFinite(num) && num >= 1 && num <= totalPages) {
+      onPageChange(num);
+      setJumpVal("");
+    }
+  };
   return (
     <div className="leaderboard-pagination" style={style}>
       <button
@@ -651,8 +663,52 @@ export function PaginationBar({
         disabled={disabled || page <= 1}
         onClick={() => onPageChange(Math.max(1, page - 1))}
       >上一页</button>
+      {pageNums && (
+        <div className="vl-page-nums mono" role="navigation" aria-label="页码快速跳转">
+          {pageNums.map((item, idx) =>
+            item === "ellipsis" ? (
+              <span key={`e-${idx}`} className="vl-page-ellipsis" aria-hidden="true">…</span>
+            ) : (
+              <button
+                key={item}
+                type="button"
+                className={`vl-page-num-btn${item === page ? " active" : ""}`}
+                disabled={disabled}
+                aria-current={item === page ? "page" : undefined}
+                onClick={() => onPageChange(item)}
+              >
+                {item}
+              </button>
+            ),
+          )}
+          {totalPages > 7 && (
+            <form className="vl-page-jump" onSubmit={submitJump}>
+              <input
+                type="number"
+                min={1}
+                max={totalPages}
+                disabled={disabled}
+                className="vl-page-jump-input mono"
+                value={jumpVal}
+                onChange={e => setJumpVal(e.target.value)}
+                placeholder="页码"
+                aria-label={`跳转到指定页码 (1-${totalPages})`}
+                title={`输入 1-${totalPages} 回车直达`}
+              />
+              <button
+                type="submit"
+                className="vl-page-jump-btn"
+                disabled={disabled || !jumpVal.trim()}
+                title="跳转到输入的页码"
+              >
+                跳转
+              </button>
+            </form>
+          )}
+        </div>
+      )}
       <span className="leaderboard-page-info">
-        {page} / {totalPages} 页 · {total} {unit}
+        {page.toLocaleString()} / {totalPages.toLocaleString()} 页 · {total.toLocaleString()} {unit}
       </span>
       <button
         type="button"
@@ -744,18 +800,77 @@ export function DagZoomControls({
   onZoomOut,
   onFit,
   extra,
+  inline = false,
+  fitLabel,
 }: {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onFit: () => void;
   extra?: ReactNode;
+  inline?: boolean;
+  fitLabel?: string;
 }) {
   return (
-    <div className="vl-dag-controls vl-glass">
+    <div className={`vl-dag-controls${inline ? " is-inline" : " vl-glass"}`} onPointerDown={e => e.stopPropagation()}>
       {extra}
       <button type="button" className="icon-button" onClick={onZoomIn} title="放大" aria-label="放大"><Plus size={14} /></button>
       <button type="button" className="icon-button" onClick={onZoomOut} title="缩小" aria-label="缩小"><Minus size={14} /></button>
-      <button type="button" className="icon-button" onClick={onFit} title="适应画布" aria-label="适应画布"><Maximize2 size={14} /></button>
+      {fitLabel ? (
+        <button
+          type="button"
+          className="vl-btn sm"
+          style={{ height: 26, padding: "0 8px", fontSize: 11.5 }}
+          onClick={onFit}
+          title={fitLabel}
+          aria-label={fitLabel}
+        >
+          <Maximize2 size={12} /> {fitLabel}
+        </button>
+      ) : (
+        <button type="button" className="icon-button" onClick={onFit} title="适应画布" aria-label="适应画布"><Maximize2 size={14} /></button>
+      )}
     </div>
+  );
+}
+
+export function SkeletonLines({
+  widths,
+  gap = 8,
+  className,
+  style,
+  ariaLabel,
+}: {
+  widths: ReadonlyArray<number | string | readonly [number | string, number]>;
+  gap?: number;
+  className?: string;
+  style?: CSSProperties;
+  ariaLabel?: string;
+}) {
+  return (
+    <div
+      className={className}
+      style={{ display: "flex", flexDirection: "column", gap, ...style }}
+      role={ariaLabel ? "status" : undefined}
+      aria-label={ariaLabel}
+    >
+      {widths.map((w, i) => {
+        const [width, height] = Array.isArray(w) ? w : [w, undefined];
+        return <span key={i} className="vl-inline-skel" style={height ? { width, height } : { width }} />;
+      })}
+    </div>
+  );
+}
+
+export function TableSkeletonRows({ rows, widths }: { rows: number; widths: readonly (number | string)[] }) {
+  return (
+    <>
+      {Array.from({ length: rows }, (_, r) => (
+        <tr key={r}>
+          {widths.map((width, c) => (
+            <td key={c}><span className="vl-inline-skel" style={{ width }} /></td>
+          ))}
+        </tr>
+      ))}
+    </>
   );
 }

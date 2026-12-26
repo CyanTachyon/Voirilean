@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
-import { durationMs, errorMessage, formatDateTime } from "./format";
-import { PaginationBar, VlSelect } from "./FormControls";
+import { clockTime, durationMs, errorMessage, formatDateTime, middleTruncate } from "./format";
+import { PaginationBar, TableSkeletonRows, VlSelect } from "./FormControls";
 import { Modal } from "./Modal";
 import type { LeaderboardEntry, LeaderboardResponse, LeaderboardTaskItem, ProjectSummary, Slice } from "./schema";
 import { useSseResource } from "./useSseEvents";
@@ -60,7 +61,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
   useEffect(() => {
     if (!selectedUser) return;
     const targetUser = selectedUser;
-    const controller = new AbortController();
+    let active = true;
     setTaskLoading(true);
     setTaskError("");
     async function loadTasks() {
@@ -73,26 +74,26 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
         if (effectiveScope === "project" && selectedProject) qs.set("projectId", selectedProject);
         const resp = await apiFetch<Slice<LeaderboardTaskItem>>(
           `/api/leaderboard/${targetUser.userId}/tasks?${qs}`,
-          { cache: "no-store", signal: controller.signal },
+          { cache: "no-store" },
         );
-        if (controller.signal.aborted) return;
+        if (!active) return;
         setTaskData(resp);
       } catch (cause) {
-        if (controller.signal.aborted) return;
+        if (!active) return;
         if (cause instanceof ApiError && cause.status === 401) setTaskData(null);
         setTaskError(errorMessage(cause) || "加载用户任务明细失败");
       } finally {
-        if (!controller.signal.aborted) setTaskLoading(false);
+        if (active) setTaskLoading(false);
       }
     }
     void loadTasks();
-    return () => controller.abort();
+    return () => { active = false; };
   }, [selectedUser, taskPage, effectiveScope, selectedProject, refreshKey, authVersion]);
 
   const openUserTasks = (entry: LeaderboardEntry) => selectUserTasks(entry);
 
   const scopeLabel = effectiveScope === "all"
-    ? "ALL PROJECTS"
+    ? "全部项目"
     : (data?.projectTitle ? `${data.projectId} · ${data.projectTitle}` : selectedProject);
 
   return (
@@ -103,10 +104,10 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
             className="eyebrow"
             style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
           >
-            CONTRIBUTORS · {scopeLabel}
+            协作者贡献统计 · {scopeLabel}
           </div>
-          <h1>协作者榜单</h1>
-          <p>实时查询数据库已完成卡片（COMPLETED）统计排名，点击任意行查看分页任务明细。</p>
+          <h1>荣誉榜</h1>
+          <p>实时统计各项目已完成卡片排名，点击任意协作者查看分页任务明细。</p>
         </div>
         <div className="leaderboard-controls">
           <VlSelect
@@ -129,9 +130,12 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
       </div>
 
       <details className="leaderboard-note-disclosure" style={{ fontSize: 12.5, color: "var(--text-2)" }}>
-        <summary style={{ cursor: "pointer", userSelect: "none" }}>统计口径说明（实时汇总已完成卡片与领取历时）</summary>
+        <summary style={{ cursor: "pointer", userSelect: "none", display: "inline-flex", alignItems: "center", gap: 6, listStyle: "none" }}>
+          <ChevronRight size={13} className="vl-disclosure-chevron" />
+          <span>统计口径说明（实时汇总已完成卡片与领取耗时）</span>
+        </summary>
         <p className="leaderboard-note" style={{ margin: "6px 0 0", lineHeight: 1.6 }}>
-          统计口径：每次访问实时向 PostgreSQL 汇总处于已完成状态（COMPLETED）的卡片，归属于验收完成会话的用户；历时自领取会话创建起算至卡片完成时间。仅在点击具体协作者后才分页加载对应任务清单。
+          统计口径：实时汇总所有已验收完成的任务卡，归属于完成验收会话的协作者；耗时自领取会话创建起算至卡片验收完成。仅在点击具体协作者后才分页加载对应任务清单。
         </p>
       </details>
 
@@ -146,11 +150,30 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
         </div>
       )}
 
-      {!data ? (!error && <p className="leaderboard-empty" role="status">正在从数据库实时统计排行榜…</p>) : (
+      {!data ? (!error && (
+        <div className="leaderboard-table-wrap" role="status" aria-label="正在加载荣誉榜">
+          <table className="leaderboard-table">
+            <thead>
+              <tr>
+                <th>排名</th>
+                <th>协作者</th>
+                <th>完成卡片</th>
+                <th>平均耗时</th>
+                <th>累计耗时</th>
+                <th>最近完成</th>
+                <th>明细</th>
+              </tr>
+            </thead>
+            <tbody>
+              <TableSkeletonRows rows={5} widths={[24, 120, 52, 64, 64, 96, 48]} />
+            </tbody>
+          </table>
+        </div>
+      )) : (
         <>
           <div className="leaderboard-meta">
-            已完成卡片 <strong>{data.totalCompleted}</strong> 项
-            {" · "}上榜协作者 <strong>{data.entries.length}</strong> 人
+            已完成卡片 <strong>{data.totalCompleted.toLocaleString()}</strong> 项
+            {" · "}上榜协作者 <strong>{data.entries.length.toLocaleString()}</strong> 人
             {" · "}实时查询于 <time dateTime={data.generatedAt}>{formatDateTime(data.generatedAt)}</time>
           </div>
 
@@ -162,8 +185,8 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                     <th>排名</th>
                     <th>协作者</th>
                     <th>完成卡片</th>
-                    <th>平均历时</th>
-                    <th>累计历时</th>
+                    <th>平均耗时</th>
+                    <th>累计耗时</th>
                     <th>最近完成</th>
                     <th>明细</th>
                   </tr>
@@ -174,11 +197,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                       .filter(([, count]) => count > 0)
                       .sort((a, b) => b[1] - a[1]);
                     return (
-                      <tr
-                        key={row.userId}
-                        className="leaderboard-row-clickable"
-                        onClick={() => openUserTasks(row)}
-                      >
+                      <tr key={row.userId}>
                         <td data-label="排名">
                           <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>
                             {String(row.rank).padStart(2, "0")}
@@ -186,29 +205,33 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                         </td>
                         <td className="vl-resp-primary" data-label="协作者">
                           <div>
-                            <strong>{row.displayName || row.username}</strong>
-                            <div><small>@{row.username}{row.email ? ` · ${row.email}` : ""}</small></div>
+                            <button type="button" className="vl-card-title-btn" onClick={() => openUserTasks(row)}>
+                              <strong style={{ fontWeight: 600 }}>{row.displayName || row.username}</strong>
+                            </button>
+                            <div><small className="mono">@{row.username}</small></div>
                           </div>
                         </td>
                         <td data-label="完成卡片">
                           <div>
-                            <div><strong>{row.completedCount}</strong> 项</div>
+                            <div><strong>{row.completedCount.toLocaleString()}</strong> 项</div>
                             {kinds.length > 0 && (
                               <div className="leaderboard-kind-badges">
                                 {kinds.map(([kind, count]) => (
                                   <span key={kind} className="leaderboard-kind-tag">
-                                    {CARD_KIND_LABELS[kind] || kind} {count}
+                                    {CARD_KIND_LABELS[kind] || kind} {count.toLocaleString()}
                                   </span>
                                 ))}
                               </div>
                             )}
                           </div>
                         </td>
-                        <td data-label="平均历时">{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</td>
-                        <td data-label="累计历时">
+                        <td data-label="平均耗时">{row.avgDurationMs != null ? durationMs(row.avgDurationMs) : "—"}</td>
+                        <td data-label="累计耗时">
                           <div>
                             <div>{row.timedCount > 0 ? durationMs(row.totalDurationMs) : "—"}</div>
-                            <small>{row.timedCount} / {row.completedCount} 项计时</small>
+                            {row.timedCount < row.completedCount && (
+                              <small>{row.timedCount.toLocaleString()} / {row.completedCount.toLocaleString()} 项计时</small>
+                            )}
                           </div>
                         </td>
                         <td data-label="最近完成"><small className="leaderboard-time">{formatDateTime(row.lastCompletedAt)}</small></td>
@@ -237,12 +260,23 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
         title={selectedUser ? `${selectedUser.displayName || selectedUser.username}（@${selectedUser.username}）` : ""}
         ariaLabel="协作者完成任务明细"
         onClose={() => setSelectedUser(null)}
+        footer={selectedUser && taskData && taskData.totalSize > PAGE_SIZE ? (
+          <PaginationBar
+            page={taskPage}
+            totalPages={Math.max(1, Math.ceil(taskData.totalSize / PAGE_SIZE))}
+            total={taskData.totalSize}
+            unit="项"
+            disabled={taskLoading}
+            onPageChange={setTaskPage}
+            style={{ width: "100%", marginTop: 0 }}
+          />
+        ) : undefined}
       >
         {selectedUser && (
           <div className="vl-modal-body">
             <p className="leaderboard-modal-sub">
               {effectiveScope === "all" ? "全平台范围" : `项目 ${data?.projectId || selectedProject}`}
-              {" · "}共 {taskData?.totalSize ?? selectedUser.completedCount} 项已完成卡片
+              {" · "}共 {(taskData?.totalSize ?? selectedUser.completedCount).toLocaleString()} 项已完成卡片
             </p>
             {taskError && <p className="vl-error" role="alert">{taskError}</p>}
             {taskLoading ? (
@@ -252,56 +286,54 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                 <table className="leaderboard-table leaderboard-modal-table vl-resp-table">
                   <thead>
                     <tr>
-                      {effectiveScope === "all" && <th>项目</th>}
-                      <th>卡片</th>
+                      {effectiveScope === "all" && <th style={{ width: 148 }}>项目</th>}
+                      <th style={{ width: "26%" }}>卡片</th>
                       <th>标题</th>
-                      <th>类型</th>
-                      <th>历时</th>
-                      <th>完成时间</th>
+                      <th style={{ width: 64 }}>类型</th>
+                      <th style={{ width: 118 }}>耗时</th>
+                      <th style={{ width: 124 }}>完成时间</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {taskData.list.map(item => (
+                    {taskData.list.map(item => {
+                      const completedMs = item.completedAt ? Date.parse(item.completedAt) : NaN;
+                      const completedCompact = Number.isFinite(completedMs)
+                        ? clockTime(Math.floor(completedMs / 1000), true)
+                        : formatDateTime(item.completedAt);
+                      return (
                       <tr key={`${item.projectId}:${item.cardCode}`}>
                         {effectiveScope === "all" && (
                           <td data-label="项目">
-                            <span className="leaderboard-proj-pill">{item.projectId}</span>
+                            <span className="leaderboard-proj-pill" title={item.projectId}>{item.projectId}</span>
                           </td>
                         )}
-                        <td className="vl-resp-primary" data-label="卡片">
+                        <td className="vl-resp-primary" data-label="卡片" title={item.cardCode}>
                           <button
                             type="button"
                             className="leaderboard-card-link"
+                            title={item.cardCode}
                             onClick={() => {
                               setSelectedUser(null);
                               onSelect(item.cardCode, item.projectId);
                             }}
-                          ><code>{item.cardCode}</code></button>
+                          ><code>{middleTruncate(item.cardCode, 28)}</code></button>
                         </td>
-                        <td data-label="标题">{item.title}</td>
+                        <td data-label="标题" title={item.title}><span className="leaderboard-title-clamp">{item.title}</span></td>
                         <td data-label="类型"><span className="leaderboard-kind-tag">{CARD_KIND_LABELS[item.kind] || item.kind}</span></td>
-                        <td data-label="历时">{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
-                        <td data-label="完成时间"><small className="leaderboard-time">{formatDateTime(item.completedAt)}</small></td>
+                        <td data-label="耗时" style={{ whiteSpace: "nowrap" }}>{item.durationMs != null ? durationMs(item.durationMs) : "—"}</td>
+                        <td data-label="完成时间">
+                          <small className="leaderboard-time" title={formatDateTime(item.completedAt)}>{completedCompact}</small>
+                        </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             ) : (
               !taskError && <p className="muted">该范围下暂无可展示的已完成卡片。</p>
             )}
-
-              {taskData && (
-                <PaginationBar
-                  page={taskPage}
-                  totalPages={Math.max(1, Math.ceil(taskData.totalSize / PAGE_SIZE))}
-                  total={taskData.totalSize}
-                  unit="项"
-                  disabled={taskLoading}
-                  onPageChange={setTaskPage}
-                />
-              )}
-            </div>
+          </div>
         )}
       </Modal>
     </section>

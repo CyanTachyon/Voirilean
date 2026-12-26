@@ -48,10 +48,13 @@ export function CreateCardModal({
   const [error, setError] = useState("");
 
   const existingCodeSet = useMemo(() => new Set(existingCards.map(c => c.code)), [existingCards]);
-  const repairableTargets = useMemo(
-    () => existingCards.filter(c => !["error", "canceled"].includes(c.status) && Boolean(c.targetPath)),
-    [existingCards],
-  );
+  const repairableTargets = useMemo(() => {
+    const list = existingCards.filter(c => !["error", "canceled"].includes(c.status) && Boolean(c.targetPath));
+    if (prefillTargetCard?.targetPath && !list.some(c => c.code === prefillTargetCard.code)) {
+      return [prefillTargetCard, ...list];
+    }
+    return list;
+  }, [existingCards, prefillTargetCard]);
 
   useEffect(() => {
     if (!open) return;
@@ -118,8 +121,22 @@ export function CreateCardModal({
   };
 
   return (
-    <Modal open={open} wide title={`在项目 ${project.id} 创建独立任务卡`} ariaLabel="创建任务卡" onClose={onClose}>
-      <form className="vl-form" onSubmit={handleSubmit}>
+    <Modal
+      open={open}
+      wide
+      title={prefillTargetCard ? `为 ${project.id}:${prefillTargetCard.code} 创建修复维护卡` : `在项目 ${project.id} 创建独立任务卡`}
+      ariaLabel={prefillTargetCard ? `修复 ${prefillTargetCard.code} 目标契约` : "创建任务卡"}
+      onClose={onClose}
+      footer={(
+        <>
+          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
+          <button type="submit" form="vl-create-card-form" className="vl-btn primary" disabled={creating}>
+            {creating ? "创建中…" : "创建任务卡"}
+          </button>
+        </>
+      )}
+    >
+      <form id="vl-create-card-form" className="vl-form" onSubmit={handleSubmit}>
         <div className="vl-stat-row">
           <label><span>卡片代号 Code</span><input required value={cardCode} onChange={e => setCardCode(e.target.value)} placeholder={cardKind === "MAINTENANCE" ? "如 FIX_C03" : "如 L01"} /></label>
           <label><span>标题</span><input required value={cardTitle} onChange={e => setCardTitle(e.target.value)} /></label>
@@ -158,7 +175,7 @@ export function CreateCardModal({
 
         {cardKind === "MAINTENANCE" && (
           <div className="vl-maint-picker">
-            <span>快捷选择待修复的目标卡片（点击加入 / 移除 <code>ownedPaths</code>）</span>
+            <span>快捷选择待修复的目标卡片（点击加入 / 移除自有代码路径）</span>
             {repairableTargets.length > 0 ? (
               <div className="vl-maint-chips">
                 {repairableTargets.map(c => {
@@ -186,10 +203,10 @@ export function CreateCardModal({
         <label>
           <span>
             {cardKind === "MAINTENANCE"
-              ? `ownedPaths（可自由组合已有卡 src/Targets/<Code>.lean、src/${modRoot}/Specs/、src/${modRoot}/Impl/、OVERVIEW.md，每行或逗号分隔）`
+              ? `自有代码路径（可自由组合已有卡 src/Targets/<Code>.lean、src/${modRoot}/Specs/、src/${modRoot}/Impl/、OVERVIEW.md，每行或逗号分隔）`
               : cardKind === "SPEC"
-                ? `ownedPaths（SPEC 卡须含至少一个 src/${modRoot}/Specs/*.lean，可选辅助 src/${modRoot}/Impl/ 文件或目录）`
-                : `ownedPaths（位于 src/${modRoot}/Impl/ 下，支持单文件、多文件或目录前缀）`}
+                ? `自有代码路径（SPEC 卡须含至少一个 src/${modRoot}/Specs/*.lean，可选辅助 src/${modRoot}/Impl/ 文件或目录）`
+                : `自有代码路径（位于 src/${modRoot}/Impl/ 下，支持单文件、多文件或目录前缀）`}
           </span>
           <textarea
             required
@@ -203,7 +220,7 @@ export function CreateCardModal({
         <label>
           <span>
             {cardKind === "MAINTENANCE"
-              ? "本卡自身锁定目标 Lean 代码（可选，留空则仅验证并写回所编辑的 ownedPaths）"
+              ? "本卡自身锁定目标 Lean 代码（可选，留空则仅验证并写回所编辑的自有代码路径）"
               : "锁定目标 Lean 代码 (src/Targets/<Code>.lean)"}
           </span>
           <textarea
@@ -221,10 +238,6 @@ export function CreateCardModal({
 
         <label><span>目标与范围描述</span><textarea rows={3} value={cardDesc} onChange={e => setCardDesc(e.target.value)} /></label>
         {error && <p className="vl-error" role="alert">{error}</p>}
-        <div className="vl-form-actions">
-          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
-          <button type="submit" className="vl-btn primary" disabled={creating}>{creating ? "创建中…" : "创建任务卡"}</button>
-        </div>
       </form>
     </Modal>
   );

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "../api";
 import { SearchInput } from "../FormControls";
+import { useMediaQuery } from "../hooks";
 import type { LeanViewMode } from "../navigation";
 import type { ModuleSearchResponse, Snapshot } from "../schema";
 import { useModuleDetails } from "../useSnapshot";
 import { LeanConstellation3D } from "./LeanConstellation3D";
-import { LeanSourceReader } from "./LeanSourceReader";
 import { LeanSpectralGraph2D } from "./LeanSpectralGraph2D";
 import { LeanTreemapView } from "./LeanTreemapView";
 
@@ -13,9 +13,8 @@ interface LeanAtlasViewProps {
   snapshot: Snapshot | null;
   loading?: boolean;
   mode: LeanViewMode;
-  initialDocPath?: string | null;
-  initialLine?: number | null;
   onChangeMode: (mode: LeanViewMode) => void;
+  onOpenFile: (path: string, line?: number) => void;
   onOpenCardDossier: (cardCode: string) => void;
 }
 
@@ -23,28 +22,28 @@ export function LeanAtlasView({
   snapshot,
   loading = false,
   mode,
-  initialDocPath,
-  initialLine,
   onChangeMode,
+  onOpenFile,
   onOpenCardDossier,
 }: LeanAtlasViewProps) {
   const modules = snapshot?.modules || [];
+  const modulesRef = useRef(modules);
+  modulesRef.current = modules;
   const projectId = snapshot?.project.id || "";
 
   const [selectedModId, setSelectedModId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMatchedIds, setSearchMatchedIds] = useState<Set<string> | null>(null);
-  const [targetLine, setTargetLine] = useState<number | undefined>(initialLine || undefined);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const isCompact = useMediaQuery("(max-width: 768px)");
 
-  // Sync initialDocPath (e.g. jump from 3D Preview, Card Dossier, or ⌘K)
-  useEffect(() => {
-    if (!initialDocPath || !modules.length) return;
-    const found = modules.find(m => m.path === initialDocPath || m.id === initialDocPath);
-    if (found) {
-      setSelectedModId(found.id);
-      if (initialLine) setTargetLine(initialLine);
+  const handleSearchChange = useCallback((v: string) => {
+    setSearchQuery(v);
+    if (!v.trim()) {
+      setSearchMatchedIds(null);
+      setSearchLoading(false);
     }
-  }, [initialDocPath, initialLine, modules]);
+  }, []);
 
   const selectedMod = useMemo(
     () => modules.find(m => m.id === selectedModId) || null,
@@ -59,36 +58,60 @@ export function LeanAtlasView({
     [detailedModules, selectedModId, selectedMod],
   );
 
-  // Server-assisted Lean declaration search (/api/module-search)
+  // Reset search state cleanly when switching projects
+  useEffect(() => {
+    setSearchQuery("");
+    setSearchMatchedIds(null);
+    setSearchLoading(false);
+  }, [projectId]);
+
+  // Instant local id/path match + debounced server-assisted Lean declaration search (/api/module-search)
+  const hasModules = modules.length > 0;
+  const searchSeqRef = useRef(0);
   useEffect(() => {
     const q = searchQuery.trim();
+    const seq = ++searchSeqRef.current;
     if (!q || !projectId) {
       setSearchMatchedIds(null);
+      setSearchLoading(false);
       return;
     }
+    const low = q.toLowerCase();
+    const localIds = new Set(
+      modulesRef.current.filter(m => m.id.toLowerCase().includes(low) || m.path.toLowerCase().includes(low)).map(m => m.id),
+    );
+    setSearchMatchedIds(localIds);
+    setSearchLoading(true);
     const timer = window.setTimeout(async () => {
-      const low = q.toLowerCase();
-      const combined = new Set(
-        modules.filter(m => m.id.toLowerCase().includes(low) || m.path.toLowerCase().includes(low)).map(m => m.id),
-      );
+      if (searchSeqRef.current !== seq) return;
+      const combined = new Set(localIds);
       try {
         const res = await apiFetch<ModuleSearchResponse>(
           `/api/module-search?projectId=${encodeURIComponent(projectId)}&q=${encodeURIComponent(q)}`,
         );
+        if (searchSeqRef.current !== seq) return;
         for (const id of res.ids || []) combined.add(id);
-      } catch { /* keep local matches */ }
-      setSearchMatchedIds(combined);
-    }, 240);
-    return () => window.clearTimeout(timer);
-  }, [searchQuery, projectId, modules]);
+      } catch {
+        if (searchSeqRef.current !== seq) return;
+      } finally {
+        if (searchSeqRef.current === seq) {
+          setSearchMatchedIds(combined);
+          setSearchLoading(false);
+        }
+      }
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+      searchSeqRef.current++;
+    };
+  }, [searchQuery, projectId, hasModules]);
 
-  const openModuleReader = useCallback(
+  const openModuleFile = useCallback(
     (modId: string, line?: number) => {
-      setSelectedModId(modId);
-      setTargetLine(line);
-      onChangeMode("reader");
+      const mod = modulesRef.current.find(m => m.id === modId);
+      onOpenFile(mod ? mod.path : modId, line);
     },
-    [onChangeMode],
+    [onOpenFile],
   );
 
   const totalDecls = useMemo(() => modules.reduce((s, m) => s + m.declarationCount, 0), [modules]);
@@ -98,43 +121,48 @@ export function LeanAtlasView({
     return (
       <LeanConstellation3D
         projectId={projectId}
+        projectTitle={snapshot?.project.title || projectId}
         modules={modules}
         loading={loading}
         totalDecls={totalDecls}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        searchMatchedIds={searchMatchedIds}
         selectedModId={selectedModId}
         detailedSelected={detailedSelected}
         loadingDecls={loadingDecls}
         onSelectModId={setSelectedModId}
-        onOpenReader={openModuleReader}
+        onOpenReader={openModuleFile}
         onOpenCardDossier={onOpenCardDossier}
       />
     );
   }
 
   return (
-    <section className="vl-main-workspace full-bleed has-project-dock" aria-label="Lean 代码光谱图谱">
+    <section className={`vl-main-workspace full-bleed has-mode-rail${mode === "spectral" ? " is-dag-view" : ""}`} aria-label="Lean 代码光谱图谱">
       <div className="vl-subview-header">
         <div className="vl-subview-title">
           <div className="eyebrow">
-            LEAN SPECTRAL ATLAS · {modules.length} MODULES · {totalDecls} DECLARATIONS
+            Lean 形式化图谱 ·{" "}
+            {modules.length === 0 && loading ? (
+              "正在加载模块索引…"
+            ) : (
+              <>
+                {searchMatchedIds !== null
+                  ? (searchLoading
+                    ? `检索声明中…（已匹配 ${searchMatchedIds.size.toLocaleString()}+ 模块）`
+                    : `匹配 ${searchMatchedIds.size.toLocaleString()} / ${modules.length.toLocaleString()} 模块`)
+                  : `${modules.length.toLocaleString()} 模块`}{" "}
+                · <span style={{ whiteSpace: "nowrap" }}>{totalDecls.toLocaleString()} 声明</span>
+              </>
+            )}
           </div>
-          <h1>
-            {mode === "spectral"
-              ? "2D 模块依赖图谱"
-              : mode === "treemap"
-                ? "代码分形热力图"
-                : "数学笔记与 Lean 双栏对照阅读"}
-          </h1>
+          <h1>{mode === "spectral" ? "2D 模块依赖图谱" : "模块分布与密度索引"}</h1>
         </div>
 
         <SearchInput
           value={searchQuery}
-          onChange={setSearchQuery}
+          onChange={handleSearchChange}
+          clearable
           placeholder="检索模块或 Lean 声明…"
-          style={{ minWidth: 210, maxWidth: "100%" }}
+          style={{ flex: isCompact ? "1 1 100%" : "0 1 240px", minWidth: isCompact ? 0 : 210, maxWidth: "100%" }}
         />
       </div>
 
@@ -143,12 +171,15 @@ export function LeanAtlasView({
           projectId={projectId}
           modules={modules}
           loading={loading}
+          searchQuery={searchQuery}
           searchMatchedIds={searchMatchedIds}
           selectedModId={selectedModId}
           detailedSelected={detailedSelected}
           loadingDecls={loadingDecls}
           onSelectModId={setSelectedModId}
-          onOpenReader={openModuleReader}
+          onClearSearch={() => handleSearchChange("")}
+          onOpenReader={openModuleFile}
+          onSwitchTreemap={() => onChangeMode("treemap")}
           onOpenCardDossier={onOpenCardDossier}
         />
       )}
@@ -156,23 +187,11 @@ export function LeanAtlasView({
       {mode === "treemap" && (
         <LeanTreemapView
           modules={modules}
+          loading={loading}
+          searchQuery={searchQuery}
           searchMatchedIds={searchMatchedIds}
-          onOpenReader={openModuleReader}
-        />
-      )}
-
-      {mode === "reader" && (
-        <LeanSourceReader
-          projectId={projectId}
-          modules={modules}
-          searchMatchedIds={searchMatchedIds}
-          selectedMod={selectedMod}
-          detailedSelected={detailedSelected}
-          targetLine={targetLine}
-          onSelectModId={setSelectedModId}
-          onTargetLineChange={setTargetLine}
-          onOpenReader={openModuleReader}
-          onOpenCardDossier={onOpenCardDossier}
+          onClearSearch={() => handleSearchChange("")}
+          onOpenReader={openModuleFile}
         />
       )}
     </section>

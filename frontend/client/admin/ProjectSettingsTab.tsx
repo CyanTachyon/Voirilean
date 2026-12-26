@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Lock, RefreshCw, Square, Terminal } from "lucide-react";
 import { apiFetch, cancelJob } from "../api";
-import { badgeToneClass, buildCacheBadgeMeta } from "../domain";
+import { badgeToneClass, buildCacheBadgeMeta, jobStateLabel, PROJECT_STATUS_LABELS } from "../domain";
 import { clockTime, durationMs, errorMessage } from "../format";
 import { VlSelect } from "../FormControls";
 import type { ProjectSummary } from "../schema";
@@ -104,15 +104,27 @@ export function ProjectSettingsTab({
   };
 
   const cacheMeta = buildCacheBadgeMeta(bc);
+  const isDirty =
+    title.trim() !== project.title ||
+    goal.trim() !== project.goal ||
+    status !== project.status ||
+    toolchain.trim() !== project.leanToolchain ||
+    policy.maxChildrenPerSplit !== project.config.maxChildrenPerSplit ||
+    policy.maxSplitDepth !== project.config.maxSplitDepth ||
+    policy.invalidStatementThreshold !== project.config.invalidStatementThreshold ||
+    policy.deduplicateInvalidBySameUser !== project.config.deduplicateInvalidBySameUser ||
+    policy.requireTerminalApproval !== project.config.requireTerminalApproval ||
+    policy.autoRollbackGenesis !== project.config.autoRollbackGenesis ||
+    policy.requireCardNotes !== project.config.requireCardNotes;
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
       <div className="vl-card-box">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-          <div>
+          <div style={{ flex: "1 1 320px", minWidth: 0 }}>
             <h3 style={{ margin: "0 0 6px" }}>编译校验与中央缓存预热 ({project.moduleRoot})</h3>
             <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-              在不改变项目状态（支持 ACTIVE / COMPLETED / ARCHIVED）与主线版本号的前提下，派发受信任节点执行全量 <code>lake build {project.moduleRoot}</code>、全部 <code>Targets</code> 编译与显式公理审计，并将便携 <code>.olean</code> 产物写入中央共享缓存（若存在同版本依赖快照则自动回填 pinned 缓存）。
+              在不改变项目状态（支持进行中 / 已完成 / 已归档项目）与主线版本号的前提下，派发受信任节点执行全量 <code>lake build {project.moduleRoot}</code>、全部 <code>Targets</code> 编译与显式公理审计，并将便携 <code>.olean</code> 产物写入中央共享缓存（若存在同版本依赖快照则自动回填 pinned 缓存）。
             </p>
           </div>
           <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -121,12 +133,12 @@ export function ProjectSettingsTab({
         </div>
 
         <div className="vl-project-meta" style={{ marginTop: 12 }}>
-          <span>主线 Lean 版本: #{headLeanRev}</span>
+          <span>主线 Lean 版本: #{headLeanRev}（全仓 Rev #{project.headRevisionSeq}）</span>
           <span>中央缓存版本: {bc?.cachedLeanRevisionSeq != null ? `#${bc.cachedLeanRevisionSeq}` : "无"}</span>
-          <span>已缓存模块数: {bc?.cachedModules ?? 0}</span>
+          <span>已缓存 .olean 模块: {(bc?.cachedModules ?? 0).toLocaleString()}</span>
           {bc?.lastRebuildState && (
             <span>
-              最近重编译: <strong>{bc.lastRebuildState}</strong>
+              最近重编译: <strong>{jobStateLabel(bc.lastRebuildState)}</strong>
               {bc.lastRebuildDurationMs != null ? ` (${durationMs(bc.lastRebuildDurationMs)})` : ""}
               {bc.lastRebuildFinishedAt != null ? ` · ${clockTime(bc.lastRebuildFinishedAt)}` : ""}
             </span>
@@ -135,7 +147,7 @@ export function ProjectSettingsTab({
 
         {bc?.lastRebuildState && bc.lastRebuildState !== "PASSED" && bc.lastRebuildFailureReason && (
           <p className="vl-error" style={{ marginTop: 10, marginBottom: 0 }}>
-            最近失败原因：{bc.lastRebuildFailureReason}
+            {bc.lastRebuildState === "CANCELLED" ? "最近取消原因：" : "最近失败原因："}{bc.lastRebuildFailureReason}
           </p>
         )}
 
@@ -194,7 +206,10 @@ export function ProjectSettingsTab({
                 ariaLabel="项目状态"
                 value={status}
                 disabled={readOnly}
-                options={["ACTIVE", "COMPLETED", "ARCHIVED"].map(v => ({ value: v, label: v }))}
+                options={(["ACTIVE", "COMPLETED", "ARCHIVED"] as const).map(v => ({
+                  value: v,
+                  label: `${PROJECT_STATUS_LABELS[v] || v} (${v})`,
+                }))}
                 onChange={v => setStatus(v as ProjectSummary["status"])}
               />
             </label>
@@ -208,7 +223,7 @@ export function ProjectSettingsTab({
                 <Lock size={12} /> 只读模式（仅全局管理员或本项目管理员可修改配置）
               </span>
             ) : (
-              <button type="submit" className="vl-btn primary" disabled={saving}>{saving ? "保存中…" : "保存配置"}</button>
+              <button type="submit" className="vl-btn primary" disabled={saving || !isDirty}>{saving ? "保存中…" : "保存配置"}</button>
             )}
           </div>
         </form>

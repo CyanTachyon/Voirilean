@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { adminCardRollbackAction, cancelJob, forceCloseSession, isAbortError } from "./api";
 import { acquireBodyScrollLock } from "./browser";
 import { promptDialog } from "./DialogHost";
@@ -69,10 +69,6 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-export function useCoarsePointer(): boolean {
-  return useMediaQuery("(pointer: coarse)");
-}
-
 export function useBackdropDismiss(onDismiss: (e: ReactMouseEvent) => void) {
   const startedOnBackdropRef = useRef(false);
   return {
@@ -90,25 +86,41 @@ export function useBackdropDismiss(onDismiss: (e: ReactMouseEvent) => void) {
   };
 }
 
+const escapeStack: Array<{ close: () => void; capture: boolean }> = [];
+let escapeListenerAttached = false;
+
+function handleGlobalEscape(e: KeyboardEvent) {
+  if (e.key !== "Escape" || escapeStack.length === 0) return;
+  const top = escapeStack[escapeStack.length - 1]!;
+  e.preventDefault();
+  e.stopPropagation();
+  if (top.capture) e.stopImmediatePropagation();
+  top.close();
+}
+
 export function useDialogEscapeAndScrollLock(open: boolean, onClose: () => void, captureEscape = false) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
     const release = acquireBodyScrollLock();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (captureEscape) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-      }
-      onClose();
-    };
-    window.addEventListener("keydown", onKey, captureEscape);
+    const entry = { close: () => onCloseRef.current(), capture: captureEscape };
+    escapeStack.push(entry);
+    if (!escapeListenerAttached) {
+      window.addEventListener("keydown", handleGlobalEscape, true);
+      escapeListenerAttached = true;
+    }
     return () => {
       release();
-      window.removeEventListener("keydown", onKey, captureEscape);
+      const idx = escapeStack.lastIndexOf(entry);
+      if (idx >= 0) escapeStack.splice(idx, 1);
+      if (escapeStack.length === 0 && escapeListenerAttached) {
+        window.removeEventListener("keydown", handleGlobalEscape, true);
+        escapeListenerAttached = false;
+      }
     };
-  }, [open, onClose, captureEscape]);
+  }, [open, captureEscape]);
 }
 
 export function useAbortableLoader<T>(
@@ -117,44 +129,35 @@ export function useAbortableLoader<T>(
   onError?: (msg: string) => void,
 ) {
   const [loading, setLoading] = useState(false);
-  const ctrlRef = useRef<AbortController | null>(null);
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
   const fnRef = useRef({ fetcher, onSuccess, onError });
   fnRef.current = { fetcher, onSuccess, onError };
 
   const load = useCallback(async () => {
-    ctrlRef.current?.abort();
-    const ctrl = new AbortController();
-    ctrlRef.current = ctrl;
+    const seq = ++seqRef.current;
+    const signal = new AbortController().signal;
     setLoading(true);
     try {
-      const data = await fnRef.current.fetcher(ctrl.signal);
-      if (!ctrl.signal.aborted) fnRef.current.onSuccess(data);
+      const data = await fnRef.current.fetcher(signal);
+      if (mountedRef.current && seq === seqRef.current) fnRef.current.onSuccess(data);
     } catch (e) {
-      if (!isAbortError(e, ctrl.signal)) fnRef.current.onError?.(errorMessage(e));
+      if (mountedRef.current && seq === seqRef.current && !isAbortError(e, signal)) {
+        fnRef.current.onError?.(errorMessage(e));
+      }
     } finally {
-      if (!ctrl.signal.aborted) setLoading(false);
+      if (mountedRef.current && seq === seqRef.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => () => { ctrlRef.current?.abort(); }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqRef.current += 1;
+    };
+  }, []);
   return { loading, load };
-}
-
-export function clickableProps(onActivate: () => void) {
-  return {
-    role: "button" as const,
-    tabIndex: 0,
-    onClick: () => {
-      if (window.getSelection()?.toString()) return;
-      onActivate();
-    },
-    onKeyDown: (e: ReactKeyboardEvent) => {
-      if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
-        e.preventDefault();
-        onActivate();
-      }
-    },
-  };
 }
 
 async function promptDangerAction(

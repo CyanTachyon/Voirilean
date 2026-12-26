@@ -14,10 +14,10 @@ const NUMERIC_FIELDS: ReadonlyArray<[NumericPolicyKey, string, string]> = [
 ];
 
 const CHECKBOX_FIELDS: ReadonlyArray<[BoolPolicyKey, string, string]> = [
-  ["requireTerminalApproval", "TERMINAL 需人工审批", "提交 TERMINAL 后需人工审批 (requireTerminalApproval)"],
-  ["deduplicateInvalidBySameUser", "INVALID_STATEMENT 同用户去重", "INVALID_STATEMENT 按同用户去重 (deduplicateInvalidBySameUser)"],
+  ["requireTerminalApproval", "TERMINAL 需人工审批", "提交 TERMINAL 终极卡后需人工审批"],
+  ["deduplicateInvalidBySameUser", "命题错误同用户去重", "同一用户重复上报命题错误仅计 1 次"],
   ["autoRollbackGenesis", "TERMINAL 错误自动退回 GENESIS", "TERMINAL 连续错误自动退回 GENESIS"],
-  ["requireCardNotes", "强制填写 notes/<Code>.tex", "验收强制要求非空 notes/<Code>.tex"],
+  ["requireCardNotes", "强制要求数学笔记", "验收强制要求提交非空数学笔记 (.tex)"],
 ];
 
 export function ProjectPolicyFields({

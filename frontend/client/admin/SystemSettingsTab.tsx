@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Bot, Cpu, KeyRound, Mail, Pencil, RefreshCw, Save, Sliders, X } from "lucide-react";
+import { Bot, Cpu, Eye, EyeOff, KeyRound, Mail, Pencil, RefreshCw, Save, Sliders, X } from "lucide-react";
 import { apiFetch } from "../api";
 import { errorMessage } from "../format";
-import { SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
+import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
 import { useAbortableLoader, useAsyncStatus } from "../hooks";
 import type { AdminSystemSettings, UserProfile } from "../schema";
 import { ProjectPolicyFields } from "./ProjectPolicyFields";
@@ -35,14 +35,24 @@ const hydrate = (s: AdminSystemSettings): AdminSystemSettings => ({
 
 export function SystemSettingsTab({
   currentUser,
+  group: controlledGroup,
+  onChangeGroup,
   onMessage,
   onError,
 }: {
   currentUser: UserProfile | null;
+  group?: SettingsGroup;
+  onChangeGroup?: (next: SettingsGroup) => void;
   onMessage: (msg: string) => void;
   onError: (err: string) => void;
 }) {
-  const [group, setGroup] = useState<SettingsGroup>("auth");
+  const [localGroup, setLocalGroup] = useState<SettingsGroup>("auth");
+  const group = controlledGroup ?? localGroup;
+  const setGroup = (next: SettingsGroup) => {
+    setLocalGroup(next);
+    onChangeGroup?.(next);
+  };
+  const [showInviteCode, setShowInviteCode] = useState(false);
   const [live, setLive] = useState<AdminSystemSettings | null>(null);
   const [draft, setDraft] = useState<AdminSystemSettings | null>(null);
   const [editing, setEditing] = useState(false);
@@ -58,10 +68,17 @@ export function SystemSettingsTab({
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { if (!testMailTo && currentUser?.email) setTestMailTo(currentUser.email); }, [currentUser?.email, testMailTo]);
-  if (loading && !live) return <p className="muted">正在加载系统配置…</p>;
+  if (loading && !live) {
+    return (
+      <div className="vl-account-stack" role="status" aria-label="正在加载系统配置">
+        <SkeletonLines className="vl-card-box" gap={10} widths={[[180, 16], "74%"]} />
+        <SkeletonLines className="vl-card-box" gap={12} widths={[[140, 15], "90%", "68%"]} />
+      </div>
+    );
+  }
   if (!live || !draft) return null;
 
-  const setEditMode = (next: boolean) => { setDraft(hydrate(live)); onError(""); setEditing(next); };
+  const setEditMode = (next: boolean) => { setDraft(hydrate(live)); onError(""); if (!next) setShowInviteCode(false); setEditing(next); };
   const setSec = <K extends SectionKey>(k: K, p: Partial<AdminSystemSettings[K]>) =>
     setDraft(c => (c ? { ...c, [k]: { ...c[k], ...p } } : c));
   const numInput = (label: string, val: number, onChange: (n: number) => void, min = 0, max?: number, step?: number | "any") => (
@@ -77,7 +94,7 @@ export function SystemSettingsTab({
     setSaving(true); onError("");
     try {
       const updated = await apiFetch<AdminSystemSettings>("/api/admin/settings", { method: "PUT", body: JSON.stringify(draft) });
-      setLive(updated); setDraft(hydrate(updated)); setEditing(false);
+      setLive(updated); setDraft(hydrate(updated)); setShowInviteCode(false); setEditing(false);
       onMessage("系统配置已写入 central.yaml 并完成热重载。");
     } catch (err) { onError(errorMessage(err)); } finally { setSaving(false); }
   };
@@ -117,13 +134,13 @@ export function SystemSettingsTab({
       </div>
 
       <SlidingTabs<SettingsGroup>
-        variant="tabs" ariaLabel="系统设置分组" value={group} onChange={setGroup}
+        variant="tabs" className="vl-settings-tabs" ariaLabel="系统设置分组" value={group} onChange={setGroup}
         items={[
           { value: "auth", label: <><KeyRound size={13} /> 认证与注册</> },
           { value: "mail", label: <><Mail size={13} /> 系统邮箱</> },
           { value: "system", label: <><Sliders size={13} /> 平台与工作区</> },
           { value: "runtime", label: <><Cpu size={13} /> 会话 / 作业 / 文件</> },
-          { value: "agent", label: <><Bot size={13} /> 内置 Agent 与日志</> },
+          { value: "agent", label: <><Bot size={13} /> 托管 Agent 与日志</> },
         ]}
       />
 
@@ -134,12 +151,26 @@ export function SystemSettingsTab({
               <h3>认证与注册策略</h3>
               <div className="vl-policy-checks">
                 <VlCheckbox disabled={dis} checked={d.auth.allowSelfRegister} onChange={allowSelfRegister => setSec("auth", { allowSelfRegister })} label="允许自主注册" />
-                <VlCheckbox disabled={dis} checked={d.auth.publicDashboardRead} onChange={publicDashboardRead => setSec("auth", { publicDashboardRead })} label="允许未登录只读看板" />
+                <VlCheckbox disabled={dis} checked={d.auth.publicDashboardRead} onChange={publicDashboardRead => setSec("auth", { publicDashboardRead })} label="允许未登录只读浏览" />
                 <VlCheckbox disabled={dis} checked={d.auth.inviteCodeEnabled} onChange={inviteCodeEnabled => setSec("auth", { inviteCodeEnabled })} label="启用注册邀请码限制" />
               </div>
               <div className="vl-stat-row">
-                <label><span>主邀请码</span><input value={d.auth.inviteCode} onChange={e => setSec("auth", { inviteCode: e.target.value })} /></label>
-                {numInput("JWT 有效期 (天)", d.auth.tokenValidityDays, tokenValidityDays => setSec("auth", { tokenValidityDays }), 1)}
+                <label>
+                  <span>主邀请码</span>
+                  <div className="vl-code-row">
+                    {dis ? (
+                      <input type="text" value={d.auth.inviteCode ? "已配置（点击「编辑设置」后可查看）" : "未配置"} readOnly />
+                    ) : (
+                      <>
+                        <input type={showInviteCode ? "text" : "password"} value={d.auth.inviteCode} onChange={e => setSec("auth", { inviteCode: e.target.value })} />
+                        <button type="button" className="vl-btn sm" onClick={() => setShowInviteCode(v => !v)} title={showInviteCode ? "隐藏主邀请码" : "显示主邀请码"}>
+                          {showInviteCode ? <EyeOff size={13} /> : <Eye size={13} />} {showInviteCode ? "隐藏" : "显示"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </label>
+                <label><span>JWT 有效期 (天)</span><input type="number" min={1} value={d.auth.tokenValidityDays} onChange={e => setSec("auth", { tokenValidityDays: numOr(e.target.value, 1) })} /></label>
               </div>
               <label>
                 <span>额外可用邀请码（每行或逗号分隔）</span>
@@ -187,8 +218,8 @@ export function SystemSettingsTab({
                 <h3>平台与工作区</h3>
                 <div className="vl-stat-row">
                   <label style={{ flex: "2 1 260px" }}>
-                    <span>对外公开基础 URL (publicBaseUrl)</span>
-                    <input required value={d.system.publicBaseUrl} onChange={e => setSec("system", { publicBaseUrl: e.target.value })} />
+                    <span>对外公开访问地址</span>
+                    <input required value={d.system.publicBaseUrl} onChange={e => setSec("system", { publicBaseUrl: e.target.value })} placeholder="https://example.com" />
                   </label>
                   <label>
                     <span>工作区版本号</span>
@@ -255,7 +286,7 @@ export function SystemSettingsTab({
                   {numInput("最大读行 / 列表条目", d.files.maxReadLines, v => setSec("files", { maxReadLines: v, maxListEntries: v }), 1)}
                 </div>
                 <div className="vl-form-grid-2">
-                  <label><span>实验目录前缀 (scratchPrefix)</span><input value={d.files.scratchPrefix} onChange={e => setSec("files", { scratchPrefix: e.target.value })} /></label>
+                  <label><span>实验目录前缀</span><input value={d.files.scratchPrefix} onChange={e => setSec("files", { scratchPrefix: e.target.value })} /></label>
                   <label><span>受保护路径（每行/逗号分隔）</span><textarea rows={3} value={d.files.protectedPaths.join("\n")} onChange={e => setSec("files", { protectedPaths: splitLines(e.target.value) })} /></label>
                 </div>
               </div>
@@ -268,12 +299,12 @@ export function SystemSettingsTab({
                 <div className="vl-account-card-head">
                   <h3>内置托管 Agent</h3>
                   <span className={`vl-badge ${d.hasAgentEncryptionKey ? "tone-ok" : "tone-warn"}`}>
-                    主加密密钥 (encryptionKey)：{d.hasAgentEncryptionKey ? "已配置" : "未配置"}
+                    凭据主加密密钥：{d.hasAgentEncryptionKey ? "已配置" : "未配置"}
                   </span>
                 </div>
                 <div className="vl-policy-checks">
                   <VlCheckbox disabled={dis} checked={d.agent.enabled} onChange={enabled => setSec("agent", { enabled })} label="启用内置托管 Agent" />
-                  <VlCheckbox disabled={dis} checked={d.agent.allowPrivateBaseUrl} onChange={allowPrivateBaseUrl => setSec("agent", { allowPrivateBaseUrl })} label="允许内网/本地 LLM baseUrl（关闭 SSRF 拦截）" />
+                  <VlCheckbox disabled={dis} checked={d.agent.allowPrivateBaseUrl} onChange={allowPrivateBaseUrl => setSec("agent", { allowPrivateBaseUrl })} label="允许内网或本地模型接口地址（关闭内网访问限制）" />
                 </div>
                 <div className="vl-stat-row">
                   {numInput("单用户并发上限", d.agent.maxConcurrentRunsPerUser, maxConcurrentRunsPerUser => setSec("agent", { maxConcurrentRunsPerUser }), 1)}
@@ -296,7 +327,7 @@ export function SystemSettingsTab({
                       )}
                     </div>
                   </label>
-                  <label><span>搜索 Base URL（SearXNG 等）</span><input value={d.agent.webSearch.baseUrl} onChange={e => setSec("agent", { webSearch: { ...d.agent.webSearch, baseUrl: e.target.value } })} placeholder="https://searx.example.com" /></label>
+                  <label><span>自建搜索服务地址（如 SearXNG）</span><input value={d.agent.webSearch.baseUrl} onChange={e => setSec("agent", { webSearch: { ...d.agent.webSearch, baseUrl: e.target.value } })} placeholder="https://searx.example.com" /></label>
                 </div>
               </div>
 
@@ -311,10 +342,10 @@ export function SystemSettingsTab({
                 </div>
                 <div className="vl-policy-checks">
                   <VlCheckbox disabled={dis} checked={d.logger.showLoggerName} onChange={showLoggerName => setSec("logger", { showLoggerName })} label="显示 Logger 名称" />
-                  <VlCheckbox disabled={dis} checked={d.logger.whiteList} onChange={whiteList => setSec("logger", { whiteList })} label="matchers 作为白名单（取消则为黑名单）" />
+                  <VlCheckbox disabled={dis} checked={d.logger.whiteList} onChange={whiteList => setSec("logger", { whiteList })} label="过滤规则按白名单生效（取消则按黑名单过滤）" />
                 </div>
                 <label>
-                  <span>日志过滤正则 matchers（每行一条）</span>
+                  <span>日志过滤正则规则（每行一条）</span>
                   <textarea rows={2} value={d.logger.matchers.join("\n")} onChange={e => setSec("logger", { matchers: splitLines(e.target.value) })} />
                 </label>
               </div>
@@ -333,10 +364,14 @@ export function SystemSettingsTab({
       {group === "mail" && (
         <div className="vl-card-box">
           <h3><Mail size={15} /> 系统邮箱（SMTP）连通性测试</h3>
-          <p className="muted" style={{ margin: "6px 0 12px" }}>保存上方邮箱配置后，可立即发送测试邮件验证 SMTP 发信是否畅通。</p>
+          <p className="muted" style={{ margin: "6px 0 12px" }}>
+            {editing
+              ? "保存上方邮箱配置后，可立即发送测试邮件验证 SMTP 发信是否畅通。"
+              : "当前处于只读锁定状态，点击右上角「编辑设置」解锁后可发送测试邮件。"}
+          </p>
           <form className="vl-code-row" onSubmit={handleSendTestMail} style={{ maxWidth: 460 }}>
-            <input required type="email" className="vl-input" value={testMailTo} onChange={e => setTestMailTo(e.target.value)} placeholder="输入接收测试邮件的邮箱地址" />
-            <button type="submit" className="vl-btn primary" disabled={mailSt.busy}>{mailSt.busy ? "发送中…" : "发送测试邮件"}</button>
+            <input required type="email" className="vl-input" disabled={dis} value={testMailTo} onChange={e => setTestMailTo(e.target.value)} placeholder="输入接收测试邮件的邮箱地址" />
+            <button type="submit" className="vl-btn" disabled={dis || mailSt.busy || !testMailTo.trim()}>{mailSt.busy ? "发送中…" : "发送测试邮件"}</button>
           </form>
           {mailSt.error && <p className="vl-error" role="alert" style={{ marginTop: 10 }}>{mailSt.error}</p>}
           {mailSt.notice && <p className="vl-success" role="status" style={{ marginTop: 10 }}>{mailSt.notice}</p>}

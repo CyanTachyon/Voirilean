@@ -7,9 +7,11 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
-import { SearchInput, SlidingTabs } from "../FormControls";
+import { middleTruncate } from "../format";
+import { PaginationBar, SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
+import { useMediaQuery } from "../hooks";
 import type { CardViewMode } from "../navigation";
 import type { NodeStatus, ProgressNode, Snapshot } from "../schema";
 import { CardDagCanvas, type CardDagCanvasHandle } from "./CardDagCanvas";
@@ -28,7 +30,7 @@ const FILTER_STATUSES: readonly { value: NodeStatus | "all"; label: string }[] =
   { value: "active", label: "进行中" },
   { value: "ready", label: "就绪" },
   { value: "blocked", label: "待依赖" },
-  { value: "pending_approval", label: "待审批" },
+  { value: "pending_approval", label: "待审/复核" },
   { value: "error", label: "错误" },
   { value: "canceled", label: "已取消" },
 ];
@@ -43,15 +45,26 @@ const EMPTY_LAYOUT: DagLayoutResult = { nodes: [], byId: new Map(), edges: [], w
 const isLiveCard = (n: ProgressNode, showDebris: boolean) =>
   showDebris || (n.status !== "canceled" && !(n.status === "error" && n.splitRolledBack));
 
+const matchesStatus = (n: ProgressNode, status: NodeStatus | "all") =>
+  status === "all" ||
+  n.status === status ||
+  (status === "pending_approval" && n.status === "needs_human_review");
+
 const matchesCard = (n: ProgressNode, status: NodeStatus | "all", qLower: string) =>
-  (status === "all" || n.status === status) &&
+  matchesStatus(n, status) &&
   (!qLower ||
     n.id.toLowerCase().includes(qLower) ||
     n.title.toLowerCase().includes(qLower) ||
     (n.parentCardCode || "").toLowerCase().includes(qLower));
 
+const cardStatusRank = (n: ProgressNode) => {
+  if (n.status === "error" || n.status === "canceled") return 3;
+  if (n.status === "completed") return n.cardKind === "MAINTENANCE" ? 2 : 1;
+  return 0;
+};
+
 const sortCards = (a: ProgressNode, b: ProgressNode) =>
-  a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id);
+  cardStatusRank(a) - cardStatusRank(b) || a.splitDepth - b.splitDepth || b.priority - a.priority || a.id.localeCompare(b.id);
 
 export function CardPracticalViews({
   snapshot,
@@ -66,9 +79,15 @@ export function CardPracticalViews({
   const [filterScope, setFilterScope] = useState<"subgraph" | "full">("subgraph");
   const [matchCursor, setMatchCursor] = useState(0);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [tablePage, setTablePage] = useState(1);
+  const [sortKey, setSortKey] = useState<"default" | "id" | "status" | "depth" | "up" | "down">("default");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const isTouchLike = useMediaQuery("(pointer: coarse), (max-width: 768px)");
+  const isCompact = useMediaQuery("(max-width: 768px)");
 
   const canvasRef = useRef<CardDagCanvasHandle | null>(null);
-  const hasFittedProjectRef = useRef("");
+  const prevCoordSpaceRef = useRef("");
 
   const nodes = snapshot?.nodes || [];
   const edges = snapshot?.edges || [];
@@ -122,17 +141,18 @@ export function CardPracticalViews({
   const safeCursor = matchedNodes.length ? matchCursor % matchedNodes.length : 0;
   const focusedMatch = filterActive && matchedNodes.length ? matchedNodes[safeCursor] ?? null : null;
 
-  const fitSig = `${projectId}:${mode}:${effectiveShowDebris ? 1 : 0}:${filterActive ? 1 : 0}:${filterScope}:${activeLayout.nodes.length}:${matchedNodes.length}:${matchedNodes[0]?.id || ""}:${matchedNodes[matchedNodes.length - 1]?.id || ""}`;
+  const coordSpaceKey = `${projectId}:${filterActive && filterScope === "subgraph" ? "sub" : "full"}:${effectiveShowDebris ? 1 : 0}`;
+  const fitSig = `${coordSpaceKey}:${mode}:${filterActive ? 1 : 0}:${activeLayout.nodes.length}:${matchedNodes.length}:${matchedNodes[0]?.id || ""}:${matchedNodes[matchedNodes.length - 1]?.id || ""}`;
   useEffect(() => {
     if (mode !== "dag") return;
     const raf = requestAnimationFrame(() => {
-      const animate = hasFittedProjectRef.current === projectId;
-      hasFittedProjectRef.current = projectId;
+      const animate = prevCoordSpaceRef.current === coordSpaceKey;
+      prevCoordSpaceRef.current = coordSpaceKey;
       if (filterActive && filterScope === "full" && matchedIds.size > 0) canvasRef.current?.fitToIds(matchedIds, animate);
-      else canvasRef.current?.fitToAll(animate);
+      else canvasRef.current?.fitToAll(animate, !filterActive);
     });
     return () => cancelAnimationFrame(raf);
-  }, [fitSig, mode, projectId, filterActive, filterScope, matchedIds]);
+  }, [fitSig, coordSpaceKey, mode, filterActive, filterScope, matchedIds]);
 
   const stepMatch = useCallback((delta: number) => {
     if (!matchedNodes.length) return;
@@ -149,32 +169,122 @@ export function CardPracticalViews({
     if (matchedNodes.length > 1) setMatchCursor((safeCursor + 1) % matchedNodes.length);
   };
 
-  const filteredTableNodes = useMemo(
-    () => nodes.filter(n => isLiveCard(n, effectiveShowDebris) && matchesCard(n, statusFilter, query.trim().toLowerCase())).sort(sortCards),
-    [nodes, effectiveShowDebris, statusFilter, query],
-  );
+  const toggleSort = (nextKey: "id" | "status" | "depth" | "up" | "down") => {
+    if (sortKey === nextKey) setSortDir(d => (d === "asc" ? "desc" : "asc"));
+    else { setSortKey(nextKey); setSortDir(nextKey === "up" || nextKey === "down" ? "desc" : "asc"); }
+  };
+  const sortArrow = (k: "id" | "status" | "depth" | "up" | "down") =>
+    sortKey === k
+      ? <span style={{ color: "var(--text-1)", fontWeight: 700 }}>{sortDir === "asc" ? " ↑" : " ↓"}</span>
+      : <span aria-hidden="true" style={{ opacity: 0.64 }}> ↕</span>;
+  const thAriaSort = (k: "id" | "status" | "depth" | "up" | "down"): "ascending" | "descending" | "none" =>
+    sortKey === k ? (sortDir === "asc" ? "ascending" : "descending") : "none";
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const item of FILTER_STATUSES) counts[item.value] = 0;
+    for (const n of nodes) {
+      if (n.status === "error" || n.status === "canceled") counts[n.status] = (counts[n.status] || 0) + 1;
+      if (!isLiveCard(n, effectiveShowDebris)) continue;
+      counts.all += 1;
+      if (n.status === "pending_approval" || n.status === "needs_human_review") {
+        counts.pending_approval += 1;
+      } else if (n.status !== "error" && n.status !== "canceled" && counts[n.status] != null) {
+        counts[n.status] += 1;
+      }
+    }
+    return counts;
+  }, [nodes, effectiveShowDebris]);
+
+  const filteredTableNodes = useMemo(() => {
+    const list = nodes.filter(n => isLiveCard(n, effectiveShowDebris) && matchesCard(n, statusFilter, query.trim().toLowerCase()));
+    if (sortKey === "default") return list.sort(sortCards);
+    const dir = sortDir === "asc" ? 1 : -1;
+    return list.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "id") cmp = a.id.localeCompare(b.id);
+      else if (sortKey === "status") cmp = a.status.localeCompare(b.status);
+      else if (sortKey === "depth") cmp = a.splitDepth - b.splitDepth;
+      else if (sortKey === "up") cmp = (upstreamCountById.get(a.id) ?? 0) - (upstreamCountById.get(b.id) ?? 0);
+      else if (sortKey === "down") cmp = (downstreamCountById.get(a.id) ?? 0) - (downstreamCountById.get(b.id) ?? 0);
+      return cmp * dir || a.id.localeCompare(b.id);
+    });
+  }, [nodes, effectiveShowDebris, statusFilter, query, sortKey, sortDir, upstreamCountById, downstreamCountById]);
+  const liveTotal = useMemo(() => nodes.filter(n => isLiveCard(n, false)).length, [nodes]);
+  const scopedTotal = effectiveShowDebris ? nodes.length : liveTotal;
+  const TABLE_PAGE_SIZE = isCompact ? 25 : 60;
+  useEffect(() => { setTablePage(1); }, [projectId, statusFilter, effectiveShowDebris, query, sortKey, sortDir]);
+  const tableTotalPages = Math.max(1, Math.ceil(filteredTableNodes.length / TABLE_PAGE_SIZE));
+  const safeTablePage = Math.min(tablePage, tableTotalPages);
+  const pagedTableNodes = filteredTableNodes.slice((safeTablePage - 1) * TABLE_PAGE_SIZE, safeTablePage * TABLE_PAGE_SIZE);
 
   return (
-    <section className="vl-main-workspace full-bleed has-project-dock" aria-label="卡片工程实用视图">
+    <section className={`vl-main-workspace full-bleed has-mode-rail${mode === "dag" ? " is-dag-view" : ""}`} aria-label="卡片工程实用视图">
       <div className="vl-subview-header">
         <div className="vl-subview-title">
-          <div className="eyebrow">CARDS PRACTICAL ATLAS · {snapshot?.project.id || "PROJECT"}</div>
+          <div className="eyebrow">任务卡视图 · {snapshot?.project.title || snapshot?.project.id || "项目"}</div>
           <h1>{mode === "dag" ? "2D 卡片依赖拓扑图" : "卡片结构化清单"}</h1>
         </div>
-        <span className="mono muted" style={{ fontSize: 12 }}>
-          共 {nodes.length} 张卡片 · {edges.length} 条依赖边
+        <span
+          className="mono muted"
+          style={{ fontSize: 12 }}
+          title={
+            liveTotal < nodes.length
+              ? `有效卡片 = 不含已取消及拆卡回滚错误卡；当前共 ${nodes.length.toLocaleString()} 张，其中 ${(nodes.length - liveTotal).toLocaleString()} 张已取消/回滚`
+              : undefined
+          }
+        >
+          {!snapshot
+            ? "正在加载卡片拓扑…"
+            : mode === "table" && (filterActive || !effectiveShowDebris)
+              ? !effectiveShowDebris && liveTotal < nodes.length
+                ? `当前展示 ${filteredTableNodes.length.toLocaleString()} / 有效 ${liveTotal.toLocaleString()}\u00A0张（不含 ${(nodes.length - liveTotal).toLocaleString()}\u00A0张已取消/回滚）`
+                : `当前展示 ${filteredTableNodes.length.toLocaleString()} / 共 ${scopedTotal.toLocaleString()}\u00A0张卡片`
+              : mode === "dag" && !effectiveShowDebris && !filterActive && liveTotal < nodes.length
+                ? `有效 ${liveTotal.toLocaleString()} / 共 ${nodes.length.toLocaleString()}\u00A0张卡片 · ${fullLayout.edges.length.toLocaleString()}\u00A0条依赖边`
+                : liveTotal < nodes.length
+                  ? `有效 ${liveTotal.toLocaleString()}\u00A0张（不含 ${(nodes.length - liveTotal).toLocaleString()}\u00A0张已取消/回滚）· 共 ${nodes.length.toLocaleString()}\u00A0张 · ${edges.length.toLocaleString()}\u00A0条依赖边`
+                  : `共 ${nodes.length.toLocaleString()}\u00A0张卡片 · ${edges.length.toLocaleString()}\u00A0条依赖边`}
         </span>
       </div>
 
+      {/* Compact Mobile Filter Trigger for 2D DAG to maximize canvas viewport */}
+      {mode === "dag" && isTouchLike && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8 }}>
+          <button
+            type="button"
+            className={`vl-btn sm${mobileFilterOpen || filterActive ? " primary" : ""}`}
+            onClick={() => setMobileFilterOpen(v => !v)}
+          >
+            <SlidersHorizontal size={13} /> {mobileFilterOpen ? "收起筛选" : "筛选与检索"}
+            {filterActive && !mobileFilterOpen && (
+              <span className="mono">({matchedNodes.length})</span>
+            )}
+          </button>
+          <button type="button" className="vl-btn sm" onClick={() => canvasRef.current?.fitToAll(true, false)}>
+            全景适应
+          </button>
+        </div>
+      )}
+
       {/* Shared Search & Status Filter Toolbar */}
-      <div
-        className="vl-card"
-        style={{ marginBottom: 14, padding: "11px 14px", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}
-      >
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-          <div style={{ minWidth: 190, flex: "0 1 260px", maxWidth: "100%" }} onKeyDown={onSearchKeyDown}>
-            <SearchInput value={query} onChange={setQuery} placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
-          </div>
+      {(!(mode === "dag" && isTouchLike) || mobileFilterOpen) && (() => {
+        const debrisCheck = (
+          <VlCheckbox
+            checked={!effectiveShowDebris}
+            title="隐藏已取消及拆卡回滚的错误卡片"
+            onChange={hide => {
+              if (hide) {
+                setShowDebris(false);
+                if (statusFilter === "error" || statusFilter === "canceled") setStatusFilter("all");
+              } else {
+                setShowDebris(true);
+              }
+            }}
+            label={!effectiveShowDebris && nodes.length > liveTotal ? `隐藏已取消/回滚 (${(nodes.length - liveTotal).toLocaleString()})` : "隐藏已取消/回滚"}
+          />
+        );
+        const statusTabs = (
           <SlidingTabs<NodeStatus | "all">
             variant="sm"
             ariaLabel="按卡片状态筛选"
@@ -185,48 +295,162 @@ export function CardPracticalViews({
                 setShowDebris(true);
               }
             }}
-            items={FILTER_STATUSES.map(item => ({
-              value: item.value,
-              label: (
-                <>
-                  {item.value !== "all" && <span className={`vl-dot dot-${item.value}`} />}
-                  {item.label}
-                </>
-              ),
-            }))}
+            items={FILTER_STATUSES.filter(item => effectiveShowDebris || (item.value !== "error" && item.value !== "canceled")).map(item => {
+              const count = statusCounts[item.value] || 0;
+              return {
+                value: item.value,
+                label: (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    {item.value !== "all" && <span className={`vl-dot dot-${item.value}`} />}
+                    {item.label}
+                    <span className="mono" style={{ opacity: count === 0 ? 0.52 : 0.72, fontSize: "0.9em" }}>
+                      ({count.toLocaleString()})
+                    </span>
+                  </span>
+                ),
+              };
+            })}
           />
-        </div>
+        );
+        const isDesktopCompact = !isCompact;
+        return (
+          <div
+            className={`vl-card vl-practical-filter-bar${isDesktopCompact ? " is-dag-compact" : ""}`}
+            style={isDesktopCompact ? undefined : { marginBottom: 14, padding: "11px 14px", display: "flex", flexDirection: "column", gap: 10 }}
+          >
+            {isDesktopCompact ? (
+              <>
+                <div style={{ flex: "0 1 210px", minWidth: 164 }} onKeyDown={onSearchKeyDown}>
+                  <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
+                </div>
+                {statusTabs}
+                <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                  {mode === "table" && filterActive && (
+                    <button
+                      type="button"
+                      className="vl-btn sm"
+                      onClick={() => { setQuery(""); setStatusFilter("all"); }}
+                      title="清除当前搜索与状态筛选"
+                    >
+                      清空筛选 ({(statusFilter !== "all" ? 1 : 0) + (qLower ? 1 : 0)})
+                    </button>
+                  )}
+                  {debrisCheck}
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, flex: "1 1 260px", minWidth: 0 }}>
+                    <div style={{ minWidth: isCompact ? 0 : 220, flex: isCompact ? "1 1 100%" : "1 1 260px", maxWidth: isCompact ? "100%" : 420 }} onKeyDown={onSearchKeyDown}>
+                      <SearchInput value={query} onChange={setQuery} clearable placeholder="搜索卡号、标题或父卡…" style={{ width: "100%" }} />
+                    </div>
+                    {mode === "table" && filterActive && (
+                      <span className="vl-badge tone-info mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <span>
+                          已筛选：{statusFilter !== "all" ? CARD_STATUS_META[statusFilter]?.label || statusFilter : ""}
+                          {statusFilter !== "all" && qLower ? " · " : ""}
+                          {qLower ? `“${query.trim()}”` : ""} ({filteredTableNodes.length.toLocaleString()})
+                        </span>
+                        <button
+                          type="button"
+                          style={{ border: 0, background: "transparent", color: "inherit", cursor: "pointer", padding: 0, fontWeight: 700, lineHeight: 1 }}
+                          onClick={() => { setQuery(""); setStatusFilter("all"); }}
+                          aria-label="清除当前搜索与状态筛选"
+                          title="清除当前搜索与状态筛选"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                  {debrisCheck}
+                </div>
 
-        <button
-          type="button"
-          className={`vl-btn sm ${!effectiveShowDebris ? "primary" : ""}`}
-          onClick={() => {
-            if (effectiveShowDebris) {
-              if (statusFilter === "error" || statusFilter === "canceled") setStatusFilter("all");
-              setShowDebris(false);
-            } else {
-              setShowDebris(true);
-            }
-          }}
-        >
-          {effectiveShowDebris ? "隐藏已取消/回滚" : "显示全部状态"}
-        </button>
-      </div>
+                {!isCompact ? statusTabs : (
+                  <div style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 8, width: "100%", minWidth: 0 }}>
+                    <VlSelect<NodeStatus | "all">
+                      size="sm"
+                      ariaLabel="按卡片状态筛选"
+                      value={statusFilter}
+                      options={FILTER_STATUSES.map(item => {
+                        const count = statusCounts[item.value] || 0;
+                        return {
+                          value: item.value,
+                          label: `状态：${item.label} (${count.toLocaleString()})`,
+                          dotColor: item.value !== "all" ? CARD_STATUS_META[item.value]?.color : undefined,
+                        };
+                      })}
+                      onChange={next => {
+                        setStatusFilter(next);
+                        if (next === "all" || next === "error" || next === "canceled") setShowDebris(true);
+                      }}
+                    />
+                    {mode === "table" && (
+                      <>
+                        <VlSelect<"default" | "id" | "status" | "depth" | "up" | "down">
+                          size="sm"
+                          ariaLabel="卡片排序方式"
+                          value={sortKey}
+                          options={[
+                            { value: "default", label: "排序：默认" },
+                            { value: "id", label: "排序：卡号" },
+                            { value: "status", label: "排序：状态" },
+                            { value: "depth", label: "排序：深度" },
+                            { value: "up", label: "排序：前置依赖" },
+                            { value: "down", label: "排序：下游依赖" },
+                          ]}
+                          onChange={next => {
+                            setSortKey(next);
+                            setSortDir(next === "up" || next === "down" ? "desc" : "asc");
+                          }}
+                        />
+                        {sortKey !== "default" && (
+                          <button
+                            type="button"
+                            className="vl-btn sm"
+                            aria-label="切换升降序"
+                            title={sortDir === "asc" ? "当前升序，点击切换降序" : "当前降序，点击切换升序"}
+                            onClick={() => setSortDir(d => (d === "asc" ? "desc" : "asc"))}
+                          >
+                            {sortDir === "asc" ? "升序 ↑" : "降序 ↓"}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
 
-      {mode === "dag" ? (
-        <div className="vl-dag-shell">
+      {!snapshot ? (
+        <div className="vl-loading">正在加载项目卡片视图…</div>
+      ) : mode === "dag" ? (
+        <div className={`vl-dag-shell${isTouchLike ? " is-mobile-dag" : ""}`}>
           <div className="vl-dag-toolbar">
             <div className="vl-dag-toolbar-group">
               {filterActive ? (
                 <>
-                  <span className="vl-badge tone-info mono">匹配 {matchedNodes.length} 张</span>
+                  <span className="vl-badge tone-info mono">匹配 {matchedNodes.length.toLocaleString()} 张</span>
                   {filterScope === "subgraph" && matchedNodes.length > 0 && contextIds.size > 0 && (
-                    <span className="mono muted" style={{ fontSize: 12 }}>含 {contextIds.size} 张直接上下游</span>
+                    <span className="mono muted" style={{ fontSize: 12 }}>含 {contextIds.size.toLocaleString()} 张直接上下游</span>
+                  )}
+                  {!isTouchLike && (
+                    <span className="vl-dag-hover-legend">
+                      <span className="vl-dag-legend-edge is-up" aria-hidden="true">→</span>前置边
+                      <span className="vl-dag-legend-edge is-down" aria-hidden="true">→</span>下游边
+                      <span>· 虚线框=取消/回滚</span>
+                    </span>
                   )}
                 </>
               ) : (
                 <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-                  {fullLayout.nodes.length} 节点 · {fullLayout.edges.length} 条依赖边 · 拖拽平移 / 滚轮缩放 / 点击打开完整档案
+                  {isTouchLike
+                    ? `${fullLayout.nodes.length.toLocaleString()} 节点 · ${fullLayout.edges.length.toLocaleString()} 边`
+                    : `${fullLayout.nodes.length.toLocaleString()} 节点 · ${fullLayout.edges.length.toLocaleString()} 条依赖边 · 拖拽平移 / 滚轮缩放 / 点击打开完整档案`}
                 </span>
               )}
             </div>
@@ -254,16 +478,32 @@ export function CardPracticalViews({
                       </button>
                     </div>
                   )}
+                  {focusedMatch && (
+                    <button
+                      type="button"
+                      className="vl-btn sm"
+                      onClick={() => onOpenDossier(focusedMatch.id)}
+                      title={`打开 ${focusedMatch.id} 卡片档案`}
+                    >
+                      档案 ↗
+                    </button>
+                  )}
                   <SlidingTabs<"subgraph" | "full"> variant="sm" ariaLabel="筛选展示方式" value={filterScope} onChange={setFilterScope} items={FILTER_SCOPE_ITEMS} />
                 </>
               ) : (
                 <span className="vl-dag-hover-legend">
                   {hoveredId ? (
                     <>
-                      <span className="vl-dag-legend-dot is-up" />前置
-                      <span className="vl-dag-legend-dot is-down" />下游 · <code style={{ color: "var(--text-1)" }}>{hoveredId}</code>
+                      <span className="vl-dag-legend-edge is-up" aria-hidden="true">→</span>前置边
+                      <span className="vl-dag-legend-edge is-down" aria-hidden="true">→</span>下游边 · <code style={{ color: "var(--text-1)" }}>{hoveredId}</code>
                     </>
-                  ) : "悬停任意节点高亮前置 / 下游依赖"}
+                  ) : isTouchLike ? null : (
+                    <>
+                      <span className="vl-dag-legend-edge is-up" aria-hidden="true">→</span>前置边
+                      <span className="vl-dag-legend-edge is-down" aria-hidden="true">→</span>下游边
+                      <span>{effectiveShowDebris ? "· 虚线框=已取消/回滚 · 右上角标=卡型" : "· 右上角标=卡型"}</span>
+                    </>
+                  )}
                 </span>
               )}
             </div>
@@ -293,24 +533,44 @@ export function CardPracticalViews({
           </div>
         </div>
       ) : (
-        <div className="vl-user-table-wrap vl-resp-table-wrap">
-          <table className="vl-user-table vl-resp-table">
+        <div className="vl-user-table-wrap vl-resp-table-wrap vl-sticky-table-wrap">
+          {isCompact && filteredTableNodes.length > TABLE_PAGE_SIZE && (
+            <PaginationBar
+              page={safeTablePage}
+              totalPages={tableTotalPages}
+              total={filteredTableNodes.length}
+              unit="张卡片"
+              onPageChange={setTablePage}
+              style={{ marginBottom: 10 }}
+            />
+          )}
+          <table className="vl-user-table vl-resp-table vl-card-list-table">
             <thead>
               <tr>
-                <th>卡号</th>
+                <th aria-sort={thAriaSort("id")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("id")}>卡号{sortArrow("id")}</button></th>
                 <th>类型</th>
-                <th>状态</th>
+                <th aria-sort={thAriaSort("status")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("status")}>状态{sortArrow("status")}</button></th>
                 <th>标题与父卡血缘</th>
-                <th>深度</th>
-                <th>前置依赖</th>
-                <th>下游依赖</th>
+                <th aria-sort={thAriaSort("depth")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("depth")}>深度{sortArrow("depth")}</button></th>
+                <th aria-sort={thAriaSort("up")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("up")}>前置依赖{sortArrow("up")}</button></th>
+                <th aria-sort={thAriaSort("down")}><button type="button" className="vl-th-sort-btn" onClick={() => toggleSort("down")}>下游依赖{sortArrow("down")}</button></th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              {filteredTableNodes.map(n => (
-                <tr key={n.id} style={{ cursor: "pointer" }} onClick={() => onOpenDossier(n.id)}>
-                  <td className="vl-resp-primary" data-label="卡号"><code style={{ fontWeight: 600 }}>{n.id}</code></td>
+              {pagedTableNodes.map(n => (
+                <tr key={n.id}>
+                  <td className="vl-resp-primary" data-label="卡号">
+                    <button
+                      type="button"
+                      className="vl-card-title-btn mono vl-code-ellipsis"
+                      style={{ fontWeight: 600 }}
+                      title={n.id}
+                      onClick={() => onOpenDossier(n.id)}
+                    >
+                      <code>{middleTruncate(n.id, 34)}</code>
+                    </button>
+                  </td>
                   <td data-label="类型"><span className="vl-badge">{CARD_KIND_LABELS[n.cardKind] || n.cardKind}</span></td>
                   <td data-label="状态">
                     <span className="vl-status-pill">
@@ -318,15 +578,23 @@ export function CardPracticalViews({
                       {CARD_STATUS_META[n.status]?.label || n.status}
                     </span>
                   </td>
-                  <td data-label="标题">
-                    <div style={{ fontWeight: 500 }}>{n.title}</div>
-                    {n.parentCardCode && <div style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>拆自 <code>{n.parentCardCode}</code></div>}
+                  <td className="vl-resp-stack" data-label="标题">
+                    <div style={{ minWidth: 0 }}>
+                      <button type="button" className="vl-card-title-btn" style={{ fontWeight: 500 }} onClick={() => onOpenDossier(n.id)}>
+                        {n.title}
+                      </button>
+                      {n.parentCardCode && (
+                        <div className="vl-code-ellipsis" title={`拆自 ${n.parentCardCode}`} style={{ fontSize: 11.5, color: "var(--text-3)", marginTop: 2 }}>
+                          拆自 <code>{middleTruncate(n.parentCardCode, 34)}</code>
+                        </div>
+                      )}
+                    </div>
                   </td>
-                  <td className="mono" data-label="深度">D{n.splitDepth}</td>
-                  <td className="mono" data-label="前置依赖">{upstreamCountById.get(n.id) ?? 0}</td>
-                  <td className="mono" data-label="下游依赖">{downstreamCountById.get(n.id) ?? 0}</td>
+                  <td className="mono vl-card-list-stat" data-label="深度">D{n.splitDepth}</td>
+                  <td className="mono vl-card-list-stat" data-label="前置依赖">{upstreamCountById.get(n.id) ?? 0}</td>
+                  <td className="mono vl-card-list-stat" data-label="下游依赖">{downstreamCountById.get(n.id) ?? 0}</td>
                   <td className="vl-resp-actions" data-label="">
-                    <button type="button" className="vl-btn sm" onClick={e => { e.stopPropagation(); onLocateIn3D(n.id); }}>定位 3D ↗</button>
+                    <button type="button" className="vl-btn sm" onClick={() => onLocateIn3D(n.id)}>定位 3D ↗</button>
                   </td>
                 </tr>
               ))}
@@ -337,6 +605,16 @@ export function CardPracticalViews({
               )}
             </tbody>
           </table>
+          {filteredTableNodes.length > TABLE_PAGE_SIZE && (
+            <PaginationBar
+              page={safeTablePage}
+              totalPages={tableTotalPages}
+              total={filteredTableNodes.length}
+              unit="张卡片"
+              onPageChange={setTablePage}
+              style={{ marginTop: 12 }}
+            />
+          )}
         </div>
       )}
     </section>

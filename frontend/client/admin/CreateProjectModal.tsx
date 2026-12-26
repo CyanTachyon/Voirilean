@@ -151,9 +151,23 @@ export function CreateProjectModal({
   };
 
   return (
-    <Modal open={open} wide title="新建形式化项目（自动初始化模块布局与 GENESIS 卡）" ariaLabel="新建形式化项目" onClose={onClose}>
-      <form className="vl-form" onSubmit={handleSubmit}>
-        <div className="vl-stat-row">
+    <Modal
+      open={open}
+      wide
+      title="新建形式化项目（自动初始化模块布局与 GENESIS 卡）"
+      ariaLabel="新建形式化项目"
+      onClose={onClose}
+      footer={(
+        <>
+          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
+          <button type="submit" form="vl-create-project-form" className="vl-btn primary" disabled={creating}>
+            {creating ? "创建中…" : "创建项目"}
+          </button>
+        </>
+      )}
+    >
+      <form id="vl-create-project-form" className="vl-form" onSubmit={handleSubmit}>
+        <div className="vl-form-grid-2">
           <label><span>Slug (项目标识)</span><input required value={slug} onChange={e => setSlug(e.target.value)} placeholder="如 zagier-squares" /></label>
           <label>
             <span>Lean 模块根名 (moduleRoot)</span>
@@ -181,7 +195,7 @@ export function CreateProjectModal({
           <div className="vl-dep-box">
             <div className="vl-dep-head">
               <div>
-                <strong>上游项目依赖（可选，支持 ACTIVE / COMPLETED 项目）</strong>
+                <strong>上游项目依赖（可选，支持进行中 / 已完成项目）</strong>
                 <p className="vl-dep-hint">
                   选择上游项目后将锁定相同的 Lean 工具链并自动合并其外部依赖，同时仍可在下方继续追加其他外部 Lean 依赖。
                 </p>
@@ -298,10 +312,6 @@ export function CreateProjectModal({
 
         <ProjectPolicyFields compact policy={policy} onChange={patch => setPolicy(p => ({ ...p, ...patch }))} />
         {error && <p className="vl-error" role="alert">{error}</p>}
-        <div className="vl-form-actions">
-          <button type="button" className="vl-btn" onClick={onClose} disabled={creating}>取消</button>
-          <button type="submit" className="vl-btn primary" disabled={creating}>{creating ? "创建中…" : "创建项目"}</button>
-        </div>
       </form>
     </Modal>
   );

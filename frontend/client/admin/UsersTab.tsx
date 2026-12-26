@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { KeyRound } from "lucide-react";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { apiFetch } from "../api";
-import { errorMessage } from "../format";
+import { confirmDialog } from "../DialogHost";
+import { errorMessage, maskEmail } from "../format";
 import { PaginationBar, VlCheckbox } from "../FormControls";
 import { useAbortableLoader, useAsyncStatus } from "../hooks";
 import { Modal } from "../Modal";
@@ -9,10 +10,11 @@ import type { AdminUserView, Slice } from "../schema";
 
 const PAGE_SIZE = 50;
 
-export function UsersTab({ onError }: { onError: (error: string) => void }) {
+export function UsersTab({ currentUserId = null, onError }: { currentUserId?: number | null; onError: (error: string) => void }) {
   const [begin, setBegin] = useState(0);
   const [slice, setSlice] = useState<Slice<AdminUserView> | null>(null);
   const [busyUserIds, setBusyUserIds] = useState<Set<number>>(() => new Set());
+  const [showEmails, setShowEmails] = useState(false);
   const [fallback, setFallback] = useState<{ user: AdminUserView; email: string; password: string } | null>(null);
   const fbSt = useAsyncStatus();
 
@@ -57,7 +59,12 @@ export function UsersTab({ onError }: { onError: (error: string) => void }) {
 
   return (
     <div className="vl-card-box">
-      <h3>用户列表与权限管理 ({total})</h3>
+      <div className="vl-drive-toolbar" style={{ marginBottom: 12 }}>
+        <h3 style={{ margin: 0 }}>用户列表与权限管理 ({total.toLocaleString()})</h3>
+        <button type="button" className="vl-btn sm" onClick={() => setShowEmails(v => !v)}>
+          {showEmails ? <EyeOff size={13} /> : <Eye size={13} />} {showEmails ? "隐藏邮箱" : "显示邮箱"}
+        </button>
+      </div>
       <div className="vl-user-table-wrap vl-resp-table-wrap">
         <table className="vl-user-table vl-resp-table">
           <thead>
@@ -66,16 +73,24 @@ export function UsersTab({ onError }: { onError: (error: string) => void }) {
           <tbody>
             {(slice?.list || []).map(u => {
               const rowBusy = busyUserIds.has(u.id);
+              const isSelf = currentUserId != null && u.id === currentUserId;
+              const displayedEmail = showEmails ? u.email : maskEmail(u.email);
+              const showDisplayName = Boolean(u.displayName && u.displayName !== u.username);
               return (
                 <tr key={u.id}>
                   <td className="vl-resp-primary" data-label="用户">
                     <div>
-                      <strong>{u.username}</strong>
-                      <div><small className="muted">{u.displayName} · <span className="mono">{u.email}</span> · {u.disabled ? "已禁用" : "正常"}</small></div>
+                      <strong>{u.username}</strong>{isSelf && <span className="vl-badge tone-info" style={{ marginLeft: 6 }}>当前账号</span>}
+                      <div>
+                        <small className="muted">
+                          {showDisplayName ? `${u.displayName} · ` : ""}
+                          <span className="mono">{displayedEmail}</span> · {u.disabled ? "已禁用" : "正常"}
+                        </small>
+                      </div>
                     </div>
                   </td>
                   <td data-label="角色与能力">
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center", justifyContent: "flex-end" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", alignItems: "center", justifyContent: "flex-start" }}>
                       <span className="vl-badge">{u.permission}</span>
                       {u.permission !== "ADMIN" && u.adminProjectIds.length > 0 && (
                         <div className="vl-admin-proj-badges" title={`项目管理员：${u.adminProjectIds.join(", ")}`}>
@@ -87,19 +102,37 @@ export function UsersTab({ onError }: { onError: (error: string) => void }) {
                         disabled={rowBusy || u.permission === "ADMIN"}
                         onChange={v => void patchUser(u, { canCreateProject: v })}
                         title={u.permission === "ADMIN" ? "全局管理员默认允许新建项目" : "允许该用户新建项目并自动成为新建项目的项目管理员"}
-                        label="允许新建项目 (canCreateProject)"
+                        label="允许新建项目"
                       />
                     </div>
                   </td>
                   <td className="vl-resp-actions" data-label="">
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                      <button type="button" className="vl-btn sm" disabled={rowBusy} onClick={() => { fbSt.clear(); setFallback({ user: u, email: u.email, password: "" }); }} title="管理员兜底：直接修改邮箱或重置密码">
-                        <KeyRound size={12} /> 兜底修改
+                      <button type="button" className="vl-btn sm" disabled={rowBusy} onClick={() => { fbSt.clear(); setFallback({ user: u, email: u.email, password: "" }); }} title="管理员修改：直接修改邮箱或重置密码">
+                        <KeyRound size={12} /> 管理员修改
                       </button>
-                      <button type="button" className="vl-btn sm" disabled={rowBusy} onClick={() => void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" })}>
+                      <button
+                        type="button"
+                        className="vl-btn sm"
+                        disabled={rowBusy || isSelf}
+                        title={isSelf ? "不能降级当前登录的管理员账号" : undefined}
+                        onClick={async () => {
+                          if (u.permission === "ADMIN" && !(await confirmDialog({ title: "确认降级管理员", message: `确定将 @${u.username} 降级为普通用户吗？`, confirmLabel: "确认降级", danger: true }))) return;
+                          void patchUser(u, { permission: u.permission === "ADMIN" ? "USER" : "ADMIN" });
+                        }}
+                      >
                         {u.permission === "ADMIN" ? "降为 USER" : "设为 ADMIN"}
                       </button>
-                      <button type="button" className={u.disabled ? "vl-btn sm primary" : "vl-btn sm danger"} disabled={rowBusy} onClick={() => void patchUser(u, { disabled: !u.disabled })}>
+                      <button
+                        type="button"
+                        className={u.disabled ? "vl-btn sm primary" : "vl-btn sm danger"}
+                        disabled={rowBusy || isSelf}
+                        title={isSelf ? "不能禁用当前登录的管理员账号" : undefined}
+                        onClick={async () => {
+                          if (!u.disabled && !(await confirmDialog({ title: "确认禁用账号", message: `确定禁用 @${u.username} 吗？禁用后该账号将无法登录或访问接口。`, confirmLabel: "确认禁用", danger: true }))) return;
+                          void patchUser(u, { disabled: !u.disabled });
+                        }}
+                      >
                         {u.disabled ? "启用" : "禁用"}
                       </button>
                     </div>
@@ -117,7 +150,7 @@ export function UsersTab({ onError }: { onError: (error: string) => void }) {
         <PaginationBar page={currentPage} totalPages={totalPages} total={total} unit="人" disabled={loading} onPageChange={p => setBegin((p - 1) * PAGE_SIZE)} style={{ marginTop: 12 }} />
       )}
 
-      <Modal open={Boolean(fallback)} title={fallback ? `管理员兜底 · ${fallback.user.username}` : "管理员兜底"} ariaLabel="管理员兜底修改账号" onClose={() => { if (!fbSt.busy) setFallback(null); }}>
+      <Modal open={Boolean(fallback)} title={fallback ? `管理员修改 · ${fallback.user.username}` : "管理员修改"} ariaLabel="管理员修改账号" onClose={() => { if (!fbSt.busy) setFallback(null); }}>
         <form className="vl-form" onSubmit={handleFallbackSubmit}>
           <p className="muted" style={{ margin: 0 }}>当用户无法收取旧邮箱验证码或忘记密码时，可在此直接覆盖其绑定邮箱或重置登录密码。</p>
           <label>

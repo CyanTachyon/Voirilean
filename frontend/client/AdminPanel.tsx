@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, FileText, FolderKanban, GitBranch, GitCommitHorizontal, Layers, Lock, Plus, RefreshCw, Settings, Shield, UserCheck, Users as UsersIcon } from "lucide-react";
-import { apiFetch, isAbortError } from "./api";
-import { buildCacheBadgeMeta, isProjectAdmin } from "./domain";
-import { errorMessage } from "./format";
+import { apiFetch } from "./api";
+import { badgeToneClass, buildCacheBadgeMeta, isProjectAdmin, PROJECT_STATUS_LABELS, projectStatusTone } from "./domain";
+import { errorMessage, formatBytes } from "./format";
 import { SlidingTabs } from "./FormControls";
+import { replaceQueryParams } from "./navigation";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import { ProjectOverviewEditor } from "./ProjectOverviewEditor";
 import type { ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
@@ -20,25 +21,50 @@ import { UsersTab } from "./admin/UsersTab";
 
 type AdminSection = "projects" | "users" | "settings";
 type ProjectConfigTab = "docs" | "cards" | "dependencies" | "overview" | "git" | "admins" | "settings";
+type SettingsGroup = "auth" | "mail" | "system" | "runtime" | "agent";
+
+const ADMIN_SECTIONS: readonly AdminSection[] = ["projects", "users", "settings"];
+const PROJECT_TABS: readonly ProjectConfigTab[] = ["docs", "cards", "dependencies", "overview", "git", "admins", "settings"];
+const SETTINGS_GROUPS: readonly SettingsGroup[] = ["auth", "mail", "system", "runtime", "agent"];
+
+function readGovLocation() {
+  const qs = new URLSearchParams(location.search);
+  const sec = ADMIN_SECTIONS.find(s => s === qs.get("sec")) || "projects";
+  const gProject = qs.get("gProject")?.trim() || null;
+  const rawPtab = qs.get("ptab") === "deps" ? "dependencies" : qs.get("ptab");
+  const ptab = PROJECT_TABS.find(t => t === rawPtab) || "docs";
+  const sg = SETTINGS_GROUPS.find(g => g === qs.get("sg")) || "auth";
+  return { sec, gProject, ptab, sg };
+}
 
 export function AdminPanel({
   user,
   projects,
+  hasPendingProjects = false,
+  pendingApprovalProjectIds = [],
+  resetProjectSeq = 0,
   onProjectCreated,
   onRefreshSnapshot,
   onRefreshUser,
   onOpenJobLog,
+  onActiveProjectChange,
 }: {
   user: UserProfile | null;
   projects: ProjectSummary[];
+  hasPendingProjects?: boolean;
+  pendingApprovalProjectIds?: readonly string[];
+  resetProjectSeq?: number;
   onProjectCreated: (project: ProjectSummary) => void;
   onRefreshSnapshot: () => void;
   onRefreshUser?: () => void;
   onOpenJobLog?: (jobId: string) => void;
+  onActiveProjectChange?: (projectId: string | null) => void;
 }) {
-  const [section, setSection] = useState<AdminSection>("projects");
-  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
-  const [projectTab, setProjectTab] = useState<ProjectConfigTab>("docs");
+  const initGov = readGovLocation();
+  const [section, setSection] = useState<AdminSection>(initGov.sec);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(initGov.gProject);
+  const [projectTab, setProjectTab] = useState<ProjectConfigTab>(initGov.ptab);
+  const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>(initGov.sg);
 
   const [projectCards, setProjectCards] = useState<ProjectCardItem[] | null>(null);
   const [overviewRefreshKey, setOverviewRefreshKey] = useState(0);
@@ -65,30 +91,54 @@ export function AdminPanel({
   }, [isGlobalAdmin, section]);
 
   useEffect(() => {
-    if (editingProjectId && !projects.some(p => p.id === editingProjectId)) {
+    if (editingProjectId && projects.length > 0 && !projects.some(p => p.id === editingProjectId)) {
       setEditingProjectId(null);
     }
   }, [editingProjectId, projects]);
 
-  const loadProjectCards = useCallback(async (pid: string, signal?: AbortSignal) => {
+  useEffect(() => {
+    onActiveProjectChange?.(section === "projects" ? (activeProject?.id ?? null) : null);
+  }, [section, activeProject?.id, onActiveProjectChange]);
+
+  useEffect(() => () => {
+    onActiveProjectChange?.(null);
+  }, [onActiveProjectChange]);
+
+  useEffect(() => {
+    const id = requestAnimationFrame(() => window.scrollTo?.(0, 0));
+    return () => cancelAnimationFrame(id);
+  }, [editingProjectId, section]);
+
+  useEffect(() => {
+    replaceQueryParams({
+      sec: section === "projects" ? null : section,
+      gProject: section === "projects" ? editingProjectId : null,
+      ptab: section === "projects" && editingProjectId && projectTab !== "docs" ? projectTab : null,
+      sg: section === "settings" && settingsGroup !== "auth" ? settingsGroup : null,
+    });
+  }, [section, editingProjectId, projectTab, settingsGroup]);
+
+  const cardsSeqRef = useRef(0);
+  const loadProjectCards = useCallback(async (pid: string) => {
+    const seq = ++cardsSeqRef.current;
     try {
-      const cardsList = await apiFetch<ProjectCardItem[]>(`/api/projects/${encodeURIComponent(pid)}/cards`, { signal });
-      if (signal?.aborted) return;
+      const cardsList = await apiFetch<ProjectCardItem[]>(`/api/projects/${encodeURIComponent(pid)}/cards`);
+      if (seq !== cardsSeqRef.current) return;
       setProjectCards(cardsList);
     } catch (err) {
-      if (isAbortError(err, signal)) return;
+      if (seq !== cardsSeqRef.current) return;
       setError(errorMessage(err));
     }
   }, []);
 
   useEffect(() => {
     if (!editingProjectId) {
+      cardsSeqRef.current += 1;
       setProjectCards(null);
       return;
     }
-    const ac = new AbortController();
-    void loadProjectCards(editingProjectId, ac.signal);
-    return () => ac.abort();
+    void loadProjectCards(editingProjectId);
+    return () => { cardsSeqRef.current += 1; };
   }, [editingProjectId, loadProjectCards]);
 
   const openProjectConfig = (p: ProjectSummary) => {
@@ -97,6 +147,7 @@ export function AdminPanel({
     setJumpFilePath(null);
     setEditingProjectId(p.id);
     setProjectTab("docs");
+    window.scrollTo?.(0, 0);
   };
 
   const openProjectFile = (path: string) => {
@@ -108,6 +159,13 @@ export function AdminPanel({
     setRepairTargetCard(repairCard);
     setCreateCardOpen(true);
   };
+
+  useEffect(() => {
+    if (!resetProjectSeq) return;
+    setEditingProjectId(null);
+    setSection("projects");
+    window.scrollTo?.(0, 0);
+  }, [resetProjectSeq]);
 
   const handleRebuildProject = useCallback(async (project: ProjectSummary, clean = false) => {
     setRebuildingProjectId(project.id);
@@ -140,25 +198,50 @@ export function AdminPanel({
     <section className="vl-panel" aria-label="管理员控制台">
       <div className={`vl-panel-head${section === "projects" && activeProject ? " is-project-open" : ""}`}>
         <div>
-          <div className="eyebrow">{isGlobalAdmin ? "ADMINISTRATION · MULTI-PROJECT" : "PROJECT ADMINISTRATION"}</div>
+          <div className="eyebrow">
+            {section === "users"
+              ? "平台治理 · 用户与权限"
+              : section === "settings"
+                ? "平台治理 · 系统设置"
+                : activeProject
+                  ? `项目治理 · ${activeProject.id}`
+                  : isGlobalAdmin
+                    ? "平台治理 · 多项目管理"
+                    : "项目治理"}
+          </div>
           <h1>
             <Shield size={20} />
             <span>
               {activeProject && section === "projects"
-                ? `项目配置 · ${activeProject.title}`
-                : isGlobalAdmin ? "系统与项目管理" : "项目管理"}
+                ? `治理 · ${activeProject.title}`
+                : section === "users"
+                  ? "治理 · 用户与权限"
+                  : section === "settings"
+                    ? "治理 · 系统设置"
+                    : "治理"}
             </span>
           </h1>
         </div>
-        {isGlobalAdmin && (
+        {isGlobalAdmin && !(section === "projects" && activeProject) && (
           <div className="vl-panel-actions">
             <SlidingTabs<AdminSection>
               variant="tabs"
               ariaLabel="治理模块切换"
               value={section}
-              onChange={setSection}
+              onChange={next => {
+                setSection(next);
+                window.scrollTo?.(0, 0);
+              }}
               items={[
-                { value: "projects", label: <><FolderKanban size={14} /> 项目管理</> },
+                {
+                  value: "projects",
+                  label: (
+                    <>
+                      <FolderKanban size={14} /> 项目管理
+                      {hasPendingProjects && <span className="vl-dot dot-pending" />}
+                    </>
+                  ),
+                },
                 { value: "users", label: <><UsersIcon size={14} /> 用户与权限</> },
                 { value: "settings", label: <><Settings size={14} /> 系统设置</> },
               ]}
@@ -176,6 +259,7 @@ export function AdminPanel({
           user={user}
           canCreateProject={canCreateProject}
           rebuildingProjectId={rebuildingProjectId}
+          pendingApprovalProjectIds={pendingApprovalProjectIds}
           onCreateProject={canCreateProject ? () => setCreateProjectOpen(true) : undefined}
           onOpenProject={openProjectConfig}
           onRebuildProject={p => { void handleRebuildProject(p, false); }}
@@ -186,14 +270,25 @@ export function AdminPanel({
         <div className="vl-project-workspace">
           <div className="vl-workspace-topbar">
             <div className="vl-workspace-ident">
-              <button type="button" className="vl-btn" onClick={() => setEditingProjectId(null)}>
+              <button
+                type="button"
+                className="vl-btn"
+                onClick={() => {
+                  setEditingProjectId(null);
+                  window.scrollTo?.(0, 0);
+                }}
+              >
                 <ArrowLeft size={14} /> 返回项目列表
               </button>
               <code>{activeProject.id}</code>
               {activeProject.moduleRoot && <span className="vl-badge">{activeProject.moduleRoot}</span>}
-              <span className="vl-badge">{activeProject.status}</span>
-              <span className="muted" style={{ fontSize: 12 }}>
-                {activeProject.leanToolchain} · Rev #{activeProject.headRevisionSeq}
+              <span className={badgeToneClass(projectStatusTone(activeProject.status))}>{PROJECT_STATUS_LABELS[activeProject.status] || activeProject.status}</span>
+              <span
+                className="muted"
+                style={{ fontSize: 12 }}
+                title="全仓总修订号（文档更新亦递增）；仅 Lean 代码变动会推进主线 Lean 版本号"
+              >
+                {activeProject.leanToolchain} · 全仓 Rev #{activeProject.headRevisionSeq}
               </span>
             </div>
             <div className="vl-drive-actions">
@@ -258,24 +353,32 @@ export function AdminPanel({
                   </>
                 ),
               },
-              { value: "overview", title: "项目总纲 (OVERVIEW.md)", label: <><FileText size={14} /> 总纲</> },
+              { value: "overview", title: "项目总纲配置 (OVERVIEW.md)", label: <><FileText size={14} /> 总纲配置</> },
               { value: "git", title: "Git 单向同步镜像", label: <><GitCommitHorizontal size={14} /> Git</> },
               { value: "admins", title: "项目管理员", label: <><UserCheck size={14} /> 管理员</> },
-              { value: "settings", title: "基本信息与自治策略", label: <><Settings size={14} /> 设置</> },
+              { value: "settings", title: "项目基本信息与自治策略", label: <><Settings size={14} /> 项目设置</> },
             ]}
           />
 
           {projectTab === "docs" && (
-            <ProjectDocsDrive
-              projectId={activeProject.id}
-              moduleRoot={activeProject.moduleRoot}
-              initialPath={jumpFilePath}
-              readOnly={readOnlyActive}
-              onChanged={() => {
-                onRefreshSnapshot();
-                setOverviewRefreshKey(k => k + 1);
-              }}
-            />
+            <>
+              <div className="vl-repo-summary-bar">
+                <span>仓库全量文件管理 · 支持 <code>docs/</code> 上传、新建、重命名与删除，并可核查 <code>src/</code> 与构建配置</span>
+                <span className="mono">
+                  docs {activeProject.codeStats.docFiles.toLocaleString()} 份 ({formatBytes(activeProject.codeStats.docBytes)}) · Lean {activeProject.codeStats.leanFiles.toLocaleString()} 文件
+                </span>
+              </div>
+              <ProjectDocsDrive
+                projectId={activeProject.id}
+                moduleRoot={activeProject.moduleRoot}
+                initialPath={jumpFilePath}
+                readOnly={readOnlyActive}
+                onChanged={() => {
+                  onRefreshSnapshot();
+                  setOverviewRefreshKey(k => k + 1);
+                }}
+              />
+            </>
           )}
 
           {projectTab === "cards" && (
@@ -283,7 +386,6 @@ export function AdminPanel({
               projectId={activeProject.id}
               cards={projectCards}
               readOnly={readOnlyActive}
-              onOpenCreateCard={() => openCreateCard(null)}
               onOpenRepairCard={card => openCreateCard(card)}
               onOpenProjectFile={openProjectFile}
               onActionDone={async msg => {
@@ -363,11 +465,17 @@ export function AdminPanel({
       )}
 
       {isGlobalAdmin && section === "users" && (
-        <UsersTab onError={setError} />
+        <UsersTab currentUserId={user?.id ?? null} onError={setError} />
       )}
 
       {isGlobalAdmin && section === "settings" && (
-        <SystemSettingsTab currentUser={user} onMessage={setMessage} onError={setError} />
+        <SystemSettingsTab
+          currentUser={user}
+          group={settingsGroup}
+          onChangeGroup={setSettingsGroup}
+          onMessage={setMessage}
+          onError={setError}
+        />
       )}
 
       {canCreateProject && (

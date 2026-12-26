@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BarChart3, Bot, Terminal } from "lucide-react";
+import { BarChart3, Bot, MoreHorizontal, Terminal } from "lucide-react";
 import { apiFetch, fetchOperationsPage } from "../api";
 import {
   badgeToneClass,
@@ -8,9 +8,10 @@ import {
   isProjectAdmin,
   JOB_PHASE_LABELS,
   JOB_PHASE_PROGRESS,
-  JOB_STATE_LABELS,
+  jobStateLabel,
   jobStateTone,
   sessionStatusLabel,
+  sessionStatusTone,
 } from "../domain";
 import {
   clockTime,
@@ -21,10 +22,13 @@ import {
   formatProgressPercent,
   liveDuration,
   matchesQuery,
+  middleTruncatePath,
 } from "../format";
 import { SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
-import { clickableProps, promptCancelJob, promptForceCloseSession, useNowSec } from "../hooks";
+import { promptCancelJob, promptForceCloseSession, useMediaQuery, useNowSec } from "../hooks";
+import { replaceQueryParams } from "../navigation";
 import { TimingGanttBar } from "../TimingGanttBar";
+import { InlineMathText } from "../RenderedMathView";
 import type {
   ActiveClaimRow,
   AgentRunStepSseEvent,
@@ -37,7 +41,7 @@ import type {
   UserProfile,
 } from "../schema";
 import { useSseEvents, useSseResource } from "../useSseEvents";
-import { agentRunElapsedSec, agentStatusBadge, applyAgentRunStep, formatTokens, isAgentRunActive, roundOutcomeMeta, totalRunTokens, type ResumeAgentTarget } from "./AgentRunDrawer";
+import { agentRunElapsedSec, agentStatusBadge, applyAgentRunStep, formatAgentStopReason, formatTokens, isAgentRunActive, roundOutcomeMeta, totalRunTokens, type ResumeAgentTarget } from "./AgentRunDrawer";
 import type { JobDrawerView } from "./JobDetailDrawer";
 import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 
@@ -58,7 +62,7 @@ interface MissionControlViewProps {
   onOpenCardDossier: (
     cardCode: string,
     projectId?: string,
-    opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
+    opts?: { tab?: "overview" | "sessions" | "notes"; highlightJobId?: string; highlightSessionId?: string | null },
   ) => void;
   onOpenAgentRun?: (runId: string) => void;
   onLaunchAgent?: (projectId: string, cardCode?: string | null) => void;
@@ -68,6 +72,7 @@ interface MissionControlViewProps {
 type MissionTab = "live" | "analytics";
 type ListFilter = "live_focus" | "ready" | "agents" | "history";
 type HistorySubFilter = "all" | "formal" | "ordinary";
+type HistoryStateFilter = "all" | "succeeded" | "failed" | "cancelled";
 
 function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
   const parts = (
@@ -76,6 +81,27 @@ function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
     .filter(([, v]) => v != null)
     .map(([label, v]) => `${label} ${durationMs(v)}`);
   return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+function MissionCardsSkeleton({ label }: { label: string }) {
+  return (
+    <div className="mission-card-grid" role="status" aria-label={label}>
+      {[1, 2, 3].map(i => (
+        <div key={i} className="mission-card" aria-hidden="true">
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+            <span className="vl-inline-skel" style={{ width: 112 }} />
+            <span className="vl-inline-skel" style={{ width: 56 }} />
+          </div>
+          <span className="vl-inline-skel" style={{ width: "68%", height: 15 }} />
+          <span className="vl-inline-skel" style={{ width: "88%" }} />
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginTop: 4 }}>
+            <span className="vl-inline-skel" style={{ width: 96 }} />
+            <span className="vl-inline-skel" style={{ width: 64 }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function MissionGridSection({
@@ -136,7 +162,7 @@ function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number |
   if (fallback) {
     return { label: fallback[1], pct: fallback[0] };
   }
-  return { label: JOB_STATE_LABELS[j.state.toLowerCase()] || j.state, pct: null };
+  return { label: jobStateLabel(j.state, j.kind), pct: null };
 }
 
 export function MissionControlView({
@@ -152,16 +178,47 @@ export function MissionControlView({
   onLaunchAgent,
   onResumeSession,
 }: MissionControlViewProps) {
-  const [tab, setTab] = useState<MissionTab>("live");
-  const [listFilter, setListFilter] = useState<ListFilter>("live_focus");
+  const initQs = useMemo(() => new URLSearchParams(location.search), []);
+  const [tab, setTab] = useState<MissionTab>(initQs.get("mtab") === "analytics" ? "analytics" : "live");
+  const [listFilter, setListFilter] = useState<ListFilter>(() => {
+    const f = initQs.get("mfilter");
+    return f === "ready" || f === "agents" || f === "history" ? f : "live_focus";
+  });
   const [historySub, setHistorySub] = useState<HistorySubFilter>("all");
+  const [historyStateFilter, setHistoryStateFilter] = useState<HistoryStateFilter>("all");
   const [projectFilter, setProjectFilter] = useState("");
   const [onlyMyAgents, setOnlyMyAgents] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [onlyActiveAgents, setOnlyActiveAgents] = useState(true);
+  const isCompact = useMediaQuery("(max-width: 640px)");
+  const initialHasQuery = useMemo(() => Boolean(initQs.get("q")?.trim()), [initQs]);
+  const autoTabCheckedRef = useRef(false);
+  const [searchQuery, setSearchQuery] = useState(() => initQs.get("q") || "");
+
+  useEffect(() => {
+    replaceQueryParams({
+      mtab: tab === "live" ? null : tab,
+      mfilter: tab === "live" && listFilter !== "live_focus" ? listFilter : null,
+      q: tab === "live" && searchQuery.trim() ? searchQuery.trim() : null,
+      ...(tab !== "analytics" ? { mwin: null } : {}),
+    });
+  }, [tab, listFilter, searchQuery]);
 
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
+  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    if (!openMenuKey) return;
+    const onDocClick = () => setOpenMenuKey(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpenMenuKey(null); } };
+    document.addEventListener("click", onDocClick);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("click", onDocClick);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [openMenuKey]);
 
   const opsUrl = useMemo(() => {
     const qs = new URLSearchParams({ count: String(HISTORY_PAGE_SIZE) });
@@ -290,7 +347,7 @@ export function MissionControlView({
     (
       cardCode: string,
       projectId?: string,
-      opts?: { tab?: "overview" | "sessions" | "code"; highlightJobId?: string; highlightSessionId?: string | null },
+      opts?: { tab?: "overview" | "sessions" | "notes"; highlightJobId?: string; highlightSessionId?: string | null },
     ) => {
       onOpenCardDossier(cardCode, projectId, opts);
     },
@@ -403,24 +460,18 @@ export function MissionControlView({
     [allJobs, onOpenJobDetail],
   );
 
-  // Latest known job per session (for enriching claimed task cards and 1-click job inspection)
-  const latestJobBySession = useMemo(() => {
+  // Active in-flight job per session (for reflecting live diagnostic/acceptance status on claimed cards)
+  const activeJobBySession = useMemo(() => {
     const map = new Map<string, OpsJobRow>();
-    for (const j of allJobs) {
+    for (const j of activeJobsAll) {
       if (!j.sessionId) continue;
       const prev = map.get(j.sessionId);
-      if (!prev) {
-        map.set(j.sessionId, j);
-        continue;
-      }
-      const curActive = isActiveJobState(j.state);
-      const prevActive = isActiveJobState(prev.state);
-      if ((curActive && !prevActive) || (curActive === prevActive && j.createdAt > prev.createdAt)) {
+      if (!prev || j.createdAt > prev.createdAt) {
         map.set(j.sessionId, j);
       }
     }
     return map;
-  }, [allJobs]);
+  }, [activeJobsAll]);
 
   const canCancelJob = useCallback(
     (row: OpsJobRow) =>
@@ -498,14 +549,22 @@ export function MissionControlView({
 
   const filteredRecentJobs = useMemo(
     () =>
-      recentJobsAll.filter(
-        j =>
+      recentJobsAll.filter(j => {
+        const st = j.state.toLowerCase();
+        const matchesState =
+          historyStateFilter === "all" ||
+          (historyStateFilter === "succeeded" && st === "passed") ||
+          (historyStateFilter === "failed" && (st === "failed" || st === "resource_failed")) ||
+          (historyStateFilter === "cancelled" && st === "cancelled");
+        return (
           (!projectFilter || j.projectId === projectFilter) &&
           (historySub !== "formal" || j.kind === "ACCEPTANCE") &&
           (historySub !== "ordinary" || j.kind !== "ACCEPTANCE") &&
-          matchesJobSearch(j),
-      ),
-    [recentJobsAll, projectFilter, historySub, matchesJobSearch],
+          matchesState &&
+          matchesJobSearch(j)
+        );
+      }),
+    [recentJobsAll, projectFilter, historySub, historyStateFilter, matchesJobSearch],
   );
 
   const filteredClaims = useMemo(
@@ -540,6 +599,14 @@ export function MissionControlView({
     [readyCardsAll, projectFilter, normalizedQuery],
   );
 
+  const projectFilterOptions = useMemo(
+    () => [
+      { value: "", label: "全部项目" },
+      ...projects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` })),
+    ],
+    [projects],
+  );
+
   const serverOffsetSecRef = useRef(0);
   useEffect(() => {
     if (ops?.observedAt) {
@@ -558,7 +625,7 @@ export function MissionControlView({
   // Reset auto-fill streak when filter/search/tab changes or on manual window scroll
   useEffect(() => {
     autoFillStreakRef.current = 0;
-  }, [listFilter, historySub, projectFilter, normalizedQuery]);
+  }, [listFilter, historySub, historyStateFilter, projectFilter, normalizedQuery]);
 
   useEffect(() => {
     if (tab !== "live" || listFilter !== "history") return;
@@ -619,22 +686,39 @@ export function MissionControlView({
   const liveNowSec = localNowSec + serverOffsetSecRef.current;
   const activeCount = activeJobsAll.length;
 
+  // When deep-linked with a search query (e.g. AccountView "我的活跃会话") and live_focus has 0 matches,
+  // auto-switch to "托管 Agent" if matching agent runs exist so the user lands directly on live sessions.
+  useEffect(() => {
+    if (autoTabCheckedRef.current || !initialHasQuery || listFilter !== "live_focus" || !ops || agentRunsLoading) return;
+    autoTabCheckedRef.current = true;
+    if (filteredActiveJobs.length > 0 || filteredClaims.length > 0) return;
+    const hasMatchingAgents = agentRuns.some(run =>
+      matchesQuery(
+        normalizedQuery,
+        run.projectId || "全部项目",
+        run.username,
+        run.targetCardCode,
+        ...(run.rounds || []).flatMap(r => [r.cardCode, r.projectId]),
+        run.model,
+        run.workerNodeName,
+      ),
+    );
+    if (hasMatchingAgents) setListFilter("agents");
+  }, [initialHasQuery, listFilter, ops, agentRunsLoading, filteredActiveJobs.length, filteredClaims.length, agentRuns, normalizedQuery]);
+
   const renderAgentBadge = (runId?: string | null, model?: string | null) =>
     runId ? (
       <button
         type="button"
-        className="vl-btn sm"
-        style={{ height: 20, padding: "0 6px", fontSize: 11, maxWidth: 140 }}
+        className="icon-button mission-card-more-btn"
+        aria-label={`查看内置托管 Agent (${model || "Agent"})`}
         title={`内置托管 Agent (${model || "Agent"}) · 点击查看实时轨迹`}
         onClick={e => {
           e.stopPropagation();
           onOpenAgentRun?.(runId);
         }}
       >
-        <Bot size={11} style={{ flexShrink: 0 }} />
-        <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {model || "Agent"}
-        </span>
+        <Bot size={13} />
       </button>
     ) : null;
 
@@ -650,7 +734,7 @@ export function MissionControlView({
     const stateText =
       st === "running"
         ? JOB_PHASE_LABELS[ph] || j.phase
-        : JOB_STATE_LABELS[st] || j.state;
+        : jobStateLabel(st, j.kind);
     const progress = active ? computeActiveCardProgress(j) : null;
     const selected = activeJobId === j.id;
 
@@ -658,27 +742,51 @@ export function MissionControlView({
       <article
         key={j.id}
         className={`mission-card mission-card-job ${active ? "is-active" : ""} ${selected ? "selected" : ""}`}
-        {...clickableProps(() => openJobDrawer(j.id, "overview"))}
       >
         <div className="mission-card-head">
-          <div className="mission-card-id-group">
+          <div className="mission-card-meta-group">
             <span className={`vl-dot dot-${st}`} />
-            <code className="mission-card-code">{j.projectId}:{j.cardCode}</code>
+            <span className="mission-card-proj mono">{j.projectId}</span>
             <span className="vl-badge">{j.kind}</span>
             {j.attempt > 1 && (
               <span className="vl-badge tone-warn mono" title={`已执行第 ${j.attempt} 次尝试`}>
                 ×{j.attempt}
               </span>
             )}
-            {active && renderAgentBadge(j.agentRunId, j.agentModel)}
           </div>
-          <span className={badgeToneClass(jobStateTone(st))} style={{ flexShrink: 0 }}>
-            {stateText}
-          </span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, marginLeft: "auto", whiteSpace: "nowrap" }}>
+            {active && (
+              <span
+                className="mono mission-elapsed is-live"
+                title={
+                  activeRunSec != null
+                    ? `总耗时 ${liveDuration(activeElapsedSec)}（排队 ${liveDuration(activeWaitSec)} · 执行 ${liveDuration(activeRunSec)}）`
+                    : `已排队 ${liveDuration(activeWaitSec)}`
+                }
+              >
+                {liveDuration(activeElapsedSec)}
+              </span>
+            )}
+            <span className={badgeToneClass(jobStateTone(st))} style={{ flexShrink: 0 }}>
+              {stateText}
+            </span>
+          </div>
         </div>
 
+        <button
+          type="button"
+          className="vl-card-title-btn vl-stretched-trigger mission-card-code mono"
+          onClick={() => openJobDrawer(j.id, "overview")}
+        >
+          <span className="vl-truncate-text" title={`${j.projectId}:${j.cardCode}`}>{j.cardCode}</span>
+        </button>
+
         <div className="mission-card-title" title={j.targetPath || j.cardTitle}>
-          {j.targetPath || j.cardTitle}
+          {j.targetPath ? (
+            <span className="mission-card-path mono">{middleTruncatePath(j.targetPath, isCompact ? 34 : 52)}</span>
+          ) : (
+            <InlineMathText text={j.cardTitle} />
+          )}
         </div>
 
         {active && progress ? (
@@ -706,28 +814,18 @@ export function MissionControlView({
               buildMs={j.buildMs}
               auditMs={j.auditMs}
               totalMs={totalDurMs}
+              hideTotal
             />
           </div>
         ) : null}
 
         <div className="mission-card-foot mono">
-          <span className="mission-card-owner">
+          <span className="mission-card-owner" title={`${j.ownerDisplayName || j.ownerUsername || "—"}${j.workerNodeName ? ` · ${j.workerNodeName}` : ""}`}>
             {j.ownerDisplayName || j.ownerUsername || "—"}
             {j.workerNodeName ? ` · ${j.workerNodeName}` : ""}
           </span>
           <div className="mission-card-actions">
-            {active ? (
-              <span
-                className="mission-elapsed is-live"
-                title={
-                  activeRunSec != null
-                    ? `总耗时 ${liveDuration(activeElapsedSec)}（排队 ${liveDuration(activeWaitSec)} · 执行 ${liveDuration(activeRunSec)}）`
-                    : `已排队 ${liveDuration(activeWaitSec)}`
-                }
-              >
-                {liveDuration(activeElapsedSec)}
-              </span>
-            ) : (
+            {!active && (
               <>
                 <span className="mission-elapsed" title={stageBreakdown}>
                   {durationMs(totalDurMs)}
@@ -735,19 +833,38 @@ export function MissionControlView({
                 {j.finishedAt != null && <span>· {clockTime(j.finishedAt, false)}</span>}
               </>
             )}
+            {active && renderAgentBadge(j.agentRunId, j.agentModel)}
             {active && canCancelJob(j) && (
-              <button
-                type="button"
-                className="vl-btn sm danger"
-                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                disabled={busyJobId === j.id}
-                onClick={e => {
-                  e.stopPropagation();
-                  void handleCancelJob(j);
-                }}
-              >
-                取消
-              </button>
+              <span className="mission-card-menu-wrap" onClick={e => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="icon-button mission-card-more-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={openMenuKey === `job:${j.id}`}
+                  aria-label="更多作业操作"
+                  title="更多操作（含二次确认）"
+                  disabled={busyJobId === j.id}
+                  onClick={() => setOpenMenuKey(k => (k === `job:${j.id}` ? null : `job:${j.id}`))}
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+                {openMenuKey === `job:${j.id}` && (
+                  <div className="mission-card-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mission-card-menu-item"
+                      disabled={busyJobId === j.id}
+                      onClick={() => {
+                        setOpenMenuKey(null);
+                        void handleCancelJob(j);
+                      }}
+                    >
+                      取消作业
+                    </button>
+                  </div>
+                )}
+              </span>
             )}
           </div>
         </div>
@@ -757,9 +874,8 @@ export function MissionControlView({
 
   const renderClaimCard = (c: ActiveClaimRow) => {
     const cState = c.state.toLowerCase();
-    const sessJob = latestJobBySession.get(c.sessionId);
-    const activeSessJob = sessJob && isActiveJobState(sessJob.state) ? sessJob : null;
-    const claimStatusLabel = sessionStatusLabel(cState, activeSessJob?.kind);
+    const activeSessJob = activeJobBySession.get(c.sessionId) || null;
+    const claimStatusLabel = sessionStatusLabel(cState, activeSessJob?.kind, activeSessJob?.state);
     const claimElapsedSec =
       typeof c.createdAt === "number" && Number.isFinite(c.createdAt) && c.createdAt > 0
         ? Math.max(0, liveNowSec - c.createdAt)
@@ -775,37 +891,43 @@ export function MissionControlView({
       <article
         key={c.sessionId}
         className={`mission-card mission-card-claim${activeSessionId === c.sessionId ? " selected" : ""}`}
-        {...clickableProps(() => handleOpenCardFromMission(c.cardCode, c.projectId))}
       >
         <div className="mission-card-head">
-          <div className="mission-card-id-group">
+          <div className="mission-card-meta-group">
             <span className={`vl-dot dot-${cState}`} />
-            <code className="mission-card-code">{c.projectId}:{c.cardCode}</code>
-            {renderAgentBadge(c.agentRunId, c.agentModel)}
+            <span className="mission-card-proj mono">{c.projectId}</span>
           </div>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, marginLeft: "auto", whiteSpace: "nowrap" }}>
             <span
               className="mono mission-elapsed is-live"
               title={c.createdAt ? `领取于 ${clockTime(c.createdAt, true)}` : undefined}
             >
               {liveDuration(claimElapsedSec)}
             </span>
-            <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
+            <span
+              className={badgeToneClass(sessionStatusTone(cState, activeSessJob?.kind, activeSessJob?.state))}
+              style={{ flexShrink: 0 }}
+            >
               {claimStatusLabel}
             </span>
           </div>
         </div>
 
+        <button
+          type="button"
+          className="vl-card-title-btn vl-stretched-trigger mission-card-code mono"
+          onClick={() => handleOpenCardFromMission(c.cardCode, c.projectId)}
+        >
+          <span className="vl-truncate-text" title={`${c.projectId}:${c.cardCode}`}>{c.cardCode}</span>
+        </button>
+
         <div className="mission-card-title" title={c.cardTitle}>
-          {c.cardTitle}
+          <InlineMathText text={c.cardTitle} />
         </div>
 
         <div className="mission-card-foot mono">
-          <span className="mission-card-owner">
+          <span className="mission-card-owner" title={`会话 ${c.sessionId}`}>
             {c.ownerDisplayName || c.ownerUsername}
-            {sessJob
-              ? ` · ${isActiveJobState(sessJob.state) ? "编译中" : "最近"} ${sessJob.kind}`
-              : ` · ${c.sessionId.slice(0, 8)}`}
           </span>
           <div className="mission-card-actions">
             {canResume && onResumeSession && (
@@ -813,7 +935,7 @@ export function MissionControlView({
                 type="button"
                 className="vl-btn sm primary"
                 style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                title="派内置 Agent 接管此活跃会话续跑"
+                title="派托管 Agent 接管此活跃会话续跑"
                 onClick={e => {
                   e.stopPropagation();
                   onResumeSession({ projectId: c.projectId, cardCode: c.cardCode, resumeSessionId: c.sessionId });
@@ -822,6 +944,7 @@ export function MissionControlView({
                 <Bot size={11} /> 续跑
               </button>
             )}
+            {renderAgentBadge(c.agentRunId, c.agentModel)}
             <button
               type="button"
               className="vl-btn sm"
@@ -834,18 +957,36 @@ export function MissionControlView({
               <Terminal size={11} /> 作业
             </button>
             {isProjectAdmin(user, c.projectId) && (
-              <button
-                type="button"
-                className="vl-btn sm danger"
-                style={{ height: 22, padding: "0 7px", fontSize: 11 }}
-                disabled={busySessionId === c.sessionId}
-                onClick={e => {
-                  e.stopPropagation();
-                  void handleForceCloseClaim(c);
-                }}
-              >
-                释放
-              </button>
+              <span className="mission-card-menu-wrap" onClick={e => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="icon-button mission-card-more-btn"
+                  aria-haspopup="menu"
+                  aria-expanded={openMenuKey === `claim:${c.sessionId}`}
+                  aria-label="更多会话操作"
+                  title="更多操作（含二次确认）"
+                  disabled={busySessionId === c.sessionId}
+                  onClick={() => setOpenMenuKey(k => (k === `claim:${c.sessionId}` ? null : `claim:${c.sessionId}`))}
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+                {openMenuKey === `claim:${c.sessionId}` && (
+                  <div className="mission-card-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="mission-card-menu-item"
+                      disabled={busySessionId === c.sessionId}
+                      onClick={() => {
+                        setOpenMenuKey(null);
+                        void handleForceCloseClaim(c);
+                      }}
+                    >
+                      强制释放会话
+                    </button>
+                  </div>
+                )}
+              </span>
             )}
           </div>
         </div>
@@ -862,20 +1003,19 @@ export function MissionControlView({
       <article
         key={`${item.projectId}:${item.code}`}
         className="mission-card mission-card-ready"
-        {...clickableProps(() => handleOpenCardFromMission(item.code, item.projectId))}
       >
         <div className="mission-card-head">
-          <div className="mission-card-id-group">
+          <div className="mission-card-meta-group">
             <span className="vl-dot dot-ready" />
-            <code className="mission-card-code">{item.projectId}:{item.code}</code>
+            <span className="mission-card-proj mono">{item.projectId}</span>
             <span className="vl-badge">{CARD_KIND_LABELS[item.cardKind] || item.cardKind}</span>
           </div>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, marginLeft: "auto", whiteSpace: "nowrap" }}>
             <span
               className="mono mission-elapsed is-live"
               title={item.updatedAt ? `就绪于 ${clockTime(item.updatedAt, true)}` : undefined}
             >
-              等 {liveDuration(readyWaitSec)}
+              已等 {liveDuration(readyWaitSec)}
             </span>
             <span className="vl-status-pill" style={{ height: 22, fontSize: 11 }}>
               可领取
@@ -883,36 +1023,55 @@ export function MissionControlView({
           </div>
         </div>
 
+        <button
+          type="button"
+          className="vl-card-title-btn vl-stretched-trigger mission-card-code mono"
+          onClick={() => handleOpenCardFromMission(item.code, item.projectId)}
+        >
+          <span className="vl-truncate-text" title={`${item.projectId}:${item.code}`}>{item.code}</span>
+        </button>
+
         <div className="mission-card-title" title={item.title}>
-          {item.title}
+          <InlineMathText text={item.title} />
         </div>
 
         <div className="mission-card-foot mono">
-          <span className="mission-card-owner">
-            {item.targetPath || item.ownedPaths[0] || `前置依赖 ${item.dependsOnCount} 项`}
+          <span className="mission-card-owner" title={item.targetPath || item.ownedPaths[0] || undefined}>
+            {item.targetPath ? middleTruncatePath(item.targetPath) : item.ownedPaths[0] ? middleTruncatePath(item.ownedPaths[0]) : `前置依赖 ${item.dependsOnCount} 项`}
           </span>
           <span style={{ fontSize: 11, color: "var(--text-3)", flexShrink: 0 }}>
-            点击查看档案 →
+            档案 →
           </span>
         </div>
       </article>
     );
   };
 
+  const scopedActiveCount = activeJobsAll.filter(j => !projectFilter || j.projectId === projectFilter).length;
+  const scopedClaimsCount = (ops?.claims || []).filter(c => !projectFilter || c.projectId === projectFilter).length;
+  const scopedReadyCount = readyCardsAll.filter(item => !projectFilter || item.projectId === projectFilter).length;
+  const scopedAgentTotal = agentRuns.filter(r => !onlyMyAgents || !user || r.userId === user.id).length;
+  const scopedActiveAgentCount = agentRuns.filter(
+    r => isAgentRunActive(r.status) && (!onlyMyAgents || !user || r.userId === user.id),
+  ).length;
   const totalHistoryFiltered = recentJobsAll.filter(
     j => (!projectFilter || j.projectId === projectFilter) && matchesJobSearch(j),
   ).length;
   const historyTabCountText =
-    !normalizedQuery && backendRecentTotal != null
-      ? String(backendRecentTotal)
-      : `${totalHistoryFiltered}${effectiveHasMore ? "+" : ""}`;
+    backendRecentTotal != null
+      ? backendRecentTotal.toLocaleString()
+      : `${totalHistoryFiltered.toLocaleString()}${effectiveHasMore ? "+" : ""}`;
+  const compactHistoryTabCountText =
+    backendRecentTotal != null && backendRecentTotal >= 10000
+      ? `${(backendRecentTotal / 1000).toFixed(1)}k`
+      : historyTabCountText;
 
   return (
     <section className="vl-main-workspace full-bleed" aria-label="运行台">
       <div className="vl-subview-header">
         <div className="vl-subview-title">
           <div className="eyebrow">
-            MISSION CONTROL · {ops ? `在线节点 ${ops.onlineWorkers} · 总槽位 ${ops.totalSlots} · 进行中 ${activeCount}` : "连接中"}
+            运行监控 · {ops ? `在线启用节点 ${ops.onlineWorkers} · 活跃作业 ${activeCount} · 领取中 ${ops.claims.length}` : "加载中…"}
           </div>
           <h1>运行台</h1>
         </div>
@@ -946,24 +1105,82 @@ export function MissionControlView({
                 value={listFilter}
                 onChange={setListFilter}
                 items={[
-                  { value: "live_focus", label: `进行中 (${filteredActiveJobs.length + filteredClaims.length})` },
-                  { value: "ready", label: `可领取 (${filteredReadyCards.length})` },
-                  { value: "agents", label: `托管 Agent (${agentRuns.filter(r => isAgentRunActive(r.status) && (!onlyMyAgents || !user || r.userId === user.id)).length})` },
-                  { value: "history", label: `历史 (${historyTabCountText})` },
+                  {
+                    value: "live_focus",
+                    title: ops ? `运行/排队作业 ${scopedActiveCount} · 领取中会话 ${scopedClaimsCount}` : undefined,
+                    label: ops
+                      ? (isCompact ? `进行中 (${scopedActiveCount}/${scopedClaimsCount})` : `进行中 (${scopedActiveCount} 作业 / ${scopedClaimsCount} 会话)`)
+                      : "进行中",
+                  },
+                  { value: "ready", label: ops ? `可领取 (${scopedReadyCount.toLocaleString()})` : "可领取" },
+                  {
+                    value: "agents",
+                    title: `托管 Agent（${scopedActiveAgentCount.toLocaleString()} 活跃 / 共 ${scopedAgentTotal.toLocaleString()} 条）`,
+                    label: !agentRunsLoading || agentRuns.length > 0
+                      ? isCompact
+                        ? `托管 Agent (${(scopedActiveAgentCount > 0 ? scopedActiveAgentCount : scopedAgentTotal).toLocaleString()})`
+                        : scopedActiveAgentCount > 0
+                          ? `托管 Agent (${scopedActiveAgentCount.toLocaleString()} 活跃)`
+                          : `托管 Agent (${scopedAgentTotal.toLocaleString()})`
+                      : "托管 Agent",
+                  },
+                  {
+                    value: "history",
+                    title: ops ? `全量历史作业 ${historyTabCountText} 条` : undefined,
+                    label: ops ? `历史 (${isCompact ? compactHistoryTabCountText : historyTabCountText})` : "历史",
+                  },
                 ]}
               />
+            </div>
 
+            <div className="mission-board-toolbar-right">
+              {listFilter !== "history" && listFilter !== "agents" && projects.length > 0 && (
+                <VlSelect
+                  size="sm"
+                  ariaLabel="按项目筛选运行台作业"
+                  value={projectFilter}
+                  options={projectFilterOptions}
+                  onChange={setProjectFilter}
+                />
+              )}
+              <SearchInput
+                className="mission-board-search"
+                iconSize={13}
+                clearable
+                value={searchQuery}
+                onChange={setSearchQuery}
+                placeholder="搜索卡号 / 节点 / 持有者…"
+                ariaLabel="搜索运行台卡片与作业"
+              />
               {listFilter === "agents" && user && onLaunchAgent && (
                 <button
                   type="button"
                   className="vl-btn sm primary"
                   onClick={() => onLaunchAgent("", null)}
                 >
-                  <Bot size={13} /> 启动连续托管
+                  <Bot size={13} /> 启动托管 Agent
                 </button>
               )}
+            </div>
 
-              {listFilter === "history" && (
+            {listFilter === "agents" && (
+              <div className="mission-board-subrow">
+                <SlidingTabs<"active" | "all">
+                  variant="sm"
+                  ariaLabel="托管 Agent 状态筛选"
+                  value={onlyActiveAgents ? "active" : "all"}
+                  onChange={v => setOnlyActiveAgents(v === "active")}
+                  items={[
+                    { value: "active", label: `仅活跃 (${scopedActiveAgentCount.toLocaleString()})` },
+                    { value: "all", label: `全部 (${scopedAgentTotal.toLocaleString()})` },
+                  ]}
+                />
+                {user && <VlCheckbox checked={onlyMyAgents} onChange={setOnlyMyAgents} label="仅看我的" />}
+              </div>
+            )}
+
+            {listFilter === "history" && (
+              <div className="mission-board-subrow">
                 <SlidingTabs<HistorySubFilter>
                   variant="sm"
                   ariaLabel="历史作业分类"
@@ -975,37 +1192,35 @@ export function MissionControlView({
                     { value: "ordinary", label: "诊断预检" },
                   ]}
                 />
-              )}
-            </div>
-
-            <div className="mission-board-toolbar-right">
-              {listFilter === "agents" ? (
-                user && <VlCheckbox checked={onlyMyAgents} onChange={setOnlyMyAgents} label="仅看我的" />
-              ) : projects.length > 0 ? (
-                <VlSelect
+                <VlSelect<HistoryStateFilter>
                   size="sm"
-                  ariaLabel="按项目筛选运行台作业"
-                  value={projectFilter}
+                  ariaLabel="按作业结果筛选"
+                  value={historyStateFilter}
                   options={[
-                    { value: "", label: "全部项目" },
-                    ...projects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` })),
+                    { value: "all", label: "全部结果" },
+                    { value: "succeeded", label: "已通过" },
+                    { value: "failed", label: "失败" },
+                    { value: "cancelled", label: "已取消" },
                   ]}
-                  onChange={setProjectFilter}
+                  onChange={setHistoryStateFilter}
                 />
-              ) : null}
-              <SearchInput
-                className="mission-board-search"
-                iconSize={13}
-                clearable
-                value={searchQuery}
-                onChange={setSearchQuery}
-                placeholder="搜索卡号、节点、持有者…"
-                ariaLabel="搜索运行台卡片与作业"
-              />
-            </div>
+                {projects.length > 0 && (
+                  <VlSelect
+                    size="sm"
+                    ariaLabel="按项目筛选历史作业"
+                    value={projectFilter}
+                    options={projectFilterOptions}
+                    onChange={setProjectFilter}
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           {listFilter === "live_focus" && (
+            !ops && !opsError ? (
+              <MissionCardsSkeleton label="正在加载运行台实时作业数据…" />
+            ) : (
             <div className="mission-board-sections">
               <MissionGridSection
                 dotClass={filteredActiveJobs.length > 0 ? "dot-running" : "dot-idle"}
@@ -1026,11 +1241,12 @@ export function MissionControlView({
                 {filteredClaims.map(renderClaimCard)}
               </MissionGridSection>
             </div>
+            )
           )}
 
           {listFilter === "ready" && (
             !ops ? (
-              <div className="vl-loading">正在加载可领取卡片…</div>
+              <MissionCardsSkeleton label="正在加载可领取卡片…" />
             ) : filteredReadyCards.length === 0 ? (
               <div className="mission-empty-inline">当前没有可领取（READY）的任务卡。</div>
             ) : (
@@ -1039,28 +1255,35 @@ export function MissionControlView({
           )}
 
           {listFilter === "agents" && (() => {
-            const filteredAgentRuns = agentRuns.filter(run =>
-              (!onlyMyAgents || !user || run.userId === user.id) &&
-              matchesQuery(
-                normalizedQuery,
-                run.projectId || "全部项目",
-                run.username,
-                run.targetCardCode,
-                ...(run.rounds || []).flatMap(r => [r.cardCode, r.projectId]),
-                run.model, run.workerNodeName, run.status, run.stopReason,
-              ),
-            );
+            const scopedRuns = agentRuns.filter(run => !onlyMyAgents || !user || run.userId === user.id);
+            const filteredAgentRuns = scopedRuns
+              .filter(run =>
+                (!onlyActiveAgents || isAgentRunActive(run.status)) &&
+                matchesQuery(
+                  normalizedQuery,
+                  run.projectId || "全部项目",
+                  run.username,
+                  run.targetCardCode,
+                  ...(run.rounds || []).flatMap(r => [r.cardCode, r.projectId]),
+                  run.model, run.workerNodeName, run.status, run.stopReason,
+                ),
+              )
+              .sort((a, b) => Number(isAgentRunActive(b.status)) - Number(isAgentRunActive(a.status)));
             return agentRunsLoading && agentRuns.length === 0 ? (
-              <div className="vl-loading">正在加载内置 Agent 运行记录…</div>
-            ) : filteredAgentRuns.length === 0 ? (
-              <div className="mission-empty-inline">
-                {agentRuns.length === 0
-                  ? "暂无内置托管 Agent 运行记录。点击上方「启动连续托管」或打开任意 READY 卡片档案派单。"
-                  : "当前筛选条件下暂无匹配的托管 Agent 运行记录。"}
-              </div>
+              <MissionCardsSkeleton label="正在加载托管 Agent 运行记录…" />
             ) : (
-              <div className="mission-card-grid">
-                {filteredAgentRuns.map(run => {
+              <div className="mission-board-section">
+                {filteredAgentRuns.length === 0 ? (
+                  <div className="mission-empty-inline">
+                    {agentRuns.length === 0
+                      ? "暂无内置托管 Agent 运行记录。点击上方「启动托管 Agent」或打开任意 READY 卡片档案派单。"
+                      : onlyActiveAgents && scopedAgentTotal > 0 && !normalizedQuery
+                        ? "当前暂无运行中的托管 Agent，可切换「全部」查看历史记录。"
+                        : "当前筛选条件下暂无匹配的托管 Agent 运行记录。"}
+                  </div>
+                ) : (
+                  <div className="mission-card-grid">
+                    {filteredAgentRuns.map(run => {
                   const badge = agentStatusBadge(run.status);
                   const isRunning = isAgentRunActive(run.status);
                   const isMine = Boolean(user && run.userId === user.id);
@@ -1073,15 +1296,21 @@ export function MissionControlView({
                     <article
                       key={run.id}
                       className="mission-card agent-run-card"
-                      {...clickableProps(() => onOpenAgentRun?.(run.id))}
                     >
                       <div className="mission-card-head">
                         <div className="mission-card-id-group">
                           <Bot size={14} style={{ flexShrink: 0, color: "var(--text-2)" }} />
-                          <strong className="agent-run-scope" title={run.projectId || "全部项目"}>{run.projectId || "全部项目"}</strong>
+                          <button
+                            type="button"
+                            className="vl-card-title-btn vl-stretched-trigger agent-run-scope"
+                            aria-label={`打开托管 Agent：${run.projectId || "全部项目"} · ${run.model || "Agent"}${run.targetCardCode ? ` · ${run.targetCardCode}` : ""}`}
+                            onClick={() => onOpenAgentRun?.(run.id)}
+                          >
+                            <span className="vl-truncate-text" title={run.projectId || "全部项目"}>{run.projectId || "全部项目"}</span>
+                          </button>
                           <span className="vl-badge">{run.mode === "AUTO_LOOP" ? "连续托管" : "单卡"}</span>
                         </div>
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, marginLeft: "auto", whiteSpace: "nowrap" }}>
                           {elapsedSec != null && (
                             <span
                               className={`mono mission-elapsed${isRunning ? " is-live" : ""}`}
@@ -1098,8 +1327,10 @@ export function MissionControlView({
                         <div className="agent-run-rounds-head">
                           <span>
                             {run.status === "WAITING"
-                              ? (rounds.length > 0 ? `等待新卡 · 已跑 ${rounds.length} 轮` : "等待新卡")
-                              : rounds.length > 0 ? `任务轮次 (${rounds.length})` : "关联卡片"}
+                              ? (rounds.length > 0 ? `已跑 ${rounds.length} 轮 · 待领下轮` : "排队待领新卡")
+                              : rounds.length > 0
+                                ? `任务轮次 (${rounds.length})`
+                                : "关联卡片"}
                           </span>
                           {hiddenCount > 0 && <span className="mono">+{hiddenCount} 更早</span>}
                         </div>
@@ -1142,44 +1373,59 @@ export function MissionControlView({
                         )}
                       </div>
 
-                      <div className="agent-run-metrics mono">
-                        <div><span>步数</span><strong>{run.stepCount}/{run.maxSteps <= 0 ? "∞" : run.maxSteps}</strong></div>
-                        <div><span>Token</span><strong>{formatTokens(totalRunTokens(run))}</strong></div>
-                        <div><span>完成</span><strong>{run.cardsCompleted}/{run.maxCards}</strong></div>
-                      </div>
-
                       {showReason && (
                         <div className={`agent-run-reason mono${run.status === "FAILED" ? " is-error" : ""}`} title={run.stopReason!}>
-                          {run.stopReason}
+                          {formatAgentStopReason(run.stopReason)}
                         </div>
                       )}
 
-                      <div className="mission-card-foot mono">
-                        <span className="mission-card-owner" title={`${run.model || "—"} · ${run.workerNodeName || "—"}`}>
-                          {run.model || "—"}{run.reasoningEffort ? ` (${run.reasoningEffort})` : ""}
-                          {run.workerNodeName ? ` · ${run.workerNodeName}` : ""}
-                        </span>
-                        <span style={{ flexShrink: 0, color: isMine ? "var(--text-2)" : "var(--text-3)" }}>
-                          {run.username ? `@${run.username}` : "—"}
-                        </span>
+                      <div className="agent-run-bottom">
+                        <div className="agent-run-metrics mono">
+                          <div><span>步数</span><strong>{run.stepCount}/{run.maxSteps <= 0 ? "∞" : run.maxSteps}</strong></div>
+                          <div><span>Token</span><strong>{formatTokens(totalRunTokens(run))}</strong></div>
+                          <div><span>目标完成</span><strong>{run.cardsCompleted}/{run.maxCards}</strong></div>
+                        </div>
+
+                        <div className="mission-card-foot mono">
+                          <span className="mission-card-owner" title={`${run.model || "—"}${run.reasoningEffort ? ` (${run.reasoningEffort})` : ""}`}>
+                            {run.model || "—"}{run.reasoningEffort ? ` (${run.reasoningEffort})` : ""}
+                          </span>
+                          <div className="mission-card-actions">
+                            {run.workerNodeName && (
+                              <span style={{ color: "var(--text-3)" }} title={`沙箱节点 ${run.workerNodeName}`}>
+                                {run.workerNodeName}
+                              </span>
+                            )}
+                            <span style={{ color: isMine ? "var(--text-2)" : "var(--text-3)" }}>
+                              {run.username ? `@${run.username}` : "—"}
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     </article>
                   );
                 })}
+                  </div>
+                )}
               </div>
             );
           })()}
 
           {listFilter === "history" && (
-            <>
+            !ops && !opsError ? (
+              <MissionCardsSkeleton label="正在加载运行台历史作业数据…" />
+            ) : (
+            <div className="mission-board-section">
               {filteredRecentJobs.length === 0 ? (
-                <div className="mission-empty-inline">
-                  {historyLoadingMore || (ops && !opsMatchesScope)
-                    ? "正在加载历史作业记录…"
-                    : effectiveHasMore
-                      ? `已加载的 ${recentJobsAll.length} 条记录中暂无匹配项，可继续向下滚动或点击下方按钮加载更早历史。`
-                      : "当前筛选条件下暂无历史作业记录。"}
-                </div>
+                !historyLoadingMore && (
+                  <div className="mission-empty-inline">
+                    {ops && !opsMatchesScope
+                      ? "正在加载历史作业记录…"
+                      : effectiveHasMore
+                        ? `已加载的 ${recentJobsAll.length.toLocaleString()} 条记录中暂无匹配项，可继续向下滚动或点击下方按钮加载更早历史。`
+                        : "当前筛选条件下暂无历史作业记录。"}
+                  </div>
+                )
               ) : (
                 <div className="mission-card-grid">{filteredRecentJobs.map(renderJobCard)}</div>
               )}
@@ -1198,12 +1444,12 @@ export function MissionControlView({
                       </button>
                     </>
                   ) : historyLoadingMore ? (
-                    <span>正在加载更多历史作业…（已加载 {recentJobsAll.length}{backendRecentTotal != null ? ` / ${backendRecentTotal}` : ""} 条）</span>
+                    <span>正在加载更多历史作业…（已加载 {recentJobsAll.length.toLocaleString()}{backendRecentTotal != null ? ` / ${backendRecentTotal.toLocaleString()}` : ""} 条）</span>
                   ) : effectiveHasMore ? (
                     <>
                       <span>
-                        已加载 {recentJobsAll.length}
-                        {backendRecentTotal != null ? ` / ${backendRecentTotal}` : ""} 条 · 滚动到底部自动加载更多
+                        已加载 {recentJobsAll.length.toLocaleString()}
+                        {backendRecentTotal != null ? ` / ${backendRecentTotal.toLocaleString()}` : ""} 条 · 滚动到底部自动加载更多
                       </span>
                       <button
                         type="button"
@@ -1214,11 +1460,12 @@ export function MissionControlView({
                       </button>
                     </>
                   ) : recentJobsAll.length > 0 ? (
-                    <span>已加载全部 {backendRecentTotal ?? recentJobsAll.length} 条历史作业</span>
+                    <span>已加载全部 {(backendRecentTotal ?? recentJobsAll.length).toLocaleString()} 条历史作业</span>
                   ) : null}
                 </div>
               )}
-            </>
+            </div>
+            )
           )}
         </div>
       )}

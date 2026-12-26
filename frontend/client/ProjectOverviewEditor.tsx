@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
-import { Lock, Save } from "lucide-react";
-import { ApiError, apiFetch, fetchDocument, isAbortError } from "./api";
+import { useEffect, useMemo, useState } from "react";
+import { FolderOpen, Lock, Pencil, Save, X } from "lucide-react";
+import { ApiError, apiFetch, fetchDocument } from "./api";
 import { CodeViewer, CopyButton, FileImportButton } from "./CodeViewer";
 import { isProjectAdmin } from "./domain";
 import { errorMessage, formatBytes } from "./format";
-import { SlidingTabs } from "./FormControls";
+import { SkeletonLines, SlidingTabs } from "./FormControls";
 import { useDeclarationLinks } from "./hooks";
+import { replaceQueryParams } from "./navigation";
 import { RenderedMathView, useRenderedMath } from "./RenderedMathView";
 import type { ProjectSummary, Snapshot, UserProfile } from "./schema";
 
@@ -19,6 +20,7 @@ export function ProjectOverviewEditor({
   readOnly: readOnlyProp,
   refreshKey = 0,
   onOpenLeanPath,
+  onOpenDocs,
   onSaved,
   onError,
 }: {
@@ -28,13 +30,21 @@ export function ProjectOverviewEditor({
   user?: UserProfile | null;
   readOnly?: boolean;
   refreshKey?: number;
-  onOpenLeanPath?: (path: string) => void;
+  onOpenLeanPath?: (path: string, line?: number) => void;
+  onOpenDocs?: () => void;
   onSaved?: (message: string) => void;
   onError?: (error: string) => void;
 }) {
   const projectId = project?.id || snapshot?.project.id || "";
   const readOnly = readOnlyProp ?? !isProjectAdmin(user, projectId);
-  const defaultMode: OverviewMode = variant === "tab" && !readOnly ? "edit" : "preview";
+  const defaultMode: OverviewMode = (() => {
+    if (variant === "page") {
+      const qm = new URLSearchParams(location.search).get("omode");
+      if (qm === "source" || (qm === "edit" && !readOnly)) return qm;
+      return "preview";
+    }
+    return "preview";
+  })();
 
   const [content, setContent] = useState("");
   const [saved, setSaved] = useState("");
@@ -50,24 +60,29 @@ export function ProjectOverviewEditor({
   };
 
   useEffect(() => {
-    setMode(variant === "tab" && !readOnly ? "edit" : "preview");
-  }, [variant, readOnly, projectId]);
+    if (variant === "tab") setMode("preview");
+  }, [variant, projectId]);
+
+  useEffect(() => {
+    if (variant !== "page") return;
+    replaceQueryParams({ omode: mode === "preview" ? null : mode });
+  }, [variant, mode]);
 
   useEffect(() => {
     if (!projectId) return;
-    const ac = new AbortController();
+    let active = true;
     setLoading(true);
     setError("");
     setNotice("");
-    void fetchDocument(projectId, "OVERVIEW.md", ac.signal)
+    void fetchDocument(projectId, "OVERVIEW.md")
       .then(doc => {
-        if (ac.signal.aborted) return;
+        if (!active) return;
         const text = doc.content || "";
         setContent(text);
         setSaved(text);
       })
       .catch(err => {
-        if (isAbortError(err, ac.signal)) return;
+        if (!active) return;
         if (err instanceof ApiError && err.status === 404) {
           setContent("");
           setSaved("");
@@ -76,9 +91,9 @@ export function ProjectOverviewEditor({
         }
       })
       .finally(() => {
-        if (!ac.signal.aborted) setLoading(false);
+        if (active) setLoading(false);
       });
-    return () => ac.abort();
+    return () => { active = false; };
   }, [projectId, refreshKey]);
 
   const effectiveMode: OverviewMode = mode === "edit" && readOnly ? "preview" : mode;
@@ -87,6 +102,14 @@ export function ProjectOverviewEditor({
     effectiveMode === "preview" ? content : null,
     "markdown",
     declarationLinks,
+    projectId,
+  );
+  const renderedDoc = useMemo(
+    () =>
+      rendered && variant === "page"
+        ? { ...rendered, html: rendered.html.replace(/<h1(\b[^>]*)>/gi, "<h2$1>").replace(/<\/h1>/gi, "</h2>") }
+        : rendered,
+    [rendered, variant],
   );
   const stats = snapshot?.codeStats || project?.codeStats;
   const isDirty = content !== saved;
@@ -118,23 +141,35 @@ export function ProjectOverviewEditor({
 
   const actionsBar = (
     <div className="vl-drive-actions">
-      <SlidingTabs<OverviewMode>
-        variant="sm"
-        ariaLabel="总纲查看模式"
-        value={effectiveMode}
-        onChange={setMode}
-        items={[
-          { value: "preview", label: "阅读预览" },
-          { value: "source", label: "源码" },
-          ...(!readOnly ? [{ value: "edit" as const, label: "编辑" }] : []),
-        ]}
-      />
+      {effectiveMode !== "edit" && (
+        <SlidingTabs<"preview" | "source">
+          variant="sm"
+          ariaLabel="总纲查看模式"
+          value={effectiveMode}
+          onChange={setMode}
+          items={[
+            { value: "preview", label: "阅读预览" },
+            { value: "source", label: "源码" },
+          ]}
+        />
+      )}
       <CopyButton text={content} onError={reportError} />
       {readOnly ? (
         variant === "tab" ? <span className="vl-readonly-badge"><Lock size={12} /> 只读</span> : null
-      ) : (
+      ) : effectiveMode === "edit" ? (
         <>
           <FileImportButton accept=".md,.markdown,.txt" label="导入本地 .md" onText={text => { setContent(text); setMode("edit"); }} />
+          <button
+            type="button"
+            className="vl-btn sm"
+            disabled={saving}
+            onClick={() => {
+              if (isDirty) setContent(saved);
+              setMode("preview");
+            }}
+          >
+            <X size={13} /> 退出编辑
+          </button>
           <button
             type="button"
             className="vl-btn primary"
@@ -144,12 +179,20 @@ export function ProjectOverviewEditor({
             <Save size={14} /> {saving ? "保存中…" : "保存总纲"}
           </button>
         </>
+      ) : (
+        <button
+          type="button"
+          className="vl-btn sm"
+          onClick={() => setMode("edit")}
+        >
+          <Pencil size={13} /> 编辑总纲
+        </button>
       )}
     </div>
   );
 
   const body = loading ? (
-    <div className="vl-loading">正在加载 OVERVIEW.md…</div>
+    <SkeletonLines widths={[["38%", 18], "94%", "86%", "72%"]} gap={12} style={{ padding: "8px 0" }} ariaLabel="正在加载 OVERVIEW.md" />
   ) : effectiveMode === "edit" && !readOnly ? (
     <textarea
       className={variant === "page" ? "vl-drive-editor vl-code-textarea" : "vl-drive-editor"}
@@ -160,9 +203,9 @@ export function ProjectOverviewEditor({
       spellCheck={false}
     />
   ) : effectiveMode === "preview" ? (
-    content.trim() && rendered ? (
+    content.trim() && renderedDoc ? (
       <RenderedMathView
-        rendered={rendered}
+        rendered={renderedDoc}
         renderKind="markdown"
         currentPath="OVERVIEW.md"
         className={variant === "tab" ? "vl-drive-rendered" : ""}
@@ -181,9 +224,9 @@ export function ProjectOverviewEditor({
       <div className="vl-card-box">
         <div className="vl-drive-toolbar">
           <div>
-            <h3>项目总纲 (OVERVIEW.md)</h3>
+            <h3>项目总纲配置 (OVERVIEW.md)</h3>
             <small className="muted">
-              Agent 通过 <code>vl.sh doc --project {projectId} OVERVIEW.md</code> 与看板「全项目计划」直接阅读此文档。
+              Agent 通过 <code>vl.sh doc --project {projectId} OVERVIEW.md</code> 与项目「总纲」视图直接阅读此文档。
             </small>
           </div>
           {actionsBar}
@@ -194,11 +237,13 @@ export function ProjectOverviewEditor({
   }
 
   return (
-    <section className="vl-main-workspace has-project-dock" aria-label="项目总纲">
+    <section className="vl-main-workspace" aria-label="项目总纲">
       <div className="vl-subview-header">
         <div className="vl-subview-title">
-          <div className="eyebrow">PROJECT OVERVIEW · {projectId}</div>
-          <h1>{project?.title || snapshot?.project.title || "项目总纲"}</h1>
+          <div className="eyebrow">
+            {project?.title || snapshot?.project.title || "项目"} · {projectId}
+          </div>
+          <h1>项目总纲</h1>
         </div>
         {actionsBar}
       </div>
@@ -211,16 +256,33 @@ export function ProjectOverviewEditor({
           </div>
           <div className="dossier-kpi">
             <span>定理 / 定义</span>
-            <strong className="mono">{stats.theorems} / {stats.definitions}</strong>
+            <strong className="mono">{stats.theorems.toLocaleString()} / {stats.definitions.toLocaleString()}</strong>
           </div>
           <div className="dossier-kpi">
             <span>数学笔记</span>
-            <strong className="mono">{stats.noteFiles} 篇 · {stats.noteLines.toLocaleString()} 行</strong>
+            <strong className="mono">{stats.noteFiles.toLocaleString()} 篇 · {stats.noteLines.toLocaleString()} 行</strong>
           </div>
-          <div className="dossier-kpi">
-            <span>文献资料</span>
-            <strong className="mono">{stats.docFiles} 份 · {formatBytes(stats.docBytes, true)}</strong>
-          </div>
+          {onOpenDocs ? (
+            <button
+              type="button"
+              className="dossier-kpi dossier-kpi-link"
+              onClick={onOpenDocs}
+              title="打开项目文件浏览全部源码、参考论文与共享资料"
+            >
+              <span className="dossier-kpi-link-head">
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <FolderOpen size={12} /> 文献资料
+                </span>
+                <span className="dossier-kpi-action-tag">浏览项目文件 ↗</span>
+              </span>
+              <strong className="mono">{stats.docFiles.toLocaleString()} 份 · {formatBytes(stats.docBytes, true)}</strong>
+            </button>
+          ) : (
+            <div className="dossier-kpi">
+              <span>文献资料</span>
+              <strong className="mono">{stats.docFiles.toLocaleString()} 份 · {formatBytes(stats.docBytes, true)}</strong>
+            </div>
+          )}
         </div>
       )}
 

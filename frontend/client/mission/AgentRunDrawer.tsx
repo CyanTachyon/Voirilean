@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import DOMPurify from "dompurify";
 import { ArrowUp, Bot, Brain, Check, ChevronRight, Cpu, Eye, MemoryStick, Play, Sparkles, Square, Terminal, XCircle } from "lucide-react";
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
+import { isProjectAdmin } from "../domain";
 import { errorMessage, liveDuration } from "../format";
 import { VlCheckbox, VlSelect } from "../FormControls";
 import { useNowSec } from "../hooks";
+import { renderMarkdownMath, sanitizeReadingHtml } from "../math";
 import { Modal } from "../Modal";
 import type {
   AgentRunEventDto, AgentRunEventsSlice, AgentRunMode, AgentRunStepSseEvent,
-  AgentRunSummary, AgentSandboxNodeView, CatalogProviderView, ProjectSummary, UserLlmProfileView,
+  AgentRunSummary, AgentSandboxNodeView, CatalogProviderView, ProjectSummary, UserLlmProfileView, UserProfile,
 } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { useSseEvents } from "../useSseEvents";
@@ -18,20 +21,22 @@ const LAUNCH_PREFS_KEY = "vl:agentLaunchPrefs";
 const FALLBACK_THINKING_LEVELS = ["off", "low", "medium", "high", "xhigh", "max"];
 const PAGE_EVENTS_LIMIT = 80;
 const CUSTOM_MODEL_VALUE = "__custom__";
+const AUTO_MAINTENANCE_PROMPT =
+  "如遇问题，并且问题可以通过发布维护卡解决，则自行发布维护卡，无需确认。发布后放弃当前领取的卡片。";
 const CTX_RING_R = 7.5;
 const CTX_RING_CIRC = 2 * Math.PI * CTX_RING_R;
 
 type LaunchPrefMap = Record<string, { model: string; reasoningEffort: string }>;
 
-const ROUND_OUTCOME_META: Record<string, { label: string; tone: string }> = {
-  RUNNING: { label: "运行中", tone: "info" },
-  COMPLETED: { label: "完成", tone: "ok" },
-  SPLIT: { label: "已拆卡", tone: "ok" },
-  INVALID_STATEMENT: { label: "命题错误", tone: "warn" },
-  TOO_HARD: { label: "太难放弃", tone: "muted" },
-  GIVEN_UP: { label: "已放弃", tone: "muted" },
-  STOPPED: { label: "已停止", tone: "muted" },
-  FAILED: { label: "失败", tone: "danger" },
+const ROUND_OUTCOME_META: Record<string, { label: string; tone: string; dotColor: string }> = {
+  RUNNING: { label: "运行中", tone: "info", dotColor: "var(--dot-active)" },
+  COMPLETED: { label: "完成", tone: "ok", dotColor: "var(--dot-completed)" },
+  SPLIT: { label: "已拆卡", tone: "ok", dotColor: "var(--dot-completed)" },
+  INVALID_STATEMENT: { label: "命题错误", tone: "warn", dotColor: "var(--dot-pending)" },
+  TOO_HARD: { label: "太难放弃", tone: "muted", dotColor: "var(--dot-blocked)" },
+  GIVEN_UP: { label: "已放弃", tone: "muted", dotColor: "var(--dot-blocked)" },
+  STOPPED: { label: "已停止", tone: "muted", dotColor: "var(--dot-blocked)" },
+  FAILED: { label: "失败", tone: "danger", dotColor: "var(--dot-error)" },
 };
 
 const AGENT_STATUS_META: Record<AgentRunSummary["status"], { label: string; cls: string }> = {
@@ -47,10 +52,28 @@ const AGENT_STATUS_META: Record<AgentRunSummary["status"], { label: string; cls:
 export const isAgentRunActive = (s: AgentRunSummary["status"]): boolean =>
   s === "QUEUED" || s === "STARTING" || s === "RUNNING" || s === "WAITING";
 
-export const roundOutcomeMeta = (status: string): { label: string; tone: string } =>
-  ROUND_OUTCOME_META[status] || { label: status, tone: "muted" };
+export const roundOutcomeMeta = (status: string): { label: string; tone: string; dotColor: string } =>
+  ROUND_OUTCOME_META[status] || { label: status, tone: "muted", dotColor: "var(--dot-blocked)" };
 
 export const agentStatusBadge = (status: AgentRunSummary["status"]) => AGENT_STATUS_META[status];
+
+export function formatAgentStopReason(reason: string | null | undefined): string {
+  if (!reason) return "";
+  const r = reason.trim();
+  const low = r.toLowerCase();
+  if (low === "completed") return "已完成";
+  if (low === "server_restarted") return "服务端重启导致运行中断";
+  if (low === "user_stopped" || low === "stopped_by_user") return "已手动停止";
+  if (low === "consecutive_tool_errors_limit") return "工具连续报错达到上限";
+  if (low === "max_steps_reached" || low === "step_limit_reached") return "已达最大步数上限";
+  if (low === "token_budget_exceeded" || low === "max_tokens_reached") return "已达 Token 预算上限";
+  if (low === "timeout" || low === "max_duration_reached") return "已达最长运行时长上限";
+  if (low === "no_cards_available" || low === "no_ready_cards") return "暂无可领取卡片";
+  if (low.includes("unix domain path too long")) return "沙箱通信路径过长，启动失败";
+  if (low.includes("llm_error") && low.includes("429")) return "模型接口触发限流 (429)，请稍后重试";
+  if (low.includes("llm_error")) return "模型调用异常，请查看运行记录详情";
+  return r;
+}
 
 export function applyAgentRunStep(prev: AgentRunSummary, ev: AgentRunStepSseEvent): AgentRunSummary {
   return {
@@ -89,6 +112,11 @@ const isSandboxSelectable = (s: AgentSandboxNodeView) => s.backend === "DOCKER" 
 const readLaunchPrefs = (): LaunchPrefMap => { try { return JSON.parse(readStorage(LAUNCH_PREFS_KEY) || "{}") as LaunchPrefMap; } catch { return {}; } };
 const levelsFor = (cat: CatalogProviderView | null | undefined, modelId: string) =>
   cat?.models.find(m => m.id === modelId.trim())?.thinkingLevels ?? FALLBACK_THINKING_LEVELS;
+
+function AgentMarkdownBody({ text }: { text: string }) {
+  const html = useMemo(() => sanitizeReadingHtml(renderMarkdownMath(text).html, DOMPurify), [text]);
+  return <div className="agent-msg-assistant-body" dangerouslySetInnerHTML={{ __html: html }} />;
+}
 
 function TokenBreakdownBody({ run, includeContext }: { run: AgentRunSummary; includeContext: boolean }) {
   const inputTok = run.promptTokens || 0, cacheRead = run.cachedTokens || 0, cacheWrite = run.cacheWriteTokens || 0, outputTok = run.completionTokens || 0;
@@ -147,9 +175,9 @@ export interface ResumeAgentTarget {
 }
 
 export function StartAgentModal({
-  open, projects, initialProjectId, initialCardCode, resumeTarget = null, onClose, onStarted, onOpenAgentProfiles,
+  open, user = null, projects, initialProjectId, initialCardCode, resumeTarget = null, onClose, onStarted, onOpenAgentProfiles,
 }: {
-  open: boolean; projects: ProjectSummary[]; initialProjectId?: string | null; initialCardCode?: string | null;
+  open: boolean; user?: UserProfile | null; projects: ProjectSummary[]; initialProjectId?: string | null; initialCardCode?: string | null;
   resumeTarget?: ResumeAgentTarget | null;
   onClose: () => void; onStarted: (run: AgentRunSummary) => void; onOpenAgentProfiles: () => void;
 }) {
@@ -166,8 +194,9 @@ export function StartAgentModal({
     mode: (initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP") as AgentRunMode,
     projectId: initialCardCode ? (initialProjectId || "") : "",
     cardCode: initialCardCode || "", profileId: "", model: "", reasoningEffort: "", workerNodeId: "",
-    waitWhenIdle: true, autoGiveUpOnFailure: true, maxCards: "10", maxSteps: "0", maxTokensM: "0", maxDurationMinutes: "360", extraInstruction: "",
+    waitWhenIdle: true, autoGiveUpOnFailure: true, autoMaintenance: false, maxCards: "10", maxSteps: "0", maxTokensM: "0", maxDurationMinutes: "360", extraInstruction: "",
   });
+  const canAutoMaintenance = isProjectAdmin(user, form.projectId);
 
   const pickProfileDefaults = useCallback((
     pid: string, pList: UserLlmProfileView[], catList: CatalogProviderView[],
@@ -196,6 +225,7 @@ export function StartAgentModal({
       cardCode: resumeTarget ? resumeTarget.cardCode : (initialCardCode || ""),
       waitWhenIdle: true,
       autoGiveUpOnFailure: resumeTarget?.autoGiveUpOnFailure ?? true,
+      autoMaintenance: false,
       maxCards: "10",
       maxSteps: resumeTarget?.maxSteps != null ? String(resumeTarget.maxSteps) : "0",
       maxTokensM: resumeTarget?.maxTotalTokens != null ? String(resumeTarget.maxTotalTokens > 0 ? +(resumeTarget.maxTotalTokens / 1e6).toFixed(2) : 0) : "0",
@@ -271,6 +301,10 @@ export function StartAgentModal({
     if (submitting || !form.profileId || !form.model.trim() || (form.mode === "SINGLE_CARD" && !form.projectId)) return;
     setSubmitting(true); setError("");
     const effectiveEffort = supportedEfforts.length > 0 && form.reasoningEffort ? form.reasoningEffort : null;
+    const extraParts = [
+      form.extraInstruction.trim(),
+      ...(canAutoMaintenance && form.autoMaintenance ? [AUTO_MAINTENANCE_PROMPT] : []),
+    ].filter(Boolean);
     try {
       const prefs = readLaunchPrefs();
       prefs[form.profileId] = { model: form.model.trim(), reasoningEffort: effectiveEffort || "" };
@@ -289,7 +323,7 @@ export function StartAgentModal({
           maxSteps: form.maxSteps.trim() === "" ? 0 : Number(form.maxSteps),
           maxTotalTokens: form.maxTokensM.trim() === "" ? 0 : Math.round(Number(form.maxTokensM) * 1_000_000),
           maxDurationMinutes: form.maxDurationMinutes.trim() === "" ? null : Number(form.maxDurationMinutes),
-          extraInstruction: form.extraInstruction.trim() || null,
+          extraInstruction: extraParts.length ? extraParts.join("\n") : null,
         }),
       });
       onStarted(run);
@@ -297,11 +331,25 @@ export function StartAgentModal({
   };
 
   return (
-    <Modal open={open} wide title={resumeTarget ? `续跑会话 · ${resumeTarget.cardCode}` : initialCardCode ? `派内置 Agent 攻克 ${initialCardCode}` : "启动内置云电脑 Agent"} ariaLabel="启动内置 Agent" onClose={onClose}>
-      <form className="vl-form" onSubmit={handleSubmit}>
+    <Modal
+      open={open}
+      wide
+      title={resumeTarget ? `续跑会话 · ${resumeTarget.cardCode}` : initialCardCode ? `派托管 Agent 攻克 ${initialCardCode}` : "启动托管 Agent"}
+      ariaLabel="启动托管 Agent"
+      onClose={onClose}
+      footer={!loading && profiles.length > 0 ? (
+        <>
+          <button type="button" className="vl-btn" onClick={onClose} disabled={submitting}>取消</button>
+          <button type="submit" form="start-agent-form" className="vl-btn primary" disabled={submitting || availSandboxes.length === 0}>
+            <Bot size={14} /> {submitting ? (isResume ? "续跑中…" : "启动中…") : (isResume ? "确认续跑" : "启动托管 Agent")}
+          </button>
+        </>
+      ) : undefined}
+    >
+      <form id="start-agent-form" className="vl-form" onSubmit={handleSubmit}>
         {loading ? <p className="muted">正在加载厂商账号、模型目录与可用云电脑节点…</p> : profiles.length === 0 ? (
           <div className="vl-dep-box">
-            <p className="vl-dep-hint" style={{ margin: 0 }}>尚未配置厂商账号，请先在「个人中心 → 内置 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
+            <p className="vl-dep-hint" style={{ margin: 0 }}>尚未配置厂商账号，请先在「个人中心 → 托管 Agent」中添加至少一个厂商 API Key 或 OAuth 订阅。</p>
             <div className="vl-form-actions"><button type="button" className="vl-btn primary" onClick={() => { onClose(); onOpenAgentProfiles(); }}>前往配置厂商账号</button></div>
           </div>
         ) : (
@@ -314,20 +362,21 @@ export function StartAgentModal({
             <div className="vl-stat-row">
               <label>
                 <span>运行模式</span>
-                <VlSelect disabled={isResume} value={form.mode} onChange={v => {
+                <VlSelect ariaLabel="运行模式" disabled={isResume} value={form.mode} onChange={v => {
                   const m = v as AgentRunMode;
                   setForm(f => ({ ...f, mode: m, projectId: m === "SINGLE_CARD" && !f.projectId ? (initialProjectId || activeProjects[0]?.id || "") : f.projectId }));
                 }} options={[{ value: "AUTO_LOOP", label: "连续托管 (AUTO_LOOP)" }, { value: "SINGLE_CARD", label: "单卡定点攻克" }]} />
               </label>
-              <label><span>目标项目</span><VlSelect disabled={isResume} value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} /></label>
+              <label><span>目标项目</span><VlSelect ariaLabel="目标项目" disabled={isResume} value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} /></label>
               {form.mode === "SINGLE_CARD" && <label><span>目标卡号</span><input required disabled={isResume} value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="如 P01 / GENESIS" /></label>}
             </div>
             <div className="vl-stat-row">
-              <label><span>厂商账号</span><VlSelect value={form.profileId} onChange={pid => setForm(f => ({ ...f, ...pickProfileDefaults(pid, profiles, providers) }))} options={profiles.map(p => ({ value: p.id, label: `${p.name} (${p.provider})` }))} /></label>
+              <label><span>厂商账号</span><VlSelect ariaLabel="厂商账号" value={form.profileId} onChange={pid => setForm(f => ({ ...f, ...pickProfileDefaults(pid, profiles, providers) }))} options={profiles.map(p => ({ value: p.id, label: `${p.name} (${p.provider})` }))} /></label>
               {modelOptions.length > 0 && (
                 <label>
                   <span>选择模型</span>
                   <VlSelect
+                    ariaLabel="选择模型"
                     searchable searchPlaceholder="搜索模型…"
                     value={customModelMode || !modelOptions.some(m => m.value === form.model) ? CUSTOM_MODEL_VALUE : form.model}
                     onChange={v => {
@@ -344,7 +393,7 @@ export function StartAgentModal({
               <label>
                 <span>思考强度</span>
                 {selectedModelInfo && supportedEfforts.length === 0 ? <input disabled value="不支持" /> : (
-                  <VlSelect value={form.reasoningEffort} onChange={v => setForm(f => ({ ...f, reasoningEffort: v }))} options={[{ value: "", label: "默认" }, ...supportedEfforts.map(lvl => ({ value: lvl, label: lvl }))]} />
+                  <VlSelect ariaLabel="思考强度" value={form.reasoningEffort} onChange={v => setForm(f => ({ ...f, reasoningEffort: v }))} options={[{ value: "", label: "默认" }, ...supportedEfforts.map(lvl => ({ value: lvl, label: lvl }))]} />
                 )}
               </label>
             </div>
@@ -393,8 +442,8 @@ export function StartAgentModal({
             </div>
             <div className="vl-stat-row">
               <label><span>总步数上限（0 = 不限）</span><input type="number" min={0} value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} /></label>
-              <label><span>总 Token 预算 (M，0 = 不限)</span><input type="number" min={0} step="any" value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
-              <label><span>总时长上限 (分钟)</span><input type="number" min={1} value={form.maxDurationMinutes} onChange={e => setForm(f => ({ ...f, maxDurationMinutes: e.target.value }))} /></label>
+              <label><span>总 Token 预算（M，0 = 不限）</span><input type="number" min={0} step="any" value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
+              <label><span>总时长上限（分钟）</span><input type="number" min={1} value={form.maxDurationMinutes} onChange={e => setForm(f => ({ ...f, maxDurationMinutes: e.target.value }))} /></label>
               {form.mode === "AUTO_LOOP" && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
             </div>
             {form.mode === "AUTO_LOOP" && (
@@ -404,12 +453,19 @@ export function StartAgentModal({
               </>
             )}
             <VlCheckbox checked={form.autoGiveUpOnFailure} onChange={v => setForm(f => ({ ...f, autoGiveUpOnFailure: v }))} label="异常终止或超预算时自动放弃未验收会话并释放卡片锁（已提交验收的会话不受影响）" />
-            <label><span>附加引导提示词（可选）</span><textarea rows={2} value={form.extraInstruction} onChange={e => setForm(f => ({ ...f, extraInstruction: e.target.value }))} placeholder="如：优先参考 docs/shared/ 中的论文引理 3.2…" /></label>
+            {canAutoMaintenance && (
+              <VlCheckbox
+                checked={form.autoMaintenance}
+                onChange={v => setForm(f => ({ ...f, autoMaintenance: v }))}
+                title={`勾选后将自动追加提示词：${AUTO_MAINTENANCE_PROMPT}`}
+                label="允许遇阻时自行发布维护卡并放弃当前卡片（自动附加引导提示词）"
+              />
+            )}
+            <label>
+              <span>附加引导提示词（可选）</span>
+              <textarea rows={2} value={form.extraInstruction} onChange={e => setForm(f => ({ ...f, extraInstruction: e.target.value }))} placeholder="如：优先参考 docs/shared/ 中的论文引理 3.2…" />
+            </label>
             {error && <p className="vl-error" role="alert">{error}</p>}
-            <div className="vl-form-actions">
-              <button type="button" className="vl-btn" onClick={onClose} disabled={submitting}>取消</button>
-              <button type="submit" className="vl-btn primary" disabled={submitting || availSandboxes.length === 0}><Bot size={14} /> {submitting ? (isResume ? "续跑中…" : "启动中…") : (isResume ? "确认续跑" : "启动内置 Agent")}</button>
-            </div>
           </>
         )}
       </form>
@@ -426,12 +482,22 @@ type ChatItem = { kind: "event"; ev: AgentRunEventDto } | ToolChatItem;
 
 function extractToolPreview(toolName: string, rawArgs?: string | null): string {
   if (!rawArgs) return "";
+  const clean = (s: string) =>
+    s
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/\s+/g, " ")
+      .trim();
+  const cap = (s: string) => (s.length > 240 ? `${s.slice(0, 239)}…` : s);
   try {
     const p = JSON.parse(rawArgs) as Record<string, unknown>;
     const key = toolName === "bash" ? "command" : (toolName === "loogle_search" || toolName === "web_search") ? "query" : toolName === "web_fetch" ? "url" : "path";
-    if (typeof p[key] === "string" && p[key]) return (p[key] as string).replace(/\s+/g, " ").trim().slice(0, 110);
+    if (typeof p[key] === "string" && p[key]) return cap(clean(p[key] as string));
   } catch { /* fallback */ }
-  return rawArgs.replace(/\s+/g, " ").trim().slice(0, 90);
+  return cap(clean(rawArgs));
 }
 
 export function mergeEventsBySeq(prev: AgentRunEventDto[], incoming: AgentRunEventDto[]): AgentRunEventDto[] {
@@ -475,6 +541,7 @@ export function AgentRunDrawer({
 }) {
   const [run, setRun] = useState<AgentRunSummary | null>(null);
   const [events, setEvents] = useState<AgentRunEventDto[]>([]);
+  const [eventsLoaded, setEventsLoaded] = useState(false);
   const [selectedRound, setSelectedRound] = useState<number | null>(null);
   const [hasMoreEarlier, setHasMoreEarlier] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -516,14 +583,18 @@ export function AgentRunDrawer({
         nextOffsetRef.current = Math.max(nextOffsetRef.current, slice.nextOffset);
         if (slice.events.length > 0) setEvents(prev => mergeEventsBySeq(prev, slice.events));
       }
-    } catch (err) { if (!isAbortError(err, signal) && gen === loadGenRef.current) setError(errorMessage(err)); }
+    } catch (err) {
+      if (!isAbortError(err, signal) && gen === loadGenRef.current) setError(errorMessage(err));
+    } finally {
+      if (!signal?.aborted && gen === loadGenRef.current && reset) setEventsLoaded(true);
+    }
   }, [runId]);
 
   const resetAndLoad = useCallback((nextSel: number | null, targetRound: number | null) => {
     resetAbortRef.current?.abort();
     initializedRef.current = false; nextOffsetRef.current = 0; earliestOffsetRef.current = 0;
     selectedRoundRef.current = nextSel; effectiveRoundRef.current = targetRound;
-    setSelectedRound(nextSel); setEvents([]); setHasMoreEarlier(false); stickToBottomRef.current = true;
+    setSelectedRound(nextSel); setEvents([]); setEventsLoaded(false); setHasMoreEarlier(false); stickToBottomRef.current = true;
     const ac = new AbortController();
     resetAbortRef.current = ac;
     void loadRunAndEvents(ac.signal, true, targetRound);
@@ -615,8 +686,11 @@ export function AgentRunDrawer({
   const rounds = run?.rounds || [];
   const latestRoundNum = rounds.length ? rounds[rounds.length - 1].round : null;
   const activeRoundTab = selectedRound ?? latestRoundNum;
-  const activeCardProjectId = (rounds.find(r => r.round === activeRoundTab) || rounds[rounds.length - 1])?.projectId || run?.projectId || undefined;
+  const activeRoundMeta = rounds.find(r => r.round === activeRoundTab) ?? null;
+  const activeCardProjectId = activeRoundMeta?.projectId || run?.projectId || undefined;
   const currentCardProjectId = rounds[rounds.length - 1]?.projectId || run?.projectId || "";
+  const isViewingLatest = rounds.length === 0 || activeRoundTab === latestRoundNum;
+  const isViewingRunningRound = isActive && !isWaiting && (rounds.length === 0 || activeRoundMeta?.status === "RUNNING");
   const ctxWin = run?.contextWindow && run.contextWindow > 0 ? run.contextWindow : null;
   const ctxRatio = ctxWin ? Math.min(1, Math.max(0, (run?.contextTokens || 0) / ctxWin)) : null;
   const ctxTone = ctxRatio == null ? "" : ctxRatio >= 0.85 ? "tone-danger" : ctxRatio >= 0.65 ? "tone-warn" : "";
@@ -638,60 +712,80 @@ export function AgentRunDrawer({
   return (
     <>
       <SlideOverDrawer
-        open ariaLabel={`内置 Agent 运行 ${runId}`} maximizeTitle="全屏展开 Agent 轨迹" restoreTitle="还原抽屉宽度" closeLabel="关闭 Agent 面板" onClose={onClose}
+        open ariaLabel={`托管 Agent 运行 ${runId}`} onClose={onClose}
         headerLeft={(
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <Bot size={16} />
-            <code style={{ fontWeight: 700 }}>{run?.projectId || "全部项目"}</code>
-            {run?.targetCardCode && (
-              <button type="button" className="vl-btn sm" onClick={() => onOpenCardDossier(run.targetCardCode!, activeCardProjectId)}>
-                {isActive && run.currentSessionId && <span className="vl-dot dot-active" />}
-                <span className="mono">{!run.projectId && activeCardProjectId ? `${activeCardProjectId}/${run.targetCardCode}` : run.targetCardCode}</span>
-              </button>
-            )}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+            <Bot size={16} style={{ flexShrink: 0 }} />
+            <code style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{run?.projectId || "全部项目"}</code>
             <span className={badge.cls}>{badge.label}</span>
             {elapsedSec != null && <span className={`vl-badge mono${isActive ? " tone-info" : ""}`}>{liveDuration(elapsedSec)}</span>}
-            {run?.model && <span className="vl-badge mono">{run.model}</span>}
-            {run?.reasoningEffort && <span className="vl-badge tone-muted mono">{run.reasoningEffort}</span>}
-            {run?.username && <span className="vl-badge tone-muted mono">@{run.username}</span>}
+            {run?.model && (
+              <span className="vl-badge mono" style={{ whiteSpace: "nowrap" }}>
+                {run.reasoningEffort ? `${run.model}·${run.reasoningEffort}` : run.model}
+              </span>
+            )}
+            {run?.username && <span className="vl-badge tone-muted mono" style={{ whiteSpace: "nowrap" }}>@{run.username}</span>}
           </div>
         )}
         headerActions={isActive && isOwner ? (
-          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
+          <button type="button" className="vl-btn sm danger" style={{ marginRight: 8 }} disabled={busy} onClick={() => { setGiveUpOnStop(true); setStopConfirmOpen(true); }}><Square size={12} /> 停止运行</button>
         ) : undefined}
-        headerExtra={run && (
+        headerExtra={run ? (
           <>
-            <div className="dossier-kpis">
-              <div className="dossier-kpi"><span>步数</span><strong className="mono">{run.stepCount} / {run.maxSteps <= 0 ? "∞" : run.maxSteps}</strong></div>
-              <div className={`dossier-kpi agent-popover-anchor${pinnedPopover === "kpi" ? " is-open" : ""}`} onClick={e => { e.stopPropagation(); setPinnedPopover(p => (p === "kpi" ? null : "kpi")); }}>
-                <span>Token 消耗</span>
-                <strong className="mono">{formatTokens(totalTok)} / {run.maxTotalTokens <= 0 ? "∞" : `${(run.maxTotalTokens / 1e6).toFixed(0)}M`}</strong>
+            <div className="agent-kpi-strip mono">
+              <span className="agent-kpi-chip">步数 <strong>{run.stepCount}/{run.maxSteps <= 0 ? "∞" : run.maxSteps}</strong></span>
+              <span
+                className={`agent-kpi-chip agent-popover-anchor${pinnedPopover === "kpi" ? " is-open" : ""}`}
+                onClick={e => { e.stopPropagation(); setPinnedPopover(p => (p === "kpi" ? null : "kpi")); }}
+                aria-label="查看 Token 明细与缓存命中率"
+              >
+                Token <strong>{formatTokens(totalTok)}/{run.maxTotalTokens <= 0 ? "∞" : `${(run.maxTotalTokens / 1e6).toFixed(0)}M`}</strong>
                 <div className="agent-popover" onClick={e => e.stopPropagation()}><TokenBreakdownBody run={run} includeContext={false} /></div>
-              </div>
-              <div className="dossier-kpi"><span>云电脑节点</span><strong className="mono">{run.workerNodeName || "—"}</strong></div>
-              <div className="dossier-kpi"><span>完成卡数</span><strong className="mono">{run.cardsCompleted} / {run.maxCards}</strong></div>
+              </span>
+              {run.workerNodeName && <span className="agent-kpi-chip">节点 <strong>{run.workerNodeName}</strong></span>}
+              <span className="agent-kpi-chip">目标完成 <strong>{run.cardsCompleted}/{run.maxCards}</strong></span>
             </div>
-            {rounds.length > 1 && (
-              <div className="agent-round-tabs" role="tablist" aria-label="托管 Agent 轮次切换">
-                {rounds.map(r => {
-                  const meta = roundOutcomeMeta(r.status);
-                  return (
-                    <button
-                      key={r.round} type="button" role="tab" aria-selected={activeRoundTab === r.round}
-                      className={`agent-round-tab${activeRoundTab === r.round ? " active" : ""}`}
-                      title={`#${r.round} ${r.projectId ? `${r.projectId}/` : ""}${r.cardCode} · ${meta.label} · ${r.stepCount} 步 · ${formatTokens(r.totalTokens)}`}
-                      onClick={() => resetAndLoad(r.round === latestRoundNum ? null : r.round, r.round)}
-                    >
-                      {r.status === "RUNNING" && <span className="vl-dot dot-running" />}
-                      <span className="mono">#{r.round} {!run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode}</span>
-                      <span className={`vl-badge tone-${meta.tone}`}>{meta.label}</span>
-                    </button>
-                  );
-                })}
+            {rounds.length > 0 && (
+              <div className="agent-round-tabs" aria-label="托管 Agent 轮次切换">
+                <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                  <VlSelect
+                    size="sm"
+                    className="vl-select-wide"
+                    searchable={rounds.length > 5}
+                    ariaLabel="切换托管 Agent 轮次"
+                    value={String(activeRoundTab ?? latestRoundNum ?? "")}
+                    options={rounds.map(r => {
+                      const meta = roundOutcomeMeta(r.status);
+                      const label = !run.projectId && r.projectId ? `${r.projectId}/${r.cardCode}` : r.cardCode;
+                      return {
+                        value: String(r.round),
+                        label: `#${r.round} ${label}`,
+                        dotColor: meta.dotColor,
+                        meta: <span className={`vl-badge tone-${meta.tone}`}>{meta.label} · {r.stepCount} 步</span>,
+                      };
+                    })}
+                    onChange={v => {
+                      const num = Number(v);
+                      if (Number.isFinite(num)) resetAndLoad(num === latestRoundNum ? null : num, num);
+                    }}
+                  />
+                </div>
+                {activeRoundMeta?.cardCode && (
+                  <button
+                    type="button"
+                    className="vl-btn sm"
+                    style={{ flexShrink: 0 }}
+                    title={`打开卡片 ${activeRoundMeta.cardCode} 的完整档案`}
+                    onClick={() => onOpenCardDossier(activeRoundMeta.cardCode, activeCardProjectId)}
+                  >
+                    档案
+                  </button>
+                )}
+                {rounds.length > 1 && <span className="vl-badge mono" style={{ flexShrink: 0 }}>共 {rounds.length} 轮</span>}
               </div>
             )}
           </>
-        )}
+        ) : undefined}
       >
         <div ref={scrollRef} className="dossier-body agent-chat-scroll" onScroll={e => { stickToBottomRef.current = e.currentTarget.scrollHeight - e.currentTarget.scrollTop - e.currentTarget.clientHeight < 64; }}>
           {error && <p className="vl-error" role="alert" style={{ margin: 0 }}>{error}</p>}
@@ -700,7 +794,17 @@ export function AgentRunDrawer({
               <button type="button" className="vl-btn sm" disabled={loadingEarlier} onClick={() => void loadEarlierEvents()}>{loadingEarlier ? "正在加载更早记录…" : "加载更早记录"}</button>
             </div>
           )}
-          {chatItems.length === 0 ? <div className="agent-sys-pill">等待 Agent 轨迹事件…</div> : chatItems.map(item => {
+          {chatItems.length === 0 ? (
+            !eventsLoaded ? (
+              <div className="vl-loading" style={{ minHeight: 96 }}>正在加载 Agent 轨迹记录…</div>
+            ) : isWaiting && isViewingLatest ? (
+              <div className="agent-sys-pill">当前处于挂起等待状态，尚未领取到新任务卡，暂无执行轨迹。</div>
+            ) : isViewingRunningRound ? (
+              <div className="agent-sys-pill">沙箱已就绪，等待 Agent 首条轨迹事件…</div>
+            ) : (
+              <div className="agent-sys-pill">本次运行无历史对话轨迹记录（可能已结束于启动阶段或该轮尚无记录）。</div>
+            )
+          ) : chatItems.map(item => {
             if (item.kind === "tool") {
               const preview = extractToolPreview(item.toolName, item.toolArgs);
               return (
@@ -728,7 +832,12 @@ export function AgentRunDrawer({
               <details key={ev.seq} className="agent-thought">
                 <summary className="agent-thought-summary">
                   <Sparkles size={12} style={{ flexShrink: 0, color: "var(--text-3)" }} /><span>思考过程</span>
-                  <span className="agent-tool-preview">{(ev.text || "").replace(/\s+/g, " ").trim().slice(0, 72)}</span>
+                  <span className="agent-tool-preview">
+                    {(() => {
+                      const s = (ev.text || "").replace(/\s+/g, " ").trim();
+                      return s.length > 220 ? `${s.slice(0, 219)}…` : s;
+                    })()}
+                  </span>
                   <span className="agent-msg-meta mono" style={{ marginLeft: "auto" }}>{tsText}</span>
                 </summary>
                 <pre className="agent-thought-body">{ev.text}</pre>
@@ -737,7 +846,7 @@ export function AgentRunDrawer({
             if (ev.type === "assistant") return (
               <div key={ev.seq} className="agent-msg-assistant">
                 <div className="agent-msg-assistant-head"><Bot size={13} /><span>{run?.model || "Agent"}</span><span className="agent-msg-meta mono">{tsText}</span></div>
-                <div className="agent-msg-assistant-body">{ev.text}</div>
+                <AgentMarkdownBody text={ev.text || ""} />
               </div>
             );
             if (ev.type === "error" || (ev.type === "complete" && ev.isError)) return (
@@ -749,7 +858,7 @@ export function AgentRunDrawer({
             return <div key={ev.seq} className="agent-sys-pill"><span>{ev.text}</span><span className="agent-msg-meta mono">{new Date(ev.ts).toLocaleTimeString()}</span></div>;
           })}
 
-          {isActive && (
+          {(isViewingRunningRound || (isWaiting && isViewingLatest)) && (
             <div className="agent-working-row">
               <span className={`vl-dot ${isWaiting ? "dot-warn" : "dot-running"}`} />
               <span>{isWaiting ? "当前暂无可领取卡片，等待新任务卡出现后自动恢复…" : "Agent 正在思考与执行…"}</span>
@@ -775,7 +884,7 @@ export function AgentRunDrawer({
           )}
         </div>
 
-        {isActive && !isWaiting && isOwner && (
+        {isViewingRunningRound && isOwner && (
           <div className="agent-composer-wrap">
             <form className="agent-composer" onSubmit={e => { e.preventDefault(); submitSteer(); }}>
               <textarea

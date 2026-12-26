@@ -117,7 +117,7 @@ export function ProjectAdminsTab({
     <div className="vl-card-box vl-project-admins-box">
       <div className="vl-project-admins-header">
         <div>
-          <h3>项目管理员 ({admins.length})</h3>
+          <h3>项目独立管理员 ({admins.length})</h3>
           <p className="muted">
             项目管理员可管理本项目的文件、总纲、配置、任务卡（含新建/维护卡、审批 TERMINAL、标记 ERROR/CANCELED）、取消本项目作业、强制释放本项目会话及委派其他项目管理员；全局设置与计算节点配置仍仅限全局管理员。
           </p>
@@ -153,20 +153,18 @@ export function ProjectAdminsTab({
             {candidates.length > 0 ? (
               <div className="vl-project-admin-cand-list">
                 {candidates.map(c => (
-                  <div className="vl-project-admin-cand-chip" key={c.userId}>
-                    <div>
-                      <strong>{c.username}</strong>
-                      {c.displayName && c.displayName !== c.username && <small className="muted"> ({c.displayName})</small>}
-                    </div>
-                    <button
-                      type="button"
-                      className="vl-btn"
-                      disabled={busyKey !== null}
-                      onClick={() => void handleGrant({ userId: c.userId }, c.username)}
-                    >
-                      <UserPlus size={12} /> 设为项目管理员
-                    </button>
-                  </div>
+                  <button
+                    key={c.userId}
+                    type="button"
+                    className="vl-btn sm"
+                    disabled={busyKey !== null}
+                    title={`将 ${c.username} 设为本项目管理员`}
+                    onClick={() => void handleGrant({ userId: c.userId }, c.username)}
+                  >
+                    <UserPlus size={12} />
+                    <span>授权 <strong>{c.username}</strong></span>
+                    {c.displayName && c.displayName !== c.username && <span className="muted">({c.displayName})</span>}
+                  </button>
                 ))}
               </div>
             ) : (
@@ -229,7 +227,7 @@ export function ProjectAdminsTab({
         <div className="vl-global-admins-note">
           <div className="vl-global-admins-title">
             <Shield size={13} />
-            <span>全局管理员（天然拥有所有项目管理权限）：</span>
+            <span>全局管理员（自动继承全平台权限，共 {globalAdmins.length} 人）</span>
           </div>
           <div className="vl-global-admins-chips">
             {globalAdmins.map(g => (

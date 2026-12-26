@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef } from "react";
-import { SearchInput } from "../FormControls";
-import { useCoarsePointer } from "../hooks";
-import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
+import { useMediaQuery } from "../hooks";
+import { bindOrbitPointerGestures, clampPinchRatio } from "../pointerGestures";
 import type { LeanModule } from "../schema";
 import {
   classifyModuleLayer,
   LAYER_GEOMETRY,
   layerColor,
+  LeanLoadingOverlay,
   ModuleInspectorAside,
   sampleImportEdges,
   useModuleImportGraph,
@@ -24,12 +24,10 @@ interface Node3D {
 
 interface LeanConstellation3DProps {
   projectId: string;
+  projectTitle?: string;
   modules: LeanModule[];
   loading: boolean;
   totalDecls: number;
-  searchQuery: string;
-  onSearchChange: (q: string) => void;
-  searchMatchedIds: Set<string> | null;
   selectedModId: string | null;
   detailedSelected: LeanModule | null;
   loadingDecls: boolean;
@@ -40,12 +38,10 @@ interface LeanConstellation3DProps {
 
 export function LeanConstellation3D({
   projectId,
+  projectTitle,
   modules,
   loading,
   totalDecls,
-  searchQuery,
-  onSearchChange,
-  searchMatchedIds,
   selectedModId,
   detailedSelected,
   loadingDecls,
@@ -54,11 +50,13 @@ export function LeanConstellation3D({
   onOpenCardDossier,
 }: LeanConstellation3DProps) {
   const canvas3DRef = useRef<HTMLCanvasElement | null>(null);
-  const isCoarsePointer = useCoarsePointer();
+  const hudRef = useRef<HTMLDivElement | null>(null);
+  const isTouchLike = useMediaQuery("(pointer: coarse), (max-width: 768px)");
   const { importEdges, coneIds } = useModuleImportGraph(modules, selectedModId);
 
+  const hasDocsLayer = useMemo(() => modules.some(m => classifyModuleLayer(m) === "docs"), [modules]);
   const nodes3D = useMemo<Node3D[]>(() => {
-    const groups: Record<ModuleLayer, LeanModule[]> = { specs: [], impl: [], targets: [] };
+    const groups: Record<ModuleLayer, LeanModule[]> = { specs: [], impl: [], targets: [], docs: [] };
     for (const m of modules) groups[classifyModuleLayer(m)].push(m);
     const out: Node3D[] = [];
     const placeRing = (list: LeanModule[], layer: ModuleLayer, yBase: number, baseRadius: number) => {
@@ -75,7 +73,7 @@ export function LeanConstellation3D({
         out.push({ mod, layer, x: Math.cos(ang) * rad, y, z: Math.sin(ang) * rad, r });
       });
     };
-    for (const layer of ["specs", "impl", "targets"] as const) {
+    for (const layer of ["specs", "impl", "targets", "docs"] as const) {
       placeRing(groups[layer], layer, LAYER_GEOMETRY[layer].y, LAYER_GEOMETRY[layer].baseR);
     }
     return out;
@@ -86,8 +84,8 @@ export function LeanConstellation3D({
     [nodes3D],
   );
 
-  const callbacksRef = useRef({ onSelectModId, onOpenReader });
-  callbacksRef.current = { onSelectModId, onOpenReader };
+  const callbacksRef = useRef({ onSelectModId });
+  callbacksRef.current = { onSelectModId };
 
   const stateRef = useRef({
     yaw: 0.45,
@@ -100,12 +98,11 @@ export function LeanConstellation3D({
     maxRadius3D,
     selectedModId,
     coneIds,
-    searchMatchedIds,
     nodes3D,
     importEdges,
     hits: [] as { id: string; x: number; y: number; r: number }[],
   });
-  Object.assign(stateRef.current, { maxRadius3D, selectedModId, coneIds, searchMatchedIds, nodes3D, importEdges });
+  Object.assign(stateRef.current, { maxRadius3D, selectedModId, coneIds, nodes3D, importEdges });
 
   useEffect(() => {
     stateRef.current.tx = 0;
@@ -120,7 +117,6 @@ export function LeanConstellation3D({
     if (!ctx) return;
 
     let rafId = 0;
-    const isDoubleTap = createDoubleTapDetector(340);
 
     const apply3DPan = (dx: number, dy: number) => {
       const st = stateRef.current;
@@ -181,11 +177,13 @@ export function LeanConstellation3D({
         return item;
       });
 
-      // Draw curved 3D import filaments (adaptive budget on 2,600+ module repos; 100% inside selected proof cone!)
+      // Draw curved 3D import filaments (adaptive budget on dense repos to prevent white blowout)
       const pulsePhase = (now * 0.00045) % 1;
-      const drawnEdges = st.coneIds && st.importEdges.length <= 800
+      const edgeBudget = st.nodes3D.length > 500 ? 560 : 900;
+      const coneBudget = st.nodes3D.length > 500 ? 420 : 800;
+      const drawnEdges = st.coneIds && st.importEdges.length <= coneBudget
         ? st.importEdges
-        : sampleImportEdges(st.importEdges, st.coneIds, 1200, 900);
+        : sampleImportEdges(st.importEdges, st.coneIds, edgeBudget, coneBudget);
       for (const e of drawnEdges) {
         const inCone = !st.coneIds || (st.coneIds.has(e.from) && st.coneIds.has(e.to));
         const a = projById.get(e.from);
@@ -198,10 +196,10 @@ export function LeanConstellation3D({
         ctx.quadraticCurveTo(mx, my, b.sx, b.sy);
         ctx.strokeStyle = inCone
           ? st.coneIds
-            ? "rgba(250, 250, 250, 0.48)"
-            : "rgba(161, 161, 170, 0.16)"
-          : "rgba(113, 113, 122, 0.04)";
-        ctx.lineWidth = inCone && st.coneIds ? 1.4 : 0.8;
+            ? "rgba(250, 250, 250, 0.26)"
+            : "rgba(161, 161, 170, 0.10)"
+          : "rgba(113, 113, 122, 0.035)";
+        ctx.lineWidth = inCone && st.coneIds ? 1.0 : 0.7;
         ctx.stroke();
 
         if (inCone && (st.coneIds || st.importEdges.length <= 900)) {
@@ -220,14 +218,13 @@ export function LeanConstellation3D({
       projected.sort((a, b) => a.z - b.z);
       const hits: { id: string; x: number; y: number; r: number }[] = [];
       const maxParticlesPerMod = st.nodes3D.length > 600 ? 0 : st.nodes3D.length > 180 ? 4 : 14;
-      let drawnLabels = 0;
+      const labelCandidates: { item: (typeof projected)[number]; isSel: boolean; r: number; col: string }[] = [];
 
       for (const item of projected) {
         const { n, sx, sy, scale } = item;
         const isSel = st.selectedModId === n.mod.id;
         const inCone = !st.coneIds || st.coneIds.has(n.mod.id);
-        const inSearch = !st.searchMatchedIds || st.searchMatchedIds.has(n.mod.id);
-        const alpha = inCone && inSearch ? 1 : 0.14;
+        const alpha = inCone ? 1 : 0.14;
         const r = Math.max(2.6, n.r * scale);
         const col = layerColor(n.layer);
 
@@ -256,16 +253,64 @@ export function LeanConstellation3D({
           ctx.stroke();
         }
 
-        const wantLabel = isSel || (drawnLabels < 48 && (r >= 8.5 || (st.coneIds && inCone) || (st.searchMatchedIds && inSearch)));
-        if (wantLabel) {
-          drawnLabels++;
-          ctx.font = `${isSel ? 600 : 400} 11px ui-monospace, SFMono-Regular, Menlo, monospace`;
-          ctx.fillStyle = isSel ? "#FAFAFA" : "rgba(250, 250, 250, 0.78)";
-          const shortName = n.mod.id.split(".").slice(-1)[0] || n.mod.id;
-          ctx.fillText(shortName, sx + r + 6, sy + 4);
+        if (isSel || (alpha > 0.5 && (r >= 8.5 || (st.coneIds && inCone)))) {
+          labelCandidates.push({ item, isSel, r, col });
         }
         ctx.globalAlpha = 1;
         hits.push({ id: n.mod.id, x: sx, y: sy, r: Math.max(11, r + 5) });
+      }
+
+      // Dedicated priority label pass (selected first, then largest declaration hubs, max 14, pill-backed, zero overlap)
+      labelCandidates.sort((a, b) =>
+        (a.isSel === b.isSel ? 0 : a.isSel ? -1 : 1) ||
+        b.item.n.mod.declarationCount - a.item.n.mod.declarationCount ||
+        b.item.z - a.item.z,
+      );
+      const leafCounts = new Map<string, number>();
+      for (const { item } of labelCandidates) {
+        const leaf = item.n.mod.id.split(".").slice(-1)[0] || item.n.mod.id;
+        leafCounts.set(leaf, (leafCounts.get(leaf) || 0) + 1);
+      }
+      const placedLabels: { x: number; y: number; w: number; h: number }[] = [];
+      const maxAutoLabels = w < 640 ? 5 : 8;
+      const hudRect = hudRef.current?.getBoundingClientRect();
+      const canvasRect = canvas.getBoundingClientRect();
+      const hudClearW = hudRect && hudRect.width > 0 ? hudRect.right - canvasRect.left + 16 : Math.min(500, w * 0.68);
+      const hudClearTop = hudRect && hudRect.height > 0 ? hudRect.top - canvasRect.top - 16 : h - 176;
+      const maxLabelRight = st.selectedModId && w >= 768 ? Math.max(180, w - 384) : w - 16;
+      let drawnLabels = 0;
+      for (const { item, isSel, r, col } of labelCandidates) {
+        if (!isSel && drawnLabels >= maxAutoLabels) break;
+        const { n, sx, sy } = item;
+        if (!isSel && st.selectedModId && w >= 768 && sx > maxLabelRight) continue;
+        ctx.font = `${isSel ? 600 : 500} 11px ui-monospace, SFMono-Regular, Menlo, monospace`;
+        const segs = n.mod.id.split(".");
+        const leaf = segs[segs.length - 1] || n.mod.id;
+        const shortName =
+          (leafCounts.get(leaf) || 0) > 1 && segs.length > 1 ? `${segs[segs.length - 2]}.${leaf}` : leaf;
+        const textW = ctx.measureText(shortName).width;
+        const pw = textW + 18, ph = 20;
+        const px = Math.max(16, Math.min(Math.max(16, maxLabelRight - pw), sx + r + 5));
+        const py = Math.max(12, Math.min(Math.max(12, h - ph - 12), sy - 10));
+        const hitsRail = px < 72 && py + ph > h * 0.5 - 78 && py < h * 0.5 + 78;
+        const hitsHud = !isSel && (py < 68 || hitsRail || (px < hudClearW && py + ph > hudClearTop));
+        const overlaps = !isSel && placedLabels.some(b => px < b.x + b.w + 20 && px + pw + 20 > b.x && py < b.y + b.h + 14 && py + ph + 14 > b.y);
+        if (hitsHud || overlaps) continue;
+        placedLabels.push({ x: px, y: py, w: pw, h: ph });
+        drawnLabels++;
+        ctx.fillStyle = "rgba(9, 9, 11, 0.84)";
+        ctx.strokeStyle = isSel ? "rgba(250, 250, 250, 0.45)" : "rgba(255, 255, 255, 0.16)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(px, py, pw, ph, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(px + 8, py + ph * 0.5, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.fillStyle = isSel ? "#FAFAFA" : "rgba(250, 250, 250, 0.92)";
+        ctx.fillText(shortName, px + 14, py + 13.5);
       }
       st.hits = hits;
     };
@@ -303,10 +348,7 @@ export function LeanConstellation3D({
           const d = Math.hypot(mx - h.x, my - h.y);
           if (d <= h.r && (!best || d < best.d)) best = { id: h.id, d };
         }
-        const isDbl = isDoubleTap(best?.id || null);
-        if (!best) callbacksRef.current.onSelectModId(null);
-        else if (isDbl) callbacksRef.current.onOpenReader(best.id);
-        else callbacksRef.current.onSelectModId(best.id);
+        callbacksRef.current.onSelectModId(best ? best.id : null);
       },
       onDblClick: (e: MouseEvent) => {
         e.preventDefault();
@@ -323,36 +365,18 @@ export function LeanConstellation3D({
     <div className="cosmos-stage lean-constellation-stage" aria-label="Lean 3D 定理星群">
       <canvas ref={canvas3DRef} className="cosmos-canvas" aria-label="3D 定理星群" />
 
-      {modules.length === 0 && loading && (
-        <div
-          className="vl-glass cosmos-hud-dark"
-          role="status"
-          style={{
-            position: "absolute",
-            left: "50%",
-            top: "50%",
-            transform: "translate(-50%, -50%)",
-            padding: "10px 18px",
-            borderRadius: 999,
-            fontSize: 13,
-            color: "var(--text-1)",
-            pointerEvents: "none",
-          }}
-        >
-          正在加载 Lean 模块图谱…
-        </div>
-      )}
+      {modules.length === 0 && loading && <LeanLoadingOverlay dark />}
 
-      {/* Top-Left Deep-Space Telemetry & Search Pill */}
-      <div className="cosmos-hud-tl cosmos-hud-dark">
+      {/* Bottom-Left Compact Deep-Space Telemetry Pill */}
+      <div ref={hudRef} className={`cosmos-hud-tl cosmos-hud-dark${detailedSelected ? " is-preview-open" : ""}`}>
         <div className="cosmos-telemetry-pill vl-glass">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-            <strong style={{ fontSize: 13.5, letterSpacing: "-0.02em" }}>
-              3D 定理星群 · {projectId || "LEAN"}
-            </strong>
-            <span className="mono" style={{ fontSize: 11.5, color: "var(--text-2)" }}>
-              {modules.length} 模块 · {totalDecls.toLocaleString()} 声明
-            </span>
+          <strong style={{ fontSize: 13.5, letterSpacing: "-0.02em" }}>
+            3D 定理星群 · {projectTitle || projectId || "LEAN"}
+          </strong>
+          <div className="cosmos-telemetry-row mono">
+            {modules.length === 0 && loading
+              ? "加载模块中…"
+              : `${modules.length.toLocaleString()} 模块 · ${totalDecls.toLocaleString()} 声明`}
           </div>
           <div className="cosmos-telemetry-row">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
@@ -364,18 +388,15 @@ export function LeanConstellation3D({
             <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
               <span className="vl-dot" style={{ background: "#10B981" }} /> Targets
             </span>
-            <span style={{ color: "var(--text-3)" }}>
-              {isCoarsePointer ? "单指旋转 · 双指缩放/平移 · 双击读码" : "左键旋转 · 右键平移 · 双击读码"}
-            </span>
+            {hasDocsLayer && (
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span className="vl-dot" style={{ background: layerColor("docs") }} /> Docs
+              </span>
+            )}
           </div>
-          <SearchInput
-            value={searchQuery}
-            onChange={onSearchChange}
-            placeholder="检索模块或 Lean 声明…"
-            iconSize={13}
-            paddingLeft={28}
-            style={{ marginTop: 4 }}
-          />
+          <div className="cosmos-telemetry-row cosmos-3d-legend cosmos-hint-desktop">
+            {isTouchLike ? "单指旋转 · 双指缩放/平移" : "左键旋转 · 右键平移"}
+          </div>
         </div>
       </div>
 

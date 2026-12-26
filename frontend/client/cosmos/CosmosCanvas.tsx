@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Code2, Focus, X } from "lucide-react";
+import { BookOpen, FolderOpen, X } from "lucide-react";
 import { fetchPanelCardDetail } from "../api";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
-import { durationMs } from "../format";
+import { durationMs, middleTruncate } from "../format";
 import { escapeHtml } from "../highlight";
-import { useCoarsePointer } from "../hooks";
+import { useMediaQuery } from "../hooks";
 import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
 import type { PanelCardDetailResponse, ProgressNode, ProjectSummary, Snapshot } from "../schema";
 import type { UniverseCardGraph } from "../useSnapshot";
@@ -39,15 +39,18 @@ export interface CosmosCameraCommand {
 
 interface CosmosCanvasProps {
   projects: ProjectSummary[];
+  projectsLoaded?: boolean;
   activeProjectId: string;
   snapshot: Snapshot | null;
   universeGraphs: Record<string, UniverseCardGraph>;
   cosmosScope: "universe" | "galaxy";
   cameraCmd: CosmosCameraCommand | null;
+  onConsumeCameraCmd?: (seq: number) => void;
   onScopeChange: (scope: "universe" | "galaxy", focusedBodyId: string | null) => void;
   onSelectProject: (projectId: string) => void;
   onOpenDossier: (cardCode: string, prefetchedDetail?: PanelCardDetailResponse | null) => void;
-  onOpenCodeForCard: (cardCode: string, leanPath?: string | null) => void;
+  onOpenOverview?: () => void;
+  onOpenDocs?: () => void;
   onSwitchTo2D: () => void;
 }
 
@@ -68,16 +71,12 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 function galaxyOverviewDistance(maxStarR: number): number {
-  return Math.min(3350, Math.max(760, maxStarR * 2.08));
-}
-
-function formatCompactLines(lines: number): string {
-  if (lines >= 1000) return `${(lines / 1000).toFixed(1)}k 行`;
-  return `${lines} 行`;
+  return Math.min(2450, Math.max(760, maxStarR * 1.68));
 }
 
 function computeUniverseOverviewDistance(galaxies: UniverseGalaxy[]): number {
-  if (galaxies.length <= 1) {
+  if (galaxies.length === 0) return 9800;
+  if (galaxies.length === 1) {
     const r = galaxies[0]?.radius ?? 1400;
     return Math.max(1800, r * 1.65);
   }
@@ -86,7 +85,7 @@ function computeUniverseOverviewDistance(galaxies: UniverseGalaxy[]): number {
     const d = Math.hypot(g.center[0], g.center[1], g.center[2]) + g.radius * 0.75;
     if (d > maxClusterR) maxClusterR = d;
   }
-  return Math.max(8400, maxClusterR * 1.98);
+  return Math.max(9400, maxClusterR * 2.28);
 }
 
 // 4x4 column-major perspective & lookAt helpers
@@ -209,6 +208,7 @@ interface ScreenHit {
   statusColor: string;
   tier?: number;
   inFocusedGroup?: boolean;
+  loadingGraph?: boolean;
   galaxy?: UniverseGalaxy;
 }
 
@@ -241,27 +241,30 @@ const TAN_HALF_FOV = Math.tan(FOV_RAD / 2);
 
 export function CosmosCanvas({
   projects,
+  projectsLoaded = true,
   activeProjectId,
   snapshot,
   universeGraphs,
   cosmosScope,
   cameraCmd,
+  onConsumeCameraCmd,
   onScopeChange,
   onSelectProject,
   onOpenDossier,
-  onOpenCodeForCard,
+  onOpenOverview,
+  onOpenDocs,
   onSwitchTo2D,
 }: CosmosCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const labelSvgRef = useRef<SVGSVGElement | null>(null);
+  const hudRef = useRef<HTMLDivElement | null>(null);
 
   const [webglError, setWebglError] = useState("");
   const [paused, setPaused] = useState(false);
   const [previewBodyId, setPreviewBodyId] = useState<string | null>(null);
   const [highlightedGalaxyId, setHighlightedGalaxyId] = useState<string | null>(null);
-  const [lodCounts, setLodCounts] = useState({ d3: 0, d2: 0, pts: 0 });
   const [focusedBodyId, setFocusedBodyId] = useState<string | null>(null);
-  const isCoarsePointer = useCoarsePointer();
+  const isTouchLike = useMediaQuery("(pointer: coarse), (max-width: 768px)");
 
   const galaxies = useMemo(() => buildUniverseGalaxies(projects), [projects]);
 
@@ -328,12 +331,36 @@ export function CosmosCanvas({
   );
   const activeSystem = systemByProjectId.get(activeProjectId) || null;
   const universeOverviewDist = useMemo(() => computeUniverseOverviewDistance(galaxies), [galaxies]);
+  const universeFocusTarget = useCallback((portrait: boolean): Vec3 => [0, portrait ? -2250 : -820, 0], []);
+  const portraitUniverseDist = useCallback((base: number) => {
+    const w = canvasRef.current?.clientWidth || window.innerWidth;
+    const h = Math.max(1, canvasRef.current?.clientHeight || window.innerHeight);
+    const aspect = w / h;
+    return aspect < 1 ? base * Math.min(3.2, 1.40 / Math.max(0.35, aspect)) : base;
+  }, []);
+
+  // Re-fit universe zoom cleanly when resizing between landscape desktop and portrait mobile
+  const lastPortraitRef = useRef(typeof window !== "undefined" ? window.innerWidth < window.innerHeight : false);
+  useEffect(() => {
+    const onResize = () => {
+      const isPortrait = window.innerWidth < window.innerHeight;
+      if (isPortrait === lastPortraitRef.current) return;
+      lastPortraitRef.current = isPortrait;
+      if (stateRef.current.reportedScope === "universe" && !camRef.current.fly) {
+        camRef.current.distance = portraitUniverseDist(stateRef.current.universeOverviewDist);
+        camRef.current.target = universeFocusTarget(isPortrait);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [portraitUniverseDist, universeFocusTarget]);
 
   const callbacksRef = useRef({
+    onConsumeCameraCmd,
     onScopeChange,
     onSelectProject,
   });
-  callbacksRef.current = { onScopeChange, onSelectProject };
+  callbacksRef.current = { onConsumeCameraCmd, onScopeChange, onSelectProject };
 
   const stateRef = useRef({
     paused,
@@ -362,11 +389,11 @@ export function CosmosCanvas({
 
   const camRef = useRef<CameraState>({
     yaw: 0.32,
-    pitch: cosmosScope === "universe" ? 0.48 : 0.56,
+    pitch: cosmosScope === "universe" ? (typeof window !== "undefined" && window.innerWidth < window.innerHeight ? 0.68 : 0.48) : 0.56,
     distance: cosmosScope === "universe" ? universeOverviewDist : 1480,
     target:
       cosmosScope === "universe"
-        ? [0, 0, 0]
+        ? universeFocusTarget(typeof window !== "undefined" && window.innerWidth < window.innerHeight)
         : [
             activeSystem?.galaxy.center[0] ?? 0,
             activeSystem?.galaxy.center[1] ?? 0,
@@ -388,8 +415,9 @@ export function CosmosCanvas({
     if (cosmosScope === "universe") {
       if (!initialUniverseAlignedRef.current) {
         initialUniverseAlignedRef.current = true;
-        cam.distance = universeOverviewDist;
-        cam.target = [0, 0, 0];
+        const isPortrait = (canvasRef.current?.clientWidth || window.innerWidth) < (canvasRef.current?.clientHeight || window.innerHeight);
+        cam.distance = portraitUniverseDist(universeOverviewDist);
+        cam.target = universeFocusTarget(isPortrait);
         cam.panOffset = [0, 0, 0];
       }
     } else if (activeSystem && !cam.focusBodyId) {
@@ -499,7 +527,7 @@ export function CosmosCanvas({
         staticTarget: [center[0], center[1], center[2]],
         distance: galaxyOverviewDistance(maxStarR),
         pitch: 0.56,
-        duration: 1180,
+        duration: 680,
       });
     },
     [flyTo],
@@ -510,15 +538,16 @@ export function CosmosCanvas({
     setPreviewBodyId(null);
     setHighlightedGalaxyId(null);
     callbacksRef.current.onScopeChange("universe", null);
+    const isPortrait = (canvasRef.current?.clientWidth || window.innerWidth) < (canvasRef.current?.clientHeight || window.innerHeight);
     flyTo({
       targetProjectId: null,
       targetBodyId: null,
-      staticTarget: [0, 0, 0],
-      distance: stateRef.current.universeOverviewDist,
-      pitch: 0.44,
+      staticTarget: universeFocusTarget(isPortrait),
+      distance: portraitUniverseDist(stateRef.current.universeOverviewDist),
+      pitch: isPortrait ? 0.68 : 0.44,
       duration: 1180,
     });
-  }, [flyTo]);
+  }, [flyTo, portraitUniverseDist, universeFocusTarget]);
 
   const flyUpOneTier = useCallback(() => {
     if (stateRef.current.reportedScope === "universe") return;
@@ -546,6 +575,7 @@ export function CosmosCanvas({
   useEffect(() => {
     if (!cameraCmd || cameraCmd.seq === lastSeqRef.current) return;
     lastSeqRef.current = cameraCmd.seq;
+    callbacksRef.current.onConsumeCameraCmd?.(cameraCmd.seq);
     if (cameraCmd.kind === "universe") {
       pendingCardCmdRef.current = null;
       flyToUniverse();
@@ -578,6 +608,7 @@ export function CosmosCanvas({
   // Keyboard shortcuts: Space (pause/resume), Backspace (ascend tier), Escape (close preview)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.code === "Space") {
@@ -676,8 +707,6 @@ export function CosmosCanvas({
 
     let rafId = 0;
     let lastMs = performance.now();
-    let lastHudUpdate = 0;
-    let lastLodStr = "";
 
     const renderFrame = (now: number) => {
       rafId = requestAnimationFrame(renderFrame);
@@ -757,8 +786,8 @@ export function CosmosCanvas({
 
       // 5. Seamless continuous wheel-zoom scope detection (no fake fade swaps!)
       const multiGalaxy = st.galaxySystems.length > 1;
-      const universeUnlockDist = multiGalaxy ? 4550 : st.universeOverviewDist * 0.92;
-      const galaxyLockDist = multiGalaxy ? 3650 : st.universeOverviewDist * 0.72;
+      const universeUnlockDist = multiGalaxy ? 4550 : Math.max(2900, st.universeOverviewDist * 0.92);
+      const galaxyLockDist = multiGalaxy ? 3650 : Math.max(2400, st.universeOverviewDist * 0.72);
 
       if (!cam.fly && st.galaxySystems.length > 0) {
         if (cam.distance > universeUnlockDist) {
@@ -772,7 +801,7 @@ export function CosmosCanvas({
             setPreviewBodyId(null);
             callbacksRef.current.onScopeChange("universe", null);
           }
-        } else if (cam.distance < galaxyLockDist && st.reportedScope === "universe") {
+        } else if (cam.distance < galaxyLockDist && st.reportedScope === "universe" && initialUniverseAlignedRef.current) {
           let nearest = st.galaxySystems[0];
           let bestD2 = Infinity;
           for (const sys of st.galaxySystems) {
@@ -796,9 +825,7 @@ export function CosmosCanvas({
       }
 
       const universeHudAlpha =
-        st.reportedScope === "universe"
-          ? smoothstep(3200, 4350, cam.distance)
-          : smoothstep(4200, 4550, cam.distance);
+        st.reportedScope === "universe" ? smoothstep(3200, 4350, cam.distance) : 0;
       const orbitFade = 1 - smoothstep(3500, 4400, cam.distance);
 
       // Camera-relative origin shifting in 64-bit JS floats
@@ -846,9 +873,6 @@ export function CosmosCanvas({
       gl.enable(gl.BLEND);
 
       const hits: ScreenHit[] = [];
-      let count3D = 0;
-      let count2D = 0;
-      let countPts = 0;
 
       // PASS 2: Subtle Hairline Orbits & Dependency Arcs (active galaxy close-up only, zero universe clutter)
       const activeSys = st.systemByProjectId.get(st.activeProjectId) || null;
@@ -1016,11 +1040,12 @@ export function CosmosCanvas({
               label: sys.galaxy.project.title,
               x: pg.x,
               y: pg.y,
-              hitR: Math.max(48, Math.min(148, projRadPx * 0.72)),
+              hitR: Math.max(72, Math.min(180, projRadPx * 1.15)),
               depth: pg.w,
               labelAlpha: universeHudAlpha,
-              statusColor: sys.galaxy.project.status === "COMPLETED" ? "#10B981" : "#FAFAFA",
+              statusColor: sys.galaxy.project.status === "COMPLETED" ? "#10B981" : sys.galaxy.project.status === "ARCHIVED" ? "#A1A1AA" : "#3B82F6",
               inFocusedGroup: true,
+              loadingGraph: sys.bodies.length <= 1 && sys.galaxy.project.totalCards > 1,
               galaxy: sys.galaxy,
             });
           }
@@ -1084,11 +1109,8 @@ export function CosmosCanvas({
               }
             }
             farPointData.push(relPos[0], relPos[1], relPos[2], rgb[0], rgb[1], rgb[2], ptSz);
-            countPts++;
           } else {
             const quality: 1 | 2 = isBh || isWh || pxR >= 5.2 ? 2 : 1;
-            if (quality === 2) count3D++;
-            else count2D++;
             drawList.push({
               body: b,
               galaxyCenter: sys.galaxy.center,
@@ -1290,74 +1312,273 @@ export function CosmosCanvas({
       const svg = labelSvgRef.current;
       if (svg) {
         let html = "";
+        const compactCallout = cssW < 520;
         const galaxyHits = hits
           .filter(h => h.kind === "galaxy" && h.labelAlpha > 0.05)
-          .sort((a, b) => a.y - b.y || a.x - b.x);
-        const compactCallout = cssW < 520;
-        const calloutW = compactCallout ? 148 : 196;
+          .sort((a, b) => {
+            if (compactCallout) {
+              const aHot = a.id === st.hoveredId || a.id === st.highlightedGalaxyId ? 0 : 1;
+              const bHot = b.id === st.hoveredId || b.id === st.highlightedGalaxyId ? 0 : 1;
+              if (aHot !== bHot) return aHot - bHot;
+              return (b.galaxy?.project.totalCards ?? 0) - (a.galaxy?.project.totalCards ?? 0);
+            }
+            return a.y - b.y || a.x - b.x;
+          });
+        const estTextWidth = (s: string, fs: number) => {
+          let w = 0;
+          for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? fs * 1.04 : fs * 0.64;
+          return w;
+        };
+        const galaxyCores = galaxyHits.map(gh => ({
+          id: gh.id,
+          x: gh.x,
+          y: gh.y,
+          r: Math.max(22, Math.min(58, gh.hitR * 0.56)) + 14,
+        }));
         const placedGalaxyBoxes: { x: number; y: number; w: number; h: number }[] = [];
+        const placedLeaders: { x0: number; y0: number; x1: number; y1: number }[] = [];
+        const segHitsCircle = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number, r: number) => {
+          const dx = bx - ax, dy = by - ay;
+          const len2 = dx * dx + dy * dy;
+          if (len2 < 1e-4) return (ax - cx) ** 2 + (ay - cy) ** 2 < r * r;
+          const t = Math.max(0, Math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / len2));
+          const px = ax + t * dx, py = ay + t * dy;
+          return (px - cx) ** 2 + (py - cy) ** 2 < r * r;
+        };
+        const segCrosses = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number, dx: number, dy: number) => {
+          const ccw = (px: number, py: number, qx: number, qy: number, rx: number, ry: number) =>
+            (ry - py) * (qx - px) > (qy - py) * (rx - px);
+          return ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+            ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy);
+        };
+        const segHitsBox = (ax: number, ay: number, bx: number, by: number, b: { x: number; y: number; w: number; h: number }) => {
+          const x0 = b.x - 4, y0 = b.y - 4, x1 = b.x + b.w + 4, y1 = b.y + b.h + 4;
+          if ((ax >= x0 && ax <= x1 && ay >= y0 && ay <= y1) || (bx >= x0 && bx <= x1 && by >= y0 && by <= y1)) return true;
+          return segCrosses(ax, ay, bx, by, x0, y0, x1, y0) ||
+            segCrosses(ax, ay, bx, by, x1, y0, x1, y1) ||
+            segCrosses(ax, ay, bx, by, x1, y1, x0, y1) ||
+            segCrosses(ax, ay, bx, by, x0, y1, x0, y0);
+        };
+        const trimTextToWidth = (s: string, fs: number, maxW: number) => {
+          let w = 0;
+          for (let i = 0; i < s.length; i++) {
+            const cw = s.charCodeAt(i) > 127 ? fs * 1.04 : fs * 0.68;
+            if (w + cw > maxW) {
+              let cut = i;
+              while (cut > 1 && estTextWidth(`${s.slice(0, cut)}…`, fs) > maxW) cut--;
+              return `${s.slice(0, cut).trimEnd()}…`;
+            }
+            w += cw;
+          }
+          return s;
+        };
         for (const h of galaxyHits) {
           const g = h.galaxy!;
           const p = g.project;
           const isHot = h.id === st.hoveredId || h.id === st.highlightedGalaxyId;
           const retR = Math.max(22, Math.min(58, h.hitR * 0.56));
-          const preferLeft = h.x + retR + 22 + calloutW > cssW - 10;
-          const flipLeft = preferLeft && h.x - retR - 22 - calloutW >= 10;
-          const x0 = flipLeft ? h.x - retR * 0.72 : h.x + retR * 0.72;
-          const y0 = h.y - retR * 0.72;
-          const x1 = flipLeft
-            ? Math.max(calloutW + 10, Math.min(cssW - 10, h.x - retR - 20))
-            : preferLeft
-              ? Math.max(10, cssW - 10 - calloutW)
-              : Math.max(10, Math.min(cssW - calloutW - 10, h.x + retR + 20));
-          const x2 = flipLeft ? x1 - calloutW : preferLeft ? cssW - 10 : x1 + calloutW;
-          const boxLeft = flipLeft ? x2 : x1;
-          const textAnchor: "start" | "end" = flipLeft ? "end" : "start";
-          const textX = flipLeft ? x1 - 6 : x1 + 6;
-
-          const boxH = isHot ? 54 : 40;
-          const minY = compactCallout ? 150 : 86;
-          const maxY = Math.max(minY, cssH - (compactCallout ? 110 : 84));
-          let y1 = Math.max(minY, Math.min(maxY, h.y - retR - 14));
-          const overlapsGalaxyBox = (cy: number) =>
-            placedGalaxyBoxes.some(
-              b =>
-                boxLeft < b.x + b.w + 6 &&
-                boxLeft + calloutW + 6 > b.x &&
-                cy - 20 < b.y + b.h &&
-                cy - 20 + boxH > b.y,
-            );
-          if (overlapsGalaxyBox(y1)) {
-            const offsets = [44, -44, 88, -88, 132, -132];
-            for (const off of offsets) {
-              const cand = Math.max(minY, Math.min(maxY, y1 + off));
-              if (!overlapsGalaxyBox(cand)) {
-                y1 = cand;
+          const loadingHaloSvg = h.loadingGraph
+            ? (() => {
+                const haloR = Math.min(retR * 0.78, 10 + Math.log10(Math.max(10, p.totalCards)) * 8.5);
+                return `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${haloR.toFixed(1)}" fill="rgba(255,244,224,0.14)" stroke="rgba(255,244,224,0.22)" stroke-width="0.7" /><circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${(haloR * 0.45).toFixed(1)}" fill="rgba(255,250,240,0.28)" />`;
+              })()
+            : "";
+          if (compactCallout) {
+            const strokeColM = isHot ? "rgba(250,250,250,0.92)" : "rgba(250,250,250,0.34)";
+            html += `<g opacity="${h.labelAlpha.toFixed(2)}">`;
+            html += loadingHaloSvg;
+            html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${Math.min(28, retR).toFixed(1)}" fill="none" stroke="${strokeColM}" stroke-width="${isHot ? 1.5 : 0.85}" stroke-dasharray="${isHot ? "none" : "3 4"}" />`;
+            const hudRectM = hudRef.current?.getBoundingClientRect();
+            const canvasRectM = canvas.getBoundingClientRect();
+            const hudClearM = hudRectM && hudRectM.height > 0 ? Math.max(0, canvasRectM.bottom - hudRectM.top) + 18 : 234;
+            const minYM = 66;
+            const pillFs = 10;
+            const maxPillW = Math.min(cssW - 32, isHot ? 212 : 202);
+            const titleTxt = trimTextToWidth(p.title, pillFs, maxPillW - 20);
+            const pillW = Math.min(maxPillW, Math.max(62, Math.ceil(estTextWidth(titleTxt, pillFs)) + 20));
+            const pillH = 21;
+            const maxYM = Math.max(minYM, cssH - hudClearM - pillH);
+            const clampXM = (x: number) => Math.max(14, Math.min(cssW - pillW - 14, x));
+            const clampYM = (y: number) => Math.max(minYM, Math.min(maxYM, y));
+            const rM = Math.min(28, retR);
+            const candidates: [number, number][] = [
+              [h.x - pillW * 0.5, h.y - rM - pillH - 8],
+              [h.x - pillW * 0.5, h.y + rM + 8],
+              [h.x + rM + 8, h.y - pillH * 0.5],
+              [h.x - rM - pillW - 8, h.y - pillH * 0.5],
+              [h.x + rM * 0.4, h.y - rM - pillH - 14],
+              [h.x - pillW - rM * 0.4, h.y - rM - pillH - 14],
+              [h.x + rM * 0.4, h.y + rM + 14],
+              [h.x - pillW - rM * 0.4, h.y + rM + 14],
+              [h.x - pillW * 0.5, h.y - rM - pillH - 36],
+              [h.x - pillW * 0.5, h.y + rM + 36],
+            ];
+            const hitsBoxM = (bx: number, by: number) =>
+              placedGalaxyBoxes.some(b => bx < b.x + b.w + 6 && bx + pillW + 6 > b.x && by < b.y + b.h + 6 && by + pillH + 6 > b.y);
+            const hitsCoreM = (bx: number, by: number) =>
+              galaxyCores.some(c => {
+                const coreRad = Math.min(28, Math.max(22, c.r - 14));
+                const rad = Math.max(coreRad + 10, c.id === h.id ? 34 : 38);
+                const cx = Math.max(bx, Math.min(c.x, bx + pillW));
+                const cyC = Math.max(by, Math.min(c.y, by + pillH));
+                return (c.x - cx) ** 2 + (c.y - cyC) ** 2 < rad * rad;
+              });
+            let placedM: { x: number; y: number; needsLeader: boolean } | null = null;
+            for (const [rawX, rawY] of candidates) {
+              const bx = clampXM(rawX), by = clampYM(rawY);
+              if (!hitsBoxM(bx, by) && !hitsCoreM(bx, by)) {
+                placedM = { x: bx, y: by, needsLeader: false };
                 break;
               }
             }
+            if (!placedM) {
+              const xAnchors = [clampXM(h.x - pillW * 0.5), 8, clampXM(cssW - pillW - 8)];
+              const stepY = Math.max(14, Math.floor(pillH * 0.7));
+              let bestDist = Infinity;
+              for (const bx of xAnchors) {
+                for (let by = minYM; by <= maxYM; by += stepY) {
+                  if (hitsBoxM(bx, by)) continue;
+                  const lx = Math.max(bx + 8, Math.min(bx + pillW - 8, h.x));
+                  const ly = by + pillH * 0.5 < h.y ? by + pillH : by;
+                  const crossesBox = placedGalaxyBoxes.some(b => segHitsBox(h.x, h.y, lx, ly, b));
+                  const crossesLeader = placedLeaders.some(l => segCrosses(h.x, h.y, lx, ly, l.x0, l.y0, l.x1, l.y1));
+                  const d =
+                    Math.hypot(bx + pillW * 0.5 - h.x, by + pillH * 0.5 - h.y) +
+                    (hitsCoreM(bx, by) ? 450 : 0) +
+                    (crossesBox ? 600 : 0) +
+                    (crossesLeader ? 900 : 0);
+                  if (d < bestDist) {
+                    bestDist = d;
+                    placedM = { x: bx, y: by, needsLeader: true };
+                  }
+                }
+              }
+            }
+            if (placedM) {
+              const { x: fx, y: placedY, needsLeader } = placedM;
+              placedGalaxyBoxes.push({ x: fx, y: placedY, w: pillW, h: pillH });
+              const underlineY = placedY + pillH - 2;
+              if (needsLeader) {
+                const lx = Math.max(fx + 6, Math.min(fx + pillW - 6, h.x));
+                const ly = underlineY;
+                const ang = Math.atan2(ly - h.y, lx - h.x);
+                const sx = h.x + Math.cos(ang) * rM;
+                const sy = h.y + Math.sin(ang) * rM;
+                placedLeaders.push({ x0: sx, y0: sy, x1: lx, y1: ly });
+                html += `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${lx.toFixed(1)}" y2="${ly.toFixed(1)}" stroke="${strokeColM}" stroke-width="0.85" />`;
+              }
+              html += `<line x1="${fx.toFixed(1)}" y1="${underlineY.toFixed(1)}" x2="${(fx + pillW).toFixed(1)}" y2="${underlineY.toFixed(1)}" stroke="${strokeColM}" stroke-width="0.9" />`;
+              html += `<circle cx="${(fx + 5).toFixed(1)}" cy="${(underlineY - 7).toFixed(1)}" r="2.2" fill="${h.statusColor}" />`;
+              html += `<text x="${(fx + 11).toFixed(1)}" y="${(underlineY - 4).toFixed(1)}" text-anchor="start" fill="${isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)"}" font-size="${pillFs}" font-weight="${isHot ? 600 : 500}">${escapeHtml(titleTxt)}</text>`;
+            }
+            html += `</g>`;
+            continue;
           }
-          placedGalaxyBoxes.push({ x: boxLeft, y: y1 - 20, w: calloutW, h: boxH });
+          const titleFs = 13;
+          const maxBoxW = cssW - 24;
+          const maxTitleLen = 28;
+          const titleCapped = p.title.length > maxTitleLen ? `${p.title.slice(0, maxTitleLen - 1)}…` : p.title;
+          const titleRaw = trimTextToWidth(titleCapped, titleFs, maxBoxW - 20);
+          const calloutW = Math.min(
+            maxBoxW,
+            Math.max(88, Math.ceil(estTextWidth(titleRaw, titleFs)) + 16),
+          );
+          const boxH = 22;
+          const minY = 78;
+          const hudRect = hudRef.current?.getBoundingClientRect();
+          const canvasRect = canvas.getBoundingClientRect();
+          const hudClearBottom =
+            hudRect && hudRect.height > 0
+              ? Math.max(0, canvasRect.bottom - hudRect.top) + 34
+              : 132;
+          const maxY = Math.max(minY, cssH - hudClearBottom - boxH + 18);
+          const computeSide = (leftSide: boolean) => {
+            const padEdge = 10;
+            const preferLeft = h.x + retR + 16 + calloutW > cssW - padEdge;
+            const flipLeft = leftSide && h.x - retR - 16 - calloutW >= padEdge;
+            const rawLeft = flipLeft ? h.x - retR - 16 - calloutW : preferLeft ? cssW - padEdge - calloutW : h.x + retR + 16;
+            const boxLeft = Math.max(padEdge, Math.min(Math.max(padEdge, cssW - calloutW - padEdge), rawLeft));
+            const x1 = flipLeft ? boxLeft + calloutW : boxLeft;
+            const x2 = flipLeft ? boxLeft : boxLeft + calloutW;
+            return { flipLeft, x1, x2, boxLeft };
+          };
+          const overlapsBoxes = (bx: number, cy: number) => {
+            const by = cy - 20;
+            return placedGalaxyBoxes.some(b => bx < b.x + b.w + 8 && bx + calloutW + 8 > b.x && by < b.y + b.h + 6 && by + boxH + 6 > b.y);
+          };
+          const overlapsCores = (bx: number, cy: number) => {
+            const by = cy - 20;
+            return galaxyCores.some(c => {
+              const rad = c.id === h.id ? c.r * 0.68 : c.r;
+              const cx = Math.max(bx, Math.min(c.x, bx + calloutW));
+              const cyClamped = Math.max(by, Math.min(c.y, by + boxH));
+              return (c.x - cx) ** 2 + (c.y - cyClamped) ** 2 < rad * rad;
+            });
+          };
+          const leaderPenalty = (x1: number, cy: number) => {
+            const ang = Math.atan2(cy - h.y, x1 - h.x);
+            const sx = h.x + Math.cos(ang) * retR;
+            const sy = h.y + Math.sin(ang) * retR;
+            let pen = galaxyCores.some(c => c.id !== h.id && segHitsCircle(sx, sy, x1, cy, c.x, c.y, c.r * 0.85)) ? 1000 : 0;
+            for (const pb of placedGalaxyBoxes) {
+              if (segHitsBox(sx, sy, x1, cy, pb)) pen += 900;
+            }
+            for (const pl of placedLeaders) {
+              if (segCrosses(sx, sy, x1, cy, pl.x0, pl.y0, pl.x1, pl.y1)) pen += 800;
+            }
+            return pen;
+          };
+          const defaultFlip = h.x + retR + 18 + calloutW > cssW - 10;
+          const sides = [computeSide(defaultFlip), computeSide(!defaultFlip)];
+          const baseY = Math.max(minY, Math.min(maxY, h.y - retR - 12));
+          const yOffsets = [0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150];
+          let chosen = sides[0]!;
+          let y1 = baseY;
+          let bestScore = Infinity;
+          for (const side of sides) {
+            for (const off of yOffsets) {
+              const cand = Math.max(minY, Math.min(maxY, baseY + off));
+              if (overlapsBoxes(side.boxLeft, cand) || overlapsCores(side.boxLeft, cand)) continue;
+              const score = leaderPenalty(side.x1, cand) + Math.abs(cand - baseY);
+              if (score < bestScore) {
+                bestScore = score;
+                chosen = side;
+                y1 = cand;
+              }
+            }
+          }
+          if (!Number.isFinite(bestScore)) {
+            const step = boxH + 6;
+            for (const side of sides) {
+              for (let cand = minY; cand <= maxY; cand += step) {
+                if (overlapsBoxes(side.boxLeft, cand)) continue;
+                const score = Math.abs(cand - baseY) + (overlapsCores(side.boxLeft, cand) ? 120 : 0);
+                if (score < bestScore) {
+                  bestScore = score;
+                  chosen = side;
+                  y1 = cand;
+                }
+              }
+            }
+          }
+          const { flipLeft, x1, x2, boxLeft } = chosen;
+          const leadAng = Math.atan2(y1 - h.y, x1 - h.x);
+          const x0 = h.x + Math.cos(leadAng) * retR;
+          const y0 = h.y + Math.sin(leadAng) * retR;
+          const textAnchor: "start" | "end" = flipLeft ? "end" : "start";
+          const textX = flipLeft ? x1 - 6 : x1 + 6;
+          const boxTop = y1 - 20;
+          placedGalaxyBoxes.push({ x: boxLeft, y: boxTop, w: calloutW, h: boxH });
+          placedLeaders.push({ x0, y0, x1, y1 });
 
           const strokeCol = isHot ? "rgba(250,250,250,0.85)" : "rgba(250,250,250,0.34)";
-          const maxTitleLen = compactCallout ? 15 : 20;
-          const titleEsc = escapeHtml(
-            p.title.length > maxTitleLen ? `${p.title.slice(0, maxTitleLen - 1)}…` : p.title,
-          );
-          const subText = escapeHtml(
-            compactCallout
-              ? `${p.completedCards}/${p.totalCards} 卡 · ${p.codeStats.theorems} 定理`
-              : `${p.id} · ${p.completedCards}/${p.totalCards} 卡 · ${formatCompactLines(p.codeStats.leanCodeLines)} · ${p.codeStats.theorems} 定理`,
-          );
+          const titleEsc = escapeHtml(titleRaw);
           html += `<g opacity="${h.labelAlpha.toFixed(2)}">`;
+          html += loadingHaloSvg;
           html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${retR.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="${isHot ? 1.3 : 0.9}" stroke-dasharray="${isHot ? "none" : "3 4"}" />`;
           html += `<polyline points="${x0.toFixed(1)},${y0.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y1.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="0.9" />`;
           html += `<circle cx="${x0.toFixed(1)}" cy="${y0.toFixed(1)}" r="2.2" fill="${h.statusColor}" />`;
-          html += `<text x="${textX.toFixed(1)}" y="${(y1 - 7).toFixed(1)}" text-anchor="${textAnchor}" fill="#FAFAFA" font-size="${compactCallout ? 12 : 13}" font-weight="600" style="text-shadow:0 2px 10px rgba(0,0,0,0.95)">${titleEsc}</text>`;
-          html += `<text x="${textX.toFixed(1)}" y="${(y1 + 13).toFixed(1)}" text-anchor="${textAnchor}" fill="rgba(250,250,250,0.72)" font-size="${compactCallout ? 10 : 10.5}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" style="text-shadow:0 1px 8px rgba(0,0,0,0.95)">${subText}</text>`;
-          if (isHot) {
-            html += `<text x="${textX.toFixed(1)}" y="${(y1 + 28).toFixed(1)}" text-anchor="${textAnchor}" fill="rgba(250,250,250,0.92)" font-size="10.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">双击飞入星系 ↗</text>`;
-          }
+          html += `<text x="${textX.toFixed(1)}" y="${(y1 - 6).toFixed(1)}" text-anchor="${textAnchor}" fill="${isHot ? "#FFFFFF" : "rgba(250,250,250,0.92)"}" font-size="${titleFs}" font-weight="${isHot ? 600 : 500}">${titleEsc}</text>`;
           html += `</g>`;
         }
 
@@ -1375,43 +1596,37 @@ export function CosmosCanvas({
         for (const h of bodyLabels) {
           const isHot = h.id === st.hoveredId || h.id === st.selectedId;
           const yOff = Math.max(14, Math.min(28, h.hitR * 0.65 + 9));
-          const lx = h.x - 8;
-          const ly = h.y + yOff;
-          const lw = h.label.length * 7.2 + 20;
+          const labelText = compactCallout ? middleTruncate(h.label, 20) : h.label;
+          const lw = Math.ceil(labelText.length * (isHot ? 6.95 : 6.35)) + 24;
+          const gx = Math.max(18, Math.min(Math.max(18, cssW - lw + 4), h.x));
+          const gy = Math.max(24, Math.min(Math.max(24, cssH - 18), h.y + yOff));
+          const lx = gx - 12;
           if (
             !isHot &&
             placedBoxes.some(
-              box => Math.abs(ly - box.y) < 20 && lx < box.x + box.w && lx + lw > box.x,
+              box => Math.abs(gy - box.y) < 22 && lx < box.x + box.w && lx + lw > box.x,
             )
           ) {
             continue;
           }
-          placedBoxes.push({ x: lx, y: ly, w: lw });
-          const esc = escapeHtml(h.label);
+          placedBoxes.push({ x: lx, y: gy, w: lw });
+          const esc = escapeHtml(labelText);
           if (isHot) {
             html += `<circle cx="${h.x.toFixed(1)}" cy="${h.y.toFixed(1)}" r="${Math.max(12, h.hitR).toFixed(1)}" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1" stroke-dasharray="3 3" />`;
           }
-          html += `<g transform="translate(${h.x.toFixed(1)},${ly.toFixed(1)})" opacity="${h.labelAlpha.toFixed(2)}">`;
-          html += `<circle cx="-6" cy="-3.5" r="2.6" fill="${h.statusColor}" />`;
-          html += `<text x="2" y="0" fill="${isHot ? "#FAFAFA" : "rgba(250,250,250,0.82)"}" font-size="${isHot ? 11.5 : 10.5}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="${isHot ? 600 : 400}" style="text-shadow:0 1px 6px rgba(0,0,0,0.92)">${esc}</text>`;
+          html += `<g transform="translate(${gx.toFixed(1)},${gy.toFixed(1)})" opacity="${Math.max(0.88, h.labelAlpha).toFixed(2)}">`;
+          html += `<rect x="-12" y="-13" width="${lw.toFixed(1)}" height="18" rx="9" fill="rgba(9,9,11,0.96)" stroke="${isHot ? "rgba(255,255,255,0.52)" : h.tier === 0 ? "rgba(255,255,255,0.34)" : "rgba(255,255,255,0.22)"}" stroke-width="0.85" />`;
+          html += `<circle cx="-4" cy="-4" r="2.6" fill="${h.statusColor}" />`;
+          html += `<text x="4" y="-0.5" fill="${isHot || h.tier === 0 ? "#FFFFFF" : "rgba(250,250,250,0.92)"}" font-size="${isHot ? 11.5 : 10.5}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="${isHot || h.tier === 0 ? 600 : 500}">${esc}</text>`;
           html += `</g>`;
         }
         svg.innerHTML = html;
-      }
-
-      if (now - lastHudUpdate > 260) {
-        lastHudUpdate = now;
-        const lodStr = `${count3D}:${count2D}:${countPts}`;
-        if (lodStr !== lastLodStr) {
-          lastLodStr = lodStr;
-          setLodCounts({ d3: count3D, d2: count2D, pts: countPts });
-        }
       }
     };
 
     rafId = requestAnimationFrame(renderFrame);
 
-    const isTouchDoubleTap = createDoubleTapDetector(340);
+    const isDoubleClick = createDoubleTapDetector(450);
 
     const applyCameraPan = (dx: number, dy: number) => {
       const cam = camRef.current;
@@ -1499,7 +1714,7 @@ export function CosmosCanvas({
         canvas.style.cursor = curHit ? "pointer" : "grab";
         if (!wasClick) return;
         const hit = curHit;
-        if (e.pointerType === "touch" && isTouchDoubleTap(hit?.id || null) && hit) {
+        if (hit && isDoubleClick(hit.id)) {
           diveIntoHit(hit);
           return;
         }
@@ -1543,6 +1758,7 @@ export function CosmosCanvas({
   const previewNode: ProgressNode | null = previewBody?.node || null;
 
   const activeProject = projects.find(p => p.id === activeProjectId) || null;
+  const highlightedProject = highlightedGalaxyId ? projects.find(p => p.id === highlightedGalaxyId) || null : null;
   const totalUniverseCards = useMemo(
     () => projects.reduce((sum, p) => sum + p.totalCards, 0),
     [projects],
@@ -1606,7 +1822,6 @@ export function CosmosCanvas({
     () => (previewDetail ? previewDetail.ownedPaths.filter(p => p.endsWith(".lean")) : []),
     [previewDetail],
   );
-  const primaryLeanPath = previewLeanPaths[0] || previewDetail?.targetPath || null;
   const completedCount =
     snapshotMatches && snapshot
       ? snapshot.nodes.filter(n => n.status === "completed").length
@@ -1615,7 +1830,12 @@ export function CosmosCanvas({
     snapshotMatches && snapshot
       ? snapshot.nodes.filter(n => n.status !== "canceled" && n.status !== "error").length
       : activeProject?.totalCards ?? 0;
-  const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+  const pct =
+    totalCount > 0
+      ? completedCount >= totalCount
+        ? 100
+        : Math.min(99, Math.round((completedCount / totalCount) * 100))
+      : 0;
 
   return (
     <div className="cosmos-stage">
@@ -1633,48 +1853,133 @@ export function CosmosCanvas({
         </>
       )}
 
-      {/* Top-Left Minimal Telemetry HUD */}
-      <div className="cosmos-hud-tl cosmos-hud-dark">
+      {/* Bottom-Left Minimal Telemetry HUD + 3D Card Search */}
+      <div ref={hudRef} className={`cosmos-hud-tl cosmos-hud-dark${cosmosScope === "galaxy" && previewNode ? " is-preview-open" : ""}`}>
         <div className="cosmos-telemetry-pill vl-glass">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
             <strong style={{ fontSize: 13.5, letterSpacing: "-0.02em" }}>
               {cosmosScope === "universe"
-                ? `形式化宇宙 · ${projects.length} 座星系 · ${totalUniverseCards.toLocaleString()} 张真实任务卡`
+                ? highlightedProject
+                  ? highlightedProject.title
+                  : !projectsLoaded && projects.length === 0
+                    ? "形式化宇宙 · 正在载入星系…"
+                    : `形式化宇宙 · ${projects.length.toLocaleString()} 座星系 · ${totalUniverseCards.toLocaleString()} 张任务卡`
                 : (snapshotMatches ? snapshot?.project.title : null) || activeProject?.title || "正在载入星系…"}
             </strong>
+            {cosmosScope === "universe" && highlightedProject ? (
+              <button
+                type="button"
+                className="vl-btn primary sm"
+                onClick={() => {
+                  onSelectProject(highlightedProject.id);
+                  flyToGalaxyOverview(highlightedProject.id);
+                }}
+              >
+                进入星系 ↗
+              </button>
+            ) : null}
             {cosmosScope === "galaxy" && (
               <span className="mono" style={{ fontSize: 12, color: "var(--text-2)" }}>
-                {completedCount}/{totalCount} ({pct}%)
+                {completedCount.toLocaleString()}/{totalCount.toLocaleString()} ({pct}%)
               </span>
             )}
           </div>
           <div className="cosmos-telemetry-row mono">
             {cosmosScope === "universe" ? (
-              <span>
-                {isCoarsePointer
-                  ? "单指旋转 · 双指缩放与平移 · 双击星系飞入"
-                  : "左键旋转 · 右键平移 · 滚轮缩放 · 双击任意星系飞入"}
-              </span>
-            ) : (
+              highlightedProject ? (
+                <>
+                  <span>{highlightedProject.completedCards.toLocaleString()}/{highlightedProject.totalCards.toLocaleString()} 卡</span>
+                  <span>· 净代码 {highlightedProject.codeStats.leanCodeLines.toLocaleString()} 行 Lean</span>
+                  <span>· {highlightedProject.codeStats.theorems.toLocaleString()} 定理</span>
+                </>
+              ) : (
               <>
-                {snapshotMatches && snapshot?.codeStats ? (
-                  <span>
-                    {snapshot.codeStats.leanCodeLines.toLocaleString()} 行 Lean · {snapshot.codeStats.theorems} 定理
-                  </span>
-                ) : activeProject ? (
-                  <span>
-                    {activeProject.codeStats.leanCodeLines.toLocaleString()} 行 Lean · {activeProject.codeStats.theorems} 定理
-                  </span>
-                ) : null}
-                <span title="连续三级距离降级 LOD 实时分布">
-                  · 3D {lodCounts.d3} · 2D {lodCounts.d2} · 星点 {lodCounts.pts}
+                <span style={{ color: "var(--text-3)" }}>星系标签:</span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-completed" /> 已完成
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-active" /> 进行中
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-canceled" /> 已归档
                 </span>
               </>
+              )
+            ) : (
+              snapshotMatches && snapshot?.codeStats ? (
+                <span>
+                  净代码 {snapshot.codeStats.leanCodeLines.toLocaleString()} 行 Lean · {snapshot.codeStats.theorems.toLocaleString()} 定理
+                </span>
+              ) : activeProject ? (
+                <span>
+                  净代码 {activeProject.codeStats.leanCodeLines.toLocaleString()} 行 Lean · {activeProject.codeStats.theorems.toLocaleString()} 定理
+                </span>
+              ) : null
             )}
           </div>
-          {snapshotMatches && snapshot?.warnings?.length ? (
+          {cosmosScope === "universe" && !highlightedProject && (
+            <div className="cosmos-telemetry-row cosmos-3d-legend cosmos-hint-desktop">
+              {isTouchLike
+                ? "单指旋转 · 双指缩放与平移 · 双击星系飞入"
+                : "左键旋转 · 右键平移 · 滚轮缩放 · 双击星系飞入"}
+            </div>
+          )}
+          {cosmosScope === "galaxy" && (
+            <>
+              <div className="cosmos-telemetry-row cosmos-3d-legend">
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-completed" /> 已完成
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-active" /> 进行中
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-ready" /> 就绪
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-pending_approval" /> 待审/复核
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <span className="vl-dot dot-blocked" /> 待依赖
+                </span>
+              </div>
+              <div className="cosmos-telemetry-row cosmos-3d-legend cosmos-hint-desktop">
+                {isTouchLike ? "双指缩放 · 双击聚焦" : "右键平移 · 双击聚焦 · Backspace 退层"}
+              </div>
+              {(onOpenOverview || onOpenDocs) && (
+                <div style={{ display: "flex", gap: 6, marginTop: 2 }}>
+                  {onOpenOverview && (
+                    <button
+                      type="button"
+                      className="vl-btn sm"
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={onOpenOverview}
+                      title="查看项目总纲与核心进度"
+                    >
+                      <BookOpen size={13} /> 总纲
+                    </button>
+                  )}
+                  {onOpenDocs && (
+                    <button
+                      type="button"
+                      className="vl-btn sm"
+                      style={{ flex: 1, justifyContent: "center" }}
+                      onClick={onOpenDocs}
+                      title="浏览项目全部源码、文档与数学笔记"
+                    >
+                      <FolderOpen size={13} /> 文件
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          {cosmosScope === "galaxy" && snapshotMatches && snapshot?.warnings?.length ? (
             <div style={{ fontSize: 11.5, color: "#FCD34D" }}>
-              {snapshot.warnings[0]}
+              {snapshot.warnings[0]
+                .replace(/\bPENDING_APPROVAL\b/g, "待审批")
+                .replace(/\bNEEDS_HUMAN_REVIEW\b/g, "需人工复核")}
             </div>
           ) : null}
         </div>
@@ -1708,7 +2013,7 @@ export function CosmosCanvas({
             <div className="cosmos-preview-stat">
               <span>完成耗时</span>
               <strong className="mono">
-                {previewDetail ? durationMs(previewDetail.completionDurationMs) : previewLoading ? "…" : "—"}
+                {previewDetail ? durationMs(previewDetail.completionDurationMs) : previewLoading ? <span className="vl-inline-skel" aria-label="加载中" /> : "—"}
               </strong>
             </div>
             <div className="cosmos-preview-stat">
@@ -1720,38 +2025,18 @@ export function CosmosCanvas({
             <div className="cosmos-preview-stat">
               <span>源码文件</span>
               <strong className="mono">
-                {previewDetail ? previewLeanPaths.length : previewLoading ? "…" : "—"}
+                {previewDetail ? previewLeanPaths.length : previewLoading ? <span className="vl-inline-skel" aria-label="加载中" /> : "—"}
               </strong>
             </div>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-            <button
-              type="button"
-              className="vl-btn primary"
-              style={{ flex: 1 }}
-              onClick={() => onOpenDossier(previewNode.id, previewDetail)}
-            >
-              查看完整档案
-            </button>
-            <button
-              type="button"
-              className="vl-btn"
-              onClick={() => flyToBody(activeSystem.galaxy.project.id, previewBody, true)}
-              title="平滑拉近至该星球近轨"
-            >
-              <Focus size={14} /> 飞入近轨
-            </button>
-            {primaryLeanPath && (
-              <button
-                type="button"
-                className="vl-btn"
-                onClick={() => onOpenCodeForCard(previewNode.id, primaryLeanPath)}
-                title="对照阅读数学笔记与 Lean 源码"
-              >
-                <Code2 size={14} /> 读码
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            className="vl-btn primary"
+            style={{ width: "100%" }}
+            onClick={() => onOpenDossier(previewNode.id, previewDetail)}
+          >
+            档案
+          </button>
         </aside>
       )}
     </div>

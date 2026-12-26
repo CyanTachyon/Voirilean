@@ -11,9 +11,9 @@ export const domains = [
 export type DomainId = (typeof domains)[number]["id"];
 export type ViewId = DomainId | "account";
 export type AccountTab = "profile" | "workspace" | "worker" | "mcp" | "agent";
-export type ProjectSubview = "cards" | "lean" | "overview";
+export type ProjectSubview = "cards" | "lean" | "overview" | "docs";
 export type CardViewMode = "cosmos" | "dag" | "table";
-export type LeanViewMode = "constellation" | "spectral" | "treemap" | "reader";
+export type LeanViewMode = "constellation" | "spectral" | "treemap";
 
 const ACCOUNT_TABS: readonly AccountTab[] = ["profile", "workspace", "worker", "mcp", "agent"];
 
@@ -45,21 +45,25 @@ export function parseInitialLocation(search = location.search): ParsedLocation {
   const qs = new URLSearchParams(search);
   const view = currentView(search);
   const accountTab = parseAccountTab(qs.get("tab"));
-  const projectId = qs.get("projectId")?.trim() || "";
+  const projectId = (qs.get("projectId") || qs.get("project"))?.trim() || "";
   const rawSub = qs.get("sub")?.trim();
+  const doc = qs.get("doc")?.trim() || undefined;
   const sub: ProjectSubview =
-    rawSub === "lean" || rawSub === "overview" ? rawSub : "cards";
-  const rawCardMode = qs.get("cardMode")?.trim();
+    rawSub === "lean" || rawSub === "overview" || rawSub === "docs"
+      ? rawSub
+      : doc
+        ? "docs"
+        : "cards";
+  const rawCardMode = (qs.get("cardMode") || qs.get("mode"))?.trim();
   const cardMode: CardViewMode =
-    rawCardMode === "dag" || rawCardMode === "table" ? rawCardMode : "cosmos";
+    rawCardMode === "dag" || rawCardMode === "2d" || rawCardMode === "topology" ? "dag" : rawCardMode === "table" ? "table" : "cosmos";
   const rawLeanMode = qs.get("leanMode")?.trim();
   const leanMode: LeanViewMode =
-    rawLeanMode === "spectral" || rawLeanMode === "treemap" || rawLeanMode === "reader"
+    rawLeanMode === "spectral" || rawLeanMode === "treemap"
       ? rawLeanMode
       : "constellation";
   const card = qs.get("card")?.trim() || undefined;
   const job = qs.get("job")?.trim() || undefined;
-  const doc = qs.get("doc")?.trim() || undefined;
   const rawLine = Number.parseInt(qs.get("line") || "", 10);
   const line = Number.isFinite(rawLine) && rawLine > 0 ? rawLine : undefined;
   return { view, accountTab, projectId, sub, cardMode, leanMode, card, job, doc, line };

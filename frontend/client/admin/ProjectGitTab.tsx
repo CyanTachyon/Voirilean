@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Pencil, RefreshCw, Save, X } from "lucide-react";
+import { Eye, EyeOff, Pencil, RefreshCw, Save, X } from "lucide-react";
 import { apiFetch } from "../api";
-import { errorMessage } from "../format";
+import { errorMessage, formatDateTime, maskEmail } from "../format";
 import { VlCheckbox } from "../FormControls";
 import { useAbortableLoader } from "../hooks";
 import type { GitRemoteConfig, ProjectGitConfig, ProjectGitView, ProjectSummary } from "../schema";
@@ -98,6 +98,7 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
   const [view, setView] = useState<ProjectGitView | null>(null);
   const [config, setConfig] = useState<ProjectGitConfig>(DEFAULT_GIT_CONFIG);
   const [editing, setEditing] = useState(false);
+  const [showEmail, setShowEmail] = useState(false);
   const [busyAction, setBusyAction] = useState<"save" | "sync" | null>(null);
 
   const { loading, load: loadGit } = useAbortableLoader(
@@ -177,7 +178,7 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
               {enabled ? (
                 <>主线 Rev #{project.headRevisionSeq} · 已提交 Rev #{st?.lastCommittedRevisionSeq ?? 0}
                   {st?.lastCommitSha && <> · HEAD <code>{st.lastCommitSha.slice(0, 8)}</code></>}
-                  {st?.lastCommittedAt && <> · {st.lastCommittedAt}</>}</>
+                  {st?.lastCommittedAt && <> · {formatDateTime(st.lastCommittedAt)}</>}</>
               ) : "当前未启用 Git 同步"}
             </p>
           </div>
@@ -213,7 +214,21 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
             <>
               <div className="vl-project-meta">
                 <span>默认分支：<code>{liveCfg.branch}</code></span>
-                <span>系统提交者：<code>{liveCfg.systemUserName} &lt;{liveCfg.systemUserEmail}&gt;</code></span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  系统提交者：<code>{liveCfg.systemUserName} &lt;{showEmail ? liveCfg.systemUserEmail : maskEmail(liveCfg.systemUserEmail)}&gt;</code>
+                  {maskEmail(liveCfg.systemUserEmail) !== liveCfg.systemUserEmail && (
+                    <button
+                      type="button"
+                      className="vl-link-btn"
+                      style={{ display: "inline-flex", alignItems: "center" }}
+                      title={showEmail ? "隐藏提交者邮箱" : "显示提交者邮箱"}
+                      aria-label={showEmail ? "隐藏提交者邮箱" : "显示提交者邮箱"}
+                      onClick={() => setShowEmail(v => !v)}
+                    >
+                      {showEmail ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                  )}
+                </span>
                 <span>同步范围：保留 <code>lakefile.toml</code>，排除 <code>.voirilean-deps/</code></span>
               </div>
               {liveCfg.remotes.length === 0 ? (
@@ -233,17 +248,33 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
                           </div>
                         </div>
                         <div className="vl-project-meta">
-                          <span><code>{r.url}</code></span>
+                          <span style={{ minWidth: 0, maxWidth: "100%" }}>
+                            <code style={{ overflowWrap: "anywhere", wordBreak: "break-all" }}>{r.url}</code>
+                          </span>
                           <span>目标分支：<code>{r.branch || liveCfg.branch}</code></span>
                           <span>用户名：<code>{r.username}</code></span>
                         </div>
                         <div className="vl-dep-hint">
                           {rst?.lastPushedCommitSha ? (
-                            <span>最近推送：<code>{rst.lastPushedCommitSha.slice(0, 8)}</code>{rst.lastPushedAt ? ` · ${rst.lastPushedAt}` : ""}</span>
+                            <span>最近推送：<code>{rst.lastPushedCommitSha.slice(0, 8)}</code>{rst.lastPushedAt ? ` · ${formatDateTime(rst.lastPushedAt)}` : ""}</span>
                           ) : (
                             <span>尚未成功推送</span>
                           )}
-                          {rst?.lastError && <div className="vl-error" style={{ marginTop: 4 }}>推送异常：{rst.lastError}</div>}
+                          {rst?.lastError && (
+                            <div className="vl-error" style={{ marginTop: 6 }}>
+                              <div>
+                                {/timed out/i.test(rst.lastError)
+                                  ? "远端推送超时，请稍后点击上方「立即同步推送」重试。"
+                                  : "远端推送失败，请检查网络连通性、远端地址或访问令牌权限后重试。"}
+                              </div>
+                              <details className="vl-git-err-details">
+                                <summary>查看原始错误详情</summary>
+                                <code style={{ display: "block", marginTop: 4, overflowWrap: "anywhere", wordBreak: "break-word" }}>
+                                  {rst.lastError}
+                                </code>
+                              </details>
+                            </div>
+                          )}
                         </div>
                       </div>
                     );

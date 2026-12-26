@@ -7,13 +7,14 @@ import {
   badgeToneClass,
   isActiveJobState,
   JOB_PHASE_LABELS,
-  JOB_STATE_LABELS,
+  jobStateLabel,
   jobStateTone,
-  sessionStateTone,
   sessionStatusLabel,
+  sessionStatusTone,
 } from "../domain";
 import { clockTime, durationMs, errorMessage, finishedJobDurationMs, formatDateTime, liveDuration } from "../format";
-import { clickableProps, useNowSec } from "../hooks";
+import { useNowSec } from "../hooks";
+import { renderBreakableIdent } from "../lean/LeanShared";
 import type { ActiveClaimRow, OpsJobRow, PanelSessionDetailResponse } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { TimingGanttBar } from "../TimingGanttBar";
@@ -41,9 +42,24 @@ export function SessionJobList({
       ),
     [jobs],
   );
+  const maxJobMs = useMemo(() => {
+    if (sortedJobs.length <= 1) return null;
+    let max = 0;
+    for (const j of sortedJobs) {
+      const sum = Math.max(0, j.waitMs || 0) + Math.max(0, j.prepareMs || 0) + Math.max(0, j.buildMs || 0) + Math.max(0, j.auditMs || 0);
+      const dur = Math.max(sum, finishedJobDurationMs(j) || 0);
+      if (dur > max) max = dur;
+    }
+    return max > 0 ? max : null;
+  }, [sortedJobs]);
 
   return (
     <>
+      {maxJobMs != null && (
+        <div className="mono" style={{ fontSize: 11, color: "var(--text-3)", marginBottom: 4 }}>
+          耗时条统一按本会话最长作业（{durationMs(maxJobMs)}）等比缩放
+        </div>
+      )}
       {sortedJobs.map(j => {
         const jState = j.state.toLowerCase();
         const jPhase = (j.phase || "").toLowerCase();
@@ -55,45 +71,37 @@ export function SessionJobList({
             key={j.id}
             id={`dossier-job-${j.id}`}
             className={className}
-            {...(clickableRow ? clickableProps(() => onOpenJobDetail(j.id)) : {})}
           >
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 7 }}>
-                <span className={`vl-dot dot-${jState}`} />
-                <strong className="mono" style={{ fontSize: 12.5 }}>{j.kind}</strong>
-                <span className={badgeToneClass(jobStateTone(jState))}>
-                  {jState === "running"
-                    ? JOB_PHASE_LABELS[jPhase] || j.phase
-                    : JOB_STATE_LABELS[jState] || j.state}
-                </span>
-                {isHighlighted && <span className="vl-badge tone-warn">当前定位作业</span>}
-                <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                  {clockTime(j.createdAt)}
-                </span>
-                {j.workerNodeName && (
-                  <span className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-                    {j.workerNodeName}
+            <div className="session-job-row-head">
+              <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
+                <div className="session-job-row-main">
+                  <span className={`vl-dot dot-${jState}`} />
+                  <strong className="mono" style={{ fontSize: 12.5 }}>{j.kind}</strong>
+                  <span className={badgeToneClass(jobStateTone(jState))}>
+                    {jState === "running"
+                      ? JOB_PHASE_LABELS[jPhase] || j.phase
+                      : jobStateLabel(jState, j.kind)}
                   </span>
-                )}
-                {j.buildSeedUsed && <span className="vl-badge tone-info">暖种子</span>}
-                {j.publishedRevisionSeq != null && <span className="vl-badge tone-ok">Rev #{j.publishedRevisionSeq}</span>}
-                {j.exitCode != null && (
-                  <span
-                    className="mono"
-                    style={{ fontSize: 11, color: j.exitCode !== 0 ? "var(--danger-text)" : "var(--text-3)" }}
-                  >
-                    exit {j.exitCode}
-                  </span>
-                )}
+                  {j.buildSeedUsed && <span className="vl-badge tone-info">暖种子</span>}
+                  {j.publishedRevisionSeq != null && <span className="vl-badge tone-ok">Rev #{j.publishedRevisionSeq}</span>}
+                  {isHighlighted && <span className="vl-badge tone-warn">当前定位作业</span>}
+                </div>
+                <div className="session-job-row-meta mono">
+                  {j.exitCode != null && (
+                    <span style={{ color: j.exitCode !== 0 ? "var(--danger-text)" : undefined }}>
+                      exit {j.exitCode}
+                    </span>
+                  )}
+                  <span>{clockTime(j.createdAt)}</span>
+                  {j.workerNodeName && <span>{j.workerNodeName}</span>}
+                </div>
               </div>
 
               <button
                 type="button"
-                className="vl-btn sm"
-                onClick={e => {
-                  e.stopPropagation();
-                  onOpenJobDetail(j.id);
-                }}
+                className={`vl-btn sm${clickableRow ? " vl-stretched-trigger" : ""}`}
+                style={{ flexShrink: 0 }}
+                onClick={() => onOpenJobDetail(j.id)}
               >
                 <ListChecks size={12} /> 详细信息
               </button>
@@ -105,6 +113,7 @@ export function SessionJobList({
               buildMs={j.buildMs}
               auditMs={j.auditMs}
               totalMs={finishedJobDurationMs(j)}
+              scaleMaxMs={maxJobMs}
             />
           </div>
         );
@@ -117,12 +126,14 @@ export interface SessionJobsDrawerProps {
   sessionId: string | null;
   fallbackClaim?: ActiveClaimRow | null;
   authVersion: number;
+  maximized?: boolean;
+  onToggleMaximized?: () => void;
   onClose: () => void;
   onOpenJobDetail: (jobId: string) => void;
   onOpenCardDossier: (
     cardCode: string,
     projectId: string,
-    opts?: { tab?: "overview" | "sessions" | "code"; highlightSessionId?: string | null },
+    opts?: { tab?: "overview" | "sessions" | "notes"; highlightSessionId?: string | null },
   ) => void;
 }
 
@@ -130,6 +141,8 @@ export function SessionJobsDrawer({
   sessionId,
   fallbackClaim = null,
   authVersion,
+  maximized,
+  onToggleMaximized,
   onClose,
   onOpenJobDetail,
   onOpenCardDossier,
@@ -200,7 +213,7 @@ export function SessionJobsDrawer({
 
   const jobs = detail?.jobs || [];
   const activeJobs = useMemo(() => jobs.filter(j => isActiveJobState(j.state)), [jobs]);
-  const statusLabel = sessionStatusLabel(sessState, activeJobs[0]?.kind);
+  const statusLabel = sessionStatusLabel(sessState, activeJobs[0]?.kind, activeJobs[0]?.state);
 
   const projectId = detail?.projectId || fallbackClaim?.projectId || "";
   const cardCode = detail?.cardCode || fallbackClaim?.cardCode || "";
@@ -218,11 +231,12 @@ export function SessionJobsDrawer({
       ? fallbackClaim.createdAt
       : null;
 
-  const createdAtLabel = detail?.createdAt
+  const createdAtFullLabel = detail?.createdAt
     ? formatDateTime(detail.createdAt)
     : createdAtSec != null
       ? formatDateTime(new Date(createdAtSec * 1000).toISOString())
       : "—";
+  const createdAtCompact = createdAtSec != null ? clockTime(createdAtSec, true) : createdAtFullLabel;
 
   const durationText = isActiveSession
     ? liveDuration(createdAtSec != null ? Math.max(0, liveNowSec - createdAtSec) : null)
@@ -232,17 +246,16 @@ export function SessionJobsDrawer({
     <SlideOverDrawer
       open={Boolean(sessionId)}
       ariaLabel="本次会话作业列表"
-      panelClassName="job-detail-panel"
-      maximizeTitle="全屏展开会话作业"
-      closeLabel="关闭会话作业侧栏"
+      maximized={maximized}
+      onToggleMaximized={onToggleMaximized}
       onClose={onClose}
       headerLeft={(
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0, maxWidth: "100%" }}>
           {projectId && cardCode ? (
             <button
               type="button"
-              className="vl-btn sm"
-              style={{ height: 26, fontFamily: "var(--font-mono)", fontWeight: 700 }}
+              className="vl-link-btn mono"
+              style={{ fontSize: 14, fontWeight: 700, textAlign: "left", textDecoration: "none", minWidth: 0, maxWidth: "100%", overflowWrap: "break-word", wordBreak: "normal" }}
               title="查看该任务卡完整档案"
               onClick={() => {
                 onOpenCardDossier(cardCode, projectId, {
@@ -251,12 +264,12 @@ export function SessionJobsDrawer({
                 });
               }}
             >
-              {projectId}:{cardCode} <ExternalLink size={12} style={{ flexShrink: 0 }} />
+              <span style={{ minWidth: 0 }}>{projectId}:<wbr />{renderBreakableIdent(cardCode)}</span> <ExternalLink size={12} style={{ flexShrink: 0 }} />
             </button>
           ) : (
             <code style={{ fontSize: 15, fontWeight: 700 }}>本次会话作业</code>
           )}
-          <span className={badgeToneClass(sessionStateTone(sessState))}>{statusLabel}</span>
+          <span className={badgeToneClass(sessionStatusTone(sessState, activeJobs[0]?.kind, activeJobs[0]?.state))}>{statusLabel}</span>
           {sessionId && (
             <CopyButton
               text={sessionId}
@@ -289,8 +302,8 @@ export function SessionJobsDrawer({
           <div style={{ fontSize: 12.5, color: "var(--text-2)", minWidth: 0, overflowWrap: "anywhere" }}>
             {cardTitle || "会话全部编译与验收作业"}
           </div>
-          <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }}>
-            创建 {createdAtLabel}
+          <div className="mono" style={{ fontSize: 11.5, color: "var(--text-3)" }} title={createdAtFullLabel}>
+            创建 {createdAtCompact}
           </div>
         </div>
       )}
@@ -310,13 +323,13 @@ export function SessionJobsDrawer({
           <div className="dossier-kpi">
             <span>本次作业数</span>
             <strong className="mono">
-              {loading && !detail ? "…" : `${jobs.length} 次`}
+              {loading && !detail ? <span className="vl-inline-skel" aria-label="加载中" /> : `${jobs.length} 次`}
               {activeJobs.length > 0 ? ` · ${activeJobs.length} 进行中` : ""}
             </strong>
           </div>
           <div className="dossier-kpi">
             <span>领取时间</span>
-            <strong className="mono" style={{ fontSize: 12.5 }}>{createdAtLabel}</strong>
+            <strong className="mono" style={{ fontSize: 12.5 }} title={createdAtFullLabel}>{createdAtCompact}</strong>
           </div>
         </div>
 

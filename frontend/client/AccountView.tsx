@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
+  ArrowLeft,
   Bot,
   CheckCircle2,
   Cpu,
@@ -24,7 +25,7 @@ import { confirmDialog } from "./DialogHost";
 import { duration, errorMessage, formatBytes } from "./format";
 import { EmailCodeField } from "./FormControls";
 import { useAsyncStatus, useCooldown } from "./hooks";
-import type { AccountTab } from "./navigation";
+import type { AccountTab, DomainId } from "./navigation";
 import type { EmailCodeSentResponse, UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
 import { useSseEvents } from "./useSseEvents";
 
@@ -36,7 +37,7 @@ const ACCOUNT_NAV_ITEMS: readonly { id: AccountTab; label: string; icon: typeof 
   { id: "workspace", label: "工作区", icon: FolderArchive },
   { id: "worker", label: "算力节点", icon: Cpu },
   { id: "mcp", label: "MCP 接入", icon: Link2 },
-  { id: "agent", label: "内置 Agent", icon: Bot },
+  { id: "agent", label: "托管 Agent", icon: Bot },
 ];
 
 interface AccountViewProps {
@@ -45,8 +46,9 @@ interface AccountViewProps {
   tab: AccountTab;
   onChangeTab: (tab: AccountTab) => void;
   onUserUpdated: () => void;
-  onLogout: () => void;
+  onNavigateDomain?: (domain: DomainId, params?: Record<string, string | undefined>) => void;
   onRequestLogin: () => void;
+  onLogout?: () => void;
 }
 
 function detectPreferredPlatformId(platforms: WorkerBundlePlatformView[]): string {
@@ -68,7 +70,7 @@ function bundleContentsHint(platform: WorkerBundlePlatformView | undefined): str
   const osScripts = platform.osFamily === "windows" ? "Windows 启动脚本（start.ps1 / start.cmd）"
     : platform.osFamily === "macos" ? "macOS 启动脚本（start.sh）"
     : "Linux 启动脚本（start.sh）";
-  return `包含当前运行的服务端 voirilean.jar、内置 OpenJDK 17 JRE、自动填好的 worker.yaml，以及${osScripts}。`;
+  return `包含当前运行的服务端 voirilean.jar、内置 OpenJDK 17 JRE、自动填好的 worker.yaml，以及 ${osScripts}。`;
 }
 
 function platformStatusLabel(p: WorkerBundlePlatformView): string {
@@ -156,8 +158,15 @@ function DownloadProgressCard({ state, onCancel }: { state: ActiveDownloadState;
   );
 }
 
+function maskAccountEmail(email: string): string {
+  const at = email.indexOf("@");
+  if (at <= 1) return email;
+  return `${email.slice(0, 1)}•••${email.slice(at)}`;
+}
+
 function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; onUserUpdated: () => void }) {
   const [displayName, setDisplayName] = useState(user.displayName);
+  const [showEmail, setShowEmail] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailForm, setEmailForm] = useState({ newEmail: "", code: "", password: "" });
   const [sendingCode, setSendingCode] = useState(false);
@@ -264,9 +273,21 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
             {emailOpen ? "收起" : "换绑邮箱"}
           </button>
         </div>
-        <p className="muted" style={{ margin: "6px 0 0" }}>
-          当前已验证邮箱：<strong className="mono">{user.email}</strong>（可用于邮箱登录与忘记密码找回）
-        </p>
+        <div className="vl-account-email-row muted">
+          <span>当前已验证邮箱：</span>
+          <span className="vl-account-email-val">
+            <strong className="mono">{showEmail ? user.email : maskAccountEmail(user.email)}</strong>
+            <button
+              type="button"
+              className="vl-btn ghost sm"
+              style={{ height: 24, minHeight: 24, padding: "0 7px", fontSize: 11.5 }}
+              onClick={() => setShowEmail(v => !v)}
+            >
+              {showEmail ? <EyeOff size={12} /> : <Eye size={12} />} {showEmail ? "隐藏" : "显示"}
+            </button>
+          </span>
+        </div>
+        <p className="muted" style={{ margin: "6px 0 0", fontSize: 12 }}>可用于邮箱登录与忘记密码找回。</p>
         {!emailOpen && emailSt.notice && <p className="vl-success" role="status" style={{ marginTop: 10 }}>{emailSt.notice}</p>}
         {emailOpen && (
           <form className="vl-form" onSubmit={handleChangeEmail} style={{ marginTop: 12 }}>
@@ -313,7 +334,13 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
           {pwdSt.error && <p className="vl-error" role="alert">{pwdSt.error}</p>}
           {pwdSt.notice && <p className="vl-success" role="status">{pwdSt.notice}</p>}
           <div className="vl-form-actions">
-            <button type="submit" className="vl-btn primary" disabled={pwdSt.busy}>{pwdSt.busy ? "更新中…" : "更新密码"}</button>
+            <button
+              type="submit"
+              className="vl-btn primary"
+              disabled={pwdSt.busy || !pwdForm.oldPassword || pwdForm.newPassword.length < 6 || !pwdForm.confirmPassword}
+            >
+              {pwdSt.busy ? "更新中…" : "更新密码"}
+            </button>
           </div>
         </form>
       </div>
@@ -327,8 +354,9 @@ export function AccountView({
   tab,
   onChangeTab,
   onUserUpdated,
-  onLogout,
+  onNavigateDomain,
   onRequestLogin,
+  onLogout,
 }: AccountViewProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -337,6 +365,7 @@ export function AccountView({
   const [nodeName, setNodeName] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState("");
   const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
+  const [showWorkUuid, setShowWorkUuid] = useState(false);
   const [showSecretUrl, setShowSecretUrl] = useState(false);
   const [mcpNotice, setMcpNotice] = useState("");
   const userEditedNodeName = useRef(false);
@@ -390,7 +419,7 @@ export function AccountView({
         <section className="vl-panel" aria-label="个人中心">
           <div className="vl-card-box" style={{ maxWidth: 460, margin: "48px auto", textAlign: "center" }}>
             <h2 style={{ marginTop: 0 }}>请先登录账号</h2>
-            <p className="muted">登录后可在个人中心管理资料与邮箱安全、下载工作区与算力节点包、获取 MCP 链接及配置内置 Agent。</p>
+            <p className="muted">登录后可在个人中心管理资料与邮箱安全、下载工作区与算力节点包、获取 MCP 链接及配置托管 Agent。</p>
             <button type="button" className="vl-btn primary" onClick={onRequestLogin}>
               <LogIn size={14} /> 登录 / 注册
             </button>
@@ -509,29 +538,74 @@ export function AccountView({
     );
   };
 
+  const maskedWorkUuid =
+    user.workUuid.length > 12
+      ? `${user.workUuid.slice(0, 8)}••••••••••••••••••••${user.workUuid.slice(-4)}`
+      : "••••••••••••••••";
+
+  const renderWorkUuidBox = (label: string) => (
+    <UuidCopyRow
+      label={label}
+      code={showWorkUuid ? user.workUuid : maskedWorkUuid}
+      actions={(
+        <>
+          <button type="button" className="vl-btn sm" onClick={() => setShowWorkUuid(v => !v)}>
+            {showWorkUuid ? <EyeOff size={13} /> : <Eye size={13} />} {showWorkUuid ? "隐藏" : "显示"}
+          </button>
+          <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={setError} />
+          <span className="vl-topbar-sep" aria-hidden="true" />
+          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
+            <RefreshCw size={13} /> 重置
+          </button>
+        </>
+      )}
+    />
+  );
+
   return (
     <div className="vl-main-workspace">
       <section className="vl-panel vl-account-panel" aria-label="个人中心">
         <div className="vl-panel-head">
           <div>
-            <div className="eyebrow">ACCOUNT &amp; COLLABORATION</div>
+            <div className="eyebrow">个人账号与接入</div>
             <h1>
               <UserIcon size={20} />
               <span>{user.displayName}</span>
-              <small className="muted mono" style={{ fontSize: 13, fontWeight: 400 }}>@{user.username}</small>
+              {user.displayName !== user.username && (
+                <small className="muted mono" style={{ fontSize: 13, fontWeight: 400 }}>@{user.username}</small>
+              )}
             </h1>
           </div>
           <div className="vl-panel-actions" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span className="vl-badge">活跃会话 {user.activeSessionsCount ?? 0}</span>
-            <span className="vl-badge">名下节点 {user.workerNodesCount ?? 0}</span>
-            <button type="button" className="vl-btn sm" onClick={onLogout}>
-              <LogOut size={13} /> 退出登录
+            <button
+              type="button"
+              className="vl-btn sm"
+              title="返回上一页"
+              onClick={() => (window.history.length > 1 ? window.history.back() : onNavigateDomain?.("cosmos"))}
+            >
+              <ArrowLeft size={13} /> 返回
+            </button>
+            <button
+              type="button"
+              className="vl-badge vl-badge-btn"
+              title="前往运行台查看我的活跃会话"
+              onClick={() => onNavigateDomain?.("mission", { q: user.username })}
+            >
+              我的活跃会话 {user.activeSessionsCount ?? 0} ↗
+            </button>
+            <button
+              type="button"
+              className="vl-badge vl-badge-btn"
+              title="前往算力网查看我接入的计算节点"
+              onClick={() => onNavigateDomain?.("grid", { mine: "1" })}
+            >
+              我的节点 {user.workerNodesCount ?? 0} ↗
             </button>
           </div>
         </div>
 
         <div className="vl-account-layout">
-          <nav className="vl-account-nav" aria-label="个人中心分区">
+          <nav className="vl-account-nav" role="tablist" aria-label="个人中心分区">
             {ACCOUNT_NAV_ITEMS.map(item => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -539,8 +613,9 @@ export function AccountView({
                 <button
                   key={item.id}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
                   className={`vl-account-nav-btn${active ? " active" : ""}`}
-                  aria-current={active ? "page" : undefined}
                   onClick={() => onChangeTab(item.id)}
                 >
                   <Icon size={15} />
@@ -558,18 +633,7 @@ export function AccountView({
             {tab === "workspace" && (
               <div className="vl-card-box vl-account-stack">
                 <h3><FolderArchive size={15} /> 个人工作区</h3>
-                <UuidCopyRow
-                  label="个人 Work UUID（同时用于 Agent 工作区与名下算力节点接入）"
-                  code={user.workUuid}
-                  actions={(
-                    <>
-                      <CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={setError} />
-                      <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void resetUuid()} title="重置 UUID">
-                        <RefreshCw size={13} /> 重置
-                      </button>
-                    </>
-                  )}
-                />
+                {renderWorkUuidBox("个人 Work UUID（同时用于 Agent 工作区与名下算力节点接入）")}
                 <p className="muted" style={{ margin: 0 }}>
                   下载并解压个人工作区压缩包，即可让 Agent 直接接入平台开展探索与证明；已有工作区可通过 <code>vl.sh update</code> 原地更新。
                 </p>
@@ -591,11 +655,7 @@ export function AccountView({
             {tab === "worker" && (
               <div className="vl-card-box vl-worker-bundle-panel">
                 <h3><Cpu size={15} /> 接入我的算力节点</h3>
-                <UuidCopyRow
-                  label="个人 Work UUID（将自动写入下载包中的 worker.yaml）"
-                  code={user.workUuid}
-                  actions={<CopyButton text={user.workUuid} className="vl-btn sm" iconSize={13} onError={setError} />}
-                />
+                {renderWorkUuidBox("个人 Work UUID（将自动写入下载包中的 worker.yaml）")}
                 {bundleLoading && !bundleStatus ? (
                   <p className="muted">正在查询中央服务器打包状态…</p>
                 ) : bundleStatus && !bundleStatus.enabled ? (
@@ -604,7 +664,7 @@ export function AccountView({
                   <>
                     <div className="vl-bundle-meta-grid">
                       <label className="vl-bundle-field">
-                        <span>节点名称（同账号下唯一，写入 <code>worker.yaml</code>）</span>
+                        <span>节点名称（同账号下唯一，写入 worker.yaml）</span>
                         <input
                           type="text"
                           className="vl-input"
@@ -628,27 +688,24 @@ export function AccountView({
                         const selected = p.id === selectedPlatform;
                         const statusTone = platformStatusTone(p.status);
                         return (
-                          <div
-                            key={p.id}
-                            role="radio"
-                            aria-checked={selected}
-                            tabIndex={0}
-                            className={`vl-platform-option${selected ? " selected" : ""}`}
-                            onClick={() => setSelectedPlatform(p.id)}
-                            onKeyDown={e => {
-                              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelectedPlatform(p.id); }
-                            }}
-                          >
-                            <div className="vl-platform-main">
+                          <div key={p.id} className={`vl-platform-option${selected ? " selected" : ""}`}>
+                            <button
+                              type="button"
+                              role="radio"
+                              aria-checked={selected}
+                              className="vl-platform-main"
+                              style={{ flex: 1, textAlign: "left" }}
+                              onClick={() => setSelectedPlatform(p.id)}
+                            >
                               <strong>{p.label}</strong>
                               <span className={`vl-platform-status${statusTone ? ` ${statusTone}` : ""}`}>{platformStatusLabel(p)}</span>
-                            </div>
+                            </button>
                             {(p.status === "FAILED" || p.status === "PENDING") && p.includesJre && (
                               <button
                                 type="button"
-                                className="vl-btn"
+                                className="vl-btn sm"
                                 disabled={busy}
-                                onClick={e => { e.stopPropagation(); void triggerPrepare(p.id); }}
+                                onClick={() => void triggerPrepare(p.id)}
                               >
                                 <RefreshCw size={12} /> {p.status === "FAILED" ? "重试下载" : "立即准备"}
                               </button>
@@ -696,7 +753,7 @@ export function AccountView({
                       code={
                         showSecretUrl
                           ? user.mcp.secretUrl
-                          : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••••••••••••••••••••••`
+                          : `${user.mcp.secretUrl.slice(0, Math.max(0, user.mcp.secretUrl.lastIndexOf("/") + 1))}••••••••••••`
                       }
                       actions={(
                         <>
@@ -704,12 +761,16 @@ export function AccountView({
                             {showSecretUrl ? <EyeOff size={13} /> : <Eye size={13} />} {showSecretUrl ? "隐藏" : "显示"}
                           </button>
                           <CopyButton text={user.mcp.secretUrl} className="vl-btn sm" iconSize={13} onError={setError} />
-                          <button type="button" className="vl-btn sm" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
+                          <span className="vl-topbar-sep" aria-hidden="true" />
+                          <button type="button" className="vl-btn sm danger" disabled={busy} onClick={() => void resetMcpToken()} title="重置 MCP 私密链接密钥">
                             <RefreshCw size={13} /> 重置密钥
                           </button>
                         </>
                       )}
                     />
+                    <p className="vl-dep-hint" style={{ margin: "-6px 0 0" }}>
+                      提示：重置 MCP 私密链接密钥仅使旧链接失效，不影响 Work UUID 与已接入的本地工作区或算力节点。
+                    </p>
                     <UuidCopyRow
                       label="请求头鉴权接入（通过 X-User-UUID 请求头认证）"
                       code={user.mcp.mcpUrl}
@@ -743,12 +804,27 @@ export function AccountView({
 
             {tab === "agent" && (
               <div className="vl-card-box">
-                <h3 style={{ marginBottom: 14 }}><Bot size={15} /> 内置 Agent 模型厂商配置</h3>
+                <h3 style={{ marginBottom: 14 }}><Bot size={15} /> 托管 Agent 模型厂商配置</h3>
                 <AgentProfilesTab />
               </div>
             )}
           </div>
         </div>
+
+        {onLogout && (
+          <div className="vl-account-signout-bar">
+            <span className="muted" style={{ fontSize: 12.5 }}>
+              当前登录账号 <strong className="mono">@{user.username}</strong> · 退出后需重新验证身份
+            </span>
+            <button
+              type="button"
+              className="vl-btn sm vl-btn-danger-subtle"
+              onClick={onLogout}
+            >
+              <LogOut size={13} /> 退出登录
+            </button>
+          </div>
+        )}
       </section>
     </div>
   );

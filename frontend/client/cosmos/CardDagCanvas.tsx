@@ -5,9 +5,10 @@ import {
   useImperativeHandle,
   useMemo,
   useRef,
+  useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Crosshair } from "lucide-react";
+import { Crosshair, Map as MapIcon } from "lucide-react";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
 import { DagZoomControls } from "../FormControls";
 import { computeZoomAround, createPanZoom2DController, type PanZoom2D } from "../pointerGestures";
@@ -21,7 +22,7 @@ import {
 } from "./cosmosLayout";
 
 export interface CardDagCanvasHandle {
-  fitToAll: (animate?: boolean) => void;
+  fitToAll: (animate?: boolean, preferLegible?: boolean) => void;
   fitToIds: (ids: Set<string>, animate?: boolean) => void;
   flyToCard: (id: string, animate?: boolean) => void;
   zoomIn: () => void;
@@ -56,7 +57,7 @@ type Palette = {
   matchFills: Record<NodeStatus, string>;
 };
 
-const MIN_SCALE = 0.08;
+const MIN_SCALE = 0.04;
 const MAX_SCALE = 2.4;
 const HALF_H = CARD_DAG_NODE_H * 0.5;
 const GRID_W = 280;
@@ -89,26 +90,26 @@ function readPalette(el: HTMLElement | null): Palette {
     completed: v("--dot-completed", "#10B981", "#059669"),
     active: v("--dot-active", "#3B82F6", "#2563EB"),
     ready: v("--dot-ready", "#E4E4E7", "#3F3F46"),
-    blocked: v("--dot-blocked", "#71717A", "#A1A1AA"),
+    blocked: isLight ? "#64748B" : v("--dot-blocked", "#71717A", "#64748B"),
     pending_approval: v("--dot-pending", "#F59E0B", "#D97706"),
     needs_human_review: v("--dot-pending", "#F59E0B", "#D97706"),
     error: v("--dot-error", "#EF4444", "#DC2626"),
-    canceled: v("--dot-canceled", "#52525B", "#A1A1AA"),
+    canceled: isLight ? "#A1A1AA" : v("--dot-canceled", "#52525B", "#A1A1AA"),
   };
-  const tintT = isLight ? 0.08 : 0.11;
+  const tintT = isLight ? 0.28 : 0.24;
   const matchFills = {} as Record<NodeStatus, string>;
   for (const st of Object.keys(dots) as NodeStatus[]) {
-    matchFills[st] = blendHex(surface2, st === "ready" || st === "blocked" ? text1 : dots[st], tintT);
+    matchFills[st] = blendHex(isLight ? "#FFFFFF" : surface2, st === "ready" || st === "blocked" ? text1 : dots[st], tintT);
   }
   return {
     isLight,
-    surface2,
+    surface2: isLight ? "#FFFFFF" : "#1B1B1F",
     surface3: v("--surface-3", "#222226", "#E4E4E7"),
-    borderStrong: v("--border-strong", "rgba(255,255,255,0.17)", "rgba(9,9,11,0.18)"),
+    borderStrong: isLight ? "rgba(9,9,11,0.42)" : "rgba(255,255,255,0.26)",
     text1,
-    text2: v("--text-2", "#A1A1AA", "#52525B"),
-    text3: v("--text-3", "#71717A"),
-    edge: v("--graph-edge", "rgba(255,255,255,0.28)", "rgba(9,9,11,0.28)"),
+    text2: isLight ? v("--text-2", "#52525B") : "#C4C4CC",
+    text3: isLight ? v("--text-3", "#71717A") : "#B4B4BC",
+    edge: isLight ? "rgba(9,9,11,0.56)" : "rgba(255,255,255,0.44)",
     upstream: isLight ? "#2563EB" : "#60A5FA",
     downstream: isLight ? "#059669" : "#34D399",
     dots,
@@ -185,7 +186,36 @@ function strokeEdgeBatch(
   ctx.restore();
 }
 
-const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+const clipToWidth = (ctx: CanvasRenderingContext2D, s: string, maxW: number) => {
+  if (ctx.measureText(s).width <= maxW) return s;
+  let lo = 1, hi = s.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(`${s.slice(0, mid)}…`).width <= maxW) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${s.slice(0, lo)}…`;
+};
+const clipMiddleToWidth = (ctx: CanvasRenderingContext2D, s: string, maxW: number) => {
+  if (ctx.measureText(s).width <= maxW) return s;
+  let lo = 7, hi = s.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const tail = Math.max(4, Math.floor(mid * 0.56));
+    const head = Math.max(3, mid - tail);
+    if (ctx.measureText(`${s.slice(0, head)}…${s.slice(-tail)}`).width <= maxW) lo = mid;
+    else hi = mid - 1;
+  }
+  const tail = Math.max(4, Math.floor(lo * 0.56));
+  const head = Math.max(3, lo - tail);
+  return `${s.slice(0, head)}…${s.slice(-tail)}`;
+};
+const clipMiddle = (s: string, max: number) => {
+  if (s.length <= max) return s;
+  const tail = Math.max(6, Math.floor((max - 1) * 0.56));
+  const head = Math.max(4, max - 1 - tail);
+  return `${s.slice(0, head)}…${s.slice(-tail)}`;
+};
 
 function statusAccent(pal: Palette, status: NodeStatus, fallback = "#71717A") {
   const dot = pal.dots[status] || CARD_STATUS_META[status]?.color || fallback;
@@ -202,12 +232,24 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
   const paletteRef = useRef<Palette | null>(null);
   const hoveredRef = useRef<string | null>(null);
   const rafRef = useRef(0);
+  const minimapRef = useRef<{ x: number; y: number; w: number; h: number; minX: number; minY: number; ms: number; ox: number; oy: number } | null>(null);
+  const [showMinimap, setShowMinimap] = useState(false);
+  const showMinimapRef = useRef(false);
+  showMinimapRef.current = showMinimap;
+  const [minimapApplicable, setMinimapApplicable] = useState(false);
+  const minimapApplicableRef = useRef(false);
+  const beaconHitsRef = useRef<{ id: string; x: number; y: number; w: number; h: number }[]>([]);
 
   const graphIndex = useMemo(() => {
     const grid = new Map<string, DagNodeLayout[]>();
     const up = new Map<string, Set<string>>();
     const down = new Map<string, Set<string>>();
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     for (const item of layout.nodes) {
+      if (item.x < minX) minX = item.x;
+      if (item.x + CARD_DAG_NODE_W > maxX) maxX = item.x + CARD_DAG_NODE_W;
+      if (item.y - HALF_H < minY) minY = item.y - HALF_H;
+      if (item.y + HALF_H > maxY) maxY = item.y + HALF_H;
       for (let cx = Math.floor(item.x / GRID_W); cx <= Math.floor((item.x + CARD_DAG_NODE_W) / GRID_W); cx++) {
         for (let cy = Math.floor((item.y - HALF_H) / GRID_H); cy <= Math.floor((item.y + HALF_H) / GRID_H); cy++) {
           const k = `${cx},${cy}`;
@@ -223,19 +265,20 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       if (!s || !t) continue;
       (up.get(edge.target) || up.set(edge.target, new Set()).get(edge.target)!).add(edge.source);
       (down.get(edge.source) || down.set(edge.source, new Set()).get(edge.source)!).add(edge.target);
-      let minX = Math.min(s.x + CARD_DAG_NODE_W, t.x), maxX = Math.max(s.x + CARD_DAG_NODE_W, t.x);
-      let minY = Math.min(s.y, t.y), maxY = Math.max(s.y, t.y);
+      let eMinX = Math.min(s.x + CARD_DAG_NODE_W, t.x), eMaxX = Math.max(s.x + CARD_DAG_NODE_W, t.x);
+      let eMinY = Math.min(s.y, t.y), eMaxY = Math.max(s.y, t.y);
       if (edge.waypoints) {
         for (const wp of edge.waypoints) {
-          minX = Math.min(minX, wp.x);
-          maxX = Math.max(maxX, wp.x + CARD_DAG_NODE_W);
-          minY = Math.min(minY, wp.y);
-          maxY = Math.max(maxY, wp.y);
+          eMinX = Math.min(eMinX, wp.x);
+          eMaxX = Math.max(eMaxX, wp.x + CARD_DAG_NODE_W);
+          eMinY = Math.min(eMinY, wp.y);
+          eMaxY = Math.max(eMaxY, wp.y);
         }
       }
-      edges.push({ edge, s, t, minX, minY, maxX, maxY });
+      edges.push({ edge, s, t, minX: eMinX, minY: eMinY, maxX: eMaxX, maxY: eMaxY });
     }
-    return { grid, up, down, edges };
+    const bounds = layout.nodes.length ? { minX, maxX, minY, maxY } : null;
+    return { grid, up, down, edges, bounds };
   }, [layout]);
 
   const propsRef = useRef({ ...props, graphIndex });
@@ -293,15 +336,23 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     // 1. Frustum-culled batched edges
     const invS = 1 / Math.max(0.55, Math.min(1, scale));
     const arrowSz = Math.min(8.5, 6.5 * invS);
-    const bgE: IndexedEdge[] = [], fltE: IndexedEdge[] = [], upE: IndexedEdge[] = [], dnE: IndexedEdge[] = [];
+    const isDebrisNode = (n: DagNodeLayout["node"]) =>
+      n.status === "canceled" || (n.status === "error" && n.splitRolledBack);
+    const bgE: IndexedEdge[] = [], debrisE: IndexedEdge[] = [], fltE: IndexedEdge[] = [], upE: IndexedEdge[] = [], dnE: IndexedEdge[] = [];
     for (const ie of cur.graphIndex.edges) {
       if (ie.maxX < vMinX || ie.minX > vMaxX || ie.maxY < vMinY || ie.minY > vMaxY) continue;
       if (focusId && ie.edge.target === focusId) upE.push(ie);
       else if (focusId && ie.edge.source === focusId) dnE.push(ie);
       else if (cur.filterActive && !hov && (cur.matchedIds.has(ie.edge.source) || cur.matchedIds.has(ie.edge.target))) fltE.push(ie);
+      else if (!hov && !cur.filterActive && (isDebrisNode(ie.s.node) || isDebrisNode(ie.t.node))) debrisE.push(ie);
       else bgE.push(ie);
     }
-    const bgAlpha = hov ? 0.07 : cur.filterActive ? (cur.filterMode === "full" ? 0.045 : 0.2) : 0.34;
+    const bgAlpha = hov
+      ? (pal.isLight ? 0.14 : 0.14)
+      : cur.filterActive
+        ? (cur.filterMode === "full" ? (pal.isLight ? 0.18 : 0.18) : (pal.isLight ? 0.24 : 0.34))
+        : (pal.isLight ? 0.44 : 0.48);
+    strokeEdgeBatch(ctx, debrisE, pal.edge, pal.isLight ? 0.16 : 0.24, 1.0 * invS, 0);
     strokeEdgeBatch(ctx, bgE, pal.edge, bgAlpha, 1.15 * invS, scale >= 0.36 && bgAlpha >= 0.12 ? arrowSz : 0);
     strokeEdgeBatch(ctx, fltE, pal.text2, cur.filterMode === "subgraph" ? 0.62 : 0.56, 1.35 * invS, scale >= 0.36 || (cur.filterMode === "subgraph" && fltE.length <= 80) ? arrowSz : 0);
     strokeEdgeBatch(ctx, upE, pal.upstream, 0.94, 2.0 / Math.max(0.5, Math.min(1, scale)), arrowSz * 1.15);
@@ -323,11 +374,19 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       const isHov = hov === id, isFoc = cur.filterActive && cur.focusedMatchId === id;
       const isMatch = cur.filterActive && cur.matchedIds.has(id);
       const isUp = Boolean(hovUp?.has(id)), isDn = Boolean(hovDown?.has(id));
-      const alpha = hov
-        ? (isHov || isUp || isDn ? 1 : isMatch ? 0.55 : cur.filterActive && cur.filterMode === "full" ? 0.08 : 0.18)
+      const baseAlpha = hov
+        ? (isHov || isUp || isDn ? 1 : isMatch ? 0.68 : cur.filterActive && cur.filterMode === "full" ? (pal.isLight ? 0.38 : 0.24) : (pal.isLight ? 0.42 : 0.26))
         : cur.filterActive
-          ? (isMatch ? 1 : cur.filterMode === "subgraph" ? 0.62 : cur.contextIds.has(id) ? 0.26 : 0.09)
+          ? (isMatch
+            ? 1
+            : cur.filterMode === "subgraph"
+              ? 0.72
+              : pal.isLight
+                ? (cur.contextIds.has(id) ? 0.60 : 0.44)
+                : (cur.contextIds.has(id) ? 0.44 : 0.28))
           : 1;
+      const isDeemphasized = node.status === "canceled" || (node.status === "error" && node.splitRolledBack);
+      const alpha = !hov && !isMatch && isDeemphasized ? baseAlpha * (pal.isLight ? 0.84 : 0.80) : baseAlpha;
       const { dot, accent } = statusAccent(pal, node.status);
 
       ctx.save();
@@ -337,47 +396,80 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         ctx.shadowBlur = 16;
       }
       rrect(ctx, x, top, CARD_DAG_NODE_W, CARD_DAG_NODE_H, 14);
-      ctx.fillStyle = isHov ? pal.surface3 : isMatch ? pal.matchFills[node.status] : pal.surface2;
+      ctx.fillStyle = isHov
+        ? pal.surface3
+        : isMatch || scale < 0.48
+          ? pal.matchFills[node.status]
+          : isDeemphasized && pal.isLight
+            ? "#EFEFF1"
+            : pal.surface2;
       ctx.fill();
       if (isHov || isFoc) {
         ctx.shadowBlur = 0;
         ctx.shadowColor = "transparent";
       }
-      if (node.status === "canceled") ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = isHov ? pal.text1 : isFoc || isMatch ? accent : isUp ? pal.upstream : isDn ? pal.downstream : pal.borderStrong;
-      ctx.lineWidth = isFoc ? 2.4 : isHov ? 1.9 : isMatch ? 1.85 : isUp || isDn ? 1.65 : 1;
+      if (isDeemphasized) ctx.setLineDash([5, 3]);
+      ctx.strokeStyle = isHov
+        ? pal.text1
+        : isFoc || isMatch
+          ? accent
+          : isUp
+            ? pal.upstream
+            : isDn
+              ? pal.downstream
+              : scale < 0.48
+                ? hexAlpha(dot, pal.isLight ? 0.92 : 0.85)
+                : isDeemphasized
+                  ? (pal.isLight ? "rgba(82, 82, 91, 0.55)" : "rgba(180, 180, 190, 0.58)")
+                  : pal.borderStrong;
+      ctx.lineWidth = isFoc ? 2.4 : isHov ? 1.9 : isMatch ? 1.85 : isUp || isDn ? 1.65 : (scale < 0.48 ? Math.min(3.2, 1.35 / Math.max(0.18, scale)) : (pal.isLight ? 1 : 1.2));
       ctx.stroke();
-      if (node.status === "canceled") ctx.setLineDash([]);
+      if (isDeemphasized) ctx.setLineDash([]);
 
       ctx.textBaseline = "middle";
       if (scale < 0.48) {
-        ctx.fillStyle = dot;
+        const dotR = Math.min(15, Math.max(6, 2.6 / Math.max(0.14, scale)));
         ctx.beginPath();
-        ctx.arc(x + 20, y, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = pal.text1;
+        ctx.arc(x + 22, y, dotR, 0, Math.PI * 2);
+        if (node.status === "blocked") {
+          ctx.strokeStyle = pal.text2;
+          ctx.lineWidth = Math.max(1.8, dotR * 0.28);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = isDeemphasized ? hexAlpha(dot, 0.55) : dot;
+          ctx.fill();
+        }
+        ctx.fillStyle = isDeemphasized && pal.isLight && !isHov && !isMatch ? pal.text2 : pal.text1;
         ctx.font = `600 17px ${MONO_FONT}`;
         ctx.textAlign = "left";
-        ctx.fillText(clip(id, 14), x + 34, y + 0.5, CARD_DAG_NODE_W - 46);
+        ctx.fillText(clipMiddle(id, 20), x + 26 + dotR, y + 0.5, CARD_DAG_NODE_W - 38 - dotR);
         ctx.restore();
         return;
       }
-      ctx.fillStyle = dot;
+      const kindText = CARD_KIND_LABELS[node.cardKind] || node.cardKind;
       ctx.beginPath();
       ctx.arc(x + 15, top + 21, 3.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = pal.text1;
-      ctx.font = `600 12px ${MONO_FONT}`;
-      ctx.textAlign = "left";
-      ctx.fillText(clip(id, 16), x + 26, top + 21);
+      if (node.status === "blocked") {
+        ctx.strokeStyle = pal.text2;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = isDeemphasized ? hexAlpha(dot, 0.55) : dot;
+        ctx.fill();
+      }
       ctx.fillStyle = pal.text3;
       ctx.font = `500 10px ${MONO_FONT}`;
       ctx.textAlign = "right";
-      ctx.fillText(CARD_KIND_LABELS[node.cardKind] || node.cardKind, x + CARD_DAG_NODE_W - 12, top + 21);
-      ctx.fillStyle = pal.text2;
+      const kindW = ctx.measureText(kindText).width;
+      ctx.fillText(kindText, x + CARD_DAG_NODE_W - 12, top + 21);
+      ctx.fillStyle = isDeemphasized && pal.isLight && !isHov && !isMatch ? pal.text2 : pal.text1;
+      ctx.font = `600 12px ${MONO_FONT}`;
+      ctx.textAlign = "left";
+      ctx.fillText(clipMiddleToWidth(ctx, id, Math.max(88, CARD_DAG_NODE_W - 44 - kindW)), x + 26, top + 21);
+      ctx.fillStyle = pal.isLight && (isMatch || isFoc || isHov) ? "#27272A" : pal.text2;
       ctx.font = `400 11.5px ${SANS_FONT}`;
       ctx.textAlign = "left";
-      ctx.fillText(clip(node.title, 15), x + 14, top + 44);
+      ctx.fillText(clipToWidth(ctx, node.title, CARD_DAG_NODE_W - 28), x + 14, top + 44);
       ctx.restore();
     };
     for (const n of dimNodes) drawNode(n);
@@ -385,15 +477,29 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     ctx.restore();
 
     // 3. Zoom-invariant screen-space beacons & labels in full-graph filter mode
+    beaconHitsRef.current = [];
     if (cur.filterActive && cur.filterMode === "full" && scale < 0.55 && cur.matchedIds.size > 0) {
-      const beaconIds: Iterable<string> =
+      const rawIds: string[] =
         cur.matchedIds.size <= MAX_BULK_BEACONS
-          ? cur.matchedIds
+          ? [...cur.matchedIds]
           : cur.focusedMatchId && cur.matchedIds.has(cur.focusedMatchId)
             ? [cur.focusedMatchId]
             : [];
+      const beaconIds = cur.focusedMatchId && rawIds.includes(cur.focusedMatchId)
+        ? [cur.focusedMatchId, ...rawIds.filter(id => id !== cur.focusedMatchId)]
+        : rawIds;
       const placed: { x: number; y: number; w: number; h: number }[] = [];
       const showLabels = cur.matchedIds.size <= 30;
+      const MAX_PILLS = 6;
+      const nodeRects = beaconIds.map(bid => {
+        const it = cur.layout.byId.get(bid);
+        if (!it) return null;
+        const ncx = cam.x + (it.x + CARD_DAG_NODE_W * 0.5) * scale;
+        const ncy = cam.y + it.y * scale;
+        const nw = Math.max(18, CARD_DAG_NODE_W * scale);
+        const nh = Math.max(14, CARD_DAG_NODE_H * scale);
+        return { id: bid, x: ncx - nw * 0.5, y: ncy - nh * 0.5, w: nw, h: nh };
+      }).filter((x): x is { id: string; x: number; y: number; w: number; h: number } => Boolean(x));
       ctx.save();
       ctx.font = `600 11px ${MONO_FONT}`;
       ctx.textBaseline = "middle";
@@ -405,34 +511,110 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         if (sx < -40 || sx > w + 40 || sy < -40 || sy > h + 40) continue;
         const isFoc = cur.focusedMatchId === id || hov === id;
         const { accent } = statusAccent(pal, item.node.status, "#3B82F6");
-        ctx.beginPath();
-        ctx.arc(sx, sy, isFoc ? 17 : 13, 0, Math.PI * 2);
-        ctx.fillStyle = hexAlpha(accent, isFoc ? 0.28 : 0.18);
-        ctx.fill();
-        ctx.lineWidth = isFoc ? 2 : 1.3;
-        ctx.strokeStyle = hexAlpha(accent, isFoc ? 0.95 : 0.72);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(sx, sy, isFoc ? 5.5 : 4.2, 0, Math.PI * 2);
-        ctx.fillStyle = accent;
-        ctx.fill();
-        if (showLabels) {
-          const text = clip(id, 14), tw = ctx.measureText(text).width + 14, th = 20;
-          const lx = sx - tw * 0.5, ly = sy - (isFoc ? 36 : 31);
-          if (isFoc || !placed.some(b => lx < b.x + b.w + 4 && lx + tw + 4 > b.x && ly < b.y + b.h + 3 && ly + th + 3 > b.y)) {
+        if (scale >= 0.22) {
+          const rw = CARD_DAG_NODE_W * scale + (isFoc ? 10 : 7);
+          const rh = CARD_DAG_NODE_H * scale + (isFoc ? 10 : 7);
+          rrect(ctx, sx - rw * 0.5, sy - rh * 0.5, rw, rh, Math.min(12, Math.max(5, 14 * scale + 3)));
+          ctx.lineWidth = isFoc ? 2.4 : 1.7;
+          ctx.strokeStyle = hexAlpha(accent, isFoc ? 0.96 : 0.78);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(sx, sy, isFoc ? 13 : 9, 0, Math.PI * 2);
+          ctx.lineWidth = isFoc ? 2.2 : 1.5;
+          ctx.strokeStyle = hexAlpha(accent, isFoc ? 0.95 : 0.78);
+          ctx.stroke();
+        }
+        if (showLabels && (isFoc || placed.length < MAX_PILLS)) {
+          const text = clipMiddle(id, 16), tw = ctx.measureText(text).width + 14, th = 20;
+          const halfNodeH = scale >= 0.22 ? CARD_DAG_NODE_H * scale * 0.5 + 8 : (isFoc ? 18 : 14);
+          const halfNodeW = scale >= 0.22 ? CARD_DAG_NODE_W * scale * 0.5 + 8 : (isFoc ? 18 : 14);
+          const cands: [number, number][] = [
+            [sx - tw * 0.5, sy - halfNodeH - th],
+            [sx - tw * 0.5, sy + halfNodeH],
+            [sx + halfNodeW, sy - th * 0.5],
+          ];
+          let chosen: [number, number] | null = null;
+          for (const [rawLx, rawLy] of cands) {
+            const lx = Math.max(8, Math.min(Math.max(8, w - tw - 56), rawLx));
+            const ly = Math.max(8, Math.min(Math.max(8, h - th - 54), rawLy));
+            const hitsPlaced = placed.some(b => lx < b.x + b.w + 6 && lx + tw + 6 > b.x && ly < b.y + b.h + 5 && ly + th + 5 > b.y);
+            const hitsNode = nodeRects.some(b => b.id !== id && lx < b.x + b.w + 4 && lx + tw + 4 > b.x && ly < b.y + b.h + 4 && ly + th + 4 > b.y);
+            if (!hitsPlaced && (!hitsNode || isFoc)) { chosen = [lx, ly]; break; }
+          }
+          if (chosen) {
+            const [lx, ly] = chosen;
             placed.push({ x: lx, y: ly, w: tw, h: th });
+            beaconHitsRef.current.push({ id, x: lx, y: ly, w: tw, h: th });
             rrect(ctx, lx, ly, tw, th, 999);
-            ctx.fillStyle = pal.isLight ? "rgba(255,255,255,0.94)" : "rgba(17,17,19,0.92)";
+            ctx.fillStyle = pal.isLight ? "rgba(255,255,255,0.96)" : "rgba(17,17,19,0.94)";
             ctx.fill();
             ctx.lineWidth = isFoc ? 1.5 : 1;
             ctx.strokeStyle = accent;
             ctx.stroke();
             ctx.fillStyle = pal.text1;
-            ctx.fillText(text, sx, ly + th * 0.5 + 0.5);
+            ctx.fillText(text, lx + tw * 0.5, ly + th * 0.5 + 0.5);
           }
         }
       }
       ctx.restore();
+    }
+
+    // 4. Interactive Canvas Minimap for large graphs when zoomed into a sub-region
+    const bounds = cur.graphIndex.bounds;
+    let eligible = false;
+    if (bounds && cur.layout.nodes.length > 40 && w >= 420 && h >= 280) {
+      const gw = Math.max(1, bounds.maxX - bounds.minX);
+      const gh = Math.max(1, bounds.maxY - bounds.minY);
+      eligible = !(w / scale >= gw * 0.95 && h / scale >= gh * 0.95);
+    }
+    if (eligible !== minimapApplicableRef.current) {
+      minimapApplicableRef.current = eligible;
+      setMinimapApplicable(eligible);
+    }
+    if (eligible && showMinimapRef.current && bounds) {
+      const gw = Math.max(1, bounds.maxX - bounds.minX);
+      const gh = Math.max(1, bounds.maxY - bounds.minY);
+      const mw = 168, mh = 104, pad = 8;
+      const mx = 12, my = h - mh - 12;
+      const ms = Math.min((mw - pad * 2) / gw, (mh - pad * 2) / gh);
+      const ox = mx + (mw - gw * ms) * 0.5;
+      const oy = my + (mh - gh * ms) * 0.5;
+      minimapRef.current = { x: mx, y: my, w: mw, h: mh, minX: bounds.minX, minY: bounds.minY, ms, ox, oy };
+      ctx.save();
+      rrect(ctx, mx, my, mw, mh, 12);
+      ctx.shadowColor = pal.isLight ? "rgba(9,9,11,0.12)" : "rgba(0,0,0,0.45)";
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = pal.isLight ? "rgba(255,255,255,0.97)" : "rgba(18,18,21,0.97)";
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = "transparent";
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = pal.borderStrong;
+      ctx.stroke();
+      ctx.clip();
+      for (const n of cur.layout.nodes) {
+        const nx = ox + (n.x - bounds.minX) * ms;
+        const ny = oy + (n.y - HALF_H - bounds.minY) * ms;
+        const nw = Math.max(2, CARD_DAG_NODE_W * ms);
+        const nh = Math.max(1.5, CARD_DAG_NODE_H * ms);
+        ctx.fillStyle = pal.dots[n.node.status] || pal.text3;
+        ctx.globalAlpha = cur.filterActive && !cur.matchedIds.has(n.node.id) ? 0.22 : 0.78;
+        ctx.fillRect(nx, ny, nw, nh);
+      }
+      const vx = ox + (-cam.x / scale - bounds.minX) * ms;
+      const vy = oy + (-cam.y / scale - bounds.minY) * ms;
+      const vw = (w / scale) * ms;
+      const vh = (h / scale) * ms;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = pal.isLight ? "rgba(9,9,11,0.08)" : "rgba(255,255,255,0.10)";
+      ctx.fillRect(vx, vy, vw, vh);
+      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = pal.text1;
+      ctx.strokeRect(vx, vy, vw, vh);
+      ctx.restore();
+    } else {
+      minimapRef.current = null;
     }
   }, []);
 
@@ -460,7 +642,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     return { w: r?.width && r.width > 120 ? r.width : sizeRef.current.w || 1200, h: r?.height && r.height > 120 ? r.height : sizeRef.current.h || 620 };
   };
 
-  const fitNodes = useCallback((items: DagNodeLayout[], animate = false, maxFitScale = 1.05) => {
+  const fitNodes = useCallback((items: DagNodeLayout[], animate = false, maxFitScale = 1.05, preferLegible = false) => {
     const { w, h } = getView();
     if (!items.length) return animateTo({ x: 32, y: 24, scale: 0.9 }, animate);
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -471,15 +653,31 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       if (n.y + HALF_H > maxY) maxY = n.y + HALF_H;
     }
     const gw = Math.max(CARD_DAG_NODE_W, maxX - minX), gh = Math.max(CARD_DAG_NODE_H, maxY - minY);
-    const padX = Math.min(56, Math.max(24, w * 0.05));
-    const padTop = Math.min(44, Math.max(20, h * 0.06));
-    const padBot = Math.min(116, Math.max(64, h * 0.19));
+    const padX = Math.min(48, Math.max(20, w * 0.04));
+    const padTop = Math.min(36, Math.max(18, h * 0.04));
+    const padBot = Math.min(72, Math.max(52, h * 0.1));
     const uw = Math.max(120, w - padX * 2), uh = Math.max(120, h - padTop - padBot);
     const scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.min(maxFitScale, uw / gw, uh / gh)));
-    animateTo({ scale, x: padX + (uw - gw * scale) * 0.5 - minX * scale, y: padTop + (uh - gh * scale) * 0.5 - minY * scale }, animate);
+    if (preferLegible && items.length > 80 && scale < 0.36) {
+      const anchor =
+        items.find(n => n.node.cardKind === "TERMINAL") ||
+        items.find(n => n.node.cardKind === "GENESIS") ||
+        items.find(n => n.node.status === "active" || n.node.status === "ready") ||
+        items[0]!;
+      const legibleScale = 0.56;
+      animateTo({
+        scale: legibleScale,
+        x: w * 0.5 - (anchor.x + CARD_DAG_NODE_W * 0.5) * legibleScale,
+        y: h * 0.48 - anchor.y * legibleScale,
+      }, animate);
+      return;
+    }
+    const x = gw * scale <= uw ? padX + (uw - gw * scale) * 0.5 - minX * scale : padX - minX * scale;
+    const y = gh * scale <= uh ? padTop + (uh - gh * scale) * 0.5 - minY * scale : padTop - minY * scale;
+    animateTo({ scale, x, y }, animate);
   }, [animateTo]);
 
-  const fitToAll = useCallback((animate = false) => fitNodes(propsRef.current.layout.nodes, animate, 1.05), [fitNodes]);
+  const fitToAll = useCallback((animate = false, preferLegible = false) => fitNodes(propsRef.current.layout.nodes, animate, 1.05, preferLegible), [fitNodes]);
   const fitToIds = useCallback((ids: Set<string>, animate = true) => {
     const items = [...ids].map(id => propsRef.current.layout.byId.get(id)).filter((x): x is DagNodeLayout => Boolean(x));
     fitNodes(items.length ? items : propsRef.current.layout.nodes, animate, items.length <= 2 ? 1.0 : 1.05);
@@ -492,8 +690,8 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     const cy = Math.max(80, (h - Math.min(96, h * 0.15)) * 0.5);
     animateTo({ scale: s, x: w * 0.5 - (item.x + CARD_DAG_NODE_W * 0.5) * s, y: cy - item.y * s }, animate, 280);
   }, [animateTo]);
-  const zoomIn = useCallback(() => { const { w, h } = getView(); zoomAround(w * 0.5, h * 0.5, 1.25, 0, 0, true); }, [zoomAround]);
-  const zoomOut = useCallback(() => { const { w, h } = getView(); zoomAround(w * 0.5, h * 0.5, 0.8, 0, 0, true); }, [zoomAround]);
+  const zoomIn = useCallback(() => { const { w, h } = getView(); zoomAround(w * 0.5, h * 0.5, 1.35, 0, 0, true); }, [zoomAround]);
+  const zoomOut = useCallback(() => { const { w, h } = getView(); zoomAround(w * 0.5, h * 0.5, 0.74, 0, 0, true); }, [zoomAround]);
 
   useImperativeHandle(ref, () => ({ fitToAll, fitToIds, flyToCard, zoomIn, zoomOut }), [fitToAll, fitToIds, flyToCard, zoomIn, zoomOut]);
 
@@ -503,18 +701,32 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     const rect = el.getBoundingClientRect(), sx = clientX - rect.left, sy = clientY - rect.top;
     const cam = camRef.current, cur = propsRef.current;
     if (cur.filterActive && cur.filterMode === "full" && cam.scale < 0.55 && cur.matchedIds.size > 0) {
+      const pills = beaconHitsRef.current;
+      for (let i = pills.length - 1; i >= 0; i--) {
+        const bh = pills[i]!;
+        if (sx >= bh.x - 3 && sx <= bh.x + bh.w + 3 && sy >= bh.y - 3 && sy <= bh.y + bh.h + 3) {
+          const found = cur.layout.byId.get(bh.id);
+          if (found) return found;
+        }
+      }
       const beaconIds: Iterable<string> =
         cur.matchedIds.size <= MAX_BULK_BEACONS
           ? cur.matchedIds
           : cur.focusedMatchId && cur.matchedIds.has(cur.focusedMatchId)
             ? [cur.focusedMatchId]
             : [];
-      let best: DagNodeLayout | null = null, bestD2 = 484;
+      const halfW = Math.max(22, CARD_DAG_NODE_W * cam.scale * 0.5 + 8);
+      const halfH = Math.max(22, CARD_DAG_NODE_H * cam.scale * 0.5 + 8);
+      let best: DagNodeLayout | null = null, bestD2 = Infinity;
       for (const id of beaconIds) {
         const it = cur.layout.byId.get(id);
         if (!it) continue;
-        const d2 = (sx - (cam.x + (it.x + CARD_DAG_NODE_W * 0.5) * cam.scale)) ** 2 + (sy - (cam.y + it.y * cam.scale)) ** 2;
-        if (d2 <= bestD2) { bestD2 = d2; best = it; }
+        const bx = cam.x + (it.x + CARD_DAG_NODE_W * 0.5) * cam.scale;
+        const by = cam.y + it.y * cam.scale;
+        if (Math.abs(sx - bx) <= halfW && Math.abs(sy - by) <= halfH) {
+          const d2 = (sx - bx) ** 2 + (sy - by) ** 2;
+          if (d2 < bestD2) { bestD2 = d2; best = it; }
+        }
       }
       if (best) return best;
     }
@@ -524,6 +736,11 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     for (let i = bucket.length - 1; i >= 0; i--) {
       const n = bucket[i]!;
       if (wx >= n.x && wx <= n.x + CARD_DAG_NODE_W && wy >= n.y - HALF_H && wy <= n.y + HALF_H) return n;
+    }
+    const pad = Math.min(10, 6 / Math.max(0.25, cam.scale));
+    for (let i = bucket.length - 1; i >= 0; i--) {
+      const n = bucket[i]!;
+      if (wx >= n.x - pad && wx <= n.x + CARD_DAG_NODE_W + pad && wy >= n.y - HALF_H - pad && wy <= n.y + HALF_H + pad) return n;
     }
     return null;
   }, []);
@@ -587,11 +804,27 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
       propsRef.current.onHoverChange?.(null);
     }
     scheduleDraw();
-  }, [layout, filterActive, filterMode, matchedIds, contextIds, focusedMatchId, scheduleDraw]);
+  }, [layout, filterActive, filterMode, matchedIds, contextIds, focusedMatchId, showMinimap, scheduleDraw]);
 
   useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const mm = minimapRef.current;
+    const el = wrapRef.current;
+    if (mm && el && e.button === 0) {
+      const r = el.getBoundingClientRect();
+      const sx = e.clientX - r.left;
+      const sy = e.clientY - r.top;
+      if (sx >= mm.x && sx <= mm.x + mm.w && sy >= mm.y && sy <= mm.y + mm.h) {
+        e.stopPropagation();
+        const wx = mm.minX + (sx - mm.ox) / mm.ms;
+        const wy = mm.minY + (sy - mm.oy) / mm.ms;
+        const { w, h } = getView();
+        const s = camRef.current.scale;
+        animateTo({ scale: s, x: w * 0.5 - wx * s, y: h * 0.5 - wy * s }, true, 180);
+        return;
+      }
+    }
     ctrl.pointerDown(e);
   };
 
@@ -622,13 +855,31 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
         onZoomIn={zoomIn}
         onZoomOut={zoomOut}
         onFit={() => fitToAll(true)}
-        extra={
-          filterActive && filterMode === "full" && matchedIds.size > 0 ? (
-            <button type="button" className="icon-button" onClick={() => fitToIds(matchedIds, true)} title="聚焦匹配卡片" aria-label="聚焦匹配卡片">
-              <Crosshair size={14} />
-            </button>
-          ) : null
-        }
+        extra={(() => {
+          const minimapNeeded = layout.nodes.length > 40;
+          return (
+            <>
+              {minimapApplicable && (minimapNeeded || (filterActive && filterMode === "subgraph")) && (
+                <button
+                  type="button"
+                  className={`icon-button${showMinimap && minimapNeeded ? " is-active" : ""}`}
+                  disabled={!minimapNeeded}
+                  aria-pressed={minimapNeeded ? showMinimap : false}
+                  title={!minimapNeeded ? "子图节点较少，无需缩略导航图" : showMinimap ? "隐藏缩略导航图" : "显示缩略导航图"}
+                  aria-label={!minimapNeeded ? "子图模式下无需缩略导航图" : showMinimap ? "隐藏缩略导航图" : "显示缩略导航图"}
+                  onClick={() => { if (minimapNeeded) setShowMinimap(v => !v); }}
+                >
+                  <MapIcon size={14} style={{ opacity: showMinimap && minimapNeeded ? 1 : 0.82 }} />
+                </button>
+              )}
+              {filterActive && filterMode === "full" && matchedIds.size > 0 ? (
+                <button type="button" className="icon-button" onClick={() => fitToIds(matchedIds, true)} title="聚焦匹配卡片" aria-label="聚焦匹配卡片">
+                  <Crosshair size={14} />
+                </button>
+              ) : null}
+            </>
+          );
+        })()}
       />
     </div>
   );

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUpCircle, Check, GitBranch, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { ApiError, apiFetch } from "../api";
+import { PROJECT_STATUS_LABELS } from "../domain";
 import { errorMessage } from "../format";
-import { VlSelect } from "../FormControls";
+import { SkeletonLines, VlSelect } from "../FormControls";
 import { useAbortableLoader } from "../hooks";
 import type {
   ProjectDependenciesResponse,
@@ -144,6 +145,18 @@ export function ProjectDependenciesTab({
   const pendingRequests = (data?.requests || []).filter(r => r.status === "PENDING");
   const historyRequests = (data?.requests || []).filter(r => r.status !== "PENDING");
 
+  if (loading && !data) {
+    return (
+      <div className="vl-deps-panel" role="status" aria-label="正在加载项目依赖关系">
+        <SkeletonLines className="vl-card-box" gap={10} widths={[[160, 16], "68%", "44%"]} />
+        <div className="vl-deps-two-col">
+          <SkeletonLines className="vl-card-box" gap={8} widths={[120, "60%"]} />
+          <SkeletonLines className="vl-card-box" gap={8} widths={[140, "55%"]} />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="vl-deps-panel">
       <div className="vl-card-box">
@@ -163,12 +176,13 @@ export function ProjectDependenciesTab({
           <div className="vl-deps-add-bar">
             <div style={{ flex: 1, minWidth: 220 }}>
               <VlSelect
+                className="vl-select-wide"
                 ariaLabel="选择待添加的上游项目"
                 value={selectedUpstreamId}
-                placeholder={addableProjects.length > 0 ? "选择相同 Lean 环境的 ACTIVE / COMPLETED 上游项目…" : "暂无可添加的兼容上游项目"}
+                placeholder={addableProjects.length > 0 ? "选择兼容的上游项目…" : "暂无可添加的兼容上游项目"}
                 options={addableProjects.map(p => ({
                   value: p.id,
-                  label: `${p.title} (${p.id} · ${p.moduleRoot} · ${p.status})`,
+                  label: `${p.title} (${p.id} · ${p.moduleRoot} · ${PROJECT_STATUS_LABELS[p.status] || p.status})`,
                 }))}
                 onChange={setSelectedUpstreamId}
               />
@@ -197,7 +211,7 @@ export function ProjectDependenciesTab({
                     <strong>{dep.dependsOnTitle}</strong>
                     <code>{dep.dependsOnProjectId}</code>
                     <span className="vl-badge">{dep.dependsOnModuleRoot}</span>
-                    <span className="vl-badge">{dep.dependsOnStatus}</span>
+                    <span className="vl-badge">{PROJECT_STATUS_LABELS[dep.dependsOnStatus] || dep.dependsOnStatus}</span>
                   </div>
                   <div className="vl-deps-row-meta">
                     <span>锁定版本：<code>Rev #{dep.pinnedLeanRevisionSeq}</code></span>
