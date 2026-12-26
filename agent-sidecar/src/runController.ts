@@ -198,15 +198,15 @@ export class SidecarRunManager {
 
           const errMsg = errState.text as string | null;
           if (errMsg) {
-            const kind = classifyLlmError(errMsg);
-            if (kind === "retryable" && consecutiveRetries < this.retryDelaysMs.length) {
+            if (consecutiveRetries < this.retryDelaysMs.length) {
               const delayMs = computeRetryDelayMs(this.retryDelaysMs[consecutiveRetries++]!, errMsg);
-              await emit({ type: "system", step: stepCount, text: `模型限流或瞬时异常，${Math.round(delayMs / 1000)}s 后第 ${consecutiveRetries}/${this.retryDelaysMs.length} 次退避重试：${errMsg.slice(0, 300)}`, isError: true });
+              await emit({ type: "system", step: stepCount, text: `模型调用异常，${Math.round(delayMs / 1000)}s 后第 ${consecutiveRetries}/${this.retryDelaysMs.length} 次退避重试：${errMsg.slice(0, 300)}`, isError: true });
               if (!(await abortableSleep(delayMs, abortCtrl.signal)) || entry.abortedBy) break;
               const msgs = agent.state.messages;
               if (msgs.length > 0 && msgs[msgs.length - 1]?.role === "assistant") agent.state.messages = msgs.slice(0, -1);
               continue;
             }
+            const kind = classifyLlmError(errMsg);
             const prefix = kind === "quota" ? "quota_exhausted" : kind === "auth" ? "auth_failed" : "llm_error";
             errState.text = `${prefix}: ${errMsg}`;
             await emit({ type: "error", step: stepCount, text: errState.text, isError: true });

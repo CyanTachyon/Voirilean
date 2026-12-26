@@ -380,4 +380,43 @@ describe("agent-sidecar", () => {
       expect(httpBody.tools.length).toBe(2);
     } finally { mockMcp.stop(true); }
   });
+
+  test("truncated SSE stream without finish_reason automatically retries and completes", async () => {
+    let calls = 0;
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((r) => { resolveDone = r; });
+    const completeRef: { body: Record<string, unknown> | null } = { body: null };
+    const events: Record<string, unknown>[] = [];
+    const mockLlm = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch() {
+        calls += 1;
+        if (calls === 1) {
+          return new Response(
+            `data: ${JSON.stringify({ id: "t1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "half..." }, finish_reason: null }] })}\n\ndata: [DONE]\n\n`,
+            { headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        return sseResponse("t2", { role: "assistant", content: "Recovered cleanly" }, "stop", { prompt_tokens: 10, completion_tokens: 5 });
+      },
+    });
+    const mockCentral = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        if (pathname.endsWith("/event")) events.push((await req.json()) as Record<string, unknown>);
+        else if (pathname.endsWith("/before-complete")) return Response.json({ action: "finish" });
+        else if (pathname.endsWith("/complete")) { completeRef.body = (await req.json()) as Record<string, unknown>; resolveDone(); }
+        return Response.json({ ok: true });
+      },
+    });
+    const app = createSidecarApp({ centralCallbackUrl: `http://127.0.0.1:${mockCentral.port}`, sharedSecret: "tok-stream", retryDelaysMs: [10, 20, 40] });
+    try {
+      expect((await startRunReq(app, "tok-stream", mockLlm.port, { runId: "stream-trunc-1", userPrompt: "prove it" })).status).toBe(202);
+      await withTimeout(donePromise);
+      expect(calls).toBe(2);
+      expect(completeRef.body?.status).toBe("COMPLETED");
+      expect(events.some((e) => e.type === "system" && String(e.text).includes("Stream ended without finish_reason"))).toBe(true);
+    } finally { mockCentral.stop(true); mockLlm.stop(true); }
+  });
 });
