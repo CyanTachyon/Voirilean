@@ -69,7 +69,7 @@ class AgentRunService(
         data class InfraLost(val reason: String) : RoundResult
     }
     private class SuspendRunException(val status: AgentRunStatus, message: String) : RuntimeException(message)
-    private class InfraRetryableException(message: String) : RuntimeException(message)
+    private class InfraRetryableException(message: String, val retryDelayMs: Long = 2_000L) : RuntimeException(message)
 
     private data class ActiveSandboxBinding(
         val runId: String,
@@ -989,25 +989,24 @@ class AgentRunService(
                     var isRoundResume = target.isResume
                     var cb: SidecarMetricsCallback? = null
                     while (true) {
-                        val node = if (binding.sandboxOpened && workerRegistry.getLive(binding.workerNodeId) != null) {
-                            null
-                        } else {
-                            pickSandboxNodeOrNull(binding.workerNodeId.value, allowFallback = true, excludeRunId = runId)
-                                ?: throw SuspendRunException(AgentRunStatus.STOPPED, "当前无可用空闲云电脑沙箱节点，已保留活跃会话待手动恢复")
-                        }
-                        if (node != null && (!binding.sandboxOpened || node.id != binding.workerNodeId.value)) {
-                            val switched = node.id != binding.workerNodeId.value
-                            val prevName = binding.workerNodeName
-                            if (switched) {
-                                switchSandboxBinding(binding, node, "node_switched")
-                                val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "原节点 $prevName 不可用，已切换至节点 ${node.nodeName} 重建云电脑沙箱并继续第 ${binding.currentRound} 轮…"), binding)
-                                runs.findById(runId)?.let { emitStepSse(it, ev, node.nodeName) }
-                            } else if (binding.sandboxOpened) {
-                                switchSandboxBinding(binding, node, "sandbox_reopen")
-                            }
-                        }
-
                         try {
+                            val node = if (binding.sandboxOpened && workerRegistry.getLive(binding.workerNodeId) != null) {
+                                null
+                            } else {
+                                pickSandboxNodeOrNull(binding.workerNodeId.value, allowFallback = true, excludeRunId = runId)
+                                    ?: throw InfraRetryableException("当前无可用空闲云电脑沙箱节点", retryDelayMs = 60_000L)
+                            }
+                            if (node != null && (!binding.sandboxOpened || node.id != binding.workerNodeId.value)) {
+                                val switched = node.id != binding.workerNodeId.value
+                                val prevName = binding.workerNodeName
+                                if (switched) {
+                                    switchSandboxBinding(binding, node, "node_switched")
+                                    val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "原节点 $prevName 不可用，已切换至节点 ${node.nodeName} 重建云电脑沙箱并继续第 ${binding.currentRound} 轮…"), binding)
+                                    runs.findById(runId)?.let { emitStepSse(it, ev, node.nodeName) }
+                                } else if (infraRetries > 0) {
+                                    switchSandboxBinding(binding, node, "sandbox_reopen")
+                                }
+                            }
                             openSandboxIfNeeded(runId, binding, profilePayload)
                             prepareSessionInSandbox(runId, target)
                             runs.updateRuntime(runId, status = AgentRunStatus.RUNNING)
@@ -1028,10 +1027,11 @@ class AgentRunService(
                             if (++infraRetries > maxInfraRetries) {
                                 throw SuspendRunException(AgentRunStatus.FAILED, "沙箱连续中断重建失败超过 $maxInfraRetries 次（${e.message}），已保留活跃会话待手动恢复")
                             }
-                            val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "检测到基础设施中断（${e.message}），正在重建沙箱并接续第 ${binding.currentRound} 轮（$infraRetries/$maxInfraRetries）…"), binding)
+                            val waitHint = if (e.retryDelayMs >= 10_000L) "，${e.retryDelayMs / 1000L} 秒后重试" else "，正在重建沙箱"
+                            val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "检测到基础设施中断（${e.message}）${waitHint}并接续第 ${binding.currentRound} 轮（$infraRetries/$maxInfraRetries）…"), binding)
                             runs.findById(runId)?.let { emitStepSse(it, ev) }
-                            isRoundResume = true
-                            delay(2_000L)
+                            isRoundResume = isRoundResume || !pendingFreshClaim
+                            delay(e.retryDelayMs)
                         }
                     }
 
