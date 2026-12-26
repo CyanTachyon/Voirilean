@@ -271,9 +271,7 @@ export interface PanelCardRef {
 export interface CardGiveUpStats {
   totalSessions: number;
   activeSessions: number;
-  givenUpSessions: number;
-  timedOutSessions: number;
-  rolledBackSessions: number;
+  abortedSessions: number;
   invalidStatementUnresolved: number;
   invalidStatementThreshold: number;
 }

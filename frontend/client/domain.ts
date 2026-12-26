@@ -76,7 +76,6 @@ export const JOB_PHASE_LABELS: Record<string, string> = Object.fromEntries(
   Object.entries(JOB_PHASE_PROGRESS).map(([k, [, label]]) => [k, label]),
 );
 
-export const ACTIVE_SESSION_STATES = new Set(["active", "review"]);
 export const ACTIVE_JOB_STATES = new Set(["queued", "dispatching", "running"]);
 
 export function isActiveJobState(state: string): boolean {
@@ -85,11 +84,8 @@ export function isActiveJobState(state: string): boolean {
 
 export const SESSION_STATE_LABELS: Record<string, string> = {
   active: "实现中",
-  review: "正式验收中",
   completed: "已完成",
-  given_up: "已放弃",
-  timed_out: "已超时",
-  rolled_back: "已回滚",
+  aborted: "已中止",
 };
 
 export const FEEDBACK_KIND_LABELS: Record<string, string> = {
@@ -165,13 +161,8 @@ export function sessionStateTone(state: string): BadgeTone {
     case "completed":
       return "ok";
     case "active":
-    case "review":
       return "info";
-    case "rolled_back":
-      return "danger";
-    case "timed_out":
-      return "warn";
-    case "given_up":
+    case "aborted":
       return "muted";
     default:
       return "neutral";
@@ -227,12 +218,11 @@ export function sessionStatusTone(
   const s = state.toLowerCase();
   const k = (activeJobKind || "").toUpperCase();
   const js = (activeJobState || "").toLowerCase();
-  if ((s === "active" || s === "review") && k) {
+  if (s === "active" && k) {
     if (js === "queued") return "warn";
     if (k === "ACCEPTANCE") return "ok";
     return "violet";
   }
-  if (s === "review") return "ok";
   if (s === "active") return "info";
   return sessionStateTone(s);
 }
@@ -245,7 +235,7 @@ export function sessionStatusLabel(
   const s = state.toLowerCase();
   const k = (activeJobKind || "").toUpperCase();
   const js = (activeJobState || "").toLowerCase();
-  if ((s === "active" || s === "review") && k) {
+  if (s === "active" && k) {
     const prefix =
       k === "ACCEPTANCE"
         ? "验收"

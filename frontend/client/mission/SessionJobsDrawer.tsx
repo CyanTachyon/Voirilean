@@ -3,7 +3,6 @@ import { ExternalLink, ListChecks } from "lucide-react";
 import { fetchPanelSessionDetail } from "../api";
 import { CopyButton } from "../CodeViewer";
 import {
-  ACTIVE_SESSION_STATES,
   badgeToneClass,
   isActiveJobState,
   JOB_PHASE_LABELS,
@@ -152,7 +151,7 @@ export function SessionJobsDrawer({
   const [error, setError] = useState("");
 
   const sessState = (detail?.state || fallbackClaim?.state || "active").toLowerCase();
-  const isActiveSession = Boolean(sessionId && ACTIVE_SESSION_STATES.has(sessState));
+  const isActiveSession = Boolean(sessionId && sessState === "active");
   const liveNowSec = useNowSec(isActiveSession);
 
   const loadSession = useCallback(

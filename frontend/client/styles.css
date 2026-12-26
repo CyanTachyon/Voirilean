@@ -202,13 +202,13 @@ a { color: inherit; text-decoration: none; }
 }
 .vl-dot.lg { width: 8px; height: 8px; }
 .dot-completed, .dot-passed, .dot-live, .dot-online { background: var(--dot-completed); }
-.dot-active, .dot-running, .dot-dispatching, .dot-review { background: var(--dot-active); }
+.dot-active, .dot-running, .dot-dispatching { background: var(--dot-active); }
 .dot-ready { background: var(--dot-ready); }
 .dot-blocked { background: transparent; border: 1.5px solid var(--text-2); }
 .dot-queued, .dot-idle { background: var(--dot-blocked); }
-.dot-pending_approval, .dot-needs_human_review, .dot-pending, .dot-connecting, .dot-timed_out { background: var(--dot-pending); }
-.dot-error, .dot-failed, .dot-resource_failed, .dot-offline, .dot-rolled_back { background: var(--dot-error); }
-.dot-canceled, .dot-cancelled, .dot-given_up { background: var(--dot-canceled); opacity: 0.45; }
+.dot-pending_approval, .dot-needs_human_review, .dot-pending, .dot-connecting { background: var(--dot-pending); }
+.dot-error, .dot-failed, .dot-resource_failed, .dot-offline { background: var(--dot-error); }
+.dot-canceled, .dot-cancelled, .dot-aborted { background: var(--dot-canceled); opacity: 0.45; }
 .cosmos-hud-dark .dot-canceled { background: #A1A1AA; opacity: 0.85; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.35); }
 .vl-btn, .vl-form-actions button {
   display: inline-flex;

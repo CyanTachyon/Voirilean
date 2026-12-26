@@ -1010,8 +1010,7 @@ assert(feedbackReasonTone("SPLIT_ROLLED_BACK") === "danger", "SPLIT_ROLLED_BACK 
 assert(feedbackReasonTone("TARGET_REPAIRED") === "ok", "TARGET_REPAIRED must map to ok");
 assert(sessionStateTone("completed") === "ok", "completed session must map to ok");
 assert(sessionStateTone("active") === "info", "active session must map to info");
-assert(sessionStateTone("rolled_back") === "danger", "rolled_back session must map to danger");
-assert(sessionStateTone("timed_out") === "warn", "timed_out session must map to warn");
+assert(sessionStateTone("aborted") === "muted", "aborted session must map to muted");
 assert(
   jobStateTone("failed") === "danger" &&
     jobStateTone("passed") === "ok" &&
@@ -1020,8 +1019,8 @@ assert(
     jobStateLabel("passed") === "已通过" &&
     sessionStatusLabel("active", "CHECK", "running") === "诊断中" &&
     sessionStatusLabel("active", "LEAN", "queued") === "诊断排队中" &&
-    sessionStatusLabel("review", "ACCEPTANCE", "queued") === "验收排队中" &&
-    sessionStatusLabel("review", "ACCEPTANCE", "running") === "正式验收中" &&
+    sessionStatusLabel("active", "ACCEPTANCE", "queued") === "验收排队中" &&
+    sessionStatusLabel("active", "ACCEPTANCE", "running") === "正式验收中" &&
     sessionStatusLabel("active", null, null) === "实现中" &&
     sessionStatusTone("active") === "info" &&
     sessionStatusTone("active", "LEAN", "queued") === "warn" &&
@@ -1029,9 +1028,7 @@ assert(
     sessionStatusTone("active", "CHECK", "dispatching") === "violet" &&
     sessionStatusTone("active", "ACCEPTANCE", "queued") === "warn" &&
     sessionStatusTone("active", "ACCEPTANCE", "running") === "ok" &&
-    sessionStatusTone("review") === "ok" &&
-    sessionStatusTone("rolled_back") === "danger" &&
-    sessionStatusTone("given_up") === "muted",
+    sessionStatusTone("aborted") === "muted",
   "job state tones and labels",
 );
 

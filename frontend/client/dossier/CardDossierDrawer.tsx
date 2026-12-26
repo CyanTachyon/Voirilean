@@ -19,7 +19,6 @@ import { CodeViewer, CopyButton } from "../CodeViewer";
 import { promptDialog } from "../DialogHost";
 import { SearchInput, SkeletonLines, SlidingTabs } from "../FormControls";
 import {
-  ACTIVE_SESSION_STATES,
   badgeToneClass,
   CARD_KIND_LABELS,
   CARD_STATUS_META,
@@ -625,10 +624,8 @@ export function CardDossierDrawer({
                   </strong>
                 </div>
                 <div className="dossier-kpi">
-                  <span>放弃 / 回滚 / 超时</span>
-                  <strong className="mono">
-                    {detail.giveUpStats.givenUpSessions} / {detail.giveUpStats.rolledBackSessions} / {detail.giveUpStats.timedOutSessions}
-                  </strong>
+                  <span>未完成会话</span>
+                  <strong className="mono">{detail.giveUpStats.abortedSessions}</strong>
                 </div>
               </div>
 
@@ -813,14 +810,14 @@ export function CardDossierDrawer({
                 const isOpen = Boolean(expandedSessions[s.id]);
                 const sessDetail = sessionDetails[s.id];
                 const isSessLoading = Boolean(sessionLoading[s.id]);
-                const isActive = ACTIVE_SESSION_STATES.has(sessState);
+                const isActive = sessState === "active";
                 const matchedFb = s.feedbackId ? feedbackById.get(s.feedbackId) || null : null;
                 const fbKind = (s.feedbackKind || matchedFb?.kind || "").toUpperCase();
                 const fbReason = (s.feedbackReason || matchedFb?.reason || "").toUpperCase();
                 const isInvalidStatement =
-                  sessState === "given_up" &&
+                  sessState === "aborted" &&
                   (fbKind === "INVALID_STATEMENT" || fbReason === "INVALID_STATEMENT");
-                const isTooHard = sessState === "given_up" && fbReason === "TOO_HARD";
+                const isTooHard = sessState === "aborted" && fbReason === "TOO_HARD";
                 const isLastJobFailed = lastJobSt === "failed" || lastJobSt === "resource_failed";
                 const dotClass = isInvalidStatement
                   ? "dot-error"
@@ -828,15 +825,15 @@ export function CardDossierDrawer({
                     ? "dot-pending"
                     : `dot-${sessState}`;
                 const cardTone =
-                  isInvalidStatement || sessState === "rolled_back" || isLastJobFailed
+                  isInvalidStatement || isLastJobFailed
                     ? " tone-danger"
-                    : isTooHard || sessState === "timed_out"
+                    : isTooHard
                       ? " tone-warn"
                       : "";
                 const reasonTone =
-                  isInvalidStatement || sessState === "rolled_back"
+                  isInvalidStatement
                     ? " tone-danger"
-                    : isTooHard || sessState === "timed_out"
+                    : isTooHard
                       ? " tone-warn"
                       : "";
 
