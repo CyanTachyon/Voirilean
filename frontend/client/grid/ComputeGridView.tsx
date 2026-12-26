@@ -312,21 +312,20 @@ const CAPACITY_FIELDS: readonly {
   unit: number;
   min: number;
   max?: number;
-  step: number | "any";
   int: boolean;
   err: string;
 }[] = [
-  { key: "memoryFraction", label: "内存分配比例 (0–1)", unit: 1, min: 0.01, max: 1, step: 0.05, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
-  { key: "hostMemoryFloorBytes", label: "宿主机最低保留内存 (MiB)", unit: MIB, min: 0, step: 64, int: false, err: "宿主机最低保留内存不能小于 0" },
-  { key: "maxCpuCores", label: "单作业最大 CPU 核数 (0=不限)", unit: 1, min: 0, step: 1, int: true, err: "单作业最大 CPU 核数必须为 >= 0 的整数" },
-  { key: "maxJobSeconds", label: "单作业本地最长秒数", unit: 1, min: 1, step: 60, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
-  { key: "diagnosticCacheEntries", label: "诊断暖缓存条数", unit: 1, min: 0, step: 1, int: true, err: "诊断暖缓存条数必须为 >= 0 的整数" },
-  { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "诊断暖缓存上限不能小于 0" },
-  { key: "verifiedSeedEntries", label: "验收种子保留条数", unit: 1, min: 0, step: 1, int: true, err: "验收种子保留条数必须为 >= 0 的整数" },
-  { key: "verifiedSeedMaxBytes", label: "验收种子上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "验收种子上限不能小于 0" },
-  { key: "blobCacheMaxBytes", label: "本地 Blob 缓存上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "本地 Blob 缓存上限不能小于 0" },
-  { key: "dependencyCacheMaxBytes", label: "项目依赖缓存上限 (GiB)", unit: GIB, min: 0, step: 0.5, int: false, err: "项目依赖缓存上限不能小于 0" },
-  { key: "remoteCacheSyncMinGapModules", label: "远程产物同步缺口阈值 K (0=关闭)", unit: 1, min: 0, step: 1, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
+  { key: "memoryFraction", label: "内存分配比例 (0–1)", unit: 1, min: 0.01, max: 1, int: false, err: "内存分配比例必须在 (0, 1] 之间" },
+  { key: "hostMemoryFloorBytes", label: "宿主机最低保留内存 (MiB)", unit: MIB, min: 0, int: false, err: "宿主机最低保留内存不能小于 0" },
+  { key: "maxCpuCores", label: "单作业最大 CPU 核数 (0=不限)", unit: 1, min: 0, int: true, err: "单作业最大 CPU 核数必须为 >= 0 的整数" },
+  { key: "maxJobSeconds", label: "单作业本地最长秒数", unit: 1, min: 1, int: true, err: "单作业本地最长秒数必须为 >= 1 的整数" },
+  { key: "diagnosticCacheEntries", label: "诊断暖缓存条数", unit: 1, min: 0, int: true, err: "诊断暖缓存条数必须为 >= 0 的整数" },
+  { key: "diagnosticCacheMaxBytes", label: "诊断暖缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "诊断暖缓存上限不能小于 0" },
+  { key: "verifiedSeedEntries", label: "验收种子保留条数", unit: 1, min: 0, int: true, err: "验收种子保留条数必须为 >= 0 的整数" },
+  { key: "verifiedSeedMaxBytes", label: "验收种子上限 (GiB)", unit: GIB, min: 0, int: false, err: "验收种子上限不能小于 0" },
+  { key: "blobCacheMaxBytes", label: "本地 Blob 缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "本地 Blob 缓存上限不能小于 0" },
+  { key: "dependencyCacheMaxBytes", label: "项目依赖缓存上限 (GiB)", unit: GIB, min: 0, int: false, err: "项目依赖缓存上限不能小于 0" },
+  { key: "remoteCacheSyncMinGapModules", label: "远程产物同步缺口阈值 K (0=关闭)", unit: 1, min: 0, int: true, err: "远程产物同步缺口阈值必须为 >= 0 的整数" },
 ];
 
 const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
@@ -339,10 +338,10 @@ const formatCapacityDraft = (cfg: WorkerCapacityConfig): CapacityDraft => {
 };
 
 const SANDBOX_NUM_FIELDS = [
-  { key: "agentSandboxSlots", label: "并发沙箱槽位 (1–32)", min: 1, max: 32, step: 1, int: true, err: "并发沙箱槽位必须为 1–32 的整数" },
-  { key: "agentSandboxMemoryMb", label: "单容器内存上限 (MiB)", min: 256, max: 32768, step: 128, int: true, err: "单容器内存上限必须为 256–32768 MiB 的整数" },
-  { key: "agentSandboxCpuCores", label: "单容器 CPU 上限 (核)", min: 0.25, max: 32, step: 0.25, int: false, err: "单容器 CPU 上限必须在 0.25–32 核之间" },
-  { key: "agentSandboxPidsLimit", label: "单容器进程上限 (pids)", min: 64, max: 4096, step: 32, int: true, err: "单容器进程上限必须为 64–4096 的整数" },
+  { key: "agentSandboxSlots", label: "并发沙箱槽位 (1–32)", min: 1, max: 32, int: true, err: "并发沙箱槽位必须为 1–32 的整数" },
+  { key: "agentSandboxMemoryMb", label: "单容器内存上限 (MiB)", min: 256, max: 32768, int: true, err: "单容器内存上限必须为 256–32768 MiB 的整数" },
+  { key: "agentSandboxCpuCores", label: "单容器 CPU 上限 (核)", min: 0.25, max: 32, int: false, err: "单容器 CPU 上限必须在 0.25–32 核之间" },
+  { key: "agentSandboxPidsLimit", label: "单容器进程上限 (pids)", min: 64, max: 4096, int: true, err: "单容器进程上限必须为 64–4096 的整数" },
 ] as const;
 
 export function ComputeGridView({
@@ -1123,7 +1122,7 @@ export function ComputeGridView({
                         {pair.map(f => (
                           <label key={f.key}>
                             <span>{f.label}</span>
-                            <input type="number" min={f.min} max={f.max} step={f.step} disabled={busyId === managingNode.id} value={draft[f.key]} onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))} />
+                            <input type="number" min={f.min} max={f.max} step={f.int ? 1 : "any"} disabled={busyId === managingNode.id} value={draft[f.key]} onChange={e => setDraft(d => (d ? { ...d, [f.key]: e.target.value } : d))} />
                           </label>
                         ))}
                       </div>
@@ -1149,7 +1148,7 @@ export function ComputeGridView({
                           type="number"
                           min={f.min}
                           max={f.max}
-                          step={f.step}
+                          step={f.int ? 1 : "any"}
                           disabled={busyId === managingNode.id}
                           value={draft.capacity[f.key]}
                           onChange={e =>
