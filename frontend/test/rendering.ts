@@ -5,15 +5,19 @@ import {
   highlightCodeBlockHtml,
   tokenizeCodeLines,
 } from "../client/highlight";
-import { renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
-import { computeProgressPercent, formatProgressPercent, liveDuration } from "../client/format";
+import { renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
+import { buildModuleImportEdges } from "../client/lean/LeanShared";
+import { computeProgressPercent, formatProgressPercent, liveDuration, middleTruncatePath } from "../client/format";
 import {
   CARD_KIND_LABELS,
   compareProjects,
   feedbackKindTone,
   feedbackReasonTone,
+  jobStateLabel,
   jobStateTone,
   sessionStateTone,
+  sessionStatusLabel,
+  sessionStatusTone,
 } from "../client/domain";
 import { detectRenderableDocKind } from "../client/RenderedMathView";
 import { parseAccountTab, parseInitialLocation, viewURL } from "../client/navigation";
@@ -106,6 +110,56 @@ assert(texRes.html.includes("katex"), "KaTeX output present");
 assert(texRes.mathCount >= 2, `expected >= 2 math blocks, got ${texRes.mathCount}`);
 assert(texRes.html.includes('<span class="hl-kw">theorem</span>'), "lstlisting lean highlight");
 assert(texRes.html.includes('<span class="hl-decl">foo</span>'), "lstlisting decl highlight");
+assert(parseInitialLocation("?project=implicit-atlas&mode=2d").projectId === "implicit-atlas" && parseInitialLocation("?project=implicit-atlas&mode=2d").cardMode === "dag", "parseInitialLocation must support project & mode=2d deep-link");
+const cechRes = renderTex(String.raw`\v{C}ech cohomology`);
+assert(cechRes.html.includes("Čech cohomology") && cechRes.warnings.length === 0, "caron accent \\v{C}ech must render cleanly with zero warnings");
+const mathAriaRes = renderTex("For $R$");
+assert(mathAriaRes.html.includes('role="math"') && mathAriaRes.html.includes('aria-label="R"'), "KaTeX math wrappers must expose role=math and aria-label for accessibility");
+const metaTexRes = renderTex(String.raw`\title{Demo Note}\author{Alice}\date{2026}\maketitle` + "\n" + String.raw`Use \code{foo\_bar} and \lean{Nat.zero}`);
+assert(
+  metaTexRes.html.includes("<h1>Demo Note</h1>") &&
+    metaTexRes.html.includes("<code>foo_bar</code>") &&
+    metaTexRes.html.includes("<code>Nat.zero</code>") &&
+    !metaTexRes.html.includes("tex-unsupported"),
+  "standalone TeX \\title/\\author/\\date and \\code/\\lean must render cleanly with zero tex-unsupported",
+);
+const pandocMd = [
+  "- Smooth manifold (C\\^`\\infty`{=tex}) with bundle (E`\\to `{=tex}B)",
+  "- Zero locus (S=s\\^{-1}(0)) and homology (H_d(B;`\\mathbb `{=tex}Q))",
+  "\\[ `\\varprojlim`{=tex}_{S `\\subseteq`{=tex} W} H_d(W; `\\mathbb`{=tex} Q) \\]",
+  "\\[ `\\text{Implicit Atlas}`{=tex} `\\longrightarrow`{=tex} `\\text{VFC}`{=tex} \\]",
+].join("\n");
+const pandocRes = renderMarkdownMath(pandocMd);
+assert(
+  pandocRes.mathCount >= 5 && !pandocRes.html.includes("{=tex}") && pandocRes.warnings.length === 0 && pandocRes.html.includes("katex"),
+  "Pandoc {=tex} / \\^ math and \\varprojlim macro in Markdown must render via KaTeX with zero warnings",
+);
+const pandocEscapedMd = [
+  "-   VFC 不是直接取 (H_d(B;`\\mathbb `{=tex}Q)) 中的类： \\[",
+  "    `\\operatorname{LocalClass}`{=tex}*d(S) =",
+  "    `\\varprojlim`{=tex}*{S`\\subseteq `{=tex}W`\\subseteq `{=tex}B}",
+  "    H_d(W;`\\mathbb `{=tex}Q). \\]",
+  "",
+  "\\[ \\[X\\]\\^{`\\mathrm{vir}`{=tex}} `\\in`{=tex} `\\overline `{=tex}H_d(X;`\\mathfrak `{=tex}o_X\\^`\\vee`{=tex}). \\]",
+].join("\n");
+const pandocEscRes = renderMarkdownMath(pandocEscapedMd);
+assert(
+  pandocEscRes.mathCount === 3 &&
+    pandocEscRes.warnings.length === 0 &&
+    !pandocEscRes.html.includes("\\(") &&
+    !pandocEscRes.html.includes("\\[") &&
+    !pandocEscRes.html.includes("{=tex}") &&
+    pandocEscRes.html.includes("katex"),
+  "Pandoc mid-line \\[...\\], nested-paren (H_d(B;...)), and inner \\[X\\] brackets must render via KaTeX with zero warnings",
+);
+const importEdgeRes = buildModuleImportEdges([
+  { id: "src.Pkg.Specs.Base", path: "src/Pkg/Specs/Base.lean", imports: [], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 1, declarationIndex: [] },
+  { id: "src.Pkg.Impl.Main", path: "src/Pkg/Impl/Main.lean", imports: ["Pkg.Specs.Base", "Mathlib.Data.Nat.Basic"], declarations: [], taskIds: [], notePaths: [], blobHash: "", declarationCount: 2, declarationIndex: [] },
+]);
+assert(
+  importEdgeRes.length === 1 && importEdgeRes[0]!.from === "src.Pkg.Specs.Base" && importEdgeRes[0]!.to === "src.Pkg.Impl.Main",
+  "buildModuleImportEdges must resolve Lean imports without src. prefix against src.-prefixed module IDs",
+);
 
 // 5. Markdown math + highlighted fenced code block + strict HTML escaping
 const mdSample = [
@@ -958,7 +1012,28 @@ assert(sessionStateTone("completed") === "ok", "completed session must map to ok
 assert(sessionStateTone("active") === "info", "active session must map to info");
 assert(sessionStateTone("rolled_back") === "danger", "rolled_back session must map to danger");
 assert(sessionStateTone("timed_out") === "warn", "timed_out session must map to warn");
-assert(jobStateTone("failed") === "danger" && jobStateTone("integrated") === "ok", "job state tones");
+assert(
+  jobStateTone("failed") === "danger" &&
+    jobStateTone("passed") === "ok" &&
+    jobStateLabel("passed", "ACCEPTANCE") === "已集成" &&
+    jobStateLabel("passed", "LEAN") === "诊断通过" &&
+    jobStateLabel("passed") === "已通过" &&
+    sessionStatusLabel("active", "CHECK", "running") === "诊断中" &&
+    sessionStatusLabel("active", "LEAN", "queued") === "诊断排队中" &&
+    sessionStatusLabel("review", "ACCEPTANCE", "queued") === "验收排队中" &&
+    sessionStatusLabel("review", "ACCEPTANCE", "running") === "正式验收中" &&
+    sessionStatusLabel("active", null, null) === "实现中" &&
+    sessionStatusTone("active") === "info" &&
+    sessionStatusTone("active", "LEAN", "queued") === "warn" &&
+    sessionStatusTone("active", "LEAN", "running") === "violet" &&
+    sessionStatusTone("active", "CHECK", "dispatching") === "violet" &&
+    sessionStatusTone("active", "ACCEPTANCE", "queued") === "warn" &&
+    sessionStatusTone("active", "ACCEPTANCE", "running") === "ok" &&
+    sessionStatusTone("review") === "ok" &&
+    sessionStatusTone("rolled_back") === "danger" &&
+    sessionStatusTone("given_up") === "muted",
+  "job state tones and labels",
+);
 
 // 9g. Rules-of-Hooks guard: no component-level `  if (...) return null;` followed by a top-level hook call
 for (const file of walkFiles(clientDir)) {
@@ -1147,7 +1222,7 @@ assert(
     accountViewSrc.includes("/api/user/email/send-code") &&
     authModalSrc.includes("/api/auth/email/send-code") &&
     authModalSrc.includes("/api/auth/password/reset") &&
-    usersTabSrc.includes("兜底修改") &&
+    usersTabSrc.includes("管理员修改") &&
     systemSettingsSrc.includes("/api/admin/settings") &&
     systemSettingsSrc.includes("/api/admin/mail/test") &&
     systemSettingsSrc.includes("编辑设置") &&
@@ -1167,11 +1242,18 @@ assert(
     missionSrc.includes("applyAgentRunStep") &&
     missionSrc.includes("agent-run-rounds") &&
     missionSrc.includes("onlyMyAgents") &&
+    missionSrc.includes('st === "passed"') &&
+    !missionSrc.includes('st === "succeeded"') &&
+    !missionSrc.includes('"integrated"') &&
     cardDossierSrc.includes("onLaunchAgent") &&
     appSrc.includes("<AgentRunDrawer") &&
     appSrc.includes("<AccountView") &&
+    appSrc.includes("type ProjectViewMode") &&
+    appSrc.includes("onConsumeCameraCmd") &&
     computeGridSrc.includes("Lean 作业并发槽位") &&
     computeGridSrc.includes("<Modal") &&
+    !stylesCss.includes(".vl-main-workspace.is-dag-view { padding-top: 8px") &&
+    stylesCss.includes(".dossier-body > * { flex-shrink: 0; }") &&
     stylesCss.includes(".agent-chat-scroll > * { flex-shrink: 0;"),
   "Built-in Agent, AccountView, AuthModal, UsersTab fallback, drawers, and CSS must stay intact",
 );
@@ -1185,7 +1267,65 @@ assert(
   "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, and explicit FAILED round mapping",
 );
 
-// 17. Verify production dist/index.html points to the true #root-mounting JS entry-point
+// 17. Verify inline math card titles & uniform path truncation
+const inlineDelim = renderInlineMathHtml("Sobolev $W^{k,2}$ space");
+const inlineBare = renderInlineMathHtml("Sobolev W^{k,2} and H^F• = f_! map for PR_HA_CECH_CONE");
+const inlinePath = renderInlineMathHtml("src/Targets/Foo_Bar.lean");
+const inlineXss = renderInlineMathHtml("<script>alert(1)</script> W^{k,2}");
+assert(
+  inlineDelim.includes("katex") &&
+    inlineBare.includes("katex") &&
+    inlineBare.includes("PR_HA_CECH_CONE") &&
+    inlinePath === "src/Targets/Foo_Bar.lean" &&
+    !inlineXss.includes("<script>") &&
+    inlineXss.includes("&lt;script&gt;"),
+  "renderInlineMathHtml must render delimited & bare inline math safely without touching snake_case/paths or allowing XSS",
+);
+const truncTarget = middleTruncatePath("src/Targets/ResolutionFundamentalData.lean", 28);
+assert(
+  truncTarget.startsWith("…/") && truncTarget.includes("Resolution") && truncTarget.endsWith(".lean"),
+  `middleTruncatePath must preserve leading ellipsis + filename head/tail cleanly (got ${truncTarget})`,
+);
+const pandocRoadmapSample = [
+  "- (B)：定向实 (n) 维流形，虚维数 (d=n-r)，且 (F_I) 紧致；",
+  "- (S=s\\^{-1}(0))，允许 (S=`\\varnothing`{=tex})；",
+  "\\[ `\\operatorname{LocalClass}`{=tex}*d(S) = `\\varprojlim`{=tex}*{S`\\subseteq `{=tex}W`\\subseteq `{=tex}B} H_d(W;`\\mathbb `{=tex}Q). \\]",
+  "- (`\\lambda`{=tex}*`\\alpha`{=tex}:F*`\\alpha`{=tex}`\\to `{=tex}E\\|*{V*`\\alpha`{=tex}})",
+  "\\[ X_I= `\\left`{=tex}{ (x,(e\\_`\\alpha`{=tex})*{`\\alpha`{=tex}`\\in `{=tex}I}) `\\middle`{=tex}\\|\\ x`\\in`{=tex}`\\bigcap`{=tex}*{`\\alpha`{=tex}`\\in `{=tex}I}V\\_`\\alpha`{=tex}, s_0\\<`\\cdots`{=tex} `\\right`{=tex}}. \\]",
+  "\\[ `\\boxed{\n\\text{Every compact zero locus}\n\\Longrightarrow\n\\text{finite atlas}.\n}`{=tex} \\]",
+].join("\n\n");
+const pandocRoadmapRendered = renderMarkdownMath(pandocRoadmapSample);
+assert(
+  pandocRoadmapRendered.warnings.length === 0 &&
+    !pandocRoadmapRendered.html.includes("katex-error") &&
+    !pandocRoadmapRendered.html.includes("*d(S)") &&
+    !pandocRoadmapRendered.html.includes("(B)") &&
+    !pandocRoadmapRendered.html.includes("=tex") &&
+    !pandocRoadmapRendered.html.includes("\\<span") &&
+    pandocRoadmapRendered.html.includes("S=s^{-1}(0)") &&
+    pandocRoadmapRendered.mathCount >= 10,
+  `Pandoc roadmap sample must render cleanly with 0 warnings (got warnings=${JSON.stringify(pandocRoadmapRendered.warnings)}, mathCount=${pandocRoadmapRendered.mathCount})`,
+);
+const texTabularSample = `\\begin{center}
+\\begin{tabular}{lll}
+\\hline
+内容 & 文件 & 来源\\\\
+\\hline
+\\texttt{pullSign\\_face} & \\texttt{Impl/Full/SA/PullFaces} & \\textbf{本卡}\\\\
+\\hline
+\\end{tabular}
+\\end{center}`;
+const texTabularRendered = renderTex(texTabularSample);
+assert(
+  texTabularRendered.warnings.length === 0 &&
+    texTabularRendered.html.includes('<table class="tex-table">') &&
+    texTabularRendered.html.includes("<thead>") &&
+    texTabularRendered.html.includes("pullSign_face") &&
+    !texTabularRendered.html.includes("tex-fallback"),
+  `TeX tabular must render natively as HTML table with 0 warnings (got warnings=${JSON.stringify(texTabularRendered.warnings)})`,
+);
+
+// 18. Verify production dist/index.html points to the true #root-mounting JS entry-point
 if (existsSync(distIndexPath)) {
   const m = /<script\b[^>]*type="module"[^>]*\bsrc="\/?([^"]+)"/i.exec(readFileSync(distIndexPath, "utf8"));
   const p = m?.[1] ? resolve(clientDir, "../dist", m[1]) : "";
