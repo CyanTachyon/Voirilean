@@ -1277,7 +1277,12 @@ private fun testPass5SecurityGuards() {
         workerCfg.writeText("worker:\n  nodeName: \"test-failclosed\"\nruntime:\n  isolationMode: \"BUBBLEWRAP\"\n  bwrapPath: \"/nonexistent/voirilean-bwrap\"\n")
         ConfigLoader.initWorker(workerCfg)
         val guard = CgroupGuard()
-        val budget = CgroupGuard.SlotBudget(1024L * 1024 * 1024, 1, 60L)
+        val budget = CgroupGuard.SlotBudget(
+            memoryHighBytes = 1024L * 1024 * 1024,
+            memoryMaxBytes = 1024L * 1024 * 1024,
+            threads = 1,
+            maxSeconds = 60L,
+        )
         val ex = assertThrows<IllegalStateException>("CgroupGuard must fail closed when bwrapPath is unavailable") {
             guard.wrapCommand("job1", budget, tmp.toFile(), tmp.toFile(), emptyMap(), listOf("true"))
         }
@@ -1856,9 +1861,45 @@ private fun testActiveSlotLoadBalancingAndThreadBudget() {
     val b3 = guard.computeBudget(4, mem36G, 14, 600L, 3)
     val b4 = guard.computeBudget(4, mem36G, 14, 600L, 4)
     assertTrue(b1.threads == 14 && b2.threads == 7 && b3.threads == 5 && b4.threads == 4, "dynamic thread budgets mismatch: ${b1.threads}/${b2.threads}/${b3.threads}/${b4.threads}")
-    assertTrue(b1.memoryBytes == b2.memoryBytes && b2.memoryBytes == b3.memoryBytes && b3.memoryBytes == b4.memoryBytes, "per-slot memory cap must remain static")
+    assertTrue(b1.buildThreads == 4 && b2.buildThreads == 4 && b3.buildThreads == 4 && b4.buildThreads == 4, "lake build concurrency budgets mismatch: ${b1.buildThreads}/${b2.buildThreads}/${b3.buildThreads}/${b4.buildThreads}")
+    assertTrue(b1.memoryHighBytes == b2.memoryHighBytes && b2.memoryHighBytes == b3.memoryHighBytes && b3.memoryHighBytes == b4.memoryHighBytes, "per-slot MemoryHigh must remain static")
+    assertTrue(b1.memoryMaxBytes == b2.memoryMaxBytes && b2.memoryMaxBytes == b3.memoryMaxBytes && b3.memoryMaxBytes == b4.memoryMaxBytes, "elastic pool MemoryMax must remain static")
+    assertTrue(b1.memoryMaxBytes > b1.memoryHighBytes && b1.memoryMaxBytes / 4 == b1.memoryHighBytes, "MemoryMax must equal usable pool (> perSlot MemoryHigh)")
+    assertTrue(b1.formatMemorySummary() == "MemoryHigh=8.1 GiB, MemoryMax=32.4 GiB", "unexpected memory summary: ${b1.formatMemorySummary()}")
     val defaultBusy = guard.computeBudget(4, mem36G, 14, 600L)
-    assertTrue(defaultBusy.threads == b4.threads, "default activeBusySlots must equal configuredSlots")
+    assertTrue(defaultBusy.threads == b4.threads && defaultBusy.buildThreads == b4.buildThreads, "default activeBusySlots must equal configuredSlots")
+
+    val b27G = guard.computeBudget(4, 27L * 1024 * 1024 * 1024, 12, 600L, 1)
+    assertTrue(b27G.threads == 10 && b27G.buildThreads == 3, "27GiB/4slots must cap lake build at 3 while keeping lean threads=10, got ${b27G.threads}/${b27G.buildThreads}")
+    val b16G = guard.computeBudget(4, 16L * 1024 * 1024 * 1024, 8, 600L, 1)
+    assertTrue(b16G.threads == 5 && b16G.buildThreads == 1, "16GiB/4slots must cap lake build at 1 while keeping lean threads=5, got ${b16G.threads}/${b16G.buildThreads}")
+
+    val elasticArgs = CgroupGuard.buildSystemdRunCommand(
+        unitName = "voirilean-test.service",
+        budget = b1,
+        workingDir = "/tmp/work",
+        env = mapOf("LEAN_NUM_THREADS" to "4"),
+        innerCommand = listOf("lake", "build"),
+        useElasticSlice = true,
+        maxCpuCores = 0,
+    )
+    assertTrue("--slice=${CgroupGuard.JOBS_SLICE_NAME}" in elasticArgs, "elastic systemd args must attach jobs slice: $elasticArgs")
+    assertTrue("--property=MemoryHigh=${b1.memoryHighBytes}" in elasticArgs, "elastic systemd args must set MemoryHigh")
+    assertTrue("--property=MemoryMax=${b1.memoryMaxBytes}" in elasticArgs, "elastic systemd args must set MemoryMax=usable")
+    assertTrue("--property=MemorySwapMax=${CgroupGuard.JOB_SWAP_MAX_BYTES}" in elasticArgs, "elastic systemd args must set 2GiB MemorySwapMax")
+
+    val fallbackArgs = CgroupGuard.buildSystemdRunCommand(
+        unitName = "voirilean-test.service",
+        budget = b1,
+        workingDir = "/tmp/work",
+        env = mapOf("LEAN_NUM_THREADS" to "4"),
+        innerCommand = listOf("lake", "build"),
+        useElasticSlice = false,
+        maxCpuCores = 0,
+    )
+    assertTrue(fallbackArgs.none { it.startsWith("--slice=") } && fallbackArgs.none { it.startsWith("--property=MemoryHigh=") }, "fallback systemd args must omit slice and MemoryHigh: $fallbackArgs")
+    assertTrue("--property=MemoryMax=${b1.memoryHighBytes}" in fallbackArgs, "fallback systemd args must set MemoryMax=perSlot")
+    assertTrue("--property=MemorySwapMax=0" in fallbackArgs, "fallback systemd args must set MemorySwapMax=0")
 
     val pick0 = JobDispatcher.pickLeastLoadedWorkerId(
         listOf(
