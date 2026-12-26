@@ -699,7 +699,6 @@ export interface ProjectGitView {
 }
 
 export type LlmAuthType = "API_KEY" | "OAUTH";
-export type AgentRunMode = "SINGLE_CARD" | "AUTO_LOOP";
 export type AgentRunStatus = "QUEUED" | "STARTING" | "RUNNING" | "WAITING" | "COMPLETED" | "STOPPED" | "FAILED";
 
 export interface CatalogModelInfo {
@@ -799,7 +798,6 @@ export interface AgentRunSummary {
   profileName?: string | null;
   model?: string | null;
   reasoningEffort?: string | null;
-  mode: AgentRunMode;
   targetCardCode?: string | null;
   waitWhenIdle: boolean;
   autoGiveUpOnFailure: boolean;

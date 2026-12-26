@@ -1308,7 +1308,6 @@ export function MissionControlView({
                           >
                             <span className="vl-truncate-text" title={run.projectId || "全部项目"}>{run.projectId || "全部项目"}</span>
                           </button>
-                          <span className="vl-badge">{run.mode === "AUTO_LOOP" ? "连续托管" : "单卡"}</span>
                         </div>
                         <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, marginLeft: "auto", whiteSpace: "nowrap" }}>
                           {elapsedSec != null && (

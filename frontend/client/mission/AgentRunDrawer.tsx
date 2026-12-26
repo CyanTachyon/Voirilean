@@ -9,7 +9,7 @@ import { useNowSec } from "../hooks";
 import { renderMarkdownMath, sanitizeReadingHtml } from "../math";
 import { Modal } from "../Modal";
 import type {
-  AgentRunEventDto, AgentRunEventsSlice, AgentRunMode, AgentRunStepSseEvent,
+  AgentRunEventDto, AgentRunEventsSlice, AgentRunStepSseEvent,
   AgentRunSummary, AgentSandboxNodeView, CatalogProviderView, ProjectSummary, UserLlmProfileView, UserProfile,
 } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
@@ -191,7 +191,7 @@ export function StartAgentModal({
   const [error, setError] = useState("");
   const activeProjects = useMemo(() => projects.filter(p => p.status !== "ARCHIVED"), [projects]);
   const [form, setForm] = useState({
-    mode: (initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP") as AgentRunMode,
+    targeted: Boolean(initialCardCode),
     projectId: initialCardCode ? (initialProjectId || "") : "",
     cardCode: initialCardCode || "", profileId: "", model: "", reasoningEffort: "", workerNodeId: "",
     waitWhenIdle: true, autoGiveUpOnFailure: true, autoMaintenance: false, maxCards: "10", maxSteps: "0", maxTokensM: "0", maxDurationMinutes: "360", extraInstruction: "",
@@ -214,13 +214,13 @@ export function StartAgentModal({
 
   useEffect(() => {
     if (!open) return;
-    const nextMode: AgentRunMode = resumeTarget || initialCardCode ? "SINGLE_CARD" : "AUTO_LOOP";
+    const nextTargeted = Boolean(resumeTarget || initialCardCode);
     const nextProject = resumeTarget
       ? resumeTarget.projectId
-      : nextMode === "SINGLE_CARD" ? (initialProjectId || activeProjects[0]?.id || "") : (initialProjectId || "");
+      : nextTargeted ? (initialProjectId || activeProjects[0]?.id || "") : (initialProjectId || "");
     setForm(f => ({
       ...f,
-      mode: nextMode,
+      targeted: nextTargeted,
       projectId: nextProject,
       cardCode: resumeTarget ? resumeTarget.cardCode : (initialCardCode || ""),
       waitWhenIdle: true,
@@ -270,8 +270,8 @@ export function StartAgentModal({
   const supportedEfforts = useMemo(() => levelsFor(selectedProvider, form.model), [selectedProvider, form.model]);
   const projectOptions = useMemo(() => {
     const items = activeProjects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` }));
-    return form.mode === "AUTO_LOOP" ? [{ value: "", label: "全部项目（全局自动选卡）" }, ...items] : items;
-  }, [activeProjects, form.mode]);
+    return form.targeted ? items : [{ value: "", label: "全部项目（全局自动选卡）" }, ...items];
+  }, [activeProjects, form.targeted]);
 
   const sortedSandboxes = useMemo(
     () => [...sandboxes].sort((a, b) => Number(isSandboxSelectable(b)) - Number(isSandboxSelectable(a)) || b.freeSlots - a.freeSlots || a.nodeName.localeCompare(b.nodeName)),
@@ -298,7 +298,7 @@ export function StartAgentModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submitting || !form.profileId || !form.model.trim() || (form.mode === "SINGLE_CARD" && !form.projectId)) return;
+    if (submitting || !form.profileId || !form.model.trim() || (form.targeted && !form.projectId)) return;
     setSubmitting(true); setError("");
     const effectiveEffort = supportedEfforts.length > 0 && form.reasoningEffort ? form.reasoningEffort : null;
     const extraParts = [
@@ -313,13 +313,13 @@ export function StartAgentModal({
         method: "POST",
         body: JSON.stringify({
           projectId: form.projectId || null, profileId: form.profileId,
-          model: form.model.trim(), reasoningEffort: effectiveEffort, mode: form.mode,
-          targetCardCode: form.mode === "SINGLE_CARD" ? form.cardCode.trim() : null,
+          model: form.model.trim(), reasoningEffort: effectiveEffort,
+          targetCardCode: form.targeted && !isResume ? form.cardCode.trim() : null,
           resumeSessionId: resumeTarget?.resumeSessionId || null,
           workerNodeId: form.workerNodeId || null,
-          waitWhenIdle: form.mode === "AUTO_LOOP" ? form.waitWhenIdle : false,
+          waitWhenIdle: form.targeted ? false : form.waitWhenIdle,
           autoGiveUpOnFailure: form.autoGiveUpOnFailure,
-          maxCards: form.mode === "AUTO_LOOP" ? Number(form.maxCards) || 10 : 1,
+          maxCards: form.targeted ? 1 : (Number(form.maxCards) || 10),
           maxSteps: form.maxSteps.trim() === "" ? 0 : Number(form.maxSteps),
           maxTotalTokens: form.maxTokensM.trim() === "" ? 0 : Math.round(Number(form.maxTokensM) * 1_000_000),
           maxDurationMinutes: form.maxDurationMinutes.trim() === "" ? null : Number(form.maxDurationMinutes),
@@ -361,14 +361,14 @@ export function StartAgentModal({
             )}
             <div className="vl-stat-row">
               <label>
-                <span>运行模式</span>
-                <VlSelect ariaLabel="运行模式" disabled={isResume} value={form.mode} onChange={v => {
-                  const m = v as AgentRunMode;
-                  setForm(f => ({ ...f, mode: m, projectId: m === "SINGLE_CARD" && !f.projectId ? (initialProjectId || activeProjects[0]?.id || "") : f.projectId }));
-                }} options={[{ value: "AUTO_LOOP", label: "连续托管 (AUTO_LOOP)" }, { value: "SINGLE_CARD", label: "单卡定点攻克" }]} />
+                <span>目标方式</span>
+                <VlSelect ariaLabel="目标方式" disabled={isResume} value={form.targeted ? "targeted" : "auto"} onChange={v => {
+                  const targeted = v === "targeted";
+                  setForm(f => ({ ...f, targeted, projectId: targeted && !f.projectId ? (initialProjectId || activeProjects[0]?.id || "") : f.projectId }));
+                }} options={[{ value: "auto", label: "自动领卡" }, { value: "targeted", label: "指定单卡" }]} />
               </label>
               <label><span>目标项目</span><VlSelect ariaLabel="目标项目" disabled={isResume} value={form.projectId} onChange={v => setForm(f => ({ ...f, projectId: v }))} options={projectOptions} /></label>
-              {form.mode === "SINGLE_CARD" && <label><span>目标卡号</span><input required disabled={isResume} value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="如 P01 / GENESIS" /></label>}
+              {form.targeted && <label><span>目标卡号</span><input required disabled={isResume} value={form.cardCode} onChange={e => setForm(f => ({ ...f, cardCode: e.target.value }))} placeholder="如 P01 / GENESIS" /></label>}
             </div>
             <div className="vl-stat-row">
               <label><span>厂商账号</span><VlSelect ariaLabel="厂商账号" value={form.profileId} onChange={pid => setForm(f => ({ ...f, ...pickProfileDefaults(pid, profiles, providers) }))} options={profiles.map(p => ({ value: p.id, label: `${p.name} (${p.provider})` }))} /></label>
@@ -444,11 +444,11 @@ export function StartAgentModal({
               <label><span>总步数上限（0 = 不限）</span><input type="number" min={0} value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} /></label>
               <label><span>总 Token 预算（M，0 = 不限）</span><input type="number" min={0} step="any" value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
               <label><span>总时长上限（分钟）</span><input type="number" min={1} value={form.maxDurationMinutes} onChange={e => setForm(f => ({ ...f, maxDurationMinutes: e.target.value }))} /></label>
-              {form.mode === "AUTO_LOOP" && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
+              {!form.targeted && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
             </div>
-            {form.mode === "AUTO_LOOP" && (
+            {!form.targeted && (
               <>
-                <span className="vl-dep-hint" style={{ marginTop: -4 }}>连续托管模式下，以上步数、Token（含缓存）与时长均为本次运行全部轮次的累计总上限（时长包含挂起等待新卡期间）。</span>
+                <span className="vl-dep-hint" style={{ marginTop: -4 }}>自动领卡模式下，以上步数、Token（含缓存）与时长均为本次运行全部轮次的累计总上限（时长包含挂起等待新卡期间）。</span>
                 <VlCheckbox checked={form.waitWhenIdle} onChange={v => setForm(f => ({ ...f, waitWhenIdle: v }))} label="无卡可领时挂起等待，有新任务卡时自动领取恢复" />
               </>
             )}
