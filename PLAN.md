@@ -430,7 +430,7 @@ backend/
     │       │
     │       ├── worker/
     │       │   ├── WorkerEngine.kt             # 中央内置执行器与远程 Worker 共享的传输无关槽位、HTTP Blob 与上游钉选产物拉取、取消、供给、执行与云电脑沙箱调度核心引擎
-    │       │   ├── AgentSandboxManager.kt      # Worker 侧隔离 Docker 云电脑沙箱管理器（6 层防 Docker 泄露体系、EXEC/READ/WRITE/EDIT、纯 JDK ImageIO 图片压缩，直接复用标准 workspace + 临时 agt_ 运行令牌）
+    │       │   ├── AgentSandboxManager.kt      # Worker 侧隔离 Docker 云电脑沙箱管理器（6 层防 Docker 泄露体系、EXEC/READ/WRITE/EDIT 含跨 UID POSIX `0666`/`0777` 权限同步确保容器 `sandbox` 用户可读写、纯 JDK ImageIO 图片压缩，直接复用标准 workspace + 临时 agt_ 运行令牌）
     │       │   ├── ProcessRunner.kt            # 共享子进程流式执行、超时、`LeanCommandRunner` 受隔离命令执行/roBind 组装、Windows 环境变量大小写不敏感去重合并（规避 `Path`/`PATH` 双键遮蔽）与进程树强杀工具（LeanExecutor/ToolchainManager/ProjectDependencyCache/CgroupGuard/WorkerSelfUpdate 复用）
     │       │   ├── ToolchainManager.kt         # 隔离多版本 toolchains/ + packages/<runtimeEnvHash>/ 下载/镜像解压/离线绑定
     │       │   ├── ProjectDependencyCache.kt   # Worker 侧上游项目依赖内容寻址构建缓存（dataDir/project-deps/<depCacheKey>/）：按 key 互斥锁、activeUses 引用计数、.ready.json 校验、拉取中央钉选便携产物、lake build <dep.moduleRoot>、.voirilean-deps/<slug> 软链、Lake v1.1.0 lake-manifest.json local path 合并、bwrap 只读绑定列表与 LRU 容量驱逐

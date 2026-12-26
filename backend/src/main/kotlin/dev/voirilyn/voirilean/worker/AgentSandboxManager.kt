@@ -329,8 +329,11 @@ class AgentSandboxManager(private val customRoot: File? = null) {
     private fun handleWrite(sb: ActiveSandbox, req: WorkerFrame.CentralSandboxToolReq): WorkerFrame.WorkerSandboxToolResp {
         val rawPath = req.path?.trim()?.takeIf { it.isNotEmpty() } ?: return toolResp(req, false, error = "Missing path")
         val content = req.content ?: return toolResp(req, false, error = "Missing content")
-        FileUtils.atomicWriteText(FileUtils.resolveSafePath(sb.workspaceDir, rawPath), content)
-        return toolResp(req, true, "Wrote ${content.toByteArray().size} bytes to $rawPath")
+        val target = FileUtils.resolveSafePath(sb.workspaceDir, rawPath)
+        val exec = (target.isFile && target.canExecute()) || rawPath.endsWith(".sh")
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        writeSandboxFile(sb.workspaceDir, target, bytes, atomic = true, executable = exec)
+        return toolResp(req, true, "Wrote ${bytes.size} bytes to $rawPath")
     }
 
     private fun handleEdit(sb: ActiveSandbox, req: WorkerFrame.CentralSandboxToolReq): WorkerFrame.WorkerSandboxToolResp {
@@ -343,7 +346,8 @@ class AgentSandboxManager(private val customRoot: File? = null) {
         val first = text.indexOf(oldText)
         if (first < 0) return toolResp(req, false, error = "oldText not found in $rawPath")
         if (text.indexOf(oldText, first + oldText.length) >= 0) return toolResp(req, false, error = "oldText matched multiple locations in $rawPath")
-        FileUtils.atomicWriteText(target, text.substring(0, first) + newText + text.substring(first + oldText.length))
+        val exec = target.canExecute()
+        writeSandboxFile(sb.workspaceDir, target, (text.substring(0, first) + newText + text.substring(first + oldText.length)).toByteArray(Charsets.UTF_8), atomic = true, executable = exec)
         return toolResp(req, true, "Edited $rawPath (replaced ${oldText.length} chars with ${newText.length} chars)")
     }
 
@@ -393,17 +397,26 @@ class AgentSandboxManager(private val customRoot: File? = null) {
         runCatching { Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString(perms)) }
     }
 
+    private fun writeSandboxFile(workspaceDir: File, target: File, content: ByteArray, atomic: Boolean, executable: Boolean = false) {
+        val root = workspaceDir.canonicalFile
+        target.parentFile?.mkdirs()
+        generateSequence(target.parentFile) { it.parentFile }
+            .takeWhile { it != root && it != workspaceDir && it.path.startsWith(root.path) }
+            .forEach { setPosixPerm(it, "rwxrwxrwx") }
+        if (atomic) FileUtils.atomicWriteBytes(target, content) else target.writeBytes(content)
+        if (executable) {
+            setPosixPerm(target, "rwxrwxrwx"); runCatching { target.setExecutable(true, false) }
+        } else {
+            setPosixPerm(target, "rw-rw-rw-")
+        }
+    }
+
     private fun extractWorkspaceZip(zipBytes: ByteArray, destDir: File) {
         ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
             generateSequence { zis.nextEntry }.filter { !it.isDirectory }.forEach { entry ->
                 val norm = FileUtils.normalizeRelativePath(entry.name)
                 val out = FileUtils.resolveSafePath(destDir, norm)
-                val dirs = generateSequence(out.parentFile) { it.parentFile }.takeWhile { it != destDir }.toList()
-                out.parentFile?.mkdirs(); dirs.forEach { setPosixPerm(it, "rwxrwxrwx") }
-                out.writeBytes(zis.readAllBytes())
-                if (norm == "scripts/vl.sh" || norm == "scripts/voirilean.py") {
-                    setPosixPerm(out, "rwxrwxrwx"); runCatching { out.setExecutable(true, false) }
-                } else setPosixPerm(out, "rw-rw-rw-")
+                writeSandboxFile(destDir, out, zis.readAllBytes(), atomic = false, executable = norm == "scripts/vl.sh" || norm == "scripts/voirilean.py")
             }
         }
     }
