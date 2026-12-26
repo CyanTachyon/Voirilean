@@ -4,17 +4,73 @@ import dev.voirilyn.voirilean.config.IsolationMode
 import dev.voirilyn.voirilean.config.capacityConfig
 import dev.voirilyn.voirilean.config.runtimeConfig
 import dev.voirilyn.voirilean.dataDir
+import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.utils.HostOs
 import dev.voirilyn.voirilean.workDir
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 
 class CgroupGuard {
+    private val logger = VoirileanLogger.getLogger<CgroupGuard>()
+    private val sliceLock = Any()
+    private var sliceSupported: Boolean? = null
+    private var configuredSliceMemMax: Long = -1L
+
     companion object {
+        internal const val JOBS_SLICE_NAME = "voirilean-jobs.slice"
+        internal const val JOB_SWAP_MAX_BYTES = 2L * 1024 * 1024 * 1024
+
         private val NON_MASKABLE_ROOTS = setOf(
             "/", "/usr", "/lib", "/lib64", "/bin", "/sbin",
             "/etc", "/var", "/opt", "/tmp", "/proc", "/dev", "/sys", "/run",
         )
+
+        internal fun formatMem(bytes: Long): String =
+            if (bytes >= 1_073_741_824L) String.format(Locale.US, "%.1f GiB", bytes / 1_073_741_824.0)
+            else String.format(Locale.US, "%.0f MiB", bytes / 1_048_576.0)
+
+        internal fun buildSystemdRunCommand(
+            unitName: String,
+            budget: SlotBudget,
+            workingDir: String,
+            env: Map<String, String>,
+            innerCommand: List<String>,
+            useElasticSlice: Boolean,
+            maxCpuCores: Int = capacityConfig.maxCpuCores,
+        ): List<String> {
+            val effectiveMax = maxOf(budget.memoryMaxBytes, budget.memoryHighBytes)
+            val wrapped = mutableListOf(
+                "systemd-run",
+                "--user",
+                "--wait",
+                "--pipe",
+                "--collect",
+                "--unit=$unitName",
+                "--working-directory=$workingDir",
+                "--property=KillMode=control-group",
+            )
+            if (useElasticSlice) {
+                wrapped.add("--slice=$JOBS_SLICE_NAME")
+                wrapped.add("--property=MemoryHigh=${budget.memoryHighBytes}")
+                wrapped.add("--property=MemoryMax=$effectiveMax")
+                wrapped.add("--property=MemorySwapMax=$JOB_SWAP_MAX_BYTES")
+            } else {
+                wrapped.add("--property=MemoryMax=${budget.memoryHighBytes}")
+                wrapped.add("--property=MemorySwapMax=0")
+            }
+            wrapped.add("--property=TasksMax=4096")
+            wrapped.add("--property=RuntimeMaxSec=${budget.maxSeconds}")
+            if (maxCpuCores > 0) {
+                wrapped.add("--property=CPUQuota=${maxCpuCores * 100}%")
+            }
+            for ((k, v) in env) {
+                wrapped.add("--setenv=$k=$v")
+            }
+            wrapped.add("--")
+            wrapped.addAll(innerCommand)
+            return wrapped
+        }
 
         fun resolveEffectiveMode(
             configured: IsolationMode,
@@ -38,10 +94,15 @@ class CgroupGuard {
     }
 
     data class SlotBudget(
-        val memoryBytes: Long,
+        val memoryHighBytes: Long,
+        val memoryMaxBytes: Long,
         val threads: Int,
+        val buildThreads: Int = threads,
         val maxSeconds: Long,
-    )
+    ) {
+        fun formatMemorySummary(): String =
+            "MemoryHigh=${formatMem(memoryHighBytes)}, MemoryMax=${formatMem(memoryMaxBytes)}"
+    }
 
     fun computeBudget(
         configuredSlots: Int,
@@ -54,16 +115,20 @@ class CgroupGuard {
         val busy = activeBusySlots.coerceAtLeast(1)
         val usable = minOf(
             (totalMemoryBytes * capacityConfig.memoryFraction).toLong(),
-            (totalMemoryBytes - capacityConfig.hostMemoryFloorBytes).coerceAtLeast(512L * 1024 * 1024)
-        )
+            (totalMemoryBytes - capacityConfig.hostMemoryFloorBytes).coerceAtLeast(512L * 1024 * 1024),
+        ).coerceAtLeast(512L * 1024 * 1024)
         val perSlotMem = (usable / slots).coerceAtLeast(512L * 1024 * 1024)
         val memThreads = ((perSlotMem - 1024L * 1024 * 1024) / (512L * 1024 * 1024)).toInt().coerceAtLeast(1)
+        val buildMemThreads = (perSlotMem / (2L * 1024 * 1024 * 1024)).toInt().coerceAtLeast(1)
         val maxCpu = (if (capacityConfig.maxCpuCores > 0) minOf(cpuCores, capacityConfig.maxCpuCores) else cpuCores).coerceAtLeast(1)
         val cpuShare = ((maxCpu + busy - 1) / busy).coerceAtLeast(1)
         val threads = minOf(cpuShare, memThreads, 16).coerceAtLeast(1)
+        val buildThreads = minOf(threads, buildMemThreads)
         return SlotBudget(
-            memoryBytes = perSlotMem,
+            memoryHighBytes = perSlotMem,
+            memoryMaxBytes = maxOf(usable, perSlotMem),
             threads = threads,
+            buildThreads = buildThreads,
             maxSeconds = maxSeconds.coerceAtMost(capacityConfig.maxJobSeconds),
         )
     }
@@ -89,6 +154,31 @@ class CgroupGuard {
         }.getOrDefault(false)
     }
 
+    private fun ensureJobsSliceConfigured(memoryMaxBytes: Long): Boolean = synchronized(sliceLock) {
+        if (sliceSupported == false) return false
+        if (sliceSupported == true && configuredSliceMemMax == memoryMaxBytes) return true
+        val ok = runCatching {
+            val res = ProcessRunner.runQuick(
+                listOf(
+                    "systemctl", "--user", "set-property", "--runtime",
+                    JOBS_SLICE_NAME,
+                    "MemoryMax=$memoryMaxBytes",
+                    "MemorySwapMax=$JOB_SWAP_MAX_BYTES",
+                ),
+                timeoutSeconds = 5,
+            )
+            !res.timedOut && res.exitCode == 0
+        }.getOrDefault(false)
+        if (ok) {
+            sliceSupported = true
+            configuredSliceMemMax = memoryMaxBytes
+        } else {
+            sliceSupported = false
+            logger.warning("systemd-run --user slice '$JOBS_SLICE_NAME' set-property unavailable; falling back to per-slot MemoryMax")
+        }
+        ok
+    }
+
     private fun wrapWithSystemd(
         jobId: String,
         budget: SlotBudget,
@@ -97,28 +187,15 @@ class CgroupGuard {
         innerCommand: List<String>,
     ): Pair<List<String>, String> {
         val unitName = "voirilean-$jobId-${UUID.randomUUID().toString().take(8)}.service"
-        val wrapped = mutableListOf(
-            "systemd-run",
-            "--user",
-            "--wait",
-            "--pipe",
-            "--collect",
-            "--unit=$unitName",
-            "--working-directory=${jobWorkDir.canonicalPath}",
-            "--property=KillMode=control-group",
-            "--property=MemoryMax=${budget.memoryBytes}",
-            "--property=MemorySwapMax=0",
-            "--property=TasksMax=4096",
-            "--property=RuntimeMaxSec=${budget.maxSeconds}",
+        val effectiveMax = maxOf(budget.memoryMaxBytes, budget.memoryHighBytes)
+        val wrapped = buildSystemdRunCommand(
+            unitName = unitName,
+            budget = budget,
+            workingDir = jobWorkDir.canonicalPath,
+            env = env,
+            innerCommand = innerCommand,
+            useElasticSlice = ensureJobsSliceConfigured(effectiveMax),
         )
-        if (capacityConfig.maxCpuCores > 0) {
-            wrapped.add("--property=CPUQuota=${capacityConfig.maxCpuCores * 100}%")
-        }
-        for ((k, v) in env) {
-            wrapped.add("--setenv=$k=$v")
-        }
-        wrapped.add("--")
-        wrapped.addAll(innerCommand)
         return wrapped to unitName
     }
 

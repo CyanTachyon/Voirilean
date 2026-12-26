@@ -288,7 +288,7 @@ class WorkerEngine(
                         transport.send(WorkerFrame.WorkerJobProgress(assign.jobId, phase, chunk, stepUpdates))
                     },
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
-                    threadsProvider = { currentBudget(hw).threads },
+                    budgetProvider = { currentBudget(hw) },
                     artifactTransport = transport,
                     canPublishVerifiedArtifacts = allowAcceptance && assign.kind.canPublishArtifacts(),
                 )

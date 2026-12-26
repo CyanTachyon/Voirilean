@@ -30,6 +30,7 @@ class LeanExecutor(
         val isLakeBuild: Boolean,
         val targetIdx: Long? = null,
         val targetTotal: Long? = null,
+        val multiModuleBuild: Boolean = isLakeBuild,
         val buildCmd: (Int) -> List<String>,
     )
 
@@ -66,7 +67,7 @@ class LeanExecutor(
         cgroupGuard: CgroupGuard,
         onProgress: suspend (phase: JobPhase, logChunk: String, stepUpdates: List<JobStepUpdate>) -> Unit,
         isCancelled: () -> Boolean,
-        threadsProvider: () -> Int = { budget.threads },
+        budgetProvider: () -> CgroupGuard.SlotBudget = { budget },
         artifactTransport: WorkerTransport? = null,
         canPublishVerifiedArtifacts: Boolean = false,
     ): ExecutionOutcome {
@@ -173,7 +174,7 @@ class LeanExecutor(
                         budget = budget,
                         cgroupGuard = cgroupGuard,
                         artifactTransport = artifactTransport,
-                        threadsProvider = threadsProvider,
+                        threadsProvider = { budgetProvider().buildThreads },
                         onPhaseAndLog = { phase, log -> onProgress(phase, log, emptyList()) },
                         isCancelled = isCancelled,
                     )
@@ -364,8 +365,10 @@ class LeanExecutor(
                         // preventing any compile-time macro/metaprogram from tampering with the audit driver.
                         freshAuditFile.writeBytes(blobCache.readBlob(auditEntry.sha256))
                     }
-                    val stepThreads = threadsProvider().coerceAtLeast(1)
-                    val rawCmd = cmd.buildCmd(stepThreads)
+                    val stepBudget = budgetProvider()
+                    val leanThreads = stepBudget.threads.coerceAtLeast(1)
+                    val envThreads = (if (cmd.multiModuleBuild) stepBudget.buildThreads else stepBudget.threads).coerceAtLeast(1)
+                    val rawCmd = cmd.buildCmd(leanThreads)
                     val cmdStartMs = System.currentTimeMillis()
                     val stepUpdate = cmd.stepKey.takeIf { it.isNotEmpty() }?.let { key ->
                         JobStepUpdate(
@@ -378,17 +381,17 @@ class LeanExecutor(
                             isLakeBuild = cmd.isLakeBuild,
                         )
                     }
-                    val header = "\n+ ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$stepThreads]\n"
+                    val header = "\n+ ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$envThreads, ${stepBudget.formatMemorySummary()}]\n"
                     if (stepUpdate != null) emit(cmd.phase, header, stepUpdate) else emit(cmd.phase, header)
-                    val remainingMs = (budget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
+                    val remainingMs = (stepBudget.maxSeconds * 1000L - (System.currentTimeMillis() - startMs)).coerceAtLeast(1000L)
                     val procResult = LeanCommandRunner.runGuarded(
                         jobId = assign.jobId,
                         rawCommand = rawCmd,
                         workDir = workDir,
                         tmpDir = tmpDir,
                         execs = execs,
-                        threads = stepThreads,
-                        budget = budget,
+                        threads = envThreads,
+                        budget = stepBudget,
                         cgroupGuard = cgroupGuard,
                         roBindDirs = roBindDirs,
                         timeoutMs = remainingMs,
@@ -490,7 +493,7 @@ class LeanExecutor(
                         .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
                     if (stubMods.isNotEmpty()) {
                         // Do NOT set isLakeBuild = true on Phase 2 stub build so it never overwrites the files progress bar.
-                        add(ExecCommand(JobPhase.COMPILING, "", "", isLakeBuild = false) { _ -> listOf(lakeExe, "build") + stubMods })
+                        add(ExecCommand(JobPhase.COMPILING, "", "", isLakeBuild = false, multiModuleBuild = true) { _ -> listOf(lakeExe, "build") + stubMods })
                     }
                     assign.stagedTargets.keys.sorted().forEachIndexed { idx, tp ->
                         add(ExecCommand(JobPhase.COMPILING, "phase2_targets", tp, isLakeBuild = false, (idx + 1).toLong(), stagedTargetTotal) { t ->

@@ -149,7 +149,7 @@ class ProjectDependencyCache(
                 val rawCmd = listOf(execs.lakeExe, "build", dep.moduleRoot)
                 onPhaseAndLog(
                     JobPhase.SEEDING,
-                    "[Voirilean] Hydrating upstream dep ${dep.projectId.value}@#${dep.leanRevisionSeq} (${dep.moduleRoot}, pulledArtifacts=$pulledModules): ${rawCmd.joinToString(" ")}\n",
+                    "[Voirilean] Hydrating upstream dep ${dep.projectId.value}@#${dep.leanRevisionSeq} (${dep.moduleRoot}, pulledArtifacts=$pulledModules): ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$stepThreads, ${budget.formatMemorySummary()}]\n",
                 )
                 val roBindDirs = LeanCommandRunner.buildRoBindDirs(
                     execs = execs,
