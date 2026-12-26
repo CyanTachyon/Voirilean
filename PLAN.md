@@ -612,7 +612,7 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | --- | --- | --- | --- |
 | `id` | `UUID` | `PRIMARY KEY` | 拆卡记录 UUID，对应 `SplitId`（仅在 `SPLIT_TYPECHECK` 通过并真正应用时插入） |
 | `parent_card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 被拆分的父卡（也是该次拆卡子图的唯一汇点，带索引 `card_splits_parent_card_id`；所属项目经 `INNER JOIN cards` 关联，子卡由 `cards.created_by_split_id` 派生） |
-| `session_id` | `UUID` | `NULL REFERENCES sessions(id)` | 发起该次拆卡的父卡会话；当该拆卡触发错误回滚时同步将该会话由 `COMPLETED` 标记为 `ROLLED_BACK` 并写入 `failure_reason` |
+| `session_id` | `UUID` | `NULL REFERENCES sessions(id)` | 发起该次拆卡的父卡会话（该会话已 `COMPLETED` 后终态不可变，拆卡回滚状态记录于本表 `status`） |
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'APPLIED'` | `APPLIED` / `ROLLED_BACK` |
 
 #### 5) `card_feedbacks` — 卡片放弃原因、命题错误与回滚历史表
@@ -639,16 +639,14 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `project_id` | `VARCHAR(64)` | `NOT NULL REFERENCES projects(id)` | 所属项目 ID |
 | `card_id` | `VARCHAR(128)` | `NOT NULL REFERENCES cards(id)` | 关联任务卡 |
 | `user_id` | `INTEGER` | `NOT NULL REFERENCES users(id)` | 持有用户（通过 `X-User-UUID` 绑定） |
-| `state` | `VARCHAR(24)` | `NOT NULL DEFAULT 'ACTIVE'` | `ACTIVE` / `REVIEW` / `COMPLETED` / `GIVEN_UP` / `TIMED_OUT` / `ROLLED_BACK`（验收失败自动退回 `ACTIVE` 并写 `failure_reason`） |
-| `expires_at` | `TIMESTAMPTZ` | `NOT NULL` | 超时截止时间（活跃操作与作业结束时自动续期 `NOW() + inactivityTimeoutSeconds`） |
-| `failure_reason` | `TEXT` | `NULL` | 最近一次验收失败/超时/放弃原因（结构化放弃与命题错误证据统一存于 `card_feedbacks`） |
-| `ended_at` | `TIMESTAMPTZ` | `NULL` | 会话进入终态（`COMPLETED` / `GIVEN_UP` / `TIMED_OUT` / `ROLLED_BACK`）的时间戳；若已 `COMPLETED` 的拆卡会话后续回滚为 `ROLLED_BACK`，通过 `COALESCE(ended_at, ?)`（JDBC 参数绑定，与 `created_at` 保持同一时区序列化路径）保留原完成时间；用于计算会话真实持续时长 `durationMs` |
+| `state` | `VARCHAR(24)` | `NOT NULL DEFAULT 'ACTIVE'` | `ACTIVE` / `COMPLETED` / `ABORTED`（极简 3 态：唯一活跃态 `ACTIVE`，进入 `COMPLETED` 或 `ABORTED` 后终态不可变） |
+| `failure_reason` | `TEXT` | `NULL` | 中止原因（放弃/超时/回滚/管理员强关说明；结构化放弃与命题错误证据统一存于 `card_feedbacks`） |
+| `ended_at` | `TIMESTAMPTZ` | `NULL` | 会话进入终态（`COMPLETED` / `ABORTED`）的真实结束时间戳（`ACTIVE` 为 `NULL`，终态一次性写入永不修改），用于计算会话持续时长 `durationMs` |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` | 创建时间 |
 
-约束与索引（全部紧凑部分索引，绝不膨胀历史终态会话）：
-- **部分唯一索引**：`ux_sessions_active_card ON sessions (card_id) WHERE state IN ('ACTIVE', 'REVIEW')` —— 数据库层兜底保证同一张任务卡同一时刻最多只有一个活跃会话。
-- **部分过期扫描索引**：`ix_sessions_expiring ON sessions (expires_at) WHERE state = 'ACTIVE'`。
-- **部分活跃查询索引**：`ix_sessions_active_project ON sessions (project_id) WHERE state IN ('ACTIVE', 'REVIEW')`、`ix_sessions_active_user ON sessions (user_id) WHERE state IN ('ACTIVE', 'REVIEW')`。
+约束与索引（全部紧凑部分索引，绝不膨胀历史终态会话；活跃不活动超时截止时间由 `Sessions.expiresAtById` 纯内存 `ConcurrentHashMap` 维护，零高频写库、重启自动补满一轮宽限期、巡检自动清理）：
+- **部分唯一索引**：`ux_sessions_active_card ON sessions (card_id) WHERE state = 'ACTIVE'` —— 数据库层兜底保证同一张任务卡同一时刻最多只有一个活跃会话。
+- **部分活跃查询索引**：`ix_sessions_active_project ON sessions (project_id) WHERE state = 'ACTIVE'`、`ix_sessions_active_user ON sessions (user_id) WHERE state = 'ACTIVE'`。
 - **按卡历史会话索引**：`ix_sessions_card_created ON sessions (card_id, created_at)` —— 支撑面板侧栏按需拉取单卡全部历史/活跃会话与放弃统计。
 
 #### 7) `session_files` — 实时主线虚拟叠加文件表（零磁盘工作区）
@@ -805,7 +803,7 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `reasoning_effort` | `VARCHAR(16)` | `NULL` | 本次运行启动时选定的思考强度（按模型 `thinkingLevels` 动态联动，`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`） |
 | `target_card_code` | `VARCHAR(64)` | `NULL` | 目标或当前执行的卡片代号 |
 | `wait_when_idle` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 未指定目标卡/续跑会话时，无可领卡是否挂起进入 `WAITING` 等待新卡并自动恢复 |
-| `auto_give_up_on_failure` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | 异常终止/超预算时是否自动放弃仍处于 `ACTIVE` 且无在途正式作业的会话并释放卡片锁（已提交 `REVIEW` 验收的会话永不误伤） |
+| `auto_give_up_on_failure` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | 异常终止/超预算时是否自动放弃仍处于 `ACTIVE` 且无在途正式作业的会话并释放卡片锁（已提交在途验收/拆卡/终检作业的会话永不误伤） |
 | `worker_node_id` | `UUID` | `NULL` | 承载云电脑沙箱的计算节点 UUID |
 | `sandbox_id` | `VARCHAR(64)` | `NULL` | 沙箱实例标识 |
 | `current_session_id` | `UUID` | `NULL` | 中央预领卡或临时 `agt_` 令牌直连 `POST /work/session` 绑定的当前活跃 Voirilean 会话 UUID |
@@ -825,15 +823,11 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 ```mermaid
 stateDiagram-v2
     [*] --> ACTIVE: POST /work/session\n(PG 事务创建实时叠加会话)
-    ACTIVE --> ACTIVE: status / 虚拟文件读写 / check
-    ACTIVE --> REVIEW: POST /work/session/{id}/finish\n(生成 Lean-only 候选清单并入队 ACCEPTANCE)
-    REVIEW --> COMPLETED: 验收通过且主线原子发布成功\n(清空 session_files, 更新 card=COMPLETED)
-    REVIEW --> ACTIVE: 构建或公理审计失败\n(保留 session_files, 写 failureReason 供修复)
-    ACTIVE --> GIVEN_UP: POST /work/session/{id}/giveup\n(清空 session_files, 释放 card)
-    ACTIVE --> TIMED_OUT: 超过 inactivityTimeoutSeconds\n(自动清空 session_files, 释放 card)
+    ACTIVE --> ACTIVE: status / 虚拟文件读写 / check / finish / split\n(在途作业期间由 jobs 表状态豁免超时并防并发作业)
+    ACTIVE --> COMPLETED: ACCEPTANCE / SPLIT_TYPECHECK / TERMINAL_TYPECHECK 通过\n(清空 session_files, 更新 card 状态)
+    ACTIVE --> ABORTED: giveup / 超时清理 / 上游拆卡或终极卡回滚 / 管理员强关\n(清空 session_files, 释放 card, 写入 failure_reason)
     COMPLETED --> [*]
-    GIVEN_UP --> [*]
-    TIMED_OUT --> [*]
+    ABORTED --> [*]
 ```
 
 ---
@@ -1029,7 +1023,7 @@ stateDiagram-v2
 ### 6.3 Agent 工作接口（`/work/**`）
 
 > 所有 `/work/**` 接口必须在请求头携带 `X-User-UUID: <uuid>`；除 `GET /work/workspace.zip` 外，均受 `CheckWorkspaceVersion` 校验，须携带与服务端 `system.workspaceVersion` 一致的 `X-Voirilean-Workspace-Version: <version>`（由工作区 `credentials.json` 自动写入）。
-> 所有 `/work/session/{id}/**` 活跃写/查询操作（不含 `GET /job/{jobId}/log`）及异步作业结束时，自动刷新 `sessions.expires_at = NOW() + inactivityTimeout`。
+> 所有 `/work/session/{id}/**` 活跃写/查询操作（不含 `GET /job/{jobId}/log`）及异步作业结束时，自动以纯内存 O(1) 方式刷新 `Sessions.expiresAtById[id] = NOW() + inactivityTimeout`（零数据库写入；服务重启后存活 `ACTIVE` 会话自动获得一轮完整宽限窗口）。
 
 #### 0) 工作区下载/原地自更新、环境自检、无会话项目探索与自主建卡接口
 - **`GET /work/workspace.zip` — 下载个人工作区 ZIP 包 / 工作区原地自更新（两用接口，豁免 `CheckWorkspaceVersion`）**：
@@ -1185,7 +1179,7 @@ stateDiagram-v2
 }
 ```
   - `reasonType`：`TOO_HARD` / `INVALID_STATEMENT` / `OTHER`（默认 `OTHER`）。当为 `INVALID_STATEMENT` 时必须提供 ≥20 字符 `evidence`（否则 `400`）。
-- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = GIVEN_UP`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则按当前项目 `deduplicateInvalidBySameUser` 策略实时统计未消化反馈计数，一旦达到 `invalidStatementThreshold` 即由 `CardSplitService` 自动触发树形拆卡回滚（或终极卡转 `NEEDS_HUMAN_REVIEW` / `GENESIS` 重开），并在响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
+- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = ABORTED`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则按当前项目 `deduplicateInvalidBySameUser` 策略实时统计未消化反馈计数，一旦达到 `invalidStatementThreshold` 即由 `CardSplitService` 自动触发树形拆卡回滚（或终极卡转 `NEEDS_HUMAN_REVIEW` / `GENESIS` 重开），并在响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
 
 #### 5a) `POST /work/session/{id}/split` — 单汇点 DAG 自主拆卡（返回 `202`）
 - **认证**：`X-User-UUID`（须为会话持有者；所有协作者均可对已领取卡片执行拆卡，无额外权限开关限制）
@@ -1285,7 +1279,7 @@ stateDiagram-v2
 - **认证**：`X-User-UUID`（须为会话持有者）
 - **权限与状态检查**：
   - `path` 必须匹配当前任务 `ownedPaths` 或位于 `scratch/` 下，且不能命中 `protectedPaths` 或锁定目录 `src/Targets/`（否则返回 `403/2003`）。
-  - 若会话处于 `REVIEW`（正在正式验收）则拒绝写入并返回 `409/3004`。
+  - 会话须处于 `ACTIVE` 状态（终态会话返回 `409/3004`）。
   - 若写入内容 SHA-256 与当前实时主线一致，直接删除对应 `session_files` 行；否则原子落盘 `dataDir/source-store/objects/<ab>/<sha256>` 并 upsert `session_files`。
 - **Request Body**：`{ "path", "content", "expectedSha256": null }`（提供 `expectedSha256` 且与当前虚拟文件不符时返回 `409/3006`）。
 - **Response (`200`)**：返回 `path`, `created`, `size`, `totalLines`, `sha256`。
@@ -1307,7 +1301,7 @@ stateDiagram-v2
 | 接口 | 说明 | Request / Query | Response `data` |
 | --- | --- | --- | --- |
 | `GET /work/session/{id}/job/{jobId}/log` | 统一按字节偏移分页读取任意类型作业（`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`）完整日志（不触发 `touchSession`） | `?offset=0&limit=65536` | `{ "jobId", "state", "phase", "offset", "nextOffset", "eof", "content" }` |
-| `POST /work/session/{id}/job/{jobId}/cancel` | 立即取消会话内进行中的作业（`QUEUED`/`DISPATCHING`/`RUNNING`，仅会话持有者或管理员可调）；已派发作业向 Worker 下发 `CentralJobCancel` 强制终止子进程树并释放槽位，若取消的是 `ACCEPTANCE` 验收作业则同步将会话由 `REVIEW` 退回 `ACTIVE` 并保留暂存修改；终态作业返回 `409` | `{ "reason": "..." }`（可选） | `CancelJobResponse` |
+| `POST /work/session/{id}/job/{jobId}/cancel` | 立即取消会话内进行中的作业（`QUEUED`/`DISPATCHING`/`RUNNING`，仅会话持有者或管理员可调）；已派发作业向 Worker 下发 `CentralJobCancel` 强制终止子进程树并释放槽位，并续期活跃会话过期时间、保留暂存修改；终态作业返回 `409` | `{ "reason": "..." }`（可选） | `CancelJobResponse` |
 
 ---
 
@@ -1625,7 +1619,7 @@ stateDiagram-v2
 
 - **统一作业调度、按活跃槽利用率负载均衡与安全围栏**：基于单表 `jobs` 按 `priority DESC, created_at ASC` 调度（`ACCEPTANCE=100 > SPLIT_TYPECHECK/TERMINAL_TYPECHECK=50 > CHECK/LEAN=10`，同级严格 FIFO）；`ACCEPTANCE` 按项目串行派发（`Jobs.listInFlightAcceptanceProjectIds` + `JobService.prepareAndClaimAcceptanceForDispatch` 在 `projects → jobs → sessions` 锁序下双重兜底并执行派发前基线刷新），不同项目的 `ACCEPTANCE` 与普通诊断互不阻塞；仅向满足 `online && enabled && runtimeEnvHash in live.readyEnvs && freeSlots.isNotEmpty()` 且角色匹配的节点派单——凡会触发主线/DAG 状态变更的 **`ACCEPTANCE`、`SPLIT_TYPECHECK` 与 `TERMINAL_TYPECHECK` 均强制要求受信任节点 `allowAcceptance == true`**（`JobKind.requiresTrustedWorker()`，派发端、Worker 端与结果入库端三层校验），而普通用户注册节点默认保持 `enabled=true, allowDiagnostic=true, allowAcceptance=false` 仅承担非变更诊断（`LEAN`/`CHECK`）。在全部合规空闲节点之间，`JobDispatcher.pickLeastLoadedWorker` 按 **活跃槽利用率（`slotLoadRatio = occupiedSlotsCount / configuredSlots`）升序 → 剩余空闲槽数（`freeSlotsCount`）降序 → 最近派单时间（`lastAssignedAtMs`）升序 → 节点 ID 升序** 择优派发（取代原先按绝对空闲槽数挑最大节点导致小槽位节点长期饥饿冷缓存的策略），确保大小算力节点按槽位比例分摊负载并持续保持各自 `BuildSeedCache` 温热。内置 `central` 执行器通过进程内 `CentralLocalExecutor`（使用异步 `Channel<WorkerFrame>` 队列包装传输无关的 `WorkerEngine`，彻底消除同步重入与 `isLocal`/`yield()` 特判；停机时等待取消中的执行协程最多 2s 释放子进程）直连 `JobDispatcher` 与 `SourceStore`（无需绑定用户、无需 WebSocket 与 Blob 传输），且在调度普通诊断时若启用 `preferRemoteForDiagnostic` 并存在空闲远程诊断节点则优先派往远程节点；`TelemetryStore`、`Monitor` 与 `OperationsQueryService` 全部使用内置 `central` 的真实 `WorkerNodeId` UUID（并带 `isBuiltinCentral=true`），彻底消除虚构节点与监控重影。中央启动时自动回收上次异常退出遗留的在途作业，Worker 断线/心跳超时/删除时立即关闭对应 WebSocket（`Close 4002` + 3s 强制 `cancel()` 兜底，防止中央摘除节点后底层 `Pong` 仍应答导致客户端永久假死不重连）并由 `handleWorkerDisconnected` 触发重试或失败，并设 30s `DISPATCHING` ACK 超时、30s 重连待回传结果宽限与僵尸 `RUNNING` 作业自动对账（心跳失踪或超过 `maxTimeout + 120s` 硬超时均加锁重试/终结）、`(jobId, attempt)` 结果围栏核验、在途作业授权 HTTP Blob Pull（`activeJobBlobs` 白名单校验 + `BlobCache.putVerified` SHA-256 校验）、单日志 32 MiB 上限、`JobLogStore` UTF-8 多字节边界对齐分片读与 Worker 断线重连后待回传结果队列。
 - **零在线算力节点安全排队与心跳环境自愈**：当无匹配算力节点在线时，`check`（`LEAN`/`CHECK`）、`finish`、`split`、`submit_terminal` 均安全落库 `jobs`（`QUEUED`）返回 `202` 并在响应中附带 `warning`；`GET /api/operations` 的 `warnings` 实时汇总缺节点/供给中提示；待匹配 Worker 上线或工具链供给就绪并上报 `worker.runtime_ready` 后自动恢复派单。无论远程 WebSocket 节点（`WorkerWs`）还是内置 `CentralLocalExecutor`，心跳经 `JobDispatcher.onWorkerRuntimeHeartbeat` 发现节点 `readyEnvs` 变化（如节点本地失效破损 Mathlib 缓存）时，同步落库并广播节点状态，且在 `autoProvision=true` 时立即对该节点触发 `provisionNode(nodeId, force = false)` 后台自愈，同时跳过已入 `failedEnvs` 的环境防止失败循环。
-- **活跃作业会话超时豁免**：`SessionLifecycleService.sweepExpiredSessions()` 除豁免 `REVIEW` 状态外，同步豁免在统一 `jobs` 表存在任意活跃作业（`QUEUED`/`DISPATCHING`/`RUNNING`，覆盖 `LEAN`/`CHECK`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`/`ACCEPTANCE`）的会话不被不活动超时清理。
+- **活跃作业会话超时豁免**：`SessionLifecycleService.sweepExpiredSessions()` 统一豁免在 `jobs` 表存在任意活跃作业（`QUEUED`/`DISPATCHING`/`RUNNING`，覆盖 `LEAN`/`CHECK`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`/`ACCEPTANCE`）的 `ACTIVE` 会话不被不活动超时清理。
 
 ### 7.4 「参与协作」弹窗（个人工作区 ZIP、算力节点一键 ZIP 与 MCP 接入）与 `voirilean.py` 限时设计
 
@@ -1670,7 +1664,7 @@ stateDiagram-v2
    - 中央 `AgentRunService` 监督本地回环 Bun Sidecar（`agent-sidecar/` 在构建期由 Gradle 打包进 `voirilean.jar` 内 `/agent-sidecar/server.js`，中央按需按 SHA-256 释放至 `dataDir/agent-sidecar/server.js` 并自动探测系统 `bun` 或经 `ArchiveDownloader` 便携下载至 `dataDir/agent-sidecar/bin/bun`；使用 `@earendil-works/pi-agent-core` + `@earendil-works/pi-ai/providers/all` `builtinModels()` + 严格隔离的空 `BLANK_AUTH_CONTEXT` 防读取宿主机环境变量/凭据），直接支持 43+ 内置厂商与 OAuth 订阅刷新，API Key 与 OAuth JSON 经 `AgentCrypto`（AES-256-GCM）落库、全链路日志与报错均做 `redactSecrets` 打码；
    - **预算校验与最大时长硬上限**：`maxSteps` 与 `maxTotalTokens` 取消硬夹断（缺省 `0` 不限，任意正整数原样生效，`< 0` 直接返回 `400 BadRequest`）；`maxDurationMinutes` 缺省取 `min(360, agent.maxDurationMinutes)`，须 `>= 1` 且不得超过 `central.yaml` 中管理员配置的 `agent.maxDurationMinutes`（默认 `1440` 分钟，超过返回 `400 BadRequest`；且在预领卡创建会话前即完成参数校验，零会话泄露）；沙箱容器 TTL 仅保留下限 `300s` 不再硬截断于 `86_400s`；`maxCards` 默认 `10`（`1..100`），单槽资源默认 `1536 MiB / 1.5 CPU / 256 pids`；
    - **网站统一治理与零手动配置镜像自动构建**：`central.yaml` 与 `worker.yaml` 均不包含 `agentSandbox` 配置节；节点始终探测本地 `docker info` 并通过心跳上报 Docker 可用性与镜像就绪状态，管理员在网页「算力网 → 节点配置」弹窗中启用云电脑沙箱并设置槽位（`1..32`，默认 `2`）及单容器资源上限（内存 `256..32768 MiB` 默认 `1536`、CPU `0.25..32` 核默认 `1.5`、进程数 `64..4096` 默认 `256`）后，中央通过 `CentralConfigUpdate` 即时下发至对应节点（含内置 `central` 与远程 Worker），节点收到后立即自动释放 `voirilean.jar` 内嵌 `/agent-sandbox/Dockerfile` 并在后台执行 `docker build -t voirilean-agent-sandbox:latest` 完成自动构建（并发锁去重）；
-   - **Loop 异常分类、8 次退避重试、真实口径统计、全项目选卡与空池挂起唤醒**：Sidecar 区分瞬时限流/5xx（`429/500/502/503/504/529`，指数退避 `[2s, 4s, 8s, 16s, 30s, 60s, 60s, 60s]` 最多重试 8 次，解析服务端 `Retry-After` 建议并严格封顶 60s，单次运行最多等 8 分钟）与额度/鉴权耗尽（`401/402/403/insufficient_quota/invalid_grant`，零重试快速止损）；常规工具反馈（如 `loogle_search` 查无匹配/语法提示、`rg`/`grep` 无匹配或 Lean 编译迭代报错）均作为正常上下文反馈返回模型，绝不因连续搜不到或编译试错而误杀运行；累计总 Token 与预算上限统一按 `promptTokens（未缓存输入）+ cachedTokens（缓存读取）+ cacheWriteTokens（缓存写入）+ completionTokens（输出）` 统计，并实时回传每步瞬时上下文 `contextTokens`；后端移除 `AgentRunMode` 枚举，所有托管运行统一由单协程 `while (cardsCompleted < maxCards && withinBudget)` 循环驱动：若指定 `resumeSessionId` 或 `targetCardCode` 则强制限定单项目、`maxCards == 1` 且 `waitWhenIdle == false`（否则 `400`），否则按 `projectId`（留空则跨全部活跃项目按 `priority DESC, projectId ASC, code ASC`）自动经 `CardGraphValidator.checkClaimable` + `sessionLifecycle.createSession` 领卡并预写 `.voirilean/session.json` 与 `sessions/<sid>/`（若沙箱启动阶段失败则自动释放刚预领的会话），同时在 `ActiveSandboxBinding.attemptedCardKeys` 中按 `projectId:cardCode` 仅在成功领卡/接管后记录本次运行已尝试过的卡号（避免竞态抢卡失败误拉黑，也确保定点卡或自动领卡在 `TOO_HARD`/`GIVEN_UP` 放弃后绝不会被同一 Run 重复领回）；勾选 `waitWhenIdle` 后，当循环内暂时无可领卡则挂起进入 `WAITING` 状态（不消耗 LLM 额度，保留时长上限计时），在由 `PanelSnapshotService.revisionUpdates`（`project_changed` 事件）驱动的 `cardChangeSeq: MutableStateFlow<Long>` 上零漏失即时唤醒（辅以 30s 超时兜底）并 `continue` 回到循环顶部领卡恢复；每次完成前经 `/before-complete` 核验 PostgreSQL 真实 `sessions` 与 `jobs` 状态——若会话仍为 `ACTIVE` 且无在途 `ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK` 作业，先在原对话内保留 KV 缓存自动续推纠偏（最多 2 次），仍未结清则判定 `FAILED (incomplete_session)` 绝不误加 `cardsCompleted`；有效完成（证明验收、拆卡与经 `card_feedbacks` 核验的 `INVALID_STATEMENT` 证伪上报）计入 `cardsCompleted + 1`（`TOO_HARD`/其他放弃不计入），每轮结束将精确 `.jsonl` 字节偏移 `[startOffset, endOffset]` 与 `projectId`/结果写入 `rounds_json`；异常/超限终止时按 `autoGiveUpOnFailure` 自动 `giveup` 释放卡锁（绝不触碰 `REVIEW` 验收中会话）或保留会话支持面板点击「基于此会话续跑」打开预填 `resumeSessionId` 的锁定单卡启动弹窗按需调整模型/节点/预算后续跑；`GET /api/agent/runs/{id}` 实时核验该会话仍为 `ACTIVE`、无在途正式作业且未被其他活跃内置 Agent 托管时才返回 `resumable=true`，`startRun` 接管 `resumeSessionId` 时同样做正式作业与防双开冲突校验（含进程内防双击占位，命中返回 `409 Conflict`）；
+   - **Loop 异常分类、8 次退避重试、真实口径统计、全项目选卡与空池挂起唤醒**：Sidecar 区分瞬时限流/5xx（`429/500/502/503/504/529`，指数退避 `[2s, 4s, 8s, 16s, 30s, 60s, 60s, 60s]` 最多重试 8 次，解析服务端 `Retry-After` 建议并严格封顶 60s，单次运行最多等 8 分钟）与额度/鉴权耗尽（`401/402/403/insufficient_quota/invalid_grant`，零重试快速止损）；常规工具反馈（如 `loogle_search` 查无匹配/语法提示、`rg`/`grep` 无匹配或 Lean 编译迭代报错）均作为正常上下文反馈返回模型，绝不因连续搜不到或编译试错而误杀运行；累计总 Token 与预算上限统一按 `promptTokens（未缓存输入）+ cachedTokens（缓存读取）+ cacheWriteTokens（缓存写入）+ completionTokens（输出）` 统计，并实时回传每步瞬时上下文 `contextTokens`；后端移除 `AgentRunMode` 枚举，所有托管运行统一由单协程 `while (cardsCompleted < maxCards && withinBudget)` 循环驱动：若指定 `resumeSessionId` 或 `targetCardCode` 则强制限定单项目、`maxCards == 1` 且 `waitWhenIdle == false`（否则 `400`），否则按 `projectId`（留空则跨全部活跃项目按 `priority DESC, projectId ASC, code ASC`）自动经 `CardGraphValidator.checkClaimable` + `sessionLifecycle.createSession` 领卡并预写 `.voirilean/session.json` 与 `sessions/<sid>/`（若沙箱启动阶段失败则自动释放刚预领的会话），同时在 `ActiveSandboxBinding.attemptedCardKeys` 中按 `projectId:cardCode` 仅在成功领卡/接管后记录本次运行已尝试过的卡号（避免竞态抢卡失败误拉黑，也确保定点卡或自动领卡在 `TOO_HARD`/`GIVEN_UP` 放弃后绝不会被同一 Run 重复领回）；勾选 `waitWhenIdle` 后，当循环内暂时无可领卡则挂起进入 `WAITING` 状态（不消耗 LLM 额度，保留时长上限计时），在由 `PanelSnapshotService.revisionUpdates`（`project_changed` 事件）驱动的 `cardChangeSeq: MutableStateFlow<Long>` 上零漏失即时唤醒（辅以 30s 超时兜底）并 `continue` 回到循环顶部领卡恢复；每次完成前经 `/before-complete` 核验 PostgreSQL 真实 `sessions` 与 `jobs` 状态——若会话仍为 `ACTIVE` 且无在途 `ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK` 作业，先在原对话内保留 KV 缓存自动续推纠偏（最多 2 次），仍未结清则判定 `FAILED (incomplete_session)` 绝不误加 `cardsCompleted`；有效完成（证明验收、拆卡与经 `card_feedbacks` 核验的 `INVALID_STATEMENT` 证伪上报）计入 `cardsCompleted + 1`（`TOO_HARD`/其他放弃不计入），每轮结束将精确 `.jsonl` 字节偏移 `[startOffset, endOffset]` 与 `projectId`/结果写入 `rounds_json`；异常/超限终止时按 `autoGiveUpOnFailure` 自动 `giveup` 释放卡锁（绝不触碰存在在途正式作业的会话）或保留会话支持面板点击「基于此会话续跑」打开预填 `resumeSessionId` 的锁定单卡启动弹窗按需调整模型/节点/预算后续跑；`GET /api/agent/runs/{id}` 实时核验该会话仍为 `ACTIVE`、无在途正式作业且未被其他活跃内置 Agent 托管时才返回 `resumable=true`，`startRun` 接管 `resumeSessionId` 时同样做正式作业与防双开冲突校验（含进程内防双击占位，命中返回 `409 Conflict`）；
    - 外部联网工具（`web_fetch` 经双重 SSRF 防护、`loogle_search` 及可选 `web_search` Tavily/Brave/SearXNG）运行在中央 Sidecar 侧，算力节点侧 Docker 云电脑容器以 `--rm --read-only --cap-drop=ALL --security-opt=no-new-privileges` 隔离运行；
    - **单跳临时 `agt_` 令牌直连标准 Workspace（零 `voirilean.py` 分叉、零代理转发）**：每次运行生成独立随机 `agt_...` 令牌写入标准工作区 `.voirilean/credentials.json`，容器内 `scripts/vl.sh` 直接与中央 `/work/**` 通信；除 `POST /work/session`（`vl.sh start`）对 `agt_` 令牌返回 `403` 硬禁止手动领卡外，其余 `/work/**` 能力与本地 Workspace 完全一致（单项目模式仅约束中央自动选卡范围，不额外加接口作用域锁），运行结束立即吊销令牌，用户真 `workUuid` 与 LLM 凭据永不进容器；`READ` 读取大图（>1.5 MiB）时由纯 JDK `ImageIO` 自动缩放转 JPEG 返回多模态 `imageBase64` 供视觉模型阅读 `pdftoppm` 渲染后的论文 PDF 页面；多轮运行时每轮在 `/complete` 唤醒协程后复用同一沙箱并累加 `initialStepCount`/`initial*Tokens`，支持单次托管连续攻坚多张 `READY` 卡片。
 2. **6 层防 Docker 容器泄露机制（`AgentSandboxManager` + `Power` + `WorkerWsClient`）**：
