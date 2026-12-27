@@ -3327,6 +3327,7 @@ class UnitChecksTest {
     @Test fun emailServiceAndVerificationCodeFlow() = testEmailServiceAndVerificationCodeFlow()
     @Test fun agentWhoAmIAndOptimizedCliOutputs() = testAgentWhoAmIAndOptimizedCliOutputs()
     @Test fun adminSystemSettingsHotReloadAndRedaction() = testAdminSystemSettingsHotReloadAndRedaction()
+    @Test fun splitProofReductionAuditAndDomino() = testSplitProofReductionAuditAndDomino()
 }
 
 private fun testMcpServerBasics() {
@@ -3928,7 +3929,7 @@ private fun testEmailServiceAndVerificationCodeFlow() {
     val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
     assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
 
-    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 9, "blank MailConfig unconfigured & configVersion=9")
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 10, "blank MailConfig unconfigured & configVersion=10")
     val yamlText = ConfigLoader.configSerializer.encodeToString(
         dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
         dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),
@@ -4128,4 +4129,246 @@ private fun testAgentWhoAmIAndOptimizedCliOutputs() {
         httpServer.stop(0)
         FileUtils.deleteRecursivelySafe(tmp.toFile())
     }
+}
+
+private fun findLocalLakeExecutable(): File? {
+    val candidates = buildList {
+        val localTestTc = File("../test/toolchain")
+        if (localTestTc.isDirectory) {
+            localTestTc.listFiles()?.sortedBy { it.name }?.forEach { add(File(it, "bin/lake")) }
+        }
+        val elanTc = File(System.getProperty("user.home"), ".elan/toolchains")
+        if (elanTc.isDirectory) {
+            elanTc.listFiles()?.sortedBy { it.name }?.forEach { add(File(it, "bin/lake")) }
+        }
+    }
+    return candidates.firstOrNull { it.isFile && it.canExecute() }
+}
+
+private fun testSplitProofReductionAuditAndDomino() {
+    assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 10, "CURRENT_CONFIG_VERSION must be 10")
+    val now = Clock.System.now()
+    val pid = ProjectId("demo")
+    val modRoot = "Demo"
+    val projStrict = sampleProject("demo", config = ProjectPolicyConfig(requireSplitProof = true, requireCardNotes = true))
+    val projRelaxed = sampleProject("demo", config = ProjectPolicyConfig(requireSplitProof = false, requireCardNotes = false))
+
+    fun mkCard(code: String, kind: CardKind, status: CardStatus = CardStatus.READY, deps: List<String> = emptyList(), owned: List<String>, target: String? = "theorem t : True := trivial") =
+        CardRecord(CardId.of(pid, code), pid, code, code, kind, status, 0, "", deps, owned, target, 0, null, null, null, now, hasTargetCode = target != null)
+
+    val parent = mkCard("P", CardKind.PROOF, owned = listOf("src/$modRoot/Impl/P.lean", "notes/P.tex"))
+    val childSpec = SplitChildSpec("C1", "Child 1", CardKind.PROOF, 0, "", emptyList(), listOf("src/$modRoot/Impl/C1.lean", "notes/C1.tex"), "theorem verify_C1 : True := trivial")
+    val specChild = SplitChildSpec("S1", "Spec 1", CardKind.SPEC, 0, "", emptyList(), listOf("src/$modRoot/Specs/S1.lean", "notes/S1.tex"), "theorem verify_S1 : True := trivial")
+    val openSpecDep = mkCard("SPEC_DEP", CardKind.SPEC, CardStatus.READY, owned = listOf("src/$modRoot/Specs/Dep.lean"))
+    val doneSpecDep = openSpecDep.copy(status = CardStatus.COMPLETED)
+
+    assertTrue(!CardGraphValidator.requiresSplitProof(projRelaxed, parent, listOf(childSpec), listOf(parent)), "disabled policy must not require split proof")
+    assertTrue(CardGraphValidator.requiresSplitProof(projStrict, parent, listOf(childSpec), listOf(parent)), "strict PROOF->PROOF split must require split proof")
+    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(kind = CardKind.GENESIS, targetCode = null), listOf(childSpec), listOf(parent)), "GENESIS must be exempt")
+    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(kind = CardKind.SPEC), listOf(childSpec), listOf(parent)), "SPEC parent must be exempt")
+    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(kind = CardKind.MILESTONE), listOf(specChild), listOf(parent)), "split with SPEC child must be exempt")
+    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(dependsOn = listOf("SPEC_DEP")), listOf(childSpec), listOf(parent, openSpecDep)), "unfinished SPEC dep must be exempt")
+    assertTrue(CardGraphValidator.requiresSplitProof(projStrict, parent.copy(dependsOn = listOf("SPEC_DEP")), listOf(childSpec), listOf(parent, doneSpecDep)), "completed SPEC dep must require split proof")
+
+    // Option A: requireSplitProof=true enforces flat 1-level direct children (no inter-child deps; existing historical deps allowed),
+    // while requireSplitProof=false (and exempt SPEC/MILESTONE splits) still allow multi-level DAGs.
+    val histDep = mkCard("HIST_D", CardKind.PROOF, CardStatus.COMPLETED, owned = listOf("src/$modRoot/Impl/Hist.lean"))
+    val child2OnChild1 = SplitChildSpec("C2", "Child 2", CardKind.PROOF, 0, "", listOf("C1"), listOf("src/$modRoot/Impl/C2.lean", "notes/C2.tex"), "theorem verify_C2 : True := trivial")
+    val child1OnHist = childSpec.copy(dependsOn = listOf("HIST_D"))
+    val child2Flat = child2OnChild1.copy(dependsOn = listOf("HIST_D"))
+    assertThrows<IllegalArgumentException>("requireSplitProof=true must reject inter-child DAG dep") {
+        CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
+    }
+    assertThrows<IllegalArgumentException>("requireSplitProof=true must require all new children in rewireParentDependsOn") {
+        CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(child1OnHist, child2Flat), listOf("C1")))
+    }
+    val flatOk = CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(child1OnHist, child2Flat), listOf("C1", "C2")))
+    assertTrue(flatOk.children.size == 2 && "C1" in flatOk.rewireParentDependsOn && "C2" in flatOk.rewireParentDependsOn, "requireSplitProof=true must allow flat children referencing existing historical card")
+    val dagOkWhenDisabled = CardGraphValidator.validateSplit(projRelaxed, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
+    assertTrue(dagOkWhenDisabled.children.size == 2, "requireSplitProof=false must still allow multi-level DAG split")
+    val exemptSpecDag = CardGraphValidator.validateSplit(
+        projStrict, parent.copy(kind = CardKind.MILESTONE), listOf(parent.copy(kind = CardKind.MILESTONE)), emptySet(),
+        SplitCardRequest(listOf(specChild, childSpec.copy(dependsOn = listOf("S1"))), listOf("C1")),
+    )
+    assertTrue(exemptSpecDag.children.size == 2, "exempt split containing SPEC child must still allow DAG under requireSplitProof=true")
+
+    val validRed = CardGraphValidator.validateReductionFiles(
+        projStrict, parent, listOf(childSpec), emptySet(), emptySet(), setOf("src/$modRoot/Impl/C1.lean"),
+        mapOf("src/$modRoot/Impl/P.lean" to "theorem p : True := trivial\n", "notes/P.tex" to "Reduction note."),
+    )
+    assertTrue(validRed.size == 2, "valid reductionFiles with note must pass")
+    assertThrows<IllegalArgumentException>("reductionFiles with sorry must fail") {
+        CardGraphValidator.validateReductionFiles(
+            projStrict, parent, listOf(childSpec), emptySet(), emptySet(), setOf("src/$modRoot/Impl/C1.lean"),
+            mapOf("src/$modRoot/Impl/P.lean" to "theorem p : True := sorry\n", "notes/P.tex" to "Note"),
+        )
+    }
+    assertThrows<IllegalArgumentException>("reductionFiles missing required note must fail") {
+        CardGraphValidator.validateReductionFiles(
+            projStrict, parent, listOf(childSpec), emptySet(), emptySet(), setOf("src/$modRoot/Impl/C1.lean"),
+            mapOf("src/$modRoot/Impl/P.lean" to "theorem p : True := trivial\n"),
+        )
+    }
+    assertThrows<IllegalArgumentException>("reductionFiles overlapping child ownedPaths must fail") {
+        CardGraphValidator.validateReductionFiles(
+            projRelaxed, parent.copy(ownedPaths = listOf("src/$modRoot/Impl/", "notes/P.tex")),
+            listOf(childSpec), emptySet(), emptySet(), emptySet(),
+            mapOf("src/$modRoot/Impl/C1.lean" to "theorem p : True := trivial\n"),
+        )
+    }
+
+    val dominoJson = dataJson.encodeToString(AutoDominoPayload(SplitId("11111111-2222-3333-4444-555555555555")))
+    val decodedDomino = dataJson.decodeFromString<AutoDominoPayload>(dominoJson)
+    assertTrue(decodedDomino.splitId.value == "11111111-2222-3333-4444-555555555555", "AutoDominoPayload round-trip")
+    val decodedMaint = dataJson.decodeFromString<PendingMaintenancePayload>(dominoJson)
+    assertTrue(decodedMaint.stagedTargets.isEmpty() && decodedMaint.stagedStubs.isEmpty(), "AutoDominoPayload must decode safely as empty PendingMaintenancePayload")
+
+    val lakeExe = findLocalLakeExecutable()
+    if (lakeExe != null) {
+        val tmp = Files.createTempDirectory("vl-split-audit-lean").toFile()
+        try {
+            fun runCase(
+                name: String,
+                c1Stub: String,
+                c1Target: String,
+                pReduction: String,
+                pTarget: String,
+                extraImpl: Map<String, String> = emptyMap(),
+                stubBindings: Map<String, List<String>> = mapOf("src/Demo/Impl/C1.lean" to listOf("C1")),
+                allStubPaths: List<String> = stubBindings.keys.toList(),
+            ): Pair<Int, String> {
+                val dir = File(tmp, name).apply { mkdirs() }
+                File(dir, "lakefile.toml").writeText(LeanImportsGenerator.defaultLakefileToml(pid, modRoot))
+                val files = linkedMapOf(
+                    "src/Demo/Impl/C1.lean" to c1Stub,
+                    "src/Demo/Impl/P.lean" to pReduction,
+                    "src/Targets/C1.lean" to c1Target,
+                    "src/Targets/P.lean" to pTarget,
+                ).apply { putAll(extraImpl) }
+                files["src/Demo.lean"] = LeanImportsGenerator.generateUmbrellaLean(
+                    modRoot,
+                    files.mapValues { FileEntry("0".repeat(64), it.value.length.toLong()) },
+                )
+                for ((rel, text) in files) {
+                    val f = File(dir, rel)
+                    f.parentFile.mkdirs()
+                    f.writeText(text)
+                }
+                val auditFile = File(dir, LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH)
+                auditFile.parentFile.mkdirs()
+                auditFile.writeText(
+                    LeanImportsGenerator.generateSplitReductionAuditLean(
+                        moduleRoot = modRoot,
+                        parentCardCode = "P",
+                        reductionPaths = listOf("src/Demo/Impl/P.lean"),
+                        stubPathToTargetCodes = stubBindings,
+                        allowedAxioms = listOf("propext", "Classical.choice", "Quot.sound"),
+                        allStubPaths = allStubPaths,
+                        newChildTargetCodes = listOf("C1"),
+                    )
+                )
+                fun exec(vararg cmd: String): Pair<Int, String> {
+                    val proc = ProcessBuilder(*cmd).directory(dir).redirectErrorStream(true).start()
+                    val out = proc.inputStream.readAllBytes().toString(StandardCharsets.UTF_8)
+                    assertTrue(proc.waitFor(120, TimeUnit.SECONDS), "Lean command timed out: ${cmd.joinToString(" ")}")
+                    return proc.exitValue() to out
+                }
+                val (bRc, bOut) = exec(lakeExe.absolutePath, "build", "Demo", "Targets.C1", "Targets.P")
+                assertTrue(bRc == 0, "Case '$name' lake build failed ($bRc):\n$bOut")
+                return exec(lakeExe.absolutePath, "env", "lean", auditFile.absolutePath)
+            }
+
+            // Case A: Valid reduction using exact child contract stub (0 + n is not defEq to n)
+            val (rcOk, outOk) = runCase(
+                name = "valid",
+                c1Stub = "theorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := c1_lem n\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+            )
+            assertTrue(rcOk == 0 && "Split reduction audit passed: 1 parent declarations." in outOk, "Valid reduction must pass ($rcOk):\n$outOk")
+
+            // Case B: Weak contract P ∧ Q cheat (child target only locks P, stub claims P ∧ False)
+            val (rcWeak, outWeak) = runCase(
+                name = "weak_contract",
+                c1Stub = "theorem c1_cheat (n : Nat) : (0 + n = n) ∧ False := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := (c1_cheat n).1\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm : False := (c1_cheat 0).2\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P : False := p_thm\n",
+            )
+            assertTrue(rcWeak != 0 && "does not match any bound child target contract" in outWeak, "Weak contract cheat must be rejected ($rcWeak):\n$outWeak")
+
+            // Case C: Smuggled sorry inside reduction module itself
+            val (rcSmug, outSmug) = runCase(
+                name = "smuggled_sorry",
+                c1Stub = "theorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := c1_lem n\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\ntheorem sneaky : False := sorry\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+            )
+            assertTrue(rcSmug != 0 && "Forbidden sorry in reduction module" in outSmug, "Smuggled sorry in reduction must be rejected ($rcSmug):\n$outSmug")
+
+            // Case D: Unowned stub sorry (not bound to any child target)
+            val (rcUnowned, outUnowned) = runCase(
+                name = "unowned_stub",
+                c1Stub = "theorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := c1_lem n\n",
+                pReduction = "import Demo.Impl.Rogue\ntheorem p_thm : False := rogue_thm\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P : False := p_thm\n",
+                extraImpl = mapOf("src/Demo/Impl/Rogue.lean" to "theorem rogue_thm : False := sorry\n"),
+            )
+            assertTrue(rcUnowned != 0 && "Forbidden sorry in non-stub module" in outUnowned, "Unowned stub sorry must be rejected ($rcUnowned):\n$outUnowned")
+
+            // Case E: Vulnerability A (1st-order) — self-referencing Prop alias inside ephemeral stubFiles
+            val (rcAlias1, outAlias1) = runCase(
+                name = "vuln_a_self_alias",
+                c1Stub = "def Stmt : Prop := ∀ n : Nat, 0 + n = n\ntheorem c1_lem : Stmt := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 : Stmt := c1_lem\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+            )
+            assertTrue(rcAlias1 != 0 && "ephemeral stub module" in outAlias1, "Self-referencing stub alias must be rejected ($rcAlias1):\n$outAlias1")
+
+            // Case F: Vulnerability A (1st-order) — ghost non-sorry def in ephemeral stubFiles used by reductionFiles
+            val (rcGhost, outGhost) = runCase(
+                name = "vuln_a_ghost_def",
+                c1Stub = "theorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := c1_lem n\n",
+                pReduction = "import Demo.Impl.C1\nimport Demo.Impl.Ghost\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + ghost_id n)) (c1_lem n)\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+                extraImpl = mapOf("src/Demo/Impl/Ghost.lean" to "def ghost_id (n : Nat) : Nat := n\n"),
+                allStubPaths = listOf("src/Demo/Impl/C1.lean", "src/Demo/Impl/Ghost.lean"),
+            )
+            assertTrue(rcGhost != 0 && "Forbidden non-sorry declaration from ephemeral stub module" in outGhost, "Ghost def in stub must be rejected ($rcGhost):\n$outGhost")
+
+            // Case G: Vulnerability A (2nd-order) — BadWrapper only in Targets/C1 type, while c1_lem uses unfolded type
+            val (rcAlias2, outAlias2) = runCase(
+                name = "vuln_a_second_order",
+                c1Stub = "def BadWrapper : Prop := ∀ n : Nat, 0 + n = n\ntheorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 : BadWrapper := c1_lem\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+            )
+            assertTrue(rcAlias2 != 0 && "type must not reference non-sorry declaration from ephemeral stub module" in outAlias2, "2nd-order BadWrapper alias must be rejected ($rcAlias2):\n$outAlias2")
+
+            // Case H: Anti-wrapper shell — child target is Meta.isDefEq to parent target
+            val (rcWrap, outWrap) = runCase(
+                name = "wrapper_shell",
+                c1Stub = "theorem c1_wrap (k : Nat) : 0 + (0 + k) = k := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (k : Nat) : 0 + (0 + k) = k := c1_wrap k\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := c1_wrap n\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+            )
+            assertTrue(rcWrap != 0 && "trivial wrapper equivalent to parent target" in outWrap, "isDefEq wrapper child must be rejected ($rcWrap):\n$outWrap")
+
+            println("[PASS] Real Lean 4 SplitReductionAudit.lean kernel verification (A-H: valid, weak-contract, smuggled-sorry, unowned-stub, 1st/2nd-order vuln-A, ghost-def, isDefEq wrapper)")
+        } finally {
+            FileUtils.deleteRecursivelySafe(tmp)
+        }
+    } else {
+        println("[SKIP] Local Lean 4 executable not found; skipped subprocess kernel audit test")
+    }
+    val splitTpl = WorkspaceZipBuilder::class.java.getResourceAsStream("/agent-workspace/templates/split.example.json")!!.reader().readText()
+    assertTrue("\"reductionFiles\"" in splitTpl && "\"dependsOn\": []" in splitTpl && "def Statement" !in splitTpl, "split.example.json must model flat proof-carrying split without stub alias")
+    println("[PASS] Proof-Carrying Split policy, Option A flat split, reduction validation & AutoDominoPayload")
 }
