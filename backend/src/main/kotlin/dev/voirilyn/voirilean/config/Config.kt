@@ -9,7 +9,6 @@ import dev.voirilyn.voirilean.ServerMode
 import dev.voirilyn.voirilean.console.ColorDisplayMode
 import dev.voirilyn.voirilean.console.Console
 import dev.voirilyn.voirilean.console.EffectDisplayMode
-import dev.voirilyn.voirilean.dataClass.ProjectPolicyConfig
 import dev.voirilyn.voirilean.dataClass.WorkerCapacityConfig
 import dev.voirilyn.voirilean.logger.ToFileHandler
 import dev.voirilyn.voirilean.logger.VoirileanLogger
@@ -304,8 +303,6 @@ data class SystemConfig(
     val publicBaseUrl: String = "http://127.0.0.1:8080",
     @YamlComment("算力节点一键打包与 OpenJDK 17 JRE 预缓存配置")
     val workerBundle: WorkerBundleConfig = WorkerBundleConfig(),
-    @YamlComment("新项目默认治理策略")
-    val defaultProjectPolicy: ProjectPolicyConfig = ProjectPolicyConfig(),
 )
 
 @Serializable
@@ -435,7 +432,7 @@ data class CentralYamlConfig(
     val jwt: JwtConfig = JwtConfig(),
     @YamlComment("PostgreSQL 数据库连接配置")
     val database: DatabaseRootConfig = DatabaseRootConfig(),
-    @YamlComment("平台全局与新项目默认策略")
+    @YamlComment("平台全局与工作区配置")
     val system: SystemConfig = SystemConfig(),
     @YamlComment("注册、邀请码与看板读权限配置")
     val auth: AuthConfig = AuthConfig(),
@@ -485,7 +482,7 @@ data class CentralYamlConfig(
             clear -> ""; incoming.isNotEmpty() -> incoming; else -> existing
         }
 
-        val wb = req.system.workerBundle; val pol = req.system.defaultProjectPolicy
+        val wb = req.system.workerBundle
         val ses = req.sessions; val j = req.jobs; val f = req.files; val ag = req.agent
         val baseUrl = requireHttpUrl(req.system.publicBaseUrl, "publicBaseUrl")
         val cleanPlatforms = cleanList(wb.platforms)
@@ -513,7 +510,7 @@ data class CentralYamlConfig(
         require(searchProvider in setOf("NONE", "DEEPSEEK", "TAVILY", "BRAVE", "SEARXNG")) { "不支持的 webSearch.provider: $searchProvider" }
         require(
             req.auth.tokenValidityDays >= 1L && req.mail.timeoutSeconds >= 1 && req.system.workspaceVersion >= 1 &&
-                wb.downloadTimeoutSeconds >= 1L && pol.maxChildrenPerSplit >= 1 && pol.maxSplitDepth >= 1 && pol.invalidStatementThreshold >= 1 &&
+                wb.downloadTimeoutSeconds >= 1L &&
                 ses.inactivityTimeoutSeconds >= 1L && ses.sweepIntervalSeconds >= 1L && ses.maxActiveSessionsGlobal >= 1 && ses.maxActiveSessionsPerUser >= 1 &&
                 j.diagnosticTimeoutSeconds >= 1L && j.splitTypecheckTimeoutSeconds >= 1L && j.acceptanceTimeoutSeconds >= 1L &&
                 j.maxRebaseAttempts >= 0 && j.maxDiagnosticRetries >= 0 && j.workerHeartbeatTimeoutSeconds >= 1L && j.artifactCacheMaxBytes >= 0L &&
@@ -532,7 +529,6 @@ data class CentralYamlConfig(
             system = system.copy(
                 workspaceVersion = req.system.workspaceVersion, publicBaseUrl = baseUrl,
                 workerBundle = system.workerBundle.copy(enabled = wb.enabled, platforms = cleanPlatforms, downloadTimeoutSeconds = wb.downloadTimeoutSeconds),
-                defaultProjectPolicy = pol,
             ),
             sessions = ses,
             jobs = j.copy(allowedAxioms = cleanList(j.allowedAxioms), forbiddenTokens = cleanList(j.forbiddenTokens)),
@@ -574,7 +570,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 10
+    const val CURRENT_CONFIG_VERSION: Int = 11
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

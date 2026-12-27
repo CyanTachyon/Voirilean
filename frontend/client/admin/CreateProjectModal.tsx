@@ -8,13 +8,13 @@ import { ProjectPolicyFields, type EditableProjectPolicy } from "./ProjectPolicy
 
 const DEFAULT_POLICY: EditableProjectPolicy = {
   maxChildrenPerSplit: 32,
-  maxSplitDepth: 10,
+  maxSplitDepth: 128,
   invalidStatementThreshold: 3,
   deduplicateInvalidBySameUser: false,
   requireTerminalApproval: true,
-  autoRollbackGenesis: false,
+  autoRollbackGenesis: true,
   requireCardNotes: true,
-  experimentalFeatures: false,
+  experimentalFeatures: true,
 };
 
 const RESERVED_MODULE_ROOTS = new Set([

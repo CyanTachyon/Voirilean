@@ -187,7 +187,7 @@ private fun validateSplitHelper(
     val now = Clock.System.now()
     val project = sampleProject(
         id = projectId,
-        config = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth),
+        config = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth, experimentalFeatures = false),
     )
     val modRoot = project.moduleRoot
     val parent = CardRecord(
@@ -3934,7 +3934,7 @@ private fun testEmailServiceAndVerificationCodeFlow() {
     val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
     assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
 
-    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 10, "blank MailConfig unconfigured & configVersion=10")
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 11, "blank MailConfig unconfigured & configVersion=11")
     val yamlText = ConfigLoader.configSerializer.encodeToString(
         dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
         dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),
@@ -4151,7 +4151,14 @@ private fun findLocalLakeExecutable(): File? {
 }
 
 private fun testSplitProofReductionAuditAndDomino() {
-    assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 10, "CURRENT_CONFIG_VERSION must be 10")
+    assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 11, "CURRENT_CONFIG_VERSION must be 11")
+    val defPol = ProjectPolicyConfig()
+    assertTrue(
+        defPol.maxChildrenPerSplit == 32 && defPol.maxSplitDepth == 128 && defPol.invalidStatementThreshold == 3 &&
+            !defPol.deduplicateInvalidBySameUser && defPol.requireTerminalApproval &&
+            defPol.autoRollbackGenesis && defPol.requireCardNotes && defPol.experimentalFeatures,
+        "ProjectPolicyConfig defaults mismatch: $defPol",
+    )
     val now = Clock.System.now()
     val pid = ProjectId("demo")
     val modRoot = "Demo"

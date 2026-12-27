@@ -60,7 +60,7 @@ export interface TestMcpServerResponse {
 export interface AdminSystemSettings {
   auth: { inviteCodeEnabled: boolean; inviteCode: string; inviteCodes: string[]; tokenValidityDays: number; publicDashboardRead: boolean; allowSelfRegister: boolean };
   mail: { host: string; port: number; security: "SSL" | "STARTTLS" | "NONE"; username: string; password: string; fromAddress: string; fromName: string; timeoutSeconds: number };
-  system: { workspaceVersion: number; publicBaseUrl: string; workerBundle: { enabled: boolean; platforms: string[]; downloadTimeoutSeconds: number }; defaultProjectPolicy: ProjectPolicyConfig };
+  system: { workspaceVersion: number; publicBaseUrl: string; workerBundle: { enabled: boolean; platforms: string[]; downloadTimeoutSeconds: number } };
   sessions: { inactivityTimeoutSeconds: number; sweepIntervalSeconds: number; maxActiveSessionsGlobal: number; maxActiveSessionsPerUser: number; allowConcurrentJobsPerSession: boolean };
   jobs: { diagnosticTimeoutSeconds: number; splitTypecheckTimeoutSeconds: number; acceptanceTimeoutSeconds: number; maxRebaseAttempts: number; maxDiagnosticRetries: number; workerHeartbeatTimeoutSeconds: number; artifactCacheMaxBytes: number; allowedAxioms: string[]; forbiddenTokens: string[] };
   files: { maxWriteBytes: number; maxDocUploadBytes: number; maxReadBytes: number; maxReadLines: number; maxListEntries: number; protectedPaths: string[]; scratchPrefix: string };

@@ -5,7 +5,6 @@ import { errorMessage } from "../format";
 import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
 import { useAbortableLoader, useAsyncStatus } from "../hooks";
 import type { AdminSystemSettings, McpServerConfig, TestMcpServerResponse, UserProfile } from "../schema";
-import { ProjectPolicyFields } from "./ProjectPolicyFields";
 
 type SettingsGroup = "auth" | "mail" | "system" | "runtime" | "agent";
 type SectionKey = "auth" | "mail" | "system" | "sessions" | "jobs" | "files" | "agent" | "logger";
@@ -234,36 +233,30 @@ export function SystemSettingsTab({
           )}
 
           {group === "system" && (
-            <>
-              <div className="vl-card-box vl-form">
-                <h3>平台与工作区</h3>
-                <div className="vl-stat-row">
-                  <label style={{ flex: "2 1 260px" }}>
-                    <span>对外公开访问地址</span>
-                    <input required value={d.system.publicBaseUrl} onChange={e => setSec("system", { publicBaseUrl: e.target.value })} placeholder="https://example.com" />
-                  </label>
-                  <label>
-                    <span>工作区版本号</span>
-                    <div className="vl-code-row">
-                      <input type="number" min={1} value={d.system.workspaceVersion} onChange={e => setSec("system", { workspaceVersion: Math.max(1, numOr(e.target.value, 1)) })} />
-                      {editing && <button type="button" className="vl-btn sm" onClick={() => setSec("system", { workspaceVersion: d.system.workspaceVersion + 1 })}>+1</button>}
-                    </div>
-                  </label>
-                  {numInput("JRE 下载超时 (秒)", d.system.workerBundle.downloadTimeoutSeconds, downloadTimeoutSeconds => setSec("system", { workerBundle: { ...d.system.workerBundle, downloadTimeoutSeconds } }), 1)}
-                </div>
-                <VlCheckbox disabled={dis} checked={d.system.workerBundle.enabled} onChange={enabled => setSec("system", { workerBundle: { ...d.system.workerBundle, enabled } })} label="启用算力节点一键打包下载" />
-                <div className="vl-policy-checks">
-                  {ALL_PLATFORMS.map(pid => (
-                    <VlCheckbox key={pid} disabled={dis} checked={d.system.workerBundle.platforms.includes(pid)} label={pid}
-                      onChange={on => setSec("system", { workerBundle: { ...d.system.workerBundle, platforms: on ? [...d.system.workerBundle.platforms, pid] : d.system.workerBundle.platforms.filter(x => x !== pid) } })} />
-                  ))}
-                </div>
+            <div className="vl-card-box vl-form">
+              <h3>平台与工作区</h3>
+              <div className="vl-stat-row">
+                <label style={{ flex: "2 1 260px" }}>
+                  <span>对外公开访问地址</span>
+                  <input required value={d.system.publicBaseUrl} onChange={e => setSec("system", { publicBaseUrl: e.target.value })} placeholder="https://example.com" />
+                </label>
+                <label>
+                  <span>工作区版本号</span>
+                  <div className="vl-code-row">
+                    <input type="number" min={1} value={d.system.workspaceVersion} onChange={e => setSec("system", { workspaceVersion: Math.max(1, numOr(e.target.value, 1)) })} />
+                    {editing && <button type="button" className="vl-btn sm" onClick={() => setSec("system", { workspaceVersion: d.system.workspaceVersion + 1 })}>+1</button>}
+                  </div>
+                </label>
+                {numInput("JRE 下载超时 (秒)", d.system.workerBundle.downloadTimeoutSeconds, downloadTimeoutSeconds => setSec("system", { workerBundle: { ...d.system.workerBundle, downloadTimeoutSeconds } }), 1)}
               </div>
-              <div className="vl-card-box vl-form">
-                <h3>新项目默认治理策略</h3>
-                <ProjectPolicyFields disabled={dis} policy={d.system.defaultProjectPolicy} onChange={p => setSec("system", { defaultProjectPolicy: { ...d.system.defaultProjectPolicy, ...p } })} />
+              <VlCheckbox disabled={dis} checked={d.system.workerBundle.enabled} onChange={enabled => setSec("system", { workerBundle: { ...d.system.workerBundle, enabled } })} label="启用算力节点一键打包下载" />
+              <div className="vl-policy-checks">
+                {ALL_PLATFORMS.map(pid => (
+                  <VlCheckbox key={pid} disabled={dis} checked={d.system.workerBundle.platforms.includes(pid)} label={pid}
+                    onChange={on => setSec("system", { workerBundle: { ...d.system.workerBundle, platforms: on ? [...d.system.workerBundle.platforms, pid] : d.system.workerBundle.platforms.filter(x => x !== pid) } })} />
+                ))}
               </div>
-            </>
+            </div>
           )}
 
           {group === "runtime" && (

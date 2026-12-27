@@ -1232,7 +1232,8 @@ assert(
     systemSettingsSrc.includes("/api/admin/mail/test") &&
     systemSettingsSrc.includes("编辑设置") &&
     systemSettingsSrc.includes("autoResumeOnRestart") &&
-    systemSettingsSrc.includes("ProjectPolicyFields") &&
+    !systemSettingsSrc.includes("defaultProjectPolicy") &&
+    readFileSync(resolve(clientDir, "admin/CreateProjectModal.tsx"), "utf8").includes("maxSplitDepth: 128") &&
     readFileSync(resolve(clientDir, "admin/ProjectPolicyFields.tsx"), "utf8").includes("experimentalFeatures") &&
     cardDossierSrc.includes("回滚整次拆卡") &&
     adminPanelSrc.includes("SystemSettingsTab") &&

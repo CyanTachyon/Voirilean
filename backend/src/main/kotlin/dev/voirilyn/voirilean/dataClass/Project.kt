@@ -19,13 +19,13 @@ enum class ProjectStatus {
 @Serializable
 data class ProjectPolicyConfig(
     val maxChildrenPerSplit: Int = 32,
-    val maxSplitDepth: Int = 10,
+    val maxSplitDepth: Int = 128,
     val invalidStatementThreshold: Int = 3,
     val deduplicateInvalidBySameUser: Boolean = false,
     val requireTerminalApproval: Boolean = true,
-    val autoRollbackGenesis: Boolean = false,
+    val autoRollbackGenesis: Boolean = true,
     val requireCardNotes: Boolean = true,
-    val experimentalFeatures: Boolean = false,
+    val experimentalFeatures: Boolean = true,
 )
 
 @Serializable

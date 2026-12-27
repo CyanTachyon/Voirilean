@@ -1,6 +1,5 @@
 package dev.voirilyn.voirilean.jobs
 
-import dev.voirilyn.voirilean.config.systemConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dashboard.ProjectCodeStatsService
 import dev.voirilyn.voirilean.dataClass.*
@@ -163,7 +162,7 @@ class ProjectService(
             finishCall(HttpStatus.BadRequest.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 为保留名称，请更换 slug"))
         }
 
-        val cfg = req.config ?: systemConfig.defaultProjectPolicy
+        val cfg = req.config ?: ProjectPolicyConfig()
         val initialGitConfig = req.gitConfig?.let { rawGit ->
             runCatching { GitMirrorService.validateAndMergeConfig(rawGit) }
                 .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效的 Git 配置")) }
