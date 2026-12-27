@@ -419,4 +419,42 @@ describe("agent-sidecar", () => {
       expect(events.some((e) => e.type === "system" && String(e.text).includes("Stream ended without finish_reason"))).toBe(true);
     } finally { mockCentral.stop(true); mockLlm.stop(true); }
   });
+
+  test("single-turn length truncation during reasoning auto-continues without burning before-complete nudges", async () => {
+    let calls = 0;
+    let beforeCompleteCalls = 0;
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((r) => { resolveDone = r; });
+    const completeRef: { body: Record<string, unknown> | null } = { body: null };
+    const events: Record<string, unknown>[] = [];
+    const mockLlm = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch() {
+        calls += 1;
+        if (calls <= 3) {
+          return sseResponse(`len-${calls}`, { role: "assistant", reasoning_content: "long thinking..." }, "length", { prompt_tokens: 10, completion_tokens: 32768 });
+        }
+        return sseResponse("len-ok", { role: "assistant", content: "Done concisely" }, "stop", { prompt_tokens: 10, completion_tokens: 12 });
+      },
+    });
+    const mockCentral = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        if (pathname.endsWith("/event")) events.push((await req.json()) as Record<string, unknown>);
+        else if (pathname.endsWith("/before-complete")) { beforeCompleteCalls += 1; return Response.json({ action: "finish" }); }
+        else if (pathname.endsWith("/complete")) { completeRef.body = (await req.json()) as Record<string, unknown>; resolveDone(); }
+        return Response.json({ ok: true });
+      },
+    });
+    const app = createSidecarApp({ centralCallbackUrl: `http://127.0.0.1:${mockCentral.port}`, sharedSecret: "tok-len", retryDelaysMs: [10] });
+    try {
+      expect((await startRunReq(app, "tok-len", mockLlm.port, { runId: "len-trunc-1", maxTotalTokens: 0, userPrompt: "prove it" })).status).toBe(202);
+      await withTimeout(donePromise);
+      expect(calls).toBe(4);
+      expect(beforeCompleteCalls).toBe(1);
+      expect(completeRef.body?.status).toBe("COMPLETED");
+      expect(events.filter((e) => e.type === "system" && String(e.text).includes("单步输出触发模型长度上限被截断")).length).toBe(3);
+    } finally { mockCentral.stop(true); mockLlm.stop(true); }
+  });
 });

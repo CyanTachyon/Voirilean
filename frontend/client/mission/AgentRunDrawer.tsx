@@ -116,6 +116,7 @@ export function agentRunElapsedSec(run: Pick<AgentRunSummary, "status" | "starte
 }
 
 const fmtCpu = (n: number) => (Number.isInteger(n) ? String(n) : String(+n.toFixed(2)));
+const fmtEventTs = (ts: number) => (ts > 0 ? new Date(ts).toLocaleTimeString() : "");
 const fmtMem = (mb: number) => (mb >= 1024 && mb % 256 === 0 ? `${+(mb / 1024).toFixed(2)} GiB` : `${mb} MiB`);
 const fmtRange = (min: number, max: number, fmt: (v: number) => string) => (min === max ? fmt(min) : `${fmt(min)}–${fmt(max)}`);
 const isSandboxSelectable = (s: AgentSandboxNodeView) => s.backend === "DOCKER" && s.imageReady && s.freeSlots > 0;
@@ -839,7 +840,7 @@ export function AgentRunDrawer({
                     <Terminal size={12} style={{ flexShrink: 0, color: "var(--text-3)" }} />
                     <span className="agent-tool-name mono">{item.toolName}</span>
                     {preview && <span className="agent-tool-preview mono">{preview}</span>}
-                    <span className="agent-msg-meta mono" style={{ marginLeft: "auto" }}>{item.pending ? "执行中…" : new Date(item.ts).toLocaleTimeString()}</span>
+                    <span className="agent-msg-meta mono" style={{ marginLeft: "auto" }}>{item.pending ? "执行中…" : fmtEventTs(item.ts)}</span>
                   </summary>
                   <div className="agent-tool-body">
                     {item.toolArgs && <div className="agent-tool-section"><span className="muted" style={{ fontSize: 11.5 }}>调用参数</span><pre className="agent-tool-pre">{item.toolArgs}</pre></div>}
@@ -850,8 +851,9 @@ export function AgentRunDrawer({
               );
             }
             const { ev } = item;
-            const tsText = `${ev.step != null ? `Step #${ev.step} · ` : ""}${new Date(ev.ts).toLocaleTimeString()}`;
-            if (ev.type === "steer") return <div key={ev.seq} className="agent-msg-user"><div className="agent-msg-user-bubble">{ev.text}</div><span className="agent-msg-meta mono">人工引导 · {new Date(ev.ts).toLocaleTimeString()}</span></div>;
+            const timePart = fmtEventTs(ev.ts);
+            const tsText = [ev.step != null ? `Step #${ev.step}` : "", timePart].filter(Boolean).join(" · ");
+            if (ev.type === "steer") return <div key={ev.seq} className="agent-msg-user"><div className="agent-msg-user-bubble">{ev.text}</div><span className="agent-msg-meta mono">{["人工引导", timePart].filter(Boolean).join(" · ")}</span></div>;
             if (ev.type === "thinking") return (
               <details key={ev.seq} className="agent-thought">
                 <summary className="agent-thought-summary">
@@ -879,7 +881,7 @@ export function AgentRunDrawer({
                 <div className="mono" style={{ fontSize: 12, marginTop: 4, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{ev.text}</div>
               </div>
             );
-            return <div key={ev.seq} className="agent-sys-pill"><span>{ev.text}</span><span className="agent-msg-meta mono">{new Date(ev.ts).toLocaleTimeString()}</span></div>;
+            return <div key={ev.seq} className="agent-sys-pill"><span>{ev.text}</span>{timePart && <span className="agent-msg-meta mono">{timePart}</span>}</div>;
           })}
 
           {(isViewingRunningRound || (isWaiting && isViewingLatest)) && (

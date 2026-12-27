@@ -143,6 +143,8 @@ export class SidecarRunManager {
     let cacheWriteTokens = payload.initialCacheWriteTokens ?? 0;
     let contextTokens = 0;
     let consecutiveRetries = 0;
+    let consecutiveLengthTruncations = 0;
+    let lastStopReason: string | null = null;
     const errState: { text: string | null } = { text: null };
     const metrics = () => ({ stepCount, promptTokens, completionTokens, cachedTokens, cacheWriteTokens, contextTokens });
 
@@ -156,8 +158,10 @@ export class SidecarRunManager {
         await emit({ type: "tool_end", step: stepCount + 1, toolName: ev.toolName, toolResult: textOut, isError: Boolean(ev.isError), imageBase64: img?.data ?? null, imageMime: img?.mimeType ?? null });
       } else if (ev.type === "message_end" && ev.message.role === "assistant") {
         const am = ev.message as AssistantMessage;
+        lastStopReason = am.stopReason ?? null;
         if (am.stopReason === "error") { errState.text = am.errorMessage || "LLM provider returned an error"; return; }
         errState.text = null; consecutiveRetries = 0; stepCount += 1;
+        if (am.stopReason !== "length") consecutiveLengthTruncations = 0;
         const stepIn = am.usage?.input || 0, stepOut = am.usage?.output || 0;
         const stepCR = am.usage?.cacheRead || 0, stepCW = am.usage?.cacheWrite || 0;
         promptTokens += stepIn; completionTokens += stepOut; cachedTokens += stepCR; cacheWriteTokens += stepCW;
@@ -191,6 +195,7 @@ export class SidecarRunManager {
         let nextPrompt: string | null = payload.userPrompt;
         while (true) {
           errState.text = null;
+          lastStopReason = null;
           if (nextPrompt !== null) { const msg = nextPrompt; nextPrompt = null; await agent.prompt(msg); }
           else await agent.continue();
           await agent.waitForIdle();
@@ -214,6 +219,16 @@ export class SidecarRunManager {
           }
 
           if (this.runs.get(payload.runId) !== entry) break;
+          if (lastStopReason === "length" && consecutiveLengthTruncations < 4) {
+            consecutiveLengthTruncations += 1;
+            await emit({
+              type: "system",
+              step: stepCount,
+              text: `单步输出触发模型长度上限被截断（${consecutiveLengthTruncations}/4），已自动引导精简思考并立即调用工具继续…`,
+            });
+            nextPrompt = "Your previous response hit the single-turn output token limit (stopReason=length) during reasoning before emitting a tool call. Keep reasoning brief and immediately execute the next concrete tool call (write/edit files, or run vl.sh check/finish/split/giveup).";
+            continue;
+          }
           const checkResp = await this.postCallback(`${runPath}/before-complete`, metrics());
           const decision = checkResp?.ok ? ((await checkResp.json().catch(() => null)) as { action?: string; message?: string } | null) : null;
           if (decision?.action === "nudge" && decision.message && !entry.abortedBy && this.runs.get(payload.runId) === entry) {
