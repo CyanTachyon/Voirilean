@@ -220,7 +220,7 @@ data class SteerAgentRunRequest(val message: String)
 @Serializable
 data class AgentRunEventDto(
     val seq: Long = 0L,
-    val ts: Long = System.currentTimeMillis(),
+    val ts: Long = 0L,
     val type: String,
     val round: Int? = null,
     val step: Int? = null,

@@ -4418,4 +4418,18 @@ private fun testComputeLeaderboardAggregation() {
     assertTrue(e2.username == "alice" && e2.rank == 2 && e2.totalDurationMs == 900_000L && e2.leanJobCount == 5 && e2.sandboxRoundCount == 1, "alice mismatch: $e2")
     assertTrue(e3.username == "cara" && e3.rank == 2 && e3.totalDurationMs == 900_000L && e3.leanJobCount == 2, "cara tie rank mismatch: $e3")
     println("[PASS] ComputeLeaderboardService aggregation (deleted nodes, mid-run switch, central/idle exclusion, tie ranking)")
+
+    // Verify AgentRunEventDto always encodes explicit positive ts and readLastEventSeqFromFile handles large image lines (>200KB)
+    val tmpSeqFile = Files.createTempFile("vl-agent-seq-", ".jsonl").toFile()
+    try {
+        val bigPayload = "A".repeat(260_000)
+        val ev1 = AgentRunEventDto(seq = 1962L, ts = 1798376980907L, type = "tool_start", toolName = "read")
+        val ev2 = AgentRunEventDto(seq = 1963L, ts = 1798376981019L, type = "tool_end", toolName = "read", imageBase64 = bigPayload, imageMime = "image/png")
+        val line1 = dataJson.encodeToString(ev1)
+        val line2 = dataJson.encodeToString(ev2)
+        assertTrue("\"ts\":1798376980907" in line1, "explicit positive ts must always be serialized")
+        tmpSeqFile.writeText("$line1\n$line2\n", StandardCharsets.UTF_8)
+        val recoveredSeq = dev.voirilyn.voirilean.agent.AgentRunService.readLastEventSeqFromFile(tmpSeqFile)
+        assertTrue(recoveredSeq == 1963L, "readLastEventSeqFromFile must recover seq across >250KB image line, got $recoveredSeq")
+    } finally { tmpSeqFile.delete() }
 }

@@ -191,7 +191,7 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         cardsCompleted: Int? = null, stepCount: Int? = null,
         promptTokens: Long? = null, completionTokens: Long? = null, cachedTokens: Long? = null,
         cacheWriteTokens: Long? = null, contextTokens: Int? = null, elapsedMs: Long? = null,
-        startedAt: Instant? = null, rounds: List<AgentRunRoundMeta>? = null,
+        startedAt: Instant? = null, clearStartedAt: Boolean = false, rounds: List<AgentRunRoundMeta>? = null,
     ) = query {
         update({ table.id eq id }) {
             status?.let { v -> it[table.status] = v }
@@ -207,7 +207,7 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
             cacheWriteTokens?.let { v -> it[table.cacheWriteTokens] = v }
             contextTokens?.let { v -> it[table.contextTokens] = v }
             elapsedMs?.let { v -> it[table.elapsedMs] = v }
-            startedAt?.let { v -> it[table.startedAt] = v }
+            if (clearStartedAt) it[table.startedAt] = null else startedAt?.let { v -> it[table.startedAt] = v }
             rounds?.let { v -> it[table.roundsJson] = v }
         }
     }

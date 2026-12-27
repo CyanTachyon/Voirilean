@@ -77,8 +77,9 @@ class AgentRunService(
         val runId: String,
         @Volatile var sandboxId: String,
         @Volatile var runToken: String,
-        @Volatile var workerNodeId: WorkerNodeId,
-        @Volatile var workerNodeName: String,
+        @Volatile var workerNodeId: WorkerNodeId?,
+        @Volatile var workerNodeName: String?,
+        val preferredNodeId: WorkerNodeId?,
         val userId: UserId,
         val projectId: ProjectId?,
         val maxDurationMinutes: Int,
@@ -119,7 +120,9 @@ class AgentRunService(
     private val pendingOAuthFlows = ConcurrentHashMap<String, PendingOAuthFlow>()
     private val disconnectGraceJobs = ConcurrentHashMap<WorkerNodeId, Job>()
     private val eventLocks = ConcurrentHashMap<String, Any>()
+    private val sandboxPickLock = Any()
     private val cardChangeSeq = MutableStateFlow(0L)
+    private val workerChangeSeq = MutableStateFlow(0L)
     private var serviceScope: CoroutineScope? = null
 
     @Volatile private var cachedProviders: List<CatalogProviderView>? = null
@@ -141,19 +144,7 @@ class AgentRunService(
             ("agt_" + ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) })
 
     private fun readLastEventSeq(runId: String): Long = synchronized(eventLocks.computeIfAbsent(runId) { Any() }) {
-        val f = eventsFile(runId)
-        if (!f.isFile || f.length() == 0L) return@synchronized 0L
-        runCatching {
-            RandomAccessFile(f, "r").use { raf ->
-                val len = raf.length()
-                val start = (len - 8192L).coerceAtLeast(0L)
-                raf.seek(start)
-                val bytes = ByteArray((len - start).toInt()).also { raf.readFully(it) }
-                String(bytes, Charsets.UTF_8).lineSequence().map(String::trim).filter(String::isNotEmpty)
-                    .mapNotNull { runCatching { dataJson.decodeFromString<AgentRunEventDto>(it).seq }.getOrNull() }
-                    .maxOrNull() ?: 0L
-            }
-        }.getOrDefault(0L)
+        readLastEventSeqFromFile(eventsFile(runId))
     }
 
     fun start() {
@@ -163,7 +154,10 @@ class AgentRunService(
         serviceScope = scope
         scope.launch {
             snapshotService.revisionUpdates.collect { ev ->
-                if (ev.eventType == "project_changed") cardChangeSeq.update { it + 1 }
+                when (ev.eventType) {
+                    "project_changed" -> cardChangeSeq.update { it + 1 }
+                    "workers_changed", "agent_runs_changed" -> workerChangeSeq.update { it + 1 }
+                }
             }
         }
         val toRecover = pendingStartupRuns.also { pendingStartupRuns = emptyList() }
@@ -184,7 +178,9 @@ class AgentRunService(
                 runBlocking {
                     withTimeoutOrNull(2_500L) {
                         bindings.forEach { b ->
-                            runCatching { workerRegistry.sendFrame(b.workerNodeId, WorkerFrame.CentralSandboxClose(b.sandboxId, "central_shutdown")) }
+                            b.workerNodeId?.let { nid ->
+                                runCatching { workerRegistry.sendFrame(nid, WorkerFrame.CentralSandboxClose(b.sandboxId, "central_shutdown")) }
+                            }
                         }
                         bindings.forEach { b -> runCatching { b.loopJob?.join() } }
                     }
@@ -201,43 +197,34 @@ class AgentRunService(
         val queued = runs.prepareStartupRecovery(autoResume)
         if (autoResume && queued.isNotEmpty()) {
             pendingStartupRuns = queued
-            logger.info("Scheduled ${queued.size} interrupted active agent run(s) for auto-resume after worker reconnect grace")
+            logger.info("Scheduled ${queued.size} interrupted active agent run(s) for auto-resume via unified loop")
         } else if (!autoResume) {
             logger.info("Startup recovery checked (autoResumeOnRestart=false)")
         }
     }
 
     private suspend fun resumeStartupRuns(candidates: List<AgentRunSummary>) {
-        val preferredIds = candidates.mapNotNull { it.workerNodeId }.toSet()
+        // Brief grace so fast-reconnecting workers register before the unified self-healing loop picks nodes
         delay(3_000L)
-        val deadline = System.currentTimeMillis() + 17_000L
-        while (System.currentTimeMillis() < deadline && !shuttingDown) {
-            val availIds = listAvailableSandboxes().filter { it.backend == "DOCKER" && it.imageReady && it.freeSlots > 0 }.map { it.id }.toSet()
-            if (preferredIds.isNotEmpty() && preferredIds.all { it.value in availIds }) break
-            delay(1_000L)
-        }
         if (shuttingDown) return
         for (item in candidates) {
             val fresh = runs.findById(item.id) ?: continue
             if (!fresh.status.isActive() || activeRuns.containsKey(fresh.id)) continue
             val resolved = resolveRunProfilePayload(fresh)
-            val node = pickSandboxNodeOrNull(fresh.workerNodeId?.value, allowFallback = true)
-            if (resolved == null || node == null) {
-                val reason = if (resolved == null) "server_restarted: 账号或 LLM 凭据不可用" else "server_restarted: 无可用空闲云电脑沙箱节点"
+            if (resolved == null) {
+                val reason = "server_restarted: 账号或 LLM 凭据不可用"
                 val nextRounds = fresh.rounds.map { if (it.endOffset == null) it.copy(status = "INTERRUPTED") else it }
                 runs.markFinished(fresh.id, AgentRunStatus.STOPPED, reason, rounds = nextRounds.takeIf { it != fresh.rounds })
-                appendEvent(fresh.id, AgentRunEventDto(type = "system", text = "服务端重启后暂无法自动恢复（$reason），已保留现场待手动继续。"))
+                appendEvent(fresh.id, AgentRunEventDto(type = "system", text = "服务端重启后无法自动恢复（$reason），已保留现场待手动继续。"))
                 runs.findById(fresh.id)?.let { snapshotService.notifyAgentRunsChanged(); emitStepSse(it, null) }
                 continue
             }
             val (owner, payload) = resolved
-            val now = Clock.System.now()
             val (sbxId, tok) = newSandboxIdentity()
-            runs.updateRuntime(fresh.id, status = AgentRunStatus.STARTING, workerNodeId = WorkerNodeId(node.id), sandboxId = sbxId, startedAt = now)
-            val updated = fresh.copy(status = AgentRunStatus.STARTING, workerNodeId = WorkerNodeId(node.id), sandboxId = sbxId, startedAt = now)
             spawnLoop(
-                run = updated, user = owner, profilePayload = payload, workerNode = node,
-                sandboxId = sbxId, runToken = tok, resumeNotice = "服务端重启完成，正在自动重建沙箱接续运行…",
+                run = fresh, user = owner, profilePayload = payload, workerNode = null,
+                preferredNodeId = fresh.workerNodeId, sandboxId = sbxId, runToken = tok,
+                resumeNotice = "服务端重启完成，正在等待云电脑沙箱节点就绪并自动接续…",
             )
         }
     }
@@ -600,7 +587,9 @@ class AgentRunService(
     private suspend fun closeSandboxQuietly(binding: ActiveSandboxBinding, reason: String) {
         if (!binding.sandboxOpened) return
         binding.sandboxOpened = false
-        runCatching { workerRegistry.sendFrame(binding.workerNodeId, WorkerFrame.CentralSandboxClose(binding.sandboxId, reason)) }
+        binding.workerNodeId?.let { nid ->
+            runCatching { workerRegistry.sendFrame(nid, WorkerFrame.CentralSandboxClose(binding.sandboxId, reason)) }
+        }
     }
 
     private suspend fun requireRunQuotaAndProject(user: AuthUser, projectId: ProjectId?) {
@@ -617,21 +606,45 @@ class AgentRunService(
         }
     }
 
-    private suspend fun switchSandboxBinding(binding: ActiveSandboxBinding, node: AgentSandboxNodeView, reason: String) {
-        closeSandboxQuietly(binding, reason)
+    private suspend fun waitAndPickSandboxNode(binding: ActiveSandboxBinding, windowMs: Long): AgentSandboxNodeView? {
+        val deadline = System.currentTimeMillis() + windowMs
+        while (!shuttingDown) {
+            val seqBefore = workerChangeSeq.value
+            val picked = synchronized(sandboxPickLock) {
+                val node = pickSandboxNodeOrNull(
+                    binding.preferredNodeId?.value,
+                    allowFallback = true,
+                    excludeRunId = binding.runId,
+                )
+                if (node != null) {
+                    binding.workerNodeId = WorkerNodeId(node.id)
+                    binding.workerNodeName = node.nodeName
+                }
+                node
+            }
+            if (picked != null) return picked
+            val remain = deadline - System.currentTimeMillis()
+            if (remain <= 0L) return null
+            withTimeoutOrNull(minOf(remain, 5_000L)) { workerChangeSeq.first { it != seqBefore } }
+        }
+        return null
+    }
+
+    private suspend fun rebindSandboxIdentity(binding: ActiveSandboxBinding, node: AgentSandboxNodeView) {
         val (newSbxId, newTok) = newSandboxIdentity()
+        val nid = WorkerNodeId(node.id)
         binding.sandboxId = newSbxId; binding.runToken = newTok
-        binding.workerNodeId = WorkerNodeId(node.id); binding.workerNodeName = node.nodeName
+        binding.workerNodeId = nid; binding.workerNodeName = node.nodeName
         binding.secrets.add(newTok)
         val cur = runs.findById(binding.runId) ?: return
         val updatedRounds = cur.rounds.map {
             if (it.round == binding.currentRound && it.endOffset == null) it.copy(workerNodeId = node.id) else it
         }
         runs.updateRuntime(
-            binding.runId, workerNodeId = binding.workerNodeId, sandboxId = newSbxId,
+            binding.runId, workerNodeId = nid, sandboxId = newSbxId,
             rounds = updatedRounds.takeIf { it != cur.rounds },
         )
-        emitStepSse(cur.copy(workerNodeId = binding.workerNodeId, sandboxId = newSbxId, rounds = updatedRounds), null, node.nodeName)
+        emitStepSse(cur.copy(workerNodeId = nid, sandboxId = newSbxId, rounds = updatedRounds), null, node.nodeName)
     }
 
     private suspend fun reconcileClosedSessionOutcome(sess: SessionRecord?): Pair<String, Boolean> = when {
@@ -694,14 +707,16 @@ class AgentRunService(
 
     private suspend fun openSandboxIfNeeded(runId: String, binding: ActiveSandboxBinding, payload: SidecarProfilePayload) {
         if (binding.sandboxOpened) return
+        val nid = binding.workerNodeId ?: throw InfraRetryableException("尚未分配云电脑沙箱节点")
+        val nodeName = binding.workerNodeName ?: nid.value.take(8)
         val reqId = UUID.randomUUID().toString()
         val remainingSec = ((binding.maxDurationMinutes * 60_000L - binding.baseElapsedMs) / 1000L).toInt().coerceAtLeast(300)
         val ack = sendAndAwait<WorkerFrame.WorkerSandboxOpenAck>(
-            binding.workerNodeId, reqId,
+            nid, reqId,
             WorkerFrame.CentralSandboxOpen(binding.sandboxId, reqId, binding.runToken, maxLifetimeSec = remainingSec + 300),
             60_000L,
         ).getOrElse {
-            throw InfraRetryableException(if (it.message == "offline") "无法向节点 ${binding.workerNodeName} 发送开启沙箱指令" else "等待节点 ${binding.workerNodeName} 启动云电脑沙箱超时 (60s)")
+            throw InfraRetryableException(if (it.message == "offline") "无法向节点 $nodeName 发送开启沙箱指令" else "等待节点 $nodeName 启动云电脑沙箱超时 (60s)")
         }
         if (!ack.ok) throw InfraRetryableException("启动云电脑沙箱失败: ${ack.error ?: "unknown"}")
         binding.sandboxOpened = true
@@ -709,7 +724,7 @@ class AgentRunService(
             closeSandboxQuietly(binding, "stopped_during_open")
             throw CancellationException("stopped_during_open")
         }
-        appendEvent(runId, AgentRunEventDto(type = "system", text = "云电脑沙箱已就绪（节点 ${binding.workerNodeName}），开始调用 ${payload.provider}/${payload.model}${payload.reasoningEffort?.let { " [$it]" } ?: ""}…"), binding)
+        appendEvent(runId, AgentRunEventDto(type = "system", text = "云电脑沙箱已就绪（节点 $nodeName），开始调用 ${payload.provider}/${payload.model}${payload.reasoningEffort?.let { " [$it]" } ?: ""}…"), binding)
     }
 
     private suspend fun prepareSessionInSandbox(runId: String, target: AcquiredTarget) {
@@ -735,9 +750,10 @@ class AgentRunService(
         run: AgentRunSummary,
         user: AuthUser,
         profilePayload: SidecarProfilePayload,
-        workerNode: AgentSandboxNodeView,
+        workerNode: AgentSandboxNodeView?,
         sandboxId: String,
         runToken: String,
+        preferredNodeId: WorkerNodeId? = workerNode?.id?.let(::WorkerNodeId) ?: run.workerNodeId,
         initialRequestedCode: String? = null,
         initialResumeSid: SessionRecord? = null,
         initialResumeCardCode: String? = null,
@@ -748,8 +764,9 @@ class AgentRunService(
             runId = run.id,
             sandboxId = sandboxId,
             runToken = runToken,
-            workerNodeId = WorkerNodeId(workerNode.id),
-            workerNodeName = workerNode.nodeName,
+            workerNodeId = workerNode?.id?.let(::WorkerNodeId),
+            workerNodeName = workerNode?.nodeName,
+            preferredNodeId = preferredNodeId,
             userId = user.id,
             projectId = run.projectId,
             maxDurationMinutes = run.maxDurationMinutes,
@@ -767,7 +784,7 @@ class AgentRunService(
         activeRuns[run.id] = binding
         if (!resumeNotice.isNullOrBlank()) {
             val ev = appendEvent(run.id, AgentRunEventDto(type = "system", text = resumeNotice), binding)
-            emitStepSse(run, ev, workerNode.nodeName)
+            emitStepSse(run, ev, workerNode?.nodeName)
         }
         snapshotService.notifyAgentRunsChanged()
         binding.loopJob = scope.launch {
@@ -921,7 +938,7 @@ class AgentRunService(
                             binding.roundBaseTokens = (cur.totalTokens() - openRound.totalTokens).coerceAtLeast(0L)
                             binding.nudgeCount = 0
                             val resumedRounds = cur.rounds.map {
-                                if (it.round == openRound.round) it.copy(status = "RUNNING", workerNodeId = binding.workerNodeId.value) else it
+                                if (it.round == openRound.round) it.copy(status = "RUNNING", workerNodeId = binding.workerNodeId?.value ?: it.workerNodeId) else it
                             }
                             runs.updateRuntime(
                                 runId, status = AgentRunStatus.STARTING,
@@ -978,7 +995,7 @@ class AgentRunService(
                         val roundNum = (cur.rounds.lastOrNull()?.round ?: 0) + 1
                         val nextRounds = cur.rounds + AgentRunRoundMeta(
                             round = roundNum, projectId = nextTarget.project.id.value, cardCode = nextTarget.cardCode,
-                            sessionId = nextTarget.sessionId.value, workerNodeId = binding.workerNodeId.value,
+                            sessionId = nextTarget.sessionId.value, workerNodeId = binding.workerNodeId?.value,
                             status = "RUNNING", startOffset = currentEventsFileLength(runId),
                             startedAt = Clock.System.now().toString(),
                         )
@@ -1006,21 +1023,21 @@ class AgentRunService(
                     var cb: SidecarMetricsCallback? = null
                     while (true) {
                         try {
-                            val node = if (binding.sandboxOpened && workerRegistry.getLive(binding.workerNodeId) != null) {
-                                null
-                            } else {
-                                pickSandboxNodeOrNull(binding.workerNodeId.value, allowFallback = true, excludeRunId = runId)
-                                    ?: throw InfraRetryableException("当前无可用空闲云电脑沙箱节点", retryDelayMs = 60_000L)
-                            }
-                            if (node != null && (!binding.sandboxOpened || node.id != binding.workerNodeId.value)) {
-                                val switched = node.id != binding.workerNodeId.value
-                                val prevName = binding.workerNodeName
-                                if (switched) {
-                                    switchSandboxBinding(binding, node, "node_switched")
-                                    val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "原节点 $prevName 不可用，已切换至节点 ${node.nodeName} 重建云电脑沙箱并继续第 ${binding.currentRound} 轮…"), binding)
-                                    runs.findById(runId)?.let { emitStepSse(it, ev, node.nodeName) }
-                                } else if (infraRetries > 0) {
-                                    switchSandboxBinding(binding, node, "sandbox_reopen")
+                            val curNodeId = binding.workerNodeId
+                            if (!binding.sandboxOpened || curNodeId == null || workerRegistry.getLive(curNodeId) == null) {
+                                val prevNodeId = curNodeId ?: binding.preferredNodeId
+                                val prevNodeName = binding.workerNodeName
+                                closeSandboxQuietly(binding, "sandbox_rebind")
+                                binding.workerNodeId = null
+                                val node = waitAndPickSandboxNode(binding, 60_000L)
+                                    ?: throw InfraRetryableException("当前无可用空闲云电脑沙箱节点", retryDelayMs = 1_000L)
+                                val switched = prevNodeId != null && prevNodeId.value != node.id
+                                if (curNodeId == null || switched || infraRetries > 0) {
+                                    rebindSandboxIdentity(binding, node)
+                                    if (switched) {
+                                        val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "原节点 ${prevNodeName ?: prevNodeId.value.take(8)} 不可用，已切换至节点 ${node.nodeName} 重建云电脑沙箱并继续第 ${binding.currentRound} 轮…"), binding)
+                                        runs.findById(runId)?.let { emitStepSse(it, ev, node.nodeName) }
+                                    }
                                 }
                             }
                             openSandboxIfNeeded(runId, binding, profilePayload)
@@ -1040,10 +1057,11 @@ class AgentRunService(
                             }
                         } catch (e: InfraRetryableException) {
                             closeSandboxQuietly(binding, e.message ?: "infra_lost")
+                            binding.workerNodeId = null
                             if (++infraRetries > maxInfraRetries) {
                                 throw SuspendRunException(AgentRunStatus.FAILED, "沙箱连续中断重建失败超过 $maxInfraRetries 次（${e.message}），已保留活跃会话待手动恢复")
                             }
-                            val waitHint = if (e.retryDelayMs >= 10_000L) "，${e.retryDelayMs / 1000L} 秒后重试" else "，正在重建沙箱"
+                            val waitHint = if (e.retryDelayMs >= 10_000L) "，${e.retryDelayMs / 1000L} 秒后重试" else "，继续等待并重建沙箱"
                             val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "检测到基础设施中断（${e.message}）${waitHint}并接续第 ${binding.currentRound} 轮（$infraRetries/$maxInfraRetries）…"), binding)
                             runs.findById(runId)?.let { emitStepSse(it, ev) }
                             isRoundResume = isRoundResume || !pendingFreshClaim
@@ -1112,8 +1130,8 @@ class AgentRunService(
                 activeRuns.remove(runId)
                 val totalElapsedMs = binding.baseElapsedMs + (Clock.System.now() - binding.segmentStartedAt).inWholeMilliseconds.coerceAtLeast(0L)
                 if (shuttingDown) {
-                    // Graceful central shutdown: flush elapsed time only, keep active DB status & open round for startup auto-resume
-                    runCatching { runs.updateRuntime(runId, elapsedMs = totalElapsedMs) }
+                    // Graceful central shutdown: flush elapsed time & clear startedAt so startup recovery won't double-count
+                    runCatching { runs.updateRuntime(runId, elapsedMs = totalElapsedMs, clearStartedAt = true) }
                     return@withContext
                 }
                 val finalStatus = binding.stopSignal?.status ?: loopStatus ?: AgentRunStatus.STOPPED
@@ -1222,9 +1240,10 @@ class AgentRunService(
 
     suspend fun handleSidecarSandboxTool(runId: String, cb: WorkerFrame.CentralSandboxToolReq): WorkerFrame.WorkerSandboxToolResp {
         val binding = activeRuns[runId] ?: return WorkerFrame.WorkerSandboxToolResp("", "", ok = false, error = "Run $runId has no active sandbox")
+        val nid = binding.workerNodeId ?: return WorkerFrame.WorkerSandboxToolResp("", "", ok = false, error = "Run $runId has no assigned sandbox worker")
         val reqId = UUID.randomUUID().toString()
         val res = sendAndAwait<WorkerFrame.WorkerSandboxToolResp>(
-            binding.workerNodeId, reqId, cb.copy(sandboxId = binding.sandboxId, requestId = reqId),
+            nid, reqId, cb.copy(sandboxId = binding.sandboxId, requestId = reqId),
             ((cb.timeoutSec ?: 180).coerceIn(10, 900) + 30) * 1000L,
         )
         return res.getOrElse {
@@ -1242,6 +1261,7 @@ class AgentRunService(
             toolResult = cb.toolResult?.let { AgentCrypto.redactSecrets(it, secrets) },
         )
         val ev = appendEvent(runId, clean, binding)
+        if (clean.type == "tool_start" && binding != null) binding.nudgeCount = 0
         var cur = rec
         if (clean.step != null || clean.promptTokens != null || clean.contextTokens != null) {
             cur = rec.withUsage(clean.step, clean.promptTokens, clean.completionTokens, clean.cachedTokens, clean.cacheWriteTokens, clean.contextTokens)
@@ -1318,7 +1338,7 @@ class AgentRunService(
             if (workerRegistry.getLive(nodeId) != null) return@launch
             for (b in activeRuns.values.filter { it.workerNodeId == nodeId }) {
                 logger.warning("Worker $nodeId did not reconnect within 30s; triggering self-healing recovery for run ${b.runId}")
-                handleInfraLost(b, "worker_disconnected (${b.workerNodeName})")
+                handleInfraLost(b, "worker_disconnected (${b.workerNodeName ?: nodeId.value.take(8)})")
             }
         }
     }
@@ -1341,7 +1361,8 @@ class AgentRunService(
 
     private fun appendEvent(runId: String, ev: AgentRunEventDto, binding: ActiveSandboxBinding? = activeRuns[runId]): AgentRunEventDto {
         val roundNum = ev.round ?: binding?.currentRound?.takeIf { it > 0 }
-        val dto = ev.copy(seq = binding?.eventSeq?.incrementAndGet() ?: 0L, round = roundNum)
+        val ts = if (ev.ts > 0L) ev.ts else System.currentTimeMillis()
+        val dto = ev.copy(seq = binding?.eventSeq?.incrementAndGet() ?: 0L, ts = ts, round = roundNum)
         synchronized(eventLocks.computeIfAbsent(runId) { Any() }) {
             eventsFile(runId).appendText(dataJson.encodeToString(dto) + "\n", Charsets.UTF_8)
         }
@@ -1361,6 +1382,35 @@ class AgentRunService(
     }
 
     companion object {
+        internal fun readLastEventSeqFromFile(file: File, maxScanBytes: Long = 2L * 1024 * 1024): Long {
+            if (!file.isFile || file.length() == 0L) return 0L
+            return runCatching {
+                RandomAccessFile(file, "r").use { raf ->
+                    val len = raf.length()
+                    val stopPos = (len - maxScanBytes).coerceAtLeast(0L)
+                    var pos = len
+                    var carry = ""
+                    while (pos > stopPos) {
+                        val readLen = minOf(65_536L, pos - stopPos).toInt()
+                        val chunkStart = pos - readLen
+                        val buf = ByteArray(readLen).also { raf.seek(chunkStart); raf.readFully(it) }
+                        val combined = String(buf, Charsets.UTF_8) + carry
+                        val parts = combined.split('\n')
+                        carry = if (chunkStart > stopPos) parts.first() else ""
+                        val startIdx = if (chunkStart > stopPos) 1 else 0
+                        for (i in parts.lastIndex downTo startIdx) {
+                            val line = parts[i].trim()
+                            if (line.isEmpty()) continue
+                            val seq = runCatching { dataJson.decodeFromString<AgentRunEventDto>(line).seq }.getOrNull()
+                            if (seq != null && seq > 0L) return@use seq
+                        }
+                        pos = chunkStart
+                    }
+                    0L
+                }
+            }.getOrDefault(0L)
+        }
+
         internal fun resolveRunTargeting(
             scopedProjectId: ProjectId?,
             targetCardCode: String?,
