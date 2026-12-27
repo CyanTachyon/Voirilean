@@ -1340,11 +1340,15 @@ assert(
   `TeX tabular must render natively as HTML table with 0 warnings (got warnings=${JSON.stringify(texTabularRendered.warnings)})`,
 );
 
-// 18. Verify DeepSeek search provider & platform MCP settings UI wiring
+// 18. Verify DeepSeek search provider, platform MCP settings & compute leaderboard tabs wiring
 const sysSettingsTabSrc = readFileSync(resolve(clientDir, "admin/SystemSettingsTab.tsx"), "utf8");
 assert(
   sysSettingsTabSrc.includes('"DEEPSEEK"') && sysSettingsTabSrc.includes("mcpServers") && sysSettingsTabSrc.includes("/api/admin/mcp/test"),
   "SystemSettingsTab must expose DEEPSEEK webSearch provider, mcpServers editor, and /api/admin/mcp/test",
+);
+assert(
+  leaderboardSrc.includes("算力贡献") && leaderboardSrc.includes("/api/leaderboard/compute") && leaderboardSrc.includes("SlidingTabs"),
+  "Leaderboard must provide tasks/compute SlidingTabs and wire /api/leaderboard/compute",
 );
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point

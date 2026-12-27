@@ -3,13 +3,32 @@ import { ChevronRight } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
 import { clockTime, durationMs, errorMessage, formatDateTime, middleTruncate } from "./format";
-import { PaginationBar, TableSkeletonRows, VlSelect } from "./FormControls";
+import { PaginationBar, SlidingTabs, TableSkeletonRows, VlSelect } from "./FormControls";
 import { Modal } from "./Modal";
-import type { LeaderboardEntry, LeaderboardResponse, LeaderboardTaskItem, ProjectSummary, Slice } from "./schema";
+import type {
+  ComputeLeaderboardResponse,
+  LeaderboardEntry,
+  LeaderboardResponse,
+  LeaderboardTaskItem,
+  ProjectSummary,
+  Slice,
+} from "./schema";
 import { useSseResource } from "./useSseEvents";
+
+type LeaderboardTab = "tasks" | "compute";
 
 const PAGE_SIZE = 20;
 const LEADERBOARD_EVENTS = ["project_changed"] as const;
+const COMPUTE_EVENTS = ["jobs_changed", "workers_changed"] as const;
+const LEADERBOARD_TABS = [
+  { value: "tasks" as const, label: "任务贡献" },
+  { value: "compute" as const, label: "算力贡献" },
+] as const;
+const TASK_COLS = ["排名", "协作者", "完成卡片", "平均耗时", "累计耗时", "最近完成", "明细"] as const;
+const COMPUTE_COLS = ["排名", "协作者", "Lean 编译", "Agent 沙箱", "总算力时长"] as const;
+const renderHead = (cols: readonly string[]) => (
+  <thead><tr>{cols.map(c => <th key={c}>{c}</th>)}</tr></thead>
+);
 const rankTierClass = (rank: number) => (rank >= 1 && rank <= 3 ? ` rank-${rank}` : "");
 
 export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }: {
@@ -18,6 +37,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
   authVersion?: number;
   onSelect: (cardCode: string, projectId?: string) => void;
 }) {
+  const [tab, setTab] = useState<LeaderboardTab>("tasks");
   const [selectedProject, setSelectedProject] = useState<string>("");
   const [selectedUser, setSelectedUser] = useState<LeaderboardEntry | null>(null);
   const [taskPage, setTaskPage] = useState(1);
@@ -34,7 +54,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     setTaskError("");
   };
 
-  useEffect(() => { selectUserTasks(null); }, [selectedProject]);
+  useEffect(() => { selectUserTasks(null); }, [selectedProject, tab]);
 
   const leaderboardUrl = useMemo(() => {
     const qs = new URLSearchParams({ scope: effectiveScope });
@@ -42,21 +62,39 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
     return `/api/leaderboard?${qs}`;
   }, [effectiveScope, selectedProject]);
 
-  const { data: rawData, dataUrl, error, busy: loading, refresh } = useSseResource<LeaderboardResponse>({
+  const {
+    data: rawData, dataUrl, error: taskListError, busy: taskListLoading, refresh: refreshTasks,
+  } = useSseResource<LeaderboardResponse>({
     url: leaderboardUrl,
     events: LEADERBOARD_EVENTS,
     authVersion,
+    enabled: tab === "tasks",
     errorMessage: "查询协作者排行榜失败",
   });
   const data = dataUrl === leaderboardUrl ? rawData : undefined;
+
+  const {
+    data: computeData, error: computeError, busy: computeLoading, refresh: refreshCompute,
+  } = useSseResource<ComputeLeaderboardResponse>({
+    url: "/api/leaderboard/compute",
+    events: COMPUTE_EVENTS,
+    authVersion,
+    enabled: tab === "compute",
+    errorMessage: "查询算力贡献排行榜失败",
+  });
+
+  const activeError = tab === "tasks" ? taskListError : computeError;
+  const activeLoading = tab === "tasks" ? taskListLoading : computeLoading;
+  const activeHasData = tab === "tasks" ? Boolean(data) : Boolean(computeData);
+  const activeRefresh = tab === "tasks" ? refreshTasks : refreshCompute;
 
   const prevRefreshKeyRef = useRef(refreshKey);
   useEffect(() => {
     if (prevRefreshKeyRef.current !== refreshKey) {
       prevRefreshKeyRef.current = refreshKey;
-      void refresh(true);
+      void activeRefresh(true);
     }
-  }, [refreshKey, refresh]);
+  }, [refreshKey, activeRefresh]);
 
   useEffect(() => {
     if (!selectedUser) return;
@@ -104,72 +142,84 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
             className="eyebrow"
             style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "100%" }}
           >
-            协作者贡献统计 · {scopeLabel}
+            {tab === "tasks" ? `协作者贡献统计 · ${scopeLabel}` : "算力节点贡献统计 · 全平台"}
           </div>
           <h1>荣誉榜</h1>
-          <p>实时统计各项目已完成卡片排名，点击任意协作者查看分页任务明细。</p>
+          <p>
+            {tab === "tasks"
+              ? "实时统计各项目已完成卡片排名，点击任意协作者查看分页任务明细。"
+              : "实时统计协作者名下从属节点的 Lean 编译与 Agent 沙箱累计贡献（不含内置中央节点）。"}
+          </p>
         </div>
         <div className="leaderboard-controls">
-          <VlSelect
-            size="sm"
-            ariaLabel="选择统计项目范围"
-            value={selectedProject}
-            options={[
-              { value: "", label: "全部项目" },
-              ...projects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` })),
-            ]}
-            onChange={setSelectedProject}
+          <SlidingTabs
+            value={tab}
+            items={LEADERBOARD_TABS}
+            onChange={setTab}
+            variant="seg"
+            ariaLabel="切换荣誉榜维度"
           />
+          {tab === "tasks" && (
+            <VlSelect
+              size="sm"
+              ariaLabel="选择统计项目范围"
+              value={selectedProject}
+              options={[
+                { value: "", label: "全部项目" },
+                ...projects.map(p => ({ value: p.id, label: `${p.id} · ${p.title}` })),
+              ]}
+              onChange={setSelectedProject}
+            />
+          )}
           <button
             type="button"
             className="vl-btn sm"
-            onClick={() => void refresh(true)}
-            disabled={loading}
-          >{loading ? "查询中…" : "刷新榜单"}</button>
+            onClick={() => void activeRefresh(true)}
+            disabled={activeLoading}
+          >{activeLoading ? "查询中…" : "刷新榜单"}</button>
         </div>
       </div>
 
       <details className="leaderboard-note-disclosure" style={{ fontSize: 12.5, color: "var(--text-2)" }}>
         <summary style={{ cursor: "pointer", userSelect: "none", display: "inline-flex", alignItems: "center", gap: 6, listStyle: "none" }}>
           <ChevronRight size={13} className="vl-disclosure-chevron" />
-          <span>统计口径说明（实时汇总已完成卡片与领取耗时）</span>
+          <span>
+            {tab === "tasks"
+              ? "统计口径说明（实时汇总已完成卡片与领取耗时）"
+              : "统计口径说明（实时汇总从属节点 Lean 编译与 Agent 沙箱时长）"}
+          </span>
         </summary>
         <p className="leaderboard-note" style={{ margin: "6px 0 0", lineHeight: 1.6 }}>
-          统计口径：实时汇总所有已验收完成的任务卡，归属于完成验收会话的协作者；耗时自领取会话创建起算至卡片验收完成。仅在点击具体协作者后才分页加载对应任务清单。
+          {tab === "tasks"
+            ? "统计口径：实时汇总所有已验收完成的任务卡，归属于完成验收会话的协作者；耗时自领取会话创建起算至卡片验收完成。仅在点击具体协作者后才分页加载对应任务清单。"
+            : "统计口径：实时汇总各协作者名下从属节点（含历史已删除节点）已结束的 Lean 作业与已闭合 Agent 沙箱轮次时长（按每轮实际执行节点归属，不含空等时间与平台内置中央节点），按总算力时长降序排名。"}
         </p>
       </details>
 
-      {error && (
+      {activeError && (
         <div
           className="notice tone-danger"
           role="alert"
           style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}
         >
-          <span>{error}。{data ? "当前保留上次查询结果。" : "榜单暂不可用。"}</span>
-          <button type="button" className="vl-btn sm" onClick={() => void refresh(true)}>重试</button>
+          <span>{activeError}。{activeHasData ? "当前保留上次查询结果。" : "榜单暂不可用。"}</span>
+          <button type="button" className="vl-btn sm" onClick={() => void activeRefresh(true)}>重试</button>
         </div>
       )}
 
-      {!data ? (!error && (
-        <div className="leaderboard-table-wrap" role="status" aria-label="正在加载荣誉榜">
+      {!activeHasData ? (!activeError && (
+        <div className="leaderboard-table-wrap" role="status" aria-label={tab === "tasks" ? "正在加载荣誉榜" : "正在加载算力贡献榜"}>
           <table className="leaderboard-table">
-            <thead>
-              <tr>
-                <th>排名</th>
-                <th>协作者</th>
-                <th>完成卡片</th>
-                <th>平均耗时</th>
-                <th>累计耗时</th>
-                <th>最近完成</th>
-                <th>明细</th>
-              </tr>
-            </thead>
+            {renderHead(tab === "tasks" ? TASK_COLS : COMPUTE_COLS)}
             <tbody>
-              <TableSkeletonRows rows={5} widths={[24, 120, 52, 64, 64, 96, 48]} />
+              <TableSkeletonRows
+                rows={5}
+                widths={tab === "tasks" ? [24, 120, 52, 64, 64, 96, 48] : [24, 120, 100, 100, 80]}
+              />
             </tbody>
           </table>
         </div>
-      )) : (
+      )) : tab === "tasks" && data ? (
         <>
           <div className="leaderboard-meta">
             已完成卡片 <strong>{data.totalCompleted.toLocaleString()}</strong> 项
@@ -180,17 +230,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
           {data.entries.length ? (
             <div className="leaderboard-table-wrap vl-resp-table-wrap">
               <table className="leaderboard-table vl-resp-table">
-                <thead>
-                  <tr>
-                    <th>排名</th>
-                    <th>协作者</th>
-                    <th>完成卡片</th>
-                    <th>平均耗时</th>
-                    <th>累计耗时</th>
-                    <th>最近完成</th>
-                    <th>明细</th>
-                  </tr>
-                </thead>
+                {renderHead(TASK_COLS)}
                 <tbody>
                   {data.entries.map(row => {
                     const kinds = Object.entries(row.kindCounts || {})
@@ -252,7 +292,57 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
             <p className="leaderboard-empty">当前范围暂无已归属的完成卡片。</p>
           )}
         </>
-      )}
+      ) : computeData ? (() => {
+        const totals = computeData.entries.reduce(
+          (a, e) => ({ lj: a.lj + e.leanJobCount, ld: a.ld + e.leanDurationMs, sr: a.sr + e.sandboxRoundCount, sd: a.sd + e.sandboxDurationMs }),
+          { lj: 0, ld: 0, sr: 0, sd: 0 },
+        );
+        return (
+          <>
+            <div className="leaderboard-meta">
+              Lean 编译 <strong>{totals.lj.toLocaleString()}</strong> 次（{durationMs(totals.ld)}）
+              {" · "}Agent 沙箱 <strong>{totals.sr.toLocaleString()}</strong> 轮（{durationMs(totals.sd)}）
+              {" · "}上榜 <strong>{computeData.entries.length.toLocaleString()}</strong> 人
+              {" · "}实时查询于 <time dateTime={computeData.generatedAt}>{formatDateTime(computeData.generatedAt)}</time>
+            </div>
+            {computeData.entries.length ? (
+              <div className="leaderboard-table-wrap vl-resp-table-wrap">
+                <table className="leaderboard-table vl-resp-table">
+                  {renderHead(COMPUTE_COLS)}
+                  <tbody>
+                    {computeData.entries.map(row => (
+                      <tr key={row.userId}>
+                        <td data-label="排名">
+                          <span className={`leaderboard-rank${rankTierClass(row.rank)}`}>{String(row.rank).padStart(2, "0")}</span>
+                        </td>
+                        <td className="vl-resp-primary" data-label="协作者">
+                          <div>
+                            <strong style={{ fontWeight: 600 }}>{row.displayName || row.username}</strong>
+                            <div><small className="mono">@{row.username}</small></div>
+                          </div>
+                        </td>
+                        <td data-label="Lean 编译">
+                          {row.leanJobCount > 0 ? (
+                            <div><div><strong>{durationMs(row.leanDurationMs)}</strong></div><small>{row.leanJobCount.toLocaleString()} 次</small></div>
+                          ) : "—"}
+                        </td>
+                        <td data-label="Agent 沙箱">
+                          {row.sandboxRoundCount > 0 ? (
+                            <div><div><strong>{durationMs(row.sandboxDurationMs)}</strong></div><small>{row.sandboxRoundCount.toLocaleString()} 轮</small></div>
+                          ) : "—"}
+                        </td>
+                        <td data-label="总算力时长"><strong>{durationMs(row.totalDurationMs)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="leaderboard-empty">暂无已归属的从属节点算力贡献记录。</p>
+            )}
+          </>
+        );
+      })() : null}
 
       <Modal
         open={Boolean(selectedUser)}

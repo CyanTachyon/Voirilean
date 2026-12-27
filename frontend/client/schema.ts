@@ -701,6 +701,22 @@ export interface LeaderboardTaskItem {
   completedAt?: string | null;
 }
 
+export interface ComputeLeaderboardEntry {
+  rank: number;
+  userId: number;
+  username: string;
+  displayName: string;
+  leanJobCount: number;
+  leanDurationMs: number;
+  sandboxRoundCount: number;
+  sandboxDurationMs: number;
+  totalDurationMs: number;
+}
+export interface ComputeLeaderboardResponse {
+  generatedAt: string;
+  entries: ComputeLeaderboardEntry[];
+}
+
 export interface GitRemoteConfig {
   name: string;
   url: string;
