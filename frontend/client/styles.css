@@ -3520,6 +3520,7 @@ button.slot-capsule.busy:hover { background: var(--surface-3); transform: transl
 .vl-code-row { display: flex; align-items: stretch; gap: 8px; }
 .vl-code-row input { flex: 1; min-width: 0; }
 .vl-code-row button { flex-shrink: 0; white-space: nowrap; }
+.vl-code-row .vl-select { min-width: 0; width: 78px; height: auto; padding: 0 10px; }
 .vl-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vl-link-btn { padding: 0; border: 0; background: none; color: var(--text-2); font-size: 12px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .vl-link-btn:hover { color: var(--text-1); }

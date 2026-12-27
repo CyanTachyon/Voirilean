@@ -504,9 +504,7 @@ export function StartAgentModal({
                     }}
                     onChange={e => setForm(f => ({ ...f, maxDurationValue: e.target.value }))}
                   />
-                  <div style={{ flexShrink: 0, width: 78 }}>
-                    <VlSelect ariaLabel="总时长单位" value={form.maxDurationUnit} onChange={handleDurationUnitChange} options={DURATION_UNIT_OPTIONS} />
-                  </div>
+                  <VlSelect ariaLabel="总时长单位" value={form.maxDurationUnit} onChange={handleDurationUnitChange} options={DURATION_UNIT_OPTIONS} />
                 </div>
               </label>
               {!form.targeted && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
