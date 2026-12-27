@@ -14,6 +14,7 @@ const DEFAULT_POLICY: EditableProjectPolicy = {
   requireTerminalApproval: true,
   autoRollbackGenesis: false,
   requireCardNotes: true,
+  requireSplitProof: false,
 };
 
 const RESERVED_MODULE_ROOTS = new Set([

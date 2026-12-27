@@ -90,6 +90,7 @@ export interface ProjectPolicyConfig {
   requireTerminalApproval: boolean;
   autoRollbackGenesis: boolean;
   requireCardNotes: boolean;
+  requireSplitProof: boolean;
 }
 
 export interface ProjectDependencyBrief {

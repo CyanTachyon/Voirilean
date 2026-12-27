@@ -62,6 +62,7 @@ export function ProjectSettingsTab({
     project.config.requireTerminalApproval,
     project.config.autoRollbackGenesis,
     project.config.requireCardNotes,
+    project.config.requireSplitProof,
   ]);
 
   const handleCancelRebuild = async () => {
@@ -115,7 +116,8 @@ export function ProjectSettingsTab({
     policy.deduplicateInvalidBySameUser !== project.config.deduplicateInvalidBySameUser ||
     policy.requireTerminalApproval !== project.config.requireTerminalApproval ||
     policy.autoRollbackGenesis !== project.config.autoRollbackGenesis ||
-    policy.requireCardNotes !== project.config.requireCardNotes;
+    policy.requireCardNotes !== project.config.requireCardNotes ||
+    policy.requireSplitProof !== project.config.requireSplitProof;
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
