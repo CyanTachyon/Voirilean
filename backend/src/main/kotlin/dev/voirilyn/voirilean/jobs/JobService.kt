@@ -33,6 +33,7 @@ class JobService(
     private val projectAdmins: ProjectAdmins,
     private val sessions: Sessions,
     private val cards: Cards,
+    private val cardSplits: CardSplits,
     private val cardFeedbacks: CardFeedbacks,
     private val jobs: Jobs,
     private val workerNodes: WorkerNodes,
@@ -48,6 +49,9 @@ class JobService(
     private val gitMirrorService: GitMirrorService,
 ) {
     private val logger = VoirileanLogger.getLogger<JobService>()
+
+    @Volatile
+    var onDominoEnqueued: () -> Unit = {}
 
     sealed interface AcceptanceDispatchClaim {
         data class Claimed(val job: JobRecord, val refreshedFromSeq: Long?) : AcceptanceDispatchClaim
@@ -312,13 +316,111 @@ class JobService(
         attemptSteps = progressTracker.getLiveSteps(jobId.value, result?.attempt ?: attempt),
     )
 
+    private fun decodeAutoDominoPayloadOrNull(raw: String?): AutoDominoPayload? =
+        raw?.takeIf { "\"splitId\"" in it }?.let { runCatching { dataJson.decodeFromString<AutoDominoPayload>(it) }.getOrNull() }
+
+    /** Triggers standard `ACCEPTANCE` jobs for ready proof-carrying splits in [lockedProject] (caller holds project lock). */
+    suspend fun tryTriggerPendingDominoesInTx(
+        lockedProject: ProjectRecord,
+        fallbackUserId: UserId? = null,
+        dominoOut: MutableList<JobId>,
+    ) {
+        if (lockedProject.status != ProjectStatus.ACTIVE) return
+        val pendingSplits = cardSplits.listPendingDominoByProject(lockedProject.id)
+        if (pendingSplits.isEmpty()) return
+
+        val allCards = cards.listByProject(lockedProject.id)
+        val byId = allCards.associateByTo(linkedMapOf()) { it.id }
+        val byCode = allCards.associateByTo(linkedMapOf()) { it.code }
+        val activeSessions = sessions.listActiveByProject(lockedProject.id).toMutableList()
+        val headFiles = sourceStore.currentManifest(lockedProject.id)
+
+        for (split in pendingSplits) {
+            val reductionFiles = split.reductionFiles?.takeIf { it.isNotEmpty() } ?: continue
+            val parent = byId[split.parentCardId] ?: continue
+            val splitChildren = allCards.filter { it.createdBySplitId == split.id }
+            if (parent.status.isTerminalComplete() || parent.status.isVoided() ||
+                splitChildren.isEmpty() || splitChildren.any { it.status.isVoided() }
+            ) {
+                cardSplits.markDominoAttempted(split.id)
+                continue
+            }
+            if (!splitChildren.all { it.status.isTerminalComplete() } ||
+                !parent.dependsOn.all { byCode[it]?.status?.isDependencySatisfied() == true } ||
+                !CardGraphValidator.checkClaimable(lockedProject, parent, byCode, byId, activeSessions).claimable
+            ) continue
+            val ownerUserId = split.sessionId?.let { sessions.findById(it)?.userId } ?: fallbackUserId
+                ?: run { cardSplits.markDominoAttempted(split.id); continue }
+            val cand = when (val res = buildAcceptanceCandidate(lockedProject, parent, headFiles, reductionFiles)) {
+                is CandidateBuildResult.Ok -> res
+                is CandidateBuildResult.Err -> {
+                    cardSplits.markDominoAttempted(split.id)
+                    cardFeedbacks.create(
+                        parent.id, null, FeedbackKind.HUMAN_NOTE, "AUTO_DOMINO_SKIPPED",
+                        "自动多米诺验收未能启动：${res.reason}。拆卡归约证明草稿仍已保留（见 CardDetail.splitReductionDraft），请人工领取卡片完成验收。",
+                    )
+                    projects.bumpStateVersion(lockedProject.id)
+                    continue
+                }
+            }
+            if (!cardSplits.markDominoAttempted(split.id)) continue
+            val autoSessId = SessionId.random()
+            val autoSess = sessions.createSession(autoSessId, lockedProject.id, parent.id, ownerUserId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
+            cards.updateStatus(parent.id, CardStatus.ACTIVE)
+            workspaceManager.seedOverlayEntries(autoSessId, reductionFiles)
+            val dominoJobId = JobId.random()
+            jobs.create(
+                id = dominoJobId, projectId = lockedProject.id, sessionId = autoSessId, userId = ownerUserId,
+                kind = JobKind.ACCEPTANCE, targetPaths = parent.targetPath?.let(::listOf) ?: emptyList(),
+                targetMainlineRevisionSeq = lockedProject.headRevisionSeq, manifestFiles = cand.candidateFiles,
+                payloadJson = dataJson.encodeToString(AutoDominoPayload(split.id)),
+                reviewText = "Auto-domino acceptance from proof-carrying split ${split.id.value}",
+            )
+            activeSessions.add(autoSess)
+            parent.copy(status = CardStatus.ACTIVE).also { byId[parent.id] = it; byCode[parent.code] = it }
+            projects.bumpStateVersion(lockedProject.id)
+            dominoOut.add(dominoJobId)
+            logger.info("Auto-domino triggered for parent ${parent.code} (split=${split.id.value}, session=${autoSessId.value}, job=${dominoJobId.value})")
+        }
+    }
+
+    /** Post-commit finalizer for auto-domino jobs appended by [tryTriggerPendingDominoesInTx]. */
+    fun finalizeDominoJobs(projectId: ProjectId, dominoJobIds: List<JobId>) {
+        if (dominoJobIds.isEmpty()) return
+        dominoJobIds.forEach { jobLogStore.ensureLogFile(it) }
+        snapshotService.notifyChanged(projectId)
+        snapshotService.notifyJobsChanged()
+        onDominoEnqueued()
+    }
+
     private suspend fun onJobStoppedInTx(
-        kind: JobKind,
-        sessionId: SessionId?,
+        lockedProject: ProjectRecord?,
+        job: JobRecord,
+        reason: String? = null,
         lockedSession: SessionRecord? = null,
+        dominoOut: MutableList<JobId>? = null,
     ): Pair<SessionState?, Boolean> {
-        if (kind == JobKind.REBUILD) return null to true
-        val sess = lockedSession ?: sessionId?.let { sessions.findById(it) }
+        if (job.kind == JobKind.REBUILD) return null to true
+        val sess = lockedSession ?: job.sessionId?.let { sessions.lockForUpdate(it) }
+        if (job.kind == JobKind.ACCEPTANCE && decodeAutoDominoPayloadOrNull(job.payloadJson) != null) {
+            if (sess == null || !sess.state.isActive()) return sess?.state to false
+            val failText = reason?.takeIf { it.isNotBlank() } ?: "未知原因"
+            workspaceManager.deleteWorkspace(sess.id)
+            sessions.updateState(sess.id, SessionState.ABORTED, failureReason = "Auto-domino acceptance failed: $failText")
+            val card = cards.findById(sess.cardId)
+            if (card != null && card.status == CardStatus.ACTIVE) {
+                cards.updateStatus(card.id, CardStatus.READY)
+                cardFeedbacks.create(
+                    card.id, null, FeedbackKind.HUMAN_NOTE, "AUTO_DOMINO_FAILED",
+                    "自动多米诺验收未能通过（$failText），已释放卡片锁并退回 READY；拆卡归约证明草稿仍已保留（见 CardDetail.splitReductionDraft），请人工领取卡片继续修复。",
+                )
+            }
+            projects.bumpStateVersion(sess.projectId)
+            if (lockedProject != null && dominoOut != null) {
+                tryTriggerPendingDominoesInTx(lockedProject, fallbackUserId = sess.userId, dominoOut = dominoOut)
+            }
+            return SessionState.ABORTED to true
+        }
         if (sess != null && sess.state.isActive()) {
             sessions.touchActivity(sess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
         }
@@ -326,15 +428,16 @@ class JobService(
     }
 
     private suspend fun abortAcceptanceInTx(
+        lockedProject: ProjectRecord?,
         job: JobRecord,
         state: JobState,
         reason: String?,
         result: WorkerFrame.WorkerJobResult? = null,
         exitCodeOverride: Int? = result?.exitCode,
+        dominoOut: MutableList<JobId>? = null,
     ): Boolean {
         if (!finishJobInTx(job.id, job.attempt, state, exitCodeOverride, reason, result = result)) return false
-        onJobStoppedInTx(job.kind, job.sessionId)
-        return true
+        return onJobStoppedInTx(lockedProject, job, reason, dominoOut = dominoOut).second
     }
 
     private suspend fun finishJobSimple(
@@ -346,18 +449,20 @@ class JobService(
         result: WorkerFrame.WorkerJobResult,
     ) {
         buildArtifactStore.discardStagedArtifacts(job.id)
+        val dominoJobIds = mutableListOf<JobId>()
         val (handled, projectChanged) = SqlDatabase.tx {
-            projects.lockForUpdate(job.projectId)
+            dominoJobIds.clear()
+            val lockedProject = projects.lockForUpdate(job.projectId)
             val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
             if (!isJobResultFresh(freshJob, nodeId, result.attempt)) return@tx (false to false)
             if (!finishJobInTx(freshJob.id, freshJob.attempt, state, exitCode, reason, result = result)) return@tx (false to false)
-            val (_, changed) = onJobStoppedInTx(freshJob.kind, freshJob.sessionId)
-            true to changed
+            true to onJobStoppedInTx(lockedProject, freshJob, reason, dominoOut = dominoJobIds).second
         }
         if (handled) {
             progressTracker.clear(job.id.value)
             if (projectChanged) snapshotService.notifyChanged(job.projectId)
             snapshotService.notifyJobsChanged()
+            finalizeDominoJobs(job.projectId, dominoJobIds)
         }
     }
 
@@ -596,37 +701,28 @@ class JobService(
     ): AcceptanceDispatchClaim {
         val preSummary = jobs.findSummaryById(jobId) ?: return AcceptanceDispatchClaim.Skipped
         if (preSummary.state != JobState.QUEUED || preSummary.kind != JobKind.ACCEPTANCE) return AcceptanceDispatchClaim.Skipped
+        val dominoJobIds = mutableListOf<JobId>()
         val outcome = SqlDatabase.tx {
+            dominoJobIds.clear()
             val lockedProject = projects.lockForUpdate(preSummary.projectId) ?: return@tx AcceptanceDispatchClaim.Skipped
             val freshJob = jobs.lockForUpdate(jobId) ?: return@tx AcceptanceDispatchClaim.Skipped
             if (freshJob.state != JobState.QUEUED || freshJob.kind != JobKind.ACCEPTANCE) return@tx AcceptanceDispatchClaim.Skipped
             if (jobs.hasInFlightAcceptanceForProject(lockedProject.id, excludeJobId = freshJob.id)) return@tx AcceptanceDispatchClaim.Deferred
+            suspend fun abort(state: JobState, reason: String) =
+                AcceptanceDispatchClaim.Aborted(lockedProject.id, abortAcceptanceInTx(lockedProject, freshJob, state, reason, dominoOut = dominoJobIds))
 
             val freshSession = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
-            if (freshSession == null || !freshSession.state.isActive()) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "会话已结束 (${freshSession?.state})")
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
-            }
-            if (lockedProject.status == ProjectStatus.ARCHIVED) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "项目已归档，无法执行正式验收")
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
-            }
+            if (freshSession == null || !freshSession.state.isActive()) return@tx abort(JobState.CANCELLED, "会话已结束 (${freshSession?.state})")
+            if (lockedProject.status == ProjectStatus.ARCHIVED) return@tx abort(JobState.CANCELLED, "项目已归档，无法执行正式验收")
             val card = freshJob.cardId?.let { cards.findById(it) }
             if (card == null || card.status.isVoided() || card.status.isTerminalComplete()) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "任务卡已不存在或已处于终态 (${card?.status})")
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
+                return@tx abort(JobState.CANCELLED, "任务卡已不存在或已处于终态 (${card?.status})")
             }
             val allProjectCards = cards.listByProject(lockedProject.id).associateBy { it.code }
             val missingDeps = card.dependsOn.filter { allProjectCards[it]?.status?.isDependencySatisfied() != true }
-            if (missingDeps.isNotEmpty()) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, "依赖任务尚未完成: ${missingDeps.joinToString(", ")}")
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
-            }
+            if (missingDeps.isNotEmpty()) return@tx abort(JobState.FAILED, "依赖任务尚未完成: ${missingDeps.joinToString(", ")}")
             val drift = inspectAcceptanceDriftInTx(lockedProject, freshJob, card, allProjectCards, stageLabel = "排队")
-            if (drift.abortReason != null) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, drift.abortReason)
-                return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
-            }
+            if (drift.abortReason != null) return@tx abort(JobState.FAILED, drift.abortReason)
 
             val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: 0L
             var nextManifest = freshJob.manifestFiles
@@ -636,10 +732,7 @@ class JobService(
             if (drift.needsRefresh) {
                 val headFiles = sourceStore.currentManifest(lockedProject.id)
                 when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload)) {
-                    is CandidateBuildResult.Err -> {
-                        abortAcceptanceInTx(freshJob, JobState.FAILED, rebuilt.reason)
-                        return@tx AcceptanceDispatchClaim.Aborted(lockedProject.id, projectChanged = false)
-                    }
+                    is CandidateBuildResult.Err -> return@tx abort(JobState.FAILED, rebuilt.reason)
                     is CandidateBuildResult.Ok -> {
                         nextManifest = rebuilt.candidateFiles
                         nextPayloadJson = rebuilt.payload?.let { dataJson.encodeToString(it) }
@@ -675,6 +768,7 @@ class JobService(
             is AcceptanceDispatchClaim.Aborted -> {
                 if (outcome.projectChanged) snapshotService.notifyChanged(outcome.projectId)
                 snapshotService.notifyJobsChanged()
+                finalizeDominoJobs(outcome.projectId, dominoJobIds)
             }
             else -> Unit
         }
@@ -723,7 +817,9 @@ class JobService(
             "RESOURCE_FAILED" -> JobState.RESOURCE_FAILED
             else -> JobState.FAILED
         }
+        val dominoJobIds = mutableListOf<JobId>()
         val (applied, notifyProject) = SqlDatabase.tx {
+            dominoJobIds.clear()
             val lockedProject = projects.lockForUpdate(job.projectId) ?: return@tx (false to null)
             val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to null)
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
@@ -751,7 +847,8 @@ class JobService(
             if (!finishJobInTx(job.id, result.attempt, appliedState, reason = appliedReason, result = result)) {
                 return@tx (false to null)
             }
-            onJobStoppedInTx(freshJob.kind, freshJob.sessionId)
+            onJobStoppedInTx(lockedProject, freshJob, appliedReason)
+            if (changedProject != null) tryTriggerPendingDominoesInTx(lockedProject, freshJob.userId, dominoJobIds)
             true to changedProject
         }
         if (!applied) return
@@ -766,6 +863,7 @@ class JobService(
             )
         }
         snapshotService.notifyJobsChanged()
+        finalizeDominoJobs(job.projectId, dominoJobIds)
     }
 
     private suspend fun handleAcceptanceResult(
@@ -781,30 +879,33 @@ class JobService(
             )
         ) return
 
+        val dominoJobIds = mutableListOf<JobId>()
         val (handled, notifyProject, promotedLeanRevSeq) = SqlDatabase.tx {
+            dominoJobIds.clear()
             val lockedProject = projects.lockForUpdate(job.projectId) ?: return@tx Triple(false, null, null)
             val freshJob = jobs.lockForUpdate(job.id) ?: return@tx Triple(false, null, null)
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx Triple(false, null, null)
+            suspend fun abort(state: JobState, reason: String) = Triple(
+                true,
+                if (abortAcceptanceInTx(lockedProject, freshJob, state, reason, result = result, dominoOut = dominoJobIds)) lockedProject.id else null,
+                null,
+            )
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致", result = result)
-                return@tx Triple(true, null, null)
+                return@tx abort(JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致")
             }
             val freshSession = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
             if (freshSession == null || !freshSession.state.isActive()) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "会话已结束 (${freshSession?.state})", result = result)
-                return@tx Triple(true, null, null)
+                return@tx abort(JobState.CANCELLED, "会话已结束 (${freshSession?.state})")
             }
             if (lockedProject.status == ProjectStatus.ARCHIVED) {
-                abortAcceptanceInTx(freshJob, JobState.CANCELLED, "项目已归档，无法合并验收结果", result = result)
-                return@tx Triple(true, null, null)
+                return@tx abort(JobState.CANCELLED, "项目已归档，无法合并验收结果")
             }
 
             val headFiles = sourceStore.currentManifest(freshJob.projectId)
             val card = freshJob.cardId?.let { cards.findById(it) }!!
             val drift = inspectAcceptanceDriftInTx(lockedProject, freshJob, card, allProjectCards = null, stageLabel = "验收")
             if (drift.abortReason != null) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, drift.abortReason, result = result)
-                return@tx Triple(true, null, null)
+                return@tx abort(JobState.FAILED, drift.abortReason)
             }
 
             if (drift.needsRefresh) {
@@ -814,13 +915,11 @@ class JobService(
                     } else {
                         "验收期间主线 Lean 代码多次推进，超过最大自动重验次数，请重新提交 finish"
                     }
-                    abortAcceptanceInTx(freshJob, JobState.FAILED, rebaseReason, result = result)
-                    return@tx Triple(true, null, null)
+                    return@tx abort(JobState.FAILED, rebaseReason)
                 }
                 when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload)) {
                     is CandidateBuildResult.Err -> {
-                        abortAcceptanceInTx(freshJob, JobState.FAILED, rebuilt.reason, result = result)
-                        return@tx Triple(true, null, null)
+                        return@tx abort(JobState.FAILED, rebuilt.reason)
                     }
                     is CandidateBuildResult.Ok -> {
                         jobs.requeue(
@@ -840,8 +939,7 @@ class JobService(
             val currentTargetPath = card.targetPath
             val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.generatedPaths(lockedProject.moduleRoot), headFiles, card)
             val part = partitionMaintenanceTargetsResult(freshJob.projectId, headFiles, overlay, card).getOrElse { err ->
-                abortAcceptanceInTx(freshJob, JobState.FAILED, err.message ?: "维护卡目标校验失败", result = result)
-                return@tx Triple(true, null, null)
+                return@tx abort(JobState.FAILED, err.message ?: "维护卡目标校验失败")
             }
 
             val publishedSeq = if (part.mainlineOverlay.isNotEmpty() || (!currentTargetPath.isNullOrBlank() && card.targetCode != null)) {
@@ -854,7 +952,8 @@ class JobService(
                 projects.bumpStateVersion(freshJob.projectId)
                 lockedProject.headRevisionSeq
             }
-            val finalLeanRevSeq = projects.findById(freshJob.projectId)?.headLeanRevisionSeq ?: publishedSeq
+            val updatedProject = projects.findById(freshJob.projectId) ?: lockedProject
+            val finalLeanRevSeq = updatedProject.headLeanRevisionSeq
 
             if (card.kind == CardKind.MAINTENANCE && part.editedTargetCodes.isNotEmpty()) {
                 val allProjectCardsByCode = cards.listByProject(freshJob.projectId).associateBy { it.code }
@@ -883,12 +982,14 @@ class JobService(
             )
             cardFeedbacks.markResolvedForCard(card.id)
             cards.refreshBlockedToReady(freshJob.projectId)
-            if (card.kind == CardKind.TERMINAL) {
+            val finalProject = if (card.kind == CardKind.TERMINAL) {
                 projects.updateProject(freshJob.projectId, status = ProjectStatus.COMPLETED)
                 logger.info("TERMINAL card ${card.code} integrated; project ${freshJob.projectId} marked COMPLETED!")
-            }
+                updatedProject.copy(status = ProjectStatus.COMPLETED)
+            } else updatedProject
 
             finishJobInTx(freshJob.id, result.attempt, JobState.PASSED, exitCode = 0, publishedRevisionSeq = publishedSeq, result = result)
+            tryTriggerPendingDominoesInTx(finalProject, freshJob.userId, dominoJobIds)
             logger.info("Integrated card ${card.code} (project=${freshJob.projectId}, session=${freshJob.sessionId}, rev=#$publishedSeq, decls=${result.auditedDeclarations})")
             Triple(true, freshJob.projectId, finalLeanRevSeq)
         }
@@ -896,13 +997,14 @@ class JobService(
         progressTracker.clear(job.id.value)
         if (notifyProject != null) snapshotService.notifyChanged(notifyProject)
         finalizeArtifactPromotion(job.id, job.projectId, result.attempt, promotedLeanRevSeq, "ACCEPTANCE")
-        if (notifyProject != null) {
+        if (notifyProject != null && promotedLeanRevSeq != null) {
             val c = job.cardId?.let { cards.findById(it) }
             val code = c?.code ?: job.cardId?.cardCode() ?: "card"
             val title = c?.title?.takeIf { it.isNotBlank() } ?: "complete card"
             gitMirrorService.syncAfterMainlineChange(notifyProject, "feat($code): $title", body = c?.reviewSummary, actorUserId = job.userId)
         }
         snapshotService.notifyJobsChanged()
+        finalizeDominoJobs(job.projectId, dominoJobIds)
     }
 
     /**
@@ -962,7 +1064,7 @@ class JobService(
             val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to null)
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
-                abortAcceptanceInTx(freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致", result = result)
+                abortAcceptanceInTx(lockedProject, freshJob, JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致", result = result)
                 return@tx (true to null)
             }
             val targetRevSeq = freshJob.targetMainlineRevisionSeq ?: lockedProject.headLeanRevisionSeq
@@ -981,13 +1083,18 @@ class JobService(
     }
 
     /** Marks a single job `RESOURCE_FAILED` inside a transaction (used by worker disconnect/reconnect cleanup). */
-    suspend fun terminateActiveJobInTx(job: JobSummary, reason: String): Pair<Boolean, Boolean> {
-        if (!finishJobInTx(job.id, job.attempt, JobState.RESOURCE_FAILED, exitCode = 125, reason = reason, buildSeedUsed = job.buildSeedUsed)) {
+    suspend fun terminateActiveJobInTx(
+        lockedProject: ProjectRecord?,
+        job: JobRecord,
+        reason: String,
+        buildSeedUsed: Boolean = false,
+        dominoOut: MutableList<JobId>,
+    ): Pair<Boolean, Boolean> {
+        if (!finishJobInTx(job.id, job.attempt, JobState.RESOURCE_FAILED, exitCode = 125, reason = reason, buildSeedUsed = buildSeedUsed)) {
             return false to false
         }
         progressTracker.clear(job.id.value)
-        val (_, projectChanged) = onJobStoppedInTx(job.kind, job.sessionId)
-        return true to projectChanged
+        return true to onJobStoppedInTx(lockedProject, job, reason, dominoOut = dominoOut).second
     }
 
     suspend fun cancelJob(
@@ -998,9 +1105,11 @@ class JobService(
     ): CancelJobResponse {
         val preSummary = jobs.findSummaryById(jobId) ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
         val explicitReason = reason?.trim()?.takeIf { it.isNotEmpty() }?.take(500)
+        val dominoJobIds = mutableListOf<JobId>()
 
         val (cancelledJob, cancelReason, nextSessState, projectChanged) = SqlDatabase.tx {
-            projects.lockForUpdate(preSummary.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            dominoJobIds.clear()
+            val lockedProject = projects.lockForUpdate(preSummary.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val freshJob = jobs.lockForUpdate(jobId) ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
             if (expectedSessionId != null && freshJob.sessionId != expectedSessionId) {
                 finishCall(HttpStatus.NotFound.subStatus("作业不属于当前会话"))
@@ -1024,7 +1133,7 @@ class JobService(
             if (!marked) finishCall(HttpStatus.Conflict.subStatus("作业已结束，无法取消"))
 
             val freshSess = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
-            val (sessState, changed) = onJobStoppedInTx(freshJob.kind, freshJob.sessionId, lockedSession = freshSess)
+            val (sessState, changed) = onJobStoppedInTx(lockedProject, freshJob, resolvedReason, freshSess, dominoJobIds)
             CancelTxResult(freshJob, resolvedReason, sessState, changed)
         }
 
@@ -1034,6 +1143,7 @@ class JobService(
         if (workerId != null) runCatching { workerRegistry.cancelJob(workerId, cancelledJob.id.value) }
         if (projectChanged) snapshotService.notifyChanged(cancelledJob.projectId)
         snapshotService.notifyJobsChanged()
+        finalizeDominoJobs(cancelledJob.projectId, dominoJobIds)
         logger.info("Cancelled job ${cancelledJob.id.value} (kind=${cancelledJob.kind}, session=${cancelledJob.sessionId}, by=${actor.username}, workerNotified=${workerId != null}): $cancelReason")
         return CancelJobResponse(
             cancelledJob.id, cancelledJob.projectId, cancelledJob.sessionId, cancelledJob.kind,

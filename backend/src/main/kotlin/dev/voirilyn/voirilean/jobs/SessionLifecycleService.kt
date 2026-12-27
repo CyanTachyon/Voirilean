@@ -84,8 +84,10 @@ class SessionLifecycleService(
     private suspend fun sweepExpiredSessions() {
         val timeout = sessionConfig.inactivityTimeoutSeconds.seconds
         for (sess in sessions.findExpiredSessions(Clock.System.now(), timeout)) {
+            val dominoJobIds = mutableListOf<JobId>()
             val changedProject = SqlDatabase.tx {
-                projects.lockForUpdate(sess.projectId) ?: return@tx null
+                dominoJobIds.clear()
+                val lockedProject = projects.lockForUpdate(sess.projectId) ?: return@tx null
                 val fresh = sessions.lockForUpdate(sess.id) ?: return@tx null
                 val now = Clock.System.now()
                 if (fresh.state != SessionState.ACTIVE || sessions.expiresAtOf(fresh.id, now + timeout) >= now || jobs.hasActiveBySession(fresh.id)) {
@@ -97,9 +99,13 @@ class SessionLifecycleService(
                 val card = cards.findById(fresh.cardId)
                 if (card != null && card.status == CardStatus.ACTIVE) cards.updateStatus(card.id, CardStatus.READY)
                 projects.bumpStateVersion(fresh.projectId)
+                jobService.tryTriggerPendingDominoesInTx(lockedProject, fresh.userId, dominoJobIds)
                 fresh.projectId
             }
-            if (changedProject != null) snapshotService.notifyChanged(changedProject)
+            if (changedProject != null) {
+                snapshotService.notifyChanged(changedProject)
+                jobService.finalizeDominoJobs(changedProject, dominoJobIds)
+            }
         }
     }
 
@@ -269,8 +275,10 @@ class SessionLifecycleService(
         var cancelledJobs = 0
         var workspaceDeleted = false
         var rollbackOutcome = ThresholdRollbackOutcome()
+        val dominoJobIds = mutableListOf<JobId>()
 
         SqlDatabase.tx {
+            dominoJobIds.clear()
             val project = projects.lockForUpdate(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             cancelledJobs = cardSplitService.cancelSessionJobsInTx(session.id, reasonText, cancelEffects)
             val freshSession = sessions.lockForUpdate(session.id)
@@ -295,6 +303,7 @@ class SessionLifecycleService(
                 }
             }
             projects.bumpStateVersion(project.id)
+            jobService.tryTriggerPendingDominoesInTx(project, actor.id, dominoJobIds)
         }
 
         cardSplitService.dispatchCancelEffects(cancelEffects)
@@ -303,6 +312,7 @@ class SessionLifecycleService(
             gitMirrorService.syncAfterMainlineChange(session.projectId, "revert: rollback on invalid statement threshold", actor = actor)
         }
         snapshotService.notifyJobsChanged()
+        jobService.finalizeDominoJobs(session.projectId, dominoJobIds)
 
         return GiveUpResponse(
             sessionId = session.id, projectId = session.projectId, cardId = session.cardId,

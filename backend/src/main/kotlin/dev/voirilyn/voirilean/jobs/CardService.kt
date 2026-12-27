@@ -85,6 +85,17 @@ class CardService(
             CardDependencyView(dc?.id ?: CardId.of(project.id, code), code, dc?.title ?: code, dc?.status ?: CardStatus.BLOCKED)
         }
         val check = CardGraphValidator.checkClaimable(project, card, allByCode, allById, liveSessions, userMap)
+        val splitReductionDraft = if (!card.status.isTerminalComplete() && !card.status.isVoided()) {
+            cardSplits.findLatestDominoDraft(card.id)?.reductionFiles?.takeIf { it.isNotEmpty() }?.let { files ->
+                buildMap {
+                    for ((p, entry) in files) {
+                        runCatching { sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) }
+                            .getOrNull()
+                            ?.let { put(p, it) }
+                    }
+                }.takeIf { it.isNotEmpty() }
+            }
+        } else null
         return CardDetail(
             id = card.id, projectId = card.projectId, code = card.code, title = card.title,
             kind = card.kind, status = card.status, priority = card.priority, description = card.description,
@@ -95,7 +106,7 @@ class CardService(
             claimable = check.claimable, unclaimableReason = check.reason,
             activeSession = act?.let { toActiveBrief(it, userMap) },
             feedbacks = rawFeedbacks.map { it.toView(userMap) },
-            reviewSummary = card.reviewSummary, updatedAt = card.updatedAt,
+            reviewSummary = card.reviewSummary, splitReductionDraft = splitReductionDraft, updatedAt = card.updatedAt,
         )
     }
 

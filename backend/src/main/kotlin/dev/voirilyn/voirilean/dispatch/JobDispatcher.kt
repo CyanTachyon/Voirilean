@@ -426,8 +426,10 @@ class JobDispatcher(
         job: JobSummary,
         expectedNodeId: WorkerNodeId,
         reason: String,
+        dominoOut: MutableList<JobId>,
     ): Pair<Boolean, Boolean> = SqlDatabase.tx {
-        projects.lockForUpdate(job.projectId)
+        dominoOut.clear()
+        val lockedProject = projects.lockForUpdate(job.projectId)
         val fresh = jobs.lockForUpdate(job.id) ?: return@tx (false to false)
         if (fresh.state.isTerminal() || fresh.workerNodeId != expectedNodeId || fresh.attempt != job.attempt) {
             return@tx (false to false)
@@ -440,7 +442,7 @@ class JobDispatcher(
                 attemptSteps = progressTracker.getLiveSteps(fresh.id.value, fresh.attempt),
             ) to false
         } else {
-            jobService.terminateActiveJobInTx(job = job, reason = reason)
+            jobService.terminateActiveJobInTx(lockedProject, fresh, reason, job.buildSeedUsed, dominoOut)
         }
     }
 
@@ -457,12 +459,14 @@ class JobDispatcher(
         var changed = false
         for (job in dbJobs) {
             releaseInFlightJob(job.id.value, nodeId, finishSlot = false)
-            val (jobChanged, projectChanged) = requeueOrTerminateInTx(job, nodeId, reason)
+            val dominoJobIds = mutableListOf<JobId>()
+            val (jobChanged, projectChanged) = requeueOrTerminateInTx(job, nodeId, reason, dominoJobIds)
             if (jobChanged) {
                 progressTracker.clear(job.id.value)
                 changed = true
             }
             if (projectChanged) snapshotService.notifyChanged(job.projectId)
+            jobService.finalizeDominoJobs(job.projectId, dominoJobIds)
         }
         if (changed) snapshotService.notifyJobsChanged()
     }
@@ -743,7 +747,8 @@ class JobDispatcher(
                 else -> null
             } ?: continue
 
-            val (jobChanged, projectChanged) = requeueOrTerminateInTx(job, wid, zombieReason)
+            val dominoJobIds = mutableListOf<JobId>()
+            val (jobChanged, projectChanged) = requeueOrTerminateInTx(job, wid, zombieReason, dominoJobIds)
             if (jobChanged) {
                 logger.warning("Reconciling zombie job ${job.id.value} (state=${job.state}, worker=${wid.value}, attempt=${job.attempt}): $zombieReason")
                 releaseInFlightJob(job.id.value, wid, finishSlot = !cancelOnWorker, clearProgress = true)
@@ -751,6 +756,7 @@ class JobDispatcher(
                 anyJobChanged = true
             }
             if (projectChanged) snapshotService.notifyChanged(job.projectId)
+            jobService.finalizeDominoJobs(job.projectId, dominoJobIds)
         }
         if (anyJobChanged) snapshotService.notifyJobsChanged()
     }

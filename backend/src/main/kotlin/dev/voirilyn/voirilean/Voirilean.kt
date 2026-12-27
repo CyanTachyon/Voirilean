@@ -297,6 +297,7 @@ fun Application.init() {
     val sourceStore by inject<SourceStore>()
     val gitMirrorService by inject<dev.voirilyn.voirilean.source.GitMirrorService>()
     val sessionLifecycle by inject<SessionLifecycleService>()
+    val jobService by inject<dev.voirilyn.voirilean.jobs.JobService>()
     val jobDispatcher by inject<JobDispatcher>()
     val centralLocalExecutor by inject<CentralLocalExecutor>()
     val telemetryStore by inject<TelemetryStore>()
@@ -305,6 +306,7 @@ fun Application.init() {
     val workspaceZipBuilder by inject<WorkspaceZipBuilder>()
     val agentRunService by inject<dev.voirilyn.voirilean.agent.AgentRunService>()
 
+    jobService.onDominoEnqueued = { jobDispatcher.wake() }
     jobDispatcher.onSandboxFrame = { node, frame -> agentRunService.onWorkerFrame(node, frame) }
     jobDispatcher.onWorkerDisconnectedHook = { nodeId -> agentRunService.onWorkerDisconnected(nodeId) }
     jobDispatcher.onWorkerReconnectedHook = { nodeId -> agentRunService.onWorkerReconnected(nodeId) }
