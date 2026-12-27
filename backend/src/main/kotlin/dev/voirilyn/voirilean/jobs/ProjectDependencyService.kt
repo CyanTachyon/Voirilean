@@ -642,7 +642,7 @@ class ProjectDependencyService(
             for ((relPath, entry) in entries) {
                 if (!relPath.endsWith(".lean") || relPath == "test/Test/AxiomAudit.lean" || relPath == umbrella) continue
                 if (isDependency && relPath.startsWith("src/Targets/")) continue
-                val parsed = indexer.indexLeanCached(relPath, entry.sha256) { sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) }
+                val parsed = indexer.indexCompactCached(relPath, entry.sha256) { sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) }
                 for (decl in parsed.declarations) {
                     val shortLow = decl.shortName.lowercase()
                     val fullLow = decl.name.lowercase()

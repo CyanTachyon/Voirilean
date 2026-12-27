@@ -22,7 +22,10 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
-private class ActiveTxElement(val transaction: Transaction) : AbstractCoroutineContextElement(Key) {
+private class ActiveTxElement(
+    val transaction: Transaction,
+    val afterCommit: MutableList<() -> Unit> = mutableListOf(),
+) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ActiveTxElement>
 }
 
@@ -47,6 +50,13 @@ object SqlDatabase : KoinComponent {
     internal suspend fun currentActiveTx(): Transaction? =
         coroutineContext[ActiveTxElement]?.transaction
 
+    /** Registers a callback to execute immediately after the enclosing PostgreSQL transaction commits. */
+    suspend fun onAfterCommit(action: () -> Unit) {
+        val elem = coroutineContext[ActiveTxElement]
+        if (elem != null) synchronized(elem.afterCommit) { elem.afterCommit.add(action) }
+        else action()
+    }
+
     /**
      * Runs [block] inside a single PostgreSQL transaction shared across all DAO calls.
      * Reuses an enclosing active transaction scoped in the current [CoroutineContext].
@@ -54,9 +64,15 @@ object SqlDatabase : KoinComponent {
     suspend fun <R> tx(block: suspend Transaction.() -> R): R {
         currentActiveTx()?.let { return it.block() }
         val db = cachedDb ?: getKoin().get<Database>().also { cachedDb = it }
-        return newSuspendedTransaction(Dispatchers.IO, db) {
-            withContext(ActiveTxElement(this)) { block() }
+        var hooks: List<() -> Unit> = emptyList()
+        val result = newSuspendedTransaction(Dispatchers.IO, db) {
+            val elem = ActiveTxElement(this)
+            withContext(elem) { block() }.also {
+                hooks = synchronized(elem.afterCommit) { elem.afterCommit.toList() }
+            }
         }
+        hooks.forEach { runCatching(it) }
+        return result
     }
 
     /**

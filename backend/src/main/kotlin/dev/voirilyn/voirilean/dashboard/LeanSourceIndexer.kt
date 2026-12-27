@@ -7,11 +7,44 @@ import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.utils.LruCache
 
 class LeanSourceIndexer {
+    data class CompactLeanDecl(
+        val name: String,
+        val kind: String,
+        val signature: String,
+        val line: Int,
+    ) {
+        val shortName: String get() = name.substringAfterLast('.')
+    }
+
+    data class CompactLeanModule(
+        val id: String,
+        val path: String,
+        val blobHash: String,
+        val imports: List<String>,
+        val declarations: List<CompactLeanDecl>,
+    )
+
+    // Full 4000-char signature cache for single-module inspection; compact 320-char cache sized to hold all active projects
     private val cache = LruCache<String, LeanModule>(maxEntries = 512, initialCapacity = 512)
+    private val compactCache = LruCache<String, CompactLeanModule>(maxEntries = 12_000, initialCapacity = 2048)
 
     fun indexLeanCached(path: String, sha256: String, sourceProvider: () -> String): LeanModule =
         cache.getOrPut("$path:$sha256") {
-            indexLean(path, sourceProvider()).copy(blobHash = sha256)
+            indexLean(path, sourceProvider(), maxSigLen = 4000).copy(blobHash = sha256)
+        }
+
+    fun indexCompactCached(path: String, sha256: String, sourceProvider: () -> String): CompactLeanModule =
+        compactCache.getOrPut("$path:$sha256") {
+            val full = cache["$path:$sha256"] ?: indexLean(path, sourceProvider(), maxSigLen = 320)
+            CompactLeanModule(
+                id = full.id,
+                path = full.path,
+                blobHash = sha256,
+                imports = full.imports,
+                declarations = full.declarations.map { d ->
+                    CompactLeanDecl(d.name, d.kind, if (d.signature.length > 320) d.signature.take(320) else d.signature, d.line)
+                },
+            )
         }
 
     private val boundaryRegex = Regex("""[ \t]*(?:@\[[^\]]*\]\s*)*(?:namespace|end|variable|theorem|lemma|def|abbrev|structure|class|inductive|instance)\b""")
@@ -25,9 +58,9 @@ class LeanSourceIndexer {
 
     private fun isIdentChar(c: Char): Boolean = c.isLetterOrDigit() || c == '_' || c == '\''
 
-    private fun signatureEnd(masked: String, from: Int): Int {
+    private fun signatureEnd(masked: String, from: Int, maxScan: Int): Int {
         var depth = 0
-        val limit = minOf(masked.length, from + 4000)
+        val limit = minOf(masked.length, from + maxScan)
         for (i in from until limit) {
             val ch = masked[i]
             when (ch) {
@@ -48,7 +81,7 @@ class LeanSourceIndexer {
         return limit
     }
 
-    fun indexLean(path: String, source: String): LeanModule {
+    fun indexLean(path: String, source: String, maxSigLen: Int = 4000): LeanModule {
         val masked = SourceChecks.stripLeanCommentsAndStrings(source)
         val imports = importRegex.findAll(masked).map { it.groupValues[1] }.toList()
         val declarations = mutableListOf<LeanDeclaration>()
@@ -87,9 +120,9 @@ class LeanSourceIndexer {
             val lineNum = lineOf(from)
             val shortName = nameRegex.find(tail.trim())?.value ?: "$kind@$lineNum"
             val kindEnd = match.groups[2]?.range?.last?.plus(1) ?: (from + match.value.indexOf(kind) + kind.length)
-            val end = signatureEnd(masked, kindEnd)
+            val end = signatureEnd(masked, kindEnd, maxSigLen + 64)
             var sig = source.substring(from, end).trim()
-            if (sig.length > 4000) sig = sig.take(4000) + " …"
+            if (sig.length > maxSigLen) sig = if (maxSigLen >= 4000) sig.take(maxSigLen) + " …" else sig.take(maxSigLen)
             val fullName = if (shortName.startsWith("_root_.")) shortName.removePrefix("_root_.")
             else listOf(namespace, shortName).filter { it.isNotEmpty() }.joinToString(".")
             declarations.add(
