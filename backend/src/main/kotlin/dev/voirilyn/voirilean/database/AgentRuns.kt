@@ -272,4 +272,17 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         }
         updated
     }
+
+    data class AgentRunComputeRow(
+        val workerNodeId: WorkerNodeId?,
+        val status: AgentRunStatus,
+        val elapsedMs: Long,
+        val rounds: List<AgentRunRoundMeta>,
+    )
+
+    suspend fun listComputeRows(): List<AgentRunComputeRow> = query {
+        select(table.workerNodeId, table.status, table.elapsedMs, table.roundsJson)
+            .where { table.startedAt.isNotNull() }
+            .map { AgentRunComputeRow(it[table.workerNodeId], it[table.status], it[table.elapsedMs], it[table.roundsJson]) }
+    }
 }

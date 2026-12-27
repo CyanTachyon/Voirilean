@@ -881,4 +881,24 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             }
         }
     }
+
+    data class OwnerLeanComputeStat(val ownerUserId: UserId, val jobCount: Int, val totalDurationMs: Long)
+
+    /** Pure Exposed DSL aggregation of finished Lean compute jobs by worker node owner (excluding built-in central). */
+    suspend fun queryComputeStatsByOwner(): List<OwnerLeanComputeStat> = query {
+        val ownerCol = WorkerNodes.WorkerNodeTable.ownerUserId
+        val cntExpr = JobTable.id.count()
+        val sumDurExpr = JobTable.durationMs.sum()
+        JobTable.innerJoin(WorkerNodes.WorkerNodeTable, { JobTable.workerNodeId }, { WorkerNodes.WorkerNodeTable.id })
+            .select(ownerCol, cntExpr, sumDurExpr)
+            .where {
+                ownerCol.isNotNull() and JobTable.finishedAt.isNotNull() and
+                    JobTable.durationMs.isNotNull() and (JobTable.durationMs greater 0L)
+            }
+            .groupBy(ownerCol)
+            .mapNotNull { r ->
+                val uid = r[ownerCol] ?: return@mapNotNull null
+                OwnerLeanComputeStat(uid, r[cntExpr].toInt(), r[sumDurExpr] ?: 0L)
+            }
+    }
 }

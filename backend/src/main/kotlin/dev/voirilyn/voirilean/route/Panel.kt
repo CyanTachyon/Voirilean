@@ -259,6 +259,11 @@ fun Route.panelRoutes() {
                 )
             }
 
+            get("/leaderboard/compute") {
+                call.requireDashboardRead()
+                finishCall(HttpStatus.OK, leaderboardService.getComputeLeaderboard())
+            }
+
             get("/leaderboard/{userId}/tasks") {
                 call.requireDashboardRead()
                 val userId = call.reqId("userId", String::toUserIdOrNull, "无效的 userId")

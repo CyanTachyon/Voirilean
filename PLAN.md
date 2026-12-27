@@ -693,7 +693,7 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | --- | --- | --- | --- |
 | `id` | `UUID` | `PRIMARY KEY` | 节点 UUID，对应 `WorkerNodeId` |
 | `owner_user_id` | `INTEGER` | `NULL REFERENCES users(id)` | 节点所属用户（系统内置 `central` 为 `NULL`；远程从属节点来自 `userUuid`） |
-| `node_name` | `VARCHAR(64)` | `NOT NULL` | 节点名称（内置中央固定为 `"central"`；远程节点同一用户下 `UNIQUE(owner_user_id, node_name)`） |
+| `node_name` | `VARCHAR(64)` | `NOT NULL` | 节点名称（内置中央固定为 `"central"`；远程节点同一用户下未删除节点 `UNIQUE(owner_user_id, node_name) WHERE deleted_at IS NULL`） |
 | `label` | `VARCHAR(128)` | `NOT NULL` | 面板展示名称 |
 | `is_builtin_central` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | 是否为中央服务器内置系统算力节点（不可删除） |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | 管理员可停用/启用 |
@@ -713,6 +713,7 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `remote_address` | `VARCHAR` | `NULL` | 最近连接来源 IP（仅用于监控页按权限脱敏展示） |
 | `os_platform` | `VARCHAR(64)` | `NULL` | 节点操作系统与架构（简洁统一格式，如 `Linux x86_64`、`macOS arm64`、`Windows x86_64`） |
 | `cpu_cores` / `memory_total_bytes` / `disk_total_bytes` | `INT/BIGINT` | `NULL` | 硬件资源规格 |
+| `deleted_at` | `TIMESTAMPTZ` | `NULL` | 软删除时间戳（`DELETE /api/workers/{id}` 仅写入 `deleted_at` 并置 `enabled=false`，保留历史作业、会话与算力贡献归属，同时允许同用户复用同名节点） |
 
 #### 10) `project_manifests` — 分项目当前主线清单表（每项目严格 1 行）
 
@@ -818,7 +819,7 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `stop_reason` | `TEXT` | `NULL` | 结束或失败原因（已自动脱敏） |
 | `started_at` / `finished_at` / `created_at` | `TIMESTAMPTZ` | `created_at NOT NULL` | 起止与创建时间 |
 
-索引与原生 SQL 边界：`worker_nodes` 通过 `WorkerNodeTable.init {}` 声明 `ux_worker_owner_name (owner_user_id, node_name)` 与 `ux_worker_builtin_central` 部分唯一索引；`StorageJanitor` 在单个 `REPEATABLE READ READ ONLY` 事务中跨 `project_manifests`、`project_revision_snapshots`、`session_files`、`jobs` 读取 MVCC 一致引用快照，并结合 `project_dependencies` 保护被钉选的上游编译产物。原生 SQL 仅用于 PostgreSQL 专有语法（`pg_advisory_xact_lock`、`manifest_json -> ?` 单键/多键直查、`jsonb_each(manifest_json)` Blob 扫描、`PERCENTILE_CONT(0.9)` 窗口聚合与节点吞吐聚合）。
+索引与原生 SQL 边界：`worker_nodes` 通过 `WorkerNodeTable.init {}` 声明部分唯一索引 `ux_worker_owner_name (owner_user_id, node_name) WHERE deleted_at IS NULL` 与 `ux_worker_builtin_central`；`StorageJanitor` 在单个 `REPEATABLE READ READ ONLY` 事务中跨 `project_manifests`、`project_revision_snapshots`、`session_files`、`jobs` 读取 MVCC 一致引用快照，并结合 `project_dependencies` 保护被钉选的上游编译产物。原生 SQL 仅用于 PostgreSQL 专有语法（`pg_advisory_xact_lock`、`manifest_json -> ?` 单键/多键直查、`jsonb_each(manifest_json)` Blob 扫描、`PERCENTILE_CONT(0.9)` 窗口聚合与节点吞吐聚合）。
 
 ### 5.3 核心状态机
 
@@ -1327,6 +1328,7 @@ stateDiagram-v2
 | `GET /api/events?projectId=...` | 同上（支持 `?token=<jwt>`） | 类型化 SSE 事件流：推送 4 类事件 + 25s keepalive——`project_changed`（按 `projectId` 过滤）、`jobs_changed`、`workers_changed`（含 `WorkerBundleService` OpenJDK 17 JRE 预热状态变更）与内存直推的 `job_progress`（携带 `jobId`/`attempt`/`phase`/`activeStep*`/`steps`/`hasNewLog`，阶段/步骤/进度变更立即推送，纯日志增量按单作业 300ms 节流 + 350ms 尾包兜底，0 数据库查询）；前端全局共享单条 `EventSource("/api/events")` 连接并按事件原地 patch 进度与触发日志增量拉取，除算力网 15s 遥测曲线刷新外全站零定时轮询 | `text/event-stream` |
 | `GET /api/monitor?range=1h\|6h\|24h\|3d[&projectId=<slug>]` | 同上 | 统一算力网遥测与节点控制快照（合并原 `GET /api/workers`）：仅执行 3 次轻量查询（节点表、节点所属用户、活跃作业），返回集群 CPU/内存/磁盘/网络收发（含 `rxBytes`/`txBytes` 周期累计）4 维历史曲线、各节点系统平台 `osPlatform`、所属用户公开名 `ownerUsername`/`ownerDisplayName`（中央内置节点为 `null`）、工具链环境状态（`runtimeMatched`/`readyEnvs`/`preparingEnvs`/`failedEnvs`/`envVersions`）、槽位/容量配额/角色与操作权限（`capacityConfig`/`preferRemoteForDiagnostic`/`canEditSlots`/`canEditRoles`）及 5 字段轻量在途作业 `activeJobs: List<MonitorActiveJob>`（`id`/`projectId`/`cardCode`/`kind`/`phase`）；`ip` 仅向管理员或节点所有者返回 | `MonitorSnapshot` |
 | `GET /api/leaderboard?scope=project\|all&projectId=...` | 同上 | 通过 `Cards` 单表纯 Exposed DSL 实时汇总处于 `COMPLETED` 状态的卡片及 `completed_by_user_id` 归属排名（支持按单项目或全平台聚合，不一次性下发任务明细） | `LeaderboardResponse` |
+| `GET /api/leaderboard/compute` | 同上 | 全平台算力贡献榜（纯 Exposed DSL，不含内置中央节点，保留已软删节点的历史算力归属）：合并 `jobs INNER JOIN worker_nodes` 按所有者汇总的 Lean 编译次数与耗时，以及 `agent_runs` 按每轮 `workerNodeId` 与已闭合 `[startedAt, finishedAt]` 区间归属的沙箱轮次与时长（排除 `WAITING` 空等与进行中轮次，兼容无轮次时间戳的旧终态运行回退 `elapsedMs`），按总算力时长降序竞争排名 | `ComputeLeaderboardResponse` |
 | `GET /api/leaderboard/{userId}/tasks?scope=...&projectId=...&begin=0&count=20` | 同上 | 通过 `Cards` 单表纯 Exposed DSL（`call.getPage` + `Query.asSlice`）懒加载分页查询指定协作者在当前项目或全平台下已完成的卡片清单与耗时明细 | `Slice<LeaderboardTaskItem>` (`totalSize`, `begin`, `count`, `list`) |
 | `GET /api/queue-metrics` | 同上 | 单扫 CTE SQL 汇总 `jobs` 表的 `1h`/`24h`/`168h` 正式/普通排队与执行分位统计（`AVG`/`PERCENTILE_CONT(0.9)`）、实测落库的 `prepareMs`/`buildMs`/`auditMs` 分阶段耗时、单次 Exposed 查询分桶汇总的慢作业榜（`SlowJobEntry` 含 `sessionId` 供卡片档案精确直达单会话）、精简在途摘要（`ActiveJobBrief`）与节点吞吐表现 | `QueueMetricsResponse` |
 | `GET /api/projects/{id}/files` / `GET /api/projects/{id}/admins` / `GET /api/projects/{id}/dependencies` / `GET /api/cards/{id}/approval-context` | 同上（遵循 `publicDashboardRead`） | 只读项目配置浏览接口：返回全项目文件树（仅向当前项目管理员标记 `docs/` `owned=true`）、项目管理员与全局管理员公开名单（无 `email`/`workUuid`）、项目间直接/传递/下游依赖与 Agent 变更申请队列、以及 `PENDING_APPROVAL` 终极卡只读审阅上下文 | `List<WorkspaceFileEntry>` / `ProjectAdminListResponse` / `ProjectDependenciesResponse` / `CardApprovalContextResponse` |

@@ -384,6 +384,25 @@ data class LeaderboardTaskItem(
 )
 
 @Serializable
+data class ComputeLeaderboardEntry(
+    val rank: Int,
+    val userId: Int,
+    val username: String,
+    val displayName: String,
+    val leanJobCount: Int,
+    val leanDurationMs: Long,
+    val sandboxRoundCount: Int,
+    val sandboxDurationMs: Long,
+    val totalDurationMs: Long,
+)
+
+@Serializable
+data class ComputeLeaderboardResponse(
+    val generatedAt: String,
+    val entries: List<ComputeLeaderboardEntry>,
+)
+
+@Serializable
 data class QueueMeasure(
     val n: Int,
     val mean: Double? = null,

@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.dataClass
 
+import kotlinx.datetime.Instant
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -55,6 +56,7 @@ data class WorkerNodeRecord(
     val cpuCores: Int?,
     val memoryTotalBytes: Long?,
     val diskTotalBytes: Long?,
+    val deletedAt: Instant? = null,
 ) {
     fun toConfigUpdate() = WorkerFrame.CentralConfigUpdate(
         enabled, configuredSlots, allowDiagnostic, allowAcceptance,

@@ -68,7 +68,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { ProjectDocsService(get(), get(), get(), get(), get(), get()) }
         single { OperationsQueryService(get(), get(), get(), get(), get(), get(), get(), get()) }
         single { QueueMetricsService(get(), get(), get()) }
-        single { LeaderboardService(get(), get(), get()) }
+        single { LeaderboardService(get(), get(), get(), get(), get(), get()) }
         single { ProjectService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { CardSplitService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { JobService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }

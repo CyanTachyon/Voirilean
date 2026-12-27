@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.utils.single
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import kotlinx.datetime.Clock
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -11,6 +12,7 @@ import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.json.jsonb
+import org.jetbrains.exposed.sql.kotlin.datetime.timestamp
 
 class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     object WorkerNodeTable : IdTable<WorkerNodeId>("worker_nodes") {
@@ -38,10 +40,13 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val cpuCores = integer("cpu_cores").nullable()
         val memoryTotalBytes = long("memory_total_bytes").nullable()
         val diskTotalBytes = long("disk_total_bytes").nullable()
+        val deletedAt = timestamp("deleted_at").nullable()
         override val primaryKey = PrimaryKey(id)
 
         init {
-            uniqueIndex("ux_worker_owner_name", ownerUserId, nodeName)
+            uniqueIndex("ux_worker_owner_name", ownerUserId, nodeName) {
+                deletedAt.isNull()
+            }
             uniqueIndex("ux_worker_builtin_central", isBuiltinCentral) {
                 isBuiltinCentral eq true
             }
@@ -73,6 +78,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         cpuCores = row[WorkerNodeTable.cpuCores],
         memoryTotalBytes = row[WorkerNodeTable.memoryTotalBytes],
         diskTotalBytes = row[WorkerNodeTable.diskTotalBytes],
+        deletedAt = row[WorkerNodeTable.deletedAt],
     )
 
     private data class NodeRuntimeFields(
@@ -177,7 +183,11 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         hello: WorkerFrame.WorkerHello,
         remoteAddress: String?,
     ): WorkerNodeRecord = upsertNode(
-        lookup = { (WorkerNodeTable.ownerUserId eq ownerUserId) and (WorkerNodeTable.nodeName eq nodeName) },
+        lookup = {
+            (WorkerNodeTable.ownerUserId eq ownerUserId) and
+                (WorkerNodeTable.nodeName eq nodeName) and
+                WorkerNodeTable.deletedAt.isNull()
+        },
         ownerUserId = ownerUserId,
         nodeName = nodeName,
         label = nodeName,
@@ -236,13 +246,16 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         ),
     )
 
-    suspend fun findById(id: WorkerNodeId): WorkerNodeRecord? = query {
-        selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)
+    suspend fun findById(id: WorkerNodeId, includeDeleted: Boolean = false): WorkerNodeRecord? = query {
+        selectAll().where {
+            val base = table.id eq id
+            if (includeDeleted) base else base and table.deletedAt.isNull()
+        }.singleOrNull()?.let(::deserialize)
     }
 
     suspend fun findByOwnerAndName(ownerUserId: UserId, nodeName: String): WorkerNodeRecord? = query {
         selectAll()
-            .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) }
+            .where { (table.ownerUserId eq ownerUserId) and (table.nodeName eq nodeName) and table.deletedAt.isNull() }
             .singleOrNull()
             ?.let(::deserialize)
     }
@@ -255,18 +268,19 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         }
     }
 
-    suspend fun listAll(): List<WorkerNodeRecord> = query {
-        selectAll().orderBy(table.isBuiltinCentral to SortOrder.DESC, table.nodeName to SortOrder.ASC).map(::deserialize)
+    suspend fun listAll(includeDeleted: Boolean = false): List<WorkerNodeRecord> = query {
+        val q = if (includeDeleted) selectAll() else selectAll().where { table.deletedAt.isNull() }
+        q.orderBy(table.isBuiltinCentral to SortOrder.DESC, table.nodeName to SortOrder.ASC).map(::deserialize)
     }
 
     suspend fun listByOwner(ownerUserId: UserId): List<WorkerNodeRecord> = query {
-        selectAll().where { table.ownerUserId eq ownerUserId }
+        selectAll().where { (table.ownerUserId eq ownerUserId) and table.deletedAt.isNull() }
             .orderBy(table.nodeName to SortOrder.ASC)
             .map(::deserialize)
     }
 
     suspend fun countByOwner(ownerUserId: UserId): Int = query {
-        selectAll().where { table.ownerUserId eq ownerUserId }.count().toInt()
+        selectAll().where { (table.ownerUserId eq ownerUserId) and table.deletedAt.isNull() }.count().toInt()
     }
 
     suspend fun updateRuntimeReport(
@@ -307,7 +321,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
     }
 
     suspend fun deleteById(id: WorkerNodeId): Boolean = query {
-        Jobs.JobTable.update({ Jobs.JobTable.workerNodeId eq id }) { it[Jobs.JobTable.workerNodeId] = null }
-        deleteWhere { table.id eq id } > 0
+        update({ (table.id eq id) and table.deletedAt.isNull() }) {
+            it[table.deletedAt] = Clock.System.now()
+            it[table.enabled] = false
+        } > 0
     }
 }

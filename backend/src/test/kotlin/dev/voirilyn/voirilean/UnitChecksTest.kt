@@ -9,10 +9,13 @@ import dev.voirilyn.voirilean.config.IsolationMode
 import dev.voirilyn.voirilean.config.JobConfig
 import dev.voirilyn.voirilean.config.RuntimeConfig
 import dev.voirilyn.voirilean.config.WorkerServerUrls
+import dev.voirilyn.voirilean.dashboard.LeaderboardService
 import dev.voirilyn.voirilean.dashboard.LeanSourceIndexer
 import dev.voirilyn.voirilean.dashboard.MonitorWorkloadBundle
 import dev.voirilyn.voirilean.dashboard.ProjectCodeStatsService
 import dev.voirilyn.voirilean.dataClass.*
+import dev.voirilyn.voirilean.database.AgentRuns
+import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.Sessions
 import dev.voirilyn.voirilean.database.utils.likePattern
@@ -3328,6 +3331,7 @@ class UnitChecksTest {
     @Test fun agentWhoAmIAndOptimizedCliOutputs() = testAgentWhoAmIAndOptimizedCliOutputs()
     @Test fun adminSystemSettingsHotReloadAndRedaction() = testAdminSystemSettingsHotReloadAndRedaction()
     @Test fun splitProofReductionAuditAndDomino() = testSplitProofReductionAuditAndDomino()
+    @Test fun computeLeaderboardAggregation() = testComputeLeaderboardAggregation()
 }
 
 private fun testMcpServerBasics() {
@@ -4371,4 +4375,47 @@ private fun testSplitProofReductionAuditAndDomino() {
     val splitTpl = WorkspaceZipBuilder::class.java.getResourceAsStream("/agent-workspace/templates/split.example.json")!!.reader().readText()
     assertTrue("\"reductionFiles\"" in splitTpl && "\"dependsOn\": []" in splitTpl && "def Statement" !in splitTpl, "split.example.json must model flat proof-carrying split without stub alias")
     println("[PASS] Proof-Carrying Split policy, Option A flat split, reduction validation & AutoDominoPayload")
+}
+
+private fun testComputeLeaderboardAggregation() {
+    val t0 = Instant.parse("2026-06-01T00:00:00Z")
+    val t1 = Instant.parse("2026-06-01T00:10:00Z")
+    val t2 = Instant.parse("2026-06-01T00:25:00Z")
+    val t3 = Instant.parse("2026-06-01T00:40:00Z")
+    fun mkUser(id: Int, name: String) = UserRecord(
+        UserId(id), name, name.uppercase(), "$name@example.com", "x", Permission.USER,
+        workUuid = "u-$id", mcpToken = "m-$id", disabled = false, lastPasswordChange = t0, createdAt = t0,
+    )
+    val (uAlice, uBob, uCara) = listOf(mkUser(1, "alice"), mkUser(2, "bob"), mkUser(3, "cara"))
+    val (nCentral, nAliceDel, nBobLive, nCaraDel) = List(4) { WorkerNodeId.random() }
+    val nodeOwners = mapOf(nAliceDel to uAlice.id, nBobLive to uBob.id, nCaraDel to uCara.id) // central omitted
+
+    val leanStats = listOf(
+        Jobs.OwnerLeanComputeStat(uAlice.id, jobCount = 5, totalDurationMs = 300_000L),
+        Jobs.OwnerLeanComputeStat(uCara.id, jobCount = 2, totalDurationMs = 900_000L),
+    )
+    val runs = listOf(
+        AgentRuns.AgentRunComputeRow(
+            workerNodeId = nBobLive, status = AgentRunStatus.RUNNING, elapsedMs = 9_999_999L,
+            rounds = listOf(
+                AgentRunRoundMeta(1, "demo", "C1", workerNodeId = nAliceDel.value, status = "COMPLETED", startedAt = t0.toString(), finishedAt = t1.toString()),
+                AgentRunRoundMeta(2, "demo", "C2", workerNodeId = nBobLive.value, status = "COMPLETED", startedAt = t1.toString(), finishedAt = t2.toString()),
+                AgentRunRoundMeta(3, "demo", "C3", workerNodeId = nBobLive.value, status = "RUNNING", startedAt = t2.toString(), finishedAt = null),
+                AgentRunRoundMeta(4, "demo", "C4", workerNodeId = nCentral.value, status = "COMPLETED", startedAt = t2.toString(), finishedAt = t3.toString()),
+            ),
+        ),
+        AgentRuns.AgentRunComputeRow(nBobLive, AgentRunStatus.WAITING, 500_000L, emptyList()),
+        AgentRuns.AgentRunComputeRow(nBobLive, AgentRunStatus.COMPLETED, 100_000L, emptyList()),
+        AgentRuns.AgentRunComputeRow(nCentral, AgentRunStatus.COMPLETED, 800_000L, emptyList()),
+    )
+
+    val resp = LeaderboardService.aggregateComputeLeaderboard(
+        leanStats, runs, nodeOwners, listOf(uAlice, uBob, uCara).associateBy { it.id }, t3.toString(),
+    )
+    assertTrue(resp.entries.size == 3, "expected 3 ranked contributors, got ${resp.entries}")
+    val (e1, e2, e3) = resp.entries
+    assertTrue(e1.username == "bob" && e1.rank == 1 && e1.totalDurationMs == 1_000_000L && e1.sandboxRoundCount == 2, "bob mismatch: $e1")
+    assertTrue(e2.username == "alice" && e2.rank == 2 && e2.totalDurationMs == 900_000L && e2.leanJobCount == 5 && e2.sandboxRoundCount == 1, "alice mismatch: $e2")
+    assertTrue(e3.username == "cara" && e3.rank == 2 && e3.totalDurationMs == 900_000L && e3.leanJobCount == 2, "cara tie rank mismatch: $e3")
+    println("[PASS] ComputeLeaderboardService aggregation (deleted nodes, mid-run switch, central/idle exclusion, tie ranking)")
 }
