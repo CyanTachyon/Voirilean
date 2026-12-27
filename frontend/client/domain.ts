@@ -243,9 +243,11 @@ export function sessionStatusLabel(
           ? "拆卡检查"
           : k === "TERMINAL_TYPECHECK"
             ? "终极预检"
-            : k === "REBUILD"
-              ? "重建"
-              : "诊断";
+            : k === "REFUTATION_CHECK"
+              ? "机器证伪"
+              : k === "REBUILD"
+                ? "重建"
+                : "诊断";
     if (js === "queued") return `${prefix}排队中`;
     if (js === "dispatching") return `${prefix}派发中`;
     return k === "ACCEPTANCE" ? "正式验收中" : `${prefix}中`;

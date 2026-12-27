@@ -901,7 +901,9 @@ export function ComputeGridView({
                               ? "拆卡"
                               : job.kind === "TERMINAL_TYPECHECK"
                                 ? "终检"
-                                : "诊断";
+                                : job.kind === "REFUTATION_CHECK"
+                                  ? "证伪"
+                                  : "诊断";
                       const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
                       return (
                         <button

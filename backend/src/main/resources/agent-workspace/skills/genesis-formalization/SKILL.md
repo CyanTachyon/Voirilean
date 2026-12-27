@@ -29,6 +29,6 @@ bash scripts/vl.sh submit-terminal --session <SID> --file sessions/<SID>/termina
 - 可混拆 `"MILESTONE"` 与 `"SPEC"`，`rewireParentDependsOn` 指向本波终末子卡：
   - `MILESTONE`：至少声明一条 `src/<ModuleRoot>/Impl/` 文件或目录前缀，内部可再拆局部 `SPEC` 与 `PROOF`；并发兄弟里程碑之间失败回退互相隔离；
   - `SPEC`：至少声明一条精确到 `.lean` 文件、互不重叠且不在主线的 `src/<ModuleRoot>/Specs/<Topic>.lean`（不支持目录通配，可搭 `Impl/`），并附无 `sorry` 的 `targetCode`。
-- **工程建议**：小步 `SPEC` + 立刻由 `MILESTONE`/`PROOF` 消费，避免大批悬空 `SPEC`；并发多里程碑优先把专属定义留在里程碑内部再拆局部 `SPEC`；`SPEC` 的 `targetCode` 尽量包含非平凡构造性实例与关键性质断言。
+- **工程建议与 `SPEC` 正反双见证**：小步 `SPEC` + 立刻由 `MILESTONE`/`PROOF` 消费，避免大批悬空 `SPEC`；并发多里程碑优先把专属定义留在里程碑内部再拆局部 `SPEC`。为防止定义写成空集（空真）或恒真水壳，每条核心 `SPEC` 谓词/结构体应在同文件或 `targetCode` 中给出无 `sorry` 的**正反双见证**：① **正例见证**（`example : ∃ x, MySpec x` 证明定义非空）；② **非平凡否定见证**（`example : ∃ x, ¬ MySpec x` 证明不是退化恒真壳）。
 - `stubFiles` 可临时放置新建 `Specs/*.lean` 或 `Impl/*.lean` 桩（禁 `import Targets.*`，不入主线）。
 - `bash scripts/vl.sh split --session <SID> --file sessions/<SID>/genesis-split.json --wait` 返回 `PASSED` 后**立刻汇报并停止，严禁自领子卡**。

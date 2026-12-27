@@ -376,7 +376,7 @@ const sampleProjects: ProjectSummary[] = ["selberg", "riemann", "hodge", "langla
     requireTerminalApproval: true,
     autoRollbackGenesis: false,
     requireCardNotes: false,
-    requireSplitProof: false,
+    experimentalFeatures: false,
   },
   completedCards: idx * 5,
   totalCards: 20 + idx * 10,
@@ -1233,7 +1233,8 @@ assert(
     systemSettingsSrc.includes("编辑设置") &&
     systemSettingsSrc.includes("autoResumeOnRestart") &&
     systemSettingsSrc.includes("ProjectPolicyFields") &&
-    readFileSync(resolve(clientDir, "admin/ProjectPolicyFields.tsx"), "utf8").includes("requireSplitProof") &&
+    readFileSync(resolve(clientDir, "admin/ProjectPolicyFields.tsx"), "utf8").includes("experimentalFeatures") &&
+    cardDossierSrc.includes("回滚整次拆卡") &&
     adminPanelSrc.includes("SystemSettingsTab") &&
     !appSrc.includes("WorkspaceModal") &&
     !appSrc.includes("参与协作") &&

@@ -49,7 +49,7 @@ import { MissionAnalyticsTab } from "./MissionAnalyticsTab";
 const OPS_EVENTS = ["jobs_changed", "project_changed", "workers_changed", "agent_runs_changed"] as const;
 const HISTORY_EVENTS = ["jobs_changed"] as const;
 const AGENT_EVENTS = ["agent_runs_changed"] as const;
-const FORMAL_JOB_KINDS = new Set(["ACCEPTANCE", "SPLIT_TYPECHECK", "TERMINAL_TYPECHECK"]);
+const FORMAL_JOB_KINDS = new Set(["ACCEPTANCE", "SPLIT_TYPECHECK", "TERMINAL_TYPECHECK", "REFUTATION_CHECK"]);
 const HISTORY_PAGE_SIZE = 50;
 const AGENT_PAGE_SIZE = 30;
 

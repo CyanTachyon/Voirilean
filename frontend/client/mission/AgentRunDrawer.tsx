@@ -33,6 +33,7 @@ const ROUND_OUTCOME_META: Record<string, { label: string; tone: string; dotColor
   INTERRUPTED: { label: "已中断", tone: "warn", dotColor: "var(--dot-pending)" },
   COMPLETED: { label: "完成", tone: "ok", dotColor: "var(--dot-completed)" },
   SPLIT: { label: "已拆卡", tone: "ok", dotColor: "var(--dot-completed)" },
+  REFUTED: { label: "已证伪", tone: "ok", dotColor: "var(--dot-completed)" },
   INVALID_STATEMENT: { label: "命题错误", tone: "warn", dotColor: "var(--dot-pending)" },
   TOO_HARD: { label: "太难放弃", tone: "muted", dotColor: "var(--dot-blocked)" },
   GIVEN_UP: { label: "已放弃", tone: "muted", dotColor: "var(--dot-blocked)" },

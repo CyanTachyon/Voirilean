@@ -90,7 +90,7 @@ export interface ProjectPolicyConfig {
   requireTerminalApproval: boolean;
   autoRollbackGenesis: boolean;
   requireCardNotes: boolean;
-  requireSplitProof: boolean;
+  experimentalFeatures: boolean;
 }
 
 export interface ProjectDependencyBrief {
@@ -243,7 +243,7 @@ export type NodeStatus =
   | "pending_approval" | "needs_human_review" | "error" | "canceled";
 
 export type CardKind = "GENESIS" | "TERMINAL" | "MILESTONE" | "SPEC" | "PROOF" | "MAINTENANCE";
-export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "REBUILD" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK";
+export type JobKind = "LEAN" | "CHECK" | "ACCEPTANCE" | "REBUILD" | "SPLIT_TYPECHECK" | "TERMINAL_TYPECHECK" | "REFUTATION_CHECK";
 
 export interface LeanDeclaration {
   name: string;

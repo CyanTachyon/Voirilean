@@ -389,7 +389,7 @@ export function CardDossierDrawer({
     if (!detail) return;
     const hint =
       status === "ERROR"
-        ? "标记 ERROR 将按正常命题错误流程，自动取消同次拆卡的其余未完成兄弟卡。"
+        ? "标记 ERROR 将仅取消依赖本卡的下游未完成子卡（独立平铺兄弟卡不受连坐）。"
         : "标记 CANCELED 仅作废本卡（以及出边全作废的上游未完成卡）。";
     const reason = await promptDialog({
       title: `标记卡片为 ${status}`,
@@ -456,13 +456,15 @@ export function CardDossierDrawer({
     !["error", "canceled"].includes(detail.status) &&
     Boolean(detail.targetPath);
 
+  const canRollbackSplit = Boolean(canMarkTerminalState && detail?.parentCard);
+
   const canReopen = Boolean(
     canManage &&
     detail &&
     (detail.status === "error" || detail.status === "canceled" || detail.status === "needs_human_review"),
   );
   const hasAdminActions = Boolean(
-    (canRepair && onRequestRepairCard) || canMarkTerminalState || canRollbackToGenesis || canReopen,
+    (canRepair && onRequestRepairCard) || canMarkTerminalState || canRollbackSplit || canRollbackToGenesis || canReopen,
   );
 
   const approvalTarget: ProjectCardItem[] =
@@ -762,7 +764,7 @@ export function CardDossierDrawer({
                       </button>
                     )}
                   </div>
-                  {(canMarkTerminalState || canRollbackToGenesis) && (
+                  {(canMarkTerminalState || canRollbackSplit || canRollbackToGenesis) && (
                     <div className="dossier-admin-danger-group">
                       {canMarkTerminalState && (
                         <>
@@ -773,6 +775,11 @@ export function CardDossierDrawer({
                             标 CANCELED
                           </button>
                         </>
+                      )}
+                      {canRollbackSplit && (
+                        <button type="button" className="vl-btn sm vl-btn-danger-subtle" disabled={actionBusy} onClick={() => void handleRollback("rollback_split")} title="整批回滚本次拆卡，取消同次拆出的全部未完成兄弟子卡（保留已完成卡）">
+                          <RotateCcw size={12} /> 回滚整次拆卡
+                        </button>
                       )}
                       {canRollbackToGenesis && (
                         <button
