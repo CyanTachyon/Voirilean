@@ -5,7 +5,7 @@ import type { ProjectPolicyConfig } from "../schema";
 export type EditableProjectPolicy = ProjectPolicyConfig;
 
 type NumericPolicyKey = "maxChildrenPerSplit" | "maxSplitDepth" | "invalidStatementThreshold";
-type BoolPolicyKey = "requireTerminalApproval" | "deduplicateInvalidBySameUser" | "autoRollbackGenesis" | "requireCardNotes" | "requireSplitProof";
+type BoolPolicyKey = "requireTerminalApproval" | "deduplicateInvalidBySameUser" | "autoRollbackGenesis" | "requireCardNotes" | "experimentalFeatures";
 
 const NUMERIC_FIELDS: ReadonlyArray<[NumericPolicyKey, string, string]> = [
   ["maxChildrenPerSplit", "单次 Split 最大子卡", "单次 Split 最大子卡数"],
@@ -18,7 +18,7 @@ const CHECKBOX_FIELDS: ReadonlyArray<[BoolPolicyKey, string, string]> = [
   ["deduplicateInvalidBySameUser", "命题错误同用户去重", "同一用户重复上报命题错误仅计 1 次"],
   ["autoRollbackGenesis", "TERMINAL 错误自动退回 GENESIS", "TERMINAL 连续错误自动退回 GENESIS"],
   ["requireCardNotes", "强制要求数学笔记", "验收强制要求提交非空数学笔记 (.tex)"],
-  ["requireSplitProof", "拆卡需归约证明且平铺直拆", "拆卡强制平铺一级子卡、提供父卡归约证明 (reductionFiles) 并启用自动多米诺验收"],
+  ["experimentalFeatures", "启用实验性增强功能", "开启实验性增强功能（平铺归约拆卡、自动多米诺验收与 Lean 4 内核 1 击证伪）"],
 ];
 
 export function ProjectPolicyFields({

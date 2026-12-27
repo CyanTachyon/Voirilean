@@ -375,12 +375,12 @@ object CardGraphValidator {
             for (child in normalizedChildren) {
                 val siblingDeps = child.dependsOn.filter { it in newCodeSet }
                 require(siblingDeps.isEmpty()) {
-                    "当前项目已开启 requireSplitProof（仅允许平铺直拆一级子卡）：新子卡 '${child.code}' 不得依赖同次拆出的兄弟子卡 ${siblingDeps.joinToString(", ")}（共享引理请通过 specFiles 打包命题结构体并以假设参数传入，或仅依赖项目中已存在的历史卡）"
+                    "当前项目已开启 experimentalFeatures（平铺直拆一级子卡）：新子卡 '${child.code}' 不得依赖同次拆出的兄弟子卡 ${siblingDeps.joinToString(", ")}（共享引理请通过 specFiles 打包命题结构体并以假设参数传入，或仅依赖项目中已存在的历史卡）"
                 }
             }
             val missingFromRewire = newCodeSet - rewireDeps.toSet()
             require(missingFromRewire.isEmpty()) {
-                "当前项目已开启 requireSplitProof（仅允许平铺直拆一级子卡）：rewireParentDependsOn 必须包含本次拆出的全部直接子卡，缺少: ${missingFromRewire.sorted().joinToString(", ")}"
+                "当前项目已开启 experimentalFeatures（平铺直拆一级子卡）：rewireParentDependsOn 必须包含本次拆出的全部直接子卡，缺少: ${missingFromRewire.sorted().joinToString(", ")}"
             }
         }
 
@@ -470,7 +470,7 @@ object CardGraphValidator {
         children: List<SplitChildSpec>,
         allProjectCards: List<CardRecord>,
     ): Boolean {
-        if (!project.config.requireSplitProof || !supportsReductionFiles(parentCard, children)) return false
+        if (!project.config.experimentalFeatures || !supportsReductionFiles(parentCard, children)) return false
         val byCode = allProjectCards.associateBy { it.code }
         return parentCard.dependsOn.none { depCode ->
             byCode[depCode]?.let { !it.status.isTerminalComplete() && !it.status.isVoided() && it.kind == CardKind.SPEC } == true
