@@ -6,7 +6,7 @@ description: 实现 PROOF/MILESTONE/SPEC/TERMINAL/MAINTENANCE 卡时使用：读
 # Lean 证明实现、LaTeX 笔记与正式验收指南
 
 ## 1. 先核对契约与论文，再决定直证或拆卡
-按 [`../literature-aligned-planning/SKILL.md`](../literature-aligned-planning/SKILL.md) 核对论文后，用 `--session <SID>` 查 `status`、`read src/Targets/<CODE>.lean`、`ls src --recursive`：
+按 [`../literature-aligned-planning/SKILL.md`](../literature-aligned-planning/SKILL.md) 核对论文后，用 `--session <SID>` 查 `status`、`read src/Targets/<CODE>.lean`、`ls src --recursive`（以及 `vl.sh card <CODE>` 查是否有前序自动多米诺留下的 `splitReductionDraft` 草稿可直接续修）：
 - 若证明庞大，优先转 [`../card-splitting-dag/SKILL.md`](../card-splitting-dag/SKILL.md) 按论文拆卡；
 - `src/Targets/<CODE>.lean` 只读锁定（写即 `403`），**严禁在 `Specs/` 或 `Impl/` 中 `import Targets.*`**；
 - 可写区：`ownedPaths`（单/多 `.lean` 文件或 `Impl/` 目录前缀；`SPEC` 含独占 `Specs/*.lean`）、`notes/<CODE>.tex` 与不入主线的 `scratch/`；上游依赖位于只读 `.deps/<upstream-slug>/`，可 `vl.sh search` 并直接 `import <UpstreamModuleRoot>.*`。

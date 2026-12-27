@@ -16,7 +16,7 @@
 | 通用流程、CLI 输出选项、PDF 下载、超时 `124`、`vl.sh update` | [`skills/voirilean-workflow/SKILL.md`](./skills/voirilean-workflow/SKILL.md) | — |
 | 论文对齐、文献检索与 `docs/shared/` 共享资料操作（必读） | [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md) | — |
 | 领取 `GENESIS`（拆 `MILESTONE` 里程碑 / `SPEC` 或提交 `TERMINAL`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`genesis-split-milestone.example.json`](./templates/genesis-split-milestone.example.json) / [`genesis-split-spec.example.json`](./templates/genesis-split-spec.example.json) / [`submit-terminal.example.json`](./templates/submit-terminal.example.json) |
-| 大卡（含 `MILESTONE`/`TERMINAL`/`PROOF`）主动单汇点 DAG 拆卡 | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`split.example.json`](./templates/split.example.json) |
+| 大卡（含 `MILESTONE`/`TERMINAL`/`PROOF`）主动拆卡（开启 `requireSplitProof` 时强制平铺一级直拆 + `reductionFiles` 归约证明） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`split.example.json`](./templates/split.example.json) |
 | 编写 Lean 证明、`notes/<CODE>.tex`、`MAINTENANCE` 修复、验收与 `giveup` | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
 | 管理员/项目管理员独立新建卡（`MAINTENANCE` 须先**取得用户明确同意**） | — | [`create-card.example.json`](./templates/create-card.example.json) / [`create-maintenance-card.example.json`](./templates/create-maintenance-card.example.json) |
 
