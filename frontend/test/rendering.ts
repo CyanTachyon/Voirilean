@@ -34,7 +34,7 @@ import {
   SYNTHETIC_TERMINAL_ID,
 } from "../client/cosmos/cosmosLayout";
 import { SHADER_SOURCES } from "../client/cosmos/cosmosShaders";
-import { agentRunElapsedSec, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
+import { agentRunElapsedSec, durationInputToMinutes, mergeEventsBySeq } from "../client/mission/AgentRunDrawer";
 import type { AgentRunEventDto, ProgressNode, ProjectSummary } from "../client/schema";
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -1280,7 +1280,13 @@ assert(
     agentDrawerSrc.includes("INTERRUPTED:") &&
     agentDrawerSrc.includes("/resume") &&
     agentRunElapsedSec({ status: "STOPPED", elapsedMs: 125_000, startedAt: "2026-01-01T00:00:00Z", finishedAt: "2026-01-01T05:00:00Z", createdAt: "2026-01-01T00:00:00Z" }, 1_800_000_000) === 125 &&
-    agentRunElapsedSec({ status: "RUNNING", elapsedMs: 120_000, startedAt: "2026-01-01T00:00:00Z", finishedAt: null, createdAt: "2026-01-01T00:00:00Z" }, Math.floor(Date.parse("2026-01-01T00:01:30Z") / 1000)) === 210,
+    agentRunElapsedSec({ status: "RUNNING", elapsedMs: 120_000, startedAt: "2026-01-01T00:00:00Z", finishedAt: null, createdAt: "2026-01-01T00:00:00Z" }, Math.floor(Date.parse("2026-01-01T00:01:30Z") / 1000)) === 210 &&
+    durationInputToMinutes("90", "m").minutes === 90 &&
+    Boolean(durationInputToMinutes("1.5", "m").error) &&
+    durationInputToMinutes("1.5", "h").minutes === 90 &&
+    durationInputToMinutes("0.5", "d").minutes === 720 &&
+    durationInputToMinutes("1", "d").minutes === 1440 &&
+    durationInputToMinutes("", "h").minutes === null,
   "AgentRunDrawer must preserve monotonic seq ordering, mount-race guards, explicit FAILED/INTERRUPTED mapping, same-run /resume, and cumulative elapsedMs timer",
 );
 

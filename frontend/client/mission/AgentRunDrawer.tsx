@@ -120,6 +120,25 @@ const fmtCpu = (n: number) => (Number.isInteger(n) ? String(n) : String(+n.toFix
 const fmtEventTs = (ts: number) => (ts > 0 ? new Date(ts).toLocaleTimeString() : "");
 const fmtMem = (mb: number) => (mb >= 1024 && mb % 256 === 0 ? `${+(mb / 1024).toFixed(2)} GiB` : `${mb} MiB`);
 const fmtRange = (min: number, max: number, fmt: (v: number) => string) => (min === max ? fmt(min) : `${fmt(min)}–${fmt(max)}`);
+
+export type DurationUnit = "m" | "h" | "d";
+const DURATION_UNIT_FACTOR: Record<DurationUnit, number> = { m: 1, h: 60, d: 1440 };
+const DURATION_UNIT_OPTIONS: Array<{ value: DurationUnit; label: string }> = [
+  { value: "m", label: "分钟" },
+  { value: "h", label: "小时" },
+  { value: "d", label: "天" },
+];
+
+export function durationInputToMinutes(raw: string, unit: DurationUnit): { minutes: number | null; error?: string } {
+  const s = raw.trim();
+  if (!s) return { minutes: null };
+  if (unit === "m" && !/^\d+$/.test(s)) return { minutes: null, error: "总时长上限选择分钟时仅允许输入正整数" };
+  const val = Number(s);
+  if (!Number.isFinite(val) || val <= 0) return { minutes: null, error: "总时长上限必须大于 0" };
+  const minutes = Math.round(val * DURATION_UNIT_FACTOR[unit]);
+  if (minutes < 1) return { minutes: null, error: "总时长上限换算后不能少于 1 分钟" };
+  return { minutes };
+}
 const isSandboxSelectable = (s: AgentSandboxNodeView) => s.backend === "DOCKER" && s.imageReady && s.freeSlots > 0;
 const readLaunchPrefs = (): LaunchPrefMap => { try { return JSON.parse(readStorage(LAUNCH_PREFS_KEY) || "{}") as LaunchPrefMap; } catch { return {}; } };
 const levelsFor = (cat: CatalogProviderView | null | undefined, modelId: string) =>
@@ -206,7 +225,8 @@ export function StartAgentModal({
     targeted: Boolean(initialCardCode),
     projectId: initialCardCode ? (initialProjectId || "") : "",
     cardCode: initialCardCode || "", profileId: "", model: "", reasoningEffort: "", workerNodeId: "",
-    waitWhenIdle: true, autoGiveUpOnFailure: true, autoMaintenance: false, maxCards: "10", maxSteps: "0", maxTokensM: "0", maxDurationMinutes: "360", extraInstruction: "",
+    waitWhenIdle: true, autoGiveUpOnFailure: true, autoMaintenance: false, maxCards: "10", maxSteps: "0", maxTokensM: "0",
+    maxDurationValue: "6", maxDurationUnit: "h" as DurationUnit, extraInstruction: "",
   });
   const canAutoMaintenance = isProjectAdmin(user, form.projectId);
 
@@ -241,7 +261,8 @@ export function StartAgentModal({
       maxCards: "10",
       maxSteps: resumeTarget?.maxSteps != null ? String(resumeTarget.maxSteps) : "0",
       maxTokensM: resumeTarget?.maxTotalTokens != null ? String(resumeTarget.maxTotalTokens > 0 ? +(resumeTarget.maxTotalTokens / 1e6).toFixed(2) : 0) : "0",
-      maxDurationMinutes: "360",
+      maxDurationValue: "6",
+      maxDurationUnit: "h",
       extraInstruction: "",
     }));
     setError(""); setLoading(true);
@@ -308,9 +329,23 @@ export function StartAgentModal({
     setForm(f => ({ ...f, model: nextModel, reasoningEffort: f.reasoningEffort && levels.includes(f.reasoningEffort) ? f.reasoningEffort : "" }));
   };
 
+  const handleDurationUnitChange = (nextUnit: DurationUnit) => {
+    setForm(f => {
+      const cur = Number(f.maxDurationValue.trim());
+      if (!f.maxDurationValue.trim() || !Number.isFinite(cur) || cur <= 0) return { ...f, maxDurationUnit: nextUnit };
+      const mins = cur * DURATION_UNIT_FACTOR[f.maxDurationUnit];
+      const converted = nextUnit === "m"
+        ? String(Math.max(1, Math.round(mins)))
+        : String(Math.max(0.01, +(mins / DURATION_UNIT_FACTOR[nextUnit]).toFixed(2)));
+      return { ...f, maxDurationUnit: nextUnit, maxDurationValue: converted };
+    });
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (submitting || !form.profileId || !form.model.trim() || (form.targeted && !form.projectId)) return;
+    const dur = durationInputToMinutes(form.maxDurationValue, form.maxDurationUnit);
+    if (dur.error) { setError(dur.error); return; }
     setSubmitting(true); setError("");
     const effectiveEffort = supportedEfforts.length > 0 && form.reasoningEffort ? form.reasoningEffort : null;
     const extraParts = [
@@ -334,7 +369,7 @@ export function StartAgentModal({
           maxCards: form.targeted ? 1 : (Number(form.maxCards) || 10),
           maxSteps: form.maxSteps.trim() === "" ? 0 : Number(form.maxSteps),
           maxTotalTokens: form.maxTokensM.trim() === "" ? 0 : Math.round(Number(form.maxTokensM) * 1_000_000),
-          maxDurationMinutes: form.maxDurationMinutes.trim() === "" ? null : Number(form.maxDurationMinutes),
+          maxDurationMinutes: dur.minutes,
           extraInstruction: extraParts.length ? extraParts.join("\n") : null,
         }),
       });
@@ -455,7 +490,25 @@ export function StartAgentModal({
             <div className="vl-stat-row">
               <label><span>总步数上限（0 = 不限）</span><input type="number" min={0} value={form.maxSteps} onChange={e => setForm(f => ({ ...f, maxSteps: e.target.value }))} /></label>
               <label><span>总 Token 预算（M，0 = 不限）</span><input type="number" min={0} step="any" value={form.maxTokensM} onChange={e => setForm(f => ({ ...f, maxTokensM: e.target.value }))} /></label>
-              <label><span>总时长上限（分钟）</span><input type="number" min={1} value={form.maxDurationMinutes} onChange={e => setForm(f => ({ ...f, maxDurationMinutes: e.target.value }))} /></label>
+              <label>
+                <span>总时长上限</span>
+                <div className="vl-code-row">
+                  <input
+                    type="number"
+                    min={form.maxDurationUnit === "m" ? 1 : 0.01}
+                    step={form.maxDurationUnit === "m" ? 1 : "any"}
+                    inputMode={form.maxDurationUnit === "m" ? "numeric" : "decimal"}
+                    value={form.maxDurationValue}
+                    onKeyDown={e => {
+                      if (form.maxDurationUnit === "m" && (e.key === "." || e.key === "e" || e.key === "E" || e.key === "-")) e.preventDefault();
+                    }}
+                    onChange={e => setForm(f => ({ ...f, maxDurationValue: e.target.value }))}
+                  />
+                  <div style={{ flexShrink: 0, width: 78 }}>
+                    <VlSelect ariaLabel="总时长单位" value={form.maxDurationUnit} onChange={handleDurationUnitChange} options={DURATION_UNIT_OPTIONS} />
+                  </div>
+                </div>
+              </label>
               {!form.targeted && <label><span>最大连续卡数</span><input type="number" min={1} max={100} value={form.maxCards} onChange={e => setForm(f => ({ ...f, maxCards: e.target.value }))} /></label>}
             </div>
             {!form.targeted && (
