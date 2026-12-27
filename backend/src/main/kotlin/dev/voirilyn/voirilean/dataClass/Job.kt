@@ -10,17 +10,18 @@ enum class JobKind {
     ACCEPTANCE,
     REBUILD,
     SPLIT_TYPECHECK,
-    TERMINAL_TYPECHECK;
+    TERMINAL_TYPECHECK,
+    REFUTATION_CHECK;
 
     fun isFormalAcceptance(): Boolean = this == ACCEPTANCE
     fun isRebuild(): Boolean = this == REBUILD
     fun canPublishArtifacts(): Boolean = this == ACCEPTANCE || this == REBUILD
-    fun isTypecheck(): Boolean = this == SPLIT_TYPECHECK || this == TERMINAL_TYPECHECK
+    fun isTypecheck(): Boolean = this == SPLIT_TYPECHECK || this == TERMINAL_TYPECHECK || this == REFUTATION_CHECK
     fun requiresTrustedWorker(): Boolean = this == ACCEPTANCE || this == REBUILD || isTypecheck()
     fun defaultPriority(): Int = when (this) {
         ACCEPTANCE -> 100
         REBUILD -> 60
-        SPLIT_TYPECHECK, TERMINAL_TYPECHECK -> 50
+        SPLIT_TYPECHECK, TERMINAL_TYPECHECK, REFUTATION_CHECK -> 50
         CHECK, LEAN -> 10
     }
 }

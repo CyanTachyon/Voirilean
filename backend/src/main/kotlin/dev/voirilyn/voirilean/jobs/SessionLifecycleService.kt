@@ -299,7 +299,7 @@ class SessionLifecycleService(
             if (req.reasonType == GiveUpReason.INVALID_STATEMENT) {
                 val streak = cardFeedbacks.countUnresolvedInvalidForCard(card.id, project.config.deduplicateInvalidBySameUser)
                 if (streak >= project.config.invalidStatementThreshold) {
-                    rollbackOutcome = cardSplitService.handleInvalidThresholdInTx(project, card, actor, streak, cancelEffects)
+                    rollbackOutcome = cardSplitService.handleInvalidThresholdInTx(project, card, actor.id, streak, cancelEffects)
                 }
             }
             projects.bumpStateVersion(project.id)

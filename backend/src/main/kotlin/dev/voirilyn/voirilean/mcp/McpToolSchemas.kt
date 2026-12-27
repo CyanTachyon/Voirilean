@@ -168,12 +168,12 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "submit_split",
-            "将大卡拆解为前置子卡并提交类型预检作业（GENESIS 可拆 MILESTONE/SPEC，MILESTONE/SPEC 可拆 SPEC/PROOF，其余拆 PROOF；若项目开启 requireSplitProof 且拆纯 PROOF 子卡，须平铺直拆一级子卡禁止新子卡互依，并必填无 sorry 的 reduction_files 归约证明）。",
+            "将大卡拆解为前置子卡并提交类型预检作业（GENESIS 可拆 MILESTONE/SPEC，MILESTONE/SPEC 可拆 SPEC/PROOF，其余拆 PROOF；若项目开启 experimentalFeatures 且拆纯 PROOF 子卡，须平铺直拆一级子卡禁止新子卡互依，并必填无 sorry 的 reduction_files 归约证明）。",
             obj(mapOf(
                 P_SESSION_ID,
                 "children" to buildJsonObject { put("type", "array"); put("description", "子卡数组 SplitChildSpec(code,title,kind,priority,description,dependsOn,ownedPaths,targetCode)"); put("items", buildJsonObject { put("type", "object") }) },
                 "rewire_parent_depends_on" to strArr("父卡改连的新依赖子卡编号列表"), P_SPEC_FILES, P_STUB_FILES,
-                "reduction_files" to strMap("可选（若项目开启 requireSplitProof 且拆出纯 PROOF 子卡则必填）：父卡归约证明文件（src/<ModuleRoot>/Impl/*.lean 及 notes/<Parent>.tex），不含 sorry，用于在子卡桩上经 Lean 4 内核审计证明子卡目标足以推出父卡目标并在全部子卡完成后自动多米诺验收"),
+                "reduction_files" to strMap("可选（若项目开启 experimentalFeatures 且拆出纯 PROOF 子卡则必填）：父卡归约证明文件（src/<ModuleRoot>/Impl/*.lean 及 notes/<Parent>.tex），不含 sorry，用于在子卡桩上经 Lean 4 内核审计证明子卡目标足以推出父卡目标并在全部子卡完成后自动多米诺验收"),
             ), listOf("session_id", "children", "rewire_parent_depends_on")),
             lowRisk = true,
         ),
@@ -186,6 +186,15 @@ object McpToolSchemas {
                 "owned_paths" to strArr("终极卡实现路径（src/<ModuleRoot>/Impl/...）"),
                 P_SPEC_FILES, P_STUB_FILES, "review" to str("提交说明"),
             ), listOf("session_id", "description", "target_code")),
+            lowRisk = true,
+        ),
+        McpToolSpec(
+            "submit_refutation",
+            "在开启 experimentalFeatures 的项目中提交无 sorry 的 Lean 4 机器证伪（证明 Target -> False）；Lean 4 内核验证通过后 1 击将当前卡片标 ERROR（精准不连坐独立兄弟卡）并将当前会话标记为圆满完成。",
+            obj(mapOf(
+                P_SESSION_ID, "refutation_code" to str("无 sorry、不 import Targets 的 Lean 源码，含定理证出目标类型 -> False"),
+                "summary" to str("简要反例或缺失条件说明（可选）"), P_STUB_FILES,
+            ), listOf("session_id", "refutation_code")),
             lowRisk = true,
         ),
         McpToolSpec(

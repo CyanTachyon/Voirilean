@@ -277,8 +277,11 @@ class LeanExecutor(
             val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
             val commands = mutableListOf<ExecCommand>()
             val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
-            val splitAuditPath = LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH
-            val splitAuditEntry = if (assign.kind == JobKind.SPLIT_TYPECHECK) assign.manifest[splitAuditPath] else null
+            val splitAuditEntry = when (assign.kind) {
+                JobKind.SPLIT_TYPECHECK -> assign.manifest[LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH]
+                JobKind.REFUTATION_CHECK -> assign.manifest[LeanImportsGenerator.REFUTATION_AUDIT_PATH]
+                else -> null
+            }
             val auditEntry = splitAuditEntry ?: assign.manifest[auditPath]
             val freshAuditFile = File(tmpDir, "VoirileanAxiomAudit.lean")
             when (assign.kind) {
@@ -300,7 +303,7 @@ class LeanExecutor(
                         })
                     }
                 }
-                JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK -> {
+                JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK -> {
                     commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库", isLakeBuild = true) { _ ->
                         listOf(lakeExe, "build", moduleRoot)
                     })
@@ -314,7 +317,8 @@ class LeanExecutor(
                                 listOf(lakeExe, "build") + targetMods
                             })
                         }
-                        commands.add(ExecCommand(JobPhase.AXIOM_AUDIT, "axiom_audit", "运行 SplitReductionAudit.lean", isLakeBuild = false) { t ->
+                        val auditLabel = if (assign.kind == JobKind.REFUTATION_CHECK) "运行 RefutationAudit.lean" else "运行 SplitReductionAudit.lean"
+                        commands.add(ExecCommand(JobPhase.AXIOM_AUDIT, "axiom_audit", auditLabel, isLakeBuild = false) { t ->
                             listOf(lakeExe, "env", "lean", "-j$t", freshAuditFile.canonicalPath)
                         })
                     } else {

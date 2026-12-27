@@ -256,6 +256,17 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 finishCall(HttpStatus.Accepted, res)
             }
 
+            post("/refute") {
+                val user = call.agentUser
+                val sid = sessionIdParam()
+                val req = call.receive<RefuteCardRequest>()
+                val sess = sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)
+                val res = cardSplitService.submitRefutation(sess, req)
+                sessionLifecycle.touchSession(sid)
+                jobDispatcher.wake()
+                finishCall(HttpStatus.Accepted, res)
+            }
+
             post("/check") {
                 val user = call.agentUser
                 val sid = sessionIdParam()

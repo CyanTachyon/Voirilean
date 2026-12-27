@@ -818,8 +818,10 @@ class JobService(
             else -> JobState.FAILED
         }
         val dominoJobIds = mutableListOf<JobId>()
+        val cancelEffects = mutableListOf<CancelJobEffect>()
         val (applied, notifyProject) = SqlDatabase.tx {
             dominoJobIds.clear()
+            cancelEffects.clear()
             val lockedProject = projects.lockForUpdate(job.projectId) ?: return@tx (false to null)
             val freshJob = jobs.lockForUpdate(job.id) ?: return@tx (false to null)
             if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx (false to null)
@@ -839,6 +841,7 @@ class JobService(
                         job = freshJob,
                         passed = finalState == JobState.PASSED,
                         workerRuntimeEnvHash = result.runtimeEnvHash,
+                        cancelEffects = cancelEffects,
                     )
                     if (applyErr != null) { appliedState = JobState.FAILED; appliedReason = applyErr }
                     if (appliedState == JobState.PASSED) changedProject = freshJob.projectId
@@ -853,14 +856,17 @@ class JobService(
         }
         if (!applied) return
         progressTracker.clear(job.id.value)
+        if (cancelEffects.isNotEmpty()) cardSplitService.dispatchCancelEffects(cancelEffects)
         if (notifyProject != null) {
             snapshotService.notifyChanged(notifyProject)
-            val code = job.cardId?.cardCode() ?: "specs"
-            gitMirrorService.syncAfterMainlineChange(
-                projectId = notifyProject,
-                subject = "feat($code): publish specs from ${job.kind.name.lowercase()}",
-                actorUserId = job.userId,
-            )
+            if (job.kind != JobKind.REFUTATION_CHECK) {
+                val code = job.cardId?.cardCode() ?: "specs"
+                gitMirrorService.syncAfterMainlineChange(
+                    projectId = notifyProject,
+                    subject = "feat($code): publish specs from ${job.kind.name.lowercase()}",
+                    actorUserId = job.userId,
+                )
+            }
         }
         snapshotService.notifyJobsChanged()
         finalizeDominoJobs(job.projectId, dominoJobIds)

@@ -742,6 +742,12 @@ def cmd_finish(args):
     submit_and_wait(args, "/finish", compact({"review": review, "stubFiles": stubs}))
 
 
+def cmd_refute(args):
+    code = read_text_arg(args.file, args.code, err_msg="Provide --file <refute.lean> or --code <lean>")
+    stubs = load_stubs_file(getattr(args, "stubs_file", None))
+    submit_and_wait(args, "/refute", compact({"refutationCode": code, "summary": args.summary, "stubFiles": stubs}))
+
+
 def cmd_log(args):
     sid = resolve_session_id(args.session)
     if args.follow:
@@ -979,6 +985,13 @@ def build_parser():
     p.add_argument("--review")
     p.add_argument("--stubs-file", help="Optional JSON map of temporary src/<ModuleRoot>/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_finish)
+
+    p = sub.add_parser("refute", parents=[json_p, session_p, wait_p], help="Submit Lean 4 machine refutation (Target -> False) when experimentalFeatures is enabled")
+    p.add_argument("--file", help="Path to Lean file proving ¬ Target (no sorry, no import Targets)")
+    p.add_argument("--code", help="Inline Lean refutation source")
+    p.add_argument("--summary", default="", help="Brief summary of the counterexample or missing hypothesis")
+    p.add_argument("--stubs-file", help="Optional JSON map of temporary src/<ModuleRoot>/Impl/*.lean stubs to elaborate Targets.<Code>")
+    p.set_defaults(func=cmd_refute)
 
     p = sub.add_parser("ls", parents=[json_p, session_p], help="List workspace files")
     p.add_argument("path", nargs="?", default="")

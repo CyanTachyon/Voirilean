@@ -3340,7 +3340,8 @@ private fun testMcpServerBasics() {
     assertTrue(McpProtocol.negotiateVersion("2099-01-01") == McpProtocol.DEFAULT_VERSION, "fallback to default MCP version")
 
     val defs = McpToolSchemas.ALL_SPECS.map { it.toDefinition() }
-    assertTrue(defs.size == 18, "expected 18 consolidated MCP tools, got ${defs.size}")
+    assertTrue(defs.size == 19, "expected 19 consolidated MCP tools, got ${defs.size}")
+    assertTrue(defs.any { it.name == "submit_refutation" }, "MCP tools must expose submit_refutation")
     assertTrue(defs.map { it.name }.toSet().size == defs.size, "MCP tool names must be unique")
     val sensitive = setOf("create_card", "manage_shared_docs", "manage_dependencies")
     for (d in defs) {
@@ -4154,8 +4155,8 @@ private fun testSplitProofReductionAuditAndDomino() {
     val now = Clock.System.now()
     val pid = ProjectId("demo")
     val modRoot = "Demo"
-    val projStrict = sampleProject("demo", config = ProjectPolicyConfig(requireSplitProof = true, requireCardNotes = true))
-    val projRelaxed = sampleProject("demo", config = ProjectPolicyConfig(requireSplitProof = false, requireCardNotes = false))
+    val projStrict = sampleProject("demo", config = ProjectPolicyConfig(experimentalFeatures = true, requireCardNotes = true))
+    val projRelaxed = sampleProject("demo", config = ProjectPolicyConfig(experimentalFeatures = false, requireCardNotes = false))
 
     fun mkCard(code: String, kind: CardKind, status: CardStatus = CardStatus.READY, deps: List<String> = emptyList(), owned: List<String>, target: String? = "theorem t : True := trivial") =
         CardRecord(CardId.of(pid, code), pid, code, code, kind, status, 0, "", deps, owned, target, 0, null, null, null, now, hasTargetCode = target != null)
@@ -4174,27 +4175,38 @@ private fun testSplitProofReductionAuditAndDomino() {
     assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(dependsOn = listOf("SPEC_DEP")), listOf(childSpec), listOf(parent, openSpecDep)), "unfinished SPEC dep must be exempt")
     assertTrue(CardGraphValidator.requiresSplitProof(projStrict, parent.copy(dependsOn = listOf("SPEC_DEP")), listOf(childSpec), listOf(parent, doneSpecDep)), "completed SPEC dep must require split proof")
 
-    // Option A: requireSplitProof=true enforces flat 1-level direct children (no inter-child deps; existing historical deps allowed),
-    // while requireSplitProof=false (and exempt SPEC/MILESTONE splits) still allow multi-level DAGs.
+    // Option A: experimentalFeatures=true enforces flat 1-level direct children (no inter-child deps; existing historical deps allowed),
+    // while experimentalFeatures=false (and exempt SPEC/MILESTONE splits) still allow multi-level DAGs.
     val histDep = mkCard("HIST_D", CardKind.PROOF, CardStatus.COMPLETED, owned = listOf("src/$modRoot/Impl/Hist.lean"))
     val child2OnChild1 = SplitChildSpec("C2", "Child 2", CardKind.PROOF, 0, "", listOf("C1"), listOf("src/$modRoot/Impl/C2.lean", "notes/C2.tex"), "theorem verify_C2 : True := trivial")
     val child1OnHist = childSpec.copy(dependsOn = listOf("HIST_D"))
     val child2Flat = child2OnChild1.copy(dependsOn = listOf("HIST_D"))
-    assertThrows<IllegalArgumentException>("requireSplitProof=true must reject inter-child DAG dep") {
+    assertThrows<IllegalArgumentException>("experimentalFeatures=true must reject inter-child DAG dep") {
         CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
     }
-    assertThrows<IllegalArgumentException>("requireSplitProof=true must require all new children in rewireParentDependsOn") {
+    assertThrows<IllegalArgumentException>("experimentalFeatures=true must require all new children in rewireParentDependsOn") {
         CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(child1OnHist, child2Flat), listOf("C1")))
     }
     val flatOk = CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(child1OnHist, child2Flat), listOf("C1", "C2")))
-    assertTrue(flatOk.children.size == 2 && "C1" in flatOk.rewireParentDependsOn && "C2" in flatOk.rewireParentDependsOn, "requireSplitProof=true must allow flat children referencing existing historical card")
+    assertTrue(flatOk.children.size == 2 && "C1" in flatOk.rewireParentDependsOn && "C2" in flatOk.rewireParentDependsOn, "experimentalFeatures=true must allow flat children referencing existing historical card")
     val dagOkWhenDisabled = CardGraphValidator.validateSplit(projRelaxed, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
-    assertTrue(dagOkWhenDisabled.children.size == 2, "requireSplitProof=false must still allow multi-level DAG split")
+    assertTrue(dagOkWhenDisabled.children.size == 2, "experimentalFeatures=false must still allow multi-level DAG split")
     val exemptSpecDag = CardGraphValidator.validateSplit(
         projStrict, parent.copy(kind = CardKind.MILESTONE), listOf(parent.copy(kind = CardKind.MILESTONE)), emptySet(),
         SplitCardRequest(listOf(specChild, childSpec.copy(dependsOn = listOf("S1"))), listOf("C1")),
     )
-    assertTrue(exemptSpecDag.children.size == 2, "exempt split containing SPEC child must still allow DAG under requireSplitProof=true")
+    assertTrue(exemptSpecDag.children.size == 2, "exempt split containing SPEC child must still allow DAG under experimentalFeatures=true")
+
+    // P0-B: targeted rollback cancels only triggerCard + its downstream dependents (flat siblings survive untouched)
+    val rbChildren = listOf(
+        mkCard("C1", CardKind.PROOF, owned = listOf("src/$modRoot/Impl/C1.lean")),
+        mkCard("C2", CardKind.PROOF, deps = listOf("C1"), owned = listOf("src/$modRoot/Impl/C2.lean")),
+        mkCard("C3", CardKind.PROOF, deps = listOf("C2"), owned = listOf("src/$modRoot/Impl/C3.lean")),
+        mkCard("SIB", CardKind.PROOF, owned = listOf("src/$modRoot/Impl/Sib.lean")),
+    )
+    assertTrue(dev.voirilyn.voirilean.jobs.CardSplitService.computeAffectedCodesForRollback(rbChildren, "SIB") == setOf("SIB"), "flat sibling error must not cascade to unrelated siblings")
+    assertTrue(dev.voirilyn.voirilean.jobs.CardSplitService.computeAffectedCodesForRollback(rbChildren, "C1") == setOf("C1", "C2", "C3"), "DAG error must cancel downstream dependents while preserving independent SIB")
+    assertTrue(dev.voirilyn.voirilean.jobs.CardSplitService.computeAffectedCodesForRollback(rbChildren, null) == setOf("C1", "C2", "C3", "SIB"), "explicit split rollback (null trigger) cancels all children")
 
     val validRed = CardGraphValidator.validateReductionFiles(
         projStrict, parent, listOf(childSpec), emptySet(), emptySet(), setOf("src/$modRoot/Impl/C1.lean"),
@@ -4365,7 +4377,70 @@ private fun testSplitProofReductionAuditAndDomino() {
             )
             assertTrue(rcWrap != 0 && "trivial wrapper equivalent to parent target" in outWrap, "isDefEq wrapper child must be rejected ($rcWrap):\n$outWrap")
 
-            println("[PASS] Real Lean 4 SplitReductionAudit.lean kernel verification (A-H: valid, weak-contract, smuggled-sorry, unowned-stub, 1st/2nd-order vuln-A, ghost-def, isDefEq wrapper)")
+            // Real Lean 4 P0-A Proof-Carrying Refutation audit verification (R1-R4)
+            fun runRefuteCase(name: String, stub: String, target: String, refute: String): Pair<Int, String> {
+                val dir = File(tmp, "refute_$name").apply { mkdirs() }
+                File(dir, "lean-toolchain").writeText("leanprover/lean4:v4.16.0\n")
+                File(dir, "lakefile.toml").writeText(LeanImportsGenerator.defaultLakefileToml(pid, modRoot))
+                val files = linkedMapOf(
+                    "src/$modRoot/Impl/C1.lean" to stub,
+                    "src/Targets/C1.lean" to target,
+                    LeanImportsGenerator.REFUTATION_MODULE_PATH to refute,
+                )
+                val dummyEntry = FileEntry("0".repeat(64), 1L)
+                files["src/$modRoot.lean"] = LeanImportsGenerator.generateUmbrellaLean(modRoot, files.mapValues { dummyEntry })
+                for ((rel, text) in files) File(dir, rel).apply { parentFile.mkdirs(); writeText(text) }
+                val auditFile = File(dir, "RefutationAudit.lean")
+                auditFile.writeText(
+                    LeanImportsGenerator.generateRefutationAuditLean(
+                        modRoot, "C1", listOf("src/$modRoot/Impl/C1.lean"),
+                        listOf("propext", "Classical.choice", "Quot.sound"),
+                    ),
+                )
+                fun exec(vararg cmd: String): Pair<Int, String> {
+                    val proc = ProcessBuilder(*cmd).directory(dir).redirectErrorStream(true).start()
+                    val out = proc.inputStream.readAllBytes().toString(StandardCharsets.UTF_8)
+                    assertTrue(proc.waitFor(120, TimeUnit.SECONDS), "Lean command timed out: ${cmd.joinToString(" ")}")
+                    return proc.exitValue() to out
+                }
+                val (bRc, bOut) = exec(lakeExe.absolutePath, "build", modRoot, "Targets.C1", "Targets.${LeanImportsGenerator.REFUTATION_MODULE_NAME}")
+                assertTrue(bRc == 0, "Refute case '$name' lake build failed ($bRc):\n$bOut")
+                return exec(lakeExe.absolutePath, "env", "lean", auditFile.absolutePath)
+            }
+
+            val (r1Rc, r1Out) = runRefuteCase(
+                "valid",
+                stub = "theorem c1_bad : ∀ n : Nat, n = 0 := sorry\n",
+                target = "import Demo.Impl.C1\ntheorem verify_C1 : ∀ n : Nat, n = 0 := c1_bad\n",
+                refute = "theorem refute_C1 : ¬ (∀ n : Nat, n = 0) := fun h => Nat.succ_ne_zero 0 (h 1)\n",
+            )
+            assertTrue(r1Rc == 0 && "Refutation audit passed:" in r1Out, "Valid refutation must pass ($r1Rc):\n$r1Out")
+
+            val (r2Rc, r2Out) = runRefuteCase(
+                "stub_sorry_cheat",
+                stub = "theorem c1_bad : ∀ n : Nat, n = 0 := sorry\n",
+                target = "import Demo.Impl.C1\ntheorem verify_C1 : ∀ n : Nat, n = 0 := c1_bad\n",
+                refute = "import Demo.Impl.C1\ntheorem refute_C1 : ¬ (∀ n : Nat, n = 0) := fun _ => Nat.succ_ne_zero 0 (c1_bad 1)\n",
+            )
+            assertTrue(r2Rc != 0 && "Refutation must not depend on ephemeral stub module" in r2Out, "Stub sorry cheat must be rejected ($r2Rc):\n$r2Out")
+
+            val (r3Rc, r3Out) = runRefuteCase(
+                "target_stub_def_pollution",
+                stub = "def FakeStmt : Prop := False\ntheorem c1_bad : FakeStmt := sorry\n",
+                target = "import Demo.Impl.C1\ntheorem verify_C1 : FakeStmt := c1_bad\n",
+                refute = "theorem refute_C1 : ¬ False := id\n",
+            )
+            assertTrue(r3Rc != 0 && "type must not reference non-sorry declaration from ephemeral stub module" in r3Out, "Target stub def pollution must be rejected ($r3Rc):\n$r3Out")
+
+            val (r4Rc, r4Out) = runRefuteCase(
+                "mismatch",
+                stub = "theorem c1_bad : ∀ n : Nat, n = 0 := sorry\n",
+                target = "import Demo.Impl.C1\ntheorem verify_C1 : ∀ n : Nat, n = 0 := c1_bad\n",
+                refute = "theorem refute_other : ¬ (∀ n : Nat, n = 1) := fun h => Nat.zero_ne_one (h 0)\n",
+            )
+            assertTrue(r4Rc != 0 && "contains no theorem matching" in r4Out, "Mismatched refutation must be rejected ($r4Rc):\n$r4Out")
+
+            println("[PASS] Real Lean 4 SplitReductionAudit (A-H) & RefutationAudit (R1-R4) kernel verification")
         } finally {
             FileUtils.deleteRecursivelySafe(tmp)
         }

@@ -11,6 +11,7 @@ import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.route.utils.finishCall
 import dev.voirilyn.voirilean.source.GitMirrorService
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
+import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
 import dev.voirilyn.voirilean.storage.JobLogStore
@@ -53,6 +54,7 @@ class CardSplitService(
         return when (job.kind) {
             JobKind.SPLIT_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingSplitPayload>(raw).stubPaths }.getOrDefault(emptyList())
             JobKind.TERMINAL_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingTerminalPayload>(raw).stubPaths }.getOrDefault(emptyList())
+            JobKind.REFUTATION_CHECK -> runCatching { dataJson.decodeFromString<PendingRefutationPayload>(raw).stubPaths }.getOrDefault(emptyList())
             else -> emptyList()
         }
     }
@@ -125,7 +127,11 @@ class CardSplitService(
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyJobsChanged()
         return if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
-            val label = if (kind == JobKind.SPLIT_TYPECHECK) "SPLIT_TYPECHECK" else "TERMINAL 预检"
+            val label = when (kind) {
+                JobKind.SPLIT_TYPECHECK -> "SPLIT_TYPECHECK"
+                JobKind.REFUTATION_CHECK -> "REFUTATION_CHECK"
+                else -> "TERMINAL 预检"
+            }
             "当前无匹配环境 (${project.leanToolchain}) 的在线受信任验收节点 (allowAcceptance=true)，$label 已进入等待队列。"
         } else null
     }
@@ -144,7 +150,7 @@ class CardSplitService(
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "拆卡参数或 DAG 校验失败")) }
 
         if (CardGraphValidator.requiresSplitProof(project, parentCard, validated.children, allCards) && req.reductionFiles.isEmpty()) {
-            finishCall(HttpStatus.BadRequest.subStatus("当前项目已开启 requireSplitProof：拆卡时必须提供 reductionFiles，证明子卡目标足以推出父卡 ${parentCard.code} 的锁定目标"))
+            finishCall(HttpStatus.BadRequest.subStatus("当前项目已开启 experimentalFeatures：拆卡时必须提供 reductionFiles，证明子卡目标足以推出父卡 ${parentCard.code} 的锁定目标"))
         }
         val normalizedReductions = runCatching {
             CardGraphValidator.validateReductionFiles(
@@ -255,8 +261,41 @@ class CardSplitService(
         )
     }
 
+    suspend fun submitRefutation(session: SessionRecord, req: RefuteCardRequest): RefuteCardResponse {
+        val (project, card) = requireEditableSplitContext(session, "提交机器证伪")
+        if (!project.config.experimentalFeatures) finishCall(HttpStatus.BadRequest.subStatus("当前项目未开启 experimentalFeatures（实验性增强功能），暂不可使用机器证伪 (refute)"))
+        if (card.kind == CardKind.GENESIS || card.kind == CardKind.MAINTENANCE || card.targetCode.isNullOrBlank()) {
+            finishCall(HttpStatus.BadRequest.subStatus("仅具备锁定 targetCode 的非 GENESIS/MAINTENANCE 卡片支持机器证伪"))
+        }
+        val code = req.refutationCode.trim().ifEmpty { finishCall(HttpStatus.BadRequest.subStatus("refutationCode 不能为空")) }
+        SourceChecks.scanTexts(mapOf("src/${project.moduleRoot}/Impl/__refute.lean" to code), jobConfig.forbiddenTokens).violations.firstOrNull()?.let { v ->
+            finishCall(HttpStatus.BadRequest.subStatus("refutationCode 包含禁止构造 '${v.token}' (line ${v.line}): ${v.excerpt}"))
+        }
+        val mainline = sourceStore.currentManifest(project.id)
+        val implPfx = LeanImportsGenerator.implPrefix(project.moduleRoot)
+        val rawStubs = req.stubFiles.ifEmpty {
+            workspaceManager.sessionOverlayChanges(session, baseFiles = mainline).entries
+                .filter { (p, e) -> e != null && p.startsWith(implPfx) && p.endsWith(".lean") }
+                .associate { (p, e) -> p to sourceStore.readObjectBytes(e!!.sha256).toString(Charsets.UTF_8) }
+        }
+        val (_, normStubs) = runCatching { CardGraphValidator.validateSpecAndStubFiles(project.moduleRoot, mainline.keys, emptyMap(), rawStubs) }
+            .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "stubFiles 不合法")) }
+        val jobId = JobId.random()
+        val payloadStr = dataJson.encodeToString(PendingRefutationPayload(
+            summary = req.summary.trim().take(1000).ifBlank { "Lean 4 内核机器证伪 (${card.code} -> False)" },
+            refutationCode = code.take(16_000), stubPaths = normStubs.keys.toList(),
+        ))
+        val auditLean = LeanImportsGenerator.generateRefutationAuditLean(project.moduleRoot, card.code, normStubs.keys.toList(), jobConfig.allowedAxioms)
+        val warn = enqueueTypecheckJob(
+            project, session, jobId, JobKind.REFUTATION_CHECK, mainline, emptyMap(), normStubs,
+            linkedMapOf("src/Targets/${card.code}.lean" to card.targetCode, LeanImportsGenerator.REFUTATION_MODULE_PATH to "$code\n"),
+            payloadStr, mapOf(LeanImportsGenerator.REFUTATION_AUDIT_PATH to auditLean),
+        )
+        return RefuteCardResponse(card.id, card.code, jobId, warning = warn, message = "REFUTATION_CHECK 已入队，Lean 4 内核验证通过后将 1 击终结卡片 ${card.code} 并标记当前会话完成。")
+    }
+
     /**
-     * Applies SPLIT_TYPECHECK / TERMINAL_TYPECHECK outcome inside the caller's DB transaction
+     * Applies SPLIT_TYPECHECK / TERMINAL_TYPECHECK / REFUTATION_CHECK outcome inside the caller's DB transaction
      * (caller MUST already hold `projects.lockForUpdate(lockedProject.id)`).
      * Returns `null` when handled cleanly, or an error message if post-typecheck validation failed.
      */
@@ -265,6 +304,7 @@ class CardSplitService(
         job: JobRecord,
         passed: Boolean,
         workerRuntimeEnvHash: String? = null,
+        cancelEffects: MutableList<CancelJobEffect> = mutableListOf(),
     ): String? {
         if (!passed || !job.kind.isTypecheck()) return null
         val rawPayload = job.payloadJson ?: return null
@@ -275,7 +315,11 @@ class CardSplitService(
         }
         val expectedLeanSeq = job.targetMainlineRevisionSeq
         if (expectedLeanSeq != null && lockedProject.headLeanRevisionSeq > expectedLeanSeq) {
-            val action = if (job.kind == JobKind.SPLIT_TYPECHECK) "split" else "terminal"
+            val action = when (job.kind) {
+                JobKind.SPLIT_TYPECHECK -> "split"
+                JobKind.REFUTATION_CHECK -> "refute"
+                else -> "terminal"
+            }
             return "Mainline Lean code advanced during ${job.kind} (#$expectedLeanSeq -> #${lockedProject.headLeanRevisionSeq}); please resubmit $action"
         }
         val jobSessionId = job.sessionId ?: return "Missing session for ${job.kind}"
@@ -292,6 +336,19 @@ class CardSplitService(
                 out[sp] = job.manifestFiles[sp] ?: return null to "Missing verified spec blob in job manifest: $sp"
             }
             return out to null
+        }
+
+        if (job.kind == JobKind.REFUTATION_CHECK) {
+            if (sourceCard.status.isTerminalComplete() || sourceCard.status.isVoided()) return "Source card ${sourceCard.code} is already ${sourceCard.status}"
+            val payload = dataJson.decodeFromString<PendingRefutationPayload>(rawPayload)
+            workspaceManager.deleteWorkspace(jobSessionId)
+            sessions.updateState(jobSessionId, SessionState.COMPLETED)
+            val fbMsg = "[MACHINE_REFUTED] ${payload.summary}\n```lean\n${payload.refutationCode}\n```"
+            cardFeedbacks.create(sourceCard.id, job.userId, FeedbackKind.INVALID_STATEMENT, "MACHINE_REFUTED", fbMsg, jobSessionId)
+            handleInvalidThresholdInTx(lockedProject, sourceCard, job.userId, streak = 1, cancelEffects = cancelEffects, machineRefuted = true)
+            projects.bumpStateVersion(lockedProject.id)
+            logger.info("Machine-refuted card ${sourceCard.code} in project ${lockedProject.id} via session $jobSessionId")
+            return null
         }
 
         if (job.kind == JobKind.SPLIT_TYPECHECK) {
@@ -382,35 +439,39 @@ class CardSplitService(
     suspend fun handleInvalidThresholdInTx(
         project: ProjectRecord,
         card: CardRecord,
-        actor: AuthUser,
+        actorUserId: UserId?,
         streak: Int,
         cancelEffects: MutableList<CancelJobEffect>,
+        machineRefuted: Boolean = false,
     ): ThresholdRollbackOutcome {
+        val causeDesc = if (machineRefuted) "Lean 4 内核机器证伪 (Target -> False)" else "累计 $streak 次 INVALID_STATEMENT 报告"
         if (card.kind == CardKind.TERMINAL && !project.config.autoRollbackGenesis) {
             cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
             cardFeedbacks.create(
-                card.id, actor.id, FeedbackKind.ROLLBACK_NOTICE, "TERMINAL_INVALID_THRESHOLD",
-                "TERMINAL 卡片累计 $streak 次 INVALID_STATEMENT 报告，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
+                card.id, actorUserId, FeedbackKind.ROLLBACK_NOTICE,
+                if (machineRefuted) "TERMINAL_MACHINE_REFUTED" else "TERMINAL_INVALID_THRESHOLD",
+                "TERMINAL 卡片触发$causeDesc，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
             )
             return ThresholdRollbackOutcome(needsHumanReview = true)
         }
         if (card.kind == CardKind.TERMINAL && project.config.autoRollbackGenesis) {
-            rollbackTerminalInTx(project, card, "Auto rollback from TERMINAL invalidation ($streak reports)", cancelEffects)
+            rollbackTerminalInTx(project, card, "Auto rollback from TERMINAL invalidation ($causeDesc)", cancelEffects)
             return ThresholdRollbackOutcome(rollbackTriggered = true, revertedCardIds = listOf(card.code))
         }
         if (card.kind == CardKind.MILESTONE) {
-            val reverted = rollbackMilestoneInTx(project, card, CardStatus.ERROR, "Milestone ${card.code} reached $streak INVALID_STATEMENT reports", cancelEffects)
+            val reverted = rollbackMilestoneInTx(project, card, CardStatus.ERROR, "Milestone ${card.code} invalidated ($causeDesc)", cancelEffects)
             return ThresholdRollbackOutcome(rollbackTriggered = true, revertedCardIds = reverted)
         }
         if (card.createdBySplitId != null) {
             val split = cardSplits.findById(card.createdBySplitId)
             if (split != null && split.status == SplitStatus.APPLIED) {
-                val reverted = executeRollbackInTx(project, split, card, "Child ${card.code} reached $streak INVALID_STATEMENT reports", cancelEffects)
+                val reverted = executeRollbackInTx(project, split, card, "Child ${card.code} invalidated ($causeDesc)", cancelEffects)
                 return ThresholdRollbackOutcome(rollbackTriggered = true, rolledBackSplitId = split.id, revertedCardIds = reverted)
             }
         }
-        cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
-        return ThresholdRollbackOutcome(needsHumanReview = true)
+        cards.updateStatus(card.id, if (machineRefuted) CardStatus.ERROR else CardStatus.NEEDS_HUMAN_REVIEW, clearCompletion = machineRefuted)
+        if (machineRefuted) cards.refreshBlockedToReady(project.id)
+        return ThresholdRollbackOutcome(needsHumanReview = !machineRefuted, revertedCardIds = if (machineRefuted) listOf(card.code) else emptyList())
     }
 
     suspend fun dispatchCancelEffects(cancelEffects: List<CancelJobEffect>) {
@@ -567,24 +628,28 @@ class CardSplitService(
         val allProjectCardsList = cards.listByProject(project.id)
         val allProjectCards = allProjectCardsList.associateBy { it.id.value }
         val childrenBySplit = allProjectCardsList.groupBy { it.createdBySplitId }
+        val rootChildren = childrenBySplit[rootSplit.id].orEmpty()
+        val rootTargetCodes = computeAffectedCodesForRollback(rootChildren, triggerCard?.code)
 
-        val splitsToRollback = linkedMapOf(rootSplit.id to rootSplit)
-        val queue = ArrayDeque<CardSplitRecord>().apply { addLast(rootSplit) }
+        val splitsToRollback = linkedMapOf<SplitId, CardSplitRecord>()
+        if (triggerCard == null) splitsToRollback[rootSplit.id] = rootSplit
+        val subSplitQueue = ArrayDeque<CardSplitRecord>()
         val allAffectedCardIds = linkedSetOf<String>()
-        while (queue.isNotEmpty()) {
-            val cur = queue.removeFirst()
-            for (child in childrenBySplit[cur.id].orEmpty()) {
-                val cid = child.id.value
-                allAffectedCardIds.add(cid)
-                if (!child.status.isTerminalComplete()) {
-                    for (sub in allProjectSplits) {
-                        if (sub.parentCardId.value == cid && sub.id !in splitsToRollback) {
-                            splitsToRollback[sub.id] = sub
-                            queue.addLast(sub)
-                        }
+        fun collectCardAndSubSplits(child: CardRecord) {
+            val cid = child.id.value
+            if (!allAffectedCardIds.add(cid)) return
+            if (!child.status.isTerminalComplete()) {
+                for (sub in allProjectSplits) {
+                    if (sub.parentCardId.value == cid && sub.id !in splitsToRollback) {
+                        splitsToRollback[sub.id] = sub
+                        subSplitQueue.addLast(sub)
                     }
                 }
             }
+        }
+        for (child in rootChildren) if (child.code in rootTargetCodes) collectCardAndSubSplits(child)
+        while (subSplitQueue.isNotEmpty()) {
+            for (child in childrenBySplit[subSplitQueue.removeFirst().id].orEmpty()) collectCardAndSubSplits(child)
         }
 
         val preservedCompleted = mutableListOf<String>()
@@ -609,16 +674,20 @@ class CardSplitService(
             }
         }
 
-        for (sp in splitsToRollback.values) {
-            cardSplits.markRolledBack(sp.id)
-        }
+        val survivingSiblings = rootChildren.filter {
+            it.id.value !in allAffectedCardIds && !it.status.isTerminalComplete() && !it.status.isVoided()
+        }.map { it.code }
+        cardSplits.markDominoAttempted(rootSplit.id)
+        if (triggerCard == null || survivingSiblings.isEmpty()) splitsToRollback[rootSplit.id] = rootSplit
+        for (sp in splitsToRollback.values) cardSplits.markRolledBack(sp.id)
 
         val parentCard = allProjectCards[rootSplit.parentCardId.value] ?: cards.findById(rootSplit.parentCardId)
         if (parentCard != null) {
             val notice = buildString {
                 appendLine("拆卡 ${rootSplit.id} 触发错误终结: $reason")
                 if (errorCodes.isNotEmpty()) appendLine("错误子卡 (ERROR): ${errorCodes.joinToString(", ")}")
-                if (canceledCodes.isNotEmpty()) appendLine("已取消的同次拆卡未完成子卡 (CANCELED): ${canceledCodes.joinToString(", ")}")
+                if (canceledCodes.isNotEmpty()) appendLine("已取消的受影响子卡 (CANCELED): ${canceledCodes.joinToString(", ")}")
+                if (survivingSiblings.isNotEmpty()) appendLine("已保留的独立平铺兄弟卡（未受连坐）: ${survivingSiblings.joinToString(", ")}")
                 if (preservedCompleted.isNotEmpty()) {
                     appendLine("已保留的已完成兄弟子卡 (COMPLETED): ${preservedCompleted.joinToString(", ")} (主线代码仍可正常引用)")
                 }
@@ -631,7 +700,21 @@ class CardSplitService(
         val propagatedCodes = propagateDeadOutgoingEdgesInTx(project, reason, cancelEffects)
         cards.refreshBlockedToReady(project.id)
         val affectedCodes = (errorCodes + canceledCodes + propagatedCodes).distinct()
-        logger.info("Finalized failed split ${rootSplit.id} on ${rootSplit.parentCardId}: error=$errorCodes canceled=$canceledCodes propagated=$propagatedCodes preserved=$preservedCompleted")
+        logger.info("Finalized failed split ${rootSplit.id} on ${rootSplit.parentCardId}: error=$errorCodes canceled=$canceledCodes surviving=$survivingSiblings propagated=$propagatedCodes preserved=$preservedCompleted")
         return affectedCodes
+    }
+
+    companion object {
+        /** Computes which child cards within a single split must be voided: all when [triggerCardCode] is null, or only [triggerCardCode] + its downstream dependents otherwise. */
+        internal fun computeAffectedCodesForRollback(splitChildren: List<CardRecord>, triggerCardCode: String?): Set<String> {
+            val allCodes = splitChildren.mapTo(linkedSetOf()) { it.code }
+            if (triggerCardCode == null || triggerCardCode !in allCodes) return allCodes
+            val dependents = hashMapOf<String, MutableList<String>>()
+            for (c in splitChildren) for (dep in c.dependsOn) if (dep in allCodes) dependents.getOrPut(dep) { mutableListOf() }.add(c.code)
+            val affected = linkedSetOf(triggerCardCode)
+            val q = ArrayDeque<String>().apply { addLast(triggerCardCode) }
+            while (q.isNotEmpty()) for (next in dependents[q.removeFirst()].orEmpty()) if (affected.add(next)) q.addLast(next)
+            return affected
+        }
     }
 }

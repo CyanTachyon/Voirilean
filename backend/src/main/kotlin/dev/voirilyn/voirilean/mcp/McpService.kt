@@ -271,6 +271,10 @@ class McpService(
             mcpJson.encodeToJsonElement(cardSplitService.submitTerminal(s, decodeSnake<SubmitTerminalRequest>(args)))
         }
 
+        "submit_refutation" -> withActiveSession(user, args, wake = true) { s ->
+            mcpJson.encodeToJsonElement(cardSplitService.submitRefutation(s, decodeSnake<RefuteCardRequest>(args)))
+        }
+
         "cancel_job" -> {
             val sid = args.reqSessionId()
             sessionLifecycle.requireOwnedSession(sid, user, requireActive = true)

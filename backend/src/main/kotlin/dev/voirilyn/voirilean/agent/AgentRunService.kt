@@ -131,7 +131,7 @@ class AgentRunService(
     private val stopped = AtomicBoolean(false)
     @Volatile private var pendingStartupRuns: List<AgentRunSummary> = emptyList()
 
-    private val formalJobKinds = setOf(JobKind.ACCEPTANCE, JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK)
+    private val formalJobKinds = setOf(JobKind.ACCEPTANCE, JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK)
     private val providerRegex = Regex("^[a-z0-9][a-z0-9._-]{0,47}$")
     private val effortLevels = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
     private val maxInfraRetries = 3
@@ -657,9 +657,12 @@ class AgentRunService(
             }
         }
         sess?.state == SessionState.COMPLETED -> {
-            val isSplit = jobs.listSummariesBySession(sess.id, 10)
-                .any { it.kind == JobKind.SPLIT_TYPECHECK && it.state == JobState.PASSED }
-            (if (isSplit) "SPLIT" else "COMPLETED") to true
+            val passedJobs = jobs.listSummariesBySession(sess.id, 10).filter { it.state == JobState.PASSED }
+            when {
+                passedJobs.any { it.kind == JobKind.REFUTATION_CHECK } -> "REFUTED" to true
+                passedJobs.any { it.kind == JobKind.SPLIT_TYPECHECK } -> "SPLIT" to true
+                else -> "COMPLETED" to true
+            }
         }
         else -> "GIVEN_UP" to false
     }
@@ -1185,7 +1188,8 @@ class AgentRunService(
             2. Use `bash` with `bash scripts/vl.sh ...` for ALL Voirilean operations (workspace credentials & active session are pre-configured).
             3. Focus on the assigned card in project `${project.id.value}` (moduleRoot `${project.moduleRoot}`).
             4. For PDFs in docs/ or docs/shared/, download via `vl.sh download`, render pages with `pdftoppm -png -r 150`, then inspect the PNG with `read`.
-            5. Do NOT stop while a session is still ACTIVE! Only finish after `vl.sh finish --wait` PASSED, `vl.sh split --wait` PASSED, `vl.sh submit-terminal --wait` PASSED, or `vl.sh giveup`.
+            5. Before spending heavy effort proving a PROOF card, spend 1-2 quick steps testing trivial boundary counterexamples (0, 1, 2, 6, -1, empty set, constant 0/1 functions, missing hypotheses like p.Prime or g 1 = 1); if the target is false and the project enables `experimentalFeatures`, disprove it immediately via `vl.sh refute --wait` (a passing refutation counts as a completed card!).
+            6. Do NOT stop while a session is still ACTIVE! Only finish after `vl.sh finish --wait` PASSED, `vl.sh split --wait` PASSED, `vl.sh submit-terminal --wait` PASSED, `vl.sh refute --wait` PASSED, or `vl.sh giveup`.
         """.trimIndent()
         val taskLine = if (isResume) {
             "RESUME existing ACTIVE Voirilean session `$sessionId` on project `${project.id.value}` (${project.title}), card `$targetCardCode` (pre-written to `.voirilean/session.json`, temp dir `sessions/$sessionId/`). Do NOT call `vl.sh start`. Read AGENTS.md, inspect current progress via `bash scripts/vl.sh status --session $sessionId` and `bash scripts/vl.sh ls --session $sessionId`, then continue proving and complete it cleanly."
@@ -1298,7 +1302,7 @@ class AgentRunService(
             binding.nudgeCount += 1
             return SidecarBeforeCompleteResponse(
                 "nudge",
-                "STOP REJECTED (nudge ${binding.nudgeCount}/2): Voirilean session `${sess.id.value}` on card `${rec.targetCardCode ?: sess.cardId.value}` is STILL ACTIVE with no running acceptance/split/terminal job. Continue working and either pass `bash scripts/vl.sh finish --wait`, `vl.sh split --wait`, `vl.sh submit-terminal --wait`, or formally release with `vl.sh giveup`.",
+                "STOP REJECTED (nudge ${binding.nudgeCount}/2): Voirilean session `${sess.id.value}` on card `${rec.targetCardCode ?: sess.cardId.value}` is STILL ACTIVE with no running acceptance/split/terminal/refutation job. Continue working and either pass `bash scripts/vl.sh finish --wait`, `vl.sh split --wait`, `vl.sh submit-terminal --wait`, `vl.sh refute --wait`, or formally release with `vl.sh giveup`.",
             )
         }
         return SidecarBeforeCompleteResponse("finish")

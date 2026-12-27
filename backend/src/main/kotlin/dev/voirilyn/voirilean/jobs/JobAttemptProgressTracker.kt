@@ -164,7 +164,7 @@ class JobAttemptProgressTracker {
                     pending("axiom_audit", "显式公理审计"),
                 )
                 JobKind.LEAN -> listOf(pending("build_lean", "目标文件编译"))
-                JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK -> listOf(
+                JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK -> listOf(
                     pending("build_lib", "编译主库"),
                     pending("typecheck_targets", "目标类型检查"),
                 )

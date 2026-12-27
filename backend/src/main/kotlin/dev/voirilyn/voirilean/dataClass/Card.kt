@@ -364,3 +364,12 @@ data class PendingMaintenancePayload(
     val editedTargetCodes: List<String> = emptyList(),
     val targetBaseShas: Map<String, String> = emptyMap(),
 )
+
+@Serializable
+data class RefuteCardRequest(val refutationCode: String, val summary: String = "", val stubFiles: Map<String, String> = emptyMap())
+
+@Serializable
+data class RefuteCardResponse(val cardId: CardId, val cardCode: String, val jobId: JobId, val status: String = "PENDING_REFUTATION_CHECK", val warning: String? = null, val message: String)
+
+@Serializable
+data class PendingRefutationPayload(val summary: String, val refutationCode: String, val stubPaths: List<String> = emptyList())

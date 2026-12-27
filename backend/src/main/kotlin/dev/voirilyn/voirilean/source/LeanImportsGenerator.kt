@@ -17,6 +17,9 @@ object LeanImportsGenerator {
     const val AXIOM_AUDIT_MODULE = "Test/AxiomAudit.lean"
     const val SPLIT_REDUCTION_AUDIT_MODULE = "Test/SplitReductionAudit.lean"
     const val SPLIT_REDUCTION_AUDIT_PATH = "test/$SPLIT_REDUCTION_AUDIT_MODULE"
+    const val REFUTATION_MODULE_NAME = "__VoirileanRefutation"
+    const val REFUTATION_MODULE_PATH = "src/Targets/$REFUTATION_MODULE_NAME.lean"
+    const val REFUTATION_AUDIT_PATH = "test/Test/RefutationAudit.lean"
     const val TARGETS_PREFIX = "src/Targets/"
     const val INTERNAL_DEPS_DIR = ".voirilean-deps"
     const val INTERNAL_DEPS_START_MARKER = "# BEGIN VOIRILEAN INTERNAL DEPS (managed by platform - do not edit)"
@@ -394,6 +397,44 @@ $allowedBlock
         return prefixSegments + relPath.removePrefix(rootPrefix).removeSuffix(".lean").split('/')
     }
 
+    private fun stubPathsToModExprs(moduleRoot: String, stubPaths: List<String>): List<String> {
+        val implPfx = implPrefix(moduleRoot); val specsPfx = specsPrefix(moduleRoot)
+        return stubPaths.mapNotNull { p ->
+            when {
+                p.startsWith(implPfx) && p.endsWith(".lean") -> leanNameExpr(leanModuleNameSegments(listOf(moduleRoot, "Impl"), p, implPfx))
+                p.startsWith(specsPfx) && p.endsWith(".lean") -> leanNameExpr(leanModuleNameSegments(listOf(moduleRoot, "Specs"), p, specsPfx))
+                else -> null
+            }
+        }.distinct().sorted()
+    }
+
+    private fun leanModuleMapAndStubGuardHelpers(): String = """
+private def voirileanIndexProjectModules (env : Environment) : NameMap Name × NameMap (Array ConstantInfo) := Id.run do
+  let mut constToMod : NameMap Name := {}; let mut modToConsts : NameMap (Array ConstantInfo) := {}; let mut idx : Nat := 0
+  for modName in env.header.moduleNames do
+    let curIdx := idx; idx := idx + 1
+    if voirileanIsProjectModule modName then
+      let some md := env.header.moduleData[curIdx]? | continue
+      modToConsts := modToConsts.insert modName md.constants
+      for ci in md.constants do constToMod := constToMod.insert ci.name modName
+  return (constToMod, modToConsts)
+
+private def voirileanCheckTargetTypeNoStubDef (env : Environment) (constToMod : NameMap Name) (allStubMods : Array Name) (tMod : Name) (tCi : ConstantInfo) : IO Unit := do
+  let mut tVis : NameSet := {}; let mut tStk : Array Name := #[]
+  for dep in tCi.type.getUsedConstantsAsSet do tStk := tStk.push dep
+  while !tStk.isEmpty do
+    let d := tStk.back!; tStk := tStk.pop
+    if tVis.contains d then continue
+    tVis := tVis.insert d
+    let some dMod := constToMod.find? d | continue
+    let some dCi := env.find? d | continue
+    let dHasSorry := dCi.value?.map (·.getUsedConstantsAsSet.contains ``sorryAx) |>.getD false
+    if allStubMods.contains dMod && !dHasSorry then
+      throw <| IO.userError s!"Target contract {tCi.name} (in {tMod}) type must not reference non-sorry declaration from ephemeral stub module {dMod}: {d}"
+    for dep in (if dHasSorry then dCi.type.getUsedConstantsAsSet else dCi.getUsedConstantsAsSet) do
+      if !tVis.contains dep then tStk := tStk.push dep
+"""
+
     /** Generates the Lean 4 kernel (`trustLevel := 0`) Proof-Carrying Split audit script. */
     fun generateSplitReductionAuditLean(
         moduleRoot: String,
@@ -405,14 +446,8 @@ $allowedBlock
         newChildTargetCodes: List<String> = stubPathToTargetCodes.values.flatten().distinct(),
     ): String {
         val implPfx = implPrefix(moduleRoot)
-        val specsPfx = specsPrefix(moduleRoot)
         val parentTargetSegs = listOf("Targets", parentCardCode)
         val allTargetCodes = (newChildTargetCodes + stubPathToTargetCodes.values.flatten()).distinct().sorted()
-        fun stubPathToModExpr(path: String): String? = when {
-            path.startsWith(implPfx) && path.endsWith(".lean") -> leanNameExpr(leanModuleNameSegments(listOf(moduleRoot, "Impl"), path, implPfx))
-            path.startsWith(specsPfx) && path.endsWith(".lean") -> leanNameExpr(leanModuleNameSegments(listOf(moduleRoot, "Specs"), path, specsPfx))
-            else -> null
-        }
         val importsBlock = (listOf(listOf(moduleRoot), parentTargetSegs) + allTargetCodes.map { listOf("Targets", it) })
             .distinct().joinToString(",\n") { "    { module := ${leanNameExpr(it)} }" }
         val allowedBlock = leanAllowedArrayBlock(allowedAxioms)
@@ -421,7 +456,7 @@ $allowedBlock
             reductionPaths.filter { it.startsWith(implPfx) && it.endsWith(".lean") }.distinct().sorted()
                 .map { leanNameExpr(leanModuleNameSegments(listOf(moduleRoot, "Impl"), it, implPfx)) },
         )
-        val allStubModsBlock = leanArrayBlock("allStubMods", "Name", allStubPaths.mapNotNull(::stubPathToModExpr).distinct().sorted())
+        val allStubModsBlock = leanArrayBlock("allStubMods", "Name", stubPathsToModExprs(moduleRoot, allStubPaths))
         val allTargetModsBlock = leanArrayBlock("allTargetMods", "Name", allTargetCodes.map { leanNameExpr(listOf("Targets", it)) })
         val newChildTargetModsBlock = leanArrayBlock("newChildTargetMods", "Name", newChildTargetCodes.distinct().sorted().map { leanNameExpr(listOf("Targets", it)) })
         val stubPairsBlock = leanArrayBlock(
@@ -434,7 +469,7 @@ $allowedBlock
                 },
         )
 
-        return leanAuditPreamble(moduleRoot) + """
+        return leanAuditPreamble(moduleRoot) + leanModuleMapAndStubGuardHelpers() + """
 
 private def voirileanTypesDefEq (env : Environment) (a b : ConstantInfo) : IO Bool := do
   if a.levelParams.length != b.levelParams.length then return false
@@ -466,14 +501,7 @@ $allTargetModsBlock
 $newChildTargetModsBlock
 $stubPairsBlock
   let parentTargetMod : Name := ${leanNameExpr(parentTargetSegs)}
-  let mut constToMod : NameMap Name := {}; let mut modToConsts : NameMap (Array ConstantInfo) := {}
-  let mut idx : Nat := 0
-  for modName in env.header.moduleNames do
-    let curIdx := idx; idx := idx + 1
-    if voirileanIsProjectModule modName then
-      let some md := env.header.moduleData[curIdx]? | continue
-      modToConsts := modToConsts.insert modName md.constants
-      for ci in md.constants do constToMod := constToMod.insert ci.name modName
+  let (constToMod, modToConsts) := voirileanIndexProjectModules env
   let stubModToTargets : NameMap (Array Name) := stubPairs.foldl (fun m (k, v) => m.insert k v) {}
 
   for rMod in reductionMods do
@@ -487,20 +515,8 @@ $stubPairsBlock
   for tMod in allTargetMods do
     let some tConsts := modToConsts.find? tMod | continue
     for tCi in tConsts do
-      if voirileanIsInternalModuloPrivate tCi.name then continue
-      let mut tVis : NameSet := {}; let mut tStk : Array Name := #[]
-      for dep in tCi.type.getUsedConstantsAsSet do tStk := tStk.push dep
-      while !tStk.isEmpty do
-        let d := tStk.back!; tStk := tStk.pop
-        if tVis.contains d then continue
-        tVis := tVis.insert d
-        let some dMod := constToMod.find? d | continue
-        let some dCi := env.find? d | continue
-        let dHasSorry := dCi.value?.map (·.getUsedConstantsAsSet.contains ``sorryAx) |>.getD false
-        if allStubMods.contains dMod && !dHasSorry then
-          throw <| IO.userError s!"Target contract {tCi.name} (in {tMod}) type must not reference non-sorry declaration from ephemeral stub module {dMod}: {d}"
-        let nextDeps := if dHasSorry then dCi.type.getUsedConstantsAsSet else dCi.getUsedConstantsAsSet
-        for dep in nextDeps do if !tVis.contains dep then tStk := tStk.push dep
+      if !voirileanIsInternalModuloPrivate tCi.name then
+        voirileanCheckTargetTypeNoStubDef env constToMod allStubMods tMod tCi
 
   let some parentConsts := modToConsts.find? parentTargetMod | throw <| IO.userError s!"Parent target module not loaded: {parentTargetMod}"
   let parentDecls := parentConsts.filter fun ci => !voirileanIsInternalModuloPrivate ci.name && !ci.isUnsafe
@@ -558,6 +574,67 @@ $stubPairsBlock
   IO.println s!"Split reduction audit passed: {parentDeclCount} parent declarations."
 
 #eval voirileanSplitAuditMain
+"""
+    }
+
+    /** Generates the Lean 4 kernel (`trustLevel := 0`) Proof-Carrying Refutation (`Target -> False`) audit script. */
+    fun generateRefutationAuditLean(moduleRoot: String, targetCardCode: String, stubPaths: List<String>, allowedAxioms: List<String>): String {
+        val targetModExpr = leanNameExpr(listOf("Targets", targetCardCode))
+        val refuteModExpr = leanNameExpr(listOf("Targets", REFUTATION_MODULE_NAME))
+        val importsBlock = listOf(listOf(moduleRoot), listOf("Targets", targetCardCode), listOf("Targets", REFUTATION_MODULE_NAME))
+            .joinToString(",\n") { "    { module := ${leanNameExpr(it)} }" }
+        val allowedBlock = leanAllowedArrayBlock(allowedAxioms)
+        val allStubModsBlock = leanArrayBlock("allStubMods", "Name", stubPathsToModExprs(moduleRoot, stubPaths))
+        return leanAuditPreamble(moduleRoot) + leanModuleMapAndStubGuardHelpers() + """
+
+private def voirileanRefutesTarget (env : Environment) (rCi tCi : ConstantInfo) : IO Bool := do
+  if rCi.levelParams.length != tCi.levelParams.length then return false
+  let expectedNeg := Expr.forallE `_ (tCi.type.instantiateLevelParams tCi.levelParams (rCi.levelParams.map Level.param)) (mkConst ``False) .default
+  let ((ok, _), _) ← ((Meta.isDefEq rCi.type expectedNeg).run {} {}).toIO { fileName := "<refutation-audit>", fileMap := default } { env := env }
+  return ok
+
+private def voirileanRefutationAuditMain : IO Unit := do
+  initSearchPath (← findSysroot)
+  let env ← importModules #[
+$importsBlock
+  ] {} (trustLevel := 0)
+$allowedBlock
+$allStubModsBlock
+  let targetMod : Name := $targetModExpr; let refuteMod : Name := $refuteModExpr
+  let (constToMod, modToConsts) := voirileanIndexProjectModules env
+  let some targetConsts := modToConsts.find? targetMod | throw <| IO.userError s!"Target module not loaded: {targetMod}"
+  let targetDecls := targetConsts.filter fun ci => !voirileanIsInternalModuloPrivate ci.name && !ci.isUnsafe
+  if targetDecls.isEmpty then throw <| IO.userError s!"No target declarations found in {targetMod}"
+  for tCi in targetDecls do
+    if tCi.type.getUsedConstantsAsSet.contains ``sorryAx then throw <| IO.userError s!"Target {tCi.name} type contains sorryAx"
+    voirileanCheckTargetTypeNoStubDef env constToMod allStubMods targetMod tCi
+  let some refuteConsts := modToConsts.find? refuteMod | throw <| IO.userError s!"Refutation module not loaded: {refuteMod}"
+  let mut visited : NameSet := {}; let mut cleanVisited : NameSet := {}
+  let mut matchedName : Option Name := none; let mut matchedTarget : Option Name := none
+  for rCi in refuteConsts do
+    let mut stk : Array Name := #[rCi.name]
+    while !stk.isEmpty do
+      let cur := stk.back!; stk := stk.pop
+      if visited.contains cur then continue
+      visited := visited.insert cur
+      let some ci := env.find? cur | continue
+      if ci.isUnsafe && !voirileanIsInternalModuloPrivate ci.name then throw <| IO.userError s!"Refutation depends on unsafe declaration: {ci.name}"
+      if let .axiomInfo _ := ci then
+        unless allowed.contains ci.name do throw <| IO.userError s!"Refutation depends on unapproved axiom: {ci.name}"
+        continue
+      let some ownerMod := constToMod.find? ci.name | do cleanVisited ← voirileanCheckAxioms env allowed cleanVisited ci.name; continue
+      if allStubMods.contains ownerMod then throw <| IO.userError s!"Refutation must not depend on ephemeral stub module {ownerMod}: {ci.name}"
+      if ci.type.getUsedConstantsAsSet.contains ``sorryAx || (ci.value?.map (·.getUsedConstantsAsSet.contains ``sorryAx) |>.getD false) then
+        throw <| IO.userError s!"Forbidden sorry in refutation dependency {ci.name}"
+      for dep in ci.getUsedConstantsAsSet do if !visited.contains dep then stk := stk.push dep
+    if matchedName.isNone && !voirileanIsInternalModuloPrivate rCi.name && !rCi.isUnsafe then
+      for tCi in targetDecls do
+        if ← voirileanRefutesTarget env rCi tCi then matchedName := some rCi.name; matchedTarget := some tCi.name; break
+  match matchedName, matchedTarget with
+  | some rn, some tn => IO.println s!"Refutation audit passed: {rn} refutes {tn}."
+  | _, _ => throw <| IO.userError s!"Refutation module {refuteMod} contains no theorem matching ¬ Target (Target -> False) for {targetMod}"
+
+#eval voirileanRefutationAuditMain
 """
     }
 
