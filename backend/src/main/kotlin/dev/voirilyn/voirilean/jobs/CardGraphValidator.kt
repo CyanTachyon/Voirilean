@@ -25,6 +25,13 @@ object CardGraphValidator {
 
     private val ownedModuleCodeRegex = Regex("""^src/[^/]+/(?:Impl|Specs)(?:/.*)?$""")
 
+    fun ownsPath(ownedPaths: List<String>, relPath: String): Boolean = ownedPaths.any { pattern ->
+        val p = pattern.trimEnd('/')
+        val isDirPattern = pattern.endsWith("/") ||
+            (!p.endsWith(".lean") && !p.endsWith(".tex") && !p.endsWith(".md"))
+        relPath == pattern || (isDirPattern && relPath.startsWith("$p/"))
+    }
+
     fun ownedCodePaths(ownedPaths: List<String>): List<String> =
         ownedPaths.filter { ownedModuleCodeRegex.matches(it) || it.startsWith("src/Targets/") }
 
@@ -364,6 +371,18 @@ object CardGraphValidator {
                 require(dep in newCodeSet || dep in activeExistingByCode) { "Child ${child.code} depends on unknown/voided card '$dep'" }
             }
         }
+        if (requiresSplitProof(project, parentCard, normalizedChildren, allProjectCards)) {
+            for (child in normalizedChildren) {
+                val siblingDeps = child.dependsOn.filter { it in newCodeSet }
+                require(siblingDeps.isEmpty()) {
+                    "当前项目已开启 requireSplitProof（仅允许平铺直拆一级子卡）：新子卡 '${child.code}' 不得依赖同次拆出的兄弟子卡 ${siblingDeps.joinToString(", ")}（共享引理请通过 specFiles 打包命题结构体并以假设参数传入，或仅依赖项目中已存在的历史卡）"
+                }
+            }
+            val missingFromRewire = newCodeSet - rewireDeps.toSet()
+            require(missingFromRewire.isEmpty()) {
+                "当前项目已开启 requireSplitProof（仅允许平铺直拆一级子卡）：rewireParentDependsOn 必须包含本次拆出的全部直接子卡，缺少: ${missingFromRewire.sorted().joinToString(", ")}"
+            }
+        }
 
         val edges = linkedMapOf<String, Set<String>>()
         for (c in activeExistingByCode.values) {
@@ -439,6 +458,66 @@ object CardGraphValidator {
             newSpecOwnedPaths = allNewSpecOwnedPaths,
         )
         return ValidatedSplit(normalizedChildren, mergedParentDeps, normSpecs, normStubs)
+    }
+
+    fun supportsReductionFiles(parentCard: CardRecord, children: List<SplitChildSpec>): Boolean =
+        parentCard.kind !in setOf(CardKind.GENESIS, CardKind.SPEC, CardKind.MAINTENANCE) &&
+            !parentCard.targetCode.isNullOrBlank() && children.isNotEmpty() && children.all { it.kind == CardKind.PROOF }
+
+    fun requiresSplitProof(
+        project: ProjectRecord,
+        parentCard: CardRecord,
+        children: List<SplitChildSpec>,
+        allProjectCards: List<CardRecord>,
+    ): Boolean {
+        if (!project.config.requireSplitProof || !supportsReductionFiles(parentCard, children)) return false
+        val byCode = allProjectCards.associateBy { it.code }
+        return parentCard.dependsOn.none { depCode ->
+            byCode[depCode]?.let { !it.status.isTerminalComplete() && !it.status.isVoided() && it.kind == CardKind.SPEC } == true
+        }
+    }
+
+    fun validateReductionFiles(
+        project: ProjectRecord,
+        parentCard: CardRecord,
+        children: List<SplitChildSpec>,
+        existingMainlinePaths: Set<String>,
+        specPaths: Set<String>,
+        stubPaths: Set<String>,
+        reductionFiles: Map<String, String>,
+    ): Map<String, String> {
+        if (reductionFiles.isEmpty()) return emptyMap()
+        require(supportsReductionFiles(parentCard, children)) {
+            "仅拥有锁定 targetCode 且拆出纯 PROOF 子卡的非 GENESIS/SPEC/MAINTENANCE 父卡支持携带 reductionFiles"
+        }
+        val implPfx = LeanImportsGenerator.implPrefix(project.moduleRoot)
+        val umbrella = LeanImportsGenerator.umbrellaPath(project.moduleRoot)
+        val notePath = "notes/${parentCard.code}.tex"
+        val normalized = linkedMapOf<String, String>()
+        var hasLeanFile = false
+        for ((rawPath, content) in reductionFiles) {
+            val norm = FileUtils.normalizeRelativePath(rawPath)
+            require(norm !in fileConfig.protectedPaths && norm != umbrella) { "reductionFiles 不能包含受保护路径: $norm" }
+            require(norm !in specPaths && norm !in stubPaths) { "reductionFiles 路径 '$norm' 不能与 specFiles 或 stubFiles 重叠" }
+            val isParentNote = norm == notePath && ownsPath(parentCard.ownedPaths, norm)
+            val isParentLean = norm.startsWith(implPfx) && norm.endsWith(".lean") &&
+                LeanImportsGenerator.isSafeLeanModulePath(norm) && ownsPath(parentCard.ownedPaths, norm)
+            require(isParentNote || isParentLean) { "reductionFiles 路径 '$norm' 必须属于父卡 ${parentCard.code} 的 ownedPaths（${implPfx}*.lean 或 $notePath）" }
+            if (isParentLean) {
+                require(children.none { ownsPath(it.ownedPaths, norm) }) { "reductionFiles 路径 '$norm' 不能与子卡的 ownedPaths 重叠" }
+                val scan = SourceChecks.scanTexts(mapOf(norm to content), jobConfig.forbiddenTokens)
+                if (!scan.passed) throw IllegalArgumentException("reductionFiles '$norm' 禁止包含 '${scan.violations.first().token}' (line ${scan.violations.first().line})")
+                hasLeanFile = true
+            } else if (content.isBlank()) {
+                throw IllegalArgumentException("reductionFiles 中的数学笔记 '$norm' 不能为空")
+            }
+            normalized[norm] = content
+        }
+        require(hasLeanFile) { "reductionFiles 必须包含至少一个父卡名下的 ${implPfx}*.lean 归约证明文件" }
+        require(!project.config.requireCardNotes || notePath in existingMainlinePaths || notePath in normalized) {
+            "项目启用了 require_card_notes，携带 reductionFiles 拆卡时需同时提供非空数学笔记 '$notePath'"
+        }
+        return normalized
     }
 
     /** Fixpoint propagation of unfinished cards whose outgoing dependents are all ERROR/CANCELED. */

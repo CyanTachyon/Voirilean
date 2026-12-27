@@ -612,10 +612,7 @@ class JobDispatcher(
 
             val maxSec = runtimeLimitSeconds(job.kind)
             val allowSorry = if (job.kind.isTypecheck()) {
-                val specsPfx = LeanImportsGenerator.specsPrefix(project.moduleRoot)
-                val implPfx = LeanImportsGenerator.implPrefix(project.moduleRoot)
-                val stubSpecs = cardSplitService.stubPathsForJob(job).filter { it.startsWith(specsPfx) }
-                (job.manifestFiles.keys.filter { it.startsWith(implPfx) } + stubSpecs).distinct()
+                cardSplitService.stubPathsForJob(job).distinct()
             } else {
                 emptyList()
             }

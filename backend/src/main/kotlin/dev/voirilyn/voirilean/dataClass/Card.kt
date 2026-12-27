@@ -109,6 +109,8 @@ data class CardSplitRecord(
     val parentCardId: CardId,
     val sessionId: SessionId? = null,
     val status: SplitStatus,
+    val reductionFiles: Map<String, FileEntry>? = null,
+    val dominoAttempted: Boolean = false,
 ) {
     val projectId: ProjectId get() = ProjectId(parentCardId.value.substringBefore(':'))
 }
@@ -205,6 +207,7 @@ data class CardDetail(
     val activeSession: ActiveSessionBrief?,
     val feedbacks: List<CardFeedbackView> = emptyList(),
     val reviewSummary: String?,
+    val splitReductionDraft: Map<String, String>? = null,
     val updatedAt: Instant,
 )
 
@@ -239,6 +242,7 @@ data class SplitCardRequest(
     val rewireParentDependsOn: List<String>,
     val specFiles: Map<String, String> = emptyMap(),
     val stubFiles: Map<String, String> = emptyMap(),
+    val reductionFiles: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -334,6 +338,12 @@ data class PendingSplitPayload(
     val rewireParentDependsOn: List<String>,
     val specPaths: List<String> = emptyList(),
     val stubPaths: List<String> = emptyList(),
+    val reductionPaths: List<String> = emptyList(),
+)
+
+@Serializable
+data class AutoDominoPayload(
+    val splitId: SplitId,
 )
 
 @Serializable

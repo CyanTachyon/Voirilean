@@ -86,11 +86,13 @@ class CardSplitService(
         stubFiles: Map<String, String>,
         targetFiles: Map<String, String>,
         payloadStr: String,
+        extraFiles: Map<String, String> = emptyMap(),
     ): String? {
-        val preEntries = LinkedHashMap<String, FileEntry>(specFiles.size + stubFiles.size + targetFiles.size).apply {
+        val preEntries = LinkedHashMap<String, FileEntry>(specFiles.size + stubFiles.size + targetFiles.size + extraFiles.size).apply {
             for ((k, v) in specFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
             for ((k, v) in stubFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
             for ((k, v) in targetFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
+            for ((k, v) in extraFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
         }
         fun mergeLean(base: Map<String, FileEntry>, modRoot: String) =
             SourceStore.filterLeanBuildFiles(base).toMutableMap().apply {
@@ -141,6 +143,44 @@ class CardSplitService(
             CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, req)
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "拆卡参数或 DAG 校验失败")) }
 
+        if (CardGraphValidator.requiresSplitProof(project, parentCard, validated.children, allCards) && req.reductionFiles.isEmpty()) {
+            finishCall(HttpStatus.BadRequest.subStatus("当前项目已开启 requireSplitProof：拆卡时必须提供 reductionFiles，证明子卡目标足以推出父卡 ${parentCard.code} 的锁定目标"))
+        }
+        val normalizedReductions = runCatching {
+            CardGraphValidator.validateReductionFiles(
+                project, parentCard, validated.children, mainlineFiles.keys,
+                validated.normalizedSpecFiles.keys, validated.normalizedStubFiles.keys, req.reductionFiles,
+            )
+        }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "reductionFiles 校验失败")) }
+
+        val targetFiles = validated.children.associateTo(linkedMapOf()) { "src/Targets/${it.code}.lean" to it.targetCode }
+        val extraFiles = linkedMapOf<String, String>()
+        if (normalizedReductions.isNotEmpty()) {
+            extraFiles.putAll(normalizedReductions)
+            targetFiles["src/Targets/${parentCard.code}.lean"] = parentCard.targetCode
+                ?: finishCall(HttpStatus.BadRequest.subStatus("父卡 ${parentCard.code} 缺少锁定 targetCode，无法校验 reductionFiles"))
+
+            val existingByCode = allCards.associateBy { it.code }
+            val newChildCodes = validated.children.mapTo(hashSetOf()) { it.code }
+            val unfinishedProofDeps = validated.rewireParentDependsOn.filter { it !in newChildCodes }
+                .mapNotNull { existingByCode[it] }
+                .filter { !it.status.isTerminalComplete() && !it.status.isVoided() && it.kind == CardKind.PROOF && !it.targetCode.isNullOrBlank() }
+            unfinishedProofDeps.forEach { targetFiles["src/Targets/${it.code}.lean"] = it.targetCode!! }
+
+            val implPfx = LeanImportsGenerator.implPrefix(project.moduleRoot)
+            val stubOwners = validated.children.map { it.code to it.ownedPaths } + unfinishedProofDeps.map { it.code to it.ownedPaths }
+            val stubPathToTargetCodes = validated.normalizedStubFiles.keys
+                .filter { it.startsWith(implPfx) && it.endsWith(".lean") }
+                .associateWith { p -> stubOwners.filter { (_, owned) -> CardGraphValidator.ownsPath(owned, p) }.map { it.first }.distinct() }
+                .filterValues { it.isNotEmpty() }
+            extraFiles[LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH] = LeanImportsGenerator.generateSplitReductionAuditLean(
+                project.moduleRoot, parentCard.code, normalizedReductions.keys.toList(),
+                stubPathToTargetCodes, jobConfig.allowedAxioms,
+                allStubPaths = validated.normalizedStubFiles.keys.toList(),
+                newChildTargetCodes = validated.children.map { it.code },
+            )
+        }
+
         val jobId = JobId.random()
         val payloadStr = dataJson.encodeToString(
             PendingSplitPayload(
@@ -148,17 +188,23 @@ class CardSplitService(
                 rewireParentDependsOn = validated.rewireParentDependsOn,
                 specPaths = validated.normalizedSpecFiles.keys.toList(),
                 stubPaths = validated.normalizedStubFiles.keys.toList(),
+                reductionPaths = normalizedReductions.keys.toList(),
             )
         )
         val warn = enqueueTypecheckJob(
             project, session, jobId, JobKind.SPLIT_TYPECHECK, mainlineFiles,
             validated.normalizedSpecFiles, validated.normalizedStubFiles,
-            validated.children.associate { "src/Targets/${it.code}.lean" to it.targetCode }, payloadStr,
+            targetFiles, payloadStr, extraFiles,
         )
+        val msg = if (normalizedReductions.isNotEmpty()) {
+            "SPLIT_TYPECHECK（含父卡归约证明内核审计）已入队，通过后将自动写入 Specs、生成 ${validated.children.size} 张子卡并暂存归约证明。"
+        } else {
+            "SPLIT_TYPECHECK 已入队，通过后将自动写入 Specs 并生成 ${validated.children.size} 张子卡。"
+        }
         return SplitCardResponse(
             parentCardId = parentCard.id, status = "PENDING_TYPECHECK", typecheckJobId = jobId,
             childCardCodes = validated.children.map { it.code }, warning = warn,
-            message = "SPLIT_TYPECHECK 已入队，通过后将自动写入 Specs 并生成 ${validated.children.size} 张子卡。",
+            message = msg,
         )
     }
 
@@ -257,12 +303,18 @@ class CardSplitService(
             }.getOrElse { return "Post-typecheck revalidation failed: ${it.message}" }
             val (specEntries, specErr) = collectSpecEntries(payload.specPaths, checkMainline = false)
             if (specErr != null) return specErr
+            if (CardGraphValidator.requiresSplitProof(lockedProject, sourceCard, validated.children, allCards) && payload.reductionPaths.isEmpty()) {
+                return "Post-typecheck revalidation failed: project requires split reduction proof (reductionFiles)"
+            }
+            val reductionEntries = payload.reductionPaths.takeIf { it.isNotEmpty() }?.associateWithTo(linkedMapOf()) { rp ->
+                job.manifestFiles[rp] ?: return "Missing verified reduction proof blob in job manifest: $rp"
+            }
             if (!specEntries.isNullOrEmpty()) {
                 sourceStore.commitDirectFiles(lockedProject.id, emptyMap(), copiedEntries = specEntries, lockedProject = lockedProject, currentFiles = mainlineFiles)
             }
 
             val splitId = SplitId.random()
-            cardSplits.create(splitId, sourceCard.id, jobSessionId, SplitStatus.APPLIED)
+            cardSplits.create(splitId, sourceCard.id, jobSessionId, SplitStatus.APPLIED, reductionEntries)
             val allByCode = allCards.associateBy { it.code }
             for (child in validated.children) {
                 cards.insertCard(

@@ -277,7 +277,9 @@ class LeanExecutor(
             val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
             val commands = mutableListOf<ExecCommand>()
             val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
-            val auditEntry = assign.manifest[auditPath]
+            val splitAuditPath = LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH
+            val splitAuditEntry = if (assign.kind == JobKind.SPLIT_TYPECHECK) assign.manifest[splitAuditPath] else null
+            val auditEntry = splitAuditEntry ?: assign.manifest[auditPath]
             val freshAuditFile = File(tmpDir, "VoirileanAxiomAudit.lean")
             when (assign.kind) {
                 JobKind.LEAN -> {
@@ -302,18 +304,33 @@ class LeanExecutor(
                     commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库", isLakeBuild = true) { _ ->
                         listOf(lakeExe, "build", moduleRoot)
                     })
-                    val targetTotal = assign.targetPaths.size.toLong()
-                    assign.targetPaths.forEachIndexed { idx, tp ->
-                        commands.add(
-                            ExecCommand(
-                                phase = JobPhase.COMPILING,
-                                stepKey = "typecheck_targets",
-                                stepDetail = tp,
-                                isLakeBuild = false,
-                                targetIdx = (idx + 1).toLong(),
-                                targetTotal = targetTotal,
-                            ) { t -> listOf(lakeExe, "env", "lean", "-j$t", tp) }
-                        )
+                    if (splitAuditEntry != null) {
+                        val targetMods = assign.targetPaths
+                            .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") && File(workDir, it).isFile }
+                            .sorted()
+                            .map { LeanImportsGenerator.toLeanModuleName("Targets", it, "src/Targets/") }
+                        if (targetMods.isNotEmpty()) {
+                            commands.add(ExecCommand(JobPhase.COMPILING, "build_targets", "lake build Targets", isLakeBuild = true) { _ ->
+                                listOf(lakeExe, "build") + targetMods
+                            })
+                        }
+                        commands.add(ExecCommand(JobPhase.AXIOM_AUDIT, "axiom_audit", "运行 SplitReductionAudit.lean", isLakeBuild = false) { t ->
+                            listOf(lakeExe, "env", "lean", "-j$t", freshAuditFile.canonicalPath)
+                        })
+                    } else {
+                        val targetTotal = assign.targetPaths.size.toLong()
+                        assign.targetPaths.forEachIndexed { idx, tp ->
+                            commands.add(
+                                ExecCommand(
+                                    phase = JobPhase.COMPILING,
+                                    stepKey = "typecheck_targets",
+                                    stepDetail = tp,
+                                    isLakeBuild = false,
+                                    targetIdx = (idx + 1).toLong(),
+                                    targetTotal = targetTotal,
+                                ) { t -> listOf(lakeExe, "env", "lean", "-j$t", tp) }
+                            )
+                        }
                     }
                 }
                 JobKind.CHECK, JobKind.ACCEPTANCE, JobKind.REBUILD -> {
@@ -429,7 +446,7 @@ class LeanExecutor(
             var (lastExit, earlyOutcome) = runCommandSequence(commands)
             if (earlyOutcome != null) return earlyOutcome
 
-            if (lastExit == 0 && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD)) {
+            if (lastExit == 0 && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD || splitAuditEntry != null)) {
                 val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha)
                 if (tamperErr != null) {
                     emit(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
@@ -447,9 +464,14 @@ class LeanExecutor(
                 )
             }
 
-            var auditOk = assign.kind == JobKind.LEAN || assign.kind.isTypecheck()
+            var auditOk = assign.kind == JobKind.LEAN || (assign.kind.isTypecheck() && splitAuditEntry == null)
             var declCount = 0
-            if (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD) {
+            if (splitAuditEntry != null) {
+                auditOk = auditOutput.toString().contains("Split reduction audit passed")
+                if (auditOk) {
+                    emit(JobPhase.AXIOM_AUDIT, "", JobStepUpdate("axiom_audit", "passed", "拆卡归约证明审计通过", durationMs = auditAccumMs))
+                }
+            } else if (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD) {
                 val match = auditRegex.find(auditOutput.toString())
                 if (match != null) {
                     declCount = match.groupValues[1].toIntOrNull() ?: 0
@@ -533,7 +555,7 @@ class LeanExecutor(
             return finish(
                 state = if (finalPassed) "PASSED" else "FAILED",
                 exitCode = lastExit,
-                reason = if (finalPassed) null else "Explicit axiom audit failed or returned 0 declarations",
+                reason = if (finalPassed) null else if (splitAuditEntry != null) "Split reduction audit failed" else "Explicit axiom audit failed or returned 0 declarations",
                 decls = declCount,
             )
         } catch (e: CancellationException) {
@@ -738,6 +760,7 @@ class LeanExecutor(
             relPath == "lakefile.lean" ||
             relPath == LeanImportsGenerator.umbrellaPath(moduleRoot) ||
             relPath == "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}" ||
+            relPath == LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH ||
             relPath.startsWith(LeanImportsGenerator.specsPrefix(moduleRoot)) ||
             relPath.startsWith("src/Targets/")
 

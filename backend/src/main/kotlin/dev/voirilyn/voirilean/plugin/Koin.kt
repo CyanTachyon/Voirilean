@@ -103,7 +103,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { McpService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { EmailService(get()) }
         single { WorkerBundleService(onStateChanged = { get<PanelSnapshotService>().notifyWorkersChanged() }) }
-        single { StorageJanitor(get(), get(), get(), get(), get(), get(), get(), get()) }
+        single { StorageJanitor(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     })
 }
 

@@ -262,6 +262,7 @@ class McpService(
                 rewireParentDependsOn = args.reqStrList("rewire_parent_depends_on"),
                 specFiles = args.optStrMap("spec_files"),
                 stubFiles = args.optStrMap("stub_files"),
+                reductionFiles = args.optStrMap("reduction_files"),
             )
             mcpJson.encodeToJsonElement(cardSplitService.submitSplit(s, req))
         }

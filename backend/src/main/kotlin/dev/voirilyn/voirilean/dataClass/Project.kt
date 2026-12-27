@@ -25,6 +25,7 @@ data class ProjectPolicyConfig(
     val requireTerminalApproval: Boolean = true,
     val autoRollbackGenesis: Boolean = false,
     val requireCardNotes: Boolean = true,
+    val requireSplitProof: Boolean = false,
 )
 
 @Serializable
@@ -214,6 +215,7 @@ data class UpdateProjectConfigRequest(
     val requireTerminalApproval: Boolean? = null,
     val autoRollbackGenesis: Boolean? = null,
     val requireCardNotes: Boolean? = null,
+    val requireSplitProof: Boolean? = null,
 )
 
 @Serializable

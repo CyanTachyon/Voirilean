@@ -1,5 +1,6 @@
 package dev.voirilyn.voirilean.storage
 
+import dev.voirilyn.voirilean.database.CardSplits
 import dev.voirilyn.voirilean.database.EmailVerificationCodes
 import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.ProjectManifests
@@ -22,6 +23,7 @@ class StorageJanitor(
     private val projectManifests: ProjectManifests,
     private val projectRevisionSnapshots: ProjectRevisionSnapshots,
     private val sessionFiles: SessionFiles,
+    private val cardSplits: CardSplits,
     private val jobs: Jobs,
     private val sourceStore: SourceStore,
     private val jobLogStore: JobLogStore,
@@ -72,6 +74,7 @@ class StorageJanitor(
             refs.addAll(projectManifests.listAllReferencedBlobs())
             refs.addAll(projectRevisionSnapshots.listAllReferencedBlobs())
             refs.addAll(sessionFiles.listAllReferencedBlobs())
+            refs.addAll(cardSplits.listAllReferencedBlobs())
             refs.addAll(jobs.listReferencedBlobsForActive())
             refs
         }

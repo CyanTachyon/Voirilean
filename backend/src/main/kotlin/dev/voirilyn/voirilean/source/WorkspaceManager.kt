@@ -30,16 +30,18 @@ class WorkspaceManager(
     suspend fun deleteWorkspace(sessionId: SessionId): Boolean =
         sessionFiles.deleteBySession(sessionId) > 0
 
+    suspend fun seedOverlayEntries(sessionId: SessionId, entries: Map<String, FileEntry>) {
+        for ((path, entry) in entries) {
+            sessionFiles.upsert(sessionId, path, entry.sha256, entry.size)
+        }
+    }
+
     private suspend fun moduleRootOf(projectId: ProjectId): String =
         projects.findById(projectId)?.moduleRoot
             ?: LeanImportsGenerator.defaultModuleRootFromSlug(projectId.value)
 
-    fun ownsPath(ownedPaths: List<String>, relPath: String): Boolean = ownedPaths.any { pattern ->
-        val p = pattern.trimEnd('/')
-        val isDirPattern = pattern.endsWith("/") ||
-            (!p.endsWith(".lean") && !p.endsWith(".tex") && !p.endsWith(".md"))
-        relPath == pattern || (isDirPattern && relPath.startsWith("$p/"))
-    }
+    fun ownsPath(ownedPaths: List<String>, relPath: String): Boolean =
+        CardGraphValidator.ownsPath(ownedPaths, relPath)
 
     fun isWritablePath(
         ownedPaths: List<String>,
