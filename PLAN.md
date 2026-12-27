@@ -1049,7 +1049,7 @@ stateDiagram-v2
 #### 1) `GET /work/card/list` — 分页获取任务列表（摘要）
 - **认证**：`X-User-UUID`
 - **Query 参数**：
-  - `projectId`（可选）：按项目筛选（未传时默认回落至平台默认项目，仅返回单个项目的卡片列表）
+  - `projectId`（可选）：按项目筛选（未传时跨平台全部 `ACTIVE` 项目聚合汇总，按 `priority DESC, projectId ASC, code ASC` 排序分页）
   - `status`（可选，可逗号分隔多值，如 `READY,ACTIVE`）：按任务状态过滤
   - `kind`（可选）：`GENESIS` / `TERMINAL` / `MILESTONE` / `SPEC` / `PROOF` / `MAINTENANCE`
   - `group`（可选）：按卡片派生分组（`ROOT`/`S`/首字母）过滤
@@ -1060,7 +1060,7 @@ stateDiagram-v2
 
 #### 2) `GET /work/card/{id}` — 获取指定任务的详细信息
 - **认证**：`X-User-UUID`
-- **Path / Query 参数**：`id`（可为完整 `<slug>:<code>` 或卡片 `code`）；传 `code` 时可通过 `?projectId=<slug>` 定位项目。
+- **Path / Query 参数**：`id`（可为完整 `<slug>:<code>` 或卡片 `code`）；传裸 `code` 时必填 `?projectId=<slug>`（缺失则返回 `400`）。
 - **Response (`200`)**：包含 `targetPath`、`targetCode`、`splitDepth`、`createdBySplitId`、`invalidStatementStreak`、`dependsOn`（含状态）、`ownedPaths`、`notesPaths`、`feedbacks`（持久化放弃/命题错误/回滚记录列表）、`claimable`、`unclaimableReason`。
 - **典型错误**：`404`（任务卡不存在）。
 

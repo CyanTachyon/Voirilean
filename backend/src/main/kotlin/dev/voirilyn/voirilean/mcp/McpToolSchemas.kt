@@ -85,9 +85,10 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "card_read",
-            "查询任务卡：LIST 分页筛选列表（支持 ready_only/status/kind/q），GET 查单张卡片完整详情与锁定目标。",
+            "查询任务卡：LIST 分页筛选列表（支持 ready_only/status/kind/q；省略 project_id 时跨全部 ACTIVE 项目聚合），GET 查单张卡片完整详情与锁定目标。",
             obj(mapOf(
-                "action" to str("操作", listOf("LIST", "GET")), P_PROJECT_ID,
+                "action" to str("操作", listOf("LIST", "GET")),
+                "project_id" to str("项目 slug（LIST 留空则跨全部 ACTIVE 项目聚合；GET 时若 card_id 未带 <slug>: 前缀则必填）"),
                 "card_id" to str("GET 必填：卡片编号或 <slug>:<code>"),
                 "status" to str("LIST 逗号分隔状态，如 READY,ACTIVE"),
                 "kind" to str("LIST 类型", listOf("GENESIS", "TERMINAL", "MILESTONE", "SPEC", "PROOF", "MAINTENANCE")),

@@ -39,13 +39,11 @@ class ProjectService(
     private val gitMirrorService: GitMirrorService,
 ) {
     suspend fun resolveProjectOrFail(requestedProjectId: String?): ProjectRecord {
-        if (!requestedProjectId.isNullOrBlank()) {
-            val pid = requestedProjectId.trim().toProjectIdOrNull()
-                ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId: $requestedProjectId"))
-            return projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: $requestedProjectId"))
-        }
-        return projects.listAll().firstOrNull()
-            ?: finishCall(HttpStatus.NotFound.subStatus("平台中尚无项目，请先由管理员创建项目"))
+        val raw = requestedProjectId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: finishCall(HttpStatus.BadRequest.subStatus("缺少必填参数 projectId（或使用 <projectId>:<cardCode> 形式）"))
+        val pid = raw.toProjectIdOrNull()
+            ?: finishCall(HttpStatus.BadRequest.subStatus("无效 projectId: $requestedProjectId"))
+        return projects.findById(pid) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: $requestedProjectId"))
     }
 
     private fun buildCacheStatusFor(p: ProjectRecord, rebuildPair: Pair<RebuildJobStatus?, RebuildJobStatus?>?): ProjectBuildCacheStatus {

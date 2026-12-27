@@ -109,33 +109,37 @@ class CardService(
         begin: Long,
         count: Int,
     ): Slice<CardSummary> {
-        val project = projectService.resolveProjectOrFail(projectIdParam)
-        val projectCardsList = cards.listByProject(project.id)
-        val allByCode = projectCardsList.associateBy { it.code }
-        val allById = projectCardsList.associateBy { it.id }
-        val activeSessions = sessions.listActiveByProject(project.id)
-        val userMap = users.findByIds(activeSessions.map { it.userId }.distinct())
-        val activeByCard = activeSessions.associateBy { it.cardId }
-        val invalidStreaks = cardFeedbacks.countUnresolvedInvalidByProject(project.id, project.config.deduplicateInvalidBySameUser)
+        val targetProjects = if (!projectIdParam.isNullOrBlank()) {
+            listOf(projectService.resolveProjectOrFail(projectIdParam))
+        } else {
+            projects.listAll().filter { it.status == ProjectStatus.ACTIVE }
+        }
+        if (targetProjects.isEmpty()) return Slice(0L, begin, emptyList())
 
-        val filtered = projectCardsList
-            .filter { card ->
-                (if (!statuses.isNullOrEmpty()) card.status in statuses else !card.status.isVoided()) &&
-                    (kind == null || card.kind == kind) &&
-                    (group == null || card.derivedGroup.equals(group, ignoreCase = true)) &&
-                    (search.isNullOrBlank() || card.code.contains(search, true) || card.title.contains(search, true))
+        val sessionsByProject = targetProjects.associate { it.id to sessions.listActiveByProject(it.id) }
+        val userMap = users.findByIds(sessionsByProject.values.flatten().map { it.userId }.distinct())
+        val items = buildList {
+            for (project in targetProjects) {
+                val projectCardsList = cards.listByProject(project.id)
+                val allByCode = projectCardsList.associateBy { it.code }
+                val allById = projectCardsList.associateBy { it.id }
+                val activeSessions = sessionsByProject[project.id].orEmpty()
+                val activeByCard = activeSessions.associateBy { it.cardId }
+                val invalidStreaks = cardFeedbacks.countUnresolvedInvalidByProject(project.id, project.config.deduplicateInvalidBySameUser)
+                for (card in projectCardsList) {
+                    val matchesFilter = (if (!statuses.isNullOrEmpty()) card.status in statuses else !card.status.isVoided()) &&
+                        (kind == null || card.kind == kind) &&
+                        (group == null || card.derivedGroup.equals(group, ignoreCase = true)) &&
+                        (search.isNullOrBlank() || card.code.contains(search, true) || card.title.contains(search, true))
+                    if (!matchesFilter) continue
+                    val claimable = CardGraphValidator.checkClaimable(project, card, allByCode, allById, activeSessions, userMap).claimable
+                    if (readyOnly && !claimable) continue
+                    add(toCardSummary(card, claimable, invalidStreaks[card.id] ?: 0, activeByCard[card.id]?.let { toActiveBrief(it, userMap) }))
+                }
             }
-            .map { card -> card to CardGraphValidator.checkClaimable(project, card, allByCode, allById, activeSessions, userMap).claimable }
-            .filter { (_, claimable) -> !readyOnly || claimable }
-            .sortedWith(compareByDescending<Pair<CardRecord, Boolean>> { it.first.priority }.thenBy { it.first.code })
+        }.sortedWith(compareByDescending<CardSummary> { it.priority }.thenBy { it.projectId.value }.thenBy { it.code })
 
-        return Slice(
-            filtered.size.toLong(),
-            begin,
-            filtered.drop(begin.toInt()).take(count).map { (card, claimable) ->
-                toCardSummary(card, claimable, invalidStreaks[card.id] ?: 0, activeByCard[card.id]?.let { toActiveBrief(it, userMap) })
-            },
-        )
+        return Slice(items.size.toLong(), begin, items.drop(begin.toInt()).take(count))
     }
 
     suspend fun getPanelCardDetail(rawId: String, projectIdParam: String?): PanelCardDetailResponse {
