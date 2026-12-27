@@ -5,6 +5,7 @@ import { promptDialog } from "./DialogHost";
 import { errorMessage } from "./format";
 import type { DeclarationLink } from "./math";
 import type { LeanModule } from "./schema";
+import { toast } from "./ToastHost";
 
 export function useDeclarationLinks(modules: readonly LeanModule[] | null | undefined): DeclarationLink[] {
   return useMemo(
@@ -39,13 +40,12 @@ export function useCooldown() {
 export function useAsyncStatus() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const clear = useCallback(() => { setError(""); setNotice(""); }, []);
+  const clear = useCallback(() => { setError(""); }, []);
   const run = useCallback(async <T,>(work: () => Promise<T>, okMsg?: string): Promise<T | undefined> => {
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setError("");
     try {
       const res = await work();
-      if (okMsg) setNotice(okMsg);
+      if (okMsg) toast.ok(okMsg);
       return res;
     } catch (err) {
       setError(errorMessage(err));
@@ -54,7 +54,7 @@ export function useAsyncStatus() {
       setBusy(false);
     }
   }, []);
-  return { busy, error, notice, setError, setNotice, clear, run };
+  return { busy, error, setError, clear, run };
 }
 
 export function useMediaQuery(query: string): boolean {

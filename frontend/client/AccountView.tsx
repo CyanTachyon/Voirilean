@@ -27,6 +27,7 @@ import { EmailCodeField } from "./FormControls";
 import { useAsyncStatus, useCooldown } from "./hooks";
 import type { AccountTab, DomainId } from "./navigation";
 import type { EmailCodeSentResponse, UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
+import { toast } from "./ToastHost";
 import { useSseEvents } from "./useSseEvents";
 
 const WORKER_BUNDLE_EVENTS = ["workers_changed"] as const;
@@ -200,7 +201,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
         body: JSON.stringify({ newEmail: emailForm.newEmail.trim(), password: emailForm.password }),
       });
       cooldown.start(res.cooldownSeconds || 60);
-      emailSt.setNotice(res.message || "验证码已发送至新邮箱，10 分钟内有效。");
+      toast.ok(res.message || "验证码已发送至新邮箱，10 分钟内有效。");
     } catch (err) {
       emailSt.setError(errorMessage(err));
     } finally {
@@ -257,7 +258,6 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
             <input required maxLength={64} value={displayName} onChange={e => setDisplayName(e.target.value)} placeholder="荣誉榜与协作记录展示名称" />
           </label>
           {profileSt.error && <p className="vl-error" role="alert">{profileSt.error}</p>}
-          {profileSt.notice && <p className="vl-success" role="status">{profileSt.notice}</p>}
           <div className="vl-form-actions">
             <button type="submit" className="vl-btn primary" disabled={profileSt.busy || displayName.trim() === user.displayName}>
               {profileSt.busy ? "保存中…" : "保存资料"}
@@ -288,7 +288,6 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
           </span>
         </div>
         <p className="muted" style={{ margin: "6px 0 0", fontSize: 12 }}>可用于邮箱登录与忘记密码找回。</p>
-        {!emailOpen && emailSt.notice && <p className="vl-success" role="status" style={{ marginTop: 10 }}>{emailSt.notice}</p>}
         {emailOpen && (
           <form className="vl-form" onSubmit={handleChangeEmail} style={{ marginTop: 12 }}>
             <label>
@@ -306,7 +305,6 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
               onSend={() => void handleSendChangeEmailCode()}
             />
             {emailSt.error && <p className="vl-error" role="alert">{emailSt.error}</p>}
-            {emailSt.notice && <p className="vl-success" role="status">{emailSt.notice}</p>}
             <div className="vl-form-actions">
               <button type="submit" className="vl-btn primary" disabled={emailSt.busy}>{emailSt.busy ? "提交中…" : "确认换绑"}</button>
             </div>
@@ -332,7 +330,6 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
             </label>
           </div>
           {pwdSt.error && <p className="vl-error" role="alert">{pwdSt.error}</p>}
-          {pwdSt.notice && <p className="vl-success" role="status">{pwdSt.notice}</p>}
           <div className="vl-form-actions">
             <button
               type="submit"
@@ -367,7 +364,6 @@ export function AccountView({
   const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
   const [showWorkUuid, setShowWorkUuid] = useState(false);
   const [showSecretUrl, setShowSecretUrl] = useState(false);
-  const [mcpNotice, setMcpNotice] = useState("");
   const userEditedNodeName = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const hasLoadedBundleRef = useRef(false);
@@ -399,7 +395,6 @@ export function AccountView({
 
   useEffect(() => {
     setError("");
-    setMcpNotice("");
     if (tab !== "worker") hasLoadedBundleRef.current = false;
   }, [tab]);
 
@@ -456,6 +451,7 @@ export function AccountView({
     }))) return;
     await withBusy(async () => {
       await apiFetch("/api/user/uuid/reset", { method: "POST" });
+      toast.ok("已重置工作区 UUID。");
       onUserUpdated();
     });
   };
@@ -467,10 +463,9 @@ export function AccountView({
       confirmLabel: "确认重置",
       danger: true,
     }))) return;
-    setMcpNotice("");
     await withBusy(async () => {
       await apiFetch("/api/user/mcp-token/reset", { method: "POST" });
-      setMcpNotice("已重置 MCP 私密链接密钥。");
+      toast.ok("已重置 MCP 私密链接密钥。");
       onUserUpdated();
     });
   };
@@ -797,7 +792,6 @@ export function AccountView({
                     />
                   </>
                 )}
-                {mcpNotice && <p className="vl-success" role="status">{mcpNotice}</p>}
                 {error && <p className="vl-error" role="alert">{error}</p>}
               </div>
             )}

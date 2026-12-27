@@ -1358,6 +1358,17 @@ assert(
   leaderboardSrc.includes("算力贡献") && leaderboardSrc.includes("/api/leaderboard/compute") && leaderboardSrc.includes("SlidingTabs"),
   "Leaderboard must provide tasks/compute SlidingTabs and wire /api/leaderboard/compute",
 );
+assert(
+  appSrc.includes("<ToastHost />") &&
+    !appSrc.includes("vl-theme-toast") &&
+    !missionSrc.includes("vl-success") &&
+    !computeGridSrc.includes("vl-success") &&
+    !adminPanelSrc.includes("vl-success") &&
+    !cardDossierSrc.includes("vl-success") &&
+    !accountViewSrc.includes("vl-success") &&
+    stylesCss.includes(".vl-toast-stack"),
+  "Global ToastHost must replace inline .vl-success banners and legacy .vl-theme-toast across views",
+);
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point
 if (existsSync(distIndexPath)) {

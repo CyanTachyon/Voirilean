@@ -28,6 +28,7 @@ import { SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls"
 import { promptCancelJob, promptForceCloseSession, useMediaQuery, useNowSec } from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import { TimingGanttBar } from "../TimingGanttBar";
+import { toast } from "../ToastHost";
 import { InlineMathText } from "../RenderedMathView";
 import type {
   ActiveClaimRow,
@@ -434,7 +435,6 @@ export function MissionControlView({
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
 
   useEffect(() => {
     if (!openMenuKey) return;
@@ -493,7 +493,7 @@ export function MissionControlView({
     [],
   );
 
-  const { data: ops, error: opsError, setError: setOpsError, refresh: refreshOps } =
+  const { data: ops, error: opsError, refresh: refreshOps } =
     useSseResource<OperationsSnapshot>({
       url: opsUrl,
       events: OPS_EVENTS,
@@ -626,14 +626,12 @@ export function MissionControlView({
     successMsg: string,
   ) => {
     setBusy(id);
-    setOpsError("");
-    setNotice("");
     try {
       if (!(await work())) return;
-      setNotice(successMsg);
+      toast.ok(successMsg);
       await refreshOps(true);
     } catch (err) {
-      setOpsError(errorMessage(err));
+      toast.error(errorMessage(err));
     } finally {
       setBusy(null);
     }
@@ -1128,7 +1126,6 @@ export function MissionControlView({
       </div>
 
       {opsError && <p className="vl-error" style={{ marginBottom: 12 }}>{opsError}</p>}
-      {notice && <p className="vl-success" style={{ marginBottom: 12 }}>{notice}</p>}
       {ops?.warnings?.length ? (
         <div className="vl-notice" style={{ marginBottom: 12 }}>{ops.warnings.join("；")}</div>
       ) : null}

@@ -25,6 +25,7 @@ import { errorMessage, formatBytes } from "./format";
 import { useMediaQuery } from "./hooks";
 import { detectRenderableDocKind, RenderedMathView, useRenderedMath } from "./RenderedMathView";
 import type { DocsFileEntry } from "./schema";
+import { toast } from "./ToastHost";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"]);
 const CODE_EXTS = new Set(["lean", "json", "toml", "yaml", "yml", "py", "sh"]);
@@ -123,7 +124,6 @@ export function ProjectDocsDrive({
   const [listQuery, setListQuery] = useState("");
   const [listLimit, setListLimit] = useState(80);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const isTouchLike = useMediaQuery("(pointer: coarse), (max-width: 768px)");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
@@ -290,7 +290,6 @@ export function ProjectDocsDrive({
   const openFile = useCallback(async (
     entry: DocsFileEntry,
     skipDirtyCheck = false,
-    preserveNotice = false,
     openMode: "auto" | "edit" = "auto",
     targetLine?: number,
   ) => {
@@ -312,7 +311,6 @@ export function ProjectDocsDrive({
       shouldScrollPreviewRef.current = true;
     }
     setError("");
-    if (!preserveNotice) setNotice("");
     setLoadingFile(true);
     revokeBlob();
     const fileKind = classifyFileKind(entry.name);
@@ -359,7 +357,7 @@ export function ProjectDocsDrive({
   const openFileByPath = useCallback(
     (path: string, line?: number) => {
       setCwd(parentDirOf(path));
-      void openFile({ path, name: path.split("/").pop() || path, type: "FILE", size: 0 }, true, false, "auto", line);
+      void openFile({ path, name: path.split("/").pop() || path, type: "FILE", size: 0 }, true, "auto", line);
     },
     [openFile],
   );
@@ -390,22 +388,20 @@ export function ProjectDocsDrive({
 
   const runAction = async (fn: () => Promise<string | void>, setBusy?: (v: boolean) => void) => {
     setBusy?.(true);
-    setError("");
-    setNotice("");
     try {
       const msg = await fn();
-      if (msg) setNotice(msg);
+      if (msg) toast.ok(msg);
       await loadEntries();
       onChanged();
     } catch (err) {
-      setError(errorMessage(err));
+      toast.error(errorMessage(err));
     } finally {
       setBusy?.(false);
     }
   };
 
   const uploadFileList = async (fileList: FileList | File[]) => {
-    if (!inDocs) { setError("仅允许上传文件到 docs/ 目录"); return; }
+    if (!inDocs) { toast.warn("仅允许上传文件到 docs/ 目录"); return; }
     const arr = Array.from(fileList);
     if (arr.length === 0) return;
     await runAction(async () => {
@@ -422,7 +418,7 @@ export function ProjectDocsDrive({
     e.stopPropagation();
     setDragging(false);
     if (readOnly) return;
-    if (!inDocs) { setError("当前位于只读目录，仅允许上传文件到 docs/ 下"); return; }
+    if (!inDocs) { toast.warn("当前位于只读目录，仅允许上传文件到 docs/ 下"); return; }
     if (e.dataTransfer?.files?.length) void uploadFileList(e.dataTransfer.files);
   };
 
@@ -435,7 +431,7 @@ export function ProjectDocsDrive({
     });
     const name = raw?.trim().replace(/^\/+|\/+$/g, "");
     if (!name || name.includes("/") || name.includes("..") || name.includes("\\")) {
-      if (raw !== null && raw.trim()) setError("文件夹名称不能包含斜杠或 ..");
+      if (raw !== null && raw.trim()) toast.error("文件夹名称不能包含斜杠或 ..");
       return;
     }
     const keepPath = `${dirPrefix}${name}/.keep`;
@@ -455,14 +451,14 @@ export function ProjectDocsDrive({
     });
     const name = raw?.trim().replace(/^\/+|\/+$/g, "");
     if (!name || name.includes("..")) {
-      if (raw !== null && raw.trim()) setError("文件名不合法");
+      if (raw !== null && raw.trim()) toast.error("文件名不合法");
       return;
     }
     const targetPath = `${dirPrefix}${name}`;
     const initialBody = `# ${name}\n\n`;
     await runAction(async () => {
       await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, { method: "POST", body: JSON.stringify({ path: targetPath, content: initialBody }) });
-      await openFile({ path: targetPath, name: name.split("/").pop() || name, type: "FILE", size: initialBody.length }, true, true, "edit");
+      await openFile({ path: targetPath, name: name.split("/").pop() || name, type: "FILE", size: initialBody.length }, true, "edit");
       return `已创建文件 ${targetPath}`;
     });
   };
@@ -487,7 +483,7 @@ export function ProjectDocsDrive({
       const finalTo = resp.toPath || requestedTo;
       if (selectedPath === entry.path) {
         if (classifyFileKind(entry.path) !== classifyFileKind(finalTo) || detectRenderableDocKind(entry.path) !== detectRenderableDocKind(finalTo)) {
-          await openFile({ ...entry, path: finalTo, name: finalTo.split("/").pop() || finalTo }, true, true);
+          await openFile({ ...entry, path: finalTo, name: finalTo.split("/").pop() || finalTo }, true);
         } else {
           setSelectedPath(finalTo);
         }
@@ -520,12 +516,11 @@ export function ProjectDocsDrive({
   };
 
   const downloadFile = async (path: string) => {
-    setError("");
     try {
       const res = await apiFetchRaw(`/api/project/doc/raw?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}&download=true`);
       triggerBlobDownload(await res.blob(), path.split("/").pop() || "download");
     } catch (err) {
-      setError(errorMessage(err));
+      toast.error(errorMessage(err));
     }
   };
 
@@ -646,7 +641,6 @@ export function ProjectDocsDrive({
       </div>
 
       {error && <p className="vl-error" role="alert">{error}</p>}
-      {notice && <p className="vl-success" role="status">{notice}</p>}
 
       <div className="vl-drive-split">
         <div

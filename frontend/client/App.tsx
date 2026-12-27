@@ -23,6 +23,7 @@ import { ApiError, apiFetch, getToken, readStorage, setToken, writeStorage } fro
 import { AuthModal } from "./AuthModal";
 import { CommandPalette } from "./CommandPalette";
 import { confirmDialog, DialogHost } from "./DialogHost";
+import { toast, ToastHost } from "./ToastHost";
 import type { CosmosCameraCommand } from "./cosmos/CosmosCanvas";
 import { CardDossierDrawer } from "./dossier/CardDossierDrawer";
 import { compareProjects, isProjectAdmin } from "./domain";
@@ -108,7 +109,6 @@ export default function App() {
   );
 
   const [theme, setTheme] = useState<"dark" | "light">(readInitialTheme);
-  const [themeToast, setThemeToast] = useState("");
   const [domain, setDomain] = useState<ViewId>(initial.view);
   const [accountTab, setAccountTab] = useState<AccountTab>(initial.accountTab);
   const [subview, setSubview] = useState<ProjectSubview>(initial.sub);
@@ -214,22 +214,17 @@ export default function App() {
     writeStorage(THEME_KEY, theme);
   }, [theme]);
 
-  useEffect(() => {
-    if (!themeToast) return;
-    const timer = window.setTimeout(() => setThemeToast(""), 4500);
-    return () => window.clearTimeout(timer);
-  }, [themeToast]);
-
   const toggleTheme = useCallback(() => {
     const next = theme === "dark" ? "light" : "dark";
     setTheme(next);
-    setThemeToast(
-      isImmersive3D
-        ? next === "light"
+    if (isImmersive3D) {
+      toast.info(
+        next === "light"
           ? "已切换全局浅色主题 · 3D 星海固定深空渲染，抽屉与 2D 视图已生效"
-          : "已切换全局主题为深色模式"
-        : "",
-    );
+          : "已切换全局主题为深色模式",
+        4500,
+      );
+    }
   }, [theme, isImmersive3D]);
 
   // Global ⌘K / Ctrl+K shortcut
@@ -888,17 +883,6 @@ export default function App() {
         </div>
       </header>
 
-      {themeToast && (
-        <div
-          className={`vl-theme-toast${theme === "light" ? " is-light-notice" : " vl-glass cosmos-hud-dark"}`}
-          role="status"
-          aria-live="polite"
-        >
-          {theme === "light" ? <Sun size={13} style={{ flexShrink: 0 }} /> : <Moon size={13} style={{ flexShrink: 0 }} />}
-          <span>{themeToast}</span>
-        </div>
-      )}
-
       {/* Main Content Area */}
       <main>
         {/* Left-Edge Vertical Icon-Only Mode Rail (OUTSIDE Suspense so lazy route loads NEVER hide/remount it!) */}
@@ -1293,6 +1277,7 @@ export default function App() {
       />
 
       <DialogHost />
+      <ToastHost />
     </div>
   );
 }

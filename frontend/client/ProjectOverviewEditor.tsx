@@ -9,6 +9,7 @@ import { useDeclarationLinks } from "./hooks";
 import { replaceQueryParams } from "./navigation";
 import { RenderedMathView, useRenderedMath } from "./RenderedMathView";
 import type { ProjectSummary, Snapshot, UserProfile } from "./schema";
+import { toast } from "./ToastHost";
 
 type OverviewMode = "preview" | "source" | "edit";
 
@@ -52,7 +53,6 @@ export function ProjectOverviewEditor({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
 
   const reportError = (msg: string) => {
     setError(msg);
@@ -73,7 +73,6 @@ export function ProjectOverviewEditor({
     let active = true;
     setLoading(true);
     setError("");
-    setNotice("");
     void fetchDocument(projectId, "OVERVIEW.md")
       .then(doc => {
         if (!active) return;
@@ -118,7 +117,6 @@ export function ProjectOverviewEditor({
     if (readOnly || !projectId) return;
     setSaving(true);
     setError("");
-    setNotice("");
     onError?.("");
     try {
       await apiFetch(`/api/admin/projects/${encodeURIComponent(projectId)}/docs`, {
@@ -130,7 +128,7 @@ export function ProjectOverviewEditor({
         variant === "page"
           ? "已保存 OVERVIEW.md（纯文档更新不触发 Lean 重验）。"
           : `已更新项目 ${projectId} 的 OVERVIEW.md`;
-      if (variant === "page") setNotice(msg);
+      if (variant === "page") toast.ok(msg);
       onSaved?.(msg);
     } catch (err) {
       reportError(errorMessage(err));
@@ -287,7 +285,6 @@ export function ProjectOverviewEditor({
       )}
 
       {error && <p className="vl-error" style={{ marginBottom: 14 }}>{error}</p>}
-      {notice && <p className="vl-success" style={{ marginBottom: 14 }}>{notice}</p>}
 
       <div className="vl-card overview-doc-card">{body}</div>
     </section>

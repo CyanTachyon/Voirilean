@@ -484,7 +484,6 @@ export function SystemSettingsTab({
             <button type="submit" className="vl-btn" disabled={dis || mailSt.busy || !testMailTo.trim()}>{mailSt.busy ? "发送中…" : "发送测试邮件"}</button>
           </form>
           {mailSt.error && <p className="vl-error" role="alert" style={{ marginTop: 10 }}>{mailSt.error}</p>}
-          {mailSt.notice && <p className="vl-success" role="status" style={{ marginTop: 10 }}>{mailSt.notice}</p>}
         </div>
       )}
     </div>

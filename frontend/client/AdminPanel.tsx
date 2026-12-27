@@ -7,6 +7,7 @@ import { SlidingTabs } from "./FormControls";
 import { replaceQueryParams } from "./navigation";
 import { ProjectDocsDrive } from "./ProjectDocsDrive";
 import { ProjectOverviewEditor } from "./ProjectOverviewEditor";
+import { toast } from "./ToastHost";
 import type { ProjectCardItem, ProjectSummary, RebuildProjectResponse, UserProfile } from "./schema";
 import { CardsTab } from "./admin/CardsTab";
 import { CreateCardModal } from "./admin/CreateCardModal";
@@ -74,8 +75,6 @@ export function AdminPanel({
   const [createCardOpen, setCreateCardOpen] = useState(false);
   const [repairTargetCard, setRepairTargetCard] = useState<ProjectCardItem | null>(null);
 
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
   const [rebuildingProjectId, setRebuildingProjectId] = useState<string | null>(null);
 
   const isGlobalAdmin = user?.permission === "ADMIN";
@@ -127,7 +126,7 @@ export function AdminPanel({
       setProjectCards(cardsList);
     } catch (err) {
       if (seq !== cardsSeqRef.current) return;
-      setError(errorMessage(err));
+      toast.error(errorMessage(err));
     }
   }, []);
 
@@ -142,8 +141,6 @@ export function AdminPanel({
   }, [editingProjectId, loadProjectCards]);
 
   const openProjectConfig = (p: ProjectSummary) => {
-    setError("");
-    setMessage("");
     setJumpFilePath(null);
     setEditingProjectId(p.id);
     setProjectTab("docs");
@@ -169,20 +166,18 @@ export function AdminPanel({
 
   const handleRebuildProject = useCallback(async (project: ProjectSummary, clean = false) => {
     setRebuildingProjectId(project.id);
-    setError("");
-    setMessage("");
     try {
       const res = await apiFetch<RebuildProjectResponse>(
         `/api/admin/projects/${encodeURIComponent(project.id)}/rebuild`,
         { method: "POST", body: JSON.stringify({ clean }) },
       );
       const modeLabel = clean ? "强制全量重编" : "重编译校验与缓存预热";
-      setMessage(
+      toast.ok(
         `已为 ${project.id} 提交${modeLabel}作业 ${res.jobId.slice(0, 8)}（Lean Rev #${res.targetLeanRevisionSeq}）${res.warning ? `（提示：${res.warning}）` : ""}`,
       );
       onRefreshSnapshot();
     } catch (err) {
-      setError(errorMessage(err));
+      toast.error(errorMessage(err));
     } finally {
       setRebuildingProjectId(null);
     }
@@ -249,9 +244,6 @@ export function AdminPanel({
           </div>
         )}
       </div>
-
-      {error && <p className="vl-error" role="alert">{error}</p>}
-      {message && <p className="vl-success" role="status">{message}</p>}
 
       {section === "projects" && !activeProject && (
         <ProjectListView
@@ -389,11 +381,11 @@ export function AdminPanel({
               onOpenRepairCard={card => openCreateCard(card)}
               onOpenProjectFile={openProjectFile}
               onActionDone={async msg => {
-                setMessage(msg);
+                toast.ok(msg);
                 onRefreshSnapshot();
                 await loadProjectCards(activeProject.id);
               }}
-              onError={setError}
+              onError={toast.error}
             />
           )}
 
@@ -403,10 +395,10 @@ export function AdminPanel({
               allProjects={projects}
               readOnly={readOnlyActive}
               onChanged={msg => {
-                setMessage(msg);
+                toast.ok(msg);
                 onRefreshSnapshot();
               }}
-              onError={setError}
+              onError={toast.error}
             />
           )}
 
@@ -417,10 +409,10 @@ export function AdminPanel({
               readOnly={readOnlyActive}
               refreshKey={overviewRefreshKey}
               onSaved={msg => {
-                setMessage(msg);
+                toast.ok(msg);
                 onRefreshSnapshot();
               }}
-              onError={setError}
+              onError={toast.error}
             />
           )}
 
@@ -428,8 +420,8 @@ export function AdminPanel({
             <ProjectGitTab
               project={activeProject}
               readOnly={readOnlyActive}
-              onMessage={setMessage}
-              onError={setError}
+              onMessage={toast.ok}
+              onError={toast.error}
             />
           )}
 
@@ -439,10 +431,10 @@ export function AdminPanel({
               currentUser={user}
               readOnly={readOnlyActive}
               onChanged={msg => {
-                setMessage(msg);
+                toast.ok(msg);
                 onRefreshUser?.();
               }}
-              onError={setError}
+              onError={toast.error}
             />
           )}
 
@@ -454,18 +446,18 @@ export function AdminPanel({
               onRebuild={clean => handleRebuildProject(activeProject, clean)}
               onOpenJobLog={onOpenJobLog}
               onSaved={msg => {
-                setMessage(msg);
+                toast.ok(msg);
                 onRefreshSnapshot();
               }}
               onRefreshSnapshot={onRefreshSnapshot}
-              onError={setError}
+              onError={toast.error}
             />
           )}
         </div>
       )}
 
       {isGlobalAdmin && section === "users" && (
-        <UsersTab currentUserId={user?.id ?? null} onError={setError} />
+        <UsersTab currentUserId={user?.id ?? null} onError={toast.error} />
       )}
 
       {isGlobalAdmin && section === "settings" && (
@@ -473,8 +465,8 @@ export function AdminPanel({
           currentUser={user}
           group={settingsGroup}
           onChangeGroup={setSettingsGroup}
-          onMessage={setMessage}
-          onError={setError}
+          onMessage={toast.ok}
+          onError={toast.error}
         />
       )}
 
@@ -484,8 +476,7 @@ export function AdminPanel({
           existingProjects={projects}
           onClose={() => setCreateProjectOpen(false)}
           onCreated={created => {
-            setMessage(`已创建项目 ${created.id}，并自动生成 GENESIS 初始卡片`);
-            setError("");
+            toast.ok(`已创建项目 ${created.id}，并自动生成 GENESIS 初始卡片`);
             setCreateProjectOpen(false);
             onProjectCreated(created);
             setEditingProjectId(created.id);
@@ -505,8 +496,7 @@ export function AdminPanel({
           onClose={() => { setCreateCardOpen(false); setRepairTargetCard(null); }}
           onCreated={async code => {
             if (!activeProject) return;
-            setMessage(`已在 ${activeProject.id} 创建任务卡 ${code}`);
-            setError("");
+            toast.ok(`已在 ${activeProject.id} 创建任务卡 ${code}`);
             setCreateCardOpen(false);
             setRepairTargetCard(null);
             onRefreshSnapshot();

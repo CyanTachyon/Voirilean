@@ -5,6 +5,7 @@ import { EmailCodeField, SlidingTabs } from "./FormControls";
 import { useAsyncStatus, useCooldown } from "./hooks";
 import { Modal } from "./Modal";
 import type { AuthResponse, AuthSiteConfig, EmailCodeSentResponse } from "./schema";
+import { toast } from "./ToastHost";
 
 type AuthTab = "login" | "register" | "forgot";
 const EMPTY_FORM = { username: "", displayName: "", email: "", emailCode: "", password: "", confirmPassword: "", inviteCode: "" };
@@ -50,7 +51,7 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
         body: JSON.stringify({ email, purpose, inviteCode: purpose === "REGISTER" ? form.inviteCode.trim() || undefined : undefined }),
       });
       cooldown.start(res.cooldownSeconds || 60);
-      status.setNotice(res.message || "验证码已发送，10 分钟内有效。");
+      toast.ok(res.message || "验证码已发送，10 分钟内有效。");
     } catch (err) {
       status.setError(errorMessage(err));
     } finally {
@@ -73,7 +74,7 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
         const loginEmail = form.email.trim();
         switchTab("login");
         patch({ username: loginEmail });
-        status.setNotice("密码已重置，请使用新密码登录。");
+        toast.ok("密码已重置，请使用新密码登录。");
         return;
       }
       const body = tab === "login"
@@ -166,7 +167,6 @@ export function AuthModal({ open, onClose, onSuccess }: { open: boolean; onClose
         )}
 
         {status.error && <p className="vl-error" role="alert">{status.error}</p>}
-        {status.notice && <p className="vl-success" role="status">{status.notice}</p>}
 
         <div className="vl-form-actions">
           <button type="button" className="vl-btn" onClick={tab === "forgot" ? () => switchTab("login") : onClose}>

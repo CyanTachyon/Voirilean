@@ -6,6 +6,7 @@ import { confirmDialog } from "./DialogHost";
 import { errorMessage } from "./format";
 import { SlidingTabs, VlSelect } from "./FormControls";
 import type { CatalogProviderView, OAuthFlowStatusView, TestLlmProfileResponse, UserLlmProfileView } from "./schema";
+import { toast } from "./ToastHost";
 
 interface ProfileDraft {
   id: string | null; name: string; provider: string; authMode: "API_KEY" | "OAUTH";
@@ -26,7 +27,6 @@ export function AgentProfilesTab() {
   const [oauthInput, setOauthInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
   const loadSeqRef = useRef(0);
@@ -57,8 +57,8 @@ export function AgentProfilesTab() {
     const timer = window.setInterval(() => {
       void apiFetch<OAuthFlowStatusView>(`/api/agent/oauth/${encodeURIComponent(flowId)}`).then(snap => {
         setOauthFlow(snap);
-        if (snap.status === "COMPLETED") { setNotice(`OAuth 登录成功，已保存「${snap.profile?.name || snap.provider}」！`); setOauthFlow(null); setDraft(null); void load(); }
-        else if (snap.status === "FAILED") { setError(`OAuth 登录失败：${snap.error || "未知错误"}`); setOauthFlow(null); }
+        if (snap.status === "COMPLETED") { toast.ok(`OAuth 登录成功，已保存「${snap.profile?.name || snap.provider}」！`); setOauthFlow(null); setDraft(null); void load(); }
+        else if (snap.status === "FAILED") { toast.error(`OAuth 登录失败：${snap.error || "未知错误"}`); setOauthFlow(null); }
         else if (snap.status === "CANCELLED") setOauthFlow(null);
       }).catch(() => {});
     }, 2000);
@@ -70,7 +70,7 @@ export function AgentProfilesTab() {
 
   const runBusy = async (work: () => Promise<void>) => {
     if (saving) return;
-    setSaving(true); setError(""); setNotice("");
+    setSaving(true); setError("");
     try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setSaving(false); }
   };
 
@@ -80,7 +80,7 @@ export function AgentProfilesTab() {
     void runBusy(async () => {
       const body = draftPayload(draft);
       await apiFetch(draft.id ? `/api/agent/profiles/${encodeURIComponent(draft.id)}` : "/api/agent/profiles", { method: draft.id ? "PUT" : "POST", body: JSON.stringify(body) });
-      setNotice(`${draft.id ? "已更新" : "已新增"}厂商账号「${body.name}」`); setDraft(null); await load();
+      toast.ok(`${draft.id ? "已更新" : "已新增"}厂商账号「${body.name}」`); setDraft(null); await load();
     });
   };
 
@@ -101,20 +101,19 @@ export function AgentProfilesTab() {
   };
 
   const handleTest = async (profileId: string | null) => {
-    setTestingId(profileId || "__draft__"); setError(""); setNotice("");
+    setTestingId(profileId || "__draft__"); setError("");
     try {
       const body = profileId ? { profileId } : { profileId: draft?.id || null, ...(draft ? draftPayload(draft) : {}), model: draft?.testModel.trim() || null };
       const res = await apiFetch<TestLlmProfileResponse>("/api/agent/profiles/test", { method: "POST", body: JSON.stringify(body) });
-      if (res.ok) setNotice(`连通性测试成功（${res.latencyMs} ms）：${res.replyPreview || "OK"}`);
-      else setError(`连通性测试失败：${res.error || "未知错误"}`);
-    } catch (err) { setError(errorMessage(err)); } finally { setTestingId(null); }
+      if (res.ok) toast.ok(`连通性测试成功（${res.latencyMs} ms）：${res.replyPreview || "OK"}`);
+      else toast.error(`连通性测试失败：${res.error || "未知错误"}`);
+    } catch (err) { toast.error(errorMessage(err)); } finally { setTestingId(null); }
   };
 
   const handleDelete = async (p: UserLlmProfileView) => {
     if (!(await confirmDialog({ title: `删除厂商账号「${p.name}」？`, message: "删除后将永久移除加密存储的凭据，不影响历史 Agent 运行记录。", confirmLabel: "删除", danger: true }))) return;
-    setError("");
-    try { await apiFetch(`/api/agent/profiles/${encodeURIComponent(p.id)}`, { method: "DELETE" }); setNotice(`已删除厂商账号「${p.name}」`); await load(); }
-    catch (err) { setError(errorMessage(err)); }
+    try { await apiFetch(`/api/agent/profiles/${encodeURIComponent(p.id)}`, { method: "DELETE" }); toast.ok(`已删除厂商账号「${p.name}」`); await load(); }
+    catch (err) { toast.error(errorMessage(err)); }
   };
 
   return (
@@ -128,13 +127,12 @@ export function AgentProfilesTab() {
           {!draft && (
             <button type="button" className="vl-btn sm primary" disabled={providers.length === 0} onClick={() => {
               const first = providers[0]; if (!first) return;
-              setError(""); setNotice("");
+              setError("");
               setDraft({ id: null, name: "", provider: first.id, authMode: !first.supportsApiKey && first.supportsOAuth ? "OAUTH" : "API_KEY", baseUrl: "", apiKey: "", testModel: "" });
             }}><Plus size={13} /> {loading && providers.length === 0 ? "加载目录…" : "新增厂商账号"}</button>
           )}
         </div>
         {catalogError && <p className="vl-error" role="alert" style={{ margin: 0 }}>托管 Agent 厂商目录未就绪：{catalogError}（请确认中央服务端已升级并在 central.yaml 设置 agent.enabled: true）</p>}
-        {notice && <p className="vl-success" style={{ margin: 0 }}>{notice}</p>}
         {error && <p className="vl-error" role="alert" style={{ margin: 0 }}>{error}</p>}
 
         {oauthFlow && (

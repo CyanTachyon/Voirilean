@@ -17,6 +17,7 @@ import {
 } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { promptDialog } from "../DialogHost";
+import { toast } from "../ToastHost";
 import { SearchInput, SkeletonLines, SlidingTabs } from "../FormControls";
 import {
   badgeToneClass,
@@ -219,7 +220,6 @@ export function CardDossierDrawer({
   const [detail, setDetail] = useState<PanelCardDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
 
   // Lazy-loaded Session -> Job pipelines (GET /api/sessions/{id})
@@ -258,7 +258,6 @@ export function CardDossierDrawer({
     }
     setTab(initialTab || (highlightJobId ? "sessions" : "overview"));
     setDescExpanded(false);
-    setNotice("");
     setExpandedSessions({});
     setSessionDetails({});
     setTargetDoc(null);
@@ -370,16 +369,14 @@ export function CardDossierDrawer({
 
   const runDossierAction = async (work: () => Promise<string | null>) => {
     setActionBusy(true);
-    setError("");
-    setNotice("");
     try {
       const msg = await work();
       if (!msg) return;
-      setNotice(msg);
+      toast.ok(msg);
       onChanged();
       await loadDetail();
     } catch (err) {
-      setError(errorMessage(err));
+      toast.error(errorMessage(err));
     } finally {
       setActionBusy(false);
     }
@@ -575,7 +572,6 @@ export function CardDossierDrawer({
     >
       <div ref={bodyRef} className="dossier-body">
           {error && <p className="vl-error" role="alert">{error}</p>}
-          {notice && <p className="vl-success" role="status">{notice}</p>}
           {loading && !detail && (
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }} role="status" aria-label="正在读取完整卡片上下文">
               <div className="dossier-kpis">
@@ -640,11 +636,11 @@ export function CardDossierDrawer({
                   onSelectCard={onSelectCard}
                   onOpenProjectFile={path => { onClose(); onOpenLeanPath(path); }}
                   onActionDone={async msg => {
-                    setNotice(msg);
+                    toast.ok(msg);
                     onChanged();
                     await loadDetail();
                   }}
-                  onError={setError}
+                  onError={toast.error}
                 />
               )}
               <div className="vl-card" style={{ padding: 16 }}>

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { ApiError, apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
+import { toast } from "../ToastHost";
 import { JOB_PHASE_LABELS } from "../domain";
 import { clockTime, errorMessage, formatBytes } from "../format";
 import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
@@ -363,8 +364,6 @@ export function ComputeGridView({
   const [draft, setDraft] = useState<NodeConfigDraft | null>(null);
   const [modalError, setModalError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
-  const [actionError, setActionError] = useState("");
 
   const [monitor, setMonitor] = useState<MonitorSnapshot | undefined>();
   const [monitorError, setMonitorError] = useState("");
@@ -464,17 +463,15 @@ export function ComputeGridView({
     opts?: { successMsg?: string; onError?: (msg: string) => void },
   ): Promise<boolean> => {
     setBusyId(id);
-    setActionError("");
-    if (opts?.successMsg !== undefined) setNotice("");
     try {
       await work();
-      if (opts?.successMsg) setNotice(opts.successMsg);
+      if (opts?.successMsg) toast.ok(opts.successMsg);
       await refreshGrid(true);
       return true;
     } catch (err) {
       const msg = errorMessage(err);
       if (opts?.onError) opts.onError(msg);
-      else setActionError(msg);
+      else toast.error(msg);
       return false;
     } finally {
       setBusyId(null);
@@ -702,8 +699,6 @@ export function ComputeGridView({
           </button>
         </div>
       )}
-      {actionError && <p className="vl-error" style={{ marginBottom: 14 }}>{actionError}</p>}
-      {notice && <p className="vl-success" style={{ marginBottom: 14 }}>{notice}</p>}
 
       {!monitor ? (
         <div className="grid-node-list" role="status" aria-label="正在加载算力集群遥测">
