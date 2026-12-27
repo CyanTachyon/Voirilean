@@ -236,6 +236,23 @@ interface CameraState {
   } | null;
 }
 
+interface SavedCosmosView {
+  scope: "universe" | "galaxy";
+  projectId: string;
+  yaw: number;
+  pitch: number;
+  distance: number;
+  target: Vec3;
+  panOffset: Vec3;
+  focusProjectId: string | null;
+  focusBodyId: string | null;
+  previewBodyId: string | null;
+  simTime: number;
+  paused: boolean;
+}
+
+let savedCosmosView: SavedCosmosView | null = null;
+
 const FOV_RAD = (46 * Math.PI) / 180;
 const TAN_HALF_FOV = Math.tan(FOV_RAD / 2);
 
@@ -255,15 +272,22 @@ export function CosmosCanvas({
   onOpenDocs,
   onSwitchTo2D,
 }: CosmosCanvasProps) {
+  const restoredView =
+    savedCosmosView &&
+    savedCosmosView.scope === cosmosScope &&
+    (cosmosScope === "universe" || savedCosmosView.projectId === activeProjectId)
+      ? savedCosmosView
+      : null;
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const labelSvgRef = useRef<SVGSVGElement | null>(null);
   const hudRef = useRef<HTMLDivElement | null>(null);
 
   const [webglError, setWebglError] = useState("");
-  const [paused, setPaused] = useState(false);
-  const [previewBodyId, setPreviewBodyId] = useState<string | null>(null);
+  const [paused, setPaused] = useState(() => restoredView?.paused ?? false);
+  const [previewBodyId, setPreviewBodyId] = useState<string | null>(() => restoredView?.previewBodyId ?? null);
   const [highlightedGalaxyId, setHighlightedGalaxyId] = useState<string | null>(null);
-  const [focusedBodyId, setFocusedBodyId] = useState<string | null>(null);
+  const [focusedBodyId, setFocusedBodyId] = useState<string | null>(() => restoredView?.focusBodyId ?? null);
   const isTouchLike = useMediaQuery("(pointer: coarse), (max-width: 768px)");
 
   const galaxies = useMemo(() => buildUniverseGalaxies(projects), [projects]);
@@ -365,6 +389,7 @@ export function CosmosCanvas({
   const stateRef = useRef({
     paused,
     activeProjectId,
+    cosmosScope,
     reportedScope: cosmosScope as "universe" | "galaxy",
     hoveredId: null as string | null,
     selectedId: null as string | null,
@@ -372,7 +397,7 @@ export function CosmosCanvas({
     galaxySystems,
     systemByProjectId,
     universeOverviewDist,
-    simTime: 0,
+    simTime: restoredView?.simTime ?? 0,
     curTimeScale: 1,
     hits: [] as ScreenHit[],
   });
@@ -380,6 +405,7 @@ export function CosmosCanvas({
   Object.assign(stateRef.current, {
     paused,
     activeProjectId,
+    cosmosScope,
     selectedId: previewBodyId,
     highlightedGalaxyId,
     galaxySystems,
@@ -387,27 +413,63 @@ export function CosmosCanvas({
     universeOverviewDist,
   });
 
-  const camRef = useRef<CameraState>({
-    yaw: 0.32,
-    pitch: cosmosScope === "universe" ? (typeof window !== "undefined" && window.innerWidth < window.innerHeight ? 0.68 : 0.48) : 0.56,
-    distance: cosmosScope === "universe" ? universeOverviewDist : 1480,
-    target:
-      cosmosScope === "universe"
-        ? universeFocusTarget(typeof window !== "undefined" && window.innerWidth < window.innerHeight)
-        : [
-            activeSystem?.galaxy.center[0] ?? 0,
-            activeSystem?.galaxy.center[1] ?? 0,
-            activeSystem?.galaxy.center[2] ?? 0,
-          ],
-    panOffset: [0, 0, 0],
-    focusProjectId: null,
-    focusBodyId: null,
-    fly: null,
-  });
+  const camRef = useRef<CameraState>(
+    restoredView
+      ? {
+          yaw: restoredView.yaw,
+          pitch: restoredView.pitch,
+          distance: restoredView.distance,
+          target: [...restoredView.target],
+          panOffset: [...restoredView.panOffset],
+          focusProjectId: restoredView.focusProjectId,
+          focusBodyId: restoredView.focusBodyId,
+          fly: null,
+        }
+      : {
+          yaw: 0.32,
+          pitch: cosmosScope === "universe" ? (typeof window !== "undefined" && window.innerWidth < window.innerHeight ? 0.68 : 0.48) : 0.56,
+          distance: cosmosScope === "universe" ? universeOverviewDist : 1480,
+          target:
+            cosmosScope === "universe"
+              ? universeFocusTarget(typeof window !== "undefined" && window.innerWidth < window.innerHeight)
+              : [
+                  activeSystem?.galaxy.center[0] ?? 0,
+                  activeSystem?.galaxy.center[1] ?? 0,
+                  activeSystem?.galaxy.center[2] ?? 0,
+                ],
+          panOffset: [0, 0, 0],
+          focusProjectId: null,
+          focusBodyId: null,
+          fly: null,
+        },
+  );
+
+  // Persist current camera & focused planet on unmount so switching 3D -> 2D/list -> 3D restores the exact view
+  useEffect(() => () => {
+    const cam = camRef.current;
+    const st = stateRef.current;
+    const fly = cam.fly;
+    savedCosmosView = {
+      scope: st.reportedScope || st.cosmosScope,
+      projectId: st.activeProjectId,
+      yaw: fly ? fly.toYaw : cam.yaw,
+      pitch: fly ? fly.toPitch : cam.pitch,
+      distance: fly ? fly.toDist : cam.distance,
+      target: fly && !fly.toTargetBodyId ? [...fly.toTargetStatic] : [...cam.target],
+      panOffset: fly ? [0, 0, 0] : [...cam.panOffset],
+      focusProjectId: fly ? fly.toTargetProjectId : cam.focusProjectId,
+      focusBodyId: fly ? fly.toTargetBodyId : cam.focusBodyId,
+      previewBodyId: st.selectedId,
+      simTime: st.simTime,
+      paused: st.paused,
+    };
+  }, []);
 
   // Align initial camera distance once projects AND the active galaxy's real card graph finish loading
-  const initialUniverseAlignedRef = useRef(false);
-  const initialGalaxyAlignedProjectRef = useRef<string | null>(null);
+  const initialUniverseAlignedRef = useRef(restoredView?.scope === "universe");
+  const initialGalaxyAlignedProjectRef = useRef<string | null>(
+    restoredView?.scope === "galaxy" ? restoredView.projectId : null,
+  );
   useEffect(() => {
     if (galaxies.length === 0) return;
     const cam = camRef.current;

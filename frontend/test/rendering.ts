@@ -1366,8 +1366,9 @@ assert(
     !adminPanelSrc.includes("vl-success") &&
     !cardDossierSrc.includes("vl-success") &&
     !accountViewSrc.includes("vl-success") &&
-    stylesCss.includes(".vl-toast-stack"),
-  "Global ToastHost must replace inline .vl-success banners and legacy .vl-theme-toast across views",
+    stylesCss.includes(".vl-toast-stack") &&
+    readFileSync(resolve(clientDir, "cosmos/CosmosCanvas.tsx"), "utf8").includes("savedCosmosView"),
+  "Global ToastHost and 3D CosmosCanvas camera snapshot persistence must stay intact",
 );
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point
