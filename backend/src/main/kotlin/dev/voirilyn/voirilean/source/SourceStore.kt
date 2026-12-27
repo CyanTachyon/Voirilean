@@ -33,16 +33,6 @@ class SourceStore(
     val storeDir: File get() = File(dataDir, "source-store")
     val objectsDir: File get() = File(storeDir, "objects")
     private val cas = ContentAddressedStore { objectsDir }
-    private val manifestCache = java.util.concurrent.ConcurrentHashMap<ProjectId, Map<String, FileEntry>>()
-    private val manifestEpochs = java.util.concurrent.ConcurrentHashMap<ProjectId, java.util.concurrent.atomic.AtomicLong>()
-
-    private fun epochOf(projectId: ProjectId) =
-        manifestEpochs.computeIfAbsent(projectId) { java.util.concurrent.atomic.AtomicLong(0L) }
-
-    private fun invalidateManifestCache(projectId: ProjectId) {
-        epochOf(projectId).incrementAndGet()
-        manifestCache.remove(projectId)
-    }
 
     fun ensureBaseDirs() {
         storeDir.mkdirs()
@@ -140,16 +130,8 @@ class SourceStore(
         }
     }
 
-    suspend fun currentManifestOrNull(projectId: ProjectId): Map<String, FileEntry>? {
-        if (SqlDatabase.currentActiveTx() != null) return projectManifests.findFiles(projectId)
-        manifestCache[projectId]?.let { return it }
-        val ep = epochOf(projectId)
-        val before = ep.get()
-        val loaded = projectManifests.findFiles(projectId) ?: return null
-        val frozen = java.util.Collections.unmodifiableMap(loaded)
-        if (ep.get() == before) manifestCache[projectId] = frozen
-        return frozen
-    }
+    suspend fun currentManifestOrNull(projectId: ProjectId): Map<String, FileEntry>? =
+        projectManifests.findFiles(projectId)
 
     suspend fun currentManifest(projectId: ProjectId): Map<String, FileEntry> =
         currentManifestOrNull(projectId)
@@ -231,7 +213,6 @@ class SourceStore(
         runtimeSha: String,
     ): MainlineCommit = SqlDatabase.tx {
         projectManifests.upsertManifest(projectId, files)
-        SqlDatabase.onAfterCommit { invalidateManifestCache(projectId) }
         val seq = projects.advanceRevision(projectId, leanChanged = true)
         logger.info("Initialized project '${projectId.value}' at rev=#$seq (${files.size} files, envHash=${runtimeSha.take(12)})")
         MainlineCommit(seq = seq)
@@ -268,7 +249,6 @@ class SourceStore(
             LeanImportsGenerator.regenerateImports(project.moduleRoot, merged, jobConfig.allowedAxioms, this@SourceStore)
         }
         projectManifests.upsertManifest(projectId, merged)
-        SqlDatabase.onAfterCommit { invalidateManifestCache(projectId) }
         MainlineCommit(seq = projects.advanceRevision(projectId, leanChanged = leanChanged))
     }
 

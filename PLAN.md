@@ -449,8 +449,8 @@ backend/
     │       │   └── WorkerBundleService.kt      # 启动后台自动下载并标准化缓存各平台 OpenJDK 17 JRE（保留 POSIX 权限/符号链接并校检 Java 17），按需流式组装算力节点 ZIP（当前运行 voirilean.jar + worker.yaml + 来自 resources/worker-bundle/ 的独立启动脚本 + 零重压 raw-copy JRE）
     │       │
     │       ├── dashboard/
-    │       │   ├── LeanSourceIndexer.kt        # 索引主线 .lean 模块与声明签名（512 格完整签名 LRU + 12,000 格紧凑声明 LRU，消除大项目搜索与快照缓存雪崩）
-    │       │   ├── ProjectCodeStatsService.kt  # 分项目代码与形式化规模统计（按 sha256 32,768/16,384 格轻量标量缓存 + per-project 单飞互斥锁，单次注释掩码同步统计行数/定理/定义，不依赖完整模块索引）
+    │       │   ├── LeanSourceIndexer.kt        # 索引主线 .lean 模块与声明签名（按 path:sha256 12,000 格 LRU 缓存，覆盖大项目防搜索雪崩）
+    │       │   ├── ProjectCodeStatsService.kt  # 分项目代码与形式化规模统计（按 sha256 16,384 格与 (projectId, headRevisionSeq) 双层缓存 + per-project 单飞互斥锁，自动剔除生成胶水文件）
     │       │   ├── PanelSnapshotService.kt     # stateVersion ETag 前置短路、单飞 LRU 快照缓存、轻量项目卡片接口与类型化 SSE 广播
     │       │   ├── OperationsQueryService.kt   # 组装 OperationsSnapshot 与 MonitorWorkloadBundle
     │       │   ├── QueueMetricsService.kt      # 组装窗口排队/耗时分位数、最慢作业与节点吞吐量统计
@@ -1320,7 +1320,7 @@ stateDiagram-v2
 | `GET /api/jobs/{id}/log?offset=&limit=` | 同上 | 供前端「运行台」作业详情抽屉（支持全部或单次尝试区间）与卡片档案流式读取任意历史/进行中作业的完整非截断日志（复用 `JobLogStore.readLogSlice` UTF-8 安全边界对齐；若终态作业的磁盘 `.log` 已被 7 天 GC 清理，返回 `expired=true` 由前端显示「该作业日志已过期清理」） | `JobLogSlice` (`jobId`, `state`, `phase`, `offset`, `nextOffset`, `eof`, `content`, `expired`) |
 | `GET /api/snapshot?projectId=...&view=overview\|full&omitModules=0\|1` | 同上（支持 `ETag` 预检 -> `304`） | 先调用轻量 `resolveSnapshotContext`（单次查库 + 与用户身份无关的统一版本号 ETag），`If-None-Match` 命中直接 `304`；`ProgressNode` 严格收敛为渲染 3D 星空/2D 拓扑/清单所需的 8 个最小字段（`id`/`title`/`cardKind`/`status`/`priority`/`splitDepth`/`parentCardCode`/`splitRolledBack`），依赖边仅通过 `edges` 单次下发，彻底移除 `description`/`review`/`feedbacks`/`notes`/`modules`/`dependsOn`/`sessionIds`/`targetPath`/`createdBySplitId`/`invalidStatementStreak`/`completedByUsername`/`completionDurationMs` 与顶层 `sessions`；`omitModules=1` 走独立 `cardGraphCache` 快路径（查 `projects`/`cards` 9 列图投影/`card_splits` 及项目依赖摘要 + O(1) 缓存 `codeStats`，零 manifest 读取、零 Lean 文件索引、零反馈/会话/用户查询）；`omitModules=0` 走独立 `fullSnapshotCache` 按需构建带 `taskIds` 与已发布 `notePaths` 的 `LeanModule` 列表并同步回填 `cardGraphCache` | `Snapshot` |
 | `GET /api/module?projectId=...&id={moduleId}` | 同上 | 按需从内容缓存索引单个 Lean 模块的全部声明签名（不触发全量快照重建） | `LeanModule` |
-| `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexCompactCached`（12,000 格紧凑声明缓存）搜索该项目主线 Lean 声明名称与签名 | `{ "ids": [...] }` |
+| `GET /api/module-search?projectId=...&q={query}` | 同上 | 基于 `indexLeanCached` 缓存搜索该项目主线 Lean 声明名称与签名 | `{ "ids": [...] }` |
 | `GET /api/document?projectId=...&path={relPath}` | 同上（支持前置 `ETag` -> `304`） | 只读阅读该项目主线源码中的 `.lean`/`.tex`/`.md`/`.json` 文件（含 `OVERVIEW.md` 与 `cards.target_code` 权威目标） | `{ "path", "kind", "content", "totalLines", "contentHash" }` |
 | `GET /api/project/doc/raw?projectId=...&path=...&download=false` | 同上 | 按原始字节流读取或下载任意文件（含 `docs/` 二进制 PDF/图片与权威 `src/Targets/*.lean`） | Binary / Text Stream |
 | `GET /api/operations?projectId=` | 同上 | 实时运行台快照（统一 `camelCase`，与历史作业彻底解耦，避免实时 SSE 刷新时重复扫描历史表）：返回全部排队/运行中作业 `activeJobs`（按 `createdAt ASC` 排序，每条附带 `waitMs`/`prepareMs`/`buildMs`/`auditMs`/`durationMs` 四段耗时与活跃托管 Agent 关联）、全局活跃领取任务 `claims`（精简 `ActiveClaimRow`，按 `createdAt ASC, id ASC` 即已工作时长降序排列，含 `createdAt` 领取时间戳、不含隐私邮箱）、全局非归档项目的可领取卡片 `readyCards: List<ReadyCardRow>`、已结束作业总数 `finishedJobsCount`、总槽位 `totalSlots` 及零算力告警 `warnings` | `OperationsSnapshot` |

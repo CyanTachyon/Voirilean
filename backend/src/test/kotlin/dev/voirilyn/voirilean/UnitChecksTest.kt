@@ -920,18 +920,7 @@ private fun testLeanSourceIndexerCache() {
     assertTrue(attrMod.declarations.size == 1, "attributed def with _where must index 1 declaration")
     val sig = attrMod.declarations[0].signature
     assertTrue("def foo_where (n : Nat) : Nat" in sig, "attributed def signature must not truncate on attribute keyword or _where: $sig")
-
-    var compactCalls = 0
-    val c1 = indexer.indexCompactCached("src/Impl/Compact.lean", "sha_c1") {
-        compactCalls++
-        "namespace N\nlemma h1 : True := trivial\ndef v1 := 1\nend N\n"
-    }
-    val c2 = indexer.indexCompactCached("src/Impl/Compact.lean", "sha_c1") {
-        compactCalls++
-        throw AssertionError("compactCache hit must not invoke provider")
-    }
-    assertTrue(compactCalls == 1 && c1.declarations.size == 2 && c2.declarations[0].shortName == "h1" && c2.declarations[0].name == "N.h1", "indexCompactCached mismatch")
-    println("[PASS] LruCache & LeanSourceIndexer full/compact cache by (path, sha256) & attribute/where signature parsing")
+    println("[PASS] LruCache & LeanSourceIndexer cache by (path, sha256) & attribute/where signature parsing")
 }
 
 private fun testTelemetryStoreDownsampling() {
@@ -1657,8 +1646,6 @@ private fun testProjectCodeStatsLineCounter() {
     val (totalLines, codeLines) = ProjectCodeStatsService.countLeanLines(sample)
     assertTrue(totalLines == 8, "expected 8 total lines, got $totalLines")
     assertTrue(codeLines == 3, "expected 3 net code lines, got $codeLines")
-    val metrics = ProjectCodeStatsService.countLeanMetrics(sample)
-    assertTrue(metrics.totalLines == 8 && metrics.codeLines == 3 && metrics.declarations == 2 && metrics.theorems == 1 && metrics.definitions == 1, "countLeanMetrics mismatch: $metrics")
     assertTrue(FileUtils.countLines("a\nb\n") == 2, "countLines trailing newline")
     assertTrue(FileUtils.countLines("a\nb") == 2, "countLines no trailing newline")
     assertTrue(FileUtils.countLines("") == 0, "countLines empty")

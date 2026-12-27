@@ -15,17 +15,35 @@ import java.util.concurrent.ConcurrentHashMap
 
 class ProjectCodeStatsService(
     private val sourceStore: SourceStore,
+    private val indexer: LeanSourceIndexer,
 ) {
-    // Tiny scalar metrics (20B / 4B per blob): large enough to cover all active projects without LRU thrashing
-    private val leanBlobCache = LruCache<String, LeanMetrics>(maxEntries = 32_768)
+    private data class LeanBlobMetrics(
+        val totalLines: Int,
+        val codeLines: Int,
+        val declarations: Int,
+        val theorems: Int,
+        val definitions: Int,
+    )
+
+    private val leanBlobCache = LruCache<String, LeanBlobMetrics>(maxEntries = 16_384)
     private val textLineCache = LruCache<String, Int>(maxEntries = 16_384)
     private val projectCache = ConcurrentHashMap<ProjectId, Pair<Long, ProjectCodeStats>>()
     private val computeLocks = ConcurrentHashMap<ProjectId, Mutex>()
 
-    private fun leanMetricsFor(sha256: String): LeanMetrics =
+    private fun leanMetricsFor(path: String, sha256: String): LeanBlobMetrics =
         leanBlobCache.getOrPut(sha256) {
             val text = runCatching { sourceStore.readObjectBytes(sha256).toString(Charsets.UTF_8) }.getOrDefault("")
-            countLeanMetrics(text)
+            val (totalLines, codeLines) = countLeanLines(text)
+            val parsed = indexer.indexLeanCached(path, sha256) { text }
+            val theorems = parsed.declarations.count { it.kind == "theorem" || it.kind == "lemma" }
+            val declarations = parsed.declarations.size
+            LeanBlobMetrics(
+                totalLines = totalLines,
+                codeLines = codeLines,
+                declarations = declarations,
+                theorems = theorems,
+                definitions = (declarations - theorems).coerceAtLeast(0),
+            )
         }
 
     private fun textLinesFor(sha256: String): Int =
@@ -60,7 +78,7 @@ class ProjectCodeStatsService(
             when {
                 path.endsWith(".lean") -> {
                     leanFiles++
-                    val m = leanMetricsFor(entry.sha256)
+                    val m = leanMetricsFor(path, entry.sha256)
                     leanTotalLines += m.totalLines
                     leanCodeLines += m.codeLines
                     declarations += m.declarations
@@ -105,34 +123,14 @@ class ProjectCodeStatsService(
     }
 
     companion object {
-        private val DECL_KIND_REGEX = Regex(
-            """^[ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|unsafe|partial)\s+)*(theorem|lemma|def|abbrev|structure|class|inductive|instance|opaque|constant)\b""",
-            RegexOption.MULTILINE,
-        )
-
-        internal data class LeanMetrics(
-            val totalLines: Int,
-            val codeLines: Int,
-            val declarations: Int,
-            val theorems: Int,
-            val definitions: Int,
-        )
-
-        internal fun countLeanMetrics(source: String): LeanMetrics {
-            if (source.isEmpty()) return LeanMetrics(0, 0, 0, 0, 0)
+        /**
+         * Lean 4 line counter returning `(totalLines, codeLines)`.
+         * `codeLines` excludes blank lines and pure `--` / nested `/- ... -/` comment lines,
+         * while respecting string literals `"..."` and raw strings `r#"..."#`.
+         */
+        fun countLeanLines(source: String): Pair<Int, Int> {
+            if (source.isEmpty()) return 0 to 0
             val stripped = SourceChecks.stripLeanCommentsAndStrings(source, preserveStringPlaceholders = true)
-            val (totalLines, codeLines) = countLinesFromStripped(stripped)
-            var declarations = 0
-            var theorems = 0
-            for (m in DECL_KIND_REGEX.findAll(stripped)) {
-                declarations++
-                val k = m.groupValues[1]
-                if (k == "theorem" || k == "lemma") theorems++
-            }
-            return LeanMetrics(totalLines, codeLines, declarations, theorems, (declarations - theorems).coerceAtLeast(0))
-        }
-
-        private fun countLinesFromStripped(stripped: String): Pair<Int, Int> {
             var totalLines = 0
             var codeLines = 0
             var lineHasCode = false
@@ -151,14 +149,5 @@ class ProjectCodeStatsService(
             }
             return totalLines to codeLines
         }
-
-        /**
-         * Lean 4 line counter returning `(totalLines, codeLines)`.
-         * `codeLines` excludes blank lines and pure `--` / nested `/- ... -/` comment lines,
-         * while respecting string literals `"..."` and raw strings `r#"..."#`.
-         */
-        fun countLeanLines(source: String): Pair<Int, Int> =
-            if (source.isEmpty()) 0 to 0
-            else countLinesFromStripped(SourceChecks.stripLeanCommentsAndStrings(source, preserveStringPlaceholders = true))
     }
 }

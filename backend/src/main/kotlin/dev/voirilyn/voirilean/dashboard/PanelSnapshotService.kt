@@ -203,7 +203,7 @@ class PanelSnapshotService(
             ?: return ModuleSearchResponse(ids = emptyList())
         val ids = files.entries.mapNotNull { (path, entry) ->
             if (!path.endsWith(".lean")) return@mapNotNull null
-            val parsed = indexer.indexCompactCached(path, entry.sha256) {
+            val parsed = indexer.indexLeanCached(path, entry.sha256) {
                 sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
             }
             val matched = parsed.declarations.any { d ->
@@ -334,7 +334,7 @@ class PanelSnapshotService(
             modulesList = mutableListOf()
             for ((path, entry) in headFiles) {
                 if (!path.endsWith(".lean")) continue
-                val parsed = indexer.indexCompactCached(path, entry.sha256) {
+                val parsed = indexer.indexLeanCached(path, entry.sha256) {
                     sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
                 }
                 val owners = linkedSetOf<String>()
@@ -346,19 +346,7 @@ class PanelSnapshotService(
                     if (cardKindByCode[code] == CardKind.GENESIS) null
                     else "notes/$code.tex".takeIf { headFiles.containsKey(it) }
                 }.distinct()
-                modulesList.add(
-                    LeanModule(
-                        id = parsed.id,
-                        path = parsed.path,
-                        imports = parsed.imports,
-                        declarations = emptyList(),
-                        taskIds = owners.toList(),
-                        notePaths = notePaths,
-                        blobHash = parsed.blobHash,
-                        declarationCount = parsed.declarations.size,
-                        declarationIndex = parsed.declarations.map { DeclarationIndexEntry(it.name, it.line) },
-                    )
-                )
+                modulesList.add(parsed.copy(declarations = emptyList(), taskIds = owners.toList(), notePaths = notePaths))
             }
             codeStats = codeStatsService.computeFromManifest(
                 freshProject.id,

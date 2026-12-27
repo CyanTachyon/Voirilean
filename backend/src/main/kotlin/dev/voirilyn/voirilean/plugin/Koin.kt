@@ -61,7 +61,7 @@ fun Application.installCentralKoin() = install(Koin) {
         single { WorkerRegistry() }
         single { TelemetryStore() }
         single { LeanSourceIndexer() }
-        single { ProjectCodeStatsService(get()) }
+        single { ProjectCodeStatsService(get(), get()) }
         single { PanelSnapshotService(get(), get(), get(), get(), get(), get(), get(), get()) }
         single { ProjectDependencyService(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         single { WorkspaceManager(get(), get(), get(), get(), get(), get()) }
