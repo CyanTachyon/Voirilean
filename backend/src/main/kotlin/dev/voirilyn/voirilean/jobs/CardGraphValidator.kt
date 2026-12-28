@@ -180,30 +180,34 @@ object CardGraphValidator {
         val act = activeSessions.firstOrNull { it.cardId == card.id }
         if (act != null || card.status == CardStatus.ACTIVE) {
             val ownerDesc = act?.let { activeUsers[it.userId]?.username ?: it.userId.toString() }
-            return ClaimCheckResult(false, if (ownerDesc != null) "已被用户 $ownerDesc 领取" else "任务已被其他会话领取", ClaimBlockKind.UNAVAILABLE)
+            return ClaimCheckResult(false, if (ownerDesc != null) "已被用户 $ownerDesc 领取" else "任务正在自动验收或已被其他会话锁定", ClaimBlockKind.UNAVAILABLE)
         }
         val missingDeps = card.dependsOn.filter { allByCode[it]?.status?.isDependencySatisfied() != true }
         if (missingDeps.isNotEmpty()) {
             return ClaimCheckResult(false, "前置依赖未完成: ${missingDeps.joinToString(", ")}", ClaimBlockKind.CONFLICT)
         }
+        val activeCardIds = linkedSetOf<CardId>().apply {
+            for (s in activeSessions) add(s.cardId)
+            for (c in allById.values) if (c.status == CardStatus.ACTIVE) add(c.id)
+        }
         val myCodePaths = ownedCodePaths(card.ownedPaths)
-        val pathConflict = activeSessions.firstOrNull { s ->
-            s.cardId != card.id && allById[s.cardId]?.let { pathsOverlap(myCodePaths, ownedCodePaths(it.ownedPaths)) } == true
+        val pathConflict = activeCardIds.firstOrNull { cid ->
+            cid != card.id && allById[cid]?.let { pathsOverlap(myCodePaths, ownedCodePaths(it.ownedPaths)) } == true
         }
         if (pathConflict != null) {
-            val otherCode = allById[pathConflict.cardId]?.code ?: pathConflict.cardId.cardCode()
+            val otherCode = allById[pathConflict]?.code ?: pathConflict.cardCode()
             return ClaimCheckResult(false, "路径与活跃任务 $otherCode 重叠", ClaimBlockKind.CONFLICT)
         }
         if (card.kind == CardKind.MAINTENANCE) {
             for (tc in ownedTargetCodes(card.ownedPaths)) {
                 val targetCard = allByCode[tc] ?: continue
-                if (targetCard.status == CardStatus.ACTIVE || activeSessions.any { it.cardId == targetCard.id }) {
-                    return ClaimCheckResult(false, "目标卡片 $tc 正在活跃会话中，无法并发领取维护卡", ClaimBlockKind.CONFLICT)
+                if (targetCard.id in activeCardIds) {
+                    return ClaimCheckResult(false, "目标卡片 $tc 正在活跃处理中，无法并发领取维护卡", ClaimBlockKind.CONFLICT)
                 }
             }
         }
-        val activeRepair = activeSessions.firstNotNullOfOrNull { s ->
-            allById[s.cardId]?.takeIf { it.id != card.id && it.kind == CardKind.MAINTENANCE && card.code in ownedTargetCodes(it.ownedPaths) }
+        val activeRepair = activeCardIds.firstNotNullOfOrNull { cid ->
+            allById[cid]?.takeIf { it.id != card.id && it.kind == CardKind.MAINTENANCE && card.code in ownedTargetCodes(it.ownedPaths) }
         }
         if (activeRepair != null) {
             return ClaimCheckResult(false, "目标文件 src/Targets/${card.code}.lean 正在被维护卡 ${activeRepair.code} 修复中", ClaimBlockKind.CONFLICT)

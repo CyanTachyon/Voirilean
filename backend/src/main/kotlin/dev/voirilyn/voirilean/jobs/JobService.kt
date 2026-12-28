@@ -223,16 +223,55 @@ class JobService(
         return CandidateBuildResult.Ok(changed, candidateFiles, payload)
     }
 
+    private data class AcceptanceTarget(
+        val session: SessionRecord,
+        val card: CardRecord,
+        val domino: AutoDominoPayload?,
+    )
+
+    private suspend fun resolveAcceptanceTargetInTx(
+        lockedProject: ProjectRecord,
+        freshJob: JobRecord,
+    ): Pair<AcceptanceTarget?, String?> {
+        val domino = decodeAutoDominoPayloadOrNull(freshJob.payloadJson)
+        val freshSession = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
+        if (freshSession == null || (!freshSession.state.isActive() && domino == null)) {
+            return null to "会话已结束 (${freshSession?.state})"
+        }
+        if (lockedProject.status == ProjectStatus.ARCHIVED) {
+            return null to "项目已归档，无法执行正式验收"
+        }
+        val card = freshJob.cardId?.let { cards.findById(it) }
+        if (card == null || card.status.isVoided() || card.status.isTerminalComplete() || (domino != null && card.status != CardStatus.ACTIVE)) {
+            return null to "任务卡已不存在或状态已变更 (${card?.status})"
+        }
+        return AcceptanceTarget(freshSession, card, domino) to null
+    }
+
+    private suspend fun loadAcceptanceOverlayInTx(
+        lockedProject: ProjectRecord,
+        session: SessionRecord,
+        card: CardRecord,
+        headFiles: Map<String, FileEntry>,
+        domino: AutoDominoPayload?,
+    ): Map<String, FileEntry?>? = if (domino != null) {
+        cardSplits.findById(domino.splitId)?.reductionFiles?.takeIf { it.isNotEmpty() }
+    } else {
+        workspaceManager.sessionOverlayChanges(
+            session, LeanImportsGenerator.generatedPaths(lockedProject.moduleRoot), headFiles, card,
+        )
+    }
+
     private suspend fun rebuildAcceptanceCandidateInTx(
         lockedProject: ProjectRecord,
         session: SessionRecord,
         card: CardRecord,
         headFiles: Map<String, FileEntry>,
         maintPayload: PendingMaintenancePayload?,
+        domino: AutoDominoPayload? = null,
     ): CandidateBuildResult {
-        val overlay = workspaceManager.sessionOverlayChanges(
-            session, LeanImportsGenerator.generatedPaths(lockedProject.moduleRoot), headFiles, card,
-        )
+        val overlay = loadAcceptanceOverlayInTx(lockedProject, session, card, headFiles, domino)
+            ?: return CandidateBuildResult.Err(HttpStatus.BadRequest, "拆卡归约证明已不存在，无法刷新自动多米诺验收候选")
         return buildAcceptanceCandidate(
             project = lockedProject,
             card = card,
@@ -324,7 +363,7 @@ class JobService(
         val allCards = cards.listByProject(lockedProject.id)
         val byId = allCards.associateByTo(linkedMapOf()) { it.id }
         val byCode = allCards.associateByTo(linkedMapOf()) { it.code }
-        val activeSessions = sessions.listActiveByProject(lockedProject.id).toMutableList()
+        val activeSessions = sessions.listActiveByProject(lockedProject.id)
         val headFiles = sourceStore.currentManifest(lockedProject.id)
 
         for (split in pendingSplits) {
@@ -341,7 +380,9 @@ class JobService(
                 !parent.dependsOn.all { byCode[it]?.status?.isDependencySatisfied() == true } ||
                 !CardGraphValidator.checkClaimable(lockedProject, parent, byCode, byId, activeSessions).claimable
             ) continue
-            val ownerUserId = split.sessionId?.let { sessions.findById(it)?.userId } ?: fallbackUserId
+            val splitSessionId = split.sessionId
+                ?: run { cardSplits.markDominoAttempted(split.id); continue }
+            val ownerUserId = sessions.findById(splitSessionId)?.userId ?: fallbackUserId
                 ?: run { cardSplits.markDominoAttempted(split.id); continue }
             val cand = when (val res = buildAcceptanceCandidate(lockedProject, parent, headFiles, reductionFiles)) {
                 is CandidateBuildResult.Ok -> res
@@ -356,23 +397,19 @@ class JobService(
                 }
             }
             if (!cardSplits.markDominoAttempted(split.id)) continue
-            val autoSessId = SessionId.random()
-            val autoSess = sessions.createSession(autoSessId, lockedProject.id, parent.id, ownerUserId, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
             cards.updateStatus(parent.id, CardStatus.ACTIVE)
-            workspaceManager.seedOverlayEntries(autoSessId, reductionFiles)
             val dominoJobId = JobId.random()
             jobs.create(
-                id = dominoJobId, projectId = lockedProject.id, sessionId = autoSessId, userId = ownerUserId,
+                id = dominoJobId, projectId = lockedProject.id, sessionId = splitSessionId, userId = ownerUserId,
                 kind = JobKind.ACCEPTANCE, targetPaths = parent.targetPath?.let(::listOf) ?: emptyList(),
                 targetMainlineRevisionSeq = lockedProject.headRevisionSeq, manifestFiles = cand.candidateFiles,
                 payloadJson = dataJson.encodeToString(AutoDominoPayload(split.id)),
                 reviewText = "Auto-domino acceptance from proof-carrying split ${split.id.value}",
             )
-            activeSessions.add(autoSess)
             parent.copy(status = CardStatus.ACTIVE).also { byId[parent.id] = it; byCode[parent.code] = it }
             projects.bumpStateVersion(lockedProject.id)
             dominoOut.add(dominoJobId)
-            logger.info("Auto-domino triggered for parent ${parent.code} (split=${split.id.value}, session=${autoSessId.value}, job=${dominoJobId.value})")
+            logger.info("Auto-domino triggered for parent ${parent.code} (split=${split.id.value}, session=${splitSessionId.value}, job=${dominoJobId.value})")
         }
     }
 
@@ -395,23 +432,22 @@ class JobService(
         if (job.kind == JobKind.REBUILD) return null to true
         val sess = lockedSession ?: job.sessionId?.let { sessions.lockForUpdate(it) }
         if (job.kind == JobKind.ACCEPTANCE && decodeAutoDominoPayloadOrNull(job.payloadJson) != null) {
-            if (sess == null || !sess.state.isActive()) return sess?.state to false
+            val cardId = sess?.cardId ?: job.cardId ?: return sess?.state to false
             val failText = reason?.takeIf { it.isNotBlank() } ?: "未知原因"
-            workspaceManager.deleteWorkspace(sess.id)
-            sessions.updateState(sess.id, SessionState.ABORTED, failureReason = "Auto-domino acceptance failed: $failText")
-            val card = cards.findById(sess.cardId)
-            if (card != null && card.status == CardStatus.ACTIVE) {
+            val card = cards.findById(cardId)
+            val changed = if (card != null && card.status == CardStatus.ACTIVE) {
                 cards.updateStatus(card.id, CardStatus.READY)
                 cardFeedbacks.create(
                     card.id, null, FeedbackKind.HUMAN_NOTE, "AUTO_DOMINO_FAILED",
                     "自动多米诺验收未能通过（$failText），已释放卡片锁并退回 READY；拆卡归约证明草稿仍已保留（见 CardDetail.splitReductionDraft），请人工领取卡片继续修复。",
                 )
+                projects.bumpStateVersion(job.projectId)
+                true
+            } else false
+            if (changed && lockedProject != null && dominoOut != null) {
+                tryTriggerPendingDominoesInTx(lockedProject, fallbackUserId = sess?.userId ?: job.userId, dominoOut = dominoOut)
             }
-            projects.bumpStateVersion(sess.projectId)
-            if (lockedProject != null && dominoOut != null) {
-                tryTriggerPendingDominoesInTx(lockedProject, fallbackUserId = sess.userId, dominoOut = dominoOut)
-            }
-            return SessionState.ABORTED to true
+            return sess?.state to changed
         }
         if (sess != null && sess.state.isActive()) {
             sessions.touchActivity(sess.id, Clock.System.now() + sessionConfig.inactivityTimeoutSeconds.seconds)
@@ -703,13 +739,9 @@ class JobService(
             suspend fun abort(state: JobState, reason: String) =
                 AcceptanceDispatchClaim.Aborted(lockedProject.id, abortAcceptanceInTx(lockedProject, freshJob, state, reason, dominoOut = dominoJobIds))
 
-            val freshSession = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
-            if (freshSession == null || !freshSession.state.isActive()) return@tx abort(JobState.CANCELLED, "会话已结束 (${freshSession?.state})")
-            if (lockedProject.status == ProjectStatus.ARCHIVED) return@tx abort(JobState.CANCELLED, "项目已归档，无法执行正式验收")
-            val card = freshJob.cardId?.let { cards.findById(it) }
-            if (card == null || card.status.isVoided() || card.status.isTerminalComplete()) {
-                return@tx abort(JobState.CANCELLED, "任务卡已不存在或已处于终态 (${card?.status})")
-            }
+            val (target, cancelErr) = resolveAcceptanceTargetInTx(lockedProject, freshJob)
+            if (target == null) return@tx abort(JobState.CANCELLED, cancelErr!!)
+            val (freshSession, card, domino) = target
             val allProjectCards = cards.listByProject(lockedProject.id).associateBy { it.code }
             val missingDeps = card.dependsOn.filter { allProjectCards[it]?.status?.isDependencySatisfied() != true }
             if (missingDeps.isNotEmpty()) return@tx abort(JobState.FAILED, "依赖任务尚未完成: ${missingDeps.joinToString(", ")}")
@@ -723,7 +755,7 @@ class JobService(
             var refreshedFromSeq: Long? = null
             if (drift.needsRefresh) {
                 val headFiles = sourceStore.currentManifest(lockedProject.id)
-                when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload)) {
+                when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload, domino)) {
                     is CandidateBuildResult.Err -> return@tx abort(JobState.FAILED, rebuilt.reason)
                     is CandidateBuildResult.Ok -> {
                         nextManifest = rebuilt.candidateFiles
@@ -891,16 +923,10 @@ class JobService(
             if (result.runtimeEnvHash != lockedProject.runtimeEnvHash) {
                 return@tx abort(JobState.FAILED, "节点工具链环境与项目 ${lockedProject.id.value} 不一致")
             }
-            val freshSession = freshJob.sessionId?.let { sessions.lockForUpdate(it) }
-            if (freshSession == null || !freshSession.state.isActive()) {
-                return@tx abort(JobState.CANCELLED, "会话已结束 (${freshSession?.state})")
-            }
-            if (lockedProject.status == ProjectStatus.ARCHIVED) {
-                return@tx abort(JobState.CANCELLED, "项目已归档，无法合并验收结果")
-            }
-
+            val (target, cancelErr) = resolveAcceptanceTargetInTx(lockedProject, freshJob)
+            if (target == null) return@tx abort(JobState.CANCELLED, cancelErr!!)
+            val (freshSession, card, domino) = target
             val headFiles = sourceStore.currentManifest(freshJob.projectId)
-            val card = freshJob.cardId?.let { cards.findById(it) }!!
             val drift = inspectAcceptanceDriftInTx(lockedProject, freshJob, card, allProjectCards = null, stageLabel = "验收")
             if (drift.abortReason != null) {
                 return@tx abort(JobState.FAILED, drift.abortReason)
@@ -915,7 +941,7 @@ class JobService(
                     }
                     return@tx abort(JobState.FAILED, rebaseReason)
                 }
-                when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload)) {
+                when (val rebuilt = rebuildAcceptanceCandidateInTx(lockedProject, freshSession, card, headFiles, drift.maintPayload, domino)) {
                     is CandidateBuildResult.Err -> {
                         return@tx abort(JobState.FAILED, rebuilt.reason)
                     }
@@ -935,7 +961,8 @@ class JobService(
             }
 
             val currentTargetPath = card.targetPath
-            val overlay = workspaceManager.sessionOverlayChanges(freshSession, LeanImportsGenerator.generatedPaths(lockedProject.moduleRoot), headFiles, card)
+            val overlay = loadAcceptanceOverlayInTx(lockedProject, freshSession, card, headFiles, domino)
+                ?: return@tx abort(JobState.FAILED, "拆卡归约证明已不存在，无法合并自动多米诺验收结果")
             val part = partitionMaintenanceTargetsResult(freshJob.projectId, headFiles, overlay, card).getOrElse { err ->
                 return@tx abort(JobState.FAILED, err.message ?: "维护卡目标校验失败")
             }
@@ -971,9 +998,13 @@ class JobService(
             }
 
             val now = Clock.System.now()
-            val completionDurationMs = (now - freshSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
-            workspaceManager.deleteWorkspace(freshSession.id)
-            sessions.updateState(freshSession.id, SessionState.COMPLETED)
+            val completionDurationMs = if (domino != null) {
+                result.durationMs.coerceAtLeast(0L)
+            } else {
+                workspaceManager.deleteWorkspace(freshSession.id)
+                sessions.updateState(freshSession.id, SessionState.COMPLETED)
+                (now - freshSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
+            }
             cards.updateStatus(
                 id = card.id, status = CardStatus.COMPLETED, reviewSummary = freshJob.reviewText,
                 completedByUserId = freshJob.userId, completedAt = now, completionDurationMs = completionDurationMs,

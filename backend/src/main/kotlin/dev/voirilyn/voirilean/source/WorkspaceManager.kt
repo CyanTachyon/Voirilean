@@ -30,12 +30,6 @@ class WorkspaceManager(
     suspend fun deleteWorkspace(sessionId: SessionId): Boolean =
         sessionFiles.deleteBySession(sessionId) > 0
 
-    suspend fun seedOverlayEntries(sessionId: SessionId, entries: Map<String, FileEntry>) {
-        for ((path, entry) in entries) {
-            sessionFiles.upsert(sessionId, path, entry.sha256, entry.size)
-        }
-    }
-
     private suspend fun moduleRootOf(projectId: ProjectId): String =
         projects.findById(projectId)?.moduleRoot
             ?: LeanImportsGenerator.defaultModuleRootFromSlug(projectId.value)

@@ -269,9 +269,7 @@ class CardService(
                 cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, feedbackReason, reasonText)
                 cascaded
             } else {
-                sessions.findActiveByCard(fresh.id)?.let {
-                    cardSplitService.cancelAndCloseSessionInTx(it, "Admin marked ${req.status.name}: $reasonText", cancelEffects)
-                }
+                cardSplitService.cancelCardActiveWorkInTx(fresh.id, "Admin marked ${req.status.name}: $reasonText", cancelEffects)
                 cards.updateStatus(fresh.id, req.status, clearCompletion = true)
                 cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, feedbackReason, reasonText)
                 val propagated = cardSplitService.propagateDeadOutgoingEdgesInTx(lockedProject, reasonText, cancelEffects)
@@ -284,7 +282,7 @@ class CardService(
 
         cardSplitService.dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(project.id)
-        if (cancelEffects.isNotEmpty()) snapshotService.notifyJobsChanged()
+        snapshotService.notifyJobsChanged()
         return AdminMarkCardStatusResponse(card.id.value, card.code, req.status, affected)
     }
 
@@ -381,7 +379,9 @@ class CardService(
                     if (fresh.kind == CardKind.TERMINAL && cards.findActiveTerminal(project.id)?.let { it.id != fresh.id } == true) {
                         finishCall(HttpStatus.Conflict.subStatus("项目已存在另一张活跃 TERMINAL 卡片"))
                     }
-                    if (sessions.findActiveByCard(fresh.id) != null) finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话中，无法直接 reopen"))
+                    if (fresh.status == CardStatus.ACTIVE || sessions.findActiveByCard(fresh.id) != null) {
+                        finishCall(HttpStatus.Conflict.subStatus("任务正在活跃会话或自动验收中，无法直接 reopen"))
+                    }
                     cardFeedbacks.markResolvedForCard(fresh.id)
                     val projectCards = cards.listByProject(project.id).associateBy { it.code }
                     cards.updateStatus(fresh.id, CardGraphValidator.initialStatusForDeps(fresh.dependsOn, projectCards), clearCompletion = true)

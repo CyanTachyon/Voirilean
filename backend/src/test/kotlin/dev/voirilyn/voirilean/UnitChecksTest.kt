@@ -4273,6 +4273,21 @@ private fun testSplitProofReductionAuditAndDomino() {
     val decodedMaint = dataJson.decodeFromString<PendingMaintenancePayload>(dominoJson)
     assertTrue(decodedMaint.stagedTargets.isEmpty() && decodedMaint.stagedStubs.isEmpty(), "AutoDominoPayload must decode safely as empty PendingMaintenancePayload")
 
+    // Sessionless CardStatus.ACTIVE lock (AutoDomino): blocks self-claim, overlapping sibling Impl path, and targeting maintenance card
+    val activeDominoParent = parent.copy(status = CardStatus.ACTIVE)
+    val overlapSibling = parent.copy(id = CardId.of(pid, "SIB_OV"), code = "SIB_OV", status = CardStatus.READY, ownedPaths = listOf("src/$modRoot/Impl/P.lean", "notes/SIB_OV.tex"))
+    val disjointSibling = parent.copy(id = CardId.of(pid, "SIB_OK"), code = "SIB_OK", status = CardStatus.READY, ownedPaths = listOf("src/$modRoot/Impl/Other.lean", "notes/SIB_OK.tex"))
+    val maintForParent = parent.copy(id = CardId.of(pid, "FIX_P"), code = "FIX_P", kind = CardKind.MAINTENANCE, status = CardStatus.READY, ownedPaths = listOf("src/Targets/P.lean", "notes/FIX_P.tex"), targetCode = null, hasTargetCode = false)
+    val dominoCards = listOf(activeDominoParent, overlapSibling, disjointSibling, maintForParent)
+    val dominoByCode = dominoCards.associateBy { it.code }
+    val dominoById = dominoCards.associateBy { it.id }
+    assertTrue(!CardGraphValidator.checkClaimable(projStrict, activeDominoParent, dominoByCode, dominoById, emptyList()).claimable, "Sessionless ACTIVE card must not be claimable")
+    val overlapRes = CardGraphValidator.checkClaimable(projStrict, overlapSibling, dominoByCode, dominoById, emptyList())
+    assertTrue(!overlapRes.claimable && overlapRes.blockKind == CardGraphValidator.ClaimBlockKind.CONFLICT, "Sessionless ACTIVE card must block overlapping Impl sibling: $overlapRes")
+    assertTrue(CardGraphValidator.checkClaimable(projStrict, disjointSibling, dominoByCode, dominoById, emptyList()).claimable, "Disjoint sibling must remain claimable during AutoDomino")
+    val maintRes = CardGraphValidator.checkClaimable(projStrict, maintForParent, dominoByCode, dominoById, emptyList())
+    assertTrue(!maintRes.claimable && maintRes.blockKind == CardGraphValidator.ClaimBlockKind.CONFLICT, "Sessionless ACTIVE card must block concurrent maintenance card: $maintRes")
+
     val lakeExe = findLocalLakeExecutable()
     if (lakeExe != null) {
         val tmp = Files.createTempDirectory("vl-split-audit-lean").toFile()

@@ -421,20 +421,24 @@ class CardSplitService(
         return null
     }
 
+    private suspend fun cancelJobsInTx(
+        activeJobs: List<JobSummary>,
+        reason: String,
+        cancelEffects: MutableList<CancelJobEffect>,
+    ): Int {
+        for (j in activeJobs) {
+            j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value)) }
+            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed)
+        }
+        return activeJobs.size
+    }
+
     /** Cancels every active job belonging to [sessionId] inside an open transaction. */
     suspend fun cancelSessionJobsInTx(
         sessionId: SessionId,
         reason: String,
         cancelEffects: MutableList<CancelJobEffect>,
-    ): Int {
-        var count = 0
-        for (j in jobs.listActiveBySession(sessionId)) {
-            j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value)) }
-            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed)
-            count++
-        }
-        return count
-    }
+    ): Int = cancelJobsInTx(jobs.listActiveBySession(sessionId), reason, cancelEffects)
 
     suspend fun handleInvalidThresholdInTx(
         project: ProjectRecord,
@@ -537,7 +541,7 @@ class CardSplitService(
         for (sp in cardSplits.listByParentCard(milestoneCard.id).filter { it.status == SplitStatus.APPLIED }) {
             childReverted += executeRollbackInTx(project, sp, null, "MILESTONE ${milestoneCard.code} rolled back: $reason", cancelEffects)
         }
-        sessions.findActiveByCard(milestoneCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
+        cancelCardActiveWorkInTx(milestoneCard.id, reason, cancelEffects)
         val evidence = cardFeedbacks.listUnresolvedInvalidForCard(milestoneCard.id)
         cards.updateStatus(milestoneCard.id, targetStatus, clearCompletion = true)
         val propagated = propagateDeadOutgoingEdgesInTx(project, "MILESTONE ${milestoneCard.code} rolled back: $reason", cancelEffects)
@@ -566,7 +570,7 @@ class CardSplitService(
         for (sp in cardSplits.listByParentCard(terminalCard.id).filter { it.status == SplitStatus.APPLIED }) {
             executeRollbackInTx(project, sp, null, "TERMINAL rolled back: $reason", cancelEffects)
         }
-        sessions.findActiveByCard(terminalCard.id)?.let { cancelAndCloseSessionInTx(it, reason, cancelEffects) }
+        cancelCardActiveWorkInTx(terminalCard.id, reason, cancelEffects)
         cards.updateStatus(terminalCard.id, CardStatus.CANCELED, clearCompletion = true)
         val terminalTargetPath = terminalCard.targetPath
         if (!terminalTargetPath.isNullOrBlank()) {
@@ -584,15 +588,18 @@ class CardSplitService(
         logger.info("Rolled back TERMINAL card ${terminalCard.code} in project ${project.id} to GENESIS")
     }
 
-    internal suspend fun cancelAndCloseSessionInTx(
-        sess: SessionRecord,
+    /** Cancels all active jobs on [cardId] (including sessionless AutoDomino) and aborts its live session if any. */
+    internal suspend fun cancelCardActiveWorkInTx(
+        cardId: CardId,
         reason: String,
         cancelEffects: MutableList<CancelJobEffect>,
     ) {
-        cancelSessionJobsInTx(sess.id, reason, cancelEffects)
-        sessions.lockForUpdate(sess.id)
-        workspaceManager.deleteWorkspace(sess.id)
-        sessions.updateState(sess.id, SessionState.ABORTED, failureReason = reason)
+        cancelJobsInTx(jobs.listActiveByCard(cardId), reason, cancelEffects)
+        sessions.findActiveByCard(cardId)?.let { sess ->
+            sessions.lockForUpdate(sess.id)
+            workspaceManager.deleteWorkspace(sess.id)
+            sessions.updateState(sess.id, SessionState.ABORTED, failureReason = reason)
+        }
     }
 
     internal suspend fun propagateDeadOutgoingEdgesInTx(
@@ -605,9 +612,7 @@ class CardSplitService(
         val voidedMap = CardGraphValidator.computeDeadOutgoingVoidedCodes(allCards)
         for ((code, outgoing) in voidedMap) {
             val c = cardByCode[code] ?: continue
-            sessions.findActiveByCard(c.id)?.let {
-                cancelAndCloseSessionInTx(it, "All outgoing dependents voided: $reason", cancelEffects)
-            }
+            cancelCardActiveWorkInTx(c.id, "All outgoing dependents voided: $reason", cancelEffects)
             cards.updateStatus(c.id, CardStatus.CANCELED, clearCompletion = true)
             cardFeedbacks.create(
                 c.id, null, FeedbackKind.ROLLBACK_NOTICE, "OUTGOING_ALL_VOIDED",
@@ -661,7 +666,7 @@ class CardSplitService(
             val c = allProjectCards[cid] ?: continue
             if (c.status.isTerminalComplete()) { preservedCompleted.add(c.code); continue }
             if (!c.status.isVoided()) {
-                sessions.findActiveByCard(c.id)?.let { cancelAndCloseSessionInTx(it, "Split canceled: $reason", cancelEffects) }
+                cancelCardActiveWorkInTx(c.id, "Split canceled: $reason", cancelEffects)
                 val nextStatus = if (triggerCard != null && c.id == triggerCard.id) {
                     errorCodes.add(c.code); CardStatus.ERROR
                 } else {

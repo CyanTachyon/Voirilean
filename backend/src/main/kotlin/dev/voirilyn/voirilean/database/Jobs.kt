@@ -479,6 +479,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             (JobTable.sessionId eq sessionId) and (JobTable.state inList activeStates)
         }
 
+    suspend fun listActiveByCard(cardId: CardId): List<JobSummary> =
+        listSummaries(orderBy = JobTable.createdAt to SortOrder.ASC) {
+            (Sessions.SessionTable.cardId eq cardId) and (JobTable.state inList activeStates)
+        }
+
     suspend fun listSummariesBySession(sessionId: SessionId, limit: Int = 30): List<JobSummary> =
         listSummaries(orderBy = JobTable.createdAt to SortOrder.DESC, limit = limit) {
             JobTable.sessionId eq sessionId
