@@ -4328,15 +4328,22 @@ private fun testSplitProofReductionAuditAndDomino() {
                 return exec(lakeExe.absolutePath, "env", "lean", auditFile.absolutePath)
             }
 
-            // Case A: Valid reduction using exact child contract stub (0 + n is not defEq to n)
+            // Case A: Valid reduction using exact child contract stub + polymorphic List.foldl helper that emits internal unsafe _spec_ compiler decls
             val (rcOk, outOk) = runCase(
                 name = "valid",
                 c1Stub = "theorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
                 c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := c1_lem n\n",
-                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\n",
+                pReduction = "import Demo.Impl.C1\ndef specHelper (xs : List Nat) : Nat := xs.foldl (· + ·) 0\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\n",
                 pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
             )
             assertTrue(rcOk == 0 && "Split reduction audit passed: 1 parent declarations." in outOk, "Valid reduction must pass ($rcOk):\n$outOk")
+            val splitAuditSrc = LeanImportsGenerator.generateSplitReductionAuditLean(modRoot, "P", listOf("src/Demo/Impl/P.lean"), mapOf("src/Demo/Impl/C1.lean" to listOf("C1")), listOf("propext"))
+            val refuteAuditSrc = LeanImportsGenerator.generateRefutationAuditLean(modRoot, "C1", listOf("src/Demo/Impl/C1.lean"), listOf("propext"))
+            assertTrue(
+                splitAuditSrc.split("if voirileanIsInternalModuloPrivate ci.name then continue").size == 3 &&
+                    "if voirileanIsInternalModuloPrivate ci.name then continue" in refuteAuditSrc,
+                "SplitReductionAudit (2 loops) and RefutationAudit (1 loop) must skip internal unsafe compiler symbols",
+            )
 
             // Case B: Weak contract P ∧ Q cheat (child target only locks P, stub claims P ∧ False)
             val (rcWeak, outWeak) = runCase(

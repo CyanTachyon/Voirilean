@@ -537,7 +537,7 @@ $stubPairsBlock
   for rMod in reductionMods do
     let some consts := modToConsts.find? rMod | throw <| IO.userError s!"Reduction module not loaded: {rMod}"
     for ci in consts do
-      if ci.isUnsafe && !voirileanIsInternalModuloPrivate ci.name then throw <| IO.userError s!"Unapproved unsafe declaration in reduction module {rMod}: {ci.name}"
+      if ci.isUnsafe then if voirileanIsInternalModuloPrivate ci.name then continue else throw <| IO.userError s!"Unapproved unsafe declaration in reduction module {rMod}: {ci.name}"
       if let .axiomInfo _ := ci then unless allowed.contains ci.name do throw <| IO.userError s!"Unapproved axiom in reduction module {rMod}: {ci.name}"
       if ci.type.getUsedConstantsAsSet.contains ``sorryAx || (ci.value?.map (·.getUsedConstantsAsSet.contains ``sorryAx) |>.getD false) then
         throw <| IO.userError s!"Forbidden sorry in reduction module {rMod}: {ci.name}"
@@ -577,7 +577,7 @@ $stubPairsBlock
     if visited.contains cur then continue
     visited := visited.insert cur
     let some ci := env.find? cur | continue
-    if ci.isUnsafe && !voirileanIsInternalModuloPrivate ci.name then throw <| IO.userError s!"Parent target transitively depends on unsafe declaration: {ci.name}"
+    if ci.isUnsafe then if voirileanIsInternalModuloPrivate ci.name then continue else throw <| IO.userError s!"Parent target transitively depends on unsafe declaration: {ci.name}"
     if let .axiomInfo _ := ci then
       if ci.name != ``sorryAx && !allowed.contains ci.name then throw <| IO.userError s!"Parent target transitively depends on unapproved axiom: {ci.name}"
       continue
@@ -648,7 +648,7 @@ $allStubModsBlock
       if visited.contains cur then continue
       visited := visited.insert cur
       let some ci := env.find? cur | continue
-      if ci.isUnsafe && !voirileanIsInternalModuloPrivate ci.name then throw <| IO.userError s!"Refutation depends on unsafe declaration: {ci.name}"
+      if ci.isUnsafe then if voirileanIsInternalModuloPrivate ci.name then continue else throw <| IO.userError s!"Refutation depends on unsafe declaration: {ci.name}"
       if let .axiomInfo _ := ci then
         unless allowed.contains ci.name do throw <| IO.userError s!"Refutation depends on unapproved axiom: {ci.name}"
         continue
