@@ -322,6 +322,7 @@ class CardSplitService(
         workerRuntimeEnvHash: String? = null,
         dispatchedLeanRevSeq: Long? = null,
         cancelEffects: MutableList<CancelJobEffect> = mutableListOf(),
+        markJobPassedInTx: (suspend () -> Boolean)? = null,
     ): String? {
         if (!passed || !job.kind.isTypecheck()) return null
         val rawPayload = job.payloadJson ?: return null
@@ -357,6 +358,7 @@ class CardSplitService(
         if (job.kind == JobKind.REFUTATION_CHECK) {
             if (sourceCard.status.isTerminalComplete() || sourceCard.status.isVoided()) return "Source card ${sourceCard.code} is already ${sourceCard.status}"
             val payload = dataJson.decodeFromString<PendingRefutationPayload>(rawPayload)
+            if (markJobPassedInTx != null && !markJobPassedInTx()) return "Job state changed concurrently"
             closeSessionInTx(jobSessionId, SessionState.COMPLETED)
             val fbMsg = "[MACHINE_REFUTED] ${payload.summary}\n```lean\n${payload.refutationCode}\n```"
             cardFeedbacks.create(sourceCard.id, job.userId, FeedbackKind.INVALID_STATEMENT, "MACHINE_REFUTED", fbMsg, jobSessionId)

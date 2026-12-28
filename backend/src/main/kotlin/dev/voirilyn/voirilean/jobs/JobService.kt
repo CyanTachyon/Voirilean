@@ -850,6 +850,7 @@ class JobService(
                 "显式公理审计未通过或未检测到有效项目声明"
             } else null
             var changedProject: ProjectId? = null
+            var jobFinished = false
             if (freshJob.kind.isTypecheck()) {
                 if (!node.allowsJobKind(freshJob.kind)) {
                     appliedState = JobState.FAILED
@@ -862,12 +863,15 @@ class JobService(
                         workerRuntimeEnvHash = result.runtimeEnvHash,
                         dispatchedLeanRevSeq = snapshot?.mainlineLeanRevisionSeq,
                         cancelEffects = cancelEffects,
+                        markJobPassedInTx = {
+                            finishJobInTx(job.id, result.attempt, JobState.PASSED, result = result).also { jobFinished = it }
+                        },
                     )
                     if (applyErr != null) { appliedState = JobState.FAILED; appliedReason = applyErr }
                     if (appliedState == JobState.PASSED) changedProject = freshJob.projectId
                 }
             }
-            if (!finishJobInTx(job.id, result.attempt, appliedState, reason = appliedReason, result = result)) {
+            if (!jobFinished && !finishJobInTx(job.id, result.attempt, appliedState, reason = appliedReason, result = result)) {
                 return@tx (false to null)
             }
             onJobStoppedInTx(lockedProject, freshJob, appliedReason)
