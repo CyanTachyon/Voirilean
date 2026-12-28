@@ -58,7 +58,7 @@ class GitMirrorService(
     private suspend fun catchUpAllEnabledOnStartup() {
         for (p in projects.listAll().filter { it.gitConfig.enabled }) {
             if (isBehind(p)) {
-                commitNow(p.id, "chore: catch-up git mirror snapshot (rev #${p.headRevisionSeq})", null, null, null)
+                commitNow(p.id, "chore: catch-up git mirror snapshot", null, null, null)
             }
             val latest = projects.findById(p.id) ?: continue
             val headSha = latest.gitState.lastCommitSha ?: continue
@@ -79,7 +79,7 @@ class GitMirrorService(
         if (merged.enabled) {
             if (!existing.gitConfig.enabled || isBehind(existing) || existing.gitConfig.branch != merged.branch) {
                 val action = if (!existing.gitConfig.enabled) "enable git mirror snapshot" else "sync git mirror"
-                commitNow(projectId, "chore: $action (rev #${existing.headRevisionSeq})", null, null, null)
+                commitNow(projectId, "chore: $action", null, null, null, force = true)
             }
             schedulePushIfEnabled(projectId, merged)
         }
@@ -90,7 +90,7 @@ class GitMirrorService(
         val p = projects.findById(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
         if (!p.gitConfig.enabled) finishCall(HttpStatus.BadRequest.subStatus("该项目尚未启用 Git 同步"))
         if (isBehind(p)) {
-            commitNow(projectId, "chore: manual git mirror sync (rev #${p.headRevisionSeq})", null, null, null)
+            commitNow(projectId, "chore: manual git mirror sync", null, null, null)
         }
         schedulePushIfEnabled(projectId, p.gitConfig)
         return getGitView(projectId)
@@ -103,10 +103,12 @@ class GitMirrorService(
         actor: AuthUser? = null,
         actorUserId: UserId? = null,
     ) {
-        val p = projects.findById(projectId) ?: return
-        if (!p.gitConfig.enabled) return
-        commitNow(projectId, "$subject (rev #${p.headRevisionSeq})", body, actor, actorUserId)
-        schedulePushIfEnabled(projectId, p.gitConfig)
+        val p = projects.findById(projectId)?.takeIf { it.gitConfig.enabled } ?: return
+        suspend fun run() {
+            commitNow(projectId, subject, body, actor, actorUserId)
+            schedulePushIfEnabled(projectId, p.gitConfig)
+        }
+        bgScope?.launch { run() } ?: run()
     }
 
     private suspend fun resolveAuthor(cfg: ProjectGitConfig, actor: AuthUser?, actorUserId: UserId?): Pair<String, String> {
@@ -119,16 +121,17 @@ class GitMirrorService(
         return sanitizeName(name, cfg.systemUserName) to sanitizeEmail(email, cfg.systemUserEmail)
     }
 
-    private suspend fun commitNow(projectId: ProjectId, subject: String, body: String?, actor: AuthUser?, actorUserId: UserId?) {
+    private suspend fun commitNow(projectId: ProjectId, subject: String, body: String?, actor: AuthUser?, actorUserId: UserId?, force: Boolean = false) {
         commitMutexes.computeIfAbsent(projectId) { Mutex() }.withLock {
             val p = projects.findById(projectId)?.takeIf { it.gitConfig.enabled } ?: return
+            if (!force && !isBehind(p)) return
             val cfg = p.gitConfig
             try {
                 val manifest = sourceStore.currentManifestOrNull(projectId) ?: return
                 val repoDir = repoDirFor(projectId)
                 syncWorktree(repoDir, manifest) { sourceStore.readObjectBytes(it) }
                 val (authorName, authorEmail) = resolveAuthor(cfg, actor, actorUserId)
-                val headSha = commitWorktree(repoDir, cfg, subject, body, authorName, authorEmail)
+                val headSha = commitWorktree(repoDir, cfg, "$subject (rev #${p.headRevisionSeq})", body, authorName, authorEmail)
                 val nowIso = Clock.System.now().toString()
                 projects.transformGitState(projectId) { st ->
                     st.copy(

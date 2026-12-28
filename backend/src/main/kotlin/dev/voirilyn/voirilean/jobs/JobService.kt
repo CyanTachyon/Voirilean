@@ -213,7 +213,7 @@ class JobService(
         val filesToScan = LinkedHashMap<String, FileEntry>(candidateFiles.size + part.stagedTargets.size).apply {
             putAll(candidateFiles); putAll(part.stagedTargets)
         }
-        val scan = SourceChecks.scanManifest(filesToScan, sourceStore, jobConfig.forbiddenTokens)
+        val scan = SourceChecks.scanManifest(filesToScan, sourceStore::readObjectBytes, jobConfig.forbiddenTokens)
         if (!scan.passed) {
             val first = scan.violations.first()
             val prefix = if (isRefresh) "主线刷新后源码预检未通过" else "源码预检未通过"
@@ -549,7 +549,7 @@ class JobService(
             val targetInline = card.targetPath?.let { tp -> card.targetCode?.let { mapOf(tp to it) } } ?: emptyMap()
             val scan = SourceChecks.scanManifest(
                 files = SourceStore.filterLeanBuildFiles(fullFiles),
-                sourceStore = sourceStore,
+                readBytes = sourceStore::readObjectBytes,
                 forbiddenTokens = jobConfig.forbiddenTokens,
                 inlineTexts = targetInline,
             )

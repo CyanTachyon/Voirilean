@@ -302,7 +302,15 @@ private fun testSourceChecksMasking() {
         setOf("src/Targets/C01.lean"), // Targets are NEVER exempt!
     )
     assertTrue(!targetViolation.passed, "src/Targets/* must never be exempt from forbidden tokens")
-    println("[PASS] SourceChecks comment/string masking & strict Target protection")
+
+    var blobReads = 0
+    val shaOk = "a".repeat(64)
+    val manifest = mapOf("src/Demo/Impl/Cached.lean" to FileEntry(shaOk, 28L))
+    val readObj: (String) -> ByteArray = { blobReads++; "theorem ok : True := trivial\n".toByteArray() }
+    assertTrue(SourceChecks.scanManifest(manifest, readObj, listOf("sorry")).passed && blobReads == 1, "first scanManifest reads blob once")
+    assertTrue(SourceChecks.scanManifest(manifest, readObj, listOf("sorry")).passed && blobReads == 1, "second identical scanManifest must hit LRU cache")
+    assertTrue(SourceChecks.scanManifest(manifest, readObj, listOf("sorry", "admit")).passed && blobReads == 2, "changed forbiddenTokens must bypass prior cache key")
+    println("[PASS] SourceChecks comment/string masking, strict Target protection & manifest LRU cache")
 }
 
 private fun testFileUtilsPathSafety() {

@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.source
 
 import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.utils.FileUtils
+import dev.voirilyn.voirilean.utils.LruCache
 
 data class SourceViolation(
     val path: String,
@@ -20,6 +21,7 @@ object SourceChecks {
     private val moduleSpecsOrImplRegex = Regex("""^src/[^/]+/(?:Specs|Impl)/.*\.lean$""")
     private val leanImportLineRegex = Regex("""^\s*(?:public\s+)?import\s+(.+)$""")
     private val whitespaceRegex = Regex("""\s+""")
+    private val manifestScanCache = LruCache<String, Pair<Boolean, List<SourceViolation>>>(16_384)
 
     fun stripLeanCommentsAndStrings(
         source: String,
@@ -159,17 +161,21 @@ object SourceChecks {
 
     fun scanManifest(
         files: Map<String, FileEntry>,
-        sourceStore: SourceStore,
+        readBytes: (String) -> ByteArray,
         forbiddenTokens: List<String>,
         exemptPaths: Set<String> = emptySet(),
         inlineTexts: Map<String, String> = emptyMap(),
     ): SourceCheckResult {
-        val leanTexts = linkedMapOf<String, String>()
-        for ((relPath, entry) in files) {
-            if (!relPath.endsWith(".lean") || relPath == "test/Test/AxiomAudit.lean" || relPath.startsWith(".lake/")) continue
-            leanTexts[relPath] = inlineTexts[relPath] ?: sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
+        val tokensKey = forbiddenTokens.joinToString("\u0000")
+        val leanKeys = files.keys.filter { it.endsWith(".lean") && it != "test/Test/AxiomAudit.lean" && !it.startsWith(".lake/") }
+        return scanEntries(leanKeys, forbiddenTokens, exemptPaths) { relPath, norm, isExempt, regexes ->
+            inlineTexts[relPath]?.let { scanSingleFile(norm, it, isExempt, regexes()) }
+                ?: files.getValue(relPath).sha256.let { sha ->
+                    manifestScanCache.getOrPut("$norm|$sha|$isExempt|$tokensKey") {
+                        scanSingleFile(norm, readBytes(sha).toString(Charsets.UTF_8), isExempt, regexes())
+                    }
+                }
         }
-        return scanTexts(leanTexts, forbiddenTokens, exemptPaths)
     }
 
     fun findForbiddenTargetImports(
@@ -206,43 +212,53 @@ object SourceChecks {
         return hits
     }
 
+    private fun scanEntries(
+        paths: Collection<String>,
+        forbiddenTokens: List<String>,
+        exemptPaths: Set<String>,
+        scan: (String, String, Boolean, () -> List<Pair<String, Regex>>) -> Pair<Boolean, List<SourceViolation>>,
+    ): SourceCheckResult {
+        val violations = mutableListOf<SourceViolation>()
+        val normalizedExempt = exemptPaths.mapTo(hashSetOf()) { FileUtils.normalizeRelativePath(it) }
+        val tokenRegexes by lazy(LazyThreadSafetyMode.NONE) {
+            forbiddenTokens.map { it to Regex("""(?<![\p{L}\p{N}_'])${Regex.escape(it)}(?![\p{L}\p{N}_'])""") }
+        }
+        var checkedFiles = 0
+        for (relPath in paths.sorted()) {
+            val norm = FileUtils.normalizeRelativePath(relPath)
+            val (checked, fileViolations) = scan(relPath, norm, !norm.startsWith("src/Targets/") && norm in normalizedExempt) { tokenRegexes }
+            if (checked) checkedFiles++
+            violations.addAll(fileViolations)
+        }
+        return SourceCheckResult(passed = violations.isEmpty(), checkedFiles = checkedFiles, violations = violations)
+    }
+
+    private fun scanSingleFile(
+        norm: String,
+        raw: String,
+        isExempt: Boolean,
+        tokenRegexes: List<Pair<String, Regex>>,
+    ): Pair<Boolean, List<SourceViolation>> {
+        val rawLines = raw.split('\n')
+        val strippedLines = stripLeanCommentsAndStrings(raw).split('\n')
+        val found = findForbiddenTargetImports(norm, rawLines, strippedLines).toMutableList()
+        if (isExempt) return found.isNotEmpty() to found.ifEmpty { emptyList() }
+        for (idx in strippedLines.indices) {
+            val cleanLine = strippedLines[idx]
+            for ((token, regex) in tokenRegexes) {
+                if (regex.containsMatchIn(cleanLine)) {
+                    found.add(SourceViolation(norm, idx + 1, token, rawLines.getOrElse(idx) { "" }.trim().take(160)))
+                }
+            }
+        }
+        return true to found.ifEmpty { emptyList() }
+    }
+
     fun scanTexts(
         leanTexts: Map<String, String>,
         forbiddenTokens: List<String>,
         exemptPaths: Set<String> = emptySet(),
-    ): SourceCheckResult {
-        val violations = mutableListOf<SourceViolation>()
-        val normalizedExempt = exemptPaths.map { FileUtils.normalizeRelativePath(it) }.toSet()
-        val tokenRegexes = forbiddenTokens.map { token ->
-            token to Regex("""(?<![\p{L}\p{N}_'])${Regex.escape(token)}(?![\p{L}\p{N}_'])""")
-        }
-
-        var checkedFiles = 0
-        for ((relPath, raw) in leanTexts.toSortedMap()) {
-            val norm = FileUtils.normalizeRelativePath(relPath)
-            val rawLines = raw.split('\n')
-            val strippedLines = stripLeanCommentsAndStrings(raw).split('\n')
-
-            // Reverse-import ban (Specs/Impl importing Targets) is ALWAYS enforced, even on exemptPaths (stubs)!
-            val targetImportViolations = findForbiddenTargetImports(norm, rawLines, strippedLines)
-            violations.addAll(targetImportViolations)
-
-            // Target files are NEVER exempt from sorry/axiom checks
-            if (!norm.startsWith("src/Targets/") && norm in normalizedExempt) {
-                if (targetImportViolations.isNotEmpty()) checkedFiles++
-                continue
-            }
-            checkedFiles++
-
-            for (idx in strippedLines.indices) {
-                val cleanLine = strippedLines[idx]
-                for ((token, regex) in tokenRegexes) {
-                    if (regex.containsMatchIn(cleanLine)) {
-                        violations.add(SourceViolation(norm, idx + 1, token, rawLines.getOrElse(idx) { "" }.trim().take(160)))
-                    }
-                }
-            }
-        }
-        return SourceCheckResult(passed = violations.isEmpty(), checkedFiles = checkedFiles, violations = violations)
+    ): SourceCheckResult = scanEntries(leanTexts.keys, forbiddenTokens, exemptPaths) { relPath, norm, isExempt, regexes ->
+        scanSingleFile(norm, leanTexts.getValue(relPath), isExempt, regexes())
     }
 }

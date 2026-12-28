@@ -24,6 +24,8 @@ import io.ktor.server.response.*
 import io.ktor.server.routing.*
 import io.ktor.server.websocket.*
 import io.ktor.websocket.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 fun Route.workerWsRoutes() {
     val logger = VoirileanLogger.getLogger("WorkerWs")
@@ -228,9 +230,12 @@ fun Route.workerWsRoutes() {
                 if (frame !is Frame.Text) continue
                 val msg = runCatching { wsJson.decodeFromString(WorkerFrame.serializer(), frame.readText()) }.getOrNull()
                 if (msg == null) { logger.warning("Failed decoding frame from ${live.record.nodeName}"); continue }
-                runCatching { jobDispatcher.onWorkerFrame(live.record, msg) }.onFailure { err ->
-                    logger.warning("Error handling frame ${msg.javaClass.simpleName} from ${live.record.nodeName}: ${err.message}", err)
+                val handle: suspend () -> Unit = {
+                    runCatching { jobDispatcher.onWorkerFrame(live.record, msg) }.onFailure { err ->
+                        logger.warning("Error handling frame ${msg.javaClass.simpleName} from ${live.record.nodeName}: ${err.message}", err)
+                    }
                 }
+                if (msg is WorkerFrame.WorkerJobResult) application.launch(Dispatchers.IO) { handle() } else handle()
             }
         } finally {
             if (workerRegistry.unregister(record.id, live)) {
