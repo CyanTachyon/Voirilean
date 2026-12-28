@@ -339,7 +339,7 @@ export const removeProjectAdmin = (projectId: string, userId: number): Promise<P
   apiFetch<ProjectAdminListResponse>(`/api/admin/projects/${encodeURIComponent(projectId)}/admins/${encodeURIComponent(String(userId))}`, { method: "DELETE" });
 
 export function fetchOperationsHistory(
-  opts: { begin?: number; count?: number; projectId?: string; lane?: string; state?: string; q?: string } = {},
+  opts: { begin?: number; count?: number; projectId?: string; lane?: string; state?: string; domino?: string; q?: string } = {},
   signal?: AbortSignal,
 ): Promise<Slice<OpsJobRow>> {
   const qs = new URLSearchParams();
@@ -348,6 +348,7 @@ export function fetchOperationsHistory(
   if (opts.projectId) qs.set("projectId", opts.projectId);
   if (opts.lane && opts.lane !== "all") qs.set("lane", opts.lane);
   if (opts.state && opts.state !== "all") qs.set("state", opts.state);
+  if (opts.domino && opts.domino !== "all") qs.set("domino", opts.domino);
   if (opts.q?.trim()) qs.set("q", opts.q.trim());
   const suffix = qs.toString() ? `?${qs}` : "";
   return apiFetch<Slice<OpsJobRow>>(`/api/operations/history${suffix}`, { cache: "no-store", signal });

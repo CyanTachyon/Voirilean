@@ -78,8 +78,9 @@ interface MissionControlViewProps {
 
 type MissionTab = "live" | "analytics";
 type ListFilter = "live_focus" | "ready" | "agents" | "history";
-type HistorySubFilter = "all" | "formal" | "ordinary";
+type HistorySubFilter = "all" | "acceptance" | "typecheck" | "diagnostic";
 type HistoryStateFilter = "all" | "succeeded" | "failed" | "cancelled";
+type HistoryDominoFilter = "all" | "true" | "false";
 
 function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
   const parts = (
@@ -410,6 +411,7 @@ export function MissionControlView({
   });
   const [historySub, setHistorySub] = useState<HistorySubFilter>("all");
   const [historyStateFilter, setHistoryStateFilter] = useState<HistoryStateFilter>("all");
+  const [historyDominoFilter, setHistoryDominoFilter] = useState<HistoryDominoFilter>("all");
   const [projectFilter, setProjectFilter] = useState("");
   const [onlyMyAgents, setOnlyMyAgents] = useState(false);
   const [onlyActiveAgents, setOnlyActiveAgents] = useState(true);
@@ -472,7 +474,7 @@ export function MissionControlView({
       onJobProgress: handleJobProgress,
     });
 
-  const historyScopeKey = `${projectFilter}:${historySub}:${historyStateFilter}:${debouncedQuery}:${authVersion}`;
+  const historyScopeKey = `${projectFilter}:${historySub}:${historyStateFilter}:${historyDominoFilter}:${debouncedQuery}:${authVersion}`;
   const historyList = useInfiniteSlice<OpsJobRow>({
     enabled: tab === "live" && listFilter === "history",
     scopeKey: historyScopeKey,
@@ -489,11 +491,12 @@ export function MissionControlView({
             projectId: projectFilter || undefined,
             lane: historySub,
             state: historyStateFilter,
+            domino: historyDominoFilter,
             q: debouncedQuery || undefined,
           },
           signal,
         ),
-      [projectFilter, historySub, historyStateFilter, debouncedQuery],
+      [projectFilter, historySub, historyStateFilter, historyDominoFilter, debouncedQuery],
     ),
   });
 
@@ -1109,15 +1112,6 @@ export function MissionControlView({
             </div>
 
             <div className="mission-board-toolbar-right">
-              {listFilter !== "history" && listFilter !== "agents" && projects.length > 0 && (
-                <VlSelect
-                  size="sm"
-                  ariaLabel="按项目筛选运行台作业"
-                  value={projectFilter}
-                  options={projectFilterOptions}
-                  onChange={setProjectFilter}
-                />
-              )}
               <SearchInput
                 className="mission-board-search"
                 iconSize={13}
@@ -1137,6 +1131,18 @@ export function MissionControlView({
                 </button>
               )}
             </div>
+
+            {(listFilter === "live_focus" || listFilter === "ready") && projects.length > 0 && (
+              <div className="mission-board-subrow">
+                <VlSelect
+                  size="sm"
+                  ariaLabel="按项目筛选运行台作业"
+                  value={projectFilter}
+                  options={projectFilterOptions}
+                  onChange={setProjectFilter}
+                />
+              </div>
+            )}
 
             {listFilter === "agents" && (
               <div className="mission-board-subrow">
@@ -1163,8 +1169,9 @@ export function MissionControlView({
                   onChange={setHistorySub}
                   items={[
                     { value: "all", label: "全部" },
-                    { value: "formal", label: "正式验收" },
-                    { value: "ordinary", label: "诊断预检" },
+                    { value: "acceptance", label: "验收" },
+                    { value: "typecheck", label: "类型检查" },
+                    { value: "diagnostic", label: "诊断" },
                   ]}
                 />
                 <VlSelect<HistoryStateFilter>
@@ -1178,6 +1185,17 @@ export function MissionControlView({
                     { value: "cancelled", label: "已取消" },
                   ]}
                   onChange={setHistoryStateFilter}
+                />
+                <VlSelect<HistoryDominoFilter>
+                  size="sm"
+                  ariaLabel="按多米诺自动验收筛选"
+                  value={historyDominoFilter}
+                  options={[
+                    { value: "all", label: "多米诺：全部" },
+                    { value: "true", label: "多米诺" },
+                    { value: "false", label: "非多米诺" },
+                  ]}
+                  onChange={setHistoryDominoFilter}
                 />
                 {projects.length > 0 && (
                   <VlSelect

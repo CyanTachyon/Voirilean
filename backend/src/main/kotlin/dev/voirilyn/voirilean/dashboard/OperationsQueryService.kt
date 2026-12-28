@@ -125,9 +125,10 @@ class OperationsQueryService(
         projectId: ProjectId? = null,
         lane: String = "all",
         state: String = "all",
+        domino: Boolean? = null,
         searchQuery: String? = null,
     ): Slice<OpsJobRow> {
-        val slice = jobs.listFinishedSummariesSlice(begin, count, projectId, lane, state, searchQuery)
+        val slice = jobs.listFinishedSummariesSlice(begin, count, projectId, lane, state, domino, searchQuery)
         val nodes = workerNodes.findByIds(slice.list.mapNotNull { it.workerNodeId }.distinct())
         val userMap = users.findByIds(slice.list.mapNotNull { it.userId }.distinct())
         val cardMap = cards.findBriefMapByIds(slice.list.mapNotNull { it.cardId }.distinct())

@@ -353,6 +353,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         projectId: ProjectId? = null,
         lane: String = "all",
         stateFilter: String = "all",
+        domino: Boolean? = null,
         searchQuery: String? = null,
     ): Slice<JobSummary> = query {
         val pattern = likePattern(searchQuery)
@@ -369,9 +370,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 var cond: Op<Boolean> = (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull()
                 if (projectId != null) cond = cond and (JobTable.projectId eq projectId)
                 when (lane) {
-                    "formal" -> cond = cond and (JobTable.kind eq JobKind.ACCEPTANCE)
-                    "ordinary" -> cond = cond and (JobTable.kind neq JobKind.ACCEPTANCE)
+                    "acceptance" -> cond = cond and (JobTable.kind eq JobKind.ACCEPTANCE)
+                    "typecheck" -> cond = cond and (JobTable.kind inList listOf(JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK))
+                    "diagnostic" -> cond = cond and (JobTable.kind inList listOf(JobKind.CHECK, JobKind.LEAN))
                 }
+                if (domino != null) cond = cond and (JobTable.autoDomino eq domino)
                 when (stateFilter) {
                     "succeeded" -> cond = cond and (JobTable.state eq JobState.PASSED)
                     "failed" -> cond = cond and (JobTable.state inList listOf(JobState.FAILED, JobState.RESOURCE_FAILED))

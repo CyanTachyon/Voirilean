@@ -1356,7 +1356,7 @@ def test_t8_panel_sse_monitor_and_static():
     )
     assert_true(ops_data.get("observedAt", 0) > 0, f"Expected observedAt > 0 in /api/operations: {ops_data}")
     assert_true(all("ownerEmail" not in c for c in ops_data["claims"]), "ActiveClaimRow must not expose ownerEmail")
-    _, _, ops_page_res = http_req("GET", "/api/operations/history?begin=0&count=1&lane=formal&state=succeeded")
+    _, _, ops_page_res = http_req("GET", "/api/operations/history?begin=0&count=1&lane=acceptance&state=succeeded&domino=false")
     ops_slice = ops_page_res["data"]
     assert_true(
         isinstance(ops_slice, dict) and {"totalSize", "begin", "count", "list"}.issubset(ops_slice.keys()),
@@ -3217,7 +3217,7 @@ def test_t22_project_rebuild_verification_and_cache_prewarm(users_ctx):
                 "Central build-artifacts/projects/e2e-flow.json must exist after REBUILD")
 
     # 5. Verify operations / history / monitor / queue-metrics handle session-less REBUILD jobs cleanly
-    _, _, hist_resp = http_req("GET", "/api/operations/history?projectId=e2e-flow&lane=ordinary", token=admin_tok)
+    _, _, hist_resp = http_req("GET", "/api/operations/history?projectId=e2e-flow", token=admin_tok)
     rb_rows = [r for r in hist_resp["data"]["list"] if r["id"] == rb1_id]
     assert_eq(len(rb_rows), 1, "REBUILD job must appear in /api/operations/history list")
     assert_eq(rb_rows[0]["kind"], "REBUILD")

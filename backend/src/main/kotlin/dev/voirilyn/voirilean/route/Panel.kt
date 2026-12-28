@@ -231,7 +231,7 @@ fun Route.panelRoutes() {
                     raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
                 }
                 val lane = (q["lane"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all").also {
-                    if (it !in setOf("all", "formal", "ordinary")) {
+                    if (it !in setOf("all", "acceptance", "typecheck", "diagnostic")) {
                         finishCall(HttpStatus.BadRequest.subStatus("无效的 lane 参数: $it"))
                     }
                 }
@@ -240,12 +240,18 @@ fun Route.panelRoutes() {
                         finishCall(HttpStatus.BadRequest.subStatus("无效的 state 参数: $it"))
                     }
                 }
+                val domino = when (val raw = q["domino"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all") {
+                    "all" -> null
+                    "true" -> true
+                    "false" -> false
+                    else -> finishCall(HttpStatus.BadRequest.subStatus("无效的 domino 参数: $raw"))
+                }
                 val search = q["q"]?.trim()?.takeIf { it.isNotEmpty() }?.also {
                     if (it.length > 200) finishCall(HttpStatus.BadRequest.subStatus("搜索词过长"))
                 }
                 finishCall(
                     HttpStatus.OK,
-                    operationsQueryService.getOperationsHistory(begin, count, projectId, lane, state, search),
+                    operationsQueryService.getOperationsHistory(begin, count, projectId, lane, state, domino, search),
                 )
             }
 
