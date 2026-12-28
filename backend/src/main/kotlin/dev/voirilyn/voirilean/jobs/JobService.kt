@@ -628,7 +628,8 @@ class JobService(
 
     /**
      * Atomically claims any queued job for dispatch and assembles its live Lean manifest onto the latest mainline.
-     * Enforces per-project serial `ACCEPTANCE` execution and captures an in-memory [DispatchedJobSnapshot] for completion checks.
+     * Enforces per-project write-preferring RW lock (`WRITE`: ACCEPTANCE/TERMINAL_TYPECHECK/spec-writing SPLIT_TYPECHECK;
+     * `READ`: read-only SPLIT_TYPECHECK/REFUTATION_CHECK/REBUILD) and captures an in-memory [DispatchedJobSnapshot].
      */
     suspend fun prepareAndClaimJobForDispatch(
         jobId: JobId,
@@ -643,7 +644,8 @@ class JobService(
             val lockedProject = projects.lockForUpdate(preSummary.projectId) ?: return@tx DispatchClaim.Skipped
             val freshJob = jobs.lockForUpdate(jobId) ?: return@tx DispatchClaim.Skipped
             if (freshJob.state != JobState.QUEUED) return@tx DispatchClaim.Skipped
-            if (freshJob.kind == JobKind.ACCEPTANCE && jobs.hasInFlightAcceptanceForProject(lockedProject.id, excludeJobId = freshJob.id)) {
+            val lockMode = Jobs.projectLockMode(freshJob.kind, freshJob.payloadJson)
+            if (lockMode != ProjectLockMode.NONE && jobs.isProjectLockDeferred(lockedProject.id, freshJob.id, lockMode)) {
                 return@tx DispatchClaim.Deferred
             }
             suspend fun abort(state: JobState, reason: String) =
@@ -805,12 +807,12 @@ class JobService(
         }
         val stateUpper = result.state.uppercase()
 
-        if (stateUpper == "RESOURCE_FAILED" && result.retryable && (job.attempt - job.rebaseAttempt) <= jobConfig.maxDiagnosticRetries) {
+        if (stateUpper == "RESOURCE_FAILED" && result.retryable && job.attempt <= jobConfig.maxDiagnosticRetries) {
             val requeued = SqlDatabase.tx {
                 projects.lockForUpdate(job.projectId)
                 val freshJob = jobs.lockForUpdate(job.id) ?: return@tx false
                 if (!isJobResultFresh(freshJob, node.id, result.attempt)) return@tx false
-                if ((freshJob.attempt - freshJob.rebaseAttempt) > jobConfig.maxDiagnosticRetries) return@tx false
+                if (freshJob.attempt > jobConfig.maxDiagnosticRetries) return@tx false
                 jobs.requeue(
                     id = job.id, reason = result.reason,
                     logEndOffset = jobLogStore.currentSize(job.id),
@@ -943,23 +945,12 @@ class JobService(
             val mainlineMoved = lockedProject.headLeanRevisionSeq > snapshot.mainlineLeanRevisionSeq
 
             if (mainlineMoved || targetCodeChanged || editedTargetBaseChanged) {
-                if (freshJob.rebaseAttempt >= jobConfig.maxRebaseAttempts) {
-                    val rebaseReason = if (targetCodeChanged || editedTargetBaseChanged) {
-                        "验收期间卡片 targetCode 发生变更且超过最大自动重验次数，请重新提交 finish"
-                    } else {
-                        "验收期间主线 Lean 代码多次推进，超过最大自动重验次数，请重新提交 finish"
-                    }
-                    return@tx abort(JobState.FAILED, rebaseReason)
+                val driftReason = if (targetCodeChanged || editedTargetBaseChanged) {
+                    "验收期间卡片 targetCode 发生变更，请重新提交 finish"
+                } else {
+                    "验收期间主线 Lean 代码已推进 (#${snapshot.mainlineLeanRevisionSeq} -> #${lockedProject.headLeanRevisionSeq})，请重新提交 finish"
                 }
-                jobs.requeue(
-                    id = freshJob.id,
-                    isRebase = true,
-                    reason = "主线代码已推进至 Rev #${lockedProject.headRevisionSeq}，自动重新变基重验",
-                    logEndOffset = jobLogStore.currentSize(freshJob.id),
-                    attemptSteps = progressTracker.getLiveSteps(freshJob.id.value, result.attempt),
-                )
-                logger.info("Acceptance job ${freshJob.id.value} rebased onto Lean mainline #${lockedProject.headRevisionSeq} (targetChanged=$targetCodeChanged, editedTargetBaseChanged=$editedTargetBaseChanged, attempt ${freshJob.rebaseAttempt + 1})")
-                return@tx Triple(true, null, null)
+                return@tx abort(JobState.FAILED, driftReason)
             }
 
             val currentTargetPath = card.targetPath
@@ -1187,7 +1178,7 @@ class JobService(
                 state = j.state, phase = progressTracker.resolvePhase(j.id.value, j.state), workerNodeId = j.workerNodeId,
                 workerNodeName = j.workerNodeId?.let { nodeNames[it] },
                 publishedRevisionSeq = j.publishedRevisionSeq,
-                autoDomino = j.autoDomino, attempt = j.attempt, rebaseAttempt = j.rebaseAttempt,
+                autoDomino = j.autoDomino, attempt = j.attempt,
                 exitCode = j.exitCode, failureReason = j.failureReason, durationMs = j.durationMs,
                 prepareMs = j.prepareMs, buildMs = j.buildMs, auditMs = j.auditMs,
                 createdAt = j.createdAt, startedAt = j.startedAt, finishedAt = j.finishedAt,

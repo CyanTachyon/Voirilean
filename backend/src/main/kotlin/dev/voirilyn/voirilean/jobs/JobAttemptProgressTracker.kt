@@ -347,7 +347,7 @@ class JobAttemptProgressTracker {
             return out
         }
 
-        fun finalizeRequeuedSteps(steps: List<JobStepRecord>, reason: String?, isRebase: Boolean, nowSec: Long): List<JobStepRecord> =
-            steps.toMutableList().also { markTerminalStep(it, if (isRebase) "cancelled" else "failed", reason, nowSec, fallbackToPending = true) }
+        fun finalizeRequeuedSteps(steps: List<JobStepRecord>, reason: String?, nowSec: Long): List<JobStepRecord> =
+            steps.toMutableList().also { markTerminalStep(it, "failed", reason, nowSec, fallbackToPending = true) }
     }
 }

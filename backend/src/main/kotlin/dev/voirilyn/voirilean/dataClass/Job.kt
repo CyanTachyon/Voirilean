@@ -53,6 +53,9 @@ enum class JobPhase {
     FINISHED;
 }
 
+/** Per-project scheduling lock mode: `WRITE` (exclusive), `READ` (shared, write-preferring), `NONE` (lock-free). */
+enum class ProjectLockMode { NONE, READ, WRITE }
+
 data class JobSummary(
     val id: JobId,
     val projectId: ProjectId,
@@ -66,7 +69,6 @@ data class JobSummary(
     val publishedRevisionSeq: Long?,
     val autoDomino: Boolean = false,
     val attempt: Int,
-    val rebaseAttempt: Int,
     val exitCode: Int?,
     val failureReason: String?,
     val durationMs: Long?,
@@ -91,7 +93,6 @@ data class JobRecord(
     val payloadJson: String?,
     val autoDomino: Boolean = false,
     val attempt: Int,
-    val rebaseAttempt: Int,
 )
 
 @Serializable
@@ -145,7 +146,6 @@ data class JobView(
     val publishedRevisionSeq: Long? = null,
     val autoDomino: Boolean = false,
     val attempt: Int = 1,
-    val rebaseAttempt: Int = 0,
     val exitCode: Int? = null,
     val failureReason: String? = null,
     val durationMs: Long? = null,
@@ -237,7 +237,6 @@ data class JobStepRecord(
 @Serializable
 data class JobAttemptRecord(
     val attempt: Int,
-    val rebaseAttempt: Int = 0,
     val state: String, // "queued" | "dispatching" | "running" | "passed" | "failed" | "resource_failed" | "cancelled" | "requeued"
     val phase: String,
     val workerNodeId: String? = null,

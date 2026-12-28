@@ -198,7 +198,6 @@ class OperationsQueryService(
                 workerNodeName = j.workerNodeId?.let { nodes[it]?.nodeName },
                 targetPath = j.targetPaths.firstOrNull(),
                 attempt = j.attempt,
-                rebaseAttempt = j.rebaseAttempt,
                 exitCode = j.exitCode,
                 failureReason = j.failureReason,
                 publishedRevisionSeq = j.publishedRevisionSeq,

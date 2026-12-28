@@ -143,8 +143,6 @@ data class JobConfig(
     val splitTypecheckTimeoutSeconds: Long = 600,
     @YamlComment("正式验收最大执行超时（秒）")
     val acceptanceTimeoutSeconds: Long = 7200,
-    @YamlComment("验收期间因主线 Lean 代码前进触发的自动重验最大次数")
-    val maxRebaseAttempts: Int = 3,
     @YamlComment("节点资源失败时自动重新入队最大次数")
     val maxDiagnosticRetries: Int = 2,
     @YamlComment("从属节点心跳超时判定（秒）")
@@ -507,7 +505,7 @@ data class CentralYamlConfig(
                 wb.downloadTimeoutSeconds >= 1L &&
                 ses.inactivityTimeoutSeconds >= 1L && ses.sweepIntervalSeconds >= 1L && ses.maxActiveSessionsGlobal >= 1 && ses.maxActiveSessionsPerUser >= 1 &&
                 j.diagnosticTimeoutSeconds >= 1L && j.splitTypecheckTimeoutSeconds >= 1L && j.acceptanceTimeoutSeconds >= 1L &&
-                j.maxRebaseAttempts >= 0 && j.maxDiagnosticRetries >= 0 && j.workerHeartbeatTimeoutSeconds >= 1L && j.artifactCacheMaxBytes >= 0L &&
+                j.maxDiagnosticRetries >= 0 && j.workerHeartbeatTimeoutSeconds >= 1L && j.artifactCacheMaxBytes >= 0L &&
                 f.maxWriteBytes >= 1L && f.maxDocUploadBytes >= 1L && f.maxReadBytes >= 1L && f.maxReadLines >= 1 && f.maxListEntries >= 1 &&
                 ag.maxConcurrentRunsPerUser >= 1 && ag.maxGlobalRuns >= 1 && ag.maxDurationMinutes >= 1 &&
                 req.logger.logFileSaveTime.inWholeDays >= 1L

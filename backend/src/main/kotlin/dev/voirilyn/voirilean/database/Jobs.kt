@@ -51,7 +51,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val payloadJson = text("payload_json").nullable()
         val autoDomino = bool("auto_domino").default(false)
         val attempt = integer("attempt").default(1)
-        val rebaseAttempt = integer("rebase_attempt").default(0)
         val exitCode = integer("exit_code").nullable()
         val failureReason = text("failure_reason").nullable()
         val durationMs = long("duration_ms").nullable()
@@ -101,7 +100,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.publishedRevisionSeq,
         JobTable.autoDomino,
         JobTable.attempt,
-        JobTable.rebaseAttempt,
         JobTable.exitCode,
         JobTable.failureReason,
         JobTable.durationMs,
@@ -124,7 +122,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         JobTable.payloadJson,
         JobTable.autoDomino,
         JobTable.attempt,
-        JobTable.rebaseAttempt,
     )
 
     private val recordColumns: List<Expression<*>> =
@@ -151,7 +148,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             publishedRevisionSeq = row[JobTable.publishedRevisionSeq],
             autoDomino = row[JobTable.autoDomino],
             attempt = row[JobTable.attempt],
-            rebaseAttempt = row[JobTable.rebaseAttempt],
             exitCode = row[JobTable.exitCode],
             failureReason = row[JobTable.failureReason],
             durationMs = row[JobTable.durationMs],
@@ -181,7 +177,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         payloadJson = jobRow[JobTable.payloadJson],
         autoDomino = jobRow[JobTable.autoDomino],
         attempt = jobRow[JobTable.attempt],
-        rebaseAttempt = jobRow[JobTable.rebaseAttempt],
     )
 
     suspend fun create(
@@ -192,7 +187,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         targetPaths: List<String> = emptyList(),
         payloadJson: String? = null,
         autoDomino: Boolean = false,
-        rebaseAttempt: Int = 0,
     ): CreatedJobInfo = query {
         val now = Clock.System.now()
         insert {
@@ -205,12 +199,10 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.payloadJson] = payloadJson
             it[table.autoDomino] = autoDomino
             it[table.attempt] = 1
-            it[table.rebaseAttempt] = rebaseAttempt
             it[table.createdAt] = now
             it[table.attemptHistoryJson] = listOf(
                 JobAttemptRecord(
                     attempt = 1,
-                    rebaseAttempt = rebaseAttempt,
                     state = "queued",
                     phase = "queued",
                     createdAt = now.epochSeconds,
@@ -271,26 +263,43 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     suspend fun listInFlightSummariesByWorker(workerNodeId: WorkerNodeId): List<JobSummary> =
         listSummaries { (JobTable.workerNodeId eq workerNodeId) and (JobTable.state inList inFlightStates) }
 
-    suspend fun listInFlightAcceptanceProjectIds(): Set<ProjectId> = query {
-        select(JobTable.projectId)
-            .where { (JobTable.kind eq JobKind.ACCEPTANCE) and (JobTable.state inList inFlightStates) }
-            .mapTo(hashSetOf()) { it[JobTable.projectId] }
+    companion object {
+        private val lockTrackedKinds = listOf(
+            JobKind.ACCEPTANCE, JobKind.TERMINAL_TYPECHECK, JobKind.SPLIT_TYPECHECK, JobKind.REFUTATION_CHECK, JobKind.REBUILD,
+        )
+
+        /** Classifies a job's per-project RW lock mode without extra DB columns. */
+        fun projectLockMode(kind: JobKind, payloadJson: String?): ProjectLockMode = when (kind) {
+            JobKind.ACCEPTANCE, JobKind.TERMINAL_TYPECHECK -> ProjectLockMode.WRITE
+            JobKind.SPLIT_TYPECHECK ->
+                if (payloadJson?.let { runCatching { dataJson.decodeFromString<PendingSplitPayload>(it).specPaths.isNotEmpty() }.getOrDefault(false) } == true) {
+                    ProjectLockMode.WRITE
+                } else ProjectLockMode.READ
+            JobKind.REFUTATION_CHECK, JobKind.REBUILD -> ProjectLockMode.READ
+            JobKind.LEAN, JobKind.CHECK -> ProjectLockMode.NONE
+        }
+
+        fun isLockDeferred(mode: ProjectLockMode, hasInFlightWrite: Boolean, hasInFlightRead: Boolean, hasQueuedWrite: Boolean): Boolean = when (mode) {
+            ProjectLockMode.NONE -> false
+            ProjectLockMode.WRITE -> hasInFlightWrite || hasInFlightRead
+            ProjectLockMode.READ -> hasInFlightWrite || hasQueuedWrite
+        }
     }
 
-    suspend fun hasInFlightAcceptanceForProject(
-        projectId: ProjectId,
-        excludeJobId: JobId? = null,
-    ): Boolean = query {
-        select(JobTable.id)
-            .where {
-                val base = (JobTable.projectId eq projectId) and
-                    (JobTable.kind eq JobKind.ACCEPTANCE) and
-                    (JobTable.state inList inFlightStates)
-                if (excludeJobId != null) base and (JobTable.id neq excludeJobId) else base
-            }
-            .limit(1)
-            .any()
-    }
+    /** Authoritative write-preferring per-project RW lock check (caller holds project lock). */
+    suspend fun isProjectLockDeferred(projectId: ProjectId, excludeJobId: JobId, mode: ProjectLockMode): Boolean =
+        if (mode == ProjectLockMode.NONE) false else query {
+            var inFlightWrite = false; var inFlightRead = false; var queuedWrite = false
+            select(JobTable.kind, JobTable.state, JobTable.payloadJson)
+                .where { (JobTable.projectId eq projectId) and (JobTable.id neq excludeJobId) and (JobTable.state inList activeStates) and (JobTable.kind inList lockTrackedKinds) }
+                .forEach { row ->
+                    val m = projectLockMode(row[JobTable.kind], row[JobTable.payloadJson])
+                    if (row[JobTable.state] == JobState.QUEUED) { if (m == ProjectLockMode.WRITE) queuedWrite = true }
+                    else if (m == ProjectLockMode.WRITE) inFlightWrite = true
+                    else if (m == ProjectLockMode.READ) inFlightRead = true
+                }
+            isLockDeferred(mode, inFlightWrite, inFlightRead, queuedWrite)
+        }
 
     /**
      * Returns `(activeRebuild, latestFinishedRebuild)` per project across all projects
@@ -465,21 +474,20 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     private fun mutateCurrentAttemptInTx(
         id: JobId,
-        appendNext: ((kind: JobKind, attemptNo: Int, rebaseNo: Int) -> JobAttemptRecord)? = null,
+        appendNext: ((kind: JobKind, attemptNo: Int) -> JobAttemptRecord)? = null,
         mutate: (kind: JobKind, startedAt: Instant?, current: JobAttemptRecord) -> JobAttemptRecord,
     ): Pair<Instant?, List<JobAttemptRecord>>? {
-        val row = JobTable.select(JobTable.kind, JobTable.attempt, JobTable.rebaseAttempt, JobTable.startedAt, JobTable.attemptHistoryJson)
+        val row = JobTable.select(JobTable.kind, JobTable.attempt, JobTable.startedAt, JobTable.attemptHistoryJson)
             .where { JobTable.id eq id }
             .singleOrNull() ?: return null
         val kind = row[JobTable.kind]
         val attemptNo = row[JobTable.attempt]
-        val rebaseNo = row[JobTable.rebaseAttempt]
         val startedAt = row[JobTable.startedAt]
         val list = row[JobTable.attemptHistoryJson].toMutableList()
         val idx = list.indexOfLast { it.attempt == attemptNo }.takeIf { it >= 0 } ?: return startedAt to list
         list[idx] = mutate(kind, startedAt, list[idx])
         if (appendNext != null) {
-            list.add(appendNext(kind, attemptNo, rebaseNo))
+            list.add(appendNext(kind, attemptNo))
         }
         return startedAt to list
     }
@@ -549,20 +557,13 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         reason: String? = null,
         logEndOffset: Long? = null,
         attemptSteps: List<JobStepRecord>? = null,
-        isRebase: Boolean = false,
     ): Boolean = query {
         val now = Clock.System.now()
-        val effectiveReason = if (isRebase) {
-            reason ?: "主线代码或目标契约已推进，自动重新变基重验"
-        } else {
-            reason
-        }
         val updatedHistory = mutateCurrentAttemptInTx(
             id = id,
-            appendNext = { kind, attemptNo, rebaseNo ->
+            appendNext = { kind, attemptNo ->
                 JobAttemptRecord(
                     attempt = attemptNo + 1,
-                    rebaseAttempt = if (isRebase) rebaseNo + 1 else rebaseNo,
                     state = "queued",
                     phase = "queued",
                     logStartOffset = logEndOffset ?: 0L,
@@ -573,8 +574,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         ) { _, _, cur ->
             val finalSteps = JobAttemptProgressTracker.finalizeRequeuedSteps(
                 steps = attemptSteps ?: cur.steps,
-                reason = effectiveReason,
-                isRebase = isRebase,
+                reason = reason,
                 nowSec = now.epochSeconds,
             )
             val durMs = cur.startedAt?.let { ((now.epochSeconds - it) * 1000L).coerceAtLeast(0L) }
@@ -582,7 +582,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 state = "requeued",
                 finishedAt = now.epochSeconds,
                 durationMs = cur.durationMs ?: durMs,
-                failureReason = effectiveReason ?: cur.failureReason,
+                failureReason = reason ?: cur.failureReason,
                 logEndOffset = logEndOffset ?: cur.logEndOffset,
                 steps = finalSteps,
             )
@@ -590,11 +590,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = JobState.QUEUED
             it[table.workerNodeId] = null
-            if (isRebase) {
-                it[table.rebaseAttempt] = table.rebaseAttempt + 1
-            } else {
-                it[table.failureReason] = effectiveReason
-            }
+            it[table.failureReason] = reason
             it[table.attempt] = table.attempt + 1
             it[table.startedAt] = null
             it[table.finishedAt] = null

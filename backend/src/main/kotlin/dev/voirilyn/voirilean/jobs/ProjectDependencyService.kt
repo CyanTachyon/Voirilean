@@ -316,7 +316,7 @@ class ProjectDependencyService(
             lockedProject = lockedProject,
             currentFiles = headFiles,
         )
-        // Always advance headLeanRevisionSeq so in-flight ACCEPTANCE jobs rebase against the new dependency snapshot.
+        // Always advance headLeanRevisionSeq so any concurrent in-flight job fails its revision check cleanly against the new dependency snapshot.
         if (commit.seq == lockedProject.headRevisionSeq) projects.advanceRevision(lockedProject.id, leanChanged = true)
     }
 

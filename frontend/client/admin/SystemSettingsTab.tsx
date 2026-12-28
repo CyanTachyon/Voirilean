@@ -281,7 +281,6 @@ export function SystemSettingsTab({
                   {numInput("中央产物缓存 (GiB, 0 关)", Number((d.jobs.artifactCacheMaxBytes / GIB).toFixed(2)), v => setSec("jobs", { artifactCacheMaxBytes: Math.max(0, Math.round(v * GIB)) }), 0, undefined, "any")}
                 </div>
                 <div className="vl-stat-row">
-                  {numInput("最大自动重验", d.jobs.maxRebaseAttempts, maxRebaseAttempts => setSec("jobs", { maxRebaseAttempts }), 0)}
                   {numInput("资源失败重试", d.jobs.maxDiagnosticRetries, maxDiagnosticRetries => setSec("jobs", { maxDiagnosticRetries }), 0)}
                   {numInput("心跳超时 (秒)", d.jobs.workerHeartbeatTimeoutSeconds, workerHeartbeatTimeoutSeconds => setSec("jobs", { workerHeartbeatTimeoutSeconds }), 1)}
                 </div>

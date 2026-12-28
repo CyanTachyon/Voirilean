@@ -99,6 +99,7 @@ object CardGraphValidator {
         specFiles: Map<String, String>,
         stubFiles: Map<String, String>,
         newSpecOwnedPaths: Set<String> = emptySet(),
+        existingSpecOwnedPaths: List<String> = emptyList(),
     ): Pair<Map<String, String>, Map<String, String>> {
         val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
         val normSpecs = linkedMapOf<String, String>()
@@ -107,7 +108,9 @@ object CardGraphValidator {
             require(norm.startsWith(specsPfx) && norm.endsWith(".lean") && LeanImportsGenerator.isSafeLeanModulePath(norm)) {
                 "Spec 文件必须位于 ${specsPfx}*.lean 且不含非法字符: $norm"
             }
-            require(norm !in existingMainlinePaths) { "Spec 文件已存在于主线且不可覆盖: $norm" }
+            findSpecPathConflict(listOf(norm), existingMainlinePaths, existingSpecOwnedPaths)?.let {
+                throw IllegalArgumentException(it)
+            }
             require(norm !in newSpecOwnedPaths) { "Spec 文件 '$norm' 与子卡 SPEC ownedPaths 冲突（请使用 stubFiles 提供临时桩文件）" }
             val scan = SourceChecks.scanTexts(mapOf(norm to content), jobConfig.forbiddenTokens)
             if (!scan.passed) {
@@ -460,6 +463,7 @@ object CardGraphValidator {
             specFiles = req.specFiles,
             stubFiles = req.stubFiles,
             newSpecOwnedPaths = allNewSpecOwnedPaths,
+            existingSpecOwnedPaths = allExistingSpecOwnedPaths,
         )
         return ValidatedSplit(normalizedChildren, mergedParentDeps, normSpecs, normStubs)
     }

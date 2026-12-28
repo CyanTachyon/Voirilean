@@ -240,8 +240,12 @@ class CardSplitService(
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "ownedPaths 不合法")) }
 
         val mainline = sourceStore.currentManifest(project.id)
+        val existingSpecOwnedPaths = if (req.specFiles.isEmpty()) emptyList() else {
+            val specsPfx = LeanImportsGenerator.specsPrefix(project.moduleRoot)
+            cards.listByProject(project.id).filter { !it.status.isVoided() && it.id != card.id }.flatMap { it.ownedPaths.filter { p -> p.startsWith(specsPfx) } }
+        }
         val (normSpecs, normStubs) = runCatching {
-            CardGraphValidator.validateSpecAndStubFiles(project.moduleRoot, mainline.keys, req.specFiles, req.stubFiles)
+            CardGraphValidator.validateSpecAndStubFiles(project.moduleRoot, mainline.keys, req.specFiles, req.stubFiles, existingSpecOwnedPaths = existingSpecOwnedPaths)
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "specFiles / stubFiles 不合法")) }
 
         val jobId = JobId.random()

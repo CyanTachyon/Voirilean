@@ -120,7 +120,6 @@ data class OpsJobRow(
     val workerNodeName: String? = null,
     val targetPath: String? = null,
     val attempt: Int = 1,
-    val rebaseAttempt: Int = 0,
     val exitCode: Int? = null,
     val failureReason: String? = null,
     val publishedRevisionSeq: Long? = null,

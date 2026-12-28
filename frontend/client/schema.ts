@@ -62,7 +62,7 @@ export interface AdminSystemSettings {
   mail: { host: string; port: number; security: "SSL" | "STARTTLS" | "NONE"; username: string; password: string; fromAddress: string; fromName: string; timeoutSeconds: number };
   system: { workspaceVersion: number; publicBaseUrl: string; workerBundle: { enabled: boolean; platforms: string[]; downloadTimeoutSeconds: number } };
   sessions: { inactivityTimeoutSeconds: number; sweepIntervalSeconds: number; maxActiveSessionsGlobal: number; maxActiveSessionsPerUser: number; allowConcurrentJobsPerSession: boolean };
-  jobs: { diagnosticTimeoutSeconds: number; splitTypecheckTimeoutSeconds: number; acceptanceTimeoutSeconds: number; maxRebaseAttempts: number; maxDiagnosticRetries: number; workerHeartbeatTimeoutSeconds: number; artifactCacheMaxBytes: number; allowedAxioms: string[]; forbiddenTokens: string[] };
+  jobs: { diagnosticTimeoutSeconds: number; splitTypecheckTimeoutSeconds: number; acceptanceTimeoutSeconds: number; maxDiagnosticRetries: number; workerHeartbeatTimeoutSeconds: number; artifactCacheMaxBytes: number; allowedAxioms: string[]; forbiddenTokens: string[] };
   files: { maxWriteBytes: number; maxDocUploadBytes: number; maxReadBytes: number; maxReadLines: number; maxListEntries: number; protectedPaths: string[]; scratchPrefix: string };
   agent: {
     enabled: boolean;
@@ -332,7 +332,6 @@ export interface JobExecutionFields extends JobTimingFields {
   phase: string;
   workerNodeName?: string | null;
   attempt: number;
-  rebaseAttempt: number;
   exitCode?: number | null;
   failureReason?: string | null;
 }

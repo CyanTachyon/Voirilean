@@ -478,7 +478,7 @@ class JobDispatcher(
         if (fresh.state.isTerminal() || fresh.workerNodeId != expectedNodeId || fresh.attempt != job.attempt) {
             return@tx (false to false)
         }
-        if (fresh.attempt - fresh.rebaseAttempt <= jobConfig.maxDiagnosticRetries) {
+        if (fresh.attempt <= jobConfig.maxDiagnosticRetries) {
             jobs.requeue(
                 id = fresh.id,
                 reason = reason,
@@ -570,15 +570,11 @@ class JobDispatcher(
         if (queuedSummaries.isEmpty()) return
 
         val projectById = projects.listAll().associateBy { it.id }
-        val inFlightAcceptanceProjects = jobs.listInFlightAcceptanceProjectIds().toMutableSet()
         val provisionedNodesThisCycle = hashSetOf<WorkerNodeId>()
         val specCache = hashMapOf<ProjectId, RuntimeSourceSpec?>()
 
         for (summary in queuedSummaries) {
             val project = projectById[summary.projectId] ?: continue
-            if ((summary.kind == JobKind.ACCEPTANCE || summary.kind == JobKind.REBUILD) && summary.projectId in inFlightAcceptanceProjects) {
-                continue
-            }
             val worker = selectWorker(project.runtimeEnvHash, summary.kind, excludeJobId = summary.id.value)
             if (worker == null) {
                 if (runtimeConfig.autoProvision) {
@@ -602,14 +598,8 @@ class JobDispatcher(
             }
 
             val prepared = when (val claim = jobService.prepareAndClaimJobForDispatch(summary.id, worker.record.id, worker.record.nodeName)) {
-                is JobService.DispatchClaim.Claimed -> {
-                    if (summary.kind == JobKind.ACCEPTANCE) inFlightAcceptanceProjects.add(summary.projectId)
-                    claim.prepared
-                }
-                is JobService.DispatchClaim.Deferred -> {
-                    inFlightAcceptanceProjects.add(summary.projectId)
-                    continue
-                }
+                is JobService.DispatchClaim.Claimed -> claim.prepared
+                is JobService.DispatchClaim.Deferred,
                 is JobService.DispatchClaim.Skipped,
                 is JobService.DispatchClaim.Aborted -> continue
             }
@@ -619,9 +609,6 @@ class JobDispatcher(
             }.getOrElse { err ->
                 logger.warning("Failed resolving dependencies for project ${project.id.value} (job ${job.id.value}): ${err.message}")
                 jobs.requeue(job.id, "Failed resolving project dependencies: ${err.message}")
-                if (job.kind == JobKind.ACCEPTANCE) {
-                    inFlightAcceptanceProjects.remove(summary.projectId)
-                }
                 continue
             }
             val assignedDeps = projectDependencyService.toAssignedDependencies(depClosure)
@@ -679,9 +666,6 @@ class JobDispatcher(
             if (!sent) {
                 releaseInFlightJob(job.id.value, worker.record.id)
                 jobs.requeue(job.id, "Failed to transmit job assignment over WebSocket")
-                if (job.kind == JobKind.ACCEPTANCE) {
-                    inFlightAcceptanceProjects.remove(summary.projectId)
-                }
             } else {
                 snapshotService.notifyJobsChanged()
             }

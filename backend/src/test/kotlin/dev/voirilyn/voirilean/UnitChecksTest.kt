@@ -2785,7 +2785,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         "job-1", "demo", "P01A", "Child Lemma", "sess-1",
         JobKind.ACCEPTANCE, "SUCCEEDED", "DONE",
         "alice", "Alice", "worker-1",
-        "src/Targets/P01A.lean", 1, 0, 0, null, 12L, false,
+        "src/Targets/P01A.lean", 1, 0, null, 12L, false,
         1200L, 450L, 9800L, 620L, 10870L,
         1700000000L, 1700000001L, 1700000012L,
         "编译主库", 10L, 20L, "modules",
@@ -2874,7 +2874,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
             kind = JobKind.REBUILD, state = JobState.PASSED,
             workerNodeId = WorkerNodeId("worker-1"), targetPaths = emptyList(),
             publishedRevisionSeq = 1L, autoDomino = false,
-            attempt = 1, rebaseAttempt = 0, exitCode = 0, failureReason = null,
+            attempt = 1, exitCode = 0, failureReason = null,
             durationMs = 2800L, prepareMs = 300L, buildMs = 2100L, auditMs = 400L,
             createdAt = nowInst, startedAt = nowInst, finishedAt = nowInst,
         )
@@ -3290,9 +3290,7 @@ private fun testJobAttemptProgressTracker() {
     assertTrue(failedSteps.any { it.key == "publish_cache" && it.status == "failed" }, "FAILED finalize")
     val cancelledSteps = JobAttemptProgressTracker.finalizeSteps(midSteps, JobState.CANCELLED, "User cancelled", 1060L)
     assertTrue(cancelledSteps.any { it.key == "publish_cache" && it.status == "cancelled" }, "CANCELLED finalize")
-    val requeuedRebase = JobAttemptProgressTracker.finalizeRequeuedSteps(midSteps, "Mainline advanced", isRebase = true, nowSec = 1065L)
-    assertTrue(requeuedRebase.any { it.key == "publish_cache" && it.status == "cancelled" && it.detail == "Mainline advanced" }, "Requeue rebase marks cancelled")
-    val requeuedRetry = JobAttemptProgressTracker.finalizeRequeuedSteps(midSteps, "Worker OOM", isRebase = false, nowSec = 1065L)
+    val requeuedRetry = JobAttemptProgressTracker.finalizeRequeuedSteps(midSteps, "Worker OOM", nowSec = 1065L)
     assertTrue(requeuedRetry.any { it.key == "publish_cache" && it.status == "failed" && it.detail == "Worker OOM" }, "Requeue retry marks failed")
 
     val briefFromSteps = JobAttemptProgressTracker.activeStepBriefFromSteps(midSteps)
@@ -4268,6 +4266,37 @@ private fun testSplitProofReductionAuditAndDomino() {
     }
     val flatOk = CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(child1OnHist, child2Flat), listOf("C1", "C2")))
     assertTrue(flatOk.children.size == 2 && "C1" in flatOk.rewireParentDependsOn && "C2" in flatOk.rewireParentDependsOn, "experimentalFeatures=true must allow flat children referencing existing historical card")
+
+    // Spec ownership-stealing guard: PROOF split may add fresh Specs/*, but must not collide with an existing SPEC card's ownedPaths
+    val existingSpecCard = mkCard("SPEC_EXIST", CardKind.SPEC, status = CardStatus.READY, owned = listOf("src/$modRoot/Specs/Reserved.lean", "notes/SPEC_EXIST.tex"))
+    assertThrows<IllegalArgumentException>("split specFiles colliding with existing SPEC card ownedPaths must fail") {
+        CardGraphValidator.validateSplit(
+            projStrict, parent, listOf(parent, histDep, existingSpecCard), emptySet(),
+            SplitCardRequest(listOf(child1OnHist), listOf("C1"), specFiles = mapOf("src/$modRoot/Specs/Reserved.lean" to "def x : Nat := 1\n")),
+        )
+    }
+    val freshSpecOk = CardGraphValidator.validateSplit(
+        projStrict, parent, listOf(parent, histDep, existingSpecCard), emptySet(),
+        SplitCardRequest(listOf(child1OnHist), listOf("C1"), specFiles = mapOf("src/$modRoot/Specs/FreshAux.lean" to "def y : Nat := 2\n")),
+    )
+    assertTrue("src/$modRoot/Specs/FreshAux.lean" in freshSpecOk.normalizedSpecFiles, "non-overlapping PROOF split specFiles must succeed")
+
+    // Project-level write-preferring RW lock classification & deferral matrix
+    val splitNoSpecsPayload = dataJson.encodeToString(PendingSplitPayload(listOf(child1OnHist), listOf("C1")))
+    val splitWithSpecsPayload = dataJson.encodeToString(PendingSplitPayload(listOf(child1OnHist), listOf("C1"), specPaths = listOf("src/$modRoot/Specs/FreshAux.lean")))
+    assertTrue(Jobs.projectLockMode(JobKind.ACCEPTANCE, null) == ProjectLockMode.WRITE, "ACCEPTANCE is WRITE")
+    assertTrue(Jobs.projectLockMode(JobKind.TERMINAL_TYPECHECK, null) == ProjectLockMode.WRITE, "TERMINAL_TYPECHECK is WRITE")
+    assertTrue(Jobs.projectLockMode(JobKind.SPLIT_TYPECHECK, splitWithSpecsPayload) == ProjectLockMode.WRITE, "SPLIT_TYPECHECK with specPaths is WRITE")
+    assertTrue(Jobs.projectLockMode(JobKind.SPLIT_TYPECHECK, splitNoSpecsPayload) == ProjectLockMode.READ, "SPLIT_TYPECHECK without specPaths is READ")
+    assertTrue(Jobs.projectLockMode(JobKind.REFUTATION_CHECK, null) == ProjectLockMode.READ, "REFUTATION_CHECK is READ")
+    assertTrue(Jobs.projectLockMode(JobKind.REBUILD, null) == ProjectLockMode.READ, "REBUILD is READ")
+    assertTrue(Jobs.projectLockMode(JobKind.LEAN, null) == ProjectLockMode.NONE && Jobs.projectLockMode(JobKind.CHECK, null) == ProjectLockMode.NONE, "LEAN/CHECK are NONE")
+
+    assertTrue(!Jobs.isLockDeferred(ProjectLockMode.READ, false, false, false) && !Jobs.isLockDeferred(ProjectLockMode.WRITE, false, false, false), "Idle allows READ and WRITE")
+    assertTrue(!Jobs.isLockDeferred(ProjectLockMode.READ, false, true, false) && Jobs.isLockDeferred(ProjectLockMode.WRITE, false, true, false), "In-flight READ shares READ, blocks WRITE")
+    assertTrue(Jobs.isLockDeferred(ProjectLockMode.READ, false, false, true) && !Jobs.isLockDeferred(ProjectLockMode.WRITE, false, false, true), "Queued WRITE blocks READ (write-preferring), allows WRITE")
+    assertTrue(Jobs.isLockDeferred(ProjectLockMode.READ, true, false, false) && Jobs.isLockDeferred(ProjectLockMode.WRITE, true, false, false), "In-flight WRITE excludes READ and WRITE")
+    assertTrue(!Jobs.isLockDeferred(ProjectLockMode.NONE, true, true, true), "NONE never deferred")
     val dagOkWhenDisabled = CardGraphValidator.validateSplit(projRelaxed, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
     assertTrue(dagOkWhenDisabled.children.size == 2, "experimentalFeatures=false must still allow multi-level DAG split")
     val exemptSpecDag = CardGraphValidator.validateSplit(

@@ -43,7 +43,7 @@ class SourceStore(
         /**
          * Returns true iff [path] is part of the Lean compilation tree sent to workers.
          * Reference papers (`docs/`), `OVERVIEW.md`, and `notes/` are strictly excluded
-         * so workers never download 32 MiB PDFs and doc edits never trigger Lean acceptance rebases.
+         * so workers never download 32 MiB PDFs and doc edits never invalidate in-flight Lean checks/acceptances.
          */
         fun isLeanBuildPath(path: String): Boolean =
             path == "lean-toolchain" ||
@@ -288,7 +288,7 @@ class SourceStore(
     /**
      * Publishes a verified card's changes onto the latest mainline inside the caller's PostgreSQL transaction
      * (caller must hold `projects.lockForUpdate(projectId)`).
-     * Concurrent doc-only revisions (`headLeanRevisionSeq` unchanged) are preserved automatically without rebase!
+     * Concurrent doc-only revisions (`headLeanRevisionSeq` unchanged) are preserved automatically without invalidating Lean jobs!
      */
     suspend fun publishNewRevision(
         projectId: ProjectId,

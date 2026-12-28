@@ -2552,7 +2552,6 @@ def test_t18_serial_per_project_acceptance_and_cross_project_parallel(users_ctx)
     if target_slots >= 2:
         assert_true(cross_parallel_seen, "Expected cross-project X1 to run in parallel with S1 on 2-slot central")
     assert_eq(s2_job["attempt"], 1, f"S2 must succeed on first compile without wasted attempt: {s2_job}")
-    assert_eq(s2_job["rebaseAttempt"], 0, f"Pre-dispatch refresh must NOT increment rebaseAttempt: {s2_job}")
     assert_eq(
         s2_job["publishedRevisionSeq"],
         s1_job["publishedRevisionSeq"] + 1,

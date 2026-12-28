@@ -568,7 +568,6 @@ export function JobDetailDrawer({
                 <span>尝试次数</span>
                 <strong className="mono">
                   第 {job?.attempt ?? 1} 次
-                  {(job?.rebaseAttempt ?? 0) > 0 ? ` · Rebase ${job?.rebaseAttempt}` : ""}
                 </strong>
               </div>
               <div className="dossier-kpi">
@@ -667,9 +666,6 @@ export function JobDetailDrawer({
                               </strong>
                               {attActive && att.state.toLowerCase() !== "running" && (
                                 <span className="vl-badge tone-info">进行中</span>
-                              )}
-                              {att.rebaseAttempt > 0 && (
-                                <span className="vl-badge tone-warn">Rebase #{att.rebaseAttempt}</span>
                               )}
                               <span className={attemptStateToneClass(att.state)}>
                                 {attemptStateLabel(att.state, job?.kind)}
