@@ -567,9 +567,7 @@ export interface WorkerCapacityConfig {
   hostMemoryFloorBytes: number;
   maxCpuCores: number;
   maxJobSeconds: number;
-  diagnosticCacheEntries: number;
   diagnosticCacheMaxBytes: number;
-  verifiedSeedEntries: number;
   verifiedSeedMaxBytes: number;
   blobCacheMaxBytes: number;
   dependencyCacheMaxBytes: number;

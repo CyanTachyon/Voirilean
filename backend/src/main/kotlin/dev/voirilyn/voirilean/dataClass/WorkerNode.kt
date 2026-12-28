@@ -9,9 +9,7 @@ data class WorkerCapacityConfig(
     val hostMemoryFloorBytes: Long = 512L * 1024 * 1024,
     val maxCpuCores: Int = 0,
     val maxJobSeconds: Long = 7200,
-    val diagnosticCacheEntries: Int = 3,
     val diagnosticCacheMaxBytes: Long = 4L * 1024 * 1024 * 1024,
-    val verifiedSeedEntries: Int = 2,
     val verifiedSeedMaxBytes: Long = 4L * 1024 * 1024 * 1024,
     val blobCacheMaxBytes: Long = 2L * 1024 * 1024 * 1024,
     val dependencyCacheMaxBytes: Long = 8L * 1024 * 1024 * 1024,
@@ -23,8 +21,7 @@ data class WorkerCapacityConfig(
         }
         require(
             hostMemoryFloorBytes >= 0L && maxCpuCores >= 0 && maxJobSeconds >= 1L &&
-                diagnosticCacheEntries >= 0 && diagnosticCacheMaxBytes >= 0L &&
-                verifiedSeedEntries >= 0 && verifiedSeedMaxBytes >= 0L &&
+                diagnosticCacheMaxBytes >= 0L && verifiedSeedMaxBytes >= 0L &&
                 blobCacheMaxBytes >= 0L && dependencyCacheMaxBytes >= 0L &&
                 remoteCacheSyncMinGapModules >= 0,
         ) { "节点容量配置数值不能小于允许的最小值" }

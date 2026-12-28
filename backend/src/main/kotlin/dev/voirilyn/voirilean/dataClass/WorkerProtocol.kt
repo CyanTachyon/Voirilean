@@ -136,6 +136,7 @@ sealed interface WorkerFrame {
     @SerialName("central.job_assign")
     data class CentralJobAssign(
         val jobId: String,
+        val sessionId: String? = null,
         val attempt: Int,
         val kind: JobKind,
         val projectId: ProjectId,

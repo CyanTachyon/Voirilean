@@ -9,10 +9,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
 data class SeedMetadata(
     val compatibilityKey: String,
+    val slotKey: String = compatibilityKey,
     val inputs: Map<String, String>,
     val bytes: Long,
     val savedAtMs: Long,
@@ -43,13 +45,13 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
     private inner class SeedPool(
         val subDir: String,
-        private val maxEntries: () -> Int,
         private val maxBytes: () -> Long,
     ) {
         private val dirSupport = ManagedDirCacheSupport(
             rootProvider = { File(cacheRoot, subDir) },
             orphanPrefixes = listOf(".staging-", ".evict-"),
         )
+        private val lastUsedMs = ConcurrentHashMap<String, Long>()
 
         private fun rootDir(): File = dirSupport.ensureRootDir()
 
@@ -107,9 +109,15 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             }
         }
 
+        fun touch(seedName: String) {
+            val now = System.currentTimeMillis()
+            lastUsedMs[seedName] = now
+            runCatching { File(rootDir(), "$seedName/meta.json").setLastModified(now) }
+        }
+
         fun release(seedName: String) = dirSupport.releaseRef(seedName)
 
-        fun save(built: File, compatKey: String, inputs: Map<String, String>) {
+        fun save(built: File, compatKey: String, inputs: Map<String, String>, slotKey: String = compatKey) {
             val builtInputs = filterBuiltInputs(built, inputs)
             if (builtInputs.isEmpty()) return
 
@@ -122,17 +130,20 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             val target = File(root, UUID.randomUUID().toString())
             val toDelete = mutableListOf<File>()
             try {
+                val now = System.currentTimeMillis()
                 val meta = SeedMetadata(
                     compatibilityKey = compatKey,
+                    slotKey = slotKey,
                     inputs = builtInputs,
                     bytes = size,
-                    savedAtMs = System.currentTimeMillis(),
+                    savedAtMs = now,
                 )
                 FileUtils.copyDirectory(built, File(staging, "build"))
                 FileUtils.atomicWriteText(File(staging, "meta.json"), dataJson.encodeToString(meta))
                 synchronized(dirSupport.lock) {
                     if (staging.renameTo(target)) {
-                        toDelete.addAll(selectPruneCandidatesLocked(root, maxEntries(), maxB))
+                        lastUsedMs[target.name] = now
+                        toDelete.addAll(selectPruneCandidatesLocked(root, maxB))
                     }
                 }
             } finally {
@@ -141,37 +152,37 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
             dirSupport.deleteTombstones(toDelete)
         }
 
-        private fun selectPruneCandidatesLocked(root: File, maxE: Int, maxB: Long): List<File> {
+        private fun selectPruneCandidatesLocked(root: File, maxB: Long): List<File> {
             val dirs = dirSupport.listActiveDirs(root)
             if (dirs.isEmpty()) return emptyList()
 
             val valid = mutableListOf<Pair<File, SeedMetadata>>()
-            val invalid = mutableListOf<File>()
-            for (dir in dirs) {
-                val meta = loadValidMeta(dir)
-                if (meta == null) invalid.add(dir) else valid.add(dir to meta)
-            }
-
-            val orderedValid = valid.sortedByDescending { it.second.savedAtMs }
-            var kept = 0
-            var used = 0L
             val evicted = mutableListOf<File>()
             fun evictDir(dir: File) {
-                dirSupport.tombstoneLocked(root, dir)?.let { evicted.add(it) }
+                if (dirSupport.isInUseLocked(dir.name)) return
+                dirSupport.tombstoneLocked(root, dir)?.let { evicted.add(it); lastUsedMs.remove(dir.name) }
             }
-            for ((dir, meta) in orderedValid) {
+            for (dir in dirs) {
+                val meta = loadValidMeta(dir)
+                if (meta == null) evictDir(dir) else valid.add(dir to meta)
+            }
+
+            // Keep strictly the newest entry per slotKey (project for verified, project+session for diagnostic)
+            val seenSlots = hashSetOf<String>()
+            val survivors = mutableListOf<Pair<File, SeedMetadata>>()
+            for (entry in valid.sortedByDescending { it.second.savedAtMs }) {
+                if (seenSlots.add(entry.second.slotKey)) survivors.add(entry) else evictDir(entry.first)
+            }
+
+            // Enforce global byte budget by true LRU (touch-refreshed on restoreSeed hits)
+            var used = 0L
+            for ((dir, meta) in survivors.sortedWith(
+                compareByDescending<Pair<File, SeedMetadata>> { (d, m) ->
+                    maxOf(m.savedAtMs, lastUsedMs[d.name] ?: 0L, File(d, "meta.json").lastModified())
+                }.thenByDescending { it.second.savedAtMs }
+            )) {
                 val size = meta.bytes.coerceAtLeast(0L)
-                if (!dirSupport.isInUseLocked(dir.name) && (kept >= maxE || used + size > maxB)) {
-                    evictDir(dir)
-                } else {
-                    kept++
-                    used += size
-                }
-            }
-            for (dir in invalid) {
-                if (!dirSupport.isInUseLocked(dir.name)) {
-                    evictDir(dir)
-                }
+                if (used + size > maxB && !dirSupport.isInUseLocked(dir.name)) evictDir(dir) else used += size
             }
             return evicted
         }
@@ -179,12 +190,10 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
     private val diagPool = SeedPool(
         subDir = "diagnostic",
-        maxEntries = { capacityConfig.diagnosticCacheEntries },
         maxBytes = { capacityConfig.diagnosticCacheMaxBytes },
     )
     private val verifiedPool = SeedPool(
         subDir = "verified",
-        maxEntries = { capacityConfig.verifiedSeedEntries },
         maxBytes = { capacityConfig.verifiedSeedMaxBytes },
     )
 
@@ -290,6 +299,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         return try {
             for (cand in candidates) {
                 if (materializeSeed(workDir, targetBuild, cand.buildDir, moduleRoot, inputs)) {
+                    cand.pool.touch(cand.seedName)
                     return SeedRestoreResult(
                         restored = true,
                         pool = cand.poolName,
@@ -304,9 +314,9 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         }
     }
 
-    fun saveSeed(workDir: File, verified: Boolean, compatKey: String, inputs: Map<String, String>) {
+    fun saveSeed(workDir: File, verified: Boolean, compatKey: String, inputs: Map<String, String>, slotKey: String = compatKey) {
         val built = File(workDir, ".lake/build")
         if (!built.isDirectory) return
-        (if (verified) verifiedPool else diagPool).save(built, compatKey, inputs)
+        (if (verified) verifiedPool else diagPool).save(built, compatKey, inputs, slotKey)
     }
 }

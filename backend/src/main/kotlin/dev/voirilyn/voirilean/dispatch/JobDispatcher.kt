@@ -676,6 +676,7 @@ class JobDispatcher(
                 worker.record.id,
                 WorkerFrame.CentralJobAssign(
                     jobId = job.id.value,
+                    sessionId = job.sessionId?.value,
                     attempt = job.attempt,
                     kind = job.kind,
                     projectId = project.id,

@@ -492,11 +492,13 @@ class LeanExecutor(
             var preScannedArtifacts: Map<String, BuildArtifactLayout.LocalModuleScan>? = null
             if (phase1Passed && !assign.kind.isTypecheck() && !hasPreSeedStubs) {
                 // Save build seed strictly from clean Phase 1 BEFORE any Phase 2 temporary stubs are materialized.
+                val verifiedSeed = assign.kind.canPublishArtifacts()
                 buildSeedCache.saveSeed(
                     workDir = workDir,
-                    verified = assign.kind.canPublishArtifacts(),
+                    verified = verifiedSeed,
                     compatKey = compatKey,
                     inputs = inputs,
+                    slotKey = if (verifiedSeed) compatKey else "$compatKey:${assign.sessionId ?: assign.jobId}",
                 )
                 if (canPublishVerifiedArtifacts && artifactTransport != null && assign.stagedStubs.isNotEmpty()) {
                     preScannedArtifacts = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)

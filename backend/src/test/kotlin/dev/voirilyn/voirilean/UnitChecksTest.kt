@@ -782,22 +782,31 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
         val corruptRes = reloadedCorruptCache.restoreSeed(wsCorruptDst, false, k1, allThreeInputs)
         assertTrue(!corruptRes.restored, "mismatched meta.json referencing missing .olean must be rejected cleanly")
 
-        // 4. Standard LRU eviction in diagnostic pool enforces maxEntries cap while keeping newest seeds
+        // 4. Per-slotKey dedupe + byte-budget true LRU eviction (verified=1/project, diagnostic=1/session)
         val evictCache = BuildSeedCache(tmp.resolve("cache-evict").toFile())
-        for (i in 1..6) {
-            val wsTiny = tmp.resolve("ws-tiny-$i").toFile()
-            val tinyLib = File(wsTiny, ".lake/build/lib/Impl").apply { assertTrue(mkdirs(), "mkdir tinyLib $i") }
-            val modName = "D$i"
-            File(tinyLib, "$modName.olean").writeText("tiny-$i")
-            evictCache.saveSeed(wsTiny, false, k1, mapOf("src/Impl/$modName.lean" to "%064x".format(900 + i)))
-            Thread.sleep(5)
+        fun mkTinyWs(tag: String): Pair<File, Map<String, String>> {
+            val ws = tmp.resolve("ws-tiny-$tag").toFile()
+            File(ws, ".lake/build/lib/Impl").apply { mkdirs() }.let { File(it, "$tag.olean").writeText("x".repeat(200)) }
+            return ws to mapOf("src/Impl/$tag.lean" to "%064x".format(tag.hashCode().toLong() and 0xffffffffL))
         }
-        val evictDiagRoot = tmp.resolve("cache-evict/diagnostic").toFile()
-        val keptDirs = evictDiagRoot.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }
-        assertTrue(keptDirs != null && keptDirs.size == 3, "LRU eviction must cap diagnostic pool at 3 entries, got=${keptDirs?.size}")
-        val wsLatestDst = tmp.resolve("ws-latest-dst").toFile().apply { assertTrue(mkdirs(), "mkdir wsLatestDst") }
-        val latestRes = evictCache.restoreSeed(wsLatestDst, false, k1, mapOf("src/Impl/D6.lean" to "%064x".format(906)))
-        assertTrue(latestRes.restored && latestRes.matchedModules == 1, "newest saved seed D6 must survive LRU eviction")
+        val prevCap = dev.voirilyn.voirilean.config.capacityConfig
+        try {
+            dev.voirilyn.voirilean.config.ConfigLoader.applyWorkerCapacity(prevCap.copy(diagnosticCacheMaxBytes = 450L, verifiedSeedMaxBytes = 450L))
+            val (wsA1, inA1) = mkTinyWs("A1"); val (wsA2, inA2) = mkTinyWs("A2")
+            val (wsB, inB) = mkTinyWs("B"); val (wsC, inC) = mkTinyWs("C")
+            evictCache.saveSeed(wsA1, false, k1, inA1, "$k1:sessA"); Thread.sleep(10)
+            evictCache.saveSeed(wsA2, false, k1, inA2, "$k1:sessA"); Thread.sleep(10)
+            evictCache.saveSeed(wsB, false, k1, inB, "$k1:sessB"); Thread.sleep(10)
+            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-hit-a").toFile().apply { mkdirs() }, false, k1, inA2).matchedModules == 1, "sessA must hit")
+            Thread.sleep(10); evictCache.saveSeed(wsC, false, k1, inC, "$k1:sessC")
+            assertTrue(tmp.resolve("cache-evict/diagnostic").toFile().listFiles { f -> f.isDirectory && !f.name.startsWith(".") }?.size == 2, "must keep 2 sessions (A+C)")
+            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-chk-a").toFile().apply { mkdirs() }, false, k1, inA2).matchedModules == 1, "active sessA survives LRU")
+            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-chk-b").toFile().apply { mkdirs() }, false, k1, inB).matchedModules == 0, "untouched sessB evicted by LRU")
+            evictCache.saveSeed(wsA1, true, k1, inA1); Thread.sleep(10)
+            evictCache.saveSeed(wsA2, true, k1, inA2); Thread.sleep(10)
+            evictCache.saveSeed(wsB, true, k2, inB)
+            assertTrue(tmp.resolve("cache-evict/verified").toFile().listFiles { f -> f.isDirectory && !f.name.startsWith(".") }?.size == 2, "verified keeps 1/project (k1+k2)")
+        } finally { dev.voirilyn.voirilean.config.ConfigLoader.applyWorkerCapacity(prevCap) }
     } finally {
         FileUtils.deleteRecursivelySafe(tmp.toFile())
     }
