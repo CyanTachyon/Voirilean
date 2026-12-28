@@ -121,6 +121,7 @@ class AgentRunService(
     private val eventLocks = ConcurrentHashMap<String, Any>()
     private val sandboxPickLock = Any()
     private val cardChangeSeq = MutableStateFlow(0L)
+    private val jobChangeSeq = MutableStateFlow(0L)
     private val workerChangeSeq = MutableStateFlow(0L)
     private var serviceScope: CoroutineScope? = null
 
@@ -153,7 +154,8 @@ class AgentRunService(
         scope.launch {
             snapshotService.revisionUpdates.collect { ev ->
                 when (ev.eventType) {
-                    "project_changed" -> cardChangeSeq.update { it + 1 }
+                    "project_changed" -> { cardChangeSeq.update { it + 1 }; jobChangeSeq.update { it + 1 } }
+                    "jobs_changed" -> jobChangeSeq.update { it + 1 }
                     "workers_changed", "agent_runs_changed" -> workerChangeSeq.update { it + 1 }
                 }
             }
@@ -559,10 +561,7 @@ class AgentRunService(
         val sid = summary.currentSessionId
         if (sid != null) {
             if (sid in startingResumeSessions) return false
-            val (sess, activeIdle) = isSessionActiveWithoutFormalJob(sid)
-            if (sess?.state == SessionState.ACTIVE) {
-                return activeIdle && !runs.hasActiveForSession(sid)
-            }
+            if (sessions.findById(sid)?.state == SessionState.ACTIVE) return !runs.hasActiveForSession(sid)
         }
         // Targeted single-card run whose only card session is already closed has no remaining cards to attempt
         if (summary.maxCards == 1 && !summary.targetCardCode.isNullOrBlank() && summary.rounds.isNotEmpty()) return false
@@ -868,29 +867,33 @@ class AgentRunService(
 
         val sid = rec.currentSessionId
         val (sess, activeIdle) = isSessionActiveWithoutFormalJob(sid)
+        val waitingFormalJob = sess?.state == SessionState.ACTIVE && !activeIdle
         if (sess?.state == SessionState.ACTIVE) {
-            if (!activeIdle) finishCall(HttpStatus.Conflict.subStatus("关联会话 ${sid!!.value.take(8)} 存在进行中的正式验收/拆卡/终检作业，请待作业结束后恢复"))
             if (runs.hasActiveForSession(sid!!)) finishCall(HttpStatus.Conflict.subStatus("关联会话已由另一个运行中的内置 Agent 托管"))
         } else if (rec.maxCards == 1 && !rec.targetCardCode.isNullOrBlank() && rec.rounds.isNotEmpty()) {
             finishCall(HttpStatus.InvalidSessionState.subStatus("单卡会话已结束，无法继续恢复"))
         }
 
         val (_, payload) = resolveRunProfilePayload(rec) ?: finishCall(HttpStatus.NotFound.subStatus("原 LLM 厂商账号配置不可用，无法恢复"))
-        val chosenNode = if (!req.workerNodeId.isNullOrBlank()) pickSandboxNode(req.workerNodeId)
-            else pickSandboxNodeOrNull(rec.workerNodeId?.value, allowFallback = true)
+        val chosenNode = when {
+            !req.workerNodeId.isNullOrBlank() -> pickSandboxNode(req.workerNodeId)
+            waitingFormalJob -> null
+            else -> pickSandboxNodeOrNull(rec.workerNodeId?.value, allowFallback = true)
                 ?: finishCall(HttpStatus.Conflict.subStatus("当前没有可用的空闲云电脑沙箱节点"))
+        }
         val (sandboxId, runToken) = newSandboxIdentity()
-        if (!runs.casReopenForResume(runId, WorkerNodeId(chosenNode.id), Clock.System.now())) {
+        if (!runs.casReopenForResume(runId, chosenNode?.id?.let(::WorkerNodeId), Clock.System.now())) {
             finishCall(HttpStatus.Conflict.subStatus("该运行状态已变更，请刷新后重试"))
         }
         runs.updateRuntime(runId, sandboxId = sandboxId)
         val reopened = requireRunExists(runId)
-        val switchedHint = if (rec.workerNodeId != null && rec.workerNodeId.value != chosenNode.id) "（已切换至节点 ${chosenNode.nodeName}）" else ""
+        val switchedHint = if (chosenNode != null && rec.workerNodeId != null && rec.workerNodeId.value != chosenNode.id) "（已切换至节点 ${chosenNode.nodeName}）" else ""
+        val notice = if (waitingFormalJob) "已手动恢复运行，将等待当前正式验收/预检作业完成后自动接续…" else "已手动恢复运行$switchedHint，正在重建沙箱接续…"
         spawnLoop(
             run = reopened, user = user, profilePayload = payload, workerNode = chosenNode,
             sandboxId = sandboxId, runToken = runToken,
             initialRequestedCode = if (reopened.maxCards == 1 && reopened.rounds.isEmpty()) reopened.targetCardCode else null,
-            resumeNotice = "已手动恢复运行$switchedHint，正在重建沙箱接续…",
+            resumeNotice = notice,
         )
         return getRun(runId)
     }
@@ -927,8 +930,19 @@ class AgentRunService(
                         val (sess, activeIdle) = isSessionActiveWithoutFormalJob(openSid)
                         if (sess != null && sess.state == SessionState.ACTIVE) {
                             if (!activeIdle) {
-                                throw SuspendRunException(AgentRunStatus.STOPPED, "会话 ${sess.id.value.take(8)} 存在进行中的正式验收作业，请待作业结束后恢复")
+                                val seqBefore = jobChangeSeq.value
+                                binding.workerNodeId = null
+                                if (!inWaiting) {
+                                    inWaiting = true
+                                    runs.updateRuntime(runId, status = AgentRunStatus.WAITING, currentSessionId = sess.id, targetCardCode = openRound.cardCode)
+                                    val ev = appendEvent(runId, AgentRunEventDto(type = "system", text = "会话 ${sess.id.value.take(8)} 存在进行中的正式验收/预检作业，已挂起等待作业结束后自动接续…"), binding)
+                                    snapshotService.notifyAgentRunsChanged()
+                                    runs.findById(runId)?.let { emitStepSse(it, ev) }
+                                }
+                                withTimeoutOrNull(30_000L) { jobChangeSeq.first { it != seqBefore } }
+                                continue
                             }
+                            inWaiting = false
                             val proj = projects.findById(sess.projectId)?.takeIf { it.status == ProjectStatus.ACTIVE }
                                 ?: throw SuspendRunException(AgentRunStatus.STOPPED, "项目 ${sess.projectId.value} 已归档或不存在")
                             binding.currentRound = openRound.round
@@ -951,6 +965,7 @@ class AgentRunService(
                             runs.findById(runId)?.let { emitStepSse(it, ev) }
                             target = AcquiredTarget(proj, sess.id, openRound.cardCode, isResume = true)
                         } else {
+                            inWaiting = false
                             // Session already finished/aborted while paused or restarting — reconcile & close round before advancing
                             val (outcome, counted) = reconcileClosedSessionOutcome(sess)
                             val closedRounds = closeRound(cur.rounds, binding, cur, outcome, currentEventsFileLength(runId), onlyIfOpen = true)
@@ -1139,13 +1154,17 @@ class AgentRunService(
                 var sessionStillActive = false
                 if (recBefore != null && finalStatus != AgentRunStatus.COMPLETED && recBefore.currentSessionId != null) {
                     val (sess, incompleteActive) = isSessionActiveWithoutFormalJob(recBefore.currentSessionId)
-                    if (incompleteActive && sess != null) {
-                        val shouldGiveUp = !preserveSessionOnExit && (pendingFreshClaim || (binding.stopSignal?.giveUpSession ?: recBefore.autoGiveUpOnFailure))
-                        if (shouldGiveUp) {
-                            releaseActiveSessionIfIdle(recBefore.userId, sess.id, runId, "内置 Agent 异常/超限终止自动释放: ${cleanReason ?: finalStatus.name}", binding)
-                        } else {
+                    if (sess != null && sess.state == SessionState.ACTIVE) {
+                        if (!incompleteActive) {
                             sessionStillActive = true
-                            appendEvent(runId, AgentRunEventDto(type = "system", round = binding.currentRound.takeIf { it > 0 }, text = "已保留活跃会话 ${sess.id.value.take(8)}（代码改动已保存至云端虚拟层，可点击「继续运行」原地接续或手动放弃）。"), binding)
+                        } else {
+                            val shouldGiveUp = !preserveSessionOnExit && (pendingFreshClaim || (binding.stopSignal?.giveUpSession ?: recBefore.autoGiveUpOnFailure))
+                            if (shouldGiveUp) {
+                                releaseActiveSessionIfIdle(recBefore.userId, sess.id, runId, "内置 Agent 异常/超限终止自动释放: ${cleanReason ?: finalStatus.name}", binding)
+                            } else {
+                                sessionStillActive = true
+                                appendEvent(runId, AgentRunEventDto(type = "system", round = binding.currentRound.takeIf { it > 0 }, text = "已保留活跃会话 ${sess.id.value.take(8)}（代码改动已保存至云端虚拟层，可点击「继续运行」原地接续或手动放弃）。"), binding)
+                            }
                         }
                     }
                 }
