@@ -1070,6 +1070,7 @@ class AgentRunService(
                                 is RoundResult.InfraLost -> throw InfraRetryableException(roundRes.reason)
                             }
                         } catch (e: InfraRetryableException) {
+                            sidecarClient.stopRun(runId)
                             closeSandboxQuietly(binding, e.message ?: "infra_lost")
                             binding.workerNodeId = null
                             if (++infraRetries > maxInfraRetries) {
@@ -1329,9 +1330,9 @@ class AgentRunService(
         b.roundDone?.complete(RoundResult.SidecarDone(cb))
     }
 
-    private suspend fun handleInfraLost(b: ActiveSandboxBinding, reason: String) {
+    private fun handleInfraLost(b: ActiveSandboxBinding, reason: String) {
         b.sandboxOpened = false
-        sidecarClient.stopRun(b.runId)
+        b.activeAttemptId = null
         b.roundDone?.complete(RoundResult.InfraLost(reason))
     }
 
