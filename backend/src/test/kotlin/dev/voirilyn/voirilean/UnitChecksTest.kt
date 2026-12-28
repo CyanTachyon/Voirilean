@@ -1284,7 +1284,10 @@ private fun testPass5SecurityGuards() {
     assertTrue("import Demo" !in auditCode, "AxiomAudit must NOT import Demo in elaboration env")
     assertTrue("import Targets." !in auditCode, "AxiomAudit must NOT import Targets.* in elaboration env")
     assertTrue("importModules imports {} (trustLevel := 0)" in auditCode, "AxiomAudit must load olean via importModules trustLevel := 0")
-    assertTrue("CollectAxioms.collect" in auditCode, "AxiomAudit must run CollectAxioms.collect")
+    assertTrue("voirileanMkName [\"Targets\"]" in auditCode && "C01" !in auditCode, "AxiomAudit must import Targets umbrella rather than enumerating per-card targets")
+    assertTrue("NameHashSet" in auditCode && "getUsedConstants" in auditCode, "AxiomAudit must use fast NameHashSet DFS over getUsedConstants")
+    assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(mapOf("src/Targets/C01.lean" to dummy))?.contains("import Targets.C01") == true, "generateTargetsUmbrellaLean must list Targets.C01")
+    assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(mapOf("src/Demo/Impl/A.lean" to dummy)) == null, "generateTargetsUmbrellaLean returns null when no targets exist")
     assertTrue("voirileanIsInternalModuloPrivate" in auditCode, "AxiomAudit must define voirileanIsInternalModuloPrivate")
     assertTrue("if cinfo.isUnsafe then" in auditCode, "AxiomAudit must guard cinfo.isUnsafe compiler IR stubs")
     assertTrue("Unapproved unsafe declaration" in auditCode, "AxiomAudit must reject non-internal unsafe declarations")
@@ -3050,7 +3053,7 @@ private fun testProjectRebuildJobKindAndPayload() {
 private fun testJobAttemptProgressTracker() {
     // 0. Default step templates
     val rebuildDefaults = JobAttemptProgressTracker.defaultStepsForKind(JobKind.REBUILD, 1000L)
-    assertTrue(rebuildDefaults.size == 8 && rebuildDefaults.first().key == "queue" && rebuildDefaults.last().key == "publish_cache", "REBUILD 8 steps")
+    assertTrue(rebuildDefaults.size == 7 && rebuildDefaults.first().key == "queue" && rebuildDefaults.last().key == "publish_cache", "REBUILD 7 steps")
     val leanDefaults = JobAttemptProgressTracker.defaultStepsForKind(JobKind.LEAN, 1000L)
     assertTrue(leanDefaults.size == 5 && leanDefaults[4].key == "build_lean", "LEAN 5 steps")
     val splitDefaults = JobAttemptProgressTracker.defaultStepsForKind(JobKind.SPLIT_TYPECHECK, 1000L)
@@ -3104,7 +3107,7 @@ private fun testJobAttemptProgressTracker() {
             JobStepUpdate("sync_cache", "running", "本地种子命中 (pool=verified, matched=1400/1401 modules)", 1400L, 1401L, "modules"),
             JobStepUpdate("sync_cache", "running", "拉取中央缓存第 2/4 批 · 12.5 MiB", 150L, 300L, "blobs"),
             JobStepUpdate("sync_cache", "passed", "已从中枢回放 10 个模块"),
-            JobStepUpdate("build_lib", "running", "lake build 主库", isLakeBuild = true),
+            JobStepUpdate("build_lib", "running", "lake build 主库与目标契约", isLakeBuild = true),
         ),
         nowSec = 1015L,
     )
@@ -3115,27 +3118,12 @@ private fun testJobAttemptProgressTracker() {
         logChunk = "GreenTao.Main\nBuild completed successfully.\n",
         nowSec = 1020L,
     )
-    tracker.onProgress(
-        jobId = "job-prog-1",
-        kind = JobKind.REBUILD,
-        attempt = 1,
-        stepUpdates = listOf(JobStepUpdate("build_lib", "passed", durationMs = 4321L, isLakeBuild = true)),
-        nowSec = 1021L,
-    )
-    tracker.onProgress(
-        jobId = "job-prog-1",
-        kind = JobKind.REBUILD,
-        attempt = 1,
-        logChunk = "✔ [8595/8687] Built Targets.TERMINAL\nBuild completed successfully.\n",
-        stepUpdates = listOf(JobStepUpdate("build_targets", "running", "lake build Targets", isLakeBuild = true)),
-        nowSec = 1030L,
-    )
     val midSteps = tracker.onProgress(
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
         attempt = 1,
         stepUpdates = listOf(
-            JobStepUpdate("build_targets", "passed", durationMs = 8900L, isLakeBuild = true),
+            JobStepUpdate("build_lib", "passed", durationMs = 4321L, isLakeBuild = true),
             JobStepUpdate("axiom_audit", "running", "运行 VoirileanAxiomAudit.lean"),
             JobStepUpdate("axiom_audit", "passed", "通过 · 13348 条声明", durationMs = 1500L),
             JobStepUpdate("publish_cache", "running", "191.7 MiB raw · 复用中枢 2835 个 Blob · 共 25 批", 0L, 2800L, "blobs"),
@@ -3146,7 +3134,7 @@ private fun testJobAttemptProgressTracker() {
     val byKey = midSteps.associateBy { it.key }
     assertTrue(byKey.getValue("sync_source").status == "passed" && byKey.getValue("source_check").status == "passed" && byKey.getValue("sync_cache").status == "passed", "early steps passed")
     assertTrue(byKey.getValue("build_lib").let { it.status == "passed" && it.progressCurrent == 1L && it.progressTotal == 1L && it.durationMs == 4321L && it.detail?.contains("已跳过 6,074 个缓存") == true }, "build_lib frozen 1/1 with exact ms")
-    assertTrue(byKey.getValue("build_targets").let { it.status == "passed" && it.progressCurrent == 1L && it.progressTotal == 1L && it.durationMs == 8900L && it.detail?.contains("已跳过 8,594 个缓存") == true }, "build_targets frozen 1/1")
+    assertTrue("build_targets" !in byKey, "REBUILD merges build_lib and Targets into single step")
     assertTrue(byKey.getValue("axiom_audit").let { it.status == "passed" && it.detail?.contains("13348") == true && it.durationMs == 1500L }, "axiom_audit 13348")
     assertTrue(byKey.getValue("publish_cache").let { it.status == "running" && it.progressCurrent == 1340L && it.progressTotal == 2800L }, "publish_cache 1340/2800")
 
@@ -3172,21 +3160,21 @@ private fun testJobAttemptProgressTracker() {
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
         logChunk = "⚠ [8500/8687] Replayed Targets.P01\n✔ [8600/8687] Fetched Mathlib.Foo\n",
-        stepUpdates = listOf(JobStepUpdate("build_targets", "running", "lake build Targets", isLakeBuild = true)),
+        stepUpdates = listOf(JobStepUpdate("build_lib", "running", "lake build 主库与目标契约", isLakeBuild = true)),
         nowSec = 2005L,
-    ).first { it.key == "build_targets" }
+    ).first { it.key == "build_lib" }
     assertTrue(incTargets0.status == "running" && incTargets0.progressCurrent == null && incTargets0.progressTotal == null, "indeterminate before first Built")
 
-    val incTargets1 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "✔ [8683/8687] Built Targets.P51\n", nowSec = 2008L).first { it.key == "build_targets" }
+    val incTargets1 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "✔ [8683/8687] Built Targets.P51\n", nowSec = 2008L).first { it.key == "build_lib" }
     assertTrue(incTargets1.progressCurrent == 1L && incTargets1.progressTotal == 5L && incTargets1.progressUnit == "modules" && incTargets1.detail?.contains("已跳过 8,682 个缓存") == true, "1/5 modules")
 
-    val incTargetsReplay = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "⚠ [8684/8687] Replayed Targets.P52\n", nowSec = 2009L).first { it.key == "build_targets" }
+    val incTargetsReplay = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "⚠ [8684/8687] Replayed Targets.P52\n", nowSec = 2009L).first { it.key == "build_lib" }
     assertTrue(incTargetsReplay.progressCurrent == 1L && incTargetsReplay.progressTotal == 5L, "Replayed keeps 1/5")
 
-    val incTargets2 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "✔ [8685/8687] Built Targets.P53\n✖ [8686/8687] Building Targets.P54\n", nowSec = 2012L).first { it.key == "build_targets" }
+    val incTargets2 = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "✔ [8685/8687] Built Targets.P53\n✖ [8686/8687] Building Targets.P54\n", nowSec = 2012L).first { it.key == "build_lib" }
     assertTrue(incTargets2.progressCurrent == 2L && incTargets2.progressTotal == 4L && incTargets2.detail?.contains("已跳过 8,683 个缓存") == true, "2/4 modules")
 
-    val incTargetsDone = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "Build completed successfully.\n", nowSec = 2015L).first { it.key == "build_targets" }
+    val incTargetsDone = tracker.onProgress("job-prog-inc", JobKind.ACCEPTANCE, 1, "Build completed successfully.\n", nowSec = 2015L).first { it.key == "build_lib" }
     assertTrue(incTargetsDone.status == "passed" && incTargetsDone.progressCurrent == 2L && incTargetsDone.progressTotal == 2L, "partial-cache tail freezes at 2/2")
 
     // 2c. 100% cache hit
@@ -3195,32 +3183,19 @@ private fun testJobAttemptProgressTracker() {
         jobId = "job-prog-cached",
         kind = JobKind.CHECK,
         attempt = 1,
-        logChunk = "Build completed successfully.\n",
-        stepUpdates = listOf(JobStepUpdate("build_lib", "running", "lake build 主库", isLakeBuild = true)),
-        nowSec = 3005L,
-    )
-    tracker.onProgress(
-        jobId = "job-prog-cached",
-        kind = JobKind.CHECK,
-        attempt = 1,
         logChunk = "⚠ [8685/8687] Replayed Targets.C01\nBuild completed successfully.\n",
-        stepUpdates = listOf(
-            JobStepUpdate("build_lib", "passed", durationMs = 200L, isLakeBuild = true),
-            JobStepUpdate("build_targets", "running", "lake build Targets", isLakeBuild = true),
-        ),
-        nowSec = 3010L,
+        stepUpdates = listOf(JobStepUpdate("build_lib", "running", "lake build 主库与目标契约", isLakeBuild = true)),
+        nowSec = 3005L,
     )
     val allCachedSteps = tracker.onProgress(
         jobId = "job-prog-cached",
         kind = JobKind.CHECK,
         attempt = 1,
-        stepUpdates = listOf(JobStepUpdate("build_targets", "passed", durationMs = 300L, isLakeBuild = true)),
+        stepUpdates = listOf(JobStepUpdate("build_lib", "passed", durationMs = 200L, isLakeBuild = true)),
         nowSec = 3011L,
     )
-    for (k in listOf("build_lib", "build_targets")) {
-        val st = allCachedSteps.first { it.key == k }
-        assertTrue(st.status == "passed" && st.progressCurrent == null && st.progressTotal == null && st.progressUnit == null && st.detail == "全部命中缓存（无需重新编译）", "100% cached $k: $st")
-    }
+    val stCached = allCachedSteps.first { it.key == "build_lib" }
+    assertTrue(stCached.status == "passed" && stCached.progressCurrent == null && stCached.progressTotal == null && stCached.progressUnit == null && stCached.detail == "全部命中缓存（无需重新编译）", "100% cached build_lib: $stCached")
 
     // 2d. phase2_targets insertion before publish_cache & protection against stub lake build stdout
     tracker.onAttemptRunning("job-prog-p2", JobKind.ACCEPTANCE, 1, 4000L, 4001L)
@@ -4488,7 +4463,34 @@ private fun testSplitProofReductionAuditAndDomino() {
             )
             assertTrue(r4Rc != 0 && "contains no theorem matching" in r4Out, "Mismatched refutation must be rejected ($r4Rc):\n$r4Out")
 
-            println("[PASS] Real Lean 4 SplitReductionAudit (A-H) & RefutationAudit (R1-R4) kernel verification")
+            // Real Lean 4 ephemeral src/Targets.lean + single `lake build Demo Targets` + fast NameHashSet AxiomAudit
+            fun runAxiomCase(name: String, implSrc: String, targetSrc: String): Pair<Int, String> {
+                val dir = File(tmp, "axiom_$name").apply { mkdirs() }
+                File(dir, "lean-toolchain").writeText("leanprover/lean4:v4.16.0\n")
+                File(dir, "lakefile.toml").writeText(LeanImportsGenerator.defaultLakefileToml(pid, modRoot))
+                val files = linkedMapOf("src/$modRoot/Impl/A.lean" to implSrc, "src/Targets/A.lean" to targetSrc)
+                val dummy = FileEntry("0".repeat(64), 1L)
+                val manifest = files.mapValues { dummy }
+                files["src/$modRoot.lean"] = LeanImportsGenerator.generateUmbrellaLean(modRoot, manifest)
+                files[LeanImportsGenerator.TARGETS_UMBRELLA_PATH] = LeanImportsGenerator.generateTargetsUmbrellaLean(manifest)!!
+                for ((rel, text) in files) File(dir, rel).apply { parentFile.mkdirs(); writeText(text) }
+                val auditFile = File(dir, "AxiomAudit.lean").apply { writeText(LeanImportsGenerator.generateAxiomAuditLean(modRoot, manifest, listOf("propext", "Classical.choice", "Quot.sound"))) }
+                fun exec(vararg cmd: String): Pair<Int, String> {
+                    val proc = ProcessBuilder(*cmd).directory(dir).redirectErrorStream(true).start()
+                    val out = proc.inputStream.readAllBytes().toString(StandardCharsets.UTF_8)
+                    assertTrue(proc.waitFor(120, TimeUnit.SECONDS), "Lean command timed out: ${cmd.joinToString(" ")}")
+                    return proc.exitValue() to out
+                }
+                val (bRc, bOut) = exec(lakeExe.absolutePath, "build", modRoot, "Targets")
+                assertTrue(bRc == 0, "Axiom case '$name' lake build Demo Targets failed ($bRc):\n$bOut")
+                return exec(lakeExe.absolutePath, "env", "lean", auditFile.absolutePath)
+            }
+            val (axOkRc, axOkOut) = runAxiomCase("clean", "theorem a_ok : 1 + 1 = 2 := rfl\n", "import Demo.Impl.A\ntheorem verify_A : 1 + 1 = 2 := a_ok\n")
+            assertTrue(axOkRc == 0 && "Axiom audit passed:" in axOkOut, "Clean AxiomAudit via Targets umbrella must pass ($axOkRc):\n$axOkOut")
+            val (axBadRc, axBadOut) = runAxiomCase("banned", "axiom cheat : False\ntheorem a_bad : False := cheat\n", "import Demo.Impl.A\ntheorem verify_A : False := a_bad\n")
+            assertTrue(axBadRc != 0 && "Unapproved axioms in" in axBadOut && "cheat" in axBadOut, "Banned axiom must be rejected by fast NameHashSet AxiomAudit ($axBadRc):\n$axBadOut")
+
+            println("[PASS] Real Lean 4 SplitReductionAudit (A-H), RefutationAudit (R1-R4) & fast AxiomAudit kernel verification")
         } finally {
             FileUtils.deleteRecursivelySafe(tmp)
         }

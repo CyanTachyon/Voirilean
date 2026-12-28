@@ -25,6 +25,7 @@ data class SeedRestoreResult(
     val pool: String? = null,
     val matchedModules: Int = 0,
     val seedModules: Int = 0,
+    val matchedPaths: Set<String> = emptySet(),
 )
 
 class BuildSeedCache(private val customCacheRoot: File? = null) {
@@ -37,6 +38,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         val buildDir: File,
         val score: Int,
         val seedModules: Int,
+        val matchedPaths: Set<String>,
         val isVerified: Boolean,
         val savedAtMs: Long,
     ) : AutoCloseable {
@@ -74,23 +76,23 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                 data class Candidate(
                     val seedName: String,
                     val buildDir: File,
-                    val score: Int,
+                    val matchedPaths: Set<String>,
                     val seedModules: Int,
                     val savedAtMs: Long,
                 )
                 val best = dirs.mapNotNull { dir ->
                     val meta = loadValidMeta(dir) ?: return@mapNotNull null
                     if (meta.compatibilityKey != compatKey) return@mapNotNull null
-                    val score = meta.inputs.count { (k, v) -> inputs[k] == v }
+                    val matched = meta.inputs.filter { (k, v) -> inputs[k] == v }.keys
                     Candidate(
                         seedName = dir.name,
                         buildDir = File(dir, "build"),
-                        score = score,
+                        matchedPaths = matched,
                         seedModules = meta.inputs.size,
                         savedAtMs = meta.savedAtMs,
                     )
                 }.sortedWith(
-                    compareByDescending<Candidate> { it.score }
+                    compareByDescending<Candidate> { it.matchedPaths.size }
                         .thenByDescending { it.savedAtMs }
                         .thenByDescending { it.seedModules }
                 ).firstOrNull() ?: return@synchronized null
@@ -101,8 +103,9 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                     poolName = subDir,
                     seedName = best.seedName,
                     buildDir = best.buildDir,
-                    score = best.score,
+                    score = best.matchedPaths.size,
                     seedModules = best.seedModules,
+                    matchedPaths = best.matchedPaths,
                     isVerified = isVerified,
                     savedAtMs = best.savedAtMs,
                 )
@@ -305,6 +308,7 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
                         pool = cand.poolName,
                         matchedModules = cand.score,
                         seedModules = cand.seedModules,
+                        matchedPaths = cand.matchedPaths,
                     )
                 }
             }

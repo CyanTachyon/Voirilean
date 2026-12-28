@@ -425,6 +425,7 @@ object BuildArtifactSync {
         val appliedModules: Int,
         val missingBlobs: Int,
         val fetchedBytes: Long,
+        val appliedPaths: Set<String> = emptySet(),
     )
 
     suspend fun syncRemoteBundles(
@@ -502,7 +503,7 @@ object BuildArtifactSync {
                 throw e
             }
         }
-        return SyncResult(bundlesToApply.size, missingMap.size, fetchedBytes)
+        return SyncResult(bundlesToApply.size, missingMap.size, fetchedBytes, bundlesToApply.mapTo(hashSetOf()) { it.srcPath })
     }
 }
 

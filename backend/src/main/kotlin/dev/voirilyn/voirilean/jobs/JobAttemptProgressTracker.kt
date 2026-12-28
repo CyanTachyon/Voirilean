@@ -75,7 +75,7 @@ class JobAttemptProgressTracker {
     companion object {
         private val LAKE_PROGRESS_RE = Regex("""(?:^|\s)\[(\d+)/(\d+)\]\s+(Built|Running|Replayed|Fetched|Building)\s+(\S+)""")
         private val LAKE_BUILD_STEP_KEYS = setOf("build_lib", "build_targets", "build_lean")
-        private val LAKE_BUILD_DEFAULT_DETAILS = setOf("lake build 主库", "lake build Targets", "lake build")
+        private val LAKE_BUILD_DEFAULT_DETAILS = setOf("lake build 主库", "lake build 主库与目标契约", "lake build Targets", "lake build")
         private const val ALL_CACHED_DETAIL = "全部命中缓存（无需重新编译）"
 
         fun activeStepBriefFromSteps(steps: List<JobStepRecord>): ActiveStepBrief? {
@@ -153,14 +153,12 @@ class JobAttemptProgressTracker {
             )
             val tail = when (kind) {
                 JobKind.ACCEPTANCE, JobKind.REBUILD -> listOf(
-                    pending("build_lib", "编译主库"),
-                    pending("build_targets", "编译目标契约"),
+                    pending("build_lib", "编译主库与目标契约"),
                     pending("axiom_audit", "显式公理审计"),
                     pending("publish_cache", "上传中央缓存"),
                 )
                 JobKind.CHECK -> listOf(
-                    pending("build_lib", "编译主库"),
-                    pending("build_targets", "编译目标契约"),
+                    pending("build_lib", "编译主库与目标契约"),
                     pending("axiom_audit", "显式公理审计"),
                 )
                 JobKind.LEAN -> listOf(pending("build_lean", "目标文件编译"))

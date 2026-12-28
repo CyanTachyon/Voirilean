@@ -22,6 +22,7 @@ class LeanExecutor(
 ) {
     private val logger = VoirileanLogger.getLogger<LeanExecutor>()
     private val auditRegex = Regex("""Axiom audit passed:\s*(\d+)\s*declarations""")
+    private val lakeBuiltModRegex = Regex("""(?:^|\s)\[\d+/\d+\]\s+Built\s+(\S+)""")
 
     private data class ExecCommand(
         val phase: JobPhase,
@@ -252,13 +253,14 @@ class LeanExecutor(
             val gapModules = (srcModuleShas.size - localMatched).coerceAtLeast(0)
             val minGap = capacityConfig.remoteCacheSyncMinGapModules
             var cachedRemoteManifest: VerifiedArtifactManifestDto? = null
+            var remoteAppliedPaths: Set<String> = emptySet()
             if (!assign.forceClean &&
                 artifactTransport != null &&
                 minGap > 0 &&
                 gapModules >= minGap &&
                 assign.artifactCacheCompatibilityKey == portableCompatKey
             ) {
-                val (synced, fetchedManifest) = pullRemoteVerifiedArtifacts(
+                val (appliedPaths, fetchedManifest) = pullRemoteVerifiedArtifacts(
                     assign = assign,
                     workDir = workDir,
                     portableCompatKey = portableCompatKey,
@@ -270,7 +272,8 @@ class LeanExecutor(
                     isCancelled = isCancelled,
                 )
                 cachedRemoteManifest = fetchedManifest
-                if (synced) seeded = true
+                remoteAppliedPaths = appliedPaths
+                if (appliedPaths.isNotEmpty()) seeded = true
             }
 
             val moduleRoot = assign.moduleRoot
@@ -284,6 +287,7 @@ class LeanExecutor(
             }
             val auditEntry = splitAuditEntry ?: assign.manifest[auditPath]
             val freshAuditFile = File(tmpDir, "VoirileanAxiomAudit.lean")
+            var expectedTargetsUmbrellaSha: String? = null
             when (assign.kind) {
                 JobKind.LEAN -> {
                     val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
@@ -338,22 +342,27 @@ class LeanExecutor(
                     }
                 }
                 JobKind.CHECK, JobKind.ACCEPTANCE, JobKind.REBUILD -> {
-                    commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库", isLakeBuild = true) { _ ->
-                        listOf(lakeExe, "build", moduleRoot)
-                    })
-                    val targetFiles = assign.manifest.keys
-                        .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") && File(workDir, it).isFile }
-                        .sorted()
-                    val targetMods = targetFiles.map { LeanImportsGenerator.toLeanModuleName("Targets", it, "src/Targets/") }
-                    if (targetMods.isNotEmpty()) {
-                        commands.add(ExecCommand(JobPhase.COMPILING, "build_targets", "lake build Targets", isLakeBuild = true) { _ ->
-                            listOf(lakeExe, "build") + targetMods
+                    val existingTargets = assign.manifest.filterKeys {
+                        it.startsWith(LeanImportsGenerator.TARGETS_PREFIX) && it.endsWith(".lean") && File(workDir, it).isFile
+                    }
+                    val targetsUmbrella = LeanImportsGenerator.generateTargetsUmbrellaLean(existingTargets)
+                    if (targetsUmbrella != null) {
+                        val bytes = targetsUmbrella.toByteArray(Charsets.UTF_8)
+                        File(workDir, LeanImportsGenerator.TARGETS_UMBRELLA_PATH).apply { parentFile?.mkdirs(); writeBytes(bytes) }
+                        expectedTargetsUmbrellaSha = FileUtils.sha256Hex(bytes)
+                        commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库与目标契约", isLakeBuild = true) { _ ->
+                            listOf(lakeExe, "build", moduleRoot, "Targets")
                         })
-                    } else if (assign.targetPaths.isNotEmpty() && File(workDir, assign.targetPaths.first()).isFile) {
-                        val firstTarget = assign.targetPaths.first()
-                        commands.add(ExecCommand(JobPhase.COMPILING, "build_targets", firstTarget, isLakeBuild = false) { t ->
-                            listOf(lakeExe, "env", "lean", "-j$t", firstTarget)
+                    } else {
+                        commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库", isLakeBuild = true) { _ ->
+                            listOf(lakeExe, "build", moduleRoot)
                         })
+                        if (assign.targetPaths.isNotEmpty() && File(workDir, assign.targetPaths.first()).isFile) {
+                            val firstTarget = assign.targetPaths.first()
+                            commands.add(ExecCommand(JobPhase.COMPILING, "build_targets", firstTarget, isLakeBuild = false) { t ->
+                                listOf(lakeExe, "env", "lean", "-j$t", firstTarget)
+                            })
+                        }
                     }
                     if (auditEntry == null || !File(workDir, auditPath).isFile) {
                         return finish("FAILED", 1, "Missing mandatory explicit axiom audit file: $auditPath", prepOverride = (System.currentTimeMillis() - startMs).coerceAtLeast(0L))
@@ -372,6 +381,7 @@ class LeanExecutor(
 
             prepareMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
             val auditOutput = StringBuilder()
+            val builtModNames = hashSetOf<String>()
 
             suspend fun runCommandSequence(
                 seq: List<ExecCommand>,
@@ -417,9 +427,11 @@ class LeanExecutor(
                         roBindDirs = roBindDirs,
                         timeoutMs = remainingMs,
                         isCancelled = isCancelled,
-                        onLine = if (cmd.phase == JobPhase.AXIOM_AUDIT) {
-                            { line -> if (auditOutput.length < 1_048_576) auditOutput.append(line).append('\n') }
-                        } else null,
+                        onLine = when {
+                            cmd.phase == JobPhase.AXIOM_AUDIT -> { line -> if (auditOutput.length < 1_048_576) auditOutput.append(line).append('\n') }
+                            cmd.isLakeBuild -> { line -> lakeBuiltModRegex.find(line)?.let { builtModNames.add(it.groupValues[1]) } }
+                            else -> null
+                        },
                         onChunk = { chunk -> emit(cmd.phase, chunk) },
                     )
                     if (procResult.cancelled) return 143 to finish("CANCELLED", 143, "Cancelled", decls = declsSoFar)
@@ -451,15 +463,26 @@ class LeanExecutor(
             if (earlyOutcome != null) return earlyOutcome
 
             if (lastExit == 0 && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD || splitAuditEntry != null)) {
-                val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha)
+                val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha, expectedTargetsUmbrellaSha)
                 if (tamperErr != null) {
                     emit(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
                     return finish("FAILED", 1, tamperErr)
                 }
             }
 
+            val hasPreSeedStubs = assign.kind == JobKind.LEAN && assign.stagedStubs.isNotEmpty()
             if (lastExit != 0) {
                 val isOom = lastExit == 137
+                if ((assign.kind == JobKind.LEAN || assign.kind == JobKind.CHECK) && !hasPreSeedStubs && !isOom && !isCancelled()) {
+                    val builtPaths = builtModNames.mapTo(hashSetOf()) { "src/${it.replace("«", "").replace("»", "").replace('.', '/')}.lean" }
+                    val safeInputs = inputs.filterKeys { p ->
+                        (assign.kind != JobKind.LEAN || p !in assign.targetPaths) &&
+                            (p in seedRes.matchedPaths || p in remoteAppliedPaths || p in builtPaths)
+                    }
+                    if (BuildSeedCache.filterBuiltInputs(File(workDir, ".lake/build"), safeInputs).size > localMatched) {
+                        buildSeedCache.saveSeed(workDir, verified = false, compatKey = compatKey, inputs = safeInputs, slotKey = "$compatKey:${assign.sessionId ?: assign.jobId}")
+                    }
+                }
                 return finish(
                     state = if (isOom) "RESOURCE_FAILED" else "FAILED",
                     exitCode = lastExit,
@@ -488,7 +511,6 @@ class LeanExecutor(
 
             if (isCancelled()) return finish("CANCELLED", 143, "Cancelled", decls = declCount)
             val phase1Passed = lastExit == 0 && auditOk
-            val hasPreSeedStubs = assign.kind == JobKind.LEAN && assign.stagedStubs.isNotEmpty()
             var preScannedArtifacts: Map<String, BuildArtifactLayout.LocalModuleScan>? = null
             if (phase1Passed && !assign.kind.isTypecheck() && !hasPreSeedStubs) {
                 // Save build seed strictly from clean Phase 1 BEFORE any Phase 2 temporary stubs are materialized.
@@ -590,10 +612,10 @@ class LeanExecutor(
         artifactTransport: WorkerTransport,
         onProgress: suspend (phase: JobPhase, logChunk: String, stepUpdates: List<JobStepUpdate>) -> Unit,
         isCancelled: () -> Boolean,
-    ): Pair<Boolean, VerifiedArtifactManifestDto?> {
+    ): Pair<Set<String>, VerifiedArtifactManifestDto?> {
         return try {
             val remoteManifest = artifactTransport.fetchArtifactManifest(assign.jobId)
-                ?: return false to null
+                ?: return emptySet<String>() to null
             val res = BuildArtifactSync.syncRemoteBundles(
                 jobId = assign.jobId,
                 remoteManifest = remoteManifest,
@@ -611,8 +633,8 @@ class LeanExecutor(
                         listOf(JobStepUpdate("sync_cache", "running", "拉取中央缓存第 $batchNum/$batchCount 批 · $sizeText", downloadedBlobs.toLong(), totalMissing.toLong(), "blobs")),
                     )
                 },
-            ) ?: return false to null
-            if (res.appliedModules == 0) return false to remoteManifest
+            ) ?: return emptySet<String>() to null
+            if (res.appliedModules == 0) return emptySet<String>() to remoteManifest
             onProgress(
                 JobPhase.SEEDING,
                 "[Voirilean] Incremental artifact sync: applied ${res.appliedModules} module(s) from central verified cache " +
@@ -626,13 +648,13 @@ class LeanExecutor(
                 ),
             )
             runCatching { artifactBlobCache.pruneIfNeeded() }
-            true to remoteManifest
+            res.appliedPaths to remoteManifest
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
             logger.warning("Remote artifact cache sync skipped for job ${assign.jobId}: ${t.message}")
             onProgress(JobPhase.SEEDING, "[Voirilean] Remote artifact cache sync skipped: ${t.message}\n", emptyList())
-            false to null
+            emptySet<String>() to null
         }
     }
 
@@ -777,30 +799,24 @@ class LeanExecutor(
         moduleRoot: String,
         manifest: Map<String, FileEntry>,
         expectedLakeManifestSha: String?,
+        expectedTargetsUmbrellaSha: String? = null,
     ): String? {
-        for ((relPath, entry) in manifest) {
-            if (!isProtectedBuildPath(relPath, moduleRoot)) continue
+        fun checkFileSha(relPath: String, expectedSha: String): String? {
             val file = runCatching { FileUtils.resolveSafePath(workDir, relPath) }.getOrElse {
                 return "Protected build file path compromised after compilation: $relPath (${it.message})"
             }
-            if (!file.isFile) {
-                return "Protected build file missing after compilation: $relPath"
-            }
-            val actualSha = FileUtils.sha256Hex(file.readBytes())
-            if (!actualSha.equals(entry.sha256, ignoreCase = true)) {
+            if (!file.isFile) return "Protected build file missing after compilation: $relPath"
+            if (!FileUtils.sha256Hex(file.readBytes()).equals(expectedSha, ignoreCase = true)) {
                 return "Protected build file modified during compilation: $relPath"
             }
+            return null
         }
-        if (expectedLakeManifestSha != null) {
-            val lmFile = File(workDir, "lake-manifest.json")
-            if (!lmFile.isFile) {
-                return "Protected build file missing after compilation: lake-manifest.json"
-            }
-            val actualLmSha = FileUtils.sha256Hex(lmFile.readBytes())
-            if (!actualLmSha.equals(expectedLakeManifestSha, ignoreCase = true)) {
-                return "Protected build file modified during compilation: lake-manifest.json"
-            }
+        for ((relPath, entry) in manifest) {
+            if (!isProtectedBuildPath(relPath, moduleRoot)) continue
+            checkFileSha(relPath, entry.sha256)?.let { return it }
         }
+        if (expectedLakeManifestSha != null) checkFileSha("lake-manifest.json", expectedLakeManifestSha)?.let { return it }
+        if (expectedTargetsUmbrellaSha != null) checkFileSha(LeanImportsGenerator.TARGETS_UMBRELLA_PATH, expectedTargetsUmbrellaSha)?.let { return it }
         val specsPfx = LeanImportsGenerator.specsPrefix(moduleRoot)
         val expectedSpecsAndTargets = manifest.keys.filter { it.startsWith(specsPfx) || it.startsWith("src/Targets/") }.toSet()
         for (dirRel in listOf("src/$moduleRoot/Specs", "src/Targets")) {
