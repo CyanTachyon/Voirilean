@@ -98,8 +98,6 @@ data class CardRecord(
         }
     val targetPath: String?
         get() = if (hasTargetCode) "src/Targets/$code.lean" else null
-    val deliverables: List<String>
-        get() = if (kind == CardKind.MAINTENANCE) emptyList() else dev.voirilyn.voirilean.jobs.CardGraphValidator.ownedCodePaths(ownedPaths)
     val notesPaths: List<String>
         get() = if (kind == CardKind.GENESIS) emptyList() else listOf("notes/$code.tex")
 }

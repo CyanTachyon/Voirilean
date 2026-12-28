@@ -183,17 +183,9 @@ class JobService(
         if (outside.isNotEmpty()) {
             return CandidateBuildResult.Err(HttpStatus.PathNotOwned, "存在越权修改的文件: ${outside.joinToString(", ")}")
         }
-        val effectiveFull = headFiles.toMutableMap()
-        for ((path, entry) in overlay) if (entry == null) effectiveFull.remove(path) else effectiveFull[path] = entry
-        for (deliv in card.deliverables) {
-            val p = deliv.trimEnd('/')
-            if (effectiveFull.keys.none { it == p || it.startsWith("$p/") }) {
-                return CandidateBuildResult.Err(HttpStatus.BadRequest, "缺少必需交付物: $deliv")
-            }
-        }
         if (project.config.requireCardNotes && card.kind != CardKind.MAINTENANCE) {
             val notePath = "notes/${card.code}.tex"
-            val noteEntry = effectiveFull[notePath]
+            val noteEntry = (if (notePath in overlay) overlay[notePath] else headFiles[notePath])
                 ?: return CandidateBuildResult.Err(HttpStatus.BadRequest, "项目启用了 require_card_notes，缺少数学笔记 $notePath")
             if (sourceStore.readObjectBytes(noteEntry.sha256).toString(Charsets.UTF_8).isBlank()) {
                 return CandidateBuildResult.Err(HttpStatus.BadRequest, "数学笔记 $notePath 不能为空")
