@@ -475,7 +475,7 @@ class JobService(
         unauthorizedMsg: String,
         defaultFailPrefix: String,
     ): Boolean {
-        if (!node.allowAcceptance) {
+        if (!node.allowsJobKind(job.kind)) {
             finishJobSimple(job, node.id, JobState.FAILED, result.exitCode, unauthorizedMsg, result)
             return true
         }
@@ -620,7 +620,7 @@ class JobService(
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyJobsChanged()
 
-        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = false)) {
+        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, kind)) {
             "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，诊断任务已进入排队等待。"
         } else null
         return CheckResponse(rec.id, project.id, session.id, kind.name, targetPath, rec.state, warning, createdAt = rec.createdAt)
@@ -681,7 +681,7 @@ class JobService(
 
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyJobsChanged()
-        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
+        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, JobKind.ACCEPTANCE)) {
             "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
         } else null
         return FinishResponse(
@@ -832,9 +832,9 @@ class JobService(
             } else null
             var changedProject: ProjectId? = null
             if (freshJob.kind.isTypecheck()) {
-                if (!node.allowAcceptance) {
+                if (!node.allowsJobKind(freshJob.kind)) {
                     appliedState = JobState.FAILED
-                    appliedReason = "节点 ${node.nodeName} 未获得管理员验收授权，禁止执行 ${freshJob.kind}"
+                    appliedReason = "节点 ${node.nodeName} 未获得受信任预检授权，禁止执行 ${freshJob.kind}"
                 } else {
                     val applyErr = cardSplitService.applyTypecheckResultInTx(
                         lockedProject = lockedProject,
@@ -1045,7 +1045,7 @@ class JobService(
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyChanged(project.id)
         snapshotService.notifyJobsChanged()
-        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, requireAcceptance = true)) {
+        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, JobKind.REBUILD)) {
             "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，重编译预热作业已进入队列等待。"
         } else null
         logger.info("Queued REBUILD job ${created.id.value} for project=${project.id.value} (leanRev=#${project.headLeanRevisionSeq}, clean=$clean, by=${actor?.username ?: "console"})")

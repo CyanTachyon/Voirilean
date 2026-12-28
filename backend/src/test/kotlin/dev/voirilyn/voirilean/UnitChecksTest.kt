@@ -163,7 +163,9 @@ private fun sampleWorkerNode(
     isBuiltinCentral = isBuiltinCentral,
     enabled = true,
     configuredSlots = 4,
+    trusted = true,
     allowDiagnostic = true,
+    allowTypecheck = true,
     allowAcceptance = true,
     preferRemoteForDiagnostic = true,
     readyEnvs = emptyList(),
@@ -684,7 +686,7 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
         cache.saveSeed(wsSrc, false, k1, inputs)
 
         val wsDst = tmp.resolve("ws-dst").toFile().apply { assertTrue(mkdirs(), "mkdir wsDst") }
-        assertTrue(cache.restoreSeed(wsDst, false, k1, inputs, "Demo").restored, "restoreSeed should hit saved seed")
+        assertTrue(cache.restoreSeed(wsDst, k1, inputs, "Demo").restored, "restoreSeed should hit saved seed")
         assertTrue(File(wsDst, ".lake/build/lib/Demo/Impl/Keep.olean").isFile, "Keep.olean must be restored")
         assertTrue(!File(wsDst, ".lake/build/lib/Demo/Impl/Old.olean").exists(), "stale Old.olean must be pruned on restore")
         assertTrue(File(wsDst, ".lake/build/lib/lean/Demo/Impl/Keep.olean").isFile, "Lean 4.16 Keep.olean must be restored")
@@ -693,7 +695,7 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
         val fallbackCache = BuildSeedCache(tmp.resolve("cache-fallback").toFile())
         fallbackCache.saveSeed(wsSrc, true, k1, inputs)
         val wsFallback = tmp.resolve("ws-fallback").toFile().apply { assertTrue(mkdirs(), "mkdir wsFallback") }
-        assertTrue(fallbackCache.restoreSeed(wsFallback, false, k1, inputs, "Demo").restored, "diagnostic restoreSeed must fall back to verified seed")
+        assertTrue(fallbackCache.restoreSeed(wsFallback, k1, inputs, "Demo").restored, "restoreSeed must fall back to verified seed")
         assertTrue(File(wsFallback, ".lake/build/lib/lean/Demo/Impl/Keep.olean").isFile, "fallback verified Keep.olean must be restored")
 
         // Concurrent restore + save/prune stress test
@@ -705,7 +707,7 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
                 try {
                     for (iter in 0 until 6) {
                         val wd = tmp.resolve("conc-r-$tid-$iter").toFile().apply { mkdirs() }
-                        assertTrue(cache.restoreSeed(wd, false, k1, inputs, "Demo").restored, "concurrent restoreSeed must succeed")
+                        assertTrue(cache.restoreSeed(wd, k1, inputs, "Demo").restored, "concurrent restoreSeed must succeed")
                         val content = File(wd, ".lake/build/lib/Demo/Impl/Keep.olean").readText()
                         assertTrue(content == "keep-olean-payload", "restored Keep.olean payload corrupted")
                     }
@@ -745,7 +747,7 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
         val smartCache = BuildSeedCache(tmp.resolve("cache-smart").toFile())
         smartCache.saveSeed(wsEmpty, false, k1, allThreeInputs)
         val wsEmptyDst = tmp.resolve("ws-empty-dst").toFile().apply { assertTrue(mkdirs(), "mkdir wsEmptyDst") }
-        assertTrue(!smartCache.restoreSeed(wsEmptyDst, false, k1, allThreeInputs).restored, "0-.olean build must NOT be saved or restored")
+        assertTrue(!smartCache.restoreSeed(wsEmptyDst, k1, allThreeInputs).restored, "0-.olean build must NOT be saved or restored")
 
         // 2. Cross-pool best-score selection: full 3-module verified seed beats newer partial 1-module diagnostic seed
         val wsFull = tmp.resolve("ws-full").toFile()
@@ -761,7 +763,7 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
         smartCache.saveSeed(wsPartial, false, k1, allThreeInputs)
 
         val wsCrossDst = tmp.resolve("ws-cross-dst").toFile().apply { assertTrue(mkdirs(), "mkdir wsCrossDst") }
-        val crossRes = smartCache.restoreSeed(wsCrossDst, false, k1, allThreeInputs)
+        val crossRes = smartCache.restoreSeed(wsCrossDst, k1, allThreeInputs)
         assertTrue(crossRes.restored, "cross-pool restore must succeed")
         assertTrue(crossRes.pool == "verified", "full verified seed must beat newer partial diag seed, got=${crossRes.pool}")
         assertTrue(crossRes.matchedModules == 3 && crossRes.seedModules == 3, "expected 3/3 matched modules, got=${crossRes.matchedModules}/${crossRes.seedModules}")
@@ -779,7 +781,7 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
 
         val reloadedCorruptCache = BuildSeedCache(tmp.resolve("cache-corrupt").toFile())
         val wsCorruptDst = tmp.resolve("ws-corrupt-dst").toFile().apply { assertTrue(mkdirs(), "mkdir wsCorruptDst") }
-        val corruptRes = reloadedCorruptCache.restoreSeed(wsCorruptDst, false, k1, allThreeInputs)
+        val corruptRes = reloadedCorruptCache.restoreSeed(wsCorruptDst, k1, allThreeInputs)
         assertTrue(!corruptRes.restored, "mismatched meta.json referencing missing .olean must be rejected cleanly")
 
         // 4. Per-slotKey dedupe + byte-budget true LRU eviction (verified=1/project, diagnostic=1/session)
@@ -797,11 +799,11 @@ private fun testBuildSeedCacheCompatAndConcurrentRefcount() {
             evictCache.saveSeed(wsA1, false, k1, inA1, "$k1:sessA"); Thread.sleep(10)
             evictCache.saveSeed(wsA2, false, k1, inA2, "$k1:sessA"); Thread.sleep(10)
             evictCache.saveSeed(wsB, false, k1, inB, "$k1:sessB"); Thread.sleep(10)
-            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-hit-a").toFile().apply { mkdirs() }, false, k1, inA2).matchedModules == 1, "sessA must hit")
+            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-hit-a").toFile().apply { mkdirs() }, k1, inA2).matchedModules == 1, "sessA must hit")
             Thread.sleep(10); evictCache.saveSeed(wsC, false, k1, inC, "$k1:sessC")
             assertTrue(tmp.resolve("cache-evict/diagnostic").toFile().listFiles { f -> f.isDirectory && !f.name.startsWith(".") }?.size == 2, "must keep 2 sessions (A+C)")
-            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-chk-a").toFile().apply { mkdirs() }, false, k1, inA2).matchedModules == 1, "active sessA survives LRU")
-            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-chk-b").toFile().apply { mkdirs() }, false, k1, inB).matchedModules == 0, "untouched sessB evicted by LRU")
+            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-chk-a").toFile().apply { mkdirs() }, k1, inA2).matchedModules == 1, "active sessA survives LRU")
+            assertTrue(evictCache.restoreSeed(tmp.resolve("ws-chk-b").toFile().apply { mkdirs() }, k1, inB).matchedModules == 0, "untouched sessB evicted by LRU")
             evictCache.saveSeed(wsA1, true, k1, inA1); Thread.sleep(10)
             evictCache.saveSeed(wsA2, true, k1, inA2); Thread.sleep(10)
             evictCache.saveSeed(wsB, true, k2, inB)
@@ -1299,8 +1301,17 @@ private fun testPass5SecurityGuards() {
     assertTrue(JobKind.ACCEPTANCE.requiresTrustedWorker(), "ACCEPTANCE requires trusted worker")
     assertTrue(JobKind.SPLIT_TYPECHECK.requiresTrustedWorker(), "SPLIT_TYPECHECK requires trusted worker")
     assertTrue(JobKind.TERMINAL_TYPECHECK.requiresTrustedWorker(), "TERMINAL_TYPECHECK requires trusted worker")
+    assertTrue(JobKind.REFUTATION_CHECK.requiresTrustedWorker(), "REFUTATION_CHECK requires trusted worker")
     assertTrue(!JobKind.LEAN.requiresTrustedWorker(), "LEAN does not require trusted worker")
     assertTrue(!JobKind.CHECK.requiresTrustedWorker(), "CHECK does not require trusted worker")
+    for (k in JobKind.entries) {
+        val untrustedAll = WorkerNodeRecord.allowsJobKind(k, trusted = false, allowDiagnostic = true, allowTypecheck = true, allowAcceptance = true)
+        assertTrue(untrustedAll == (!k.requiresTrustedWorker()), "untrusted node must reject trusted kind $k")
+        val typecheckOnly = WorkerNodeRecord.allowsJobKind(k, trusted = true, allowDiagnostic = false, allowTypecheck = true, allowAcceptance = false)
+        assertTrue(typecheckOnly == k.isTypecheck(), "typecheck-only node mismatch on $k")
+        val acceptOnly = WorkerNodeRecord.allowsJobKind(k, trusted = true, allowDiagnostic = false, allowTypecheck = false, allowAcceptance = true)
+        assertTrue(acceptOnly == k.canPublishArtifacts(), "acceptance-only node mismatch on $k")
+    }
 
     val tmp = Files.createTempDirectory("vl-unit-cgroup")
     try {
@@ -3791,7 +3802,7 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
             WorkerFrame.CentralWelcome(
                 nodeId = "n1",
                 config = WorkerFrame.CentralConfigUpdate(
-                    true, 2, true, false, allowAgentSandbox = true, agentSandboxSlots = 2,
+                    true, 2, false, true, false, false, allowAgentSandbox = true, agentSandboxSlots = 2,
                     capacity = WorkerCapacityConfig(memoryFraction = 0.85, remoteCacheSyncMinGapModules = 3),
                 ),
                 heartbeatIntervalSeconds = 15L,

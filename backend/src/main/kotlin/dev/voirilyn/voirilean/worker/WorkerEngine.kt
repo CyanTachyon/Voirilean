@@ -46,7 +46,9 @@ class WorkerEngine(
 
     @Volatile var configuredSlots: Int = 1
     @Volatile var enabled: Boolean = true
+    @Volatile var trusted: Boolean = false
     @Volatile var allowDiagnostic: Boolean = true
+    @Volatile var allowTypecheck: Boolean = false
     @Volatile var allowAcceptance: Boolean = false
 
     private val slotLock = Any()
@@ -71,7 +73,9 @@ class WorkerEngine(
     fun applyConfig(cfg: WorkerFrame.CentralConfigUpdate) {
         this.configuredSlots = cfg.configuredSlots
         this.enabled = cfg.enabled
+        this.trusted = cfg.trusted
         this.allowDiagnostic = cfg.allowDiagnostic
+        this.allowTypecheck = cfg.allowTypecheck
         this.allowAcceptance = cfg.allowAcceptance
         ConfigLoader.applyWorkerCapacity(cfg.capacity)
         sandboxManager.configure(
@@ -126,7 +130,7 @@ class WorkerEngine(
             }
             is WorkerFrame.CentralConfigUpdate -> {
                 applyConfig(frame)
-                logger.info("Updated worker config from central: slots=$configuredSlots, enabled=$enabled, diag=$allowDiagnostic, accept=$allowAcceptance, sandbox=${frame.allowAgentSandbox}/${frame.agentSandboxSlots} (${frame.agentSandboxMemoryMb}MiB, ${frame.agentSandboxCpuCores}CPU, ${frame.agentSandboxPidsLimit}pids)")
+                logger.info("Updated worker config from central: slots=$configuredSlots, enabled=$enabled, trusted=$trusted, diag=$allowDiagnostic, typecheck=$allowTypecheck, accept=$allowAcceptance, sandbox=${frame.allowAgentSandbox}/${frame.agentSandboxSlots} (${frame.agentSandboxMemoryMb}MiB, ${frame.agentSandboxCpuCores}CPU, ${frame.agentSandboxPidsLimit}pids)")
             }
             is WorkerFrame.CentralJobAssign -> handleJobAssign(scope, transport, frame)
             is WorkerFrame.CentralJobCancel -> {
@@ -213,8 +217,7 @@ class WorkerEngine(
             sendReject(transport, assign.jobId, "Node is disabled")
             return
         }
-        val roleAllowed = if (assign.kind.requiresTrustedWorker()) allowAcceptance else allowDiagnostic
-        if (!roleAllowed) {
+        if (!WorkerNodeRecord.allowsJobKind(assign.kind, trusted, allowDiagnostic, allowTypecheck, allowAcceptance)) {
             sendReject(transport, assign.jobId, "Node role does not allow ${assign.kind}")
             return
         }
@@ -307,7 +310,7 @@ class WorkerEngine(
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                     budgetProvider = { currentBudget(hw) },
                     artifactTransport = transport,
-                    canPublishVerifiedArtifacts = allowAcceptance && assign.kind.canPublishArtifacts(),
+                    canPublishVerifiedArtifacts = trusted && allowAcceptance && assign.kind.canPublishArtifacts(),
                 )
                 if (outcome.state != "CANCELLED" && !cancelledJobs.contains(assign.jobId)) {
                     if (!toolchainManager.isReady(assign.runtimeEnvHash)) {

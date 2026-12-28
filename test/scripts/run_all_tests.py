@@ -419,7 +419,7 @@ def configure_central_and_t1():
     cy_txt = central_yaml.read_text(encoding="utf-8")
     for section in ["ktor:", "database:", "system:", "auth:", "sessions:", "jobs:", "files:", "localExecutor:", "runtime:", "logger:"]:
         assert_true(section in cy_txt, f"central.yaml missing section {section}")
-    for k in ["enabled: true", "allowDiagnostic: true", "allowAcceptance: true", "preferRemoteForDiagnostic: true"]:
+    for k in ["enabled: true", "allowDiagnostic: true", "allowTypecheck: true", "allowAcceptance: true", "preferRemoteForDiagnostic: true"]:
         assert_true(k in cy_txt, f"central.yaml localExecutor must default {k}")
     record("T1", "first_run_central_config_generation", True)
 
@@ -1088,7 +1088,9 @@ def test_t5_workers_and_auto_provision(users_ctx):
     assert_true(len(nodes["worker-diag"]["readyEnvs"]) >= 1)
     central_node = nodes["central"]
     assert_eq(central_node["isBuiltinCentral"], True)
+    assert_eq(central_node["trusted"], True)
     assert_eq(central_node["allowDiagnostic"], True)
+    assert_eq(central_node["allowTypecheck"], True)
     assert_eq(central_node["allowAcceptance"], True)
     assert_eq(central_node["preferRemoteForDiagnostic"], True)
     record("T5", "worker_auto_provision_ready_and_failed_envs", True)
@@ -1096,10 +1098,11 @@ def test_t5_workers_and_auto_provision(users_ctx):
     central_id = central_node["id"]
     accept_id = nodes["worker-accept"]["id"]
     diag_id = nodes["worker-diag"]["id"]
-    http_req("PATCH", f"/api/workers/{accept_id}", token=bob_tok, body={"allowAcceptance": True}, expect_statuses=(403,))
+    http_req("PATCH", f"/api/workers/{accept_id}", token=bob_tok, body={"trusted": True, "allowAcceptance": True}, expect_statuses=(403,))
+    http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"allowAcceptance": True}, expect_statuses=(400,))
     http_req("PATCH", f"/api/workers/{central_id}", token=alice_tok, body={"enabled": False}, expect_statuses=(403,))
     http_req("DELETE", f"/api/workers/{central_id}", token=admin_tok, expect_statuses=(400,))
-    http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"allowAcceptance": True, "allowDiagnostic": True, "enabled": True})
+    http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"trusted": True, "allowTypecheck": True, "allowAcceptance": True, "allowDiagnostic": True, "enabled": True})
     http_req("PATCH", f"/api/workers/{diag_id}", token=alice_tok, body={"configuredSlots": 2, "capacity": {"remoteCacheSyncMinGapModules": 3}})
     http_req("PATCH", f"/api/workers/{accept_id}", token=admin_tok, body={"configuredSlots": 2})
     # Temporarily disable built-in central executor so T6~T12 isolate remote-worker & 0-worker behavior; T14 re-enables and tests it.
@@ -1852,7 +1855,9 @@ def test_t14_builtin_central_executor_and_force_giveup(users_ctx, t12_sid: str, 
     # Re-enable built-in central with 0 remote workers online -> must pick up and pass T12's queued CHECK!
     http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={
         "enabled": True,
+        "trusted": True,
         "allowDiagnostic": True,
+        "allowTypecheck": True,
         "allowAcceptance": True,
         "preferRemoteForDiagnostic": True,
     })
@@ -3255,7 +3260,9 @@ def test_t22_project_rebuild_verification_and_cache_prewarm(users_ctx):
     http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={
         "enabled": False,
         "configuredSlots": central_worker["configuredSlots"],
+        "trusted": central_worker["trusted"],
         "allowDiagnostic": central_worker["allowDiagnostic"],
+        "allowTypecheck": central_worker["allowTypecheck"],
         "allowAcceptance": central_worker["allowAcceptance"],
     }, expect_statuses=(200,))
     try:
@@ -3282,7 +3289,9 @@ def test_t22_project_rebuild_verification_and_cache_prewarm(users_ctx):
         http_req("PATCH", f"/api/workers/{central_id}", token=admin_tok, body={
             "enabled": True,
             "configuredSlots": central_worker["configuredSlots"],
+            "trusted": central_worker["trusted"],
             "allowDiagnostic": central_worker["allowDiagnostic"],
+            "allowTypecheck": central_worker["allowTypecheck"],
             "allowAcceptance": central_worker["allowAcceptance"],
         }, expect_statuses=(200,))
 

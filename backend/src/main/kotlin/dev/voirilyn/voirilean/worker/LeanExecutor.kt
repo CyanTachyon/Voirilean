@@ -218,7 +218,6 @@ class LeanExecutor(
             } else {
                 buildSeedCache.restoreSeed(
                     workDir = workDir,
-                    verifiedOnly = assign.kind.canPublishArtifacts(),
                     compatKey = compatKey,
                     inputs = inputs,
                     moduleRoot = assign.moduleRoot,

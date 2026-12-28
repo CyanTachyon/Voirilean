@@ -23,7 +23,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val isBuiltinCentral = bool("is_builtin_central").default(false)
         val enabled = bool("enabled").default(true)
         val configuredSlots = integer("configured_slots").default(1)
+        val trusted = bool("trusted").default(false)
         val allowDiagnostic = bool("allow_diagnostic").default(true)
+        val allowTypecheck = bool("allow_typecheck").default(false)
         val allowAcceptance = bool("allow_acceptance").default(false)
         val preferRemoteForDiagnostic = bool("prefer_remote_for_diagnostic").default(true)
         val allowAgentSandbox = bool("allow_agent_sandbox").default(false)
@@ -61,7 +63,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         isBuiltinCentral = row[WorkerNodeTable.isBuiltinCentral],
         enabled = row[WorkerNodeTable.enabled],
         configuredSlots = row[WorkerNodeTable.configuredSlots],
+        trusted = row[WorkerNodeTable.trusted],
         allowDiagnostic = row[WorkerNodeTable.allowDiagnostic],
+        allowTypecheck = row[WorkerNodeTable.allowTypecheck],
         allowAcceptance = row[WorkerNodeTable.allowAcceptance],
         preferRemoteForDiagnostic = row[WorkerNodeTable.preferRemoteForDiagnostic],
         allowAgentSandbox = row[WorkerNodeTable.allowAgentSandbox],
@@ -112,7 +116,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         label: String,
         isBuiltinCentral: Boolean,
         enabled: Boolean,
+        trusted: Boolean,
         allowDiagnostic: Boolean,
+        allowTypecheck: Boolean,
         allowAcceptance: Boolean,
         preferRemoteForDiagnostic: Boolean,
         fields: NodeRuntimeFields,
@@ -146,7 +152,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
             it[table.label] = trimmedLabel
             it[table.isBuiltinCentral] = isBuiltinCentral
             it[table.enabled] = enabled
+            it[table.trusted] = trusted
             it[table.allowDiagnostic] = allowDiagnostic
+            it[table.allowTypecheck] = allowTypecheck
             it[table.allowAcceptance] = allowAcceptance
             it[table.preferRemoteForDiagnostic] = preferRemoteForDiagnostic
             it.writeRuntimeFields(fields)
@@ -160,7 +168,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
                 isBuiltinCentral = isBuiltinCentral,
                 enabled = enabled,
                 configuredSlots = fields.configuredSlots,
+                trusted = trusted,
                 allowDiagnostic = allowDiagnostic,
+                allowTypecheck = allowTypecheck,
                 allowAcceptance = allowAcceptance,
                 preferRemoteForDiagnostic = preferRemoteForDiagnostic,
                 readyEnvs = fields.readyEnvs,
@@ -193,7 +203,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         label = nodeName,
         isBuiltinCentral = false,
         enabled = true,
+        trusted = false,
         allowDiagnostic = true,
+        allowTypecheck = false,
         allowAcceptance = false,
         preferRemoteForDiagnostic = true,
         fields = NodeRuntimeFields(
@@ -213,6 +225,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         label: String,
         defaultEnabled: Boolean,
         defaultAllowDiagnostic: Boolean,
+        defaultAllowTypecheck: Boolean,
         defaultAllowAcceptance: Boolean,
         defaultPreferRemoteForDiagnostic: Boolean,
         configuredDefaultSlots: Int,
@@ -230,7 +243,9 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         label = label,
         isBuiltinCentral = true,
         enabled = defaultEnabled,
+        trusted = true,
         allowDiagnostic = defaultAllowDiagnostic,
+        allowTypecheck = defaultAllowTypecheck,
         allowAcceptance = defaultAllowAcceptance,
         preferRemoteForDiagnostic = defaultPreferRemoteForDiagnostic,
         fields = NodeRuntimeFields(
@@ -298,14 +313,16 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
 
     suspend fun updateConfig(id: WorkerNodeId, req: UpdateWorkerConfigRequest): WorkerNodeRecord? = query {
         val hasChange = listOf(
-            req.configuredSlots, req.allowDiagnostic, req.allowAcceptance, req.preferRemoteForDiagnostic, req.enabled,
+            req.configuredSlots, req.trusted, req.allowDiagnostic, req.allowTypecheck, req.allowAcceptance, req.preferRemoteForDiagnostic, req.enabled,
             req.allowAgentSandbox, req.agentSandboxSlots, req.agentSandboxMemoryMb, req.agentSandboxCpuCores, req.agentSandboxPidsLimit,
             req.capacity,
         ).any { it != null }
         if (hasChange) {
             update({ table.id eq id }) {
                 req.configuredSlots?.let { v -> it[table.configuredSlots] = v }
+                req.trusted?.let { v -> it[table.trusted] = v }
                 req.allowDiagnostic?.let { v -> it[table.allowDiagnostic] = v }
+                req.allowTypecheck?.let { v -> it[table.allowTypecheck] = v }
                 req.allowAcceptance?.let { v -> it[table.allowAcceptance] = v }
                 req.preferRemoteForDiagnostic?.let { v -> it[table.preferRemoteForDiagnostic] = v }
                 req.enabled?.let { v -> it[table.enabled] = v }

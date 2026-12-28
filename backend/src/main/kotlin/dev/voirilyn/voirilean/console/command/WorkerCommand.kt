@@ -30,7 +30,7 @@ object WorkerCommand : TreeCommand(ListCmd) {
                 sender.out(
                     "- ${n.nodeName} (${n.id}) online=$online enabled=${n.enabled} " +
                         "slots=${live?.busySlotsCount ?: 0}/${n.configuredSlots} " +
-                        "diag=${n.allowDiagnostic} accept=${n.allowAcceptance}"
+                        "trusted=${n.trusted} diag=${n.allowDiagnostic} typecheck=${n.allowTypecheck} accept=${n.allowAcceptance}"
                 )
             }
             return true

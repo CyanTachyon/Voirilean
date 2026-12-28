@@ -220,7 +220,7 @@ class JobDispatcher(
     private fun requireArtifactPublishWorker(nodeId: WorkerNodeId, action: String) {
         require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
         val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
-        require(live.allowAcceptance) { "Worker is not authorized to $action verified build artifacts" }
+        require(live.trusted && live.allowAcceptance) { "Worker is not authorized to $action verified build artifacts" }
     }
 
     private suspend fun requirePublishableJobId(nodeId: WorkerNodeId, jobId: String, action: String): JobId {
@@ -577,8 +577,7 @@ class JobDispatcher(
             if ((summary.kind == JobKind.ACCEPTANCE || summary.kind == JobKind.REBUILD) && summary.projectId in inFlightAcceptanceProjects) {
                 continue
             }
-            val requiresTrusted = summary.kind.requiresTrustedWorker()
-            val worker = selectWorker(project.runtimeEnvHash, requiresTrusted, excludeJobId = summary.id.value)
+            val worker = selectWorker(project.runtimeEnvHash, summary.kind, excludeJobId = summary.id.value)
             if (worker == null) {
                 if (runtimeConfig.autoProvision) {
                     val spec = specCache.getOrPut(project.id) {
@@ -587,9 +586,8 @@ class JobDispatcher(
                     if (spec != null) {
                         val singleSpec = listOf(spec)
                         for (candidate in liveWorkers) {
-                            val roleOk = if (requiresTrusted) candidate.allowAcceptance else candidate.allowDiagnostic
                             if (
-                                roleOk &&
+                                candidate.allowsJobKind(summary.kind) &&
                                 eligibleProvisionSpecs(candidate, singleSpec, force = false).isNotEmpty() &&
                                 provisionedNodesThisCycle.add(candidate.record.id)
                             ) {
@@ -709,17 +707,17 @@ class JobDispatcher(
 
     private fun selectWorker(
         runtimeEnvHash: String,
-        requireTrusted: Boolean,
+        kind: JobKind,
         excludeJobId: String? = null,
     ): WorkerRegistry.LiveWorker? {
         val eligible = workerRegistry.listOnlineEnabledWorkers().filter {
             it.hasReadyEnv(runtimeEnvHash) &&
                 it.freeSlotsCount > 0 &&
                 (excludeJobId == null || !it.trackedJobs.containsKey(excludeJobId)) &&
-                if (requireTrusted) it.allowAcceptance else it.allowDiagnostic
+                it.allowsJobKind(kind)
         }
         if (eligible.isEmpty()) return null
-        if (!requireTrusted) {
+        if (!kind.requiresTrustedWorker()) {
             val central = eligible.firstOrNull { it.isBuiltinCentral }
             if (central != null && central.preferRemoteForDiagnostic) {
                 pickLeastLoadedWorker(eligible.filterNot { it.isBuiltinCentral })?.let { return it }

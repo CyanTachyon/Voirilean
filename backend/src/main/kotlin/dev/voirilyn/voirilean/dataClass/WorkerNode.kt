@@ -36,7 +36,9 @@ data class WorkerNodeRecord(
     val isBuiltinCentral: Boolean = false,
     val enabled: Boolean,
     val configuredSlots: Int,
+    val trusted: Boolean = false,
     val allowDiagnostic: Boolean,
+    val allowTypecheck: Boolean = false,
     val allowAcceptance: Boolean,
     val preferRemoteForDiagnostic: Boolean = true,
     val allowAgentSandbox: Boolean = false,
@@ -55,17 +57,36 @@ data class WorkerNodeRecord(
     val diskTotalBytes: Long?,
     val deletedAt: Instant? = null,
 ) {
+    fun allowsJobKind(kind: JobKind): Boolean =
+        allowsJobKind(kind, trusted, allowDiagnostic, allowTypecheck, allowAcceptance)
+
     fun toConfigUpdate() = WorkerFrame.CentralConfigUpdate(
-        enabled, configuredSlots, allowDiagnostic, allowAcceptance,
+        enabled, configuredSlots, trusted, allowDiagnostic, allowTypecheck, allowAcceptance,
         allowAgentSandbox, agentSandboxSlots, agentSandboxMemoryMb, agentSandboxCpuCores, agentSandboxPidsLimit,
         capacity,
     )
+
+    companion object {
+        fun allowsJobKind(
+            kind: JobKind,
+            trusted: Boolean,
+            allowDiagnostic: Boolean,
+            allowTypecheck: Boolean,
+            allowAcceptance: Boolean,
+        ): Boolean = when {
+            kind.canPublishArtifacts() -> trusted && allowAcceptance
+            kind.isTypecheck() -> trusted && allowTypecheck
+            else -> allowDiagnostic
+        }
+    }
 }
 
 @Serializable
 data class UpdateWorkerConfigRequest(
     val configuredSlots: Int? = null,
+    val trusted: Boolean? = null,
     val allowDiagnostic: Boolean? = null,
+    val allowTypecheck: Boolean? = null,
     val allowAcceptance: Boolean? = null,
     val preferRemoteForDiagnostic: Boolean? = null,
     val enabled: Boolean? = null,

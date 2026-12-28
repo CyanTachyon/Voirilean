@@ -65,7 +65,9 @@ sealed interface WorkerFrame {
     data class CentralConfigUpdate(
         val enabled: Boolean,
         val configuredSlots: Int,
+        val trusted: Boolean,
         val allowDiagnostic: Boolean,
+        val allowTypecheck: Boolean,
         val allowAcceptance: Boolean,
         val allowAgentSandbox: Boolean = false,
         val agentSandboxSlots: Int = 0,

@@ -70,7 +70,7 @@ fun Route.workerWsRoutes() {
             if (jobId.isNullOrBlank()) { call.respond(HttpStatusCode.BadRequest); return null }
             val (owner, nodeName) = authenticateWorkerUser(call) ?: return null
             val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeName)
-            if (live == null || (requireAcceptance && !live.allowAcceptance)) {
+            if (live == null || (requireAcceptance && !(live.trusted && live.allowAcceptance))) {
                 call.respond(HttpStatusCode.Forbidden)
                 return null
             }

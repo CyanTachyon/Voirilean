@@ -89,6 +89,7 @@ class CentralLocalExecutor(
             label = localExecutorConfig.label,
             defaultEnabled = localExecutorConfig.enabled,
             defaultAllowDiagnostic = localExecutorConfig.allowDiagnostic,
+            defaultAllowTypecheck = localExecutorConfig.allowTypecheck,
             defaultAllowAcceptance = localExecutorConfig.allowAcceptance,
             defaultPreferRemoteForDiagnostic = localExecutorConfig.preferRemoteForDiagnostic,
             configuredDefaultSlots = hw.recommendedSlots,

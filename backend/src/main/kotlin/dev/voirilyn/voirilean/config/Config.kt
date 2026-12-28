@@ -172,6 +172,7 @@ data class JobConfig(
 data class LocalExecutorConfig(
     val enabled: Boolean = true,
     val allowDiagnostic: Boolean = true,
+    val allowTypecheck: Boolean = true,
     val allowAcceptance: Boolean = true,
     val preferRemoteForDiagnostic: Boolean = true,
     val label: String = "中央服务器 (Central)",

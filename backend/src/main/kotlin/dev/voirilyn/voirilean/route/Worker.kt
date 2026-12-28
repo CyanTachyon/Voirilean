@@ -64,18 +64,24 @@ fun Route.workerRoutes() {
             }
 
             patch {
-                val req = call.receive<UpdateWorkerConfigRequest>()
-                val editingRoles = req.allowDiagnostic != null || req.allowAcceptance != null ||
-                    req.preferRemoteForDiagnostic != null || req.enabled != null ||
-                    req.allowAgentSandbox != null || req.agentSandboxSlots != null ||
-                    req.agentSandboxMemoryMb != null || req.agentSandboxCpuCores != null ||
-                    req.agentSandboxPidsLimit != null
+                val rawReq = call.receive<UpdateWorkerConfigRequest>()
+                val editingRoles = rawReq.trusted != null || rawReq.allowDiagnostic != null ||
+                    rawReq.allowTypecheck != null || rawReq.allowAcceptance != null ||
+                    rawReq.preferRemoteForDiagnostic != null || rawReq.enabled != null ||
+                    rawReq.allowAgentSandbox != null || rawReq.agentSandboxSlots != null ||
+                    rawReq.agentSandboxMemoryMb != null || rawReq.agentSandboxCpuCores != null ||
+                    rawReq.agentSandboxPidsLimit != null
                 val rec = if (editingRoles) {
                     call.requireAdmin()
                     workerNodes.findById(workerIdParam()) ?: finishCall(HttpStatus.NotFound)
                 } else {
                     requireManagedWorker()
                 }
+                val effectiveTrusted = rawReq.trusted ?: rec.trusted
+                if (!effectiveTrusted && (rawReq.allowTypecheck == true || rawReq.allowAcceptance == true)) {
+                    finishCall(HttpStatus.BadRequest.subStatus("非受信任节点不能开启拆卡预检或正式验收授权"))
+                }
+                val req = if (rawReq.trusted == false) rawReq.copy(allowTypecheck = false, allowAcceptance = false) else rawReq
                 req.configuredSlots?.let { slots ->
                     if (slots < 1) {
                         finishCall(HttpStatus.BadRequest.subStatus("槽位数必须 >= 1"))

@@ -95,8 +95,9 @@ class OperationsQueryService(
 
         val liveNodes = workerRegistry.listOnlineEnabledWorkers(nowSec)
         val warnings = mutableListOf<String>()
-        if (liveNodes.none { it.allowDiagnostic }) warnings.add("当前无在线诊断 Worker (allowDiagnostic=true)")
-        if (liveNodes.none { it.allowAcceptance }) warnings.add("当前无在线正式验收 Worker (allowAcceptance=true)")
+        if (liveNodes.none { it.allowsJobKind(JobKind.LEAN) }) warnings.add("当前无在线诊断 Worker (allowDiagnostic=true)")
+        if (liveNodes.none { it.allowsJobKind(JobKind.SPLIT_TYPECHECK) }) warnings.add("当前无在线拆卡/预检 Worker (trusted & allowTypecheck)")
+        if (liveNodes.none { it.allowsJobKind(JobKind.ACCEPTANCE) }) warnings.add("当前无在线正式验收 Worker (trusted & allowAcceptance)")
 
         return OperationsSnapshot(
             observedAt = nowSec,

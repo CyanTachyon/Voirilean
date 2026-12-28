@@ -293,7 +293,9 @@ type CapacityDraft = Record<keyof WorkerCapacityConfig, string>;
 type NodeConfigDraft = {
   configuredSlots: string;
   enabled: boolean;
+  trusted: boolean;
   allowDiagnostic: boolean;
+  allowTypecheck: boolean;
   allowAcceptance: boolean;
   preferRemoteForDiagnostic: boolean;
   allowAgentSandbox: boolean;
@@ -409,7 +411,8 @@ export function ComputeGridView({
     }
   }, [monitorUrl, refreshGrid]);
 
-  const isLeanEnabled = (n: MonitorNode) => n.enabled && (n.allowDiagnostic || n.allowAcceptance);
+  const isLeanEnabled = (n: MonitorNode) =>
+    n.enabled && (n.allowDiagnostic || (n.trusted && (n.allowTypecheck || n.allowAcceptance)));
   const isSandboxReady = (n: MonitorNode) => n.allowAgentSandbox && n.sandbox?.backend === "DOCKER";
 
   const displayNodes = useMemo(() => {
@@ -436,7 +439,9 @@ export function ComputeGridView({
     setDraft({
       configuredSlots: String(node.configuredSlots),
       enabled: node.enabled,
+      trusted: node.trusted,
       allowDiagnostic: node.allowDiagnostic,
+      allowTypecheck: node.allowTypecheck,
       allowAcceptance: node.allowAcceptance,
       preferRemoteForDiagnostic: node.preferRemoteForDiagnostic,
       allowAgentSandbox: node.allowAgentSandbox,
@@ -507,8 +512,10 @@ export function ComputeGridView({
     }
     if (managingNode.canEditRoles) {
       patch.enabled = draft.enabled;
+      patch.trusted = draft.trusted;
       patch.allowDiagnostic = draft.allowDiagnostic;
-      patch.allowAcceptance = draft.allowAcceptance;
+      patch.allowTypecheck = draft.trusted && draft.allowTypecheck;
+      patch.allowAcceptance = draft.trusted && draft.allowAcceptance;
       if (managingNode.isBuiltinCentral) patch.preferRemoteForDiagnostic = draft.preferRemoteForDiagnostic;
       patch.allowAgentSandbox = draft.allowAgentSandbox;
       if (draft.allowAgentSandbox) {
@@ -578,7 +585,9 @@ export function ComputeGridView({
       draft &&
       (draft.configuredSlots !== String(managingNode.configuredSlots) ||
         draft.enabled !== managingNode.enabled ||
+        draft.trusted !== managingNode.trusted ||
         draft.allowDiagnostic !== managingNode.allowDiagnostic ||
+        draft.allowTypecheck !== managingNode.allowTypecheck ||
         draft.allowAcceptance !== managingNode.allowAcceptance ||
         (managingNode.isBuiltinCentral && draft.preferRemoteForDiagnostic !== managingNode.preferRemoteForDiagnostic) ||
         draft.allowAgentSandbox !== managingNode.allowAgentSandbox ||
@@ -746,7 +755,7 @@ export function ComputeGridView({
             const statusDot = node.online ? "dot-online" : "dot-offline";
             const leanActive = isLeanEnabled(node);
             const roleParts = [
-              ...(node.enabled ? [node.allowDiagnostic && "Lean 诊断", node.allowAcceptance && "Lean 验收"] : []),
+              ...(node.enabled ? [node.allowDiagnostic && "Lean 诊断", node.trusted && node.allowTypecheck && "拆卡预检", node.trusted && node.allowAcceptance && "正式验收"] : []),
               node.allowAgentSandbox && "Agent 沙箱",
             ].filter(Boolean);
             const roleLabels = roleParts.length > 0 ? roleParts.join(" / ") : "仅挂机";
@@ -763,6 +772,7 @@ export function ComputeGridView({
                         <code style={{ fontSize: 12, color: "var(--text-3)" }}>{node.nodeName}</code>
                       )}
                       {node.isBuiltinCentral && <span className="vl-badge">中央内置</span>}
+                      {node.trusted && !node.isBuiltinCentral && <span className="vl-badge tone-ok">受信任</span>}
                       {projectFilter && (
                         <span className="vl-status-pill">
                           <span className={`vl-dot ${node.runtimeMatched ? "dot-completed" : "dot-pending"}`} />
@@ -1091,11 +1101,13 @@ export function ComputeGridView({
                   </label>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4 }}>
                     {([
-                      ["allowDiagnostic", "承担 Lean 诊断任务 (LEAN / CHECK)"],
-                      ["allowAcceptance", "承担正式验收、拆卡与终检（受信任节点）"],
-                      ...(managingNode.isBuiltinCentral ? [["preferRemoteForDiagnostic", "普通诊断优先派发至远程算力节点"] as const] : []),
-                    ] as const).map(([key, label]) => (
-                      <VlCheckbox key={key} checked={draft[key]} disabled={!managingNode.canEditRoles || busyId === managingNode.id} onChange={v => setDraft(d => (d ? { ...d, [key]: v } : d))} label={label} />
+                      ["trusted", "受信任节点（允许授权拆卡预检与正式验收）", false],
+                      ["allowDiagnostic", "承担 Lean 诊断任务 (LEAN / CHECK)", false],
+                      ["allowTypecheck", "承担拆卡、终检与证伪预检 (SPLIT / TERMINAL / REFUTATION)", true],
+                      ["allowAcceptance", "承担正式验收与全量重编译 (ACCEPTANCE / REBUILD)", true],
+                      ...(managingNode.isBuiltinCentral ? [["preferRemoteForDiagnostic", "普通诊断优先派发至远程算力节点", false] as const] : []),
+                    ] as const).map(([key, label, needTrust]) => (
+                      <VlCheckbox key={key} checked={draft[key]} disabled={!managingNode.canEditRoles || busyId === managingNode.id || (needTrust && !draft.trusted)} onChange={v => setDraft(d => (d ? { ...d, [key]: v, ...(key === "trusted" && !v ? { allowTypecheck: false, allowAcceptance: false } : {}) } : d))} label={label} />
                     ))}
                   </div>
                 </>

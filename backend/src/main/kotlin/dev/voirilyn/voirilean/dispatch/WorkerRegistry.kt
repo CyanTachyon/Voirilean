@@ -59,9 +59,12 @@ class WorkerRegistry {
         val isBuiltinCentral: Boolean get() = record.isBuiltinCentral
         val configuredSlots: Int get() = record.configuredSlots
         val enabled: Boolean get() = record.enabled
+        val trusted: Boolean get() = record.trusted
         val allowDiagnostic: Boolean get() = record.allowDiagnostic
+        val allowTypecheck: Boolean get() = record.allowTypecheck
         val allowAcceptance: Boolean get() = record.allowAcceptance
         val preferRemoteForDiagnostic: Boolean get() = record.preferRemoteForDiagnostic
+        fun allowsJobKind(kind: JobKind): Boolean = record.allowsJobKind(kind)
 
         val busySlotsCount: Int
             get() = maxOf(reportedBusySlotsCount, trackedJobs.values.count { it.running })
@@ -175,7 +178,7 @@ class WorkerRegistry {
         if (previous != null && previous !== live) {
             previous.transport.close(CloseReason(4001, "Replaced by newer connection"))
         }
-        logger.info("Worker connected: ${record.nodeName} (${record.id}), slots=${record.configuredSlots}, readyEnvs=${env.readyEnvs.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}")
+        logger.info("Worker connected: ${record.nodeName} (${record.id}), slots=${record.configuredSlots}, readyEnvs=${env.readyEnvs.size}, trusted=${record.trusted}, diag=${record.allowDiagnostic}, typecheck=${record.allowTypecheck}, accept=${record.allowAcceptance}")
         return live
     }
 
@@ -193,7 +196,7 @@ class WorkerRegistry {
         )
         applyRuntimeSnapshot(live, env)
         byId[record.id] = live
-        logger.info("Built-in central executor registered: ${record.nodeName} (${record.id}), enabled=${record.enabled}, slots=${record.configuredSlots}, readyEnvs=${env.readyEnvs.size}, diag=${record.allowDiagnostic}, accept=${record.allowAcceptance}, preferRemote=${record.preferRemoteForDiagnostic}")
+        logger.info("Built-in central executor registered: ${record.nodeName} (${record.id}), enabled=${record.enabled}, slots=${record.configuredSlots}, readyEnvs=${env.readyEnvs.size}, trusted=${record.trusted}, diag=${record.allowDiagnostic}, typecheck=${record.allowTypecheck}, accept=${record.allowAcceptance}, preferRemote=${record.preferRemoteForDiagnostic}")
         return live
     }
 
@@ -235,11 +238,8 @@ class WorkerRegistry {
         }
     }
 
-    fun hasOnlineReadyWorker(runtimeEnvHash: String, requireAcceptance: Boolean): Boolean =
-        listOnlineEnabledWorkers().any { live ->
-            live.hasReadyEnv(runtimeEnvHash) &&
-                if (requireAcceptance) live.allowAcceptance else live.allowDiagnostic
-        }
+    fun hasOnlineReadyWorker(runtimeEnvHash: String, kind: JobKind): Boolean =
+        listOnlineEnabledWorkers().any { it.hasReadyEnv(runtimeEnvHash) && it.allowsJobKind(kind) }
 
     /**
      * Updates in-memory live worker heartbeat state.

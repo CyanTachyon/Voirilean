@@ -585,7 +585,9 @@ export interface MonitorNode {
   ip?: string | null;
   online: boolean;
   enabled: boolean;
+  trusted: boolean;
   allowDiagnostic: boolean;
+  allowTypecheck: boolean;
   allowAcceptance: boolean;
   preferRemoteForDiagnostic: boolean;
   allowAgentSandbox: boolean;

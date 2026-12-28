@@ -276,7 +276,6 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
 
     fun restoreSeed(
         workDir: File,
-        verifiedOnly: Boolean,
         compatKey: String,
         inputs: Map<String, String>,
         moduleRoot: String = "",
@@ -284,19 +283,15 @@ class BuildSeedCache(private val customCacheRoot: File? = null) {
         val targetBuild = File(workDir, ".lake/build")
         if (targetBuild.exists()) return SeedRestoreResult(false)
 
-        val candidates = if (verifiedOnly) {
-            listOfNotNull(verifiedPool.acquireBest(compatKey, inputs, isVerified = true))
-        } else {
-            listOfNotNull(
-                diagPool.acquireBest(compatKey, inputs, isVerified = false),
-                verifiedPool.acquireBest(compatKey, inputs, isVerified = true),
-            ).sortedWith(
-                compareByDescending<AcquiredSeed> { it.score }
-                    .thenByDescending { it.isVerified }
-                    .thenByDescending { it.savedAtMs }
-                    .thenByDescending { it.seedModules }
-            )
-        }
+        val candidates = listOfNotNull(
+            diagPool.acquireBest(compatKey, inputs, isVerified = false),
+            verifiedPool.acquireBest(compatKey, inputs, isVerified = true),
+        ).sortedWith(
+            compareByDescending<AcquiredSeed> { it.score }
+                .thenByDescending { it.isVerified }
+                .thenByDescending { it.savedAtMs }
+                .thenByDescending { it.seedModules }
+        )
         if (candidates.isEmpty()) return SeedRestoreResult(false)
 
         return try {
