@@ -17,6 +17,7 @@ enum class JobKind {
     fun isRebuild(): Boolean = this == REBUILD
     fun canPublishArtifacts(): Boolean = this == ACCEPTANCE || this == REBUILD
     fun isTypecheck(): Boolean = this == SPLIT_TYPECHECK || this == TERMINAL_TYPECHECK || this == REFUTATION_CHECK
+    fun isSessionFormal(): Boolean = isFormalAcceptance() || isTypecheck()
     fun requiresTrustedWorker(): Boolean = this == ACCEPTANCE || this == REBUILD || isTypecheck()
     fun defaultPriority(): Int = when (this) {
         ACCEPTANCE -> 100

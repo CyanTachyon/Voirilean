@@ -306,10 +306,13 @@ fun Application.init() {
     val workspaceZipBuilder by inject<WorkspaceZipBuilder>()
     val agentRunService by inject<dev.voirilyn.voirilean.agent.AgentRunService>()
 
+    val cardSplitService by inject<dev.voirilyn.voirilean.jobs.CardSplitService>()
+    cardSplitService.onTryTriggerDominoesInTx = { proj, uid, out -> jobService.tryTriggerPendingDominoesInTx(proj, uid, out) }
+    cardSplitService.onFinalizeDominoJobs = { pid, ids -> jobService.finalizeDominoJobs(pid, ids) }
     jobService.onDominoEnqueued = { jobDispatcher.wake() }
     jobDispatcher.onSandboxFrame = { node, frame -> agentRunService.onWorkerFrame(node, frame) }
-    jobDispatcher.onWorkerDisconnectedHook = { nodeId -> agentRunService.onWorkerDisconnected(nodeId) }
-    jobDispatcher.onWorkerReconnectedHook = { nodeId -> agentRunService.onWorkerReconnected(nodeId) }
+    jobDispatcher.hasActiveSandboxHook = { nodeId -> agentRunService.hasActiveSandboxOnWorker(nodeId) }
+    jobDispatcher.onWorkerLostHook = { nodeId -> agentRunService.onWorkerLost(nodeId) }
 
     sourceStore.ensureBaseDirs()
     workspaceZipBuilder.ensureDefaultTemplateInitialized()

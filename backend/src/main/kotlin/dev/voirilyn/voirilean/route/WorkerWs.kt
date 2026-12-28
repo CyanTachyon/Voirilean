@@ -39,19 +39,21 @@ fun Route.workerWsRoutes() {
     val workerBundleService = getKoin().get<WorkerBundleService>()
     val agentRunService = getKoin().get<AgentRunService>()
 
-    suspend fun authenticateWorkerUser(call: ApplicationCall, validateNodeName: Boolean = false): Pair<UserRecord, String>? {
+    suspend fun resolveWorkerUser(call: ApplicationCall, validateNodeName: Boolean = false): Pair<Pair<UserRecord, String>?, HttpStatusCode> {
         val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
         val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
         if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || (validateNodeName && !NODE_NAME_REGEX.matches(nodeNameHeader))) {
-            call.respond(HttpStatusCode.BadRequest)
-            return null
+            return null to HttpStatusCode.BadRequest
         }
         val owner = users.findByWorkUuid(uuidHeader)
-        if (owner == null || owner.disabled) {
-            call.respond(HttpStatusCode.Unauthorized)
-            return null
-        }
-        return owner to nodeNameHeader
+        if (owner == null || owner.disabled) return null to HttpStatusCode.Unauthorized
+        return (owner to nodeNameHeader) to HttpStatusCode.OK
+    }
+
+    suspend fun authenticateWorkerUser(call: ApplicationCall, validateNodeName: Boolean = false): Pair<UserRecord, String>? {
+        val (pair, status) = resolveWorkerUser(call, validateNodeName)
+        if (pair == null) call.respond(status)
+        return pair
     }
 
     /** Authenticated worker JAR download for automatic self-update (does not require node online). */
@@ -153,17 +155,13 @@ fun Route.workerWsRoutes() {
     }
 
     webSocket("/ws/worker") {
-        val uuidHeader = call.request.headers["X-User-UUID"]?.trim()
-        val nodeNameHeader = call.request.headers["X-Node-Name"]?.trim()
-        if (uuidHeader.isNullOrBlank() || nodeNameHeader.isNullOrBlank() || !NODE_NAME_REGEX.matches(nodeNameHeader)) {
-            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Missing or invalid X-User-UUID / X-Node-Name"))
+        val (pair, status) = resolveWorkerUser(call, validateNodeName = true)
+        if (pair == null) {
+            val msg = if (status == HttpStatusCode.BadRequest) "Missing or invalid X-User-UUID / X-Node-Name" else "Invalid or disabled X-User-UUID"
+            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, msg))
             return@webSocket
         }
-        val owner = users.findByWorkUuid(uuidHeader)
-        if (owner == null || owner.disabled) {
-            close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Invalid or disabled X-User-UUID"))
-            return@webSocket
-        }
+        val (owner, nodeNameHeader) = pair
 
         val firstFrame = incoming.receiveCatching().getOrNull() as? Frame.Text
         if (firstFrame == null) {

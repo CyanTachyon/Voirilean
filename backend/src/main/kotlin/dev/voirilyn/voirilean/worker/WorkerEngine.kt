@@ -80,7 +80,7 @@ class WorkerEngine(
         ConfigLoader.applyWorkerCapacity(cfg.capacity)
         sandboxManager.configure(
             cfg.allowAgentSandbox,
-            if (cfg.agentSandboxSlots > 0) cfg.agentSandboxSlots else 2,
+            cfg.agentSandboxSlots,
             cfg.agentSandboxMemoryMb,
             cfg.agentSandboxCpuCores,
             cfg.agentSandboxPidsLimit,

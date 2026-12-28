@@ -1001,8 +1001,7 @@ class JobService(
             val completionDurationMs = if (domino != null) {
                 result.durationMs.coerceAtLeast(0L)
             } else {
-                workspaceManager.deleteWorkspace(freshSession.id)
-                sessions.updateState(freshSession.id, SessionState.COMPLETED)
+                cardSplitService.closeSessionInTx(freshSession.id, SessionState.COMPLETED)
                 (now - freshSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L)
             }
             cards.updateStatus(
@@ -1169,10 +1168,8 @@ class JobService(
             CancelTxResult(freshJob, resolvedReason, sessState, changed)
         }
 
-        buildArtifactStore.discardStagedArtifacts(cancelledJob.id)
-        progressTracker.clear(cancelledJob.id.value)
+        cardSplitService.dispatchCancelEffects(listOf(CancelJobEffect(cancelledJob.id, cancelledJob.workerNodeId)))
         val workerId = cancelledJob.workerNodeId
-        if (workerId != null) runCatching { workerRegistry.cancelJob(workerId, cancelledJob.id.value) }
         if (projectChanged) snapshotService.notifyChanged(cancelledJob.projectId)
         snapshotService.notifyJobsChanged()
         finalizeDominoJobs(cancelledJob.projectId, dominoJobIds)

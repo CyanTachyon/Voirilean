@@ -201,7 +201,7 @@ class GitMirrorService(
         }
 
         fun redactSecrets(text: String, secrets: Collection<String>): String =
-            secrets.filter { it.length >= 4 }.fold(text) { acc, s -> acc.replace(s, "***") }
+            dev.voirilyn.voirilean.agent.AgentCrypto.redactSecrets(text, secrets, minLength = 4)
 
         fun validateAndMergeConfig(
             req: ProjectGitConfig,

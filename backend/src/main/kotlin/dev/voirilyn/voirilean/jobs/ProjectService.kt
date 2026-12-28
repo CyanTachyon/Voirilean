@@ -268,16 +268,13 @@ class ProjectService(
                     finishCall(HttpStatus.Conflict.subStatus("项目 '${locked.id.value}' 当前存在上游依赖或被下游项目依赖，禁止修改 leanToolchain（请先解除相关项目间依赖）"))
                 }
                 val files = sourceStore.currentManifest(projectId)
-                val lf = files["lakefile.toml"]?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-                    ?: LeanImportsGenerator.defaultLakefileToml(projectId, locked.moduleRoot)
-                val cleanLf = LeanImportsGenerator.stripInternalRequires(lf)
-                val lm = files["lake-manifest.json"]?.let { sourceStore.readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
-                nextRuntimeEnvHash = SourceStore.computeRuntimeEnvHash(nextToolchain, cleanLf, lm)
+                val spec = sourceStore.buildRuntimeSourceSpec(projectId, overrideToolchain = nextToolchain, manifestFiles = files)
+                nextRuntimeEnvHash = spec.runtimeEnvHash
                 sourceStore.commitDirectFiles(
                     projectId, emptyMap(), copiedEntries = mapOf("lean-toolchain" to preWrittenToolchain.second),
                     regenerateImports = false, lockedProject = locked, currentFiles = files,
                 )
-                newSpec = RuntimeSourceSpec(nextRuntimeEnvHash, nextToolchain, cleanLf, lm)
+                newSpec = spec
             }
             projects.updateProject(projectId, req.title, req.goal, req.status, nextToolchain, nextRuntimeEnvHash, nextConfig)
             newSpec

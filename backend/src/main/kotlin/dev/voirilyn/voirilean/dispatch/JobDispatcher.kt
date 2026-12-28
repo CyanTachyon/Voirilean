@@ -89,15 +89,12 @@ class JobDispatcher(
             else -> diagnosticTimeoutSeconds
         }
 
-        fun pickLeastLoadedWorker(candidates: Collection<WorkerRegistry.LiveWorker>): WorkerRegistry.LiveWorker? =
-            candidates
-                .filter { it.freeSlotsCount > 0 }
-                .minWithOrNull(
-                    compareBy<WorkerRegistry.LiveWorker> { it.occupiedSlotsCount.toDouble() / it.configuredSlots.coerceAtLeast(1) }
-                        .thenByDescending { it.freeSlotsCount }
-                        .thenBy { it.lastAssignedAtMs }
-                        .thenBy { it.record.id.value }
-                )
+        fun pickLeastLoadedWorker(candidates: Collection<WorkerRegistry.LiveWorker>): WorkerRegistry.LiveWorker? {
+            val winnerId = pickLeastLoadedWorkerId(
+                candidates.map { WorkerLoadSnapshot(it.record.id.value, it.configuredSlots, it.occupiedSlotsCount, it.lastAssignedAtMs) }
+            ) ?: return null
+            return candidates.firstOrNull { it.record.id.value == winnerId }
+        }
     }
 
     private val logger = VoirileanLogger.getLogger<JobDispatcher>()
@@ -124,8 +121,8 @@ class JobDispatcher(
     private var dispatcherScope: CoroutineScope? = null
 
     @Volatile var onSandboxFrame: (suspend (WorkerNodeRecord, WorkerFrame) -> Unit)? = null
-    @Volatile var onWorkerDisconnectedHook: ((WorkerNodeId) -> Unit)? = null
-    @Volatile var onWorkerReconnectedHook: ((WorkerNodeId) -> Unit)? = null
+    @Volatile var hasActiveSandboxHook: ((WorkerNodeId) -> Boolean)? = null
+    @Volatile var onWorkerLostHook: (suspend (WorkerNodeId) -> Unit)? = null
     private var loopJob: Job? = null
     private var lastZombieCheckMs: Long = 0L
 
@@ -411,25 +408,28 @@ class JobDispatcher(
         for (wid in disconnected) {
             disconnectGraceJobs.remove(wid)?.cancel()
             reconcileWorkerInFlightJobs(wid, reason = reason)
+            onWorkerLostHook?.invoke(wid)
         }
         if (disconnected.isNotEmpty()) snapshotService.notifyWorkersChanged()
     }
 
     suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String, immediate: Boolean = false) {
-        onWorkerDisconnectedHook?.invoke(nodeId)
         disconnectGraceJobs.remove(nodeId)?.cancel()
         val scope = dispatcherScope
-        if (immediate || scope == null || jobs.listInFlightSummariesByWorker(nodeId).isEmpty()) {
+        val hasWork = jobs.listInFlightSummariesByWorker(nodeId).isNotEmpty() || hasActiveSandboxHook?.invoke(nodeId) == true
+        if (immediate || scope == null || !hasWork) {
             reconcileWorkerInFlightJobs(nodeId, reason = reason)
+            onWorkerLostHook?.invoke(nodeId)
             return
         }
-        logger.info("Worker ${nodeId.value} disconnected with in-flight job(s); waiting ${WORKER_DISCONNECT_GRACE_MS / 1000}s for reconnect before requeueing ($reason)")
+        logger.info("Worker ${nodeId.value} disconnected with active work; waiting ${WORKER_DISCONNECT_GRACE_MS / 1000}s for reconnect before recovery ($reason)")
         val graceJob = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 delay(WORKER_DISCONNECT_GRACE_MS)
                 if (workerRegistry.getLive(nodeId) != null) return@launch
-                logger.warning("Worker ${nodeId.value} did not reconnect within ${WORKER_DISCONNECT_GRACE_MS / 1000}s; requeueing in-flight jobs ($reason)")
+                logger.warning("Worker ${nodeId.value} did not reconnect within ${WORKER_DISCONNECT_GRACE_MS / 1000}s; recovering in-flight jobs & sandboxes ($reason)")
                 reconcileWorkerInFlightJobs(nodeId, reason = reason)
+                onWorkerLostHook?.invoke(nodeId)
                 wake()
             } finally {
                 coroutineContext[Job]?.let { disconnectGraceJobs.remove(nodeId, it) }
@@ -441,7 +441,6 @@ class JobDispatcher(
 
     suspend fun reconcileReconnectedWorker(nodeId: WorkerNodeId, reportedRunningJobIds: Set<String>) {
         disconnectGraceJobs.remove(nodeId)?.cancel()
-        onWorkerReconnectedHook?.invoke(nodeId)
         reconcileWorkerInFlightJobs(
             nodeId = nodeId,
             keepRunningJobIds = reportedRunningJobIds,

@@ -20,6 +20,7 @@ object LeanImportsGenerator {
     const val REFUTATION_MODULE_NAME = "__VoirileanRefutation"
     const val REFUTATION_MODULE_PATH = "src/Targets/$REFUTATION_MODULE_NAME.lean"
     const val REFUTATION_AUDIT_PATH = "test/Test/RefutationAudit.lean"
+    val AUDIT_SCRIPT_PATHS: Set<String> = setOf("test/$AXIOM_AUDIT_MODULE", SPLIT_REDUCTION_AUDIT_PATH, REFUTATION_AUDIT_PATH)
     const val TARGETS_PREFIX = "src/Targets/"
     const val TARGETS_UMBRELLA_PATH = "src/Targets.lean"
     const val INTERNAL_DEPS_DIR = ".voirilean-deps"
@@ -70,11 +71,7 @@ object LeanImportsGenerator {
     fun implPrefix(moduleRoot: String): String = "src/$moduleRoot/Impl/"
     fun umbrellaPath(moduleRoot: String): String = "src/$moduleRoot.lean"
 
-    fun generatedPaths(moduleRoot: String): Set<String> = setOf(
-        umbrellaPath(moduleRoot),
-        "test/Test/AxiomAudit.lean",
-        SPLIT_REDUCTION_AUDIT_PATH,
-    )
+    fun generatedPaths(moduleRoot: String): Set<String> = setOf(umbrellaPath(moduleRoot)) + AUDIT_SCRIPT_PATHS
 
     fun isInternalDepPath(rawPath: String): Boolean {
         val cleaned = rawPath.trim().removePrefix("./")

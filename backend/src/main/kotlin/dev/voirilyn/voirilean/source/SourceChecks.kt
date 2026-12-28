@@ -167,7 +167,7 @@ object SourceChecks {
         inlineTexts: Map<String, String> = emptyMap(),
     ): SourceCheckResult {
         val tokensKey = forbiddenTokens.joinToString("\u0000")
-        val leanKeys = files.keys.filter { it.endsWith(".lean") && it != "test/Test/AxiomAudit.lean" && !it.startsWith(".lake/") }
+        val leanKeys = files.keys.filter { it.endsWith(".lean") && it !in LeanImportsGenerator.AUDIT_SCRIPT_PATHS && !it.startsWith(".lake/") }
         return scanEntries(leanKeys, forbiddenTokens, exemptPaths) { relPath, norm, isExempt, regexes ->
             inlineTexts[relPath]?.let { scanSingleFile(norm, it, isExempt, regexes()) }
                 ?: files.getValue(relPath).sha256.let { sha ->

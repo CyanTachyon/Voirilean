@@ -70,7 +70,7 @@ sealed interface WorkerFrame {
         val allowTypecheck: Boolean,
         val allowAcceptance: Boolean,
         val allowAgentSandbox: Boolean = false,
-        val agentSandboxSlots: Int = 0,
+        val agentSandboxSlots: Int = 2,
         val agentSandboxMemoryMb: Int = 1536,
         val agentSandboxCpuCores: Double = 1.5,
         val agentSandboxPidsLimit: Int = 256,

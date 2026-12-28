@@ -362,7 +362,7 @@ class ProjectDependencyService(
         if (!force) {
             val leanTexts = linkedMapOf<String, String>()
             for ((path, entry) in sourceStore.currentManifest(lockedProject.id)) {
-                if (path.endsWith(".lean") && path != "test/Test/AxiomAudit.lean") {
+                if (path.endsWith(".lean") && path !in LeanImportsGenerator.AUDIT_SCRIPT_PATHS) {
                     leanTexts[path] = sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8)
                 }
             }
@@ -510,10 +510,11 @@ class ProjectDependencyService(
     suspend fun cancelDependencyRequest(actor: AuthUser, projectId: ProjectId, reqId: DependencyRequestId): ProjectDependencyRequestView {
         val isProjectAdmin = projectAdmins.canManageProject(actor, projectId)
         val updated = SqlDatabase.tx {
-            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
+            advisoryXactLock(AdvisoryLockKey.DEPENDENCY_GRAPH)
             val lockedReq = projectDependencyRequests.lockForUpdate(reqId)
                 ?: finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不存在: ${reqId.value}"))
             if (lockedReq.projectId != projectId) finishCall(HttpStatus.NotFound.subStatus("依赖变更申请不属于项目 '${projectId.value}'"))
+            projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在: ${projectId.value}"))
             if (lockedReq.requestedByUserId != actor.id && !isProjectAdmin) {
                 finishCall(HttpStatus.Forbidden.subStatus("仅申请人本人或项目管理员可取消该依赖申请"))
             }
@@ -640,7 +641,7 @@ class ProjectDependencyService(
         fun scanEntries(targetProjectId: ProjectId, moduleRoot: String, entries: Map<String, FileEntry>, pathPrefix: String, isDependency: Boolean) {
             val umbrella = LeanImportsGenerator.umbrellaPath(moduleRoot)
             for ((relPath, entry) in entries) {
-                if (!relPath.endsWith(".lean") || relPath == "test/Test/AxiomAudit.lean" || relPath == umbrella) continue
+                if (!relPath.endsWith(".lean") || relPath in LeanImportsGenerator.AUDIT_SCRIPT_PATHS || relPath == umbrella) continue
                 if (isDependency && relPath.startsWith("src/Targets/")) continue
                 val parsed = indexer.indexLeanCached(relPath, entry.sha256) { sourceStore.readObjectBytes(entry.sha256).toString(Charsets.UTF_8) }
                 for (decl in parsed.declarations) {

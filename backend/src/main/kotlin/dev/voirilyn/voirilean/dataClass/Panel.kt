@@ -238,7 +238,7 @@ data class MonitorNode(
     val allowAcceptance: Boolean,
     val preferRemoteForDiagnostic: Boolean = true,
     val allowAgentSandbox: Boolean = false,
-    val agentSandboxSlots: Int = 0,
+    val agentSandboxSlots: Int = 2,
     val agentSandboxMemoryMb: Int = 1536,
     val agentSandboxCpuCores: Double = 1.5,
     val agentSandboxPidsLimit: Int = 256,

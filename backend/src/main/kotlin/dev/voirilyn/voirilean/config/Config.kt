@@ -475,10 +475,6 @@ data class CentralYamlConfig(
 
     fun applyAdminSettings(req: AdminSettingsView): CentralYamlConfig {
         fun cleanList(xs: List<String>) = xs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        fun requireHttpUrl(raw: String, label: String): String = raw.trim().trimEnd('/').also { s ->
-            val u = runCatching { URI(s) }.getOrNull()
-            require(u != null && u.scheme?.lowercase() in setOf("http", "https") && !u.host.isNullOrBlank()) { "$label 必须为合法的 http:// 或 https:// 地址" }
-        }
         fun mergeSecret(incoming: String, clear: Boolean, existing: String) = when {
             clear -> ""; incoming.isNotEmpty() -> incoming; else -> existing
         }
@@ -495,10 +491,7 @@ data class CentralYamlConfig(
         val cleanMcpServers = ag.mcpServers.map { raw ->
             val name = raw.name.trim()
             require(mcpNameRegex.matches(name)) { "MCP 服务器标识名不合法（仅允许 1~32 位字母/数字/下划线/短横线且须字母数字开头）: '$name'" }
-            val url = raw.url.trim().also { s ->
-                val u = runCatching { URI(s) }.getOrNull()
-                require(u != null && u.scheme?.lowercase() in setOf("http", "https") && !u.host.isNullOrBlank()) { "MCP[$name].url 必须为合法的 http:// 或 https:// 地址" }
-            }
+            val url = requireHttpUrl(raw.url, "MCP[$name].url", trimTrailingSlash = false)
             require(raw.timeoutSeconds in 5..300) { "MCP[$name].timeoutSeconds 须在 5..300 秒之间" }
             val mergedHeaders = raw.mergeStoredHeaders(existingMcpByName[name]?.headers.orEmpty())
             McpServerConfig(name, raw.enabled, url, mergedHeaders, cleanList(raw.allowedTools), raw.timeoutSeconds)
@@ -749,3 +742,11 @@ val workerConfig: WorkerConfig get() = ConfigLoader.worker.worker
 var loggerConfig: LoggerConfig
     get() = if (ConfigLoader.activeMode == ServerMode.WORKER) ConfigLoader.worker.logger else ConfigLoader.central.logger
     set(value) = ConfigLoader.setLoggerConfig(value)
+
+fun requireHttpUrl(raw: String, label: String, trimTrailingSlash: Boolean = true): String =
+    raw.trim().let { if (trimTrailingSlash) it.trimEnd('/') else it }.also { s ->
+        val u = runCatching { URI(s) }.getOrNull()
+        require(u != null && u.scheme?.lowercase() in setOf("http", "https") && !u.host.isNullOrBlank()) {
+            "$label 必须为合法的 http:// 或 https:// 地址"
+        }
+    }

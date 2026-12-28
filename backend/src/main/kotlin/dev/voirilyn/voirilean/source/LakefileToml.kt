@@ -110,17 +110,18 @@ object LakefileToml {
             ExternalLakeDependency(name = name, git = git, rev = fields["rev"] ?: "", subDir = fields["subDir"])
         }.sortedBy { it.name.lowercase() }
 
-    fun extractExternalRequireMap(lakefileToml: String): Map<String, List<String>>? = buildMap {
+    fun extractExternalRequireMap(lakefileToml: String): Map<String, Map<String, String>>? = buildMap {
         for (lines in externalRequireTables(lakefileToml)) {
-            val name = nameField(lines)?.lowercase() ?: return null
-            put(name, lines.sorted())
+            val fields = stringFields(lines)
+            val name = fields["name"]?.lowercase() ?: return null
+            put(name, fields)
         }
     }
 
     fun isExternalEnvSuperset(upstreamLakefile: String, downstreamLakefile: String): Boolean {
         val up = extractExternalRequireMap(upstreamLakefile) ?: return false
         val down = extractExternalRequireMap(downstreamLakefile) ?: return false
-        return up.all { (name, lines) -> down[name] == lines }
+        return up.all { (name, fields) -> down[name] == fields }
     }
 
     fun extractDirectDepSlugs(lakefileToml: String): Set<String> {

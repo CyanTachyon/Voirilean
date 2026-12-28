@@ -118,7 +118,6 @@ class AgentRunService(
     private val startingResumeSessions = ConcurrentHashMap.newKeySet<SessionId>()
     private val pendingReplies = ConcurrentHashMap<String, CompletableDeferred<WorkerFrame>>()
     private val pendingOAuthFlows = ConcurrentHashMap<String, PendingOAuthFlow>()
-    private val disconnectGraceJobs = ConcurrentHashMap<WorkerNodeId, Job>()
     private val eventLocks = ConcurrentHashMap<String, Any>()
     private val sandboxPickLock = Any()
     private val cardChangeSeq = MutableStateFlow(0L)
@@ -131,7 +130,6 @@ class AgentRunService(
     private val stopped = AtomicBoolean(false)
     @Volatile private var pendingStartupRuns: List<AgentRunSummary> = emptyList()
 
-    private val formalJobKinds = setOf(JobKind.ACCEPTANCE, JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK)
     private val providerRegex = Regex("^[a-z0-9][a-z0-9._-]{0,47}$")
     private val effortLevels = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
     private val maxInfraRetries = 3
@@ -169,7 +167,6 @@ class AgentRunService(
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
         shuttingDown = true
-        disconnectGraceJobs.values.forEach { it.cancel() }; disconnectGraceJobs.clear()
         val bindings = activeRuns.values.toList()
         activeRuns.clear()
         bindings.forEach { it.loopJob?.cancel() }
@@ -461,13 +458,15 @@ class AgentRunService(
 
     // ---- Sandbox Discovery, Selection & Auth ----
 
+    private fun isSandboxReady(sb: AgentSandboxNodeView): Boolean = sb.backend == "DOCKER" && sb.imageReady && sb.freeSlots > 0
+
     fun listAvailableSandboxes(excludeRunId: String? = null): List<AgentSandboxNodeView> {
         val nowSec = Clock.System.now().epochSeconds
         return workerRegistry.listLive()
             .filter { WorkerRegistry.isOnline(it.record, it, nowSec) && it.record.allowAgentSandbox }
             .map { live ->
                 val rec = live.record; val sb = live.sandbox
-                val slots = (if (rec.agentSandboxSlots > 0) rec.agentSandboxSlots else 2).coerceIn(1, 32)
+                val slots = rec.agentSandboxSlots.coerceIn(1, 32)
                 val busy = activeRuns.values.count { it.workerNodeId == rec.id && it.runId != excludeRunId }
                 val backend = sb?.backend ?: "NONE"
                 AgentSandboxNodeView(
@@ -477,7 +476,7 @@ class AgentRunService(
                 )
             }
             .sortedWith(
-                compareByDescending<AgentSandboxNodeView> { it.backend == "DOCKER" && it.imageReady && it.freeSlots > 0 }
+                compareByDescending<AgentSandboxNodeView> { isSandboxReady(it) }
                     .thenByDescending { it.freeSlots }.thenBy { it.nodeName }
             )
     }
@@ -488,12 +487,11 @@ class AgentRunService(
         excludeRunId: String? = null,
     ): AgentSandboxNodeView? {
         val avail = listAvailableSandboxes(excludeRunId)
-        val isReady: (AgentSandboxNodeView) -> Boolean = { it.backend == "DOCKER" && it.imageReady && it.freeSlots > 0 }
         if (!preferredNodeId.isNullOrBlank()) {
-            avail.firstOrNull { it.id == preferredNodeId.trim() && isReady(it) }?.let { return it }
+            avail.firstOrNull { it.id == preferredNodeId.trim() && isSandboxReady(it) }?.let { return it }
             if (!allowFallback) return null
         }
-        return avail.firstOrNull(isReady)
+        return avail.firstOrNull(::isSandboxReady)
     }
 
     private fun pickSandboxNode(requestedNodeId: String?): AgentSandboxNodeView {
@@ -506,7 +504,7 @@ class AgentRunService(
             if (found.freeSlots <= 0) finishCall(HttpStatus.Conflict.subStatus("节点 ${found.nodeName} 沙箱槽位已满"))
             return found
         }
-        return avail.firstOrNull { it.backend == "DOCKER" && it.imageReady && it.freeSlots > 0 }
+        return avail.firstOrNull(::isSandboxReady)
             ?: finishCall(HttpStatus.Conflict.subStatus("当前没有可用的空闲云电脑沙箱节点（请在「算力网」为至少一个装有 Docker 的节点开启云电脑沙箱）"))
     }
 
@@ -810,7 +808,7 @@ class AgentRunService(
             if (sess.userId != user.id) finishCall(HttpStatus.NotOwner)
             if (req.projectId != null && sess.projectId != req.projectId) finishCall(HttpStatus.BadRequest.subStatus("待续跑会话不属于当前项目"))
             if (sess.state != SessionState.ACTIVE) finishCall(HttpStatus.InvalidSessionState.subStatus("会话当前状态为 ${sess.state}，无法续跑"))
-            if (jobs.listActiveBySession(sid).any { it.kind in formalJobKinds }) {
+            if (jobs.listActiveBySession(sid).any { it.kind.isSessionFormal() }) {
                 finishCall(HttpStatus.Conflict.subStatus("该会话当前存在进行中的正式验收/拆卡/终检作业，无法续跑"))
             }
             sess
@@ -1290,7 +1288,7 @@ class AgentRunService(
 
     private suspend fun isSessionActiveWithoutFormalJob(sid: SessionId?): Pair<SessionRecord?, Boolean> {
         val sess = sid?.let { sessions.findById(it) } ?: return null to false
-        return sess to (sess.state == SessionState.ACTIVE && jobs.listActiveBySession(sid).none { it.kind in formalJobKinds })
+        return sess to (sess.state == SessionState.ACTIVE && jobs.listActiveBySession(sid).none { it.kind.isSessionFormal() })
     }
 
     suspend fun handleSidecarBeforeComplete(runId: String, cb: SidecarMetricsCallback): SidecarBeforeCompleteResponse {
@@ -1333,21 +1331,14 @@ class AgentRunService(
         }
     }
 
-    fun onWorkerDisconnected(nodeId: WorkerNodeId) {
-        if (activeRuns.values.none { it.workerNodeId == nodeId }) return
-        val scope = serviceScope ?: return
-        disconnectGraceJobs.remove(nodeId)?.cancel()
-        disconnectGraceJobs[nodeId] = scope.launch {
-            delay(30_000L)
-            if (workerRegistry.getLive(nodeId) != null) return@launch
-            for (b in activeRuns.values.filter { it.workerNodeId == nodeId }) {
-                logger.warning("Worker $nodeId did not reconnect within 30s; triggering self-healing recovery for run ${b.runId}")
-                handleInfraLost(b, "worker_disconnected (${b.workerNodeName ?: nodeId.value.take(8)})")
-            }
+    fun hasActiveSandboxOnWorker(nodeId: WorkerNodeId): Boolean = activeRuns.values.any { it.workerNodeId == nodeId }
+
+    suspend fun onWorkerLost(nodeId: WorkerNodeId) {
+        for (b in activeRuns.values.filter { it.workerNodeId == nodeId }) {
+            logger.warning("Worker $nodeId lost; triggering self-healing recovery for run ${b.runId}")
+            handleInfraLost(b, "worker_disconnected (${b.workerNodeName ?: nodeId.value.take(8)})")
         }
     }
-
-    fun onWorkerReconnected(nodeId: WorkerNodeId) { disconnectGraceJobs.remove(nodeId)?.cancel() }
 
     private suspend fun releaseActiveSessionIfIdle(
         userId: UserId, sid: SessionId, runId: String, reason: String, binding: ActiveSandboxBinding?,

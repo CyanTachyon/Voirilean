@@ -739,9 +739,7 @@ class LeanExecutor(
             relPath == "lakefile.toml" ||
             relPath == "lakefile.lean" ||
             relPath == LeanImportsGenerator.umbrellaPath(moduleRoot) ||
-            relPath == "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}" ||
-            relPath == LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH ||
-            relPath == LeanImportsGenerator.REFUTATION_AUDIT_PATH ||
+            relPath in LeanImportsGenerator.AUDIT_SCRIPT_PATHS ||
             relPath.startsWith(LeanImportsGenerator.specsPrefix(moduleRoot)) ||
             relPath.startsWith("src/Targets/")
 

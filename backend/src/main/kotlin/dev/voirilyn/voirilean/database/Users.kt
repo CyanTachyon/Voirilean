@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.JwtAuth
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataClass.Slice
 import dev.voirilyn.voirilean.database.utils.asSlice
+import dev.voirilyn.voirilean.database.utils.likePattern
 import dev.voirilyn.voirilean.database.utils.singleOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -228,8 +229,7 @@ class Users : SqlDao<Users.UserTable>(UserTable) {
         excludeUserIds: Set<UserId>,
         limit: Int = 20,
     ): List<UserRecord> = query {
-        val needle = rawQuery.trim().lowercase()
-        val pattern = if (needle.isNotEmpty()) "%${needle.replace("%", "\\%").replace("_", "\\_")}%" else null
+        val pattern = rawQuery.trim().takeIf { it.isNotEmpty() }?.let(::likePattern)
         selectAll()
             .where {
                 var cond: Op<Boolean> = (table.disabled eq false) and (table.permission neq Permission.ADMIN)

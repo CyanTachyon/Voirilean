@@ -290,7 +290,6 @@ class McpService(
 
         "manage_shared_docs" -> {
             val project = projectService.resolveProjectOrFail(args.reqStr("project_id"))
-            if (project.status == ProjectStatus.ARCHIVED) throw IllegalArgumentException("项目已归档，禁止修改 docs/shared/ 共享文档")
             when (args.reqStr("action").uppercase()) {
                 "WRITE" -> projectDocsService.uploadTextDoc(project.id, args.reqStr("path"), args.reqStr("content", allowEmpty = true), ProjectDocsService.AGENT_SHARED_DOCS_ROOT, actor = user)
                     .let { (p, r) -> mcpJson.encodeToJsonElement(DocMutationResponse(path = p, revisionSeq = r.seq)) }

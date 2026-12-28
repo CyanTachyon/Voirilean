@@ -1,7 +1,6 @@
 package dev.voirilyn.voirilean.jobs
 
 import dev.voirilyn.voirilean.config.jobConfig
-import dev.voirilyn.voirilean.config.sessionConfig
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
@@ -14,12 +13,13 @@ import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.source.WorkspaceManager
+import dev.voirilyn.voirilean.storage.BuildArtifactStore
 import dev.voirilyn.voirilean.storage.JobLogStore
 import dev.voirilyn.voirilean.utils.HttpStatus
 import kotlinx.datetime.Clock
 import kotlinx.serialization.encodeToString
 
-data class CancelJobEffect(val workerId: WorkerNodeId, val jobId: String)
+data class CancelJobEffect(val jobId: JobId, val workerId: WorkerNodeId?)
 
 data class ThresholdRollbackOutcome(
     val rollbackTriggered: Boolean = false,
@@ -45,8 +45,13 @@ class CardSplitService(
     private val workerRegistry: WorkerRegistry,
     private val snapshotService: PanelSnapshotService,
     private val gitMirrorService: GitMirrorService,
+    private val buildArtifactStore: BuildArtifactStore,
+    private val progressTracker: JobAttemptProgressTracker,
 ) {
     private val logger = VoirileanLogger.getLogger<CardSplitService>()
+
+    @Volatile var onTryTriggerDominoesInTx: (suspend (ProjectRecord, UserId?, MutableList<JobId>) -> Unit)? = null
+    @Volatile var onFinalizeDominoJobs: (suspend (ProjectId, List<JobId>) -> Unit)? = null
 
     /** Extracts temporary stub paths directly from DB-stored `jobs.payload_json`. */
     fun stubPathsForJob(job: JobRecord): List<String> {
@@ -112,7 +117,7 @@ class CardSplitService(
             if (!freshSess.state.isActive()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许提交预检"))
             }
-            if (!sessionConfig.allowConcurrentJobsPerSession && jobs.hasActiveBySession(freshSess.id)) {
+            if (jobs.hasActiveBySession(freshSess.id)) {
                 finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             }
             val mergedFiles = if (lockedProject.headRevisionSeq == project.headRevisionSeq) preMergedFiles
@@ -341,8 +346,7 @@ class CardSplitService(
         if (job.kind == JobKind.REFUTATION_CHECK) {
             if (sourceCard.status.isTerminalComplete() || sourceCard.status.isVoided()) return "Source card ${sourceCard.code} is already ${sourceCard.status}"
             val payload = dataJson.decodeFromString<PendingRefutationPayload>(rawPayload)
-            workspaceManager.deleteWorkspace(jobSessionId)
-            sessions.updateState(jobSessionId, SessionState.COMPLETED)
+            closeSessionInTx(jobSessionId, SessionState.COMPLETED)
             val fbMsg = "[MACHINE_REFUTED] ${payload.summary}\n```lean\n${payload.refutationCode}\n```"
             cardFeedbacks.create(sourceCard.id, job.userId, FeedbackKind.INVALID_STATEMENT, "MACHINE_REFUTED", fbMsg, jobSessionId)
             handleInvalidThresholdInTx(lockedProject, sourceCard, job.userId, streak = 1, cancelEffects = cancelEffects, machineRefuted = true)
@@ -414,11 +418,25 @@ class CardSplitService(
             logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${lockedProject.id}")
         }
 
-        workspaceManager.deleteWorkspace(jobSessionId)
-        sessions.updateState(jobSessionId, SessionState.COMPLETED)
+        closeSessionInTx(jobSessionId, SessionState.COMPLETED)
         cards.refreshBlockedToReady(lockedProject.id)
         projects.bumpStateVersion(lockedProject.id)
         return null
+    }
+
+    internal suspend fun closeSessionInTx(
+        sessionId: SessionId,
+        state: SessionState,
+        failureReason: String? = null,
+        releaseCardId: CardId? = null,
+    ): Boolean {
+        val deleted = workspaceManager.deleteWorkspace(sessionId)
+        sessions.updateState(sessionId, state, failureReason = failureReason)
+        if (releaseCardId != null) {
+            val card = cards.findById(releaseCardId)
+            if (card != null && card.status == CardStatus.ACTIVE) cards.updateStatus(card.id, CardStatus.READY)
+        }
+        return deleted
     }
 
     private suspend fun cancelJobsInTx(
@@ -426,11 +444,26 @@ class CardSplitService(
         reason: String,
         cancelEffects: MutableList<CancelJobEffect>,
     ): Int {
+        var count = 0
         for (j in activeJobs) {
-            j.workerNodeId?.let { cancelEffects.add(CancelJobEffect(it, j.id.value)) }
-            jobs.markFinished(j.id, JobState.CANCELLED, null, reason, buildSeedUsed = j.buildSeedUsed)
+            val fresh = jobs.lockForUpdate(j.id) ?: continue
+            if (fresh.state.isTerminal()) continue
+            runCatching { jobLogStore.appendLog(fresh.id, "\n[Voirilean] Cancelled: $reason\n") }
+            val marked = jobs.markFinished(
+                id = fresh.id,
+                state = JobState.CANCELLED,
+                exitCode = if (fresh.workerNodeId != null) 143 else null,
+                failureReason = reason,
+                buildSeedUsed = j.buildSeedUsed,
+                logEndOffset = jobLogStore.currentSize(fresh.id),
+                attemptSteps = progressTracker.getLiveSteps(fresh.id.value, fresh.attempt),
+            )
+            if (marked) {
+                cancelEffects.add(CancelJobEffect(fresh.id, fresh.workerNodeId))
+                count++
+            }
         }
-        return activeJobs.size
+        return count
     }
 
     /** Cancels every active job belonging to [sessionId] inside an open transaction. */
@@ -479,34 +512,48 @@ class CardSplitService(
     }
 
     suspend fun dispatchCancelEffects(cancelEffects: List<CancelJobEffect>) {
-        for (eff in cancelEffects) runCatching { workerRegistry.cancelJob(eff.workerId, eff.jobId) }
+        for (eff in cancelEffects) {
+            buildArtifactStore.discardStagedArtifacts(eff.jobId)
+            progressTracker.clear(eff.jobId.value)
+            eff.workerId?.let { wid -> runCatching { workerRegistry.cancelJob(wid, eff.jobId.value) } }
+        }
     }
 
-    private suspend fun <R> runRollbackTx(
+    internal suspend fun <R> runProjectMutationTx(
         projectId: ProjectId,
+        actor: AuthUser? = null,
         gitSubject: String? = null,
-        block: suspend (MutableList<CancelJobEffect>) -> R,
+        notifyJobs: Boolean = true,
+        block: suspend (ProjectRecord, MutableList<CancelJobEffect>) -> R,
     ): R {
         val cancelEffects = mutableListOf<CancelJobEffect>()
-        val res = SqlDatabase.tx { block(cancelEffects) }
-        dispatchCancelEffects(cancelEffects)
+        val dominoJobIds = mutableListOf<JobId>()
+        val res = SqlDatabase.tx {
+            cancelEffects.clear()
+            dominoJobIds.clear()
+            val lockedProject = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val out = block(lockedProject, cancelEffects)
+            val refreshed = projects.findById(projectId) ?: lockedProject
+            onTryTriggerDominoesInTx?.invoke(refreshed, actor?.id, dominoJobIds)
+            out
+        }
+        if (cancelEffects.isNotEmpty()) dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(projectId)
-        if (gitSubject != null) gitMirrorService.syncAfterMainlineChange(projectId, gitSubject)
-        snapshotService.notifyJobsChanged()
+        if (gitSubject != null) gitMirrorService.syncAfterMainlineChange(projectId, gitSubject, actor = actor)
+        if (notifyJobs || cancelEffects.isNotEmpty()) snapshotService.notifyJobsChanged()
+        onFinalizeDominoJobs?.invoke(projectId, dominoJobIds)
         return res
     }
 
     suspend fun rollbackTerminalToGenesis(project: ProjectRecord, terminalCard: CardRecord, reason: String) {
-        runRollbackTx(project.id, gitSubject = "revert: rollback ${terminalCard.code} to GENESIS") { cancelEffects ->
-            val locked = projects.lockForUpdate(project.id) ?: return@runRollbackTx
-            val freshTerminal = cards.findById(terminalCard.id) ?: return@runRollbackTx
+        runProjectMutationTx(project.id, gitSubject = "revert: rollback ${terminalCard.code} to GENESIS") { locked, cancelEffects ->
+            val freshTerminal = cards.findById(terminalCard.id) ?: return@runProjectMutationTx
             if (!freshTerminal.status.isVoided()) rollbackTerminalInTx(locked, freshTerminal, reason, cancelEffects)
         }
     }
 
     suspend fun adminRollbackSplit(projectId: ProjectId, splitId: SplitId, reason: String): List<String> =
-        runRollbackTx(projectId) { cancelEffects ->
-            val project = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        runProjectMutationTx(projectId) { project, cancelEffects ->
             val split = cardSplits.findById(splitId) ?: finishCall(HttpStatus.NotFound.subStatus("Split 记录不存在"))
             if (split.projectId != projectId) finishCall(HttpStatus.BadRequest)
             if (split.status != SplitStatus.APPLIED) {
@@ -518,8 +565,7 @@ class CardSplitService(
         }
 
     suspend fun adminRollbackMilestone(projectId: ProjectId, cardId: CardId, reason: String): List<String> =
-        runRollbackTx(projectId) { cancelEffects ->
-            val project = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        runProjectMutationTx(projectId) { project, cancelEffects ->
             val fresh = cards.findById(cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (fresh.kind != CardKind.MILESTONE) finishCall(HttpStatus.BadRequest.subStatus("仅 MILESTONE 卡片支持里程碑回退"))
             if (fresh.status.isTerminalComplete() || fresh.status.isVoided()) {
@@ -597,8 +643,7 @@ class CardSplitService(
         cancelJobsInTx(jobs.listActiveByCard(cardId), reason, cancelEffects)
         sessions.findActiveByCard(cardId)?.let { sess ->
             sessions.lockForUpdate(sess.id)
-            workspaceManager.deleteWorkspace(sess.id)
-            sessions.updateState(sess.id, SessionState.ABORTED, failureReason = reason)
+            closeSessionInTx(sess.id, SessionState.ABORTED, failureReason = reason)
         }
     }
 

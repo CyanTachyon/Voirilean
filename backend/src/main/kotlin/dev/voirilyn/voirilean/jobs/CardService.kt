@@ -46,11 +46,6 @@ class CardService(
         }
     }
 
-    private fun countUnresolvedInvalid(rawFeedbacks: List<CardFeedbackRecord>, deduplicateByUser: Boolean): Int {
-        val unresolved = rawFeedbacks.filter { it.kind == FeedbackKind.INVALID_STATEMENT && !it.resolvedByRollback }
-        return if (deduplicateByUser) unresolved.mapNotNull { it.byUserId }.distinct().size else unresolved.size
-    }
-
     private fun toActiveBrief(s: SessionRecord, userMap: Map<UserId, UserRecord>) =
         ActiveSessionBrief(
             s.id, s.userId, userMap[s.userId]?.username ?: "user#${s.userId}", s.state,
@@ -102,7 +97,7 @@ class CardService(
             dependsOn = depsView, ownedPaths = card.ownedPaths, notesPaths = card.notesPaths,
             targetPath = card.targetPath, targetCode = card.targetCode, splitDepth = card.splitDepth,
             createdBySplitId = card.createdBySplitId,
-            invalidStatementStreak = countUnresolvedInvalid(rawFeedbacks, project.config.deduplicateInvalidBySameUser),
+            invalidStatementStreak = cardFeedbacks.countUnresolvedInvalidForCard(card.id, project.config.deduplicateInvalidBySameUser),
             claimable = check.claimable, unclaimableReason = check.reason,
             activeSession = act?.let { toActiveBrief(it, userMap) },
             feedbacks = rawFeedbacks.map { it.toView(userMap) },
@@ -131,7 +126,7 @@ class CardService(
         val userMap = users.findByIds(sessionsByProject.values.flatten().map { it.userId }.distinct())
         val items = buildList {
             for (project in targetProjects) {
-                val projectCardsList = cards.listByProject(project.id)
+                val projectCardsList = cards.listByProject(project.id, includeText = false)
                 val allByCode = projectCardsList.associateBy { it.code }
                 val allById = projectCardsList.associateBy { it.id }
                 val activeSessions = sessionsByProject[project.id].orEmpty()
@@ -162,6 +157,7 @@ class CardService(
             val cardSessions: List<SessionRecord>,
             val jobRollups: Map<SessionId, Jobs.SessionJobRollup>,
             val rawFeedbacks: List<CardFeedbackRecord>,
+            val invalidStreak: Int,
             val splitRecord: CardSplitRecord?,
             val userMap: Map<UserId, UserRecord>,
         )
@@ -172,9 +168,10 @@ class CardService(
             val cardSessions = sessions.listByCard(freshCard.id, limit = 100)
             val jobRollups = jobs.summarizeBySessions(cardSessions.map { it.id })
             val rawFeedbacks = cardFeedbacks.listByCard(freshCard.id, limit = 100)
+            val invalidStreak = cardFeedbacks.countUnresolvedInvalidForCard(freshCard.id, freshProject.config.deduplicateInvalidBySameUser)
             val splitRecord = freshCard.createdBySplitId?.let { cardSplits.findById(it) }
             val userIds = (cardSessions.map { it.userId } + rawFeedbacks.mapNotNull { it.byUserId } + listOfNotNull(freshCard.completedByUserId)).distinct()
-            DetailReadSet(freshCard, freshProject, allCards, cardSessions, jobRollups, rawFeedbacks, splitRecord, users.findByIds(userIds))
+            DetailReadSet(freshCard, freshProject, allCards, cardSessions, jobRollups, rawFeedbacks, invalidStreak, splitRecord, users.findByIds(userIds))
         }
         val freshCard = data.freshCard
         val freshProject = data.freshProject
@@ -225,7 +222,7 @@ class CardService(
                 totalSessions = data.cardSessions.size,
                 activeSessions = data.cardSessions.count { it.state.isActive() },
                 abortedSessions = data.cardSessions.count { it.state == SessionState.ABORTED },
-                invalidStatementUnresolved = countUnresolvedInvalid(data.rawFeedbacks, freshProject.config.deduplicateInvalidBySameUser),
+                invalidStatementUnresolved = data.invalidStreak,
                 invalidStatementThreshold = freshProject.config.invalidStatementThreshold,
             ),
             sessions = sessionItems,
@@ -246,10 +243,8 @@ class CardService(
         projectAdmins.requireProjectAdmin(admin, project.id)
         val reasonText = req.reason?.trim()?.takeIf { it.isNotEmpty() }?.take(1000)
             ?: "管理员 ${admin.username} 手动标记为 ${req.status.name}"
-        val cancelEffects = mutableListOf<CancelJobEffect>()
 
-        val affected = SqlDatabase.tx {
-            val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+        val affected = cardSplitService.runProjectMutationTx(project.id, actor = admin) { lockedProject, cancelEffects ->
             val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (fresh.kind == CardKind.GENESIS) finishCall(HttpStatus.BadRequest.subStatus("GENESIS 初始元卡片不可标记为 ${req.status}"))
             if (fresh.kind == CardKind.TERMINAL) finishCall(HttpStatus.BadRequest.subStatus("TERMINAL 终极卡请使用「退回 GENESIS」或审批驳回操作"))
@@ -279,10 +274,6 @@ class CardService(
             projects.bumpStateVersion(lockedProject.id)
             codes
         }
-
-        cardSplitService.dispatchCancelEffects(cancelEffects)
-        snapshotService.notifyChanged(project.id)
-        snapshotService.notifyJobsChanged()
         return AdminMarkCardStatusResponse(card.id.value, card.code, req.status, affected)
     }
 
@@ -369,8 +360,7 @@ class CardService(
                 }
             }
             "reopen" -> {
-                SqlDatabase.tx {
-                    val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
+                cardSplitService.runProjectMutationTx(project.id, actor = admin, notifyJobs = false) { lockedProject, _ ->
                     val fresh = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
                     if (fresh.status.isVoided()) finishCall(HttpStatus.InvalidSessionState.subStatus("已作废卡片 (${fresh.status}) 不可直接 reopen"))
                     if (fresh.kind == CardKind.GENESIS && cards.findActiveTerminal(project.id) != null) {
@@ -393,7 +383,6 @@ class CardService(
                     }
                     cardFeedbacks.create(fresh.id, admin.id, FeedbackKind.HUMAN_NOTE, "ADMIN_REOPEN", req.reason ?: "Admin reopened card")
                 }
-                snapshotService.notifyChanged(project.id)
             }
             else -> finishCall(HttpStatus.BadRequest.subStatus("未知 action: ${req.action}"))
         }
@@ -429,9 +418,12 @@ class CardService(
         projectAdmins.requireProjectAdmin(actor, project.id)
         if (card.kind != CardKind.TERMINAL) finishCall(HttpStatus.BadRequest.subStatus("只有 TERMINAL 卡片需要审批"))
 
-        val cancelEffects = mutableListOf<CancelJobEffect>()
-        val jobsAffected = SqlDatabase.tx {
-            val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound)
+        cardSplitService.runProjectMutationTx(
+            project.id,
+            actor = actor,
+            gitSubject = if (!req.approved) "revert: reject ${card.code}" else null,
+            notifyJobs = !req.approved,
+        ) { lockedProject, cancelEffects ->
             val freshCard = cards.findById(card.id) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (freshCard.status != CardStatus.PENDING_APPROVAL) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("TERMINAL 卡片当前状态为 ${freshCard.status}，无法审批"))
@@ -441,15 +433,9 @@ class CardService(
                 cards.updateStatus(freshCard.id, CardGraphValidator.initialStatusForDeps(freshCard.dependsOn, projectCards))
                 if (!req.reason.isNullOrBlank()) cardFeedbacks.create(freshCard.id, actor.id, FeedbackKind.HUMAN_NOTE, "APPROVED", req.reason)
                 projects.bumpStateVersion(lockedProject.id)
-                false
             } else {
                 cardSplitService.rollbackTerminalInTx(lockedProject, freshCard, req.reason ?: "Rejected by ${actor.username}", cancelEffects)
-                true
             }
         }
-        if (cancelEffects.isNotEmpty()) cardSplitService.dispatchCancelEffects(cancelEffects)
-        snapshotService.notifyChanged(project.id)
-        if (!req.approved) gitMirrorService.syncAfterMainlineChange(project.id, "revert: reject ${card.code}", actor = actor)
-        if (jobsAffected) snapshotService.notifyJobsChanged()
     }
 }

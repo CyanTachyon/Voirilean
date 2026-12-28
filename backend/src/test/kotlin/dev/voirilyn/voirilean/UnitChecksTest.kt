@@ -1290,6 +1290,7 @@ private fun testPass5SecurityGuards() {
     assertTrue("NameHashSet" in auditCode && "getUsedConstants" in auditCode, "AxiomAudit must use fast NameHashSet DFS over getUsedConstants")
     assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(listOf("src/Targets/C01.lean"))?.contains("import Targets.C01") == true, "generateTargetsUmbrellaLean must list Targets.C01")
     assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(listOf("src/Demo/Impl/A.lean")) == null, "generateTargetsUmbrellaLean returns null when no targets exist")
+    assertTrue(LeanImportsGenerator.REFUTATION_AUDIT_PATH in LeanImportsGenerator.generatedPaths("Demo"), "generatedPaths must include RefutationAudit.lean to avoid SOURCE_CHECK false-positive on sorryAx")
     assertTrue("voirileanIsInternalModuloPrivate" in auditCode, "AxiomAudit must define voirileanIsInternalModuloPrivate")
     assertTrue("if cinfo.isUnsafe then" in auditCode, "AxiomAudit must guard cinfo.isUnsafe compiler IR stubs")
     assertTrue("Unapproved unsafe declaration" in auditCode, "AxiomAudit must reject non-internal unsafe declarations")

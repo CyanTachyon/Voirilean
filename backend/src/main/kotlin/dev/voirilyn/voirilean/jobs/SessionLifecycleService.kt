@@ -94,10 +94,7 @@ class SessionLifecycleService(
                     return@tx null
                 }
                 logger.info("Session ${fresh.id} (card=${fresh.cardId}) timed out; clearing virtual overlay")
-                workspaceManager.deleteWorkspace(fresh.id)
-                sessions.updateState(fresh.id, SessionState.ABORTED, failureReason = "Inactivity timeout exceeded")
-                val card = cards.findById(fresh.cardId)
-                if (card != null && card.status == CardStatus.ACTIVE) cards.updateStatus(card.id, CardStatus.READY)
+                cardSplitService.closeSessionInTx(fresh.id, SessionState.ABORTED, "Inactivity timeout exceeded", releaseCardId = fresh.cardId)
                 projects.bumpStateVersion(fresh.projectId)
                 jobService.tryTriggerPendingDominoesInTx(lockedProject, fresh.userId, dominoJobIds)
                 fresh.projectId
@@ -285,11 +282,8 @@ class SessionLifecycleService(
             if (freshSession == null || !freshSession.state.isActive()) {
                 finishCall(HttpStatus.InvalidSessionState.subStatus("会话已结束 (${freshSession?.state})，无法执行 giveup"))
             }
-            workspaceDeleted = workspaceManager.deleteWorkspace(session.id)
-            sessions.updateState(session.id, SessionState.ABORTED, failureReason = reasonText)
-
+            workspaceDeleted = cardSplitService.closeSessionInTx(session.id, SessionState.ABORTED, reasonText, releaseCardId = session.cardId)
             val card = cards.findById(session.cardId)!!
-            if (card.status == CardStatus.ACTIVE) cards.updateStatus(card.id, CardStatus.READY)
 
             if (req.reasonType != GiveUpReason.OTHER || !req.reason.isNullOrBlank()) {
                 val fbKind = if (req.reasonType == GiveUpReason.INVALID_STATEMENT) FeedbackKind.INVALID_STATEMENT else FeedbackKind.GIVE_UP

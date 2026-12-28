@@ -140,14 +140,19 @@ class SourceStore(
     suspend fun findMainlineFile(projectId: ProjectId, path: String): FileEntry? =
         projectManifests.findFileEntry(projectId, path)
 
-    suspend fun buildRuntimeSourceSpec(projectId: ProjectId): RuntimeSourceSpec {
+    suspend fun buildRuntimeSourceSpec(
+        projectId: ProjectId,
+        overrideToolchain: String? = null,
+        manifestFiles: Map<String, FileEntry>? = null,
+    ): RuntimeSourceSpec {
         val project = projects.findById(projectId)
         val moduleRoot = project?.moduleRoot ?: LeanImportsGenerator.defaultModuleRootFromSlug(projectId.value)
-        val files = projectManifests.findFileEntries(
+        val files = manifestFiles ?: projectManifests.findFileEntries(
             projectId,
             listOf("lean-toolchain", "lakefile.toml", "lake-manifest.json"),
         )
-        val tc = files["lean-toolchain"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8).trim() }
+        val tc = overrideToolchain
+            ?: files["lean-toolchain"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8).trim() }
             ?: "leanprover/lean4:v4.16.0"
         val rawLf = files["lakefile.toml"]?.let { readObjectBytes(it.sha256).toString(Charsets.UTF_8) }
             ?: LeanImportsGenerator.defaultLakefileToml(projectId, moduleRoot)

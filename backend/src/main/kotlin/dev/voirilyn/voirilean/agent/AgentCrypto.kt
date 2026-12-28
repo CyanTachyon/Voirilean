@@ -48,8 +48,8 @@ object AgentCrypto {
         return "${if (s.startsWith("sk-")) s.take(5) else s.take(3)}...${s.takeLast(4)}"
     }
 
-    fun redactSecrets(text: String, secrets: Collection<String>): String =
-        secrets.filter { it.length >= 6 }.fold(text) { acc, s -> acc.replace(s, "***") }
+    fun redactSecrets(text: String, secrets: Collection<String>, minLength: Int = 6): String =
+        secrets.filter { it.length >= minLength }.fold(text) { acc, s -> acc.replace(s, "***") }
 
     fun constantTimeEquals(a: String, b: String): Boolean =
         MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
