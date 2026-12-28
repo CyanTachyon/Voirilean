@@ -83,62 +83,62 @@ class CardSplitService(
         return project to card
     }
 
-    private suspend fun enqueueTypecheckJob(
-        project: ProjectRecord,
-        session: SessionRecord,
-        jobId: JobId,
-        kind: JobKind,
-        mainlineFiles: Map<String, FileEntry>,
-        specFiles: Map<String, String>,
-        stubFiles: Map<String, String>,
-        targetFiles: Map<String, String>,
-        payloadStr: String,
-        extraFiles: Map<String, String> = emptyMap(),
-    ): String? {
-        val preEntries = LinkedHashMap<String, FileEntry>(specFiles.size + stubFiles.size + targetFiles.size + extraFiles.size).apply {
-            for ((k, v) in specFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
-            for ((k, v) in stubFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
-            for ((k, v) in targetFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
-            for ((k, v) in extraFiles) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
-        }
-        fun mergeLean(base: Map<String, FileEntry>, modRoot: String) =
-            SourceStore.filterLeanBuildFiles(base).toMutableMap().apply {
-                putAll(preEntries)
-                LeanImportsGenerator.regenerateImports(modRoot, this, jobConfig.allowedAxioms, sourceStore)
-            }
-        val preMergedFiles = mergeLean(mainlineFiles, project.moduleRoot)
+    internal data class SessionJobSpec<T>(
+        val manifestFiles: Map<String, FileEntry>, val targetPaths: List<String> = emptyList(),
+        val targetMainlineRevisionSeq: Long? = null, val payloadJson: String? = null, val reviewText: String? = null, val extra: T,
+    )
 
-        SqlDatabase.tx {
-            val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (lockedProject.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止提交拆卡或终极卡预检"))
+    internal data class EnqueuedSessionJob<T>(val project: ProjectRecord, val job: CreatedJobInfo, val extra: T, val warning: String?)
+
+    internal suspend fun <T> enqueueSessionJob(
+        projectId: ProjectId, sessionId: SessionId, kind: JobKind, actionLabel: String,
+        jobId: JobId = JobId.random(), allowArchivedProject: Boolean = false, allowConcurrentJobs: Boolean = false,
+        prepareInTx: suspend (ProjectRecord, SessionRecord) -> SessionJobSpec<T>,
+    ): EnqueuedSessionJob<T> {
+        val (lockedProject, rec, extra) = SqlDatabase.tx {
+            val lockedProject = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            if (!allowArchivedProject && lockedProject.status == ProjectStatus.ARCHIVED) {
+                finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止$actionLabel"))
             }
-            val freshSess = sessions.lockForUpdate(session.id) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!freshSess.state.isActive()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许提交预检"))
-            }
-            if (jobs.hasActiveBySession(freshSess.id)) {
-                finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
-            }
-            val mergedFiles = if (lockedProject.headRevisionSeq == project.headRevisionSeq) preMergedFiles
-            else mergeLean(sourceStore.currentManifest(lockedProject.id), lockedProject.moduleRoot)
-            jobs.create(
+            val freshSess = sessions.lockForUpdate(sessionId) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
+            if (!freshSess.state.isActive()) finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许$actionLabel"))
+            if (!allowConcurrentJobs && jobs.hasActiveBySession(freshSess.id)) finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
+            val spec = prepareInTx(lockedProject, freshSess)
+            val created = jobs.create(
                 id = jobId, projectId = lockedProject.id, sessionId = freshSess.id, userId = freshSess.userId,
-                kind = kind, targetPaths = targetFiles.keys.toList(),
-                targetMainlineRevisionSeq = lockedProject.headLeanRevisionSeq,
-                manifestFiles = mergedFiles, payloadJson = payloadStr,
+                kind = kind, targetPaths = spec.targetPaths, targetMainlineRevisionSeq = spec.targetMainlineRevisionSeq,
+                manifestFiles = spec.manifestFiles, payloadJson = spec.payloadJson, reviewText = spec.reviewText,
             )
+            Triple(lockedProject, created, spec.extra)
         }
         jobLogStore.ensureLogFile(jobId)
         snapshotService.notifyJobsChanged()
-        return if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, kind)) {
-            val label = when (kind) {
-                JobKind.SPLIT_TYPECHECK -> "SPLIT_TYPECHECK"
-                JobKind.REFUTATION_CHECK -> "REFUTATION_CHECK"
-                else -> "TERMINAL 预检"
-            }
-            "当前无匹配环境 (${project.leanToolchain}) 且授权预检的在线受信任节点 (trusted & allowTypecheck)，$label 已进入等待队列。"
+        val warning = if (!workerRegistry.hasOnlineReadyWorker(lockedProject.runtimeEnvHash, kind)) when (kind) {
+            JobKind.ACCEPTANCE -> "当前无匹配环境 (${lockedProject.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
+            JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK ->
+                "当前无匹配环境 (${lockedProject.leanToolchain}) 且授权预检的在线受信任节点 (trusted & allowTypecheck)，${if (kind == JobKind.TERMINAL_TYPECHECK) "TERMINAL 预检" else kind.name} 已进入等待队列。"
+            else -> "当前无匹配环境 (${lockedProject.leanToolchain}) 的在线 Worker，诊断任务已进入排队等待。"
         } else null
+        return EnqueuedSessionJob(lockedProject, rec, extra, warning)
+    }
+
+    private suspend fun enqueueTypecheckJob(
+        project: ProjectRecord, session: SessionRecord, jobId: JobId, kind: JobKind,
+        mainlineFiles: Map<String, FileEntry>, specFiles: Map<String, String>, stubFiles: Map<String, String>,
+        targetFiles: Map<String, String>, payloadStr: String, extraFiles: Map<String, String> = emptyMap(),
+    ): String? {
+        val preEntries = LinkedHashMap<String, FileEntry>(specFiles.size + stubFiles.size + targetFiles.size + extraFiles.size).apply {
+            for (src in listOf(specFiles, stubFiles, targetFiles, extraFiles)) for ((k, v) in src) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
+        }
+        fun mergeLean(base: Map<String, FileEntry>, modRoot: String) = SourceStore.filterLeanBuildFiles(base).toMutableMap().apply {
+            putAll(preEntries); LeanImportsGenerator.regenerateImports(modRoot, this, jobConfig.allowedAxioms, sourceStore)
+        }
+        val preMergedFiles = mergeLean(mainlineFiles, project.moduleRoot)
+        return enqueueSessionJob(project.id, session.id, kind, "提交拆卡或终极卡预检", jobId) { lockedProject, _ ->
+            val merged = if (lockedProject.headRevisionSeq == project.headRevisionSeq) preMergedFiles
+            else mergeLean(sourceStore.currentManifest(lockedProject.id), lockedProject.moduleRoot)
+            SessionJobSpec(merged, targetFiles.keys.toList(), lockedProject.headLeanRevisionSeq, payloadStr, extra = Unit)
+        }.warning
     }
 
     suspend fun submitSplit(session: SessionRecord, req: SplitCardRequest): SplitCardResponse {

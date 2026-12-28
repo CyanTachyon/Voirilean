@@ -418,7 +418,7 @@ backend/
     │       │   ├── ProjectDependencyService.kt # 项目间依赖核心引擎：修订快照创建、传递依赖拓扑闭环解析（成环/菱形版本冲突/环境不匹配校验）、全局依赖图咨询锁 + 有序项目锁增改删依赖（含仅升级修订时强制推进 headLeanRevisionSeq 与删除前静态 import 防护）、.deps/ 虚拟只读树、跨依赖声明搜索与 Agent 依赖申请/撤回/审批工作流（撤回与审批统一 `DEPENDENCY_GRAPH` 咨询锁 → 申请行锁 → 项目行锁避免死锁）
     │       │   ├── CardService.kt              # 卡片列表/详情（SQL 精准统计未消化报错计数）、统一可领取判定（含归档项目拦截）、建卡、重开/回滚与 TERMINAL 审批（状态变更与回滚统一复用 CardSplitService.runProjectMutationTx）
     │       │   ├── CardGraphValidator.kt       # 单汇点诱导子图 DAG 校验、环检测、并发 src/<ModuleRoot>/{Impl,Specs} 路径互斥与 Target 词法检验
-    │       │   ├── CardSplitService.kt         # 单汇 DAG split、GENESIS submit_terminal、jobs.payload_json 暂存、无条件串行互斥的 SPLIT/TERMINAL/REFUTATION 入队、落库与连续 INVALID_STATEMENT 树形回滚；提供共享 cancelJobsInTx/dispatchCancelEffects（含进度追踪与暂存产物清理）、closeSessionInTx 与 runProjectMutationTx（联动触发待处理自动多米诺验收）
+    │       │   ├── CardSplitService.kt         # 单汇 DAG split、GENESIS submit_terminal、jobs.payload_json 暂存、统一 enqueueSessionJob（涵盖 CHECK/LEAN/ACCEPTANCE 与无条件串行互斥的 SPLIT/TERMINAL/REFUTATION 入队）、落库与连续 INVALID_STATEMENT 树形回滚；提供共享 cancelJobsInTx/dispatchCancelEffects（含进度追踪与暂存产物清理）、closeSessionInTx 与 runProjectMutationTx（联动触发待处理自动多米诺验收）
     │       │   ├── SessionLifecycleService.kt  # 会话创建/续期/状态聚合/普通与强制放弃（收口与阈值回滚委托 CardSplitService）与超时回收
     │       │   └── JobService.kt               # 统一作业提交、同步进程内 SOURCE 预检、(jobId, attempt) 代际核验、Lean-only 重验、目标 SHA 核验、发布后写入 project_revision_snapshots 与钉选产物、原子发布
     │       │

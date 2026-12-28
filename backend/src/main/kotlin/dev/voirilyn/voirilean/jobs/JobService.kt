@@ -569,10 +569,9 @@ class JobService(
             finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${session.state}) 不允许发起诊断"))
         }
         val rawKind = req.kind?.trim()?.uppercase() ?: if (req.path != null) "LEAN" else "CHECK"
-        val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-        val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
-
         if (rawKind == "SOURCE") {
+            val project = projects.findById(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
+            val card = cards.findById(session.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             val fullFiles = workspaceManager.effectiveSessionFiles(session, card, includeScratch = false, persistTargetBlob = false)
             val targetInline = card.targetPath?.let { tp -> card.targetCode?.let { mapOf(tp to it) } } ?: emptyMap()
             val scan = SourceChecks.scanManifest(
@@ -600,21 +599,14 @@ class JobService(
             finishCall(HttpStatus.BadRequest.subStatus("kind=LEAN 时必须指定 .lean 文件相对路径"))
         }
         val targetScratchPath = targetPath?.takeIf { kind == JobKind.LEAN && it.startsWith(fileConfig.scratchPrefix) }
-        val generatedPaths = LeanImportsGenerator.generatedPaths(project.moduleRoot)
 
-        val jobId = JobId.random()
-        val rec = SqlDatabase.tx {
-            val lockedProject = projects.lockForUpdate(project.id) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            val freshSess = sessions.lockForUpdate(session.id) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!freshSess.state.isActive()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起诊断"))
-            }
-            if (!sessionConfig.allowConcurrentJobsPerSession && jobs.hasActiveBySession(freshSess.id)) {
-                finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
-            }
-            val freshCard = cards.findById(freshSess.cardId) ?: card
+        val enqueued = cardSplitService.enqueueSessionJob(
+            projectId = session.projectId, sessionId = session.id, kind = kind, actionLabel = "发起诊断",
+            allowArchivedProject = true, allowConcurrentJobs = sessionConfig.allowConcurrentJobsPerSession,
+        ) { lockedProject, freshSess ->
+            val freshCard = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             val headFiles = sourceStore.currentManifest(lockedProject.id)
-            val overlay = workspaceManager.sessionOverlayChanges(freshSess, generatedPaths, headFiles, freshCard)
+            val overlay = workspaceManager.sessionOverlayChanges(freshSess, LeanImportsGenerator.generatedPaths(lockedProject.moduleRoot), headFiles, freshCard)
             val stubs = validateMaintenanceStubsResult(lockedProject.moduleRoot, freshCard, req.stubFiles, headFiles, overlay.keys)
                 .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "临时 stubFiles 校验失败")) }
             val (leanFiles, payloadJson) = if (kind == JobKind.CHECK && freshCard.kind == CardKind.MAINTENANCE) {
@@ -639,38 +631,24 @@ class JobService(
                 val payload = if (stubs.isNotEmpty()) dataJson.encodeToString(PendingMaintenancePayload(stagedStubs = stubs)) else null
                 built to payload
             }
-            jobs.create(
-                id = jobId, projectId = lockedProject.id, sessionId = freshSess.id, userId = freshSess.userId,
-                kind = kind, targetPaths = targetPath?.let(::listOf) ?: emptyList(),
-                manifestFiles = leanFiles, payloadJson = payloadJson,
+            CardSplitService.SessionJobSpec(
+                manifestFiles = leanFiles, targetPaths = targetPath?.let(::listOf) ?: emptyList(),
+                payloadJson = payloadJson, extra = Unit,
             )
         }
-        jobLogStore.ensureLogFile(jobId)
-        snapshotService.notifyJobsChanged()
-
-        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, kind)) {
-            "当前无匹配环境 (${project.leanToolchain}) 的在线 Worker，诊断任务已进入排队等待。"
-        } else null
-        return CheckResponse(rec.id, project.id, session.id, kind.name, targetPath, rec.state, warning, createdAt = rec.createdAt)
+        return CheckResponse(
+            enqueued.job.id, enqueued.project.id, session.id, kind.name, targetPath,
+            enqueued.job.state, enqueued.warning, createdAt = enqueued.job.createdAt,
+        )
     }
 
     suspend fun submitAcceptance(session: SessionRecord, req: FinishRequest): FinishResponse {
         if (req.review.isBlank()) {
             finishCall(HttpStatus.BadRequest.subStatus("正式验收必须提供非空的数学与范围审查说明 review"))
         }
-        val jobId = JobId.random()
-        val (project, prepared, changedFiles) = SqlDatabase.tx {
-            val project = projects.lockForUpdate(session.projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
-            if (project.status == ProjectStatus.ARCHIVED) {
-                finishCall(HttpStatus.CardUnavailable.subStatus("项目已归档，禁止发起正式验收"))
-            }
-            val freshSess = sessions.lockForUpdate(session.id) ?: finishCall(HttpStatus.NotFound.subStatus("会话不存在"))
-            if (!freshSess.state.isActive()) {
-                finishCall(HttpStatus.InvalidSessionState.subStatus("当前会话状态 (${freshSess.state}) 不允许发起验收"))
-            }
-            if (jobs.hasActiveBySession(freshSess.id)) {
-                finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
-            }
+        val enqueued = cardSplitService.enqueueSessionJob(
+            projectId = session.projectId, sessionId = session.id, kind = JobKind.ACCEPTANCE, actionLabel = "发起正式验收",
+        ) { project, freshSess ->
             val card = cards.findById(freshSess.cardId) ?: finishCall(HttpStatus.NotFound.subStatus("任务卡不存在"))
             if (card.kind == CardKind.GENESIS) {
                 finishCall(HttpStatus.BadRequest.subStatus("GENESIS 卡片必须通过 /submit_terminal 提交终极 Card，或通过 /split 拆出 MILESTONE/SPEC 阶段切片，不能直接 finish"))
@@ -698,23 +676,16 @@ class JobService(
                     activeMsg = { tc -> "目标卡片 $tc 当前正处于活跃会话中，无法提交目标修复验收" },
                 )?.let { finishCall(HttpStatus.DependencyOrPathConflict.subStatus(it)) }
             }
-            val rec = jobs.create(
-                id = jobId, projectId = project.id, sessionId = freshSess.id, userId = freshSess.userId,
-                kind = JobKind.ACCEPTANCE, targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
-                targetMainlineRevisionSeq = project.headRevisionSeq, manifestFiles = cand.candidateFiles,
-                payloadJson = cand.payload?.let { dataJson.encodeToString(it) }, reviewText = req.review,
+            CardSplitService.SessionJobSpec(
+                manifestFiles = cand.candidateFiles, targetPaths = card.targetPath?.let(::listOf) ?: emptyList(),
+                targetMainlineRevisionSeq = project.headRevisionSeq,
+                payloadJson = cand.payload?.let { dataJson.encodeToString(it) }, reviewText = req.review, extra = cand.changed,
             )
-            Triple(project, rec, cand.changed)
         }
-
-        jobLogStore.ensureLogFile(jobId)
-        snapshotService.notifyJobsChanged()
-        val warning = if (!workerRegistry.hasOnlineReadyWorker(project.runtimeEnvHash, JobKind.ACCEPTANCE)) {
-            "当前无匹配环境 (${project.leanToolchain}) 且授权验收的在线 Worker，验收作业已排队等待。"
-        } else null
         return FinishResponse(
-            prepared.id, project.id, session.id, prepared.state,
-            prepared.targetMainlineRevisionSeq ?: project.headRevisionSeq, changedFiles, warning, prepared.createdAt,
+            enqueued.job.id, enqueued.project.id, session.id, enqueued.job.state,
+            enqueued.job.targetMainlineRevisionSeq ?: enqueued.project.headRevisionSeq,
+            enqueued.extra, enqueued.warning, enqueued.job.createdAt,
         )
     }
 
