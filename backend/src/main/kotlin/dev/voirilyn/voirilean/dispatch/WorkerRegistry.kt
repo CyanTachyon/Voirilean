@@ -334,7 +334,9 @@ class WorkerRegistry {
     suspend fun cancelJob(nodeId: WorkerNodeId, jobId: String) {
         val live = byId[nodeId]
         if (live != null) {
-            live.trackedJobs.computeIfPresent(jobId) { _, existing -> existing.copy(cancelling = true) }
+            live.trackedJobs.compute(jobId) { _, existing ->
+                (existing ?: TrackedJob(System.currentTimeMillis())).copy(cancelling = true)
+            }
         }
         onJobCancelled?.let { runCatching { it(nodeId, jobId) } }
         val sent = sendFrame(nodeId, WorkerFrame.CentralJobCancel(jobId))

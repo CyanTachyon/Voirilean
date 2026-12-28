@@ -486,6 +486,7 @@ class LeanExecutor(
                 }
             }
 
+            if (isCancelled()) return finish("CANCELLED", 143, "Cancelled", decls = declCount)
             val phase1Passed = lastExit == 0 && auditOk
             val hasPreSeedStubs = assign.kind == JobKind.LEAN && assign.stagedStubs.isNotEmpty()
             var preScannedArtifacts: Map<String, BuildArtifactLayout.LocalModuleScan>? = null
@@ -542,6 +543,7 @@ class LeanExecutor(
                 }
             }
 
+            if (isCancelled()) return finish("CANCELLED", 143, "Cancelled", decls = declCount)
             val finalPassed = phase1Passed && lastExit == 0
             if (finalPassed && canPublishVerifiedArtifacts && artifactTransport != null) {
                 publishVerifiedArtifacts(

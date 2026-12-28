@@ -19,6 +19,7 @@ import dev.voirilyn.voirilean.worker.ArtifactBatchCodec
 import dev.voirilyn.voirilean.worker.BuildArtifactLayout
 import dev.voirilyn.voirilean.worker.VerifiedArtifactManifestDto
 import dev.voirilyn.voirilean.worker.VerifiedArtifactStageRequest
+import dev.voirilyn.voirilean.worker.WorkerEngine
 import io.ktor.websocket.CloseReason
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -44,6 +45,8 @@ class JobDispatcher(
     private val telemetryStore: TelemetryStore,
 ) {
     companion object {
+        const val WORKER_DISCONNECT_GRACE_MS = 30_000L
+
         data class WorkerLoadSnapshot(
             val id: String,
             val configuredSlots: Int,
@@ -116,6 +119,7 @@ class JobDispatcher(
     )
 
     private val activeJobs = ConcurrentHashMap<String, DispatchedJobContext>()
+    private val disconnectGraceJobs = ConcurrentHashMap<WorkerNodeId, Job>()
     private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var dispatcherScope: CoroutineScope? = null
 
@@ -404,22 +408,60 @@ class JobDispatcher(
 
     suspend fun disconnectOwnerWorkers(ownerUserId: UserId, reason: String) {
         val disconnected = workerRegistry.disconnectByOwner(ownerUserId, reason)
-        for (wid in disconnected) reconcileWorkerInFlightJobs(wid, reason = reason)
+        for (wid in disconnected) {
+            disconnectGraceJobs.remove(wid)?.cancel()
+            reconcileWorkerInFlightJobs(wid, reason = reason)
+        }
         if (disconnected.isNotEmpty()) snapshotService.notifyWorkersChanged()
     }
 
-    suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String) {
+    suspend fun handleWorkerDisconnected(nodeId: WorkerNodeId, reason: String, immediate: Boolean = false) {
         onWorkerDisconnectedHook?.invoke(nodeId)
-        reconcileWorkerInFlightJobs(nodeId, reason = reason)
+        disconnectGraceJobs.remove(nodeId)?.cancel()
+        val scope = dispatcherScope
+        if (immediate || scope == null || jobs.listInFlightSummariesByWorker(nodeId).isEmpty()) {
+            reconcileWorkerInFlightJobs(nodeId, reason = reason)
+            return
+        }
+        logger.info("Worker ${nodeId.value} disconnected with in-flight job(s); waiting ${WORKER_DISCONNECT_GRACE_MS / 1000}s for reconnect before requeueing ($reason)")
+        val graceJob = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            try {
+                delay(WORKER_DISCONNECT_GRACE_MS)
+                if (workerRegistry.getLive(nodeId) != null) return@launch
+                logger.warning("Worker ${nodeId.value} did not reconnect within ${WORKER_DISCONNECT_GRACE_MS / 1000}s; requeueing in-flight jobs ($reason)")
+                reconcileWorkerInFlightJobs(nodeId, reason = reason)
+                wake()
+            } finally {
+                coroutineContext[Job]?.let { disconnectGraceJobs.remove(nodeId, it) }
+            }
+        }
+        disconnectGraceJobs[nodeId] = graceJob
+        graceJob.start()
     }
 
     suspend fun reconcileReconnectedWorker(nodeId: WorkerNodeId, reportedRunningJobIds: Set<String>) {
+        disconnectGraceJobs.remove(nodeId)?.cancel()
         onWorkerReconnectedHook?.invoke(nodeId)
         reconcileWorkerInFlightJobs(
             nodeId = nodeId,
             keepRunningJobIds = reportedRunningJobIds,
             reason = "Worker reconnected without previously assigned in-flight job",
         )
+        if (reportedRunningJobIds.isEmpty()) return
+        val live = workerRegistry.getLive(nodeId) ?: return
+        var promoted = false
+        for (job in jobs.listInFlightSummariesByWorker(nodeId)) {
+            if (job.id.value !in reportedRunningJobIds) continue
+            activeCtx(job.id.value, nodeId)?.pendingAckAt = null
+            if (job.state == JobState.DISPATCHING) {
+                val initialSteps = progressTracker.onAttemptRunning(job.id.value, job.kind, job.attempt)
+                if (jobs.markRunning(job.id, nodeId, live.record.nodeName, jobLogStore.currentSize(job.id), initialSteps)) {
+                    workerRegistry.markJobAccepted(nodeId, job.id.value)
+                    promoted = true
+                }
+            }
+        }
+        if (promoted) snapshotService.notifyJobsChanged()
     }
 
     private suspend fun requeueOrTerminateInTx(
@@ -484,6 +526,8 @@ class JobDispatcher(
     }
 
     fun stop() {
+        disconnectGraceJobs.values.forEach { it.cancel() }
+        disconnectGraceJobs.clear()
         loopJob?.cancel()
         loopJob = null
         dispatcherScope = null
@@ -534,7 +578,7 @@ class JobDispatcher(
                 continue
             }
             val requiresTrusted = summary.kind.requiresTrustedWorker()
-            val worker = selectWorker(project.runtimeEnvHash, requiresTrusted)
+            val worker = selectWorker(project.runtimeEnvHash, requiresTrusted, excludeJobId = summary.id.value)
             if (worker == null) {
                 if (runtimeConfig.autoProvision) {
                     val spec = specCache.getOrPut(project.id) {
@@ -665,10 +709,12 @@ class JobDispatcher(
     private fun selectWorker(
         runtimeEnvHash: String,
         requireTrusted: Boolean,
+        excludeJobId: String? = null,
     ): WorkerRegistry.LiveWorker? {
         val eligible = workerRegistry.listOnlineEnabledWorkers().filter {
             it.hasReadyEnv(runtimeEnvHash) &&
                 it.freeSlotsCount > 0 &&
+                (excludeJobId == null || !it.trackedJobs.containsKey(excludeJobId)) &&
                 if (requireTrusted) it.allowAcceptance else it.allowDiagnostic
         }
         if (eligible.isEmpty()) return null
@@ -727,7 +773,7 @@ class JobDispatcher(
 
             var cancelOnWorker = false
             val zombieReason = when {
-                live == null -> "Assigned worker is no longer connected"
+                live == null -> if (disconnectGraceJobs.containsKey(wid)) null else "Assigned worker is no longer connected"
                 job.state == JobState.RUNNING && elapsedSec > hardTimeoutSec -> {
                     cancelOnWorker = true
                     "Job exceeded server hard runtime limit (${hardTimeoutSec}s)"
@@ -828,7 +874,9 @@ class JobDispatcher(
                     return
                 }
                 if (!activeJobs.remove(frame.jobId, ctx)) return
-                releaseInFlightJob(frame.jobId, node.id)
+                val alreadyRunning = frame.reason == WorkerEngine.REJECT_ALREADY_RUNNING
+                releaseInFlightJob(frame.jobId, node.id, finishSlot = !alreadyRunning)
+                if (alreadyRunning) workerRegistry.cancelJob(node.id, frame.jobId)
                 jobs.requeue(jobId, frame.reason)
                 snapshotService.notifyJobsChanged()
                 wake()

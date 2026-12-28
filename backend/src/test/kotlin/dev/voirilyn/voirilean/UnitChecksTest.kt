@@ -71,6 +71,7 @@ import dev.voirilyn.voirilean.worker.ProcessRunner
 import dev.voirilyn.voirilean.worker.SystemSampler
 import dev.voirilyn.voirilean.worker.ToolchainManager
 import dev.voirilyn.voirilean.worker.VerifiedArtifactStageRequest
+import dev.voirilyn.voirilean.worker.WorkerEngine
 import dev.voirilyn.voirilean.worker.WorkerSelfUpdate
 import dev.voirilyn.voirilean.worker.WorkerTransport
 import dev.voirilyn.voirilean.worker.WorkerWsClient
@@ -1990,9 +1991,32 @@ private fun testWorkerHeartbeatTimeoutUnregisterAndClose() {
     val live2 = registry.registerLocal(rec, { _ -> }, emptyEnv)
     assertTrue(!registry.unregister(nodeId, live1), "stale live1 CAS unregister must not remove newer live2")
     assertTrue(registry.listLive().size == 1 && registry.listLive()[0] === live2, "live2 must remain registered")
-    assertTrue(registry.unregister(nodeId, live2), "CAS unregister of active live2 must return true")
-    assertTrue(registry.listLive().isEmpty(), "registry must be empty after live2 unregister")
-    println("[PASS] WorkerRegistry heartbeat timeout detection & atomic CAS unregister")
+
+    // cancelJob must retain cancelling entry in trackedJobs until markJobFinished so selectWorker never re-dispatches to it
+    val sentFrames = mutableListOf<WorkerFrame>()
+    val live3 = registry.registerLocal(rec, { f -> sentFrames.add(f) }, emptyEnv)
+    kotlinx.coroutines.runBlocking { registry.cancelJob(nodeId, "job-dup") }
+    assertTrue(live3.trackedJobs["job-dup"]?.cancelling == true, "cancelJob must retain cancelling=true in trackedJobs")
+    assertTrue(sentFrames.lastOrNull() is WorkerFrame.CentralJobCancel, "cancelJob must emit CentralJobCancel")
+    registry.markJobFinished(nodeId, "job-dup")
+    assertTrue(!live3.trackedJobs.containsKey("job-dup"), "markJobFinished must clear cancelled job slot")
+
+    // WorkerEngine.tryReserveSlot must distinguish duplicate jobId from full slots
+    val tmpDir = Files.createTempDirectory("vl-engine-slot-").toFile()
+    try {
+        val bc = BlobCache(File(tmpDir, "blobs"))
+        val tm = ToolchainManager()
+        val eng = WorkerEngine(bc, CgroupGuard(), SystemSampler(), dev.voirilyn.voirilean.worker.LeanExecutor(bc, BuildSeedCache(File(tmpDir, "cache")), tm, bc, dev.voirilyn.voirilean.worker.ProjectDependencyCache(File(tmpDir, "deps"))), tm)
+        eng.configuredSlots = 4
+        assertTrue(eng.tryReserveSlot("job-dup") == null, "first reservation of job-dup must succeed")
+        assertTrue(eng.tryReserveSlot("job-dup") == WorkerEngine.REJECT_ALREADY_RUNNING, "duplicate job-dup must report REJECT_ALREADY_RUNNING, not All slots are busy")
+        assertTrue(eng.tryReserveSlot("job-2") == null && eng.tryReserveSlot("job-3") == null && eng.tryReserveSlot("job-4") == null, "remaining 3 slots must be reservable")
+        assertTrue(eng.tryReserveSlot("job-5") == "All slots are busy", "5th distinct job on 4-slot worker must report All slots are busy")
+    } finally { FileUtils.deleteRecursivelySafe(tmpDir) }
+
+    assertTrue(registry.unregister(nodeId, live3), "CAS unregister of active live3 must return true")
+    assertTrue(registry.listLive().isEmpty(), "registry must be empty after live3 unregister")
+    println("[PASS] WorkerRegistry heartbeat timeout, cancel tracking & WorkerEngine duplicate-job slot guard")
 }
 
 private fun testCrossWorkerIncrementalArtifactSync() {

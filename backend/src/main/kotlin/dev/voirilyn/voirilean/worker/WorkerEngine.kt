@@ -38,6 +38,10 @@ class WorkerEngine(
     private val toolchainManager: ToolchainManager,
     private val sandboxManager: AgentSandboxManager = AgentSandboxManager(),
 ) {
+    companion object {
+        const val REJECT_ALREADY_RUNNING = "Job already running on worker"
+    }
+
     private val logger = VoirileanLogger.getLogger<WorkerEngine>()
 
     @Volatile var configuredSlots: Int = 1
@@ -127,7 +131,10 @@ class WorkerEngine(
             is WorkerFrame.CentralJobAssign -> handleJobAssign(scope, transport, frame)
             is WorkerFrame.CentralJobCancel -> {
                 cancelledJobs.add(frame.jobId)
-                if (!activeJobs.containsKey(frame.jobId)) {
+                val active = activeJobs[frame.jobId]
+                if (active != null) {
+                    active.cancel(CancellationException("Cancelled by central"))
+                } else if (frame.jobId !in runningJobIds) {
                     cancelledJobs.remove(frame.jobId)
                     transport.send(WorkerFrame.WorkerCancelAck(frame.jobId))
                 }
@@ -182,6 +189,17 @@ class WorkerEngine(
 
     private fun currentBusySlotCount(): Int = runningJobIds.size.coerceAtLeast(1)
 
+    internal fun tryReserveSlot(jobId: String): String? = synchronized(slotLock) {
+        when {
+            jobId in runningJobIds -> REJECT_ALREADY_RUNNING
+            runningJobIds.size >= configuredSlots -> "All slots are busy"
+            else -> {
+                runningJobIds.add(jobId)
+                null
+            }
+        }
+    }
+
     private suspend fun sendReject(transport: WorkerTransport, jobId: String, reason: String) {
         transport.send(WorkerFrame.WorkerJobRejected(jobId, reason))
     }
@@ -206,12 +224,9 @@ class WorkerEngine(
             sendReject(transport, assign.jobId, envErr)
             return
         }
-        val reserved = synchronized(slotLock) {
-            if (assign.jobId in runningJobIds || runningJobIds.size >= configuredSlots) false
-            else runningJobIds.add(assign.jobId)
-        }
-        if (!reserved) {
-            sendReject(transport, assign.jobId, "All slots are busy")
+        val rejectReason = tryReserveSlot(assign.jobId)
+        if (rejectReason != null) {
+            sendReject(transport, assign.jobId, rejectReason)
             return
         }
 
@@ -294,7 +309,7 @@ class WorkerEngine(
                     artifactTransport = transport,
                     canPublishVerifiedArtifacts = allowAcceptance && assign.kind.canPublishArtifacts(),
                 )
-                if (outcome.state != "CANCELLED") {
+                if (outcome.state != "CANCELLED" && !cancelledJobs.contains(assign.jobId)) {
                     if (!toolchainManager.isReady(assign.runtimeEnvHash)) {
                         transport.send(buildHeartbeat())
                     }
@@ -349,6 +364,14 @@ class WorkerEngine(
             }
         }
         activeJobs[assign.jobId] = job
+        if (cancelledJobs.contains(assign.jobId)) {
+            job.cancel()
+            activeJobs.remove(assign.jobId, job)
+            cancelledJobs.remove(assign.jobId)
+            runningJobIds.remove(assign.jobId)
+            transport.send(WorkerFrame.WorkerCancelAck(assign.jobId))
+            return
+        }
         if (!transport.send(acceptedFrame)) {
             job.cancel()
             activeJobs.remove(assign.jobId, job)

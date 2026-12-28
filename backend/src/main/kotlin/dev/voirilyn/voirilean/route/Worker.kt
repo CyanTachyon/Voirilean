@@ -108,7 +108,7 @@ fun Route.workerRoutes() {
                     workerRegistry.unregister(rec.id, live)
                     live.transport.close(CloseReason(CloseReason.Codes.NORMAL, "Worker deleted"))
                 }
-                jobDispatcher.handleWorkerDisconnected(rec.id, "Worker deleted")
+                jobDispatcher.handleWorkerDisconnected(rec.id, "Worker deleted", immediate = true)
                 workerNodes.deleteById(rec.id)
                 telemetryStore.removeNode(rec.id)
                 snapshotService.notifyWorkersChanged()
