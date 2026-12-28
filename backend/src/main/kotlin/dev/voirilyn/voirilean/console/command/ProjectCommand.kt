@@ -40,7 +40,7 @@ object ProjectCommand : TreeCommand(ListCmd, RebuildCmd) {
                     else -> "STALE(#${manifest.leanRevisionSeq}/${p.headLeanRevisionSeq}, ${manifest.modules.size} mods)"
                 }
                 val active = rebuildMap[p.id]?.first
-                val activeDesc = active?.let { " activeRebuild=${it.id.value.take(8)}(${it.state}/${it.phase})" }.orEmpty()
+                val activeDesc = active?.let { " activeRebuild=${it.id.value.take(8)}(${it.state})" }.orEmpty()
                 sender.out("- ${p.id.value} (${p.moduleRoot}) status=${p.status} leanRev=#${p.headLeanRevisionSeq} cache=$cacheDesc$activeDesc")
             }
             return true

@@ -123,8 +123,8 @@ data class OpsJobRow(
     val rebaseAttempt: Int = 0,
     val exitCode: Int? = null,
     val failureReason: String? = null,
-    val buildSeedUsed: Boolean = false,
     val publishedRevisionSeq: Long? = null,
+    val autoDomino: Boolean = false,
     val waitMs: Long? = null,
     val prepareMs: Long? = null,
     val buildMs: Long? = null,
@@ -145,7 +145,6 @@ data class OpsJobRow(
 data class PanelJobDetailResponse(
     val job: OpsJobRow,
     val targetPaths: List<String> = emptyList(),
-    val targetMainlineRevisionSeq: Long? = null,
     val attempts: List<JobAttemptRecord> = emptyList(),
 )
 

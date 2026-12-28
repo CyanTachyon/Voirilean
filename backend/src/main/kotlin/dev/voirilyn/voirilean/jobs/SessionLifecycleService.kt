@@ -28,6 +28,7 @@ class SessionLifecycleService(
     private val workspaceManager: WorkspaceManager,
     private val cardSplitService: CardSplitService,
     private val jobService: JobService,
+    private val progressTracker: JobAttemptProgressTracker,
     private val snapshotService: PanelSnapshotService,
     private val gitMirrorService: GitMirrorService,
 ) {
@@ -96,7 +97,7 @@ class SessionLifecycleService(
                 logger.info("Session ${fresh.id} (card=${fresh.cardId}) timed out; clearing virtual overlay")
                 cardSplitService.closeSessionInTx(fresh.id, SessionState.ABORTED, "Inactivity timeout exceeded", releaseCardId = fresh.cardId)
                 projects.bumpStateVersion(fresh.projectId)
-                jobService.tryTriggerPendingDominoesInTx(lockedProject, fresh.userId, dominoJobIds)
+                jobService.tryTriggerPendingDominoesInTx(lockedProject, dominoJobIds)
                 fresh.projectId
             }
             if (changedProject != null) {
@@ -233,7 +234,9 @@ class SessionLifecycleService(
         val nodeMap = workerNodes.findByIds(summaries.mapNotNull { it.workerNodeId }.distinct())
         val userMap = owner?.let { mapOf(it.id to it) }.orEmpty()
         val cardMap = card?.let { mapOf(it.id to CardBrief(it.code, it.title)) }.orEmpty()
-        val jobRows = summaries.map { OperationsQueryService.toOpsJobRow(it, nodeMap, userMap, cardMap) }
+        val jobRows = summaries.map {
+            OperationsQueryService.toOpsJobRow(it, nodeMap, userMap, cardMap, phase = progressTracker.resolvePhase(it.id.value, it.state))
+        }
         return PanelSessionDetailResponse(
             id = sess.id.value,
             projectId = sess.projectId.value,
@@ -297,7 +300,7 @@ class SessionLifecycleService(
                 }
             }
             projects.bumpStateVersion(project.id)
-            jobService.tryTriggerPendingDominoesInTx(project, actor.id, dominoJobIds)
+            jobService.tryTriggerPendingDominoesInTx(project, dominoJobIds)
         }
 
         cardSplitService.dispatchCancelEffects(cancelEffects)

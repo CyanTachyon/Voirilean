@@ -50,18 +50,18 @@ class CardSplitService(
 ) {
     private val logger = VoirileanLogger.getLogger<CardSplitService>()
 
-    @Volatile var onTryTriggerDominoesInTx: (suspend (ProjectRecord, UserId?, MutableList<JobId>) -> Unit)? = null
+    @Volatile var onTryTriggerDominoesInTx: (suspend (ProjectRecord, MutableList<JobId>) -> Unit)? = null
     @Volatile var onFinalizeDominoJobs: (suspend (ProjectId, List<JobId>) -> Unit)? = null
 
-    /** Extracts temporary stub paths directly from DB-stored `jobs.payload_json`. */
-    fun stubPathsForJob(job: JobRecord): List<String> {
-        val raw = job.payloadJson ?: return emptyList()
+    /** Extracts incremental typecheck overlay files and allowed temporary stub paths from `jobs.payload_json`. */
+    fun typecheckOverlayAndStubs(job: JobRecord): Pair<Map<String, FileEntry>, List<String>> {
+        val raw = job.payloadJson ?: return emptyMap<String, FileEntry>() to emptyList()
         return when (job.kind) {
-            JobKind.SPLIT_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingSplitPayload>(raw).stubPaths }.getOrDefault(emptyList())
-            JobKind.TERMINAL_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingTerminalPayload>(raw).stubPaths }.getOrDefault(emptyList())
-            JobKind.REFUTATION_CHECK -> runCatching { dataJson.decodeFromString<PendingRefutationPayload>(raw).stubPaths }.getOrDefault(emptyList())
-            else -> emptyList()
-        }
+            JobKind.SPLIT_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingSplitPayload>(raw) }.getOrNull()?.let { it.overlayFiles to it.stubPaths }
+            JobKind.TERMINAL_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingTerminalPayload>(raw) }.getOrNull()?.let { it.overlayFiles to it.stubPaths }
+            JobKind.REFUTATION_CHECK -> runCatching { dataJson.decodeFromString<PendingRefutationPayload>(raw) }.getOrNull()?.let { it.overlayFiles to it.stubPaths }
+            else -> null
+        } ?: (emptyMap<String, FileEntry>() to emptyList())
     }
 
     private suspend fun allocateTerminalCode(projectId: ProjectId): String {
@@ -84,8 +84,10 @@ class CardSplitService(
     }
 
     internal data class SessionJobSpec<T>(
-        val manifestFiles: Map<String, FileEntry>, val targetPaths: List<String> = emptyList(),
-        val targetMainlineRevisionSeq: Long? = null, val payloadJson: String? = null, val reviewText: String? = null, val extra: T,
+        val targetPaths: List<String> = emptyList(),
+        val payloadJson: String? = null,
+        val autoDomino: Boolean = false,
+        val extra: T,
     )
 
     internal data class EnqueuedSessionJob<T>(val project: ProjectRecord, val job: CreatedJobInfo, val extra: T, val warning: String?)
@@ -105,9 +107,8 @@ class CardSplitService(
             if (!allowConcurrentJobs && jobs.hasActiveBySession(freshSess.id)) finishCall(HttpStatus.JobInFlight.subStatus("当前会话已有进行中的作业"))
             val spec = prepareInTx(lockedProject, freshSess)
             val created = jobs.create(
-                id = jobId, projectId = lockedProject.id, sessionId = freshSess.id, userId = freshSess.userId,
-                kind = kind, targetPaths = spec.targetPaths, targetMainlineRevisionSeq = spec.targetMainlineRevisionSeq,
-                manifestFiles = spec.manifestFiles, payloadJson = spec.payloadJson, reviewText = spec.reviewText,
+                id = jobId, projectId = lockedProject.id, sessionId = freshSess.id,
+                kind = kind, targetPaths = spec.targetPaths, payloadJson = spec.payloadJson, autoDomino = spec.autoDomino,
             )
             Triple(lockedProject, created, spec.extra)
         }
@@ -124,20 +125,18 @@ class CardSplitService(
 
     private suspend fun enqueueTypecheckJob(
         project: ProjectRecord, session: SessionRecord, jobId: JobId, kind: JobKind,
-        mainlineFiles: Map<String, FileEntry>, specFiles: Map<String, String>, stubFiles: Map<String, String>,
-        targetFiles: Map<String, String>, payloadStr: String, extraFiles: Map<String, String> = emptyMap(),
+        specFiles: Map<String, String>, stubFiles: Map<String, String>,
+        targetFiles: Map<String, String>, extraFiles: Map<String, String> = emptyMap(),
+        encodePayload: (Map<String, FileEntry>) -> String,
     ): String? {
-        val preEntries = LinkedHashMap<String, FileEntry>(specFiles.size + stubFiles.size + targetFiles.size + extraFiles.size).apply {
-            for (src in listOf(specFiles, stubFiles, targetFiles, extraFiles)) for ((k, v) in src) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
+        val overlayEntries = LinkedHashMap<String, FileEntry>(specFiles.size + stubFiles.size + targetFiles.size + extraFiles.size).apply {
+            for (src in listOf(specFiles, stubFiles, targetFiles, extraFiles)) {
+                for ((k, v) in src) put(k, sourceStore.putObjectBytes(v.toByteArray(Charsets.UTF_8)))
+            }
         }
-        fun mergeLean(base: Map<String, FileEntry>, modRoot: String) = SourceStore.filterLeanBuildFiles(base).toMutableMap().apply {
-            putAll(preEntries); LeanImportsGenerator.regenerateImports(modRoot, this, jobConfig.allowedAxioms, sourceStore)
-        }
-        val preMergedFiles = mergeLean(mainlineFiles, project.moduleRoot)
-        return enqueueSessionJob(project.id, session.id, kind, "提交拆卡或终极卡预检", jobId) { lockedProject, _ ->
-            val merged = if (lockedProject.headRevisionSeq == project.headRevisionSeq) preMergedFiles
-            else mergeLean(sourceStore.currentManifest(lockedProject.id), lockedProject.moduleRoot)
-            SessionJobSpec(merged, targetFiles.keys.toList(), lockedProject.headLeanRevisionSeq, payloadStr, extra = Unit)
+        val payloadStr = encodePayload(overlayEntries)
+        return enqueueSessionJob(project.id, session.id, kind, "提交拆卡或终极卡预检", jobId) { _, _ ->
+            SessionJobSpec(targetPaths = targetFiles.keys.toList(), payloadJson = payloadStr, extra = Unit)
         }.warning
     }
 
@@ -193,20 +192,22 @@ class CardSplitService(
         }
 
         val jobId = JobId.random()
-        val payloadStr = dataJson.encodeToString(
-            PendingSplitPayload(
-                children = validated.children,
-                rewireParentDependsOn = validated.rewireParentDependsOn,
-                specPaths = validated.normalizedSpecFiles.keys.toList(),
-                stubPaths = validated.normalizedStubFiles.keys.toList(),
-                reductionPaths = normalizedReductions.keys.toList(),
-            )
-        )
         val warn = enqueueTypecheckJob(
-            project, session, jobId, JobKind.SPLIT_TYPECHECK, mainlineFiles,
+            project, session, jobId, JobKind.SPLIT_TYPECHECK,
             validated.normalizedSpecFiles, validated.normalizedStubFiles,
-            targetFiles, payloadStr, extraFiles,
-        )
+            targetFiles, extraFiles,
+        ) { overlayEntries ->
+            dataJson.encodeToString(
+                PendingSplitPayload(
+                    children = validated.children,
+                    rewireParentDependsOn = validated.rewireParentDependsOn,
+                    specPaths = validated.normalizedSpecFiles.keys.toList(),
+                    stubPaths = validated.normalizedStubFiles.keys.toList(),
+                    reductionPaths = normalizedReductions.keys.toList(),
+                    overlayFiles = overlayEntries,
+                )
+            )
+        }
         val msg = if (normalizedReductions.isNotEmpty()) {
             "SPLIT_TYPECHECK（含父卡归约证明内核审计）已入队，通过后将自动写入 Specs、生成 ${validated.children.size} 张子卡并暂存归约证明。"
         } else {
@@ -244,17 +245,19 @@ class CardSplitService(
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "specFiles / stubFiles 不合法")) }
 
         val jobId = JobId.random()
-        val payloadStr = dataJson.encodeToString(
-            PendingTerminalPayload(
-                title = req.title, description = req.description, targetCode = req.targetCode,
-                ownedPaths = cleanOwned, specPaths = normSpecs.keys.toList(),
-                stubPaths = normStubs.keys.toList(), review = req.review,
-            )
-        )
         val warn = enqueueTypecheckJob(
-            project, session, jobId, JobKind.TERMINAL_TYPECHECK, mainline,
-            normSpecs, normStubs, mapOf("src/Targets/$plannedTermCode.lean" to req.targetCode), payloadStr,
-        )
+            project, session, jobId, JobKind.TERMINAL_TYPECHECK,
+            normSpecs, normStubs, mapOf("src/Targets/$plannedTermCode.lean" to req.targetCode),
+        ) { overlayEntries ->
+            dataJson.encodeToString(
+                PendingTerminalPayload(
+                    title = req.title, description = req.description, targetCode = req.targetCode,
+                    ownedPaths = cleanOwned, specPaths = normSpecs.keys.toList(),
+                    stubPaths = normStubs.keys.toList(), review = req.review,
+                    overlayFiles = overlayEntries,
+                )
+            )
+        }
         return SubmitTerminalResponse(
             terminalCardId = CardId.of(project.id, plannedTermCode),
             terminalCardCode = plannedTermCode,
@@ -286,16 +289,20 @@ class CardSplitService(
         val (_, normStubs) = runCatching { CardGraphValidator.validateSpecAndStubFiles(project.moduleRoot, mainline.keys, emptyMap(), rawStubs) }
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "stubFiles 不合法")) }
         val jobId = JobId.random()
-        val payloadStr = dataJson.encodeToString(PendingRefutationPayload(
-            summary = req.summary.trim().take(1000).ifBlank { "Lean 4 内核机器证伪 (${card.code} -> False)" },
-            refutationCode = code.take(16_000), stubPaths = normStubs.keys.toList(),
-        ))
         val auditLean = LeanImportsGenerator.generateRefutationAuditLean(project.moduleRoot, card.code, normStubs.keys.toList(), jobConfig.allowedAxioms)
         val warn = enqueueTypecheckJob(
-            project, session, jobId, JobKind.REFUTATION_CHECK, mainline, emptyMap(), normStubs,
+            project, session, jobId, JobKind.REFUTATION_CHECK, emptyMap(), normStubs,
             linkedMapOf("src/Targets/${card.code}.lean" to card.targetCode, LeanImportsGenerator.REFUTATION_MODULE_PATH to "$code\n"),
-            payloadStr, mapOf(LeanImportsGenerator.REFUTATION_AUDIT_PATH to auditLean),
-        )
+            mapOf(LeanImportsGenerator.REFUTATION_AUDIT_PATH to auditLean),
+        ) { overlayEntries ->
+            dataJson.encodeToString(
+                PendingRefutationPayload(
+                    summary = req.summary.trim().take(1000).ifBlank { "Lean 4 内核机器证伪 (${card.code} -> False)" },
+                    refutationCode = code.take(16_000), stubPaths = normStubs.keys.toList(),
+                    overlayFiles = overlayEntries,
+                )
+            )
+        }
         return RefuteCardResponse(card.id, card.code, jobId, warning = warn, message = "REFUTATION_CHECK 已入队，Lean 4 内核验证通过后将 1 击终结卡片 ${card.code} 并标记当前会话完成。")
     }
 
@@ -309,6 +316,7 @@ class CardSplitService(
         job: JobRecord,
         passed: Boolean,
         workerRuntimeEnvHash: String? = null,
+        dispatchedLeanRevSeq: Long? = null,
         cancelEffects: MutableList<CancelJobEffect> = mutableListOf(),
     ): String? {
         if (!passed || !job.kind.isTypecheck()) return null
@@ -318,14 +326,13 @@ class CardSplitService(
         if (workerRuntimeEnvHash != null && workerRuntimeEnvHash != lockedProject.runtimeEnvHash) {
             return "Worker runtime environment mismatch (${workerRuntimeEnvHash.take(12)} vs ${lockedProject.runtimeEnvHash.take(12)})"
         }
-        val expectedLeanSeq = job.targetMainlineRevisionSeq
-        if (expectedLeanSeq != null && lockedProject.headLeanRevisionSeq > expectedLeanSeq) {
+        if (dispatchedLeanRevSeq != null && lockedProject.headLeanRevisionSeq > dispatchedLeanRevSeq) {
             val action = when (job.kind) {
                 JobKind.SPLIT_TYPECHECK -> "split"
                 JobKind.REFUTATION_CHECK -> "refute"
                 else -> "terminal"
             }
-            return "Mainline Lean code advanced during ${job.kind} (#$expectedLeanSeq -> #${lockedProject.headLeanRevisionSeq}); please resubmit $action"
+            return "Mainline Lean code advanced during ${job.kind} (#$dispatchedLeanRevSeq -> #${lockedProject.headLeanRevisionSeq}); please resubmit $action"
         }
         val jobSessionId = job.sessionId ?: return "Missing session for ${job.kind}"
         val jobCardId = job.cardId ?: return "Missing card for ${job.kind}"
@@ -334,11 +341,11 @@ class CardSplitService(
         val sourceCard = cards.findById(jobCardId) ?: return "Source card no longer exists"
         val mainlineFiles = sourceStore.currentManifest(lockedProject.id)
 
-        fun collectSpecEntries(specPaths: List<String>, checkMainline: Boolean): Pair<Map<String, FileEntry>?, String?> {
+        fun collectSpecEntries(overlayFiles: Map<String, FileEntry>, specPaths: List<String>, checkMainline: Boolean): Pair<Map<String, FileEntry>?, String?> {
             val out = linkedMapOf<String, FileEntry>()
             for (sp in specPaths) {
                 if (checkMainline && sp in mainlineFiles) return null to "Spec file '$sp' already exists in mainline and cannot be overwritten"
-                out[sp] = job.manifestFiles[sp] ?: return null to "Missing verified spec blob in job manifest: $sp"
+                out[sp] = overlayFiles[sp] ?: return null to "Missing verified spec blob in typecheck payload: $sp"
             }
             return out to null
         }
@@ -362,13 +369,13 @@ class CardSplitService(
             val validated = runCatching {
                 CardGraphValidator.validateSplit(lockedProject, sourceCard, allCards, mainlineFiles.keys, revalidateReq)
             }.getOrElse { return "Post-typecheck revalidation failed: ${it.message}" }
-            val (specEntries, specErr) = collectSpecEntries(payload.specPaths, checkMainline = false)
+            val (specEntries, specErr) = collectSpecEntries(payload.overlayFiles, payload.specPaths, checkMainline = false)
             if (specErr != null) return specErr
             if (CardGraphValidator.requiresSplitProof(lockedProject, sourceCard, validated.children, allCards) && payload.reductionPaths.isEmpty()) {
                 return "Post-typecheck revalidation failed: project requires split reduction proof (reductionFiles)"
             }
             val reductionEntries = payload.reductionPaths.takeIf { it.isNotEmpty() }?.associateWithTo(linkedMapOf()) { rp ->
-                job.manifestFiles[rp] ?: return "Missing verified reduction proof blob in job manifest: $rp"
+                payload.overlayFiles[rp] ?: return "Missing verified reduction proof blob in typecheck payload: $rp"
             }
             if (!specEntries.isNullOrEmpty()) {
                 sourceStore.commitDirectFiles(lockedProject.id, emptyMap(), copiedEntries = specEntries, lockedProject = lockedProject, currentFiles = mainlineFiles)
@@ -393,7 +400,7 @@ class CardSplitService(
             val payload = dataJson.decodeFromString<PendingTerminalPayload>(rawPayload)
             if (sourceCard.status.isTerminalComplete()) return "GENESIS card is already completed"
             cards.findActiveTerminal(lockedProject.id)?.let { return "Project already has active TERMINAL card ${it.code}" }
-            val (specEntries, specErr) = collectSpecEntries(payload.specPaths, checkMainline = true)
+            val (specEntries, specErr) = collectSpecEntries(payload.overlayFiles, payload.specPaths, checkMainline = true)
             if (specErr != null) return specErr
             val termCode = allocateTerminalCode(lockedProject.id)
             val cleanOwned = CardGraphValidator.validateOwnedPaths(payload.ownedPaths, termCode, CardKind.PROOF, lockedProject.moduleRoot)
@@ -454,7 +461,6 @@ class CardSplitService(
                 state = JobState.CANCELLED,
                 exitCode = if (fresh.workerNodeId != null) 143 else null,
                 failureReason = reason,
-                buildSeedUsed = j.buildSeedUsed,
                 logEndOffset = jobLogStore.currentSize(fresh.id),
                 attemptSteps = progressTracker.getLiveSteps(fresh.id.value, fresh.attempt),
             )
@@ -534,7 +540,7 @@ class CardSplitService(
             val lockedProject = projects.lockForUpdate(projectId) ?: finishCall(HttpStatus.NotFound.subStatus("项目不存在"))
             val out = block(lockedProject, cancelEffects)
             val refreshed = projects.findById(projectId) ?: lockedProject
-            onTryTriggerDominoesInTx?.invoke(refreshed, actor?.id, dominoJobIds)
+            onTryTriggerDominoesInTx?.invoke(refreshed, dominoJobIds)
             out
         }
         if (cancelEffects.isNotEmpty()) dispatchCancelEffects(cancelEffects)

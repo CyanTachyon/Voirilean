@@ -2788,7 +2788,7 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         "job-1", "demo", "P01A", "Child Lemma", "sess-1",
         JobKind.ACCEPTANCE, "SUCCEEDED", "DONE",
         "alice", "Alice", "worker-1",
-        "src/Targets/P01A.lean", 1, 0, 0, null, true, 12L,
+        "src/Targets/P01A.lean", 1, 0, 0, null, 12L, false,
         1200L, 450L, 9800L, 620L, 10870L,
         1700000000L, 1700000001L, 1700000012L,
         "编译主库", 10L, 20L, "modules",
@@ -2803,13 +2803,12 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
 
     // PanelJobDetailResponse embeds job: OpsJobRow without projectSlug or projectTitle
     val jobDetail = PanelJobDetailResponse(
-        job = opsRow,
+        job = opsRow.copy(autoDomino = true),
         targetPaths = listOf("src/Targets/P01A.lean"),
-        targetMainlineRevisionSeq = 11L,
         attempts = emptyList(),
     )
     val jobDetailJson = dataJson.encodeToString(jobDetail)
-    assertTrue(""""job":{""" in jobDetailJson && "projectSlug" !in jobDetailJson && "projectTitle" !in jobDetailJson, "PanelJobDetailResponse serialization: $jobDetailJson")
+    assertTrue(""""job":{""" in jobDetailJson && """"autoDomino":true""" in jobDetailJson && "projectSlug" !in jobDetailJson && "projectTitle" !in jobDetailJson, "PanelJobDetailResponse serialization: $jobDetailJson")
 
     // SlowJobEntry includes sessionId
     val slowEntry = SlowJobEntry(id = "job-1", projectId = "demo", cardCode = "P01A", sessionId = "sess-1", state = "passed", finishedAt = 1700000012L)
@@ -2875,9 +2874,9 @@ private fun testPanelRedesignDtosAndMonitorRanges() {
         val nowInst = Clock.System.now()
         val summary = JobSummary(
             id = JobId("job-stream-1"), projectId = ProjectId("demo"), sessionId = null, cardId = null, userId = null,
-            kind = JobKind.REBUILD, state = JobState.PASSED, phase = JobPhase.FINISHED,
+            kind = JobKind.REBUILD, state = JobState.PASSED,
             workerNodeId = WorkerNodeId("worker-1"), targetPaths = emptyList(),
-            targetMainlineRevisionSeq = 1L, publishedRevisionSeq = 1L, buildSeedUsed = true,
+            publishedRevisionSeq = 1L, autoDomino = false,
             attempt = 1, rebaseAttempt = 0, exitCode = 0, failureReason = null,
             durationMs = 2800L, prepareMs = 300L, buildMs = 2100L, auditMs = 400L,
             createdAt = nowInst, startedAt = nowInst, finishedAt = nowInst,
@@ -3093,9 +3092,19 @@ private fun testJobAttemptProgressTracker() {
     val decoded = wsJson.decodeFromString(WorkerFrame.serializer(), encoded)
     assertTrue(decoded == sampleFrame, "wsJson round-trip mismatch for WorkerJobProgress with stepUpdates: $decoded")
 
-    // 2. Full structured stepUpdates + chunked Lake build stdout flow
+    // 2. Full structured stepUpdates + chunked Lake build stdout flow + in-memory phase tracking
     val tracker = JobAttemptProgressTracker()
+    assertTrue(tracker.resolvePhase("job-prog-1", JobState.QUEUED) == JobPhase.QUEUED, "QUEUED resolves to JobPhase.QUEUED")
+    assertTrue(tracker.resolvePhase("job-prog-1", JobState.PASSED) == JobPhase.FINISHED, "Terminal resolves to JobPhase.FINISHED")
     tracker.onAttemptRunning("job-prog-1", JobKind.REBUILD, 1, 1000L, 1002L)
+    assertTrue(tracker.resolvePhase("job-prog-1", JobState.RUNNING) == JobPhase.SYNCING, "Running defaults to JobPhase.SYNCING")
+    tracker.onProgress(
+        jobId = "job-prog-1",
+        kind = JobKind.REBUILD,
+        attempt = 1,
+        phase = JobPhase.FULL_BUILD,
+    )
+    assertTrue(tracker.resolvePhase("job-prog-1", JobState.RUNNING) == JobPhase.FULL_BUILD, "In-memory phase tracks WorkerJobProgress updates")
     tracker.onProgress(
         jobId = "job-prog-1",
         kind = JobKind.REBUILD,
@@ -4274,11 +4283,25 @@ private fun testSplitProofReductionAuditAndDomino() {
         )
     }
 
-    val dominoJson = dataJson.encodeToString(AutoDominoPayload(SplitId("11111111-2222-3333-4444-555555555555")))
-    val decodedDomino = dataJson.decodeFromString<AutoDominoPayload>(dominoJson)
-    assertTrue(decodedDomino.splitId.value == "11111111-2222-3333-4444-555555555555", "AutoDominoPayload round-trip")
-    val decodedMaint = dataJson.decodeFromString<PendingMaintenancePayload>(dominoJson)
-    assertTrue(decodedMaint.stagedTargets.isEmpty() && decodedMaint.stagedStubs.isEmpty(), "AutoDominoPayload must decode safely as empty PendingMaintenancePayload")
+    val sessionPayload = PendingSessionJobPayload(
+        review = "Auto-domino acceptance",
+        stagedStubs = mapOf("src/$modRoot/Impl/Stub.lean" to FileEntry("a".repeat(64), 42L)),
+        dominoSplitId = SplitId("11111111-2222-3333-4444-555555555555"),
+    )
+    val decodedSessionPayload = dataJson.decodeFromString<PendingSessionJobPayload>(dataJson.encodeToString(sessionPayload))
+    assertTrue(decodedSessionPayload == sessionPayload, "PendingSessionJobPayload round-trip")
+    val splitPayloadWithOverlay = PendingSplitPayload(
+        children = listOf(childSpec),
+        rewireParentDependsOn = listOf("C1"),
+        specPaths = listOf("src/$modRoot/Specs/S.lean"),
+        stubPaths = listOf("src/$modRoot/Impl/C1.lean"),
+        reductionPaths = listOf("src/$modRoot/Impl/P.lean"),
+        overlayFiles = mapOf("src/$modRoot/Impl/P.lean" to FileEntry("b".repeat(64), 18L)),
+    )
+    assertTrue(
+        dataJson.decodeFromString<PendingSplitPayload>(dataJson.encodeToString(splitPayloadWithOverlay)) == splitPayloadWithOverlay,
+        "PendingSplitPayload overlayFiles round-trip",
+    )
 
     // Sessionless CardStatus.ACTIVE lock (AutoDomino): blocks self-claim, overlapping sibling Impl path, and targeting maintenance card
     val activeDominoParent = parent.copy(status = CardStatus.ACTIVE)

@@ -23,6 +23,7 @@ class JobAttemptProgressTracker {
         val kind: JobKind,
         val attempt: Int,
         val steps: MutableList<JobStepRecord>,
+        var phase: JobPhase = JobPhase.SYNCING,
         var pendingLine: String = "",
         var activeLakeBuildKey: String? = null,
         val lakeBuiltCounts: MutableMap<String, Long> = mutableMapOf(),
@@ -50,16 +51,24 @@ class JobAttemptProgressTracker {
         logChunk: String = "",
         stepUpdates: List<JobStepUpdate> = emptyList(),
         nowSec: Long = Clock.System.now().epochSeconds,
+        phase: JobPhase? = null,
     ): List<JobStepRecord> {
         val state = activeByJob.compute(jobId) { _, existing ->
             if (existing != null && existing.attempt == attempt && existing.kind == kind) existing
             else newState(kind, attempt, nowSec, nowSec)
         }!!
         return synchronized(state) {
+            if (phase != null) state.phase = phase
             for (update in stepUpdates) applyStepUpdateLocked(state, update, nowSec)
             if (logChunk.isNotEmpty() && state.activeLakeBuildKey != null) applyLakeChunkLocked(state, logChunk, nowSec)
             state.steps.toList()
         }
+    }
+
+    fun resolvePhase(jobId: String, state: JobState): JobPhase = when {
+        state.isTerminal() -> JobPhase.FINISHED
+        state == JobState.QUEUED -> JobPhase.QUEUED
+        else -> activeByJob[jobId]?.let { st -> synchronized(st) { st.phase } } ?: JobPhase.SYNCING
     }
 
     fun getLiveSteps(jobId: String, attempt: Int): List<JobStepRecord>? =

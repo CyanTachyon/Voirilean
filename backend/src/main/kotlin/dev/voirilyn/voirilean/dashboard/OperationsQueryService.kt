@@ -41,6 +41,7 @@ class OperationsQueryService(
         }.toList()
         val nodeMap = if (nodeIds.isNotEmpty()) workerNodes.findByIds(nodeIds) else emptyMap()
 
+        val resolvedPhase = progressTracker.resolvePhase(jobId.value, summary.state)
         val liveSteps = if (!summary.state.isTerminal()) {
             progressTracker.getLiveSteps(jobId.value, summary.attempt)
         } else null
@@ -50,7 +51,7 @@ class OperationsQueryService(
             if (att.attempt == summary.attempt && liveSteps != null) {
                 att.copy(
                     workerNodeName = resolvedWorker,
-                    phase = summary.phase.name.lowercase(),
+                    phase = resolvedPhase.name.lowercase(),
                     steps = liveSteps,
                 )
             } else {
@@ -65,13 +66,13 @@ class OperationsQueryService(
             nodes = nodeMap,
             userMap = userMap,
             cardMap = cardMap,
+            phase = resolvedPhase,
             activeStep = if (!summary.state.isTerminal()) progressTracker.getActiveStepBrief(jobId.value) else null,
         )
 
         return PanelJobDetailResponse(
             job = jobRow,
             targetPaths = summary.targetPaths,
-            targetMainlineRevisionSeq = summary.targetMainlineRevisionSeq,
             attempts = attempts,
         )
     }
@@ -87,7 +88,14 @@ class OperationsQueryService(
         val activeAgentBySession = agentRuns.listActive().mapNotNull { r -> r.currentSessionId?.value?.let { it to r } }.toMap()
         val activeRows = activeJobs
             .sortedBy { it.createdAt }
-            .map { toOpsJobRow(it, nodes, userMap, cardMap, progressTracker.getActiveStepBrief(it.id.value), activeAgentBySession[it.sessionId?.value]) }
+            .map {
+                toOpsJobRow(
+                    it, nodes, userMap, cardMap,
+                    phase = progressTracker.resolvePhase(it.id.value, it.state),
+                    activeStep = progressTracker.getActiveStepBrief(it.id.value),
+                    agentRun = activeAgentBySession[it.sessionId?.value],
+                )
+            }
         val activeClaims = sessions.listActiveWithDetails().map { c ->
             val run = activeAgentBySession[c.sessionId]
             if (run != null) c.copy(agentRunId = run.id, agentModel = run.model) else c
@@ -142,7 +150,7 @@ class OperationsQueryService(
                         projectId = j.projectId.value,
                         cardCode = j.cardId?.cardCode() ?: if (j.kind.isRebuild()) "REBUILD" else "",
                         kind = j.kind,
-                        phase = j.phase.name.lowercase(),
+                        phase = progressTracker.resolvePhase(j.id.value, j.state).name.lowercase(),
                     )
                 },
             )
@@ -161,6 +169,11 @@ class OperationsQueryService(
             nodes: Map<WorkerNodeId, WorkerNodeRecord>,
             userMap: Map<UserId, UserRecord>,
             cardMap: Map<CardId, CardBrief>,
+            phase: JobPhase = when {
+                j.state.isTerminal() -> JobPhase.FINISHED
+                j.state == JobState.QUEUED -> JobPhase.QUEUED
+                else -> JobPhase.SYNCING
+            },
             activeStep: JobAttemptProgressTracker.ActiveStepBrief? = null,
             agentRun: AgentRunSummary? = null,
         ): OpsJobRow {
@@ -178,7 +191,7 @@ class OperationsQueryService(
                 sessionId = j.sessionId?.value,
                 kind = j.kind,
                 state = j.state.name.lowercase(),
-                phase = j.phase.name.lowercase(),
+                phase = phase.name.lowercase(),
                 ownerUsername = defaultOwnerUser,
                 ownerDisplayName = defaultOwnerDisplay,
                 workerNodeName = j.workerNodeId?.let { nodes[it]?.nodeName },
@@ -187,8 +200,8 @@ class OperationsQueryService(
                 rebaseAttempt = j.rebaseAttempt,
                 exitCode = j.exitCode,
                 failureReason = j.failureReason,
-                buildSeedUsed = j.buildSeedUsed,
                 publishedRevisionSeq = j.publishedRevisionSeq,
+                autoDomino = j.autoDomino,
                 waitMs = j.startedAt?.let { (it - j.createdAt).inWholeMilliseconds.coerceAtLeast(0L) },
                 prepareMs = j.prepareMs,
                 buildMs = j.buildMs,

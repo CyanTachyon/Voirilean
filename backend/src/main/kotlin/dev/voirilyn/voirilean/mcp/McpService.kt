@@ -365,7 +365,7 @@ class McpService(
         while (true) {
             val job = jobs.findSummaryById(jobId) ?: throw IllegalArgumentException("未找到作业: $jobId")
             if (job.sessionId != sid) throw SecurityException("作业不属于指定会话")
-            val slice = jobLogStore.readLogSlice(job, offset, limit)
+            val slice = jobLogStore.readLogSlice(job, offset, limit, progressTracker.resolvePhase(job.id.value, job.state))
             val nowMs = System.currentTimeMillis()
             if (slice.eof || job.state.isTerminal() || slice.content.toByteArray(Charsets.UTF_8).size >= limit || nowMs >= deadlineMs) {
                 return mcpJson.encodeToJsonElement(

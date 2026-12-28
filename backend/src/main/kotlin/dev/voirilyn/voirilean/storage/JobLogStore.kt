@@ -63,9 +63,18 @@ class JobLogStore(
         null
     }
 
-    fun readLogSlice(job: JobSummary, offset: Long, limit: Int): JobLogSlice {
+    fun readLogSlice(
+        job: JobSummary,
+        offset: Long,
+        limit: Int,
+        phase: dev.voirilyn.voirilean.dataClass.JobPhase = when {
+            job.state.isTerminal() -> dev.voirilyn.voirilean.dataClass.JobPhase.FINISHED
+            job.state == dev.voirilyn.voirilean.dataClass.JobState.QUEUED -> dev.voirilyn.voirilean.dataClass.JobPhase.QUEUED
+            else -> dev.voirilyn.voirilean.dataClass.JobPhase.SYNCING
+        },
+    ): JobLogSlice {
         fun slice(off: Long, next: Long, eof: Boolean, content: String, expired: Boolean) =
-            JobLogSlice(job.id.value, job.state.name, job.phase, off, next, eof, content, expired)
+            JobLogSlice(job.id.value, job.state.name, phase, off, next, eof, content, expired)
         val file = logFile(job.id)
         val fileExists = file.isFile
         val total = if (fileExists) file.length() else 0L

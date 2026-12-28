@@ -65,6 +65,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
     val jobService = getKoin().get<JobService>()
     val jobLogStore = getKoin().get<JobLogStore>()
+    val progressTracker = getKoin().get<JobAttemptProgressTracker>()
     val cardSplitService = getKoin().get<CardSplitService>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
     val zipBuilder = getKoin().get<WorkspaceZipBuilder>()
@@ -309,7 +310,7 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 if (job.sessionId != sid) finishCall(HttpStatus.NotFound)
                 val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L
                 val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536
-                finishCall(HttpStatus.OK, jobLogStore.readLogSlice(job, offset, limit))
+                finishCall(HttpStatus.OK, jobLogStore.readLogSlice(job, offset, limit, progressTracker.resolvePhase(job.id.value, job.state)))
             }
 
             post("/job/{jobId}/cancel") {

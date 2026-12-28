@@ -307,9 +307,10 @@ fun Application.init() {
     val agentRunService by inject<dev.voirilyn.voirilean.agent.AgentRunService>()
 
     val cardSplitService by inject<dev.voirilyn.voirilean.jobs.CardSplitService>()
-    cardSplitService.onTryTriggerDominoesInTx = { proj, uid, out -> jobService.tryTriggerPendingDominoesInTx(proj, uid, out) }
+    cardSplitService.onTryTriggerDominoesInTx = { proj, out -> jobService.tryTriggerPendingDominoesInTx(proj, out) }
     cardSplitService.onFinalizeDominoJobs = { pid, ids -> jobService.finalizeDominoJobs(pid, ids) }
     jobService.onDominoEnqueued = { jobDispatcher.wake() }
+    storageJanitor.activeInFlightBlobsProvider = { jobDispatcher.activeReferencedBlobs() }
     jobDispatcher.onSandboxFrame = { node, frame -> agentRunService.onWorkerFrame(node, frame) }
     jobDispatcher.hasActiveSandboxHook = { nodeId -> agentRunService.hasActiveSandboxOnWorker(nodeId) }
     jobDispatcher.onWorkerLostHook = { nodeId -> agentRunService.onWorkerLost(nodeId) }

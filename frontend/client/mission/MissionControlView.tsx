@@ -730,6 +730,7 @@ export function MissionControlView({
             <span className={`vl-dot dot-${st}`} />
             <span className="mission-card-proj mono">{j.projectId}</span>
             <span className="vl-badge">{j.kind}</span>
+            {j.autoDomino && <span className="vl-badge tone-violet">多米诺</span>}
             {j.attempt > 1 && (
               <span className="vl-badge tone-warn mono" title={`已执行第 ${j.attempt} 次尝试`}>
                 ×{j.attempt}

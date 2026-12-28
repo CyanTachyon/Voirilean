@@ -33,6 +33,9 @@ class StorageJanitor(
     private val logger = VoirileanLogger.getLogger<StorageJanitor>()
     private var job: Job? = null
 
+    @Volatile
+    var activeInFlightBlobsProvider: () -> Set<String> = { emptySet() }
+
     fun start(scope: CoroutineScope) {
         job?.cancel()
         job = scope.launch(Dispatchers.IO) {
@@ -69,8 +72,10 @@ class StorageJanitor(
         }
         // Capture grace cutoff BEFORE opening the MVCC snapshot so no concurrent publish/move can evade all tables.
         val cutoffMs = System.currentTimeMillis() - 60 * 60 * 1000L
+        val inFlightBlobs = activeInFlightBlobsProvider()
         val referenced = SqlDatabase.txRepeatableReadOnly {
             val refs = hashSetOf<String>()
+            refs.addAll(inFlightBlobs)
             refs.addAll(projectManifests.listAllReferencedBlobs())
             refs.addAll(projectRevisionSnapshots.listAllReferencedBlobs())
             refs.addAll(sessionFiles.listAllReferencedBlobs())

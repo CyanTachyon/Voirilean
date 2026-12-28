@@ -33,6 +33,7 @@ class ProjectService(
     private val sourceStore: SourceStore,
     private val buildArtifactStore: BuildArtifactStore,
     private val jobDispatcher: JobDispatcher,
+    private val progressTracker: JobAttemptProgressTracker,
     private val snapshotService: PanelSnapshotService,
     private val codeStatsService: ProjectCodeStatsService,
     private val gitMirrorService: GitMirrorService,
@@ -56,7 +57,7 @@ class ProjectService(
             cached = cached, cachedLeanRevisionSeq = cachedRev, cachedModules = cachedModules,
             upToDate = cached && cachedRev == p.headLeanRevisionSeq,
             activeRebuildJobId = activeRebuild?.id?.value, activeRebuildState = activeRebuild?.state?.name,
-            activeRebuildPhase = activeRebuild?.phase?.name, lastRebuildJobId = lastRebuild?.id?.value,
+            activeRebuildPhase = activeRebuild?.let { progressTracker.resolvePhase(it.id.value, it.state).name }, lastRebuildJobId = lastRebuild?.id?.value,
             lastRebuildState = lastRebuild?.state?.name, lastRebuildFinishedAt = lastRebuild?.finishedAt?.epochSeconds,
             lastRebuildDurationMs = lastRebuild?.durationMs, lastRebuildFailureReason = lastRebuild?.failureReason,
         )

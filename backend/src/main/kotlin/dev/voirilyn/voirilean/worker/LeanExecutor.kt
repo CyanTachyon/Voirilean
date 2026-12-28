@@ -42,7 +42,6 @@ class LeanExecutor(
         val state: String,
         val exitCode: Int?,
         val auditedDeclarations: Int,
-        val buildSeedUsed: Boolean,
         val retryable: Boolean,
         val durationMs: Long,
         val reason: String?,
@@ -77,7 +76,6 @@ class LeanExecutor(
         val workDir = File(jobDir, "work")
         val tmpDir = File(jobDir, "tmp").apply { mkdirs() }
         val acquiredDeps = mutableListOf<ProjectDependencyCache.AcquiredDependency>()
-        var seeded = false
         var prepareMs: Long? = null
         var buildAccumMs = 0L
         var hasBuild = false
@@ -91,12 +89,10 @@ class LeanExecutor(
             retryable: Boolean = false,
             decls: Int = 0,
             prepOverride: Long? = prepareMs,
-            seedOverride: Boolean = seeded,
         ) = ExecutionOutcome(
             state = state,
             exitCode = exitCode,
             auditedDeclarations = decls,
-            buildSeedUsed = seedOverride,
             retryable = retryable,
             durationMs = System.currentTimeMillis() - startMs,
             reason = reason,
@@ -220,7 +216,6 @@ class LeanExecutor(
                     moduleRoot = assign.moduleRoot,
                 )
             }
-            seeded = seedRes.restored
             if (!assign.forceClean) {
                 if (seedRes.restored) {
                     val seedInfo = "pool=${seedRes.pool}, matched=${seedRes.matchedModules}/${seedRes.seedModules} modules"
@@ -269,7 +264,6 @@ class LeanExecutor(
                 )
                 cachedRemoteManifest = fetchedManifest
                 remoteAppliedPaths = appliedPaths
-                if (appliedPaths.isNotEmpty()) seeded = true
             }
 
             val moduleRoot = assign.moduleRoot
@@ -543,7 +537,7 @@ class LeanExecutor(
         } catch (t: Throwable) {
             logger.warning("LeanExecutor error for job ${assign.jobId}", t)
             runCatching { emit(JobPhase.FINISHED, "\n[Worker Error] ${t.message}\n") }
-            return finish("RESOURCE_FAILED", 125, t.message, retryable = true, prepOverride = null, seedOverride = false)
+            return finish("RESOURCE_FAILED", 125, t.message, retryable = true, prepOverride = null)
         } finally {
             for (acq in acquiredDeps) {
                 runCatching { acq.close() }

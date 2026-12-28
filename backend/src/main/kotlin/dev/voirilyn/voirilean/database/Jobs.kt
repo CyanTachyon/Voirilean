@@ -12,7 +12,6 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlin.time.Duration.Companion.hours
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.jetbrains.exposed.dao.id.IdTable
 import org.jetbrains.exposed.sql.*
@@ -26,7 +25,6 @@ import org.jetbrains.exposed.sql.statements.StatementType
 data class CreatedJobInfo(
     val id: JobId,
     val state: JobState,
-    val targetMainlineRevisionSeq: Long?,
     val createdAt: Instant,
 )
 
@@ -34,7 +32,6 @@ data class RebuildJobStatus(
     val id: JobId,
     val projectId: ProjectId,
     val state: JobState,
-    val phase: JobPhase,
     val finishedAt: Instant?,
     val durationMs: Long?,
     val failureReason: String?,
@@ -46,20 +43,13 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val sessionId = sessionId("session_id").references(Sessions.SessionTable.id).nullable()
         val projectId = projectId("project_id")
             .references(Projects.ProjectTable.id, onDelete = ReferenceOption.CASCADE)
-        val triggeredByUserId = userId("triggered_by_user_id")
-            .references(Users.UserTable.id, onDelete = ReferenceOption.SET_NULL)
-            .nullable()
         val kind = enumerationByName<JobKind>("kind", 24)
         val state = enumerationByName<JobState>("state", 24).default(JobState.QUEUED)
-        val phase = enumerationByName<JobPhase>("phase", 24).default(JobPhase.QUEUED)
         val workerNodeId = workerNodeId("worker_node_id").references(WorkerNodes.WorkerNodeTable.id).nullable().index()
         val targetPaths = jsonb("target_paths", dataJson, ListSerializer(String.serializer())).default(emptyList())
-        val targetMainlineRevisionSeq = long("target_mainline_revision_seq").nullable()
         val publishedRevisionSeq = long("published_revision_seq").nullable()
-        val manifestJson = jsonb("manifest_json", dataJson, MapSerializer(String.serializer(), FileEntry.serializer())).default(emptyMap())
         val payloadJson = text("payload_json").nullable()
-        val reviewText = text("review_text").nullable()
-        val buildSeedUsed = bool("build_seed_used").default(false)
+        val autoDomino = bool("auto_domino").default(false)
         val attempt = integer("attempt").default(1)
         val rebaseAttempt = integer("rebase_attempt").default(0)
         val exitCode = integer("exit_code").nullable()
@@ -101,18 +91,15 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     private val summaryColumns: List<Expression<*>> = listOf(
         JobTable.id,
         JobTable.projectId,
-        JobTable.triggeredByUserId,
         JobTable.sessionId,
         Sessions.SessionTable.cardId,
         Sessions.SessionTable.userId,
         JobTable.kind,
         JobTable.state,
-        JobTable.phase,
         JobTable.workerNodeId,
         JobTable.targetPaths,
-        JobTable.targetMainlineRevisionSeq,
         JobTable.publishedRevisionSeq,
-        JobTable.buildSeedUsed,
+        JobTable.autoDomino,
         JobTable.attempt,
         JobTable.rebaseAttempt,
         JobTable.exitCode,
@@ -129,16 +116,13 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     private val recordJobColumns: List<Expression<*>> = listOf(
         JobTable.id,
         JobTable.projectId,
-        JobTable.triggeredByUserId,
         JobTable.sessionId,
         JobTable.kind,
         JobTable.state,
         JobTable.workerNodeId,
         JobTable.targetPaths,
-        JobTable.targetMainlineRevisionSeq,
-        JobTable.manifestJson,
         JobTable.payloadJson,
-        JobTable.reviewText,
+        JobTable.autoDomino,
         JobTable.attempt,
         JobTable.rebaseAttempt,
     )
@@ -153,8 +137,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         val sessId = row[JobTable.sessionId]
         val projectId = row[JobTable.projectId]
         val cardId = if (sessId != null) row[Sessions.SessionTable.cardId] else null
-        val userId = row[JobTable.triggeredByUserId]
-            ?: if (sessId != null) row[Sessions.SessionTable.userId] else null
+        val userId = if (sessId != null) row[Sessions.SessionTable.userId] else null
         return JobSummary(
             id = row[JobTable.id].value,
             projectId = projectId,
@@ -163,12 +146,10 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             userId = userId,
             kind = row[JobTable.kind],
             state = row[JobTable.state],
-            phase = row[JobTable.phase],
             workerNodeId = row[JobTable.workerNodeId],
             targetPaths = row[JobTable.targetPaths],
-            targetMainlineRevisionSeq = row[JobTable.targetMainlineRevisionSeq],
             publishedRevisionSeq = row[JobTable.publishedRevisionSeq],
-            buildSeedUsed = row[JobTable.buildSeedUsed],
+            autoDomino = row[JobTable.autoDomino],
             attempt = row[JobTable.attempt],
             rebaseAttempt = row[JobTable.rebaseAttempt],
             exitCode = row[JobTable.exitCode],
@@ -186,8 +167,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     private fun deserializeRecord(
         jobRow: ResultRow,
         cardId: CardId? = if (jobRow[JobTable.sessionId] != null) jobRow[Sessions.SessionTable.cardId] else null,
-        userId: UserId? = jobRow[JobTable.triggeredByUserId]
-            ?: if (jobRow[JobTable.sessionId] != null) jobRow[Sessions.SessionTable.userId] else null,
+        userId: UserId? = if (jobRow[JobTable.sessionId] != null) jobRow[Sessions.SessionTable.userId] else null,
     ) = JobRecord(
         id = jobRow[JobTable.id].value,
         projectId = jobRow[JobTable.projectId],
@@ -198,10 +178,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         state = jobRow[JobTable.state],
         workerNodeId = jobRow[JobTable.workerNodeId],
         targetPaths = jobRow[JobTable.targetPaths],
-        targetMainlineRevisionSeq = jobRow[JobTable.targetMainlineRevisionSeq],
-        manifestFiles = jobRow[JobTable.manifestJson],
         payloadJson = jobRow[JobTable.payloadJson],
-        reviewText = jobRow[JobTable.reviewText],
+        autoDomino = jobRow[JobTable.autoDomino],
         attempt = jobRow[JobTable.attempt],
         rebaseAttempt = jobRow[JobTable.rebaseAttempt],
     )
@@ -210,13 +188,10 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         id: JobId,
         projectId: ProjectId,
         sessionId: SessionId? = null,
-        userId: UserId? = null,
         kind: JobKind,
         targetPaths: List<String> = emptyList(),
-        targetMainlineRevisionSeq: Long? = null,
-        manifestFiles: Map<String, FileEntry> = emptyMap(),
         payloadJson: String? = null,
-        reviewText: String? = null,
+        autoDomino: Boolean = false,
         rebaseAttempt: Int = 0,
     ): CreatedJobInfo = query {
         val now = Clock.System.now()
@@ -224,15 +199,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             it[table.id] = id
             it[table.projectId] = projectId
             it[table.sessionId] = sessionId
-            it[table.triggeredByUserId] = userId
             it[table.kind] = kind
             it[table.state] = JobState.QUEUED
-            it[table.phase] = JobPhase.QUEUED
             it[table.targetPaths] = targetPaths
-            it[table.targetMainlineRevisionSeq] = targetMainlineRevisionSeq
-            it[table.manifestJson] = manifestFiles
             it[table.payloadJson] = payloadJson
-            it[table.reviewText] = reviewText
+            it[table.autoDomino] = autoDomino
             it[table.attempt] = 1
             it[table.rebaseAttempt] = rebaseAttempt
             it[table.createdAt] = now
@@ -250,7 +221,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         CreatedJobInfo(
             id = id,
             state = JobState.QUEUED,
-            targetMainlineRevisionSeq = targetMainlineRevisionSeq,
             createdAt = now,
         )
     }
@@ -271,7 +241,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         deserializeRecord(
             jobRow = jobRow,
             cardId = sessRow?.get(Sessions.SessionTable.cardId),
-            userId = jobRow[JobTable.triggeredByUserId] ?: sessRow?.get(Sessions.SessionTable.userId),
+            userId = sessRow?.get(Sessions.SessionTable.userId),
         )
     }
 
@@ -333,7 +303,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             table.id,
             table.projectId,
             table.state,
-            table.phase,
             table.finishedAt,
             table.durationMs,
             table.failureReason,
@@ -348,7 +317,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 id = row[table.id].value,
                 projectId = row[table.projectId],
                 state = row[table.state],
-                phase = row[table.phase],
                 finishedAt = row[table.finishedAt],
                 durationMs = row[table.durationMs],
                 failureReason = row[table.failureReason],
@@ -388,14 +356,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         searchQuery: String? = null,
     ): Slice<JobSummary> = query {
         val pattern = likePattern(searchQuery)
-        val trigUser = if (pattern != null) Users.UserTable.alias("tu") else null
-        val sessUser = if (pattern != null) Users.UserTable.alias("su") else null
-        val source: ColumnSet = if (pattern != null && trigUser != null && sessUser != null) {
+        val source: ColumnSet = if (pattern != null) {
             jobsWithSession
                 .leftJoin(Cards.CardTable, { Sessions.SessionTable.cardId }, { Cards.CardTable.id })
                 .leftJoin(WorkerNodes.WorkerNodeTable, { JobTable.workerNodeId }, { WorkerNodes.WorkerNodeTable.id })
-                .join(trigUser, JoinType.LEFT, JobTable.triggeredByUserId, trigUser[Users.UserTable.id])
-                .join(sessUser, JoinType.LEFT, Sessions.SessionTable.userId, sessUser[Users.UserTable.id])
+                .leftJoin(Users.UserTable, { Sessions.SessionTable.userId }, { Users.UserTable.id })
         } else {
             jobsWithSession
         }
@@ -412,7 +377,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                     "failed" -> cond = cond and (JobTable.state inList listOf(JobState.FAILED, JobState.RESOURCE_FAILED))
                     "cancelled" -> cond = cond and (JobTable.state eq JobState.CANCELLED)
                 }
-                if (pattern != null && trigUser != null && sessUser != null) {
+                if (pattern != null) {
                     cond = cond and (
                         JobTable.id.lowerTextLike(pattern) or
                             JobTable.projectId.lowerTextLike(pattern) or
@@ -421,10 +386,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                             (Cards.CardTable.code.lowerCase() like pattern) or
                             (Cards.CardTable.title.lowerCase() like pattern) or
                             (WorkerNodes.WorkerNodeTable.nodeName.lowerCase() like pattern) or
-                            (trigUser[Users.UserTable.username].lowerCase() like pattern) or
-                            (trigUser[Users.UserTable.displayName].lowerCase() like pattern) or
-                            (sessUser[Users.UserTable.username].lowerCase() like pattern) or
-                            (sessUser[Users.UserTable.displayName].lowerCase() like pattern)
+                            (Users.UserTable.username.lowerCase() like pattern) or
+                            (Users.UserTable.displayName.lowerCase() like pattern)
                     )
                 }
                 cond
@@ -522,10 +485,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         id: JobId,
         workerNodeId: WorkerNodeId,
         workerNodeName: String? = null,
-        newTargetMainlineSeq: Long? = null,
-        newManifestFiles: Map<String, FileEntry>? = null,
-        newPayloadJson: String? = null,
-        updatePayload: Boolean = false,
     ): Boolean = query {
         val updatedHistory = mutateCurrentAttemptInTx(id) { _, _, cur ->
             cur.copy(
@@ -537,11 +496,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }?.second
         update({ (table.id eq id) and (table.state eq JobState.QUEUED) }) {
             it[table.state] = JobState.DISPATCHING
-            it[table.phase] = JobPhase.SYNCING
             it[table.workerNodeId] = workerNodeId
-            if (newTargetMainlineSeq != null) it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
-            if (newManifestFiles != null) it[table.manifestJson] = newManifestFiles
-            if (updatePayload) it[table.payloadJson] = newPayloadJson
             if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
         } > 0
     }
@@ -567,7 +522,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }?.second
         update({ (table.id eq id) and (table.state inList listOf(JobState.QUEUED, JobState.DISPATCHING)) }) {
             it[table.state] = JobState.RUNNING
-            it[table.phase] = JobPhase.SYNCING
             it[table.workerNodeId] = workerNodeId
             it[table.startedAt] = now
             if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
@@ -581,10 +535,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
     ) = query {
         val updatedHistory = mutateCurrentAttemptInTx(id) { _, _, cur ->
             cur.copy(phase = phase.name.lowercase(), steps = attemptSteps ?: cur.steps)
-        }?.second
+        }?.second ?: return@query
         update({ (table.id eq id) and (table.state inList activeStates) }) {
-            it[table.phase] = phase
-            if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
+            it[table.attemptHistoryJson] = updatedHistory
         }
     }
 
@@ -593,15 +546,11 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         reason: String? = null,
         logEndOffset: Long? = null,
         attemptSteps: List<JobStepRecord>? = null,
-        newTargetMainlineSeq: Long? = null,
-        newManifestFiles: Map<String, FileEntry>? = null,
-        newPayloadJson: String? = null,
-        updatePayload: Boolean = false,
+        isRebase: Boolean = false,
     ): Boolean = query {
         val now = Clock.System.now()
-        val isRebase = newTargetMainlineSeq != null
         val effectiveReason = if (isRebase) {
-            reason ?: "主线代码已推进至 Rev #$newTargetMainlineSeq，自动重新变基重验"
+            reason ?: "主线代码或目标契约已推进，自动重新变基重验"
         } else {
             reason
         }
@@ -637,12 +586,8 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }?.second
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = JobState.QUEUED
-            it[table.phase] = JobPhase.QUEUED
             it[table.workerNodeId] = null
             if (isRebase) {
-                it[table.targetMainlineRevisionSeq] = newTargetMainlineSeq
-                if (newManifestFiles != null) it[table.manifestJson] = newManifestFiles
-                if (updatePayload) it[table.payloadJson] = newPayloadJson
                 it[table.rebaseAttempt] = table.rebaseAttempt + 1
             } else {
                 it[table.failureReason] = effectiveReason
@@ -660,7 +605,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         exitCode: Int?,
         failureReason: String?,
         publishedRevisionSeq: Long? = null,
-        buildSeedUsed: Boolean = false,
         durationMs: Long? = null,
         prepareMs: Long? = null,
         buildMs: Long? = null,
@@ -683,7 +627,6 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             cur.copy(
                 state = state.name.lowercase(),
                 phase = "finished",
-                buildSeedUsed = buildSeedUsed,
                 exitCode = exitCode,
                 failureReason = failureReason,
                 logEndOffset = logEndOffset ?: cur.logEndOffset,
@@ -697,34 +640,34 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
         }?.second
         update({ (table.id eq id) and (table.state inList activeStates) }) {
             it[table.state] = state
-            it[table.phase] = JobPhase.FINISHED
             it[table.exitCode] = exitCode
             it[table.failureReason] = failureReason
             if (publishedRevisionSeq != null) it[table.publishedRevisionSeq] = publishedRevisionSeq
-            it[table.buildSeedUsed] = buildSeedUsed
             if (effectiveDurationMs != null) it[table.durationMs] = effectiveDurationMs
             if (prepareMs != null) it[table.prepareMs] = prepareMs
             if (buildMs != null) it[table.buildMs] = buildMs
             if (auditMs != null) it[table.auditMs] = auditMs
             if (updatedHistory != null) it[table.attemptHistoryJson] = updatedHistory
-            it[table.manifestJson] = emptyMap()
             it[table.payloadJson] = null
-            it[table.reviewText] = null
             it[table.finishedAt] = now
         } > 0
     }
 
     suspend fun listReferencedBlobsForActive(): Set<String> = query {
         val out = hashSetOf<String>()
-        select(table.manifestJson, table.payloadJson)
-            .where { table.state inList activeStates }
+        select(table.kind, table.payloadJson)
+            .where { (table.state inList activeStates) and table.payloadJson.isNotNull() }
             .forEach { row ->
-                row[table.manifestJson].values.forEach { out.add(it.sha256) }
                 val raw = row[table.payloadJson] ?: return@forEach
-                runCatching { dataJson.decodeFromString<PendingMaintenancePayload>(raw) }.getOrNull()?.let { payload ->
-                    payload.stagedTargets.values.forEach { out.add(it.sha256) }
-                    payload.stagedStubs.values.forEach { out.add(it.sha256) }
+                val entries = when (row[table.kind]) {
+                    JobKind.SPLIT_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingSplitPayload>(raw).overlayFiles }.getOrNull()
+                    JobKind.TERMINAL_TYPECHECK -> runCatching { dataJson.decodeFromString<PendingTerminalPayload>(raw).overlayFiles }.getOrNull()
+                    JobKind.REFUTATION_CHECK -> runCatching { dataJson.decodeFromString<PendingRefutationPayload>(raw).overlayFiles }.getOrNull()
+                    JobKind.LEAN, JobKind.CHECK, JobKind.ACCEPTANCE ->
+                        runCatching { dataJson.decodeFromString<PendingSessionJobPayload>(raw).stagedStubs }.getOrNull()
+                    JobKind.REBUILD -> null
                 }
+                entries?.values?.forEach { out.add(it.sha256) }
             }
         out
     }

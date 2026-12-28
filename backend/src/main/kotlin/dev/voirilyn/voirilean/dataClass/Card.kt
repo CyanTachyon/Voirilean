@@ -337,11 +337,14 @@ data class PendingSplitPayload(
     val specPaths: List<String> = emptyList(),
     val stubPaths: List<String> = emptyList(),
     val reductionPaths: List<String> = emptyList(),
+    val overlayFiles: Map<String, FileEntry> = emptyMap(),
 )
 
 @Serializable
-data class AutoDominoPayload(
-    val splitId: SplitId,
+data class PendingSessionJobPayload(
+    val review: String? = null,
+    val stagedStubs: Map<String, FileEntry> = emptyMap(),
+    val dominoSplitId: SplitId? = null,
 )
 
 @Serializable
@@ -353,14 +356,7 @@ data class PendingTerminalPayload(
     val specPaths: List<String> = emptyList(),
     val stubPaths: List<String> = emptyList(),
     val review: String,
-)
-
-@Serializable
-data class PendingMaintenancePayload(
-    val stagedTargets: Map<String, FileEntry> = emptyMap(),
-    val stagedStubs: Map<String, FileEntry> = emptyMap(),
-    val editedTargetCodes: List<String> = emptyList(),
-    val targetBaseShas: Map<String, String> = emptyMap(),
+    val overlayFiles: Map<String, FileEntry> = emptyMap(),
 )
 
 @Serializable
@@ -370,4 +366,9 @@ data class RefuteCardRequest(val refutationCode: String, val summary: String = "
 data class RefuteCardResponse(val cardId: CardId, val cardCode: String, val jobId: JobId, val status: String = "PENDING_REFUTATION_CHECK", val warning: String? = null, val message: String)
 
 @Serializable
-data class PendingRefutationPayload(val summary: String, val refutationCode: String, val stubPaths: List<String> = emptyList())
+data class PendingRefutationPayload(
+    val summary: String,
+    val refutationCode: String,
+    val stubPaths: List<String> = emptyList(),
+    val overlayFiles: Map<String, FileEntry> = emptyMap(),
+)

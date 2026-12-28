@@ -10,6 +10,7 @@ import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.jobs.CardService
+import dev.voirilyn.voirilean.jobs.JobAttemptProgressTracker
 import dev.voirilyn.voirilean.jobs.JobService
 import dev.voirilyn.voirilean.jobs.ProjectDependencyService
 import dev.voirilyn.voirilean.jobs.ProjectService
@@ -78,6 +79,7 @@ fun Route.panelRoutes() {
     val cards = getKoin().get<Cards>()
     val jobs = getKoin().get<Jobs>()
     val jobLogStore = getKoin().get<JobLogStore>()
+    val progressTracker = getKoin().get<JobAttemptProgressTracker>()
 
     authenticate("auth-jwt") {
         post("api/cards/{id}/approve") {
@@ -160,7 +162,7 @@ fun Route.panelRoutes() {
                     val summary = jobs.findSummaryById(jobId) ?: finishCall(HttpStatus.NotFound.subStatus("作业不存在"))
                     val offset = call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L
                     val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 65536
-                    finishCall(HttpStatus.OK, jobLogStore.readLogSlice(summary, offset, limit))
+                    finishCall(HttpStatus.OK, jobLogStore.readLogSlice(summary, offset, limit, progressTracker.resolvePhase(summary.id.value, summary.state)))
                 }
             }
 

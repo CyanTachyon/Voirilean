@@ -183,7 +183,6 @@ sealed interface WorkerFrame {
         val exitCode: Int?,
         val runtimeEnvHash: String?,
         val auditedDeclarations: Int,
-        val buildSeedUsed: Boolean,
         val retryable: Boolean,
         val durationMs: Long,
         val reason: String?,

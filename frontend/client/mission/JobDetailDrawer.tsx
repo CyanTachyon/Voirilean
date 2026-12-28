@@ -477,6 +477,7 @@ export function JobDetailDrawer({
             )}
           </span>
           <span className="vl-badge">{kind}</span>
+          {job?.autoDomino && <span className="vl-badge tone-violet">多米诺</span>}
           <span className={badgeToneClass(jobStateTone(effectiveState))}>{stateBadgeText}</span>
           <CopyButton
             text={jobId}
@@ -542,9 +543,7 @@ export function JobDetailDrawer({
             {targetPaths.length > 1 ? ` 等 ${targetPaths.length} 个目标` : ""}
           </div>
           <div className="mono" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, fontSize: 11.5, color: "var(--text-3)" }}>
-            {detail?.targetMainlineRevisionSeq != null && <span>基准 Rev #{detail.targetMainlineRevisionSeq}</span>}
             {job?.publishedRevisionSeq != null && <span>产出 Rev #{job.publishedRevisionSeq}</span>}
-            {job?.buildSeedUsed && <span className="vl-badge tone-ok">命中本地构建种子</span>}
           </div>
         </div>
       )}
@@ -689,7 +688,6 @@ export function JobDetailDrawer({
                                 <span>入队 {clockTime(att.createdAt, true)}</span>
                               ) : null}
                               {attDurationText && <span>· 耗时 {attDurationText}</span>}
-                              {att.buildSeedUsed && <span>· 命中种子</span>}
                               {!isOpen && att.failureReason && (
                                 <span className="job-attempt-reason-preview" title={att.failureReason}>
                                   · {att.failureReason}

@@ -331,7 +331,6 @@ export interface JobExecutionFields extends JobTimingFields {
   state: string;
   phase: string;
   workerNodeName?: string | null;
-  buildSeedUsed: boolean;
   attempt: number;
   rebaseAttempt: number;
   exitCode?: number | null;
@@ -379,7 +378,6 @@ export interface JobAttemptRecord extends JobExecutionFields {
 export interface PanelJobDetailResponse {
   job: OpsJobRow;
   targetPaths: string[];
-  targetMainlineRevisionSeq?: number | null;
   attempts: JobAttemptRecord[];
 }
 
@@ -507,6 +505,7 @@ export interface OpsJobRow extends JobExecutionFields {
   ownerDisplayName?: string | null;
   targetPath?: string | null;
   publishedRevisionSeq?: number | null;
+  autoDomino?: boolean;
   createdAt: number;
   startedAt?: number | null;
   finishedAt?: number | null;

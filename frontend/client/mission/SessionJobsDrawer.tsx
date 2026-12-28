@@ -75,10 +75,10 @@ export function SessionJobList({
                 <div className="session-job-row-main">
                   <span className={`vl-dot dot-${jState}`} />
                   <strong className="mono" style={{ fontSize: 12.5 }}>{j.kind}</strong>
+                  {j.autoDomino && <span className="vl-badge tone-violet">多米诺</span>}
                   <span className={badgeToneClass(jobStateTone(jState))}>
                     {jobDisplayStateLabel(jState, j.kind, jPhase)}
                   </span>
-                  {j.buildSeedUsed && <span className="vl-badge tone-info">暖种子</span>}
                   {j.publishedRevisionSeq != null && <span className="vl-badge tone-ok">Rev #{j.publishedRevisionSeq}</span>}
                   {isHighlighted && <span className="vl-badge tone-warn">当前定位作业</span>}
                 </div>
