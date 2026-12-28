@@ -1,4 +1,4 @@
-import { compareProjects } from "../domain";
+import { compareProjects, isDebrisCard } from "../domain";
 import type { ProgressNode, ProjectSummary } from "../schema";
 
 export type Vec3 = [number, number, number];
@@ -179,10 +179,7 @@ export function buildUniverseGalaxies(projects: ProjectSummary[]): UniverseGalax
 }
 
 export const SYNTHETIC_TERMINAL_ID = "__NASCENT_TERMINAL__";
-
-function isDebrisNode(n: ProgressNode): boolean {
-  return n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack));
-}
+const isDebrisNode = isDebrisCard;
 
 /**
  * Deterministic 3-tier Continuous Galactic Bulge & Balanced Logarithmic Spiral synthesizer

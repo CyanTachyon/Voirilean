@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Eye, Plus, RefreshCw, Settings } from "lucide-react";
 import { badgeToneClass, buildCacheBadgeMeta, isProjectAdmin, PROJECT_STATUS_LABELS, projectStatusTone } from "../domain";
+import { computeProgressIntPercent } from "../format";
 import { SlidingTabs } from "../FormControls";
 import type { ProjectSummary, UserProfile } from "../schema";
 
@@ -42,10 +43,7 @@ export function ProjectListView({
     ...(statusCounts.COMPLETED > 0 ? [{ value: "COMPLETED" as const, label: `已完成 (${statusCounts.COMPLETED})` }] : []),
     ...(statusCounts.ARCHIVED > 0 ? [{ value: "ARCHIVED" as const, label: `已归档 (${statusCounts.ARCHIVED})` }] : []),
   ];
-  const cardPct = (p: ProjectSummary) =>
-    p.totalCards > 0
-      ? (p.completedCards < p.totalCards ? Math.min(99, Math.round((p.completedCards / p.totalCards) * 100)) : 100)
-      : 0;
+  const cardPct = (p: ProjectSummary) => computeProgressIntPercent(p.completedCards, p.totalCards);
 
   return (
     <>

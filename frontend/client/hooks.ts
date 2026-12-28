@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { adminCardRollbackAction, cancelJob, forceCloseSession, isAbortError } from "./api";
+import { adminCardRollbackAction, apiFetch, cancelJob, forceCloseSession, isAbortError } from "./api";
 import { acquireBodyScrollLock } from "./browser";
 import { promptDialog } from "./DialogHost";
 import { errorMessage } from "./format";
@@ -98,21 +98,19 @@ function handleGlobalEscape(e: KeyboardEvent) {
   top.close();
 }
 
-export function useDialogEscapeAndScrollLock(open: boolean, onClose: () => void, captureEscape = false) {
+function useEscapeEntry(open: boolean, onClose: () => void, capture: boolean) {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-    const release = acquireBodyScrollLock();
-    const entry = { close: () => onCloseRef.current(), capture: captureEscape };
+    const entry = { close: () => onCloseRef.current(), capture };
     escapeStack.push(entry);
     if (!escapeListenerAttached) {
       window.addEventListener("keydown", handleGlobalEscape, true);
       escapeListenerAttached = true;
     }
     return () => {
-      release();
       const idx = escapeStack.lastIndexOf(entry);
       if (idx >= 0) escapeStack.splice(idx, 1);
       if (escapeStack.length === 0 && escapeListenerAttached) {
@@ -120,7 +118,12 @@ export function useDialogEscapeAndScrollLock(open: boolean, onClose: () => void,
         escapeListenerAttached = false;
       }
     };
-  }, [open, captureEscape]);
+  }, [open, capture]);
+}
+
+export function useDialogEscapeAndScrollLock(open: boolean, onClose: () => void, captureEscape = false) {
+  useEscapeEntry(open, onClose, captureEscape);
+  useEffect(() => (open ? acquireBodyScrollLock() : undefined), [open]);
 }
 
 export function useAbortableLoader<T>(
@@ -171,6 +174,116 @@ async function promptDangerAction(
   if (reason === null) return false;
   await run(reason.trim() || defaultValue);
   return true;
+}
+
+export function useKeyedAction() {
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const busyRef = useRef<string | null>(null);
+  const run = useCallback(
+    async <T,>(
+      key: string,
+      work: () => Promise<T>,
+      opts?: {
+        successMsg?: string;
+        onSuccess?: (res: T) => void;
+        onError?: (msg: string, err: unknown) => void;
+        after?: () => Promise<unknown> | void;
+      },
+    ): Promise<T | undefined> => {
+      if (busyRef.current) return undefined;
+      busyRef.current = key;
+      setBusyKey(key);
+      try {
+        const res = await work();
+        if (opts?.onSuccess) opts.onSuccess(res);
+        else if (opts?.successMsg) toast.ok(opts.successMsg);
+        if (opts?.after) await opts.after();
+        return res;
+      } catch (err) {
+        const msg = errorMessage(err);
+        if (opts?.onError) opts.onError(msg, err);
+        else toast.error(msg);
+        return undefined;
+      } finally {
+        if (busyRef.current === key) busyRef.current = null;
+        setBusyKey(prev => (prev === key ? null : prev));
+      }
+    },
+    [],
+  );
+  return { busyKey, run };
+}
+
+export function useDismissibleLayer(open: boolean, onClose: () => void, opts?: { listenEvent?: "click" | "mousedown" }) {
+  useEscapeEntry(open, onClose, true);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const ev = opts?.listenEvent ?? "click";
+  useEffect(() => {
+    if (!open) return;
+    const close = () => onCloseRef.current();
+    window.addEventListener(ev, close);
+    return () => window.removeEventListener(ev, close);
+  }, [open, ev]);
+}
+
+export function useClientPagination<T>(items: readonly T[], pageSize: number, resetKey: unknown) {
+  const [page, setPage] = useState(1);
+  const prevKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (prevKeyRef.current !== resetKey) {
+      prevKeyRef.current = resetKey;
+      setPage(1);
+    }
+  }, [resetKey]);
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = useMemo(() => items.slice((safePage - 1) * pageSize, safePage * pageSize), [items, safePage, pageSize]);
+  return { page: safePage, setPage, totalPages, pageItems };
+}
+
+export function useDebouncedModuleSearch(
+  projectId: string | null | undefined,
+  query: string,
+  opts?: { enabled?: boolean; debounceMs?: number; minLength?: number },
+) {
+  const enabled = opts?.enabled ?? true;
+  const debounceMs = opts?.debounceMs ?? 200;
+  const minLength = opts?.minLength ?? 1;
+  const [ids, setIds] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const seqRef = useRef(0);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!enabled || !projectId || q.length < minLength) {
+      seqRef.current += 1;
+      setIds([]);
+      setLoading(false);
+      return;
+    }
+    const seq = ++seqRef.current;
+    const ctrl = new AbortController();
+    setLoading(true);
+    const timer = window.setTimeout(() => {
+      void apiFetch<{ ids: string[] }>(
+        `/api/module-search?projectId=${encodeURIComponent(projectId)}&q=${encodeURIComponent(q)}`,
+        { signal: ctrl.signal },
+      )
+        .then(res => { if (seq === seqRef.current && !ctrl.signal.aborted) setIds(res.ids || []); })
+        .catch(() => { if (seq === seqRef.current && !ctrl.signal.aborted) setIds([]); })
+        .finally(() => { if (seq === seqRef.current && !ctrl.signal.aborted) setLoading(false); });
+    }, debounceMs);
+    return () => { window.clearTimeout(timer); ctrl.abort(); };
+  }, [enabled, projectId, query, debounceMs, minLength]);
+
+  return { ids, loading };
+}
+
+export function shallowEqual<T extends Record<string, unknown>>(a: T, b: T): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every(k => Object.is(a[k], b[k]));
 }
 
 export function promptCancelJob(jobId: string, jobLabel: string, defaultReason = "在运行台手动取消") {

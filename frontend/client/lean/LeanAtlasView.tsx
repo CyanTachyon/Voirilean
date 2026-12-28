@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch } from "../api";
 import { SearchInput } from "../FormControls";
-import { useMediaQuery } from "../hooks";
+import { useDebouncedModuleSearch, useMediaQuery } from "../hooks";
 import type { LeanViewMode } from "../navigation";
-import type { ModuleSearchResponse, Snapshot } from "../schema";
+import type { Snapshot } from "../schema";
 import { useModuleDetails } from "../useSnapshot";
 import { LeanConstellation3D } from "./LeanConstellation3D";
 import { LeanSpectralGraph2D } from "./LeanSpectralGraph2D";
@@ -33,17 +32,9 @@ export function LeanAtlasView({
 
   const [selectedModId, setSelectedModId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchMatchedIds, setSearchMatchedIds] = useState<Set<string> | null>(null);
-  const [searchLoading, setSearchLoading] = useState(false);
   const isCompact = useMediaQuery("(max-width: 768px)");
 
-  const handleSearchChange = useCallback((v: string) => {
-    setSearchQuery(v);
-    if (!v.trim()) {
-      setSearchMatchedIds(null);
-      setSearchLoading(false);
-    }
-  }, []);
+  const handleSearchChange = useCallback((v: string) => setSearchQuery(v), []);
 
   const selectedMod = useMemo(
     () => modules.find(m => m.id === selectedModId) || null,
@@ -58,53 +49,20 @@ export function LeanAtlasView({
     [detailedModules, selectedModId, selectedMod],
   );
 
-  // Reset search state cleanly when switching projects
-  useEffect(() => {
-    setSearchQuery("");
-    setSearchMatchedIds(null);
-    setSearchLoading(false);
-  }, [projectId]);
+  useEffect(() => { setSearchQuery(""); }, [projectId]);
 
-  // Instant local id/path match + debounced server-assisted Lean declaration search (/api/module-search)
-  const hasModules = modules.length > 0;
-  const searchSeqRef = useRef(0);
-  useEffect(() => {
-    const q = searchQuery.trim();
-    const seq = ++searchSeqRef.current;
-    if (!q || !projectId) {
-      setSearchMatchedIds(null);
-      setSearchLoading(false);
-      return;
+  const { ids: serverMatchedIds, loading: searchLoading } = useDebouncedModuleSearch(
+    projectId, searchQuery, { debounceMs: 220, minLength: 1 },
+  );
+  const searchMatchedIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !projectId) return null;
+    const combined = new Set<string>(serverMatchedIds);
+    for (const m of modules) {
+      if (m.id.toLowerCase().includes(q) || m.path.toLowerCase().includes(q)) combined.add(m.id);
     }
-    const low = q.toLowerCase();
-    const localIds = new Set(
-      modulesRef.current.filter(m => m.id.toLowerCase().includes(low) || m.path.toLowerCase().includes(low)).map(m => m.id),
-    );
-    setSearchMatchedIds(localIds);
-    setSearchLoading(true);
-    const timer = window.setTimeout(async () => {
-      if (searchSeqRef.current !== seq) return;
-      const combined = new Set(localIds);
-      try {
-        const res = await apiFetch<ModuleSearchResponse>(
-          `/api/module-search?projectId=${encodeURIComponent(projectId)}&q=${encodeURIComponent(q)}`,
-        );
-        if (searchSeqRef.current !== seq) return;
-        for (const id of res.ids || []) combined.add(id);
-      } catch {
-        if (searchSeqRef.current !== seq) return;
-      } finally {
-        if (searchSeqRef.current === seq) {
-          setSearchMatchedIds(combined);
-          setSearchLoading(false);
-        }
-      }
-    }, 220);
-    return () => {
-      window.clearTimeout(timer);
-      searchSeqRef.current++;
-    };
-  }, [searchQuery, projectId, hasModules]);
+    return combined;
+  }, [searchQuery, projectId, modules, serverMatchedIds]);
 
   const openModuleFile = useCallback(
     (modId: string, line?: number) => {

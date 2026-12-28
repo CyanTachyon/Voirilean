@@ -11,12 +11,13 @@ import {
   Trash2,
   User,
 } from "lucide-react";
-import { ApiError, apiFetch } from "../api";
+import { apiFetch } from "../api";
 import { confirmDialog } from "../DialogHost";
 import { toast } from "../ToastHost";
-import { JOB_PHASE_LABELS } from "../domain";
-import { clockTime, errorMessage, formatBytes } from "../format";
+import { JOB_PHASE_LABELS, jobKindShortLabel } from "../domain";
+import { clockTime, errorMessage, formatBytes, formatSandboxMemMb } from "../format";
 import { SkeletonLines, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
+import { useKeyedAction } from "../hooks";
 import { Modal } from "../Modal";
 import { replaceQueryParams } from "../navigation";
 import type {
@@ -27,7 +28,7 @@ import type {
   UserProfile,
   WorkerCapacityConfig,
 } from "../schema";
-import { useSseEvents } from "../useSseEvents";
+import { useSseResource } from "../useSseEvents";
 
 const GRID_EVENTS = ["jobs_changed", "workers_changed"] as const;
 
@@ -363,10 +364,7 @@ export function ComputeGridView({
   const [managingNodeId, setManagingNodeId] = useState<string | null>(null);
   const [draft, setDraft] = useState<NodeConfigDraft | null>(null);
   const [modalError, setModalError] = useState("");
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  const [monitor, setMonitor] = useState<MonitorSnapshot | undefined>();
-  const [monitorError, setMonitorError] = useState("");
+  const { busyKey: busyId, run: runKeyedWorker } = useKeyedAction();
 
   const monitorUrl = useMemo(() => {
     const qs = new URLSearchParams({ range });
@@ -374,25 +372,12 @@ export function ComputeGridView({
     return `/api/monitor?${qs}`;
   }, [range, projectFilter]);
 
-  const fetchGridData = useCallback(async (signal: AbortSignal) => {
-    const reqSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
-    try {
-      const data = await apiFetch<MonitorSnapshot>(monitorUrl, { cache: "no-store", signal: reqSignal });
-      if (signal.aborted) return;
-      setMonitor(data);
-      setMonitorError("");
-    } catch (err) {
-      if (signal.aborted) return;
-      if (err instanceof ApiError && err.status === 401) setMonitor(undefined);
-      setMonitorError(errorMessage(err) || "无法加载算力网遥测数据。");
-    }
-  }, [monitorUrl]);
-
-  const { refresh: refreshGrid } = useSseEvents({
+  const { data: monitor, error: monitorError, refresh: refreshGrid } = useSseResource<MonitorSnapshot>({
+    url: monitorUrl,
     events: GRID_EVENTS,
     authVersion,
     sseDebounceMs: 1500,
-    onRefresh: fetchGridData,
+    errorMessage: "无法加载算力网遥测数据。",
   });
 
   // Telemetry heartbeats are not pushed via SSE; refresh monitoring curves every 15s while visible.
@@ -402,14 +387,6 @@ export function ComputeGridView({
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [refreshGrid]);
-
-  const prevMonitorUrlRef = useRef(monitorUrl);
-  useEffect(() => {
-    if (prevMonitorUrlRef.current !== monitorUrl) {
-      prevMonitorUrlRef.current = monitorUrl;
-      void refreshGrid(true);
-    }
-  }, [monitorUrl, refreshGrid]);
 
   const isLeanEnabled = (n: MonitorNode) =>
     n.enabled && (n.allowDiagnostic || (n.trusted && (n.allowTypecheck || n.allowAcceptance)));
@@ -464,22 +441,7 @@ export function ComputeGridView({
     id: string,
     work: () => Promise<unknown>,
     opts?: { successMsg?: string; onError?: (msg: string) => void },
-  ): Promise<boolean> => {
-    setBusyId(id);
-    try {
-      await work();
-      if (opts?.successMsg) toast.ok(opts.successMsg);
-      await refreshGrid(true);
-      return true;
-    } catch (err) {
-      const msg = errorMessage(err);
-      if (opts?.onError) opts.onError(msg);
-      else toast.error(msg);
-      return false;
-    } finally {
-      setBusyId(null);
-    }
-  };
+  ): Promise<boolean> => (await runKeyedWorker(id, async () => { await work(); return true; }, { ...opts, after: () => refreshGrid(true) })) === true;
 
   const handleSaveNodeConfig = async (e: FormEvent) => {
     e.preventDefault();
@@ -894,19 +856,8 @@ export function ComputeGridView({
                     </span>
                     {node.activeJobs.map(job => {
                       const dotCls = job.kind === "ACCEPTANCE" ? "dot-pending" : "dot-active";
-                      const phaseText = JOB_PHASE_LABELS[job.phase] || job.phase;
-                      const kindShort =
-                        job.kind === "ACCEPTANCE"
-                          ? "验收"
-                          : job.kind === "REBUILD"
-                            ? "重建"
-                            : job.kind === "SPLIT_TYPECHECK"
-                              ? "拆卡"
-                              : job.kind === "TERMINAL_TYPECHECK"
-                                ? "终检"
-                                : job.kind === "REFUTATION_CHECK"
-                                  ? "证伪"
-                                  : "诊断";
+                      const phaseText = JOB_PHASE_LABELS[job.phase.toLowerCase()] || job.phase;
+                      const kindShort = jobKindShortLabel(job.kind);
                       const jobLabel = job.cardCode ? `${job.projectId}:${job.cardCode}` : job.id.slice(0, 8);
                       return (
                         <button
@@ -947,7 +898,7 @@ export function ComputeGridView({
                     const activeSandboxes = node.sandbox?.activeSandboxIds ?? [];
                     const sandboxIdleSlots = Math.max(0, node.agentSandboxSlots - activeSandboxes.length);
                     const hasDocker = node.sandbox?.backend === "DOCKER";
-                    const quotaTip = `单容器配额：${node.agentSandboxMemoryMb} MiB / ${node.agentSandboxCpuCores} 核 / ${node.agentSandboxPidsLimit} pids`;
+                    const quotaTip = `单容器配额：${formatSandboxMemMb(node.agentSandboxMemoryMb)} / ${node.agentSandboxCpuCores} 核 / ${node.agentSandboxPidsLimit} pids`;
                     return (
                       <div className="slot-matrix" aria-label={`${node.nodeName} Agent 沙箱容器并发槽位`}>
                         <span

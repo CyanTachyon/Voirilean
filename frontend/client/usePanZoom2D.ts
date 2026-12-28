@@ -3,6 +3,33 @@ import { createPanZoom2DController, type PanZoom2D } from "./pointerGestures";
 
 export type PanZoomState = PanZoom2D;
 
+export interface Bounds2D {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  count: number;
+}
+
+export function computeBounds2D(
+  items: Iterable<{ x: number; y: number }>,
+  nodeW: number,
+  nodeH: number,
+  centeredY = false,
+): Bounds2D {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, count = 0;
+  const yOffTop = centeredY ? -nodeH * 0.5 : 0;
+  const yOffBot = centeredY ? nodeH * 0.5 : nodeH;
+  for (const item of items) {
+    count++;
+    if (item.x < minX) minX = item.x;
+    if (item.x + nodeW > maxX) maxX = item.x + nodeW;
+    if (item.y + yOffTop < minY) minY = item.y + yOffTop;
+    if (item.y + yOffBot > maxY) maxY = item.y + yOffBot;
+  }
+  return { minX, maxX, minY, maxY, count };
+}
+
 export function usePanZoom2D({
   enabled,
   initialPan,

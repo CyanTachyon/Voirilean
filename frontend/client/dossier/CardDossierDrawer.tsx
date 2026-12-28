@@ -18,9 +18,11 @@ import {
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { promptDialog } from "../DialogHost";
 import { toast } from "../ToastHost";
-import { SearchInput, SkeletonLines, SlidingTabs } from "../FormControls";
+import { ExpandableText, SearchInput, SkeletonLines, SlidingTabs } from "../FormControls";
 import {
   badgeToneClass,
+  canRepairCardTarget,
+  canRollbackTerminalToGenesis,
   CARD_KIND_LABELS,
   CARD_STATUS_META,
   FEEDBACK_KIND_LABELS,
@@ -28,7 +30,9 @@ import {
   feedbackReasonTone,
   GIVE_UP_REASON_LABELS,
   isActiveJobState,
+  isCardPendingReview,
   isProjectAdmin,
+  isVoidedCard,
   jobStateLabel,
   sessionStatusLabel,
   sessionStatusTone,
@@ -85,38 +89,6 @@ function toProjectCardItem(detail: PanelCardDetailResponse): ProjectCardItem {
     targetPath: detail.targetPath,
     updatedAt: Math.floor(Date.parse(detail.updatedAt) / 1000) || 0,
   };
-}
-
-function ExpandableText({
-  text,
-  className = "",
-  expanded: controlledExpanded,
-  onToggle,
-}: {
-  text: string;
-  className?: string;
-  expanded?: boolean;
-  onToggle?: () => void;
-}) {
-  const [localExpanded, setLocalExpanded] = useState(false);
-  const expanded = controlledExpanded ?? localExpanded;
-  const toggle = onToggle ?? (() => setLocalExpanded(v => !v));
-  const isLong = text.length > 240 || text.split("\n").length > 4;
-  return (
-    <div className={className}>
-      <p
-        className={isLong && !expanded ? "vl-text-clamp-4" : undefined}
-        style={{ margin: 0, whiteSpace: "pre-wrap", lineHeight: 1.6, overflowWrap: "anywhere" }}
-      >
-        {text}
-      </p>
-      {isLong && (
-        <button type="button" className="vl-expand-btn" onClick={toggle}>
-          {expanded ? "收起内容" : "展开全部"}
-        </button>
-      )}
-    </div>
-  );
 }
 
 function loadDocInto(
@@ -441,33 +413,21 @@ export function CardDossierDrawer({
     detail.kind !== "TERMINAL" &&
     !["completed", "error", "canceled"].includes(detail.status);
 
-  const canRollbackToGenesis =
-    canManage &&
-    detail &&
-    detail.kind === "TERMINAL" &&
-    !["error", "canceled", "pending_approval", "needs_human_review"].includes(detail.status);
+  const canRollbackToGenesis = Boolean(canManage && detail && canRollbackTerminalToGenesis(detail));
 
-  const canRepair =
-    canManage &&
-    detail &&
-    !["error", "canceled"].includes(detail.status) &&
-    Boolean(detail.targetPath);
+  const canRepair = Boolean(canManage && detail && canRepairCardTarget(detail));
 
   const canRollbackSplit = Boolean(canMarkTerminalState && detail?.parentCard);
 
   const canReopen = Boolean(
-    canManage &&
-    detail &&
-    (detail.status === "error" || detail.status === "canceled" || detail.status === "needs_human_review"),
+    canManage && detail && (isVoidedCard(detail.status) || detail.status === "needs_human_review"),
   );
   const hasAdminActions = Boolean(
     (canRepair && onRequestRepairCard) || canMarkTerminalState || canRollbackSplit || canRollbackToGenesis || canReopen,
   );
 
   const approvalTarget: ProjectCardItem[] =
-    detail && (detail.status === "pending_approval" || detail.status === "needs_human_review")
-      ? [toProjectCardItem(detail)]
-      : [];
+    detail && isCardPendingReview(detail.status) ? [toProjectCardItem(detail)] : [];
 
   return (
     <SlideOverDrawer

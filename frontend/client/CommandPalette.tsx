@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, Code2, Cpu, Loader2, Moon, Orbit, Search, Shield, Sun, User, Users, X } from "lucide-react";
-import { apiFetch } from "./api";
 import { CARD_STATUS_META } from "./domain";
 import { matchesQuery } from "./format";
-import { useBackdropDismiss, useDialogEscapeAndScrollLock, useMediaQuery } from "./hooks";
+import { useBackdropDismiss, useDebouncedModuleSearch, useDialogEscapeAndScrollLock, useMediaQuery } from "./hooks";
 import type { DomainId } from "./navigation";
-import type { ModuleSearchResponse, ProjectSummary, Snapshot } from "./schema";
+import type { ProjectSummary, Snapshot } from "./schema";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -59,8 +58,9 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
-  const [serverModuleIds, setServerModuleIds] = useState<string[]>([]);
-  const [searchingModules, setSearchingModules] = useState(false);
+  const { ids: serverModuleIds, loading: searchingModules } = useDebouncedModuleSearch(
+    snapshot?.project.id, query, { enabled: open, debounceMs: 180, minLength: 2 },
+  );
   const inputRef = useRef<HTMLInputElement | null>(null);
   const isMobile = useMediaQuery("(max-width: 768px)");
 
@@ -71,41 +71,9 @@ export function CommandPalette({
     if (!open) return;
     setQuery("");
     setActiveIdx(0);
-    setServerModuleIds([]);
-    setSearchingModules(false);
     const t = window.setTimeout(() => inputRef.current?.focus(), 20);
     return () => window.clearTimeout(t);
   }, [open]);
-
-  const searchSeqRef = useRef(0);
-  useEffect(() => {
-    const q = query.trim();
-    const pid = snapshot?.project.id;
-    const seq = ++searchSeqRef.current;
-    if (!open || q.length < 2 || !pid) {
-      setServerModuleIds([]);
-      setSearchingModules(false);
-      return;
-    }
-    setSearchingModules(true);
-    const timer = window.setTimeout(async () => {
-      if (searchSeqRef.current !== seq) return;
-      try {
-        const res = await apiFetch<ModuleSearchResponse>(
-          `/api/module-search?projectId=${encodeURIComponent(pid)}&q=${encodeURIComponent(q)}`,
-        );
-        if (searchSeqRef.current === seq) setServerModuleIds(res.ids || []);
-      } catch {
-        if (searchSeqRef.current === seq) setServerModuleIds([]);
-      } finally {
-        if (searchSeqRef.current === seq) setSearchingModules(false);
-      }
-    }, 180);
-    return () => {
-      window.clearTimeout(timer);
-      searchSeqRef.current++;
-    };
-  }, [open, query, snapshot?.project.id]);
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();

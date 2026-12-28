@@ -22,11 +22,14 @@ import { triggerBlobDownload } from "../browser";
 import { CopyButton } from "../CodeViewer";
 import {
   badgeToneClass,
+  canCancelJob,
   isActiveJobState,
-  isProjectAdmin,
   JOB_PHASE_LABELS,
+  jobDisplayStateLabel,
   jobStateLabel,
   jobStateTone,
+  LAKE_COMPILE_STEP_KEYS,
+  patchJobProgressRow,
 } from "../domain";
 import {
   clockTime,
@@ -73,7 +76,6 @@ interface JobDetailDrawerProps {
 }
 
 const JOB_EVENTS = ["jobs_changed"] as const;
-const LAKE_COMPILE_STEP_KEYS = new Set(["build_lib", "phase2_targets", "build_lean"]);
 
 function attemptStateLabel(state: string, kind?: string | null): string {
   const s = state.toLowerCase();
@@ -260,15 +262,7 @@ export function JobDetailDrawer({
       setLogPhase(ev.phase.toLowerCase());
       setDetail(prev => {
         if (!prev || prev.job.id !== ev.jobId) return prev;
-        const nextJob: OpsJobRow = {
-          ...prev.job,
-          attempt: ev.attempt,
-          phase: ev.phase,
-          activeStepLabel: ev.activeStepLabel ?? null,
-          activeStepProgressCurrent: ev.activeStepProgressCurrent ?? null,
-          activeStepProgressTotal: ev.activeStepProgressTotal ?? null,
-          activeStepProgressUnit: ev.activeStepProgressUnit ?? null,
-        };
+        const nextJob = patchJobProgressRow(prev.job, ev) ?? prev.job;
         let found = false;
         const nextAttempts = prev.attempts.map(att => {
           if (att.attempt !== ev.attempt) return att;
@@ -468,11 +462,7 @@ export function JobDetailDrawer({
           : null))
       : null);
 
-  const canCancel =
-    jobIsActive &&
-    Boolean(projectId) &&
-    (isProjectAdmin(user, projectId) ||
-      (Boolean(user) && Boolean(job?.ownerUsername) && job?.ownerUsername === user?.username));
+  const canCancel = Boolean(projectId) && canCancelJob({ state: effectiveState, projectId, username: job?.ownerUsername }, user);
 
   const isCardBacked = kind !== "REBUILD" && Boolean(cardCode) && cardCode !== "REBUILD" && Boolean(projectId);
 
@@ -501,10 +491,7 @@ export function JobDetailDrawer({
     }
   };
 
-  const stateBadgeText =
-    effectiveState === "running"
-      ? JOB_PHASE_LABELS[effectivePhase] || job?.phase || "处理中"
-      : jobStateLabel(effectiveState, job?.kind);
+  const stateBadgeText = jobDisplayStateLabel(effectiveState, job?.kind, effectivePhase);
 
   return (
     <SlideOverDrawer

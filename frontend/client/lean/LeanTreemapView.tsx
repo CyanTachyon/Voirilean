@@ -2,9 +2,9 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ChevronRight, Folder, Grid2x2, List } from "lucide-react";
 import { middleTruncate } from "../format";
 import { PaginationBar, SlidingTabs } from "../FormControls";
-import { useMediaQuery } from "../hooks";
+import { useClientPagination, useMediaQuery } from "../hooks";
 import type { LeanModule } from "../schema";
-import { classifyModuleLayer, layerColor, layerLabel, type ModuleLayer } from "./LeanShared";
+import { classifyModuleLayer, layerColor, layerLabel, LeanLayerFilterTabs, useLayerFilterStats, type ModuleLayer } from "./LeanShared";
 
 const GENERIC_MODULE_LEAVES = new Set([
   "Basic", "Defs", "Solve", "Main", "Core", "Lemma", "Lemmas", "Aux", "Utils", "Types", "Spec", "Impl",
@@ -132,47 +132,58 @@ function buildModuleTree(mods: readonly LeanModule[]): TreeNode {
   return compact(root);
 }
 
-function toSqItems(node: TreeNode, maxTiles: number): SqItem[] {
-  const rawChildren = [...node.children.values()].sort(
-    (a, b) => b.weight - a.weight || b.moduleCount - a.moduleCount || a.label.localeCompare(b.label),
+function packSqEntries(
+  entries: Array<{ key: string; label: string; node: TreeNode; drillKeys?: string[] }>,
+  totalWeight: number,
+  maxTiles: number,
+  minShareRatio: number,
+  minCountForCut: number,
+  minKeep: number,
+): SqItem[] {
+  const sorted = [...entries].sort(
+    (a, b) => b.node.weight - a.node.weight || b.node.moduleCount - a.node.moduleCount || a.label.localeCompare(b.label),
   );
-  let limit = rawChildren.length > maxTiles ? maxTiles - 1 : rawChildren.length;
-  if (rawChildren.length >= 6 && node.weight > 0) {
-    const minShare = node.weight * 0.025;
-    let sliverCut = limit;
-    while (sliverCut > 4 && rawChildren[sliverCut - 1]!.weight < minShare) sliverCut--;
-    if (rawChildren.length > maxTiles || rawChildren.length - sliverCut >= 2) limit = sliverCut;
+  let cut = sorted.length > maxTiles ? maxTiles - 1 : sorted.length;
+  if (sorted.length >= minCountForCut && totalWeight > 0) {
+    const minShare = totalWeight * minShareRatio;
+    let sliverCut = cut;
+    while (sliverCut > minKeep && sorted[sliverCut - 1]!.node.weight < minShare) sliverCut--;
+    if (sorted.length > maxTiles || sorted.length - sliverCut >= 2) cut = sliverCut;
   }
-  const items: SqItem[] = [];
-  for (let i = 0; i < limit; i++) {
-    const c = rawChildren[i]!;
-    items.push({
-      key: c.key,
-      label: c.label,
-      parentLabel: c.parentLabel,
-      layer: c.layer,
-      weight: c.weight,
-      declCount: c.declCount,
-      moduleCount: c.moduleCount,
-      isFolder: !c.mod,
-      mod: c.mod,
-      node: c,
-    });
-  }
-  if (rawChildren.length > limit) {
-    const rest = rawChildren.slice(limit);
+  const items: SqItem[] = sorted.slice(0, cut).map(e => ({
+    key: e.key,
+    label: e.label,
+    parentLabel: e.node.parentLabel,
+    layer: e.node.layer,
+    weight: e.node.weight,
+    declCount: e.node.declCount,
+    moduleCount: e.node.moduleCount,
+    isFolder: !e.node.mod,
+    mod: e.node.mod,
+    node: e.node,
+    drillKeys: e.drillKeys,
+  }));
+  if (sorted.length > cut) {
+    const rest = sorted.slice(cut);
     items.push({
       key: "__more__",
-      label: `其余 ${rest.reduce((s, c) => s + c.moduleCount, 0).toLocaleString()} 个模块`,
+      label: `其余 ${rest.reduce((s, e) => s + e.node.moduleCount, 0).toLocaleString()} 个模块`,
       layer: "more",
-      weight: rest.reduce((s, c) => s + c.weight, 0),
-      declCount: rest.reduce((s, c) => s + c.declCount, 0),
-      moduleCount: rest.reduce((s, c) => s + c.moduleCount, 0),
+      weight: rest.reduce((s, e) => s + e.node.weight, 0),
+      declCount: rest.reduce((s, e) => s + e.node.declCount, 0),
+      moduleCount: rest.reduce((s, e) => s + e.node.moduleCount, 0),
       isFolder: false,
       isOverflow: true,
     });
   }
   return items;
+}
+
+function toSqItems(node: TreeNode, maxTiles: number): SqItem[] {
+  return packSqEntries(
+    [...node.children.values()].map(c => ({ key: c.key, label: c.label, node: c })),
+    node.weight, maxTiles, 0.025, 6, 4,
+  );
 }
 
 function toNestedSubItems(folder: TreeNode, maxTiles: number): SqItem[] {
@@ -194,47 +205,10 @@ function toNestedSubItems(folder: TreeNode, maxTiles: number): SqItem[] {
     }));
     entries = [...entries.slice(0, domIdx), ...expanded, ...entries.slice(domIdx + 1)];
   }
-  entries.sort(
-    (a, b) => b.node.weight - a.node.weight || b.node.moduleCount - a.node.moduleCount || a.label.localeCompare(b.label),
+  return packSqEntries(
+    entries.map(e => ({ key: e.drillKeys.join("/"), label: e.label, node: e.node, drillKeys: e.drillKeys })),
+    folder.weight, maxTiles, 0.036, 4, 2,
   );
-  let cut = entries.length > maxTiles ? maxTiles - 1 : entries.length;
-  if (entries.length >= 4 && folder.weight > 0) {
-    const minShare = folder.weight * 0.036;
-    let sliverCut = cut;
-    while (sliverCut > 2 && entries[sliverCut - 1]!.node.weight < minShare) sliverCut--;
-    if (entries.length > maxTiles || entries.length - sliverCut >= 2) cut = sliverCut;
-  }
-  const items: SqItem[] = [];
-  for (let i = 0; i < cut; i++) {
-    const e = entries[i]!;
-    items.push({
-      key: e.drillKeys.join("/"),
-      label: e.label,
-      parentLabel: e.node.parentLabel,
-      layer: e.node.layer,
-      weight: e.node.weight,
-      declCount: e.node.declCount,
-      moduleCount: e.node.moduleCount,
-      isFolder: !e.node.mod,
-      mod: e.node.mod,
-      node: e.node,
-      drillKeys: e.drillKeys,
-    });
-  }
-  if (entries.length > cut) {
-    const rest = entries.slice(cut);
-    items.push({
-      key: "__more__",
-      label: `其余 ${rest.reduce((s, e) => s + e.node.moduleCount, 0).toLocaleString()} 个模块`,
-      layer: "more",
-      weight: rest.reduce((s, e) => s + e.node.weight, 0),
-      declCount: rest.reduce((s, e) => s + e.node.declCount, 0),
-      moduleCount: rest.reduce((s, e) => s + e.node.moduleCount, 0),
-      isFolder: false,
-      isOverflow: true,
-    });
-  }
-  return items;
 }
 
 function squarifyTreemap(items: readonly SqItem[], x: number, y: number, w: number, h: number): SqRect[] {
@@ -300,19 +274,9 @@ export function LeanTreemapView({
   const [layerFilter, setLayerFilter] = useState<LayerFilter>("all");
   const [drillPath, setDrillPath] = useState<string[]>([]);
   const [hoveredTip, setHoveredTip] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
   const isCompact = useMediaQuery("(max-width: 640px)");
 
-  const hasDocsLayer = useMemo(() => modules.some(m => classifyModuleLayer(m) === "docs"), [modules]);
-  const layerCounts = useMemo(() => {
-    const counts = { all: 0, specs: 0, impl: 0, targets: 0, docs: 0 };
-    for (const m of modules) {
-      if (searchMatchedIds && !searchMatchedIds.has(m.id)) continue;
-      counts.all++;
-      counts[classifyModuleLayer(m)]++;
-    }
-    return counts;
-  }, [modules, searchMatchedIds]);
+  const { hasDocsLayer, layerCounts } = useLayerFilterStats(modules, searchMatchedIds);
 
   const sortedModules = useMemo(
     () =>
@@ -325,10 +289,7 @@ export function LeanTreemapView({
     [modules, searchMatchedIds, layerFilter],
   );
 
-  useEffect(() => {
-    setPage(1);
-    setDrillPath([]);
-  }, [layerFilter, searchMatchedIds, modules.length]);
+  useEffect(() => { setDrillPath([]); }, [layerFilter, searchMatchedIds, modules.length]);
 
   const treeRoot = useMemo(() => buildModuleTree(sortedModules), [sortedModules]);
 
@@ -358,9 +319,7 @@ export function LeanTreemapView({
   );
 
   const maxDecls = Math.max(1, sortedModules[0]?.declarationCount ?? 1);
-  const totalPages = Math.max(1, Math.ceil(sortedModules.length / PAGE_SIZE));
-  const safePage = Math.min(page, totalPages);
-  const pageItems = sortedModules.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+  const { page: safePage, setPage, totalPages, pageItems } = useClientPagination(sortedModules, PAGE_SIZE, `${layerFilter}|${searchMatchedIds?.size ?? -1}|${modules.length}`);
 
   if (modules.length === 0 && loading) {
     return <div className="vl-loading">正在加载项目 Lean 模块分布…</div>;
@@ -370,19 +329,11 @@ export function LeanTreemapView({
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
         <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <SlidingTabs<LayerFilter>
-            variant="sm"
-            className="lean-treemap-tabs"
-            ariaLabel="按模块层级筛选"
+          <LeanLayerFilterTabs
             value={layerFilter}
             onChange={setLayerFilter}
-            items={[
-              { value: "all", label: `全部 (${layerCounts.all.toLocaleString()})` },
-              { value: "specs", label: <><span className="vl-dot" style={{ background: layerColor("specs") }} />{`Specs (${layerCounts.specs.toLocaleString()})`}</> },
-              { value: "impl", label: <><span className="vl-dot" style={{ background: layerColor("impl") }} />{`Impl (${layerCounts.impl.toLocaleString()})`}</> },
-              { value: "targets", label: <><span className="vl-dot" style={{ background: layerColor("targets") }} />{`Targets (${layerCounts.targets.toLocaleString()})`}</> },
-              ...(hasDocsLayer ? [{ value: "docs" as const, label: <><span className="vl-dot" style={{ background: layerColor("docs") }} />{`Docs (${layerCounts.docs.toLocaleString()})`}</> }] : []),
-            ]}
+            layerCounts={layerCounts}
+            hasDocsLayer={hasDocsLayer}
           />
           {searchMatchedIds && (
             <span className="vl-badge tone-info mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>

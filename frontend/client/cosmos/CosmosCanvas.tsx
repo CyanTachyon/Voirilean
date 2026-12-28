@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, FolderOpen, X } from "lucide-react";
 import { fetchPanelCardDetail } from "../api";
 import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
-import { durationMs, middleTruncate } from "../format";
+import { computeProgressIntPercent, durationMs, middleTruncate, setBoundedCache } from "../format";
 import { escapeHtml } from "../highlight";
 import { useMediaQuery } from "../hooks";
 import { bindOrbitPointerGestures, clampPinchRatio, createDoubleTapDetector } from "../pointerGestures";
@@ -1863,12 +1863,7 @@ export function CosmosCanvas({
     void fetchPanelCardDetail(activeProjectId, previewBodyId, ac.signal)
       .then(detail => {
         if (ac.signal.aborted) return;
-        const cache = previewDetailCacheRef.current;
-        if (cache.size >= 64) {
-          const oldest = cache.keys().next().value;
-          if (oldest !== undefined) cache.delete(oldest);
-        }
-        cache.set(cacheKey, detail);
+        setBoundedCache(previewDetailCacheRef.current, cacheKey, detail, 64);
         setPreviewDetail(detail);
       })
       .catch(() => {
@@ -1892,12 +1887,7 @@ export function CosmosCanvas({
     snapshotMatches && snapshot
       ? snapshot.nodes.filter(n => n.status !== "canceled" && n.status !== "error").length
       : activeProject?.totalCards ?? 0;
-  const pct =
-    totalCount > 0
-      ? completedCount >= totalCount
-        ? 100
-        : Math.min(99, Math.round((completedCount / totalCount) * 100))
-      : 0;
+  const pct = computeProgressIntPercent(completedCount, totalCount);
 
   return (
     <div className="cosmos-stage">

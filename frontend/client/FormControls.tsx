@@ -874,3 +874,39 @@ export function TableSkeletonRows({ rows, widths }: { rows: number; widths: read
     </>
   );
 }
+
+export function isLongExpandableText(text: string, maxChars = 240, maxLines = 4): boolean {
+  return text.length > maxChars || text.split("\n").length > maxLines;
+}
+
+export function ExpandableText({
+  text,
+  className = "",
+  expanded: controlledExpanded,
+  onToggle,
+}: {
+  text: string;
+  className?: string;
+  expanded?: boolean;
+  onToggle?: () => void;
+}) {
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const expanded = controlledExpanded ?? localExpanded;
+  const toggle = onToggle ?? (() => setLocalExpanded(v => !v));
+  const isLong = isLongExpandableText(text);
+  return (
+    <div className={className}>
+      <p
+        className={isLong && !expanded ? "vl-text-clamp-4" : undefined}
+        style={{ margin: 0, whiteSpace: "pre-wrap", lineHeight: 1.6, overflowWrap: "anywhere" }}
+      >
+        {text}
+      </p>
+      {isLong && (
+        <button type="button" className="vl-expand-btn" onClick={toggle}>
+          {expanded ? "收起内容" : "展开全部"}
+        </button>
+      )}
+    </div>
+  );
+}

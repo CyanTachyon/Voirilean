@@ -3,13 +3,16 @@ import { BarChart3, Bot, MoreHorizontal, Terminal } from "lucide-react";
 import { fetchAgentRunsPage, fetchOperationsHistory } from "../api";
 import {
   badgeToneClass,
+  canCancelJob as canUserCancelJob,
   CARD_KIND_LABELS,
   isActiveJobState,
   isProjectAdmin,
-  JOB_PHASE_LABELS,
   JOB_PHASE_PROGRESS,
+  jobDisplayStateLabel,
   jobStateLabel,
   jobStateTone,
+  LAKE_COMPILE_STEP_LABELS,
+  patchJobProgressRow,
   sessionStatusLabel,
   sessionStatusTone,
 } from "../domain";
@@ -19,13 +22,14 @@ import {
   durationMs,
   errorMessage,
   finishedJobDurationMs,
+  formatDateTime,
   formatProgressPercent,
   liveDuration,
   matchesQuery,
   middleTruncatePath,
 } from "../format";
 import { SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
-import { promptCancelJob, promptForceCloseSession, useMediaQuery, useNowSec } from "../hooks";
+import { promptCancelJob, promptForceCloseSession, useDismissibleLayer, useMediaQuery, useNowSec } from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import { TimingGanttBar } from "../TimingGanttBar";
 import { toast } from "../ToastHost";
@@ -138,8 +142,6 @@ function MissionGridSection({
     </section>
   );
 }
-
-const LAKE_COMPILE_STEP_LABELS = new Set(["编译主库", "编译目标契约", "目标文件编译"]);
 
 function computeActiveCardProgress(j: OpsJobRow): { label: string; pct: number | null; countText?: string } {
   const ph = (j.phase || "").toLowerCase();
@@ -435,18 +437,7 @@ export function MissionControlView({
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!openMenuKey) return;
-    const onDocClick = () => setOpenMenuKey(null);
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpenMenuKey(null); } };
-    document.addEventListener("click", onDocClick);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("click", onDocClick);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [openMenuKey]);
+  useDismissibleLayer(Boolean(openMenuKey), () => setOpenMenuKey(null));
 
   const opsUrl = useMemo(
     () => (projectFilter ? `/api/operations?projectId=${encodeURIComponent(projectFilter)}` : "/api/operations"),
@@ -462,31 +453,10 @@ export function MissionControlView({
         if (!prev) return prev;
         const idx = prev.activeJobs.findIndex(j => j.id === ev.jobId);
         if (idx < 0) return prev;
-        const cur = prev.activeJobs[idx];
-        const nextLabel = ev.activeStepLabel ?? null;
-        const nextCur = ev.activeStepProgressCurrent ?? null;
-        const nextTot = ev.activeStepProgressTotal ?? null;
-        const nextUnit = ev.activeStepProgressUnit ?? null;
-        if (
-          cur.phase === ev.phase &&
-          cur.attempt === ev.attempt &&
-          cur.activeStepLabel === nextLabel &&
-          cur.activeStepProgressCurrent === nextCur &&
-          cur.activeStepProgressTotal === nextTot &&
-          cur.activeStepProgressUnit === nextUnit
-        ) {
-          return prev;
-        }
+        const patched = patchJobProgressRow(prev.activeJobs[idx]!, ev);
+        if (!patched) return prev;
         const nextActive = prev.activeJobs.slice();
-        nextActive[idx] = {
-          ...cur,
-          attempt: ev.attempt,
-          phase: ev.phase,
-          activeStepLabel: nextLabel,
-          activeStepProgressCurrent: nextCur,
-          activeStepProgressTotal: nextTot,
-          activeStepProgressUnit: nextUnit,
-        };
+        nextActive[idx] = patched;
         return { ...prev, activeJobs: nextActive };
       });
     },
@@ -612,10 +582,7 @@ export function MissionControlView({
   }, [activeJobsAll]);
 
   const canCancelJob = useCallback(
-    (row: OpsJobRow) =>
-      isActiveJobState(row.state) &&
-      (isProjectAdmin(user, row.projectId) ||
-        (Boolean(user) && Boolean(row.ownerUsername) && row.ownerUsername === user?.username)),
+    (row: OpsJobRow) => canUserCancelJob({ state: row.state, projectId: row.projectId, username: row.ownerUsername }, user),
     [user],
   );
 
@@ -775,10 +742,7 @@ export function MissionControlView({
     const activeRunSec = j.startedAt != null ? Math.max(0, liveNowSec - j.startedAt) : null;
     const totalDurMs = active ? null : finishedJobDurationMs(j);
     const stageBreakdown = active ? undefined : formatJobStageBreakdown(j);
-    const stateText =
-      st === "running"
-        ? JOB_PHASE_LABELS[ph] || j.phase
-        : jobStateLabel(st, j.kind);
+    const stateText = jobDisplayStateLabel(st, j.kind, ph);
     const progress = active ? computeActiveCardProgress(j) : null;
     const selected = activeJobId === j.id;
 
@@ -1337,7 +1301,7 @@ export function MissionControlView({
                           {elapsedSec != null && (
                             <span
                               className={`mono mission-elapsed${isRunning ? " is-live" : ""}`}
-                              title={run.startedAt ? `开始于 ${new Date(run.startedAt).toLocaleString()}` : undefined}
+                              title={run.startedAt ? `开始于 ${formatDateTime(run.startedAt)}` : undefined}
                             >
                               {liveDuration(elapsedSec)}
                             </span>

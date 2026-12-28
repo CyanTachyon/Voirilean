@@ -28,24 +28,56 @@ export function compareProjects(
   return a.id.localeCompare(b.id);
 }
 
-export const CARD_STATUS_META: Record<NodeStatus, { label: string; graphLabel: string; color: string }> = {
-  completed: { label: "已完成", graphLabel: "已完成", color: "#10B981" },
-  active: { label: "进行中", graphLabel: "进行中", color: "#3B82F6" },
-  ready: { label: "就绪", graphLabel: "就绪", color: "#D4D4D8" },
-  blocked: { label: "待依赖", graphLabel: "待依赖", color: "#71717A" },
-  pending_approval: { label: "待审批", graphLabel: "待审批", color: "#F59E0B" },
-  needs_human_review: { label: "需复核", graphLabel: "需复核", color: "#F59E0B" },
-  error: { label: "命题错误", graphLabel: "错误", color: "#EF4444" },
-  canceled: { label: "已取消", graphLabel: "已取消", color: "#52525B" },
+export const CARD_STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
+  completed: { label: "已完成", color: "#10B981" },
+  active: { label: "进行中", color: "#3B82F6" },
+  ready: { label: "就绪", color: "#D4D4D8" },
+  blocked: { label: "待依赖", color: "#71717A" },
+  pending_approval: { label: "待审批", color: "#F59E0B" },
+  needs_human_review: { label: "需复核", color: "#F59E0B" },
+  error: { label: "命题错误", color: "#EF4444" },
+  canceled: { label: "已取消", color: "#52525B" },
 };
 
 export const CARD_STATUS_NAMES: Record<string, string> = Object.fromEntries(
   Object.entries(CARD_STATUS_META).map(([k, v]) => [k, v.label]),
 );
 
+export function isVoidedCard(status: string): boolean {
+  return status === "error" || status === "canceled";
+}
+
+export function isDebrisCard(n: { status: string; splitRolledBack?: boolean | null }): boolean {
+  return n.status === "canceled" || (n.status === "error" && Boolean(n.splitRolledBack));
+}
+
+export function isCardPendingReview(status: string): boolean {
+  return status === "pending_approval" || status === "needs_human_review";
+}
+
+export function canRepairCardTarget(card: { status: string; targetPath?: string | null }): boolean {
+  return !isVoidedCard(card.status) && Boolean(card.targetPath);
+}
+
+export function canRollbackTerminalToGenesis(card: { kind?: string; cardKind?: string; status: string }): boolean {
+  return (card.kind ?? card.cardKind) === "TERMINAL" && !isVoidedCard(card.status) && !isCardPendingReview(card.status);
+}
+
 export const CARD_KIND_LABELS: Record<string, string> = {
   PROOF: "证明", SPEC: "规格", MILESTONE: "里程碑", TERMINAL: "终极", GENESIS: "创始", MAINTENANCE: "维护",
 };
+
+const JOB_KIND_SHORT_LABELS: Record<string, string> = {
+  ACCEPTANCE: "验收", REBUILD: "重建", SPLIT_TYPECHECK: "拆卡",
+  TERMINAL_TYPECHECK: "终检", REFUTATION_CHECK: "证伪", CHECK: "诊断", LEAN: "诊断",
+};
+
+export function jobKindShortLabel(kind: string): string {
+  return JOB_KIND_SHORT_LABELS[kind.toUpperCase()] || "诊断";
+}
+
+export const LAKE_COMPILE_STEP_KEYS = new Set(["build_lib", "phase2_targets", "build_lean"]);
+export const LAKE_COMPILE_STEP_LABELS = new Set(["编译主库与目标契约", "编译主库", "暂存目标验证", "目标文件编译"]);
 
 export const JOB_STATE_LABELS: Record<string, string> = {
   queued: "排队", dispatching: "派发中", running: "处理中", passed: "已通过",
@@ -80,6 +112,62 @@ export const ACTIVE_JOB_STATES = new Set(["queued", "dispatching", "running"]);
 
 export function isActiveJobState(state: string): boolean {
   return ACTIVE_JOB_STATES.has(state.toLowerCase());
+}
+
+export function jobDisplayStateLabel(state: string, kind?: string | null, phase?: string | null): string {
+  const ph = (phase || "").toLowerCase();
+  if (isActiveJobState(state) && ph && JOB_PHASE_LABELS[ph]) return JOB_PHASE_LABELS[ph];
+  return jobStateLabel(state, kind);
+}
+
+export function canCancelJob(
+  job: { state: string; projectId: string; username?: string | null },
+  user: { permission: string; adminProjectIds: string[]; username?: string | null } | null | undefined,
+): boolean {
+  if (!user || !isActiveJobState(job.state)) return false;
+  if (isProjectAdmin(user, job.projectId)) return true;
+  return Boolean(job.username && user.username && job.username === user.username);
+}
+
+export function patchJobProgressRow<T extends {
+  phase?: string | null;
+  attempt?: number | null;
+  activeStepLabel?: string | null;
+  activeStepProgressCurrent?: number | null;
+  activeStepProgressTotal?: number | null;
+  activeStepProgressUnit?: string | null;
+}>(
+  cur: T,
+  ev: {
+    phase: string;
+    attempt: number;
+    activeStepLabel?: string | null;
+    activeStepProgressCurrent?: number | null;
+    activeStepProgressTotal?: number | null;
+    activeStepProgressUnit?: string | null;
+  },
+): T | null {
+  const nextLabel = ev.activeStepLabel ?? cur.activeStepLabel;
+  const nextCur = ev.activeStepProgressCurrent !== undefined ? ev.activeStepProgressCurrent : cur.activeStepProgressCurrent;
+  const nextTot = ev.activeStepProgressTotal !== undefined ? ev.activeStepProgressTotal : cur.activeStepProgressTotal;
+  const nextUnit = ev.activeStepProgressUnit !== undefined ? ev.activeStepProgressUnit : cur.activeStepProgressUnit;
+  if (
+    cur.phase === ev.phase &&
+    cur.attempt === ev.attempt &&
+    cur.activeStepLabel === nextLabel &&
+    cur.activeStepProgressCurrent === nextCur &&
+    cur.activeStepProgressTotal === nextTot &&
+    cur.activeStepProgressUnit === nextUnit
+  ) return null;
+  return {
+    ...cur,
+    phase: ev.phase,
+    attempt: ev.attempt,
+    activeStepLabel: nextLabel,
+    activeStepProgressCurrent: nextCur,
+    activeStepProgressTotal: nextTot,
+    activeStepProgressUnit: nextUnit,
+  };
 }
 
 export const SESSION_STATE_LABELS: Record<string, string> = {
@@ -236,18 +324,7 @@ export function sessionStatusLabel(
   const k = (activeJobKind || "").toUpperCase();
   const js = (activeJobState || "").toLowerCase();
   if (s === "active" && k) {
-    const prefix =
-      k === "ACCEPTANCE"
-        ? "验收"
-        : k === "SPLIT_TYPECHECK"
-          ? "拆卡检查"
-          : k === "TERMINAL_TYPECHECK"
-            ? "终极预检"
-            : k === "REFUTATION_CHECK"
-              ? "机器证伪"
-              : k === "REBUILD"
-                ? "重建"
-                : "诊断";
+    const prefix = jobKindShortLabel(k);
     if (js === "queued") return `${prefix}排队中`;
     if (js === "dispatching") return `${prefix}派发中`;
     return k === "ACCEPTANCE" ? "正式验收中" : `${prefix}中`;

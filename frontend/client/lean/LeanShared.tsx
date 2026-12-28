@@ -1,6 +1,6 @@
 import { Fragment, useMemo } from "react";
 import { Code2, X } from "lucide-react";
-import { SkeletonLines } from "../FormControls";
+import { SkeletonLines, SlidingTabs } from "../FormControls";
 import type { LeanModule } from "../schema";
 
 export function renderBreakableIdent(text: string) {
@@ -53,6 +53,59 @@ export function layerLabel(layer: ModuleLayer): string {
   if (layer === "targets") return "Targets / Main 终极汇编";
   if (layer === "docs") return "Docs 笔记草稿";
   return "Impl 证明实现";
+}
+
+export function layerColumnLabel(layer: ModuleLayer): string {
+  if (layer === "specs") return "Specs 规约层";
+  if (layer === "impl") return "Impl 实现层";
+  if (layer === "docs") return "Docs 笔记草稿";
+  return "Targets 目标层";
+}
+
+export function useLayerFilterStats(modules: readonly LeanModule[], searchMatchedIds: Set<string> | null) {
+  const hasDocsLayer = useMemo(() => modules.some(m => classifyModuleLayer(m) === "docs"), [modules]);
+  const layerCounts = useMemo(() => {
+    const c = { all: 0, specs: 0, impl: 0, targets: 0, docs: 0 };
+    for (const m of modules) {
+      if (searchMatchedIds && !searchMatchedIds.has(m.id)) continue;
+      c.all += 1;
+      c[classifyModuleLayer(m)] += 1;
+    }
+    return c;
+  }, [modules, searchMatchedIds]);
+  return { hasDocsLayer, layerCounts };
+}
+
+export function LeanLayerFilterTabs({
+  value,
+  onChange,
+  layerCounts,
+  hasDocsLayer,
+  hideCounts = false,
+}: {
+  value: "all" | ModuleLayer;
+  onChange: (next: "all" | ModuleLayer) => void;
+  layerCounts: { all: number; specs: number; impl: number; targets: number; docs: number };
+  hasDocsLayer: boolean;
+  hideCounts?: boolean;
+}) {
+  const fmt = (name: string, n: number) => (hideCounts ? name : `${name} (${n.toLocaleString()})`);
+  return (
+    <SlidingTabs<"all" | ModuleLayer>
+      variant="sm"
+      className="lean-treemap-tabs"
+      ariaLabel="按模块层级筛选"
+      value={value}
+      onChange={onChange}
+      items={[
+        { value: "all", label: fmt("全部", layerCounts.all) },
+        { value: "specs", label: <><span className="vl-dot" style={{ background: layerColor("specs") }} />{fmt("Specs", layerCounts.specs)}</> },
+        { value: "impl", label: <><span className="vl-dot" style={{ background: layerColor("impl") }} />{fmt("Impl", layerCounts.impl)}</> },
+        { value: "targets", label: <><span className="vl-dot" style={{ background: layerColor("targets") }} />{fmt("Targets", layerCounts.targets)}</> },
+        ...(hasDocsLayer ? [{ value: "docs" as const, label: <><span className="vl-dot" style={{ background: layerColor("docs") }} />{fmt("Docs", layerCounts.docs)}</> }] : []),
+      ]}
+    />
+  );
 }
 
 interface ModuleImportEdge {

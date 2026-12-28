@@ -9,9 +9,10 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Crosshair, Map as MapIcon } from "lucide-react";
-import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
+import { CARD_KIND_LABELS, CARD_STATUS_META, isDebrisCard } from "../domain";
 import { DagZoomControls } from "../FormControls";
 import { computeZoomAround, createPanZoom2DController, type PanZoom2D } from "../pointerGestures";
+import { computeBounds2D } from "../usePanZoom2D";
 import type { NodeStatus } from "../schema";
 import {
   CARD_DAG_NODE_H,
@@ -336,15 +337,13 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
     // 1. Frustum-culled batched edges
     const invS = 1 / Math.max(0.55, Math.min(1, scale));
     const arrowSz = Math.min(8.5, 6.5 * invS);
-    const isDebrisNode = (n: DagNodeLayout["node"]) =>
-      n.status === "canceled" || (n.status === "error" && n.splitRolledBack);
     const bgE: IndexedEdge[] = [], debrisE: IndexedEdge[] = [], fltE: IndexedEdge[] = [], upE: IndexedEdge[] = [], dnE: IndexedEdge[] = [];
     for (const ie of cur.graphIndex.edges) {
       if (ie.maxX < vMinX || ie.minX > vMaxX || ie.maxY < vMinY || ie.minY > vMaxY) continue;
       if (focusId && ie.edge.target === focusId) upE.push(ie);
       else if (focusId && ie.edge.source === focusId) dnE.push(ie);
       else if (cur.filterActive && !hov && (cur.matchedIds.has(ie.edge.source) || cur.matchedIds.has(ie.edge.target))) fltE.push(ie);
-      else if (!hov && !cur.filterActive && (isDebrisNode(ie.s.node) || isDebrisNode(ie.t.node))) debrisE.push(ie);
+      else if (!hov && !cur.filterActive && (isDebrisCard(ie.s.node) || isDebrisCard(ie.t.node))) debrisE.push(ie);
       else bgE.push(ie);
     }
     const bgAlpha = hov
@@ -385,7 +384,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
                 ? (cur.contextIds.has(id) ? 0.60 : 0.44)
                 : (cur.contextIds.has(id) ? 0.44 : 0.28))
           : 1;
-      const isDeemphasized = node.status === "canceled" || (node.status === "error" && node.splitRolledBack);
+      const isDeemphasized = isDebrisCard(node);
       const alpha = !hov && !isMatch && isDeemphasized ? baseAlpha * (pal.isLight ? 0.84 : 0.80) : baseAlpha;
       const { dot, accent } = statusAccent(pal, node.status);
 
@@ -645,13 +644,7 @@ export const CardDagCanvas = forwardRef<CardDagCanvasHandle, CardDagCanvasProps>
   const fitNodes = useCallback((items: DagNodeLayout[], animate = false, maxFitScale = 1.05, preferLegible = false) => {
     const { w, h } = getView();
     if (!items.length) return animateTo({ x: 32, y: 24, scale: 0.9 }, animate);
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const n of items) {
-      if (n.x < minX) minX = n.x;
-      if (n.x + CARD_DAG_NODE_W > maxX) maxX = n.x + CARD_DAG_NODE_W;
-      if (n.y - HALF_H < minY) minY = n.y - HALF_H;
-      if (n.y + HALF_H > maxY) maxY = n.y + HALF_H;
-    }
+    const { minX, maxX, minY, maxY } = computeBounds2D(items, CARD_DAG_NODE_W, CARD_DAG_NODE_H, true);
     const gw = Math.max(CARD_DAG_NODE_W, maxX - minX), gh = Math.max(CARD_DAG_NODE_H, maxY - minY);
     const padX = Math.min(48, Math.max(20, w * 0.04));
     const padTop = Math.min(36, Math.max(18, h * 0.04));

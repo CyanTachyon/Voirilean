@@ -3,9 +3,9 @@ import DOMPurify from "dompurify";
 import { ArrowUp, Bot, Brain, Check, ChevronRight, Cpu, Eye, MemoryStick, Play, Sparkles, Square, Terminal, XCircle } from "lucide-react";
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
 import { isProjectAdmin } from "../domain";
-import { errorMessage, liveDuration } from "../format";
+import { clockTimeMs, errorMessage, formatSandboxMemMb, liveDuration } from "../format";
 import { VlCheckbox, VlSelect } from "../FormControls";
-import { useNowSec } from "../hooks";
+import { useDismissibleLayer, useNowSec } from "../hooks";
 import { renderMarkdownMath, sanitizeReadingHtml } from "../math";
 import { Modal } from "../Modal";
 import type {
@@ -117,8 +117,8 @@ export function agentRunElapsedSec(run: Pick<AgentRunSummary, "status" | "starte
 }
 
 const fmtCpu = (n: number) => (Number.isInteger(n) ? String(n) : String(+n.toFixed(2)));
-const fmtEventTs = (ts: number) => (ts > 0 ? new Date(ts).toLocaleTimeString() : "");
-const fmtMem = (mb: number) => (mb >= 1024 && mb % 256 === 0 ? `${+(mb / 1024).toFixed(2)} GiB` : `${mb} MiB`);
+const fmtEventTs = clockTimeMs;
+const fmtMem = formatSandboxMemMb;
 const fmtRange = (min: number, max: number, fmt: (v: number) => string) => (min === max ? fmt(min) : `${fmt(min)}–${fmt(max)}`);
 
 export type DurationUnit = "m" | "h" | "d";
@@ -682,13 +682,7 @@ export function AgentRunDrawer({
       .catch(() => setResumeSandboxes([]));
   };
 
-  useEffect(() => {
-    if (!pinnedPopover) return;
-    const close = () => setPinnedPopover(null);
-    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === "Escape") close(); };
-    window.addEventListener("click", close); window.addEventListener("keydown", onKey);
-    return () => { window.removeEventListener("click", close); window.removeEventListener("keydown", onKey); };
-  }, [pinnedPopover]);
+  useDismissibleLayer(Boolean(pinnedPopover), () => setPinnedPopover(null));
 
   const loadEarlierEvents = useCallback(async () => {
     if (!runId || loadingEarlier || !hasMoreEarlier) return;

@@ -4,7 +4,7 @@ import { adminCardRollbackAction, apiFetch, approveTerminalCard } from "../api";
 import { CodeViewer, CopyButton } from "../CodeViewer";
 import { CARD_STATUS_NAMES, FEEDBACK_KIND_LABELS, GIVE_UP_REASON_LABELS } from "../domain";
 import { errorMessage, middleTruncatePath } from "../format";
-import { SearchInput, VlSelect } from "../FormControls";
+import { isLongExpandableText, SearchInput, VlSelect } from "../FormControls";
 import type { ApprovalReviewFile, CardApprovalContext, ProjectCardItem } from "../schema";
 
 const SPEC_CHIP_CAP = 36;
@@ -112,7 +112,7 @@ export function ApprovalReviewPanel({
         projectId,
         cardCode,
         approved,
-        reason || (approved ? "Approved via AdminPanel" : "Rejected via AdminPanel"),
+        reason || (approved ? "审批通过" : "审批拒绝"),
       );
       return approved ? `已审批通过 TERMINAL (${cardCode})` : "已拒绝并将项目退回 GENESIS";
     });
@@ -191,7 +191,7 @@ export function ApprovalReviewPanel({
               {((!hideDescription && ctx?.card.description) || ctx?.genesisReview) && (() => {
                 const desc = !hideDescription ? ctx?.card.description || "" : "";
                 const review = ctx?.genesisReview || "";
-                const isLong = desc.length > 260 || review.length > 260;
+                const isLong = isLongExpandableText(desc) || isLongExpandableText(review);
                 const openMeta = Boolean(expandedMeta[key]);
                 return (
                   <div className="vl-review-meta">

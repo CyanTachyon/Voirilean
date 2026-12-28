@@ -43,6 +43,29 @@ export function formatDateTime(value?: string | null): string {
   return Number.isFinite(ts) ? new Date(ts).toLocaleString("zh-CN", { hour12: false }) : "—";
 }
 
+export function compactDateTime(value?: string | null): string {
+  if (!value) return "—";
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? clockTime(Math.floor(ms / 1000), true) : formatDateTime(value);
+}
+
+export function clockTimeMs(ms?: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return "";
+  return new Date(ms).toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+export function formatSandboxMemMb(mb: number): string {
+  return mb >= 1024 && mb % 256 === 0 ? `${mb % 1024 === 0 ? mb / 1024 : (mb / 1024).toFixed(1)} GiB` : `${mb} MiB`;
+}
+
+export function setBoundedCache<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
+  if (cache.size >= limit && !cache.has(key)) {
+    const first = cache.keys().next().value;
+    if (first !== undefined) cache.delete(first);
+  }
+  cache.set(key, value);
+}
+
 export function formatBytes(v?: number | null, allowZero = false): string {
   if (v == null || !Number.isFinite(v) || (!allowZero && v <= 0) || v < 0) return "—";
   const units = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -57,6 +80,11 @@ export function computeProgressPercent(current: number, total: number): number {
   if (current >= total) return 100;
   const rounded = Math.round((current / total) * 1000) / 10;
   return Math.max(0, Math.min(99.9, rounded));
+}
+
+export function computeProgressIntPercent(done: number, total: number): number {
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total <= 0 || done <= 0) return 0;
+  return done >= total ? 100 : Math.min(99, Math.round((done / total) * 100));
 }
 
 export function formatProgressPercent(pct: number): string {

@@ -4,6 +4,7 @@ import { apiFetch, cancelJob } from "../api";
 import { badgeToneClass, buildCacheBadgeMeta, jobStateLabel, PROJECT_STATUS_LABELS } from "../domain";
 import { clockTime, durationMs, errorMessage } from "../format";
 import { VlSelect } from "../FormControls";
+import { shallowEqual } from "../hooks";
 import type { ProjectSummary } from "../schema";
 import { ProjectPolicyFields, type EditableProjectPolicy } from "./ProjectPolicyFields";
 
@@ -49,21 +50,7 @@ export function ProjectSettingsTab({
     setStatus(project.status);
     setToolchain(project.leanToolchain);
     setPolicy(policyFromProject(project));
-  }, [
-    project.id,
-    project.title,
-    project.goal,
-    project.status,
-    project.leanToolchain,
-    project.config.maxChildrenPerSplit,
-    project.config.maxSplitDepth,
-    project.config.invalidStatementThreshold,
-    project.config.deduplicateInvalidBySameUser,
-    project.config.requireTerminalApproval,
-    project.config.autoRollbackGenesis,
-    project.config.requireCardNotes,
-    project.config.experimentalFeatures,
-  ]);
+  }, [project]);
 
   const handleCancelRebuild = async () => {
     if (!activeJobId || readOnly) return;
@@ -110,14 +97,7 @@ export function ProjectSettingsTab({
     goal.trim() !== project.goal ||
     status !== project.status ||
     toolchain.trim() !== project.leanToolchain ||
-    policy.maxChildrenPerSplit !== project.config.maxChildrenPerSplit ||
-    policy.maxSplitDepth !== project.config.maxSplitDepth ||
-    policy.invalidStatementThreshold !== project.config.invalidStatementThreshold ||
-    policy.deduplicateInvalidBySameUser !== project.config.deduplicateInvalidBySameUser ||
-    policy.requireTerminalApproval !== project.config.requireTerminalApproval ||
-    policy.autoRollbackGenesis !== project.config.autoRollbackGenesis ||
-    policy.requireCardNotes !== project.config.requireCardNotes ||
-    policy.experimentalFeatures !== project.config.experimentalFeatures;
+    !shallowEqual(policy as unknown as Record<string, unknown>, project.config as unknown as Record<string, unknown>);
 
   return (
     <div style={{ display: "grid", gap: 16 }}>

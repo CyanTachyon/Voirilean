@@ -8,10 +8,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
-import { CARD_KIND_LABELS, CARD_STATUS_META } from "../domain";
+import { CARD_KIND_LABELS, CARD_STATUS_META, isDebrisCard, isVoidedCard } from "../domain";
 import { middleTruncate } from "../format";
 import { PaginationBar, SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
-import { useMediaQuery } from "../hooks";
+import { useClientPagination, useMediaQuery } from "../hooks";
 import type { CardViewMode } from "../navigation";
 import type { NodeStatus, ProgressNode, Snapshot } from "../schema";
 import { CardDagCanvas, type CardDagCanvasHandle } from "./CardDagCanvas";
@@ -26,13 +26,13 @@ interface CardPracticalViewsProps {
 
 const FILTER_STATUSES: readonly { value: NodeStatus | "all"; label: string }[] = [
   { value: "all", label: "全部" },
-  { value: "completed", label: "已完成" },
-  { value: "active", label: "进行中" },
-  { value: "ready", label: "就绪" },
-  { value: "blocked", label: "待依赖" },
+  { value: "completed", label: CARD_STATUS_META.completed.label },
+  { value: "active", label: CARD_STATUS_META.active.label },
+  { value: "ready", label: CARD_STATUS_META.ready.label },
+  { value: "blocked", label: CARD_STATUS_META.blocked.label },
   { value: "pending_approval", label: "待审/复核" },
-  { value: "error", label: "错误" },
-  { value: "canceled", label: "已取消" },
+  { value: "error", label: CARD_STATUS_META.error.label },
+  { value: "canceled", label: CARD_STATUS_META.canceled.label },
 ];
 
 const FILTER_SCOPE_ITEMS: readonly { value: "subgraph" | "full"; label: string }[] = [
@@ -42,8 +42,7 @@ const FILTER_SCOPE_ITEMS: readonly { value: "subgraph" | "full"; label: string }
 
 const EMPTY_LAYOUT: DagLayoutResult = { nodes: [], byId: new Map(), edges: [], width: 760, height: 420 };
 
-const isLiveCard = (n: ProgressNode, showDebris: boolean) =>
-  showDebris || (n.status !== "canceled" && !(n.status === "error" && n.splitRolledBack));
+const isLiveCard = (n: ProgressNode, showDebris: boolean) => showDebris || !isDebrisCard(n);
 
 const matchesStatus = (n: ProgressNode, status: NodeStatus | "all") =>
   status === "all" ||
@@ -58,7 +57,7 @@ const matchesCard = (n: ProgressNode, status: NodeStatus | "all", qLower: string
     (n.parentCardCode || "").toLowerCase().includes(qLower));
 
 const cardStatusRank = (n: ProgressNode) => {
-  if (n.status === "error" || n.status === "canceled") return 3;
+  if (isVoidedCard(n.status)) return 3;
   if (n.status === "completed") return n.cardKind === "MAINTENANCE" ? 2 : 1;
   return 0;
 };
@@ -79,7 +78,6 @@ export function CardPracticalViews({
   const [filterScope, setFilterScope] = useState<"subgraph" | "full">("subgraph");
   const [matchCursor, setMatchCursor] = useState(0);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [tablePage, setTablePage] = useState(1);
   const [sortKey, setSortKey] = useState<"default" | "id" | "status" | "depth" | "up" | "down">("default");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
@@ -213,10 +211,8 @@ export function CardPracticalViews({
   const liveTotal = useMemo(() => nodes.filter(n => isLiveCard(n, false)).length, [nodes]);
   const scopedTotal = effectiveShowDebris ? nodes.length : liveTotal;
   const TABLE_PAGE_SIZE = isCompact ? 25 : 60;
-  useEffect(() => { setTablePage(1); }, [projectId, statusFilter, effectiveShowDebris, query, sortKey, sortDir]);
-  const tableTotalPages = Math.max(1, Math.ceil(filteredTableNodes.length / TABLE_PAGE_SIZE));
-  const safeTablePage = Math.min(tablePage, tableTotalPages);
-  const pagedTableNodes = filteredTableNodes.slice((safeTablePage - 1) * TABLE_PAGE_SIZE, safeTablePage * TABLE_PAGE_SIZE);
+  const { page: safeTablePage, setPage: setTablePage, totalPages: tableTotalPages, pageItems: pagedTableNodes } =
+    useClientPagination(filteredTableNodes, TABLE_PAGE_SIZE, `${projectId}|${statusFilter}|${effectiveShowDebris}|${query}|${sortKey}|${sortDir}`);
 
   return (
     <section className={`vl-main-workspace full-bleed has-mode-rail${mode === "dag" ? " is-dag-view" : ""}`} aria-label="卡片工程实用视图">

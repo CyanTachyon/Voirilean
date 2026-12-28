@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { ApiError, apiFetch } from "./api";
 import { CARD_KIND_LABELS } from "./domain";
-import { clockTime, durationMs, errorMessage, formatDateTime, middleTruncate } from "./format";
+import { compactDateTime, durationMs, errorMessage, formatDateTime, middleTruncate } from "./format";
 import { PaginationBar, SlidingTabs, TableSkeletonRows, VlSelect } from "./FormControls";
 import { Modal } from "./Modal";
 import type {
@@ -386,10 +386,7 @@ export function Leaderboard({ projects, refreshKey, authVersion = 0, onSelect }:
                   </thead>
                   <tbody>
                     {taskData.list.map(item => {
-                      const completedMs = item.completedAt ? Date.parse(item.completedAt) : NaN;
-                      const completedCompact = Number.isFinite(completedMs)
-                        ? clockTime(Math.floor(completedMs / 1000), true)
-                        : formatDateTime(item.completedAt);
+                      const completedCompact = compactDateTime(item.completedAt);
                       return (
                       <tr key={`${item.projectId}:${item.cardCode}`}>
                         {effectiveScope === "all" && (

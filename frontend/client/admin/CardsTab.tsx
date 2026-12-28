@@ -1,9 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { RotateCcw, Wrench } from "lucide-react";
-import { CARD_KIND_LABELS, CARD_STATUS_NAMES } from "../domain";
+import {
+  canRepairCardTarget,
+  canRollbackTerminalToGenesis,
+  CARD_KIND_LABELS,
+  CARD_STATUS_META,
+  CARD_STATUS_NAMES,
+  isCardPendingReview,
+} from "../domain";
 import { matchesQuery, middleTruncate, middleTruncatePath } from "../format";
 import { PaginationBar, SearchInput, VlSelect } from "../FormControls";
-import { promptCardRollback } from "../hooks";
+import { promptCardRollback, useClientPagination, useKeyedAction } from "../hooks";
 import { renderBreakableIdent } from "../lean/LeanShared";
 import type { ProjectCardItem } from "../schema";
 import { ApprovalReviewPanel } from "./ApprovalReviewPanel";
@@ -27,17 +34,12 @@ export function CardsTab({
   onActionDone: (message: string) => Promise<void>;
   onError: (error: string) => void;
 }) {
-  const [busyRollbackCode, setBusyRollbackCode] = useState<string | null>(null);
+  const { busyKey: busyRollbackCode, run: runRollback } = useKeyedAction();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [page, setPage] = useState(1);
-
-  useEffect(() => { setPage(1); }, [projectId, query, statusFilter]);
 
   const isLoading = cards === null;
-  const reviewTargets = (cards || []).filter(
-    n => n.status === "pending_approval" || n.status === "needs_human_review",
-  );
+  const reviewTargets = (cards || []).filter(n => isCardPendingReview(n.status));
   const filteredCards = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (cards || []).filter(n =>
@@ -45,23 +47,20 @@ export function CardsTab({
       matchesQuery(q, n.code, n.title, n.status, n.targetPath),
     );
   }, [cards, query, statusFilter]);
-  const totalPages = Math.max(1, Math.ceil(filteredCards.length / CARDS_PAGE_SIZE));
-  const safePage = Math.min(page, totalPages);
-  const pagedCards = filteredCards.slice((safePage - 1) * CARDS_PAGE_SIZE, safePage * CARDS_PAGE_SIZE);
+  const { page: safePage, setPage, totalPages, pageItems: pagedCards } = useClientPagination(
+    filteredCards, CARDS_PAGE_SIZE, `${projectId}|${query}|${statusFilter}`,
+  );
 
-  const handleRollbackToGenesis = async (card: ProjectCardItem) => {
-    setBusyRollbackCode(card.code);
-    onError("");
-    try {
-      const done = await promptCardRollback(projectId, card.code, "rollback_to_genesis");
-      if (!done) return;
-      await onActionDone(`已将 ${card.code} 撤销并回滚至 GENESIS，GENESIS 已重新开放为可领取。`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusyRollbackCode(null);
-    }
-  };
+  const handleRollbackToGenesis = (card: ProjectCardItem) =>
+    void runRollback(
+      card.code,
+      async () => {
+        onError("");
+        if (!(await promptCardRollback(projectId, card.code, "rollback_to_genesis"))) return;
+        await onActionDone(`已将 ${card.code} 撤销并回滚至 GENESIS，GENESIS 已重新开放为可领取。`);
+      },
+      { onError },
+    );
 
   return (
     <div className="vl-card-box">
@@ -94,14 +93,7 @@ export function CardsTab({
             value={statusFilter}
             options={[
               { value: "all", label: "全部状态" },
-              { value: "completed", label: "已完成" },
-              { value: "active", label: "进行中" },
-              { value: "ready", label: "就绪" },
-              { value: "blocked", label: "待依赖" },
-              { value: "pending_approval", label: "待审批" },
-              { value: "needs_human_review", label: "需复核" },
-              { value: "error", label: "错误" },
-              { value: "canceled", label: "已取消" },
+              ...(Object.entries(CARD_STATUS_META).map(([value, meta]) => ({ value, label: meta.label }))),
             ]}
             onChange={setStatusFilter}
           />
@@ -133,11 +125,8 @@ export function CardsTab({
           <tbody>
             {pagedCards.map(n => {
               const targetViewPath = n.targetPath || (n.cardKind === "GENESIS" ? null : n.ownedPaths[0] || null);
-              const canCreateRepair = !readOnly && !["error", "canceled"].includes(n.status) && Boolean(n.targetPath);
-              const canRollbackTerminal =
-                !readOnly &&
-                n.cardKind === "TERMINAL" &&
-                !["error", "canceled", "pending_approval", "needs_human_review"].includes(n.status);
+              const canCreateRepair = !readOnly && canRepairCardTarget(n);
+              const canRollbackTerminal = !readOnly && canRollbackTerminalToGenesis(n);
               return (
                 <tr key={n.code}>
                   <td className="vl-resp-primary" data-label="代号" title={n.code}>

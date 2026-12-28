@@ -22,7 +22,7 @@ import { AgentProfilesTab } from "./AgentProfilesTab";
 import { apiFetch, downloadWorkerBundleZip, downloadWorkspaceZip, isAbortError, setToken, type DownloadProgress } from "./api";
 import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
-import { duration, errorMessage, formatBytes } from "./format";
+import { duration, errorMessage, formatBytes, maskEmail } from "./format";
 import { EmailCodeField } from "./FormControls";
 import { useAsyncStatus, useCooldown } from "./hooks";
 import type { AccountTab, DomainId } from "./navigation";
@@ -159,12 +159,6 @@ function DownloadProgressCard({ state, onCancel }: { state: ActiveDownloadState;
   );
 }
 
-function maskAccountEmail(email: string): string {
-  const at = email.indexOf("@");
-  if (at <= 1) return email;
-  return `${email.slice(0, 1)}•••${email.slice(at)}`;
-}
-
 function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; onUserUpdated: () => void }) {
   const [displayName, setDisplayName] = useState(user.displayName);
   const [showEmail, setShowEmail] = useState(false);
@@ -276,7 +270,7 @@ function ProfileSecuritySection({ user, onUserUpdated }: { user: UserProfile; on
         <div className="vl-account-email-row muted">
           <span>当前已验证邮箱：</span>
           <span className="vl-account-email-val">
-            <strong className="mono">{showEmail ? user.email : maskAccountEmail(user.email)}</strong>
+            <strong className="mono">{showEmail ? user.email : maskEmail(user.email)}</strong>
             <button
               type="button"
               className="vl-btn ghost sm"

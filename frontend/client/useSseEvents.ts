@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ApiError, apiFetch, sseEventsUrl } from "./api";
+import { setBoundedCache } from "./format";
 import type { AgentRunStepSseEvent, JobProgressSseEvent } from "./schema";
 
 type SseConnectionState = "connecting" | "live" | "offline";
@@ -373,8 +374,7 @@ export function useSseResource<T>({
       });
       if (validateRef.current && !validateRef.current(next)) throw new Error(errorMessage);
       if (seq === resSeqRef.current && !signal.aborted) {
-        if (sseResourceCache.size >= 32) sseResourceCache.delete(sseResourceCache.keys().next().value!);
-        sseResourceCache.set(cacheKey, next);
+        setBoundedCache(sseResourceCache, cacheKey, next, 32);
         setData(next);
         setDataUrl(url);
         setError("");

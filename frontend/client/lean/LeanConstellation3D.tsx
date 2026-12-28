@@ -379,20 +379,12 @@ export function LeanConstellation3D({
               : `${modules.length.toLocaleString()} 模块 · ${totalDecls.toLocaleString()} 声明`}
           </div>
           <div className="cosmos-telemetry-row">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span className="vl-dot" style={{ background: "#F59E0B" }} /> Specs
-            </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span className="vl-dot" style={{ background: "#3B82F6" }} /> Impl
-            </span>
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-              <span className="vl-dot" style={{ background: "#10B981" }} /> Targets
-            </span>
-            {hasDocsLayer && (
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                <span className="vl-dot" style={{ background: layerColor("docs") }} /> Docs
+            {(["specs", "impl", "targets", ...(hasDocsLayer ? ["docs" as const] : [])] as const).map(layer => (
+              <span key={layer} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                <span className="vl-dot" style={{ background: layerColor(layer) }} />
+                {layer === "specs" ? "Specs" : layer === "impl" ? "Impl" : layer === "targets" ? "Targets" : "Docs"}
               </span>
-            )}
+            ))}
           </div>
           <div className="cosmos-telemetry-row cosmos-3d-legend cosmos-hint-desktop">
             {isTouchLike ? "单指旋转 · 双指缩放/平移" : "左键旋转 · 右键平移"}

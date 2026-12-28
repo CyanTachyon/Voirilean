@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiFetch, apiFetchWithHeaders } from "./api";
+import { setBoundedCache } from "./format";
 import type { LeanModule, ProgressNode, ProjectSummary, Snapshot } from "./schema";
 import { useSseEvents } from "./useSseEvents";
 
@@ -309,8 +310,7 @@ export function useModuleDetails(snapshot: Snapshot | null, selected?: LeanModul
         const value = await apiFetch<LeanModule>(`/api/module?${qs}`);
         if (value.id !== target.id || !Array.isArray(value.declarations)) throw new Error("声明接口返回无效数据");
         if (value.blobHash !== target.blobHash) throw new Error("源码正在更新，稍后重新选择节点");
-        if (cache.current.size >= 32) cache.current.delete(cache.current.keys().next().value!);
-        cache.current.set(cacheKey, value);
+        setBoundedCache(cache.current, cacheKey, value, 32);
         if (active) setLoaded(value);
       } catch (cause) {
         if (active) setError(String(cause));

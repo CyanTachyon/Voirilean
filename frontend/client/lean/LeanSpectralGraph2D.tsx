@@ -3,14 +3,17 @@ import { middleTruncate } from "../format";
 import { DagZoomControls, SlidingTabs } from "../FormControls";
 import { useMediaQuery } from "../hooks";
 import type { LeanModule } from "../schema";
-import { usePanZoom2D } from "../usePanZoom2D";
+import { computeBounds2D, usePanZoom2D } from "../usePanZoom2D";
 import {
   buildModuleImportEdges,
   classifyModuleLayer,
   layerColor,
+  layerColumnLabel,
+  LeanLayerFilterTabs,
   LeanLoadingOverlay,
   ModuleInspectorAside,
   sampleImportEdges,
+  useLayerFilterStats,
   useModuleImportGraph,
   type ModuleLayer,
 } from "./LeanShared";
@@ -94,16 +97,7 @@ export function LeanSpectralGraph2D({
     }
     setMatchStepIdx(0);
   }, [searchMatchedIds, isHugeLayer]);
-  const hasDocsLayer = useMemo(() => modules.some(m => classifyModuleLayer(m) === "docs"), [modules]);
-  const layerCounts = useMemo(() => {
-    const c = { all: 0, specs: 0, impl: 0, targets: 0, docs: 0 };
-    for (const m of modules) {
-      if (searchMatchedIds && !searchMatchedIds.has(m.id)) continue;
-      c.all += 1;
-      c[classifyModuleLayer(m)] += 1;
-    }
-    return c;
-  }, [modules, searchMatchedIds]);
+  const { hasDocsLayer, layerCounts } = useLayerFilterStats(modules, searchMatchedIds);
   const activeModules = useMemo(
     () => (focusedCluster ? visibleModules.filter(m => focusedCluster.modIds.has(m.id)) : visibleModules),
     [visibleModules, focusedCluster],
@@ -170,14 +164,7 @@ export function LeanSpectralGraph2D({
     const rect = spectralWrapRef.current?.getBoundingClientRect();
     const viewW = rect?.width && rect.width > 120 ? rect.width : 1200;
     const viewH = rect?.height && rect.height > 120 ? rect.height : 620;
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, count = 0;
-    for (const item of items) {
-      count++;
-      if (item.x < minX) minX = item.x;
-      if (item.x + 236 > maxX) maxX = item.x + 236;
-      if (item.y < minY) minY = item.y;
-      if (item.y + 52 > maxY) maxY = item.y + 52;
-    }
+    const { minX, maxX, minY, maxY, count } = computeBounds2D(items, 236, 52);
     if (!count) {
       setPan({ x: 36, y: 24, scale: 0.9 });
       return;
@@ -254,13 +241,7 @@ export function LeanSpectralGraph2D({
         const rect = spectralWrapRef.current?.getBoundingClientRect();
         const viewW = rect?.width && rect.width > 120 ? rect.width : 1200;
         const viewH = rect?.height && rect.height > 120 ? rect.height : 620;
-        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-        for (const item of matchedLayoutItems) {
-          if (item.x < minX) minX = item.x;
-          if (item.x + 230 > maxX) maxX = item.x + 230;
-          if (item.y < minY) minY = item.y;
-          if (item.y + 52 > maxY) maxY = item.y + 52;
-        }
+        const { minX, maxX, minY, maxY } = computeBounds2D(matchedLayoutItems, 236, 52);
         const fitScale = Math.min(1.05, Math.min((viewW - 64) / Math.max(240, maxX - minX), (viewH - 64) / Math.max(120, maxY - minY)));
         if (fitScale >= 0.48) fitBox(matchedLayoutItems, false);
         else focusMatchItem(matchedLayoutItems[0]!, 0.72);
@@ -498,19 +479,12 @@ export function LeanSpectralGraph2D({
       <div className="vl-dag-shell">
         <div className="vl-dag-toolbar" style={{ justifyContent: "space-between" }}>
           <div className="vl-dag-toolbar-group">
-            <SlidingTabs<"all" | ModuleLayer>
-              variant="sm"
-              className="lean-treemap-tabs"
-              ariaLabel="按模块层级筛选"
+            <LeanLayerFilterTabs
               value={layerFilter}
               onChange={setLayerFilter}
-              items={[
-                { value: "all", label: modules.length === 0 && loading ? "全部" : `全部 (${layerCounts.all.toLocaleString()})` },
-                { value: "specs", label: <><span className="vl-dot" style={{ background: layerColor("specs") }} />{modules.length === 0 && loading ? "Specs" : `Specs (${layerCounts.specs.toLocaleString()})`}</> },
-                { value: "impl", label: <><span className="vl-dot" style={{ background: layerColor("impl") }} />{modules.length === 0 && loading ? "Impl" : `Impl (${layerCounts.impl.toLocaleString()})`}</> },
-                { value: "targets", label: <><span className="vl-dot" style={{ background: layerColor("targets") }} />{modules.length === 0 && loading ? "Targets" : `Targets (${layerCounts.targets.toLocaleString()})`}</> },
-                ...(hasDocsLayer ? [{ value: "docs" as const, label: <><span className="vl-dot" style={{ background: layerColor("docs") }} />{`Docs (${layerCounts.docs.toLocaleString()})`}</> }] : []),
-              ]}
+              layerCounts={layerCounts}
+              hasDocsLayer={hasDocsLayer}
+              hideCounts={modules.length === 0 && loading}
             />
             {searchMatchedIds && (
               <span className="vl-badge tone-info mono" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -727,7 +701,7 @@ export function LeanSpectralGraph2D({
                 <g key={h.layer} transform={`translate(${h.x}, 18)`}>
                   <circle cx={6} cy={0} r={4.5} fill={layerColor(h.layer)} />
                   <text x={17} y={4} fill="var(--text-2)" fontSize={13} fontWeight={600} fontFamily="system-ui,sans-serif">
-                    {h.layer === "specs" ? "Specs 规约层" : h.layer === "impl" ? "Impl 实现层" : "Targets 目标层"} ({h.count.toLocaleString()})
+                    {layerColumnLabel(h.layer)} ({h.count.toLocaleString()})
                   </text>
                 </g>
               ))}

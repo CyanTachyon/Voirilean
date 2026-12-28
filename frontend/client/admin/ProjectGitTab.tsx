@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Eye, EyeOff, Pencil, RefreshCw, Save, X } from "lucide-react";
 import { apiFetch } from "../api";
-import { errorMessage, formatDateTime, maskEmail } from "../format";
+import { formatDateTime, maskEmail } from "../format";
 import { VlCheckbox } from "../FormControls";
-import { useAbortableLoader } from "../hooks";
+import { useAbortableLoader, useKeyedAction } from "../hooks";
 import type { GitRemoteConfig, ProjectGitConfig, ProjectGitView, ProjectSummary } from "../schema";
 
 export const DEFAULT_GIT_CONFIG: ProjectGitConfig = {
@@ -99,7 +99,7 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
   const [config, setConfig] = useState<ProjectGitConfig>(DEFAULT_GIT_CONFIG);
   const [editing, setEditing] = useState(false);
   const [showEmail, setShowEmail] = useState(false);
-  const [busyAction, setBusyAction] = useState<"save" | "sync" | null>(null);
+  const { busyKey: busyAction, run: runGit } = useKeyedAction();
 
   const { loading, load: loadGit } = useAbortableLoader(
     signal => apiFetch<ProjectGitView>(`/api/admin/projects/${encodeURIComponent(project.id)}/git`, { signal }),
@@ -124,22 +124,9 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
     setEditing(next);
   };
 
-  const runGitAction = async (kind: "save" | "sync", work: () => Promise<string>) => {
-    if (busyAction) return;
-    setBusyAction(kind);
-    onError("");
-    try {
-      onMessage(await work());
-    } catch (err) {
-      onError(errorMessage(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
   const handleSave = (e: FormEvent) => {
     e.preventDefault();
-    void runGitAction("save", async () => {
+    void runGit("save", async () => {
       const updated = await apiFetch<ProjectGitView>(`/api/admin/projects/${encodeURIComponent(project.id)}/git`, {
         method: "PUT", body: JSON.stringify(cleanGitConfig(config)),
       });
@@ -147,15 +134,15 @@ export function ProjectGitTab({ project, readOnly, onMessage, onError }: {
       setConfig(hydrateConfig(updated.config));
       setEditing(false);
       return `已保存 ${project.id} 的 Git 同步配置`;
-    });
+    }, { onSuccess: onMessage, onError });
   };
 
   const handleSync = () =>
-    runGitAction("sync", async () => {
+    runGit("sync", async () => {
       const updated = await apiFetch<ProjectGitView>(`/api/admin/projects/${encodeURIComponent(project.id)}/git/sync`, { method: "POST" });
       setView(updated);
       return `已触发 ${project.id} 本地补提交与远端异步推送`;
-    });
+    }, { onSuccess: onMessage, onError });
 
   const saving = busyAction === "save";
   const syncing = busyAction === "sync";

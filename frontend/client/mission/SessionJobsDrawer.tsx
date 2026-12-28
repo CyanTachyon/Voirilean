@@ -1,23 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { ExternalLink, ListChecks } from "lucide-react";
-import { fetchPanelSessionDetail } from "../api";
 import { CopyButton } from "../CodeViewer";
 import {
   badgeToneClass,
   isActiveJobState,
-  JOB_PHASE_LABELS,
-  jobStateLabel,
+  jobDisplayStateLabel,
   jobStateTone,
+  patchJobProgressRow,
   sessionStatusLabel,
   sessionStatusTone,
 } from "../domain";
-import { clockTime, durationMs, errorMessage, finishedJobDurationMs, formatDateTime, liveDuration } from "../format";
+import { clockTime, durationMs, finishedJobDurationMs, formatDateTime, liveDuration } from "../format";
 import { useNowSec } from "../hooks";
 import { renderBreakableIdent } from "../lean/LeanShared";
 import type { ActiveClaimRow, OpsJobRow, PanelSessionDetailResponse } from "../schema";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { TimingGanttBar } from "../TimingGanttBar";
-import { useSseEvents } from "../useSseEvents";
+import { useSseResource } from "../useSseEvents";
 
 const SESSION_EVENTS = ["jobs_changed", "project_changed"] as const;
 
@@ -77,9 +76,7 @@ export function SessionJobList({
                   <span className={`vl-dot dot-${jState}`} />
                   <strong className="mono" style={{ fontSize: 12.5 }}>{j.kind}</strong>
                   <span className={badgeToneClass(jobStateTone(jState))}>
-                    {jState === "running"
-                      ? JOB_PHASE_LABELS[jPhase] || j.phase
-                      : jobStateLabel(jState, j.kind)}
+                    {jobDisplayStateLabel(jState, j.kind, jPhase)}
                   </span>
                   {j.buildSeedUsed && <span className="vl-badge tone-info">暖种子</span>}
                   {j.publishedRevisionSeq != null && <span className="vl-badge tone-ok">Rev #{j.publishedRevisionSeq}</span>}
@@ -146,69 +143,30 @@ export function SessionJobsDrawer({
   onOpenJobDetail,
   onOpenCardDossier,
 }: SessionJobsDrawerProps) {
-  const [detail, setDetail] = useState<PanelSessionDetailResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  const sessState = (detail?.state || fallbackClaim?.state || "active").toLowerCase();
-  const isActiveSession = Boolean(sessionId && sessState === "active");
-  const liveNowSec = useNowSec(isActiveSession);
-
-  const loadSession = useCallback(
-    async (signal: AbortSignal) => {
-      if (!sessionId) return;
-      try {
-        const res = await fetchPanelSessionDetail(sessionId, signal);
-        if (!signal.aborted) {
-          setDetail(res);
-          setError("");
-        }
-      } catch (err) {
-        if (!signal.aborted) {
-          setError(errorMessage(err));
-        }
-      } finally {
-        if (!signal.aborted) setLoading(false);
-      }
-    },
-    [sessionId],
-  );
-
-  const prevSessionIdRef = useRef<string | null>(null);
-  const { refresh } = useSseEvents({
-    enabled: Boolean(sessionId),
+  const sessionUrl = sessionId ? `/api/sessions/${encodeURIComponent(sessionId)}` : "";
+  const { data: rawDetail, dataUrl, error, busy: loading } = useSseResource<PanelSessionDetailResponse>({
+    url: sessionUrl,
     events: SESSION_EVENTS,
+    enabled: Boolean(sessionId),
     authVersion,
-    onRefresh: async signal => {
-      await loadSession(signal);
-    },
-    onJobProgress: ev => {
-      setDetail(prev => {
+    onJobProgress: (ev, setData) => {
+      setData(prev => {
         if (!prev) return prev;
         const idx = prev.jobs.findIndex(j => j.id === ev.jobId);
         if (idx < 0) return prev;
-        const cur = prev.jobs[idx];
-        if (cur.phase === ev.phase && cur.attempt === ev.attempt) return prev;
+        const patched = patchJobProgressRow(prev.jobs[idx]!, ev);
+        if (!patched) return prev;
         const nextJobs = prev.jobs.slice();
-        nextJobs[idx] = { ...cur, phase: ev.phase, attempt: ev.attempt };
+        nextJobs[idx] = patched;
         return { ...prev, jobs: nextJobs };
       });
     },
   });
+  const detail = dataUrl === sessionUrl ? rawDetail ?? null : null;
 
-  useEffect(() => {
-    setDetail(null);
-    setError("");
-    if (sessionId) {
-      setLoading(true);
-      if (prevSessionIdRef.current != null && prevSessionIdRef.current !== sessionId) {
-        void refresh(true);
-      }
-    } else {
-      setLoading(false);
-    }
-    prevSessionIdRef.current = sessionId;
-  }, [sessionId, refresh]);
+  const sessState = (detail?.state || fallbackClaim?.state || "active").toLowerCase();
+  const isActiveSession = Boolean(sessionId && sessState === "active");
+  const liveNowSec = useNowSec(isActiveSession);
 
   const jobs = detail?.jobs || [];
   const activeJobs = useMemo(() => jobs.filter(j => isActiveJobState(j.state)), [jobs]);
