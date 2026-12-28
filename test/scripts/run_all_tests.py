@@ -656,8 +656,6 @@ def test_t2_auth_and_workspace_zip():
     keep_download_file = ws_dir / "downloads" / "demo" / "keep.pdf"
     keep_download_file.parent.mkdir(parents=True, exist_ok=True)
     keep_download_file.write_bytes(b"%PDF-1.4-KEEP")
-    keep_sess_json = ws_dir / ".voirilean" / "session.json"
-    keep_sess_json.write_text('{"sessionId":"keep-me"}\n', encoding="utf-8")
 
     rc_426, _, err_426 = run_vl(ws_dir, ["doctor"], expect_ok=False)
     assert_true(rc_426 != 0 and ("426" in err_426 or "vl.sh update" in err_426), f"Expected 426 mismatch on doctor, got rc={rc_426} stderr={err_426}")
@@ -668,8 +666,6 @@ def test_t2_auth_and_workspace_zip():
     assert_eq(upd_out["changed"], True)
     assert_eq(keep_session_file.read_text(encoding="utf-8"), "-- keep local draft\n")
     assert_eq(keep_download_file.read_bytes(), b"%PDF-1.4-KEEP")
-    assert_eq(keep_sess_json.read_text(encoding="utf-8"), '{"sessionId":"keep-me"}\n')
-    keep_sess_json.unlink(missing_ok=True)
     shutil.rmtree(ws_dir / "sessions" / "keep-me", ignore_errors=True)
     shutil.rmtree(ws_dir / "downloads" / "demo", ignore_errors=True)
 
@@ -983,10 +979,9 @@ def test_t4_work_apis_cli_and_timeout(users_ctx):
     assert_eq(claim_res["localSessionRelDir"], f"sessions/{sid}")
     assert_true("localSessionHint" not in claim_res, f"start JSON must omit redundant localSessionHint: {claim_res}")
     assert_true(f"sessions/{sid}/" in claim_err, f"vl.sh start must prompt session temp dir on stderr: {claim_err}")
-    saved_sess = json.loads((ws_dir / ".voirilean" / "session.json").read_text(encoding="utf-8"))
-    assert_eq(Path(saved_sess["sessionDir"]).resolve(), expected_sess_dir)
+    assert_true(not (ws_dir / ".voirilean" / "session.json").exists(), "vl.sh start must not create .voirilean/session.json")
     _, doc_after_start, _ = run_vl(ws_dir, ["doctor"])
-    assert_eq(Path(doc_after_start["localSession"]["sessionDir"]).resolve(), expected_sess_dir)
+    assert_true("localSession" not in doc_after_start, f"doctor must not return localSession: {doc_after_start}")
     assert_true("activeSessions" not in doc_after_start["account"] and doc_after_start["account"]["activeSessionsCount"] >= 1)
     _, doc_with_sess, _ = run_vl(ws_dir, ["doctor", "--sessions"])
     assert_true(any(s["sessionId"] == sid for s in (doc_with_sess["account"].get("activeSessions") or [])))
@@ -1006,6 +1001,8 @@ def test_t4_work_apis_cli_and_timeout(users_ctx):
         ws_dir,
         [
             "write",
+            "--session",
+            sid,
             "src/Demo/Impl/FeatureA.lean",
             "--content",
             (
@@ -1018,7 +1015,7 @@ def test_t4_work_apis_cli_and_timeout(users_ctx):
             ),
         ],
     )
-    run_vl(ws_dir, ["write", "scratch/notes.md", "--content", "private draft"])
+    run_vl(ws_dir, ["write", "--session", sid, "scratch/notes.md", "--content", "private draft"])
 
     # Timeout sweeper test on C_TMO (virtual overlay in PG session_files, zero disk workspaces!)
     _, _, s_tmo = http_req("POST", "/work/session", user_uuid=bob_uuid, body={"projectId": "demo", "cardId": "C_TMO"}, expect_statuses=(201,))
@@ -1121,16 +1118,18 @@ def test_t6_real_lean_diagnostics(users_ctx, c01_sid: str):
     assert_eq(src_http["data"]["state"], "PASSED")
     assert_eq(src_http["data"].get("jobId"), None, "Synchronous SOURCE check must not create a DB jobId")
 
-    _, src_res, _ = run_vl(ws_dir, ["check", "--kind", "SOURCE"])
+    _, src_res, _ = run_vl(ws_dir, ["check", "--session", c01_sid, "--kind", "SOURCE"])
     assert_eq(src_res["state"], "PASSED")
 
-    run_vl(ws_dir, ["write", "src/Demo/Impl/FeatureA.lean", "--content", "import Demo.Specs.Basic\n\ntheorem broken : 1 = 2 := by decide\n"])
-    rc_fail, _, _ = run_vl(ws_dir, ["check", "--kind", "LEAN", "--path", "src/Demo/Impl/FeatureA.lean", "--wait"], expect_ok=False)
+    run_vl(ws_dir, ["write", "--session", c01_sid, "src/Demo/Impl/FeatureA.lean", "--content", "import Demo.Specs.Basic\n\ntheorem broken : 1 = 2 := by decide\n"])
+    rc_fail, _, _ = run_vl(ws_dir, ["check", "--session", c01_sid, "--kind", "LEAN", "--path", "src/Demo/Impl/FeatureA.lean", "--wait"], expect_ok=False)
     assert_true(rc_fail != 0)
     run_vl(
         ws_dir,
         [
             "write",
+            "--session",
+            c01_sid,
             "src/Demo/Impl/FeatureA.lean",
             "--content",
             (
@@ -1143,18 +1142,18 @@ def test_t6_real_lean_diagnostics(users_ctx, c01_sid: str):
             ),
         ],
     )
-    run_vl(ws_dir, ["write", "scratch/del_tmp.txt", "--content", "temp"])
-    run_vl(ws_dir, ["delete", "scratch/del_tmp.txt"])
+    run_vl(ws_dir, ["write", "--session", c01_sid, "scratch/del_tmp.txt", "--content", "temp"])
+    run_vl(ws_dir, ["delete", "--session", c01_sid, "scratch/del_tmp.txt"])
 
-    run_vl(ws_dir, ["check", "--kind", "LEAN", "--path", "src/Demo/Impl/FeatureA.lean", "--wait"])
+    run_vl(ws_dir, ["check", "--session", c01_sid, "--kind", "LEAN", "--path", "src/Demo/Impl/FeatureA.lean", "--wait"])
 
     # LEAN single-file diagnostic must also support scratch/*.lean without exempting sorry
-    run_vl(ws_dir, ["write", "scratch/TestSplit.lean", "--content", "import Demo.Specs.Basic\n\ntheorem scratch_ok (n : Nat) : n + 0 = n := Nat.add_zero n\n"])
-    run_vl(ws_dir, ["check", "--kind", "LEAN", "--path", "scratch/TestSplit.lean", "--wait"])
-    run_vl(ws_dir, ["write", "scratch/TestSplit.lean", "--content", "import Demo.Specs.Basic\n\ntheorem scratch_sorry (n : Nat) : n = n := by sorry\n"])
-    rc_scratch_sorry, _, _ = run_vl(ws_dir, ["check", "--kind", "LEAN", "--path", "scratch/TestSplit.lean", "--wait"], expect_ok=False)
+    run_vl(ws_dir, ["write", "--session", c01_sid, "scratch/TestSplit.lean", "--content", "import Demo.Specs.Basic\n\ntheorem scratch_ok (n : Nat) : n + 0 = n := Nat.add_zero n\n"])
+    run_vl(ws_dir, ["check", "--session", c01_sid, "--kind", "LEAN", "--path", "scratch/TestSplit.lean", "--wait"])
+    run_vl(ws_dir, ["write", "--session", c01_sid, "scratch/TestSplit.lean", "--content", "import Demo.Specs.Basic\n\ntheorem scratch_sorry (n : Nat) : n = n := by sorry\n"])
+    rc_scratch_sorry, _, _ = run_vl(ws_dir, ["check", "--session", c01_sid, "--kind", "LEAN", "--path", "scratch/TestSplit.lean", "--wait"], expect_ok=False)
     assert_true(rc_scratch_sorry != 0, "scratch/*.lean with sorry must still fail SourceChecks during LEAN diagnostic")
-    run_vl(ws_dir, ["delete", "scratch/TestSplit.lean"])
+    run_vl(ws_dir, ["delete", "--session", c01_sid, "scratch/TestSplit.lean"])
     record("T6", "diagnostic_source_and_lean_file", True)
 
     # Warm BuildSeedCache test on worker-diag + verify Lean-only worker manifest excludes docs/keep.pdf
@@ -1199,12 +1198,12 @@ def test_t7_acceptance_audit_notes_and_merge(users_ctx, c01_sid: str):
     http_req("POST", f"/work/session/{c01_sid}/finish", user_uuid=alice_uuid, body={"review": "Missing notes check"}, expect_statuses=(400,))
 
     # Write valid notes/C01.tex, then test sorry precheck & sorryAx AxiomAudit catch
-    run_vl(ws_dir, ["write", "notes/C01.tex", "--content", "\\section*{C01} Proved $n+2=2+n$ via Presburger arithmetic (\\texttt{omega}).\n"])
-    run_vl(ws_dir, ["write", "src/Demo/Impl/FeatureA.lean", "--content", "import Demo.Specs.Basic\n\nnamespace Demo.Impl.FeatureA\ntheorem feature_a (n : Nat) : n + 2 = 2 + n := by sorry\nend Demo.Impl.FeatureA\n"])
+    run_vl(ws_dir, ["write", "--session", c01_sid, "notes/C01.tex", "--content", "\\section*{C01} Proved $n+2=2+n$ via Presburger arithmetic (\\texttt{omega}).\n"])
+    run_vl(ws_dir, ["write", "--session", c01_sid, "src/Demo/Impl/FeatureA.lean", "--content", "import Demo.Specs.Basic\n\nnamespace Demo.Impl.FeatureA\ntheorem feature_a (n : Nat) : n + 2 = 2 + n := by sorry\nend Demo.Impl.FeatureA\n"])
     http_req("POST", f"/work/session/{c01_sid}/finish", user_uuid=alice_uuid, body={"review": "sorry rejected"}, expect_statuses=(400,))
 
     # Direct sorryAx is now blocked synchronously at lexical SourceChecks (400)
-    run_vl(ws_dir, ["write", "src/Demo/Impl/FeatureA.lean", "--content", "import Demo.Specs.Basic\n\nnamespace Demo.Impl.FeatureA\ntheorem feature_a (n : Nat) : n + 2 = 2 + n := sorryAx _ false\nend Demo.Impl.FeatureA\n"])
+    run_vl(ws_dir, ["write", "--session", c01_sid, "src/Demo/Impl/FeatureA.lean", "--content", "import Demo.Specs.Basic\n\nnamespace Demo.Impl.FeatureA\ntheorem feature_a (n : Nat) : n + 2 = 2 + n := sorryAx _ false\nend Demo.Impl.FeatureA\n"])
     http_req("POST", f"/work/session/{c01_sid}/finish", user_uuid=alice_uuid, body={"review": "sorryAx lexical rejected"}, expect_statuses=(400,))
 
     # Metaprogrammed sorryAx bypasses lexical SourceChecks and MUST be caught by isolated AxiomAudit.lean on both CHECK and ACCEPTANCE
@@ -1218,7 +1217,7 @@ def test_t7_acceptance_audit_notes_and_merge(users_ctx, c01_sid: str):
         "theorem feature_a (n : Nat) : n + 2 = 2 + n := vl_sneaky_hole\n"
         "end Demo.Impl.FeatureA\n"
     )
-    run_vl(ws_dir, ["write", "src/Demo/Impl/FeatureA.lean", "--content", sneaky_src])
+    run_vl(ws_dir, ["write", "--session", c01_sid, "src/Demo/Impl/FeatureA.lean", "--content", sneaky_src])
     # CHECK diagnostic must also fail AxiomAudit on sorryAx
     _, _, chk_bad = http_req("POST", f"/work/session/{c01_sid}/check", user_uuid=alice_uuid, body={"kind": "CHECK"}, expect_statuses=(202,))
     _, chk_bad_job = wait_job(c01_sid, alice_uuid, chk_bad["data"]["jobId"])
@@ -1243,6 +1242,8 @@ def test_t7_acceptance_audit_notes_and_merge(users_ctx, c01_sid: str):
         ws_dir,
         [
             "write",
+            "--session",
+            c01_sid,
             "src/Demo/Impl/FeatureA.lean",
             "--content",
             (
@@ -1260,7 +1261,7 @@ def test_t7_acceptance_audit_notes_and_merge(users_ctx, c01_sid: str):
     review_file = ws_dir / "sessions" / c01_sid / "c01_review.md"
     assert_true(review_file.parent.is_dir(), f"Expected session temp dir created by start: {review_file.parent}")
     review_file.write_text("Verified feature_a with omega; standard axioms only.", encoding="utf-8")
-    run_vl(ws_dir, ["finish", "--review-file", str(review_file), "--wait"])
+    run_vl(ws_dir, ["finish", "--session", c01_sid, "--review-file", str(review_file), "--wait"])
     assert_true(review_file.is_file(), "Local session temp dir and files must be preserved after finish")
 
     _, _, demo_files = http_req("GET", "/api/projects/demo/files", token=admin_tok)
@@ -1822,7 +1823,7 @@ def test_t12_zero_worker_resilience_and_bounded_cli(users_ctx):
     assert_true(len(ops["data"]["warnings"]) >= 1, "Expected warnings on /api/operations when 0 workers online")
 
     # Verify CLI --wait --timeout 2 exits cleanly with 124 and leaves backend job QUEUED
-    rc, _, err_txt = run_vl(ws_dir, ["log", "--job", job_id, "--follow", "--timeout", "2"], expect_ok=False)
+    rc, _, err_txt = run_vl(ws_dir, ["log", "--session", sid, "--job", job_id, "--follow", "--timeout", "2"], expect_ok=False)
     assert_eq(rc, 124, f"CLI --timeout must return exit code 124 (got {rc}): {err_txt}")
     assert_true("Timed out after 2s" in err_txt)
 

@@ -18,12 +18,9 @@ from pathlib import Path
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
 CREDENTIALS_FILE = WORKSPACE_ROOT / ".voirilean" / "credentials.json"
-SESSION_FILE = WORKSPACE_ROOT / ".voirilean" / "session.json"
 SESSIONS_DIR = WORKSPACE_ROOT / "sessions"
 PROTECTED_ROOT_NAMES = {"sessions", "downloads"}
-PROTECTED_EXACT_PATHS = {".voirilean/session.json"}
 TERMINAL_JOB_STATES = {"PASSED", "FAILED", "RESOURCE_FAILED", "CANCELLED"}
-TERMINAL_SESSION_STATES = {"COMPLETED", "ABORTED"}
 
 
 def compact(d):
@@ -60,22 +57,17 @@ def load_credentials(*, require_version=True):
     return server_url, user_uuid, workspace_version
 
 
-def load_session_data():
-    return json.loads(SESSION_FILE.read_text(encoding="utf-8")) if SESSION_FILE.is_file() else {}
-
-
 def resolve_session_id(explicit_id):
-    sid = explicit_id or os.environ.get("VOIRILEAN_SESSION", "").strip() or load_session_data().get("sessionId")
+    sid = explicit_id or os.environ.get("VOIRILEAN_SESSION", "").strip()
     if not sid:
-        raise RuntimeError("No active sessionId found; pass --session or run `start --project <slug> <cardCode>` first.")
+        raise RuntimeError("No sessionId specified; pass --session <SID> or set VOIRILEAN_SESSION.")
     return sid
 
 
 def resolve_project_id(explicit_project, required=False):
-    pid = explicit_project or load_session_data().get("projectId")
-    if required and not pid:
+    if required and not explicit_project:
         raise RuntimeError("Specify --project <slug>")
-    return pid
+    return explicit_project
 
 
 def project_path(pid, suffix=""):
@@ -135,16 +127,6 @@ def atomic_write(target: Path, data_or_writer, *, mode="w", posix_mode=None, pre
         except OSError:
             pass
         raise
-
-
-def save_session(payload):
-    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-    atomic_write(SESSION_FILE, text, prefix=".session.")
-
-
-def clear_session_if_matches(sid):
-    if load_session_data().get("sessionId") == sid and SESSION_FILE.exists():
-        SESSION_FILE.unlink()
 
 
 def read_text_arg(file_path=None, text=None, *, use_stdin=False, err_msg="Missing text argument"):
@@ -390,7 +372,7 @@ def stream_job_log(sid, job_id, interval, max_timeout, *, initial_offset=0, limi
             log_fh.close()
 
 
-def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200, max_timeout=3600, clear_on_pass=True):
+def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200, max_timeout=3600):
     sid = resolve_session_id(args.session)
     resp = api_request("POST", session_path(sid, suffix), body=body)
     data = unwrap_data(resp)
@@ -399,8 +381,6 @@ def submit_and_wait(args, suffix, body, *, job_key="jobId", default_timeout=1200
     if args.wait and job_id:
         stream_job_log(sid, job_id, args.interval, bounded_timeout(args.timeout, default_timeout, max_timeout),
                        output_stream=sys.stderr, full_log=bool(getattr(args, "full_log", False)))
-        if clear_on_pass:
-            clear_session_if_matches(sid)
     return resp
 
 
@@ -426,10 +406,7 @@ def validate_zip_rel_path(raw_name: str) -> str:
 
 
 def is_protected_workspace_path(rel: str) -> bool:
-    if rel in PROTECTED_EXACT_PATHS:
-        return True
-    first = rel.split("/", 1)[0]
-    return first in PROTECTED_ROOT_NAMES
+    return rel.split("/", 1)[0] in PROTECTED_ROOT_NAMES
 
 
 def desired_posix_mode(rel: str) -> int:
@@ -551,13 +528,13 @@ def cmd_update(args):
             "changed": changed,
             "updatedFiles": updated_files,
             "unchangedCount": unchanged_count,
-            "preserved": ["sessions/", "downloads/", ".voirilean/session.json"],
+            "preserved": ["sessions/", "downloads/"],
         }, pretty=args.json)
         ver_label = f"v{old_version} -> v{new_version}" if old_version != new_version else f"v{new_version}"
         print(
             f"[INFO] Workspace {'updated' if changed else 'already up to date'} ({ver_label}): "
             f"{len(updated_files)} updated, {unchanged_count} unchanged; "
-            f"local sessions/, downloads/, .voirilean/session.json preserved.",
+            f"local sessions/ and downloads/ preserved.",
             file=sys.stderr,
         )
     finally:
@@ -571,11 +548,9 @@ def cmd_doctor(args):
     server_url, user_uuid, workspace_version = load_credentials()
     me = api_request("GET", "/work/me", query={"allProjects": "true" if args.all else None, "includeSessions": "true" if args.sessions else None})
     account = unwrap_data(me)
-    local_sess = load_session_data()
     emit_json({
         "ok": True, "workspaceRoot": str(WORKSPACE_ROOT), "sessionsDir": str(SESSIONS_DIR),
         "serverUrl": server_url, "workspaceVersion": workspace_version, "userUuidPrefix": user_uuid[:8] + "...",
-        "localSession": {k: local_sess.get(k) for k in ("sessionId", "projectId", "cardCode", "sessionDir")} if local_sess else None,
         "account": compact(account) if isinstance(account, dict) else {},
     }, pretty=args.json)
 
@@ -687,13 +662,6 @@ def cmd_start(args):
         sid = str(data["sessionId"])
         session_dir = ensure_session_dir(sid)
         rel_dir = f"sessions/{sid}"
-        save_session(compact({
-            "sessionId": sid,
-            "projectId": data.get("projectId") or pid,
-            "cardId": data.get("cardId"),
-            "cardCode": data.get("cardCode"),
-            "sessionDir": str(session_dir),
-        }))
         data["localSessionDir"] = str(session_dir)
         data["localSessionRelDir"] = rel_dir
     emit_json(data, pretty=args.json)
@@ -703,18 +671,13 @@ def cmd_start(args):
 
 def cmd_status(args):
     sid = resolve_session_id(args.session)
-    resp = api_request("GET", session_path(sid, "/status"), query={"limit": args.limit})
-    data = unwrap_data(resp)
-    if isinstance(data, dict) and data.get("state") in TERMINAL_SESSION_STATES:
-        clear_session_if_matches(sid)
-    emit_json(data, pretty=args.json)
+    print_data(api_request("GET", session_path(sid, "/status"), query={"limit": args.limit}), pretty=args.json)
 
 
 def cmd_giveup(args):
     sid = resolve_session_id(args.session)
     resp = api_request("POST", session_path(sid, "/giveup"),
                        body=compact({"reasonType": args.reason_type, "reason": args.reason, "evidence": args.evidence}))
-    clear_session_if_matches(sid)
     print_data(resp, pretty=args.json)
 
 
@@ -730,7 +693,7 @@ def load_stubs_file(stubs_file):
 def cmd_check(args):
     stubs = load_stubs_file(getattr(args, "stubs_file", None))
     resp = submit_and_wait(args, "/check", compact({"kind": args.kind, "path": args.path, "stubFiles": stubs}),
-                           default_timeout=600, max_timeout=1800, clear_on_pass=False)
+                           default_timeout=600, max_timeout=1800)
     data = resp.get("data") or {}
     if data.get("jobId") is None and data.get("state") != "PASSED":
         raise SystemExit(1)
@@ -753,12 +716,6 @@ def cmd_log(args):
     if args.follow:
         state = stream_job_log(sid, args.job, args.interval, bounded_timeout(args.timeout, 600, 3600),
                                initial_offset=args.offset, limit=args.limit, raise_on_fail=False, full_log=bool(args.full_log))
-        if state in TERMINAL_JOB_STATES:
-            try:
-                if (api_request("GET", session_path(sid, "/status"), query={"limit": 1}).get("data") or {}).get("state") in TERMINAL_SESSION_STATES:
-                    clear_session_if_matches(sid)
-            except BaseException:
-                pass
         if state != "PASSED":
             raise SystemExit(1)
         return
@@ -817,7 +774,7 @@ def build_parser():
     p = sub.add_parser(
         "update",
         parents=[json_p],
-        help="Self-update workspace scripts/skills/docs/credentials from central server (preserves sessions/, downloads/, and active session.json)",
+        help="Self-update workspace scripts/skills/docs/credentials from central server (preserves sessions/ and downloads/)",
     )
     p.add_argument("--timeout", type=int, help="Download timeout in seconds (default: 120, max: 600)")
     p.set_defaults(func=cmd_update)

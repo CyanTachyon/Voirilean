@@ -31,4 +31,4 @@ description: Voirilean 远程工作区通用操作规程：单卡决策树、CLI
 ```sh
 bash scripts/vl.sh update          # Windows: .\scripts\vl.ps1 update
 ```
-- 使用 `.voirilean/credentials.json` 中的 `X-User-UUID` 拉取 `/work/workspace.zip`，校验 `Content-Length`、路径安全、必需文件与凭据 JSON 后，跳过字节未变文件并原子覆盖更新变更文件与新凭据，**严格保留本地 `sessions/`、`downloads/` 与 `.voirilean/session.json`**。
+- 使用 `.voirilean/credentials.json` 中的 `X-User-UUID` 拉取 `/work/workspace.zip`，校验 `Content-Length`、路径安全、必需文件与凭据 JSON 后，跳过字节未变文件并原子覆盖更新变更文件与新凭据，**严格保留本地 `sessions/` 与 `downloads/`**。

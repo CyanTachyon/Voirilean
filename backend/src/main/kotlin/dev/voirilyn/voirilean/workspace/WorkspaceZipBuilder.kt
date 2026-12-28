@@ -128,7 +128,6 @@ class WorkspaceZipBuilder {
             .filter { (rel, _) ->
                 rel != ".voirilean/credentials.json" &&
                     rel != ".voirilean/managed-files.json" &&
-                    rel != ".voirilean/session.json" &&
                     rel != "sessions" &&
                     !rel.startsWith("sessions/") &&
                     rel != "downloads" &&

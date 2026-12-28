@@ -730,9 +730,6 @@ class AgentRunService(
 
     private suspend fun prepareSessionInSandbox(runId: String, target: AcquiredTarget) {
         val sid = target.sessionId.value
-        val sessJson = """{"sessionId":"$sid","projectId":"${target.project.id.value}","cardCode":"${target.cardCode}"}"""
-        val w = handleSidecarSandboxTool(runId, WorkerFrame.CentralSandboxToolReq(op = "WRITE", path = ".voirilean/session.json", content = "$sessJson\n"))
-        if (!w.ok) throw InfraRetryableException("写入沙箱会话配置失败: ${w.error ?: "unknown"}")
         val m = handleSidecarSandboxTool(runId, WorkerFrame.CentralSandboxToolReq(op = "EXEC", command = "mkdir -p sessions/$sid"))
         if (!m.ok) throw InfraRetryableException("初始化沙箱会话目录失败: ${m.error ?: "unknown"}")
     }
@@ -1190,9 +1187,9 @@ class AgentRunService(
             6. Do NOT stop while a session is still ACTIVE! Only finish after `vl.sh finish --wait` PASSED, `vl.sh split --wait` PASSED, `vl.sh submit-terminal --wait` PASSED, `vl.sh refute --wait` PASSED, or `vl.sh giveup`.
         """.trimIndent()
         val taskLine = if (isResume) {
-            "RESUME existing ACTIVE Voirilean session `$sessionId` on project `${project.id.value}` (${project.title}), card `$targetCardCode` (pre-written to `.voirilean/session.json`, temp dir `sessions/$sessionId/`). Do NOT call `vl.sh start`. Read AGENTS.md, inspect current progress via `bash scripts/vl.sh status --session $sessionId` and `bash scripts/vl.sh ls --session $sessionId`, then continue proving and complete it cleanly."
+            "RESUME existing ACTIVE Voirilean session `$sessionId` on project `${project.id.value}` (${project.title}), card `$targetCardCode` (temp dir `sessions/$sessionId/`). Pass `--session $sessionId` to all session commands; do NOT call `vl.sh start`. Read AGENTS.md, inspect current progress via `bash scripts/vl.sh status --session $sessionId` and `bash scripts/vl.sh ls --session $sessionId`, then continue proving and complete it cleanly."
         } else {
-            "Voirilean session `$sessionId` on project `${project.id.value}` (${project.title}), card `$targetCardCode` has ALREADY been claimed for you and saved to `.voirilean/session.json` (temp dir `sessions/$sessionId/`). Do NOT call `vl.sh start` again. Read AGENTS.md, inspect OVERVIEW.md, `bash scripts/vl.sh card --project ${project.id.value} $targetCardCode`, and `bash scripts/vl.sh status --session $sessionId`, then complete this card cleanly."
+            "Voirilean session `$sessionId` on project `${project.id.value}` (${project.title}), card `$targetCardCode` has ALREADY been claimed for you (temp dir `sessions/$sessionId/`). Pass `--session $sessionId` to all session commands; do NOT call `vl.sh start` again. Read AGENTS.md, inspect OVERVIEW.md, `bash scripts/vl.sh card --project ${project.id.value} $targetCardCode`, and `bash scripts/vl.sh status --session $sessionId`, then complete this card cleanly."
         }
         val userPrompt = if (extraInstruction.isNullOrBlank()) taskLine else "$taskLine\n\nUser extra instruction:\n$extraInstruction"
         val cfg = agentCentralConfig

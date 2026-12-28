@@ -2578,7 +2578,6 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
         for ((rel, body) in listOf(
             "sessions/leak/draft.lean" to "-- leak\n",
             "downloads/demo/leak.pdf" to "leak",
-            ".voirilean/session.json" to """{"sessionId":"leak"}""" + "\n",
         )) {
             val p = selfUpdTplDir.toPath().resolve(rel)
             Files.createDirectories(p.parent)
@@ -2619,7 +2618,7 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
             ZipInputStream(ByteArrayInputStream(v1Zip)).use { zis ->
                 while (true) {
                     val ze = zis.nextEntry ?: break
-                    assertTrue(!ze.name.startsWith("sessions/") && !ze.name.startsWith("downloads/") && ze.name != ".voirilean/session.json", "must exclude stray runtime path: ${ze.name}")
+                    assertTrue(!ze.name.startsWith("sessions/") && !ze.name.startsWith("downloads/"), "must exclude stray runtime path: ${ze.name}")
                     val out = wsSelfUpdate.resolve(ze.name)
                     Files.createDirectories(out.parent)
                     Files.write(out, zis.readAllBytes())
@@ -2630,7 +2629,6 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
 
             val localSessionDraft = wsSelfUpdate.resolve("sessions/sess-1/draft.lean").also { Files.createDirectories(it.parent); Files.writeString(it, "theorem local_draft : True := trivial\n") }
             val localDownload = wsSelfUpdate.resolve("downloads/demo/paper.pdf").also { Files.createDirectories(it.parent); Files.writeString(it, "%PDF-1.4-LOCAL-KEEP") }
-            val localSessionJson = wsSelfUpdate.resolve(".voirilean/session.json").also { Files.writeString(it, "{\"sessionId\":\"sess-1\"}\n") }
             val localUntracked = wsSelfUpdate.resolve("local-note.txt").also { Files.writeString(it, "keep-my-untracked-file\n") }
 
             val v2Agents = selfUpdTplDir.toPath().resolve("AGENTS.md")
@@ -2673,7 +2671,6 @@ private fun testSharedDocsPolicyAndLiteratureSkill() {
             assertTrue(
                 Files.readString(localSessionDraft) == "theorem local_draft : True := trivial\n" &&
                     Files.readString(localDownload) == "%PDF-1.4-LOCAL-KEEP" &&
-                    Files.readString(localSessionJson) == "{\"sessionId\":\"sess-1\"}\n" &&
                     Files.readString(localUntracked) == "keep-my-untracked-file\n",
                 "local runtime state preserved verbatim",
             )
@@ -4177,7 +4174,7 @@ private fun testAgentWhoAmIAndOptimizedCliOutputs() {
         }
 
         val (rc1, out1, _) = runCli("doctor")
-        assertTrue(rc1 == 0 && lastMeQuery.get().isEmpty() && "\"activeSessions\"" !in out1 && "\"activeSessionsCount\":1" in out1, "doctor default: $out1")
+        assertTrue(rc1 == 0 && lastMeQuery.get().isEmpty() && "\"activeSessions\"" !in out1 && "\"localSession\"" !in out1 && "\"activeSessionsCount\":1" in out1, "doctor default: $out1")
         val (rc2, out2, _) = runCli("doctor", "--all", "--sessions")
         assertTrue(rc2 == 0 && "allProjects=true" in lastMeQuery.get() && "includeSessions=true" in lastMeQuery.get() && "sess-other" in out2, "doctor flags: $out2")
 
@@ -4193,6 +4190,9 @@ private fun testAgentWhoAmIAndOptimizedCliOutputs() {
         val (rcStart, outStart, errStart) = runCli("start", "--project", "demo", "C01")
         val startObj = dataJson.parseToJsonElement(outStart) as kotlinx.serialization.json.JsonObject
         assertTrue(rcStart == 0 && "code" !in startObj && "localSessionHint" !in startObj && "sessions/sess-cli-1/" in errStart, "start: $outStart / $errStart")
+        assertTrue(!Files.exists(wsDir.resolve(".voirilean/session.json")), "start must not create .voirilean/session.json")
+        val (rcLsNoSid, _, errLsNoSid) = runCli("ls", "src")
+        assertTrue(rcLsNoSid != 0 && "--session" in errLsNoSid, "session commands without --session must fail explicitly: rc=$rcLsNoSid err=$errLsNoSid")
         val (rcLs, outLs, _) = runCli("ls", "--session", "sess-cli-1", "src")
         assertTrue(rcLs == 0 && "# src (1 entries)" in outLs && "F src/Demo/Impl/A.lean (42B) [owned]" in outLs, "ls text: $outLs")
 
