@@ -13,7 +13,10 @@ import { stream as streamAnthropic, streamSimple as streamSimpleAnthropic } from
 import { stream as streamGoogle, streamSimple as streamSimpleGoogle } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { stream as streamOaiComp, streamSimple as streamSimpleOaiComp } from "@earendil-works/pi-ai/api/openai-completions";
 import { stream as streamOaiResp, streamSimple as streamSimpleOaiResp } from "@earendil-works/pi-ai/api/openai-responses";
+import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+
+registerBunOAuthFlows();
 
 export type AuthTypeKey = "API_KEY" | "OAUTH";
 

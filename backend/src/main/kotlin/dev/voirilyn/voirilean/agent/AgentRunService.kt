@@ -405,6 +405,7 @@ class AgentRunService(
         val baseUrl = validateBaseUrl(req.baseUrl)
         val snap = runCatching { sidecarClient.startOAuth(provider) }
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "启动 OAuth 登录失败")) }
+        if (snap.status == "FAILED") finishCall(HttpStatus.BadRequest.subStatus(snap.error ?: "启动 OAuth 登录失败"))
         val now = System.currentTimeMillis()
         pendingOAuthFlows.entries.removeIf { now - it.value.createdAtMs > 16 * 60_000L }
         pendingOAuthFlows[snap.flowId] = PendingOAuthFlow(

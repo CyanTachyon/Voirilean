@@ -95,6 +95,7 @@ export class OAuthFlowManager {
     })();
 
     await Promise.race([initialReady, new Promise<void>((r) => setTimeout(r, 4000))]);
+    if (flow.snapshot.status === "FAILED") this.flows.delete(flowId);
     return { ...flow.snapshot, credentialJson: null };
   }
 
@@ -103,7 +104,7 @@ export class OAuthFlowManager {
     const flow = this.flows.get(flowId);
     if (!flow) return null;
     const out = { ...flow.snapshot };
-    if (consumeCredential && out.status === "COMPLETED" && out.credentialJson) {
+    if (consumeCredential && (out.status === "COMPLETED" || out.status === "FAILED" || out.status === "CANCELLED")) {
       flow.snapshot.credentialJson = null;
       this.flows.delete(flowId);
     }

@@ -457,4 +457,14 @@ describe("agent-sidecar", () => {
       expect(events.filter((e) => e.type === "system" && String(e.text).includes("单步输出触发模型长度上限被截断")).length).toBe(3);
     } finally { mockCentral.stop(true); mockLlm.stop(true); }
   });
+
+  test("single-file Bun bundle embeds static OAuth flow implementations", async () => {
+    const built = await Bun.build({ entrypoints: [new URL("../src/server.ts", import.meta.url).pathname], target: "bun", minify: true });
+    expect(built.success).toBe(true);
+    const code = await built.outputs[0]!.text();
+    expect(code).toContain("auth.kimi.com");
+    expect(code).toContain("claude.ai/oauth/authorize");
+    expect(code).toContain("/login/device/code");
+    expect(code).toContain("auth.x.ai/oauth2/device/code");
+  });
 });

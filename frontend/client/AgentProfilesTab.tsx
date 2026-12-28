@@ -88,9 +88,11 @@ export function AgentProfilesTab() {
     if (!draft) return;
     setOauthInput("");
     void runBusy(async () => {
-      setOauthFlow(await apiFetch<OAuthFlowStatusView>("/api/agent/oauth/start", {
+      const snap = await apiFetch<OAuthFlowStatusView>("/api/agent/oauth/start", {
         method: "POST", body: JSON.stringify({ provider: draft.provider, profileId: draft.id, name: draft.name.trim() || null, baseUrl: draft.baseUrl.trim() || null }),
-      }));
+      });
+      if (snap.status === "FAILED") { setError(snap.error || "OAuth 登录失败"); return; }
+      setOauthFlow(snap);
     });
   };
 
