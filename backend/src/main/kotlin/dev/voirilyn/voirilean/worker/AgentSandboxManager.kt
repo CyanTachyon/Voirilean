@@ -37,6 +37,7 @@ class AgentSandboxManager(private val customRoot: File? = null) {
         val sandboxId: String,
         val rootDir: File,
         val workspaceDir: File,
+        val tmpDir: File,
         val aliveFile: File,
         val containerName: String,
         val watchdogJob: Job,
@@ -91,7 +92,7 @@ class AgentSandboxManager(private val customRoot: File? = null) {
 
         internal fun buildDockerRunArgs(
             containerName: String, instanceKey: String, sandboxId: String,
-            workspaceDir: File, bridgeDir: File, dockerImage: String,
+            workspaceDir: File, tmpDir: File, bridgeDir: File, dockerImage: String,
             memoryMb: Int, cpuCores: Double, pidsLimit: Int, maxLifetimeSec: Int,
         ): List<String> = listOf(
             "docker", "run", "-d", "--rm", "--name", containerName,
@@ -99,17 +100,49 @@ class AgentSandboxManager(private val customRoot: File? = null) {
             "--label", "voirilean.owner=$instanceKey",
             "--label", "voirilean.worker_pid=${ProcessHandle.current().pid()}",
             "--label", "voirilean.sandbox_id=$sandboxId",
-            "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--memory=${memoryMb.coerceIn(256, 32768)}m",
             "--cpus=${cpuCores.coerceIn(0.25, 32.0)}",
             "--pids-limit=${pidsLimit.coerceIn(64, 4096)}",
-            "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
             "-v", "${workspaceDir.absolutePath}:/workspace:rw",
+            "-v", "${tmpDir.absolutePath}:/tmp:rw",
             "-v", "${bridgeDir.absolutePath}:/run/vl-bridge:ro",
             "-e", "VOIRILEAN_MAX_TTL_SEC=$maxLifetimeSec",
             "-w", "/workspace", dockerImage,
             "/bin/sh", "-c", WATCHDOG_ENTRYPOINT,
         )
+
+        internal fun resolveSandboxPath(workspaceDir: File, tmpDir: File, rawPath: String): Pair<File, File> {
+            val cleaned = rawPath.replace('\\', '/').trim()
+            if (cleaned.isEmpty() || '\u0000' in cleaned) throw IllegalArgumentException("Invalid path: $rawPath")
+            val full = if (cleaned.startsWith('/')) cleaned else "/workspace/$cleaned"
+            val parts = ArrayDeque<String>()
+            for (seg in full.split('/')) {
+                when (seg) {
+                    "", "." -> Unit
+                    ".." -> if (parts.isNotEmpty()) parts.removeLast()
+                    else -> parts.addLast(seg)
+                }
+            }
+            val norm = "/" + parts.joinToString("/")
+            val (base, rel) = when {
+                norm.startsWith("/workspace/") -> workspaceDir to norm.removePrefix("/workspace/")
+                norm.startsWith("/tmp/") -> tmpDir to norm.removePrefix("/tmp/")
+                else -> throw IllegalArgumentException("Path must be a file inside /workspace or /tmp: $rawPath")
+            }
+            val realBase = base.toPath().toRealPath()
+            var cur = realBase
+            for (seg in rel.split('/')) {
+                cur = cur.resolve(seg)
+                if (Files.isSymbolicLink(cur)) {
+                    val resolved = runCatching { cur.toRealPath() }.getOrElse { throw IllegalArgumentException("Broken or unsafe symlink: $rawPath") }
+                    if (!resolved.startsWith(realBase)) throw IllegalArgumentException("Symlink escapes sandbox: $rawPath")
+                }
+            }
+            val target = cur.toFile()
+            if (!target.canonicalFile.toPath().startsWith(realBase)) throw IllegalArgumentException("Path escapes sandbox: $rawPath")
+            return base to target
+        }
 
         fun truncateHeadTail(text: String, limit: Int = MAX_OUTPUT_CHARS): String {
             if (text.length <= limit) return text
@@ -213,10 +246,11 @@ class AgentSandboxManager(private val customRoot: File? = null) {
 
         val rootDir = File(sandboxesRoot, sanitizeSandboxId(sandboxId)).also(FileUtils::deleteRecursivelySafe)
         val workspaceDir = File(rootDir, "workspace").apply { mkdirs() }
+        val tmpDir = File(rootDir, "tmp").apply { mkdirs() }
         val bridgeDir = File(rootDir, "bridge").apply { mkdirs() }
         val aliveFile = File(bridgeDir, "alive").apply { writeText("1\n") }
         setPosixPerm(rootDir, "rwxr-xr-x"); setPosixPerm(bridgeDir, "rwxr-xr-x")
-        setPosixPerm(aliveFile, "rw-r--r--"); setPosixPerm(workspaceDir, "rwxrwxrwx")
+        setPosixPerm(aliveFile, "rw-r--r--"); setPosixPerm(workspaceDir, "rwxrwxrwx"); setPosixPerm(tmpDir, "rwxrwxrwx")
         cancelledBeforeOpen.remove(sandboxId)
 
         val containerName = containerNameFor(instanceKey, sandboxId)
@@ -226,7 +260,7 @@ class AgentSandboxManager(private val customRoot: File? = null) {
             extractWorkspaceZip(workspaceZipBytes, workspaceDir)
             // Layer 5: Register BEFORE `docker run` so mid-creation failure/cancellation/close cleans up!
             trackedDockerContainers.add(containerName)
-            val runArgs = buildDockerRunArgs(containerName, instanceKey, sandboxId, workspaceDir, bridgeDir, DEFAULT_DOCKER_IMAGE, memoryMb, cpuCores, pidsLimit, ttlSec)
+            val runArgs = buildDockerRunArgs(containerName, instanceKey, sandboxId, workspaceDir, tmpDir, bridgeDir, DEFAULT_DOCKER_IMAGE, memoryMb, cpuCores, pidsLimit, ttlSec)
             val res = ProcessRunner.runStreaming(runArgs, rootDir, timeoutMs = 30_000L, tailLimitChars = 2000)
             if (res.exitCode != 0) error("docker run failed (exit ${res.exitCode}): ${res.outputTail.trim()}")
             if (cancelledBeforeOpen.remove(sandboxId)) throw CancellationException("Sandbox $sandboxId was closed during open")
@@ -247,7 +281,7 @@ class AgentSandboxManager(private val customRoot: File? = null) {
                 }
             }
             if (cancelledBeforeOpen.remove(sandboxId)) throw CancellationException("Sandbox $sandboxId was closed during open")
-            active[sandboxId] = ActiveSandbox(sandboxId, rootDir, workspaceDir, aliveFile, containerName, watchdogJob)
+            active[sandboxId] = ActiveSandbox(sandboxId, rootDir, workspaceDir, tmpDir, aliveFile, containerName, watchdogJob)
             logger.info("Opened DOCKER sandbox $sandboxId (container=$containerName)")
             return Result.success(Unit)
         } catch (t: Throwable) {
@@ -299,7 +333,7 @@ class AgentSandboxManager(private val customRoot: File? = null) {
 
     private fun handleRead(sb: ActiveSandbox, req: WorkerFrame.CentralSandboxToolReq): WorkerFrame.WorkerSandboxToolResp {
         val rawPath = req.path?.trim()?.takeIf { it.isNotEmpty() } ?: return toolResp(req, false, error = "Missing path")
-        val target = FileUtils.resolveSafePath(sb.workspaceDir, rawPath)
+        val (_, target) = resolveSandboxPath(sb.workspaceDir, sb.tmpDir, rawPath)
         if (!target.isFile) return toolResp(req, false, error = "File not found: $rawPath")
         val ext = target.extension.lowercase()
         if (ext in IMAGE_EXTS) {
@@ -329,10 +363,10 @@ class AgentSandboxManager(private val customRoot: File? = null) {
     private fun handleWrite(sb: ActiveSandbox, req: WorkerFrame.CentralSandboxToolReq): WorkerFrame.WorkerSandboxToolResp {
         val rawPath = req.path?.trim()?.takeIf { it.isNotEmpty() } ?: return toolResp(req, false, error = "Missing path")
         val content = req.content ?: return toolResp(req, false, error = "Missing content")
-        val target = FileUtils.resolveSafePath(sb.workspaceDir, rawPath)
+        val (baseDir, target) = resolveSandboxPath(sb.workspaceDir, sb.tmpDir, rawPath)
         val exec = (target.isFile && target.canExecute()) || rawPath.endsWith(".sh")
         val bytes = content.toByteArray(Charsets.UTF_8)
-        writeSandboxFile(sb.workspaceDir, target, bytes, atomic = true, executable = exec)
+        writeSandboxFile(baseDir, target, bytes, atomic = true, executable = exec)
         return toolResp(req, true, "Wrote ${bytes.size} bytes to $rawPath")
     }
 
@@ -340,14 +374,14 @@ class AgentSandboxManager(private val customRoot: File? = null) {
         val rawPath = req.path?.trim()?.takeIf { it.isNotEmpty() } ?: return toolResp(req, false, error = "Missing path")
         val oldText = req.oldText ?: return toolResp(req, false, error = "Missing oldText")
         val newText = req.newText ?: return toolResp(req, false, error = "Missing newText")
-        val target = FileUtils.resolveSafePath(sb.workspaceDir, rawPath)
+        val (baseDir, target) = resolveSandboxPath(sb.workspaceDir, sb.tmpDir, rawPath)
         if (!target.isFile) return toolResp(req, false, error = "File not found: $rawPath")
         val text = target.readText(Charsets.UTF_8)
         val first = text.indexOf(oldText)
         if (first < 0) return toolResp(req, false, error = "oldText not found in $rawPath")
         if (text.indexOf(oldText, first + oldText.length) >= 0) return toolResp(req, false, error = "oldText matched multiple locations in $rawPath")
         val exec = target.canExecute()
-        writeSandboxFile(sb.workspaceDir, target, (text.substring(0, first) + newText + text.substring(first + oldText.length)).toByteArray(Charsets.UTF_8), atomic = true, executable = exec)
+        writeSandboxFile(baseDir, target, (text.substring(0, first) + newText + text.substring(first + oldText.length)).toByteArray(Charsets.UTF_8), atomic = true, executable = exec)
         return toolResp(req, true, "Edited $rawPath (replaced ${oldText.length} chars with ${newText.length} chars)")
     }
 

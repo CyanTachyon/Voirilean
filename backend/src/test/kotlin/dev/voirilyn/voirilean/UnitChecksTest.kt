@@ -3837,14 +3837,16 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
             assertTrue(decoded == f, "WorkerFrame round-trip failed for ${f.javaClass.simpleName}")
         }
 
-        // 5. Anti-Docker-leak flags & self-reaping watchdog entrypoint verification
+        // 5. Anti-Docker-leak flags, /tmp bind mount, sandbox path resolution & self-reaping watchdog entrypoint verification
         val wsDir = File(tmp, "ws").apply { mkdirs() }
+        val tmpMountDir = File(tmp, "tmp").apply { mkdirs() }
         val brDir = File(tmp, "br").apply { mkdirs() }
         val args = AgentSandboxManager.buildDockerRunArgs(
             containerName = "vl-sbx-test1234-sbx1",
             instanceKey = "test12345678",
             sandboxId = "sbx1",
             workspaceDir = wsDir,
+            tmpDir = tmpMountDir,
             bridgeDir = brDir,
             dockerImage = "voirilean-agent-sandbox:latest",
             memoryMb = 1536,
@@ -3852,11 +3854,38 @@ private fun checkBuiltInAgentCryptoGuardSandboxAndProtocol() {
             pidsLimit = 256,
             maxLifetimeSec = 3600,
         )
-        assertTrue("--rm" in args && "--read-only" in args, "Docker sandbox must enforce --rm --read-only")
+        assertTrue("--rm" in args && "--read-only" !in args, "Docker sandbox must enforce --rm without --read-only")
         assertTrue("--cap-drop=ALL" in args && "--security-opt=no-new-privileges" in args, "Docker sandbox must drop all caps")
+        assertTrue("${tmpMountDir.absolutePath}:/tmp:rw" in args && "--tmpfs" !in args, "Docker sandbox must bind-mount host tmpDir to /tmp:rw")
         assertTrue("voirilean.managed=true" in args && "voirilean.owner=test12345678" in args, "Docker sandbox must set owner labels")
         assertTrue("${brDir.absolutePath}:/run/vl-bridge:ro" in args, "Bridge mount must be read-only")
         assertTrue("/run/vl-bridge/alive" in AgentSandboxManager.WATCHDOG_ENTRYPOINT, "Watchdog must monitor /run/vl-bridge/alive")
+
+        // 5b. Sandbox path resolution: allow relative, ./, .., /workspace/..., /tmp/... while blocking host/symlink escape
+        val (wsBase1, wsFile1) = AgentSandboxManager.resolveSandboxPath(wsDir, tmpMountDir, "/workspace/a/../AGENTS.md")
+        assertTrue(wsBase1 == wsDir && wsFile1 == File(wsDir.canonicalFile, "AGENTS.md"), "Absolute /workspace path must map to workspaceDir")
+        val (wsBase2, wsFile2) = AgentSandboxManager.resolveSandboxPath(wsDir, tmpMountDir, "./foo/bar.lean")
+        assertTrue(wsBase2 == wsDir && wsFile2 == File(wsDir.canonicalFile, "foo/bar.lean"), "Relative ./ path must map to workspaceDir")
+        val (tmpBase1, tmpFile1) = AgentSandboxManager.resolveSandboxPath(wsDir, tmpMountDir, "/tmp/chk4.out")
+        assertTrue(tmpBase1 == tmpMountDir && tmpFile1 == File(tmpMountDir.canonicalFile, "chk4.out"), "Absolute /tmp path must map to tmpDir")
+        val (tmpBase2, tmpFile2) = AgentSandboxManager.resolveSandboxPath(wsDir, tmpMountDir, "../tmp/sub/x.txt")
+        assertTrue(tmpBase2 == tmpMountDir && tmpFile2 == File(tmpMountDir.canonicalFile, "sub/x.txt"), "Normalized ../tmp path must map to tmpDir")
+        for (bad in listOf("/etc/passwd", "/workspace/../../etc/passwd", "/workspace2/a", "/tmp", "/workspace")) {
+            assertThrows<IllegalArgumentException>("Path '$bad' must be rejected") {
+                AgentSandboxManager.resolveSandboxPath(wsDir, tmpMountDir, bad)
+            }
+        }
+        val outsideFile = File(tmp, "host-secret.txt").apply { writeText("secret") }
+        val escLink = File(wsDir, "esc-link.txt").toPath()
+        val brokenLink = File(wsDir, "broken-link.txt").toPath()
+        Files.createSymbolicLink(escLink, outsideFile.toPath())
+        Files.createSymbolicLink(brokenLink, File(tmp, "nonexistent-host.txt").toPath())
+        assertThrows<IllegalArgumentException>("Symlink escaping sandbox must be rejected") {
+            AgentSandboxManager.resolveSandboxPath(wsDir, tmpMountDir, "esc-link.txt")
+        }
+        assertThrows<IllegalArgumentException>("Broken symlink must be rejected") {
+            AgentSandboxManager.resolveSandboxPath(wsDir, tmpMountDir, "broken-link.txt")
+        }
 
         // 6. AgentSandboxManager runtime configure + closeAll idempotency + JSONL tail/reverse pagination
         val sbxMgr = AgentSandboxManager(customRoot = File(tmp, "sbx-root"))
