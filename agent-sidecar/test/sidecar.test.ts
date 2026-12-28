@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assertSafePublicUrl, createExternalTools, isRestrictedIp } from "../src/externalTools.ts";
 import { connectMcpServers, testMcpServer } from "../src/mcpTools.ts";
+import { OAuthFlowManager } from "../src/oauthManager.ts";
 import { createScopedModels, listCatalogProviders, resolveProfileModel } from "../src/providers.ts";
 import {
   classifyLlmError, computeRetryDelayMs, DEFAULT_RETRY_DELAYS_MS,
@@ -466,5 +470,27 @@ describe("agent-sidecar", () => {
     expect(code).toContain("claude.ai/oauth/authorize");
     expect(code).toContain("/login/device/code");
     expect(code).toContain("auth.x.ai/oauth2/device/code");
+  });
+
+  test("OpenAI Sign in with ChatGPT OAuth persists stable deviceId and enters AWAITING_INPUT", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "vl-oauth-devid-"));
+    const devPath = join(dir, ".device-id");
+    try {
+      const m1 = new OAuthFlowManager(devPath);
+      const s1 = await m1.startFlow("openai");
+      try {
+        expect(s1.status).toBe("AWAITING_INPUT");
+        expect(s1.authUrl).toContain("ext_agent_host_id=urn%3Auuid%3A");
+      } finally { m1.cancelFlow(s1.flowId); }
+
+      const m2 = new OAuthFlowManager(devPath);
+      const s2 = await m2.startFlow("openai");
+      try {
+        const id1 = new URL(s1.authUrl!).searchParams.get("ext_agent_host_id");
+        const id2 = new URL(s2.authUrl!).searchParams.get("ext_agent_host_id");
+        expect(id1).toBeTruthy();
+        expect(id2).toBe(id1);
+      } finally { m2.cancelFlow(s2.flowId); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

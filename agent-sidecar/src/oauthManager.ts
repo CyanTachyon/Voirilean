@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AuthEvent, AuthInteraction, AuthPrompt, OAuthCredential } from "@earendil-works/pi-ai";
 import { createBaseModels, createMemoryCredentialStore } from "./providers.ts";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type OAuthFlowStatus = "STARTING" | "PENDING_DEVICE" | "AWAITING_INPUT" | "COMPLETED" | "FAILED" | "CANCELLED";
 
@@ -30,6 +35,28 @@ const FLOW_TTL_MS = 15 * 60_000;
 
 export class OAuthFlowManager {
   private readonly flows = new Map<string, InternalFlow>();
+  private readonly deviceIdPath: string;
+  private cachedDeviceId: string | null = null;
+
+  constructor(deviceIdPath = join(dirname(fileURLToPath(import.meta.url)), ".device-id")) {
+    this.deviceIdPath = deviceIdPath;
+  }
+
+  private getStableDeviceId(): string {
+    if (this.cachedDeviceId) return this.cachedDeviceId;
+    try {
+      if (existsSync(this.deviceIdPath)) {
+        const stored = readFileSync(this.deviceIdPath, "utf8").trim();
+        if (UUID_RE.test(stored)) return (this.cachedDeviceId = stored);
+      }
+      const created = randomUUID();
+      mkdirSync(dirname(this.deviceIdPath), { recursive: true });
+      writeFileSync(this.deviceIdPath, `${created}\n`, { mode: 0o600 });
+      return (this.cachedDeviceId = created);
+    } catch {
+      return (this.cachedDeviceId = randomUUID());
+    }
+  }
 
   private pruneExpired(): void {
     const now = Date.now();
@@ -82,7 +109,10 @@ export class OAuthFlowManager {
 
     void (async () => {
       try {
-        const cred = (await models.login(providerId, "oauth", interaction, { agentName: "voirilean" })) as OAuthCredential;
+        const cred = (await models.login(providerId, "oauth", interaction, {
+          agentName: "voirilean",
+          getDeviceId: () => this.getStableDeviceId(),
+        })) as OAuthCredential;
         Object.assign(flow.snapshot, { status: "COMPLETED", credentialJson: JSON.stringify(cred) });
       } catch (err) {
         if (flow.snapshot.status !== "CANCELLED") {
