@@ -179,38 +179,30 @@ async function promptDangerAction(
 export function useKeyedAction() {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const busyRef = useRef<string | null>(null);
-  const run = useCallback(
-    async <T,>(
-      key: string,
-      work: () => Promise<T>,
-      opts?: {
-        successMsg?: string;
-        onSuccess?: (res: T) => void;
-        onError?: (msg: string, err: unknown) => void;
-        after?: () => Promise<unknown> | void;
-      },
-    ): Promise<T | undefined> => {
-      if (busyRef.current) return undefined;
-      busyRef.current = key;
-      setBusyKey(key);
-      try {
-        const res = await work();
-        if (opts?.onSuccess) opts.onSuccess(res);
-        else if (opts?.successMsg) toast.ok(opts.successMsg);
-        if (opts?.after) await opts.after();
-        return res;
-      } catch (err) {
-        const msg = errorMessage(err);
-        if (opts?.onError) opts.onError(msg, err);
-        else toast.error(msg);
-        return undefined;
-      } finally {
-        if (busyRef.current === key) busyRef.current = null;
-        setBusyKey(prev => (prev === key ? null : prev));
-      }
-    },
-    [],
-  );
+  const run = useCallback(async <T,>(
+    key: string,
+    work: () => Promise<T>,
+    opts?: { successMsg?: string; onSuccess?: (res: T) => void; onError?: (msg: string, err: unknown) => void; after?: () => Promise<unknown> | void },
+  ): Promise<T | undefined> => {
+    if (busyRef.current) return undefined;
+    busyRef.current = key;
+    setBusyKey(key);
+    try {
+      const res = await work();
+      if (opts?.onSuccess) opts.onSuccess(res);
+      else if (opts?.successMsg) toast.ok(opts.successMsg);
+      if (opts?.after) await opts.after();
+      return res;
+    } catch (err) {
+      const msg = errorMessage(err);
+      if (opts?.onError) opts.onError(msg, err);
+      else toast.error(msg);
+      return undefined;
+    } finally {
+      if (busyRef.current === key) busyRef.current = null;
+      setBusyKey(prev => (prev === key ? null : prev));
+    }
+  }, []);
   return { busyKey, run };
 }
 
@@ -230,12 +222,7 @@ export function useDismissibleLayer(open: boolean, onClose: () => void, opts?: {
 export function useClientPagination<T>(items: readonly T[], pageSize: number, resetKey: unknown) {
   const [page, setPage] = useState(1);
   const prevKeyRef = useRef(resetKey);
-  useEffect(() => {
-    if (prevKeyRef.current !== resetKey) {
-      prevKeyRef.current = resetKey;
-      setPage(1);
-    }
-  }, [resetKey]);
+  useEffect(() => { if (prevKeyRef.current !== resetKey) { prevKeyRef.current = resetKey; setPage(1); } }, [resetKey]);
   const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const pageItems = useMemo(() => items.slice((safePage - 1) * pageSize, safePage * pageSize), [items, safePage, pageSize]);
@@ -247,36 +234,24 @@ export function useDebouncedModuleSearch(
   query: string,
   opts?: { enabled?: boolean; debounceMs?: number; minLength?: number },
 ) {
-  const enabled = opts?.enabled ?? true;
-  const debounceMs = opts?.debounceMs ?? 200;
-  const minLength = opts?.minLength ?? 1;
+  const enabled = opts?.enabled ?? true, debounceMs = opts?.debounceMs ?? 200, minLength = opts?.minLength ?? 1;
   const [ids, setIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const seqRef = useRef(0);
-
   useEffect(() => {
     const q = query.trim();
-    if (!enabled || !projectId || q.length < minLength) {
-      seqRef.current += 1;
-      setIds([]);
-      setLoading(false);
-      return;
-    }
+    if (!enabled || !projectId || q.length < minLength) { seqRef.current += 1; setIds([]); setLoading(false); return; }
     const seq = ++seqRef.current;
     const ctrl = new AbortController();
     setLoading(true);
     const timer = window.setTimeout(() => {
-      void apiFetch<{ ids: string[] }>(
-        `/api/module-search?projectId=${encodeURIComponent(projectId)}&q=${encodeURIComponent(q)}`,
-        { signal: ctrl.signal },
-      )
+      void apiFetch<{ ids: string[] }>(`/api/module-search?projectId=${encodeURIComponent(projectId)}&q=${encodeURIComponent(q)}`, { signal: ctrl.signal })
         .then(res => { if (seq === seqRef.current && !ctrl.signal.aborted) setIds(res.ids || []); })
         .catch(() => { if (seq === seqRef.current && !ctrl.signal.aborted) setIds([]); })
         .finally(() => { if (seq === seqRef.current && !ctrl.signal.aborted) setLoading(false); });
     }, debounceMs);
     return () => { window.clearTimeout(timer); ctrl.abort(); };
   }, [enabled, projectId, query, debounceMs, minLength]);
-
   return { ids, loading };
 }
 

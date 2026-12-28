@@ -24,11 +24,11 @@ import { CopyButton } from "./CodeViewer";
 import { confirmDialog } from "./DialogHost";
 import { duration, errorMessage, formatBytes, maskEmail } from "./format";
 import { EmailCodeField } from "./FormControls";
-import { useAsyncStatus, useCooldown } from "./hooks";
+import { useAsyncStatus, useCooldown, useKeyedAction } from "./hooks";
 import type { AccountTab, DomainId } from "./navigation";
 import type { EmailCodeSentResponse, UserProfile, WorkerBundlePlatformView, WorkerBundleStatusResponse } from "./schema";
 import { toast } from "./ToastHost";
-import { useSseEvents } from "./useSseEvents";
+import { useSseResource } from "./useSseEvents";
 
 const WORKER_BUNDLE_EVENTS = ["workers_changed"] as const;
 const NODE_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -349,10 +349,9 @@ export function AccountView({
   onRequestLogin,
   onLogout,
 }: AccountViewProps) {
-  const [busy, setBusy] = useState(false);
+  const { busyKey, run: runAccountAction } = useKeyedAction();
+  const busy = busyKey !== null;
   const [error, setError] = useState("");
-  const [bundleStatus, setBundleStatus] = useState<WorkerBundleStatusResponse | null>(null);
-  const [bundleLoading, setBundleLoading] = useState(false);
   const [nodeName, setNodeName] = useState("");
   const [selectedPlatform, setSelectedPlatform] = useState("");
   const [downloadState, setDownloadState] = useState<ActiveDownloadState | null>(null);
@@ -360,7 +359,6 @@ export function AccountView({
   const [showSecretUrl, setShowSecretUrl] = useState(false);
   const userEditedNodeName = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const hasLoadedBundleRef = useRef(false);
 
   const cancelActiveDownload = useCallback(() => {
     const ctrl = abortControllerRef.current;
@@ -371,36 +369,26 @@ export function AccountView({
     setDownloadState(null);
   }, []);
 
-  const loadBundleStatus = useCallback(async (silent = false) => {
-    if (!silent) setBundleLoading(true);
-    try {
-      const res = await apiFetch<WorkerBundleStatusResponse>("/api/user/worker-bundle/status");
-      setBundleStatus(res);
+  const {
+    data: bundleStatus,
+    setData: setBundleStatus,
+    busy: bundleLoading,
+    error: bundleError,
+    refresh: refreshBundleStatus,
+  } = useSseResource<WorkerBundleStatusResponse>({
+    url: "/api/user/worker-bundle/status",
+    events: WORKER_BUNDLE_EVENTS,
+    enabled: Boolean(user && tab === "worker"),
+    authVersion,
+    onLoaded: res => {
       setNodeName(prev => (userEditedNodeName.current && prev ? prev : res.suggestedNodeName));
       setSelectedPlatform(prev => (prev && res.platforms.some(p => p.id === prev) ? prev : detectPreferredPlatformId(res.platforms)));
-    } catch (err) {
-      if (!silent) setError(errorMessage(err));
-    } finally {
-      if (!silent) setBundleLoading(false);
-    }
-  }, []);
-
-  useEffect(() => () => { cancelActiveDownload(); }, [cancelActiveDownload]);
-
-  useEffect(() => {
-    setError("");
-    if (tab !== "worker") hasLoadedBundleRef.current = false;
-  }, [tab]);
-
-  useSseEvents({
-    enabled: Boolean(user && tab === "worker"),
-    events: WORKER_BUNDLE_EVENTS,
-    authVersion,
-    onRefresh: async () => {
-      await loadBundleStatus(hasLoadedBundleRef.current);
-      hasLoadedBundleRef.current = true;
     },
   });
+
+  useEffect(() => () => { cancelActiveDownload(); }, [cancelActiveDownload]);
+  useEffect(() => { setError(""); }, [tab]);
+  useEffect(() => { if (bundleError) setError(bundleError); }, [bundleError]);
 
   if (!user) {
     return (
@@ -430,11 +418,8 @@ export function AccountView({
     nodeNameValid
   );
 
-  const withBusy = async (work: () => Promise<void>) => {
-    setBusy(true);
-    setError("");
-    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
-  };
+  const withBusy = (work: () => Promise<void>) =>
+    runAccountAction("action", async () => { setError(""); await work(); }, { onError: setError });
 
   const resetUuid = async () => {
     if (!(await confirmDialog({
@@ -464,40 +449,36 @@ export function AccountView({
     });
   };
 
-  const runDownload = async (
+  const runDownload = (
     kind: "workspace" | "worker",
     filename: string,
     executor: (signal: AbortSignal, onProgress: (progress: DownloadProgress) => void) => Promise<number>,
   ) => {
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    setBusy(true);
-    setError("");
-    try {
-      const totalBytes = await executor(controller.signal, progress => {
-        if (abortControllerRef.current === controller) {
-          setDownloadState({ kind, filename, progress, done: false });
+    return runAccountAction(
+      `download:${kind}`,
+      async () => {
+        setError("");
+        try {
+          const totalBytes = await executor(controller.signal, progress => {
+            if (abortControllerRef.current === controller) setDownloadState({ kind, filename, progress, done: false });
+          });
+          if (abortControllerRef.current === controller) {
+            setDownloadState({
+              kind, filename, done: true,
+              progress: { phase: "saving", loadedBytes: totalBytes, totalBytes, totalIsExact: true, percent: 100, bytesPerSecond: null, etaSeconds: 0 },
+            });
+          }
+        } catch (err) {
+          if (abortControllerRef.current === controller) setDownloadState(null);
+          if (!isAbortError(err, controller.signal)) throw err;
+        } finally {
+          if (abortControllerRef.current === controller) abortControllerRef.current = null;
         }
-      });
-      if (abortControllerRef.current === controller) {
-        setDownloadState({
-          kind,
-          filename,
-          done: true,
-          progress: { phase: "saving", loadedBytes: totalBytes, totalBytes, totalIsExact: true, percent: 100, bytesPerSecond: null, etaSeconds: 0 },
-        });
-      }
-    } catch (err) {
-      if (isAbortError(err, controller.signal)) {
-        if (abortControllerRef.current === controller) setDownloadState(null);
-      } else {
-        setDownloadState(null);
-        setError(errorMessage(err));
-      }
-    } finally {
-      if (abortControllerRef.current === controller) abortControllerRef.current = null;
-      setBusy(false);
-    }
+      },
+      { onError: setError },
+    );
   };
 
   const downloadWorkspace = () =>
@@ -716,7 +697,7 @@ export function AccountView({
                 )}
                 {error && <p className="vl-error" role="alert">{error}</p>}
                 <div className="vl-form-actions">
-                  <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void loadBundleStatus(false)}>
+                  <button type="button" className="vl-btn" disabled={busy || bundleLoading} onClick={() => void refreshBundleStatus(true)}>
                     <RefreshCw size={14} /> 刷新状态
                   </button>
                   <button type="button" className="vl-btn primary" disabled={!canDownloadWorker} onClick={() => void downloadWorker()}>

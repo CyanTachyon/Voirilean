@@ -76,13 +76,7 @@ export function useLayerFilterStats(modules: readonly LeanModule[], searchMatche
   return { hasDocsLayer, layerCounts };
 }
 
-export function LeanLayerFilterTabs({
-  value,
-  onChange,
-  layerCounts,
-  hasDocsLayer,
-  hideCounts = false,
-}: {
+export function LeanLayerFilterTabs({ value, onChange, layerCounts, hasDocsLayer, hideCounts = false }: {
   value: "all" | ModuleLayer;
   onChange: (next: "all" | ModuleLayer) => void;
   layerCounts: { all: number; specs: number; impl: number; targets: number; docs: number };
@@ -90,19 +84,16 @@ export function LeanLayerFilterTabs({
   hideCounts?: boolean;
 }) {
   const fmt = (name: string, n: number) => (hideCounts ? name : `${name} (${n.toLocaleString()})`);
+  const dot = (l: ModuleLayer, name: string) => <><span className="vl-dot" style={{ background: layerColor(l) }} />{fmt(name, layerCounts[l])}</>;
   return (
     <SlidingTabs<"all" | ModuleLayer>
-      variant="sm"
-      className="lean-treemap-tabs"
-      ariaLabel="按模块层级筛选"
-      value={value}
-      onChange={onChange}
+      variant="sm" className="lean-treemap-tabs" ariaLabel="按模块层级筛选" value={value} onChange={onChange}
       items={[
         { value: "all", label: fmt("全部", layerCounts.all) },
-        { value: "specs", label: <><span className="vl-dot" style={{ background: layerColor("specs") }} />{fmt("Specs", layerCounts.specs)}</> },
-        { value: "impl", label: <><span className="vl-dot" style={{ background: layerColor("impl") }} />{fmt("Impl", layerCounts.impl)}</> },
-        { value: "targets", label: <><span className="vl-dot" style={{ background: layerColor("targets") }} />{fmt("Targets", layerCounts.targets)}</> },
-        ...(hasDocsLayer ? [{ value: "docs" as const, label: <><span className="vl-dot" style={{ background: layerColor("docs") }} />{fmt("Docs", layerCounts.docs)}</> }] : []),
+        { value: "specs", label: dot("specs", "Specs") },
+        { value: "impl", label: dot("impl", "Impl") },
+        { value: "targets", label: dot("targets", "Targets") },
+        ...(hasDocsLayer ? [{ value: "docs" as const, label: dot("docs", "Docs") }] : []),
       ]}
     />
   );

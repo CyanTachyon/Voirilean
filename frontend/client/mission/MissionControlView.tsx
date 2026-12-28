@@ -29,7 +29,7 @@ import {
   middleTruncatePath,
 } from "../format";
 import { SearchInput, SlidingTabs, VlCheckbox, VlSelect } from "../FormControls";
-import { promptCancelJob, promptForceCloseSession, useDismissibleLayer, useMediaQuery, useNowSec } from "../hooks";
+import { promptCancelJob, promptForceCloseSession, useDismissibleLayer, useKeyedAction, useMediaQuery, useNowSec } from "../hooks";
 import { replaceQueryParams } from "../navigation";
 import { TimingGanttBar } from "../TimingGanttBar";
 import { toast } from "../ToastHost";
@@ -434,8 +434,7 @@ export function MissionControlView({
     });
   }, [tab, listFilter, searchQuery]);
 
-  const [busyJobId, setBusyJobId] = useState<string | null>(null);
-  const [busySessionId, setBusySessionId] = useState<string | null>(null);
+  const { busyKey: busyOpsKey, run: runOps } = useKeyedAction();
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   useDismissibleLayer(Boolean(openMenuKey), () => setOpenMenuKey(null));
 
@@ -586,44 +585,19 @@ export function MissionControlView({
     [user],
   );
 
-  const runOpsAction = async (
-    setBusy: (v: string | null) => void,
-    id: string,
-    work: () => Promise<boolean>,
-    successMsg: string,
-  ) => {
-    setBusy(id);
-    try {
-      if (!(await work())) return;
-      toast.ok(successMsg);
-      await refreshOps(true);
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const handleCancelJob = (row: OpsJobRow) =>
-    runOpsAction(
-      setBusyJobId,
-      row.id,
-      () => promptCancelJob(row.id, `${row.projectId}:${row.cardCode} (${row.kind})`),
-      `已取消作业 ${row.id.slice(0, 8)} (${row.projectId}:${row.cardCode})。`,
-    );
+    runOps(`job:${row.id}`, async () => {
+      if (!(await promptCancelJob(row.id, `${row.projectId}:${row.cardCode} (${row.kind})`))) return;
+      toast.ok(`已取消作业 ${row.id.slice(0, 8)} (${row.projectId}:${row.cardCode})。`);
+      await refreshOps(true);
+    });
 
   const handleForceCloseClaim = (claim: ActiveClaimRow) =>
-    runOpsAction(
-      setBusySessionId,
-      claim.sessionId,
-      () =>
-        promptForceCloseSession(
-          claim.sessionId,
-          `${claim.projectId}:${claim.cardCode} (${claim.sessionId.slice(0, 8)})`,
-          "管理员在运行台强制释放",
-        ),
-      `已强制释放会话 ${claim.sessionId.slice(0, 8)} (${claim.projectId}:${claim.cardCode})。`,
-    );
+    runOps(`session:${claim.sessionId}`, async () => {
+      if (!(await promptForceCloseSession(claim.sessionId, `${claim.projectId}:${claim.cardCode} (${claim.sessionId.slice(0, 8)})`, "管理员在运行台强制释放"))) return;
+      toast.ok(`已强制释放会话 ${claim.sessionId.slice(0, 8)} (${claim.projectId}:${claim.cardCode})。`);
+      await refreshOps(true);
+    });
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -851,7 +825,7 @@ export function MissionControlView({
                   aria-expanded={openMenuKey === `job:${j.id}`}
                   aria-label="更多作业操作"
                   title="更多操作（含二次确认）"
-                  disabled={busyJobId === j.id}
+                  disabled={busyOpsKey === `job:${j.id}`}
                   onClick={() => setOpenMenuKey(k => (k === `job:${j.id}` ? null : `job:${j.id}`))}
                 >
                   <MoreHorizontal size={14} />
@@ -862,7 +836,7 @@ export function MissionControlView({
                       type="button"
                       role="menuitem"
                       className="mission-card-menu-item"
-                      disabled={busyJobId === j.id}
+                      disabled={busyOpsKey === `job:${j.id}`}
                       onClick={() => {
                         setOpenMenuKey(null);
                         void handleCancelJob(j);
@@ -973,7 +947,7 @@ export function MissionControlView({
                   aria-expanded={openMenuKey === `claim:${c.sessionId}`}
                   aria-label="更多会话操作"
                   title="更多操作（含二次确认）"
-                  disabled={busySessionId === c.sessionId}
+                  disabled={busyOpsKey === `session:${c.sessionId}`}
                   onClick={() => setOpenMenuKey(k => (k === `claim:${c.sessionId}` ? null : `claim:${c.sessionId}`))}
                 >
                   <MoreHorizontal size={14} />
@@ -984,7 +958,7 @@ export function MissionControlView({
                       type="button"
                       role="menuitem"
                       className="mission-card-menu-item"
-                      disabled={busySessionId === c.sessionId}
+                      disabled={busyOpsKey === `session:${c.sessionId}`}
                       onClick={() => {
                         setOpenMenuKey(null);
                         void handleForceCloseClaim(c);

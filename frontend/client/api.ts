@@ -6,7 +6,6 @@ import type {
   JobLogSlice,
   OpsJobRow,
   PanelCardDetailResponse,
-  PanelJobDetailResponse,
   PanelSessionDetailResponse,
   ProjectAdminListResponse,
   ProjectAdminMemberView,
@@ -313,9 +312,6 @@ export const fetchPanelCardDetail = (projectId: string, cardCode: string, signal
 
 export const fetchPanelSessionDetail = (sessionId: string, signal?: AbortSignal): Promise<PanelSessionDetailResponse> =>
   apiFetch<PanelSessionDetailResponse>(`/api/sessions/${encodeURIComponent(sessionId)}`, { signal });
-
-export const fetchPanelJobDetail = (jobId: string, signal?: AbortSignal): Promise<PanelJobDetailResponse> =>
-  apiFetch<PanelJobDetailResponse>(`/api/jobs/${encodeURIComponent(jobId)}/detail`, { cache: "no-store", signal });
 
 export function fetchPanelJobLog(jobId: string, offset = 0, limit = 65536, signal?: AbortSignal): Promise<JobLogSlice> {
   const qs = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(limit) });

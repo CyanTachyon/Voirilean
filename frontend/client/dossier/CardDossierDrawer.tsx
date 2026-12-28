@@ -38,7 +38,7 @@ import {
   sessionStatusTone,
 } from "../domain";
 import { durationMs, errorMessage, formatDateTime, middleTruncate } from "../format";
-import { promptCardRollback, promptForceCloseSession, useDeclarationLinks } from "../hooks";
+import { promptCardRollback, promptForceCloseSession, useDeclarationLinks, useKeyedAction } from "../hooks";
 import { renderBreakableIdent } from "../lean/LeanShared";
 import { detectRenderableDocKind, InlineMathText, RenderedMathView, useRenderedMath } from "../RenderedMathView";
 import { SessionJobList } from "../mission/SessionJobsDrawer";
@@ -192,7 +192,8 @@ export function CardDossierDrawer({
   const [detail, setDetail] = useState<PanelCardDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [actionBusy, setActionBusy] = useState(false);
+  const { busyKey: dossierBusyKey, run: runKeyedDossier } = useKeyedAction();
+  const actionBusy = dossierBusyKey !== null;
 
   // Lazy-loaded Session -> Job pipelines (GET /api/sessions/{id})
   const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({});
@@ -339,20 +340,14 @@ export function CardDossierDrawer({
     }
   };
 
-  const runDossierAction = async (work: () => Promise<string | null>) => {
-    setActionBusy(true);
-    try {
+  const runDossierAction = (work: () => Promise<string | null>) =>
+    runKeyedDossier("dossier", async () => {
       const msg = await work();
       if (!msg) return;
       toast.ok(msg);
       onChanged();
       await loadDetail();
-    } catch (err) {
-      toast.error(errorMessage(err));
-    } finally {
-      setActionBusy(false);
-    }
-  };
+    });
 
   const handleMarkStatus = async (status: "ERROR" | "CANCELED") => {
     if (!detail) return;
@@ -411,7 +406,7 @@ export function CardDossierDrawer({
     detail &&
     detail.kind !== "GENESIS" &&
     detail.kind !== "TERMINAL" &&
-    !["completed", "error", "canceled"].includes(detail.status);
+    detail.status !== "completed" && !isVoidedCard(detail.status);
 
   const canRollbackToGenesis = Boolean(canManage && detail && canRollbackTerminalToGenesis(detail));
 

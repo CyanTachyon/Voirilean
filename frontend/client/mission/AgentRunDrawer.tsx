@@ -5,7 +5,7 @@ import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
 import { isProjectAdmin } from "../domain";
 import { clockTimeMs, errorMessage, formatSandboxMemMb, liveDuration } from "../format";
 import { VlCheckbox, VlSelect } from "../FormControls";
-import { useDismissibleLayer, useNowSec } from "../hooks";
+import { useDismissibleLayer, useKeyedAction, useNowSec } from "../hooks";
 import { renderMarkdownMath, sanitizeReadingHtml } from "../math";
 import { Modal } from "../Modal";
 import type {
@@ -615,7 +615,8 @@ export function AgentRunDrawer({
   const [resumeConfirmOpen, setResumeConfirmOpen] = useState(false);
   const [resumeSandboxes, setResumeSandboxes] = useState<AgentSandboxNodeView[]>([]);
   const [resumeNodeId, setResumeNodeId] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { busyKey, run: runKeyedAction } = useKeyedAction();
+  const busy = busyKey !== null;
   const [error, setError] = useState("");
   const nextOffsetRef = useRef(0), earliestOffsetRef = useRef(0), initializedRef = useRef(false), loadGenRef = useRef(0);
   const resetAbortRef = useRef<AbortController | null>(null);
@@ -762,11 +763,8 @@ export function AgentRunDrawer({
   const ctxRatio = ctxWin ? Math.min(1, Math.max(0, (run?.contextTokens || 0) / ctxWin)) : null;
   const ctxTone = ctxRatio == null ? "" : ctxRatio >= 0.85 ? "tone-danger" : ctxRatio >= 0.65 ? "tone-warn" : "";
 
-  const runAction = async (work: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true); setError("");
-    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
-  };
+  const runAction = (work: () => Promise<void>) =>
+    runKeyedAction("run", async () => { setError(""); await work(); }, { onError: setError });
 
   const submitSteer = () => {
     const msg = steerText.trim();

@@ -321,6 +321,7 @@ export function useSseResource<T>({
   sseDebounceMs = 350,
   errorMessage = "数据暂时无法更新。",
   validate,
+  onLoaded,
   onJobProgress,
 }: {
   url: string;
@@ -332,6 +333,7 @@ export function useSseResource<T>({
   sseDebounceMs?: number;
   errorMessage?: string;
   validate?: (value: T) => boolean;
+  onLoaded?: (value: T) => void;
   onJobProgress?: (event: JobProgressSseEvent, setData: Dispatch<SetStateAction<T | undefined>>) => void;
 }): {
   data: T | undefined;
@@ -350,6 +352,8 @@ export function useSseResource<T>({
   const [busy, setBusy] = useState(false);
   const validateRef = useRef(validate);
   validateRef.current = validate;
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
 
   const resSeqRef = useRef(0);
   useEffect(() => {
@@ -378,6 +382,7 @@ export function useSseResource<T>({
         setData(next);
         setDataUrl(url);
         setError("");
+        onLoadedRef.current?.(next);
       }
     } catch (err) {
       if (seq === resSeqRef.current && !signal.aborted) {

@@ -17,7 +17,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { fetchPanelJobDetail, fetchPanelJobLog } from "../api";
+import { fetchPanelJobLog } from "../api";
 import { triggerBlobDownload } from "../browser";
 import { CopyButton } from "../CodeViewer";
 import {
@@ -41,7 +41,7 @@ import {
   liveDuration,
 } from "../format";
 import { SearchInput } from "../FormControls";
-import { promptCancelJob, useNowSec } from "../hooks";
+import { promptCancelJob, useKeyedAction, useNowSec } from "../hooks";
 import { renderBreakableIdent } from "../lean/LeanShared";
 import { SlideOverDrawer } from "../SlideOverDrawer";
 import { TimingGanttBar } from "../TimingGanttBar";
@@ -52,7 +52,7 @@ import type {
   PanelJobDetailResponse,
   UserProfile,
 } from "../schema";
-import { useSseEvents } from "../useSseEvents";
+import { useSseResource } from "../useSseEvents";
 
 export type JobDrawerView = "overview" | "log";
 
@@ -168,10 +168,8 @@ export function JobDetailDrawer({
   onJobMutated,
 }: JobDetailDrawerProps) {
   const [view, setView] = useState<JobDrawerView>(initialView);
-  const [detail, setDetail] = useState<PanelJobDetailResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [busyCancel, setBusyCancel] = useState(false);
+  const { busyKey: busyCancelKey, run: runCancel } = useKeyedAction();
+  const busyCancel = busyCancelKey !== null;
 
   // Per-attempt expand state; reset when jobId changes; auto-expands active attempt
   const [expandedAttempts, setExpandedAttempts] = useState<Record<number, boolean>>({});
@@ -193,71 +191,25 @@ export function JobDetailDrawer({
 
   const logPreRef = useRef<HTMLPreElement | null>(null);
   const nextOffsetRef = useRef(0);
-  const loadedJobIdRef = useRef<string | null>(null);
-  const prevJobIdRef = useRef<string | null>(null);
   const viewRef = useRef<JobDrawerView>(view);
   viewRef.current = view;
   const pumpLogRef = useRef<(() => void) | null>(null);
 
-  // Sync view when jobId / initialView changes
-  useEffect(() => {
-    if (!jobId) {
-      setDetail(null);
-      setError("");
-      setExpandedAttempts({});
-      initializedAttemptKeyRef.current = "";
-      return;
-    }
-    setView(initialView);
-    setLogAttemptScope(null);
-    setLogStartOffset(0);
-    setLogEndOffsetCap(null);
-    setLogSearch("");
-    setOnlyErrors(false);
-    setAutoFollow(true);
-    setExpandedAttempts({});
-    initializedAttemptKeyRef.current = "";
-  }, [jobId, initialView]);
-
-  // Fetch job detail (GET /api/jobs/{id}/detail)
-  const loadDetail = useCallback(
-    async (signal?: AbortSignal, silent = false) => {
-      if (!jobId) return;
-      if (!silent) setLoading(true);
-      setError("");
-      try {
-        const res = await fetchPanelJobDetail(jobId, signal);
-        if (!signal?.aborted) setDetail(res);
-      } catch (err) {
-        if (!signal?.aborted) setError(errorMessage(err));
-      } finally {
-        if (!signal?.aborted && !silent) setLoading(false);
-      }
-    },
-    [jobId],
-  );
-
-  const effectiveState = (detail?.job.state || fallbackJob?.state || "queued").toLowerCase();
-  const effectivePhase = (detail?.job.phase || fallbackJob?.phase || logPhase || "").toLowerCase();
-  const jobIsActive = isActiveJobState(effectiveState);
-
-  const liveNowSec = useNowSec(Boolean(jobId && jobIsActive));
-
-  const { refresh: refreshDetail } = useSseEvents({
-    enabled: Boolean(jobId),
+  const detailUrl = jobId ? `/api/jobs/${encodeURIComponent(jobId)}/detail` : "";
+  const {
+    data: rawDetail,
+    dataUrl,
+    error,
+    setError,
+    busy: loading,
+    refresh: refreshDetail,
+  } = useSseResource<PanelJobDetailResponse>({
+    url: detailUrl,
     events: JOB_EVENTS,
+    enabled: Boolean(jobId),
     authVersion,
-    onRefresh: async signal => {
-      const isFirstForJob = loadedJobIdRef.current !== jobId;
-      await loadDetail(signal, !isFirstForJob);
-      if (!signal.aborted) {
-        loadedJobIdRef.current = jobId;
-        if (viewRef.current === "log") {
-          pumpLogRef.current?.();
-        }
-      }
-    },
-    onJobProgress: ev => {
+    onLoaded: () => { if (viewRef.current === "log") pumpLogRef.current?.(); },
+    onJobProgress: (ev, setDetail) => {
       if (!jobId || ev.jobId !== jobId) return;
       setLogPhase(ev.phase.toLowerCase());
       setDetail(prev => {
@@ -267,35 +219,34 @@ export function JobDetailDrawer({
         const nextAttempts = prev.attempts.map(att => {
           if (att.attempt !== ev.attempt) return att;
           found = true;
-          return {
-            ...att,
-            phase: ev.phase,
-            steps: ev.steps.length > 0 ? ev.steps : att.steps,
-          };
+          return { ...att, phase: ev.phase, steps: ev.steps.length > 0 ? ev.steps : att.steps };
         });
-        return {
-          ...prev,
-          job: nextJob,
-          attempts: found ? nextAttempts : prev.attempts,
-        };
+        return { ...prev, job: nextJob, attempts: found ? nextAttempts : prev.attempts };
       });
-      if (ev.hasNewLog && viewRef.current === "log") {
-        pumpLogRef.current?.();
-      }
+      if (ev.hasNewLog && viewRef.current === "log") pumpLogRef.current?.();
     },
   });
+  const detail = dataUrl === detailUrl ? rawDetail ?? null : null;
 
+  // Sync view when jobId / initialView changes
   useEffect(() => {
-    if (!jobId) {
-      loadedJobIdRef.current = null;
-      prevJobIdRef.current = null;
-      return;
-    }
-    if (prevJobIdRef.current != null && prevJobIdRef.current !== jobId) {
-      void refreshDetail(true);
-    }
-    prevJobIdRef.current = jobId;
-  }, [jobId, refreshDetail]);
+    setExpandedAttempts({});
+    initializedAttemptKeyRef.current = "";
+    if (!jobId) { setError(""); return; }
+    setView(initialView);
+    setLogAttemptScope(null);
+    setLogStartOffset(0);
+    setLogEndOffsetCap(null);
+    setLogSearch("");
+    setOnlyErrors(false);
+    setAutoFollow(true);
+  }, [jobId, initialView, setError]);
+
+  const effectiveState = (detail?.job.state || fallbackJob?.state || "queued").toLowerCase();
+  const effectivePhase = (detail?.job.phase || fallbackJob?.phase || logPhase || "").toLowerCase();
+  const jobIsActive = isActiveJobState(effectiveState);
+
+  const liveNowSec = useNowSec(Boolean(jobId && jobIsActive));
 
   const attempts = detail?.attempts || [];
 
@@ -476,20 +427,17 @@ export function JobDetailDrawer({
     setView("log");
   };
 
-  const handleCancel = async () => {
-    setBusyCancel(true);
-    setError("");
-    try {
-      const done = await promptCancelJob(jobId, `${projectId}:${cardCode} (${kind})`);
-      if (!done) return;
-      await loadDetail(undefined, true);
-      onJobMutated?.();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyCancel(false);
-    }
-  };
+  const handleCancel = () =>
+    runCancel(
+      jobId,
+      async () => {
+        setError("");
+        if (!(await promptCancelJob(jobId, `${projectId}:${cardCode} (${kind})`))) return;
+        await refreshDetail(true);
+        onJobMutated?.();
+      },
+      { onError: setError },
+    );
 
   const stateBadgeText = jobDisplayStateLabel(effectiveState, job?.kind, effectivePhase);
 

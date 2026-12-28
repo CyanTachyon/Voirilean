@@ -1088,7 +1088,7 @@ const jobDrawerSrc = readFileSync(resolve(clientDir, "mission/JobDetailDrawer.ts
 assert(missionSrc.includes("mission-card-grid") && !missionSrc.includes("mission-split"), "MissionControlView must use full-width card grid layout");
 assert(missionSrc.includes("JobDetailDrawer") && missionSrc.includes("handleOpenCardFromMission"), "MissionControlView must wire both JobDetailDrawer and CardDossierDrawer");
 assert(schemaSrc.includes("interface PanelJobDetailResponse") && schemaSrc.includes("interface JobAttemptRecord") && schemaSrc.includes("interface JobStepRecord"), "schema.ts must define PanelJobDetailResponse, JobAttemptRecord, and JobStepRecord");
-assert(jobDrawerSrc.includes("fetchPanelJobDetail") && jobDrawerSrc.includes("查看日志") && jobDrawerSrc.includes("job-stepper") && jobDrawerSrc.includes("job-step-progress-track"), "JobDetailDrawer must render collapsible attempts, vertical stepper progress bars, and log toggle");
+assert(jobDrawerSrc.includes("useSseResource") && jobDrawerSrc.includes("/detail") && jobDrawerSrc.includes("查看日志") && jobDrawerSrc.includes("job-stepper") && jobDrawerSrc.includes("job-step-progress-track"), "JobDetailDrawer must render collapsible attempts, vertical stepper progress bars, and log toggle");
 assert(jobDrawerSrc.includes("computeProgressPercent") && missionSrc.includes("computeProgressPercent"), "JobDetailDrawer and MissionControlView must both use computeProgressPercent");
 assert(computeProgressPercent(0, 5) === 0 && formatProgressPercent(0) === "0%", "0/5 must format as 0%");
 assert(computeProgressPercent(1, 5) === 20 && formatProgressPercent(20) === "20%", "1/5 must format as 20%");

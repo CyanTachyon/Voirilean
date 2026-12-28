@@ -129,45 +129,28 @@ export function canCancelJob(
   return Boolean(job.username && user.username && job.username === user.username);
 }
 
-export function patchJobProgressRow<T extends {
+interface JobProgressFields {
   phase?: string | null;
   attempt?: number | null;
   activeStepLabel?: string | null;
   activeStepProgressCurrent?: number | null;
   activeStepProgressTotal?: number | null;
   activeStepProgressUnit?: string | null;
-}>(
+}
+
+export function patchJobProgressRow<T extends JobProgressFields>(
   cur: T,
-  ev: {
-    phase: string;
-    attempt: number;
-    activeStepLabel?: string | null;
-    activeStepProgressCurrent?: number | null;
-    activeStepProgressTotal?: number | null;
-    activeStepProgressUnit?: string | null;
-  },
+  ev: JobProgressFields & { phase: string; attempt: number },
 ): T | null {
   const nextLabel = ev.activeStepLabel ?? cur.activeStepLabel;
   const nextCur = ev.activeStepProgressCurrent !== undefined ? ev.activeStepProgressCurrent : cur.activeStepProgressCurrent;
   const nextTot = ev.activeStepProgressTotal !== undefined ? ev.activeStepProgressTotal : cur.activeStepProgressTotal;
   const nextUnit = ev.activeStepProgressUnit !== undefined ? ev.activeStepProgressUnit : cur.activeStepProgressUnit;
   if (
-    cur.phase === ev.phase &&
-    cur.attempt === ev.attempt &&
-    cur.activeStepLabel === nextLabel &&
-    cur.activeStepProgressCurrent === nextCur &&
-    cur.activeStepProgressTotal === nextTot &&
-    cur.activeStepProgressUnit === nextUnit
+    cur.phase === ev.phase && cur.attempt === ev.attempt && cur.activeStepLabel === nextLabel &&
+    cur.activeStepProgressCurrent === nextCur && cur.activeStepProgressTotal === nextTot && cur.activeStepProgressUnit === nextUnit
   ) return null;
-  return {
-    ...cur,
-    phase: ev.phase,
-    attempt: ev.attempt,
-    activeStepLabel: nextLabel,
-    activeStepProgressCurrent: nextCur,
-    activeStepProgressTotal: nextTot,
-    activeStepProgressUnit: nextUnit,
-  };
+  return { ...cur, phase: ev.phase, attempt: ev.attempt, activeStepLabel: nextLabel, activeStepProgressCurrent: nextCur, activeStepProgressTotal: nextTot, activeStepProgressUnit: nextUnit };
 }
 
 export const SESSION_STATE_LABELS: Record<string, string> = {

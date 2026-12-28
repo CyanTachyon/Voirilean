@@ -8,8 +8,8 @@ import {
   searchProjectAdminCandidates,
 } from "../api";
 import { confirmDialog } from "../DialogHost";
-import { errorMessage, formatDateTime } from "../format";
-import { useAbortableLoader } from "../hooks";
+import { formatDateTime } from "../format";
+import { useAbortableLoader, useKeyedAction } from "../hooks";
 import type {
   ProjectAdminListResponse,
   ProjectAdminMemberView,
@@ -34,7 +34,7 @@ export function ProjectAdminsTab({
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<ProjectAdminMemberView[]>([]);
   const [searching, setSearching] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const { busyKey, run: runAdmin } = useKeyedAction();
 
   const { loading, load: loadAdmins } = useAbortableLoader(
     signal => fetchProjectAdmins(project.id, signal),
@@ -68,19 +68,13 @@ export function ProjectAdminsTab({
     };
   }, [readOnly, project.id, query, data?.admins.length]);
 
-  const handleGrant = async (payload: { userId?: number; username?: string }, label: string) => {
+  const handleGrant = (payload: { userId?: number; username?: string }, label: string) => {
     if (readOnly) return;
-    setBusyKey(`add:${payload.userId ?? payload.username}`);
-    onError("");
-    try {
+    return runAdmin(`add:${payload.userId ?? payload.username}`, async () => {
       setData(await addProjectAdmin(project.id, payload));
       setQuery("");
-      onChanged(`已将 ${label} 设为项目 ${project.id} 的项目管理员`);
-    } catch (err) {
-      onError(errorMessage(err));
-    } finally {
-      setBusyKey(null);
-    }
+      return `已将 ${label} 设为项目 ${project.id} 的项目管理员`;
+    }, { onSuccess: onChanged, onError });
   };
 
   const handleDirectSubmit = (e: FormEvent) => {
@@ -98,16 +92,10 @@ export function ProjectAdminsTab({
       confirmLabel: "确认移除",
       danger: true,
     }))) return;
-    setBusyKey(`del:${userId}`);
-    onError("");
-    try {
+    await runAdmin(`del:${userId}`, async () => {
       setData(await removeProjectAdmin(project.id, userId));
-      onChanged(`已移除 ${username} 在项目 ${project.id} 的项目管理员权限`);
-    } catch (err) {
-      onError(errorMessage(err));
-    } finally {
-      setBusyKey(null);
-    }
+      return `已移除 ${username} 在项目 ${project.id} 的项目管理员权限`;
+    }, { onSuccess: onChanged, onError });
   };
 
   const admins = data?.admins || [];
