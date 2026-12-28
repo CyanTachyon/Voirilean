@@ -228,42 +228,40 @@ fun Route.workRoutes() = authenticate("auth-agent") {
                 finishCall(HttpStatus.OK, sessionLifecycle.giveUp(user, sid, req))
             }
 
-            suspend fun RoutingContext.withActiveSession(wake: Boolean = true, block: suspend (SessionRecord) -> Pair<HttpStatus, Any>) {
+            suspend fun <T> RoutingContext.withActiveSession(wake: Boolean = true, block: suspend (SessionRecord) -> T): T {
                 val sid = sessionIdParam()
                 val sess = sessionLifecycle.requireOwnedSession(sid, call.agentUser, requireActive = true)
-                val (status, res) = block(sess)
+                val res = block(sess)
                 sessionLifecycle.touchSession(sid)
                 if (wake) jobDispatcher.wake()
-                finishCall(status, res)
+                return res
             }
 
             post("/split") {
                 val req = call.receive<SplitCardRequest>()
-                withActiveSession { sess -> HttpStatus.Accepted to cardSplitService.submitSplit(sess, req) }
+                finishCall(HttpStatus.Accepted, withActiveSession { cardSplitService.submitSplit(it, req) })
             }
 
             post("/submit_terminal") {
                 val req = call.receive<SubmitTerminalRequest>()
-                withActiveSession { sess -> HttpStatus.Accepted to cardSplitService.submitTerminal(sess, req) }
+                finishCall(HttpStatus.Accepted, withActiveSession { cardSplitService.submitTerminal(it, req) })
             }
 
             post("/refute") {
                 val req = call.receive<RefuteCardRequest>()
-                withActiveSession { sess -> HttpStatus.Accepted to cardSplitService.submitRefutation(sess, req) }
+                finishCall(HttpStatus.Accepted, withActiveSession { cardSplitService.submitRefutation(it, req) })
             }
 
             post("/check") {
                 val req = runCatching { call.receive<CheckRequest>() }.getOrElse { CheckRequest() }
-                withActiveSession(wake = false) { sess ->
-                    val res = jobService.submitCheck(sess, req)
-                    if (res.jobId != null) jobDispatcher.wake()
-                    (if (res.jobId == null) HttpStatus.OK else HttpStatus.Accepted) to res
-                }
+                val res = withActiveSession(wake = false) { jobService.submitCheck(it, req) }
+                if (res.jobId != null) jobDispatcher.wake()
+                finishCall(if (res.jobId == null) HttpStatus.OK else HttpStatus.Accepted, res)
             }
 
             post("/finish") {
                 val req = call.receive<FinishRequest>()
-                withActiveSession { sess -> HttpStatus.Accepted to jobService.submitAcceptance(sess, req) }
+                finishCall(HttpStatus.Accepted, withActiveSession { jobService.submitAcceptance(it, req) })
             }
 
             suspend fun RoutingContext.withSessionCard(block: suspend (SessionRecord, CardRecord) -> Unit) {
