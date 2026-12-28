@@ -3,7 +3,7 @@ package dev.voirilyn.voirilean.dashboard
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.*
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
-import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
 import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.LruCache
 import kotlinx.coroutines.channels.BufferOverflow
@@ -98,14 +98,14 @@ class PanelSnapshotService(
 
     fun notifyJobProgress(event: JobProgressSseEvent) {
         _revisions.tryEmit(
-            RevisionEvent(null, null, "job_progress", dataJson.encodeToString(event))
+            RevisionEvent(null, null, "job_progress", contentNegotiationJson.encodeToString(event))
         )
     }
 
     fun notifyAgentRunsChanged() = emitEvent("agent_runs_changed")
 
     fun notifyAgentRunStep(event: AgentRunStepSseEvent) {
-        _revisions.tryEmit(RevisionEvent(null, null, "agent_run_step", dataJson.encodeToString(event)))
+        _revisions.tryEmit(RevisionEvent(null, null, "agent_run_step", contentNegotiationJson.encodeToString(event)))
     }
 
     data class SnapshotContext(

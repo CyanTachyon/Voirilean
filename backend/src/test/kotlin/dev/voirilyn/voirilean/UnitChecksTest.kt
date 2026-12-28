@@ -3306,10 +3306,12 @@ private fun testJobAttemptProgressTracker() {
         steps = midSteps,
         hasNewLog = true,
     )
-    val decodedSse = dataJson.decodeFromString<JobProgressSseEvent>(dataJson.encodeToString(sseEv))
+    val decodedSse = contentNegotiationJson.decodeFromString<JobProgressSseEvent>(contentNegotiationJson.encodeToString(sseEv))
+    val emptyCountSseJson = contentNegotiationJson.encodeToString(JobProgressSseEvent("job-sse-2", 1, "compiling", activeStepLabel = "目标文件编译"))
     assertTrue(
-        decodedSse.jobId == "job-sse-1" && decodedSse.attempt == 2 && decodedSse.hasNewLog && decodedSse.steps.size == midSteps.size,
-        "JobProgressSseEvent JSON round-trip",
+        decodedSse.jobId == "job-sse-1" && decodedSse.attempt == 2 && decodedSse.hasNewLog && decodedSse.steps.size == midSteps.size &&
+            """"activeStepProgressCurrent":null""" in emptyCountSseJson && """"activeStepProgressTotal":null""" in emptyCountSseJson,
+        "JobProgressSseEvent JSON round-trip & explicit null encoding for SSE progress reset: $emptyCountSseJson",
     )
     println("[PASS] JobAttemptProgressTracker structured stepUpdates, Lake progress, job_progress SSE & finalization")
 }

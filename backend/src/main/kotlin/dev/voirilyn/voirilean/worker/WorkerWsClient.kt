@@ -4,7 +4,7 @@ import dev.voirilyn.voirilean.config.WorkerServerUrls
 import dev.voirilyn.voirilean.config.workerConfig
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.logger.VoirileanLogger
-import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
 import io.ktor.client.*
 import io.ktor.client.engine.cio.*
@@ -180,13 +180,13 @@ class WorkerWsClient(
             ) { resp ->
                 if (resp.status == HttpStatusCode.NotFound) return@workerHttpRequest null
                 if (!resp.status.isSuccess()) error("HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
-                dataJson.decodeFromString(resp.bodyAsText())
+                contentNegotiationJson.decodeFromString(resp.bodyAsText())
             }
         }
 
         override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
             if (sha256s.isEmpty()) return emptyList()
-            val reqBody = dataJson.encodeToString(ArtifactBlobBatchRequest(sha256s))
+            val reqBody = contentNegotiationJson.encodeToString(ArtifactBlobBatchRequest(sha256s))
             return workerHttpRequest(
                 opName = "fetchArtifactBlobs(${sha256s.size}, job=$jobId)",
                 method = HttpMethod.Post,
@@ -207,7 +207,7 @@ class WorkerWsClient(
             val distinct = sha256s.map { it.lowercase() }.distinct()
             val missing = ArrayList<String>()
             for (chunk in distinct.chunked(2000)) {
-                val reqBody = dataJson.encodeToString(ArtifactBlobBatchRequest(chunk))
+                val reqBody = contentNegotiationJson.encodeToString(ArtifactBlobBatchRequest(chunk))
                 val chunkMissing = workerHttpRequest(
                     opName = "filterMissingArtifactBlobs(${chunk.size}, job=$jobId)",
                     method = HttpMethod.Post,
@@ -217,7 +217,7 @@ class WorkerWsClient(
                     contentType = ContentType.Application.Json,
                 ) { resp ->
                     if (!resp.status.isSuccess()) return@workerHttpRequest null
-                    dataJson.decodeFromString<ArtifactBlobBatchRequest>(resp.bodyAsText()).sha256s
+                    contentNegotiationJson.decodeFromString<ArtifactBlobBatchRequest>(resp.bodyAsText()).sha256s
                 } ?: return null
                 missing.addAll(chunkMissing)
             }
@@ -242,7 +242,7 @@ class WorkerWsClient(
                 method = HttpMethod.Post,
                 path = "/api/worker/jobs/$jobId/artifacts/stage",
                 errorContext = "staging verified artifacts for job $jobId",
-                body = dataJson.encodeToString(req),
+                body = contentNegotiationJson.encodeToString(req),
                 contentType = ContentType.Application.Json,
             ) { it.status.isSuccess() }
 

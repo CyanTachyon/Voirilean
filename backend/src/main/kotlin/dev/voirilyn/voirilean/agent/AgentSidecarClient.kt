@@ -7,7 +7,7 @@ import dev.voirilyn.voirilean.config.agentCentralConfig
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.dataDir
 import dev.voirilyn.voirilean.logger.VoirileanLogger
-import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
+import dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
 import dev.voirilyn.voirilean.utils.ArchiveDownloader
 import dev.voirilyn.voirilean.utils.ArchiveKind
 import dev.voirilyn.voirilean.utils.FileUtils
@@ -205,46 +205,46 @@ class AgentSidecarClient {
         val resp = call(method, path, jsonBody)
         val text = resp.bodyAsText()
         if (!resp.status.isSuccess()) error("Sidecar $path failed (HTTP ${resp.status.value}): ${text.take(300)}")
-        return dataJson.decodeFromString(text)
+        return contentNegotiationJson.decodeFromString(text)
     }
 
     suspend fun listProviders(): List<CatalogProviderView> = callDecoded(HttpMethod.Get, "/providers")
 
     suspend fun startOAuth(provider: String): OAuthFlowStatusView =
-        callDecoded(HttpMethod.Post, "/oauth/start", dataJson.encodeToString(mapOf("provider" to provider)))
+        callDecoded(HttpMethod.Post, "/oauth/start", contentNegotiationJson.encodeToString(mapOf("provider" to provider)))
 
     suspend fun getOAuthFlow(flowId: String): Pair<OAuthFlowStatusView, String?>? {
         val resp = call(HttpMethod.Get, "/oauth/flows/$flowId")
         if (resp.status == HttpStatusCode.NotFound) return null
         val text = resp.bodyAsText()
         if (!resp.status.isSuccess()) error("OAuth poll failed (HTTP ${resp.status.value})")
-        val obj = dataJson.parseToJsonElement(text).jsonObject
-        return dataJson.decodeFromJsonElement<OAuthFlowStatusView>(obj) to obj["credentialJson"]?.jsonPrimitive?.contentOrNull
+        val obj = contentNegotiationJson.parseToJsonElement(text).jsonObject
+        return contentNegotiationJson.decodeFromJsonElement<OAuthFlowStatusView>(obj) to obj["credentialJson"]?.jsonPrimitive?.contentOrNull
     }
 
     suspend fun submitOAuthInput(flowId: String, value: String): Boolean =
-        call(HttpMethod.Post, "/oauth/flows/$flowId/input", dataJson.encodeToString(SubmitOAuthInputRequest(value))).status.isSuccess()
+        call(HttpMethod.Post, "/oauth/flows/$flowId/input", contentNegotiationJson.encodeToString(SubmitOAuthInputRequest(value))).status.isSuccess()
 
     suspend fun cancelOAuthFlow(flowId: String) {
         resolvedUrl?.let { runCatching { req(HttpMethod.Post, "$it/oauth/flows/$flowId/cancel") } }
     }
 
     suspend fun testProfile(payload: SidecarProfilePayload): TestLlmProfileResponse {
-        val resp = call(HttpMethod.Post, "/test-profile", dataJson.encodeToString(payload))
+        val resp = call(HttpMethod.Post, "/test-profile", contentNegotiationJson.encodeToString(payload))
         val text = resp.bodyAsText()
-        return runCatching { dataJson.decodeFromString<TestLlmProfileResponse>(text) }
+        return runCatching { contentNegotiationJson.decodeFromString<TestLlmProfileResponse>(text) }
             .getOrElse { TestLlmProfileResponse(ok = false, error = "Sidecar HTTP ${resp.status.value}: ${text.take(400)}") }
     }
 
     suspend fun testMcpServer(server: McpServerConfig, allowPrivateBaseUrl: Boolean): TestMcpServerResponse {
-        val resp = call(HttpMethod.Post, "/test-mcp", dataJson.encodeToString(SidecarTestMcpRequest(server, allowPrivateBaseUrl)))
+        val resp = call(HttpMethod.Post, "/test-mcp", contentNegotiationJson.encodeToString(SidecarTestMcpRequest(server, allowPrivateBaseUrl)))
         val text = resp.bodyAsText()
-        return runCatching { dataJson.decodeFromString<TestMcpServerResponse>(text) }
+        return runCatching { contentNegotiationJson.decodeFromString<TestMcpServerResponse>(text) }
             .getOrElse { TestMcpServerResponse(ok = false, error = "Sidecar HTTP ${resp.status.value}: ${text.take(400)}") }
     }
 
     suspend fun startRun(payload: SidecarStartRunRequest) {
-        val resp = call(HttpMethod.Post, "/runs/start", dataJson.encodeToString(payload))
+        val resp = call(HttpMethod.Post, "/runs/start", contentNegotiationJson.encodeToString(payload))
         if (!resp.status.isSuccess()) error("Sidecar startRun failed (HTTP ${resp.status.value}): ${resp.bodyAsText().take(400)}")
     }
 
@@ -253,7 +253,7 @@ class AgentSidecarClient {
     }
 
     suspend fun steerRun(runId: String, message: String): Boolean =
-        resolvedUrl?.let { req(HttpMethod.Post, "$it/runs/$runId/steer", dataJson.encodeToString(SteerAgentRunRequest(message))).status.isSuccess() } ?: false
+        resolvedUrl?.let { req(HttpMethod.Post, "$it/runs/$runId/steer", contentNegotiationJson.encodeToString(SteerAgentRunRequest(message))).status.isSuccess() } ?: false
 
     fun stop() {
         val p = process; process = null; resolvedUrl = null

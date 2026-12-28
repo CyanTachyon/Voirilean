@@ -15,6 +15,7 @@ import {
   feedbackReasonTone,
   jobStateLabel,
   jobStateTone,
+  patchJobProgressRow,
   sessionStateTone,
   sessionStatusLabel,
   sessionStatusTone,
@@ -1369,6 +1370,19 @@ assert(
     stylesCss.includes(".vl-toast-stack") &&
     readFileSync(resolve(clientDir, "cosmos/CosmosCanvas.tsx"), "utf8").includes("savedCosmosView"),
   "Global ToastHost and 3D CosmosCanvas camera snapshot persistence must stay intact",
+);
+
+// 18b. patchJobProgressRow clears stale previous-step counts on step transition
+const patchedProgress = patchJobProgressRow(
+  { phase: "seeding", attempt: 1, activeStepLabel: "同步构建缓存", activeStepProgressCurrent: 169, activeStepProgressTotal: 169, activeStepProgressUnit: "modules" },
+  { phase: "compiling", attempt: 1, activeStepLabel: "目标文件编译" },
+);
+assert(
+  patchedProgress?.activeStepLabel === "目标文件编译" &&
+    patchedProgress.activeStepProgressCurrent === null &&
+    patchedProgress.activeStepProgressTotal === null &&
+    patchedProgress.activeStepProgressUnit === null,
+  `patchJobProgressRow must clear stale progress counts on step transition: ${JSON.stringify(patchedProgress)}`,
 );
 
 // 19. Verify production dist/index.html points to the true #root-mounting JS entry-point

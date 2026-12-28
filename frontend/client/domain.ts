@@ -142,10 +142,10 @@ export function patchJobProgressRow<T extends JobProgressFields>(
   cur: T,
   ev: JobProgressFields & { phase: string; attempt: number },
 ): T | null {
-  const nextLabel = ev.activeStepLabel ?? cur.activeStepLabel;
-  const nextCur = ev.activeStepProgressCurrent !== undefined ? ev.activeStepProgressCurrent : cur.activeStepProgressCurrent;
-  const nextTot = ev.activeStepProgressTotal !== undefined ? ev.activeStepProgressTotal : cur.activeStepProgressTotal;
-  const nextUnit = ev.activeStepProgressUnit !== undefined ? ev.activeStepProgressUnit : cur.activeStepProgressUnit;
+  const nextLabel = ev.activeStepLabel ?? null;
+  const nextCur = ev.activeStepProgressCurrent ?? null;
+  const nextTot = ev.activeStepProgressTotal ?? null;
+  const nextUnit = ev.activeStepProgressUnit ?? null;
   if (
     cur.phase === ev.phase && cur.attempt === ev.attempt && cur.activeStepLabel === nextLabel &&
     cur.activeStepProgressCurrent === nextCur && cur.activeStepProgressTotal === nextTot && cur.activeStepProgressUnit === nextUnit
