@@ -1288,8 +1288,8 @@ private fun testPass5SecurityGuards() {
     assertTrue("importModules imports {} (trustLevel := 0)" in auditCode, "AxiomAudit must load olean via importModules trustLevel := 0")
     assertTrue("voirileanMkName [\"Targets\"]" in auditCode && "C01" !in auditCode, "AxiomAudit must import Targets umbrella rather than enumerating per-card targets")
     assertTrue("NameHashSet" in auditCode && "getUsedConstants" in auditCode, "AxiomAudit must use fast NameHashSet DFS over getUsedConstants")
-    assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(mapOf("src/Targets/C01.lean" to dummy))?.contains("import Targets.C01") == true, "generateTargetsUmbrellaLean must list Targets.C01")
-    assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(mapOf("src/Demo/Impl/A.lean" to dummy)) == null, "generateTargetsUmbrellaLean returns null when no targets exist")
+    assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(listOf("src/Targets/C01.lean"))?.contains("import Targets.C01") == true, "generateTargetsUmbrellaLean must list Targets.C01")
+    assertTrue(LeanImportsGenerator.generateTargetsUmbrellaLean(listOf("src/Demo/Impl/A.lean")) == null, "generateTargetsUmbrellaLean returns null when no targets exist")
     assertTrue("voirileanIsInternalModuloPrivate" in auditCode, "AxiomAudit must define voirileanIsInternalModuloPrivate")
     assertTrue("if cinfo.isUnsafe then" in auditCode, "AxiomAudit must guard cinfo.isUnsafe compiler IR stubs")
     assertTrue("Unapproved unsafe declaration" in auditCode, "AxiomAudit must reject non-internal unsafe declarations")
@@ -3068,7 +3068,7 @@ private fun testJobAttemptProgressTracker() {
     val leanDefaults = JobAttemptProgressTracker.defaultStepsForKind(JobKind.LEAN, 1000L)
     assertTrue(leanDefaults.size == 5 && leanDefaults[4].key == "build_lean", "LEAN 5 steps")
     val splitDefaults = JobAttemptProgressTracker.defaultStepsForKind(JobKind.SPLIT_TYPECHECK, 1000L)
-    assertTrue(splitDefaults.size == 6 && splitDefaults[5].key == "typecheck_targets", "SPLIT_TYPECHECK 6 steps")
+    assertTrue(splitDefaults.size == 5 && splitDefaults[4].key == "build_lib", "SPLIT_TYPECHECK 5 steps")
 
     // 1. wsJson round-trip of WorkerJobProgress with structured stepUpdates
     val sampleFrame: WorkerFrame = WorkerFrame.WorkerJobProgress(
@@ -3208,25 +3208,25 @@ private fun testJobAttemptProgressTracker() {
     val stCached = allCachedSteps.first { it.key == "build_lib" }
     assertTrue(stCached.status == "passed" && stCached.progressCurrent == null && stCached.progressTotal == null && stCached.progressUnit == null && stCached.detail == "全部命中缓存（无需重新编译）", "100% cached build_lib: $stCached")
 
-    // 2d. phase2_targets insertion before publish_cache & protection against stub lake build stdout
+    // 2d. phase2_targets dynamic insertion before publish_cache with Lake progress & dynamic axiom_audit on SPLIT_TYPECHECK
     tracker.onAttemptRunning("job-prog-p2", JobKind.ACCEPTANCE, 1, 4000L, 4001L)
     tracker.onProgress(
         jobId = "job-prog-p2",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
         logChunk = "Build completed successfully.\n",
-        stepUpdates = listOf(JobStepUpdate("build_lib", "running", "lake build 主库", isLakeBuild = true)),
+        stepUpdates = listOf(JobStepUpdate("build_lib", "running", "lake build 主库与目标契约", isLakeBuild = true)),
         nowSec = 4005L,
     )
     val p2Mid = tracker.onProgress(
         jobId = "job-prog-p2",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
-        logChunk = "✔ [7427/7428] Built Demo.Impl.Stub1\nBuild completed successfully.\n",
+        logChunk = "✔ [7427/7428] Built Targets.P02\n",
         stepUpdates = listOf(
             JobStepUpdate("build_lib", "passed", durationMs = 500L, isLakeBuild = true),
             JobStepUpdate("axiom_audit", "passed", "通过 · 100 条声明", durationMs = 300L),
-            JobStepUpdate("phase2_targets", "running", "校验 2 个暂存目标", 0L, 2L, "files"),
+            JobStepUpdate("phase2_targets", "running", "lake build 主库与目标契约", isLakeBuild = true),
         ),
         nowSec = 4020L,
     )
@@ -3234,24 +3234,30 @@ private fun testJobAttemptProgressTracker() {
     val pubIdx = p2Mid.indexOfFirst { it.key == "publish_cache" }
     assertTrue(p2Idx in 0 until pubIdx, "phase2_targets must be inserted before publish_cache")
     val p2Step = p2Mid[p2Idx]
-    assertTrue(p2Step.status == "running" && p2Step.progressCurrent == 0L && p2Step.progressTotal == 2L && p2Step.progressUnit == "files", "phase2_targets 0/2 protected from stub lake stdout")
+    assertTrue(p2Step.status == "running" && p2Step.progressCurrent == 1L && p2Step.progressTotal == 2L && p2Step.progressUnit == "modules", "phase2_targets Lake progress 1/2: $p2Step")
     assertTrue(p2Mid.first { it.key == "build_lib" }.status == "passed", "build_lib stays passed")
-    val p2StepAfter = tracker.onProgress(
-        jobId = "job-prog-p2",
-        kind = JobKind.ACCEPTANCE,
-        attempt = 1,
-        stepUpdates = listOf(JobStepUpdate("phase2_targets", "running", "src/Targets/P02.lean", 1L, 2L, "files")),
-        nowSec = 4025L,
-    ).first { it.key == "phase2_targets" }
-    assertTrue(p2StepAfter.status == "running" && p2StepAfter.progressCurrent == 1L && p2StepAfter.progressTotal == 2L && p2StepAfter.progressUnit == "files", "phase2_targets 1/2")
     val p2Done = tracker.onProgress(
         jobId = "job-prog-p2",
         kind = JobKind.ACCEPTANCE,
         attempt = 1,
-        stepUpdates = listOf(JobStepUpdate("phase2_targets", "passed", progressCurrent = 2L, progressTotal = 2L, progressUnit = "files", durationMs = 700L)),
+        stepUpdates = listOf(JobStepUpdate("phase2_targets", "passed", durationMs = 700L, isLakeBuild = true)),
         nowSec = 4026L,
     ).first { it.key == "phase2_targets" }
-    assertTrue(p2Done.status == "passed" && p2Done.progressCurrent == 2L && p2Done.progressTotal == 2L && p2Done.durationMs == 700L, "phase2_targets passed 2/2")
+    assertTrue(p2Done.status == "passed" && p2Done.progressCurrent == 1L && p2Done.progressTotal == 1L && p2Done.durationMs == 700L, "phase2_targets passed frozen 1/1")
+
+    tracker.onAttemptRunning("job-prog-split", JobKind.SPLIT_TYPECHECK, 1, 4100L, 4101L)
+    val splitAuditSteps = tracker.onProgress(
+        jobId = "job-prog-split",
+        kind = JobKind.SPLIT_TYPECHECK,
+        attempt = 1,
+        stepUpdates = listOf(
+            JobStepUpdate("build_lib", "passed", durationMs = 300L, isLakeBuild = true),
+            JobStepUpdate("axiom_audit", "running", "运行 SplitReductionAudit.lean"),
+            JobStepUpdate("axiom_audit", "passed", "拆卡归约证明审计通过", durationMs = 150L),
+        ),
+        nowSec = 4105L,
+    )
+    assertTrue(splitAuditSteps.last().let { it.key == "axiom_audit" && it.status == "passed" && it.durationMs == 150L }, "SPLIT_TYPECHECK dynamically mounts axiom_audit")
 
     // 3. Finalize on PASSED, FAILED, CANCELLED & Requeue
     val passedSteps = JobAttemptProgressTracker.finalizeSteps(midSteps, JobState.PASSED, null, 1060L)
@@ -3261,8 +3267,8 @@ private fun testJobAttemptProgressTracker() {
 
     val finalizedLake = JobAttemptProgressTracker.finalizeSteps(
         listOf(
-            JobStepRecord("build_lib", "编译主库", "running", "Foo · 已跳过 100 个缓存", 2L, 5L, "modules", 1000L, null, null),
-            JobStepRecord("build_targets", "编译目标契约", "running", "lake build Targets", null, null, null, 1010L, null, null),
+            JobStepRecord("build_lib", "编译主库与目标契约", "running", "Foo · 已跳过 100 个缓存", 2L, 5L, "modules", 1000L, null, null),
+            JobStepRecord("phase2_targets", "暂存目标验证", "running", "lake build 主库与目标契约", null, null, null, 1010L, null, null),
             JobStepRecord("build_lean", "目标文件编译", "running", "lake lean", null, null, null, 1020L, null, null),
         ),
         JobState.PASSED,
@@ -3270,7 +3276,7 @@ private fun testJobAttemptProgressTracker() {
         1050L,
     )
     assertTrue(finalizedLake[0].progressCurrent == 2L && finalizedLake[0].progressTotal == 2L, "build_lib frozen 2/2")
-    assertTrue(finalizedLake[1].progressCurrent == null && finalizedLake[1].detail == "全部命中缓存（无需重新编译）", "0-built Targets all-cached")
+    assertTrue(finalizedLake[1].progressCurrent == null && finalizedLake[1].detail == "全部命中缓存（无需重新编译）", "0-built phase2_targets all-cached")
     assertTrue(finalizedLake[2].progressCurrent == null && finalizedLake[2].detail == "lake lean", "lake lean kept")
 
     val failedSteps = JobAttemptProgressTracker.finalizeSteps(midSteps, JobState.FAILED, "Upload rejected", 1060L)
@@ -4505,7 +4511,7 @@ private fun testSplitProofReductionAuditAndDomino() {
                 val dummy = FileEntry("0".repeat(64), 1L)
                 val manifest = files.mapValues { dummy }
                 files["src/$modRoot.lean"] = LeanImportsGenerator.generateUmbrellaLean(modRoot, manifest)
-                files[LeanImportsGenerator.TARGETS_UMBRELLA_PATH] = LeanImportsGenerator.generateTargetsUmbrellaLean(manifest)!!
+                files[LeanImportsGenerator.TARGETS_UMBRELLA_PATH] = LeanImportsGenerator.generateTargetsUmbrellaLean(manifest.keys)!!
                 for ((rel, text) in files) File(dir, rel).apply { parentFile.mkdirs(); writeText(text) }
                 val auditFile = File(dir, "AxiomAudit.lean").apply { writeText(LeanImportsGenerator.generateAxiomAuditLean(modRoot, manifest, listOf("propext", "Classical.choice", "Quot.sound"))) }
                 fun exec(vararg cmd: String): Pair<Int, String> {

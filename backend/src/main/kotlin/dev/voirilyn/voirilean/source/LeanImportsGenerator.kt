@@ -275,8 +275,8 @@ object LeanImportsGenerator {
         }
     }
 
-    fun generateTargetsUmbrellaLean(files: Map<String, FileEntry>): String? {
-        val mods = files.keys
+    fun generateTargetsUmbrellaLean(paths: Collection<String>): String? {
+        val mods = paths
             .filter { it.startsWith(TARGETS_PREFIX) && it.endsWith(".lean") }
             .sorted()
             .map { toLeanModuleName("Targets", it, TARGETS_PREFIX) }

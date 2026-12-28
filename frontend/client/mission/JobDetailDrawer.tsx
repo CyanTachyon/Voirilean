@@ -73,7 +73,7 @@ interface JobDetailDrawerProps {
 }
 
 const JOB_EVENTS = ["jobs_changed"] as const;
-const LAKE_COMPILE_STEP_KEYS = new Set(["build_lib", "build_targets", "build_lean"]);
+const LAKE_COMPILE_STEP_KEYS = new Set(["build_lib", "phase2_targets", "build_lean"]);
 
 function attemptStateLabel(state: string, kind?: string | null): string {
   const s = state.toLowerCase();

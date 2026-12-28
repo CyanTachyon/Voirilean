@@ -74,8 +74,8 @@ class JobAttemptProgressTracker {
 
     companion object {
         private val LAKE_PROGRESS_RE = Regex("""(?:^|\s)\[(\d+)/(\d+)\]\s+(Built|Running|Replayed|Fetched|Building)\s+(\S+)""")
-        private val LAKE_BUILD_STEP_KEYS = setOf("build_lib", "build_targets", "build_lean")
-        private val LAKE_BUILD_DEFAULT_DETAILS = setOf("lake build 主库", "lake build 主库与目标契约", "lake build Targets", "lake build")
+        private val LAKE_BUILD_STEP_KEYS = setOf("build_lib", "phase2_targets", "build_lean")
+        private val LAKE_BUILD_DEFAULT_DETAILS = setOf("lake build 主库", "lake build 主库与目标契约", "lake build")
         private const val ALL_CACHED_DETAIL = "全部命中缓存（无需重新编译）"
 
         fun activeStepBriefFromSteps(steps: List<JobStepRecord>): ActiveStepBrief? {
@@ -163,8 +163,7 @@ class JobAttemptProgressTracker {
                 )
                 JobKind.LEAN -> listOf(pending("build_lean", "目标文件编译"))
                 JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK -> listOf(
-                    pending("build_lib", "编译主库"),
-                    pending("typecheck_targets", "目标类型检查"),
+                    pending("build_lib", "编译主库与目标契约"),
                 )
             }
             return base + tail
@@ -175,10 +174,15 @@ class JobAttemptProgressTracker {
             state.pendingLine = ""
         }
 
-        private fun ensurePhase2Step(steps: MutableList<JobStepRecord>): Int {
-            stepIdx(steps, "phase2_targets").takeIf { it >= 0 }?.let { return it }
-            val insertAt = stepIdx(steps, "publish_cache").takeIf { it >= 0 } ?: steps.size
-            steps.add(insertAt, pending("phase2_targets", "暂存目标验证"))
+        private fun ensureDynamicStep(steps: MutableList<JobStepRecord>, key: String): Int {
+            stepIdx(steps, key).takeIf { it >= 0 }?.let { return it }
+            val step = when (key) {
+                "phase2_targets" -> pending(key, "暂存目标验证")
+                "axiom_audit" -> pending(key, "契约审计")
+                else -> return -1
+            }
+            val insertAt = if (key == "phase2_targets") stepIdx(steps, "publish_cache").takeIf { it >= 0 } ?: steps.size else steps.size
+            steps.add(insertAt, step)
             return insertAt
         }
 
@@ -206,7 +210,7 @@ class JobAttemptProgressTracker {
 
         private fun applyStepUpdateLocked(state: ActiveAttemptState, update: JobStepUpdate, nowSec: Long) {
             val steps = state.steps
-            val idx = if (update.key == "phase2_targets") ensurePhase2Step(steps) else stepIdx(steps, update.key)
+            val idx = ensureDynamicStep(steps, update.key)
             if (idx < 0) return
             completeStepsBefore(state, idx, nowSec)
             val cur = steps[idx]

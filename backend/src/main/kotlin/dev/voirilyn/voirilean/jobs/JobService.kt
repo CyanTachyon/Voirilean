@@ -1052,10 +1052,13 @@ class JobService(
             if (activeRebuild != null) {
                 finishCall(HttpStatus.Conflict.subStatus("项目 '${lockedProject.id.value}' 已有进行中的重编译校验作业 (${activeRebuild.id.value.take(8)}，状态 ${activeRebuild.state})"))
             }
-            val leanFiles = SourceStore.filterLeanBuildFiles(sourceStore.currentManifest(lockedProject.id))
+            val leanFiles = SourceStore.filterLeanBuildFiles(sourceStore.currentManifest(lockedProject.id)).toMutableMap()
             if ("lakefile.toml" !in leanFiles || "lean-toolchain" !in leanFiles) {
                 finishCall(HttpStatus.BadRequest.subStatus("项目 '${lockedProject.id.value}' 缺少 lakefile.toml 或 lean-toolchain"))
             }
+            leanFiles["test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"] = sourceStore.putObjectBytes(
+                LeanImportsGenerator.generateAxiomAuditLean(lockedProject.moduleRoot, leanFiles, jobConfig.allowedAxioms).toByteArray(Charsets.UTF_8)
+            )
             val rec = jobs.create(
                 id = jobId, projectId = lockedProject.id, sessionId = null, userId = actor?.id,
                 kind = JobKind.REBUILD, targetMainlineRevisionSeq = lockedProject.headLeanRevisionSeq,

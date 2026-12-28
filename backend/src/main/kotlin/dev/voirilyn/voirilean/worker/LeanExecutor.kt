@@ -29,9 +29,6 @@ class LeanExecutor(
         val stepKey: String,
         val stepDetail: String,
         val isLakeBuild: Boolean,
-        val targetIdx: Long? = null,
-        val targetTotal: Long? = null,
-        val multiModuleBuild: Boolean = isLakeBuild,
         val buildCmd: (Int) -> List<String>,
     )
 
@@ -279,94 +276,64 @@ class LeanExecutor(
             val implPfx = LeanImportsGenerator.implPrefix(moduleRoot)
             val commands = mutableListOf<ExecCommand>()
             val auditPath = "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}"
-            val splitAuditEntry = when (assign.kind) {
+            val auditEntry = when (assign.kind) {
+                JobKind.CHECK, JobKind.ACCEPTANCE, JobKind.REBUILD -> assign.manifest[auditPath]
                 JobKind.SPLIT_TYPECHECK -> assign.manifest[LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH]
                 JobKind.REFUTATION_CHECK -> assign.manifest[LeanImportsGenerator.REFUTATION_AUDIT_PATH]
                 else -> null
             }
-            val auditEntry = splitAuditEntry ?: assign.manifest[auditPath]
             val freshAuditFile = File(tmpDir, "VoirileanAxiomAudit.lean")
             var expectedTargetsUmbrellaSha: String? = null
-            when (assign.kind) {
-                JobKind.LEAN -> {
-                    val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
-                    if (assign.stagedStubs.isNotEmpty()) {
-                        materializeStagedStubs(implPfx)?.let { error(it) }
-                        val stubMods = assign.stagedStubs.keys.sorted()
-                            .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
-                        commands.add(ExecCommand(JobPhase.COMPILING, "build_lean", "lake build", isLakeBuild = true) { _ ->
-                            listOf(lakeExe, "build", moduleRoot) + stubMods
-                        })
-                        commands.add(ExecCommand(JobPhase.COMPILING, "build_lean", target, isLakeBuild = false) { t ->
-                            listOf(lakeExe, "env", "lean", "-j$t", target)
-                        })
-                    } else {
-                        commands.add(ExecCommand(JobPhase.COMPILING, "build_lean", "lake lean", isLakeBuild = true) { t ->
-                            listOf(lakeExe, "lean", target, "--", "-j$t")
-                        })
-                    }
+            fun buildWithTargets(
+                phase: JobPhase,
+                stepKey: String,
+                baseMods: List<String>,
+                targetPaths: Collection<String>,
+            ): ExecCommand {
+                val existing = targetPaths.filter {
+                    it.startsWith(LeanImportsGenerator.TARGETS_PREFIX) && it.endsWith(".lean") && File(workDir, it).isFile
                 }
-                JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK -> {
-                    commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库", isLakeBuild = true) { _ ->
-                        listOf(lakeExe, "build", moduleRoot)
+                val umbrella = LeanImportsGenerator.generateTargetsUmbrellaLean(existing)
+                val mods = if (umbrella != null) {
+                    val bytes = umbrella.toByteArray(Charsets.UTF_8)
+                    File(workDir, LeanImportsGenerator.TARGETS_UMBRELLA_PATH).apply { parentFile?.mkdirs(); writeBytes(bytes) }
+                    expectedTargetsUmbrellaSha = FileUtils.sha256Hex(bytes)
+                    baseMods + "Targets"
+                } else baseMods
+                val detail = if (umbrella != null) "lake build 主库与目标契约" else "lake build 主库"
+                return ExecCommand(phase, stepKey, detail, isLakeBuild = true) { listOf(lakeExe, "build") + mods }
+            }
+            if (assign.kind == JobKind.LEAN) {
+                val target = assign.targetPaths.firstOrNull() ?: error("Missing targetPath for LEAN job")
+                if (assign.stagedStubs.isNotEmpty()) {
+                    materializeStagedStubs(implPfx)?.let { error(it) }
+                    val stubMods = assign.stagedStubs.keys.sorted()
+                        .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
+                    commands.add(ExecCommand(JobPhase.COMPILING, "build_lean", "lake build", isLakeBuild = true) {
+                        listOf(lakeExe, "build", moduleRoot) + stubMods
                     })
-                    if (splitAuditEntry != null) {
-                        val targetMods = assign.targetPaths
-                            .filter { it.startsWith("src/Targets/") && it.endsWith(".lean") && File(workDir, it).isFile }
-                            .sorted()
-                            .map { LeanImportsGenerator.toLeanModuleName("Targets", it, "src/Targets/") }
-                        if (targetMods.isNotEmpty()) {
-                            commands.add(ExecCommand(JobPhase.COMPILING, "build_targets", "lake build Targets", isLakeBuild = true) { _ ->
-                                listOf(lakeExe, "build") + targetMods
-                            })
-                        }
-                        val auditLabel = if (assign.kind == JobKind.REFUTATION_CHECK) "运行 RefutationAudit.lean" else "运行 SplitReductionAudit.lean"
-                        commands.add(ExecCommand(JobPhase.AXIOM_AUDIT, "axiom_audit", auditLabel, isLakeBuild = false) { t ->
-                            listOf(lakeExe, "env", "lean", "-j$t", freshAuditFile.canonicalPath)
-                        })
-                    } else {
-                        val targetTotal = assign.targetPaths.size.toLong()
-                        assign.targetPaths.forEachIndexed { idx, tp ->
-                            commands.add(
-                                ExecCommand(
-                                    phase = JobPhase.COMPILING,
-                                    stepKey = "typecheck_targets",
-                                    stepDetail = tp,
-                                    isLakeBuild = false,
-                                    targetIdx = (idx + 1).toLong(),
-                                    targetTotal = targetTotal,
-                                ) { t -> listOf(lakeExe, "env", "lean", "-j$t", tp) }
-                            )
-                        }
-                    }
+                    commands.add(ExecCommand(JobPhase.COMPILING, "build_lean", target, isLakeBuild = false) { t ->
+                        listOf(lakeExe, "env", "lean", "-j$t", target)
+                    })
+                } else {
+                    commands.add(ExecCommand(JobPhase.COMPILING, "build_lean", "lake lean", isLakeBuild = true) { t ->
+                        listOf(lakeExe, "lean", target, "--", "-j$t")
+                    })
                 }
-                JobKind.CHECK, JobKind.ACCEPTANCE, JobKind.REBUILD -> {
-                    val existingTargets = assign.manifest.filterKeys {
-                        it.startsWith(LeanImportsGenerator.TARGETS_PREFIX) && it.endsWith(".lean") && File(workDir, it).isFile
+            } else {
+                val targetsToBuild = if (assign.kind.isTypecheck()) assign.targetPaths else assign.manifest.keys
+                commands.add(buildWithTargets(JobPhase.FULL_BUILD, "build_lib", listOf(moduleRoot), targetsToBuild))
+                val auditMandatory = !assign.kind.isTypecheck() || assign.kind == JobKind.REFUTATION_CHECK
+                if (auditMandatory && auditEntry == null) {
+                    return finish("FAILED", 1, "Missing mandatory audit file for ${assign.kind}", prepOverride = (System.currentTimeMillis() - startMs).coerceAtLeast(0L))
+                }
+                if (auditEntry != null) {
+                    val auditLabel = when (assign.kind) {
+                        JobKind.SPLIT_TYPECHECK -> "运行 SplitReductionAudit.lean"
+                        JobKind.REFUTATION_CHECK -> "运行 RefutationAudit.lean"
+                        else -> "运行 VoirileanAxiomAudit.lean"
                     }
-                    val targetsUmbrella = LeanImportsGenerator.generateTargetsUmbrellaLean(existingTargets)
-                    if (targetsUmbrella != null) {
-                        val bytes = targetsUmbrella.toByteArray(Charsets.UTF_8)
-                        File(workDir, LeanImportsGenerator.TARGETS_UMBRELLA_PATH).apply { parentFile?.mkdirs(); writeBytes(bytes) }
-                        expectedTargetsUmbrellaSha = FileUtils.sha256Hex(bytes)
-                        commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库与目标契约", isLakeBuild = true) { _ ->
-                            listOf(lakeExe, "build", moduleRoot, "Targets")
-                        })
-                    } else {
-                        commands.add(ExecCommand(JobPhase.FULL_BUILD, "build_lib", "lake build 主库", isLakeBuild = true) { _ ->
-                            listOf(lakeExe, "build", moduleRoot)
-                        })
-                        if (assign.targetPaths.isNotEmpty() && File(workDir, assign.targetPaths.first()).isFile) {
-                            val firstTarget = assign.targetPaths.first()
-                            commands.add(ExecCommand(JobPhase.COMPILING, "build_targets", firstTarget, isLakeBuild = false) { t ->
-                                listOf(lakeExe, "env", "lean", "-j$t", firstTarget)
-                            })
-                        }
-                    }
-                    if (auditEntry == null || !File(workDir, auditPath).isFile) {
-                        return finish("FAILED", 1, "Missing mandatory explicit axiom audit file: $auditPath", prepOverride = (System.currentTimeMillis() - startMs).coerceAtLeast(0L))
-                    }
-                    commands.add(ExecCommand(JobPhase.AXIOM_AUDIT, "axiom_audit", "运行 VoirileanAxiomAudit.lean", isLakeBuild = false) { t ->
+                    commands.add(ExecCommand(JobPhase.AXIOM_AUDIT, "axiom_audit", auditLabel, isLakeBuild = false) { t ->
                         listOf(lakeExe, "env", "lean", "-j$t", freshAuditFile.canonicalPath)
                     })
                 }
@@ -387,7 +354,6 @@ class LeanExecutor(
                 declsSoFar: Int = 0,
             ): Pair<Int, ExecutionOutcome?> {
                 var exit = 0
-                var groupAccumMs = 0L
                 for (cmd in seq) {
                     if (isCancelled()) return 143 to finish("CANCELLED", 143, "Cancelled", decls = declsSoFar)
                     if (cmd.phase == JobPhase.AXIOM_AUDIT && auditEntry != null) {
@@ -397,19 +363,11 @@ class LeanExecutor(
                     }
                     val stepBudget = budgetProvider()
                     val leanThreads = stepBudget.threads.coerceAtLeast(1)
-                    val envThreads = (if (cmd.multiModuleBuild) stepBudget.buildThreads else stepBudget.threads).coerceAtLeast(1)
+                    val envThreads = (if (cmd.isLakeBuild) stepBudget.buildThreads else stepBudget.threads).coerceAtLeast(1)
                     val rawCmd = cmd.buildCmd(leanThreads)
                     val cmdStartMs = System.currentTimeMillis()
                     val stepUpdate = cmd.stepKey.takeIf { it.isNotEmpty() }?.let { key ->
-                        JobStepUpdate(
-                            key = key,
-                            status = "running",
-                            detail = cmd.stepDetail,
-                            progressCurrent = cmd.targetIdx,
-                            progressTotal = cmd.targetTotal,
-                            progressUnit = if (cmd.targetIdx != null) "files" else null,
-                            isLakeBuild = cmd.isLakeBuild,
-                        )
+                        JobStepUpdate(key = key, status = "running", detail = cmd.stepDetail, isLakeBuild = cmd.isLakeBuild)
                     }
                     val header = "\n+ ${rawCmd.joinToString(" ")} [LEAN_NUM_THREADS=$envThreads, ${stepBudget.formatMemorySummary()}]\n"
                     if (stepUpdate != null) emit(cmd.phase, header, stepUpdate) else emit(cmd.phase, header)
@@ -441,18 +399,10 @@ class LeanExecutor(
                         JobPhase.AXIOM_AUDIT -> { hasAudit = true; auditAccumMs += cmdElapsed }
                         else -> Unit
                     }
-                    if (cmd.targetIdx != null) groupAccumMs += cmdElapsed
                     exit = procResult.exitCode
                     if (exit != 0) break
-                    if (cmd.stepKey.isEmpty() || cmd.stepKey == "axiom_audit") continue
-                    when {
-                        cmd.isLakeBuild -> emit(cmd.phase, "", JobStepUpdate(cmd.stepKey, "passed", durationMs = cmdElapsed, isLakeBuild = true))
-                        cmd.targetIdx == null -> emit(cmd.phase, "", JobStepUpdate(cmd.stepKey, "passed", durationMs = cmdElapsed))
-                        cmd.targetIdx == cmd.targetTotal -> emit(
-                            cmd.phase,
-                            "",
-                            JobStepUpdate(cmd.stepKey, "passed", progressCurrent = cmd.targetTotal, progressTotal = cmd.targetTotal, progressUnit = "files", durationMs = groupAccumMs),
-                        )
+                    if (cmd.stepKey.isNotEmpty() && cmd.stepKey != "axiom_audit") {
+                        emit(cmd.phase, "", JobStepUpdate(cmd.stepKey, "passed", durationMs = cmdElapsed, isLakeBuild = cmd.isLakeBuild))
                     }
                 }
                 return exit to null
@@ -461,7 +411,7 @@ class LeanExecutor(
             var (lastExit, earlyOutcome) = runCommandSequence(commands)
             if (earlyOutcome != null) return earlyOutcome
 
-            if (lastExit == 0 && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD || splitAuditEntry != null)) {
+            if (lastExit == 0 && assign.kind != JobKind.LEAN) {
                 val tamperErr = verifyProtectedFilesIntact(workDir, assign.moduleRoot, assign.manifest, expectedLakeManifestSha, expectedTargetsUmbrellaSha)
                 if (tamperErr != null) {
                     emit(JobPhase.FINISHED, "\n[Security Error] $tamperErr\n")
@@ -490,21 +440,28 @@ class LeanExecutor(
                 )
             }
 
-            var auditOk = assign.kind == JobKind.LEAN || (assign.kind.isTypecheck() && splitAuditEntry == null)
+            var auditOk = assign.kind == JobKind.LEAN || auditEntry == null
             var declCount = 0
-            if (splitAuditEntry != null) {
-                auditOk = auditOutput.toString().contains("Split reduction audit passed")
-                if (auditOk) {
-                    emit(JobPhase.AXIOM_AUDIT, "", JobStepUpdate("axiom_audit", "passed", "拆卡归约证明审计通过", durationMs = auditAccumMs))
-                }
-            } else if (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE || assign.kind == JobKind.REBUILD) {
-                val match = auditRegex.find(auditOutput.toString())
-                if (match != null) {
-                    declCount = match.groupValues[1].toIntOrNull() ?: 0
-                    auditOk = declCount > 0
-                }
-                if (auditOk) {
-                    emit(JobPhase.AXIOM_AUDIT, "", JobStepUpdate("axiom_audit", "passed", "通过 · $declCount 条声明", durationMs = auditAccumMs))
+            if (auditEntry != null) {
+                val out = auditOutput.toString()
+                when (assign.kind) {
+                    JobKind.SPLIT_TYPECHECK -> {
+                        auditOk = "Split reduction audit passed" in out
+                        if (auditOk) emit(JobPhase.AXIOM_AUDIT, "", JobStepUpdate("axiom_audit", "passed", "拆卡归约证明审计通过", durationMs = auditAccumMs))
+                    }
+                    JobKind.REFUTATION_CHECK -> {
+                        auditOk = "Refutation audit passed:" in out
+                        if (auditOk) emit(JobPhase.AXIOM_AUDIT, "", JobStepUpdate("axiom_audit", "passed", "机器证伪审计通过", durationMs = auditAccumMs))
+                    }
+                    JobKind.CHECK, JobKind.ACCEPTANCE, JobKind.REBUILD -> {
+                        val match = auditRegex.find(out)
+                        if (match != null) {
+                            declCount = match.groupValues[1].toIntOrNull() ?: 0
+                            auditOk = declCount > 0
+                        }
+                        if (auditOk) emit(JobPhase.AXIOM_AUDIT, "", JobStepUpdate("axiom_audit", "passed", "通过 · $declCount 条声明", durationMs = auditAccumMs))
+                    }
+                    else -> Unit
                 }
             }
 
@@ -521,37 +478,27 @@ class LeanExecutor(
                     inputs = inputs,
                     slotKey = if (verifiedSeed) compatKey else "$compatKey:${assign.sessionId ?: assign.jobId}",
                 )
-                if (canPublishVerifiedArtifacts && artifactTransport != null && assign.stagedStubs.isNotEmpty()) {
+                if (canPublishVerifiedArtifacts && artifactTransport != null && (assign.stagedStubs.isNotEmpty() || assign.stagedTargets.isNotEmpty())) {
                     preScannedArtifacts = BuildArtifactLayout.scanBuildDir(File(workDir, ".lake/build"), srcModuleShas)
                 }
             }
 
             if (phase1Passed && (assign.kind == JobKind.CHECK || assign.kind == JobKind.ACCEPTANCE) && assign.stagedTargets.isNotEmpty()) {
-                val stagedTargetTotal = assign.stagedTargets.size.toLong()
                 emit(
                     JobPhase.COMPILING,
                     "\n[Voirilean] Phase 2: Typechecking ${assign.stagedTargets.size} staged target(s) (${assign.stagedStubs.size} temporary stub(s))...\n",
-                    JobStepUpdate("phase2_targets", "running", "校验 ${assign.stagedTargets.size} 个暂存目标", 0L, stagedTargetTotal, "files"),
                 )
                 materializeStagedStubs(implPfx)?.let { err ->
                     emit(JobPhase.FINISHED, "\n[Security Error] $err\n")
                     return finish("FAILED", 1, err, decls = declCount)
                 }
                 blobCache.materializeFiles(workDir, assign.stagedTargets)
-                val phase2Commands = buildList {
-                    val stubMods = assign.stagedStubs.keys.sorted()
-                        .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
-                    if (stubMods.isNotEmpty()) {
-                        // Do NOT set isLakeBuild = true on Phase 2 stub build so it never overwrites the files progress bar.
-                        add(ExecCommand(JobPhase.COMPILING, "", "", isLakeBuild = false, multiModuleBuild = true) { _ -> listOf(lakeExe, "build") + stubMods })
-                    }
-                    assign.stagedTargets.keys.sorted().forEachIndexed { idx, tp ->
-                        add(ExecCommand(JobPhase.COMPILING, "phase2_targets", tp, isLakeBuild = false, (idx + 1).toLong(), stagedTargetTotal) { t ->
-                            listOf(lakeExe, "env", "lean", "-j$t", tp)
-                        })
-                    }
-                }
-                val (p2Exit, p2Early) = runCommandSequence(phase2Commands, declsSoFar = declCount)
+                val stubMods = assign.stagedStubs.keys.sorted()
+                    .map { LeanImportsGenerator.toLeanModuleName("$moduleRoot.Impl", it, implPfx) }
+                val (p2Exit, p2Early) = runCommandSequence(
+                    listOf(buildWithTargets(JobPhase.COMPILING, "phase2_targets", stubMods, assign.stagedTargets.keys)),
+                    declsSoFar = declCount,
+                )
                 if (p2Early != null) return p2Early
                 lastExit = p2Exit
                 if (lastExit != 0) {
@@ -584,7 +531,11 @@ class LeanExecutor(
             return finish(
                 state = if (finalPassed) "PASSED" else "FAILED",
                 exitCode = lastExit,
-                reason = if (finalPassed) null else if (splitAuditEntry != null) "Split reduction audit failed" else "Explicit axiom audit failed or returned 0 declarations",
+                reason = if (finalPassed) null else when (assign.kind) {
+                    JobKind.SPLIT_TYPECHECK -> "Split reduction audit failed"
+                    JobKind.REFUTATION_CHECK -> "Refutation audit failed"
+                    else -> "Explicit axiom audit failed or returned 0 declarations"
+                },
                 decls = declCount,
             )
         } catch (e: CancellationException) {
@@ -790,6 +741,7 @@ class LeanExecutor(
             relPath == LeanImportsGenerator.umbrellaPath(moduleRoot) ||
             relPath == "test/${LeanImportsGenerator.AXIOM_AUDIT_MODULE}" ||
             relPath == LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH ||
+            relPath == LeanImportsGenerator.REFUTATION_AUDIT_PATH ||
             relPath.startsWith(LeanImportsGenerator.specsPrefix(moduleRoot)) ||
             relPath.startsWith("src/Targets/")
 
