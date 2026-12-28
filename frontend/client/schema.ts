@@ -71,6 +71,8 @@ export interface AdminSystemSettings {
     maxDurationMinutes: number;
     allowPrivateBaseUrl: boolean;
     autoResumeOnRestart: boolean;
+    proxyUrl: string;
+    noProxy: string[];
     webSearch: { provider: "NONE" | "DEEPSEEK" | "TAVILY" | "BRAVE" | "SEARXNG" | string; apiKey: string; baseUrl: string };
     mcpServers: McpServerConfig[];
   };

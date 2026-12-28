@@ -66,8 +66,8 @@ export class OAuthFlowManager {
       },
       prompt(p: AuthPrompt): Promise<string> {
         if (p.type === "select") {
-          const deviceOpt = p.options.find((o) => o.id.toLowerCase().includes("device"));
-          return Promise.resolve(deviceOpt?.id || p.default || p.options[0]?.id || "");
+          const preferred = p.options.find((o) => /device|copy|headless/i.test(`${o.id} ${o.label}`));
+          return Promise.resolve(preferred?.id || p.default || p.options[0]?.id || "");
         }
         Object.assign(flow.snapshot, { status: "AWAITING_INPUT", promptMessage: p.message, promptPlaceholder: p.placeholder ?? null });
         markReady();

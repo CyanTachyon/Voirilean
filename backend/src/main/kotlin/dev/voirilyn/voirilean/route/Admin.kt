@@ -187,9 +187,13 @@ fun Route.adminRoutes() = authenticate("auth-jwt") {
             call.requireAdmin()
             val req = call.receive<AdminSettingsView>()
             val prevSys = ConfigLoader.central.system
+            val prevAgent = ConfigLoader.central.agent
             val updated = ConfigLoader.updateCentral { it.applyAdminSettings(req) }
             if (prevSys.publicBaseUrl != updated.system.publicBaseUrl || prevSys.workerBundle != updated.system.workerBundle) {
                 panelSnapshotService.notifyWorkersChanged()
+            }
+            if (prevAgent.proxyUrl != updated.agent.proxyUrl || prevAgent.noProxy != updated.agent.noProxy) {
+                getKoin().get<AgentSidecarClient>().restartIfIdle()
             }
             finishCall(HttpStatus.OK, updated.toAdminSettingsView())
         }

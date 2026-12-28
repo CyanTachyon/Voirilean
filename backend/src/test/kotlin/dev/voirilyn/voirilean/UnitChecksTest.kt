@@ -4003,7 +4003,7 @@ private fun testEmailServiceAndVerificationCodeFlow() {
     val hOther = svc.computeCodeHash(key, "bob@example.com", dev.voirilyn.voirilean.dataClass.EmailCodePurpose.REGISTER, "123456")
     assertTrue(hReg.length == 64 && hReg != hReset && hReg != hOther, "HMAC code hash must be 64-hex and isolated by purpose & email")
 
-    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 11, "blank MailConfig unconfigured & configVersion=11")
+    assertTrue(!dev.voirilyn.voirilean.config.MailConfig().isConfigured() && ConfigLoader.CURRENT_CONFIG_VERSION == 12, "blank MailConfig unconfigured & configVersion=12")
     val yamlText = ConfigLoader.configSerializer.encodeToString(
         dev.voirilyn.voirilean.config.CentralYamlConfig.serializer(),
         dev.voirilyn.voirilean.config.CentralYamlConfig(configVersion = ConfigLoader.CURRENT_CONFIG_VERSION),
@@ -4111,8 +4111,15 @@ private fun testAdminSystemSettingsHotReloadAndRedaction() {
                 runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(webSearch = dev.voirilyn.voirilean.config.WebSearchConfig("GOOGLE", "", "")))) }.exceptionOrNull() is IllegalArgumentException &&
                 runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(mcpServers = listOf(dev.voirilyn.voirilean.config.McpServerConfig("bad name", true, "https://ok.com"))))) }.exceptionOrNull() is IllegalArgumentException &&
                 runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(mcpServers = listOf(dev.voirilyn.voirilean.config.McpServerConfig("dup", true, "https://a.com"), dev.voirilyn.voirilean.config.McpServerConfig("dup", true, "https://b.com"))))) }.exceptionOrNull() is IllegalArgumentException &&
+                runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(proxyUrl = "socks5://127.0.0.1:1080"))) }.exceptionOrNull() is IllegalArgumentException &&
                 runCatching { cleared.applyAdminSettings(cleared.toAdminSettingsView().copy(agent = cleared.agent.copy(maxDurationMinutes = 0))) }.exceptionOrNull() is IllegalArgumentException,
             "invalid settings rejected",
+        )
+        val proxyEnv = dev.voirilyn.voirilean.agent.AgentSidecarClient.buildProxyEnv("http://127.0.0.1:8888", listOf(".deepseek.com", "127.0.0.1"))
+        assertTrue(
+            proxyEnv["HTTPS_PROXY"] == "http://127.0.0.1:8888" && proxyEnv["NO_PROXY"] == "127.0.0.1,localhost,::1,.deepseek.com" &&
+                dev.voirilyn.voirilean.agent.AgentSidecarClient.buildProxyEnv("  ", listOf(".deepseek.com")).isEmpty(),
+            "sidecar proxy env must enforce loopback bypass and skip when blank: $proxyEnv",
         )
     } finally { FileUtils.deleteRecursivelySafe(tmp) }
     println("[PASS] Admin system settings hot reload, redaction & validation")
@@ -4223,7 +4230,7 @@ private fun findLocalLakeExecutable(): File? {
 }
 
 private fun testSplitProofReductionAuditAndDomino() {
-    assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 11, "CURRENT_CONFIG_VERSION must be 11")
+    assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 12, "CURRENT_CONFIG_VERSION must be 12")
     val defPol = ProjectPolicyConfig()
     assertTrue(
         defPol.maxChildrenPerSplit == 32 && defPol.maxSplitDepth == 128 && defPol.invalidStatementThreshold == 3 &&

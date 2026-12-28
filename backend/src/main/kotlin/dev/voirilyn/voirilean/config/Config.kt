@@ -413,6 +413,12 @@ data class AgentCentralConfig(
     val allowPrivateBaseUrl: Boolean = false,
     @YamlComment("服务端重启后是否自动接续重启前处于运行中的托管 Agent")
     val autoResumeOnRestart: Boolean = true,
+    @YamlComment("可选：仅注入给本地 agent-sidecar 子进程的出站 HTTP/HTTPS 代理（如 http://127.0.0.1:8888；留空直连，不影响中央与 Worker 通信）")
+    val proxyUrl: String = "",
+    @YamlComment("可选：不走代理的直连域名/IP 列表（始终自动追加 127.0.0.1,localhost,::1 保障回环回调直连）")
+    val noProxy: List<String> = listOf(
+        ".deepseek.com", ".kimi.com", ".moonshot.cn", ".bigmodel.cn", ".aliyuncs.com", ".minimaxi.com",
+    ),
     @YamlComment("沙箱外联网搜索工具配置")
     val webSearch: WebSearchConfig = WebSearchConfig(),
     @YamlComment("平台统一外接远程 HTTP MCP 服务器列表（供所有内置托管 Agent 使用）")
@@ -484,6 +490,7 @@ data class CentralYamlConfig(
         val rawScratch = f.scratchPrefix.trim().trimStart('/')
         val searchProvider = ag.webSearch.provider.trim().uppercase()
         val searchBaseUrl = ag.webSearch.baseUrl.trim().let { if (it.isEmpty()) "" else requireHttpUrl(it, "webSearch.baseUrl") }
+        val proxyUrl = ag.proxyUrl.trim().let { if (it.isEmpty()) "" else requireHttpUrl(it, "agent.proxyUrl", trimTrailingSlash = false) }
         val existingMcpByName = agent.mcpServers.associateBy { it.name }
         val mcpNameRegex = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
         val cleanMcpServers = ag.mcpServers.map { raw ->
@@ -528,7 +535,7 @@ data class CentralYamlConfig(
             agent = agent.copy(
                 enabled = ag.enabled, maxConcurrentRunsPerUser = ag.maxConcurrentRunsPerUser, maxGlobalRuns = ag.maxGlobalRuns,
                 maxDurationMinutes = ag.maxDurationMinutes, allowPrivateBaseUrl = ag.allowPrivateBaseUrl,
-                autoResumeOnRestart = ag.autoResumeOnRestart,
+                autoResumeOnRestart = ag.autoResumeOnRestart, proxyUrl = proxyUrl, noProxy = cleanList(ag.noProxy),
                 webSearch = WebSearchConfig(searchProvider, mergeSecret(ag.webSearch.apiKey, req.clearWebSearchApiKey, agent.webSearch.apiKey), searchBaseUrl),
                 mcpServers = cleanMcpServers,
             ),
@@ -562,7 +569,7 @@ data class WorkerYamlConfig(
 )
 
 object ConfigLoader {
-    const val CURRENT_CONFIG_VERSION: Int = 11
+    const val CURRENT_CONFIG_VERSION: Int = 12
 
     private val logger by lazy { VoirileanLogger.getLogger<ConfigLoader>() }
 

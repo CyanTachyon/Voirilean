@@ -343,6 +343,10 @@ export function SystemSettingsTab({
                   </label>
                   <label><span>搜索接口地址（SearXNG 必填，DeepSeek/中转可选）</span><input value={d.agent.webSearch.baseUrl} onChange={e => setSec("agent", { webSearch: { ...d.agent.webSearch, baseUrl: e.target.value } })} placeholder={d.agent.webSearch.provider === "DEEPSEEK" ? "默认 https://api.deepseek.com" : "https://searx.example.com"} /></label>
                 </div>
+                <div className="vl-form-grid-2">
+                  <label><span>出站代理地址（仅 Sidecar，http/https，留空直连）</span><input value={d.agent.proxyUrl} onChange={e => setSec("agent", { proxyUrl: e.target.value })} placeholder="如 http://127.0.0.1:8888（保存后空闲自动生效）" /></label>
+                  <label><span>免代理直连域名（每行/逗号分隔，自动含回环）</span><textarea rows={2} value={d.agent.noProxy.join("\n")} onChange={e => setSec("agent", { noProxy: splitLines(e.target.value) })} /></label>
+                </div>
               </div>
 
               <div className="vl-card-box vl-form">

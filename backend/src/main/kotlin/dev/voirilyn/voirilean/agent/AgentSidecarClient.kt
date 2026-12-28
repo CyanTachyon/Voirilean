@@ -84,6 +84,20 @@ private data class SidecarTestMcpRequest(val server: McpServerConfig, val allowP
  * Extracts `/agent-sidecar/server.js` from `voirilean.jar` and auto-detects or downloads portable `bun`.
  */
 class AgentSidecarClient {
+    companion object {
+        fun buildProxyEnv(proxyUrl: String, noProxy: List<String>): Map<String, String> {
+            val proxy = proxyUrl.trim()
+            if (proxy.isEmpty()) return emptyMap()
+            val bypass = (listOf("127.0.0.1", "localhost", "::1") + noProxy)
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+            return mapOf(
+                "HTTP_PROXY" to proxy, "HTTPS_PROXY" to proxy,
+                "http_proxy" to proxy, "https_proxy" to proxy,
+                "NO_PROXY" to bypass, "no_proxy" to bypass,
+            )
+        }
+    }
+
     private val logger = VoirileanLogger.getLogger<AgentSidecarClient>()
     private val startMutex = Mutex()
     private val client = HttpClient(CIO) {
@@ -166,14 +180,15 @@ class AgentSidecarClient {
                 "SIDECAR_HOST" to "127.0.0.1", "SIDECAR_PORT" to port.toString(),
                 "SIDECAR_SHARED_SECRET" to sharedSecret,
                 "CENTRAL_CALLBACK_URL" to "http://127.0.0.1:${dep.port}${dep.rootPath.trimEnd('/')}",
-            ))
+            ) + buildProxyEnv(cfg.proxyUrl, cfg.noProxy))
         }.start()
         process = proc; resolvedUrl = baseUrl
 
+        val logSecrets = listOfNotNull(sharedSecret, cfg.proxyUrl.trim().takeIf { it.isNotEmpty() })
         Thread({
             runCatching {
                 proc.inputStream.bufferedReader().forEachLine {
-                    logger.info("[agent-sidecar] ${AgentCrypto.redactSecrets(it, listOf(sharedSecret))}")
+                    logger.info("[agent-sidecar] ${AgentCrypto.redactSecrets(it, logSecrets)}")
                 }
             }
         }, "agent-sidecar-log").apply { isDaemon = true; start() }
@@ -254,6 +269,20 @@ class AgentSidecarClient {
 
     suspend fun steerRun(runId: String, message: String): Boolean =
         resolvedUrl?.let { req(HttpMethod.Post, "$it/runs/$runId/steer", contentNegotiationJson.encodeToString(SteerAgentRunRequest(message))).status.isSuccess() } ?: false
+
+    /** Stops the managed local sidecar when no runs are active so updated proxy env takes effect immediately on next call. */
+    suspend fun restartIfIdle(): Boolean = startMutex.withLock {
+        val url = resolvedUrl ?: return@withLock false
+        if (process?.isAlive != true) return@withLock false
+        val active = runCatching {
+            contentNegotiationJson.parseToJsonElement(req(HttpMethod.Get, "$url/health").bodyAsText())
+                .jsonObject["activeRuns"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        }.getOrNull() ?: return@withLock false
+        if (active > 0) return@withLock false
+        stop()
+        logger.info("Stopped idle agent-sidecar to apply updated proxy configuration on next request")
+        true
+    }
 
     fun stop() {
         val p = process; process = null; resolvedUrl = null
