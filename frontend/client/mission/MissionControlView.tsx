@@ -81,6 +81,8 @@ type ListFilter = "live_focus" | "ready" | "agents" | "history";
 type HistorySubFilter = "all" | "acceptance" | "typecheck" | "diagnostic";
 type HistoryStateFilter = "all" | "succeeded" | "failed" | "cancelled";
 type HistoryDominoFilter = "all" | "true" | "false";
+type AgentStatusFilter = "active" | "finished" | "all";
+type AgentSortBy = "finished" | "started";
 
 function formatJobStageBreakdown(j: OpsJobRow): string | undefined {
   const parts = (
@@ -414,7 +416,8 @@ export function MissionControlView({
   const [historyDominoFilter, setHistoryDominoFilter] = useState<HistoryDominoFilter>("all");
   const [projectFilter, setProjectFilter] = useState("");
   const [onlyMyAgents, setOnlyMyAgents] = useState(false);
-  const [onlyActiveAgents, setOnlyActiveAgents] = useState(true);
+  const [agentStatusFilter, setAgentStatusFilter] = useState<AgentStatusFilter>("active");
+  const [agentSort, setAgentSort] = useState<AgentSortBy>("finished");
   const isCompact = useMediaQuery("(max-width: 640px)");
   const initialHasQuery = useMemo(() => Boolean(initQs.get("q")?.trim()), [initQs]);
   const autoTabCheckedRef = useRef(false);
@@ -513,7 +516,7 @@ export function MissionControlView({
     });
   }, []);
 
-  const agentScopeKey = `${onlyMyAgents ? "mine" : "all"}:${onlyActiveAgents ? "active" : "all"}:${debouncedQuery}:${authVersion}`;
+  const agentScopeKey = `${onlyMyAgents ? "mine" : "all"}:${agentStatusFilter}:${agentSort}:${debouncedQuery}:${authVersion}`;
   const agentList = useInfiniteSlice<AgentRunSummary>({
     enabled: tab === "live",
     scopeKey: agentScopeKey,
@@ -529,7 +532,8 @@ export function MissionControlView({
             begin,
             count,
             onlyMine: onlyMyAgents,
-            onlyActive: onlyActiveAgents,
+            status: agentStatusFilter,
+            sort: agentSort,
             q: debouncedQuery || undefined,
           },
           signal,
@@ -539,7 +543,7 @@ export function MissionControlView({
         }
         return res.runs;
       },
-      [onlyMyAgents, onlyActiveAgents, debouncedQuery],
+      [onlyMyAgents, agentStatusFilter, agentSort, debouncedQuery],
     ),
   });
   agentRunsSetItemsRef.current = agentList.setItems;
@@ -1038,6 +1042,7 @@ export function MissionControlView({
   const scopedReadyCount = readyCardsAll.filter(item => !projectFilter || item.projectId === projectFilter).length;
   const scopedAgentTotal = agentCounts?.totalCount ?? 0;
   const scopedActiveAgentCount = agentCounts?.activeCount ?? 0;
+  const scopedFinishedAgentCount = Math.max(0, scopedAgentTotal - scopedActiveAgentCount);
   const backendRecentTotal = ops?.finishedJobsCount ?? null;
   const historyTabCountText = backendRecentTotal != null ? backendRecentTotal.toLocaleString() : "";
   const compactHistoryTabCountText =
@@ -1146,15 +1151,26 @@ export function MissionControlView({
 
             {listFilter === "agents" && (
               <div className="mission-board-subrow">
-                <SlidingTabs<"active" | "all">
+                <SlidingTabs<AgentStatusFilter>
                   variant="sm"
                   ariaLabel="托管 Agent 状态筛选"
-                  value={onlyActiveAgents ? "active" : "all"}
-                  onChange={v => setOnlyActiveAgents(v === "active")}
+                  value={agentStatusFilter}
+                  onChange={setAgentStatusFilter}
                   items={[
-                    { value: "active", label: `仅活跃 (${scopedActiveAgentCount.toLocaleString()})` },
+                    { value: "active", label: `活跃 (${scopedActiveAgentCount.toLocaleString()})` },
+                    { value: "finished", label: `结束 (${scopedFinishedAgentCount.toLocaleString()})` },
                     { value: "all", label: `全部 (${scopedAgentTotal.toLocaleString()})` },
                   ]}
+                />
+                <VlSelect<AgentSortBy>
+                  size="sm"
+                  ariaLabel="托管 Agent 排序方式"
+                  value={agentSort}
+                  options={[
+                    { value: "finished", label: "按结束时间" },
+                    { value: "started", label: "按开始时间" },
+                  ]}
+                  onChange={setAgentSort}
                 />
                 {user && <VlCheckbox checked={onlyMyAgents} onChange={setOnlyMyAgents} label="仅看我的" />}
               </div>
@@ -1257,9 +1273,11 @@ export function MissionControlView({
                     <div className="mission-empty-inline">
                       {scopedAgentTotal === 0 && !debouncedQuery
                         ? "暂无内置托管 Agent 运行记录。点击上方「启动托管 Agent」或打开任意 READY 卡片档案派单。"
-                        : onlyActiveAgents && scopedAgentTotal > 0 && !debouncedQuery
-                          ? "当前暂无运行中的托管 Agent，可切换「全部」查看历史记录。"
-                          : "当前筛选条件下暂无匹配的托管 Agent 运行记录。"}
+                        : agentStatusFilter === "active" && scopedAgentTotal > 0 && !debouncedQuery
+                          ? "当前暂无运行中的托管 Agent，可切换「结束」或「全部」查看历史记录。"
+                          : agentStatusFilter === "finished" && scopedAgentTotal > 0 && !debouncedQuery
+                            ? "当前暂无已结束的托管 Agent 运行记录。"
+                            : "当前筛选条件下暂无匹配的托管 Agent 运行记录。"}
                     </div>
                   )
                 ) : (

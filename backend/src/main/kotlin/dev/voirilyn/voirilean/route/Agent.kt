@@ -66,11 +66,16 @@ fun Route.agentRoutes() {
                     raw.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId"))
                 }
                 val onlyMine = q["onlyMine"]?.toBooleanStrictOrNull() == true
-                val onlyActive = q["onlyActive"]?.toBooleanStrictOrNull() == true
+                val statusFilter = (q["status"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "all").also {
+                    if (it !in setOf("all", "active", "finished")) finishCall(HttpStatus.BadRequest.subStatus("无效的 status 参数: $it"))
+                }
+                val sortBy = (q["sort"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "finished").also {
+                    if (it !in setOf("finished", "started")) finishCall(HttpStatus.BadRequest.subStatus("无效的 sort 参数: $it"))
+                }
                 val search = q["q"]?.trim()?.takeIf { it.isNotEmpty() }?.also {
                     if (it.length > 200) finishCall(HttpStatus.BadRequest.subStatus("搜索词过长"))
                 }
-                finishCall(HttpStatus.OK, svc.listRunsPage(call.getLoginUser(), begin, count, onlyMine, onlyActive, pid, search))
+                finishCall(HttpStatus.OK, svc.listRunsPage(call.getLoginUser(), begin, count, onlyMine, statusFilter, sortBy, pid, search))
             }
             get("/{id}") {
                 call.requireDashboardRead()

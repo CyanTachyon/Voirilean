@@ -355,14 +355,15 @@ export function fetchOperationsHistory(
 }
 
 export function fetchAgentRunsPage(
-  opts: { begin?: number; count?: number; onlyMine?: boolean; onlyActive?: boolean; projectId?: string; q?: string } = {},
+  opts: { begin?: number; count?: number; onlyMine?: boolean; status?: "active" | "finished" | "all"; sort?: "finished" | "started"; projectId?: string; q?: string } = {},
   signal?: AbortSignal,
 ): Promise<AgentRunsPageResponse> {
   const qs = new URLSearchParams();
   if (opts.begin != null && opts.begin > 0) qs.set("begin", String(opts.begin));
   if (opts.count != null && opts.count > 0) qs.set("count", String(opts.count));
   if (opts.onlyMine) qs.set("onlyMine", "true");
-  if (opts.onlyActive) qs.set("onlyActive", "true");
+  if (opts.status && opts.status !== "all") qs.set("status", opts.status);
+  if (opts.sort && opts.sort !== "finished") qs.set("sort", opts.sort);
   if (opts.projectId) qs.set("projectId", opts.projectId);
   if (opts.q?.trim()) qs.set("q", opts.q.trim());
   const suffix = qs.toString() ? `?${qs}` : "";

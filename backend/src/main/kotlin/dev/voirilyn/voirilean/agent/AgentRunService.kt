@@ -541,12 +541,13 @@ class AgentRunService(
         begin: Long = 0L,
         count: Int = 30,
         onlyMine: Boolean = false,
-        onlyActive: Boolean = false,
+        statusFilter: String = "all",
+        sortBy: String = "finished",
         projectId: ProjectId? = null,
         searchQuery: String? = null,
     ): AgentRunsPageResponse {
         val scopedUserId = if (onlyMine && viewer != null) viewer.id else null
-        val slice = runs.listSlice(begin, count, scopedUserId, projectId, onlyActive, searchQuery)
+        val slice = runs.listSlice(begin, count, scopedUserId, projectId, statusFilter, sortBy, searchQuery)
         val (activeCount, totalCount) = runs.countScope(scopedUserId, projectId)
         return AgentRunsPageResponse(
             runs = Slice(slice.totalSize, slice.begin, hydrateSummaries(slice.list)),

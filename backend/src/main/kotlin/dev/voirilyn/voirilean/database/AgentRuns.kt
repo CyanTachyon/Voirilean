@@ -105,7 +105,8 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
         count: Int = 30,
         userId: UserId? = null,
         projectId: ProjectId? = null,
-        onlyActive: Boolean = false,
+        statusFilter: String = "all",
+        sortBy: String = "finished",
         searchQuery: String? = null,
     ): Slice<AgentRunSummary> = query {
         val pattern = likePattern(searchQuery)
@@ -120,7 +121,10 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
             var cond: Op<Boolean> = Op.TRUE
             if (userId != null) cond = cond and (table.userId eq userId)
             if (projectId != null) cond = cond and ((table.projectId eq projectId) or table.projectId.isNull())
-            if (onlyActive) cond = cond and (table.status inList activeStatuses)
+            when (statusFilter) {
+                "active" -> cond = cond and (table.status inList activeStatuses)
+                "finished" -> cond = cond and (table.status notInList activeStatuses)
+            }
             if (pattern != null) {
                 var searchCond: Op<Boolean> =
                     table.projectId.lowerTextLike(pattern) or
@@ -138,13 +142,18 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
             }
             cond
         }
-        val ordered = if (onlyActive) {
-            query.orderBy(table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
+        val timeOrder: Array<Pair<Expression<*>, SortOrder>> = if (sortBy == "started") {
+            arrayOf(table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
         } else {
+            arrayOf(table.finishedAt to SortOrder.DESC_NULLS_LAST, table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
+        }
+        val ordered = if (statusFilter == "all") {
             val activeOrder = Case()
                 .When(Op.build { table.status inList activeStatuses }, intLiteral(0))
                 .Else(intLiteral(1))
-            query.orderBy(activeOrder to SortOrder.ASC, table.createdAt to SortOrder.DESC, table.id to SortOrder.DESC)
+            query.orderBy(activeOrder to SortOrder.ASC, *timeOrder)
+        } else {
+            query.orderBy(*timeOrder)
         }
         ordered.asSlice(begin, count).map(::deserialize)
     }
