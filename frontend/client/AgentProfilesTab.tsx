@@ -15,10 +15,10 @@ interface ProfileDraft {
 
 const USER_AGENT_PRESETS: readonly { label: string; value: string }[] = [
   { label: "默认 (pi)", value: "" },
-  { label: "OpenCode", value: "opencode/1.2.15" },
-  { label: "Claude Code", value: "claude-cli/2.1.76 (external, cli)" },
-  { label: "Codex CLI", value: "codex_cli_rs/0.114.0" },
-  { label: "ZCode", value: "zcode/1.0.0" },
+  { label: "OpenCode", value: "opencode/2.7.0" },
+  { label: "Claude Code", value: "claude-cli/2.1.358 (external, cli)" },
+  { label: "Codex CLI", value: "codex_cli_rs/0.180.0" },
+  { label: "ZCode", value: "ZCode/3.0.0" },
 ];
 
 const draftPayload = (d: ProfileDraft) => ({
@@ -207,7 +207,7 @@ export function AgentProfilesTab() {
             </div>
             <label>
               <span>自定义 User-Agent（可选，留空沿用 pi 默认）</span>
-              <input value={draft.userAgent} maxLength={256} onChange={e => setDraft({ ...draft, userAgent: e.target.value })} placeholder="如 opencode/1.2.15（同时关闭 pi 归属头）" />
+              <input value={draft.userAgent} maxLength={256} onChange={e => setDraft({ ...draft, userAgent: e.target.value })} placeholder="如 opencode/2.7.0（同时关闭 pi 归属头）" />
               <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
                 <span className="vl-dep-hint" style={{ margin: 0 }}>快捷预设：</span>
                 {USER_AGENT_PRESETS.map(preset => (
