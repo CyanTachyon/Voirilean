@@ -1,5 +1,5 @@
 import { Agent, type AgentEvent, type ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { normalizeContext, type AssistantMessage } from "@earendil-works/pi-ai";
+import { normalizeContext, type AssistantMessage, type ClientIdentity } from "@earendil-works/pi-ai";
 import { createExternalTools, type WebSearchConfigDto } from "./externalTools.ts";
 import { connectMcpServers, type ConnectedMcpBundle, type McpServerConfigDto } from "./mcpTools.ts";
 import { createScopedModels, resolveProfileModel, type ProfilePayload } from "./providers.ts";
@@ -67,6 +67,11 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   });
 }
 
+export function buildClientIdentity(profile: Pick<ProfilePayload, "userAgent">): ClientIdentity | undefined {
+  const ua = (profile.userAgent || "").trim();
+  return ua ? { userAgent: { custom: ua }, attribution: null } : undefined;
+}
+
 export async function testLlmProfile(
   profile: ProfilePayload,
   onOAuthRefresh?: (credJson: string) => Promise<void> | void,
@@ -76,7 +81,8 @@ export async function testLlmProfile(
     const models = createScopedModels(profile, onOAuthRefresh ? (c) => onOAuthRefresh(JSON.stringify(c)) : undefined);
     const model = resolveProfileModel(models, profile);
     const ctx = normalizeContext({ systemPrompt: "Reply briefly with OK.", messages: [{ role: "user", content: "Ping. Reply with OK.", timestamp: Date.now() }] });
-    const msg = await models.streamSimple(model, ctx, { maxTokens: 32, sessionId: `vl-test-${crypto.randomUUID()}` }).result();
+    const identity = buildClientIdentity(profile);
+    const msg = await models.streamSimple(model, ctx, { maxTokens: 32, sessionId: `vl-test-${crypto.randomUUID()}`, ...(identity ? { identity } : {}) }).result();
     if (msg.stopReason === "error" || msg.stopReason === "aborted") {
       return { ok: false, latencyMs: Date.now() - start, error: msg.errorMessage || `Provider stopped: ${msg.stopReason}` };
     }
@@ -129,6 +135,7 @@ export class SidecarRunManager {
         thinkingLevel: resolveThinkingLevel(payload.profile.reasoningEffort),
         tools: baseTools,
       },
+      identity: buildClientIdentity(payload.profile),
       streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, { ...opts, sessionId: opts?.sessionId || payload.runId }),
       toolExecution: "sequential",
       steeringMode: "one-at-a-time",

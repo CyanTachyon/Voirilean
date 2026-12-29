@@ -41,6 +41,7 @@ data class SidecarProfilePayload(
     val provider: String,
     val authType: LlmAuthType = LlmAuthType.API_KEY,
     val baseUrl: String? = null,
+    val userAgent: String? = null,
     val model: String,
     val credential: String,
     val reasoningEffort: String? = null,

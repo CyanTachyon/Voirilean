@@ -784,6 +784,7 @@ PostgreSQL 共创建 **17 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `provider` | `VARCHAR(48)` | `NOT NULL` | `pi-ai` 内置 43+ 厂商 ID（如 `openai`、`openai-codex`、`anthropic`、`google`、`deepseek`、`openrouter`、`kimi-coding`、`github-copilot`、`xai` 等）或 4 种自定义中转协议（`custom-openai-responses`/`custom-openai-completions`/`custom-anthropic`/`custom-google`） |
 | `auth_type` | `VARCHAR(16)` | `NOT NULL DEFAULT 'API_KEY'` | `API_KEY` 或 `OAUTH`（订阅 OAuth 令牌 JSON 同样加密存入 `api_key_enc`，刷新后经回环回调自动回写） |
 | `base_url` | `VARCHAR(512)` | `NULL` | 可选自定义端点（经 `AgentUrlGuard` SSRF 校验） |
+| `user_agent` | `VARCHAR(256)` | `NULL` | 可选自定义 HTTP `User-Agent`（经控制字符校验；留空沿用 `pi` 默认，设置后通过 `pi-ai` `ClientIdentity` 覆盖出站 UA 并关闭 `pi` 归属头，前端提供常见 harness 快捷预设） |
 | `api_key_enc` | `TEXT` | `NOT NULL` | `v1:<base64(iv12 || ciphertext+tag16)>` AES-256-GCM 密文 |
 | `key_hint` | `VARCHAR(32)` | `NOT NULL` | 脱敏前缀/后缀提示（如 `sk-12...abcd`） |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | `NOT NULL` | 创建与更新时间 |

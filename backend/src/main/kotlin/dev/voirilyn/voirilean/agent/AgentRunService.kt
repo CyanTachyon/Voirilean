@@ -111,6 +111,7 @@ class AgentRunService(
         val profileId: String?,
         val name: String?,
         val baseUrl: String?,
+        val userAgent: String?,
         val createdAtMs: Long = System.currentTimeMillis(),
     )
 
@@ -245,6 +246,15 @@ class AgentRunService(
                 .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效的 baseUrl")) }
         }
 
+    private fun validateUserAgent(raw: String?): String? =
+        raw?.trim()?.takeIf { it.isNotEmpty() }?.also { ua ->
+            if (ua.length > 256) finishCall(HttpStatus.BadRequest.subStatus("User-Agent 不能超过 256 个字符"))
+            if (ua.any { it < ' ' || it == '\u007F' }) finishCall(HttpStatus.BadRequest.subStatus("User-Agent 不能包含换行或控制字符"))
+        }
+
+    private fun UserLlmProfileRecord.toSidecarPayload(model: String, credential: String, reasoningEffort: String?): SidecarProfilePayload =
+        SidecarProfilePayload(id, provider, authType, baseUrl, userAgent, model, credential, reasoningEffort)
+
     private fun validateEffort(raw: String?): String? =
         raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.also {
             if (it !in effortLevels) finishCall(HttpStatus.BadRequest.subStatus("无效的 reasoningEffort: $it"))
@@ -359,7 +369,7 @@ class AgentRunService(
         val apiKey = req.apiKey?.trim()?.takeIf { it.isNotEmpty() } ?: finishCall(HttpStatus.BadRequest.subStatus("API Key 不能为空"))
         return profiles.create(
             user.id, name, validateProvider(req.provider), LlmAuthType.API_KEY,
-            validateBaseUrl(req.baseUrl), encryptSecret(apiKey), AgentCrypto.maskApiKey(apiKey),
+            validateBaseUrl(req.baseUrl), validateUserAgent(req.userAgent), encryptSecret(apiKey), AgentCrypto.maskApiKey(apiKey),
         ).toView()
     }
 
@@ -372,6 +382,7 @@ class AgentRunService(
             profileId, name, validateProvider(req.provider),
             if (newKey != null) LlmAuthType.API_KEY else existing.authType,
             validateBaseUrl(req.baseUrl),
+            validateUserAgent(req.userAgent),
             newKey?.let(::encryptSecret) ?: existing.apiKeyEnc,
             newKey?.let(AgentCrypto::maskApiKey) ?: existing.keyHint,
         ) ?: finishCall(HttpStatus.NotFound)).toView()
@@ -391,10 +402,11 @@ class AgentRunService(
             ?: catProv?.defaultModelId ?: catProv?.models?.firstOrNull()?.id
             ?: finishCall(HttpStatus.BadRequest.subStatus("该自定义中转缺少默认模型，请填写一个测试模型 ID"))
         val baseUrl = if (req.baseUrl != null) validateBaseUrl(req.baseUrl) else saved?.baseUrl
+        val userAgent = if (req.userAgent != null) validateUserAgent(req.userAgent) else saved?.userAgent
         val manualKey = req.apiKey?.trim()?.takeIf { it.isNotEmpty() }
         val authType = if (manualKey != null) LlmAuthType.API_KEY else (saved?.authType ?: LlmAuthType.API_KEY)
         val credential = manualKey ?: saved?.let { decryptSecret(it.apiKeyEnc) } ?: finishCall(HttpStatus.BadRequest.subStatus("缺少 API Key 或 OAuth 凭据"))
-        val resp = sidecarClient.testProfile(SidecarProfilePayload(saved?.id, provider, authType, baseUrl, model, credential, null))
+        val resp = sidecarClient.testProfile(SidecarProfilePayload(saved?.id, provider, authType, baseUrl, userAgent, model, credential, null))
         return resp.copy(error = resp.error?.let { AgentCrypto.redactSecrets(it, listOf(credential)) })
     }
 
@@ -403,13 +415,14 @@ class AgentRunService(
         val provider = validateProvider(req.provider)
         val profileId = req.profileId?.trim()?.takeIf { it.isNotEmpty() }?.also { requireProfileOwner(user, it) }
         val baseUrl = validateBaseUrl(req.baseUrl)
+        val userAgent = validateUserAgent(req.userAgent)
         val snap = runCatching { sidecarClient.startOAuth(provider) }
             .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "启动 OAuth 登录失败")) }
         if (snap.status == "FAILED") finishCall(HttpStatus.BadRequest.subStatus(snap.error ?: "启动 OAuth 登录失败"))
         val now = System.currentTimeMillis()
         pendingOAuthFlows.entries.removeIf { now - it.value.createdAtMs > 16 * 60_000L }
         pendingOAuthFlows[snap.flowId] = PendingOAuthFlow(
-            user.id, provider, profileId, req.name?.trim()?.take(64)?.takeIf { it.isNotEmpty() }, baseUrl,
+            user.id, provider, profileId, req.name?.trim()?.take(64)?.takeIf { it.isNotEmpty() }, baseUrl, userAgent,
         )
         return snap
     }
@@ -428,11 +441,11 @@ class AgentRunService(
                 val existing = requireProfileOwner(user, pending.profileId)
                 profiles.update(
                     existing.id, pending.name ?: existing.name, pending.provider, LlmAuthType.OAUTH,
-                    pending.baseUrl ?: existing.baseUrl, enc, hint,
+                    pending.baseUrl ?: existing.baseUrl, pending.userAgent ?: existing.userAgent, enc, hint,
                 ) ?: finishCall(HttpStatus.NotFound)
             } else {
                 val catName = runCatching { listProviders().firstOrNull { it.id == pending.provider }?.name }.getOrNull()
-                profiles.create(user.id, (pending.name ?: catName ?: pending.provider).take(64), pending.provider, LlmAuthType.OAUTH, pending.baseUrl, enc, hint)
+                profiles.create(user.id, (pending.name ?: catName ?: pending.provider).take(64), pending.provider, LlmAuthType.OAUTH, pending.baseUrl, pending.userAgent, enc, hint)
             }
             return snap.copy(profile = saved.toView())
         }
@@ -580,7 +593,7 @@ class AgentRunService(
         val profile = run.profileId?.let { profiles.findById(it) }?.takeIf { it.userId == owner.id } ?: return null
         val model = run.model?.takeIf { it.isNotBlank() } ?: return null
         val cred = runCatching { AgentCrypto.decrypt(profile.apiKeyEnc, agentCentralConfig.encryptionKey) }.getOrNull() ?: return null
-        return owner to SidecarProfilePayload(profile.id, profile.provider, profile.authType, profile.baseUrl, model, cred, run.reasoningEffort)
+        return owner to profile.toSidecarPayload(model, cred, run.reasoningEffort)
     }
 
     private suspend fun closeSandboxQuietly(binding: ActiveSandboxBinding, reason: String) {
@@ -849,7 +862,7 @@ class AgentRunService(
             )
             spawnLoop(
                 run = runRec, user = user,
-                profilePayload = SidecarProfilePayload(profile.id, profile.provider, profile.authType, profile.baseUrl, chosenModel, credential, chosenEffort),
+                profilePayload = profile.toSidecarPayload(chosenModel, credential, chosenEffort),
                 workerNode = chosenNode, sandboxId = sandboxId, runToken = runToken,
                 initialRequestedCode = requestedCode, initialResumeSid = resumeSid, initialResumeCardCode = resumeCardCode,
             )

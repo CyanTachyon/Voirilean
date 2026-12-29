@@ -493,4 +493,45 @@ describe("agent-sidecar", () => {
       } finally { m2.cancelFlow(s2.flowId); }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  test("custom profile userAgent overrides outgoing HTTP User-Agent in testLlmProfile and startRun", async () => {
+    const seenUas: string[] = [];
+    const mockLlm = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      fetch(req) {
+        seenUas.push(req.headers.get("user-agent") || "");
+        return sseResponse("ua-ok", { role: "assistant", content: "OK" }, "stop", { prompt_tokens: 5, completion_tokens: 2 });
+      },
+    });
+    let resolveDone!: () => void;
+    const donePromise = new Promise<void>((r) => { resolveDone = r; });
+    const mockCentral = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        const { pathname } = new URL(req.url);
+        if (pathname.endsWith("/before-complete")) return Response.json({ action: "finish" });
+        if (pathname.endsWith("/complete")) resolveDone();
+        return Response.json({ ok: true });
+      },
+    });
+    const app = createSidecarApp({ centralCallbackUrl: `http://127.0.0.1:${mockCentral.port}`, sharedSecret: "tok-ua", retryDelaysMs: [10] });
+    try {
+      const base = `http://127.0.0.1:${mockLlm.port}/v1`;
+      const rDefault = await testLlmProfile({ provider: "custom-openai-completions", baseUrl: base, model: "mock", credential: "k" });
+      expect(rDefault.ok).toBe(true);
+      expect(seenUas[0]).toMatch(/^pi\//);
+
+      const rCustom = await testLlmProfile({ provider: "custom-openai-completions", baseUrl: base, userAgent: "opencode/1.2.15", model: "mock", credential: "k" });
+      expect(rCustom.ok).toBe(true);
+      expect(seenUas[1]).toBe("opencode/1.2.15");
+
+      expect((await startRunReq(app, "tok-ua", mockLlm.port, {
+        runId: "ua-run-1",
+        profile: { provider: "custom-openai-completions", baseUrl: base, userAgent: "claude-cli/2.1.76 (external, cli)", model: "mock", credential: "k" },
+        userPrompt: "hi",
+      })).status).toBe(202);
+      await withTimeout(donePromise);
+      expect(seenUas[2]).toBe("claude-cli/2.1.76 (external, cli)");
+    } finally { mockCentral.stop(true); mockLlm.stop(true); }
+  });
 });

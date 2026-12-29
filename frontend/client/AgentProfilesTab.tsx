@@ -10,11 +10,19 @@ import { toast } from "./ToastHost";
 
 interface ProfileDraft {
   id: string | null; name: string; provider: string; authMode: "API_KEY" | "OAUTH";
-  baseUrl: string; apiKey: string; testModel: string;
+  baseUrl: string; userAgent: string; apiKey: string; testModel: string;
 }
 
+const USER_AGENT_PRESETS: readonly { label: string; value: string }[] = [
+  { label: "默认 (pi)", value: "" },
+  { label: "OpenCode", value: "opencode/1.2.15" },
+  { label: "Claude Code", value: "claude-cli/2.1.76 (external, cli)" },
+  { label: "Codex CLI", value: "codex_cli_rs/0.114.0" },
+  { label: "ZCode", value: "zcode/1.0.0" },
+];
+
 const draftPayload = (d: ProfileDraft) => ({
-  name: d.name.trim(), provider: d.provider, baseUrl: d.baseUrl.trim() || null, apiKey: d.apiKey.trim() || null,
+  name: d.name.trim(), provider: d.provider, baseUrl: d.baseUrl.trim() || null, userAgent: d.userAgent.trim(), apiKey: d.apiKey.trim() || null,
 });
 
 export function AgentProfilesTab() {
@@ -89,7 +97,7 @@ export function AgentProfilesTab() {
     setOauthInput("");
     void runBusy(async () => {
       const snap = await apiFetch<OAuthFlowStatusView>("/api/agent/oauth/start", {
-        method: "POST", body: JSON.stringify({ provider: draft.provider, profileId: draft.id, name: draft.name.trim() || null, baseUrl: draft.baseUrl.trim() || null }),
+        method: "POST", body: JSON.stringify({ provider: draft.provider, profileId: draft.id, name: draft.name.trim() || null, baseUrl: draft.baseUrl.trim() || null, userAgent: draft.userAgent.trim() || null }),
       });
       if (snap.status === "FAILED") { setError(snap.error || "OAuth 登录失败"); return; }
       setOauthFlow(snap);
@@ -130,7 +138,7 @@ export function AgentProfilesTab() {
             <button type="button" className="vl-btn sm primary" disabled={providers.length === 0} onClick={() => {
               const first = providers[0]; if (!first) return;
               setError("");
-              setDraft({ id: null, name: "", provider: first.id, authMode: !first.supportsApiKey && first.supportsOAuth ? "OAUTH" : "API_KEY", baseUrl: "", apiKey: "", testModel: "" });
+              setDraft({ id: null, name: "", provider: first.id, authMode: !first.supportsApiKey && first.supportsOAuth ? "OAUTH" : "API_KEY", baseUrl: "", userAgent: "", apiKey: "", testModel: "" });
             }}><Plus size={13} /> {loading && providers.length === 0 ? "加载目录…" : "新增厂商账号"}</button>
           )}
         </div>
@@ -197,6 +205,23 @@ export function AgentProfilesTab() {
               <label><span>账号名称</span><input required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} placeholder={`如 ${selectedProvider.name}`} /></label>
               <label><span>自定义 Base URL（可选，仅 https://）</span><input value={draft.baseUrl} onChange={e => setDraft({ ...draft, baseUrl: e.target.value })} placeholder={selectedProvider.baseUrl || "留空使用官方默认端点"} /></label>
             </div>
+            <label>
+              <span>自定义 User-Agent（可选，留空沿用 pi 默认）</span>
+              <input value={draft.userAgent} maxLength={256} onChange={e => setDraft({ ...draft, userAgent: e.target.value })} placeholder="如 opencode/1.2.15（同时关闭 pi 归属头）" />
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 6 }}>
+                <span className="vl-dep-hint" style={{ margin: 0 }}>快捷预设：</span>
+                {USER_AGENT_PRESETS.map(preset => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className={`vl-btn sm${draft.userAgent.trim() === preset.value ? " primary" : ""}`}
+                    onClick={() => setDraft({ ...draft, userAgent: preset.value })}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </label>
             {selectedProvider.supportsApiKey && selectedProvider.supportsOAuth && (
               <SlidingTabs<"API_KEY" | "OAUTH"> ariaLabel="认证方式" value={draft.authMode} onChange={v => setDraft({ ...draft, authMode: v })} items={[
                 { value: "API_KEY", label: "API Key 认证" },
@@ -243,11 +268,11 @@ export function AgentProfilesTab() {
                   </div>
                   <div className="vl-drive-actions">
                     <button type="button" className="vl-btn sm" disabled={Boolean(testingId)} onClick={() => void handleTest(p.id)}><PlugZap size={12} /> {testingId === p.id ? "测试中…" : "测试"}</button>
-                    <button type="button" className="vl-btn sm" disabled={providers.length === 0} onClick={() => setDraft({ id: p.id, name: p.name, provider: p.provider, authMode: p.authType, baseUrl: p.baseUrl || "", apiKey: "", testModel: "" })}><Pencil size={12} /> 编辑</button>
+                    <button type="button" className="vl-btn sm" disabled={providers.length === 0} onClick={() => setDraft({ id: p.id, name: p.name, provider: p.provider, authMode: p.authType, baseUrl: p.baseUrl || "", userAgent: p.userAgent || "", apiKey: "", testModel: "" })}><Pencil size={12} /> 编辑</button>
                     <button type="button" className="vl-btn sm danger" onClick={() => void handleDelete(p)}><Trash2 size={12} /> 删除</button>
                   </div>
                 </div>
-                <div className="vl-project-meta"><span>凭据：<code>{p.keyHint}</code></span><span>Endpoint：<code>{p.baseUrl || "官方默认"}</code></span></div>
+                <div className="vl-project-meta"><span>凭据：<code>{p.keyHint}</code></span><span>Endpoint：<code>{p.baseUrl || "官方默认"}</code></span>{p.userAgent && <span>UA：<code>{p.userAgent}</code></span>}</div>
               </div>
             ))}
           </div>

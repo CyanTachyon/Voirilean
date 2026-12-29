@@ -805,6 +805,7 @@ export interface UserLlmProfileView {
   provider: string;
   authType: LlmAuthType;
   baseUrl?: string | null;
+  userAgent?: string | null;
   keyHint: string;
   createdAt: string;
   updatedAt: string;

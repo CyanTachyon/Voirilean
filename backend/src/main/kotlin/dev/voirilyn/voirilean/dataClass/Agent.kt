@@ -45,12 +45,13 @@ data class UserLlmProfileRecord(
     val provider: String,
     val authType: LlmAuthType,
     val baseUrl: String?,
+    val userAgent: String? = null,
     val apiKeyEnc: String,
     val keyHint: String,
     val createdAt: Instant,
     val updatedAt: Instant,
 ) {
-    fun toView() = UserLlmProfileView(id, name, provider, authType, baseUrl, keyHint, createdAt, updatedAt)
+    fun toView() = UserLlmProfileView(id, name, provider, authType, baseUrl, userAgent, keyHint, createdAt, updatedAt)
 }
 
 @Serializable
@@ -60,6 +61,7 @@ data class UserLlmProfileView(
     val provider: String,
     val authType: LlmAuthType = LlmAuthType.API_KEY,
     val baseUrl: String? = null,
+    val userAgent: String? = null,
     val keyHint: String,
     val createdAt: Instant,
     val updatedAt: Instant,
@@ -70,6 +72,7 @@ data class UpsertLlmProfileRequest(
     val name: String,
     val provider: String,
     val baseUrl: String? = null,
+    val userAgent: String? = null,
     val apiKey: String? = null,
 )
 
@@ -78,6 +81,7 @@ data class TestLlmProfileRequest(
     val profileId: String? = null,
     val provider: String? = null,
     val baseUrl: String? = null,
+    val userAgent: String? = null,
     val model: String? = null,
     val apiKey: String? = null,
 )
@@ -96,6 +100,7 @@ data class StartOAuthFlowRequest(
     val profileId: String? = null,
     val name: String? = null,
     val baseUrl: String? = null,
+    val userAgent: String? = null,
 )
 
 @Serializable

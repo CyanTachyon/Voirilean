@@ -18,6 +18,7 @@ class UserLlmProfiles : SqlDao<UserLlmProfiles.UserLlmProfileTable>(UserLlmProfi
         val provider = varchar("provider", 48)
         val authType = enumerationByName<LlmAuthType>("auth_type", 16).default(LlmAuthType.API_KEY)
         val baseUrl = varchar("base_url", 512).nullable()
+        val userAgent = varchar("user_agent", 256).nullable()
         val apiKeyEnc = text("api_key_enc")
         val keyHint = varchar("key_hint", 48)
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
@@ -29,14 +30,14 @@ class UserLlmProfiles : SqlDao<UserLlmProfiles.UserLlmProfileTable>(UserLlmProfi
 
     private fun deserialize(r: ResultRow) = UserLlmProfileRecord(
         r[table.id], r[table.userId], r[table.name], r[table.provider], r[table.authType], r[table.baseUrl],
-        r[table.apiKeyEnc], r[table.keyHint], r[table.createdAt], r[table.updatedAt],
+        r[table.userAgent], r[table.apiKeyEnc], r[table.keyHint], r[table.createdAt], r[table.updatedAt],
     )
 
     private fun UpdateBuilder<*>.writeFields(
-        name: String, provider: String, authType: LlmAuthType, baseUrl: String?, apiKeyEnc: String, keyHint: String,
+        name: String, provider: String, authType: LlmAuthType, baseUrl: String?, userAgent: String?, apiKeyEnc: String, keyHint: String,
     ) {
         this[table.name] = name; this[table.provider] = provider; this[table.authType] = authType
-        this[table.baseUrl] = baseUrl; this[table.apiKeyEnc] = apiKeyEnc; this[table.keyHint] = keyHint
+        this[table.baseUrl] = baseUrl; this[table.userAgent] = userAgent; this[table.apiKeyEnc] = apiKeyEnc; this[table.keyHint] = keyHint
     }
 
     suspend fun listByUser(userId: UserId): List<UserLlmProfileRecord> = query {
@@ -53,24 +54,24 @@ class UserLlmProfiles : SqlDao<UserLlmProfiles.UserLlmProfileTable>(UserLlmProfi
         }
 
     suspend fun create(
-        userId: UserId, name: String, provider: String, authType: LlmAuthType, baseUrl: String?,
+        userId: UserId, name: String, provider: String, authType: LlmAuthType, baseUrl: String?, userAgent: String?,
         apiKeyEnc: String, keyHint: String,
     ): UserLlmProfileRecord = query {
         val now = Clock.System.now()
         val id = UUID.randomUUID().toString()
         insert {
             it[table.id] = id; it[table.userId] = userId; it[table.createdAt] = now; it[table.updatedAt] = now
-            it.writeFields(name, provider, authType, baseUrl, apiKeyEnc, keyHint)
+            it.writeFields(name, provider, authType, baseUrl, userAgent, apiKeyEnc, keyHint)
         }
-        UserLlmProfileRecord(id, userId, name, provider, authType, baseUrl, apiKeyEnc, keyHint, now, now)
+        UserLlmProfileRecord(id, userId, name, provider, authType, baseUrl, userAgent, apiKeyEnc, keyHint, now, now)
     }
 
     suspend fun update(
-        id: String, name: String, provider: String, authType: LlmAuthType, baseUrl: String?,
+        id: String, name: String, provider: String, authType: LlmAuthType, baseUrl: String?, userAgent: String?,
         apiKeyEnc: String, keyHint: String,
     ): UserLlmProfileRecord? = query {
         val count = update({ table.id eq id }) {
-            it.writeFields(name, provider, authType, baseUrl, apiKeyEnc, keyHint)
+            it.writeFields(name, provider, authType, baseUrl, userAgent, apiKeyEnc, keyHint)
             it[table.updatedAt] = Clock.System.now()
         }
         if (count == 0) null else selectAll().where { table.id eq id }.singleOrNull()?.let(::deserialize)

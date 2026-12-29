@@ -25,6 +25,7 @@ export interface ProfilePayload {
   provider: string;
   authType?: AuthTypeKey;
   baseUrl?: string | null;
+  userAgent?: string | null;
   model: string;
   credential: string;
   reasoningEffort?: string | null;
