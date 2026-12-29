@@ -628,7 +628,7 @@ class JobService(
 
     /**
      * Atomically claims any queued job for dispatch and assembles its live Lean manifest onto the latest mainline.
-     * Enforces per-project write-preferring RW lock (`WRITE`: ACCEPTANCE/TERMINAL_TYPECHECK/spec-writing SPLIT_TYPECHECK;
+     * Enforces per-project FIFO-fair RW lock (`WRITE`: ACCEPTANCE/TERMINAL_TYPECHECK/spec-writing SPLIT_TYPECHECK;
      * `READ`: read-only SPLIT_TYPECHECK/REFUTATION_CHECK/REBUILD) and captures an in-memory [DispatchedJobSnapshot].
      */
     suspend fun prepareAndClaimJobForDispatch(
@@ -645,7 +645,7 @@ class JobService(
             val freshJob = jobs.lockForUpdate(jobId) ?: return@tx DispatchClaim.Skipped
             if (freshJob.state != JobState.QUEUED) return@tx DispatchClaim.Skipped
             val lockMode = Jobs.projectLockMode(freshJob.kind, freshJob.payloadJson)
-            if (lockMode != ProjectLockMode.NONE && jobs.isProjectLockDeferred(lockedProject.id, freshJob.id, lockMode)) {
+            if (lockMode != ProjectLockMode.NONE && jobs.isProjectLockDeferred(lockedProject.id, freshJob.id, preSummary.createdAt, lockMode)) {
                 return@tx DispatchClaim.Deferred
             }
             suspend fun abort(state: JobState, reason: String) =

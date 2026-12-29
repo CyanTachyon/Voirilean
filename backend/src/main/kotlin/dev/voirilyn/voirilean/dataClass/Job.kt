@@ -20,9 +20,7 @@ enum class JobKind {
     fun isSessionFormal(): Boolean = isFormalAcceptance() || isTypecheck()
     fun requiresTrustedWorker(): Boolean = this == ACCEPTANCE || this == REBUILD || isTypecheck()
     fun defaultPriority(): Int = when (this) {
-        ACCEPTANCE -> 100
-        REBUILD -> 60
-        SPLIT_TYPECHECK, TERMINAL_TYPECHECK, REFUTATION_CHECK -> 50
+        ACCEPTANCE, REBUILD, SPLIT_TYPECHECK, TERMINAL_TYPECHECK, REFUTATION_CHECK -> 100
         CHECK, LEAN -> 10
     }
 }
@@ -53,7 +51,7 @@ enum class JobPhase {
     FINISHED;
 }
 
-/** Per-project scheduling lock mode: `WRITE` (exclusive), `READ` (shared, write-preferring), `NONE` (lock-free). */
+/** Per-project scheduling lock mode: `WRITE` (exclusive), `READ` (shared, FIFO-fair), `NONE` (lock-free). */
 enum class ProjectLockMode { NONE, READ, WRITE }
 
 data class JobSummary(

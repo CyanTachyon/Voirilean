@@ -254,7 +254,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
 
     private suspend fun listSummariesByStates(states: List<JobState>): List<JobSummary> =
         listSummaries { JobTable.state inList states }
-            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt })
+            .sortedWith(compareByDescending<JobSummary> { it.kind.defaultPriority() }.thenBy { it.createdAt }.thenBy { it.id.value })
 
     suspend fun listQueuedSummaries(): List<JobSummary> = listSummariesByStates(listOf(JobState.QUEUED))
 
@@ -279,26 +279,37 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             JobKind.LEAN, JobKind.CHECK -> ProjectLockMode.NONE
         }
 
-        fun isLockDeferred(mode: ProjectLockMode, hasInFlightWrite: Boolean, hasInFlightRead: Boolean, hasQueuedWrite: Boolean): Boolean = when (mode) {
+        fun isQueuedBefore(otherCreatedAt: Instant, otherId: JobId, selfCreatedAt: Instant, selfId: JobId): Boolean =
+            otherCreatedAt < selfCreatedAt || (otherCreatedAt == selfCreatedAt && otherId.value < selfId.value)
+
+        fun isLockDeferred(mode: ProjectLockMode, hasInFlightWrite: Boolean, hasInFlightRead: Boolean, hasEarlierQueuedWrite: Boolean): Boolean = when (mode) {
             ProjectLockMode.NONE -> false
             ProjectLockMode.WRITE -> hasInFlightWrite || hasInFlightRead
-            ProjectLockMode.READ -> hasInFlightWrite || hasQueuedWrite
+            ProjectLockMode.READ -> hasInFlightWrite || hasEarlierQueuedWrite
         }
     }
 
-    /** Authoritative write-preferring per-project RW lock check (caller holds project lock). */
-    suspend fun isProjectLockDeferred(projectId: ProjectId, excludeJobId: JobId, mode: ProjectLockMode): Boolean =
+    /** Authoritative FIFO-fair per-project RW lock check (caller holds project lock). */
+    suspend fun isProjectLockDeferred(
+        projectId: ProjectId,
+        selfId: JobId,
+        selfCreatedAt: Instant,
+        mode: ProjectLockMode,
+    ): Boolean =
         if (mode == ProjectLockMode.NONE) false else query {
-            var inFlightWrite = false; var inFlightRead = false; var queuedWrite = false
-            select(JobTable.kind, JobTable.state, JobTable.payloadJson)
-                .where { (JobTable.projectId eq projectId) and (JobTable.id neq excludeJobId) and (JobTable.state inList activeStates) and (JobTable.kind inList lockTrackedKinds) }
+            var inFlightWrite = false; var inFlightRead = false; var earlierQueuedWrite = false
+            select(JobTable.id, JobTable.kind, JobTable.state, JobTable.payloadJson, JobTable.createdAt)
+                .where { (JobTable.projectId eq projectId) and (JobTable.id neq selfId) and (JobTable.state inList activeStates) and (JobTable.kind inList lockTrackedKinds) }
                 .forEach { row ->
                     val m = projectLockMode(row[JobTable.kind], row[JobTable.payloadJson])
-                    if (row[JobTable.state] == JobState.QUEUED) { if (m == ProjectLockMode.WRITE) queuedWrite = true }
-                    else if (m == ProjectLockMode.WRITE) inFlightWrite = true
+                    if (row[JobTable.state] == JobState.QUEUED) {
+                        if (m == ProjectLockMode.WRITE && isQueuedBefore(row[JobTable.createdAt], row[JobTable.id].value, selfCreatedAt, selfId)) {
+                            earlierQueuedWrite = true
+                        }
+                    } else if (m == ProjectLockMode.WRITE) inFlightWrite = true
                     else if (m == ProjectLockMode.READ) inFlightRead = true
                 }
-            isLockDeferred(mode, inFlightWrite, inFlightRead, queuedWrite)
+            isLockDeferred(mode, inFlightWrite, inFlightRead, earlierQueuedWrite)
         }
 
     /**

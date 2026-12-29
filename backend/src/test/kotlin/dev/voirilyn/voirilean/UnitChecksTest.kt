@@ -3051,8 +3051,14 @@ private fun testInterProjectDependenciesUnitChecks() {
 private fun testProjectRebuildJobKindAndPayload() {
     val rb = JobKind.REBUILD
     assertTrue(rb.isRebuild() && !rb.isFormalAcceptance() && rb.canPublishArtifacts() && rb.requiresTrustedWorker(), "REBUILD flags")
-    assertTrue(rb.defaultPriority() == 60, "REBUILD defaultPriority must be 60, got ${rb.defaultPriority()}")
-    assertTrue(JobKind.ACCEPTANCE.defaultPriority() > rb.defaultPriority() && rb.defaultPriority() > JobKind.SPLIT_TYPECHECK.defaultPriority(), "Priority ordering")
+    assertTrue(
+        rb.defaultPriority() == 100 &&
+            JobKind.ACCEPTANCE.defaultPriority() == 100 &&
+            JobKind.SPLIT_TYPECHECK.defaultPriority() == 100 &&
+            JobKind.REFUTATION_CHECK.defaultPriority() == 100 &&
+            rb.defaultPriority() > JobKind.CHECK.defaultPriority(),
+        "Formal/locked jobs must share FIFO priority 100 above diagnostic jobs",
+    )
     assertTrue(JobKind.ACCEPTANCE.canPublishArtifacts() && !JobKind.CHECK.canPublishArtifacts(), "canPublishArtifacts flags")
     assertTrue(PendingRebuildPayload(true).clean, "PendingRebuildPayload(true).clean")
     println("[PASS] Project REBUILD JobKind priority, trust, artifact-publish flags & payload")
@@ -4303,9 +4309,16 @@ private fun testSplitProofReductionAuditAndDomino() {
 
     assertTrue(!Jobs.isLockDeferred(ProjectLockMode.READ, false, false, false) && !Jobs.isLockDeferred(ProjectLockMode.WRITE, false, false, false), "Idle allows READ and WRITE")
     assertTrue(!Jobs.isLockDeferred(ProjectLockMode.READ, false, true, false) && Jobs.isLockDeferred(ProjectLockMode.WRITE, false, true, false), "In-flight READ shares READ, blocks WRITE")
-    assertTrue(Jobs.isLockDeferred(ProjectLockMode.READ, false, false, true) && !Jobs.isLockDeferred(ProjectLockMode.WRITE, false, false, true), "Queued WRITE blocks READ (write-preferring), allows WRITE")
+    assertTrue(Jobs.isLockDeferred(ProjectLockMode.READ, false, false, true) && !Jobs.isLockDeferred(ProjectLockMode.WRITE, false, false, true), "Earlier queued WRITE blocks later READ (FIFO-fair), allows WRITE")
     assertTrue(Jobs.isLockDeferred(ProjectLockMode.READ, true, false, false) && Jobs.isLockDeferred(ProjectLockMode.WRITE, true, false, false), "In-flight WRITE excludes READ and WRITE")
     assertTrue(!Jobs.isLockDeferred(ProjectLockMode.NONE, true, true, true), "NONE never deferred")
+    val tEarly = Instant.fromEpochSeconds(1_700_000_000L)
+    val tLate = Instant.fromEpochSeconds(1_700_001_000L)
+    val jA = JobId("00000000-0000-0000-0000-000000000001")
+    val jB = JobId("00000000-0000-0000-0000-000000000002")
+    assertTrue(!Jobs.isQueuedBefore(tLate, jB, tEarly, jA), "Later queued WRITE must not block earlier queued READ")
+    assertTrue(Jobs.isQueuedBefore(tEarly, jA, tLate, jB), "Earlier queued WRITE must block later queued READ")
+    assertTrue(Jobs.isQueuedBefore(tEarly, jA, tEarly, jB) && !Jobs.isQueuedBefore(tEarly, jB, tEarly, jA), "Equal createdAt tie-breaks deterministically by JobId")
     val dagOkWhenDisabled = CardGraphValidator.validateSplit(projRelaxed, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
     assertTrue(dagOkWhenDisabled.children.size == 2, "experimentalFeatures=false must still allow multi-level DAG split")
     val exemptSpecDag = CardGraphValidator.validateSplit(
