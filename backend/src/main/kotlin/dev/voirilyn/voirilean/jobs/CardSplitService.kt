@@ -425,7 +425,7 @@ class CardSplitService(
             val now = Clock.System.now()
             cards.updateStatus(
                 id = sourceCard.id, status = CardStatus.COMPLETED, reviewSummary = payload.review,
-                completedByUserId = job.userId, completedAt = now,
+                completedByUserId = job.userId, completedByModel = liveSession.agentModel, completedAt = now,
                 completionDurationMs = (now - liveSession.createdAt).inWholeMilliseconds.coerceAtLeast(0L),
             )
             logger.info("GENESIS completed and TERMINAL card '$termCode' created (status=$initialTermStatus) in project ${lockedProject.id}")

@@ -57,6 +57,7 @@ class AgentRunService(
     private val workerNodes: WorkerNodes,
     private val profiles: UserLlmProfiles,
     private val runs: AgentRuns,
+    private val usageHourly: AgentUsageHourly,
     private val workerRegistry: WorkerRegistry,
     private val sidecarClient: AgentSidecarClient,
     private val sessionLifecycle: SessionLifecycleService,
@@ -1044,6 +1045,7 @@ class AgentRunService(
                     }
 
                     // 3) Inner sandbox self-healing loop for the current round (rebuilds/switches node on infra loss)
+                    profilePayload.model.trim().take(128).takeIf { it.isNotEmpty() }?.let { sessions.updateAgentModel(target.sessionId, it) }
                     inWaiting = false
                     pendingFreshClaim = !target.isResume
                     var infraRetries = 0
@@ -1099,8 +1101,10 @@ class AgentRunService(
                     }
 
                     val doneMetrics = cb ?: break
-                    val latestRec = (runs.findById(runId) ?: break)
+                    val prevRec = runs.findById(runId) ?: break
+                    val latestRec = prevRec
                         .withUsage(doneMetrics.stepCount, doneMetrics.promptTokens, doneMetrics.completionTokens, doneMetrics.cachedTokens, doneMetrics.cacheWriteTokens, doneMetrics.contextTokens)
+                    recordUsageDelta(prevRec, latestRec, target.project.id.value)
                     var roundStatus = runCatching { AgentRunStatus.valueOf(doneMetrics.status.uppercase()) }.getOrDefault(AgentRunStatus.FAILED)
                     var roundReason = doneMetrics.stopReason
                     val (sess, incompleteActive) = isSessionActiveWithoutFormalJob(target.sessionId)
@@ -1285,6 +1289,22 @@ class AgentRunService(
         }
     }
 
+    private suspend fun recordUsageDelta(before: AgentRunSummary, after: AgentRunSummary, projectId: String?) {
+        val model = after.model?.trim()?.take(128)?.takeIf { it.isNotEmpty() } ?: return
+        val dSteps = (after.stepCount - before.stepCount).coerceAtLeast(0)
+        val delta = TokenUsage(
+            (after.promptTokens - before.promptTokens).coerceAtLeast(0L),
+            (after.cachedTokens - before.cachedTokens).coerceAtLeast(0L),
+            (after.cacheWriteTokens - before.cacheWriteTokens).coerceAtLeast(0L),
+            (after.completionTokens - before.completionTokens).coerceAtLeast(0L),
+        )
+        if (dSteps > 0 || delta.total > 0L) {
+            runCatching {
+                usageHourly.recordDelta(AgentUsageHourly.floorToHourUtc(Clock.System.now()), after.userId, projectId.orEmpty(), model, dSteps, delta)
+            }.onFailure { logger.warning("Failed recording hourly usage delta for run ${after.id}: ${it.message}") }
+        }
+    }
+
     suspend fun handleSidecarEvent(runId: String, cb: AgentRunEventDto) {
         val rec = runs.findById(runId) ?: return
         val binding = activeRuns[runId]
@@ -1299,6 +1319,10 @@ class AgentRunService(
         var cur = rec
         if (clean.step != null || clean.promptTokens != null || clean.contextTokens != null) {
             cur = rec.withUsage(clean.step, clean.promptTokens, clean.completionTokens, clean.cachedTokens, clean.cacheWriteTokens, clean.contextTokens)
+            val activeProjectId = rec.rounds.firstOrNull { binding != null && it.round == binding.currentRound }?.projectId
+                ?: rec.rounds.lastOrNull()?.projectId
+                ?: rec.projectId?.value
+            recordUsageDelta(rec, cur, activeProjectId)
             val totalTok = cur.totalTokens()
             val updatedRounds = if (binding != null && rec.rounds.isNotEmpty()) {
                 rec.rounds.map {

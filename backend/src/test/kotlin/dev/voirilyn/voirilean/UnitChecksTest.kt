@@ -13,8 +13,11 @@ import dev.voirilyn.voirilean.dashboard.LeaderboardService
 import dev.voirilyn.voirilean.dashboard.LeanSourceIndexer
 import dev.voirilyn.voirilean.dashboard.MonitorWorkloadBundle
 import dev.voirilyn.voirilean.dashboard.ProjectCodeStatsService
+import dev.voirilyn.voirilean.dashboard.UsageStatsService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.AgentRuns
+import dev.voirilyn.voirilean.database.AgentUsageHourly
+import dev.voirilyn.voirilean.database.Cards
 import dev.voirilyn.voirilean.database.Jobs
 import dev.voirilyn.voirilean.database.Projects
 import dev.voirilyn.voirilean.database.Sessions
@@ -3378,6 +3381,7 @@ class UnitChecksTest {
     @Test fun adminSystemSettingsHotReloadAndRedaction() = testAdminSystemSettingsHotReloadAndRedaction()
     @Test fun splitProofReductionAuditAndDomino() = testSplitProofReductionAuditAndDomino()
     @Test fun computeLeaderboardAggregation() = testComputeLeaderboardAggregation()
+    @Test fun usageStatsAggregationAndWindowAlignment() = testUsageStatsAggregationAndWindowAlignment()
 }
 
 private fun testMcpServerBasics() {
@@ -4700,4 +4704,68 @@ private fun testComputeLeaderboardAggregation() {
         val recoveredSeq = dev.voirilyn.voirilean.agent.AgentRunService.readLastEventSeqFromFile(tmpSeqFile)
         assertTrue(recoveredSeq == 1963L, "readLastEventSeqFromFile must recover seq across >250KB image line, got $recoveredSeq")
     } finally { tmpSeqFile.delete() }
+}
+
+private fun testUsageStatsAggregationAndWindowAlignment() {
+    // 1. Timezone-aware hour/day/week (Monday) bucket alignment for UTC+8 (+480 min)
+    val wedUtc8 = Instant.parse("2026-06-10T10:30:00Z").epochSeconds // 2026-06-10 18:30 CST (Wed)
+    assertTrue(UsageStatsService.floorBucketStartSec(wedUtc8, "hour", 480) == Instant.parse("2026-06-10T10:00:00Z").epochSeconds, "hour alignment")
+    assertTrue(UsageStatsService.floorBucketStartSec(wedUtc8, "day", 480) == Instant.parse("2026-06-09T16:00:00Z").epochSeconds, "day alignment")
+    assertTrue(UsageStatsService.floorBucketStartSec(wedUtc8, "week", 480) == Instant.parse("2026-06-07T16:00:00Z").epochSeconds, "week Monday alignment")
+
+    val spec = UsageStatsService.resolveWindowSpec("day", "14d", null, 0, Instant.parse("2026-06-14T12:00:00Z").epochSeconds)
+    assertTrue(spec.bucketCount == 14 && spec.isLatest && spec.fromSec == Instant.parse("2026-06-01T00:00:00Z").epochSeconds && spec.toSec == Instant.parse("2026-06-15T00:00:00Z").epochSeconds, "14d window spec")
+
+    // 2. All-time platform overview (must include ARCHIVED projects)
+    val pAct = sampleProject("alpha")
+    val pArc = sampleProject("legacy", status = ProjectStatus.ARCHIVED)
+    val codeMap = mapOf(pAct.id to ProjectCodeStats(leanFiles = 10, leanTotalLines = 500, leanCodeLines = 400, theorems = 20, definitions = 8), pArc.id to ProjectCodeStats(leanFiles = 5, leanTotalLines = 250, leanCodeLines = 200, theorems = 10, definitions = 4))
+    val ov = UsageStatsService.buildPlatformOverview(
+        listOf(pAct, pArc), codeMap, mapOf(CardStatus.COMPLETED to 12, CardStatus.ACTIVE to 2, CardStatus.CANCELED to 3), 4,
+        AgentRuns.PlatformAgentTotals(9L, 120L, TokenUsage(1000L, 4000L, 500L, 600L)), Jobs.PlatformJobTotals(50L, 900_000L),
+    )
+    assertTrue(ov.code.leanCodeLines == 600 && ov.projectsArchived == 1 && ov.cardsTotal == 14 && ov.tokens.total == 6100L && ov.activeContributors == 4, "overview totals")
+
+    // 3. Current vs previous window, domino/external cards, and Top-5 model collapse into "其他"
+    val u1 = UserRecord(UserId(1), "alice", "Alice", "a@e.com", "h", Permission.USER, false, "u1", "t", false, Instant.fromEpochSeconds(0), Instant.fromEpochSeconds(0))
+    val tCur = Instant.parse("2026-06-14T08:15:00Z"); val tPrev = Instant.parse("2026-05-25T08:00:00Z")
+    val c1 = CardId("alpha:C01"); val c2 = CardId("alpha:C02"); val cPrev = CardId("alpha:C00")
+    val cards = listOf(
+        Cards.CompletedCardStatRow(c1, pAct.id, CardKind.PROOF, u1.id, "m1", tCur),
+        Cards.CompletedCardStatRow(c2, pAct.id, CardKind.SPEC, u1.id, null, tCur),
+        Cards.CompletedCardStatRow(cPrev, pAct.id, CardKind.PROOF, u1.id, "m1", tPrev),
+    )
+    val dayStart = UsageStatsService.floorBucketStartSec(tCur.epochSeconds, "day", 0)
+    val jobBuckets = listOf(
+        Jobs.JobBucketStatRow(dayStart, JobState.PASSED, JobKind.ACCEPTANCE, u1.id, 1, 5000L),
+        Jobs.JobBucketStatRow(dayStart, JobState.PASSED, JobKind.SPLIT_TYPECHECK, u1.id, 1, 2000L),
+        Jobs.JobBucketStatRow(dayStart, JobState.PASSED, JobKind.REBUILD, null, 1, 3000L),
+    )
+    val dominoCards = listOf(c1 to tCur)
+    val hourly = (1..6).map { i ->
+        AgentUsageHourly.UsageHourlyRow(Instant.parse("2026-06-14T08:00:00Z"), u1.id, "alpha", "m$i", i, TokenUsage((7 - i) * 100L, 0L, 0L, 0L))
+    }
+    val agg = UsageStatsService.aggregateWindow(spec, cards, hourly, jobBuckets, dominoCards, mapOf(u1.id to u1), mapOf(pAct.id to pAct), codeMap)
+    assertTrue(agg.buckets.size == 14 && agg.summary.cardsCompleted == 2 && agg.summary.cardsDomino == 1 && agg.summary.cardsExternal == 1 && agg.summary.splitsApplied == 1, "current window summary")
+    assertTrue(agg.prevSummary.cardsCompleted == 1 && agg.topModels == listOf("m1", "m2", "m3", "m4", "m5"), "prev summary & top5 models")
+    val lastBucket = agg.buckets.last()
+    assertTrue(lastBucket.tokensByModel["m1"] == 600L && lastBucket.tokensByModel["其他"] == 100L && agg.byModel.size == 6, "top5 collapse")
+    val encoded = dataJson.encodeToString(UsageStatsResponse(spec.toSec, ov, UsageWindowMeta("day", "14d", spec.fromSec, spec.toSec, 0, true), agg.summary, agg.prevSummary, agg.topModels, agg.buckets, agg.byModel, agg.byUser, agg.byProject, emptyList(), agg.topModels))
+    assertTrue("\"其他\":100" in encoded && "\"cardsDomino\":1" in encoded, "json round-trip")
+
+    // 4. All-time tableScope breakdown (including multi-project run rounds attribution)
+    val allRuns = listOf(
+        AgentRuns.AllTimeRunUsageRow(u1.id, pAct.id, "m1", 20, TokenUsage(1000L, 4000L, 0L, 500L), emptyList()),
+        AgentRuns.AllTimeRunUsageRow(u1.id, null, "m2", 10, TokenUsage(200L, 800L, 0L, 0L), listOf(
+            AgentRunRoundMeta(round = 1, projectId = "alpha", cardCode = "C01", status = "COMPLETED", stepCount = 6, totalTokens = 600L),
+            AgentRunRoundMeta(round = 2, projectId = "legacy", cardCode = "C02", status = "COMPLETED", stepCount = 4, totalTokens = 400L),
+        )),
+    )
+    val (allM, allU, allP) = UsageStatsService.aggregateAllTimeBreakdowns(
+        listOf(Cards.CompletedBreakdownRow(pAct.id, u1.id, "m1", 5), Cards.CompletedBreakdownRow(pArc.id, u1.id, null, 3)),
+        allRuns, mapOf(u1.id.value to 12), null, mapOf(u1.id to u1), mapOf(pAct.id to pAct, pArc.id to pArc), codeMap,
+    )
+    assertTrue(allM.size == 2 && allM[0].tokens.total == 5500L && allU.single().jobsPassed == 12 && allU.single().cardsCompleted == 8, "all-time model/user totals")
+    assertTrue(allP.first { it.projectId == "alpha" }.totalTokens == 6100L && allP.first { it.projectId == "legacy" }.totalTokens == 400L, "all-time project round attribution")
+    println("[PASS] UsageStatsService time-bucket alignment, overview, domino/Top5 & all-time breakdown aggregation")
 }

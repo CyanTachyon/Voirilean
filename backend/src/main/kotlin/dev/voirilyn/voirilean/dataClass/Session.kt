@@ -31,6 +31,7 @@ data class SessionRecord(
     val userId: UserId,
     val state: SessionState,
     val failureReason: String?,
+    val agentModel: String? = null,
     val createdAt: Instant,
     val endedAt: Instant? = null,
 )

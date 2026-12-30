@@ -86,6 +86,7 @@ data class CardRecord(
     val updatedAt: Instant,
     val hasTargetCode: Boolean = targetCode != null,
     val completedByUserId: UserId? = null,
+    val completedByModel: String? = null,
     val completionDurationMs: Long? = null,
 ) {
     val derivedGroup: String

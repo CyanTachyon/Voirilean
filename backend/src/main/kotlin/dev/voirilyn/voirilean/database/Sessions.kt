@@ -19,6 +19,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         val userId = userId("user_id").references(Users.UserTable.id)
         val state = enumerationByName<SessionState>("state", 24).default(SessionState.ACTIVE)
         val failureReason = text("failure_reason").nullable()
+        val agentModel = varchar("agent_model", 128).nullable()
         val createdAt = timestamp("created_at").defaultExpression(CurrentTimestamp)
         val endedAt = timestamp("ended_at").nullable()
         override val primaryKey = PrimaryKey(id)
@@ -57,6 +58,7 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         userId = row[SessionTable.userId],
         state = row[SessionTable.state],
         failureReason = row[SessionTable.failureReason],
+        agentModel = row[SessionTable.agentModel],
         createdAt = row[SessionTable.createdAt],
         endedAt = row[SessionTable.endedAt],
     )
@@ -141,6 +143,10 @@ class Sessions : SqlDao<Sessions.SessionTable>(SessionTable) {
         } > 0
         if (!state.isActive()) expiresAtById.remove(id)
         updated
+    }
+
+    suspend fun updateAgentModel(id: SessionId, model: String?): Boolean = query {
+        update({ table.id eq id }) { it[table.agentModel] = model?.trim()?.take(128)?.takeIf { s -> s.isNotEmpty() } } > 0
     }
 
     suspend fun findExpiredSessions(now: Instant, inactivityTimeout: Duration): List<SessionRecord> {

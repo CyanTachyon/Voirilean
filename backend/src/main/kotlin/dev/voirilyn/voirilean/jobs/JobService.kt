@@ -1003,7 +1003,8 @@ class JobService(
             }
             cards.updateStatus(
                 id = card.id, status = CardStatus.COMPLETED, reviewSummary = reviewText,
-                completedByUserId = freshJob.userId, completedAt = now, completionDurationMs = completionDurationMs,
+                completedByUserId = freshJob.userId, completedByModel = freshSession.agentModel,
+                completedAt = now, completionDurationMs = completionDurationMs,
             )
             cardFeedbacks.markResolvedForCard(card.id)
             cards.refreshBlockedToReady(freshJob.projectId)

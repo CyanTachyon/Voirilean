@@ -294,4 +294,40 @@ class AgentRuns : SqlDao<AgentRuns.AgentRunTable>(AgentRunTable) {
             .where { table.startedAt.isNotNull() }
             .map { AgentRunComputeRow(it[table.workerNodeId], it[table.status], it[table.elapsedMs], it[table.roundsJson]) }
     }
+
+    data class PlatformAgentTotals(val totalRuns: Long, val totalSteps: Long, val tokens: TokenUsage)
+
+    suspend fun aggregatePlatformTotals(): PlatformAgentTotals = query {
+        val cnt = table.id.count()
+        val steps = table.stepCount.castTo(LongColumnType()).sum()
+        val p = table.promptTokens.sum(); val c = table.cachedTokens.sum(); val cw = table.cacheWriteTokens.sum(); val comp = table.completionTokens.sum()
+        val row = select(cnt, steps, p, c, cw, comp).singleOrNull()
+        PlatformAgentTotals(
+            row?.get(cnt) ?: 0L, row?.get(steps) ?: 0L,
+            TokenUsage(row?.get(p) ?: 0L, row?.get(c) ?: 0L, row?.get(cw) ?: 0L, row?.get(comp) ?: 0L),
+        )
+    }
+
+    data class AllTimeRunUsageRow(val userId: UserId, val projectId: ProjectId?, val model: String, val stepCount: Int, val tokens: TokenUsage, val rounds: List<AgentRunRoundMeta>)
+
+    suspend fun listAllUsageRows(userId: UserId? = null, model: String? = null, projectId: ProjectId? = null): List<AllTimeRunUsageRow> = query {
+        select(table.userId, table.projectId, table.model, table.stepCount, table.promptTokens, table.cachedTokens, table.cacheWriteTokens, table.completionTokens, table.roundsJson).where {
+            var c: Op<Boolean> = table.model.isNotNull()
+            if (userId != null) c = c and (table.userId eq userId)
+            if (model != null) c = c and (table.model eq model)
+            if (projectId != null) c = c and ((table.projectId eq projectId) or table.projectId.isNull())
+            c
+        }.mapNotNull { r ->
+            val m = r[table.model]?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            AllTimeRunUsageRow(r[table.userId], r[table.projectId], m, r[table.stepCount], TokenUsage(r[table.promptTokens], r[table.cachedTokens], r[table.cacheWriteTokens], r[table.completionTokens]), r[table.roundsJson])
+        }
+    }
+
+    suspend fun listDistinctModelsByTokens(): List<String> = query {
+        val p = table.promptTokens.sum(); val c = table.cachedTokens.sum(); val cw = table.cacheWriteTokens.sum(); val comp = table.completionTokens.sum()
+        select(table.model, p, c, cw, comp).where { table.model.isNotNull() }.groupBy(table.model).mapNotNull { row ->
+            val m = row[table.model]?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            m to ((row[p] ?: 0L) + (row[c] ?: 0L) + (row[cw] ?: 0L) + (row[comp] ?: 0L))
+        }.sortedWith(compareByDescending<Pair<String, Long>> { it.second }.thenBy { it.first }).map { it.first }
+    }
 }

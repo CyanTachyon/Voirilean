@@ -465,3 +465,59 @@ data class QueueMetricsResponse(
     val at: Long,
     val windows: Map<String, QueueMetricsWindow>,
 )
+
+@Serializable
+data class TokenUsage(val prompt: Long = 0L, val cached: Long = 0L, val cacheWrite: Long = 0L, val completion: Long = 0L) {
+    val total: Long get() = prompt + cached + cacheWrite + completion
+    operator fun plus(o: TokenUsage) = TokenUsage(prompt + o.prompt, cached + o.cached, cacheWrite + o.cacheWrite, completion + o.completion)
+}
+
+@Serializable
+data class PlatformOverviewStats(
+    val code: ProjectCodeStats = ProjectCodeStats(),
+    val projectsTotal: Int = 0, val projectsActive: Int = 0, val projectsCompleted: Int = 0, val projectsArchived: Int = 0,
+    val cardsTotal: Int = 0, val cardsCompleted: Int = 0, val cardsActive: Int = 0, val cardsReady: Int = 0,
+    val tokens: TokenUsage = TokenUsage(),
+    val totalSteps: Long = 0L, val totalAgentRuns: Long = 0L,
+    val totalJobsFinished: Long = 0L, val totalJobDurationMs: Long = 0L,
+    val activeContributors: Int = 0,
+)
+
+@Serializable
+data class UsageWindowMeta(val granularity: String, val range: String, val from: Long, val to: Long, val tzOffset: Int, val isLatest: Boolean)
+
+@Serializable
+data class UsageWindowSummary(
+    val cardsCompleted: Int = 0, val cardsByKind: Map<String, Int> = emptyMap(),
+    val cardsDomino: Int = 0, val cardsExternal: Int = 0, val splitsApplied: Int = 0, val refutationsPassed: Int = 0,
+    val tokens: TokenUsage = TokenUsage(), val stepCount: Long = 0L,
+    val jobsPassed: Int = 0, val jobsFailed: Int = 0, val jobsCancelled: Int = 0, val jobDurationMs: Long = 0L,
+)
+
+@Serializable
+data class UsageBucketPoint(
+    val bucketStart: Long, val cardsCompleted: Int = 0, val cardsDomino: Int = 0, val cardsByKind: Map<String, Int> = emptyMap(),
+    val jobsPassed: Int = 0, val jobsFailed: Int = 0, val stepCount: Long = 0L,
+    val tokens: TokenUsage = TokenUsage(), val tokensByModel: Map<String, Long> = emptyMap(),
+)
+
+@Serializable
+data class UsageModelBreakdown(val model: String, val cardsCompleted: Int = 0, val stepCount: Long = 0L, val tokens: TokenUsage = TokenUsage())
+
+@Serializable
+data class UsageUserBreakdown(val userId: Int, val username: String, val displayName: String, val cardsCompleted: Int = 0, val stepCount: Long = 0L, val totalTokens: Long = 0L, val jobsPassed: Int = 0)
+
+@Serializable
+data class UsageProjectBreakdown(val projectId: String, val projectTitle: String, val projectStatus: String, val cardsCompleted: Int = 0, val totalTokens: Long = 0L, val leanCodeLines: Int = 0)
+
+@Serializable
+data class UsageFilterUserOption(val id: Int, val username: String, val displayName: String)
+
+@Serializable
+data class UsageStatsResponse(
+    val generatedAt: Long, val overview: PlatformOverviewStats, val window: UsageWindowMeta,
+    val summary: UsageWindowSummary, val prevSummary: UsageWindowSummary, val topModels: List<String>,
+    val buckets: List<UsageBucketPoint>, val byModel: List<UsageModelBreakdown>,
+    val byUser: List<UsageUserBreakdown>, val byProject: List<UsageProjectBreakdown>,
+    val availableUsers: List<UsageFilterUserOption>, val availableModels: List<String>,
+)

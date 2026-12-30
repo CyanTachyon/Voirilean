@@ -4,6 +4,7 @@ import dev.voirilyn.voirilean.dashboard.LeaderboardService
 import dev.voirilyn.voirilean.dashboard.OperationsQueryService
 import dev.voirilyn.voirilean.dashboard.PanelSnapshotService
 import dev.voirilyn.voirilean.dashboard.QueueMetricsService
+import dev.voirilyn.voirilean.dashboard.UsageStatsService
 import dev.voirilyn.voirilean.dataClass.*
 import dev.voirilyn.voirilean.database.Cards
 import dev.voirilyn.voirilean.database.Jobs
@@ -71,6 +72,7 @@ fun Route.panelRoutes() {
     val operationsQueryService = getKoin().get<OperationsQueryService>()
     val queueMetricsService = getKoin().get<QueueMetricsService>()
     val leaderboardService = getKoin().get<LeaderboardService>()
+    val usageStatsService = getKoin().get<UsageStatsService>()
     val projectDocsService = getKoin().get<ProjectDocsService>()
     val jobService = getKoin().get<JobService>()
     val sessionLifecycle = getKoin().get<SessionLifecycleService>()
@@ -289,6 +291,20 @@ fun Route.panelRoutes() {
             get("/queue-metrics") {
                 call.requireDashboardRead()
                 finishCall(HttpStatus.OK, queueMetricsService.getQueueMetrics())
+            }
+
+            get("/stats/usage") {
+                call.requireDashboardRead()
+                val q = call.request.queryParameters
+                val gran = q["granularity"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                if (gran != null && gran !in setOf("hour", "day", "week")) finishCall(HttpStatus.BadRequest.subStatus("无效的 granularity 参数: $gran"))
+                val endAt = q["endAt"]?.trim()?.takeIf { it.isNotEmpty() }?.let { it.toLongOrNull()?.takeIf { v -> v > 0L } ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 endAt 参数")) }
+                val tzOffset = q["tzOffset"]?.trim()?.takeIf { it.isNotEmpty() }?.let { it.toIntOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 tzOffset 参数")) }
+                val userId = q["userId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { it.toUserIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 userId 参数")) }
+                val projectId = q["projectId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { it.toProjectIdOrNull() ?: finishCall(HttpStatus.BadRequest.subStatus("无效的 projectId 参数")) }
+                val tableScope = q["tableScope"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                if (tableScope != null && tableScope !in setOf("window", "all")) finishCall(HttpStatus.BadRequest.subStatus("无效的 tableScope 参数: $tableScope"))
+                finishCall(HttpStatus.OK, usageStatsService.getUsageStats(gran, q["range"], endAt, tzOffset, userId, q["model"]?.trim()?.takeIf { it.isNotEmpty() }?.take(128), projectId, tableScope))
             }
 
             route("/events") {

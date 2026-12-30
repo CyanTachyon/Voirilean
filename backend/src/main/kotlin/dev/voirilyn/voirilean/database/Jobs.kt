@@ -75,9 +75,9 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
             index("ix_jobs_history_state_kind_finished", false, state, kind, finishedAt, id) {
                 finishedAt.isNotNull()
             }
-            index("ix_jobs_history_project_finished", false, projectId, finishedAt, id) {
-                finishedAt.isNotNull()
-            }
+            index("ix_jobs_history_project_finished", false, projectId, finishedAt, id) { finishedAt.isNotNull() }
+            index("ix_jobs_stats_finished", false, finishedAt, state, kind, durationMs, projectId, sessionId) { finishedAt.isNotNull() }
+            index("ix_jobs_domino_passed", false, finishedAt, sessionId) { (state eq JobState.PASSED) and (kind eq JobKind.ACCEPTANCE) and (autoDomino eq true) and finishedAt.isNotNull() }
         }
     }
 
@@ -858,5 +858,60 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 val uid = r[ownerCol] ?: return@mapNotNull null
                 OwnerLeanComputeStat(uid, r[cntExpr].toInt(), r[sumDurExpr] ?: 0L)
             }
+    }
+
+    data class PlatformJobTotals(val finishedCount: Long, val totalDurationMs: Long)
+    data class JobBucketStatRow(val bucketStartSec: Long, val state: JobState, val kind: JobKind, val userId: UserId?, val count: Int, val durationMs: Long)
+
+    suspend fun aggregatePlatformFinishedTotals(): PlatformJobTotals = query {
+        val cntExpr = JobTable.finishedAt.count(); val sumDurExpr = JobTable.durationMs.sum()
+        val row = select(cntExpr, sumDurExpr).where { (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull() }.singleOrNull()
+        PlatformJobTotals(row?.get(cntExpr) ?: 0L, row?.get(sumDurExpr) ?: 0L)
+    }
+
+    private fun SqlExpressionBuilder.statScopeCond(base: Op<Boolean>, from: Instant?, to: Instant?, userId: UserId?, model: String?, projectId: ProjectId?): Op<Boolean> {
+        var c = base and JobTable.finishedAt.isNotNull()
+        if (from != null) c = c and (JobTable.finishedAt greaterEq from)
+        if (to != null) c = c and (JobTable.finishedAt less to)
+        if (projectId != null) c = c and (JobTable.projectId eq projectId)
+        if (userId != null) c = c and (Sessions.SessionTable.userId eq userId)
+        if (model != null) c = c and (Sessions.SessionTable.agentModel eq model)
+        return c
+    }
+
+    suspend fun countPassedByUser(userId: UserId? = null, model: String? = null, projectId: ProjectId? = null): Map<Int, Int> = query {
+        val cnt = JobTable.finishedAt.count()
+        JobTable.innerJoin(Sessions.SessionTable, { JobTable.sessionId }, { Sessions.SessionTable.id })
+            .select(Sessions.SessionTable.userId, cnt).where { statScopeCond(JobTable.state eq JobState.PASSED, null, null, userId, model, projectId) }
+            .groupBy(Sessions.SessionTable.userId).associate { it[Sessions.SessionTable.userId].value to it[cnt].toInt() }
+    }
+
+    suspend fun listJobBucketStatsInRange(
+        from: Instant, to: Instant, stepSec: Long, shiftSec: Long,
+        userId: UserId? = null, model: String? = null, projectId: ProjectId? = null,
+    ): List<JobBucketStatRow> = query {
+        // PG EXTRACT(EPOCH FROM timestamp) + FLOOR pushes time-bucket GROUP BY into SQL instead of streaming raw job rows.
+        val bucketExpr = object : ExpressionWithColumnType<Long>() {
+            override val columnType: IColumnType<Long> = LongColumnType()
+            override fun toQueryBuilder(queryBuilder: QueryBuilder) { queryBuilder.append("(FLOOR((EXTRACT(EPOCH FROM "); queryBuilder.append(JobTable.finishedAt); queryBuilder.append(") + $shiftSec) / $stepSec)::bigint * $stepSec - $shiftSec)") }
+        }
+        val optUserId = object : ExpressionWithColumnType<Int?>() {
+            override val columnType: IColumnType<Int> = IntegerColumnType().apply { nullable = true }
+            override fun toQueryBuilder(queryBuilder: QueryBuilder) { queryBuilder.append(Sessions.SessionTable.userId) }
+        }
+        val cntExpr = JobTable.finishedAt.count(); val sumDurExpr = JobTable.durationMs.sum()
+        jobsWithSession.select(bucketExpr, JobTable.state, JobTable.kind, optUserId, cntExpr, sumDurExpr)
+            .where { statScopeCond(JobTable.state notInList activeStates, from, to, userId, model, projectId) }
+            .groupBy(bucketExpr, JobTable.state, JobTable.kind, optUserId)
+            .map { r -> JobBucketStatRow(r[bucketExpr], r[JobTable.state], r[JobTable.kind], r[optUserId]?.let(::UserId), r[cntExpr].toInt(), (r[sumDurExpr] ?: 0L).coerceAtLeast(0L)) }
+    }
+
+    suspend fun listDominoPassedCardsInRange(
+        from: Instant, to: Instant, userId: UserId? = null, model: String? = null, projectId: ProjectId? = null,
+    ): List<Pair<CardId, Instant>> = query {
+        JobTable.innerJoin(Sessions.SessionTable, { JobTable.sessionId }, { Sessions.SessionTable.id })
+            .select(Sessions.SessionTable.cardId, JobTable.finishedAt)
+            .where { statScopeCond((JobTable.state eq JobState.PASSED) and (JobTable.kind eq JobKind.ACCEPTANCE) and (JobTable.autoDomino eq true), from, to, userId, model, projectId) }
+            .mapNotNull { r -> r[JobTable.finishedAt]?.let { r[Sessions.SessionTable.cardId] to it } }
     }
 }

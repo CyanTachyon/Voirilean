@@ -43,6 +43,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         val createdBySplitId = splitId("created_by_split_id").nullable()
         val reviewSummary = text("review_summary").nullable()
         val completedByUserId = userId("completed_by_user_id").references(Users.UserTable.id).nullable()
+        val completedByModel = varchar("completed_by_model", 128).nullable()
         val completedAt = timestamp("completed_at").nullable()
         val completionDurationMs = long("completion_duration_ms").nullable()
         val updatedAt = timestamp("updated_at").defaultExpression(CurrentTimestamp)
@@ -51,6 +52,9 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         init {
             uniqueIndex("ux_cards_project_code", projectId, code)
             index("ix_cards_completed_by_user", false, completedByUserId, completedAt) {
+                status eq CardStatus.COMPLETED
+            }
+            index("ix_cards_completed_at_model", false, completedAt, completedByModel) {
                 status eq CardStatus.COMPLETED
             }
         }
@@ -85,6 +89,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         updatedAt = row[CardTable.updatedAt],
         hasTargetCode = if (includeTargetCode) row[CardTable.targetCode] != null else row[hasTargetCodeExpr],
         completedByUserId = row[CardTable.completedByUserId],
+        completedByModel = row[CardTable.completedByModel],
         completionDurationMs = row[CardTable.completionDurationMs],
     )
 
@@ -306,6 +311,7 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
         status: CardStatus,
         reviewSummary: String? = null,
         completedByUserId: UserId? = null,
+        completedByModel: String? = null,
         completedAt: Instant? = null,
         completionDurationMs: Long? = null,
         clearCompletion: Boolean = false,
@@ -316,10 +322,12 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
             if (clearCompletion) {
                 if (reviewSummary == null) it[table.reviewSummary] = null
                 it[table.completedByUserId] = null
+                it[table.completedByModel] = null
                 it[table.completedAt] = null
                 it[table.completionDurationMs] = null
             } else if (completedByUserId != null || completedAt != null) {
                 it[table.completedByUserId] = completedByUserId
+                it[table.completedByModel] = completedByModel?.trim()?.take(128)?.takeIf { s -> s.isNotEmpty() }
                 it[table.completedAt] = completedAt ?: Clock.System.now()
                 it[table.completionDurationMs] = completionDurationMs
             }
@@ -487,5 +495,43 @@ class Cards : SqlDao<Cards.CardTable>(CardTable) {
                 }
             }
         totals.mapValues { (pid, total) -> total to (completed[pid] ?: 0) }
+    }
+
+    data class CompletedCardStatRow(val id: CardId, val projectId: ProjectId, val kind: CardKind, val completedByUserId: UserId?, val completedByModel: String?, val completedAt: Instant)
+    data class CompletedBreakdownRow(val projectId: ProjectId, val userId: UserId?, val model: String?, val count: Int)
+
+    suspend fun aggregateCompletedBreakdown(userId: UserId? = null, model: String? = null, projectId: ProjectId? = null): List<CompletedBreakdownRow> = query {
+        val cnt = table.id.count()
+        select(table.projectId, table.completedByUserId, table.completedByModel, cnt).where {
+            var cond: Op<Boolean> = table.status eq CardStatus.COMPLETED
+            if (userId != null) cond = cond and (table.completedByUserId eq userId)
+            if (model != null) cond = cond and (table.completedByModel eq model)
+            if (projectId != null) cond = cond and (table.projectId eq projectId)
+            cond
+        }.groupBy(table.projectId, table.completedByUserId, table.completedByModel)
+            .map { CompletedBreakdownRow(it[table.projectId], it[table.completedByUserId], it[table.completedByModel], it[cnt].toInt()) }
+    }
+
+    suspend fun countByStatus(): Map<CardStatus, Int> = query {
+        val cnt = table.id.count()
+        select(table.status, cnt).groupBy(table.status).associate { it[table.status] to it[cnt].toInt() }
+    }
+
+    suspend fun countDistinctContributors(): Int = query {
+        select(table.completedByUserId).withDistinct(true)
+            .where { (table.status eq CardStatus.COMPLETED) and table.completedByUserId.isNotNull() }.count().toInt()
+    }
+
+    suspend fun listCompletedInRange(from: Instant, to: Instant, userId: UserId? = null, model: String? = null, projectId: ProjectId? = null): List<CompletedCardStatRow> = query {
+        select(table.id, table.projectId, table.kind, table.completedByUserId, table.completedByModel, table.completedAt).where {
+            var cond: Op<Boolean> = (table.status eq CardStatus.COMPLETED) and table.completedAt.isNotNull() and (table.completedAt greaterEq from) and (table.completedAt less to)
+            if (userId != null) cond = cond and (table.completedByUserId eq userId)
+            if (model != null) cond = cond and (table.completedByModel eq model)
+            if (projectId != null) cond = cond and (table.projectId eq projectId)
+            cond
+        }.mapNotNull { r ->
+            val at = r[table.completedAt] ?: return@mapNotNull null
+            CompletedCardStatRow(r[table.id].value, r[table.projectId], r[table.kind], r[table.completedByUserId], r[table.completedByModel], at)
+        }
     }
 }
