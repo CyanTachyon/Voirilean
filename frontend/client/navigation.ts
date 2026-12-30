@@ -1,10 +1,11 @@
-import { Activity, Cpu, Orbit, Shield, Users } from "lucide-react";
+import { Activity, BarChart3, Cpu, Orbit, Shield, Users } from "lucide-react";
 
 export const domains = [
   { id: "cosmos", title: "宇宙", shortTitle: "宇宙", icon: Orbit },
   { id: "mission", title: "运行台", shortTitle: "运行台", icon: Activity },
   { id: "grid", title: "算力网", shortTitle: "算力网", icon: Cpu },
   { id: "people", title: "荣誉榜", shortTitle: "荣誉榜", icon: Users },
+  { id: "stats", title: "统计", shortTitle: "统计", icon: BarChart3 },
   { id: "governance", title: "治理", shortTitle: "治理", icon: Shield },
 ] as const;
 

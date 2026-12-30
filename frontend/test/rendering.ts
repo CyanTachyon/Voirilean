@@ -7,7 +7,7 @@ import {
 } from "../client/highlight";
 import { renderInlineMathHtml, renderMarkdownMath, renderTex, resolveDocumentLink } from "../client/math";
 import { buildModuleImportEdges } from "../client/lean/LeanShared";
-import { computeProgressPercent, formatProgressPercent, liveDuration, middleTruncatePath } from "../client/format";
+import { computeProgressPercent, formatProgressPercent, formatTokens, liveDuration, middleTruncatePath } from "../client/format";
 import {
   CARD_KIND_LABELS,
   compareProjects,
@@ -1358,6 +1358,22 @@ assert(
 assert(
   leaderboardSrc.includes("算力贡献") && leaderboardSrc.includes("/api/leaderboard/compute") && leaderboardSrc.includes("SlidingTabs"),
   "Leaderboard must provide tasks/compute SlidingTabs and wire /api/leaderboard/compute",
+);
+const statsViewSrc = readFileSync(resolve(clientDir, "stats/StatsView.tsx"), "utf8");
+assert(
+  formatTokens(0) === "0" &&
+    formatTokens(950) === "950" &&
+    formatTokens(1500) === "1.5k" &&
+    formatTokens(2_500_000) === "2.50M" &&
+    formatTokens(1_250_000_000) === "1.25B" &&
+    viewURL("stats") === "/?view=stats" &&
+    parseInitialLocation("?view=stats").view === "stats" &&
+    navSrc.includes('id: "stats"') &&
+    appSrc.includes('StatsView') &&
+    statsViewSrc.includes("/api/stats/usage") &&
+    statsViewSrc.includes("StackedBarChart") &&
+    stylesCss.includes(".vl-stats-root"),
+  "StatsView 6th domain, formatTokens, navigation, and /api/stats/usage wiring must stay intact",
 );
 assert(
   appSrc.includes("<ToastHost />") &&

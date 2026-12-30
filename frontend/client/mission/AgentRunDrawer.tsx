@@ -3,7 +3,8 @@ import DOMPurify from "dompurify";
 import { ArrowUp, Bot, Brain, Check, ChevronRight, Cpu, Eye, MemoryStick, Play, Sparkles, Square, Terminal, XCircle } from "lucide-react";
 import { apiFetch, isAbortError, readStorage, writeStorage } from "../api";
 import { isProjectAdmin } from "../domain";
-import { clockTimeMs, errorMessage, formatSandboxMemMb, liveDuration } from "../format";
+import { clockTimeMs, errorMessage, formatSandboxMemMb, formatTokens, liveDuration } from "../format";
+export { formatTokens };
 import { VlCheckbox, VlSelect } from "../FormControls";
 import { useDismissibleLayer, useKeyedAction, useNowSec } from "../hooks";
 import { renderMarkdownMath, sanitizeReadingHtml } from "../math";
@@ -96,11 +97,6 @@ export function applyAgentRunStep(prev: AgentRunSummary, ev: AgentRunStepSseEven
 
 export function totalRunTokens(r?: Pick<AgentRunSummary, "promptTokens" | "completionTokens" | "cachedTokens" | "cacheWriteTokens"> | null): number {
   return r ? (r.promptTokens || 0) + (r.completionTokens || 0) + (r.cachedTokens || 0) + (r.cacheWriteTokens || 0) : 0;
-}
-
-export function formatTokens(n: number): string {
-  const v = Math.max(0, n || 0);
-  return v >= 1_000_000 ? `${(v / 1e6).toFixed(2)}M` : v >= 1_000 ? `${(v / 1000).toFixed(1)}k` : String(Math.round(v));
 }
 
 export function agentRunElapsedSec(run: Pick<AgentRunSummary, "status" | "startedAt" | "finishedAt" | "createdAt" | "elapsedMs">, nowSec: number): number | null {

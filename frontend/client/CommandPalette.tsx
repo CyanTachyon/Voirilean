@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Activity, Code2, Cpu, Loader2, Moon, Orbit, Search, Shield, Sun, User, Users, X } from "lucide-react";
+import { Activity, BarChart3, Code2, Cpu, Loader2, Moon, Orbit, Search, Shield, Sun, User, Users, X } from "lucide-react";
 import { CARD_STATUS_META } from "./domain";
 import { matchesQuery } from "./format";
 import { useBackdropDismiss, useDebouncedModuleSearch, useDialogEscapeAndScrollLock, useMediaQuery } from "./hooks";
@@ -38,6 +38,7 @@ const DOMAIN_NAV_ACTIONS: readonly { id: DomainId; label: string; icon: ReactNod
   { id: "mission", label: "前往 运行台 (实时作业与全宽流式日志)", icon: <Activity size={14} /> },
   { id: "grid", label: "前往 算力网 (四维曲线与统一槽位矩阵)", icon: <Cpu size={14} /> },
   { id: "people", label: "前往 荣誉榜 (协作者完成统计)", icon: <Users size={14} /> },
+  { id: "stats", label: "前往 统计 (全平台资产、Token 与通过趋势)", icon: <BarChart3 size={14} /> },
   { id: "governance", label: "前往 治理中心 (项目配置 / 终极审批 / 权限)", icon: <Shield size={14} /> },
 ];
 

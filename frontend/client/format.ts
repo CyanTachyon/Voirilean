@@ -74,6 +74,14 @@ export function formatBytes(v?: number | null, allowZero = false): string {
   return `${n.toFixed(i ? 1 : 0)} ${units[i]}`;
 }
 
+export function formatTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
 export function computeProgressPercent(current: number, total: number): number {
   if (!Number.isFinite(current) || !Number.isFinite(total) || total <= 0) return 0;
   if (current <= 0) return 0;

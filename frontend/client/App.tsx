@@ -67,6 +67,7 @@ const LeanAtlasView = lazy(() => import("./lean/LeanAtlasView").then(m => ({ def
 const MissionControlView = lazy(() => import("./mission/MissionControlView").then(m => ({ default: m.MissionControlView })));
 const ComputeGridView = lazy(() => import("./grid/ComputeGridView").then(m => ({ default: m.ComputeGridView })));
 const Leaderboard = lazy(() => import("./Leaderboard").then(m => ({ default: m.Leaderboard })));
+const StatsView = lazy(() => import("./stats/StatsView").then(m => ({ default: m.StatsView })));
 const AdminPanel = lazy(() => import("./AdminPanel").then(m => ({ default: m.AdminPanel })));
 
 const THEME_KEY = "voirilean_theme";
@@ -305,6 +306,7 @@ export default function App() {
       void import("./mission/MissionControlView");
       void import("./grid/ComputeGridView");
       void import("./Leaderboard");
+      void import("./stats/StatsView");
       void import("./AdminPanel");
       void import("./AccountView");
     }, 900);
@@ -362,6 +364,7 @@ export default function App() {
       ...(domain !== "governance" ? { sec: null, gProject: null, ptab: null, sg: null } : {}),
       ...(domain !== "mission" ? { mtab: null, mfilter: null, mwin: null, q: null } : {}),
       ...(domain !== "grid" ? { mine: null } : {}),
+      ...(domain !== "stats" ? { gran: null, range: null, endAt: null, userId: null, model: null, sproj: null, tscope: null } : {}),
       ...(!(inProjectView && subview === "overview") ? { omode: null } : {}),
     });
   }, [domain, accountTab, inProjectView, selectedProjectId, subview, cardMode, leanMode, leanDocTarget?.path, leanDocTarget?.line, dossierCard?.cardCode, jobDrawer?.jobId]);
@@ -1041,6 +1044,16 @@ export default function App() {
                 refreshKey={leaderboardRefresh}
                 authVersion={authVersion}
                 onSelect={(code, pid) => openCardDossier(code, pid)}
+              />
+            </div>
+          )}
+
+          {domain === "stats" && (
+            <div className="vl-main-workspace">
+              <StatsView
+                projects={projects}
+                user={user}
+                authVersion={authVersion}
               />
             </div>
           )}

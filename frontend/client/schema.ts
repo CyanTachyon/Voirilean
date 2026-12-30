@@ -939,3 +939,33 @@ export interface AgentRunStepSseEvent {
   rounds?: AgentRunRoundMeta[] | null;
   event?: AgentRunEventDto | null;
 }
+
+export type UsageGranularity = "hour" | "day" | "week";
+export interface TokenUsage { prompt: number; cached: number; cacheWrite: number; completion: number; }
+export interface PlatformOverviewStats {
+  code: ProjectCodeStats;
+  projectsTotal: number; projectsActive: number; projectsCompleted: number; projectsArchived: number;
+  cardsTotal: number; cardsCompleted: number; cardsActive: number; cardsReady: number;
+  tokens: TokenUsage; totalSteps: number; totalAgentRuns: number;
+  totalJobsFinished: number; totalJobDurationMs: number; activeContributors: number;
+}
+export interface UsageWindowMeta { granularity: UsageGranularity; range: string; from: number; to: number; tzOffset: number; isLatest: boolean; }
+export interface UsageWindowSummary {
+  cardsCompleted: number; cardsByKind: Record<string, number>; cardsDomino: number; cardsExternal: number;
+  splitsApplied: number; refutationsPassed: number; tokens: TokenUsage; stepCount: number;
+  jobsPassed: number; jobsFailed: number; jobsCancelled: number; jobDurationMs: number;
+}
+export interface UsageBucketPoint {
+  bucketStart: number; cardsCompleted: number; cardsDomino: number; cardsByKind: Record<string, number>;
+  jobsPassed: number; jobsFailed: number; stepCount: number; tokens: TokenUsage; tokensByModel: Record<string, number>;
+}
+export interface UsageModelBreakdown { model: string; cardsCompleted: number; stepCount: number; tokens: TokenUsage; }
+export interface UsageUserBreakdown { userId: number; username: string; displayName: string; cardsCompleted: number; stepCount: number; totalTokens: number; jobsPassed: number; }
+export interface UsageProjectBreakdown { projectId: string; projectTitle: string; projectStatus: string; cardsCompleted: number; totalTokens: number; leanCodeLines: number; }
+export interface UsageFilterUserOption { id: number; username: string; displayName: string; }
+export interface UsageStatsResponse {
+  generatedAt: number; overview: PlatformOverviewStats; window: UsageWindowMeta;
+  summary: UsageWindowSummary; prevSummary: UsageWindowSummary; topModels: string[];
+  buckets: UsageBucketPoint[]; byModel: UsageModelBreakdown[]; byUser: UsageUserBreakdown[];
+  byProject: UsageProjectBreakdown[]; availableUsers: UsageFilterUserOption[]; availableModels: string[];
+}

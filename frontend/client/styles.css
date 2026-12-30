@@ -3049,7 +3049,7 @@ button.slot-capsule.busy:hover { background: var(--surface-3); transform: transl
     width: min(420px, calc(100vw - 24px));
     z-index: 80;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(6, 1fr);
     gap: 2px;
     padding: 5px 6px;
     border-radius: 9999px;
@@ -3808,4 +3808,57 @@ button.slot-capsule.busy:hover { background: var(--surface-3); transform: transl
 @media (prefers-reduced-motion: reduce) {
   .vl-toast { animation: none; transition: opacity 120ms ease; }
   .vl-toast.is-leaving { transform: none; }
+}
+
+/* === Usage & Platform Statistics View (StatsView) === */
+.vl-stats-root { display: flex; flex-direction: column; gap: 16px; }
+.vl-stats-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.vl-stats-grid-5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.vl-stats-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.vl-stats-card { display: flex; flex-direction: column; gap: 8px; padding: 15px 16px; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); min-width: 0; }
+.vl-stats-card.compact { gap: 5px; padding: 13px 14px; border-radius: 14px; }
+.vl-stats-toolbar { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; }
+.vl-stats-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.vl-stats-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.vl-stats-head { font-size: 12px; color: var(--text-3); }
+.vl-stats-head-label { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; color: var(--text-2); }
+.vl-stats-val { font-size: 24px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; color: var(--text-1); font-variant-numeric: tabular-nums; }
+.vl-stats-card.compact .vl-stats-val { font-size: 20px; }
+.vl-stats-unit { font-size: 12px; font-weight: 500; color: var(--text-3); }
+.vl-stats-sub { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--text-3); line-height: 1.45; overflow-wrap: anywhere; }
+.vl-stats-sub strong { color: var(--text-2); font-weight: 600; }
+.vl-stats-bar-track { display: block; height: 5px; border-radius: 9999px; background: var(--surface-3); overflow: hidden; }
+.vl-stats-bar-fill { display: block; height: 100%; border-radius: 9999px; background: #10B981; transition: width 260ms ease; }
+.vl-stats-delta { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 9999px; white-space: nowrap; }
+.vl-stats-delta.up { color: #10B981; background: rgba(16, 185, 129, 0.12); }
+.vl-stats-delta.down { color: #EF4444; background: rgba(239, 68, 68, 0.12); }
+.vl-stats-delta.flat { color: var(--text-3); background: var(--surface-2); }
+.vl-stats-chart-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.vl-stats-chart-title h2 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-1); display: inline-flex; align-items: center; gap: 6px; }
+.vl-stats-chart-title span { font-size: 11.5px; color: var(--text-3); }
+.vl-stats-chart-wrap { position: relative; width: 100%; user-select: none; }
+.vl-stats-chart-svg { display: block; width: 100%; height: 224px; overflow: visible; }
+.vl-stats-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 11.5px; color: var(--text-2); }
+.vl-stats-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.vl-stats-swatch { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
+.vl-stats-tooltip { position: absolute; top: 8px; z-index: 20; pointer-events: none; min-width: 176px; max-width: 248px; padding: 9px 11px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--glass-strong); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: var(--shadow-md); font-size: 11.5px; color: var(--text-1); }
+.vl-stats-tooltip-head { font-weight: 600; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 8px; }
+.vl-stats-tooltip-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; line-height: 1.55; color: var(--text-2); }
+.vl-stats-tooltip-row strong { color: var(--text-1); font-weight: 600; }
+.vl-stats-row-click { cursor: pointer; }
+.vl-stats-row-click.is-selected { background: var(--surface-2); }
+.vl-stats-share { display: inline-flex; align-items: center; gap: 6px; min-width: 90px; }
+.vl-stats-share .vl-stats-bar-track { flex: 1; min-width: 44px; }
+.vl-stats-share .vl-stats-bar-fill { background: #3B82F6; }
+@media (max-width: 1160px) {
+  .vl-stats-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vl-stats-grid-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .vl-stats-grid-2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 768px) {
+  .vl-stats-grid-4 { grid-template-columns: 1fr; }
+  .vl-stats-grid-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vl-stats-val { font-size: 21px; }
+  .vl-stats-card.compact .vl-stats-val { font-size: 18px; }
+  .vl-stats-chart-svg { height: 204px; }
 }
