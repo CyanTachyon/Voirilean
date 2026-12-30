@@ -4,6 +4,8 @@ import dev.voirilyn.voirilean.dataClass.FileEntry
 import dev.voirilyn.voirilean.dataClass.ProjectCodeStats
 import dev.voirilyn.voirilean.dataClass.ProjectId
 import dev.voirilyn.voirilean.dataClass.ProjectRecord
+import dev.voirilyn.voirilean.dataDir
+import dev.voirilyn.voirilean.plugin.contentNegotiation.dataJson
 import dev.voirilyn.voirilean.source.LeanImportsGenerator
 import dev.voirilyn.voirilean.source.SourceChecks
 import dev.voirilyn.voirilean.source.SourceStore
@@ -11,12 +13,19 @@ import dev.voirilyn.voirilean.utils.FileUtils
 import dev.voirilyn.voirilean.utils.LruCache
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class ProjectCodeStatsService(
     private val sourceStore: SourceStore,
     private val indexer: LeanSourceIndexer,
+    private val customCacheFile: File? = null,
 ) {
+    @Serializable
+    private data class PersistedStats(val rev: Long, val stats: ProjectCodeStats)
+
     private data class LeanBlobMetrics(
         val totalLines: Int,
         val codeLines: Int,
@@ -29,6 +38,30 @@ class ProjectCodeStatsService(
     private val textLineCache = LruCache<String, Int>(maxEntries = 16_384)
     private val projectCache = ConcurrentHashMap<ProjectId, Pair<Long, ProjectCodeStats>>()
     private val computeLocks = ConcurrentHashMap<ProjectId, Mutex>()
+    private val persistLock = Any()
+    @Volatile private var diskLoaded = false
+    private val cacheFile: File get() = customCacheFile ?: File(dataDir, "code-stats.json")
+
+    private fun ensureDiskLoaded() {
+        if (diskLoaded) return
+        synchronized(persistLock) {
+            if (diskLoaded) return
+            runCatching {
+                val f = cacheFile
+                if (f.isFile) dataJson.decodeFromString<Map<String, PersistedStats>>(f.readText()).forEach { (pid, e) ->
+                    projectCache.putIfAbsent(ProjectId(pid), e.rev to e.stats)
+                }
+            }
+            diskLoaded = true
+        }
+    }
+
+    private fun persistCache() = synchronized(persistLock) {
+        runCatching {
+            val snap = projectCache.entries.associate { (k, v) -> k.value to PersistedStats(v.first, v.second) }
+            FileUtils.atomicWriteBytes(cacheFile, dataJson.encodeToString(snap).toByteArray())
+        }
+    }
 
     private fun leanMetricsFor(path: String, sha256: String): LeanBlobMetrics =
         leanBlobCache.getOrPut(sha256) {
@@ -59,6 +92,7 @@ class ProjectCodeStatsService(
         files: Map<String, FileEntry>,
     ): ProjectCodeStats {
         if (headRevisionSeq <= 0L || files.isEmpty()) return ProjectCodeStats()
+        ensureDiskLoaded()
         projectCache[projectId]?.takeIf { it.first == headRevisionSeq }?.second?.let { return it }
 
         val generatedPaths = LeanImportsGenerator.generatedPaths(moduleRoot)
@@ -109,11 +143,13 @@ class ProjectCodeStatsService(
             docBytes = docBytes,
         )
         projectCache[projectId] = headRevisionSeq to stats
+        persistCache()
         return stats
     }
 
     suspend fun getProjectStats(project: ProjectRecord): ProjectCodeStats {
         if (project.headRevisionSeq <= 0L) return ProjectCodeStats()
+        ensureDiskLoaded()
         projectCache[project.id]?.takeIf { it.first == project.headRevisionSeq }?.second?.let { return it }
         return computeLocks.computeIfAbsent(project.id) { Mutex() }.withLock {
             projectCache[project.id]?.takeIf { it.first == project.headRevisionSeq }?.second?.let { return@withLock it }

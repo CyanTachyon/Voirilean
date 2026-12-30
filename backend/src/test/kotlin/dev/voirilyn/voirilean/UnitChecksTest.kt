@@ -1685,7 +1685,17 @@ private fun testProjectCodeStatsLineCounter() {
     assertTrue(FileUtils.countLines("a\nb\n") == 2, "countLines trailing newline")
     assertTrue(FileUtils.countLines("a\nb") == 2, "countLines no trailing newline")
     assertTrue(FileUtils.countLines("") == 0, "countLines empty")
-    println("[PASS] ProjectCodeStatsService.countLeanLines handles comments, nested blocks & strings")
+    val tmpCache = Files.createTempFile("vl-code-stats-", ".json").toFile().apply { delete() }
+    try {
+        val store = SourceStore(Projects(), dev.voirilyn.voirilean.database.ProjectManifests())
+        val svc1 = ProjectCodeStatsService(store, LeanSourceIndexer(), customCacheFile = tmpCache)
+        val computed = svc1.computeFromManifest(ProjectId("demo"), "Demo", 7L, mapOf("OVERVIEW.md" to FileEntry("a".repeat(64), 1234L)))
+        assertTrue(computed.docFiles == 1 && computed.docBytes == 1234L && tmpCache.isFile, "code-stats.json written")
+        val svc2 = ProjectCodeStatsService(store, LeanSourceIndexer(), customCacheFile = tmpCache)
+        val reloaded = svc2.computeFromManifest(ProjectId("demo"), "Demo", 7L, mapOf("OVERVIEW.md" to FileEntry("b".repeat(64), 9999L)))
+        assertTrue(reloaded.docBytes == 1234L, "reloaded cache must hit matching headRevisionSeq without rescanning")
+    } finally { tmpCache.delete() }
+    println("[PASS] ProjectCodeStatsService line counter & code-stats.json restart persistence")
 }
 
 private fun testMacosLeanDeploymentTargetEnv() {

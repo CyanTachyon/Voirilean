@@ -451,7 +451,7 @@ backend/
     │       │
     │       ├── dashboard/
     │       │   ├── LeanSourceIndexer.kt        # 索引主线 .lean 模块与声明签名（按 path:sha256 12,000 格 LRU 缓存，覆盖大项目防搜索雪崩）
-    │       │   ├── ProjectCodeStatsService.kt  # 分项目代码与形式化规模统计（按 sha256 16,384 格与 (projectId, headRevisionSeq) 双层缓存 + per-project 单飞互斥锁，自动剔除生成胶水文件）
+    │       │   ├── ProjectCodeStatsService.kt  # 分项目代码与形式化规模统计（按 sha256 16,384 格与 (projectId, headRevisionSeq) 双层缓存 + per-project 单飞互斥锁 + `dataDir/code-stats.json` 原子持久化防重启冷扫，自动剔除生成胶水文件）
     │       │   ├── PanelSnapshotService.kt     # stateVersion ETag 前置短路、单飞 LRU 快照缓存、轻量项目卡片接口与类型化 SSE 广播
     │       │   ├── OperationsQueryService.kt   # 组装 OperationsSnapshot 与 MonitorWorkloadBundle
     │       │   ├── QueueMetricsService.kt      # 组装窗口排队/耗时分位数、最慢作业与节点吞吐量统计
