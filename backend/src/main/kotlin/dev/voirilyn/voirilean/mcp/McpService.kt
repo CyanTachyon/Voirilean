@@ -66,6 +66,26 @@ class McpService(
         const val MAX_WAIT_JOB_SECONDS = 25
         private const val GUIDE_URI_PREFIX = "voirilean://guide/"
         private val SECRET_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{32,64}$")
+        private val FILE_LIST_KEYS = setOf("spec_files", "stub_files", "reduction_files")
+
+        internal fun parseFileEntries(key: String, el: JsonElement?): Map<String, String> {
+            if (el == null || el is JsonNull) return emptyMap()
+            val arr = el as? JsonArray ?: throw IllegalArgumentException("$key 必须为 [{path, content}] 数组")
+            return buildMap(arr.size) {
+                for (item in arr) {
+                    val o = item as? JsonObject ?: throw IllegalArgumentException("$key 元素必须为 {path, content} 对象")
+                    val p = (o["path"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                        ?: throw IllegalArgumentException("$key 元素缺少非空字符串 path")
+                    val c = (o["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        ?: throw IllegalArgumentException("$key[$p] 缺少字符串 content")
+                    if (put(p, c) != null) throw IllegalArgumentException("$key 存在重复路径: $p")
+                }
+            }
+        }
+
+        internal fun normalizeFileLists(args: JsonObject): JsonObject =
+            if (FILE_LIST_KEYS.none { it in args }) args
+            else JsonObject(args.mapValues { (k, v) -> if (k in FILE_LIST_KEYS) JsonObject(parseFileEntries(k, v).mapValues { JsonPrimitive(it.value) }) else v })
 
         @OptIn(ExperimentalSerializationApi::class)
         val snakeMcpJson = Json(mcpJson) {
@@ -172,7 +192,7 @@ class McpService(
     private fun errorResult(msg: String) =
         McpCallToolResult(listOf(McpContentBlock(text = msg)), buildJsonObject { put("error", msg) }, isError = true)
 
-    private inline fun <reified T> decodeSnake(args: JsonObject): T = snakeMcpJson.decodeFromJsonElement(args)
+    private inline fun <reified T> decodeSnake(args: JsonObject): T = snakeMcpJson.decodeFromJsonElement(normalizeFileLists(args))
 
     private suspend fun executeTool(user: AuthUser, name: String, args: JsonObject): JsonElement = when (name) {
         "whoami" -> mcpJson.encodeToJsonElement(
@@ -260,9 +280,9 @@ class McpService(
             val req = SplitCardRequest(
                 children = mcpJson.decodeFromJsonElement<List<SplitChildSpec>>(childrenEl),
                 rewireParentDependsOn = args.reqStrList("rewire_parent_depends_on"),
-                specFiles = args.optStrMap("spec_files"),
-                stubFiles = args.optStrMap("stub_files"),
-                reductionFiles = args.optStrMap("reduction_files"),
+                specFiles = parseFileEntries("spec_files", args["spec_files"]),
+                stubFiles = parseFileEntries("stub_files", args["stub_files"]),
+                reductionFiles = parseFileEntries("reduction_files", args["reduction_files"]),
             )
             mcpJson.encodeToJsonElement(cardSplitService.submitSplit(s, req))
         }
@@ -429,7 +449,5 @@ class McpService(
     private fun JsonObject.optBool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.reqStrList(key: String): List<String> = ((this[key] as? JsonArray) ?: throw IllegalArgumentException("缺少必填数组参数: $key"))
         .map { (it as? JsonPrimitive)?.contentOrNull ?: throw IllegalArgumentException("$key 仅允许字符串元素") }
-    private fun JsonObject.optStrMap(key: String): Map<String, String> = ((this[key] as? JsonObject) ?: return emptyMap())
-        .mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull ?: throw IllegalArgumentException("$key 的值必须为字符串") }
     private fun JsonObject.reqSessionId(): SessionId = reqStr("session_id").toSessionIdOrNull() ?: throw IllegalArgumentException("无效 session_id UUID")
 }

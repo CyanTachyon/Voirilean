@@ -46,14 +46,17 @@ object McpToolSchemas {
 
     private fun bool(desc: String) = buildJsonObject { put("type", "boolean"); put("description", desc) }
     private fun strArr(desc: String) = buildJsonObject { put("type", "array"); put("description", desc); put("items", buildJsonObject { put("type", "string") }) }
-    private fun strMap(desc: String) = buildJsonObject { put("type", "object"); put("description", desc); put("additionalProperties", buildJsonObject { put("type", "string") }) }
+    private fun fileArr(desc: String) = buildJsonObject {
+        put("type", "array"); put("description", desc)
+        put("items", obj(mapOf("path" to str("工作区相对路径"), "content" to str("文件完整 UTF-8 内容")), listOf("path", "content")))
+    }
 
     private val P_PROJECT_ID = "project_id" to str("项目 slug")
     private val P_SESSION_ID = "session_id" to str("会话 UUID")
     private val P_START_LINE = "start_line" to int("起始行(1-based)", 1)
     private val P_END_LINE = "end_line" to int("结束行(1-based)", 1)
-    private val P_STUB_FILES = "stub_files" to strMap("可选临时桩文件映射（仅预检，绝不入主线）")
-    private val P_SPEC_FILES = "spec_files" to strMap("可选新增 src/<ModuleRoot>/Specs/*.lean 契约文件")
+    private val P_STUB_FILES = "stub_files" to fileArr("可选临时桩文件列表 [{path, content}]（仅预检，绝不入主线）")
+    private val P_SPEC_FILES = "spec_files" to fileArr("可选新增 src/<ModuleRoot>/Specs/*.lean 契约文件列表 [{path, content}]")
 
     val ALL_SPECS: List<McpToolSpec> = listOf(
         // 1..5 Read-only tools (batchReadAllowed = true)
@@ -173,7 +176,7 @@ object McpToolSchemas {
                 P_SESSION_ID,
                 "children" to buildJsonObject { put("type", "array"); put("description", "子卡数组 SplitChildSpec(code,title,kind,priority,description,dependsOn,ownedPaths,targetCode)"); put("items", buildJsonObject { put("type", "object") }) },
                 "rewire_parent_depends_on" to strArr("父卡改连的新依赖子卡编号列表"), P_SPEC_FILES, P_STUB_FILES,
-                "reduction_files" to strMap("可选（若项目开启 experimentalFeatures 且拆出纯 PROOF 子卡则必填）：父卡归约证明文件（src/<ModuleRoot>/Impl/*.lean 及 notes/<Parent>.tex），不含 sorry，用于在子卡桩上经 Lean 4 内核审计证明子卡目标足以推出父卡目标并在全部子卡完成后自动多米诺验收"),
+                "reduction_files" to fileArr("可选（若项目开启 experimentalFeatures 且拆出纯 PROOF 子卡则必填）：父卡归约证明文件列表 [{path, content}]（src/<ModuleRoot>/Impl/*.lean 及 notes/<Parent>.tex），不含 sorry，用于在子卡桩上经 Lean 4 内核审计证明子卡目标足以推出父卡目标并在全部子卡完成后自动多米诺验收"),
             ), listOf("session_id", "children", "rewire_parent_depends_on")),
             lowRisk = true,
         ),

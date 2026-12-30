@@ -3413,6 +3413,18 @@ private fun testMcpServerBasics() {
     }
     val submitTermSchema = defs.first { it.name == "submit_terminal" }.inputSchema.toString()
     assertTrue("src/Impl/MainTheorem.lean" !in submitTermSchema, "submit_terminal schema must not reference obsolete Scheme A path")
+    assertTrue(defs.none { "additionalProperties" in it.inputSchema.toString() }, "MCP tool schemas must use [{path,content}] arrays instead of additionalProperties maps")
+    val normArgs = McpService.normalizeFileLists(
+        dataJson.parseToJsonElement("""{"review":"ok","stub_files":[{"path":"src/Demo/Impl/A.lean","content":"theorem a : True := trivial"}]}""") as kotlinx.serialization.json.JsonObject,
+    )
+    val decodedFinish = McpService.snakeMcpJson.decodeFromJsonElement(FinishRequest.serializer(), normArgs)
+    assertTrue(decodedFinish.stubFiles == mapOf("src/Demo/Impl/A.lean" to "theorem a : True := trivial"), "normalizeFileLists must decode [{path,content}] into Map<String,String>")
+    assertThrows<IllegalArgumentException>("duplicate path in file list must be rejected") {
+        McpService.parseFileEntries("reduction_files", dataJson.parseToJsonElement("""[{"path":"a.lean","content":"1"},{"path":"a.lean","content":"2"}]"""))
+    }
+    assertThrows<IllegalArgumentException>("legacy object map for file list must be rejected") {
+        McpService.parseFileEntries("stub_files", dataJson.parseToJsonElement("""{"a.lean":"1"}"""))
+    }
 
     val tmp = Files.createTempDirectory("vl-unit-mcp-guides")
     try {
