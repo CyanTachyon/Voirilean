@@ -462,6 +462,19 @@ private def voirileanCheckTargetTypeNoStubDef (env : Environment) (constToMod : 
       if !tVis.contains dep then tStk := tStk.push dep
 """
 
+    private fun leanStringLiteral(s: String): String = buildString(s.length + 2) {
+        append('"')
+        for (ch in s) when (ch) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> append(ch)
+        }
+        append('"')
+    }
+
     /** Generates the Lean 4 kernel (`trustLevel := 0`) Proof-Carrying Split audit script. */
     fun generateSplitReductionAuditLean(
         moduleRoot: String,
@@ -471,6 +484,7 @@ private def voirileanCheckTargetTypeNoStubDef (env : Environment) (constToMod : 
         allowedAxioms: List<String>,
         allStubPaths: List<String> = stubPathToTargetCodes.keys.toList(),
         newChildTargetCodes: List<String> = stubPathToTargetCodes.values.flatten().distinct(),
+        existingTargets: List<Pair<String, String>> = emptyList(),
     ): String {
         val implPfx = implPrefix(moduleRoot)
         val parentTargetSegs = listOf("Targets", parentCardCode)
@@ -486,6 +500,10 @@ private def voirileanCheckTargetTypeNoStubDef (env : Environment) (constToMod : 
         val allStubModsBlock = leanArrayBlock("allStubMods", "Name", stubPathsToModExprs(moduleRoot, allStubPaths))
         val allTargetModsBlock = leanArrayBlock("allTargetMods", "Name", allTargetCodes.map { leanNameExpr(listOf("Targets", it)) })
         val newChildTargetModsBlock = leanArrayBlock("newChildTargetMods", "Name", newChildTargetCodes.distinct().sorted().map { leanNameExpr(listOf("Targets", it)) })
+        val existingTargetsBlock = leanArrayBlock(
+            "existingTargets", "(String × String)",
+            existingTargets.map { (code, src) -> "(${leanStringLiteral(code)}, ${leanStringLiteral(src)})" },
+        )
         val stubPairsBlock = leanArrayBlock(
             "stubPairs", "(Name × Array Name)",
             stubPathToTargetCodes.entries.filter { (p, t) -> p.startsWith(implPfx) && p.endsWith(".lean") && t.isNotEmpty() }
@@ -503,6 +521,67 @@ private def voirileanTypesDefEq (env : Environment) (a b : ConstantInfo) : IO Bo
   let bType := b.type.instantiateLevelParams b.levelParams (a.levelParams.map Level.param)
   let ((ok, _), _) ← ((Meta.isDefEq a.type bType).run {} {}).toIO { fileName := "<split-audit>", fileMap := default } { env := env }
   return ok
+
+private def voirileanKeyDecls (decls : Array ConstantInfo) : Array ConstantInfo :=
+  let thms := decls.filter fun ci => match ci with | .thmInfo _ => true | _ => false
+  if thms.isEmpty then decls else thms
+
+private def voirileanCoversAll (env : Environment) (refDecls targetDecls : Array ConstantInfo) : IO Bool := do
+  if refDecls.isEmpty then return false
+  for rCi in refDecls do
+    if !(← targetDecls.anyM (voirileanTypesDefEq env rCi ·)) then return false
+  return true
+
+private partial def voirileanFindDeclVal : Syntax → Option Syntax
+  | stx@(.node _ k args) => if k == ``Parser.Command.declValSimple then some stx else args.findSome? voirileanFindDeclVal
+  | _ => none
+
+private partial def voirileanIsPropDecl : Syntax → Bool
+  | .node _ k args => k == ``Parser.Command.theorem || k.toString.endsWith ".lemma" || args.any voirileanIsPropDecl
+  | _ => false
+
+private partial def voirileanRewriteDecl (sorryVal : Syntax) (pfx : String) (stx : Syntax) : Syntax :=
+  let kind := stx.getKind
+  if kind == ``Parser.Command.declValSimple || kind == ``Parser.Command.declValEqns then sorryVal
+  else if kind == ``Parser.Command.declId then
+    let args := stx.getArgs
+    if args.size >= 1 then
+      if let .ident info raw n preres := args[0]! then
+        let newName := match n with | .str p s => Name.str p (pfx ++ s) | other => Name.mkSimple (pfx ++ other.toString)
+        stx.setArg 0 (.ident info raw newName preres)
+      else stx
+    else stx
+  else match stx with
+    | .node info k args => .node info k (args.map (voirileanRewriteDecl sorryVal pfx))
+    | other => other
+
+private def voirileanElabTargetDecls (env : Environment) (sorryVal : Syntax) (tag rawSrc : String) : IO (Environment × Array ConstantInfo) := do
+  let body := String.intercalate "\n" ((rawSrc.splitOn "\n").filter fun l => !l.trimLeft.startsWith "import ")
+  let ictx := Parser.mkInputContext body s!"<existing:{tag}>"
+  let pfx := s!"vlDup{tag}_"
+  let cmdCtx : Elab.Command.Context := { fileName := s!"<existing:{tag}>", fileMap := ictx.fileMap, tacticCache? := none, snap? := none, cancelTk? := none }
+  let runCmd (c : Syntax) (s0 : Elab.Command.State) : IO (Option Elab.Command.State) := do
+    match ← ((Elab.Command.elabCommand c).run cmdCtx |>.run { s0 with messages := {} }).toBaseIO with
+    | .ok (_, s1) => return if s1.messages.hasErrors then none else some s1
+    | .error _ => return none
+  let mut st := Elab.Command.mkState env {} {}
+  let mut pstate : Parser.ModuleParserState := {}
+  let mut propFailed := false
+  for _ in [0:256] do
+    let (cmd, pstate', msgs) := Parser.parseCommand ictx ({ env := st.env, options := {} } : Parser.ParserModuleContext) pstate {}
+    pstate := pstate'
+    if msgs.hasErrors || Parser.isTerminalCommand cmd then break
+    let isProp := voirileanIsPropDecl cmd
+    match ← runCmd (if isProp then voirileanRewriteDecl sorryVal pfx cmd else cmd) st with
+    | some s1 => st := s1
+    | none =>
+      if isProp then propFailed := true
+      else if let some s2 ← runCmd (voirileanRewriteDecl sorryVal pfx cmd) st then st := s2
+  if propFailed then return (env, #[])
+  let mut out : Array ConstantInfo := #[]
+  for (n, ci) in st.env.constants.map₂.toList do
+    if !env.contains n && !voirileanIsInternalModuloPrivate n && !ci.isUnsafe then out := out.push ci
+  return (st.env, voirileanKeyDecls out)
 
 private def voirileanTransitivelyUses (env : Environment) (root target : Name) : Bool := Id.run do
   let mut visited : NameSet := {}; let mut stack : Array Name := #[root]
@@ -526,6 +605,7 @@ $reductionModsBlock
 $allStubModsBlock
 $allTargetModsBlock
 $newChildTargetModsBlock
+$existingTargetsBlock
 $stubPairsBlock
   let parentTargetMod : Name := ${leanNameExpr(parentTargetSegs)}
   let (constToMod, modToConsts) := voirileanIndexProjectModules env
@@ -546,21 +626,25 @@ $stubPairsBlock
         voirileanCheckTargetTypeNoStubDef env constToMod allStubMods tMod tCi
 
   let some parentConsts := modToConsts.find? parentTargetMod | throw <| IO.userError s!"Parent target module not loaded: {parentTargetMod}"
-  let parentDecls := parentConsts.filter fun ci => !voirileanIsInternalModuloPrivate ci.name && !ci.isUnsafe
-  let parentThms := parentDecls.filter fun ci => match ci with | .thmInfo _ => true | _ => false
-  let parentKeyDecls := if parentThms.isEmpty then parentDecls else parentThms
+  let parentKeyDecls := voirileanKeyDecls (parentConsts.filter fun ci => !voirileanIsInternalModuloPrivate ci.name && !ci.isUnsafe)
+  let mut newChildEntries : Array (Name × Array ConstantInfo) := #[]
   for cMod in newChildTargetMods do
     let some cConsts := modToConsts.find? cMod | throw <| IO.userError s!"Child target module not loaded: {cMod}"
-    let cDecls := cConsts.filter fun ci => !voirileanIsInternalModuloPrivate ci.name && !ci.isUnsafe
-    let mut coversAll := !parentKeyDecls.isEmpty
-    for pCi in parentKeyDecls do
-      if !coversAll then break
-      let mut found := false
-      for cCi in cDecls do
-        if ← voirileanTypesDefEq env pCi cCi then found := true; break
-      if !found then coversAll := false
-    if coversAll then
-      throw <| IO.userError s!"Child target {cMod} is a trivial wrapper equivalent to parent target {parentTargetMod}"
+    newChildEntries := newChildEntries.push (cMod, cConsts.filter fun ci => !voirileanIsInternalModuloPrivate ci.name && !ci.isUnsafe)
+  let checkNoDup (checkEnv : Environment) (refCode : String) (refKeyDecls : Array ConstantInfo) : IO Unit := do
+    for (cMod, cDecls) in newChildEntries do
+      if ← voirileanCoversAll checkEnv refKeyDecls cDecls then
+        throw <| IO.userError s!"Child target {cMod} duplicates existing uncompleted target Targets.{refCode} (isDefEq; trivial wrapper, cyclic decomposition, or duplicate card forbidden)"
+  checkNoDup env ${leanStringLiteral(parentCardCode)} parentKeyDecls
+  if !existingTargets.isEmpty then
+    let tmplCtx := Parser.mkInputContext "theorem _vl_t : True := sorry\n" "<tmpl>"
+    let (tmplCmd, _, _) := Parser.parseCommand tmplCtx ({ env := env, options := {} } : Parser.ParserModuleContext) {} {}
+    if let some sorryVal := voirileanFindDeclVal tmplCmd then
+      let mut eIdx : Nat := 0
+      for (code, rawSrc) in existingTargets do
+        eIdx := eIdx + 1
+        let (candEnv, candKeyDecls) ← voirileanElabTargetDecls env sorryVal (toString eIdx) rawSrc
+        if !candKeyDecls.isEmpty then checkNoDup candEnv code candKeyDecls
 
   let mut stack : Array Name := #[]; let mut parentDeclCount : Nat := 0
   for ci in parentConsts do

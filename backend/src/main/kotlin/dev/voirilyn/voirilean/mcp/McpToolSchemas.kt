@@ -171,7 +171,7 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "submit_split",
-            "将大卡拆解为前置子卡并提交类型预检作业（GENESIS 可拆 MILESTONE/SPEC，MILESTONE/SPEC 可拆 SPEC/PROOF，其余拆 PROOF；拥有锁定目标的父卡拆出纯 PROOF 子卡时须平铺直拆一级子卡禁止新子卡互依，并必填无 sorry 的 reduction_files 归约证明）。",
+            "将大卡拆解为前置子卡并提交类型预检作业（GENESIS 可拆 MILESTONE/SPEC，MILESTONE/SPEC 可拆 SPEC/PROOF，其余拆 PROOF；拥有锁定目标的父卡拆出纯 PROOF 子卡时须平铺直拆一级子卡禁止新子卡互依，必填无 sorry 的 reduction_files 归约证明，且新子卡目标不得与同项目任意既有未完成卡 isDefEq 重复或成环）。",
             obj(mapOf(
                 P_SESSION_ID,
                 "children" to buildJsonObject { put("type", "array"); put("description", "子卡数组 SplitChildSpec(code,title,kind,priority,description,dependsOn,ownedPaths,targetCode)"); put("items", buildJsonObject { put("type", "object") }) },

@@ -4526,6 +4526,7 @@ private fun testSplitProofReductionAuditAndDomino() {
                 stubBindings: Map<String, List<String>> = mapOf("src/Demo/Impl/C1.lean" to listOf("C1")),
                 allStubPaths: List<String> = stubBindings.keys.toList(),
             ): Pair<Int, String> {
+                existingTargets: List<Pair<String, String>> = emptyList(),
                 val dir = File(tmp, name).apply { mkdirs() }
                 File(dir, "lakefile.toml").writeText(LeanImportsGenerator.defaultLakefileToml(pid, modRoot))
                 val files = linkedMapOf(
@@ -4555,6 +4556,7 @@ private fun testSplitProofReductionAuditAndDomino() {
                         allStubPaths = allStubPaths,
                         newChildTargetCodes = listOf("C1"),
                     )
+                        existingTargets = existingTargets,
                 )
                 fun exec(vararg cmd: String): Pair<Int, String> {
                     val proc = ProcessBuilder(*cmd).directory(dir).redirectErrorStream(true).start()
@@ -4655,7 +4657,33 @@ private fun testSplitProofReductionAuditAndDomino() {
                 pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := c1_wrap n\n",
                 pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
             )
-            assertTrue(rcWrap != 0 && "trivial wrapper equivalent to parent target" in outWrap, "isDefEq wrapper child must be rejected ($rcWrap):\n$outWrap")
+            assertTrue(rcWrap != 0 && "duplicates existing uncompleted target Targets.P" in outWrap, "isDefEq wrapper child must be rejected ($rcWrap):\n$outWrap")
+
+            // Case I: Unified uncompleted-target duplicate/cycle gate — child matches another uncompleted card (missing Impl + same decl name)
+            val (rcDupUncomp, outDupUncomp) = runCase(
+                name = "dup_uncompleted",
+                c1Stub = "theorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := c1_lem n\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+                existingTargets = listOf(
+                    "ANC" to "import Demo.Impl.MissingUnfinished\ntheorem verify_C1 (k : Nat) : 0 + k = k := Demo.Impl.MissingUnfinished.pf k\n",
+                ),
+            )
+            assertTrue(rcDupUncomp != 0 && "duplicates existing uncompleted target Targets.ANC" in outDupUncomp, "isDefEq duplicate/ancestor uncompleted target must be rejected ($rcDupUncomp):\n$outDupUncomp")
+
+            // Case J: Non-equivalent uncompleted target sharing same decl name & missing Impl must pass
+            val (rcDistinct, outDistinct) = runCase(
+                name = "distinct_uncompleted",
+                c1Stub = "theorem c1_lem (n : Nat) : 0 + n = n := sorry\n",
+                c1Target = "import Demo.Impl.C1\ntheorem verify_C1 (n : Nat) : 0 + n = n := c1_lem n\n",
+                pReduction = "import Demo.Impl.C1\ntheorem p_thm (n : Nat) : 0 + (0 + n) = n := Eq.trans (c1_lem (0 + n)) (c1_lem n)\n",
+                pTarget = "import Demo.Impl.P\ntheorem verify_P (n : Nat) : 0 + (0 + n) = n := p_thm n\n",
+                existingTargets = listOf(
+                    "OTHER" to "import Demo.Impl.MissingOther\ntheorem verify_C1 (k : Nat) : k + 0 = k := Demo.Impl.MissingOther.pf k\n",
+                ),
+            )
+            assertTrue(rcDistinct == 0 && "Split reduction audit passed:" in outDistinct, "Distinct uncompleted target must pass ($rcDistinct):\n$outDistinct")
 
             // Real Lean 4 P0-A Proof-Carrying Refutation audit verification (R1-R4)
             fun runRefuteCase(name: String, stub: String, target: String, refute: String): Pair<Int, String> {

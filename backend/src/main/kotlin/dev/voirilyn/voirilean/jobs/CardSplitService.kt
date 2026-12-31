@@ -183,11 +183,16 @@ class CardSplitService(
                 .filter { it.startsWith(implPfx) && it.endsWith(".lean") }
                 .associateWith { p -> stubOwners.filter { (_, owned) -> CardGraphValidator.ownsPath(owned, p) }.map { it.first }.distinct() }
                 .filterValues { it.isNotEmpty() }
+            val uncompletedTargets = allCards
+                .filter { it.code != parentCard.code && !it.status.isVoided() && !it.status.isTerminalComplete() && !it.targetCode.isNullOrBlank() }
+                .sortedBy { it.code }
+                .map { it.code to it.targetCode!! }
             extraFiles[LeanImportsGenerator.SPLIT_REDUCTION_AUDIT_PATH] = LeanImportsGenerator.generateSplitReductionAuditLean(
                 project.moduleRoot, parentCard.code, normalizedReductions.keys.toList(),
                 stubPathToTargetCodes, jobConfig.allowedAxioms,
                 allStubPaths = validated.normalizedStubFiles.keys.toList(),
                 newChildTargetCodes = validated.children.map { it.code },
+                existingTargets = uncompletedTargets,
             )
         }
 
