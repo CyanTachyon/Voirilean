@@ -303,7 +303,8 @@ class GitMirrorService(
 
         suspend fun pushRemote(repoDir: File, cfg: ProjectGitConfig, remote: GitRemoteConfig): Result<String> {
             val targetBranch = remote.branch?.takeIf { it.isNotBlank() } ?: cfg.branch
-            val env = baseGitEnv()
+            // Let git push inherit host system/global git config (e.g. http.<url>.proxy, http.sslCAInfo) while blocking prompts & hooks.
+            val env = linkedMapOf("GIT_TERMINAL_PROMPT" to "0")
             val args = buildList {
                 if (!remote.token.isNullOrBlank()) {
                     add("-c"); add("credential.helper=")
@@ -311,7 +312,7 @@ class GitMirrorService(
                     env["VOIRILEAN_GIT_USERNAME"] = remote.username.ifBlank { "git" }
                     env["VOIRILEAN_GIT_TOKEN"] = remote.token
                 }
-                add("push"); if (remote.forcePush) add("--force")
+                add("push"); add("--no-verify"); if (remote.forcePush) add("--force")
                 add("--"); add(remote.url); add("HEAD:refs/heads/$targetBranch")
             }
             val res = runGit(repoDir, args, env, PUSH_TIMEOUT_MS)
