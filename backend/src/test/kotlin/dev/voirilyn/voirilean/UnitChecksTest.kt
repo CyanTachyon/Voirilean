@@ -1172,11 +1172,13 @@ private fun testWsJsonSealedPolymorphicRoundTrip() {
     assertTrue(hello.runningJobIds == listOf("j-run"), "runningJobIds must round-trip in worker.hello")
     assertTrue(hello.pendingResultJobIds == listOf("j-pend"), "pendingResultJobIds must round-trip in worker.hello")
 
-    val accepted = WorkerFrame.WorkerJobAccepted(jobId = "j-acc")
+    val accepted = WorkerFrame.WorkerJobAccepted(jobId = "j-acc", attempt = 2)
     val encAcc = wsJson.encodeToString(WorkerFrame.serializer(), accepted)
     assertTrue(""""slotIndex"""" !in encAcc, "worker.job_accepted must not contain slotIndex: $encAcc")
     val decAcc = wsJson.decodeFromString(WorkerFrame.serializer(), encAcc)
-    assertTrue(decAcc is WorkerFrame.WorkerJobAccepted && decAcc.jobId == "j-acc", "worker.job_accepted round-trip")
+    assertTrue(decAcc is WorkerFrame.WorkerJobAccepted && decAcc.jobId == "j-acc" && decAcc.attempt == 2, "worker.job_accepted round-trip")
+    val decRej = wsJson.decodeFromString(WorkerFrame.serializer(), wsJson.encodeToString(WorkerFrame.serializer(), WorkerFrame.WorkerJobRejected("j-rej", 3, "busy")))
+    assertTrue(decRej is WorkerFrame.WorkerJobRejected && decRej.jobId == "j-rej" && decRej.attempt == 3 && decRej.reason == "busy", "worker.job_rejected round-trip")
 
     val hb = WorkerFrame.WorkerHeartbeat(
         metrics = WorkerFrame.TelemetryMetrics(10.0, 1L, 2L, 3L, 4L, 5L),

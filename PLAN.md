@@ -1487,18 +1487,20 @@ stateDiagram-v2
 ##### C. 作业派发与增量文件同步
 
 **`central.job_assign`（Central -> Worker）**：
-携带 `jobId`, `attempt`（单调重试代次围栏）, `kind` (`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`), `projectId`, `moduleRoot`（当前项目固定导出根模块名）, `targetPaths`, `allowSorryPaths`（用于 `SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK` 允许 `stubFiles` 含 `sorry`）, `runtimeEnvHash`（Worker 侧直接经 `ToolchainManager.envVersion(runtimeEnvHash)` 查得工具链版本，不再重复传输 `leanToolchain`）, `forbiddenTokens`, `maxSeconds`, `manifest`（**仅含 Lean 编译集文件**，不含 `docs/`、`notes/`、`OVERVIEW.md` 等非编译文档）, `dependencies: List<AssignedProjectDependency>`（拓扑序解析后的全部传递上游项目依赖，含 `projectId`, `moduleRoot`, `lakePackageName`, `pinnedLeanRevisionSeq`, `depCacheKey`, `exportedLakefileToml`, `exportedManifest`, `directDepSlugs`, `artifactCacheCompatibilityKey`）, `depsFingerprint`（传递依赖拓扑的确定性内容指纹，参与本地暖种子与中央产物缓存键）, `stagedTargets`, `stagedStubs` 及可选 `artifactCacheCompatibilityKey`（当中央 `BuildArtifactStore` 已持有该项目的匹配已验收跨平台编译产物索引时非空）。
+仅携带轻量控制元数据（< 1 KiB，不含大体积文件清单，彻底避免大项目阻塞 WebSocket Ping/Pong 导致 `Ping timeout` 断线雪崩）：`jobId`, `attempt`（单调重试代次围栏）, `kind` (`LEAN`/`CHECK`/`ACCEPTANCE`/`SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK`), `projectId`, `moduleRoot`（当前项目固定导出根模块名）, `targetPaths`, `allowSorryPaths`（用于 `SPLIT_TYPECHECK`/`TERMINAL_TYPECHECK` 允许 `stubFiles` 含 `sorry`）, `runtimeEnvHash`（Worker 侧直接经 `ToolchainManager.envVersion(runtimeEnvHash)` 查得工具链版本，不再重复传输 `leanToolchain`）, `forbiddenTokens`, `maxSeconds`, `depsFingerprint`（传递依赖拓扑的确定性内容指纹，参与本地暖种子与中央产物缓存键）, `forceClean` 及可选 `artifactCacheCompatibilityKey`（当中央 `BuildArtifactStore` 已持有该项目的匹配已验收跨平台编译产物索引时非空）。中央 `WorkerRegistry` 发送帧设 `10s` 超时且在 `sendFrame` 成功后刷新 `pendingAckAt`，避免单连接慢写拖死调度循环；Worker 接单回发 `worker.job_accepted` 后在后台协程经 `GET /api/worker/jobs/{jobId}/manifest`（HTTP gzip 压缩，内置中央节点进程内直读）拉取完整 `JobDispatchManifestDto`（含仅 Lean 编译集的 `manifest`、`stagedTargets`、`stagedStubs` 与拓扑序传递上游依赖 `dependencies: List<AssignedProjectDependency>`）。
   - 当执行任何多目标作业（`CHECK` / `ACCEPTANCE` / `REBUILD` / `SPLIT_TYPECHECK` / `TERMINAL_TYPECHECK` / `REFUTATION_CHECK` 及维护卡 Phase 2 `stagedTargets`）时，统一由 `LeanExecutor.buildWithTargets` 将本次涉及的 `src/Targets/*.lean` 写入临时聚合根 `src/Targets.lean`，与主库/临时桩合并为单次 `lake build <baseMods...> [Targets]`（`ACCEPTANCE`/`CHECK`/`REBUILD` 覆盖全量 `manifest` 目标，`REBUILD` 入队时同步生成最新 `NameHashSet` 版 `AxiomAudit.lean`，预检类仅含本次 `targetPaths` 目标），并统一在编译完成后执行包含 `src/Targets.lean` 及三类审计脚本在内的 SHA-256 完整性校验与对应内核审计（`AxiomAudit` / `SplitReductionAudit` / `RefutationAudit`）；仅 `LEAN` 单文件诊断走 `lake lean`。
 
 **`worker.job_accepted` / `worker.job_rejected`（Worker -> Central）**：
 ```json
 {
   "type": "worker.job_accepted",
-  "jobId": "d1000000-0000-4000-8000-000000000001"
+  "jobId": "d1000000-0000-4000-8000-000000000001",
+  "attempt": 1
 }
 ```
-  - 节点在本地执行前对比 `blobs/` 缓存，仅对缺失 SHA-256 发起授权 HTTP Blob Pull。
-  - 若节点因资源不足/槽满/环境不匹配/同作业仍在运行拒单，发送 `worker.job_rejected`（含 `jobId`, `reason`；若 `jobId` 仍在节点 `runningJobIds` 中则明确上报 `"Job already running on worker"` 而非误报 `"All slots are busy"`），中央在收到重复运行拒单时保留 `trackedJobs[jobId].cancelling=true` 并补发 `central.job_cancel`，避免 0ms 原地乒乓重派。
+  - 两者均携带 `attempt` 代次围栏，中央严格核验 `ctx.attempt == frame.attempt`（防止迟到的旧 attempt ACK 被误认成新 attempt 已运行而浪费算力；过期 ACK 触发精准 `central.job_cancel`）。
+  - 节点接单后在后台协程先拉取 `GET /api/worker/jobs/{jobId}/manifest`，再对比 `blobs/` 缓存仅对缺失 SHA-256 发起批量 HTTP Blob Pull。
+  - 若节点因资源不足/槽满/环境不匹配/同作业仍在运行拒单，发送 `worker.job_rejected`（含 `jobId`, `attempt`, `reason`；若 `jobId` 仍在节点 `runningJobIds` 中则明确上报 `"Job already running on worker"` 而非误报 `"All slots are busy"`），中央在收到重复运行拒单时保留 `trackedJobs[jobId].cancelling=true` 并补发 `central.job_cancel`，避免 0ms 原地乒乓重派。
 
 **节点级统一数据面同步与批量拉取（Worker -> Central，`WorkerSyncCoordinator` + `POST /api/worker/blobs/batch` & `POST /api/worker/artifacts/blobs/batch`）**：
 所有控制面保持纯 JSON WebSocket 文本帧；源码与已验收编译产物的下载均通过节点级统一调度器 `WorkerSyncCoordinator` 经标准 HTTP POST 批量 ZIP 帧拉取：
@@ -1513,7 +1515,7 @@ stateDiagram-v2
 - `POST /api/worker/jobs/{jobId}/artifacts/blobs/missing`（**仅限该在途 `ACCEPTANCE`/`REBUILD` 作业的所属在线节点**）：上传前预检接口（单次最多查询 4096 个 SHA-256），返回中央尚未落盘的缺失 Blob 列表以跳过重复传输；对中央已存在的 Blob 在 `touchIfExists` 刷新时间戳的同时先登记进该作业的 `inFlightUploadsByJob` 保护集，避免大项目跨小时上传期间被 `StorageJanitor` 误删。
 - `POST /api/worker/jobs/{jobId}/artifacts/blobs`（**仅限该在途 `ACCEPTANCE`/`REBUILD` 作业的所属在线节点**）：按标准 ZIP 压缩帧分批上传与中央现有缓存相比缺失的新产物 Blob（中央逐 Blob 登记进 `inFlightUploadsByJob` 并执行 `putVerified` SHA-256 校验落盘至 `dataDir/build-artifacts/objects/`，与 `SourceStore` 严格物理隔离；上传期间定期向 `worker.job_progress` 输出批次与字节进度日志；`inFlightUploadsByJob` 具备 2 小时无活动自动过期 `IN_FLIGHT_UPLOAD_EXPIRE_MS`，并在 `stageJobArtifacts`/`promoteStagedArtifacts`/`discardStagedArtifacts` 时即时释放，确保 `StorageJanitor` 绝不在上传中途回收在途 Blob）。
 - `POST /api/worker/jobs/{jobId}/artifacts/stage`（**仅限该在途 `ACCEPTANCE`/`REBUILD` 作业的所属在线节点**）：暂存本次验收/重编译完整模块产物清单（中央校验 `attempt`、`portableCompatKey`、每模块 `srcPath`/`sourceSha256` 命中作业 manifest、路径白名单与重算 `bundleHash`、全部 Blob 存在且尺寸一致，并接管 `inFlightUploadsByJob` 引用），**仅在 `JobService.handleAcceptanceResult` / `handleRebuildResult` 正式事务提交 `JobState.PASSED` 后按单调 `leanRevisionSeq` 围栏原子晋升为项目活跃缓存**（若该修订被下游钉选或首次产生快照时同步固化为钉选修订产物；失败/取消立即丢弃暂存并释放 `inFlightUploadsByJob`）。内置 `central` 节点经 `CentralLocalExecutor` 进程内直调 `JobDispatcher` 同源鉴权方法，零 HTTP 与零冗余落盘。
-- **Worker HTTP 瞬态网络重试与连接池治理（`KtorClient` + `WorkerWsClient`）**：`KtorClient` 将 CIO HTTP/1.1 空闲连接保活缩短至 `keepAliveTime = 5s`（不影响 WebSocket 心跳长连），大幅降低复用被反向代理/NAT 静默关闭的陈旧 TLS 套接字的概率；`WorkerWsClient.transport` 的全部幂等 HTTP 端点（`fetchSourceBlobs`、`fetchArtifactManifest`、`fetchArtifactBlobs`、`filterMissingArtifactBlobs`、`uploadArtifactBlobs`、`stageVerifiedArtifacts`）统一包裹 3 次退避重试（`250ms` / `750ms`），仅对 `IOException`/`EOFException`、超时、`ClosedReceiveChannelException`/`ClosedSendChannelException`、`Content-Length mismatch` / `prematurely closed` / `Not enough data available` 及 HTTP `502`/`503`/`504` 自动重试，对 `4xx` 与 `CancellationException` 立即失败不重试。
+- **Worker HTTP 瞬态网络重试与连接池治理（`KtorClient` + `WorkerWsClient`）**：`KtorClient` 将 CIO HTTP/1.1 空闲连接保活缩短至 `keepAliveTime = 5s`（不影响 WebSocket 心跳长连），大幅降低复用被反向代理/NAT 静默关闭的陈旧 TLS 套接字的概率；所有 GET JSON 接口自动附带 `Accept-Encoding: gzip` 并解压（覆盖 `GET /api/worker/jobs/{jobId}/manifest` 与 `artifacts/manifest`，压缩比 ~8–10x）；`WorkerWsClient.transport` 的全部幂等 HTTP 端点（`fetchJobManifest`、`fetchSourceBlobs`、`fetchArtifactManifest`、`fetchArtifactBlobs`、`filterMissingArtifactBlobs`、`uploadArtifactBlobs`、`stageVerifiedArtifacts`）统一包裹 3 次退避重试（`250ms` / `750ms`），仅对 `IOException`/`EOFException`、超时、`ClosedReceiveChannelException`/`ClosedSendChannelException`、`Content-Length mismatch` / `prematurely closed` / `Not enough data available` 及 HTTP `502`/`503`/`504` 自动重试，对 `4xx` 与 `CancellationException` 立即失败不重试。
 
 ##### D. 进度、日志、结果与取消
 

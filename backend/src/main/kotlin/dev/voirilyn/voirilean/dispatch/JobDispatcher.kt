@@ -101,10 +101,9 @@ class JobDispatcher(
         val projectId: ProjectId,
         val kind: JobKind,
         val attempt: Int,
-        val manifestFiles: Map<String, FileEntry> = emptyMap(),
+        val dispatchManifest: JobDispatchManifestDto = JobDispatchManifestDto(emptyMap()),
         val snapshot: JobService.DispatchedJobSnapshot? = null,
         val allowedBlobs: Set<String> = emptySet(),
-        val depSnapshots: List<AssignedProjectDependency> = emptyList(),
         val depsFingerprint: String = "",
         @Volatile var pendingAckAt: Instant? = null,
         @Volatile var lastFlushPhase: JobPhase? = null,
@@ -169,6 +168,9 @@ class JobDispatcher(
     private suspend fun resolveJobDepClosure(projectId: ProjectId): ProjectDependencyService.ResolvedDependencyClosure? =
         runCatching { projectDependencyService.resolveTransitiveSnapshots(projectId) }.getOrNull()
 
+    fun getAuthorizedJobManifest(nodeId: WorkerNodeId, jobId: String): JobDispatchManifestDto? =
+        activeCtx(jobId, nodeId)?.dispatchManifest
+
     suspend fun getAuthorizedArtifactManifest(
         nodeId: WorkerNodeId,
         jobId: String,
@@ -178,7 +180,7 @@ class JobDispatcher(
         val projectId = resolveActiveJobProjectForWorker(nodeId, jobId) ?: return null
         if (depProjectId == null) return buildArtifactStore.getActiveManifest(projectId)
         val rev = depLeanRev ?: return null
-        val allowed = activeCtx(jobId, nodeId)?.depSnapshots?.any { it.projectId == depProjectId && it.leanRevisionSeq == rev }
+        val allowed = activeCtx(jobId, nodeId)?.dispatchManifest?.dependencies?.any { it.projectId == depProjectId && it.leanRevisionSeq == rev }
             ?: resolveJobDepClosure(projectId)?.ordered?.any { it.snapshot.projectId == depProjectId && it.snapshot.leanRevisionSeq == rev }
             ?: false
         return if (allowed) buildArtifactStore.getManifestForRevision(depProjectId, rev) else null
@@ -222,7 +224,7 @@ class JobDispatcher(
         val nodeCtxs = activeJobs.values.filter { it.nodeId == nodeId }
         val authorizedProjects = nodeCtxs.mapTo(hashSetOf()) { it.projectId }
         if (authorizedProjects.isEmpty()) jobs.listInFlightSummariesByWorker(nodeId).mapTo(authorizedProjects) { it.projectId }
-        val authorizedDeps = nodeCtxs.flatMap { it.depSnapshots }
+        val authorizedDeps = nodeCtxs.flatMap { it.dispatchManifest.dependencies }
         return readAuthorizedBlobBatch(
             nodeId, "artifact", sha256s,
             isAllowed = { sha ->
@@ -275,13 +277,14 @@ class JobDispatcher(
         val project = projects.findById(job.projectId) ?: error("Project not found")
         val ctx = activeCtx(jobId, nodeId)
             ?: error("Missing active dispatch context for job $jobId")
-        require(ctx.manifestFiles.isNotEmpty()) { "Missing dispatched manifest for job $jobId" }
-        val expectedPortableKey = BuildArtifactLayout.portableCompatibilityKey(ctx.manifestFiles, project.runtimeEnvHash, ctx.depsFingerprint)
+        val manifestFiles = ctx.dispatchManifest.manifest
+        require(manifestFiles.isNotEmpty()) { "Missing dispatched manifest for job $jobId" }
+        val expectedPortableKey = BuildArtifactLayout.portableCompatibilityKey(manifestFiles, project.runtimeEnvHash, ctx.depsFingerprint)
         buildArtifactStore.stageJobArtifacts(
             jobId = jobId,
             attempt = job.attempt,
             projectId = job.projectId,
-            expectedManifestFiles = ctx.manifestFiles,
+            expectedManifestFiles = manifestFiles,
             expectedPortableCompatKey = expectedPortableKey,
             req = req,
         )
@@ -618,18 +621,24 @@ class JobDispatcher(
                     prepared.stagedStubs.values +
                     assignedDeps.flatMap { it.manifest.values }
                 ).mapTo(hashSetOf()) { it.sha256.lowercase() }
-            activeJobs[job.id.value] = DispatchedJobContext(
+            val dispatchManifest = JobDispatchManifestDto(
+                manifest = prepared.manifestFiles,
+                stagedTargets = prepared.stagedTargets,
+                stagedStubs = prepared.stagedStubs,
+                dependencies = assignedDeps,
+            )
+            val ctx = DispatchedJobContext(
                 nodeId = worker.record.id,
                 projectId = project.id,
                 kind = job.kind,
                 attempt = job.attempt,
-                manifestFiles = prepared.manifestFiles,
+                dispatchManifest = dispatchManifest,
                 snapshot = prepared.snapshot,
                 allowedBlobs = allowedShas,
-                depSnapshots = assignedDeps,
                 depsFingerprint = depsFingerprint,
                 pendingAckAt = Clock.System.now(),
             )
+            activeJobs[job.id.value] = ctx
             workerRegistry.markJobDispatched(worker.record.id, job.id.value)
 
             val maxSec = runtimeLimitSeconds(job.kind)
@@ -654,11 +663,7 @@ class JobDispatcher(
                     runtimeEnvHash = project.runtimeEnvHash,
                     forbiddenTokens = jobConfig.forbiddenTokens,
                     maxSeconds = maxSec,
-                    manifest = prepared.manifestFiles,
-                    stagedTargets = prepared.stagedTargets,
-                    stagedStubs = prepared.stagedStubs,
                     artifactCacheCompatibilityKey = remoteArtifactCompat,
-                    dependencies = assignedDeps,
                     depsFingerprint = depsFingerprint,
                     forceClean = prepared.forceClean,
                 )
@@ -667,6 +672,7 @@ class JobDispatcher(
                 releaseInFlightJob(job.id.value, worker.record.id)
                 jobs.requeue(job.id, "Failed to transmit job assignment over WebSocket")
             } else {
+                if (ctx.pendingAckAt != null) ctx.pendingAckAt = Clock.System.now()
                 snapshotService.notifyJobsChanged()
             }
         }
@@ -796,10 +802,10 @@ class JobDispatcher(
             is WorkerFrame.WorkerJobAccepted -> {
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
                 val ctx = activeCtx(frame.jobId, node.id)
-                if (ctx == null || ctx.pendingAckAt == null) {
-                    logger.warning("Rejected job_accepted for job ${frame.jobId} from node ${node.nodeName} (${node.id})")
+                if (ctx == null || ctx.pendingAckAt == null || ctx.attempt != frame.attempt) {
+                    logger.warning("Rejected stale/unexpected job_accepted for job ${frame.jobId} (attempt=${frame.attempt}, expected=${ctx?.attempt}) from node ${node.nodeName} (${node.id})")
                     val summary = jobs.findSummaryById(jobId)
-                    if (summary == null || summary.state.isTerminal() || summary.workerNodeId != node.id) {
+                    if (summary == null || summary.state.isTerminal() || summary.workerNodeId != node.id || summary.attempt != frame.attempt) {
                         workerRegistry.cancelJob(node.id, frame.jobId)
                     }
                     return
@@ -835,8 +841,8 @@ class JobDispatcher(
             is WorkerFrame.WorkerJobRejected -> {
                 val jobId = frame.jobId.toJobIdOrNull() ?: return
                 val ctx = activeCtx(frame.jobId, node.id)
-                if (ctx == null || ctx.pendingAckAt == null) {
-                    logger.warning("Rejected job_rejected for job ${frame.jobId} from non-owner ${node.nodeName}")
+                if (ctx == null || ctx.pendingAckAt == null || ctx.attempt != frame.attempt) {
+                    logger.warning("Rejected stale/unexpected job_rejected for job ${frame.jobId} (attempt=${frame.attempt}, expected=${ctx?.attempt}) from ${node.nodeName}")
                     return
                 }
                 if (!activeJobs.remove(frame.jobId, ctx)) return

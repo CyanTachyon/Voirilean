@@ -2,6 +2,7 @@ package dev.voirilyn.voirilean.worker
 
 import dev.voirilyn.voirilean.config.WorkerServerUrls
 import dev.voirilyn.voirilean.config.workerConfig
+import dev.voirilyn.voirilean.dataClass.JobDispatchManifestDto
 import dev.voirilyn.voirilean.dataClass.WorkerFrame
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.contentNegotiationJson
@@ -20,8 +21,10 @@ import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.util.zip.GZIPInputStream
 import kotlin.time.Duration.Companion.seconds
 
 class WorkerWsClient(
@@ -141,6 +144,7 @@ class WorkerWsClient(
             this.method = method
             header("X-User-UUID", workerConfig.userUuid)
             header("X-Node-Name", workerConfig.nodeName)
+            if (method == HttpMethod.Get) header(HttpHeaders.AcceptEncoding, "gzip")
             if (contentType != null) this.contentType(contentType)
             if (body != null) setBody(body)
         }
@@ -170,8 +174,25 @@ class WorkerWsClient(
         }
     }
 
+    private suspend fun readJsonText(resp: HttpResponse): String =
+        if (resp.headers[HttpHeaders.ContentEncoding].equals("gzip", ignoreCase = true)) {
+            GZIPInputStream(ByteArrayInputStream(resp.readRawBytes())).use { it.readBytes().toString(Charsets.UTF_8) }
+        } else resp.bodyAsText()
+
     private val transport = object : WorkerTransport {
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
+
+        override suspend fun fetchJobManifest(jobId: String): JobDispatchManifestDto? =
+            workerHttpRequest(
+                opName = "fetchJobManifest(job=$jobId)",
+                method = HttpMethod.Get,
+                path = "/api/worker/jobs/$jobId/manifest",
+                errorContext = "fetching job manifest for job $jobId",
+            ) { resp ->
+                if (resp.status == HttpStatusCode.NotFound) return@workerHttpRequest null
+                if (!resp.status.isSuccess()) error("HTTP ${resp.status.value} fetching job manifest for job $jobId")
+                contentNegotiationJson.decodeFromString(readJsonText(resp))
+            }
 
         override suspend fun fetchSourceBlobs(sha256s: List<String>): List<Pair<String, ByteArray>> =
             fetchBlobBatch("fetchSourceBlobs", "/api/worker/blobs/batch", sha256s)
@@ -192,7 +213,7 @@ class WorkerWsClient(
             ) { resp ->
                 if (resp.status == HttpStatusCode.NotFound) return@workerHttpRequest null
                 if (!resp.status.isSuccess()) error("HTTP ${resp.status.value} fetching artifact manifest for job $jobId")
-                contentNegotiationJson.decodeFromString(resp.bodyAsText())
+                contentNegotiationJson.decodeFromString(readJsonText(resp))
             }
         }
 

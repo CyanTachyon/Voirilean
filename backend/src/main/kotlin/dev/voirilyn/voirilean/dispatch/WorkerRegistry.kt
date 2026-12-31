@@ -8,6 +8,7 @@ import io.ktor.websocket.*
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
@@ -86,7 +87,7 @@ class WorkerRegistry {
         private val sendMutex = Mutex()
         override suspend fun send(frame: WorkerFrame): Boolean = runCatching {
             val payload = wsJson.encodeToString(WorkerFrame.serializer(), frame)
-            sendMutex.withLock { session.send(Frame.Text(payload)) }
+            sendMutex.withLock { withTimeout(10_000L) { session.send(Frame.Text(payload)) } }
             true
         }.onFailure {
             logger.warning("Failed sending WS frame: ${it.message}")

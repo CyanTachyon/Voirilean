@@ -21,6 +21,14 @@ data class AgentSandboxSnapshot(
 )
 
 @Serializable
+data class JobDispatchManifestDto(
+    val manifest: Map<String, FileEntry>,
+    val stagedTargets: Map<String, FileEntry> = emptyMap(),
+    val stagedStubs: Map<String, FileEntry> = emptyMap(),
+    val dependencies: List<AssignedProjectDependency> = emptyList(),
+)
+
+@Serializable
 sealed interface WorkerFrame {
 
     @Serializable
@@ -148,7 +156,7 @@ sealed interface WorkerFrame {
         val runtimeEnvHash: String,
         val forbiddenTokens: List<String>,
         val maxSeconds: Long,
-        val manifest: Map<String, FileEntry>,
+        val manifest: Map<String, FileEntry> = emptyMap(),
         val stagedTargets: Map<String, FileEntry> = emptyMap(),
         val stagedStubs: Map<String, FileEntry> = emptyMap(),
         val artifactCacheCompatibilityKey: String? = null,
@@ -159,11 +167,11 @@ sealed interface WorkerFrame {
 
     @Serializable
     @SerialName("worker.job_accepted")
-    data class WorkerJobAccepted(val jobId: String) : WorkerFrame
+    data class WorkerJobAccepted(val jobId: String, val attempt: Int) : WorkerFrame
 
     @Serializable
     @SerialName("worker.job_rejected")
-    data class WorkerJobRejected(val jobId: String, val reason: String) : WorkerFrame
+    data class WorkerJobRejected(val jobId: String, val attempt: Int, val reason: String) : WorkerFrame
 
     @Serializable
     @SerialName("worker.job_progress")

@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
  */
 interface WorkerTransport {
     suspend fun send(frame: WorkerFrame): Boolean
+    suspend fun fetchJobManifest(jobId: String): JobDispatchManifestDto? = null
     suspend fun fetchSourceBlobs(sha256s: List<String>): List<Pair<String, ByteArray>>? = null
     suspend fun fetchArtifactManifest(
         jobId: String,
@@ -204,8 +205,8 @@ class WorkerEngine(
         }
     }
 
-    private suspend fun sendReject(transport: WorkerTransport, jobId: String, reason: String) {
-        transport.send(WorkerFrame.WorkerJobRejected(jobId, reason))
+    private suspend fun sendReject(transport: WorkerTransport, jobId: String, attempt: Int, reason: String) {
+        transport.send(WorkerFrame.WorkerJobRejected(jobId, attempt, reason))
     }
 
     private suspend fun handleJobAssign(
@@ -214,22 +215,22 @@ class WorkerEngine(
         assign: WorkerFrame.CentralJobAssign,
     ) {
         if (!enabled) {
-            sendReject(transport, assign.jobId, "Node is disabled")
+            sendReject(transport, assign.jobId, assign.attempt, "Node is disabled")
             return
         }
         if (!WorkerNodeRecord.allowsJobKind(assign.kind, trusted, allowDiagnostic, allowTypecheck, allowAcceptance)) {
-            sendReject(transport, assign.jobId, "Node role does not allow ${assign.kind}")
+            sendReject(transport, assign.jobId, assign.attempt, "Node role does not allow ${assign.kind}")
             return
         }
         val envErr = toolchainManager.ensureReadyEnvHealthy(assign.runtimeEnvHash)
         if (envErr != null) {
             transport.send(buildHeartbeat())
-            sendReject(transport, assign.jobId, envErr)
+            sendReject(transport, assign.jobId, assign.attempt, envErr)
             return
         }
         val rejectReason = tryReserveSlot(assign.jobId)
         if (rejectReason != null) {
-            sendReject(transport, assign.jobId, rejectReason)
+            sendReject(transport, assign.jobId, assign.attempt, rejectReason)
             return
         }
 
@@ -250,16 +251,26 @@ class WorkerEngine(
             throw t
         }
 
-        val acceptedFrame = WorkerFrame.WorkerJobAccepted(jobId = assign.jobId)
+        val acceptedFrame = WorkerFrame.WorkerJobAccepted(jobId = assign.jobId, attempt = assign.attempt)
 
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             suspend fun sendOrQueueResult(frame: WorkerFrame.WorkerJobResult) {
                 if (!transport.send(frame)) pendingResults.offer(frame)
             }
             try {
+                val fullAssign = if (assign.manifest.isNotEmpty()) assign else {
+                    val dm = transport.fetchJobManifest(assign.jobId)
+                        ?: error("Failed to fetch job manifest for ${assign.jobId}")
+                    assign.copy(
+                        manifest = dm.manifest,
+                        stagedTargets = dm.stagedTargets,
+                        stagedStubs = dm.stagedStubs,
+                        dependencies = dm.dependencies,
+                    )
+                }
                 val sourceEntries = (
-                    assign.manifest.values + assign.stagedTargets.values + assign.stagedStubs.values +
-                        assign.dependencies.flatMap { it.manifest.values }
+                    fullAssign.manifest.values + fullAssign.stagedTargets.values + fullAssign.stagedStubs.values +
+                        fullAssign.dependencies.flatMap { it.manifest.values }
                     ).map { it.sha256 to it.size }
                 leanExecutor.syncCoordinator.ensureSourceBlobs(
                     items = sourceEntries,
@@ -279,7 +290,7 @@ class WorkerEngine(
                     },
                 )
                 val outcome = leanExecutor.execute(
-                    assign = assign,
+                    assign = fullAssign,
                     budget = budget,
                     cgroupGuard = cgroupGuard,
                     onProgress = { phase, chunk, stepUpdates ->

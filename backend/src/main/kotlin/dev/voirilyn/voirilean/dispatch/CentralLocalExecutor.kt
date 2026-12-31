@@ -48,6 +48,9 @@ class CentralLocalExecutor(
         override suspend fun send(frame: WorkerFrame): Boolean =
             nodeId != null && outboundFrames?.trySend(frame)?.isSuccess == true
 
+        override suspend fun fetchJobManifest(jobId: String): dev.voirilyn.voirilean.dataClass.JobDispatchManifestDto? =
+            nodeId?.let { jobDispatcher.getAuthorizedJobManifest(it, jobId) }
+
         override suspend fun fetchSourceBlobs(sha256s: List<String>): List<Pair<String, ByteArray>>? =
             nodeId?.let { jobDispatcher.readAuthorizedSourceBlobs(it, sha256s) }
 

@@ -97,6 +97,13 @@ fun Route.workerWsRoutes() {
             return jobId to live
         }
 
+        get("/manifest") {
+            val (jobId, live) = authenticateJobWorker() ?: return@get
+            val manifest = jobDispatcher.getAuthorizedJobManifest(live.record.id, jobId)
+                ?: run { call.respond(HttpStatusCode.NotFound); return@get }
+            call.respond(manifest)
+        }
+
         get("/artifacts/manifest") {
             val (jobId, live) = authenticateJobWorker() ?: return@get
             val rawDepProjectId = call.request.queryParameters["depProjectId"]?.trim()?.takeIf { it.isNotEmpty() }
