@@ -453,13 +453,8 @@ class JobService(
         node: WorkerNodeRecord,
         result: WorkerFrame.WorkerJobResult,
         stateUpper: String,
-        unauthorizedMsg: String,
         defaultFailPrefix: String,
     ): Boolean {
-        if (!node.allowsJobKind(job.kind)) {
-            finishJobSimple(job, node.id, JobState.FAILED, result.exitCode, unauthorizedMsg, result)
-            return true
-        }
         if (stateUpper == "CANCELLED") {
             finishJobSimple(job, node.id, JobState.CANCELLED, result.exitCode, result.reason, result)
             return true
@@ -852,24 +847,19 @@ class JobService(
             var changedProject: ProjectId? = null
             var jobFinished = false
             if (freshJob.kind.isTypecheck()) {
-                if (!node.allowsJobKind(freshJob.kind)) {
-                    appliedState = JobState.FAILED
-                    appliedReason = "节点 ${node.nodeName} 未获得受信任预检授权，禁止执行 ${freshJob.kind}"
-                } else {
-                    val applyErr = cardSplitService.applyTypecheckResultInTx(
-                        lockedProject = lockedProject,
-                        job = freshJob,
-                        passed = finalState == JobState.PASSED,
-                        workerRuntimeEnvHash = result.runtimeEnvHash,
-                        dispatchedLeanRevSeq = snapshot?.mainlineLeanRevisionSeq,
-                        cancelEffects = cancelEffects,
-                        markJobPassedInTx = {
-                            finishJobInTx(job.id, result.attempt, JobState.PASSED, result = result).also { jobFinished = it }
-                        },
-                    )
-                    if (applyErr != null) { appliedState = JobState.FAILED; appliedReason = applyErr }
-                    if (appliedState == JobState.PASSED) changedProject = freshJob.projectId
-                }
+                val applyErr = cardSplitService.applyTypecheckResultInTx(
+                    lockedProject = lockedProject,
+                    job = freshJob,
+                    passed = finalState == JobState.PASSED,
+                    workerRuntimeEnvHash = result.runtimeEnvHash,
+                    dispatchedLeanRevSeq = snapshot?.mainlineLeanRevisionSeq,
+                    cancelEffects = cancelEffects,
+                    markJobPassedInTx = {
+                        finishJobInTx(job.id, result.attempt, JobState.PASSED, result = result).also { jobFinished = it }
+                    },
+                )
+                if (applyErr != null) { appliedState = JobState.FAILED; appliedReason = applyErr }
+                if (appliedState == JobState.PASSED) changedProject = freshJob.projectId
             }
             if (!jobFinished && !finishJobInTx(job.id, result.attempt, appliedState, reason = appliedReason, result = result)) {
                 return@tx (false to null)
@@ -903,12 +893,7 @@ class JobService(
         stateUpper: String,
         snapshot: DispatchedJobSnapshot?,
     ) {
-        if (handleTrustedResultPrecheck(
-                job, node, result, stateUpper,
-                unauthorizedMsg = "节点 ${node.nodeName} 未获得管理员验收授权",
-                defaultFailPrefix = "正式验收构建失败",
-            )
-        ) return
+        if (handleTrustedResultPrecheck(job, node, result, stateUpper, defaultFailPrefix = "正式验收构建失败")) return
 
         val dominoJobIds = mutableListOf<JobId>()
         val (handled, notifyProject, promotedLeanRevSeq) = SqlDatabase.tx {
@@ -1078,12 +1063,7 @@ class JobService(
         stateUpper: String,
         snapshot: DispatchedJobSnapshot?,
     ) {
-        if (handleTrustedResultPrecheck(
-                job, node, result, stateUpper,
-                unauthorizedMsg = "节点 ${node.nodeName} 未获得管理员验收授权，拒绝接收重编译缓存产物",
-                defaultFailPrefix = "项目全量重编译校验失败",
-            )
-        ) return
+        if (handleTrustedResultPrecheck(job, node, result, stateUpper, defaultFailPrefix = "项目全量重编译校验失败")) return
 
         val (handled, promotedRevSeq) = SqlDatabase.tx {
             val lockedProject = projects.lockForUpdate(job.projectId) ?: return@tx (false to null)

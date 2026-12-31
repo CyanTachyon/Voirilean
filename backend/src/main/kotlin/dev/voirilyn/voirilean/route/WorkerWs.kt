@@ -64,10 +64,10 @@ fun Route.workerWsRoutes() {
         call.respondFile(jarInfo.file)
     }
 
-    suspend fun authenticateWorkerNode(call: ApplicationCall, requireAcceptance: Boolean = false): WorkerRegistry.LiveWorker? {
+    suspend fun authenticateWorkerNode(call: ApplicationCall): WorkerRegistry.LiveWorker? {
         val (owner, nodeName) = authenticateWorkerUser(call) ?: return null
         val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeName)
-        if (live == null || (requireAcceptance && !(live.trusted && live.allowAcceptance))) {
+        if (live == null) {
             call.respond(HttpStatusCode.Forbidden)
             return null
         }
@@ -90,10 +90,10 @@ fun Route.workerWsRoutes() {
     post("/api/worker/artifacts/blobs/batch") { handleBlobBatch(call) { nid, shas -> jobDispatcher.readAuthorizedArtifactBlobs(nid, shas) } }
 
     route("/api/worker/jobs/{jobId}") {
-        suspend fun RoutingContext.authenticateJobWorker(requireAcceptance: Boolean = false): Pair<String, WorkerRegistry.LiveWorker>? {
+        suspend fun RoutingContext.authenticateJobWorker(): Pair<String, WorkerRegistry.LiveWorker>? {
             val jobId = call.parameters["jobId"]?.trim()
             if (jobId.isNullOrBlank()) { call.respond(HttpStatusCode.BadRequest); return null }
-            val live = authenticateWorkerNode(call, requireAcceptance) ?: return null
+            val live = authenticateWorkerNode(call) ?: return null
             return jobId to live
         }
 
@@ -110,7 +110,7 @@ fun Route.workerWsRoutes() {
         }
 
         post("/artifacts/blobs/missing") {
-            val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
+            val (jobId, live) = authenticateJobWorker() ?: return@post
             val req = runCatching { call.receive<ArtifactBlobBatchRequest>() }.getOrNull()
             if (req == null || req.sha256s.size > 4096) { call.respond(HttpStatusCode.BadRequest); return@post }
             jobDispatcher.filterMissingAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s).fold(
@@ -123,7 +123,7 @@ fun Route.workerWsRoutes() {
         }
 
         post("/artifacts/blobs") {
-            val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
+            val (jobId, live) = authenticateJobWorker() ?: return@post
             val maxBytes = 70L * 1024 * 1024
             if ((call.request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L) > maxBytes) {
                 call.respond(HttpStatusCode.PayloadTooLarge); return@post
@@ -140,7 +140,7 @@ fun Route.workerWsRoutes() {
         }
 
         post("/artifacts/stage") {
-            val (jobId, live) = authenticateJobWorker(requireAcceptance = true) ?: return@post
+            val (jobId, live) = authenticateJobWorker() ?: return@post
             val req = runCatching { call.receive<VerifiedArtifactStageRequest>() }.getOrNull()
                 ?: run { call.respond(HttpStatusCode.BadRequest); return@post }
             jobDispatcher.stageAuthorizedJobArtifacts(live.record.id, jobId, req).fold(

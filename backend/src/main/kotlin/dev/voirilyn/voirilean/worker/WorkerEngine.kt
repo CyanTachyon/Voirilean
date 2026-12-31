@@ -288,7 +288,7 @@ class WorkerEngine(
                     isCancelled = { cancelledJobs.contains(assign.jobId) },
                     budgetProvider = { currentBudget(hw) },
                     artifactTransport = transport,
-                    canPublishVerifiedArtifacts = trusted && allowAcceptance && assign.kind.canPublishArtifacts(),
+                    canPublishVerifiedArtifacts = assign.kind.canPublishArtifacts(),
                 )
                 if (outcome.state != "CANCELLED" && !cancelledJobs.contains(assign.jobId)) {
                     if (!toolchainManager.isReady(assign.runtimeEnvHash)) {

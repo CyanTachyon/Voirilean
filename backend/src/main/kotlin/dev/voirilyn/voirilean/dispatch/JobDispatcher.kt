@@ -233,19 +233,10 @@ class JobDispatcher(
         )
     }
 
-    private fun requireArtifactPublishWorker(nodeId: WorkerNodeId, action: String) {
-        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
-        val live = workerRegistry.getLive(nodeId) ?: error("Worker is offline")
-        require(live.trusted && live.allowAcceptance) { "Worker is not authorized to $action verified build artifacts" }
-    }
-
-    private suspend fun requirePublishableJobId(nodeId: WorkerNodeId, jobId: String, action: String): JobId {
-        requireArtifactPublishWorker(nodeId, action)
-        return jobId.toJobIdOrNull() ?: error("Invalid jobId")
-    }
-
     private suspend fun requirePublishableJobSummary(nodeId: WorkerNodeId, jobId: String, action: String): JobSummary {
-        val jid = requirePublishableJobId(nodeId, jobId, action)
+        require(jobConfig.artifactCacheMaxBytes > 0L) { "Central artifact cache is disabled" }
+        require(workerRegistry.getLive(nodeId) != null) { "Worker is offline" }
+        val jid = jobId.toJobIdOrNull() ?: error("Invalid jobId")
         val summary = jobs.findSummaryById(jid) ?: error("Job not found")
         require(!summary.state.isTerminal() && summary.workerNodeId == nodeId && summary.kind.canPublishArtifacts()) {
             "Unauthorized job state or kind for verified artifact $action"
@@ -279,16 +270,8 @@ class JobDispatcher(
         jobId: String,
         req: VerifiedArtifactStageRequest,
     ): Result<Unit> = runCatching {
-        val jid = requirePublishableJobId(nodeId, jobId, "stage")
-        val job = jobs.findById(jid) ?: error("Job not found")
-        require(
-            !job.state.isTerminal() &&
-                job.workerNodeId == nodeId &&
-                job.kind.canPublishArtifacts() &&
-                job.attempt == req.attempt
-        ) {
-            "Unauthorized job state, kind, or attempt for staging verified artifacts"
-        }
+        val job = requirePublishableJobSummary(nodeId, jobId, "stage")
+        require(job.attempt == req.attempt) { "Attempt mismatch for staging verified artifacts" }
         val project = projects.findById(job.projectId) ?: error("Project not found")
         val ctx = activeCtx(jobId, nodeId)
             ?: error("Missing active dispatch context for job $jobId")
