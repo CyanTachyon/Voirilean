@@ -1222,7 +1222,7 @@ class AgentRunService(
             2. Use `bash` with `bash scripts/vl.sh ...` for ALL Voirilean operations (workspace credentials & active session are pre-configured).
             3. Focus on the assigned card in project `${project.id.value}` (moduleRoot `${project.moduleRoot}`).
             4. For PDFs in docs/ or docs/shared/, download via `vl.sh download`, render pages with `pdftoppm -png -r 150`, then inspect the PNG with `read`.
-            5. Before spending heavy effort proving a PROOF card, spend 1-2 quick steps testing trivial boundary counterexamples (0, 1, 2, 6, -1, empty set, constant 0/1 functions, missing hypotheses like p.Prime or g 1 = 1); if the target is false and the project enables `experimentalFeatures`, disprove it immediately via `vl.sh refute --wait` (a passing refutation counts as a completed card!).
+            5. Before spending heavy effort proving a PROOF card, spend 1-2 quick steps testing trivial boundary counterexamples (0, 1, 2, 6, -1, empty set, constant 0/1 functions, missing hypotheses like p.Prime or g 1 = 1); if the target is false, disprove it immediately via `vl.sh refute --wait` (a passing refutation counts as a completed card!).
             6. Do NOT stop while a session is still ACTIVE! Only finish after `vl.sh finish --wait` PASSED, `vl.sh split --wait` PASSED, `vl.sh submit-terminal --wait` PASSED, `vl.sh refute --wait` PASSED, or `vl.sh giveup`.
         """.trimIndent()
         val taskLine = if (isResume) {

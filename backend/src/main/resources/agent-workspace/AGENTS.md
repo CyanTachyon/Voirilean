@@ -3,7 +3,7 @@
 > **六条最高优先级铁律（违反将直接导致任务失败）**
 > 1. **远端遥控器，非本地仓库**：本目录没有 `src/`、`lakefile.toml`、`lean`/`lake`/`elan`/`git`。**严禁**在本机查找、安装或运行 `lean`/`lake`/`elan`/`git`；全部读写、诊断与验收一律通过 `bash scripts/vl.sh`（Windows：`.\scripts\vl.ps1`）在远端执行。
 > 2. **先自检、严禁接管他人会话**：第一步运行 `bash scripts/vl.sh doctor`（HTTP `426` 时运行 `bash scripts/vl.sh update` 原地自更新）。`doctor` 默认仅返回 `ACTIVE` 项目与 `activeSessionsCount`；**严禁接管同账号其他并发 `activeSessions`**，除非用户明确指定了 `--session <SID>`。
-> 3. **单卡边界 + 硬停止（One Session = One Card）**：每次任务只领一张新 `READY` 卡（`vl.sh start --project <slug> <CODE>`），后续所有会话命令显式传 `--session <SID>`（或 `export VOIRILEAN_SESSION=<SID>`）。**领到 `PROOF` 卡前 1~2 步先用极简边界值（`0, 1, 2, 6, -1, ∅, 恒0/1函数`）试探命题是否漏前提或显然为假**（若项目开启 `experimentalFeatures` 且能证伪，直接 `vl.sh refute --wait` 一击秒杀，证伪成功即是一等圆满完成）；大卡优先主动 `split` 拆卡（拆卡是一等完成，不要硬扛）。一旦达到以下任一终态，**立刻向用户汇报并停止**，严禁自领拆出的子卡或第二张卡：
+> 3. **单卡边界 + 硬停止（One Session = One Card）**：每次任务只领一张新 `READY` 卡（`vl.sh start --project <slug> <CODE>`），后续所有会话命令显式传 `--session <SID>`（或 `export VOIRILEAN_SESSION=<SID>`）。**领到 `PROOF` 卡前 1~2 步先用极简边界值（`0, 1, 2, 6, -1, ∅, 恒0/1函数`）试探命题是否漏前提或显然为假**（若能证伪，直接 `vl.sh refute --wait` 一击秒杀，证伪成功即是一等圆满完成）；大卡优先主动 `split` 拆卡（拆卡是一等完成，不要硬扛）。一旦达到以下任一终态，**立刻向用户汇报并停止**，严禁自领拆出的子卡或第二张卡：
 >    - `finish --wait` / `split --wait` / `submit-terminal --wait` / `refute --wait` 返回 `PASSED`；或 `giveup` 完成放弃。
 > 4. **临时文件一律放 `sessions/<SID>/`**：`vl.sh start` 会自动创建 `sessions/<SID>/`（CLI 也会把完整作业日志自动落盘为 `sessions/<SID>/job-<jobId>.log`）。所有待上传草稿、JSON、`review.md`、待上传论文 PDF 均写入本会话的 `sessions/<SID>/`，**严禁写入 `/tmp` 或工作区外**，也勿触碰其他 `sessions/<OTHER_SID>/`。
 > 5. **论文优先对齐**：定义（`GENESIS`/`SPEC`）、拆卡（`split`）或证明前必先读 [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md)——严格对齐 `docs/` 与 `docs/shared/` 中的论文（缺文献时先联网检索并用 `vl.sh doc-upload` 上传至 `docs/shared/`，严禁凭空改路线或拆出比论文更强/缺前提的子引理）。
@@ -16,7 +16,7 @@
 | 通用流程、CLI 输出选项、PDF 下载、超时 `124`、`vl.sh update` | [`skills/voirilean-workflow/SKILL.md`](./skills/voirilean-workflow/SKILL.md) | — |
 | 论文对齐、文献检索与 `docs/shared/` 共享资料操作（必读） | [`skills/literature-aligned-planning/SKILL.md`](./skills/literature-aligned-planning/SKILL.md) | — |
 | 领取 `GENESIS`（拆 `MILESTONE` 里程碑 / `SPEC` 或提交 `TERMINAL`） | [`skills/genesis-formalization/SKILL.md`](./skills/genesis-formalization/SKILL.md) | [`genesis-split-milestone.example.json`](./templates/genesis-split-milestone.example.json) / [`genesis-split-spec.example.json`](./templates/genesis-split-spec.example.json) / [`submit-terminal.example.json`](./templates/submit-terminal.example.json) |
-| 大卡（含 `MILESTONE`/`TERMINAL`/`PROOF`）主动拆卡（开启 `experimentalFeatures` 时强制平铺一级直拆 + `reductionFiles` 归约证明） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`split.example.json`](./templates/split.example.json) |
+| 大卡（含 `MILESTONE`/`TERMINAL`/`PROOF`）主动拆卡（纯 `PROOF` 子卡强制平铺一级直拆 + `reductionFiles` 归约证明） | [`skills/card-splitting-dag/SKILL.md`](./skills/card-splitting-dag/SKILL.md) | [`split.example.json`](./templates/split.example.json) |
 | 编写 Lean 证明、`notes/<CODE>.tex`、`MAINTENANCE` 修复、验收与 `giveup` | [`skills/lean-proof-and-notes/SKILL.md`](./skills/lean-proof-and-notes/SKILL.md) | — |
 | 管理员/项目管理员独立新建卡（`MAINTENANCE` 须先**取得用户明确同意**） | — | [`create-card.example.json`](./templates/create-card.example.json) / [`create-maintenance-card.example.json`](./templates/create-maintenance-card.example.json) |
 

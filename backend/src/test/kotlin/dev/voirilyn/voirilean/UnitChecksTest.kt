@@ -199,7 +199,7 @@ private fun validateSplitHelper(
     val now = Clock.System.now()
     val project = sampleProject(
         id = projectId,
-        config = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth, experimentalFeatures = false),
+        config = ProjectPolicyConfig(maxChildrenPerSplit = maxChildren, maxSplitDepth = maxDepth),
     )
     val modRoot = project.moduleRoot
     val parent = CardRecord(
@@ -379,8 +379,8 @@ private fun testCardGraphValidator() {
         ),
         rewireParentDependsOn = listOf("S2"),
     )
-    val ok = validateSplitHelper("demo", "TERMINAL", req = validReq)
-    assertTrue(ok.children.size == 2, "valid split should return 2 children")
+    val ok = validateSplitHelper("demo", "SPEC_P", CardKind.SPEC, req = validReq)
+    assertTrue(ok.children.size == 2, "valid planning DAG split should return 2 children")
 
     val cycleReq = SplitCardRequest(
         children = listOf(
@@ -390,7 +390,7 @@ private fun testCardGraphValidator() {
         rewireParentDependsOn = listOf("S2"),
     )
     assertThrows<IllegalArgumentException>("cycle in split graph must be rejected") {
-        validateSplitHelper("demo", "TERMINAL", req = cycleReq)
+        validateSplitHelper("demo", "SPEC_P", CardKind.SPEC, req = cycleReq)
     }
 
     val danglingReq = SplitCardRequest(
@@ -401,7 +401,7 @@ private fun testCardGraphValidator() {
         rewireParentDependsOn = listOf("S2"),
     )
     assertThrows<IllegalArgumentException>("dangling child not reaching parent sink must be rejected") {
-        validateSplitHelper("demo", "TERMINAL", req = danglingReq)
+        validateSplitHelper("demo", "SPEC_P", CardKind.SPEC, req = danglingReq)
     }
 
     val overlapReq = SplitCardRequest(
@@ -4362,14 +4362,14 @@ private fun testSplitProofReductionAuditAndDomino() {
     assertTrue(
         defPol.maxChildrenPerSplit == 32 && defPol.maxSplitDepth == 128 && defPol.invalidStatementThreshold == 3 &&
             !defPol.deduplicateInvalidBySameUser && defPol.requireTerminalApproval &&
-            defPol.autoRollbackGenesis && defPol.requireCardNotes && defPol.experimentalFeatures,
+            defPol.autoRollbackGenesis && defPol.requireCardNotes,
         "ProjectPolicyConfig defaults mismatch: $defPol",
     )
     val now = Clock.System.now()
     val pid = ProjectId("demo")
     val modRoot = "Demo"
-    val projStrict = sampleProject("demo", config = ProjectPolicyConfig(experimentalFeatures = true, requireCardNotes = true))
-    val projRelaxed = sampleProject("demo", config = ProjectPolicyConfig(experimentalFeatures = false, requireCardNotes = false))
+    val projStrict = sampleProject("demo", config = ProjectPolicyConfig(requireCardNotes = true))
+    val projNoNotes = sampleProject("demo", config = ProjectPolicyConfig(requireCardNotes = false))
 
     fun mkCard(code: String, kind: CardKind, status: CardStatus = CardStatus.READY, deps: List<String> = emptyList(), owned: List<String>, target: String? = "theorem t : True := trivial") =
         CardRecord(CardId.of(pid, code), pid, code, code, kind, status, 0, "", deps, owned, target, 0, null, null, null, now, hasTargetCode = target != null)
@@ -4377,31 +4377,26 @@ private fun testSplitProofReductionAuditAndDomino() {
     val parent = mkCard("P", CardKind.PROOF, owned = listOf("src/$modRoot/Impl/P.lean", "notes/P.tex"))
     val childSpec = SplitChildSpec("C1", "Child 1", CardKind.PROOF, 0, "", emptyList(), listOf("src/$modRoot/Impl/C1.lean", "notes/C1.tex"), "theorem verify_C1 : True := trivial")
     val specChild = SplitChildSpec("S1", "Spec 1", CardKind.SPEC, 0, "", emptyList(), listOf("src/$modRoot/Specs/S1.lean", "notes/S1.tex"), "theorem verify_S1 : True := trivial")
-    val openSpecDep = mkCard("SPEC_DEP", CardKind.SPEC, CardStatus.READY, owned = listOf("src/$modRoot/Specs/Dep.lean"))
-    val doneSpecDep = openSpecDep.copy(status = CardStatus.COMPLETED)
 
-    assertTrue(!CardGraphValidator.requiresSplitProof(projRelaxed, parent, listOf(childSpec), listOf(parent)), "disabled policy must not require split proof")
-    assertTrue(CardGraphValidator.requiresSplitProof(projStrict, parent, listOf(childSpec), listOf(parent)), "strict PROOF->PROOF split must require split proof")
-    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(kind = CardKind.GENESIS, targetCode = null), listOf(childSpec), listOf(parent)), "GENESIS must be exempt")
-    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(kind = CardKind.SPEC), listOf(childSpec), listOf(parent)), "SPEC parent must be exempt")
-    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(kind = CardKind.MILESTONE), listOf(specChild), listOf(parent)), "split with SPEC child must be exempt")
-    assertTrue(!CardGraphValidator.requiresSplitProof(projStrict, parent.copy(dependsOn = listOf("SPEC_DEP")), listOf(childSpec), listOf(parent, openSpecDep)), "unfinished SPEC dep must be exempt")
-    assertTrue(CardGraphValidator.requiresSplitProof(projStrict, parent.copy(dependsOn = listOf("SPEC_DEP")), listOf(childSpec), listOf(parent, doneSpecDep)), "completed SPEC dep must require split proof")
+    assertTrue(CardGraphValidator.requiresSplitProof(parent, listOf(childSpec)), "PROOF->PROOF split must require split proof")
+    assertTrue(!CardGraphValidator.requiresSplitProof(parent.copy(kind = CardKind.GENESIS, targetCode = null), listOf(childSpec)), "GENESIS must be exempt")
+    assertTrue(!CardGraphValidator.requiresSplitProof(parent.copy(kind = CardKind.SPEC), listOf(childSpec)), "SPEC parent must be exempt")
+    assertTrue(!CardGraphValidator.requiresSplitProof(parent.copy(kind = CardKind.MILESTONE), listOf(specChild)), "split with SPEC child must be exempt")
 
-    // Option A: experimentalFeatures=true enforces flat 1-level direct children (no inter-child deps; existing historical deps allowed),
-    // while experimentalFeatures=false (and exempt SPEC/MILESTONE splits) still allow multi-level DAGs.
+    // Default Option A enforces flat 1-level direct children for PROOF splits (no inter-child deps; existing historical deps allowed),
+    // while exempt SPEC/MILESTONE planning splits still allow multi-level DAGs.
     val histDep = mkCard("HIST_D", CardKind.PROOF, CardStatus.COMPLETED, owned = listOf("src/$modRoot/Impl/Hist.lean"))
     val child2OnChild1 = SplitChildSpec("C2", "Child 2", CardKind.PROOF, 0, "", listOf("C1"), listOf("src/$modRoot/Impl/C2.lean", "notes/C2.tex"), "theorem verify_C2 : True := trivial")
     val child1OnHist = childSpec.copy(dependsOn = listOf("HIST_D"))
     val child2Flat = child2OnChild1.copy(dependsOn = listOf("HIST_D"))
-    assertThrows<IllegalArgumentException>("experimentalFeatures=true must reject inter-child DAG dep") {
+    assertThrows<IllegalArgumentException>("PROOF split must reject inter-child DAG dep") {
         CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
     }
-    assertThrows<IllegalArgumentException>("experimentalFeatures=true must require all new children in rewireParentDependsOn") {
+    assertThrows<IllegalArgumentException>("PROOF split must require all new children in rewireParentDependsOn") {
         CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(child1OnHist, child2Flat), listOf("C1")))
     }
     val flatOk = CardGraphValidator.validateSplit(projStrict, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(child1OnHist, child2Flat), listOf("C1", "C2")))
-    assertTrue(flatOk.children.size == 2 && "C1" in flatOk.rewireParentDependsOn && "C2" in flatOk.rewireParentDependsOn, "experimentalFeatures=true must allow flat children referencing existing historical card")
+    assertTrue(flatOk.children.size == 2 && "C1" in flatOk.rewireParentDependsOn && "C2" in flatOk.rewireParentDependsOn, "flat split must allow children referencing existing historical card")
 
     // Spec ownership-stealing guard: PROOF split may add fresh Specs/*, but must not collide with an existing SPEC card's ownedPaths
     val existingSpecCard = mkCard("SPEC_EXIST", CardKind.SPEC, status = CardStatus.READY, owned = listOf("src/$modRoot/Specs/Reserved.lean", "notes/SPEC_EXIST.tex"))
@@ -4440,13 +4435,11 @@ private fun testSplitProofReductionAuditAndDomino() {
     assertTrue(!Jobs.isQueuedBefore(tLate, jB, tEarly, jA), "Later queued WRITE must not block earlier queued READ")
     assertTrue(Jobs.isQueuedBefore(tEarly, jA, tLate, jB), "Earlier queued WRITE must block later queued READ")
     assertTrue(Jobs.isQueuedBefore(tEarly, jA, tEarly, jB) && !Jobs.isQueuedBefore(tEarly, jB, tEarly, jA), "Equal createdAt tie-breaks deterministically by JobId")
-    val dagOkWhenDisabled = CardGraphValidator.validateSplit(projRelaxed, parent, listOf(parent, histDep), emptySet(), SplitCardRequest(listOf(childSpec, child2OnChild1), listOf("C2")))
-    assertTrue(dagOkWhenDisabled.children.size == 2, "experimentalFeatures=false must still allow multi-level DAG split")
     val exemptSpecDag = CardGraphValidator.validateSplit(
         projStrict, parent.copy(kind = CardKind.MILESTONE), listOf(parent.copy(kind = CardKind.MILESTONE)), emptySet(),
         SplitCardRequest(listOf(specChild, childSpec.copy(dependsOn = listOf("S1"))), listOf("C1")),
     )
-    assertTrue(exemptSpecDag.children.size == 2, "exempt split containing SPEC child must still allow DAG under experimentalFeatures=true")
+    assertTrue(exemptSpecDag.children.size == 2, "exempt split containing SPEC child must still allow multi-level DAG")
 
     // P0-B: targeted rollback cancels only triggerCard + its downstream dependents (flat siblings survive untouched)
     val rbChildren = listOf(
@@ -4478,7 +4471,7 @@ private fun testSplitProofReductionAuditAndDomino() {
     }
     assertThrows<IllegalArgumentException>("reductionFiles overlapping child ownedPaths must fail") {
         CardGraphValidator.validateReductionFiles(
-            projRelaxed, parent.copy(ownedPaths = listOf("src/$modRoot/Impl/", "notes/P.tex")),
+            projNoNotes, parent.copy(ownedPaths = listOf("src/$modRoot/Impl/", "notes/P.tex")),
             listOf(childSpec), emptySet(), emptySet(), emptySet(),
             mapOf("src/$modRoot/Impl/C1.lean" to "theorem p : True := trivial\n"),
         )

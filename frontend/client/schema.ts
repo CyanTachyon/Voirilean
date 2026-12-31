@@ -92,7 +92,6 @@ export interface ProjectPolicyConfig {
   requireTerminalApproval: boolean;
   autoRollbackGenesis: boolean;
   requireCardNotes: boolean;
-  experimentalFeatures: boolean;
 }
 
 export interface ProjectDependencyBrief {

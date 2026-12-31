@@ -943,7 +943,7 @@ def build_parser():
     p.add_argument("--stubs-file", help="Optional JSON map of temporary src/<ModuleRoot>/Impl/*.lean stubs (MAINTENANCE cards only)")
     p.set_defaults(func=cmd_finish)
 
-    p = sub.add_parser("refute", parents=[json_p, session_p, wait_p], help="Submit Lean 4 machine refutation (Target -> False) when experimentalFeatures is enabled")
+    p = sub.add_parser("refute", parents=[json_p, session_p, wait_p], help="Submit Lean 4 machine refutation (Target -> False)")
     p.add_argument("--file", help="Path to Lean file proving ¬ Target (no sorry, no import Targets)")
     p.add_argument("--code", help="Inline Lean refutation source")
     p.add_argument("--summary", default="", help="Brief summary of the counterexample or missing hypothesis")

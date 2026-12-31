@@ -259,7 +259,6 @@ class ProjectService(
                 requireTerminalApproval = req.requireTerminalApproval ?: locked.config.requireTerminalApproval,
                 autoRollbackGenesis = req.autoRollbackGenesis ?: locked.config.autoRollbackGenesis,
                 requireCardNotes = req.requireCardNotes ?: locked.config.requireCardNotes,
-                experimentalFeatures = req.experimentalFeatures ?: locked.config.experimentalFeatures,
             )
             var nextRuntimeEnvHash = locked.runtimeEnvHash
             val nextToolchain = preWrittenToolchain?.first ?: locked.leanToolchain

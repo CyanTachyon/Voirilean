@@ -153,8 +153,8 @@ class CardSplitService(
             CardGraphValidator.validateSplit(project, parentCard, allCards, mainlineFiles.keys, req)
         }.getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "拆卡参数或 DAG 校验失败")) }
 
-        if (CardGraphValidator.requiresSplitProof(project, parentCard, validated.children, allCards) && req.reductionFiles.isEmpty()) {
-            finishCall(HttpStatus.BadRequest.subStatus("当前项目已开启 experimentalFeatures：拆卡时必须提供 reductionFiles，证明子卡目标足以推出父卡 ${parentCard.code} 的锁定目标"))
+        if (CardGraphValidator.requiresSplitProof(parentCard, validated.children) && req.reductionFiles.isEmpty()) {
+            finishCall(HttpStatus.BadRequest.subStatus("拆卡时必须提供 reductionFiles，证明子卡目标足以推出父卡 ${parentCard.code} 的锁定目标"))
         }
         val normalizedReductions = runCatching {
             CardGraphValidator.validateReductionFiles(
@@ -275,7 +275,6 @@ class CardSplitService(
 
     suspend fun submitRefutation(session: SessionRecord, req: RefuteCardRequest): RefuteCardResponse {
         val (project, card) = requireEditableSplitContext(session, "提交机器证伪")
-        if (!project.config.experimentalFeatures) finishCall(HttpStatus.BadRequest.subStatus("当前项目未开启 experimentalFeatures（实验性增强功能），暂不可使用机器证伪 (refute)"))
         if (card.kind == CardKind.GENESIS || card.kind == CardKind.MAINTENANCE || card.targetCode.isNullOrBlank()) {
             finishCall(HttpStatus.BadRequest.subStatus("仅具备锁定 targetCode 的非 GENESIS/MAINTENANCE 卡片支持机器证伪"))
         }
@@ -377,8 +376,8 @@ class CardSplitService(
             }.getOrElse { return "Post-typecheck revalidation failed: ${it.message}" }
             val (specEntries, specErr) = collectSpecEntries(payload.overlayFiles, payload.specPaths, checkMainline = false)
             if (specErr != null) return specErr
-            if (CardGraphValidator.requiresSplitProof(lockedProject, sourceCard, validated.children, allCards) && payload.reductionPaths.isEmpty()) {
-                return "Post-typecheck revalidation failed: project requires split reduction proof (reductionFiles)"
+            if (CardGraphValidator.requiresSplitProof(sourceCard, validated.children) && payload.reductionPaths.isEmpty()) {
+                return "Post-typecheck revalidation failed: split requires reduction proof (reductionFiles)"
             }
             val reductionEntries = payload.reductionPaths.takeIf { it.isNotEmpty() }?.associateWithTo(linkedMapOf()) { rp ->
                 payload.overlayFiles[rp] ?: return "Missing verified reduction proof blob in typecheck payload: $rp"

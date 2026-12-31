@@ -1539,13 +1539,13 @@ def test_t10_split_single_sink_dag_and_stubs(users_ctx):
     )
     http_req("POST", "/api/admin/cards", token=admin_tok, body={
         "projectId": "split-proj", "code": "ROOT_P", "title": "Root Problem",
-        "ownedPaths": ["src/SplitProj/Impl/Root.lean"], "targetCode": "import SplitProj.Impl.Root\ntheorem verify_root : 1 + 1 = 2 := SplitProj.Impl.Root.ans\n",
+        "ownedPaths": ["src/SplitProj/Impl/Root.lean"], "targetCode": "import SplitProj.Impl.Root\ntheorem verify_root : 1 = 1 ∧ 2 = 2 := SplitProj.Impl.Root.ans\n",
     }, expect_statuses=(201,))
 
     _, _, rs = http_req("POST", "/work/session", user_uuid=alice_uuid, body={"projectId": "split-proj", "cardId": "ROOT_P"}, expect_statuses=(201,))
     r_sid = rs["data"]["sessionId"]
 
-    # Invalid DAG (dangling second sink S2) rejected with 400
+    # Invalid DAG (dangling second sink S2 / missing from rewireParentDependsOn) rejected with 400
     http_req("POST", f"/work/session/{r_sid}/split", user_uuid=alice_uuid, body={
         "children": [
             {"code": "S1", "title": "Sub 1", "ownedPaths": ["src/SplitProj/Impl/S1.lean"], "targetCode": "example : True := trivial"},
@@ -1554,7 +1554,7 @@ def test_t10_split_single_sink_dag_and_stubs(users_ctx):
         "rewireParentDependsOn": ["S1"],
     }, expect_statuses=(400,))
 
-    # Valid single-sink split with Specs + temporary stubFiles
+    # Valid flat proof-carrying split with Specs + temporary stubFiles + reductionFiles
     _, _, sp_res = http_req("POST", f"/work/session/{r_sid}/split", user_uuid=alice_uuid, body={
         "children": [
             {
@@ -1563,28 +1563,32 @@ def test_t10_split_single_sink_dag_and_stubs(users_ctx):
                 "targetCode": "import SplitProj.Specs.SplitSpec\nimport SplitProj.Impl.S1\ntheorem v_s1 : SplitProj.Specs.SplitSpec.P1 := SplitProj.Impl.S1.p1\n",
             },
             {
-                "code": "S2", "title": "Lemma 2", "dependsOn": ["S1"],
+                "code": "S2", "title": "Lemma 2", "dependsOn": [],
                 "ownedPaths": ["src/SplitProj/Impl/S2.lean"],
                 "targetCode": "import SplitProj.Specs.SplitSpec\nimport SplitProj.Impl.S2\ntheorem v_s2 : SplitProj.Specs.SplitSpec.P2 := SplitProj.Impl.S2.p2\n",
             },
         ],
-        "rewireParentDependsOn": ["S2"],
+        "rewireParentDependsOn": ["S1", "S2"],
         "specFiles": {"src/SplitProj/Specs/SplitSpec.lean": "namespace SplitProj.Specs.SplitSpec\ndef P1 : Prop := 1 = 1\ndef P2 : Prop := 2 = 2\nend SplitProj.Specs.SplitSpec\n"},
         "stubFiles": {
             "src/SplitProj/Impl/S1.lean": "import SplitProj.Specs.SplitSpec\nnamespace SplitProj.Impl.S1\ntheorem p1 : SplitProj.Specs.SplitSpec.P1 := sorry\nend SplitProj.Impl.S1\n",
             "src/SplitProj/Impl/S2.lean": "import SplitProj.Specs.SplitSpec\nnamespace SplitProj.Impl.S2\ntheorem p2 : SplitProj.Specs.SplitSpec.P2 := sorry\nend SplitProj.Impl.S2\n",
         },
+        "reductionFiles": {
+            "src/SplitProj/Impl/Root.lean": "import SplitProj.Impl.S1\nimport SplitProj.Impl.S2\nnamespace SplitProj.Impl.Root\ntheorem ans : 1 = 1 ∧ 2 = 2 := And.intro SplitProj.Impl.S1.p1 SplitProj.Impl.S2.p2\nend SplitProj.Impl.Root\n",
+            "notes/ROOT_P.tex": "Reduction of ROOT_P from S1 and S2.",
+        },
     }, expect_statuses=(202,))
     _, diag = wait_job(r_sid, alice_uuid, sp_res["data"]["typecheckJobId"])
     assert_eq(diag["state"], "PASSED")
 
-    # Verify Specs committed to mainline, stubFiles NOT in mainline, S1 READY, S2 BLOCKED, ROOT_P BLOCKED
+    # Verify Specs committed to mainline, stubFiles NOT in mainline, S1/S2 READY, ROOT_P BLOCKED
     _, _, sp_files = http_req("GET", "/api/projects/split-proj/files", token=admin_tok)
     sp_paths = {e["path"] for e in sp_files["data"]}
     assert_true("src/SplitProj/Specs/SplitSpec.lean" in sp_paths)
     assert_true("src/SplitProj/Impl/S1.lean" not in sp_paths, "Temporary stubFiles must NEVER persist to mainline")
     assert_eq(http_req("GET", "/work/card/S1?projectId=split-proj", user_uuid=alice_uuid)[2]["data"]["status"], "READY")
-    assert_eq(http_req("GET", "/work/card/S2?projectId=split-proj", user_uuid=alice_uuid)[2]["data"]["status"], "BLOCKED")
+    assert_eq(http_req("GET", "/work/card/S2?projectId=split-proj", user_uuid=alice_uuid)[2]["data"]["status"], "READY")
     assert_eq(http_req("GET", "/work/card/ROOT_P?projectId=split-proj", user_uuid=alice_uuid)[2]["data"]["status"], "BLOCKED")
     record("T10", "split_single_sink_dag_typecheck_and_non_persisted_stubs", True)
 
@@ -1603,7 +1607,7 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
     )
     http_req("POST", "/api/admin/cards", token=admin_tok, body={
         "projectId": "rb-proj", "code": "P0", "title": "Parent P0",
-        "ownedPaths": ["src/RbProj/Impl/P0.lean"], "targetCode": "example : True := trivial\n",
+        "ownedPaths": ["src/RbProj/Impl/P0.lean"], "targetCode": "import RbProj.Impl.P0\ntheorem verify_p0 : 1 = 1 ∧ 2 = 2 := RbProj.Impl.P0.ok\n",
     }, expect_statuses=(201,))
 
     _, _, ps = http_req("POST", "/work/session", user_uuid=alice_uuid, body={"projectId": "rb-proj", "cardId": "P0"}, expect_statuses=(201,))
@@ -1616,9 +1620,13 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
         ],
         "rewireParentDependsOn": ["DONE_A", "BAD_B", "SIB_C"],
         "stubFiles": {
-            "src/RbProj/Impl/DoneA.lean": "namespace RbProj.Impl.DoneA\ntheorem a : 1 = 1 := rfl\nend RbProj.Impl.DoneA\n",
+            "src/RbProj/Impl/DoneA.lean": "namespace RbProj.Impl.DoneA\ntheorem a : 1 = 1 := sorry\nend RbProj.Impl.DoneA\n",
             "src/RbProj/Impl/BadB.lean": "namespace RbProj.Impl.BadB\ntheorem b : 1 = 2 := sorry\nend RbProj.Impl.BadB\n",
             "src/RbProj/Impl/SibC.lean": "namespace RbProj.Impl.SibC\ntheorem c : 2 = 2 := sorry\nend RbProj.Impl.SibC\n",
+        },
+        "reductionFiles": {
+            "src/RbProj/Impl/P0.lean": "import RbProj.Impl.DoneA\nimport RbProj.Impl.SibC\nnamespace RbProj.Impl.P0\ntheorem ok : 1 = 1 ∧ 2 = 2 := And.intro RbProj.Impl.DoneA.a RbProj.Impl.SibC.c\nend RbProj.Impl.P0\n",
+            "notes/P0.tex": "Reduction of P0 from DONE_A and SIB_C.",
         },
     }, expect_statuses=(202,))
     assert_eq(wait_job(p_sid, alice_uuid, sp["data"]["typecheckJobId"])[1]["state"], "PASSED")
@@ -1631,7 +1639,7 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
     _, _, fin_a = http_req("POST", f"/work/session/{a_sid}/finish", user_uuid=alice_uuid, body={"review": "DONE_A completed"}, expect_statuses=(202,))
     assert_eq(wait_job(a_sid, alice_uuid, fin_a["data"]["jobId"])[1]["state"], "PASSED")
 
-    # On BAD_B: short INVALID_STATEMENT rejected (400), then 3 valid >=20 char reports trigger Rule 1 + Rule 2
+    # On BAD_B: short INVALID_STATEMENT rejected (400), then 3 valid >=20 char reports trigger targeted ERROR (preserving flat sibling SIB_C!)
     for attempt in range(3):
         _, _, sb = http_req("POST", "/work/session", user_uuid=alice_uuid, body={"projectId": "rb-proj", "cardId": "BAD_B"}, expect_statuses=(201,))
         b_sid = sb["data"]["sessionId"]
@@ -1647,11 +1655,10 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
         else:
             assert_eq(gu["data"]["rollbackTriggered"], True)
             assert_true("BAD_B" in gu["data"]["revertedCardIds"])
-            assert_true("SIB_C" in gu["data"]["revertedCardIds"])
+            assert_true("SIB_C" not in gu["data"]["revertedCardIds"], "Flat sibling SIB_C must not be cascaded on BAD_B error")
             assert_true("DONE_A" not in gu["data"]["revertedCardIds"])
 
-    # Verify Rule 1 & Rule 2: DONE_A stays COMPLETED, BAD_B is ERROR, SIB_C is CANCELED,
-    # P0 keeps dependsOn pointing to all three and AUTOMATICALLY unlocks to READY!
+    # Verify targeted rollback: DONE_A stays COMPLETED, BAD_B is ERROR, independent flat sibling SIB_C stays READY
     assert_eq(http_req("GET", "/work/card/DONE_A?projectId=rb-proj", user_uuid=alice_uuid)[2]["data"]["status"], "COMPLETED")
     bad_b_detail = http_req("GET", "/work/card/BAD_B?projectId=rb-proj", user_uuid=alice_uuid)[2]["data"]
     assert_eq(bad_b_detail["status"], "ERROR")
@@ -1664,26 +1671,23 @@ def test_t11_invalid_statement_rollback_preserves_completed(users_ctx):
     assert_eq(bad_b_panel["data"]["giveUpStats"]["invalidStatementUnresolved"], 3)
     _, _, bad_b_doc = http_req("GET", "/work/project/rb-proj/doc?path=src/Targets/BAD_B.lean", user_uuid=alice_uuid)
     assert_true("1 = 2" in bad_b_doc["data"]["content"], "Agent must be able to read ERROR target via /doc")
-    assert_eq(http_req("GET", "/work/card/SIB_C?projectId=rb-proj", user_uuid=alice_uuid)[2]["data"]["status"], "CANCELED")
+    assert_eq(http_req("GET", "/work/card/SIB_C?projectId=rb-proj", user_uuid=alice_uuid)[2]["data"]["status"], "READY")
 
+    # Explicit admin rollback_split cancels remaining sibling SIB_C and unlocks P0 to READY while keeping DONE_A COMPLETED
+    http_req("POST", "/api/admin/cards/BAD_B/rollback?projectId=rb-proj", token=admin_tok, body={"action": "rollback_split", "reason": "Rollback entire split"}, expect_statuses=(200,))
+    assert_eq(http_req("GET", "/work/card/SIB_C?projectId=rb-proj", user_uuid=alice_uuid)[2]["data"]["status"], "CANCELED")
     p0 = http_req("GET", "/work/card/P0?projectId=rb-proj", user_uuid=alice_uuid)[2]["data"]
     assert_eq(p0["status"], "READY")
     p0_dep_map = {d["code"]: d["status"] for d in p0["dependsOn"]}
     assert_eq(p0_dep_map, {"DONE_A": "COMPLETED", "BAD_B": "ERROR", "SIB_C": "CANCELED"}, f"P0.dependsOn must retain failed split visibility: {p0_dep_map}")
-    assert_true(any(fb["kind"] == "ROLLBACK_NOTICE" and "BAD_B" in fb["message"] and "SIB_C" in fb["message"] and "DONE_A" in fb["message"] and "Nat.noConfusion" in fb["message"] for fb in p0["feedbacks"]))
-    _, _, p0_panel = http_req("GET", "/api/cards/P0/detail?projectId=rb-proj", token=admin_tok)
-    p0_split_sess = next((s for s in p0_panel["data"]["sessions"] if s["id"] == p_sid), None)
-    assert_true(p0_split_sess is not None, f"P0 detail missing split session {p_sid}")
-    assert_eq(p0_split_sess["state"], "rolled_back")
-    assert_true("已回滚" in (p0_split_sess.get("failureReason") or ""), f"Rolled-back split session missing failureReason: {p0_split_sess}")
-    assert_true(p0_panel["data"]["giveUpStats"]["rolledBackSessions"] >= 1, "P0 rolledBackSessions must be >= 1")
+    assert_true(any(fb["kind"] == "ROLLBACK_NOTICE" and "BAD_B" in fb["message"] and "DONE_A" in fb["message"] and "Nat.noConfusion" in fb["message"] for fb in p0["feedbacks"]))
     _, _, rb_files = http_req("GET", "/api/projects/rb-proj/files", token=admin_tok)
     assert_true(any(e["path"] == "src/RbProj/Impl/DoneA.lean" for e in rb_files["data"]))
 
     # Verify P0 can now be claimed and finished directly even though dependsOn contains ERROR & CANCELED cards!
     _, _, ps2 = http_req("POST", "/work/session", user_uuid=alice_uuid, body={"projectId": "rb-proj", "cardId": "P0"}, expect_statuses=(201,))
     p0_sid2 = ps2["data"]["sessionId"]
-    http_req("POST", f"/work/session/{p0_sid2}/write_file", user_uuid=alice_uuid, body={"path": "src/RbProj/Impl/P0.lean", "content": "namespace RbProj.Impl.P0\ntheorem ok : True := trivial\nend RbProj.Impl.P0\n"})
+    http_req("POST", f"/work/session/{p0_sid2}/write_file", user_uuid=alice_uuid, body={"path": "src/RbProj/Impl/P0.lean", "content": "namespace RbProj.Impl.P0\ntheorem ok : 1 = 1 ∧ 2 = 2 := And.intro rfl rfl\nend RbProj.Impl.P0\n"})
     http_req("POST", f"/work/session/{p0_sid2}/write_file", user_uuid=alice_uuid, body={"path": "notes/P0.tex", "content": "Proved P0 directly after BAD_B ERROR and SIB_C CANCELED."})
     _, _, fin_p0 = http_req("POST", f"/work/session/{p0_sid2}/finish", user_uuid=alice_uuid, body={"review": "Completed P0 directly."}, expect_statuses=(202,))
     assert_eq(wait_job(p0_sid2, alice_uuid, fin_p0["data"]["jobId"])[1]["state"], "PASSED")
@@ -2267,14 +2271,18 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
         timeout_sec=30.0,
     )
 
-    # Create standalone S0, split parents P0 (for single-card CANCELED test) and P1 (for cascade ERROR test)
-    for code, title in [("S0", "Standalone S0"), ("P0", "Cancel Split Parent"), ("P1", "Error Split Parent")]:
+    # Create standalone S0, split parents P0 (for single-card CANCELED test) and P1 (for ERROR / rollback_split test)
+    for code, title, target in [
+        ("S0", "Standalone S0", "example : True := trivial\n"),
+        ("P0", "Cancel Split Parent", "import PanelDetailProj.Impl.P0\ntheorem verify_p0 : 1 = 1 ∧ 2 = 2 := PanelDetailProj.Impl.P0.ok\n"),
+        ("P1", "Error Split Parent", "import PanelDetailProj.Impl.P1\ntheorem verify_p1 : 1 + 1 = 2 := PanelDetailProj.Impl.P1.ok\n"),
+    ]:
         http_req("POST", "/api/admin/cards", token=admin_tok, body={
             "projectId": "panel-detail-proj",
             "code": code,
             "title": title,
             "ownedPaths": [f"src/PanelDetailProj/Impl/{code}.lean"],
-            "targetCode": "example : True := trivial\n",
+            "targetCode": target,
         }, expect_statuses=(201,))
 
     # 1. Exercise multiple give-up reasons + one active session on S0
@@ -2326,6 +2334,9 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
             "src/PanelDetailProj/Impl/CA.lean": "namespace PanelDetailProj.Impl.CA\ntheorem a : 1 = 1 := sorry\nend PanelDetailProj.Impl.CA\n",
             "src/PanelDetailProj/Impl/CB.lean": "namespace PanelDetailProj.Impl.CB\ntheorem b : 2 = 2 := sorry\nend PanelDetailProj.Impl.CB\n",
         },
+        "reductionFiles": {
+            "src/PanelDetailProj/Impl/P0.lean": "import PanelDetailProj.Impl.CA\nimport PanelDetailProj.Impl.CB\nnamespace PanelDetailProj.Impl.P0\ntheorem ok : 1 = 1 ∧ 2 = 2 := And.intro PanelDetailProj.Impl.CA.a PanelDetailProj.Impl.CB.b\nend PanelDetailProj.Impl.P0\n",
+        },
     }, expect_statuses=(202,))
     assert_eq(wait_job(p0_sid, alice_uuid, sp0["data"]["typecheckJobId"])[1]["state"], "PASSED")
 
@@ -2342,7 +2353,7 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
     http_req("POST", "/api/admin/cards/C_B/status?projectId=panel-detail-proj", token=admin_tok, body={"status": "CANCELED", "reason": "Now cancel C_B"})
     assert_eq(http_req("GET", "/work/card/P0?projectId=panel-detail-proj", user_uuid=alice_uuid)[2]["data"]["status"], "READY")
 
-    # 4. Admin mark ERROR on one split child: triggers full normal ERROR cascade (sibling with active session becomes CANCELED, P1 unlocks READY)
+    # 4. Admin mark ERROR on one flat split child: targeted rollback marks only E_BAD ERROR (flat sibling E_SIB survives), then explicit rollback_split cancels E_SIB and unlocks P1
     _, _, p1s = http_req("POST", "/work/session", user_uuid=alice_uuid, body={"projectId": "panel-detail-proj", "cardId": "P1"}, expect_statuses=(201,))
     p1_sid = p1s["data"]["sessionId"]
     _, _, sp1 = http_req("POST", f"/work/session/{p1_sid}/split", user_uuid=alice_uuid, body={
@@ -2355,10 +2366,13 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
             "src/PanelDetailProj/Impl/EBad.lean": "namespace PanelDetailProj.Impl.EBad\ntheorem x : 1 = 2 := sorry\nend PanelDetailProj.Impl.EBad\n",
             "src/PanelDetailProj/Impl/ESib.lean": "namespace PanelDetailProj.Impl.ESib\ntheorem y : 3 = 3 := sorry\nend PanelDetailProj.Impl.ESib\n",
         },
+        "reductionFiles": {
+            "src/PanelDetailProj/Impl/P1.lean": "namespace PanelDetailProj.Impl.P1\ntheorem ok : 1 + 1 = 2 := rfl\nend PanelDetailProj.Impl.P1\n",
+        },
     }, expect_statuses=(202,))
     assert_eq(wait_job(p1_sid, alice_uuid, sp1["data"]["typecheckJobId"])[1]["state"], "PASSED")
 
-    # Open an active session on sibling E_SIB so we verify ERROR cascade closes it cleanly
+    # Open an active session on sibling E_SIB so we verify targeted ERROR preserves it and rollback_split closes it cleanly
     _, _, esib_s = http_req("POST", "/work/session", user_uuid=alice_uuid, body={"projectId": "panel-detail-proj", "cardId": "E_SIB"}, expect_statuses=(201,))
     esib_sid = esib_s["data"]["sessionId"]
 
@@ -2366,10 +2380,14 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
         "status": "ERROR", "reason": "Admin confirmed 1 = 2 is impossible",
     })
     assert_eq(mark_err["data"]["status"], "ERROR")
-    assert_true("E_BAD" in mark_err["data"]["affectedCardCodes"] and "E_SIB" in mark_err["data"]["affectedCardCodes"], f"Unexpected affected codes: {mark_err}")
+    assert_eq(mark_err["data"]["affectedCardCodes"], ["E_BAD"], f"Flat sibling E_SIB must survive targeted ERROR: {mark_err}")
     assert_eq(http_req("GET", "/work/card/E_BAD?projectId=panel-detail-proj", user_uuid=alice_uuid)[2]["data"]["status"], "ERROR")
+    assert_eq(http_req("GET", "/work/card/E_SIB?projectId=panel-detail-proj", user_uuid=alice_uuid)[2]["data"]["status"], "ACTIVE")
+
+    # Explicit rollback_split cancels surviving sibling E_SIB, aborts its session, and unlocks P1 to READY
+    http_req("POST", "/api/admin/cards/E_BAD/rollback?projectId=panel-detail-proj", token=admin_tok, body={"action": "rollback_split", "reason": "Rollback entire split"}, expect_statuses=(200,))
     assert_eq(http_req("GET", "/work/card/E_SIB?projectId=panel-detail-proj", user_uuid=alice_uuid)[2]["data"]["status"], "CANCELED")
-    assert_eq(http_req("GET", f"/work/session/{esib_sid}/status", user_uuid=alice_uuid)[2]["data"]["state"], "ROLLED_BACK")
+    assert_eq(http_req("GET", f"/work/session/{esib_sid}/status", user_uuid=alice_uuid)[2]["data"]["state"], "ABORTED")
     assert_eq(http_req("GET", "/work/card/P1?projectId=panel-detail-proj", user_uuid=alice_uuid)[2]["data"]["status"], "READY")
 
     # Verify detail provenance (parentCard, siblings, ADMIN_MARK_ERROR feedback)
@@ -2384,7 +2402,7 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
     # 5. Admin mark ACTIVE standalone S0 as CANCELED closes its active session cleanly
     http_req("POST", "/api/admin/cards/S0/status?projectId=panel-detail-proj", token=admin_tok, body={"status": "CANCELED", "reason": "Close active S0"})
     assert_eq(http_req("GET", "/work/card/S0?projectId=panel-detail-proj", user_uuid=alice_uuid)[2]["data"]["status"], "CANCELED")
-    assert_eq(http_req("GET", f"/work/session/{s0_active_sid}/status", user_uuid=alice_uuid)[2]["data"]["state"], "ROLLED_BACK")
+    assert_eq(http_req("GET", f"/work/session/{s0_active_sid}/status", user_uuid=alice_uuid)[2]["data"]["state"], "ABORTED")
 
     # 6. Issue 1 regression: re-splitting P1 (which has historical dependsOn [E_BAD(ERROR), E_SIB(CANCELED)])
     # must RETAIN E_BAD & E_SIB edges on P1 instead of disconnecting them into orphan cards!
@@ -2399,6 +2417,9 @@ def test_t17_panel_card_detail_and_admin_mark_status(users_ctx):
         "stubFiles": {
             "src/PanelDetailProj/Impl/ERetry1.lean": "namespace PanelDetailProj.Impl.ERetry1\ntheorem a : 4 = 4 := sorry\nend PanelDetailProj.Impl.ERetry1\n",
             "src/PanelDetailProj/Impl/ERetry2.lean": "namespace PanelDetailProj.Impl.ERetry2\ntheorem b : 5 = 5 := sorry\nend PanelDetailProj.Impl.ERetry2\n",
+        },
+        "reductionFiles": {
+            "src/PanelDetailProj/Impl/P1.lean": "namespace PanelDetailProj.Impl.P1\ntheorem ok : 1 + 1 = 2 := rfl\nend PanelDetailProj.Impl.P1\n",
         },
     }, expect_statuses=(202,))
     assert_eq(wait_job(p1_sid2, alice_uuid, sp1_retry["data"]["typecheckJobId"])[1]["state"], "PASSED")

@@ -377,7 +377,6 @@ const sampleProjects: ProjectSummary[] = ["selberg", "riemann", "hodge", "langla
     requireTerminalApproval: true,
     autoRollbackGenesis: false,
     requireCardNotes: false,
-    experimentalFeatures: false,
   },
   completedCards: idx * 5,
   totalCards: 20 + idx * 10,
@@ -1235,7 +1234,7 @@ assert(
     systemSettingsSrc.includes("autoResumeOnRestart") &&
     !systemSettingsSrc.includes("defaultProjectPolicy") &&
     readFileSync(resolve(clientDir, "admin/CreateProjectModal.tsx"), "utf8").includes("maxSplitDepth: 128") &&
-    readFileSync(resolve(clientDir, "admin/ProjectPolicyFields.tsx"), "utf8").includes("experimentalFeatures") &&
+    !readFileSync(resolve(clientDir, "admin/ProjectPolicyFields.tsx"), "utf8").includes("experimentalFeatures") &&
     cardDossierSrc.includes("回滚整次拆卡") &&
     adminPanelSrc.includes("SystemSettingsTab") &&
     !appSrc.includes("WorkspaceModal") &&
