@@ -496,7 +496,7 @@ backend/
     │       └── utils/
     │           ├── HttpStatus.kt               # HttpStatus 常量、Response<T>、respond 扩展函数
     │           ├── Power.kt                    # 优雅停机钩子 + JVM Runtime.addShutdownHook（覆盖 SIGTERM/SIGINT/Ctrl+C 清理沙箱容器）、JAR 变更检测保护、实例锁释放（Java 17 校验位于 Voirilean.kt）
-    │           ├── FileUtils.kt                # SHA-256（含文件流式 `sha256File`）、原子写/移动文件（`moveAtomically`）、安全相对路径规范化、NOFOLLOW_LINKS 安全递归删除、行计数/行切片
+    │           ├── FileUtils.kt                # SHA-256（含文件流式 `sha256File`）、原子写/移动文件（`moveAtomically`）、安全相对路径规范化、CoW 优先目录克隆（`copyDirectory` 在 macOS 优先 `/bin/cp -cRp` 走 APFS `clonefile`、Linux 优先 `cp -R -P --preserve=mode,timestamps --reflink=auto`，失败或目标非空自动回退 JVM 拷贝）、NOFOLLOW_LINKS 安全递归删除、行计数/行切片
     │           ├── ArchiveDownloader.kt        # 共享 HTTP 流式归档下载与多镜像重试（供 ToolchainManager 与 WorkerBundleService 复用）
     │           ├── LruCache.kt                 # 共享轻量有界 LRU 缓存（供 LeanSourceIndexer/ProjectCodeStatsService/PanelSnapshotService 复用）
     │           └── Utils.kt                    # UUID/Enum 解析、getKoin()、LinePrintStream

@@ -1043,10 +1043,35 @@ private fun testDeleteRecursivelySafeSymlink() {
         FileUtils.deleteRecursivelySafe(targetDir.toFile())
         assertTrue(!Files.exists(targetDir) && !Files.isSymbolicLink(targetDir), "target directory must be deleted")
         assertTrue(Files.isRegularFile(keepFile), "symlinked external file must NOT be deleted")
+
+        // FileUtils.copyDirectory: CoW clone write isolation, empty & non-empty existing target, no symlink dereference
+        val src = Files.createDirectories(root.resolve("src-tree"))
+        Files.createDirectories(src.resolve("sub/empty"))
+        Files.writeString(src.resolve("a.txt"), "orig-a", StandardCharsets.UTF_8)
+        Files.writeString(src.resolve("sub/b.bin"), "orig-b", StandardCharsets.UTF_8)
+        Files.createSymbolicLink(src.resolve("ext-link"), externalDir)
+
+        val dstFresh = root.resolve("dst-fresh").toFile()
+        FileUtils.copyDirectory(src.toFile(), dstFresh)
+        assertTrue(File(dstFresh, "a.txt").readText() == "orig-a" && File(dstFresh, "sub/b.bin").readText() == "orig-b", "fresh copy contents")
+        assertTrue(File(dstFresh, "sub/empty").isDirectory && !File(dstFresh, "src-tree").exists(), "fresh copy structure without nesting")
+        File(dstFresh, "a.txt").writeText("mutated-a")
+        assertTrue(Files.readString(src.resolve("a.txt")) == "orig-a", "CoW clone write must NOT mutate source")
+
+        val dstEmpty = Files.createDirectories(root.resolve("dst-empty")).toFile()
+        FileUtils.copyDirectory(src.toFile(), dstEmpty)
+        assertTrue(File(dstEmpty, "a.txt").readText() == "orig-a" && !File(dstEmpty, "src-tree").exists(), "empty existing target must not nest")
+
+        val dstNonEmpty = Files.createDirectories(root.resolve("dst-nonempty")).toFile()
+        File(dstNonEmpty, "preexisting.txt").writeText("keep")
+        FileUtils.copyDirectory(src.toFile(), dstNonEmpty)
+        assertTrue(File(dstNonEmpty, "preexisting.txt").readText() == "keep" && File(dstNonEmpty, "a.txt").readText() == "orig-a" && !File(dstNonEmpty, "src-tree").exists(), "non-empty target merges without nesting")
+        FileUtils.deleteRecursivelySafe(dstFresh)
+        assertTrue(Files.readString(keepFile) == "must survive", "deleting cloned dir must not touch symlinked external file")
     } finally {
         FileUtils.deleteRecursivelySafe(root.toFile())
     }
-    println("[PASS] FileUtils.deleteRecursivelySafe handles directory & dangling symlinks safely")
+    println("[PASS] FileUtils.deleteRecursivelySafe & CoW copyDirectory handle symlinks and write isolation safely")
 }
 
 private fun testCardGraphValidatorDirectoryOverlap() {

@@ -10,6 +10,7 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 object FileUtils {
     data class TextLineSlice(
@@ -158,8 +159,35 @@ object FileUtils {
         return sum
     }
 
+    private fun tryNativeCowCopyDirectory(source: File, target: File): Boolean {
+        val os = System.getProperty("os.name").orEmpty().lowercase()
+        val cmd = when {
+            "mac" in os -> listOf("/bin/cp", "-cRp", "--", source.absolutePath, target.absolutePath)
+            "linux" in os -> listOf("cp", "-R", "-P", "--preserve=mode,timestamps", "--reflink=auto", "--", source.absolutePath, target.absolutePath)
+            else -> return false
+        }
+        if (!source.isDirectory || Files.isSymbolicLink(source.toPath())) return false
+        val dstPath = target.toPath()
+        if (Files.exists(dstPath, LinkOption.NOFOLLOW_LINKS) &&
+            !(target.isDirectory && !Files.isSymbolicLink(dstPath) && target.list().isNullOrEmpty() && target.delete())
+        ) return false
+        target.parentFile?.mkdirs()
+        var proc: Process? = null
+        return try {
+            proc = ProcessBuilder(cmd).redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            val ok = proc.waitFor(10, TimeUnit.MINUTES) && proc.exitValue() == 0 && target.isDirectory
+            if (!ok) { proc.destroyForcibly(); deleteRecursivelySafe(target) }
+            ok
+        } catch (e: InterruptedException) {
+            proc?.destroyForcibly(); deleteRecursivelySafe(target); Thread.currentThread().interrupt(); throw e
+        } catch (_: Throwable) {
+            proc?.destroyForcibly(); deleteRecursivelySafe(target); false
+        }
+    }
+
     fun copyDirectory(source: File, target: File) {
         if (!source.exists()) return
+        if (tryNativeCowCopyDirectory(source, target)) return
         target.mkdirs()
         val srcPath = source.toPath()
         source.walkTopDown().onEnter { !Files.isSymbolicLink(it.toPath()) }.forEach { entry ->
