@@ -45,7 +45,7 @@ class WorkerEngine(
     private val logger = VoirileanLogger.getLogger<WorkerEngine>()
 
     @Volatile var configuredSlots: Int = 1
-    @Volatile var enabled: Boolean = true
+    @Volatile var enabled: Boolean = false
     @Volatile var trusted: Boolean = false
     @Volatile var allowDiagnostic: Boolean = true
     @Volatile var allowTypecheck: Boolean = false

@@ -1071,7 +1071,24 @@ def test_t5_workers_and_auto_provision(users_ctx):
         wdir = TEST_DIR / wname
         start_daemon(wname, ["worker", f"-workDir={wdir}", f"-dataDir={wdir / 'data'}"])
 
-    # Wait for Central -> Worker auto-provision (CentralWelcome.requiredEnvs -> CentralPrepareRuntime -> WorkerRuntimeReady)
+    # New remote workers must default to Lean disabled & sandbox disabled (no auto-download on first connect).
+    def workers_online():
+        _, _, res = http_req("GET", "/api/monitor?range=1h&projectId=demo", token=admin_tok)
+        nodes = {n["nodeName"]: n for n in res["data"]["nodes"]}
+        if {"central", "worker-diag", "worker-accept", "worker-unready"}.issubset(nodes.keys()) and all(n["online"] for n in nodes.values()):
+            if nodes["central"]["runtimeMatched"]:
+                return nodes
+        return None
+
+    nodes = wait_for("workers online & built-in central auto-provisioned", workers_online, timeout_sec=45.0)
+    for wname in ["worker-diag", "worker-accept", "worker-unready"]:
+        assert_eq(nodes[wname]["enabled"], False, f"{wname} must default to Lean disabled")
+        assert_eq(nodes[wname]["allowAgentSandbox"], False, f"{wname} must default to sandbox disabled")
+        assert_eq(nodes[wname]["readyEnvs"], [], f"{wname} must not auto-provision while disabled")
+        assert_eq(nodes[wname]["failedEnvs"], {}, f"{wname} must not attempt provisioning while disabled")
+        http_req("PATCH", f"/api/workers/{nodes[wname]['id']}", token=admin_tok, body={"enabled": True})
+
+    # Wait for Central -> Worker auto-provision triggered upon admin enabling Lean scheduling
     def workers_ready():
         _, _, res = http_req("GET", "/api/monitor?range=1h&projectId=demo", token=admin_tok)
         nodes = {n["nodeName"]: n for n in res["data"]["nodes"]}
@@ -1080,7 +1097,7 @@ def test_t5_workers_and_auto_provision(users_ctx):
                 return nodes
         return None
 
-    nodes = wait_for("workers online & offlineLocalToolchains auto-provisioned", workers_ready, timeout_sec=45.0)
+    nodes = wait_for("enabled workers offlineLocalToolchains auto-provisioned", workers_ready, timeout_sec=45.0)
     assert_eq(nodes["worker-unready"]["runtimeMatched"], False)
     assert_true(len(nodes["worker-diag"]["readyEnvs"]) >= 1)
     central_node = nodes["central"]

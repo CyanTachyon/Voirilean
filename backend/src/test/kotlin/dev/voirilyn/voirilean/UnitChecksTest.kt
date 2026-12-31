@@ -1316,6 +1316,8 @@ private fun testPass5SecurityGuards() {
         val acceptOnly = WorkerNodeRecord.allowsJobKind(k, trusted = true, allowDiagnostic = false, allowTypecheck = false, allowAcceptance = true)
         assertTrue(acceptOnly == k.canPublishArtifacts(), "acceptance-only node mismatch on $k")
     }
+    assertTrue(dev.voirilyn.voirilean.database.WorkerNodes.WorkerNodeTable.enabled.defaultValueFun?.invoke() == false, "worker_nodes.enabled must default to false")
+    assertTrue(dev.voirilyn.voirilean.database.WorkerNodes.WorkerNodeTable.allowAgentSandbox.defaultValueFun?.invoke() == false, "worker_nodes.allow_agent_sandbox must default to false")
 
     val tmp = Files.createTempDirectory("vl-unit-cgroup")
     try {

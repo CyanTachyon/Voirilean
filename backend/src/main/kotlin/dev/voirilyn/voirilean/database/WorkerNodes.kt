@@ -21,7 +21,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         val nodeName = varchar("node_name", 64)
         val label = varchar("label", 128)
         val isBuiltinCentral = bool("is_builtin_central").default(false)
-        val enabled = bool("enabled").default(true)
+        val enabled = bool("enabled").default(false)
         val configuredSlots = integer("configured_slots").default(1)
         val trusted = bool("trusted").default(false)
         val allowDiagnostic = bool("allow_diagnostic").default(true)
@@ -202,7 +202,7 @@ class WorkerNodes : SqlDao<WorkerNodes.WorkerNodeTable>(WorkerNodeTable) {
         nodeName = nodeName,
         label = nodeName,
         isBuiltinCentral = false,
-        enabled = true,
+        enabled = false,
         trusted = false,
         allowDiagnostic = true,
         allowTypecheck = false,

@@ -100,6 +100,7 @@ fun Route.workerRoutes() {
                 workerRegistry.pushConfigUpdate(updated)
                 if (!rec.enabled && updated.enabled && workerRegistry.getLive(rec.id) != null) {
                     jobDispatcher.provisionNode(rec.id, force = false)
+                    jobDispatcher.wake()
                 }
                 snapshotService.notifyWorkersChanged()
                 finishCall(HttpStatus.OK)
