@@ -10,7 +10,6 @@ import dev.voirilyn.voirilean.dispatch.JobDispatcher
 import dev.voirilyn.voirilean.dispatch.WorkerRegistry
 import dev.voirilyn.voirilean.logger.VoirileanLogger
 import dev.voirilyn.voirilean.plugin.contentNegotiation.wsJson
-import dev.voirilyn.voirilean.source.SourceStore
 import dev.voirilyn.voirilean.utils.getKoin
 import dev.voirilyn.voirilean.worker.ArtifactBatchCodec
 import dev.voirilyn.voirilean.worker.ArtifactBlobBatchRequest
@@ -34,7 +33,6 @@ fun Route.workerWsRoutes() {
     val workerNodes = getKoin().get<WorkerNodes>()
     val workerRegistry = getKoin().get<WorkerRegistry>()
     val jobDispatcher = getKoin().get<JobDispatcher>()
-    val sourceStore = getKoin().get<SourceStore>()
     val snapshotService = getKoin().get<PanelSnapshotService>()
     val workerBundleService = getKoin().get<WorkerBundleService>()
     val agentRunService = getKoin().get<AgentRunService>()
@@ -66,27 +64,37 @@ fun Route.workerWsRoutes() {
         call.respondFile(jarInfo.file)
     }
 
+    suspend fun authenticateWorkerNode(call: ApplicationCall, requireAcceptance: Boolean = false): WorkerRegistry.LiveWorker? {
+        val (owner, nodeName) = authenticateWorkerUser(call) ?: return null
+        val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeName)
+        if (live == null || (requireAcceptance && !(live.trusted && live.allowAcceptance))) {
+            call.respond(HttpStatusCode.Forbidden)
+            return null
+        }
+        return live
+    }
+
+    suspend fun handleBlobBatch(
+        call: ApplicationCall,
+        readBlobs: suspend (WorkerNodeId, List<String>) -> List<Pair<String, ByteArray>>?,
+    ) {
+        val live = authenticateWorkerNode(call) ?: return
+        val req = runCatching { call.receive<ArtifactBlobBatchRequest>() }.getOrNull()
+            ?: run { call.respond(HttpStatusCode.BadRequest); return }
+        val blobs = readBlobs(live.record.id, req.sha256s)
+            ?: run { call.respond(HttpStatusCode.Forbidden); return }
+        call.respondBytes(ArtifactBatchCodec.encode(blobs), ContentType.Application.OctetStream)
+    }
+
+    post("/api/worker/blobs/batch") { handleBlobBatch(call) { nid, shas -> jobDispatcher.readAuthorizedSourceBlobs(nid, shas) } }
+    post("/api/worker/artifacts/blobs/batch") { handleBlobBatch(call) { nid, shas -> jobDispatcher.readAuthorizedArtifactBlobs(nid, shas) } }
+
     route("/api/worker/jobs/{jobId}") {
         suspend fun RoutingContext.authenticateJobWorker(requireAcceptance: Boolean = false): Pair<String, WorkerRegistry.LiveWorker>? {
             val jobId = call.parameters["jobId"]?.trim()
             if (jobId.isNullOrBlank()) { call.respond(HttpStatusCode.BadRequest); return null }
-            val (owner, nodeName) = authenticateWorkerUser(call) ?: return null
-            val live = workerRegistry.findOnlineByOwnerAndName(owner.id, nodeName)
-            if (live == null || (requireAcceptance && !(live.trusted && live.allowAcceptance))) {
-                call.respond(HttpStatusCode.Forbidden)
-                return null
-            }
+            val live = authenticateWorkerNode(call, requireAcceptance) ?: return null
             return jobId to live
-        }
-
-        get("/blobs/{sha256}") {
-            val sha = call.parameters["sha256"]?.trim()?.lowercase()
-            if (sha.isNullOrBlank()) { call.respond(HttpStatusCode.BadRequest); return@get }
-            val (jobId, live) = authenticateJobWorker() ?: return@get
-            if (!jobDispatcher.isBlobAllowedForWorker(jobId, live.record.id, sha)) { call.respond(HttpStatusCode.Forbidden); return@get }
-            val bytes = runCatching { sourceStore.readObjectBytes(sha) }.getOrNull()
-            if (bytes == null) { call.respond(HttpStatusCode.NotFound); return@get }
-            call.respondBytes(bytes, ContentType.Application.OctetStream)
         }
 
         get("/artifacts/manifest") {
@@ -99,15 +107,6 @@ fun Route.workerWsRoutes() {
             val manifest = jobDispatcher.getAuthorizedArtifactManifest(live.record.id, jobId, depProjectId, depLeanRev)
             if (manifest == null) { call.respond(HttpStatusCode.NotFound); return@get }
             call.respond(manifest)
-        }
-
-        post("/artifacts/blobs/batch") {
-            val (jobId, live) = authenticateJobWorker() ?: return@post
-            val req = runCatching { call.receive<ArtifactBlobBatchRequest>() }.getOrNull()
-                ?: run { call.respond(HttpStatusCode.BadRequest); return@post }
-            val blobs = jobDispatcher.readAuthorizedArtifactBlobs(live.record.id, jobId, req.sha256s)
-                ?: run { call.respond(HttpStatusCode.Forbidden); return@post }
-            call.respondBytes(ArtifactBatchCodec.encode(blobs), ContentType.Application.OctetStream)
         }
 
         post("/artifacts/blobs/missing") {

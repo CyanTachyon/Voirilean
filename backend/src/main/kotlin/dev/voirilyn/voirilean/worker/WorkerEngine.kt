@@ -13,13 +13,13 @@ import java.util.concurrent.ConcurrentLinkedQueue
  */
 interface WorkerTransport {
     suspend fun send(frame: WorkerFrame): Boolean
-    suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? = null
+    suspend fun fetchSourceBlobs(sha256s: List<String>): List<Pair<String, ByteArray>>? = null
     suspend fun fetchArtifactManifest(
         jobId: String,
         depProjectId: String? = null,
         depLeanRev: Long? = null,
     ): VerifiedArtifactManifestDto? = null
-    suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? = null
+    suspend fun fetchArtifactBlobs(sha256s: List<String>): List<Pair<String, ByteArray>>? = null
     suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? = sha256s
     suspend fun uploadArtifactBlobs(jobId: String, blobs: List<Pair<String, ByteArray>>): Boolean = false
     suspend fun stageVerifiedArtifacts(jobId: String, req: VerifiedArtifactStageRequest): Boolean = false
@@ -235,7 +235,6 @@ class WorkerEngine(
 
         val hw: WorkerFrame.HardwareProfile
         val budget: CgroupGuard.SlotBudget
-        val missing: List<String>
         fun currentBudget(h: WorkerFrame.HardwareProfile) = cgroupGuard.computeBudget(
             configuredSlots = configuredSlots,
             totalMemoryBytes = h.memoryTotalBytes,
@@ -246,15 +245,6 @@ class WorkerEngine(
         try {
             hw = systemSampler.hardwareInfo()
             budget = currentBudget(hw)
-            missing = (
-                assign.manifest.values +
-                    assign.stagedTargets.values +
-                    assign.stagedStubs.values +
-                    assign.dependencies.flatMap { it.manifest.values }
-                )
-                .map { it.sha256 }
-                .distinct()
-                .filterNot { blobCache.hasBlob(it) }
         } catch (t: Throwable) {
             runningJobIds.remove(assign.jobId)
             throw t
@@ -263,43 +253,31 @@ class WorkerEngine(
         val acceptedFrame = WorkerFrame.WorkerJobAccepted(jobId = assign.jobId)
 
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            suspend fun reportSourceSync(fetched: Int, log: String) {
-                transport.send(
-                    WorkerFrame.WorkerJobProgress(
-                        jobId = assign.jobId,
-                        phase = JobPhase.SYNCING,
-                        logChunk = log,
-                        stepUpdates = listOf(
-                            JobStepUpdate("sync_source", "running", "拉取缺失源码 Blob", fetched.toLong(), missing.size.toLong(), "blobs")
-                        ),
-                    )
-                )
-            }
             suspend fun sendOrQueueResult(frame: WorkerFrame.WorkerJobResult) {
                 if (!transport.send(frame)) pendingResults.offer(frame)
             }
             try {
-                if (missing.isNotEmpty()) {
-                    reportSourceSync(0, "[Voirilean] Fetching ${missing.size} missing blob(s) over HTTP...\n")
-                    var fetched = 0
-                    var lastReportMs = System.currentTimeMillis()
-                    for (sha in missing) {
-                        if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
-                        if (!blobCache.hasBlob(sha)) {
-                            val bytes = transport.fetchBlob(assign.jobId, sha) ?: run {
-                                if (cancelledJobs.contains(assign.jobId)) throw CancellationException("Cancelled")
-                                error("Failed to fetch blob $sha for job ${assign.jobId}")
-                            }
-                            blobCache.putVerified(sha, bytes)
-                        }
-                        fetched++
-                        val nowMs = System.currentTimeMillis()
-                        if (missing.size > 1 && (fetched == missing.size || nowMs - lastReportMs >= 1500L)) {
-                            lastReportMs = nowMs
-                            reportSourceSync(fetched, "[Voirilean] Source blob sync: $fetched/${missing.size} blob(s)\n")
-                        }
-                    }
-                }
+                val sourceEntries = (
+                    assign.manifest.values + assign.stagedTargets.values + assign.stagedStubs.values +
+                        assign.dependencies.flatMap { it.manifest.values }
+                    ).map { it.sha256 to it.size }
+                leanExecutor.syncCoordinator.ensureSourceBlobs(
+                    items = sourceEntries,
+                    transport = transport,
+                    isCancelled = { cancelledJobs.contains(assign.jobId) },
+                    onProgress = { done, total, bytes ->
+                        val log = if (done == 0) "[Voirilean] Syncing $total missing source blob(s) in ZIP batches...\n"
+                        else "[Voirilean] Source blob sync: $done/$total blob(s) (${bytes / 1024} KiB)\n"
+                        transport.send(
+                            WorkerFrame.WorkerJobProgress(
+                                jobId = assign.jobId,
+                                phase = JobPhase.SYNCING,
+                                logChunk = log,
+                                stepUpdates = listOf(JobStepUpdate("sync_source", "running", "拉取缺失源码 Blob", done.toLong(), total.toLong(), "blobs")),
+                            )
+                        )
+                    },
+                )
                 val outcome = leanExecutor.execute(
                     assign = assign,
                     budget = budget,

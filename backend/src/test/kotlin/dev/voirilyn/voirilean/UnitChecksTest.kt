@@ -47,6 +47,9 @@ import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -66,6 +69,7 @@ import dev.voirilyn.voirilean.worker.AgentSandboxManager
 import dev.voirilyn.voirilean.worker.ArtifactBatchCodec
 import dev.voirilyn.voirilean.worker.ArtifactFileRef
 import dev.voirilyn.voirilean.worker.BlobCache
+import dev.voirilyn.voirilean.worker.BlobFetchHub
 import dev.voirilyn.voirilean.worker.BuildArtifactLayout
 import dev.voirilyn.voirilean.worker.BuildSeedCache
 import dev.voirilyn.voirilean.worker.CgroupGuard
@@ -73,9 +77,11 @@ import dev.voirilyn.voirilean.worker.ModuleArtifactBundle
 import dev.voirilyn.voirilean.worker.ProcessRunner
 import dev.voirilyn.voirilean.worker.SystemSampler
 import dev.voirilyn.voirilean.worker.ToolchainManager
+import dev.voirilyn.voirilean.worker.VerifiedArtifactManifestDto
 import dev.voirilyn.voirilean.worker.VerifiedArtifactStageRequest
 import dev.voirilyn.voirilean.worker.WorkerEngine
 import dev.voirilyn.voirilean.worker.WorkerSelfUpdate
+import dev.voirilyn.voirilean.worker.WorkerSyncCoordinator
 import dev.voirilyn.voirilean.worker.WorkerTransport
 import dev.voirilyn.voirilean.worker.WorkerWsClient
 import dev.voirilyn.voirilean.workspace.WorkerBundlePlatform
@@ -3393,6 +3399,7 @@ class UnitChecksTest {
     @Test fun activeSlotLoadBalancingAndThreadBudget() = testActiveSlotLoadBalancingAndThreadBudget()
     @Test fun workerHeartbeatTimeoutUnregisterAndClose() = testWorkerHeartbeatTimeoutUnregisterAndClose()
     @Test fun crossWorkerIncrementalArtifactSync() = testCrossWorkerIncrementalArtifactSync()
+    @Test fun workerSyncCoordinatorCoalescingAndCancellation() = testWorkerSyncCoordinatorCoalescingAndCancellation()
     @Test fun workerSelfUpdateAndLauncherGuard() = testWorkerSelfUpdateAndLauncherGuard()
     @Test fun sharedDocsPolicyAndLiteratureSkill() = testSharedDocsPolicyAndLiteratureSkill()
     @Test fun panelRedesignDtosAndMonitorRanges() = testPanelRedesignDtosAndMonitorRanges()
@@ -3414,6 +3421,72 @@ class UnitChecksTest {
     @Test fun splitProofReductionAuditAndDomino() = testSplitProofReductionAuditAndDomino()
     @Test fun computeLeaderboardAggregation() = testComputeLeaderboardAggregation()
     @Test fun usageStatsAggregationAndWindowAlignment() = testUsageStatsAggregationAndWindowAlignment()
+}
+
+private fun testWorkerSyncCoordinatorCoalescingAndCancellation() {
+    val tmp = Files.createTempDirectory("vl-unit-sync-coord")
+    try {
+        val srcCache = BlobCache(tmp.resolve("src-blobs").toFile())
+        val artCache = BlobCache(tmp.resolve("art-blobs").toFile())
+        val payloads = (1..6).associate { i -> "blob-payload-$i".toByteArray(StandardCharsets.UTF_8).let { FileUtils.sha256Hex(it) to it } }
+        val shas = payloads.keys.toList()
+        val fetchCounts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val manifestCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val gate = CompletableDeferred<Unit>()
+        val failOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val transport = object : WorkerTransport {
+            override suspend fun send(frame: WorkerFrame): Boolean = true
+            override suspend fun fetchSourceBlobs(sha256s: List<String>): List<Pair<String, ByteArray>> {
+                gate.await()
+                if (failOnce.compareAndSet(true, false)) error("injected transient failure")
+                return sha256s.map { s ->
+                    fetchCounts.computeIfAbsent(s) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+                    s to payloads.getValue(s)
+                }
+            }
+            override suspend fun fetchArtifactManifest(jobId: String, depProjectId: String?, depLeanRev: Long?): VerifiedArtifactManifestDto {
+                delay(30)
+                manifestCalls.incrementAndGet()
+                return VerifiedArtifactManifestDto(ProjectId(depProjectId ?: "demo"), "compat-1", depLeanRev ?: 1L, emptyMap())
+            }
+        }
+        runBlocking {
+            val coord = WorkerSyncCoordinator(srcCache, artCache, concurrency = 2, manifestTtlMs = 5_000L)
+            // 1. Overlapping jobs coalesce into 1 fetch per sha
+            val j1 = launch { coord.ensureSourceBlobs(shas.take(3).map { it to 16L }, transport, { false }) }
+            val j2 = launch { coord.ensureSourceBlobs(shas.subList(1, 4).map { it to 16L }, transport, { false }) }
+            delay(40); gate.complete(Unit); j1.join(); j2.join()
+            shas.take(4).forEach { s -> assertTrue(fetchCounts[s]?.get() == 1 && srcCache.hasBlob(s), "sha ${s.take(8)} single fetch & cached") }
+
+            // 2. Cancel isolation: jobA cancel keeps shared blob for jobB and skips unstarted jobA-only blob
+            val gate2 = CompletableDeferred<Unit>()
+            val soloHub = BlobFetchHub(srcCache, concurrency = 1, maxBatchBlobs = 1)
+            val fetched2 = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val fetch2: suspend (List<String>) -> List<Pair<String, ByteArray>> = { batch -> gate2.await(); fetched2.addAll(batch); batch.map { it to payloads.getValue(it) } }
+            val jobA = launch { runCatching { soloHub.ensureBlobs(listOf(shas[4] to 16L, shas[5] to 16L), { false }, fetch2) } }
+            val jobB = launch { soloHub.ensureBlobs(listOf(shas[4] to 16L), { false }, fetch2) }
+            delay(40); jobA.cancel(); jobA.join(); gate2.complete(Unit); jobB.join()
+            assertTrue(srcCache.hasBlob(shas[4]) && !srcCache.hasBlob(shas[5]) && shas[5] !in fetched2, "cancel isolation & unstarted skip")
+
+            // 3. Failure clears inFlight so immediate retry succeeds
+            failOnce.set(true)
+            assertTrue(runCatching { coord.ensureSourceBlobs(listOf(shas[5] to 16L), transport, { false }) }.isFailure, "injected failure must propagate")
+            coord.ensureSourceBlobs(listOf(shas[5] to 16L), transport, { false })
+            assertTrue(srcCache.hasBlob(shas[5]), "retry after failure must succeed")
+
+            // 4. Manifest singleflight + TTL cache + forceFresh
+            val m1 = async { coord.fetchArtifactManifest("j1", "demo", transport) }
+            val m2 = async { coord.fetchArtifactManifest("j2", "demo", transport) }
+            assertTrue(m1.await() != null && m2.await() != null && manifestCalls.get() == 1, "manifest singleflight")
+            coord.fetchArtifactManifest("j3", "demo", transport)
+            assertTrue(manifestCalls.get() == 1, "manifest TTL cache hit")
+            coord.fetchArtifactManifest("j4", "demo", transport, forceFresh = true)
+            assertTrue(manifestCalls.get() == 2, "forceFresh bypasses cache")
+        }
+        println("[PASS] WorkerSyncCoordinator coalescing, cancel isolation, failure recovery & manifest singleflight")
+    } finally {
+        FileUtils.deleteRecursivelySafe(tmp.toFile())
+    }
 }
 
 private fun testMcpServerBasics() {

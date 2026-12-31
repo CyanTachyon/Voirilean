@@ -150,19 +150,31 @@ class WorkerWsClient(
         onResponse(resp)
     }
 
+    private suspend fun fetchBlobBatch(
+        opName: String,
+        path: String,
+        sha256s: List<String>,
+    ): List<Pair<String, ByteArray>> {
+        if (sha256s.isEmpty()) return emptyList()
+        val reqBody = contentNegotiationJson.encodeToString(ArtifactBlobBatchRequest(sha256s))
+        return workerHttpRequest(
+            opName = "$opName(${sha256s.size})",
+            method = HttpMethod.Post,
+            path = path,
+            errorContext = "$opName (${sha256s.size})",
+            body = reqBody,
+            contentType = ContentType.Application.Json,
+        ) { resp ->
+            if (!resp.status.isSuccess()) error("HTTP ${resp.status.value} $opName (${sha256s.size})")
+            ArtifactBatchCodec.decode(resp.readRawBytes())
+        }
+    }
+
     private val transport = object : WorkerTransport {
         override suspend fun send(frame: WorkerFrame): Boolean = sendControlFrame(frame)
 
-        override suspend fun fetchBlob(jobId: String, sha256: String): ByteArray? =
-            workerHttpRequest(
-                opName = "fetchBlob(${sha256.take(12)}, job=$jobId)",
-                method = HttpMethod.Get,
-                path = "/api/worker/jobs/$jobId/blobs/$sha256",
-                errorContext = "pulling blob $sha256 for job $jobId",
-            ) { resp ->
-                if (!resp.status.isSuccess()) error("HTTP ${resp.status.value} pulling blob $sha256 for job $jobId")
-                resp.readRawBytes()
-            }
+        override suspend fun fetchSourceBlobs(sha256s: List<String>): List<Pair<String, ByteArray>> =
+            fetchBlobBatch("fetchSourceBlobs", "/api/worker/blobs/batch", sha256s)
 
         override suspend fun fetchArtifactManifest(
             jobId: String,
@@ -184,23 +196,8 @@ class WorkerWsClient(
             }
         }
 
-        override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? {
-            if (sha256s.isEmpty()) return emptyList()
-            val reqBody = contentNegotiationJson.encodeToString(ArtifactBlobBatchRequest(sha256s))
-            return workerHttpRequest(
-                opName = "fetchArtifactBlobs(${sha256s.size}, job=$jobId)",
-                method = HttpMethod.Post,
-                path = "/api/worker/jobs/$jobId/artifacts/blobs/batch",
-                errorContext = "fetching artifact blob batch (${sha256s.size}) for job $jobId",
-                body = reqBody,
-                contentType = ContentType.Application.Json,
-            ) { resp ->
-                if (!resp.status.isSuccess()) {
-                    error("HTTP ${resp.status.value} fetching artifact blob batch (${sha256s.size}) for job $jobId")
-                }
-                ArtifactBatchCodec.decode(resp.readRawBytes())
-            }
-        }
+        override suspend fun fetchArtifactBlobs(sha256s: List<String>): List<Pair<String, ByteArray>> =
+            fetchBlobBatch("fetchArtifactBlobs", "/api/worker/artifacts/blobs/batch", sha256s)
 
         override suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? {
             if (sha256s.isEmpty()) return emptyList()

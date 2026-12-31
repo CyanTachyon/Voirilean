@@ -81,11 +81,11 @@ class ProjectDependencyCache(
         runtimeEnvHash: String,
         execs: ToolchainManager.ResolvedExecutables,
         blobCache: BlobCache,
-        artifactBlobCache: BlobCache,
         toolchainManager: ToolchainManager,
         budget: CgroupGuard.SlotBudget,
         cgroupGuard: CgroupGuard,
         artifactTransport: WorkerTransport?,
+        syncCoordinator: WorkerSyncCoordinator,
         threadsProvider: () -> Int,
         onPhaseAndLog: suspend (JobPhase, String) -> Unit,
         isCancelled: () -> Boolean,
@@ -139,7 +139,7 @@ class ProjectDependencyCache(
                         jobId = jobId,
                         dep = dep,
                         stagingDir = stagingDir,
-                        artifactBlobCache = artifactBlobCache,
+                        syncCoordinator = syncCoordinator,
                         artifactTransport = artifactTransport,
                         isCancelled = isCancelled,
                     )
@@ -236,13 +236,15 @@ class ProjectDependencyCache(
         jobId: String,
         dep: AssignedProjectDependency,
         stagingDir: File,
-        artifactBlobCache: BlobCache,
+        syncCoordinator: WorkerSyncCoordinator,
         artifactTransport: WorkerTransport,
         isCancelled: () -> Boolean,
     ): Int {
         return try {
-            val remoteManifest = artifactTransport.fetchArtifactManifest(
+            val remoteManifest = syncCoordinator.fetchArtifactManifest(
                 jobId = jobId,
+                projectId = dep.projectId.value,
+                transport = artifactTransport,
                 depProjectId = dep.projectId.value,
                 depLeanRev = dep.leanRevisionSeq,
             ) ?: return 0
@@ -250,12 +252,11 @@ class ProjectDependencyCache(
                 .filterKeys(BuildArtifactLayout::isCompilableSrcModule)
                 .mapValues { it.value.sha256 }
             BuildArtifactSync.syncRemoteBundles(
-                jobId = jobId,
                 remoteManifest = remoteManifest,
                 expectedPortableCompatKey = dep.portableCompatKey,
                 srcModuleShas = srcShas,
                 buildDir = File(stagingDir, ".lake/build"),
-                artifactBlobCache = artifactBlobCache,
+                syncCoordinator = syncCoordinator,
                 artifactTransport = artifactTransport,
                 isCancelled = isCancelled,
             )?.appliedModules ?: 0

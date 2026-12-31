@@ -48,11 +48,14 @@ class CentralLocalExecutor(
         override suspend fun send(frame: WorkerFrame): Boolean =
             nodeId != null && outboundFrames?.trySend(frame)?.isSuccess == true
 
+        override suspend fun fetchSourceBlobs(sha256s: List<String>): List<Pair<String, ByteArray>>? =
+            nodeId?.let { jobDispatcher.readAuthorizedSourceBlobs(it, sha256s) }
+
         override suspend fun fetchArtifactManifest(jobId: String, depProjectId: String?, depLeanRev: Long?): VerifiedArtifactManifestDto? =
             nodeId?.let { jobDispatcher.getAuthorizedArtifactManifest(it, jobId, depProjectId?.let(::ProjectId), depLeanRev) }
 
-        override suspend fun fetchArtifactBlobs(jobId: String, sha256s: List<String>): List<Pair<String, ByteArray>>? =
-            nodeId?.let { jobDispatcher.readAuthorizedArtifactBlobs(it, jobId, sha256s) }
+        override suspend fun fetchArtifactBlobs(sha256s: List<String>): List<Pair<String, ByteArray>>? =
+            nodeId?.let { jobDispatcher.readAuthorizedArtifactBlobs(it, sha256s) }
 
         override suspend fun filterMissingArtifactBlobs(jobId: String, sha256s: List<String>): List<String>? {
             val id = nodeId ?: return null

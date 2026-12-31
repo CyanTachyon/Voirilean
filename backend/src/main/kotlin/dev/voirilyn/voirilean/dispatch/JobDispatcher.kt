@@ -98,6 +98,7 @@ class JobDispatcher(
 
     private data class DispatchedJobContext(
         val nodeId: WorkerNodeId,
+        val projectId: ProjectId,
         val kind: JobKind,
         val attempt: Int,
         val manifestFiles: Map<String, FileEntry> = emptyMap(),
@@ -154,10 +155,6 @@ class JobDispatcher(
         wakeSignal.trySend(Unit)
     }
 
-    /** Authorizes HTTP Blob Pull (`GET /api/worker/jobs/{jobId}/blobs/{sha256}`) strictly to the assigned worker and manifest hashes. */
-    fun isBlobAllowedForWorker(jobId: String, nodeId: WorkerNodeId, sha256: String): Boolean =
-        activeCtx(jobId, nodeId)?.let { sha256.lowercase() in it.allowedBlobs } == true
-
     /** Returns every source blob SHA-256 currently referenced by live in-flight dispatched jobs (GC root for [StorageJanitor]). */
     fun activeReferencedBlobs(): Set<String> =
         activeJobs.values.flatMapTo(hashSetOf()) { it.allowedBlobs }
@@ -187,34 +184,53 @@ class JobDispatcher(
         return if (allowed) buildArtifactStore.getManifestForRevision(depProjectId, rev) else null
     }
 
-    suspend fun readAuthorizedArtifactBlobs(
+    private fun readAuthorizedBlobBatch(
         nodeId: WorkerNodeId,
-        jobId: String,
+        label: String,
         sha256s: List<String>,
+        isAllowed: (String) -> Boolean,
+        readBytes: (String) -> ByteArray?,
     ): List<Pair<String, ByteArray>>? {
         fun reject(reason: String): Nothing? {
-            logger.warning("Rejected artifact blob batch for job $jobId from node ${nodeId.value}: $reason")
+            logger.warning("Rejected $label blob batch from node ${nodeId.value}: $reason")
             return null
         }
         if (sha256s.isEmpty()) return emptyList()
         if (sha256s.size > 512) return reject("requested ${sha256s.size} blobs (> 512)")
-        val projectId = resolveActiveJobProjectForWorker(nodeId, jobId)
-            ?: return reject("job inactive, missing, or owned by another worker")
-        val authorizedDeps = activeCtx(jobId, nodeId)?.depSnapshots.orEmpty()
         val distinctShas = sha256s.map { it.lowercase() }.distinct()
         val out = ArrayList<Pair<String, ByteArray>>(distinctShas.size)
         var totalBytes = 0L
         for (sha in distinctShas) {
             if (!BuildArtifactLayout.isHexSha256(sha)) return reject("invalid sha256 '$sha'")
-            val allowed = buildArtifactStore.isBlobReferencedByProject(projectId, sha) ||
-                authorizedDeps.any { buildArtifactStore.isBlobReferencedByRevision(it.projectId, it.leanRevisionSeq, sha) }
-            if (!allowed) return reject("blob ${sha.take(12)} not referenced by project ${projectId.value} or its authorized dependencies")
-            val bytes = buildArtifactStore.readBlobOrNull(sha) ?: return reject("blob ${sha.take(12)} missing on disk")
+            if (!isAllowed(sha)) return reject("blob ${sha.take(12)} not authorized for any active job on node")
+            val bytes = readBytes(sha) ?: return reject("blob ${sha.take(12)} missing on disk")
             totalBytes += bytes.size.toLong()
             if (totalBytes > 64L * 1024 * 1024) return reject("response exceeded 64 MiB limit")
             out.add(sha to bytes)
         }
         return out
+    }
+
+    fun readAuthorizedSourceBlobs(nodeId: WorkerNodeId, sha256s: List<String>): List<Pair<String, ByteArray>>? {
+        val allowed = activeJobs.values.asSequence().filter { it.nodeId == nodeId }.flatMapTo(hashSetOf()) { it.allowedBlobs }
+        return readAuthorizedBlobBatch(nodeId, "source", sha256s, { it in allowed }) { sha ->
+            runCatching { sourceStore.readObjectBytes(sha) }.getOrNull()
+        }
+    }
+
+    suspend fun readAuthorizedArtifactBlobs(nodeId: WorkerNodeId, sha256s: List<String>): List<Pair<String, ByteArray>>? {
+        val nodeCtxs = activeJobs.values.filter { it.nodeId == nodeId }
+        val authorizedProjects = nodeCtxs.mapTo(hashSetOf()) { it.projectId }
+        if (authorizedProjects.isEmpty()) jobs.listInFlightSummariesByWorker(nodeId).mapTo(authorizedProjects) { it.projectId }
+        val authorizedDeps = nodeCtxs.flatMap { it.depSnapshots }
+        return readAuthorizedBlobBatch(
+            nodeId, "artifact", sha256s,
+            isAllowed = { sha ->
+                authorizedProjects.any { buildArtifactStore.isBlobReferencedByProject(it, sha) } ||
+                    authorizedDeps.any { buildArtifactStore.isBlobReferencedByRevision(it.projectId, it.leanRevisionSeq, sha) }
+            },
+            readBytes = { sha -> buildArtifactStore.readBlobOrNull(sha) },
+        )
     }
 
     private fun requireArtifactPublishWorker(nodeId: WorkerNodeId, action: String) {
@@ -621,6 +637,7 @@ class JobDispatcher(
                 ).mapTo(hashSetOf()) { it.sha256.lowercase() }
             activeJobs[job.id.value] = DispatchedJobContext(
                 nodeId = worker.record.id,
+                projectId = project.id,
                 kind = job.kind,
                 attempt = job.attempt,
                 manifestFiles = prepared.manifestFiles,
@@ -855,7 +872,7 @@ class JobDispatcher(
                     val summary = jobs.findSummaryById(jobId) ?: return
                     if (summary.state.isTerminal() || summary.workerNodeId != node.id) return
                     activeJobs.computeIfAbsent(frame.jobId) {
-                        DispatchedJobContext(nodeId = node.id, kind = summary.kind, attempt = summary.attempt)
+                        DispatchedJobContext(nodeId = node.id, projectId = summary.projectId, kind = summary.kind, attempt = summary.attempt)
                     }
                 }
                 if (chunk.isNotEmpty()) {

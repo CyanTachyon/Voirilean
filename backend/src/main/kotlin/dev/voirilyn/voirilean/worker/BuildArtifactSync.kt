@@ -429,15 +429,14 @@ object BuildArtifactSync {
     )
 
     suspend fun syncRemoteBundles(
-        jobId: String,
         remoteManifest: VerifiedArtifactManifestDto,
         expectedPortableCompatKey: String,
         srcModuleShas: Map<String, String>,
         buildDir: File,
-        artifactBlobCache: BlobCache,
+        syncCoordinator: WorkerSyncCoordinator,
         artifactTransport: WorkerTransport,
         isCancelled: () -> Boolean,
-        onBatchProgress: (suspend (batchIndex: Int, batchCount: Int, downloadedBlobs: Int, totalMissing: Int, fetchedBytes: Long) -> Unit)? = null,
+        onSyncProgress: (suspend (downloadedBlobs: Int, totalMissing: Int, fetchedBytes: Long) -> Unit)? = null,
     ): SyncResult? {
         if (remoteManifest.portableCompatKey != expectedPortableCompatKey) return null
         buildDir.mkdirs()
@@ -452,43 +451,14 @@ object BuildArtifactSync {
         }
         if (bundlesToApply.isEmpty()) return SyncResult(0, 0, 0L)
 
-        val missingMap = linkedMapOf<String, Long>()
-        for (bundle in bundlesToApply) {
-            for (ref in bundle.files) {
-                val sha = ref.sha256.lowercase()
-                if (!artifactBlobCache.hasBlob(sha)) {
-                    missingMap[sha] = ref.size
-                }
-            }
-        }
+        val (missingCount, fetchedBytes) = syncCoordinator.ensureArtifactBlobs(
+            items = bundlesToApply.flatMap { b -> b.files.map { it.sha256 to it.size } },
+            transport = artifactTransport,
+            isCancelled = isCancelled,
+            onProgress = onSyncProgress,
+        )
 
-        var fetchedBytes = 0L
-        var downloadedBlobs = 0
-        var lastSyncProgressMs = System.currentTimeMillis()
-        val batches = ArtifactBatchCodec.chunkHashesBySize(missingMap.entries.map { it.key to it.value })
-        for ((idx, batchShas) in batches.withIndex()) {
-            if (isCancelled()) throw CancellationException("Cancelled")
-            val fetched = artifactTransport.fetchArtifactBlobs(jobId, batchShas)
-                ?: error("Central rejected artifact blob batch")
-            val fetchedShas = hashSetOf<String>()
-            for ((sha, bytes) in fetched) {
-                artifactBlobCache.putVerified(sha, bytes)
-                fetchedShas.add(sha.lowercase())
-                fetchedBytes += bytes.size.toLong()
-            }
-            require(fetchedShas == batchShas.toSet()) {
-                "Incomplete artifact blob batch from central (expected=${batchShas.size}, got=${fetchedShas.size})"
-            }
-            downloadedBlobs += fetched.size
-            if (onBatchProgress != null && batches.isNotEmpty()) {
-                val nowMs = System.currentTimeMillis()
-                if (idx == batches.lastIndex || nowMs - lastSyncProgressMs >= 2000L) {
-                    lastSyncProgressMs = nowMs
-                    onBatchProgress(idx + 1, batches.size, downloadedBlobs, missingMap.size, fetchedBytes)
-                }
-            }
-        }
-
+        val artifactBlobCache = syncCoordinator.artifactBlobCache
         for (bundle in bundlesToApply) {
             if (isCancelled()) throw CancellationException("Cancelled")
             try {
@@ -503,7 +473,7 @@ object BuildArtifactSync {
                 throw e
             }
         }
-        return SyncResult(bundlesToApply.size, missingMap.size, fetchedBytes, bundlesToApply.mapTo(hashSetOf()) { it.srcPath })
+        return SyncResult(bundlesToApply.size, missingCount, fetchedBytes, bundlesToApply.mapTo(hashSetOf()) { it.srcPath })
     }
 }
 

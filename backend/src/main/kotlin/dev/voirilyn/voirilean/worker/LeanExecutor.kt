@@ -20,6 +20,7 @@ class LeanExecutor(
     private val artifactBlobCache: BlobCache = BlobCache(File(dataDir, "artifact-blobs")),
     private val projectDependencyCache: ProjectDependencyCache = ProjectDependencyCache(),
 ) {
+    internal val syncCoordinator = WorkerSyncCoordinator(blobCache, artifactBlobCache)
     private val logger = VoirileanLogger.getLogger<LeanExecutor>()
     private val auditRegex = Regex("""Axiom audit passed:\s*(\d+)\s*declarations""")
     private val lakeBuiltModRegex = Regex("""(?:^|\s)\[\d+/\d+\]\s+Built\s+(\S+)""")
@@ -163,11 +164,11 @@ class LeanExecutor(
                         runtimeEnvHash = assign.runtimeEnvHash,
                         execs = execs,
                         blobCache = blobCache,
-                        artifactBlobCache = artifactBlobCache,
                         toolchainManager = toolchainManager,
                         budget = budget,
                         cgroupGuard = cgroupGuard,
                         artifactTransport = artifactTransport,
+                        syncCoordinator = syncCoordinator,
                         threadsProvider = { budgetProvider().buildThreads },
                         onPhaseAndLog = { phase, log -> onProgress(phase, log, emptyList()) },
                         isCancelled = isCancelled,
@@ -558,23 +559,25 @@ class LeanExecutor(
         isCancelled: () -> Boolean,
     ): Pair<Set<String>, VerifiedArtifactManifestDto?> {
         return try {
-            val remoteManifest = artifactTransport.fetchArtifactManifest(assign.jobId)
-                ?: return emptySet<String>() to null
-            val res = BuildArtifactSync.syncRemoteBundles(
+            val remoteManifest = syncCoordinator.fetchArtifactManifest(
                 jobId = assign.jobId,
+                projectId = assign.projectId.value,
+                transport = artifactTransport,
+            ) ?: return emptySet<String>() to null
+            val res = BuildArtifactSync.syncRemoteBundles(
                 remoteManifest = remoteManifest,
                 expectedPortableCompatKey = portableCompatKey,
                 srcModuleShas = srcModuleShas,
                 buildDir = File(workDir, ".lake/build"),
-                artifactBlobCache = artifactBlobCache,
+                syncCoordinator = syncCoordinator,
                 artifactTransport = artifactTransport,
                 isCancelled = isCancelled,
-                onBatchProgress = { batchNum, batchCount, downloadedBlobs, totalMissing, fetchedBytes ->
+                onSyncProgress = { downloadedBlobs, totalMissing, fetchedBytes ->
                     val sizeText = formatBytes(fetchedBytes)
                     onProgress(
                         JobPhase.SEEDING,
-                        "[Voirilean] Artifact cache sync progress: batch $batchNum/$batchCount ($downloadedBlobs/$totalMissing blobs, $sizeText)\n",
-                        listOf(JobStepUpdate("sync_cache", "running", "拉取中央缓存第 $batchNum/$batchCount 批 · $sizeText", downloadedBlobs.toLong(), totalMissing.toLong(), "blobs")),
+                        "[Voirilean] Artifact cache sync progress: $downloadedBlobs/$totalMissing blobs ($sizeText)\n",
+                        listOf(JobStepUpdate("sync_cache", "running", "拉取中央缓存 $downloadedBlobs/$totalMissing · $sizeText", downloadedBlobs.toLong(), totalMissing.toLong(), "blobs")),
                     )
                 },
             ) ?: return emptySet<String>() to null
@@ -633,9 +636,9 @@ class LeanExecutor(
 
             val remoteExisting = cachedRemoteManifest
                 ?: if (assign.artifactCacheCompatibilityKey == portableCompatKey) {
-                    runCatching { artifactTransport.fetchArtifactManifest(assign.jobId) }
-                        .getOrNull()
-                        ?.takeIf { it.portableCompatKey == portableCompatKey }
+                    runCatching {
+                        syncCoordinator.fetchArtifactManifest(assign.jobId, assign.projectId.value, artifactTransport, forceFresh = true)
+                    }.getOrNull()?.takeIf { it.portableCompatKey == portableCompatKey }
                 } else null
             val knownRemoteBlobs = remoteExisting?.modules?.values
                 ?.flatMap { m -> m.files.map { it.sha256.lowercase() } }
