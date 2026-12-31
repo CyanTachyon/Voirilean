@@ -1620,6 +1620,26 @@ private fun testWindowsToolchainSupport() {
             ToolchainManager.extractZipStrippingTopLevel(evilZip, tmpRoot.resolve("evil-out").toFile())
         }
 
+        fun writeTarZst(out: File, build: (org.apache.commons.compress.archivers.tar.TarArchiveOutputStream) -> Unit): File {
+            val raw = java.io.ByteArrayOutputStream().also { org.apache.commons.compress.archivers.tar.TarArchiveOutputStream(it).use(build) }.toByteArray()
+            val comp = io.airlift.compress.zstd.ZstdCompressor()
+            val buf = ByteArray(comp.maxCompressedLength(raw.size))
+            return out.apply { writeBytes(buf.copyOf(comp.compress(raw, 0, raw.size, buf, 0, buf.size))) }
+        }
+        val zstOut = tmpRoot.resolve("zst-out").toFile()
+        ToolchainManager.extractTarStrippingTopLevel(writeTarZst(tmpRoot.resolve("lean.tar.zst").toFile()) { tos ->
+            val bin = "#!/bin/sh\necho ok\n".toByteArray()
+            tos.putArchiveEntry(org.apache.commons.compress.archivers.tar.TarArchiveEntry("lean-4.16.0-linux/bin/lean").apply { size = bin.size.toLong(); mode = 0b111_101_101 }); tos.write(bin); tos.closeArchiveEntry()
+            tos.putArchiveEntry(org.apache.commons.compress.archivers.tar.TarArchiveEntry("lean-4.16.0-linux/bin/lean-sym", org.apache.commons.compress.archivers.tar.TarConstants.LF_SYMLINK).apply { linkName = "lean" }); tos.closeArchiveEntry()
+            tos.putArchiveEntry(org.apache.commons.compress.archivers.tar.TarArchiveEntry("lean-4.16.0-linux/bin/lean-hard", org.apache.commons.compress.archivers.tar.TarConstants.LF_LINK).apply { linkName = "lean-4.16.0-linux/bin/lean" }); tos.closeArchiveEntry()
+        }, zstOut)
+        assertTrue(File(zstOut, "bin/lean").canExecute() && File(zstOut, "bin/lean-hard").readText() == File(zstOut, "bin/lean").readText() && Files.isSymbolicLink(zstOut.toPath().resolve("bin/lean-sym")), "pure-JVM tar.zst must restore exec, symlink & hardlink")
+        assertThrows<SecurityException>("tar slip must be rejected") {
+            ToolchainManager.extractTarStrippingTopLevel(writeTarZst(tmpRoot.resolve("evil.tar.zst").toFile()) { tos ->
+                tos.putArchiveEntry(org.apache.commons.compress.archivers.tar.TarArchiveEntry("top/../../evil.txt").apply { size = 1 }); tos.write(byteArrayOf(1)); tos.closeArchiveEntry()
+            }, tmpRoot.resolve("evil-tar-out").toFile())
+        }
+
         val roDir = tmpRoot.resolve("ro-dir").toFile().apply { mkdirs() }
         val roFile = File(roDir, "pack.idx").apply {
             writeText("readonly")

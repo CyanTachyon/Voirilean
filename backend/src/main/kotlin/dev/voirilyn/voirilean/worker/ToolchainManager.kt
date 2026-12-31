@@ -21,9 +21,15 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import io.airlift.compress.zstd.ZstdInputStream
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import java.io.BufferedInputStream
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
@@ -512,6 +518,53 @@ class ToolchainManager {
                 }
             }
         }
+
+        fun extractTarStrippingTopLevel(archive: File, targetDir: File) {
+            targetDir.mkdirs()
+            val root = targetDir.toPath().toAbsolutePath().normalize()
+            fun safeRel(raw: String): String? {
+                val rel = raw.replace('\\', '/').removePrefix("./").trimStart('/').trimEnd('/').substringAfter('/', "")
+                if (rel.isEmpty()) return null
+                if (rel.split('/').any { it.isEmpty() || it == "." || it == ".." }) throw SecurityException("Unsafe tar entry path: $raw")
+                return rel
+            }
+            val rawIn = BufferedInputStream(archive.inputStream(), 64 * 1024)
+            val decompressed = when (ArchiveDownloader.detectArchiveKind(archive)) {
+                ArchiveKind.ZSTD_TAR -> ZstdInputStream(rawIn)
+                ArchiveKind.GZIP_TAR -> GzipCompressorInputStream(rawIn)
+                else -> { rawIn.close(); error("Unsupported tar archive format: ${archive.name}") }
+            }
+            TarArchiveInputStream(decompressed).use { tis ->
+                generateSequence { tis.nextEntry }.forEach { e ->
+                    val rel = safeRel(e.name) ?: return@forEach
+                    val out = root.resolve(rel).normalize()
+                    if (!out.startsWith(root)) throw SecurityException("Tar slip detected: ${e.name}")
+                    if (e.isDirectory) { Files.createDirectories(out); return@forEach }
+                    Files.createDirectories(out.parent)
+                    when {
+                        e.isSymbolicLink -> {
+                            val target = Paths.get(e.linkName)
+                            val resolved = (if (target.isAbsolute) target else out.parent.resolve(target)).normalize()
+                            if (!resolved.startsWith(root)) throw SecurityException("Unsafe tar symlink target: ${e.name} -> ${e.linkName}")
+                            Files.deleteIfExists(out); Files.createSymbolicLink(out, target)
+                        }
+                        e.isLink -> {
+                            val src = root.resolve(safeRel(e.linkName) ?: throw SecurityException("Unsafe tar hardlink: ${e.linkName}")).normalize()
+                            if (!src.startsWith(root)) throw SecurityException("Unsafe tar hardlink: ${e.linkName}")
+                            Files.deleteIfExists(out)
+                            if (runCatching { Files.createLink(out, src) }.isFailure) Files.copy(src, out, StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        e.isFile -> {
+                            Files.newOutputStream(out).use { tis.copyTo(it, 64 * 1024) }
+                            if (e.mode > 0) {
+                                val perms = PosixFilePermission.entries.filterIndexed { i, _ -> (e.mode and (1 shl (8 - i))) != 0 }.toSet()
+                                if (runCatching { Files.setPosixFilePermissions(out, perms) }.isFailure && (e.mode and 0x049) != 0) out.toFile().setExecutable(true, false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun roBindDirsForEnv(envHash: String): List<File> = roBindDirsForEnvDir(File(packagesRoot, envHash).canonicalFile)
@@ -713,8 +766,7 @@ class ToolchainManager {
             if (archive.name.endsWith(".zip")) {
                 extractZipStrippingTopLevel(archive, extractStage)
             } else {
-                val tarCmd = listOf("tar", "-xf", archive.absolutePath, "-C", extractStage.absolutePath, "--strip-components=1")
-                runCommand(tarCmd, toolchainsRoot, null)
+                extractTarStrippingTopLevel(archive, extractStage)
             }
             FileUtils.deleteRecursivelySafe(targetDir)
             if (!extractStage.renameTo(targetDir)) {
