@@ -1382,7 +1382,7 @@ def test_t8_panel_sse_monitor_and_static():
     assert_eq(ops_slice.get("begin"), 0)
     assert_true(len(ops_slice.get("list", [])) <= 1 and ops_slice.get("count") == len(ops_slice.get("list", [])))
     assert_true(ops_slice.get("totalSize", 0) >= len(ops_slice.get("list", [])))
-    assert_true(all(r["kind"] == "ACCEPTANCE" and r["state"] == "passed" for r in ops_slice.get("list", [])))
+    assert_true(all(r["kind"] in ("ACCEPTANCE", "REBUILD") and r["state"] == "passed" for r in ops_slice.get("list", [])))
 
     _, _, qm = http_req("GET", "/api/queue-metrics")
     w24 = qm["data"]["windows"]["24"]

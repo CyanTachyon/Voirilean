@@ -390,7 +390,7 @@ class Jobs : SqlDao<Jobs.JobTable>(JobTable) {
                 var cond: Op<Boolean> = (JobTable.state notInList activeStates) and JobTable.finishedAt.isNotNull()
                 if (projectId != null) cond = cond and (JobTable.projectId eq projectId)
                 when (lane) {
-                    "acceptance" -> cond = cond and (JobTable.kind eq JobKind.ACCEPTANCE)
+                    "acceptance" -> cond = cond and (JobTable.kind inList listOf(JobKind.ACCEPTANCE, JobKind.REBUILD))
                     "typecheck" -> cond = cond and (JobTable.kind inList listOf(JobKind.SPLIT_TYPECHECK, JobKind.TERMINAL_TYPECHECK, JobKind.REFUTATION_CHECK))
                     "diagnostic" -> cond = cond and (JobTable.kind inList listOf(JobKind.CHECK, JobKind.LEAN))
                 }
