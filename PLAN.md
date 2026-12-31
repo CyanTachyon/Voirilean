@@ -572,7 +572,7 @@ PostgreSQL 共创建 **18 张表**（由 `SqlDatabase` 启动时统一以 `Schem
 | `status` | `VARCHAR(24)` | `NOT NULL DEFAULT 'ACTIVE'` | `ACTIVE` / `COMPLETED` / `ARCHIVED` |
 | `lean_toolchain` | `VARCHAR(128)` | `NOT NULL` | 项目固定 `lean-toolchain` 内容（如 `leanprover/lean4:v4.16.0`） |
 | `runtime_env_hash` | `CHAR(64)` | `NOT NULL` | 该项目依赖与工具链环境规范 SHA-256 |
-| `config` | `JSONB` | `NOT NULL` | `ProjectPolicyConfig`（默认 `maxChildrenPerSplit=32`、`maxSplitDepth=128`、`invalidStatementThreshold=3`、`deduplicateInvalidBySameUser=false`、`requireTerminalApproval=true`、`autoRollbackGenesis=true`、`requireCardNotes=true`） |
+| `config` | `JSONB` | `NOT NULL` | `ProjectPolicyConfig`（默认 `maxChildrenPerSplit=32`、`maxSplitDepth=128`、`invalidStatementThreshold=3`、`tooHardThreshold=5`、`deduplicateInvalidBySameUser=false`、`requireTerminalApproval=true`、`autoRollbackGenesis=true`、`requireCardNotes=true`） |
 | `head_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 当前主线按项目单调递增修订序号（`genesisCardId` 动态派生为 `<slug>:GENESIS`，活跃 `TERMINAL` 卡由 `Cards.findActiveTerminal` 实时查询） |
 | `head_lean_revision_seq` | `BIGINT` | `NOT NULL DEFAULT 0` | 最近一次修改 Lean 编译集文件的修订序号（文档编辑不递增，避免无谓触发验收重验） |
 | `state_version` | `BIGINT` | `NOT NULL DEFAULT 1` | 项目可见状态单调版本号（供 `/api/snapshot` ETag 前置 304 短路） |
@@ -1192,8 +1192,8 @@ stateDiagram-v2
   "evidence": "Counterexample with zero bracket contradicts the goal conclusion"
 }
 ```
-  - `reasonType`：`TOO_HARD` / `INVALID_STATEMENT` / `OTHER`（默认 `OTHER`）。当为 `INVALID_STATEMENT` 时必须提供 ≥20 字符 `evidence`（否则 `400`）。
-- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = ABORTED`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则按当前项目 `deduplicateInvalidBySameUser` 策略实时统计未消化反馈计数，一旦达到 `invalidStatementThreshold` 即由 `CardSplitService` 自动触发树形拆卡回滚（或终极卡转 `NEEDS_HUMAN_REVIEW` / `GENESIS` 重开），并在响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
+  - `reasonType`：`TOO_HARD` / `INVALID_STATEMENT` / `OTHER`（默认 `OTHER`）。当为 `INVALID_STATEMENT` 或 `TOO_HARD` 时必须提供 ≥20 字符 `evidence`（否则 `400`）。
+- **执行流程**：在 PG 事务内取消该会话在途 `jobs`、更新 `sessions.state = ABORTED`、清空 `session_files`、持久化记录至 `card_feedbacks`；若为 `INVALID_STATEMENT` 则按当前项目 `deduplicateInvalidBySameUser` 策略实时统计未消化反馈计数，达到 `invalidStatementThreshold` 即触发错误回滚；若为 `TOO_HARD`，该卡在 `GET /work/cards` 与托管 Agent 自动选卡中按未消化 `TOO_HARD` 计数升序自动降权，且当 `tooHardThreshold > 0` 并累计达到阈值（默认 `5`，按独立会话计数不去重）时，复用统一回滚路径精准标记 `CANCELED`（不标 `ERROR`、不连坐独立兄弟卡）并向父卡写入含全部卡点依据的 `ROLLBACK_NOTICE` 解锁重拆（`TERMINAL`/根卡转 `NEEDS_HUMAN_REVIEW`），响应返回 `rollbackTriggered: Boolean`、`rolledBackSplitId`、`revertedCardIds` 与 `needsHumanReview`。
 
 #### 5a) `POST /work/session/{id}/split` — 单汇点 DAG 自主拆卡（返回 `202`）
 - **认证**：`X-User-UUID`（须为会话持有者；所有协作者均可对已领取卡片执行拆卡，无额外权限开关限制）

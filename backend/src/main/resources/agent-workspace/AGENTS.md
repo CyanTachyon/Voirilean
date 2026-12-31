@@ -69,4 +69,5 @@ bash scripts/vl.sh status --session <SID>
 bash scripts/vl.sh log --session <SID> --job <JOB_ID> [--follow] [--full-log]
 bash scripts/vl.sh cancel --session <SID> [--job <JOB_ID>] [--reason "..."]
 bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字反例或缺失条件"
+bash scripts/vl.sh giveup --session <SID> --reason-type TOO_HARD --reason "..." --evidence ">=20字具体卡点或尝试路线"
 ```

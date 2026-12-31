@@ -917,10 +917,10 @@ def build_parser():
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("giveup", parents=[json_p, session_p], help="Give up current session with structured reason")
+    p = sub.add_parser("giveup", parents=[json_p, session_p], help="Give up current session with structured reason (INVALID_STATEMENT and TOO_HARD require >=20 char --evidence)")
     p.add_argument("--reason-type", choices=["TOO_HARD", "INVALID_STATEMENT", "OTHER"], default="OTHER")
     p.add_argument("--reason")
-    p.add_argument("--evidence")
+    p.add_argument("--evidence", help="Required (>=20 chars) for INVALID_STATEMENT (counterexample/contradiction) and TOO_HARD (stuck point/attempts)")
     p.set_defaults(func=cmd_giveup)
 
     p = sub.add_parser("split", parents=[json_p, session_p, wait_p], help="Split current card into a single-sink child DAG")

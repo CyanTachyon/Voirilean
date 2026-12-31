@@ -78,34 +78,47 @@ class CardFeedbacks : SqlDao<CardFeedbacks.CardFeedbackTable>(CardFeedbackTable)
             ?.let(::deserialize)
     }
 
-    suspend fun listUnresolvedInvalidForCard(cardId: CardId): List<CardFeedbackRecord> = query {
+    suspend fun listUnresolvedBlockerForCard(cardId: CardId): List<CardFeedbackRecord> = query {
         selectAll().where {
             (table.cardId eq cardId) and
-                (table.kind eq FeedbackKind.INVALID_STATEMENT) and
+                ((table.kind eq FeedbackKind.INVALID_STATEMENT) or
+                    ((table.kind eq FeedbackKind.GIVE_UP) and (table.reason eq GiveUpReason.TOO_HARD.name))) and
                 (table.resolvedByRollback eq false)
         }.orderBy(table.createdAt to SortOrder.DESC).map(::deserialize)
     }
 
-    suspend fun countUnresolvedInvalidByProject(projectId: ProjectId, deduplicateByUser: Boolean): Map<CardId, Int> = query {
+    suspend fun countUnresolvedByProject(
+        projectId: ProjectId,
+        deduplicateByUser: Boolean,
+        kind: FeedbackKind = FeedbackKind.INVALID_STATEMENT,
+        reason: String? = null,
+    ): Map<CardId, Int> = query {
         val countExpr = if (deduplicateByUser) table.byUserId.countDistinct() else table.id.count()
         table.innerJoin(Cards.CardTable, { table.cardId }, { Cards.CardTable.id })
             .select(table.cardId, countExpr)
             .where {
-                (Cards.CardTable.projectId eq projectId) and
-                    (table.kind eq FeedbackKind.INVALID_STATEMENT) and
+                val base = (Cards.CardTable.projectId eq projectId) and
+                    (table.kind eq kind) and
                     (table.resolvedByRollback eq false)
+                if (reason != null) base and (table.reason eq reason) else base
             }
             .groupBy(table.cardId)
             .associate { row -> row[table.cardId] to row[countExpr].toInt() }
     }
 
-    suspend fun countUnresolvedInvalidForCard(cardId: CardId, deduplicateByUser: Boolean): Int = query {
+    suspend fun countUnresolvedForCard(
+        cardId: CardId,
+        deduplicateByUser: Boolean,
+        kind: FeedbackKind = FeedbackKind.INVALID_STATEMENT,
+        reason: String? = null,
+    ): Int = query {
         val countExpr = if (deduplicateByUser) table.byUserId.countDistinct() else table.id.count()
         select(countExpr)
             .where {
-                (table.cardId eq cardId) and
-                    (table.kind eq FeedbackKind.INVALID_STATEMENT) and
+                val base = (table.cardId eq cardId) and
+                    (table.kind eq kind) and
                     (table.resolvedByRollback eq false)
+                if (reason != null) base and (table.reason eq reason) else base
             }
             .single()[countExpr]
             .toInt()

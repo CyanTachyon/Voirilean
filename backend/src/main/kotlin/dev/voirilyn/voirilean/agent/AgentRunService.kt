@@ -708,9 +708,10 @@ class AgentRunService(
             if (allCards.none { it.status == CardStatus.READY }) return@flatMap emptyList()
             val byCode = allCards.associateBy { it.code }; val byId = allCards.associateBy { it.id }
             val activeSessions = sessions.listActiveByProject(proj.id)
+            val tooHardCounts = cardFeedbacks.countUnresolvedByProject(proj.id, false, FeedbackKind.GIVE_UP, GiveUpReason.TOO_HARD.name)
             allCards.filter { it.status == CardStatus.READY && CardGraphValidator.checkClaimable(proj, it, byCode, byId, activeSessions).claimable }
-                .map { proj to it }
-        }.sortedWith(compareByDescending<Pair<ProjectRecord, CardRecord>> { it.second.priority }.thenBy { it.first.id.value }.thenBy { it.second.code })
+                .map { Triple(proj, it, tooHardCounts[it.id] ?: 0) }
+        }.sortedWith(compareBy<Triple<ProjectRecord, CardRecord, Int>> { it.third }.thenByDescending { it.second.priority }.thenBy { it.first.id.value }.thenBy { it.second.code })
         for ((proj, card) in candidates) {
             val key = "${proj.id.value}:${card.code}"
             if (key in attemptedKeys) continue

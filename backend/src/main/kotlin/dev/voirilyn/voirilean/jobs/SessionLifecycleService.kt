@@ -267,8 +267,8 @@ class SessionLifecycleService(
     private suspend fun abandonSession(session: SessionRecord, actor: AuthUser, req: GiveUpRequest): GiveUpResponse {
         val reasonText = (req.reason ?: "").trim().ifBlank { "Abandoned by user" }
         val evidenceText = (req.evidence ?: req.reason ?: "").trim()
-        if (req.reasonType == GiveUpReason.INVALID_STATEMENT && evidenceText.length < 20) {
-            finishCall(HttpStatus.BadRequest.subStatus("INVALID_STATEMENT 放弃必须提供至少 20 个字符的反例、类型矛盾或不可证依据 (evidence)"))
+        if ((req.reasonType == GiveUpReason.INVALID_STATEMENT || req.reasonType == GiveUpReason.TOO_HARD) && evidenceText.length < 20) {
+            finishCall(HttpStatus.BadRequest.subStatus("${req.reasonType.name} 放弃必须提供至少 20 个字符的具体依据（反例/类型矛盾或卡点/尝试路线，evidence）"))
         }
 
         val cancelEffects = mutableListOf<CancelJobEffect>()
@@ -294,9 +294,16 @@ class SessionLifecycleService(
                 cardFeedbacks.create(card.id, actor.id, fbKind, req.reasonType.name, msg, sessionId = session.id)
             }
             if (req.reasonType == GiveUpReason.INVALID_STATEMENT) {
-                val streak = cardFeedbacks.countUnresolvedInvalidForCard(card.id, project.config.deduplicateInvalidBySameUser)
+                val streak = cardFeedbacks.countUnresolvedForCard(card.id, project.config.deduplicateInvalidBySameUser)
                 if (streak >= project.config.invalidStatementThreshold) {
                     rollbackOutcome = cardSplitService.handleInvalidThresholdInTx(project, card, actor.id, streak, cancelEffects)
+                }
+            } else if (req.reasonType == GiveUpReason.TOO_HARD && project.config.tooHardThreshold > 0) {
+                val streak = cardFeedbacks.countUnresolvedForCard(
+                    card.id, deduplicateByUser = false, kind = FeedbackKind.GIVE_UP, reason = GiveUpReason.TOO_HARD.name,
+                )
+                if (streak >= project.config.tooHardThreshold) {
+                    rollbackOutcome = cardSplitService.handleInvalidThresholdInTx(project, card, actor.id, streak, cancelEffects, tooHard = true)
                 }
             }
             projects.bumpStateVersion(project.id)
@@ -306,7 +313,8 @@ class SessionLifecycleService(
         cardSplitService.dispatchCancelEffects(cancelEffects)
         snapshotService.notifyChanged(session.projectId)
         if (rollbackOutcome.rollbackTriggered) {
-            gitMirrorService.syncAfterMainlineChange(session.projectId, "revert: rollback on invalid statement threshold", actor = actor)
+            val subject = if (req.reasonType == GiveUpReason.TOO_HARD) "revert: cancel stuck card on TOO_HARD threshold" else "revert: rollback on invalid statement threshold"
+            gitMirrorService.syncAfterMainlineChange(session.projectId, subject, actor = actor)
         }
         snapshotService.notifyJobsChanged()
         jobService.finalizeDominoJobs(session.projectId, dominoJobIds)

@@ -4,13 +4,14 @@ import type { ProjectPolicyConfig } from "../schema";
 
 export type EditableProjectPolicy = ProjectPolicyConfig;
 
-type NumericPolicyKey = "maxChildrenPerSplit" | "maxSplitDepth" | "invalidStatementThreshold";
+type NumericPolicyKey = "maxChildrenPerSplit" | "maxSplitDepth" | "invalidStatementThreshold" | "tooHardThreshold";
 type BoolPolicyKey = "requireTerminalApproval" | "deduplicateInvalidBySameUser" | "autoRollbackGenesis" | "requireCardNotes";
 
-const NUMERIC_FIELDS: ReadonlyArray<[NumericPolicyKey, string, string]> = [
-  ["maxChildrenPerSplit", "单次 Split 最大子卡", "单次 Split 最大子卡数"],
-  ["maxSplitDepth", "最大拆卡深度", "最大拆卡深度"],
-  ["invalidStatementThreshold", "报错回退阈值", "连续命题错误回滚阈值"],
+const NUMERIC_FIELDS: ReadonlyArray<[NumericPolicyKey, string, string, number]> = [
+  ["maxChildrenPerSplit", "单次 Split 最大子卡", "单次 Split 最大子卡数", 1],
+  ["maxSplitDepth", "最大拆卡深度", "最大拆卡深度", 1],
+  ["invalidStatementThreshold", "报错回退阈值", "连续命题错误回滚阈值", 1],
+  ["tooHardThreshold", "太难回退阈值(0禁用)", "连续太难自动取消阈值（0 禁用）", 0],
 ];
 
 const CHECKBOX_FIELDS: ReadonlyArray<[BoolPolicyKey, string, string]> = [
@@ -35,6 +36,7 @@ export function ProjectPolicyFields({
     maxChildrenPerSplit: String(policy.maxChildrenPerSplit),
     maxSplitDepth: String(policy.maxSplitDepth),
     invalidStatementThreshold: String(policy.invalidStatementThreshold),
+    tooHardThreshold: String(policy.tooHardThreshold),
   });
 
   useEffect(() => {
@@ -42,18 +44,20 @@ export function ProjectPolicyFields({
       maxChildrenPerSplit: String(policy.maxChildrenPerSplit),
       maxSplitDepth: String(policy.maxSplitDepth),
       invalidStatementThreshold: String(policy.invalidStatementThreshold),
+      tooHardThreshold: String(policy.tooHardThreshold),
     });
-  }, [policy.maxChildrenPerSplit, policy.maxSplitDepth, policy.invalidStatementThreshold]);
+  }, [policy.maxChildrenPerSplit, policy.maxSplitDepth, policy.invalidStatementThreshold, policy.tooHardThreshold]);
 
-  const handleNumericChange = (key: NumericPolicyKey, raw: string) => {
+  const handleNumericChange = (key: NumericPolicyKey, raw: string, minVal: number) => {
     setDrafts(prev => ({ ...prev, [key]: raw }));
     const parsed = Number.parseInt(raw.trim(), 10);
-    if (Number.isFinite(parsed) && parsed >= 1) onChange({ [key]: parsed });
+    if (Number.isFinite(parsed) && parsed >= minVal) onChange({ [key]: parsed });
   };
 
-  const handleNumericBlur = (key: NumericPolicyKey) => {
+  const handleNumericBlur = (key: NumericPolicyKey, minVal: number) => {
     const parsed = Number.parseInt(drafts[key].trim(), 10);
-    const clamped = Number.isFinite(parsed) && parsed >= 1 ? parsed : Math.max(1, policy[key] || 1);
+    const fallback = Math.max(minVal, policy[key] ?? minVal);
+    const clamped = Number.isFinite(parsed) && parsed >= minVal ? parsed : fallback;
     setDrafts(prev => ({ ...prev, [key]: String(clamped) }));
     if (clamped !== policy[key]) onChange({ [key]: clamped });
   };
@@ -71,17 +75,17 @@ export function ProjectPolicyFields({
   return (
     <>
       <div className="vl-stat-row">
-        {NUMERIC_FIELDS.map(([key, compactLabel, fullLabel]) => (
+        {NUMERIC_FIELDS.map(([key, compactLabel, fullLabel, minVal]) => (
           <label key={key}>
             <span>{compact ? compactLabel : fullLabel}</span>
             <input
               type="number"
               inputMode="numeric"
-              min={1}
+              min={minVal}
               disabled={disabled}
               value={drafts[key]}
-              onChange={e => handleNumericChange(key, e.target.value)}
-              onBlur={() => handleNumericBlur(key)}
+              onChange={e => handleNumericChange(key, e.target.value, minVal)}
+              onBlur={() => handleNumericBlur(key, minVal)}
             />
           </label>
         ))}

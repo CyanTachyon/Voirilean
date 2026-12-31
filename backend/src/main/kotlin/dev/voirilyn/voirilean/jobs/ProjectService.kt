@@ -163,7 +163,8 @@ class ProjectService(
             finishCall(HttpStatus.BadRequest.subStatus("项目 slug 对应的 Lake 包名 '$lakePkgName' 为保留名称，请更换 slug"))
         }
 
-        val cfg = req.config ?: ProjectPolicyConfig()
+        val rawCfg = req.config ?: ProjectPolicyConfig()
+        val cfg = rawCfg.copy(tooHardThreshold = rawCfg.tooHardThreshold.coerceAtLeast(0))
         val initialGitConfig = req.gitConfig?.let { rawGit ->
             runCatching { GitMirrorService.validateAndMergeConfig(rawGit) }
                 .getOrElse { finishCall(HttpStatus.BadRequest.subStatus(it.message ?: "无效的 Git 配置")) }
@@ -255,6 +256,7 @@ class ProjectService(
                 maxChildrenPerSplit = req.maxChildrenPerSplit ?: locked.config.maxChildrenPerSplit,
                 maxSplitDepth = req.maxSplitDepth ?: locked.config.maxSplitDepth,
                 invalidStatementThreshold = req.invalidStatementThreshold ?: locked.config.invalidStatementThreshold,
+                tooHardThreshold = (req.tooHardThreshold ?: locked.config.tooHardThreshold).coerceAtLeast(0),
                 deduplicateInvalidBySameUser = req.deduplicateInvalidBySameUser ?: locked.config.deduplicateInvalidBySameUser,
                 requireTerminalApproval = req.requireTerminalApproval ?: locked.config.requireTerminalApproval,
                 autoRollbackGenesis = req.autoRollbackGenesis ?: locked.config.autoRollbackGenesis,

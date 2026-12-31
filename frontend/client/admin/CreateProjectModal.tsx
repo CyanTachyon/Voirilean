@@ -10,6 +10,7 @@ const DEFAULT_POLICY: EditableProjectPolicy = {
   maxChildrenPerSplit: 32,
   maxSplitDepth: 128,
   invalidStatementThreshold: 3,
+  tooHardThreshold: 5,
   deduplicateInvalidBySameUser: false,
   requireTerminalApproval: true,
   autoRollbackGenesis: true,

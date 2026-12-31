@@ -41,8 +41,10 @@ bash scripts/vl.sh check --session <SID> --kind CHECK --wait
    bash scripts/vl.sh refute --session <SID> --file sessions/<SID>/refute.lean --summary "简要反例说明" --wait
    ```
    （若 `Targets/<CODE>.lean` 依赖尚未入主线的 `Impl` 声明，可先在会话工作区写好 `Impl` 骨架桩或传 `--stubs-file`；反证定理本身严禁引用任何临时桩）。Lean 4 内核 `trustLevel := 0` 通过后 **1 次即刻将该卡标 `ERROR`（独立平铺兄弟卡不受连坐）并标记本会话圆满完成**，立刻汇报并停止。
-2. **兜底文本上报**（反例极难在 Lean 中形式化时）：
+2. **兜底文本上报或太难放弃**：
    ```sh
    bash scripts/vl.sh giveup --session <SID> --reason-type INVALID_STATEMENT --reason "..." --evidence ">=20字反例或类型矛盾依据"
+   bash scripts/vl.sh giveup --session <SID> --reason-type TOO_HARD --reason "..." --evidence ">=20字具体卡点、已试路线或循环/上游Spec瓶颈"
    ```
-   达阈值（默认 3 次）自动将该卡标 `ERROR` 并仅取消依赖它的下游子卡（保留独立兄弟卡与已完成兄弟卡）。
+   - `INVALID_STATEMENT` 达阈值（默认 3 次）自动将该卡标 `ERROR` 并仅取消依赖它的下游子卡（保留独立兄弟卡与已完成兄弟卡）；
+   - `TOO_HARD` 同样须提供 ≥20 字符 `--evidence`；放弃后该卡在选卡排序中自动降权排后，连续累计达 `tooHardThreshold`（默认 5 次，0 禁用）时自动精准标 `CANCELED`（不标 `ERROR`、不连坐独立兄弟卡），并汇总全部卡点依据冒泡至父卡 `ROLLBACK_NOTICE` 解锁重拆（`TERMINAL`/根卡转 `NEEDS_HUMAN_REVIEW`）。

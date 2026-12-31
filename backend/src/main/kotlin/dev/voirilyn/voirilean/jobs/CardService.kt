@@ -97,7 +97,7 @@ class CardService(
             dependsOn = depsView, ownedPaths = card.ownedPaths, notesPaths = card.notesPaths,
             targetPath = card.targetPath, targetCode = card.targetCode, splitDepth = card.splitDepth,
             createdBySplitId = card.createdBySplitId,
-            invalidStatementStreak = cardFeedbacks.countUnresolvedInvalidForCard(card.id, project.config.deduplicateInvalidBySameUser),
+            invalidStatementStreak = cardFeedbacks.countUnresolvedForCard(card.id, project.config.deduplicateInvalidBySameUser),
             claimable = check.claimable, unclaimableReason = check.reason,
             activeSession = act?.let { toActiveBrief(it, userMap) },
             feedbacks = rawFeedbacks.map { it.toView(userMap) },
@@ -131,7 +131,8 @@ class CardService(
                 val allById = projectCardsList.associateBy { it.id }
                 val activeSessions = sessionsByProject[project.id].orEmpty()
                 val activeByCard = activeSessions.associateBy { it.cardId }
-                val invalidStreaks = cardFeedbacks.countUnresolvedInvalidByProject(project.id, project.config.deduplicateInvalidBySameUser)
+                val invalidStreaks = cardFeedbacks.countUnresolvedByProject(project.id, project.config.deduplicateInvalidBySameUser)
+                val tooHardCounts = cardFeedbacks.countUnresolvedByProject(project.id, false, FeedbackKind.GIVE_UP, GiveUpReason.TOO_HARD.name)
                 for (card in projectCardsList) {
                     val matchesFilter = (if (!statuses.isNullOrEmpty()) card.status in statuses else !card.status.isVoided()) &&
                         (kind == null || card.kind == kind) &&
@@ -140,10 +141,11 @@ class CardService(
                     if (!matchesFilter) continue
                     val claimable = CardGraphValidator.checkClaimable(project, card, allByCode, allById, activeSessions, userMap).claimable
                     if (readyOnly && !claimable) continue
-                    add(toCardSummary(card, claimable, invalidStreaks[card.id] ?: 0, activeByCard[card.id]?.let { toActiveBrief(it, userMap) }))
+                    add(toCardSummary(card, claimable, invalidStreaks[card.id] ?: 0, activeByCard[card.id]?.let { toActiveBrief(it, userMap) }) to (tooHardCounts[card.id] ?: 0))
                 }
             }
-        }.sortedWith(compareByDescending<CardSummary> { it.priority }.thenBy { it.projectId.value }.thenBy { it.code })
+        }.sortedWith(compareBy<Pair<CardSummary, Int>> { it.second }.thenByDescending { it.first.priority }.thenBy { it.first.projectId.value }.thenBy { it.first.code })
+            .map { it.first }
 
         return Slice(items.size.toLong(), begin, items.drop(begin.toInt()).take(count))
     }
@@ -168,7 +170,7 @@ class CardService(
             val cardSessions = sessions.listByCard(freshCard.id, limit = 100)
             val jobRollups = jobs.summarizeBySessions(cardSessions.map { it.id })
             val rawFeedbacks = cardFeedbacks.listByCard(freshCard.id, limit = 100)
-            val invalidStreak = cardFeedbacks.countUnresolvedInvalidForCard(freshCard.id, freshProject.config.deduplicateInvalidBySameUser)
+            val invalidStreak = cardFeedbacks.countUnresolvedForCard(freshCard.id, freshProject.config.deduplicateInvalidBySameUser)
             val splitRecord = freshCard.createdBySplitId?.let { cardSplits.findById(it) }
             val userIds = (cardSessions.map { it.userId } + rawFeedbacks.mapNotNull { it.byUserId } + listOfNotNull(freshCard.completedByUserId)).distinct()
             DetailReadSet(freshCard, freshProject, allCards, cardSessions, jobRollups, rawFeedbacks, invalidStreak, splitRecord, users.findByIds(userIds))

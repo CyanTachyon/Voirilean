@@ -208,10 +208,10 @@ object McpToolSchemas {
         ),
         McpToolSpec(
             "giveup_session",
-            "放弃当前会话，将卡片退回任务池或上报命题错误（INVALID_STATEMENT 需 >=20 字符具体证据）。",
+            "放弃当前会话，将卡片退回任务池或上报命题错误/太难卡点（INVALID_STATEMENT 与 TOO_HARD 均需 >=20 字符具体 evidence；TOO_HARD 会自动降权，满项目阈值后精准 CANCELED 并冒泡至父卡重拆）。",
             obj(mapOf(
                 P_SESSION_ID, "reason_type" to str("原因分类", listOf("TOO_HARD", "INVALID_STATEMENT", "OTHER")),
-                "reason" to str("原因说明"), "evidence" to str("反例或缺失条件说明（INVALID_STATEMENT 必填）"),
+                "reason" to str("原因说明"), "evidence" to str("反例/缺失条件或具体卡点/已试路线（INVALID_STATEMENT 与 TOO_HARD 均必填 >=20 字）"),
             ), listOf("session_id")),
             lowRisk = true,
         ),

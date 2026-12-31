@@ -496,13 +496,24 @@ class CardSplitService(
         streak: Int,
         cancelEffects: MutableList<CancelJobEffect>,
         machineRefuted: Boolean = false,
+        tooHard: Boolean = false,
     ): ThresholdRollbackOutcome {
-        val causeDesc = if (machineRefuted) "Lean 4 内核机器证伪 (Target -> False)" else "累计 $streak 次 INVALID_STATEMENT 报告"
-        if (card.kind == CardKind.TERMINAL && !project.config.autoRollbackGenesis) {
+        val causeDesc = when {
+            machineRefuted -> "Lean 4 内核机器证伪 (Target -> False)"
+            tooHard -> "累计 $streak 次 TOO_HARD 放弃"
+            else -> "累计 $streak 次 INVALID_STATEMENT 报告"
+        }
+        val triggerStatus = if (tooHard) CardStatus.CANCELED else CardStatus.ERROR
+        val actionWord = if (tooHard) "canceled" else "invalidated"
+        if (card.kind == CardKind.TERMINAL && (tooHard || !project.config.autoRollbackGenesis)) {
             cards.updateStatus(card.id, CardStatus.NEEDS_HUMAN_REVIEW)
+            val noticeReason = when {
+                machineRefuted -> "TERMINAL_MACHINE_REFUTED"
+                tooHard -> "TOO_HARD_THRESHOLD"
+                else -> "TERMINAL_INVALID_THRESHOLD"
+            }
             cardFeedbacks.create(
-                card.id, actorUserId, FeedbackKind.ROLLBACK_NOTICE,
-                if (machineRefuted) "TERMINAL_MACHINE_REFUTED" else "TERMINAL_INVALID_THRESHOLD",
+                card.id, actorUserId, FeedbackKind.ROLLBACK_NOTICE, noticeReason,
                 "TERMINAL 卡片触发$causeDesc，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
             )
             return ThresholdRollbackOutcome(needsHumanReview = true)
@@ -512,17 +523,23 @@ class CardSplitService(
             return ThresholdRollbackOutcome(rollbackTriggered = true, revertedCardIds = listOf(card.code))
         }
         if (card.kind == CardKind.MILESTONE) {
-            val reverted = rollbackMilestoneInTx(project, card, CardStatus.ERROR, "Milestone ${card.code} invalidated ($causeDesc)", cancelEffects)
+            val reverted = rollbackMilestoneInTx(project, card, triggerStatus, "Milestone ${card.code} $actionWord ($causeDesc)", cancelEffects)
             return ThresholdRollbackOutcome(rollbackTriggered = true, revertedCardIds = reverted)
         }
         if (card.createdBySplitId != null) {
             val split = cardSplits.findById(card.createdBySplitId)
             if (split != null && split.status == SplitStatus.APPLIED) {
-                val reverted = executeRollbackInTx(project, split, card, "Child ${card.code} invalidated ($causeDesc)", cancelEffects)
+                val reverted = executeRollbackInTx(project, split, card, "Child ${card.code} $actionWord ($causeDesc)", cancelEffects, triggerStatus = triggerStatus)
                 return ThresholdRollbackOutcome(rollbackTriggered = true, rolledBackSplitId = split.id, revertedCardIds = reverted)
             }
         }
         cards.updateStatus(card.id, if (machineRefuted) CardStatus.ERROR else CardStatus.NEEDS_HUMAN_REVIEW, clearCompletion = machineRefuted)
+        if (tooHard) {
+            cardFeedbacks.create(
+                card.id, actorUserId, FeedbackKind.ROLLBACK_NOTICE, "TOO_HARD_THRESHOLD",
+                "卡片 ${card.code} 触发$causeDesc，已转入 NEEDS_HUMAN_REVIEW 等待人工决定。",
+            )
+        }
         if (machineRefuted) cards.refreshBlockedToReady(project.id)
         return ThresholdRollbackOutcome(needsHumanReview = !machineRefuted, revertedCardIds = if (machineRefuted) listOf(card.code) else emptyList())
     }
@@ -604,7 +621,7 @@ class CardSplitService(
             childReverted += executeRollbackInTx(project, sp, null, "MILESTONE ${milestoneCard.code} rolled back: $reason", cancelEffects)
         }
         cancelCardActiveWorkInTx(milestoneCard.id, reason, cancelEffects)
-        val evidence = cardFeedbacks.listUnresolvedInvalidForCard(milestoneCard.id)
+        val evidence = cardFeedbacks.listUnresolvedBlockerForCard(milestoneCard.id)
         cards.updateStatus(milestoneCard.id, targetStatus, clearCompletion = true)
         val propagated = propagateDeadOutgoingEdgesInTx(project, "MILESTONE ${milestoneCard.code} rolled back: $reason", cancelEffects)
         cards.refreshBlockedToReady(project.id)
@@ -613,7 +630,7 @@ class CardSplitService(
             if (childReverted.isNotEmpty()) appendLine("回退子卡: ${childReverted.distinct().joinToString(", ")}")
             if (propagated.isNotEmpty()) appendLine("级联取消的前置卡: ${propagated.distinct().joinToString(", ")}")
             if (evidence.isNotEmpty()) {
-                appendLine("汇总的无效声明依据:")
+                appendLine("汇总的无效声明/卡点反馈依据:")
                 for (fb in evidence) appendLine("- [${milestoneCard.code}] ${fb.message.take(1000)}")
             }
         }
@@ -689,6 +706,7 @@ class CardSplitService(
         triggerCard: CardRecord?,
         reason: String,
         cancelEffects: MutableList<CancelJobEffect>,
+        triggerStatus: CardStatus = CardStatus.ERROR,
     ): List<String> {
         val allProjectSplits = cardSplits.listByProject(project.id).filter { it.status == SplitStatus.APPLIED }
         val allProjectCardsList = cards.listByProject(project.id)
@@ -728,13 +746,13 @@ class CardSplitService(
             if (c.status.isTerminalComplete()) { preservedCompleted.add(c.code); continue }
             if (!c.status.isVoided()) {
                 cancelCardActiveWorkInTx(c.id, "Split canceled: $reason", cancelEffects)
-                val nextStatus = if (triggerCard != null && c.id == triggerCard.id) {
+                val nextStatus = if (triggerCard != null && c.id == triggerCard.id && triggerStatus == CardStatus.ERROR) {
                     errorCodes.add(c.code); CardStatus.ERROR
                 } else {
                     canceledCodes.add(c.code); CardStatus.CANCELED
                 }
                 cards.updateStatus(c.id, nextStatus, clearCompletion = true)
-                for (fb in cardFeedbacks.listUnresolvedInvalidForCard(c.id)) {
+                for (fb in cardFeedbacks.listUnresolvedBlockerForCard(c.id)) {
                     evidenceSummary.append("- [${c.code} / ${c.title}] ${fb.message.take(1000)}\n")
                 }
             }
@@ -750,15 +768,15 @@ class CardSplitService(
         val parentCard = allProjectCards[rootSplit.parentCardId.value] ?: cards.findById(rootSplit.parentCardId)
         if (parentCard != null) {
             val notice = buildString {
-                appendLine("拆卡 ${rootSplit.id} 触发错误终结: $reason")
+                appendLine("拆卡 ${rootSplit.id} 触发${if (triggerStatus == CardStatus.CANCELED) "取消回退" else "错误终结"}: $reason")
                 if (errorCodes.isNotEmpty()) appendLine("错误子卡 (ERROR): ${errorCodes.joinToString(", ")}")
                 if (canceledCodes.isNotEmpty()) appendLine("已取消的受影响子卡 (CANCELED): ${canceledCodes.joinToString(", ")}")
                 if (survivingSiblings.isNotEmpty()) appendLine("已保留的独立平铺兄弟卡（未受连坐）: ${survivingSiblings.joinToString(", ")}")
                 if (preservedCompleted.isNotEmpty()) {
                     appendLine("已保留的已完成兄弟子卡 (COMPLETED): ${preservedCompleted.joinToString(", ")} (主线代码仍可正常引用)")
                 }
-                if (evidenceSummary.isNotEmpty()) appendLine("汇总的无效声明/反馈依据:").append(evidenceSummary)
-                appendLine("提示：可通过 vl.sh card <子卡CODE> 或 vl.sh doc src/Targets/<子卡CODE>.lean 查看失败子卡的完整目标契约与反例，避免重复拆出不可证子卡。")
+                if (evidenceSummary.isNotEmpty()) appendLine("汇总的无效声明/卡点反馈依据:").append(evidenceSummary)
+                appendLine("提示：可通过 vl.sh card <子卡CODE> 或 vl.sh doc src/Targets/<子卡CODE>.lean 查看失败/取消子卡的完整目标契约与反馈，避免重复拆出不可证或过难子卡。")
             }
             cardFeedbacks.create(parentCard.id, null, FeedbackKind.ROLLBACK_NOTICE, "SPLIT_ROLLED_BACK", notice.trim())
         }

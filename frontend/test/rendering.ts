@@ -373,6 +373,7 @@ const sampleProjects: ProjectSummary[] = ["selberg", "riemann", "hodge", "langla
     maxChildrenPerSplit: 6,
     maxSplitDepth: 6,
     invalidStatementThreshold: 3,
+    tooHardThreshold: 5,
     deduplicateInvalidBySameUser: true,
     requireTerminalApproval: true,
     autoRollbackGenesis: false,

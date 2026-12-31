@@ -88,6 +88,7 @@ export interface ProjectPolicyConfig {
   maxChildrenPerSplit: number;
   maxSplitDepth: number;
   invalidStatementThreshold: number;
+  tooHardThreshold: number;
   deduplicateInvalidBySameUser: boolean;
   requireTerminalApproval: boolean;
   autoRollbackGenesis: boolean;

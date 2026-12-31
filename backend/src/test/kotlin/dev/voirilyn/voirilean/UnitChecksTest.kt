@@ -4360,7 +4360,8 @@ private fun testSplitProofReductionAuditAndDomino() {
     assertTrue(ConfigLoader.CURRENT_CONFIG_VERSION == 12, "CURRENT_CONFIG_VERSION must be 12")
     val defPol = ProjectPolicyConfig()
     assertTrue(
-        defPol.maxChildrenPerSplit == 32 && defPol.maxSplitDepth == 128 && defPol.invalidStatementThreshold == 3 &&
+        defPol.maxChildrenPerSplit == 32 && defPol.maxSplitDepth == 128 &&
+            defPol.invalidStatementThreshold == 3 && defPol.tooHardThreshold == 5 &&
             !defPol.deduplicateInvalidBySameUser && defPol.requireTerminalApproval &&
             defPol.autoRollbackGenesis && defPol.requireCardNotes,
         "ProjectPolicyConfig defaults mismatch: $defPol",
@@ -4525,8 +4526,8 @@ private fun testSplitProofReductionAuditAndDomino() {
                 extraImpl: Map<String, String> = emptyMap(),
                 stubBindings: Map<String, List<String>> = mapOf("src/Demo/Impl/C1.lean" to listOf("C1")),
                 allStubPaths: List<String> = stubBindings.keys.toList(),
-            ): Pair<Int, String> {
                 existingTargets: List<Pair<String, String>> = emptyList(),
+            ): Pair<Int, String> {
                 val dir = File(tmp, name).apply { mkdirs() }
                 File(dir, "lakefile.toml").writeText(LeanImportsGenerator.defaultLakefileToml(pid, modRoot))
                 val files = linkedMapOf(
@@ -4555,8 +4556,8 @@ private fun testSplitProofReductionAuditAndDomino() {
                         allowedAxioms = listOf("propext", "Classical.choice", "Quot.sound"),
                         allStubPaths = allStubPaths,
                         newChildTargetCodes = listOf("C1"),
-                    )
                         existingTargets = existingTargets,
+                    )
                 )
                 fun exec(vararg cmd: String): Pair<Int, String> {
                     val proc = ProcessBuilder(*cmd).directory(dir).redirectErrorStream(true).start()
