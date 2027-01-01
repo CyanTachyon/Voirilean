@@ -4,7 +4,10 @@ import type { ProgressNode } from "../schema";
 import type { SpatialSceneProps } from "../spatial/SpatialSceneAdapter";
 import { buildTopographyLayout } from "./topographyLayout";
 import { TopographySceneController, type PinProjection } from "./topographyScene";
+import type { SavedTopographyView } from "./topographyTransition";
 import "./topography.css";
+
+let savedTopographyView: SavedTopographyView | null = null;
 
 interface PillFrame {
   points: PinProjection[];
@@ -104,6 +107,7 @@ function placeTooltip(tag: HTMLElement, host: HTMLElement, x: number, y: number,
 
 export function TopographyCanvas(props: SpatialSceneProps) {
   const { projects, universeGraphs, snapshot, pulse, activeProjectId, scope, landingActive } = props;
+  const stage = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const labels = useRef(new Map<string, HTMLButtonElement>());
   const pills = useRef(new Map<string, HTMLButtonElement>());
@@ -116,6 +120,8 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   const [moving, setMoving] = useState(false);
   const [pillFrame, setPillFrame] = useState<PillFrame>();
   const scaleCue = useRef<HTMLSpanElement>(null);
+  const latestRef = useRef({ landingActive, scope, activeProjectId });
+  latestRef.current = { landingActive, scope, activeProjectId };
 
   const portrait = stageSize.w > 0 && stageSize.h > 0 && stageSize.w / stageSize.h < 0.85;
   const valleyDepth = portrait && projects.length > 1 && projects.length <= 4
@@ -145,11 +151,17 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   useLayoutEffect(() => {
     let current: ProgressNode | undefined;
     try {
-      scene.current = new TopographySceneController(host.current!, {
-        label(id, x, y) {
+      const controller = new TopographySceneController(host.current!, {
+        label(id, x, y, alpha) {
           const button = labels.current.get(id);
           const container = host.current;
           if (!button || !container) return;
+          const visible = alpha > 0.01;
+          button.style.opacity = alpha.toFixed(3);
+          button.style.visibility = visible ? "visible" : "hidden";
+          button.style.pointerEvents = alpha > 0.15 ? "auto" : "none";
+          button.tabIndex = alpha > 0.15 ? 0 : -1;
+          if (!visible) return;
           const cw = container.clientWidth || window.innerWidth;
           const ch = container.clientHeight || window.innerHeight;
           const halfW = button.offsetWidth / 2;
@@ -185,13 +197,56 @@ export function TopographyCanvas(props: SpatialSceneProps) {
           placeTooltip(tag, host.current, x, y, pillBoxes.current, node.id, dot);
         },
       });
+      const latest = latestRef.current;
+      if (
+        !latest.landingActive &&
+        savedTopographyView &&
+        savedTopographyView.scope === latest.scope &&
+        (latest.scope === "universe" || savedTopographyView.projectId === latest.activeProjectId)
+      ) {
+        controller.restoreView(savedTopographyView);
+      }
+      scene.current = controller;
     } catch {
       setFailed(true);
     }
     return () => {
+      if (!latestRef.current.landingActive) {
+        savedTopographyView = scene.current?.exportView() ?? null;
+      }
       scene.current?.dispose();
       scene.current = null;
     };
+  }, []);
+
+  useEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.target === host.current || (e.target instanceof Node && host.current?.contains(e.target))) return;
+      if ((e.target as HTMLElement | null)?.closest(".vl-topo-label")) {
+        scene.current?.handleWheel(e);
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || latestRef.current.landingActive) return;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el?.isContentEditable) return;
+      if (e.key === "Backspace" && latestRef.current.scope === "project") {
+        e.preventDefault();
+        scene.current?.flyToUniverse();
+      } else if (e.key === "Escape") {
+        scene.current?.clearSelection();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   useLayoutEffect(() => {
@@ -203,7 +258,7 @@ export function TopographyCanvas(props: SpatialSceneProps) {
   }, [hover, pillFrame]);
 
   return (
-    <div className="vl-topo-stage">
+    <div ref={stage} className="vl-topo-stage">
       <div ref={host} className="vl-topo-host" />
       {failed ? (
         <div className="vl-topo-fallback" role="alert">
@@ -211,58 +266,57 @@ export function TopographyCanvas(props: SpatialSceneProps) {
           <button type="button" onClick={props.onSwitchTo2D}>切换到 2D</button>
         </div>
       ) : !landingActive && (
-        scope === "universe" ? (
-          layout.projects.map(({ project: p }) => (
+        <>
+          {layout.projects.map(({ project: p }) => (
             <button
               key={p.id}
               type="button"
               className="vl-topo-label"
               title={p.title}
+              tabIndex={-1}
               ref={el => {
                 if (el) labels.current.set(p.id, el);
                 else labels.current.delete(p.id);
               }}
-              onClick={() => {
-                props.onSelectProject(p.id);
-                props.onScopeChange("project", null);
-              }}
+              onClick={() => scene.current?.flyToProject(p.id)}
             >
               <strong>{p.title}</strong>
               <span className="mono">
                 {p.completedCards} / {p.totalCards} · {p.totalCards ? Math.round((100 * p.completedCards) / p.totalCards) : 0}%
               </span>
             </button>
-          ))
-        ) : (
-          <>
-            <span ref={scaleCue} className="vl-topo-scale-cue">山势</span>
-            {pillFrame?.points.map(({ node, kind }) => (
-              <button
-                key={node.id}
-                ref={el => {
-                  if (el) pills.current.set(node.id, el);
-                  else pills.current.delete(node.id);
-                }}
-                type="button"
-                className={`vl-topo-pin-pill${moving ? " is-faded" : ""}${hover?.id === node.id ? " is-suppressed" : ""}`}
-                tabIndex={moving || hover?.id === node.id ? -1 : 0}
-                title={`${node.id} · ${node.title}`}
-                onClick={() => scene.current?.selectCard(node.id)}
-              >
-                <span className={`vl-topo-pin-dot is-${kind}`} aria-hidden="true" />
-                <span className="vl-topo-pin-code mono">{node.id}</span>
-              </button>
-            ))}
+          ))}
+          {scope === "project" && (
+            <>
+              <span ref={scaleCue} className="vl-topo-scale-cue">山势</span>
+              {pillFrame?.points.map(({ node, kind }) => (
+                <button
+                  key={node.id}
+                  ref={el => {
+                    if (el) pills.current.set(node.id, el);
+                    else pills.current.delete(node.id);
+                  }}
+                  type="button"
+                  className={`vl-topo-pin-pill${moving ? " is-faded" : ""}${hover?.id === node.id ? " is-suppressed" : ""}`}
+                  tabIndex={moving || hover?.id === node.id ? -1 : 0}
+                  title={`${node.id} · ${node.title}`}
+                  onClick={() => scene.current?.selectCard(node.id)}
+                >
+                  <span className={`vl-topo-pin-dot is-${kind}`} aria-hidden="true" />
+                  <span className="vl-topo-pin-code mono">{node.id}</span>
+                </button>
+              ))}
 
-            {hover && (
-              <div ref={tooltip} className="vl-topo-tooltip" role="tooltip">
-                <span className="mono">{hover.id} · {CARD_KIND_LABELS[hover.cardKind] ?? hover.cardKind}</span>
-                <strong>{hover.title}</strong>
-                <span className="vl-topo-status">{CARD_STATUS_NAMES[hover.status] ?? hover.status}</span>
-              </div>
-            )}
-          </>
-        )
+              {hover && (
+                <div ref={tooltip} className="vl-topo-tooltip" role="tooltip">
+                  <span className="mono">{hover.id} · {CARD_KIND_LABELS[hover.cardKind] ?? hover.cardKind}</span>
+                  <strong>{hover.title}</strong>
+                  <span className="vl-topo-status">{CARD_STATUS_NAMES[hover.status] ?? hover.status}</span>
+                </div>
+              )}
+            </>
+          )}
+        </>
       )}
     </div>
   );

@@ -1,8 +1,23 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { clampPinchRatio, MultiTouchTracker } from "../pointerGestures";
 import type { SpatialSceneProps } from "../spatial/SpatialSceneAdapter";
 import type { ProgressNode } from "../schema";
 import { focusView, type TopoLayoutResult, type TopoProjectLayout, type TopoRidge, type TopoStreamRoute, type XZ } from "./topographyLayout";
+import {
+  computeMistFocusMix,
+  computeUniverseLabelAlpha,
+  computeZoomThresholds,
+  createFlight,
+  evaluateFlight,
+  resolveZoomAnchor,
+  type SavedTopographyView,
+  type TopoFlight,
+  type TopoProjectedProjectAnchor,
+  type TopoZoomLatch,
+  type TopoZoomThresholds,
+  type Vec3Tuple,
+} from "./topographyTransition";
 
 const { clamp, lerp, smoothstep, degToRad } = THREE.MathUtils;
 const GRID = 512, FOCUS_GRID = 768, HOVER_GRID = 384, MAX_LABELS = 16;
@@ -193,6 +208,270 @@ function bakeMacro({ projects, size, step, cx, cz, focus, cache }: BakeInput, fu
   return { data: h, maturity };
 }
 
+interface FocusCellCard {
+  id: string;
+  x: number;
+  z: number;
+  tier: 0 | 1 | 2 | 3;
+  tier1Id: string | null;
+  tier2Id: string | null;
+  weight: number;
+  statusCode: number;
+}
+
+interface FocusBakeInput {
+  macro: BakeInput;
+  cx: number;
+  cz: number;
+  size: number;
+  step: number;
+  focusGrid: number;
+  hoverGrid: number;
+  cards: FocusCellCard[];
+}
+
+interface FocusBakePayload {
+  cx: number;
+  cz: number;
+  size: number;
+  step: number;
+  top: number;
+  data: Float32Array;
+  maturity: Uint8Array;
+  full: Float32Array;
+  ids: Float32Array;
+  edges: Float32Array;
+  focusCardGrid: Uint16Array;
+  samples: Float32Array;
+  sx: Float32Array;
+  sz: Float32Array;
+  cost: Float32Array;
+}
+
+// Pure, DOM- and Three.js-free focus bake kernel so interactive project switches
+// run off the main thread in a Web Worker with transferable TypedArray buffers.
+function bakeFocusPayload(input: FocusBakeInput, macroFn: (b: BakeInput, f?: Float32Array) => Relief): FocusBakePayload {
+  const { macro, cx, cz, size, step, focusGrid: n, hoverGrid: hg, cards } = input;
+  const clamp = (x: number, min: number, max: number) => Math.max(min, Math.min(max, x));
+  const lerp = (x: number, y: number, t: number) => (1 - t) * x + t * y;
+  const mid = (n - 1) / 2;
+  const warp = (x: number, z: number, out: [number, number]) => {
+    const f = (2 * Math.PI * 2.8) / size;
+    x += size * 0.036 * Math.sin(f * z + 0.43);
+    z += size * 0.032 * Math.sin(f * x - 0.72);
+    const a = 0.8 * x + 0.6 * z, b = 0.8 * z - 0.6 * x;
+    const u = a + size * 0.011 * Math.sin(2.3 * f * b + 1.2);
+    const v = b + size * 0.010 * Math.sin(2.3 * f * u - 0.4);
+    out[0] = 0.8 * u - 0.6 * v;
+    out[1] = 0.6 * u + 0.8 * v;
+  };
+
+  const full = new Float32Array(n * n);
+  const { data, maturity } = macroFn(macro, full);
+  let top = 0;
+  for (let i = 0; i < full.length; i++) {
+    const h = full[i] + 0.28;
+    if (h > top) top = h;
+  }
+
+  const sampleFull = (x: number, z: number) => {
+    const u = clamp((x - cx) / step + mid, 0, n - 1);
+    const v = clamp((z - cz) / step + mid, 0, n - 1);
+    const i = Math.min(Math.floor(u), n - 2);
+    const j = Math.min(Math.floor(v), n - 2);
+    const a = j * n + i, b = a + n;
+    return lerp(lerp(full[a], full[a + 1], u - i), lerp(full[b], full[b + 1], u - i), v - j);
+  };
+  const texel = (x: number, z: number) => {
+    const grid = (v: number) => clamp(Math.round(v / step + mid), 0, n - 1);
+    return grid(z - cz) * n + grid(x - cx);
+  };
+
+  const leaf = new Uint16Array(n * n);
+  const ids = new Float32Array(n * n * 4);
+  const edges = new Float32Array(n * n * 4);
+  const tier1 = new Uint16Array(leaf.length);
+  const tier2 = new Uint16Array(leaf.length);
+  const count = cards.length;
+  const buckets = clamp(Math.ceil(Math.sqrt(count)), 4, 64);
+  const pitch = (size * 1.2) / buckets;
+  const start = -size * 0.6;
+  const bucket = (x: number) => clamp(Math.floor((x - start) / pitch), 0, buckets - 1);
+  const head = new Int32Array(buckets * buckets).fill(-1);
+  const next = new Int32Array(count);
+  const sx = new Float32Array(count);
+  const sz = new Float32Array(count);
+  const cost = new Float32Array(count);
+  const branches = new Uint16Array(count);
+  const fans = new Uint16Array(count);
+  const cardIndex = new Map<string, number>();
+  cards.forEach((c, i) => cardIndex.set(c.id, i + 1));
+  const q: [number, number] = [0, 0];
+  cards.forEach((c, i) => {
+    warp(c.x - cx, c.z - cz, q);
+    sx[i] = q[0];
+    sz[i] = q[1];
+    cost[i] = 1 / (0.82 + 0.18 * clamp(c.weight, 0, 1)) ** 2;
+    branches[i] = cardIndex.get(c.tier1Id ?? c.id)!;
+    fans[i] = cardIndex.get(c.tier2Id ?? c.tier1Id ?? c.id)!;
+    const b = bucket(q[1]) * buckets + bucket(q[0]);
+    next[i] = head[b];
+    head[b] = i;
+  });
+
+  const samples = new Float32Array(hg * hg * 9);
+  const nearest = (limit: number, pair = -1) => {
+    const bx = bucket(q[0]), bz = bucket(q[1]);
+    const dx = q[0] - start - bx * pitch, dz = q[1] - start - bz * pitch;
+    let margin = Math.min(dx, dz, pitch - dx, pitch - dz);
+    let best = limit, second = Infinity, winner = -1;
+    let branchBest = Infinity, branchSecond = Infinity, branch = -1;
+    for (let r = 0; r < buckets; r++, margin += pitch) {
+      const left = Math.max(0, bx - r), right = Math.min(buckets - 1, bx + r);
+      for (let row = Math.max(0, bz - r); row <= Math.min(buckets - 1, bz + r); row++) {
+        const inside = Math.abs(row - bz) < r;
+        for (let col = left; col <= right; col++) {
+          if (inside && Math.abs(col - bx) < r) continue;
+          for (let s = head[row * buckets + col]; s >= 0; s = next[s]) {
+            const d = ((q[0] - sx[s]) ** 2 + (q[1] - sz[s]) ** 2) * cost[s];
+            if (d < best) { second = best; best = d; winner = s; }
+            else if (d < second) second = d;
+            if (pair >= 0 && cards[s].tier === 1) {
+              if (d < branchBest) { branchSecond = branchBest; branchBest = d; branch = s; }
+              else if (d < branchSecond) branchSecond = d;
+            }
+          }
+        }
+      }
+      if (margin * margin >= (pair < 0 ? best : Math.max(second, branchSecond))) break;
+    }
+    if (pair >= 0) {
+      samples[pair] = winner;
+      samples[pair + 1] = Math.sqrt(best);
+      samples[pair + 2] = Math.sqrt(second);
+      samples[pair + 3] = branch;
+      samples[pair + 4] = Math.sqrt(branchBest);
+      samples[pair + 5] = Math.sqrt(branchSecond);
+    }
+    return winner;
+  };
+
+  for (let j = 0; j < n && count; j++) {
+    const z = j * step - size / 2;
+    for (let i = 0; i < n; i++) {
+      const x = i * step - size / 2, k = j * n + i;
+      warp(x, z, q);
+      const winner = nearest(full[k] < 0.04 ? 0.54 ** 2 : Infinity);
+      if (winner < 0) continue;
+      tier1[k] = branches[winner];
+      tier2[k] = fans[winner];
+      leaf[k] = winner + 1;
+    }
+  }
+  cards.forEach((c, i) => {
+    const k = texel(c.x, c.z);
+    tier1[k] = branches[i];
+    tier2[k] = fans[i];
+    leaf[k] = i + 1;
+  });
+  for (let k = 0; k < leaf.length; k++) {
+    const a = k * 4;
+    ids[a] = tier1[k];
+    ids[a + 1] = tier2[k];
+    ids[a + 2] = leaf[k];
+    ids[a + 3] = leaf[k] ? cards[leaf[k] - 1].statusCode : 0;
+  }
+  const grids = [tier1, tier2, leaf];
+  for (let channel = 0; channel < 3; channel++) {
+    const grid = grids[channel];
+    for (let k = 0; k < grid.length; k++) {
+      const id = grid[k], col = k % n, row = (k - col) / n;
+      const boundary = id && (
+        (col < n - 1 && grid[k + 1] && grid[k + 1] !== id) ||
+        (col && grid[k - 1] && grid[k - 1] !== id) ||
+        (row < n - 1 && grid[k + n] && grid[k + n] !== id) ||
+        (row > 0 && grid[k - n] && grid[k - n] !== id)
+      );
+      edges[k * 4 + channel] = boundary ? step / 2 : 1;
+    }
+    const diag = step * Math.SQRT2;
+    for (const dir of [1, -1]) {
+      const stride = dir * 4, row = stride * n;
+      for (let j = 1; j < n - 1; j++) {
+        for (let i = 1; i < n - 1; i++) {
+          const k = j * n + i, a = (dir === 1 ? k : grid.length - 1 - k) * 4 + channel;
+          edges[a] = Math.min(
+            edges[a],
+            edges[a - stride] + step,
+            edges[a - row] + step,
+            edges[a - row + stride] + diag,
+            edges[a - row - stride] + diag,
+          );
+        }
+      }
+    }
+  }
+  for (let j = 0; j < hg; j++) {
+    const z = (j / (hg - 1) - 0.5) * size;
+    for (let i = 0; i < hg; i++) {
+      const x = (i / (hg - 1) - 0.5) * size, k = (j * hg + i) * 9;
+      samples[k + 2] = (0.09 - sampleFull(cx + x, cz + z)) * 3;
+      if (samples[k + 2] >= 0.12) continue;
+      warp(x, z, q);
+      samples[k] = q[0];
+      samples[k + 1] = q[1];
+      nearest(Infinity, k + 3);
+    }
+  }
+  return { cx, cz, size, step, top, data, maturity, full, ids, edges, focusCardGrid: leaf, samples, sx, sz, cost };
+}
+
+function focusWorker() {
+  const source = `const bakeMacro = ${bakeMacro};
+  const bakeFocusPayload = ${bakeFocusPayload};
+  onmessage = ({data: {seq, key, input}}) => {
+    const payload = bakeFocusPayload(input, bakeMacro);
+    postMessage({seq, key, payload}, [
+      payload.data.buffer, payload.maturity.buffer, payload.full.buffer,
+      payload.ids.buffer, payload.edges.buffer, payload.focusCardGrid.buffer,
+      payload.samples.buffer, payload.sx.buffer, payload.sz.buffer, payload.cost.buffer,
+    ]);
+  }`;
+  const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+  try {
+    return new Worker(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function buildFocusInput(project: TopoProjectLayout): FocusBakeInput {
+  const { cx, cz, size } = project.focusBox;
+  const step = size / (FOCUS_GRID - 1);
+  const macro: BakeInput = {
+    size: FOCUS_GRID,
+    step,
+    cx,
+    cz,
+    focus: true,
+    projects: [{
+      ridges: project.ridges,
+      summit: project.summit,
+      summitCrownRadius: project.summitCrownRadius,
+      summitMaturity: project.summitMaturity,
+      knolls: project.knolls.map(({ x, z, radius, height, completion }) => ({ x, z, radius, height, completion })),
+      leafSites: project.cards.filter(c => c.tier === 3).map(({ x, z, knollRadius, knollHeight }) =>
+        ({ x, z, radius: knollRadius, height: knollHeight })),
+    }],
+  };
+  const cards: FocusCellCard[] = project.cards.map(c => ({
+    id: c.id, x: c.x, z: c.z, tier: c.tier,
+    tier1Id: c.tier1Id, tier2Id: c.tier2Id,
+    weight: c.weight, statusCode: c.statusCode,
+  }));
+  return { macro, cx, cz, size, step, focusGrid: FOCUS_GRID, hoverGrid: HOVER_GRID, cards };
+}
+
 function growthWorker() {
   const source = `const caches = [];
   const bake = ${bakeMacro};
@@ -308,48 +587,61 @@ class HeightField {
   }
 }
 
-// Apply the same two octaves to seeds and samples, so even the smallest leaf keeps its centre.
-// Successive shears bend the seams without folding the domain over itself.
-function warp(x: number, z: number, size: number, out: THREE.Vector2) {
-  const f = 2 * Math.PI * 2.8 / size;
-  x += size * 0.036 * Math.sin(f * z + 0.43);
-  z += size * 0.032 * Math.sin(f * x - 0.72);
-  const a = 0.8 * x + 0.6 * z, b = 0.8 * z - 0.6 * x;
-  const u = a + size * 0.011 * Math.sin(2.3 * f * b + 1.2);
-  const v = b + size * 0.010 * Math.sin(2.3 * f * u - 0.4);
-  return out.set(0.8 * u - 0.6 * v, 0.6 * u + 0.8 * v);
-}
-
 class FocusField extends HeightField {
   readonly ids = floatMap(FOCUS_GRID, FOCUS_GRID);
   readonly edges = floatMap(FOCUS_GRID, FOCUS_GRID);
   readonly hoverSdfTex = floatMap(HOVER_GRID, HOVER_GRID);
   // Warped XZ, skirt, then (nearest index, first distance, second distance) for all sites and Tier 1.
-  private readonly samples = new Float32Array(HOVER_GRID * HOVER_GRID * 9);
+  private samples = new Float32Array(HOVER_GRID * HOVER_GRID * 9);
   private sx = new Float32Array(0);
   private sz = new Float32Array(0);
   private cost = new Float32Array(0);
   private lastCard = 0;
   private lastParent = 0;
-  readonly focusCardGrid = new Uint16Array(FOCUS_GRID * FOCUS_GRID);
+  focusCardGrid = new Uint16Array(FOCUS_GRID * FOCUS_GRID);
   private statuses: number[] = [];
   readonly cardIndex = new Map<string, number>();
   readonly box = new THREE.Box3();
+  appliedKey = "";
 
   constructor(private terrain: Terrain) { super(FOCUS_GRID, terrain.growth); }
 
-  bake(project: TopoProjectLayout) {
-    const { cx, cz, size } = project.focusBox;
-    this.cx = cx;
-    this.cz = cz;
-    this.step = size / (FOCUS_GRID - 1);
-    this.bakeStructure([project], true);
-    let top = 0;
-    for (const h of this.full) top = Math.max(top, h + 0.28);
-    this.box.min.set(cx - size / 2, -0.01, cz - size / 2);
-    this.box.max.set(cx + size / 2, top + 0.01, cz + size / 2);
-    this.bakeCells(project);
+  applyPayload(project: TopoProjectLayout, payload: FocusBakePayload, key: string) {
+    this.cx = payload.cx;
+    this.cz = payload.cz;
+    this.step = payload.step;
+    this.appliedKey = key;
+    this.data.set(payload.data);
+    this.maturity.set(payload.maturity);
+    this.full.set(payload.full);
+    this.texture.needsUpdate = this.maturityTex.needsUpdate = true;
+    (this.ids.image.data as Float32Array).set(payload.ids);
+    (this.edges.image.data as Float32Array).set(payload.edges);
+    this.ids.needsUpdate = this.edges.needsUpdate = true;
+    this.focusCardGrid.set(payload.focusCardGrid);
+    this.samples.set(payload.samples);
+    this.sx = new Float32Array(payload.sx);
+    this.sz = new Float32Array(payload.sz);
+    this.cost = new Float32Array(payload.cost);
+    this.cardIndex.clear();
+    project.cards.forEach((c, i) => this.cardIndex.set(c.id, i + 1));
     this.statuses = project.cards.map(c => c.statusCode);
+    this.lastCard = this.lastParent = 0;
+    this.box.min.set(payload.cx - payload.size / 2, -0.01, payload.cz - payload.size / 2);
+    this.box.max.set(payload.cx + payload.size / 2, payload.top + 0.01, payload.cz + payload.size / 2);
+    // Re-sync status codes in case cards transitioned while the structural payload was cached.
+    const ids = this.ids.image.data as Float32Array;
+    let statusDirty = false;
+    for (let i = 0; i < this.focusCardGrid.length; i++) {
+      const idx = this.focusCardGrid[i];
+      if (!idx) continue;
+      const code = this.statuses[idx - 1];
+      if (ids[i * 4 + 3] !== code) {
+        ids[i * 4 + 3] = code;
+        statusDirty = true;
+      }
+    }
+    if (statusDirty) this.ids.needsUpdate = true;
   }
 
   syncStatus({ cards }: TopoProjectLayout) {
@@ -361,139 +653,6 @@ class FocusField extends HeightField {
       if (index) ids[i * 4 + 3] = this.statuses[index - 1];
     }
     this.ids.needsUpdate = true;
-  }
-
-  private bakeCells({ cards, focusBox: { size } }: TopoProjectLayout) {
-    const n = FOCUS_GRID, { cx, cz, step, focusCardGrid: leaf } = this;
-    const ids = this.ids.image.data as Float32Array, edges = this.edges.image.data as Float32Array;
-    const tier1 = new Uint16Array(leaf.length), tier2 = new Uint16Array(leaf.length);
-    const count = cards.length, buckets = clamp(Math.ceil(Math.sqrt(count)), 4, 64);
-    const pitch = size * 1.2 / buckets, start = -size * 0.6;
-    const bucket = (x: number) => clamp(Math.floor((x - start) / pitch), 0, buckets - 1);
-    const head = new Int32Array(buckets * buckets).fill(-1), next = new Int32Array(count);
-    const sx = this.sx = new Float32Array(count);
-    const sz = this.sz = new Float32Array(count);
-    const cost = this.cost = new Float32Array(count);
-    const branches = new Uint16Array(count), fans = new Uint16Array(count);
-    const q = new V2();
-    this.cardIndex.clear();
-    cards.forEach((c, i) => this.cardIndex.set(c.id, i + 1));
-    cards.forEach((c, i) => {
-      warp(c.x - cx, c.z - cz, size, q);
-      sx[i] = q.x;
-      sz[i] = q.y;
-      cost[i] = 1 / (0.82 + 0.18 * clamp(c.weight, 0, 1)) ** 2;
-      branches[i] = this.cardIndex.get(c.tier1Id ?? c.id)!;
-      fans[i] = this.cardIndex.get(c.tier2Id ?? c.tier1Id ?? c.id)!;
-      const b = bucket(q.y) * buckets + bucket(q.x);
-      next[i] = head[b];
-      head[b] = i;
-    });
-    const { samples } = this;
-    // The same bucket search serves picking and the two largest competition sets.
-    // Retaining the runner-up lets any hovered seed exclude itself without a nearest-N approximation.
-    const nearest = (limit: number, pair = -1) => {
-      const bx = bucket(q.x), bz = bucket(q.y);
-      const dx = q.x - start - bx * pitch, dz = q.y - start - bz * pitch;
-      let margin = Math.min(dx, dz, pitch - dx, pitch - dz);
-      let best = limit, second = Infinity, winner = -1;
-      let branchBest = Infinity, branchSecond = Infinity, branch = -1;
-      for (let r = 0; r < buckets; r++, margin += pitch) {
-        const left = Math.max(0, bx - r), right = Math.min(buckets - 1, bx + r);
-        for (let row = Math.max(0, bz - r); row <= Math.min(buckets - 1, bz + r); row++) {
-          const inside = Math.abs(row - bz) < r;
-          for (let col = left; col <= right; col++) {
-            if (inside && Math.abs(col - bx) < r) continue;
-            for (let s = head[row * buckets + col]; s >= 0; s = next[s]) {
-              const d = ((q.x - sx[s]) ** 2 + (q.y - sz[s]) ** 2) * cost[s];
-              if (d < best) { second = best; best = d; winner = s; }
-              else if (d < second) second = d;
-              if (pair >= 0 && cards[s].tier === 1) {
-                if (d < branchBest) { branchSecond = branchBest; branchBest = d; branch = s; }
-                else if (d < branchSecond) branchSecond = d;
-              }
-            }
-          }
-        }
-        // All weights are <= 1, so no unvisited bucket can beat this lower bound.
-        if (margin * margin >= (pair < 0 ? best : Math.max(second, branchSecond))) break;
-      }
-      if (pair >= 0) {
-        samples[pair] = winner;
-        samples[pair + 1] = Math.sqrt(best);
-        samples[pair + 2] = Math.sqrt(second);
-        samples[pair + 3] = branch;
-        samples[pair + 4] = Math.sqrt(branchBest);
-        samples[pair + 5] = Math.sqrt(branchSecond);
-      }
-      return winner;
-    };
-    leaf.fill(0);
-    ids.fill(0);
-    edges.fill(0);
-    for (let j = 0; j < n && count; j++) {
-      const z = j * step - size / 2;
-      for (let i = 0; i < n; i++) {
-        const x = i * step - size / 2, k = j * n + i;
-        warp(x, z, size, q);
-        // A small apron keeps outlying live sites pickable below the first contour.
-        const winner = nearest(this.full[k] < 0.04 ? 0.54 ** 2 : Infinity);
-        if (winner < 0) continue;
-        tier1[k] = branches[winner];
-        tier2[k] = fans[winner];
-        leaf[k] = winner + 1;
-      }
-    }
-    // Rasterise each exact centre as well, independent of quantisation of the warped domain.
-    cards.forEach((c, i) => {
-      const k = this.texel(c.x, c.z);
-      tier1[k] = branches[i];
-      tier2[k] = fans[i];
-      leaf[k] = i + 1;
-    });
-    for (let k = 0; k < leaf.length; k++) {
-      const a = k * 4;
-      ids[a] = tier1[k];
-      ids[a + 1] = tier2[k];
-      ids[a + 2] = leaf[k];
-      ids[a + 3] = leaf[k] ? cards[leaf[k] - 1].statusCode : 0;
-    }
-    // Two chamfer passes measure distance to each tier's actual curved boundaries.
-    for (const [channel, grid] of [tier1, tier2, leaf].entries()) {
-      for (let k = 0; k < grid.length; k++) {
-        const id = grid[k], col = k % n, row = (k - col) / n;
-        const boundary = id && ((col < n - 1 && grid[k + 1] && grid[k + 1] !== id) || (col && grid[k - 1] && grid[k - 1] !== id)
-          || (row < n - 1 && grid[k + n] && grid[k + n] !== id) || (row > 0 && grid[k - n] && grid[k - n] !== id));
-        edges[k * 4 + channel] = boundary ? step / 2 : 1;
-      }
-      const diag = step * Math.SQRT2;
-      for (const dir of [1, -1]) {
-        const stride = dir * 4, row = stride * n;
-        // Keep both diagonal taps in bounds. A single NaN propagates through the entire pass.
-        for (let j = 1; j < n - 1; j++) {
-          for (let i = 1; i < n - 1; i++) {
-            const k = j * n + i, a = (dir === 1 ? k : grid.length - 1 - k) * 4 + channel;
-            edges[a] = Math.min(edges[a], edges[a - stride] + step, edges[a - row] + step,
-              edges[a - row + stride] + diag, edges[a - row - stride] + diag);
-          }
-        }
-      }
-    }
-    this.ids.needsUpdate = this.edges.needsUpdate = true;
-    // The warp and skirt are fixed for the lifetime of this focus box.
-    this.lastCard = this.lastParent = 0;
-    for (let j = 0; j < HOVER_GRID; j++) {
-      const z = (j / (HOVER_GRID - 1) - 0.5) * size;
-      for (let i = 0; i < HOVER_GRID; i++) {
-        const x = (i / (HOVER_GRID - 1) - 0.5) * size, k = (j * HOVER_GRID + i) * 9;
-        samples[k + 2] = (0.09 - this.sample(cx + x, cz + z, 0, 1, true)) * 3;
-        if (samples[k + 2] >= 0.12) continue;
-        warp(x, z, size, q);
-        samples[k] = q.x;
-        samples[k + 1] = q.y;
-        nearest(Infinity, k + 3);
-      }
-    }
   }
 
   bakeHover({ cards }: TopoProjectLayout, index: number, parent: number) {
@@ -630,11 +789,11 @@ class Terrain extends HeightField {
     }
   }
 
-  bakeFocus(project: TopoProjectLayout) {
+  applyFocusPayload(project: TopoProjectLayout, payload: FocusBakePayload, key: string) {
     const f = this.focus ??= new FocusField(this);
     const u = this.uniforms;
-    f.bake(project);
-    u.uFocusBox.value.set(f.cx, f.cz, project.focusBox.size);
+    f.applyPayload(project, payload, key);
+    u.uFocusBox.value.set(f.cx, f.cz, payload.size);
     u.uFocusHeightTex.value = f.texture;
     u.uFocusMaturityTex.value = f.maturityTex;
     u.uFocusCellIdTex.value = f.ids;
@@ -1510,7 +1669,7 @@ interface Projection {
   pinPills: (points: PinProjection[], width: number, height: number) => void;
   moving: (moving: boolean) => void;
   scale: (zoom: number) => void;
-  label: (id: string, x: number, y: number) => { x: number; y: number } | undefined;
+  label: (id: string, x: number, y: number, alpha: number) => { x: number; y: number } | undefined;
   hover: (node: ProgressNode | undefined, x: number, y: number, dot?: { x: number; y: number; radius: number }) => void;
 }
 
@@ -1585,9 +1744,6 @@ export class TopographySceneController {
   private readonly motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   private readonly events = new AbortController();
   private readonly observer = new ResizeObserver(() => this.resize());
-  private readonly eye = new V3();
-  private readonly aim = new V3();
-  private readonly shift = new V3();
   private readonly raycaster = new THREE.Raycaster();
   private readonly sphere = new THREE.Sphere();
   private readonly projected = new V3();
@@ -1595,7 +1751,7 @@ export class TopographySceneController {
   private width = 1;
   private height = 1;
   private span = 12.4;
-  private baseFocusSpan = 1;
+  private baseFocusSpan = 6;
   private lastLineageReliefMix = 0;
   private pillsDirty = true;
   private moving = false;
@@ -1605,18 +1761,32 @@ export class TopographySceneController {
   private cursor = new V2();
   private readonly localRay = new THREE.Ray();
   private readonly surfaceHit = new V3();
-  private goalSpan = 12.4;
-  private framing = true;
+  private flight: TopoFlight | null = null;
   private dirty = true;
   private projectView = false;
+  private reportedScope: "universe" | "project" = "universe";
+  private reportedProjectId = "";
+  private hasUserExplored = false;
+  private viewRestored = false;
   private frame = 0;
   private lastTime = 0;
   private props!: SpatialSceneProps;
   private layout!: TopoLayoutResult;
   private growthStart = 0;
   private worker?: Worker | null;
+  private fWorker?: Worker | null;
   private growthSeq = 0;
   private growthJob?: { seq: number; reliefKey: string; focusKey?: string };
+  private focusBakeSeq = 0;
+  private focusBakeInFlightKey = "";
+  private focusReadyProjectId: string | null = null;
+  private focusCache = new Map<string, FocusBakePayload>();
+  private zoomLatch: TopoZoomLatch | null = null;
+  private zoomLatchedAt = 0;
+  private readonly pinchTracker = new MultiTouchTracker();
+  private poseCacheKey = "";
+  private cachedOverviewPose: { aim: Vec3Tuple; azimuth: number; elevation: number; span: number } | null = null;
+  private cachedProjectPoses = new Map<string, { aim: Vec3Tuple; azimuth: number; elevation: number; span: number; baseFocusSpan: number }>();
   private structureKey = "";
   private reliefKey = "";
   private focusStructureKey = "";
@@ -1632,6 +1802,7 @@ export class TopographySceneController {
   private arcCode?: string;
   private command?: number;
   private down?: { x: number; y: number; id: number; dragged: boolean };
+  private lastOverviewLabelAlpha = 1;
 
   constructor(private host: HTMLElement, private projection: Projection) {
     this.canvas.className = "vl-topo-canvas";
@@ -1647,12 +1818,14 @@ export class TopographySceneController {
     this.scene.add(this.ground, this.focusGround, this.overlay, this.arcs);
     Object.assign(this.controls, {
       minPolarAngle: degToRad(44), maxPolarAngle: degToRad(72), enableDamping: true,
-      dampingFactor: 0.11, rotateSpeed: 0.6, minZoom: 0.65, maxZoom: 7.5,
+      dampingFactor: 0.11, rotateSpeed: 0.6, enableZoom: false,
+      touches: { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.PAN },
     });
     this.controls.addEventListener("start", this.interrupt);
     this.controls.addEventListener("change", this.cameraChanged);
     this.controls.addEventListener("end", this.release);
     const options = { signal: this.events.signal };
+    this.canvas.addEventListener("wheel", this.onWheel, { passive: false, signal: this.events.signal });
     this.canvas.addEventListener("pointerdown", this.pointerDown, options);
     this.canvas.addEventListener("pointermove", this.pointerMove, options);
     this.canvas.addEventListener("pointerup", this.pointerUp, options);
@@ -1666,24 +1839,595 @@ export class TopographySceneController {
 
   private invalidate = () => { this.dirty = true; };
 
+  private isFocusReady(projectId?: string): boolean {
+    const pid = projectId ?? this.focused?.project.id;
+    return Boolean(pid && this.terrain.focus && this.focusReadyProjectId === pid);
+  }
+
+  private focusCacheLimit(): number {
+    return this.width >= 768 ? 2 : 1;
+  }
+
+  private computeFocusKeys(p: TopoProjectLayout) {
+    const structKey = JSON.stringify([p.project.id, p.focusBox,
+      p.ridges.map(ridgeStructure), p.cards.map(c =>
+        [c.id, c.x, c.z, c.weight, c.tier, c.tier1Id, c.tier2Id, c.knollRadius])]);
+    const reliefKey = JSON.stringify([p.ridges.map(ridgeRelief),
+      p.knolls.map(k => k.completion), p.cards.map(c => c.knollHeight)]);
+    return { structKey, reliefKey, cacheKey: `${structKey}|${reliefKey}` };
+  }
+
+  private putFocusCache(cacheKey: string, payload: FocusBakePayload) {
+    this.focusCache.delete(cacheKey);
+    this.focusCache.set(cacheKey, payload);
+    const limit = this.focusCacheLimit();
+    while (this.focusCache.size > limit) {
+      const oldest = this.focusCache.keys().next().value;
+      if (!oldest) break;
+      this.focusCache.delete(oldest);
+    }
+  }
+
+  private invalidatePoseCache() {
+    this.poseCacheKey = "";
+    this.cachedOverviewPose = null;
+    this.cachedProjectPoses.clear();
+  }
+
+  private ensurePoseCache() {
+    const key = [
+      this.width,
+      this.height,
+      this.props?.landingActive ? 1 : 0,
+      this.structureKey,
+      this.reliefKey,
+      this.focusReadyProjectId ?? "",
+      this.focusKey,
+    ].join("|");
+    if (key === this.poseCacheKey) return;
+    this.poseCacheKey = key;
+    this.cachedOverviewPose = null;
+    this.cachedProjectPoses.clear();
+  }
+
+  private applyCachedFocus(project: TopoProjectLayout, payload: FocusBakePayload, keys: { structKey: string; reliefKey: string; cacheKey: string }) {
+    this.terrain.applyFocusPayload(project, payload, keys.cacheKey);
+    this.focusGround.position.set(payload.cx, 0, payload.cz);
+    this.focusGround.scale.set(payload.size, 1, payload.size);
+    this.focusStructureKey = keys.structKey;
+    this.focusKey = keys.reliefKey;
+    this.focusReadyProjectId = project.project.id;
+    this.terrain.uniforms.uSlot.value = project.slot;
+    this.invalidatePoseCache();
+    this.pillsDirty = true;
+    this.arcCode = undefined;
+    this.invalidate();
+  }
+
+  private finishFocusBake(seq: number, key: string, targetProjectId: string, payload: FocusBakePayload) {
+    if (this.focusBakeInFlightKey === key) this.focusBakeInFlightKey = "";
+    this.putFocusCache(key, payload);
+    if (seq !== this.focusBakeSeq) return;
+    const active = this.focused;
+    const latched = this.zoomLatch?.kind === "project" && this.zoomLatch.projectId === targetProjectId;
+    if (!active && !latched) return;
+    const applyProject = active?.project.id === targetProjectId
+      ? active
+      : this.layout?.projects.find(p => p.project.id === targetProjectId);
+    if (!applyProject) return;
+    const curKeys = this.computeFocusKeys(applyProject);
+    // Drop stale worker output if progress/structure changed while baking.
+    if (curKeys.cacheKey !== key) {
+      this.ensureFocusBaked(applyProject, false);
+      return;
+    }
+    if (this.focusReadyProjectId && this.focusReadyProjectId !== targetProjectId && this.terrain.uniforms.uFocusMix.value > 0.15) {
+      this.invalidate();
+      return;
+    }
+    this.applyCachedFocus(applyProject, payload, curKeys);
+  }
+
+  private focusBakeMeta = new Map<number, string>();
+
+  private ensureFocusBaked(project: TopoProjectLayout, sync: boolean) {
+    const keys = this.computeFocusKeys(project);
+    const u = this.terrain.uniforms;
+    // Already applied to GPU for this exact project & relief.
+    if (this.terrain.focus && this.terrain.focus.appliedKey === keys.cacheKey) {
+      this.focusReadyProjectId = project.project.id;
+      u.uSlot.value = project.slot;
+      return;
+    }
+    const deferForCrossFade =
+      !sync &&
+      this.focusReadyProjectId !== null &&
+      this.focusReadyProjectId !== project.project.id &&
+      u.uFocusMix.value > 0.15;
+
+    const cached = this.focusCache.get(keys.cacheKey);
+    if (cached) {
+      this.putFocusCache(keys.cacheKey, cached);
+      if (!deferForCrossFade) this.applyCachedFocus(project, cached, keys);
+      return;
+    }
+    if (sync) {
+      const payload = bakeFocusPayload(buildFocusInput(project), bakeMacro);
+      this.putFocusCache(keys.cacheKey, payload);
+      this.applyCachedFocus(project, payload, keys);
+      return;
+    }
+    if (this.focusBakeInFlightKey === keys.cacheKey) return;
+    const seq = ++this.focusBakeSeq;
+    const targetProjectId = project.project.id;
+    this.focusBakeInFlightKey = keys.cacheKey;
+    this.focusBakeMeta.set(seq, targetProjectId);
+
+    const runSyncFallback = () => {
+      this.focusBakeMeta.delete(seq);
+      if (this.focusBakeInFlightKey === keys.cacheKey) this.focusBakeInFlightKey = "";
+      if (seq !== this.focusBakeSeq) return;
+      this.finishFocusBake(seq, keys.cacheKey, targetProjectId, bakeFocusPayload(buildFocusInput(project), bakeMacro));
+    };
+
+    if (this.fWorker === null) return runSyncFallback();
+    try {
+      if (!this.fWorker) {
+        const worker = focusWorker();
+        worker.onerror = ev => {
+          ev.preventDefault();
+          this.fWorker?.terminate();
+          this.fWorker = null;
+          this.focusBakeMeta.clear();
+          this.focusBakeInFlightKey = "";
+          if (this.focused) this.ensureFocusBaked(this.focused, false);
+        };
+        worker.onmessageerror = () => {
+          this.fWorker?.terminate();
+          this.fWorker = null;
+          this.focusBakeMeta.clear();
+          this.focusBakeInFlightKey = "";
+          if (this.focused) this.ensureFocusBaked(this.focused, false);
+        };
+        worker.onmessage = ({ data }: MessageEvent<{ seq: number; key: string; payload: FocusBakePayload }>) => {
+          const pid = this.focusBakeMeta.get(data.seq);
+          this.focusBakeMeta.delete(data.seq);
+          if (!pid) return;
+          this.finishFocusBake(data.seq, data.key, pid, data.payload);
+        };
+        this.fWorker = worker;
+      }
+      this.fWorker.postMessage({ seq, key: keys.cacheKey, input: buildFocusInput(project) });
+    } catch {
+      this.fWorker = null;
+      runSyncFallback();
+    }
+  }
+
+  private tryCommitPendingFocus() {
+    const target = this.focused;
+    if (!target || this.focusReadyProjectId === target.project.id) return;
+    if (this.terrain.uniforms.uFocusMix.value > 0.15) return;
+    const keys = this.computeFocusKeys(target);
+    const cached = this.focusCache.get(keys.cacheKey);
+    if (cached) {
+      this.applyCachedFocus(target, cached, keys);
+    }
+  }
+
+  private orbitDistance(): number {
+    return Math.max(19, (this.layout?.terrainSize ?? 36) * 0.5);
+  }
+
+  private currentSpherical() {
+    const off = this.point.subVectors(this.camera.position, this.controls.target);
+    const r = Math.max(0.01, off.length());
+    return {
+      azimuth: Math.atan2(off.x, off.z),
+      elevation: clamp(Math.asin(clamp(off.y / r, -0.99, 0.99)), degToRad(18), degToRad(46)),
+      target: [this.controls.target.x, this.controls.target.y, this.controls.target.z] as Vec3Tuple,
+    };
+  }
+
+  private applyPose(azimuth: number, elevation: number, span: number, target: Vec3Tuple) {
+    const dist = this.orbitDistance();
+    this.span = span;
+    this.controls.target.set(target[0], target[1], target[2]);
+    this.camera.position.set(
+      target[0] + Math.sin(azimuth) * Math.cos(elevation) * dist,
+      target[1] + Math.sin(elevation) * dist,
+      target[2] + Math.cos(azimuth) * Math.cos(elevation) * dist,
+    );
+    this.camera.zoom = 1;
+    this.scene.position.set(0, 0, 0);
+  }
+
+  private computeProjectPose(p: TopoProjectLayout, selectedCardId?: string) {
+    this.ensurePoseCache();
+    let base = this.cachedProjectPoses.get(p.project.id);
+    if (!base) {
+      const aspect = this.width / Math.max(1, this.height);
+      const elevation = Math.atan2(9.8, 16.4);
+      const ready = this.isFocusReady(p.project.id);
+      // Avoid reading another project's FocusField bounds before this mountain is baked.
+      const v = focusView(
+        p.centre,
+        p.ridges,
+        [p.entry, p.summit, ...p.landmarks, ...p.pins, ...p.specs],
+        aspect,
+        ready ? yaw => this.terrain.bounds([p], yaw, elevation, 1) : undefined,
+      );
+      base = {
+        aim: [v.aimX - v.shiftX, v.aimY, v.aimZ - v.shiftZ] as Vec3Tuple,
+        azimuth: v.azimuth,
+        elevation,
+        span: v.span,
+        baseFocusSpan: v.span,
+      };
+      this.cachedProjectPoses.set(p.project.id, base);
+    }
+    if (selectedCardId) {
+      const site = p.cardSites.get(selectedCardId);
+      if (site) {
+        const ready = this.isFocusReady(p.project.id);
+        return {
+          ...base,
+          aim: [site.x, this.terrain.height(site, ready ? 1 : 0) + 0.25, site.z] as Vec3Tuple,
+          span: base.baseFocusSpan * 0.6,
+        };
+      }
+    }
+    return base;
+  }
+
+  private computeOverviewPose() {
+    this.ensurePoseCache();
+    if (this.cachedOverviewPose) return this.cachedOverviewPose;
+    const aspect = this.width / Math.max(1, this.height);
+    const portrait = aspect < 0.85;
+    if (!this.layout?.projects.length) {
+      const empty = { aim: [0, 0, 0] as Vec3Tuple, azimuth: 0, elevation: Math.atan2(9.8, 16.4), span: 12.4 };
+      this.cachedOverviewPose = empty;
+      return empty;
+    }
+    const landing = this.props.landingActive;
+    const yaw = landing ? 0.08 : 0;
+    const elevation = degToRad(31);
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const [width, height, cx, cy] = landing
+      ? portrait ? [0.84, 0.41, 0.5, 0.315] : [0.56, 0.70, 0.66, 0.48]
+      : portrait ? [0.82, 0.63, 0.5, 0.465] : [0.86, 0.67, 0.5, 0.475];
+    const { left, right, low, high } = this.terrain.bounds(this.layout.projects, yaw, elevation, 0);
+    let span = Math.max((right - left) / (aspect * width), (high - low) / height);
+    if (!landing && this.layout.projects.length === 1) {
+      const solo = this.computeProjectPose(this.layout.projects[0]);
+      span = Math.max(span, solo.baseFocusSpan * 1.42);
+    }
+    const u = (left + right) / 2 + (0.5 - cx) * span * aspect;
+    const v = (low + high) / 2 + (cy - 0.5) * span;
+    const aimVec = new V3(u * c, 0, -u * s).addScaledVector(
+      new V3(-s * Math.sin(elevation), Math.cos(elevation), -c * Math.sin(elevation)),
+      v,
+    );
+    const pose = { aim: [aimVec.x, aimVec.y, aimVec.z] as Vec3Tuple, azimuth: yaw, elevation, span };
+    this.cachedOverviewPose = pose;
+    return pose;
+  }
+
+  private crossProjectBoost(targetSpan: number): number {
+    return Math.min(0.85, Math.max(0.32, Math.log(Math.max(1.5, this.computeOverviewPose().span / targetSpan)) * 0.45));
+  }
+
+  private currentThresholds(candidateProject?: TopoProjectLayout): TopoZoomThresholds {
+    const overview = this.computeOverviewPose();
+    const targetProject = candidateProject ?? this.focused ?? this.layout?.projects[0];
+    const focusSpan = targetProject ? this.computeProjectPose(targetProject).baseFocusSpan : this.baseFocusSpan;
+    return computeZoomThresholds(overview.span, focusSpan, this.layout?.projects.length ?? 0);
+  }
+
+  private startFlight(opts: {
+    toAzimuth: number;
+    toElevation: number;
+    toSpan: number;
+    toTarget: Vec3Tuple;
+    durationMs: number;
+    midSpanBoost?: number;
+    landingTransition?: boolean;
+  }) {
+    const cur = this.currentSpherical();
+    this.flight = createFlight({
+      startMs: performance.now(),
+      durationMs: opts.durationMs,
+      landingTransition: opts.landingTransition,
+      fromAzimuth: cur.azimuth,
+      toAzimuth: opts.toAzimuth,
+      fromElevation: cur.elevation,
+      toElevation: opts.toElevation,
+      fromSpan: this.span,
+      toSpan: opts.toSpan,
+      midSpanBoost: opts.midSpanBoost,
+      fromTarget: cur.target,
+      toTarget: opts.toTarget,
+    });
+    this.pillsDirty = true;
+    this.invalidate();
+  }
+
+  private projectOverviewAnchors(): { projects: TopoProjectedProjectAnchor[]; spring: { x: number; y: number; visible: boolean } } {
+    const projects: TopoProjectedProjectAnchor[] = [];
+    const uPx = this.terrain.uniforms.uPixelWorld.value || this.span / Math.max(1, this.height);
+    for (const p of this.layout?.projects ?? []) {
+      const y = this.terrain.baseHeight(p.summit, 0);
+      const q = this.projected.set(p.summit.x, y, p.summit.z).project(this.camera);
+      const x = (q.x + 1) * this.width / 2;
+      const py = (1 - q.y) * this.height / 2;
+      const hitR = clamp((p.basinRadius * 0.9) / Math.max(1e-4, uPx), 44, 240);
+      const pose = this.computeProjectPose(p);
+      projects.push({ projectId: p.project.id, x, y: py, hitR, aim: pose.aim });
+    }
+    const sp = this.projected.set(0, 0, 0).project(this.camera);
+    const spring = {
+      x: (sp.x + 1) * this.width / 2,
+      y: (1 - sp.y) * this.height / 2,
+      visible: sp.x >= -1.2 && sp.x <= 1.2 && sp.y >= -1.2 && sp.y <= 1.2,
+    };
+    return { projects, spring };
+  }
+
+  private applyContinuousZoom(factor: number, clientX: number, clientY: number) {
+    if (this.props.landingActive || !this.layout?.projects.length) return;
+    this.hasUserExplored = true;
+    if (this.flight) {
+      this.flight = null;
+      this.controls.enableDamping = !this.motion.matches;
+    }
+    const now = performance.now();
+    const rect = this.canvas.getBoundingClientRect();
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+
+    let candidate: TopoProjectLayout | undefined = this.focused;
+    if (!candidate && this.zoomLatch?.kind === "project") {
+      candidate = this.layout.projects.find(p => p.project.id === (this.zoomLatch as { kind: "project"; projectId: string }).projectId);
+    }
+    const thresholds = this.currentThresholds(candidate);
+    const prevSpan = this.span;
+    const nextSpan = clamp(prevSpan * factor, thresholds.minSpan, thresholds.maxSpan);
+    if (Math.abs(nextSpan - prevSpan) < 1e-5) return;
+
+    const shiftTarget = (tx: number, ty: number, tz: number, gain: number) => {
+      const dx = (tx - this.controls.target.x) * gain;
+      const dy = (ty - this.controls.target.y) * gain;
+      const dz = (tz - this.controls.target.z) * gain;
+      this.controls.target.x += dx;
+      this.controls.target.y += dy;
+      this.controls.target.z += dz;
+      this.camera.position.x += dx;
+      this.camera.position.y += dy;
+      this.camera.position.z += dz;
+    };
+
+    if (nextSpan < prevSpan) {
+      if (this.reportedScope === "universe") {
+        const { projects, spring } = this.projectOverviewAnchors();
+        const resolved = resolveZoomAnchor(px, py, projects, spring, [0, 0, 0], this.zoomLatch, this.zoomLatchedAt, now);
+        this.zoomLatch = resolved.kind === "project" ? { kind: "project", projectId: resolved.projectId } : { kind: "spring" };
+        this.zoomLatchedAt = now;
+        const gain = Math.min(0.46, (1 - nextSpan / prevSpan) * 2.2);
+        shiftTarget(resolved.aim[0], resolved.aim[1], resolved.aim[2], gain);
+        if (resolved.kind === "project" && nextSpan <= thresholds.preBakeSpan) {
+          const target = this.layout.projects.find(p => p.project.id === resolved.projectId);
+          if (target) this.ensureFocusBaked(target, false);
+        }
+      } else {
+        this.zoomLatch = null;
+        if (this.focused && this.terrain.uniforms.uCursorActive.value > 0.5) {
+          const u = this.terrain.uniforms;
+          const b = this.focused.focusBox;
+          const tx = clamp(u.uCursorXZ.value.x, b.cx - b.size * 0.48, b.cx + b.size * 0.48);
+          const tz = clamp(u.uCursorXZ.value.y, b.cz - b.size * 0.48, b.cz + b.size * 0.48);
+          const gain = Math.min(0.24, (1 - nextSpan / prevSpan) * 1.1);
+          shiftTarget(tx, this.controls.target.y, tz, gain);
+        }
+      }
+    } else {
+      this.zoomLatch = null;
+      if (this.reportedScope === "universe" && nextSpan > thresholds.exitSpan) {
+        const overview = this.computeOverviewPose();
+        const gain = Math.min(0.18, (1 - prevSpan / nextSpan) * 0.9);
+        shiftTarget(overview.aim[0], overview.aim[1], overview.aim[2], gain);
+      }
+    }
+
+    this.span = nextSpan;
+    this.syncContinuousScope();
+    if (!this.moving && this.focused) {
+      this.moving = true;
+      this.projection.moving(true);
+    }
+    this.scheduleRestore();
+    this.pillsDirty = true;
+    this.invalidate();
+  }
+
+  private syncContinuousScope() {
+    if (this.props.landingActive || this.flight || !this.layout?.projects.length) return;
+    if (this.reportedScope === "project") {
+      const thresholds = this.currentThresholds(this.focused);
+      if (this.span > thresholds.exitSpan) {
+        this.reportedScope = "universe";
+        this.projectView = false;
+        this.focused = undefined;
+        this.selected = undefined;
+        this.pendingCard = undefined;
+        this.clearHover();
+        this.pillsDirty = true;
+        this.props.onScopeChange("universe", null);
+      }
+      return;
+    }
+    // In universe scope, pick latched project or nearest mountain in XZ.
+    let target: TopoProjectLayout | undefined;
+    if (this.zoomLatch?.kind === "project") {
+      target = this.layout.projects.find(p => p.project.id === (this.zoomLatch as { kind: "project"; projectId: string }).projectId);
+    }
+    if (!target) {
+      let bestDist = Infinity;
+      for (const p of this.layout.projects) {
+        const d = Math.hypot(p.summit.x - this.controls.target.x, p.summit.z - this.controls.target.z);
+        if (d < bestDist) {
+          bestDist = d;
+          target = p;
+        }
+      }
+    }
+    if (!target) return;
+    const thresholds = this.currentThresholds(target);
+    if (this.span < thresholds.enterSpan) {
+      this.reportedScope = "project";
+      this.reportedProjectId = target.project.id;
+      this.projectView = true;
+      this.focused = target;
+      this.baseFocusSpan = this.computeProjectPose(target).baseFocusSpan;
+      this.ensureFocusBaked(target, false);
+      if (target.project.id !== this.props.activeProjectId) {
+        this.props.onSelectProject(target.project.id);
+      }
+      this.props.onScopeChange("project", null);
+    }
+  }
+
+  handleWheel(e: WheelEvent) {
+    if (this.props.landingActive) return;
+    e.preventDefault();
+    const factor = Math.exp(Math.max(-240, Math.min(240, e.deltaY)) * (e.ctrlKey ? 0.0052 : 0.00115));
+    this.applyContinuousZoom(factor, e.clientX, e.clientY);
+  }
+
+  private onWheel = (e: WheelEvent) => {
+    this.handleWheel(e);
+  };
+
+  flyToProject(projectId: string) {
+    const target = this.layout?.projects.find(p => p.project.id === projectId);
+    if (!target || this.props.landingActive) return;
+    const prevProjectId = this.reportedScope === "project" ? this.reportedProjectId : "";
+    const crossProject = Boolean(prevProjectId && prevProjectId !== projectId);
+    this.hasUserExplored = true;
+    this.zoomLatch = null;
+    this.clearHover();
+    this.selected = undefined;
+    this.pendingCard = undefined;
+    this.reportedScope = "project";
+    this.reportedProjectId = projectId;
+    this.projectView = true;
+    this.focused = target;
+    const pose = this.computeProjectPose(target);
+    this.baseFocusSpan = pose.baseFocusSpan;
+    this.ensureFocusBaked(target, false);
+    const midSpanBoost = crossProject ? this.crossProjectBoost(pose.span) : 0;
+    this.startFlight({
+      toAzimuth: pose.azimuth,
+      toElevation: pose.elevation,
+      toSpan: pose.span,
+      toTarget: pose.aim,
+      durationMs: crossProject ? 880 : 780,
+      midSpanBoost,
+    });
+    if (projectId !== this.props.activeProjectId) {
+      this.props.onSelectProject(projectId);
+    }
+    this.props.onScopeChange("project", null);
+  }
+
+  flyToUniverse() {
+    if (this.props.landingActive) return;
+    this.hasUserExplored = true;
+    this.zoomLatch = null;
+    this.clearHover();
+    this.selected = undefined;
+    this.pendingCard = undefined;
+    this.reportedScope = "universe";
+    this.projectView = false;
+    this.focused = undefined;
+    const overview = this.computeOverviewPose();
+    this.startFlight({
+      toAzimuth: overview.azimuth,
+      toElevation: overview.elevation,
+      toSpan: overview.span,
+      toTarget: overview.aim,
+      durationMs: 780,
+    });
+    this.props.onScopeChange("universe", null);
+  }
+
+  clearSelection() {
+    this.selected = undefined;
+    this.pendingCard = undefined;
+    this.clearHover();
+    this.pillsDirty = true;
+    this.arcCode = undefined;
+    this.invalidate();
+  }
+
+  exportView(): SavedTopographyView | null {
+    if (!this.layout || this.props.landingActive) return null;
+    if (this.flight) {
+      return {
+        scope: this.reportedScope,
+        projectId: this.reportedProjectId || this.props.activeProjectId,
+        azimuth: this.flight.toAzimuth,
+        elevation: this.flight.toElevation,
+        span: this.flight.toSpan,
+        target: [...this.flight.toTarget],
+        selected: this.selected,
+      };
+    }
+    const cur = this.currentSpherical();
+    return {
+      scope: this.reportedScope,
+      projectId: this.reportedProjectId || this.props.activeProjectId,
+      azimuth: cur.azimuth,
+      elevation: cur.elevation,
+      span: this.span,
+      target: cur.target,
+      selected: this.selected,
+    };
+  }
+
+  restoreView(saved: SavedTopographyView) {
+    this.reportedScope = saved.scope;
+    this.reportedProjectId = saved.projectId;
+    this.projectView = saved.scope === "project";
+    this.selected = saved.selected;
+    this.hasUserExplored = true;
+    this.viewRestored = true;
+    this.flight = null;
+    this.applyPose(saved.azimuth, saved.elevation, saved.span, saved.target);
+    this.controls.update();
+    this.pillsDirty = true;
+    this.invalidate();
+  }
+
   private updateRelief(reliefKey: string, focusKey?: string) {
     const pending = this.growthJob;
     if (pending && pending.reliefKey === reliefKey && pending.focusKey === focusKey) return;
     this.growthJob = undefined;
     const macro = reliefKey !== this.reliefKey;
-    const local = this.focused && focusKey !== this.focusKey;
+    const local = this.isFocusReady() && focusKey !== this.focusKey;
     if (!macro && !local) return;
     const seq = ++this.growthSeq;
     this.growthJob = { seq, reliefKey, focusKey };
     const apply = (overview?: Relief, focus?: Relief) => {
       this.growthJob = undefined;
-      if (!this.motion.matches) this.terrain.captureGrowth(!!this.focused || this.terrain.uniforms.uFocusMix.value > 0);
+      if (!this.motion.matches) this.terrain.captureGrowth(this.isFocusReady() || this.terrain.uniforms.uFocusMix.value > 0);
       if (overview) this.terrain.apply(overview);
-      if (focus) this.terrain.focus!.apply(focus);
+      if (focus && this.terrain.focus) this.terrain.focus.apply(focus);
       this.reliefKey = reliefKey;
-      if (focusKey) this.focusKey = focusKey;
+      if (focusKey && focus) this.focusKey = focusKey;
       this.growthStart = performance.now();
       this.terrain.growth.value = this.motion.matches ? 1 : 0;
+      this.invalidatePoseCache();
       this.pillsDirty = true;
       this.arcCode = undefined;
       this.invalidate();
@@ -1717,20 +2461,44 @@ export class TopographySceneController {
 
   update(props: SpatialSceneProps, layout: TopoLayoutResult) {
     const first = !this.layout;
-    const scopeChanged = first || props.scope !== this.props.scope || props.landingActive !== this.props.landingActive
-      || props.activeProjectId !== this.props.activeProjectId;
+    const prevProps = this.props;
     const cmd = props.cameraCmd && props.cameraCmd.seq !== this.command ? props.cameraCmd : undefined;
+    const landingChanged = !first && props.landingActive !== prevProps.landingActive;
+    const matchesSelfReported =
+      !first &&
+      !cmd &&
+      !landingChanged &&
+      props.scope === this.reportedScope &&
+      (props.scope === "universe" || props.activeProjectId === this.reportedProjectId);
+    const scopeChanged = first || landingChanged || (!matchesSelfReported && (
+      props.scope !== prevProps.scope || props.activeProjectId !== prevProps.activeProjectId
+    ));
     const oldId = this.focused?.project.id;
+    const crossProjectSwitch = !first && !props.landingActive && Boolean(oldId && props.scope === "project" && props.activeProjectId !== oldId);
     this.props = props;
     this.controls.enabled = !props.landingActive;
     if (cmd || scopeChanged) {
       this.pendingCard = cmd?.kind === "card" && cmd.cardCode ? cmd.cardCode : undefined;
-      this.selected = this.pendingCard;
+      if (!first || !this.viewRestored) {
+        this.selected = this.pendingCard;
+      }
     }
-    if (scopeChanged) this.projectView = props.scope === "project";
-    if (cmd) this.projectView = cmd.kind !== "universe";
+    if (first && this.viewRestored) {
+      this.projectView = this.reportedScope === "project";
+    } else if (scopeChanged) {
+      this.projectView = props.scope === "project";
+      this.reportedScope = props.scope;
+      this.reportedProjectId = props.activeProjectId;
+    }
+    if (cmd) {
+      this.projectView = cmd.kind !== "universe";
+      this.reportedScope = this.projectView ? "project" : "universe";
+      if (this.projectView) this.reportedProjectId = props.activeProjectId;
+    }
     this.invalidate();
-    this.focused = !props.landingActive && this.projectView ? layout.projects.find(p => p.project.id === props.activeProjectId) : undefined;
+    this.focused = !props.landingActive && this.projectView
+      ? layout.projects.find(p => p.project.id === (this.reportedProjectId || props.activeProjectId))
+      : undefined;
     const focusChanged = oldId !== this.focused?.project.id;
     let resolvedPendingCard = false;
     if (this.pendingCard && this.focused?.cardSites.has(this.pendingCard)) {
@@ -1748,16 +2516,12 @@ export class TopographySceneController {
       const structureKey = JSON.stringify([layout.terrainSize, layout.projects.map((p, i) =>
         [p.project.id, p.summitCrownRadius, macro[i].map(ridgeStructure)])]);
       const reliefKey = JSON.stringify(macro.map(ridges => ridges.map(ridgeRelief)));
-      const focusStructureKey = focused && JSON.stringify([focused.project.id, focused.focusBox,
-        focused.ridges.map(ridgeStructure), focused.cards.map(c =>
-          [c.id, c.x, c.z, c.weight, c.tier, c.tier1Id, c.tier2Id, c.knollRadius])]);
-      const focusKey = focused && JSON.stringify([focused.ridges.map(ridgeRelief),
-        focused.knolls.map(k => k.completion), focused.cards.map(c => c.knollHeight)]);
+      const focusKeys = focused ? this.computeFocusKeys(focused) : undefined;
       const macroChanged = structureKey !== this.structureKey;
-      const focusChangedShape = !!focused && focusStructureKey !== this.focusStructureKey;
+      const focusChangedShape = Boolean(focused && focusKeys && focusKeys.structKey !== this.focusStructureKey);
       structureChanged = macroChanged || focusChangedShape;
       const progressOnlyChanged = !structureChanged && !scopeChanged && !focusChanged;
-      if (progressOnlyChanged) this.updateRelief(reliefKey, focusKey);
+      if (progressOnlyChanged) this.updateRelief(reliefKey, focusKeys?.reliefKey);
       else {
         this.growthJob = undefined;
         u.uGrowthMix.value = 1;
@@ -1792,17 +2556,15 @@ export class TopographySceneController {
           t.node = t.project.cards.find(c => c.id === t.node!.id)!.node;
         }
       }
-      if (focused && focusStructureKey && focusKey) {
-        u.uSlot.value = focused.slot;
-        if (!progressOnlyChanged && (focusChangedShape || focusKey !== this.focusKey)) {
-          const { cx, cz, size } = focused.focusBox;
-          this.terrain.bakeFocus(focused);
-          this.focusGround.position.set(cx, 0, cz);
-          this.focusGround.scale.set(size, 1, size);
-          this.focusStructureKey = focusStructureKey;
-          this.focusKey = focusKey;
-        } else this.terrain.focus!.syncStatus(focused);
-        if (this.hovered?.node) {
+      if (focused && focusKeys) {
+        if (progressOnlyChanged) {
+          if (this.isFocusReady(focused.project.id)) this.terrain.focus!.syncStatus(focused);
+          else this.ensureFocusBaked(focused, false);
+        } else {
+          // Only cold initial deep-link renders bake synchronously so the very first frame is complete.
+          this.ensureFocusBaked(focused, first && !props.landingActive && this.projectView);
+        }
+        if (this.hovered?.node && this.isFocusReady(focused.project.id)) {
           const idx = this.terrain.focus!.cardIndex.get(this.hovered.node.id);
           if (idx) this.hovered = { project: focused, site: focused.cards[idx - 1], node: focused.cards[idx - 1].node };
         }
@@ -1828,9 +2590,24 @@ export class TopographySceneController {
       disposeTree(this.arcs);
     }
     if (scopeChanged || cmd || focusChanged || structureChanged) this.clearHover();
-    if (scopeChanged || cmd || focusChanged || structureChanged || resolvedPendingCard) this.frameView();
     if (first) {
+      if (this.viewRestored) {
+        if (focused && this.isFocusReady(focused.project.id)) {
+          this.baseFocusSpan = this.computeProjectPose(focused).baseFocusSpan;
+          u.uFocusMix.value = computeMistFocusMix(this.reportedScope, this.span, this.currentThresholds(focused), true);
+          u.uSpringFade.value = 1 - u.uFocusMix.value;
+        }
+        if (cmd || resolvedPendingCard) {
+          this.frameView({ crossProject: false, landingTransition: false, isCardCmd: Boolean(cmd?.kind === "card" || resolvedPendingCard) });
+        }
+      } else {
+        this.snapToCurrentView();
+      }
       this.draw(performance.now());
+    } else if (landingChanged || cmd || (scopeChanged && !matchesSelfReported) || resolvedPendingCard) {
+      this.frameView({ crossProject: crossProjectSwitch, landingTransition: landingChanged, isCardCmd: Boolean(cmd?.kind === "card" || resolvedPendingCard) });
+    } else if (structureChanged && !this.hasUserExplored && !this.flight) {
+      this.snapToCurrentView();
     }
     if (cmd) {
       this.command = cmd.seq;
@@ -1846,63 +2623,68 @@ export class TopographySceneController {
     this.terrain.uniforms.uViewport.value.set(this.width, this.height);
     this.renderer.setPixelRatio(this.terrain.uniforms.uDpr.value);
     this.renderer.setSize(this.width, this.height, false);
-    if (this.layout) this.frameView();
+    if (this.layout && !this.hasUserExplored && !this.flight) this.snapToCurrentView();
   };
 
-  private frameView() {
-    const aspect = this.width / this.height;
-    const portrait = aspect < 0.85;
-    this.shift.set(0, 0, 0);
+  private snapToCurrentView() {
+    if (this.focused) {
+      const pose = this.computeProjectPose(this.focused, this.selected);
+      this.baseFocusSpan = pose.baseFocusSpan;
+      this.applyPose(pose.azimuth, pose.elevation, pose.span, pose.aim);
+      const u = this.terrain.uniforms;
+      u.uFocusMix.value = this.isFocusReady(this.focused.project.id) ? 1 : 0;
+      u.uSpringFade.value = 1 - u.uFocusMix.value;
+    } else {
+      const pose = this.computeOverviewPose();
+      this.applyPose(pose.azimuth, pose.elevation, pose.span, pose.aim);
+      this.terrain.uniforms.uFocusMix.value = 0;
+      this.terrain.uniforms.uSpringFade.value = 1;
+    }
+    this.controls.update();
+    this.flight = null;
+    this.pillsDirty = true;
+    if (this.props.landingActive) this.lastTime = 0;
+  }
+
+  private frameView(opts?: { crossProject?: boolean; landingTransition?: boolean; isCardCmd?: boolean }) {
     const p = this.focused;
     if (p) {
-      const v = focusView(p.centre, p.ridges, [p.entry, p.summit, ...p.landmarks, ...p.pins, ...p.specs], aspect,
-        yaw => this.terrain.bounds([p], yaw, Math.atan2(9.8, 16.4), 1));
-      this.shift.set(v.shiftX, 0, v.shiftZ);
-      this.aim.set(v.aimX, v.aimY, v.aimZ);
-      this.baseFocusSpan = this.goalSpan = v.span;
-      const site = this.selected && p.cardSites.get(this.selected);
-      if (site) {
-        this.aim.set(site.x, this.terrain.height(site, 1) + 0.25, site.z).add(this.shift);
-        this.goalSpan *= 0.6;
-      }
-      this.eye.set(16.4 * Math.sin(v.azimuth), 9.8, 16.4 * Math.cos(v.azimuth)).add(this.aim);
-      // Correct the projection after a card command re-centres the view.
-      const right = new V3(Math.cos(v.azimuth), 0, -Math.sin(v.azimuth));
-      const up = this.eye.clone().sub(this.aim).normalize().cross(right);
-      const x = this.aim.dot(right) / aspect, y = this.aim.dot(up);
-      const gap = this.goalSpan * 0.55 - Math.max(Math.abs(x), Math.abs(y));
-      if (gap > 0) {
-        const delta = Math.abs(x) > Math.abs(y) ? right.multiplyScalar(gap * aspect * Math.sign(x))
-          : up.multiplyScalar(gap * (Math.sign(y) || 1));
-        this.shift.add(delta);
-        this.aim.add(delta);
-        this.eye.add(delta);
-      }
-    } else if (this.layout.projects.length) {
-      const landing = this.props.landingActive;
-      const yaw = landing ? 0.08 : 0, elevation = degToRad(31);
-      const c = Math.cos(yaw), s = Math.sin(yaw);
-      const [width, height, cx, cy] = landing
-        ? portrait ? [0.84, 0.41, 0.5, 0.315] : [0.56, 0.70, 0.66, 0.48]
-        : portrait ? [0.82, 0.63, 0.5, 0.465] : [0.86, 0.67, 0.5, 0.475];
-      const { left, right, low, high } = this.terrain.bounds(this.layout.projects, yaw, elevation, 0);
-      this.goalSpan = Math.max((right - left) / (aspect * width), (high - low) / height);
-      const u = (left + right) / 2 + (0.5 - cx) * this.goalSpan * aspect;
-      const v = (low + high) / 2 + (cy - 0.5) * this.goalSpan;
-      this.aim.set(u * c, 0, -u * s).addScaledVector(new V3(-s * Math.sin(elevation), Math.cos(elevation), -c * Math.sin(elevation)), v);
-      const distance = Math.max(19, this.layout.terrainSize * 0.5);
-      this.eye.set(s * Math.cos(elevation), Math.sin(elevation), c * Math.cos(elevation)).multiplyScalar(distance).add(this.aim);
+      const pose = this.computeProjectPose(p, this.selected);
+      this.baseFocusSpan = pose.baseFocusSpan;
+      const midSpanBoost = opts?.crossProject ? this.crossProjectBoost(pose.span) : 0;
+      const durationMs = opts?.landingTransition ? 920
+        : opts?.crossProject ? 880
+        : opts?.isCardCmd ? 680
+        : 780;
+      this.startFlight({
+        toAzimuth: pose.azimuth,
+        toElevation: pose.elevation,
+        toSpan: pose.span,
+        toTarget: pose.aim,
+        durationMs,
+        midSpanBoost,
+        landingTransition: opts?.landingTransition,
+      });
     } else {
-      this.aim.set(0, 0, 0);
-      this.eye.set(0, 9.8, 16.4);
-      this.goalSpan = 12.4;
+      const pose = this.computeOverviewPose();
+      this.startFlight({
+        toAzimuth: pose.azimuth,
+        toElevation: pose.elevation,
+        toSpan: pose.span,
+        toTarget: pose.aim,
+        durationMs: opts?.landingTransition ? 860 : 780,
+        landingTransition: opts?.landingTransition,
+      });
     }
-    this.framing = this.pillsDirty = true;
     if (this.props.landingActive) this.lastTime = 0;
   }
 
   private interrupt = () => {
-    this.framing = false;
+    if (this.flight) {
+      this.flight = null;
+      this.controls.enableDamping = !this.motion.matches;
+    }
+    this.hasUserExplored = true;
     this.interacting = true;
   };
   private release = () => {
@@ -1922,7 +2704,7 @@ export class TopographySceneController {
   private cameraChanged = () => {
     this.invalidate();
     this.pillsDirty = true;
-    if (this.framing || !this.focused || !this.lastTime) return;
+    if (this.flight || !this.focused || !this.lastTime) return;
     if (!this.moving) {
       this.moving = true;
       this.clearHover();
@@ -1947,13 +2729,34 @@ export class TopographySceneController {
     this.canvas.classList.remove("is-hover");
     this.projection.hover(undefined, 0, 0);
   };
-  private cancel = () => {
+  private cancel = (e?: PointerEvent) => {
+    if (e && e.pointerType === "touch") {
+      this.pinchTracker.delete(e.pointerId);
+      if (this.pinchTracker.size >= 2) this.pinchTracker.resetPinchAnchor();
+    } else if (!e) {
+      this.pinchTracker.clear();
+    }
     this.down = undefined;
     this.canvas.classList.remove("is-dragging");
     this.clearHover();
   };
   private pointerDown = (e: PointerEvent) => {
-    if (this.props.landingActive || this.down || e.button !== 0) {
+    if (this.props.landingActive) {
+      this.cancel();
+      return;
+    }
+    if (e.pointerType === "touch") {
+      this.pinchTracker.set(e.pointerId, e.clientX, e.clientY);
+      if (this.pinchTracker.size >= 2) {
+        this.pinchTracker.hadMultiTouch = true;
+        this.pinchTracker.resetPinchAnchor();
+        if (this.down) this.down.dragged = true;
+        this.clearHover();
+        return;
+      }
+      this.pinchTracker.hadMultiTouch = false;
+    }
+    if (this.down || e.button !== 0) {
       this.cancel();
       return;
     }
@@ -1961,6 +2764,16 @@ export class TopographySceneController {
     this.canvas.setPointerCapture(e.pointerId);
   };
   private pointerMove = (e: PointerEvent) => {
+    if (e.pointerType === "touch" && this.pinchTracker.has(e.pointerId)) {
+      this.pinchTracker.set(e.pointerId, e.clientX, e.clientY);
+      if (this.pinchTracker.size >= 2) {
+        const step = this.pinchTracker.stepPinch();
+        if (step && step.prevDist >= 10 && step.curDist >= 10) {
+          this.applyContinuousZoom(clampPinchRatio(step.prevDist / step.curDist), step.curMidX, step.curMidY);
+        }
+        return;
+      }
+    }
     if (this.down) {
       if (Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) > 5) {
         this.down.dragged = true;
@@ -1975,13 +2788,21 @@ export class TopographySceneController {
   };
   private pointerUp = (e: PointerEvent) => {
     const start = this.down;
+    const hadMulti = this.pinchTracker.hadMultiTouch;
+    if (e.pointerType === "touch") {
+      this.pinchTracker.delete(e.pointerId);
+      if (this.pinchTracker.size >= 2) {
+        this.pinchTracker.resetPinchAnchor();
+        return;
+      }
+      if (this.pinchTracker.size === 0) this.pinchTracker.hadMultiTouch = false;
+    }
     this.cancel();
-    if (!start || start.id !== e.pointerId || start.dragged || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) return;
+    if (hadMulti || !start || start.id !== e.pointerId || start.dragged || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) return;
     const target = this.pick(e);
     if (!target) return;
-    if (this.props.scope === "universe") {
-      this.props.onSelectProject(target.project.project.id);
-      this.props.onScopeChange("project", null);
+    if (this.reportedScope === "universe") {
+      this.flyToProject(target.project.project.id);
     } else if (target.node) {
       this.selectCard(target.node.id);
     }
@@ -2019,7 +2840,7 @@ export class TopographySceneController {
       const d = crossing.distanceToSquared(ray.origin);
       if (d < closest) { hit = t; closest = d; }
     }
-    if (!project) return hit;
+    if (!project || !this.isFocusReady(project.project.id)) return hit;
     const f = this.terrain.focus!, point = this.surfaceHit;
     this.localRay.copy(ray).origin.sub(this.scene.position);
     const onGround = f.intersect(this.localRay, u.uReliefMix.value, point);
@@ -2039,11 +2860,19 @@ export class TopographySceneController {
   private drawArcs() {
     const project = this.focused, f = this.terrain.focus;
     const u = this.terrain.uniforms;
-    const index = (id?: string | null) => id && project ? f!.cardIndex.get(id) ?? 0 : 0;
+    if (!project || !f || !this.isFocusReady(project.project.id)) {
+      u.uHasHoverSdf.value = 0;
+      if (this.arcCode !== undefined) {
+        this.arcCode = undefined;
+        disposeTree(this.arcs);
+      }
+      return;
+    }
+    const index = (id?: string | null) => id && project ? f.cardIndex.get(id) ?? 0 : 0;
     const active = index(this.hovered?.node?.id) || index(this.selected);
     const card = project?.cards[active - 1];
     u.uHasHoverSdf.value = card ? 1 : 0;
-    if (project && card) f!.bakeHover(project, active, index(card.parentId));
+    if (project && card) f.bakeHover(project, active, index(card.parentId));
     const mix = u.uReliefMix.value;
     if (this.arcCode === card?.id && Math.abs(mix - this.lastLineageReliefMix) <= 0.03) return;
     this.arcCode = card?.id;
@@ -2114,6 +2943,10 @@ export class TopographySceneController {
   }
 
   private rankPills(project: TopoProjectLayout) {
+    if (!this.isFocusReady(project.project.id)) {
+      this.projection.pinPills([], this.width, this.height);
+      return;
+    }
     const u = this.terrain.uniforms, zoom = u.uZoomScale.value;
     const local = smoothstep(zoom, 1.35, 3.4);
     const markers = new Map(this.targets.filter(t => t.project === project && t.node && (t.pin || t.monument?.body.visible))
@@ -2210,7 +3043,8 @@ export class TopographySceneController {
     }
     const projects = this.layout.projects;
     for (const label of u.uLabels.value) label.set(-500, -500);
-    if (!this.props.landingActive && this.props.scope === "universe") {
+    const labelAlpha = this.props.landingActive ? 0 : this.lastOverviewLabelAlpha;
+    if (!this.props.landingActive) {
       for (const p of projects) {
         const q = p.summit;
         const v = this.projected.set(q.x, this.terrain.height(q), q.z).applyMatrix4(this.scene.matrixWorld).project(this.camera);
@@ -2222,11 +3056,11 @@ export class TopographySceneController {
           top = Math.min(top, y - (t.monument ? this.topGap(t.monument) : 0));
         }
         const y = top - (this.width <= 640 ? 46 : 48);
-        const label = this.projection.label(p.project.id, x, y);
-        if (label) u.uLabels.value[p.slot]?.set(label.x, this.height - label.y);
+        const label = this.projection.label(p.project.id, x, y, labelAlpha);
+        if (label && labelAlpha > 0.15) u.uLabels.value[p.slot]?.set(label.x, this.height - label.y);
       }
     }
-    if (this.focused && this.pillsDirty && !this.moving && !this.framing) {
+    if (this.focused && this.isFocusReady(this.focused.project.id) && this.pillsDirty && !this.moving && !this.flight) {
       this.pillsDirty = false;
       this.rankPills(this.focused);
     }
@@ -2258,9 +3092,8 @@ export class TopographySceneController {
     }
     this.dirty = false;
     const dt = Math.max(0, Math.min(0.25, (now - this.lastTime) / 1000));
-    const blend = still || !this.lastTime ? 1 : 1 - Math.exp(-6 * dt);
+    const focusBlend = still || !this.lastTime ? 1 : 1 - Math.exp(-8.5 * dt);
     this.lastTime = now;
-    this.controls.enableDamping = !still;
     if (still && u.uTime.value !== 0) {
       u.uGrowthMix.value = 1;
       this.pillsDirty = true;
@@ -2273,24 +3106,30 @@ export class TopographySceneController {
       this.pillsDirty = true;
       this.arcCode = undefined;
     }
-    const goal = this.focused ? 1 : 0;
-    u.uFocusMix.value = lerp(u.uFocusMix.value, goal, blend);
-    if (Math.abs(goal - u.uFocusMix.value) < 0.001) u.uFocusMix.value = goal;
+    const camera = this.camera;
+    if (this.flight) {
+      this.controls.enableDamping = false;
+      const pose = evaluateFlight(this.flight, now, still);
+      this.applyPose(pose.azimuth, pose.elevation, pose.span, pose.target);
+      if (pose.done) {
+        this.flight = null;
+        this.controls.enableDamping = !still;
+        this.pillsDirty = true;
+      }
+    } else {
+      this.controls.enableDamping = !still;
+    }
+    this.tryCommitPendingFocus();
+    const thresholds = this.currentThresholds(this.focused);
+    const goal = computeMistFocusMix(this.reportedScope, this.span, thresholds, this.isFocusReady());
+    u.uFocusMix.value = lerp(u.uFocusMix.value, goal, focusBlend);
+    if (Math.abs(goal - u.uFocusMix.value) < 0.002) u.uFocusMix.value = goal;
     u.uSpringFade.value = 1 - u.uFocusMix.value;
+    this.lastOverviewLabelAlpha = computeUniverseLabelAlpha(this.reportedScope, this.span, u.uFocusMix.value, thresholds);
     this.ground.visible = u.uFocusMix.value < 0.998;
-    this.focusGround.visible = u.uFocusMix.value > 0.002;
+    this.focusGround.visible = Boolean(this.terrain.focus && u.uFocusMix.value > 0.002);
     if (this.threads) this.threads.visible = this.ground.visible;
     if (!u.uFocusMix.value && !this.focused) u.uSlot.value = -1;
-    const camera = this.camera;
-    if (this.framing) {
-      camera.position.lerp(this.eye, blend);
-      this.scene.position.lerp(this.shift, blend);
-      this.controls.target.lerp(this.aim, blend);
-      camera.zoom = lerp(camera.zoom, 1, blend);
-      this.span = lerp(this.span, this.goalSpan, blend);
-      if (Math.abs(this.span - this.goalSpan) + camera.position.distanceTo(this.eye)
-        + this.controls.target.distanceTo(this.aim) + Math.abs(camera.zoom - 1) < 0.0001) this.framing = false;
-    }
     this.scene.updateWorldMatrix(false, false);
     camera.top = this.span / 2;
     camera.bottom = -camera.top;
@@ -2298,7 +3137,7 @@ export class TopographySceneController {
     camera.left = -camera.right;
     this.controls.update();
     camera.updateMatrixWorld();
-    const effectiveSpan = this.span / Math.max(0.2, camera.zoom);
+    const effectiveSpan = this.span;
     const zoomScale = this.focused ? clamp(this.baseFocusSpan / Math.max(0.01, effectiveSpan), 0.65, 7.5) : 1;
     u.uZoomScale.value = zoomScale;
     u.uReliefMix.value = this.focused ? smoothstep(zoomScale, 1.38, 2.85) : 0;
@@ -2330,6 +3169,11 @@ export class TopographySceneController {
     cancelAnimationFrame(this.frame);
     this.growthJob = undefined;
     this.worker?.terminate();
+    this.fWorker?.terminate();
+    this.focusBakeMeta.clear();
+    this.focusCache.clear();
+    this.cachedProjectPoses.clear();
+    this.pinchTracker.clear();
     this.observer.disconnect();
     this.events.abort();
     this.controls.removeEventListener("start", this.interrupt);

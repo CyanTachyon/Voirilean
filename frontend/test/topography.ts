@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import type { GlobalPulseResponse, ProgressNode, ProjectSummary } from "../client/schema";
 import { buildCardHierarchy, SYNTHETIC_TERMINAL_ID } from "../client/spatial/cardHierarchy";
 import { buildTopographyLayout, focusView, type TopoProjectLayout, type XZ } from "../client/topography/topographyLayout";
+import {
+  computeMistFocusMix,
+  computeUniverseLabelAlpha,
+  computeZoomThresholds,
+  createFlight,
+  evaluateFlight,
+  resolveZoomAnchor,
+  ZOOM_LATCH_WINDOW_MS,
+} from "../client/topography/topographyTransition";
 import type { UniverseCardGraph } from "../client/useSnapshot";
 
 function node(id: string, overrides: Partial<ProgressNode> = {}): ProgressNode {
@@ -290,4 +299,73 @@ const ms = performance.now() - start;
 assert(ms < 30, `1,282-card layout took ${ms.toFixed(2)} ms`);
 verify(stress, large);
 assert(large.cards.some(c => c.tier === 3 && c.node.splitDepth >= 17));
-console.log(`Topography PASS (1, 314, 1,282 cards; 1,282-card layout ${ms.toFixed(2)} ms)`);
+
+// Transition math: zoom thresholds, hysteresis, Option 1A mist pre-reveal, gravity latch, and flights.
+for (const [overviewSpan, focusSpan, count] of [
+  [24, 6, 4],
+  [18, 7.5, 2],
+  [6.2, 6.5, 1],
+  [10, 4, 1],
+] as const) {
+  const th = computeZoomThresholds(overviewSpan, focusSpan, count);
+  assert(th.minSpan < th.baseFocusSpan, `minSpan < baseFocusSpan for ${count}`);
+  assert(th.baseFocusSpan < th.enterSpan, `baseFocusSpan < enterSpan for ${count}`);
+  assert(th.enterSpan < th.exitSpan, `enterSpan < exitSpan for ${count}`);
+  assert(th.exitSpan < th.preBakeSpan, `exitSpan < preBakeSpan for ${count}`);
+  assert(th.preBakeSpan <= th.overviewSpan, `preBakeSpan <= overviewSpan for ${count}`);
+  assert(th.overviewSpan < th.maxSpan, `overviewSpan < maxSpan for ${count}`);
+  assert((th.exitSpan - th.enterSpan) / th.enterSpan >= 0.12, `hysteresis >= 12% for ${count}`);
+}
+
+const multiTh = computeZoomThresholds(24, 6, 4);
+assert.equal(computeMistFocusMix("universe", 10, multiTh, true), 0);
+assert.equal(computeMistFocusMix("project", 8, multiTh, false), 0);
+assert.equal(computeMistFocusMix("project", multiTh.enterSpan, multiTh, true), 1);
+const midMist = computeMistFocusMix("project", (multiTh.enterSpan + multiTh.exitSpan) / 2, multiTh, true);
+assert(midMist > 0.42 && midMist < 1, `mid mist mix should ease between 0.42 and 1, got ${midMist}`);
+assert.equal(computeMistFocusMix("project", multiTh.exitSpan, multiTh, true), 0.42);
+assert.equal(computeUniverseLabelAlpha("project", 24, 0, multiTh), 0);
+assert(computeUniverseLabelAlpha("universe", 24, 0, multiTh) > 0.99);
+assert(computeUniverseLabelAlpha("universe", 24, 0.8, multiTh) < 0.01);
+
+const anchors = [
+  { projectId: "A", x: 200, y: 200, hitR: 60, aim: [-4, 1, -2] as [number, number, number] },
+  { projectId: "B", x: 700, y: 200, hitR: 60, aim: [4, 1, -2] as [number, number, number] },
+];
+const spring = { x: 450, y: 500, visible: true };
+const directA = resolveZoomAnchor(210, 210, anchors, spring, [0, 0, 0], null, 0, 1000);
+assert.equal(directA.kind, "project");
+assert.equal(directA.projectId, "A");
+const latchedA = resolveZoomAnchor(500, 120, anchors, spring, [0, 0, 0], { kind: "project", projectId: "A" }, 1000, 1000 + ZOOM_LATCH_WINDOW_MS - 50);
+assert.equal(latchedA.kind, "project");
+assert.equal(latchedA.projectId, "A");
+const expiredToB = resolveZoomAnchor(560, 120, anchors, spring, [0, 0, 0], { kind: "project", projectId: "A" }, 1000, 1000 + ZOOM_LATCH_WINDOW_MS + 50);
+assert.equal(expiredToB.kind, "project");
+assert.equal(expiredToB.projectId, "B");
+const directSpring = resolveZoomAnchor(450, 500, anchors, spring, [0, 0, 0], null, 0, 1000);
+assert.equal(directSpring.kind, "spring");
+
+const wrapFlight = createFlight({
+  startMs: 0, durationMs: 800,
+  fromAzimuth: 3.0, toAzimuth: -3.0,
+  fromElevation: 0.5, toElevation: 0.6,
+  fromSpan: 4, toSpan: 16,
+  fromTarget: [0, 0, 0], toTarget: [10, 2, -4],
+});
+assert(Math.abs(wrapFlight.toAzimuth - wrapFlight.fromAzimuth) < 0.4, "azimuth must take shortest wraparound arc");
+const midPose = evaluateFlight(wrapFlight, 400, false);
+assert(Math.abs(midPose.span - 8) < 1e-6, `log-space span midpoint should be sqrt(4*16)=8, got ${midPose.span}`);
+const arcFlight = createFlight({
+  startMs: 0, durationMs: 880,
+  fromAzimuth: 0, toAzimuth: 0.5,
+  fromElevation: 0.5, toElevation: 0.5,
+  fromSpan: 6, toSpan: 6,
+  midSpanBoost: 0.6,
+  fromTarget: [-4, 0, 0], toTarget: [4, 0, 0],
+});
+assert(evaluateFlight(arcFlight, 440, false).span > 6 * 1.5, "cross-project flight should arc outward");
+const reducedPose = evaluateFlight(wrapFlight, 10, true);
+assert.equal(reducedPose.done, true);
+assert.equal(reducedPose.span, 16);
+
+console.log(`Topography PASS (1, 314, 1,282 cards + transitions; 1,282-card layout ${ms.toFixed(2)} ms)`);
