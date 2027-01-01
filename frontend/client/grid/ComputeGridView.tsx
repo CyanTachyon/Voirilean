@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   ArrowUpRight,
+  ChevronDown,
   Cpu,
   DownloadCloud,
   Eye,
@@ -16,7 +17,7 @@ import { confirmDialog } from "../DialogHost";
 import { JOB_PHASE_LABELS, jobKindShortLabel } from "../domain";
 import { clockTime, compactSpan, formatBytes, formatSandboxMemMb } from "../format";
 import { SkeletonLines, VlCheckbox, VlSelect } from "../FormControls";
-import { useKeyedAction } from "../hooks";
+import { useKeyedAction, usePopoverDismiss } from "../hooks";
 import { Modal } from "../Modal";
 import { replaceQueryParams } from "../navigation";
 import type {
@@ -49,6 +50,115 @@ interface ComputeGridViewProps {
 }
 
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+function formatLeanEnvTag(raw: string): string {
+  const idx = raw.lastIndexOf(":");
+  if (idx > 0 && idx < raw.length - 1) return raw.slice(idx + 1);
+  return raw;
+}
+
+function LeanEnvControl({
+  nodeName,
+  readyEnvs,
+  preparingEnvs,
+  failedEnvs,
+  envVersions,
+}: {
+  nodeName: string;
+  readyEnvs: string[];
+  preparingEnvs: string[];
+  failedEnvs: Record<string, string>;
+  envVersions: Record<string, string>;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  usePopoverDismiss(open, rootRef, () => setOpen(false));
+
+  const failedEntries = Object.entries(failedEnvs);
+  const total = readyEnvs.length + preparingEnvs.length + failedEntries.length;
+  if (total === 0) return null;
+
+  const tone = failedEntries.length > 0 ? "cinnabar" : preparingEnvs.length > 0 ? "ochre" : "jade";
+  const summaryParts: string[] = [];
+  if (readyEnvs.length > 0 && preparingEnvs.length === 0 && failedEntries.length === 0) {
+    summaryParts.push(`${readyEnvs.length} 个环境`);
+  } else {
+    if (readyEnvs.length > 0) summaryParts.push(`${readyEnvs.length} 就绪`);
+    if (preparingEnvs.length > 0) summaryParts.push(`${preparingEnvs.length} 预热`);
+    if (failedEntries.length > 0) summaryParts.push(`${failedEntries.length} 失败`);
+  }
+  const summaryText = summaryParts.join(" · ");
+
+  const items: Array<{ key: string; status: "ready" | "preparing" | "failed"; label: string; full: string; reason?: string }> = [
+    ...failedEntries.map(([env, reason]) => {
+      const full = envVersions[env] || env;
+      return { key: `f-${env}`, status: "failed" as const, label: formatLeanEnvTag(full), full, reason };
+    }),
+    ...preparingEnvs.map(env => {
+      const full = envVersions[env] || env;
+      return { key: `p-${env}`, status: "preparing" as const, label: formatLeanEnvTag(full), full };
+    }),
+    ...readyEnvs.map(env => {
+      const full = envVersions[env] || env;
+      return { key: `r-${env}`, status: "ready" as const, label: formatLeanEnvTag(full), full };
+    }),
+  ];
+
+  const statusMeta = {
+    ready: { text: "已就绪", toneClass: "vlm-tone-jade" },
+    preparing: { text: "预热中", toneClass: "vlm-tone-ochre" },
+    failed: { text: "失败", toneClass: "vlm-tone-cinnabar" },
+  };
+
+  return (
+    <div ref={rootRef} className="grid-env-ctrl">
+      <button
+        type="button"
+        className={`vlm-row grid-env-trigger${open ? " is-open" : ""}`}
+        aria-expanded={open}
+        aria-haspopup="true"
+        aria-label={`查看 ${nodeName} 已配置的 ${total} 个 Lean 编译环境`}
+        title={items.map(item => `${item.full}（${statusMeta[item.status].text}）`).join("\n")}
+        onClick={() => setOpen(v => !v)}
+      >
+        <i className={`vlm-dot grid-env-dot is-${tone}`} aria-hidden="true" />
+        <span className="vlm-num">{summaryText}</span>
+        <ChevronDown size={12} className="grid-env-chev" aria-hidden="true" />
+      </button>
+
+      {open && (
+        <div className="vlm-popover grid-env-popover" role="region" aria-label={`${nodeName} Lean 编译环境列表`}>
+          <div className="vlm-row-between grid-env-pop-head">
+            <span>Lean 编译环境</span>
+            <span className="vlm-num">{total}</span>
+          </div>
+          <ul className="grid-env-pop-list">
+            {items.map(item => {
+              const meta = statusMeta[item.status];
+              return (
+                <li key={item.key} className="grid-env-pop-item">
+                  <div className="vlm-row-between grid-env-pop-row">
+                    <span className={`vlm-row vlm-mono grid-env-pop-ver ${meta.toneClass}`}>
+                      <i className="vlm-dot" aria-hidden="true" />
+                      <strong>{item.label}</strong>
+                    </span>
+                    <span className={`grid-env-pop-state ${meta.toneClass}`}>{meta.text}</span>
+                  </div>
+                  {item.full !== item.label && (
+                    <div className="vlm-mono grid-env-pop-full" title={item.full}>{item.full}</div>
+                  )}
+                  {item.reason && (
+                    <div className="grid-env-pop-reason">{item.reason}</div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function buildPolyline(
   points: MonitorPoint[],
@@ -959,35 +1069,13 @@ export function ComputeGridView({
                               Lean 编译槽
                             </span>
                             {hasEnvs && (
-                              <span className="vlm-row-wrap grid-env-list">
-                                {node.readyEnvs.map(env => {
-                                  const ver = node.envVersions[env] || env.slice(0, 10);
-                                  return (
-                                    <span key={env} className="vlm-row vlm-tone-jade vlm-mono grid-env-tag" title={ver}>
-                                      <i className="vlm-dot" aria-hidden="true" />
-                                      {ver}
-                                    </span>
-                                  );
-                                })}
-                                {node.preparingEnvs.map(env => {
-                                  const ver = node.envVersions[env] || env.slice(0, 8);
-                                  return (
-                                    <span key={env} className="vlm-row vlm-tone-ochre vlm-mono grid-env-tag" title={`预热中 ${ver}`}>
-                                      <i className="vlm-dot" aria-hidden="true" />
-                                      预热中 {ver}
-                                    </span>
-                                  );
-                                })}
-                                {Object.entries(node.failedEnvs).map(([env, reason]) => {
-                                  const ver = node.envVersions[env] || env.slice(0, 8);
-                                  return (
-                                    <span key={env} className="vlm-row vlm-tone-cinnabar vlm-mono grid-env-tag" title={reason}>
-                                      <i className="vlm-dot" aria-hidden="true" />
-                                      失败 {ver}
-                                    </span>
-                                  );
-                                })}
-                              </span>
+                              <LeanEnvControl
+                                nodeName={node.nodeName}
+                                readyEnvs={node.readyEnvs}
+                                preparingEnvs={node.preparingEnvs}
+                                failedEnvs={node.failedEnvs}
+                                envVersions={node.envVersions}
+                              />
                             )}
                           </div>
 
